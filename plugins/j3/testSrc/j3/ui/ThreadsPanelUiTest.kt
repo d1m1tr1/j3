@@ -10,6 +10,7 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.MouseButton
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -486,5 +487,34 @@ class ThreadsPanelUiTest {
     onRoot().performKeyInput { pressKey(Key.Enter) }
     waitForIdle()
     assertEquals(listOf("pay t1-c1 allow 1"), answers)
+  }
+
+  @Test
+  fun `Codex on 1a7021f - a selected approval keeps Pin and More beside its answer, and Tab reaches them`() = runComposeUiTest {
+    answering({ asking(command("npm install @pay/sdk@3.2.0")) })
+    onNodeWithTag(THREAD_LIST).requestFocus()
+    onNodeWithTag(THREAD_LIST).performKeyInput { pressKey(Key.MoveHome); repeat(3) { pressKey(Key.DirectionDown) } }
+    waitForIdle()
+    assertTrue(hasButton("Approve once"))
+    assertTrue(hasButton("More actions"), "the row's own buttons stay")
+    // Tab goes from the row to its own buttons, then to the answer.
+    val reached = ArrayList<String>()
+    repeat(4) {
+      onRoot().performKeyInput { pressKey(Key.Tab) }
+      waitForIdle()
+      reached += onAllNodes(androidx.compose.ui.test.isFocused()).fetchSemanticsNodes().flatMap { it.config.getOrElse(SemanticsProperties.ContentDescription) { emptyList() } }
+    }
+    assertEquals(listOf("Pin", "More actions", "Approve once", "Deny"), reached)
+  }
+
+  @Test
+  fun `Codex on 1a7021f - Tab from a selected plan goes to its buttons, not into nothing`() = runComposeUiTest {
+    answering({ asking(null, chip = "Plan") })
+    onNodeWithTag(THREAD_LIST).requestFocus()
+    onNodeWithTag(THREAD_LIST).performKeyInput { pressKey(Key.MoveHome); repeat(3) { pressKey(Key.DirectionDown) } }
+    waitForIdle()
+    onRoot().performKeyInput { pressKey(Key.Tab) }
+    waitForIdle()
+    button("Pin").assert(androidx.compose.ui.test.SemanticsMatcher.expectValue(SemanticsProperties.Focused, true))
   }
 }

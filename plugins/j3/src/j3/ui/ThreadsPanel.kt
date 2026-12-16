@@ -225,12 +225,11 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
       actions.located(request)
     }
   }
-  // The request last answered from a row: its buttons stay off until a new request or revision comes.
-  var pressed by remember { mutableStateOf<Pressed?>(null) }
+  // The requests answered from a row: their buttons stay off; a new request or revision has live ones.
+  var pressed by remember { mutableStateOf(emptySet<Pressed>()) }
   fun press(row: ThreadRow, choiceId: String) {
     val request = pressedOf(row) ?: return
-    if (pressed == request) return
-    pressed = request
+    pressed = pressOnce(pressed, request) ?: return
     actions.answer(request.threadId, request.key, choiceId, request.revision)
   }
   fun fold(group: String, close: Boolean) {
@@ -286,7 +285,7 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
             is ThreadListItem.Row -> ThreadListRow(
               item.row, rowShown, actions, kidsOpen = item.row.threadId !in closedKids,
               onToggleKids = { foldKids(item.row.threadId, item.row.threadId !in closedKids) },
-              onAnswer = { choice -> press(item.row, choice) }, answerPressed = pressed != null && pressed == pressedOf(item.row),
+              onAnswer = { choice -> press(item.row, choice) }, answerPressed = pressedOf(item.row) in pressed,
             )
             is ThreadListItem.Child -> KitThreadChild(item.child, onOpen = { actions.openAt(item.threadId, item.child.key) }, inList = rowShown)
             ThreadListItem.Archived -> state.archivedLink?.let { ArchivedLink(it, rowShown, actions.openArchived) }

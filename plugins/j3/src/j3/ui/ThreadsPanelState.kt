@@ -446,6 +446,9 @@ data class Pressed(val threadId: String, val key: String, val revision: Int)
 /** The request of [row] as [Pressed] names it; null for a row that asks nothing it can answer. */
 fun pressedOf(row: ThreadRow): Pressed? = row.answer?.let { Pressed(row.threadId, it.key, it.revision) }
 
+/** [pressed] with [request] added; null when it was pressed already, so a second press does nothing. */
+fun pressOnce(pressed: Set<Pressed>, request: Pressed): Set<Pressed>? = if (request in pressed) null else pressed + request
+
 /**
  * Whether the selected [row] offers Approve once and Deny (plan #47 Call 14): an approval (not a plan) whose request
  * gave an allow choice, read whole from its transcript. The row draws them only when the request also fits ([answerFits]).

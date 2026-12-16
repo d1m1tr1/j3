@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -252,9 +253,12 @@ fun KitThreadRow(
     val inset = badgeSide(BadgeSize.Inline, Kit.px.badge.line).dp + gap + arrow
     // A row that answers in place: its buttons and Approve once and Deny are one group, which Tab from the list reaches.
     val groupAll = asked && inList != null
+    // Tab into that group starts at the row's own buttons, then goes on to the answer.
+    val enterButtons = groupAll && showButtons && place == HoverPlace.Line2
     Column(
       Modifier.fillMaxWidth()
-        .then(if (groupAll) actionsGroup(inList!!, reachable = true) else Modifier)
+        // Reachable only with a button to go to: the row's own, shown while the focus is on it.
+        .then(if (groupAll) actionsGroup(inList!!, reachable = showButtons, requested = !enterButtons) else Modifier)
         .padding(horizontal = KitSpace.dp.s2)
         // A row that answers in place has more room over and under it (Kit.png frame 3, "Selected approval").
         .padding(top = if (one) 0.dp else if (asked) KitSpace.dp.s1_5 else KitSpace.dp.s0_5, bottom = if (one) 0.dp else if (asked) KitSpace.dp.s1 else KitSpace.dp.s0_5)
@@ -284,7 +288,10 @@ fun KitThreadRow(
         }
       }
       if (!one && asked && second != null) {
-        AnswerLines(row, second, look, slots, inset, room, answerOffered(row), answerPressed, onAnswer!!, inList != null, onStarter)
+        AnswerLines(
+          row, second, look, slots, inset, room, answerOffered(row), answerPressed, onAnswer!!, inList != null, onStarter,
+          buttons = if (showButtons && place == HoverPlace.Line2) buttons else null, buttonsFocus = inList?.actionsFocus.takeIf { enterButtons },
+        )
       }
       else if (!one) {
         Row(
@@ -315,10 +322,11 @@ private fun RowScope.RowButtons(inList: RowShown?, buttons: @Composable RowScope
  * when the focus is inside it ([RowShown.actionsFocus], [RowShown.actionsFocused], [RowShown.actionsShown]).
  */
 @Composable
-private fun actionsGroup(inList: RowShown, reachable: Boolean): Modifier {
+private fun actionsGroup(inList: RowShown, reachable: Boolean, requested: Boolean = true): Modifier {
   val actionsFocus = inList.actionsFocus.takeIf { reachable }
   val told = inList.actionsFocused
-  var group: Modifier = if (actionsFocus != null) Modifier.focusRequester(actionsFocus).focusGroup() else Modifier
+  // Not [requested]: the list's Tab goes to a part inside the group, which holds the requester itself.
+  var group: Modifier = if (actionsFocus != null) (if (requested) Modifier.focusRequester(actionsFocus) else Modifier).focusGroup() else Modifier
   if (told != null) group = group.onFocusChanged { told(it.hasFocus) }
   val report = inList.actionsShown
   androidx.compose.runtime.DisposableEffect(actionsFocus, report) {
@@ -430,12 +438,14 @@ private fun Line2Words(line: Line2, look: ThreadRowLook, selected: Boolean, inLi
  * Line 2 of a selected row that waits for an answer (plan #47 Call 14). When the row [offered] buttons and the words of
  * the request fit whole in [ANSWER_LINES] lines at line 2's width and the font ([answerFits], measured here), they are
  * drawn whole, then `Approve once` (primary, its tooltip names the request) and `Deny`, off while [pressed]. Else
- * line 2 is cut as on any row and `Open the thread to answer` stands under it. The project stays at the right.
+ * line 2 is cut as on any row and `Open the thread to answer` stands under it. At the right stand the row's [buttons]
+ * while they show, else the project.
  */
 @Composable
 private fun AnswerLines(
   row: ThreadRow, second: Line2, look: ThreadRowLook, slots: RowSlots, inset: androidx.compose.ui.unit.Dp, room: Float, offered: Boolean, pressed: Boolean,
-  onAnswer: (String) -> Unit, inList: Boolean, onStarter: (String) -> Unit,
+  onAnswer: (String) -> Unit, inList: Boolean, onStarter: (String) -> Unit, buttons: (@Composable RowScope.() -> Unit)?,
+  buttonsFocus: androidx.compose.ui.focus.FocusRequester?,
 ) {
   val measurer = androidx.compose.ui.text.rememberTextMeasurer()
   val code = Kit.type.code
@@ -448,8 +458,12 @@ private fun AnswerLines(
   val inkAsked = Kit.colors.inkOnSelectionMuted
   androidx.compose.ui.layout.SubcomposeLayout(Modifier.fillMaxWidth().padding(start = inset).testTag(THREAD_ROW_LINE2)) { constraints ->
     val any = androidx.compose.ui.unit.Constraints()
+    // The row's buttons under the pointer or the focus, else the project: the words are measured beside what is there.
     val end = subcompose("end") {
-      RowProject(row, look, nameShown = room >= NAME_GOES, markShown = room >= MARK_GOES, linesShown = room >= CHIP_GOES)
+      if (buttons != null) Row(
+        (if (buttonsFocus != null) Modifier.focusRequester(buttonsFocus) else Modifier).focusGroup(), horizontalArrangement = Arrangement.spacedBy(ROW_ACTION_GAP.dp), verticalAlignment = Alignment.CenterVertically,
+      ) { buttons() }
+      else RowProject(row, look, nameShown = room >= NAME_GOES, markShown = room >= MARK_GOES, linesShown = room >= CHIP_GOES)
     }.map { it.measure(any) }
     val endWidth = end.maxOfOrNull { it.width } ?: 0
     val gap = KitSpace.dp.s2.roundToPx()

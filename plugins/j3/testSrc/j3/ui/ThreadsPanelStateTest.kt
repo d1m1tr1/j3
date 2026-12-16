@@ -1961,4 +1961,14 @@ class ThreadsPanelStateTest {
     assertEquals(false, answerAsked(row.copy(wait = row.wait!!.copy(unreadable = true))))
     assertEquals(false, answerAsked(row.copy(status = ThreadStatus.FAILED, chip = "Failed")))
   }
+
+  @Test
+  fun `Codex on 1a7021f - every request pressed stays pressed, whatever is answered after it`() {
+    val a = Pressed("a", "t1-c1", 1)
+    val b = Pressed("b", "t1-c1", 1)
+    val once = pressOnce(emptySet(), a)!!
+    val twice = pressOnce(once, b)!!
+    assertEquals(null, pressOnce(twice, a), "a again after b does nothing")
+    assertEquals(setOf(a, b, Pressed("a", "t1-c1", 2)), pressOnce(twice, Pressed("a", "t1-c1", 2)))
+  }
 }
