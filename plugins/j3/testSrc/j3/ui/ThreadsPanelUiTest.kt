@@ -857,4 +857,47 @@ class ThreadsPanelUiTest {
     assertEquals("b", neighbourThread(shownLists.last(), "c", forward = false))
     assertEquals("a", neighbourThread(shownLists.last(), "b", forward = false))
   }
+
+  @Test
+  fun `Codex on 43a2cca - the card never stands over its own row, goes with a scroll and with the row's menu, and wraps long words`() = runComposeUiTest {
+    // Where it stands: under, else over, else under even where it is cut; never on the row.
+    fun at(top: Int, bottom: Int, window: Int, height: Int) = j3.ui.kit.CardPlace(32, 4).calculatePosition(
+      androidx.compose.ui.unit.IntRect(0, top, 300, bottom), androidx.compose.ui.unit.IntSize(316, window), androidx.compose.ui.unit.LayoutDirection.Ltr,
+      androidx.compose.ui.unit.IntSize(260, height),
+    ).y
+    assertEquals(64, at(20, 60, 400, 100))
+    assertEquals(196, at(300, 340, 400, 100))
+    assertEquals(64, at(20, 60, 120, 100), "no room either side: under, where it is cut")
+    assertEquals(64, at(30, 60, 140, 100), "more room under than over: under")
+    assertEquals(16, at(120, 150, 160, 100), "more room over: over, not on the row")
+    // A scroll takes it away.
+    var menuFor by androidx.compose.runtime.mutableStateOf<String?>(null)
+    val long = ThreadListSamples.frame3.map {
+      if (it.id == "img") it.copy(talked = listOf(j3.threads.Talked("tax", "Cart totals with tax, rounding per order line and per store, for every country we ship to"))) else it
+    }
+    setContent {
+      CompositionLocalProvider(LocalKit provides kitValues(KitMode.Light)) {
+        Box(Modifier.size(316.dp, 900.dp)) {
+          ThreadsPanel(j3.ui.threadsPanelState(long, ThreadListSamples.NOW_MS, waiting = ThreadListSamples.frame3Waiting), actions, menuFor = menuFor)
+        }
+      }
+    }
+    fun card() = onAllNodesWithTag(j3.ui.kit.THREAD_ROW_CARD, useUnmergedTree = true).fetchSemanticsNodes().size
+    showCard("Audit image sizes on product pages")
+    assertEquals(1, card())
+    val talk = onAllNodesWithTag(j3.ui.kit.THREAD_ROW_CARD_LINE, useUnmergedTree = true).fetchSemanticsNodes().last().boundsInWindow
+    assertTrue(talk.height > 30 * density.density, "long words wrap: $talk")
+    rowOf("Audit image sizes on product pages").performMouseInput { scroll(1f) }
+    mainClock.advanceTimeBy(100)
+    waitForIdle()
+    assertEquals(0, card(), "a scroll takes it away")
+    // The row's menu takes it away.
+    away()
+    showCard("Audit image sizes on product pages")
+    assertEquals(1, card())
+    menuFor = "img"
+    mainClock.advanceTimeBy(100)
+    waitForIdle()
+    assertEquals(0, card(), "its menu takes it away")
+  }
 }

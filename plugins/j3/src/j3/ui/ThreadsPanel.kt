@@ -288,7 +288,7 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
               item.row, rowShown, actions, kidsOpen = item.row.threadId !in closedKids,
               onToggleKids = { foldKids(item.row.threadId, item.row.threadId !in closedKids) },
               onAnswer = { choice -> press(item.row, choice) }, answerPressed = pressedOf(item.row) in pressed,
-              onHeld = { on -> val id = item.row.threadId; pointed = if (on) pointed + id else pointed - id },
+              onHeld = { on -> val id = item.row.threadId; pointed = if (on) pointed + id else pointed - id }, menuOpen = menuFor != null,
             )
             is ThreadListItem.Child -> KitThreadChild(item.child, onOpen = { actions.openAt(item.threadId, item.child.key) }, inList = rowShown)
             ThreadListItem.Archived -> state.archivedLink?.let { ArchivedLink(it, rowShown, actions.openArchived) }
@@ -437,6 +437,8 @@ private fun ThreadHead(item: ThreadListItem.Head, shown: RowShown, onToggle: () 
 private fun ThreadListRow(
   row: ThreadRow, shown: RowShown, actions: ThreadsPanelActions, kidsOpen: Boolean, onToggleKids: () -> Unit, onAnswer: (String) -> Unit, answerPressed: Boolean,
   onHeld: (Boolean) -> Unit = {},
+  /** A row menu is open: no card shows. */
+  menuOpen: Boolean = false,
 ) {
   val state = rememberRowShown()
   val over = state.shown().over
@@ -482,7 +484,7 @@ private fun ThreadListRow(
         }
       },
   ) {
-    j3.ui.kit.KitThreadCardArea(card, over = over && !overButtons) {
+    j3.ui.kit.KitThreadCardArea(card, over = over && !overButtons && !menuOpen) {
       KitThreadRow(
         row, inList = shown, kidsOpen = kidsOpen, onToggleKids = onToggleKids, buttons = { ThreadRowButtons(row, actions, over, buttonsSource) },
         onStarter = actions.open, onOpen = { actions.open(row.threadId) }, onMenu = { actions.menu(row.threadId) }, customActions = custom, state = state,

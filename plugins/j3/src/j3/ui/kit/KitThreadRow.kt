@@ -198,6 +198,9 @@ internal const val CARD_END = 8
 private const val CARD_LINE = 20
 private const val CARD_ICON = 16
 
+/** The most lines one line of the card wraps to. */
+private const val CARD_LINES = 3
+
 private val TALK_ICON = listOf("M3 4h10v7H7l-3 2.5V11H3z")
 private val FOLDER_ICON = listOf("M2.5 4.5h4l1.5 1.5h5.5v7h-11z")
 private val LAYERS_ICON = listOf("M8 2.5l5.5 3L8 8.5 2.5 5.5z", "M2.5 8.5L8 11.5l5.5-3", "M2.5 11L8 14l5.5-3")
@@ -226,7 +229,8 @@ fun KitThreadCard(lines: List<j3.ui.TipLine>, modifier: Modifier = Modifier) {
             append(parts.text)
             if (parts.tail.isNotEmpty()) withStyle(SpanStyle(color = colors.inkMuted)) { append(" "); append(parts.tail) }
           }
-          BasicText(words, style = Kit.type.secondary.copy(color = colors.ink), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+          // Long words (a branch, a title, why a worktree is kept) wrap: the card is their only place under the pointer.
+          BasicText(words, style = Kit.type.secondary.copy(color = colors.ink), maxLines = CARD_LINES, overflow = TextOverflow.Ellipsis)
         }
       }
     }
@@ -252,22 +256,29 @@ private fun CardIcon(line: j3.ui.TipLine) {
 
 /**
  * Where a row's card stands: [inPx] in from the row's left and [gapPx] under it; where there is no room under the
- * row, over it.
+ * row, over it; where there is room on neither side, on the side with more room, cut by the window. Never on the row:
+ * the pointer on the row would be on the card.
  */
-private class CardPlace(private val inPx: Int, private val gapPx: Int) : androidx.compose.ui.window.PopupPositionProvider {
+internal class CardPlace(private val inPx: Int, private val gapPx: Int) : androidx.compose.ui.window.PopupPositionProvider {
   override fun calculatePosition(
     anchorBounds: androidx.compose.ui.unit.IntRect, windowSize: androidx.compose.ui.unit.IntSize,
     layoutDirection: androidx.compose.ui.unit.LayoutDirection, popupContentSize: androidx.compose.ui.unit.IntSize,
   ): androidx.compose.ui.unit.IntOffset {
     val under = anchorBounds.bottom + gapPx
-    val y = if (under + popupContentSize.height <= windowSize.height) under else (anchorBounds.top - gapPx - popupContentSize.height).coerceAtLeast(0)
+    val over = anchorBounds.top - gapPx - popupContentSize.height
+    val y = when {
+      under + popupContentSize.height <= windowSize.height -> under
+      over >= 0 -> over
+      windowSize.height - under >= anchorBounds.top - gapPx -> under
+      else -> over
+    }
     return androidx.compose.ui.unit.IntOffset(anchorBounds.left + inPx, y)
   }
 }
 
 /**
  * [content], a row, with its card ([KitThreadCard] of [lines]) under it after [TOOLTIP_DELAY_MS] while the pointer is
- * [over] it. The card goes when the pointer leaves the row or presses it, and it takes no focus: the pointer that
+ * [over] it. The card goes when the pointer leaves the row, presses or scrolls, and it takes no focus: the pointer that
  * moves onto it has left the row, so a press there is the press of what is under it.
  */
 @Composable
@@ -288,7 +299,9 @@ fun KitThreadCardArea(lines: List<j3.ui.TipLine>, over: Boolean, modifier: Modif
     modifier.onSizeChanged { width = it.width }.pointerInput(Unit) {
       awaitPointerEventScope {
         while (true) {
-          if (awaitPointerEvent(PointerEventPass.Initial).type == PointerEventType.Press) pressed = true
+          // A press or a scroll takes the card away until the pointer comes again.
+          val type = awaitPointerEvent(PointerEventPass.Initial).type
+          if (type == PointerEventType.Press || type == PointerEventType.Scroll) pressed = true
         }
       }
     },
