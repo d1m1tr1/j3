@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -136,6 +137,17 @@ object ThreadListSamples {
   fun moreState(): ThreadsPanelState =
     threadsPanelState(more + frame3.filter { it.id == "rel" }, NOW_MS, waiting = moreWaiting, doing = moreDoing, scratchIds = setOf("scr"))
 
+  /**
+   * Frame 3 with the approval of `pay` in front (ThreadListA.png A6): a command shown whole; with [long] one that does
+   * not fit; with [unreadable] a transcript that could not be read.
+   */
+  fun answerState(long: Boolean = false, unreadable: Boolean = false): ThreadsPanelState {
+    val command = if (long) "npm install @pay/sdk@3.2.0 @pay/react@3.2.0 @pay/node@3.2.0 && npm run migrate -- --all" else "npm install @pay/sdk@3.2.0"
+    val ask = NeedsYou("t1-c1", "Run", command, "", "2m", allowId = "allow", denyId = "deny", revision = 1).takeIf { !unreadable }
+    val waiting = frame3Waiting + ("pay" to Waiting("Approval", command, since = NOW_MS - 2 * MINUTE, kind = "execute", answer = ask, unreadable = unreadable))
+    return threadsPanelState(frame3.filter { it.id == "pay" || it.id == "lay" }, NOW_MS, selectedId = "pay", waiting = waiting, doing = frame3Doing)
+  }
+
   /** A search of frame 3 for `tax` that also found a message of Release 0.2.0 (frame A3). */
   fun foundState(): ThreadsPanelState = frame3State().search(
     "tax", listOf(j3.palette.PaletteItem.MessageItem("rel", "t2-a", "…the tax rules change in the release notes…", "Release 0.2.0")),
@@ -171,6 +183,16 @@ private fun DevList(state: ThreadsPanelState, width: Int) {
   }
 }
 
+/** The thread list itself ([j3.ui.ThreadsPanel]) on an island, [width] by [height]. */
+@Composable
+private fun DevPanel(
+  state: ThreadsPanelState, width: Int, height: Int, bar: j3.ui.SettleBar? = null, clone: j3.projects.CloneNotice? = null, archived: j3.ui.ArchivedList? = null,
+) {
+  androidx.compose.foundation.layout.Box(
+    Modifier.width(width.dp).height(height.dp).background(Kit.colors.surfaceIsland, androidx.compose.foundation.shape.RoundedCornerShape(j3.ui.kit.KitRadius.dp.panel)),
+  ) { j3.ui.ThreadsPanel(state, bar = bar, clone = clone, archived = archived) }
+}
+
 /** One row drawn as under the pointer, with its buttons. */
 @Composable
 private fun DevHovered(state: ThreadsPanelState, id: String, width: Int, pointed: Int) {
@@ -198,7 +220,7 @@ private fun Frame3Page(theme: String) {
   Column(Modifier.background(Kit.colors.surfaceFrame).padding(KitSpace.dp.s4), verticalArrangement = Arrangement.spacedBy(KitSpace.dp.s4)) {
     BasicText("thread-list-a · $theme · base ${Kit.px.body.size}", style = Kit.type.secondary.copy(color = Kit.colors.inkMuted))
     Row(horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s4)) {
-      DevList(state, LIST_W)
+      DevPanel(state, LIST_W, FRAME3_H)
       Column(verticalArrangement = Arrangement.spacedBy(KitSpace.dp.s4)) {
         BasicText("Hover on a done row", style = Kit.type.secondary.copy(color = Kit.colors.inkMuted))
         DevHovered(state, "upd", LIST_W, pointed = 2)
@@ -237,12 +259,72 @@ private fun MorePage(theme: String) {
   }
 }
 
+/** ThreadListA.png A2, A6 and A8 as the panel draws them: the archive, answering in the row, and the other pages. */
+@Composable
+private fun PagesPage(theme: String) {
+  val muted = Kit.type.secondary.copy(color = Kit.colors.inkMuted)
+  val archive = j3.ui.ArchivedList(
+    "Archived · 14",
+    listOf(j3.threads.ArchivedRow("a1", "Old onboarding flow", "shop", "3d ago"), j3.threads.ArchivedRow("a2", "Try the second layout", "PaperSpace", "2w ago"),
+      j3.threads.ArchivedRow("a3", "Spike: local models", "j3", "1mo ago")),
+    scopes = true, all = true, empty = null,
+  )
+  Column(Modifier.background(Kit.colors.surfaceFrame).padding(KitSpace.dp.s4), verticalArrangement = Arrangement.spacedBy(KitSpace.dp.s4)) {
+    BasicText("thread-list-a pages · $theme", style = muted)
+    Row(horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s4)) {
+      Column(verticalArrangement = Arrangement.spacedBy(KitSpace.dp.s2)) {
+        BasicText("A2 Archived list", style = muted)
+        DevPanel(ThreadListSamples.frame3State(), LIST_W, ARCHIVE_H, archived = archive)
+        BasicText("A2 Archived list, 240 wide", style = muted)
+        DevPanel(ThreadListSamples.frame3State(), NARROW_W, ARCHIVE_NARROW_H, archived = archive)
+      }
+      Column(verticalArrangement = Arrangement.spacedBy(KitSpace.dp.s2)) {
+        BasicText("A6 Selected approval, shown whole", style = muted)
+        DevPanel(ThreadListSamples.answerState(), LIST_W, ANSWER_H)
+        BasicText("A6 Selected, 240 wide: the command does not fit", style = muted)
+        DevPanel(ThreadListSamples.answerState(long = true), NARROW_W, ANSWER_H)
+        BasicText("A6 Selected, the transcript cannot be read", style = muted)
+        DevPanel(ThreadListSamples.answerState(unreadable = true), LIST_W, ANSWER_H)
+      }
+      Column(verticalArrangement = Arrangement.spacedBy(KitSpace.dp.s2)) {
+        BasicText("A8 Empty", style = muted)
+        DevPanel(ThreadsPanelState(emptyList(), archivedLink = "Archived · 2"), LIST_W, EMPTY_H)
+        BasicText("A8 Filter leaves nothing", style = muted)
+        DevPanel(ThreadsPanelState(emptyList(), filtered = true, archivedLink = "Archived · 14"), LIST_W, LINE_H)
+        BasicText("A8 Settle bar, removal bar at 240, clone notice", style = muted)
+        DevPanel(
+          ThreadListSamples.frame3State(), LIST_W, BAR_H,
+          bar = j3.ui.SettleBar("img", "Settled “Audit image sizes on product pages” · worktree removed", canUndo = true),
+          clone = j3.projects.CloneNotice("shop", "the address asks for a sign-in that git does not have."),
+        )
+        DevPanel(
+          ThreadsPanelState(emptyList(), filtered = true), NARROW_W, LINE_H,
+          bar = j3.ui.SettleBar(
+            j3.ui.REMOVAL_BAR, "PaperSpace is out of j3 and out of every workspace. Its 4 threads are out of sight, not deleted. The folder, its files, worktrees and branches stay.",
+            canUndo = false, act = j3.ui.BarAct.UndoRemoval(j3.projects.RemovedPlaces("/work/PaperSpace", 1, emptyMap()), "PaperSpace"),
+          ),
+        )
+      }
+    }
+  }
+}
+
 /** The widths of the panel: frame 3, and frame 1's narrow ones. */
 private const val LIST_W = 316
 private const val NARROW_W = 240
 private const val NARROWER_W = 200
 private const val PAGE_W = 2 * LIST_W + 3 * KitSpace.s4
 private const val MORE_W = LIST_W + NARROW_W + NARROWER_W + 4 * KitSpace.s4
+
+/** The heights of the panels of the pictures. */
+private const val FRAME3_H = 640
+private const val ARCHIVE_H = 220
+private const val ARCHIVE_NARROW_H = 330
+private const val ANSWER_H = 300
+private const val EMPTY_H = 300
+private const val LINE_H = 160
+private const val BAR_H = 420
+private const val PAGES_W = 2 * LIST_W + NARROW_W + 4 * KitSpace.s4
 
 /**
  * `thread-list-a`: board A's rows drawn by the kit from [ThreadListSamples] in j3 Light, j3 Dark and High Contrast
@@ -275,6 +357,7 @@ internal suspend fun threadListA(@Suppress("UNUSED_PARAMETER") project: Project)
       // Drawn on the UI thread, where the theme is; written off it.
       write(withContext(Dispatchers.EDT) { StatesSheet.compose(PAGE_W) { Frame3Page(name) } }, "dev-list-a-frame3-$name.png")
       write(withContext(Dispatchers.EDT) { StatesSheet.compose(MORE_W) { MorePage(name) } }, "dev-list-a-more-$name.png")
+      write(withContext(Dispatchers.EDT) { StatesSheet.compose(PAGES_W) { PagesPage(name) } }, "dev-list-a-pages-$name.png")
       if (name == "dark") for (base in listOf(15, 18)) {
         write(withContext(Dispatchers.EDT) { StatesSheet.compose(PAGE_W) { ProvideKit(base = base) { Frame3Page("$name $base") } } }, "dev-list-a-frame3-$base.png")
       }
