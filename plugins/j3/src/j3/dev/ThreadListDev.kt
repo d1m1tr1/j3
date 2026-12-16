@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
@@ -33,7 +34,6 @@ import j3.ui.ThreadsPanelState
 import j3.ui.Waiting
 import j3.ui.details.NeedsYou
 import j3.ui.hoverButtons
-import j3.ui.kit.HIGH_CONTRAST_THEME
 import j3.ui.kit.IconButton
 import j3.ui.kit.IconButtonSize
 import j3.ui.kit.Kit
@@ -150,6 +150,22 @@ object ThreadListSamples {
     return threadsPanelState(frame3.filter { it.id == "pay" || it.id == "lay" }, NOW_MS, selectedId = "pay", waiting = waiting, doing = frame3Doing)
   }
 
+  /** Frame 3's threads and a scratch thread grouped by project (ThreadListA.png A3 "Group by project"). */
+  fun byProjectState(): ThreadsPanelState = threadsPanelState(
+    frame3.filter { it.id in setOf("rel", "upd", "rev", "tax") } + more.filter { it.id == "scr" }, NOW_MS, waiting = frame3Waiting, doing = frame3Doing,
+    byProject = true, scratchIds = setOf("scr"),
+  )
+
+  /** Done rows whose pull requests have long numbers: the chip beside the title and the time at 220 wide (frame 1). */
+  fun chipState(): ThreadsPanelState = threadsPanelState(
+    listOf(
+      thread("c1", "claude", "Cart totals with tax", "shop", finishedAgo = 2 * DAY).copy(pull = PullRef(12873, PullState.MERGED, false, "https://example.invalid/12873", NOW_MS)),
+      thread("c2", "codex", "Add tax to the cart", "shop", finishedAgo = 3 * HOUR, read = false)
+        .copy(lastSaid = "Opened the pull request", pull = PullRef(10452, PullState.OPEN, false, "https://example.invalid/10452", NOW_MS)),
+    ),
+    NOW_MS,
+  )
+
   /** A search of frame 3 for `tax` that also found a message of Release 0.2.0 (frame A3). */
   fun foundState(): ThreadsPanelState = frame3State().search(
     "tax", listOf(j3.palette.PaletteItem.MessageItem("rel", "t2-a", "…the tax rules change in the release notes…", "Release 0.2.0")),
@@ -215,6 +231,24 @@ private fun DevFocused(state: ThreadsPanelState, id: String, width: Int) {
   }
 }
 
+/**
+ * A row under the pointer with its card under it, as the list shows it after the tooltip's delay (Kit.png frame 3
+ * "Tooltip · a popover card"): [j3.ui.kit.CARD_IN] in, [j3.ui.kit.CARD_END] before the row's right, `s1` under it.
+ */
+@Composable
+private fun DevCard(state: ThreadsPanelState, id: String, width: Int) {
+  val row = state.groups.flatMap { it.rows }.first { it.threadId == id }
+  Column(Modifier.width(width.dp).background(Kit.colors.surfaceIsland).padding(KitSpace.dp.s2)) {
+    CompositionLocalProvider(LocalShown provides Shown(hovered = true)) {
+      KitThreadRow(row, buttons = { DevButtons(row, onHover = true) })
+    }
+    j3.ui.kit.KitThreadCard(
+      j3.ui.tipLines(row),
+      Modifier.padding(start = j3.ui.kit.CARD_IN.dp, end = j3.ui.kit.CARD_END.dp, top = KitSpace.dp.s1).fillMaxWidth(),
+    )
+  }
+}
+
 /** Frame 3 of Kit.png as far as the kit draws it now: the list, the done row and the live row under the pointer. */
 @Composable
 private fun Frame3Page(theme: String) {
@@ -228,6 +262,8 @@ private fun Frame3Page(theme: String) {
         DevHovered(state, "upd", LIST_W, pointed = 2)
         BasicText("Hover on a live row", style = Kit.type.secondary.copy(color = Kit.colors.inkMuted))
         DevHovered(state, "flk", LIST_W, pointed = 1)
+        BasicText("Tooltip · a popover card", style = Kit.type.secondary.copy(color = Kit.colors.inkMuted))
+        DevCard(state, "img", LIST_W)
       }
     }
   }
@@ -244,9 +280,17 @@ private fun MorePage(theme: String) {
       DevList(ThreadListSamples.frame3State(), NARROWER_W)
     }
     Row(horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s4)) {
+      for (width in listOf(LIST_W, CHIP_W)) Column(verticalArrangement = Arrangement.spacedBy(KitSpace.dp.s2)) {
+        BasicText("Long pull request numbers, $width wide", style = Kit.type.secondary.copy(color = Kit.colors.inkMuted))
+        DevList(ThreadListSamples.chipState(), width)
+      }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s4)) {
       Column(verticalArrangement = Arrangement.spacedBy(KitSpace.dp.s2)) {
         BasicText("A search: In messages", style = Kit.type.secondary.copy(color = Kit.colors.inkMuted))
         DevList(ThreadListSamples.foundState(), LIST_W)
+        BasicText("Group by project", style = Kit.type.secondary.copy(color = Kit.colors.inkMuted))
+        DevList(ThreadListSamples.byProjectState(), LIST_W)
       }
       Column(verticalArrangement = Arrangement.spacedBy(KitSpace.dp.s2)) {
         val more = ThreadListSamples.moreState()
@@ -315,6 +359,8 @@ private fun PagesPage(theme: String) {
 private const val LIST_W = 316
 private const val NARROW_W = 240
 private const val NARROWER_W = 200
+/** The narrowest panel that keeps a project's mark (frame 1, Call 11). */
+private const val CHIP_W = 220
 private const val PAGE_W = 2 * LIST_W + 3 * KitSpace.s4
 private const val MORE_W = LIST_W + NARROW_W + NARROWER_W + 4 * KitSpace.s4
 
@@ -330,9 +376,9 @@ private const val REMOVAL_H = 220
 private const val PAGES_W = 3 * LIST_W + 4 * KitSpace.s4
 
 /**
- * `thread-list-a`: board A's rows drawn by the kit from [ThreadListSamples] in j3 Light, j3 Dark and High Contrast
- * (`dev-list-a-<frame3|more>-<light|dark|hc>.png`), and frame 3 at the Appearance sizes 15 and 18
- * (`dev-list-a-frame3-<15|18>.png`, dark). No store, no thread, no agent. The theme is put back.
+ * `thread-list-a`: board A's rows drawn by the kit from [ThreadListSamples] in j3 Light and j3 Dark
+ * (`dev-list-a-<frame3|more|pages>-<light|dark>.png`), and frame 3 and the other rows at the Appearance sizes 15 and
+ * 18 (`dev-list-a-<frame3|more>-<light|dark>-<15|18>.png`). No store, no thread, no agent. The theme is put back.
  */
 internal suspend fun threadListA(@Suppress("UNUSED_PARAMETER") project: Project): String {
   val laf = LafManager.getInstance()
@@ -348,7 +394,8 @@ internal suspend fun threadListA(@Suppress("UNUSED_PARAMETER") project: Project)
     files += "$name ${image.width}x${image.height}"
   }
   try {
-    for ((theme, name) in listOf(j3.ui.J3_LIGHT to "light", j3.ui.J3_DARK to "dark", HIGH_CONTRAST_THEME to "hc")) {
+    // High Contrast is out for now (the user, 2026-12-16): j3 Light and j3 Dark only.
+    for ((theme, name) in listOf(j3.ui.J3_LIGHT to "light", j3.ui.J3_DARK to "dark")) {
       val found = withContext(Dispatchers.EDT) {
         laf.installedThemes.firstOrNull { it.id == theme }?.let { laf.setCurrentLookAndFeel(it, false); laf.updateUI(); true } ?: false
       }
@@ -361,8 +408,9 @@ internal suspend fun threadListA(@Suppress("UNUSED_PARAMETER") project: Project)
       write(withContext(Dispatchers.EDT) { StatesSheet.compose(PAGE_W) { Frame3Page(name) } }, "dev-list-a-frame3-$name.png")
       write(withContext(Dispatchers.EDT) { StatesSheet.compose(MORE_W) { MorePage(name) } }, "dev-list-a-more-$name.png")
       write(withContext(Dispatchers.EDT) { StatesSheet.compose(PAGES_W) { PagesPage(name) } }, "dev-list-a-pages-$name.png")
-      if (name == "dark") for (base in listOf(15, 18)) {
-        write(withContext(Dispatchers.EDT) { StatesSheet.compose(PAGE_W) { ProvideKit(base = base) { Frame3Page("$name $base") } } }, "dev-list-a-frame3-$base.png")
+      for (base in listOf(15, 18)) {
+        write(withContext(Dispatchers.EDT) { StatesSheet.compose(PAGE_W) { ProvideKit(base = base) { Frame3Page("$name $base") } } }, "dev-list-a-frame3-$name-$base.png")
+        write(withContext(Dispatchers.EDT) { StatesSheet.compose(MORE_W) { ProvideKit(base = base) { MorePage("$name $base") } } }, "dev-list-a-more-$name-$base.png")
       }
     }
   }

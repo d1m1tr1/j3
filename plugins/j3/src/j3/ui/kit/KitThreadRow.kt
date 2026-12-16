@@ -415,16 +415,22 @@ fun KitThreadRow(
             }
           }
         }
-        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s1), verticalAlignment = Alignment.CenterVertically) {
-          val title = if (look.titleStrong) Kit.type.bodyStrong else Kit.type.body
-          BasicText(row.title, Modifier.weight(1f, fill = false), style = title.copy(color = look.title), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-          if (row.pinMark) LineIcon(PIN_ICON, look.meta, size = ROW_GLYPH.toFloat())
+        val title = if (look.titleStrong) Kit.type.bodyStrong else Kit.type.body
+        val onLine1 = showButtons && place == HoverPlace.Line1
+        // The chip stands at the right of the title's place, and goes before the title's start does (Call 11).
+        val titleKept = with(density) { measurer.measure(TITLE_KEPT, title).size.width.toDp() }
+        TitleAndChip(
+          Modifier.weight(1f), titleKept, gap,
+          // A row of two lines has its chip on line 2, after the project (ThreadListA.png A4).
+          chip = if (one && !onLine1 && room >= CHIP_GOES && row.prTone != null) ({ RowChip(row, look) }) else null,
+        ) {
+          Row(horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s1), verticalAlignment = Alignment.CenterVertically) {
+            BasicText(row.title, Modifier.weight(1f, fill = false), style = title.copy(color = look.title), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+            if (row.pinMark) LineIcon(PIN_ICON, look.meta, size = ROW_GLYPH.toFloat())
+          }
         }
-        if (showButtons && place == HoverPlace.Line1) RowButtons(if (groupAll) null else inList, buttons!!)
-        else {
-          if (room >= CHIP_GOES) RowChip(row, look)
-          RowEnd(row, look, word?.word, word?.dot)
-        }
+        if (onLine1) RowButtons(if (groupAll) null else inList, buttons!!)
+        else RowEnd(row, look, word?.word, word?.dot)
       }
       if (!one && asked && second != null) {
         AnswerLines(
@@ -439,7 +445,7 @@ fun KitThreadRow(
         ) {
           Box(Modifier.weight(1f)) { if (second != null) Line2Words(second, look, row.selected, inList != null, onStarter) }
           if (showButtons && place == HoverPlace.Line2) RowButtons(if (groupAll) null else inList, buttons!!)
-          else RowProject(row, look, nameShown = room >= NAME_GOES, markShown = room >= MARK_GOES, linesShown = room >= CHIP_GOES)
+          else RowProject(row, look, nameShown = room >= NAME_GOES, markShown = room >= MARK_GOES, linesShown = room >= CHIP_GOES, chipShown = room >= CHIP_GOES)
         }
       }
     }
@@ -475,6 +481,34 @@ private fun actionsGroup(inList: RowShown, reachable: Boolean, requested: Boolea
   return group
 }
 
+/** How much of a title stays beside a chip: its start and the ellipsis. */
+private const val TITLE_KEPT = "Mmm…"
+
+/**
+ * The title's place on line 1: [title] from the left, and the [chip] at the right when the title keeps at least
+ * [titleKept] beside it, [gap] between them; else the title alone.
+ */
+@Composable
+private fun TitleAndChip(
+  modifier: Modifier, titleKept: androidx.compose.ui.unit.Dp, gap: androidx.compose.ui.unit.Dp, chip: (@Composable () -> Unit)?, title: @Composable () -> Unit,
+) {
+  androidx.compose.ui.layout.Layout(contents = listOf(title, chip ?: {}), modifier = modifier) { (titles, chips), constraints ->
+    val loose = constraints.copy(minWidth = 0)
+    val chipPlaced = chips.map { it.measure(loose.copy(maxWidth = androidx.compose.ui.unit.Constraints.Infinity)) }
+    val chipWidth = chipPlaced.maxOfOrNull { it.width } ?: 0
+    val space = gap.roundToPx()
+    val withChip = chipWidth > 0 && constraints.maxWidth - chipWidth - space >= titleKept.roundToPx()
+    val titleMax = if (withChip) constraints.maxWidth - chipWidth - space else constraints.maxWidth
+    val titlePlaced = titles.map { it.measure(loose.copy(maxWidth = titleMax.coerceAtLeast(0))) }
+    val height = maxOf(titlePlaced.maxOfOrNull { it.height } ?: 0, if (withChip) chipPlaced.maxOfOrNull { it.height } ?: 0 else 0)
+    val width = constraints.maxWidth
+    layout(width, height) {
+      for (t in titlePlaced) t.place(0, (height - t.height) / 2)
+      if (withChip) for (c in chipPlaced) c.place(width - c.width, (height - c.height) / 2)
+    }
+  }
+}
+
 /** The chip of the row's pull request: its number, and the glyph in the colour of its state. */
 @Composable
 private fun RowChip(row: ThreadRow, look: ThreadRowLook) {
@@ -496,9 +530,9 @@ private fun RowEnd(row: ThreadRow, look: ThreadRowLook, word: String?, dot: DotS
   }
 }
 
-/** The end of line 2: the project's mark and name, and the lines changed of an unread row. */
+/** The end of line 2: the project's mark and name, the lines changed of an unread row, and the chip of its pull request. */
 @Composable
-private fun RowProject(row: ThreadRow, look: ThreadRowLook, nameShown: Boolean, markShown: Boolean, linesShown: Boolean) {
+private fun RowProject(row: ThreadRow, look: ThreadRowLook, nameShown: Boolean, markShown: Boolean, linesShown: Boolean, chipShown: Boolean = false) {
   Row(horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s2), verticalAlignment = Alignment.CenterVertically) {
     if (markShown && row.projectLabel.isNotEmpty()) {
       Row(horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s1), verticalAlignment = Alignment.CenterVertically) {
@@ -518,6 +552,7 @@ private fun RowProject(row: ThreadRow, look: ThreadRowLook, nameShown: Boolean, 
         style = Kit.type.code.copy(lineHeight = Kit.type.secondary.lineHeight), maxLines = 1, softWrap = false,
       )
     }
+    if (chipShown) RowChip(row, look)
   }
 }
 
@@ -602,7 +637,7 @@ private fun AnswerLines(
       if (buttons != null) Row(
         (if (buttonsFocus != null) Modifier.focusRequester(buttonsFocus) else Modifier).focusGroup(), horizontalArrangement = Arrangement.spacedBy(ROW_ACTION_GAP.dp), verticalAlignment = Alignment.CenterVertically,
       ) { buttons() }
-      else RowProject(row, look, nameShown = room >= NAME_GOES, markShown = room >= MARK_GOES, linesShown = room >= CHIP_GOES)
+      else RowProject(row, look, nameShown = room >= NAME_GOES, markShown = room >= MARK_GOES, linesShown = room >= CHIP_GOES, chipShown = room >= CHIP_GOES)
     }.map { it.measure(any) }
     val endWidth = end.maxOfOrNull { it.width } ?: 0
     val gap = KitSpace.dp.s2.roundToPx()

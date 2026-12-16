@@ -281,4 +281,40 @@ class KitThreadRowUiTest {
     node.config[androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult].action!!.invoke(results)
     assertEquals(androidx.compose.ui.text.style.TextDecoration.Underline, results.single().layoutInput.style.textDecoration)
   }
+
+  @Test
+  fun `at a panel of 220 and base 18 a long pull request number gives way before the title's start`() = runComposeUiTest {
+    val row = ThreadRow("c1", "Cart totals with tax", "", ThreadStatus.IDLE, "2d", kind = RowKind.DONE, prTone = PrTone.Merged, prNumber = "#12873")
+    setContent {
+      CompositionLocalProvider(LocalKit provides kitValues(KitMode.Light, base = 18)) {
+        Column(Modifier.width((220 - 2 * KitSpace.s2).dp)) { KitThreadRow(row) }
+      }
+    }
+    val node = onAllNodesWithText("Cart totals with tax", useUnmergedTree = true).fetchSemanticsNodes().single()
+    val layouts = ArrayList<androidx.compose.ui.text.TextLayoutResult>()
+    node.config[androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult].action?.invoke(layouts)
+    val shown = layouts[0].getLineEnd(0, visibleEnd = true)
+    assertTrue(shown >= 3, "the title keeps its start: $shown characters")
+    assertEquals(1, onAllNodesWithText("2d", useUnmergedTree = true).fetchSemanticsNodes().size, "the time stays")
+  }
+
+  @Test
+  fun `a row of two lines has its pull request's chip on line 2 after the project, and a row of one line on line 1 (ThreadListA A4)`() = runComposeUiTest {
+    val two = ThreadRow("c2", "Add the RSS feed", "", ThreadStatus.DONE_UNREAD, "1h", kind = RowKind.DONE, unread = true, lastSaid = "Opened the pull request",
+      prTone = PrTone.Open, prNumber = "#52", projectLabel = "PaperSpace")
+    val one = ThreadRow("c1", "Old checkout flow", "", ThreadStatus.IDLE, "3d", kind = RowKind.DONE, prTone = PrTone.Closed, prNumber = "#38")
+    setContent {
+      CompositionLocalProvider(LocalKit provides kitValues(KitMode.Light)) {
+        Column(Modifier.width((316 - 2 * KitSpace.s2).dp)) {
+          KitThreadRow(two, Modifier.testTag("two"))
+          KitThreadRow(one, Modifier.testTag("one"))
+        }
+      }
+    }
+    fun chipIn(number: String, line: String, row: String) =
+      onAllNodesWithText(number, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() &&
+        androidx.compose.ui.test.hasAnyAncestor(hasTestTag(line)).let { onAllNodes(androidx.compose.ui.test.hasText(number) and it and hasAnyAncestor(hasTestTag(row)), useUnmergedTree = true).fetchSemanticsNodes().size == 1 }
+    assertTrue(chipIn("#52", THREAD_ROW_LINE2, "two"), "two lines: on line 2")
+    assertTrue(chipIn("#38", THREAD_ROW_LINE1, "one"), "one line: on line 1")
+  }
 }
