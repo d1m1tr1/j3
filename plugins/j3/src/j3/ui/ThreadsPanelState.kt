@@ -644,6 +644,8 @@ data class ThreadsPanelState(
   val filtered: Boolean = false,
   /** The link under Settled to the archived list: `Archived · 14`; null with nothing archived. */
   val archivedLink: String? = null,
+  /** False before the first build of the list: the panel then draws no page, not the page of a j3 without threads. */
+  val built: Boolean = true,
 ) {
   /**
    * The rows whose title or project contains [query], whatever the case; groups left without rows are dropped.

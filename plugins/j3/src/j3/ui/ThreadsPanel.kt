@@ -171,6 +171,9 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
         // The archived threads are not filtered: they stay in reach.
         state.archivedLink?.let { Box(Modifier.padding(horizontal = 4.dp)) { ArchivedLink(it, actions.openArchived) } }
       }
+      else if (!state.built) {
+        // The first build of the list is not there yet: no page for a moment, not the page of a j3 without threads.
+      }
       else if (state.groups.isEmpty()) {
         // Nothing to list: the two ways to begin, in the middle of the panel.
         // Everything is inside the width there is, with a margin at the sides: the window can be narrow.

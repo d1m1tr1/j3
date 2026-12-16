@@ -1105,7 +1105,8 @@ internal class ThreadsController(private val project: Project, private val scope
     if (isUnread(thread, inFront = visibleId() == threadId)) panel.markRead(threadId) else panel.markUnread(threadId)
   }
 
-  private val _state = MutableStateFlow(read())
+  // The service is made on the UI thread: the first list is built off it, in `init`.
+  private val _state = MutableStateFlow(ThreadsPanelState(emptyList(), built = false))
 
   // The store, the clock and the tab selection all ask for a refresh, on different threads. Reading and publishing is
   // one step, so an older reading is never published over a newer one.
@@ -1119,6 +1120,7 @@ internal class ThreadsController(private val project: Project, private val scope
   val state: StateFlow<ThreadsPanelState> = _state
 
   init {
+    refresh()
     // Once after the start, in one window: a project too large to be a good one is told so, once.
     if (!com.intellij.openapi.application.ApplicationManager.getApplication().isUnitTestMode) scope.launch(Dispatchers.IO) {
       delay(KEPT_READ_AFTER_MS)

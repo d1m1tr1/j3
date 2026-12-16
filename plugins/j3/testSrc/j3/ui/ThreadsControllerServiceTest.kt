@@ -58,4 +58,13 @@ class ThreadsControllerServiceTest {
     // A refresh is a build off the calling thread.
     assertTrue(Regex("""private fun refresh\(\)[^\n]*= builds\.later\(\)""").containsMatchIn(code), "refresh is builds.later()")
   }
+
+  @Test
+  fun `the controller builds no list while it is made, and builds the first one off the UI thread`() {
+    val code = stripCommentsAndStrings(j3PluginFolder()!!.resolve("src/j3/ui/ThreadsToolWindowFactory.kt").readText())
+    assertTrue("MutableStateFlow(read())" !in code, "the first state is built where the service is made")
+    assertTrue("MutableStateFlow(ThreadsPanelState(emptyList(), built = false))" in code)
+    val init = code.substring(code.indexOf("  init {", code.indexOf("private val builds")))
+    assertTrue(init.trimStart().removePrefix("init {").trimStart().startsWith("refresh()"), init.take(200))
+  }
 }
