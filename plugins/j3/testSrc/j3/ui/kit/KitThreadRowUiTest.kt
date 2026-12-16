@@ -268,4 +268,17 @@ class KitThreadRowUiTest {
     fun left(words: String) = onAllNodesWithText(words, useUnmergedTree = true).fetchSemanticsNodes().single().positionInRoot.x
     assertEquals(left("Review: Update button in Settings › Agents"), left("Found two things to fix"), 0.5f)
   }
+
+  @Test
+  fun `the starter link is underlined on every ground, as ThreadListA A5 draws it`() = runComposeUiTest {
+    setContent {
+      CompositionLocalProvider(LocalKit provides kitValues(KitMode.Light)) {
+        Column(Modifier.width((316 - 2 * KitSpace.s2).dp)) { KitThreadRow(rows[5]) }
+      }
+    }
+    val node = onNodeWithTag(STARTER_LINK, useUnmergedTree = true).fetchSemanticsNode()
+    val results = ArrayList<androidx.compose.ui.text.TextLayoutResult>()
+    node.config[androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult].action!!.invoke(results)
+    assertEquals(androidx.compose.ui.text.style.TextDecoration.Underline, results.single().layoutInput.style.textDecoration)
+  }
 }

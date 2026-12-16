@@ -427,7 +427,7 @@ private fun Line2Words(line: Line2, look: ThreadRowLook, selected: Boolean, inLi
         AnnotatedString(starter.title),
         // In a list the row's Open button reaches the starter by key: the link is no Tab stop there.
         Modifier.testTag(STARTER_LINK).focusProperties { canFocus = !inList }.clickable(role = Role.Button) { onStarter(id) },
-        style = secondary.copy(color = look.link, textDecoration = if (selected) TextDecoration.Underline else null), maxLines = 1, softWrap = false,
+        style = secondary.copy(color = look.link, textDecoration = TextDecoration.Underline), maxLines = 1, softWrap = false,
         overflow = TextOverflow.Ellipsis,
       )
     }

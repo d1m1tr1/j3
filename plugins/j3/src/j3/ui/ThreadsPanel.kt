@@ -490,7 +490,7 @@ private fun ArchivedLink(text: String, shown: RowShown?, open: () -> Unit, modif
 /**
  * The archived list (ThreadListA.png A2), in place of the thread list: Back, its title in `bodyStrong`, `All projects` /
  * `This project` as a dense [j3.ui.kit.Segmented], and a row for each archived thread, its title and `<project> ·
- * archived <ago>`, with `Restore` and `Delete…`; or the words of an empty list. Narrow ([archivedOnOneLine]), the
+ * archived <age>` (`3d`, not `3d ago`, as A2 says it), with `Restore` and `Delete…`; or the words of an empty list. Narrow ([archivedOnOneLine]), the
  * choice and the buttons go under the words.
  */
 @Composable
@@ -527,7 +527,7 @@ private fun ArchivedRowView(row: j3.threads.ArchivedRow, actions: ThreadsPanelAc
   @Composable
   fun Words(modifier: Modifier) = Column(modifier) {
     BasicText(row.title, style = Kit.type.body.copy(color = colors.ink), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-    BasicText("${row.project} · archived ${row.ago}", style = Kit.type.secondary.copy(color = colors.inkMuted), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+    BasicText("${row.project} · archived ${row.ago.removeSuffix(" ago")}", style = Kit.type.secondary.copy(color = colors.inkMuted), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
   }
   @Composable
   fun Buttons() {

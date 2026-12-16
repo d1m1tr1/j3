@@ -517,4 +517,20 @@ class ThreadsPanelUiTest {
     waitForIdle()
     button("Pin").assert(androidx.compose.ui.test.SemanticsMatcher.expectValue(SemanticsProperties.Focused, true))
   }
+
+  @Test
+  fun `the empty page has its two buttons side by side at 316, as A8 draws them`() = runComposeUiTest {
+    page(state = ThreadsPanelState(emptyList(), archivedLink = "Archived · 2"))
+    val add = onNodeWithContentDescription("Add project").fetchSemanticsNode().boundsInRoot
+    val without = onNodeWithContentDescription("Start without a project").fetchSemanticsNode().boundsInRoot
+    assertEquals(add.top, without.top, 0.5f, "$add $without")
+    assertTrue(without.left > add.right)
+  }
+
+  @Test
+  fun `an archived row says archived and its age, as A2 does`() = runComposeUiTest {
+    archive()
+    assertTrue(has("shop · archived 3d"))
+    assertEquals(false, has("3d ago"))
+  }
 }

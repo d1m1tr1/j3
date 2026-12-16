@@ -298,7 +298,7 @@ private fun PagesPage(theme: String) {
           clone = j3.projects.CloneNotice("shop", "the address asks for a sign-in that git does not have."),
         )
         DevPanel(
-          ThreadsPanelState(emptyList(), filtered = true), NARROW_W, LINE_H,
+          ThreadsPanelState(emptyList(), filtered = true), NARROW_W, REMOVAL_H,
           bar = j3.ui.SettleBar(
             j3.ui.REMOVAL_BAR, "PaperSpace is out of j3 and out of every workspace. Its 4 threads are out of sight, not deleted. The folder, its files, worktrees and branches stay.",
             canUndo = false, act = j3.ui.BarAct.UndoRemoval(j3.projects.RemovedPlaces("/work/PaperSpace", 1, emptyMap()), "PaperSpace"),
@@ -323,8 +323,9 @@ private const val ARCHIVE_NARROW_H = 330
 private const val ANSWER_H = 300
 private const val EMPTY_H = 300
 private const val LINE_H = 160
-private const val BAR_H = 420
-private const val PAGES_W = 2 * LIST_W + NARROW_W + 4 * KitSpace.s4
+private const val BAR_H = 480
+private const val REMOVAL_H = 220
+private const val PAGES_W = 3 * LIST_W + 4 * KitSpace.s4
 
 /**
  * `thread-list-a`: board A's rows drawn by the kit from [ThreadListSamples] in j3 Light, j3 Dark and High Contrast
