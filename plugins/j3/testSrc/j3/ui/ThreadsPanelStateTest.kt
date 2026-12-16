@@ -1931,6 +1931,21 @@ class ThreadsPanelStateTest {
     val code = line2(rowOf(working(), doing = mapOf("W" to ThreadNow.Running("x".repeat(5_000), null))))!!.code!!
     assertTrue(code.endsWith("…"), code.takeLast(5))
     assertTrue(code.length <= 4_001, code.length.toString())
+    for (command in listOf(" " + "x".repeat(5_000), "x".repeat(4_000) + "   y")) {
+      val cut = line2OfNow(ThreadNow.Running(command, null), now)!!.code!!
+      assertTrue(cut.endsWith("…") && !cut.endsWith("……"), command.takeLast(5))
+    }
+    // Spaces at the end are no more of the command.
+    assertEquals("x".repeat(4_000), line2OfNow(ThreadNow.Running("x".repeat(4_000) + "    ", null), now)!!.code)
+  }
+
+  @Test
+  fun `Locate takes the filters off only when the built list has no row of the thread`() {
+    val state = threadsPanelState(listOf(doneThread(read = true)), nowMs = now)
+    assertFalse(locateTakesFiltersOff(state, "D"))
+    assertTrue(locateTakesFiltersOff(state, "X"))
+    // Before the first build the list has no rows at all: that says nothing about the filters.
+    assertFalse(locateTakesFiltersOff(ThreadsPanelState(emptyList(), built = false), "X"))
   }
 
   // --- the needs-you reads (#47, Task 4) -------------------------------------------------------------------------------

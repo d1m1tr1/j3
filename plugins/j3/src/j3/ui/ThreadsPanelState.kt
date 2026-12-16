@@ -379,8 +379,11 @@ fun stateWord(row: ThreadRow): StateWord? {
 fun line2OfNow(now: ThreadNow?, nowMs: Long): Line2? = when (now) {
   null, is ThreadNow.ForUser -> null
   is ThreadNow.Running -> {
-    // One character more than is shown: a command that is longer ends with `…`.
-    val command = j3.ui.chat.plain(j3.ui.chat.visible(now.command.take(TEXT_LOOKED_AT + 1).trim()), TEXT_LOOKED_AT, oneLine = true)
+    val text = now.command.trimStart()
+    // A command that goes on after what is shown ends with `…`; spaces at its end are no more of it.
+    val more = text.length > TEXT_LOOKED_AT && text.substring(TEXT_LOOKED_AT).isNotBlank()
+    val shown = j3.ui.chat.plain(j3.ui.chat.visible(text.take(TEXT_LOOKED_AT).trimEnd()), TEXT_LOOKED_AT, oneLine = true)
+    val command = if (more && !shown.endsWith("…")) "$shown…" else shown
     if (command.isEmpty()) Line2("Running a command") else Line2("Running ", code = command)
   }
   is ThreadNow.ForCheck -> Line2("Waiting for ${now.agent} check")
@@ -680,6 +683,12 @@ data class ThreadsPanelState(
     group.rows.any { row -> row.live && row.time.isNotEmpty() || row.children.any { it.status != ThreadStatus.FAILED && it.time.isNotEmpty() } }
   }
 }
+
+/**
+ * Whether Locate takes the filters off to show the row of [threadId]: only when the built list [state] has no row of
+ * it. Before the first build the list has no rows, and that says nothing about the filters.
+ */
+fun locateTakesFiltersOff(state: ThreadsPanelState, threadId: String): Boolean = state.built && threadId !in state.threadIds
 
 /** The id of the section of threads that the search found by a message only. */
 const val MESSAGES_ID = "j3:messages"

@@ -344,7 +344,7 @@ internal class ThreadsController(private val project: Project, private val scope
    */
   fun locateOpen() {
     val id = visibleId() ?: return
-    if (id !in _state.value.threadIds) {
+    if (locateTakesFiltersOff(_state.value, id)) {
       // Whatever hides the row is taken off: the project, the labels and `Unread only`.
       marks.value = MarksFilter()
       showProject(null)
