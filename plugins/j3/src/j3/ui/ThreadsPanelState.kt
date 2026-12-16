@@ -93,22 +93,30 @@ private const val QUESTION_SHOWN = 48
 
 /**
  * What the thread [thread], which waits, waits for, from its transcript [items]: a plan to review, a question with
- * its first words, or an approval with the short name of the command or the tool. Null for a thread with nothing open.
+ * its first words, or an approval with the short name of the command or the tool. The request as Details shows it at
+ * [nowMs] is its answer when Details offers one. Null for a thread that does not wait. [items] is null when the
+ * transcript could not be read: the thread keeps its mark, and the row says that it cannot tell what is asked.
  */
-fun waitingOf(thread: J3Thread, items: List<TranscriptItem>): Waiting? {
+fun waitingOf(thread: J3Thread, items: List<TranscriptItem>?, nowMs: Long): Waiting? {
   if (thread.state != ThreadState.WAITING) return null
+  // The time of a request is the start of its tool call; without one, the start of the turn.
+  val turn = thread.turnStartedAt
+  if (items == null) return Waiting(if (thread.question) ThreadStatus.QUESTION.label else ThreadStatus.APPROVAL.label, null, since = turn, unreadable = true)
+  val answer = j3.ui.details.needsYou(thread, items, nowMs)?.takeIf { it.allowId != null }
   if (thread.question) {
     val open = items.lastOrNull { (it is TranscriptItem.Question && !it.resolved) || (it is TranscriptItem.Permission && !it.resolved && it.toolCallKey.isEmpty()) }
     val text = when (open) {
       is TranscriptItem.Question -> open.message
       is TranscriptItem.Permission -> open.title
-      else -> return Waiting(ThreadStatus.QUESTION.label, null)
+      else -> return Waiting(ThreadStatus.QUESTION.label, null, since = turn)
     }
-    return Waiting(ThreadStatus.QUESTION.label, firstWords(text, QUESTION_SHOWN).ifEmpty { null })
+    return Waiting(ThreadStatus.QUESTION.label, firstWords(text, QUESTION_SHOWN).ifEmpty { null }, since = turn)
   }
-  val open = items.lastOrNull { it is TranscriptItem.Permission && !it.resolved } as? TranscriptItem.Permission ?: return Waiting(ThreadStatus.APPROVAL.label, null)
+  val open = items.lastOrNull { it is TranscriptItem.Permission && !it.resolved } as? TranscriptItem.Permission
+             ?: return Waiting(ThreadStatus.APPROVAL.label, null, since = turn)
   val tool = items.firstOrNull { it.key == open.toolCallKey } as? TranscriptItem.ToolCall
-  if (isPlanReview(open.kind) || isPlanReview(tool?.kind)) return Waiting("Plan", "plan ready for review")
+  val since = tool?.startedAt ?: turn
+  if (isPlanReview(open.kind) || isPlanReview(tool?.kind)) return Waiting("Plan", "plan ready for review", since = since)
   // The tool call says what is asked only when the request is about that call.
   // A character that is not drawn is shown by its number, as the card shows it.
   val title = j3.ui.chat.visible(lineLookedAt(tool?.takeIf { !open.kindMismatch }?.title.orEmpty()))
@@ -120,7 +128,19 @@ fun waitingOf(thread: J3Thread, items: List<TranscriptItem>): Waiting? {
     "read" -> firstWords(title, QUESTION_SHOWN).ifEmpty { "read a file" }
     else -> firstWords(title.ifEmpty { j3.ui.chat.visible(lineLookedAt(open.title)) }, QUESTION_SHOWN).ifEmpty { null }
   }
-  return Waiting(ThreadStatus.APPROVAL.label, what)
+  return Waiting(ThreadStatus.APPROVAL.label, what, since = since, answer = answer, kind = open.kind ?: tool?.kind)
+}
+
+/**
+ * The place of [row] in Needs you by its kind: Approval 0, Plan 1, Question 2, Failed 3, Limited 4. Inside a kind the
+ * longest wait comes first.
+ */
+fun needsYouRank(row: ThreadRow): Int = when (row.status) {
+  ThreadStatus.APPROVAL -> if (row.wait?.chip == "Plan") 1 else 0
+  ThreadStatus.QUESTION -> 2
+  ThreadStatus.FAILED -> 3
+  ThreadStatus.LIMITED -> 4
+  ThreadStatus.WORKING, ThreadStatus.DONE_UNREAD, ThreadStatus.IDLE, ThreadStatus.SETTLED -> 5
 }
 
 /**
@@ -1174,8 +1194,8 @@ fun threadsPanelState(
       unread = isUnread(thread, inFront = thread.id == selectedId),
       time = when {
         thread.state == ThreadState.WORKING -> thread.turnStartedAt?.let { shortElapsed((nowMs - it) / 1000) } ?: ""
-        // How long the turn that waits has run.
-        thread.state == ThreadState.WAITING -> thread.turnStartedAt?.let { shortElapsed((nowMs - it) / 1000) } ?: ""
+        // How long the request has waited: from its tool call, else from the start of the turn.
+        thread.state == ThreadState.WAITING -> (waits?.since ?: thread.turnStartedAt)?.let { shortElapsed((nowMs - it) / 1000) } ?: ""
         // The thread does not know when its background work started: no time is said.
         worksBehind(thread, status) -> ""
         // Line 2 says when the limit resets.
@@ -1197,7 +1217,11 @@ fun threadsPanelState(
   val idle = threads.filter { it.state == ThreadState.IDLE && it.id !in needingIds && it.id !in draftIds && it.id !in behindIds }
   val pinned = idle.filter { it.pinned }
   if (pinned.isNotEmpty()) groups += ThreadGroup(PINNED, pinned.map { row(it, RowKind.DONE, inPinned = true) }, PINNED_ID)
-  if (needing.isNotEmpty()) groups += ThreadGroup("Needs you", needing.map { row(it, RowKind.NEEDS_YOU) }, NEEDS_YOU_ID)
+  // By kind, then the longest wait first; a wait whose start is not known comes last in its kind.
+  fun waitedFrom(thread: J3Thread): Long? = if (thread.state == ThreadState.WAITING) waiting[thread.id]?.since else thread.finishedAt
+  val needingRows = needing.map { it to row(it, RowKind.NEEDS_YOU) }
+    .sortedWith(compareBy({ needsYouRank(it.second) }, { waitedFrom(it.first) ?: Long.MAX_VALUE })).map { it.second }
+  if (needing.isNotEmpty()) groups += ThreadGroup("Needs you", needingRows, NEEDS_YOU_ID)
   val working = threads.filter { it.state == ThreadState.WORKING || it.id in behindIds }
   if (working.isNotEmpty()) groups += ThreadGroup("Working", working.map { row(it, RowKind.WORKING) }, WORKING_ID)
   val done = idle.filter { !it.pinned }
@@ -1221,7 +1245,7 @@ fun threadsPanelState(
     needing.size.takeIf { it > 0 }?.let { if (it == 1) "1 needs you" else "$it need you" },
   ).joinToString(" · ")
   val said = doing.mapNotNull { (id, now) -> waitingLine(now, nowMs, short = true)?.text?.let { id to it } }.toMap()
-  return ThreadsPanelState(groups, summary, needing.firstOrNull()?.id, needing.size, working.size, said, archivedLink = j3.threads.archivedLink(archived))
+  return ThreadsPanelState(groups, summary, needingRows.firstOrNull()?.threadId, needing.size, working.size, said, archivedLink = j3.threads.archivedLink(archived))
 }
 
 /**

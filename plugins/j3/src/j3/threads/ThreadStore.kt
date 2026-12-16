@@ -283,7 +283,13 @@ open class ThreadStore(
    * The transcript for one look at it. Unlike [transcript] it does not keep in memory a transcript that was not
    * there already: a reader that goes through every thread must not leave them all in memory.
    */
-  fun peekTranscript(id: String): List<TranscriptItem> {
+  fun peekTranscript(id: String): List<TranscriptItem> = peekTranscriptOrNull(id) ?: emptyList()
+
+  /**
+   * [peekTranscript], or null when the transcript file of a thread of the store could not be read: then the reader
+   * does not know what is in it. A thread with no file yet, and a thread that is not in the store, have nothing.
+   */
+  fun peekTranscriptOrNull(id: String): List<TranscriptItem>? {
     shown[id]?.let { return it }
     synchronized(lock) { transcripts[id]?.let { return it.values.toList() } }
     // Read outside the lock: a reader that goes through every thread must not hold up the threads that work.
@@ -292,11 +298,11 @@ open class ThreadStore(
     }
     catch (_: java.io.IOException) {
       // Deleted at this moment, or not readable.
-      LinkedHashMap()
+      null
     }
     return synchronized(lock) {
       // Loaded in the meantime: what the store shows is what counts, with what is not on disk yet.
-      transcripts[id]?.values?.toList() ?: if (id in threads) read.values.toList() else emptyList()
+      transcripts[id]?.values?.toList() ?: if (id in threads) read?.values?.toList() else emptyList()
     }
   }
 

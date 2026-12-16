@@ -1743,4 +1743,21 @@ class ThreadStoreTest {
     // A thread that is not there is looked at as null.
     assertEquals(null to "gone", store.createIf("t-none", { now -> if (now == null) "gone" else null }, "/p", "replay", null, "D"))
   }
+
+  @Test
+  fun `peekTranscriptOrNull is null for a file that cannot be read and peekTranscript still gives an empty list`() = withTempHome { home ->
+    val id = ThreadStore().create("/repo", "replay", null, "T").id
+    val file = home.resolve("threads").resolve(id).resolve("transcript.jsonl")
+    Files.deleteIfExists(file)
+    // A folder in the place of the file: it is there, and it cannot be read as a file.
+    Files.createDirectories(file)
+    val store = ThreadStore()
+    assertNull(store.peekTranscriptOrNull(id))
+    assertEquals(emptyList<TranscriptItem>(), store.peekTranscript(id))
+    // A thread that has no transcript yet has nothing in it: that is not a failed read.
+    val fresh = store.create("/repo", "replay", null, "New").id
+    assertEquals(emptyList<TranscriptItem>(), store.peekTranscriptOrNull(fresh))
+    // A thread that is not there has nothing either.
+    assertEquals(emptyList<TranscriptItem>(), store.peekTranscriptOrNull("gone"))
+  }
 }

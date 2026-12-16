@@ -152,8 +152,12 @@ internal class ThreadsController(private val project: Project, private val scope
    */
   private val waiting = MutableStateFlow<Map<String, Waiting>>(emptyMap())
 
-  private fun readWaiting(): Map<String, Waiting> = sessions.store.list().filter { it.state == ThreadState.WAITING }
-    .mapNotNull { thread -> waitingOf(thread, sessions.store.peekTranscript(thread.id))?.let { thread.id to it } }.toMap()
+  private fun readWaiting(): Map<String, Waiting> {
+    val nowMs = System.currentTimeMillis()
+    // A transcript that cannot be read gives a row that says so, not a row with nothing asked.
+    return sessions.store.list().filter { it.state == ThreadState.WAITING }
+      .mapNotNull { thread -> waitingOf(thread, sessions.store.peekTranscriptOrNull(thread.id), nowMs)?.let { thread.id to it } }.toMap()
+  }
 
   /**
    * What each thread that works or waits does at this moment, read from the transcripts with [waiting]: a command
@@ -162,7 +166,7 @@ internal class ThreadsController(private val project: Project, private val scope
   private val doing = MutableStateFlow<Map<String, ThreadNow>>(emptyMap())
 
   private fun readDoing(): Map<String, ThreadNow> = sessions.store.list().filter { it.state == ThreadState.WAITING || it.state == ThreadState.WORKING }
-    .mapNotNull { thread -> threadNow(thread, j3.threads.visibleItems(sessions.store.peekTranscript(thread.id)))?.let { thread.id to it } }.toMap()
+    .mapNotNull { thread -> sessions.store.peekTranscriptOrNull(thread.id)?.let { items -> threadNow(thread, j3.threads.visibleItems(items)) }?.let { thread.id to it } }.toMap()
 
   /** [doing] with what each working thread waits for of the things only one thread may hold: asked now, it is in no transcript. */
   private fun doingNow(threads: List<J3Thread>): Map<String, ThreadNow> {

@@ -586,38 +586,40 @@ class ThreadsPanelStateTest {
   private val allow = listOf(j3.agents.PermissionChoice("allow", "Allow", true))
   private fun tool(key: String, title: String, kind: String) = j3.threads.TranscriptItem.ToolCall(key, title, kind, j3.agents.ToolStatus.PENDING)
   private fun ask(key: String, toolKey: String, title: String, kind: String?) = j3.threads.TranscriptItem.Permission(key, toolKey, title, allow, kind = kind)
+  /** What [waitingOf] gives, by its mark and its words only. */
+  private fun waitingSaid(thread: J3Thread, items: List<j3.threads.TranscriptItem>) = waitingOf(thread, items, now)?.let { Waiting(it.chip, it.what) }
 
   @Test
   fun `an approval names the command by its first two words, without the folder and the dot-slash`() {
     val waits = thread("A", "/x/alpha", ThreadState.WAITING)
     val items = listOf(tool("t1", "./gradlew test --tests ComposerPasteTest", "execute"), ask("p1", "t1", "Run the new test?", "execute"))
-    assertEquals(Waiting("Approval", "gradlew test"), waitingOf(waits, items))
+    assertEquals(Waiting("Approval", "gradlew test"), waitingSaid(waits, items))
     assertEquals(listOf("gradlew test", "git status", "ls", "npm run", "", "bazel.cmd test"),
                  listOf("./gradlew test --tests X", "/usr/bin/git status --short", "ls", "  npm   run build\nrm -rf /", "  ", "./bazel.cmd test //x").map(::commandWords))
     // A command the request does not match is not named by the tool call's words.
-    assertEquals(Waiting("Approval", "run a command"), waitingOf(waits, listOf(tool("t1", "ls", "read"), ask("p1", "t1", "Run?", "execute").copy(kindMismatch = true))))
+    assertEquals(Waiting("Approval", "run a command"), waitingSaid(waits, listOf(tool("t1", "ls", "read"), ask("p1", "t1", "Run?", "execute").copy(kindMismatch = true))))
     // An older request that was answered is not what the thread waits for.
     val two = listOf(tool("t1", "./gradlew test", "execute"), ask("p1", "t1", "Run?", "execute").copy(resolved = true), tool("t2", "Edit Composer.kt", "edit"), ask("p2", "t2", "Edit a file?", "edit"))
-    assertEquals(Waiting("Approval", "Edit Composer.kt"), waitingOf(waits, two))
+    assertEquals(Waiting("Approval", "Edit Composer.kt"), waitingSaid(waits, two))
     // Nothing open in the transcript yet: the mark alone.
-    assertEquals(Waiting("Approval", null), waitingOf(waits, emptyList()))
+    assertEquals(Waiting("Approval", null), waitingSaid(waits, emptyList()))
     // A character that is not drawn is shown by its number, as the card shows it.
-    assertEquals(Waiting("Approval", "r⟨U+00AD⟩m -rf"), waitingOf(waits, listOf(tool("t1", "r\u00ADm -rf /", "execute"), ask("p1", "t1", "Run?", "execute"))))
-    assertEquals(Waiting("Approval", "Edit a⟨U+200B⟩.kt"), waitingOf(waits, listOf(tool("t1", "Edit a\u200B.kt", "edit"), ask("p1", "t1", "Edit?", "edit"))))
-    assertEquals(null, waitingOf(thread("A", "/x/alpha", ThreadState.WORKING), items))
+    assertEquals(Waiting("Approval", "r⟨U+00AD⟩m -rf"), waitingSaid(waits, listOf(tool("t1", "r\u00ADm -rf /", "execute"), ask("p1", "t1", "Run?", "execute"))))
+    assertEquals(Waiting("Approval", "Edit a⟨U+200B⟩.kt"), waitingSaid(waits, listOf(tool("t1", "Edit a\u200B.kt", "edit"), ask("p1", "t1", "Edit?", "edit"))))
+    assertEquals(null, waitingSaid(thread("A", "/x/alpha", ThreadState.WORKING), items))
   }
 
   @Test
   fun `a question is said by its first words, without the marks of Markdown, and a plan to review as a plan`() {
     val asks = thread("A", "/x/alpha", ThreadState.WAITING).copy(question = true)
     val question = j3.threads.TranscriptItem.Question("q1", "## Which **port** should the `server` use?\nThe default is 8080.", emptyList())
-    assertEquals(Waiting("Question", "Which port should the server use?"), waitingOf(asks, listOf(question)))
-    assertEquals(Waiting("Question", null), waitingOf(asks, listOf(question.copy(resolved = true))))
+    assertEquals(Waiting("Question", "Which port should the server use?"), waitingSaid(asks, listOf(question)))
+    assertEquals(Waiting("Question", null), waitingSaid(asks, listOf(question.copy(resolved = true))))
     // j3's own question about the setup scripts is a question too.
     val setup = j3.threads.TranscriptItem.Permission("setup-t1", "", "Run this repository's setup scripts in the new worktree?", allow)
-    assertEquals(Waiting("Question", "Run this repository's setup scripts in the new…"), waitingOf(asks, listOf(setup)))
+    assertEquals(Waiting("Question", "Run this repository's setup scripts in the new…"), waitingSaid(asks, listOf(setup)))
     val plan = listOf(tool("t1", "Ready to code?", "switch_mode"), ask("p1", "t1", "Ready to code?\n1. The plan", "switch_mode"))
-    assertEquals(Waiting("Plan", "plan ready for review"), waitingOf(thread("A", "/x/alpha", ThreadState.WAITING), plan))
+    assertEquals(Waiting("Plan", "plan ready for review"), waitingSaid(thread("A", "/x/alpha", ThreadState.WAITING), plan))
   }
 
   @Test
@@ -1925,5 +1927,91 @@ class ThreadsPanelStateTest {
     val code = line2(rowOf(working(), doing = mapOf("W" to ThreadNow.Running("x".repeat(5_000), null))))!!.code!!
     assertTrue(code.endsWith("…"), code.takeLast(5))
     assertTrue(code.length <= 4_001, code.length.toString())
+  }
+
+  // --- the needs-you reads (#47, Task 4) -------------------------------------------------------------------------------
+
+  private val onceChoices = listOf(j3.agents.PermissionChoice("allow-once", "Allow", true), j3.agents.PermissionChoice("reject-once", "Deny", false))
+  private fun waits(id: String = "A", question: Boolean = false) = thread(id, "/x/alpha", ThreadState.WAITING).copy(turnStartedAt = now - 600_000, question = question)
+  private fun request(title: String, kind: String, paths: List<String> = emptyList(), startedAt: Long? = now - 120_000, revision: Int = 3, key: String = "1") = listOf(
+    tool("t$key", title, kind).copy(paths = paths, startedAt = startedAt),
+    ask("p$key", "t$key", "", kind).copy(choices = onceChoices, revision = revision),
+  )
+
+  @Test
+  fun `one approval shown whole gives an answer with allow, deny and its revision`() {
+    val wait = waitingOf(waits(), request("npm install @pay/sdk", "execute"), now)!!
+    assertEquals("Approval", wait.chip)
+    assertEquals(Triple("allow-once", "reject-once", 3), wait.answer!!.let { Triple(it.allowId, it.denyId, it.revision) })
+    assertEquals("npm install @pay/sdk", wait.answer!!.code)
+    assertEquals("execute", wait.kind)
+    assertFalse(wait.unreadable)
+    val row = rowOf(waits(), waiting = mapOf("A" to wait))
+    assertEquals(Line2("Wants to run ", code = "npm install @pay/sdk", tone = RowTone.Warning), line2(row))
+    assertEquals(wait.answer, row.answer)
+  }
+
+  @Test
+  fun `a file request shown whole gives an answer with its words and path`() {
+    val wait = waitingOf(waits(), request("Edit feed.go", "edit", paths = listOf("/x/alpha/internal/feed.go")), now)!!
+    assertEquals(listOf("Edit feed.go", "internal/feed.go", "allow-once"), wait.answer!!.let { listOf(it.lead, it.code, it.allowId) })
+    assertEquals(Line2("Edit feed.go ", code = "internal/feed.go", tone = RowTone.Warning), line2(rowOf(waits(), waiting = mapOf("A" to wait))))
+  }
+
+  @Test
+  fun `two requests, a mismatch, a move, a plan and a question give no answer`() {
+    val two = request("ls", "execute", key = "1") + request("pwd", "execute", key = "2")
+    val mismatch = request("ls", "execute").let { listOf(it[0], (it[1] as j3.threads.TranscriptItem.Permission).copy(kindMismatch = true)) }
+    val move = request("Move feed.go", "move", paths = listOf("/x/alpha/feed.go"))
+    val plan = request("Ready to code?", "switch_mode")
+    for ((name, items) in listOf("two" to two, "mismatch" to mismatch, "move" to move, "plan" to plan)) {
+      val wait = waitingOf(waits(), items, now)!!
+      assertNull(wait.answer, name)
+      assertFalse(wait.unreadable, name)
+    }
+    val question = waitingOf(waits(question = true), listOf(j3.threads.TranscriptItem.Question("q1", "Which port?", emptyList())), now)!!
+    assertNull(question.answer)
+    assertEquals("Question", question.chip)
+    // A move says its short words, and no path to answer.
+    assertEquals(Line2("Move feed.go", tone = RowTone.Warning), line2(rowOf(waits(), waiting = mapOf("A" to waitingOf(waits(), move, now)!!))))
+  }
+
+  @Test
+  fun `an unreadable transcript keeps Approval, says it cannot be read and gives no answer`() {
+    val wait = waitingOf(waits(), null, now)!!
+    assertEquals(Waiting("Approval", null, since = now - 600_000, unreadable = true), wait)
+    val row = rowOf(waits(), waiting = mapOf("A" to wait))
+    assertEquals(StateWord("Approval", RowTone.Warning, j3.ui.kit.DotState.Waiting), stateWord(row))
+    assertEquals(Line2("Open the thread to see the request", tone = RowTone.Warning), line2(row))
+    assertTrue(row.unreadable)
+    assertNull(row.answer)
+    assertEquals("Question", waitingOf(waits(question = true), null, now)!!.chip)
+    assertNull(waitingOf(thread("B", "/x/alpha", ThreadState.WORKING), null, now))
+  }
+
+  @Test
+  fun `the wait of a request is from its tool call's start`() {
+    val asked = waitingOf(waits(), request("ls", "execute", startedAt = now - 120_000), now)!!
+    assertEquals(now - 120_000, asked.since)
+    assertEquals("2m", rowOf(waits(), waiting = mapOf("A" to asked)).time)
+    // A call that does not say when it began: the turn's start.
+    val unknown = waitingOf(waits(), request("ls", "execute", startedAt = null), now)!!
+    assertEquals(now - 600_000, unknown.since)
+    assertEquals("10m", rowOf(waits(), waiting = mapOf("A" to unknown)).time)
+  }
+
+  @Test
+  fun `Needs you is ordered by kind, the longest wait first`() {
+    fun w(chip: String, ago: Long) = Waiting(chip, null, since = now - ago)
+    val threads = listOf(
+      limited().copy(id = "L"), failed("F1").copy(finishedAt = now - 60_000), failed("F2").copy(finishedAt = now - 600_000),
+      waits("Q", question = true), waits("P"), waits("A1"), waits("A2"), waits("A3"),
+    )
+    val waiting = mapOf("Q" to w("Question", 60_000), "P" to w("Plan", 30_000), "A1" to w("Approval", 60_000), "A2" to w("Approval", 300_000), "A3" to Waiting("Approval", null))
+    val state = threadsPanelState(threads, nowMs = now, waiting = waiting)
+    val rows = state.groups.single { it.id == NEEDS_YOU_ID }.rows
+    assertEquals(listOf("A2", "A1", "A3", "P", "Q", "F2", "F1", "L"), rows.map { it.threadId })
+    assertEquals(listOf(0, 0, 0, 1, 2, 3, 3, 4), rows.map(::needsYouRank))
+    assertEquals("A2", state.needsYouId)
   }
 }
