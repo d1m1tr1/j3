@@ -21,4 +21,15 @@ class ThreadListOnKitTest {
     val found = listOf("Scratch.", "Files.", "toRealPath", "java.io.File", "peekTranscript").filter { it in code }
     assertEquals(emptyList<String>(), found)
   }
+
+  @Test
+  fun `the list's five files hold no raw size or colour and no name of the old palette`() {
+    val names = listOf("J3Palette", "ThemeKeys", "shadeColor", "themeColor", "statusColor", "JewelTheme.globalColors", "Shade(")
+    for (file in listOf("ThreadsPanel.kt", "ThreadsPanelState.kt", "RowMenu.kt", "ThreadMarks.kt", "ThreadsToolWindowFactory.kt")) {
+      val code = source(file)
+      assertEquals(emptyList<String>(), names.filter { it in code }, file)
+      assertEquals(emptyList<String>(), Regex("""(?<![\w.])Color\(""").findAll(code).map { it.value }.toList(), "$file: Color(…)")
+      assertEquals(emptyMap<String, Int>(), j3.ui.kit.literalsIn(code), file)
+    }
+  }
 }

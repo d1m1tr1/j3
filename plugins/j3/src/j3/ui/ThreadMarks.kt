@@ -57,7 +57,7 @@ fun <T> filterByMarks(threads: List<T>, filter: MarksFilter, marks: (T) -> Threa
 }
 
 /** The colour of the label [name] for drawing, in the dark theme or the light one; null for no label. */
-fun labelColour(name: String?, dark: Boolean): androidx.compose.ui.graphics.Color? = labelArgb(name, dark)?.let { androidx.compose.ui.graphics.Color(it) }
+fun labelColour(name: String?, dark: Boolean): androidx.compose.ui.graphics.Color? = labelArgb(name, dark)?.let { j3.ui.kit.kitColor(it.toInt()) }
 
 /** A row of swatches (board `RowMenu`): circles of [SWATCH] in a row, [SWATCH_GAP] apart, from [SWATCH_PAD] on. */
 const val SWATCH: Int = 16

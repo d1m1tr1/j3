@@ -950,35 +950,6 @@ fun linesText(lines: Pair<Int, Int>): Pair<String, String> = "+${lines.first}" t
 enum class StateTone { DIM, AMBER, RED, GREEN, LINES }
 
 
-/**
- * The shade of the state word of a subagent in [status], or null for the dim text of the theme. The shades are the
- * ones of the state words of a row, so they read at 4.5 to 1 on the plain, the hover and the selection ground.
- */
-fun subagentWordShade(status: ThreadStatus): Shade? = when (status) {
-  ThreadStatus.WORKING -> J3Palette.stateGreen
-  ThreadStatus.APPROVAL, ThreadStatus.QUESTION -> J3Palette.stateAmber
-  ThreadStatus.FAILED, ThreadStatus.LIMITED -> J3Palette.stateRed
-  ThreadStatus.DONE_UNREAD -> J3Palette.blue
-  ThreadStatus.IDLE, ThreadStatus.SETTLED -> null
-}
-
-
-/** How the chip of a pull request is drawn: the shade of its [ink], and the shade of its [ground], null for none. */
-data class PullChipLook(val ink: Shade, val ground: Shade?)
-
-/**
- * The look of the chip of a pull request of [tone]: purple when merged, green when open, red when closed, and dim
- * words with no ground for a draft. The words of the chip with no ground are on the row, so [selected] gives them the
- * shade that reads on the selection ground.
- */
-fun pullChipLook(tone: j3.pulls.PullTone?, selected: Boolean): PullChipLook = when (tone) {
-  j3.pulls.PullTone.MERGED -> PullChipLook(J3Palette.pullMerged, J3Palette.pullMergedGround)
-  j3.pulls.PullTone.OPEN -> PullChipLook(J3Palette.stateGreen, J3Palette.pullOpenGround)
-  j3.pulls.PullTone.CLOSED -> PullChipLook(J3Palette.stateRed, J3Palette.redGround)
-  else -> PullChipLook(if (selected) J3Palette.onSelection else J3Palette.dim, null)
-}
-
-
 /** How long something has been going on: `24s`, `1m 12s`, `1h 5m`. */
 fun elapsed(seconds: Long): String {
   val s = seconds.coerceAtLeast(0)
@@ -1000,10 +971,10 @@ private fun prToneOf(pull: j3.pulls.PullRef): PrTone = when (pull.state) {
 const val NO_PROJECT = "No project"
 
 /**
- * The colour of the dot of the project called [name], as its place in [J3Palette.projects]. It comes from the name
+ * The colour of the dot of the project called [name], as its place in the kit's `project-1…8` ([j3.ui.kit.KitColor.projects]). It comes from the name
  * alone, so a project has the same colour in every list and at every start.
  */
-fun projectColor(name: String): Int = Math.floorMod(name.fold(7) { sum, c -> sum * 31 + c.code }, J3Palette.projects.size)
+fun projectColor(name: String): Int = Math.floorMod(name.fold(7) { sum, c -> sum * 31 + c.code }, j3.ui.kit.KitColor.projects.size)
 
 /** At most this many marks of checking agents stand on a row. */
 private const val CHECK_MARKS = 2

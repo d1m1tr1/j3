@@ -25,7 +25,7 @@ src/j3/settings/J3SettingsWindow.kt	0	0	0	0	0	7
 src/j3/settings/PermissionsPage.kt	41	10	0	0	3	0
 src/j3/settings/PluginsPage.kt	37	7	0	2	4	0
 src/j3/settings/SignInTerminal.kt	0	0	0	0	0	3
-src/j3/ui/J3Colors.kt	0	0	0	91	0	0
+src/j3/ui/J3Colors.kt	0	0	0	88	0	0
 src/j3/ui/J3ComboBox.kt	0	0	0	1	0	7
 src/j3/ui/J3Select.kt	10	1	0	1	0	0
 src/j3/ui/J3Switch.kt	0	0	0	0	0	7
@@ -39,7 +39,6 @@ src/j3/ui/Select.kt	0	0	0	1	0	0
 src/j3/ui/SelectPopup.kt	0	0	0	0	0	3
 src/j3/ui/StatusBar.kt	0	0	0	0	0	2
 src/j3/ui/TabsRow.kt	1	5	0	0	0	0
-src/j3/ui/ThreadsToolWindowFactory.kt	0	0	0	0	0	1
 src/j3/ui/TitleBarActions.kt	0	0	0	0	0	9
 src/j3/ui/UsagePopup.kt	0	0	0	0	0	5
 src/j3/ui/chat/BackgroundDetails.kt	36	15	0	0	4	0

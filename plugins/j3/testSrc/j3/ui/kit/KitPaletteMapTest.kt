@@ -41,8 +41,6 @@ class KitPaletteMapTest {
     "soft" to "inkMuted",
     "onSelection" to "inkOnSelectionMuted",
     "pullMerged" to "prMerged",
-    "pullMergedGround" to "surfaceControl",
-    "pullOpenGround" to "surfaceControl",
     "warnLine" to "borderStrong",
     "warnGround" to "surfaceSunken",
     "warnMark" to "warning",
@@ -91,13 +89,13 @@ class KitPaletteMapTest {
     "borderStrong" to "borderStrong",
   )
 
-  private val removed = setOf("blue", "amberGround", "redGround", "faint", "boxShadow", "rowGround", "filesTest")
+  private val removed = setOf("blue", "amberGround", "faint", "boxShadow", "rowGround", "filesTest")
 
   private fun KitColor.kotlinName() = name.replaceFirstChar(Char::lowercase)
 
   @Test
   fun `every member of J3Palette is in the map, and nothing else`() {
-    assertEquals(84, members.size, "J3Palette has 84 members today: $members")
+    assertEquals(81, members.size, "J3Palette has 81 members today: $members")
     assertEquals(members, PALETTE_MAP.keys)
   }
 

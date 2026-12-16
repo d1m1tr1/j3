@@ -39,3 +39,15 @@ fun statusColor(status: ThreadStatus): Color = when (status) {
   ThreadStatus.FAILED, ThreadStatus.LIMITED -> shadeColor(J3Palette.red)
   ThreadStatus.IDLE, ThreadStatus.SETTLED -> JewelTheme.globalColors.text.info
 }
+
+/**
+ * The shade of the state word of a subagent in [status], or null for the dim text of the theme. The shades are the
+ * ones of the state words of a row, so they read at 4.5 to 1 on the plain, the hover and the selection ground.
+ */
+fun subagentWordShade(status: ThreadStatus): Shade? = when (status) {
+  ThreadStatus.WORKING -> J3Palette.stateGreen
+  ThreadStatus.APPROVAL, ThreadStatus.QUESTION -> J3Palette.stateAmber
+  ThreadStatus.FAILED, ThreadStatus.LIMITED -> J3Palette.stateRed
+  ThreadStatus.DONE_UNREAD -> J3Palette.blue
+  ThreadStatus.IDLE, ThreadStatus.SETTLED -> null
+}

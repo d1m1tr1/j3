@@ -266,7 +266,7 @@ internal class ThreadsController(private val project: Project, private val scope
         viewport.isOpaque = false
         horizontalScrollBarPolicy = javax.swing.ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER
         val high = projects.first().preferredSize.height * FILTER_PROJECTS_SHOWN
-        preferredSize = java.awt.Dimension(list.preferredSize.width + com.intellij.util.ui.JBUI.scale(16), high)
+        preferredSize = java.awt.Dimension(list.preferredSize.width + j3.ui.kit.KitSwing.space(j3.ui.kit.KitSpace.s4), high)
         maximumSize = java.awt.Dimension(Int.MAX_VALUE, high)
       }
     }

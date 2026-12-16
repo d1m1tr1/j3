@@ -119,15 +119,9 @@ object J3Palette {
   @Deprecated("Kit token inkOnSelectionMuted (spec 3.8, #48); moves in step 1")
   val onSelection = Shade(0x4A4D5A, 0xC4C8D0)
 
-  /** The words of a merged pull request, and the ground of its chip. */
+  /** The words of a merged pull request. */
   @Deprecated("Kit token prMerged (spec 3.8, #48); moves in step 1")
   val pullMerged = Shade(0x6B3FC0, 0xC7B0FA)
-  @Deprecated("Kit token surfaceControl (spec 3.8, #48); moves in step 1")
-  val pullMergedGround = Shade(0xEDE3FD, 0x352A4D)
-
-  /** The ground of the chip of an open pull request. */
-  @Deprecated("Kit token surfaceControl (spec 3.8, #48); moves in step 1")
-  val pullOpenGround = Shade(0xE3F2E5, 0x1F3326)
 
   /** The ground of the mark of a thread that needs the user; its text is [amber]. */
   @Deprecated("Removed in the kit: the state is a word in warning, no tinted ground (spec 3.8, #48); goes in step 3")
@@ -151,10 +145,6 @@ object J3Palette {
     Shade(0x2E7D32, 0x7EC482), Shade(0x9A6700, 0xF2C55C), Shade(0x2F5BD3, 0xA8C4FF), Shade(0xC62828, 0xF08C8C),
     Shade(0x6B4FBB, 0xC7B0FA), Shade(0xB5651D, 0xE8A25C), Shade(0x1F7A8C, 0x7FC8D6), Shade(0xA83279, 0xE39AC4),
   )
-
-  /** The ground of the mark of a thread that failed or met a limit; its text is [red]. */
-  @Deprecated("Removed in the kit: the state is a word in danger, no tinted ground (spec 3.8, #48); goes in step 1")
-  val redGround = Shade(0xFBE0E0, 0x4D2A2C)
 
   /** The dot between two parts of a line: quieter than [dim]. */
   @Deprecated("Removed in the kit: a dot between words takes the colour of its line (spec 3.8, #48); goes in step 2")
