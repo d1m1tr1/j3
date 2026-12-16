@@ -36,8 +36,8 @@ class ThreadMarksTest {
   }
 
   @Test
-  fun `in the dark theme the eight label colours are the board's own`() {
-    val board = listOf(0xFFDB5C5C, 0xFFE08855, 0xFFD6AE58, 0xFF5FAD65, 0xFF4FB3A9, 0xFF6B9BFA, 0xFFA571E6, 0xFFD571B5)
+  fun `in the dark theme the label colours are the board's own, Red and Purple made lighter to read on the selection`() {
+    val board = listOf(0xFFDE6B6B, 0xFFE08855, 0xFFD6AE58, 0xFF5FAD65, 0xFF4FB3A9, 0xFF6B9BFA, 0xFFAA7AE8, 0xFFD571B5)
     assertEquals(board, LABELS.map { labelArgb(it, dark = true) })
   }
 
@@ -47,18 +47,29 @@ class ThreadMarksTest {
     for (dark in listOf(true, false)) {
       val colours = LABELS.map { it to labelArgb(it, dark)!! }
       for ((i, a) in colours.withIndex()) for (b in colours.drop(i + 1)) {
-        // The dark theme's colours are the board's, and three of those (orange, green, blue) are alike in lightness.
-        if (!dark) assertTrue(contrast(a.second, b.second) >= 1.15, "${a.first} and ${b.first} (dark $dark): ${contrast(a.second, b.second)}")
+        // The dark theme's colours are the board's, and three of those (orange, green, blue) are alike in lightness. In
+        // the light theme Yellow stands between Teal and Orange (about 1.09 from each), as 3 to 1 on the selection needs.
+        if (!dark) assertTrue(contrast(a.second, b.second) >= 1.09, "${a.first} and ${b.first} (dark $dark): ${contrast(a.second, b.second)}")
         val apart = Math.abs(hue(a.second) - hue(b.second)).let { minOf(it, 360 - it) }
         assertTrue(apart >= 15, "${a.first} and ${b.first} (dark $dark): hues $apart apart")
       }
       for ((name, colour) in colours) {
-        val grounds = if (dark) listOf(0xFF1E1F22, 0xFF2B2D30) else listOf(0xFFFFFFFF, 0xFFF7F8FA)
+        // The island, the frame or hover ground, and the selection of the theme.
+        val grounds = if (dark) listOf(0xFF1E1F22, 0xFF2B2D30, 0xFF32426B) else listOf(0xFFFFFFFF, 0xFFF7F8FA, 0xFFEBECF0, 0xFFD4E2FF)
         for (ground in grounds) assertTrue(contrast(colour, ground) >= 3.0, "$name on its ground (dark $dark): ${contrast(colour, ground)}")
         val off = Math.abs(hue(colour) - hues.getValue(name)).let { minOf(it, 360 - it) }
         assertTrue(off <= 12, "$name is still $name (dark $dark): $off")
       }
     }
+  }
+
+  @Test
+  fun `dark Red, Purple and Pink, moved up to 3 to 1 on the selection, keep the board's order of lightness`() {
+    val red = labelArgb("Red", true)!!
+    val purple = labelArgb("Purple", true)!!
+    val pink = labelArgb("Pink", true)!!
+    assertTrue(light(red) < light(purple) && light(purple) < light(pink))
+    assertTrue(contrast(red, purple) >= 1.03 && contrast(purple, pink) >= 1.03, "${contrast(red, purple)} ${contrast(purple, pink)}")
   }
 
   private fun facts(id: String, project: String = "/w/j3", label: String? = null, unread: Boolean = false) = ThreadMarks(id, project, label, unread)

@@ -88,14 +88,8 @@ class KitContrastTest {
     for (ground in listOf("repoTag1", "repoTag2")) pairs["tint ink on $ground"] = text
     for (dot in KitMark.entries.take(4)) for (ground in listOf("surfaceIsland", "surfaceControl", "selection")) pairs["mark dot $dot on $ground"] = quiet
     for (project in 1..8) for (ground in listOf("surfaceIsland", "surfaceControl", "selection")) pairs["mark project$project on $ground"] = quiet
-    // The label bar: the eight colours of the board, unchanged (Ruling 1), at 3 to 1 where they measure so.
-    for (label in KitLabels.names) {
-      pairs["mark label $label on surfaceIsland"] = quiet
-      if (mode == KitMode.HighContrast) {
-        pairs["mark label $label on surfaceControl"] = quiet
-        pairs["mark label $label on selection"] = quiet
-      }
-    }
+    // The label bar: the eight colours at 3 to 1 on the island, the hover and the selection, in every mode.
+    for (label in KitLabels.names) for (ground in listOf("surfaceIsland", "surfaceControl", "selection")) pairs["mark label $label on $ground"] = quiet
     if (mode != KitMode.HighContrast) pairs["text ink on border"] = text
     pairs["mark prMerged on surfaceControl"] = quiet
     pairs["mark prMerged on selection"] = quiet
@@ -152,14 +146,5 @@ class KitContrastTest {
     assertTrue(inks.none { it.text == dark.borderStrong.kitRgb() && it.ground == dark.surfaceIsland.kitRgb() })
     assertTrue(inks.single { it.name == "toggle thumb ink on the off track" }.readable)
     assertEquals(hc.surfaceIsland, toggleOffTrack(KitMode.HighContrast, hc))
-  }
-
-  @Test
-  fun `the label colours under 3 to 1 on the hover and selection grounds are the four the lead is asked about, and no fifth`() {
-    val under = modes.flatMap { (mode, colors, _) -> labelInksAsked(mode, colors).filter { !it.readable }.map { "$mode ${it.name}" } }
-    assertEquals(
-      listOf("Light mark label Yellow on surfaceControl", "Light mark label Yellow on selection", "Dark mark label Red on selection", "Dark mark label Purple on selection"),
-      under,
-    )
   }
 }

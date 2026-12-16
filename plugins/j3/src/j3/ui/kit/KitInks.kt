@@ -107,18 +107,14 @@ fun kitInks(mode: KitMode, colors: KitColors): List<Ink> {
     add("mark project${index + 1} on surfaceControl", color, c.surfaceControl, QUIET_CONTRAST)
     add("mark project${index + 1} on selection", markOnSelection(KitMark.Project, color, mode, c), c.selection, QUIET_CONTRAST)
   }
-  // The label bar of a row: the board's colours, unchanged (Ruling 1 of #47). On a selected row in High Contrast it is
-  // white, as every mark there. In j3 Light and j3 Dark the colours on the hover and the selection grounds are not
-  // pairs yet: some measure under 3 to 1 there (dark Red and Purple on the selection, light Yellow on both), and the
-  // ruling keeps the colours. That is the lead's question (#47, Run 2).
+  // The label bar of a row, at 3 to 1 on the island, the hover and the selection. On a selected row in High Contrast it
+  // is white, as every mark there.
   val dark = mode != KitMode.Light
   for (label in KitLabels.names) {
     val color = kitColor(KitLabels.of(label, dark)!!)
     add("mark label $label on surfaceIsland", color, c.surfaceIsland, QUIET_CONTRAST)
-    if (mode == KitMode.HighContrast) {
-      add("mark label $label on surfaceControl", color, c.surfaceControl, QUIET_CONTRAST)
-      add("mark label $label on selection", markOnSelection(KitMark.Label, color, mode, c), c.selection, QUIET_CONTRAST)
-    }
+    add("mark label $label on surfaceControl", color, c.surfaceControl, QUIET_CONTRAST)
+    add("mark label $label on selection", markOnSelection(KitMark.Label, color, mode, c), c.selection, QUIET_CONTRAST)
   }
   // An icon button under the pointer on a hovered row (High Contrast draws its outline, no ground).
   if (c.hoverOutline == null) add("text ink on border", c.ink, c.border)
@@ -139,22 +135,4 @@ fun kitInks(mode: KitMode, colors: KitColors): List<Ink> {
   // 2.1 dark). A disabled control that is not words has no floor in WCAG 1.4.11; its look is the user's question
   // (Task 10 builds it).
   return inks
-}
-
-/**
- * The label colours on the hover ground and on the selection in j3 Light and j3 Dark, at 3 to 1: the pairs that
- * [kitInks] does not hold yet. Four measure under 3 to 1 (dark Red and Purple on the selection, light Yellow on both
- * grounds), and Ruling 1 of #47 keeps the colours. The lead decides; until then a test keeps these four visible and
- * fails on a fifth.
- */
-fun labelInksAsked(mode: KitMode, colors: KitColors): List<Ink> {
-  if (mode == KitMode.HighContrast) return emptyList()
-  val dark = mode == KitMode.Dark
-  return KitLabels.names.flatMap { label ->
-    val color = kitColor(KitLabels.of(label, dark)!!).kitRgb()
-    listOf(
-      Ink("mark label $label on surfaceControl", color, colors.surfaceControl.kitRgb(), QUIET_CONTRAST),
-      Ink("mark label $label on selection", color, colors.selection.kitRgb(), QUIET_CONTRAST),
-    )
-  }
 }

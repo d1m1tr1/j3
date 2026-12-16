@@ -107,10 +107,10 @@ class KitQuietPartsTest {
   }
 
   @Test
-  fun `the label colours are the board's, from the kit`() {
+  fun `the label colours are the board's, three moved to read at 3 to 1 on every ground, from the kit`() {
     assertEquals(listOf("Red", "Orange", "Yellow", "Green", "Teal", "Blue", "Purple", "Pink"), KitLabels.names)
-    assertEquals(listOf(0xDB5C5C, 0xE08855, 0xD6AE58, 0x5FAD65, 0x4FB3A9, 0x6B9BFA, 0xA571E6, 0xD571B5), KitLabels.names.map { KitLabels.of(it, dark = true) })
-    assertEquals(listOf(0x732D2D, 0xA2613B, 0xA58642, 0x3C7140, 0x3B8A82, 0x344E82, 0x452D63, 0x844470), KitLabels.names.map { KitLabels.of(it, dark = false) })
+    assertEquals(listOf(0xDE6B6B, 0xE08855, 0xD6AE58, 0x5FAD65, 0x4FB3A9, 0x6B9BFA, 0xAA7AE8, 0xD571B5), KitLabels.names.map { KitLabels.of(it, dark = true) })
+    assertEquals(listOf(0x732D2D, 0xA2613B, 0x8E7439, 0x3C7140, 0x3B8A82, 0x344E82, 0x452D63, 0x844470), KitLabels.names.map { KitLabels.of(it, dark = false) })
     assertEquals(null, KitLabels.of("Mauve", dark = true))
     assertEquals(KitLabels.of("Red", dark = true), KitLabels.of("red", dark = true))
   }

@@ -241,4 +241,18 @@ class KitThreadRowUiTest {
       assertEquals(left("Update button in Settings › Agents"), left("Added the button and 6 tests"), 0.5f, "panel $panel")
     }
   }
+
+  @Test
+  fun `line 1 keeps the board's gap of s2 at a panel of 220 and wider, and s1 below it (the user, 2026-12-16)`() {
+    for ((panel, gap) in listOf(316 to KitSpace.s2, 220 to KitSpace.s2, 219 to KitSpace.s1, 200 to KitSpace.s1)) runComposeUiTest {
+      setContent {
+        CompositionLocalProvider(LocalKit provides kitValues(KitMode.Light)) {
+          Column(Modifier.width((panel - 2 * KitSpace.s2).dp)) { KitThreadRow(rows[2]) }
+        }
+      }
+      val title = onAllNodesWithText("Update button in Settings › Agents", useUnmergedTree = true).fetchSemanticsNodes().single().positionInRoot.x
+      // The row's padding, the inline badge, then the gap.
+      assertEquals((KitSpace.s2 + badgeSide(BadgeSize.Inline, kitValues(KitMode.Light).type.badge.line) + gap).toFloat(), title, 0.5f, "panel $panel")
+    }
+  }
 }
