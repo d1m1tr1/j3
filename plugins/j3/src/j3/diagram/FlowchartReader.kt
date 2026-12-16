@@ -133,6 +133,7 @@ private class NodeBuild(val id: String, var shape: Shape, var text: String, var 
 private class FlowReader(private val stop: Stop) {
   private val nodes = ArrayList<NodeBuild>()
   private val nodeIndex = HashMap<String, Int>()
+  private val edges = ArrayList<FlowEdge>()
   private val mistakes = ArrayList<Mistake>()
 
   fun read(text: String): Read<Flowchart> {
@@ -161,15 +162,50 @@ private class FlowReader(private val stop: Stop) {
       }
     }
     if (mistakes.isNotEmpty()) return Read.Bad(mistakes.take(MISTAKES_SHOWN))
-    return Read.Ok(Flowchart(direction, nodes.map { FlowNode(it.id, it.shape, it.text, it.group) }, emptyList(), emptyList()))
+    return Read.Ok(Flowchart(direction, nodes.map { FlowNode(it.id, it.shape, it.text, it.group) }, edges.toList(), emptyList()))
   }
 
+  /**
+   * One statement: `set (link set)*`, where a set is `node (& node)*`. Each node of a set gets an edge to each node of
+   * the next set, the left nodes first.
+   */
   private fun statement(text: String) {
     if (firstWord(text) in LEFT_OUT) return
     val cursor = Cursor(text)
-    readNode(cursor) ?: throw Wrong(cannotRead(text, 0))
-    cursor.spaces()
-    if (!cursor.atEnd()) throw Wrong(cannotRead(text, cursor.at))
+    var left = readSet(cursor)
+    if (left == null) {
+      if (readLink(cursor) != null) throw Wrong("the arrow has no box before it.")
+      throw Wrong(cannotRead(text, 0))
+    }
+    while (true) {
+      cursor.spaces()
+      if (cursor.atEnd()) return
+      val at = cursor.at
+      val link = readLink(cursor) ?: throw Wrong(cannotRead(text, at))
+      cursor.spaces()
+      val right = readSet(cursor) ?: throw Wrong("the arrow has no box after it.")
+      for (from in left!!) for (to in right) {
+        edges.add(FlowEdge(End.Node(from), End.Node(to), link.line, link.head, link.tail, link.label))
+      }
+      left = right
+    }
+  }
+
+  /** The nodes of `node (& node)*` at the place of [cursor], or null when no node stands there. */
+  private fun readSet(cursor: Cursor): List<Int>? {
+    val first = readNode(cursor) ?: return null
+    val set = arrayListOf(first)
+    while (true) {
+      val before = cursor.at
+      cursor.spaces()
+      if (cursor.atEnd() || cursor.s[cursor.at] != '&') {
+        cursor.at = before
+        return set
+      }
+      cursor.at++
+      cursor.spaces()
+      set.add(readNode(cursor) ?: throw Wrong("\"&\" has no box after it."))
+    }
   }
 
   /**
@@ -230,6 +266,133 @@ private class FlowReader(private val stop: Stop) {
     }
     return opener.shape to labelText(raw)
   }
+}
+
+/** A link between two sets of nodes. */
+private class Link(val line: EdgeLine, val head: Head, val tail: Head, val label: String?)
+
+/**
+ * A link at the place of [cursor], with its label, or null when no link begins there. The cursor moves only when a
+ * link is read. Solid: two `-` or more, then a head, or nothing after three or more. Thick: the same with `=`. Dotted:
+ * `-`, one `.` or more, `-`, then a head or nothing. A `<` before the link is a head at its start. Text in the link
+ * begins with `--`, `==` or `-.` and a space. A label between `|` can follow the link.
+ */
+private fun readLink(cursor: Cursor): Link? {
+  val s = cursor.s
+  var at = cursor.at
+  var tail = Head.NONE
+  if (at + 1 < s.length && s[at] == '<' && (s[at + 1] == '-' || s[at + 1] == '=')) {
+    tail = Head.ARROW
+    at++
+  }
+  if (at >= s.length) return null
+  val mark = s[at]
+  if (mark != '-' && mark != '=') return null
+  var line: EdgeLine
+  var head: Head
+  var text: String? = null
+  var run = 0
+  while (at + run < s.length && s[at + run] == mark) run++
+  if (mark == '-' && run == 1) {
+    var dots = 0
+    while (at + 1 + dots < s.length && s[at + 1 + dots] == '.') dots++
+    if (dots == 0) return null
+    val after = at + 1 + dots
+    line = EdgeLine.DOTTED
+    if (after < s.length && s[after] == '-') {
+      at = after + 1
+      head = headAt(s, at)
+      if (head != Head.NONE) at++
+    } else if (dots == 1 && after < s.length && s[after].isWhitespace()) {
+      val close = dottedClose(s, after) ?: throw Wrong("the arrow text that begins with -. has no arrow after it.")
+      text = s.substring(after, close)
+      at = close
+      while (s[at] == '.') at++
+      at++
+      head = headAt(s, at)
+      if (head != Head.NONE) at++
+    } else {
+      return null
+    }
+  } else {
+    if (run < 2) return null
+    line = if (mark == '-') EdgeLine.SOLID else EdgeLine.THICK
+    at += run
+    head = headAt(s, at)
+    when {
+      head != Head.NONE -> at++
+      run >= 3 -> {}
+      run == 2 && at < s.length && s[at].isWhitespace() -> {
+        val opener = "$mark$mark"
+        val close = s.indexOf(opener, at)
+        if (close < 0) throw Wrong("the arrow text that begins with $opener has no arrow after it.")
+        text = s.substring(at, close)
+        at = close
+        var closeRun = 0
+        while (at + closeRun < s.length && s[at + closeRun] == mark) closeRun++
+        at += closeRun
+        head = headAt(s, at)
+        if (head != Head.NONE) at++
+        else if (closeRun < 3) throw Wrong("the arrow text that begins with $opener has no arrow after it.")
+      }
+      else -> return null
+    }
+  }
+  cursor.at = at
+  var label = text?.let { labelText(it) }
+  val before = cursor.at
+  cursor.spaces()
+  if (!cursor.atEnd() && s[cursor.at] == '|') label = readBars(cursor) else cursor.at = before
+  return Link(line, head, tail, label)
+}
+
+/** The head at [at]: `>` an arrow, `o` a circle, `x` a cross, else none. */
+private fun headAt(s: String, at: Int): Head = if (at >= s.length) Head.NONE else when (s[at]) {
+  '>' -> Head.ARROW
+  'o' -> Head.CIRCLE
+  'x' -> Head.CROSS
+  else -> Head.NONE
+}
+
+/** The start of the closing part of a dotted link's text, from [from]: one `.` or more, then `-`. Null when there is none. */
+private fun dottedClose(s: String, from: Int): Int? {
+  var i = from
+  while (i < s.length) {
+    if (s[i] != '.') {
+      i++
+      continue
+    }
+    var j = i
+    while (j < s.length && s[j] == '.') j++
+    if (j < s.length && s[j] == '-') return i
+    i = j
+  }
+  return null
+}
+
+/** The label between `|` at the place of [cursor]. A quoted label can hold a `|`. */
+private fun readBars(cursor: Cursor): String {
+  val s = cursor.s
+  cursor.at++
+  val start = cursor.at
+  cursor.spaces()
+  if (!cursor.atEnd() && s[cursor.at] == '"') {
+    val close = s.indexOf('"', cursor.at + 1)
+    if (close >= 0) {
+      val text = s.substring(cursor.at + 1, close)
+      cursor.at = close + 1
+      cursor.spaces()
+      if (!cursor.atEnd() && s[cursor.at] == '|') {
+        cursor.at++
+        return labelText(text)
+      }
+    }
+    cursor.at = start
+  }
+  val end = s.indexOf('|', start)
+  if (end < 0) throw Wrong("the label that begins with | has no end.")
+  cursor.at = end + 1
+  return labelText(s.substring(start, end))
 }
 
 /** An opener of a shape, its closers, and the shape j3 draws for it. */

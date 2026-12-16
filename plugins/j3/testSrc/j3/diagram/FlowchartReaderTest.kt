@@ -150,4 +150,83 @@ class FlowchartReaderTest {
   fun `the nodes stand in the order they were first written`() {
     assertEquals(listOf("C", "A", "B"), ids("flowchart TD\n  C\n  A[x]\n  B\n  A"))
   }
+
+  // Task 6: edges, their labels, chains and groups of nodes.
+
+  private fun edge(line: String) = chart("flowchart TD\n  $line").edges.single()
+  private fun look(e: FlowEdge) = listOf(e.line, e.head, e.tail)
+
+  @Test
+  fun `the links of the spec give their line, head and tail`() {
+    val links = mapOf(
+      "-->" to listOf(EdgeLine.SOLID, Head.ARROW, Head.NONE),
+      "---" to listOf(EdgeLine.SOLID, Head.NONE, Head.NONE),
+      "-.->" to listOf(EdgeLine.DOTTED, Head.ARROW, Head.NONE),
+      "-.-" to listOf(EdgeLine.DOTTED, Head.NONE, Head.NONE),
+      "==>" to listOf(EdgeLine.THICK, Head.ARROW, Head.NONE),
+      "===" to listOf(EdgeLine.THICK, Head.NONE, Head.NONE),
+      "--o" to listOf(EdgeLine.SOLID, Head.CIRCLE, Head.NONE),
+      "--x" to listOf(EdgeLine.SOLID, Head.CROSS, Head.NONE),
+      "<-->" to listOf(EdgeLine.SOLID, Head.ARROW, Head.ARROW),
+      "---->" to listOf(EdgeLine.SOLID, Head.ARROW, Head.NONE),
+      "====>" to listOf(EdgeLine.THICK, Head.ARROW, Head.NONE),
+      "-...->" to listOf(EdgeLine.DOTTED, Head.ARROW, Head.NONE),
+      "<==>" to listOf(EdgeLine.THICK, Head.ARROW, Head.ARROW),
+      "<-.->" to listOf(EdgeLine.DOTTED, Head.ARROW, Head.ARROW),
+      "==o" to listOf(EdgeLine.THICK, Head.CIRCLE, Head.NONE),
+      "-.-x" to listOf(EdgeLine.DOTTED, Head.CROSS, Head.NONE),
+    )
+    for ((link, expected) in links) {
+      val e = edge("A $link B")
+      assertEquals(expected, look(e), link)
+      assertEquals(End.Node(0), e.from, link)
+      assertEquals(End.Node(1), e.to, link)
+      assertEquals(null, e.label, link)
+      assertEquals(look(e), look(edge("A${link}B")), "$link with no spaces")
+    }
+  }
+
+  @Test
+  fun `a label is written in the link or between bars after it`() {
+    assertEquals("yes", edge("A -->|yes| B").label)
+    assertEquals("yes", edge("A --> |yes| B").label)
+    assertEquals("yes", edge("A -- yes --> B").label)
+    assertEquals("yes", edge("A -. yes .-> B").label)
+    assertEquals("yes", edge("A == yes ==> B").label)
+    assertEquals(listOf(EdgeLine.DOTTED, Head.ARROW, Head.NONE), look(edge("A -. yes .-> B")))
+    assertEquals(listOf(EdgeLine.THICK, Head.ARROW, Head.NONE), look(edge("A == yes ==> B")))
+    assertEquals(listOf(EdgeLine.SOLID, Head.NONE, Head.NONE), look(edge("A -- yes --- B")))
+    assertEquals("a | b", edge("A -->|\"a | b\"| B").label)
+    assertEquals("two words", edge("A -- two words --> B").label)
+    assertEquals("later", edge("A -- first -->|later| B").label)
+    assertEquals("a-b", edge("A -- a-b --> B").label)
+    assertEquals("one\ntwo", edge("A -->|one<br>two| B").label)
+  }
+
+  @Test
+  fun `a chain gives an edge for each link, and a group of nodes an edge for each pair`() {
+    val chain = chart("flowchart TD\n  A --> B --> C")
+    assertEquals(listOf("A", "B", "C"), chain.nodes.map { it.id })
+    assertEquals(listOf(End.Node(0) to End.Node(1), End.Node(1) to End.Node(2)), chain.edges.map { it.from to it.to })
+    val groups = chart("flowchart TD\n  A & B --> C & D")
+    assertEquals(listOf("A", "B", "C", "D"), groups.nodes.map { it.id })
+    assertEquals(listOf(0 to 2, 0 to 3, 1 to 2, 1 to 3), groups.edges.map { (it.from as End.Node).index to (it.to as End.Node).index })
+    val mixed = chart("flowchart TD\n  A --> B & C -.-> D")
+    assertEquals(listOf(0 to 1, 0 to 2, 1 to 3, 2 to 3), mixed.edges.map { (it.from as End.Node).index to (it.to as End.Node).index })
+    assertEquals(listOf(EdgeLine.SOLID, EdgeLine.SOLID, EdgeLine.DOTTED, EdgeLine.DOTTED), mixed.edges.map { it.line })
+  }
+
+  @Test
+  fun `links with no spaces, shapes at both ends, and the edges in the order written`() {
+    val c = chart("graph LR; A --> B")
+    assertEquals(2, c.nodes.size)
+    assertEquals(1, c.edges.size)
+    assertEquals(listOf("A", "B"), ids("flowchart TD\n  A-->B"))
+    val shaped = chart("flowchart TD\n  A[Start]-->|go|B{Ask}\n  B --> A")
+    assertEquals(listOf(Shape.BOX, Shape.DIAMOND), shaped.nodes.map { it.shape })
+    assertEquals(listOf("go", null), shaped.edges.map { it.label })
+    assertEquals(listOf(End.Node(0), End.Node(1)), shaped.edges.map { it.from })
+    assertEquals(listOf("my-node", "B"), ids("flowchart TD\n  my-node-->B"))
+    assertEquals(listOf("classy", "B"), ids("flowchart TD\n  classy --> B"))
+  }
 }
