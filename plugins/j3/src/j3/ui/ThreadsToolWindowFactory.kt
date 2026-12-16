@@ -85,7 +85,8 @@ internal class ThreadsToolWindowFactory : ToolWindowFactory, DumbAware {
       val clone by controller.clone.collectAsState()
       val locate by controller.locate.collectAsState()
       val archived by controller.archived.collectAsState()
-      ThreadsPanel(state, controller.actions, bar, hits, typeQuery, clone, locate, archived)
+      val menuFor by controller.rowMenuFor.collectAsState()
+      ThreadsPanel(state, controller.actions, bar, hits, typeQuery, clone, locate, archived, menuFor)
     }
   }
 }
@@ -1026,9 +1027,18 @@ internal class ThreadsController(private val project: Project, private val scope
     scope.launch(Dispatchers.IO) { sessions.store.setPinned(threadId, on) }
   }
 
+  /** The thread whose row menu is open, while it is: its row keeps its place in the list. Null for none. */
+  val rowMenuFor = MutableStateFlow<String?>(null)
+
   /** Everything that can be done with a thread (board `RowMenu`), at the pointer. */
   fun showRowMenu(threadId: String) {
     val popup = rowMenuPopup(threadId) ?: return
+    rowMenuFor.value = threadId
+    popup.addListener(object : com.intellij.openapi.ui.popup.JBPopupListener {
+      override fun onClosed(event: com.intellij.openapi.ui.popup.LightweightWindowEvent) {
+        rowMenuFor.compareAndSet(threadId, null)
+      }
+    })
     java.awt.MouseInfo.getPointerInfo()?.location?.let { popup.show(com.intellij.ui.awt.RelativePoint(it)) } ?: popup.showCenteredInCurrentWindow(project)
   }
 

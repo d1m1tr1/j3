@@ -42,6 +42,7 @@ import androidx.compose.ui.input.pointer.isPrimaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
@@ -177,6 +178,8 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
   locate: LocateRequest? = null,
   /** The archived list, shown in place of the thread list while it is open; null for the thread list. */
   archived: ArchivedList? = null,
+  /** The thread whose row menu is open; null for none. Its row keeps its place while the menu is open. */
+  menuFor: String? = null,
 ) {
   LaunchedEffect(Unit) { LOG.info("j3 threads panel composed") }
   var typed by remember { mutableStateOf("") }
@@ -185,8 +188,15 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
   LaunchedEffect(typed) { actions.search(typed) }
   // Only what was found for the query as it is now: hits for an earlier query would be rows that do not match.
   val messageHits = hits.forQuery(typed)
+  // The threads whose rows the pointer or the focus is on, and the one whose menu is open: each keeps its place, with
+  // its new words, until they leave it (spec 7, [holdRows]).
+  var pointed by remember { mutableStateOf(emptySet<String>()) }
+  val held = if (menuFor != null) pointed + menuFor else pointed
+  // The list as it was last drawn, where a held row is taken from.
+  val drawn = remember { arrayOfNulls<ThreadsPanelState>(1) }
+  val view = remember(state, held) { holdRows(drawn[0] ?: state, state, held).also { drawn[0] = it } }
   // Worked out once for what it depends on, not on every recomposition, and the ids below come from the same result.
-  val shown = remember(state, typed, messageHits) { state.search(typed, messageHits) }
+  val shown = remember(view, typed, messageHits) { view.search(typed, messageHits) }
   var collapsed by remember { mutableStateOf(INITIALLY_COLLAPSED) }
   // The threads whose subagents the user closed with the row's chevron.
   var closedKids by remember { mutableStateOf(emptySet<String>()) }
@@ -278,6 +288,7 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
               item.row, rowShown, actions, kidsOpen = item.row.threadId !in closedKids,
               onToggleKids = { foldKids(item.row.threadId, item.row.threadId !in closedKids) },
               onAnswer = { choice -> press(item.row, choice) }, answerPressed = pressedOf(item.row) in pressed,
+              onHeld = { on -> val id = item.row.threadId; pointed = if (on) pointed + id else pointed - id },
             )
             is ThreadListItem.Child -> KitThreadChild(item.child, onOpen = { actions.openAt(item.threadId, item.child.key) }, inList = rowShown)
             ThreadListItem.Archived -> state.archivedLink?.let { ArchivedLink(it, rowShown, actions.openArchived) }
@@ -425,9 +436,25 @@ private fun ThreadHead(item: ThreadListItem.Head, shown: RowShown, onToggle: () 
 @Composable
 private fun ThreadListRow(
   row: ThreadRow, shown: RowShown, actions: ThreadsPanelActions, kidsOpen: Boolean, onToggleKids: () -> Unit, onAnswer: (String) -> Unit, answerPressed: Boolean,
+  onHeld: (Boolean) -> Unit = {},
 ) {
   val state = rememberRowShown()
   val over = state.shown().over
+  // The row is held while the pointer is on it, the list's focus is on it, or the focus is inside it (its buttons).
+  var within by remember { mutableStateOf(false) }
+  // While held the row does not get lower either: a row whose answer goes after Approve once keeps its height, so
+  // the pointer stays on it until it leaves (spec 7).
+  var tallest by remember { mutableStateOf(0) }
+  // The pointer over the row's whole place, the height it keeps included.
+  val place = remember { MutableInteractionSource() }
+  val overPlace by place.collectIsHoveredAsState()
+  val holds = over || overPlace || shown.ring || within
+  val latestHeld by androidx.compose.runtime.rememberUpdatedState(onHeld)
+  LaunchedEffect(holds) {
+    latestHeld(holds)
+    if (!holds) tallest = 0
+  }
+  androidx.compose.runtime.DisposableEffect(Unit) { onDispose { latestHeld(false) } }
   // The row's card gives way to the tooltip of a button under the pointer.
   val buttonsSource = remember { MutableInteractionSource() }
   val overButtons by buttonsSource.collectIsHoveredAsState()
@@ -437,19 +464,23 @@ private fun ThreadListRow(
     CustomAccessibilityAction(rowButtonLook(button, row.startedBy?.title).second) { act(); true }
   }
   Box(
-    Modifier.pointerInput(row.threadId) {
-      awaitPointerEventScope {
-        while (true) {
-          val event = awaitPointerEvent(PointerEventPass.Initial)
-          // The right press is the kit row's; Control with the left button is taken here, before the row opens the thread.
-          if (event.type == PointerEventType.Press &&
-              opensRowMenu(false, event.buttons.isPrimaryPressed, event.keyboardModifiers.isCtrlPressed, com.intellij.openapi.util.SystemInfo.isMac)) {
-            event.changes.forEach { it.consume() }
-            actions.menu(row.threadId)
+    Modifier.onFocusChanged { within = it.hasFocus }
+      .hoverable(place)
+      .onSizeChanged { if (holds && it.height > tallest) tallest = it.height }
+      .heightIn(min = with(androidx.compose.ui.platform.LocalDensity.current) { tallest.toDp() })
+      .pointerInput(row.threadId) {
+        awaitPointerEventScope {
+          while (true) {
+            val event = awaitPointerEvent(PointerEventPass.Initial)
+            // The right press is the kit row's; Control with the left button is taken here, before the row opens the thread.
+            if (event.type == PointerEventType.Press &&
+                opensRowMenu(false, event.buttons.isPrimaryPressed, event.keyboardModifiers.isCtrlPressed, com.intellij.openapi.util.SystemInfo.isMac)) {
+              event.changes.forEach { it.consume() }
+              actions.menu(row.threadId)
+            }
           }
         }
-      }
-    },
+      },
   ) {
     j3.ui.kit.KitThreadCardArea(card, over = over && !overButtons) {
       KitThreadRow(

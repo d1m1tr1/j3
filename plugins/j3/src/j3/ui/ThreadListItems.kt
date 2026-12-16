@@ -59,7 +59,7 @@ fun listIndex(items: List<ThreadListItem>, threadId: String): Int? =
  * The list [next] with each thread of [held] at its place in [drawn]: the pointer, its menu or the focus is on its row.
  * A held row has its new words (it is taken from [next]) and moves to its new section only when it is held no more. A
  * held thread that [next] does not have is dropped. A section that [next] does not have stays while it draws a held
- * row. Each head counts its section as [next] has it, so the row is counted in its new section; the bottom bar is
+ * row; a section that only held rows would start is not drawn until they are let go. Each head counts its section as [next] has it, so the row is counted in its new section; the bottom bar is
  * [next]'s.
  */
 fun holdRows(drawn: ThreadsPanelState, next: ThreadsPanelState, held: Set<String>): ThreadsPanelState {
@@ -89,5 +89,8 @@ fun holdRows(drawn: ThreadsPanelState, next: ThreadsPanelState, held: Set<String
       groups[into] = groups[into].copy(rows = rows)
     }
   }
-  return next.copy(groups = groups.map { it.copy(heldCount = counts[it.id] ?: 0) })
+  // A section that only the held rows would start, and that was not drawn, waits for them to be let go: its head over
+  // a held row would move that row under the pointer.
+  val drawnIds = drawn.groups.mapTo(HashSet()) { it.id }
+  return next.copy(groups = groups.filter { it.rows.isNotEmpty() || it.id in drawnIds }.map { it.copy(heldCount = counts[it.id] ?: 0) })
 }

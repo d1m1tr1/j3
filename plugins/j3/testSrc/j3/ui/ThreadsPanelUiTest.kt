@@ -725,4 +725,136 @@ class ThreadsPanelUiTest {
     val said = rowOf("Audit image sizes on product pages").fetchSemanticsNode().config.getOrElse(SemanticsProperties.ContentDescription) { emptyList() }.joinToString()
     for (line in listOf("Claude Code · Opus 5.5", "c/audit-images · own worktree", "Checked by Codex", "Talked to Cart totals with tax")) assertTrue(line in said, "$line in $said")
   }
+
+  // --- Task 17: the hold and the keys ------------------------------------------------------------------------------
+
+  private val shownLists = ArrayList<List<String>>()
+  private val holdActions = ThreadsPanelActions(
+    open = { opened += it }, menu = { menus += it }, shown = { shownLists += it },
+    answer = { id, key, choice, revision -> asked += "$id $key $choice $revision" },
+  )
+
+  private fun holdThread(id: String, title: String, state: j3.threads.ThreadState) = j3.threads.J3Thread(
+    id, title, "/work/j3", "claude", null, state, "s-$id", 0, 0, turnStartedAt = ThreadListSamples.NOW_MS - 60_000,
+  )
+  private val alpha = holdThread("a", "Alpha work", j3.threads.ThreadState.WORKING)
+  private val beta = holdThread("b", "Beta work", j3.threads.ThreadState.WORKING)
+  private val gamma = holdThread("c", "Gamma work", j3.threads.ThreadState.WORKING)
+  private fun holdState(threads: List<j3.threads.J3Thread>, waiting: Map<String, Waiting> = emptyMap(), selected: String? = null) =
+    j3.ui.threadsPanelState(threads, ThreadListSamples.NOW_MS, selectedId = selected, waiting = waiting)
+
+  private fun androidx.compose.ui.test.ComposeUiTest.holding(state: () -> ThreadsPanelState, menuFor: () -> String? = { null }) {
+    setContent {
+      CompositionLocalProvider(LocalKit provides kitValues(KitMode.Light)) {
+        Box(Modifier.size(316.dp, 900.dp)) { ThreadsPanel(state(), holdActions, menuFor = menuFor()) }
+      }
+    }
+  }
+  private fun androidx.compose.ui.test.ComposeUiTest.away() {
+    onAllNodes(androidx.compose.ui.test.isRoot())[0].performMouseInput { moveTo(androidx.compose.ui.geometry.Offset(1f, 899f)) }
+    waitForIdle()
+  }
+  private val asks = Waiting("Question", "which port?", since = ThreadListSamples.NOW_MS - 30_000)
+
+  @Test
+  fun `a row under the pointer that starts to wait changes its word and stays until the pointer leaves`() = runComposeUiTest {
+    var threads by androidx.compose.runtime.mutableStateOf(listOf(alpha, beta, gamma))
+    var waiting by androidx.compose.runtime.mutableStateOf(emptyMap<String, Waiting>())
+    holding({ holdState(threads, waiting) })
+    hover("Beta work")
+    val before = rowOf("Beta work").fetchSemanticsNode().boundsInRoot
+    threads = listOf(alpha, beta.copy(state = j3.threads.ThreadState.WAITING, question = true), gamma)
+    waiting = mapOf("b" to asks)
+    waitForIdle()
+    assertTrue(has("Question"), "its word changes at once")
+    assertEquals(before, rowOf("Beta work").fetchSemanticsNode().boundsInRoot, "it does not move under the pointer")
+    assertEquals(listOf("a", "b", "c"), shownLists.last(), "Next and Previous go by the order drawn")
+    away()
+    assertEquals(listOf("b", "a", "c"), shownLists.last(), "it goes to Needs you when the pointer leaves")
+  }
+
+  @Test
+  fun `a row stays while its menu is open and moves when it closes`() = runComposeUiTest {
+    var threads by androidx.compose.runtime.mutableStateOf(listOf(alpha, beta, gamma))
+    var waiting by androidx.compose.runtime.mutableStateOf(emptyMap<String, Waiting>())
+    var menuFor by androidx.compose.runtime.mutableStateOf<String?>("b")
+    holding({ holdState(threads, waiting) }, { menuFor })
+    waitForIdle()
+    threads = listOf(alpha, beta.copy(state = j3.threads.ThreadState.WAITING, question = true), gamma)
+    waiting = mapOf("b" to asks)
+    waitForIdle()
+    assertEquals(listOf("a", "b", "c"), shownLists.last())
+    menuFor = null
+    waitForIdle()
+    assertEquals(listOf("b", "a", "c"), shownLists.last())
+  }
+
+  @Test
+  fun `after Approve once the row says Working and moves when the pointer leaves`() = runComposeUiTest {
+    val ask = Waiting("Approval", "npm ci", since = ThreadListSamples.NOW_MS - 30_000, kind = "execute", command = "npm ci",
+      answer = j3.ui.details.NeedsYou("p1", "Run", "npm ci", "", "1m", allowId = "allow", denyId = "deny", revision = 2))
+    var threads by androidx.compose.runtime.mutableStateOf(listOf(alpha, beta.copy(state = j3.threads.ThreadState.WAITING), gamma))
+    var waiting by androidx.compose.runtime.mutableStateOf(mapOf("b" to ask))
+    holding({ holdState(threads, waiting, selected = "b") })
+    waitForIdle()
+    assertEquals(listOf("b", "a", "c"), shownLists.last())
+    onNode(androidx.compose.ui.test.hasContentDescription("Approve once") and androidx.compose.ui.test.SemanticsMatcher.expectValue(SemanticsProperties.Role, androidx.compose.ui.semantics.Role.Button))
+      .performMouseInput { moveTo(center); press(MouseButton.Primary); release(MouseButton.Primary) }
+    waitForIdle()
+    assertEquals(listOf("b p1 allow 2"), asked)
+    // The agent goes on: the thread works again.
+    threads = listOf(alpha, beta, gamma)
+    waiting = emptyMap()
+    waitForIdle()
+    assertTrue(onAllNodesWithText("Working", useUnmergedTree = true).fetchSemanticsNodes().size >= 4, "the row says Working")
+    assertEquals(listOf("b", "a", "c"), shownLists.last(), "it stays under the pointer")
+    away()
+    assertEquals(listOf("a", "b", "c"), shownLists.last(), "and goes to Working when the pointer leaves")
+  }
+
+  @Test
+  fun `the focus stays on its thread when a row above it moves away`() = runComposeUiTest {
+    var threads by androidx.compose.runtime.mutableStateOf(listOf(alpha, beta, gamma))
+    holding({ holdState(threads) })
+    onNodeWithTag(THREAD_LIST).requestFocus()
+    onNodeWithTag(THREAD_LIST).performKeyInput { pressKey(Key.G) }
+    waitForIdle()
+    threads = listOf(beta, gamma)
+    waitForIdle()
+    onNodeWithTag(THREAD_LIST).performKeyInput { pressKey(Key.Enter) }
+    waitForIdle()
+    assertEquals(listOf("c"), opened)
+  }
+
+  @Test
+  fun `Shift+F10 and the menu key open the row's menu and the focus comes back`() = runComposeUiTest {
+    holding({ holdState(listOf(alpha, beta, gamma)) })
+    onNodeWithTag(THREAD_LIST).requestFocus()
+    onNodeWithTag(THREAD_LIST).performKeyInput { pressKey(Key.B) }
+    waitForIdle()
+    onNodeWithTag(THREAD_LIST).performKeyInput { keyDown(Key.ShiftLeft); pressKey(Key.F10); keyUp(Key.ShiftLeft) }
+    waitForIdle()
+    onNodeWithTag(THREAD_LIST).performKeyInput { pressKey(Key.Menu) }
+    waitForIdle()
+    assertEquals(listOf("b", "b"), menus)
+    onNodeWithTag(THREAD_LIST).assertIsFocused()
+    onNodeWithTag(THREAD_LIST).performKeyInput { pressKey(Key.Enter) }
+    waitForIdle()
+    assertEquals(listOf("b"), opened)
+  }
+
+  @Test
+  fun `Next and Previous follow the drawn order`() = runComposeUiTest {
+    var threads by androidx.compose.runtime.mutableStateOf(listOf(alpha, beta, gamma))
+    var waiting by androidx.compose.runtime.mutableStateOf(emptyMap<String, Waiting>())
+    holding({ holdState(threads, waiting) })
+    hover("Gamma work")
+    threads = listOf(alpha, beta, gamma.copy(state = j3.threads.ThreadState.WAITING, question = true))
+    waiting = mapOf("c" to asks)
+    waitForIdle()
+    // Drawn: Gamma is held in Working, after Alpha and Beta.
+    assertEquals(listOf("a", "b", "c"), shownLists.last())
+    assertEquals("b", neighbourThread(shownLists.last(), "c", forward = false))
+    assertEquals("a", neighbourThread(shownLists.last(), "b", forward = false))
+  }
 }

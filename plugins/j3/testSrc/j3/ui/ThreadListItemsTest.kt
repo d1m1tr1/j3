@@ -67,7 +67,7 @@ class ThreadListItemsTest {
   private val now = 1_000_000L
 
   @Test
-  fun `a held row keeps its place with its new words and the head counts its new section`() {
+  fun `a held row keeps its place with its new words, and a section it alone would start waits for it`() {
     val drawn = threadsPanelState(listOf(thread("A", ThreadState.IDLE), thread("B", ThreadState.IDLE), thread("C", ThreadState.IDLE)), nowMs = now)
     // B starts to wait while the pointer is on it.
     val next = threadsPanelState(listOf(thread("A", ThreadState.IDLE), thread("B", ThreadState.WAITING), thread("C", ThreadState.IDLE)), nowMs = now)
@@ -80,8 +80,7 @@ class ThreadListItemsTest {
     assertEquals(RowKind.NEEDS_YOU, done.rows[1].kind)
     // The heads count the sections as they are now: Done has two, Needs you has one, although its row is drawn in Done.
     assertEquals(2, done.count)
-    assertEquals(1, held.groups.single { it.id == NEEDS_YOU_ID }.count)
-    assertTrue(held.groups.single { it.id == NEEDS_YOU_ID }.rows.isEmpty())
+    assertTrue(held.groups.none { it.id == NEEDS_YOU_ID })
     // The bottom bar is the new one's.
     assertEquals(next.summary, held.summary)
     assertEquals(next.needsYouCount, held.needsYouCount)
@@ -89,8 +88,10 @@ class ThreadListItemsTest {
     val items = threadListItems(held, "", emptySet(), emptySet())
     assertTrue(items.any { it.key == "done:B" })
     assertTrue(items.none { it.key == "needs-you:B" })
-    // An empty section that only counts the held row draws its head, with the count of the row that is there.
-    assertTrue(items.any { it.key == "group:needs-you" })
+    // A section that only the held row would start is not drawn until the row is let go: a head over the row would
+    // move it under the pointer (Review focus 2).
+    assertTrue(items.none { it.key == "group:needs-you" })
+    assertEquals(listOf("group:done", "done:A", "done:B", "done:C"), items.map { it.key }.filter { it != "archived-link" })
   }
 
   @Test
