@@ -564,9 +564,16 @@ fun childrenShown(row: ThreadRow, closed: Set<String>): List<SubagentRow> = if (
  * A section of the list. [id] is what the list tells its sections apart by: a project can have the name of one of
  * the list's own sections, and is still a section of its own.
  */
-data class ThreadGroup(val title: String, val rows: List<ThreadRow>, val id: String = title) {
+data class ThreadGroup(
+  val title: String, val rows: List<ThreadRow>, val id: String = title,
+  /** What the head counts while rows are held where they were drawn ([holdRows]); null: the rows it has. */
+  val heldCount: Int? = null,
+) {
   /** Whether the group is drawn under a head with its title and its count. The drafts are not. */
   val headed: Boolean get() = id != DRAFT_ID
+
+  /** What the head counts: the section's threads as the list now has them, held rows in their new sections. */
+  val count: Int get() = heldCount ?: rows.size
 }
 
 /**
@@ -578,20 +585,6 @@ fun locateTarget(state: ThreadsPanelState, threadId: String?): Pair<String, Int>
   for (group in state.groups) {
     val at = group.rows.indexOfFirst { it.threadId == threadId }
     if (at >= 0) return group.id to at
-  }
-  return null
-}
-
-/**
- * The place of [target] among what the list draws from the top, heads and rows counted alike, for scrolling to it.
- * A section in [collapsed] before it draws its head only. Null when the list has no such section.
- */
-fun listIndex(state: ThreadsPanelState, collapsed: Set<String>, target: Pair<String, Int>): Int? {
-  var at = 0
-  for (group in state.groups) {
-    val head = if (group.headed) 1 else 0
-    if (group.id == target.first) return at + head + target.second
-    at += head + if (group.id in collapsed) 0 else group.rows.size
   }
   return null
 }
@@ -661,7 +654,7 @@ data class ThreadsPanelState(
     if (wanted.isEmpty()) return this
     val kept = groups.mapNotNull { group ->
       group.rows.filter { it.title.contains(wanted, ignoreCase = true) || it.project.contains(wanted, ignoreCase = true) }
-        .takeIf { it.isNotEmpty() }?.let { group.copy(rows = it) }
+        .takeIf { it.isNotEmpty() }?.let { group.copy(rows = it, heldCount = null) }
     }
     if (wanted.length < 2 || messageHits.isEmpty()) return copy(groups = kept)
     val found = kept.flatMap { group -> group.rows.map { it.threadId } }.toHashSet()

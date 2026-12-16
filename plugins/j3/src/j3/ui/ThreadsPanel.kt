@@ -154,7 +154,8 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
       androidx.compose.runtime.withFrameNanos { }
       val now = locateTarget(latest, request.threadId) ?: return@LaunchedEffect
       collapsed = collapsed - now.first
-      listIndex(latest, collapsed - now.first, now)?.let { list.animateScrollToItem(it) }
+      // Today's list draws a row's subagents in the row's own item: the items are counted without them.
+      listIndex(threadListItems(latest, "", collapsed - now.first, closedKids = latest.threadIds), request.threadId)?.let { list.animateScrollToItem(it) }
     }
     finally {
       // Also when the user scrolled meanwhile, which ends the scrolling here: the request is over.

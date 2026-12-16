@@ -1,0 +1,95 @@
+package j3.ui
+
+/**
+ * One item of the thread list as it is drawn from the top: a section head, a thread's row, a subagent row under its
+ * thread, or the link to the archived list. [key] stays the same for the same item while items before it come or go.
+ */
+sealed interface ThreadListItem {
+  val key: String
+
+  /** The head of [group]; [closed] while its rows are not drawn. */
+  data class Head(val group: ThreadGroup, val closed: Boolean) : ThreadListItem {
+    override val key: String get() = "group:${group.id}"
+  }
+
+  /** The row of a thread in the section [groupId]. */
+  data class Row(val groupId: String, val row: ThreadRow) : ThreadListItem {
+    override val key: String get() = "$groupId:${row.threadId}"
+  }
+
+  /** A subagent of the thread [threadId], under its row. */
+  data class Child(val threadId: String, val child: SubagentRow) : ThreadListItem {
+    override val key: String get() = "child:$threadId:${child.key}"
+  }
+
+  /** The link under every section to the archived list. */
+  data object Archived : ThreadListItem {
+    override val key: String get() = "archived-link"
+  }
+}
+
+/**
+ * The items of [state], which is what a search for [query] gave, in the order they are drawn: each section's head
+ * (the drafts have none), and unless the section is in [collapsed] its rows, each with its subagents unless the
+ * thread is in [closedKids]; then the archived link. While searching, every section is open and the link is not drawn:
+ * the archived threads are not searched. A section with no row and nothing to count is not drawn.
+ */
+fun threadListItems(state: ThreadsPanelState, query: String, collapsed: Set<String>, closedKids: Set<String>): List<ThreadListItem> = buildList {
+  for (group in state.groups) {
+    if (group.rows.isEmpty() && group.count == 0) continue
+    val closed = isCollapsed(group.id, query, collapsed)
+    if (group.headed) add(ThreadListItem.Head(group, closed))
+    if (closed) continue
+    for (row in group.rows) {
+      add(ThreadListItem.Row(group.id, row))
+      for (child in childrenShown(row, closedKids)) add(ThreadListItem.Child(row.threadId, child))
+    }
+  }
+  if (query.isBlank() && state.archivedLink != null) add(ThreadListItem.Archived)
+}
+
+/** The threads of [items], in the order they are drawn: what Next and Previous go through. */
+fun idsOfShown(items: List<ThreadListItem>): List<String> = items.mapNotNull { (it as? ThreadListItem.Row)?.row?.threadId }
+
+/** The place of the row of [threadId] among [items], for scrolling to it. Null when no row of it is drawn. */
+fun listIndex(items: List<ThreadListItem>, threadId: String): Int? =
+  items.indexOfFirst { it is ThreadListItem.Row && it.row.threadId == threadId }.takeIf { it >= 0 }
+
+/**
+ * The list [next] with each thread of [held] at its place in [drawn]: the pointer, its menu or the focus is on its row.
+ * A held row has its new words (it is taken from [next]) and moves to its new section only when it is held no more. A
+ * held thread that [next] does not have is dropped. A section that [next] does not have stays while it draws a held
+ * row. Each head counts its section as [next] has it, so the row is counted in its new section; the bottom bar is
+ * [next]'s.
+ */
+fun holdRows(drawn: ThreadsPanelState, next: ThreadsPanelState, held: Set<String>): ThreadsPanelState {
+  if (held.isEmpty()) return next
+  val nextRows = HashMap<String, ThreadRow>()
+  for (group in next.groups) for (row in group.rows) nextRows.putIfAbsent(row.threadId, row)
+  // The section each held row is drawn in.
+  val places = HashMap<String, String>()
+  for (group in drawn.groups) for (row in group.rows) if (row.threadId in held && row.threadId in nextRows) places.putIfAbsent(row.threadId, group.id)
+  if (places.isEmpty()) return next
+  val counts = next.groups.associate { it.id to it.count }
+  val groups = next.groups.map { group -> group.copy(rows = group.rows.filter { it.threadId !in places }) }.toMutableList()
+  // A section that only the held rows keep stands where it was drawn: before the first section that came after it.
+  for ((at, group) in drawn.groups.withIndex()) {
+    if (group.id !in places.values || groups.any { it.id == group.id }) continue
+    val after = drawn.groups.drop(at + 1).mapTo(HashSet()) { it.id }
+    val before = groups.indexOfFirst { it.id in after }.takeIf { it >= 0 } ?: groups.size
+    groups.add(before, group.copy(rows = emptyList()))
+  }
+  for (group in drawn.groups) {
+    for ((at, row) in group.rows.withIndex()) {
+      if (places[row.threadId] != group.id) continue
+      val into = groups.indexOfFirst { it.id == group.id }
+      val rows = groups[into].rows.toMutableList()
+      // After the nearest row drawn above it that is still in the section; at the top when there is none.
+      val above = (at - 1 downTo 0).map { group.rows[it].threadId }.firstOrNull { id -> rows.any { it.threadId == id } }
+      val place = above?.let { id -> rows.indexOfFirst { it.threadId == id } + 1 } ?: 0
+      rows.add(place, nextRows.getValue(row.threadId))
+      groups[into] = groups[into].copy(rows = rows)
+    }
+  }
+  return next.copy(groups = groups.map { it.copy(heldCount = counts[it.id] ?: 0) })
+}

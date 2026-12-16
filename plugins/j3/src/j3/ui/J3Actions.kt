@@ -42,7 +42,7 @@ fun shownThreadIds(
 
 /** The threads of [found], which is what a search for [query] gave, without the rows of the groups in [collapsed]. */
 fun idsOfShown(found: ThreadsPanelState, query: String, collapsed: Set<String>): List<String> =
-  found.groups.filter { !isCollapsed(it.id, query, collapsed) }.flatMap { group -> group.rows.map { it.threadId } }
+  idsOfShown(threadListItems(found, query, collapsed, closedKids = emptySet()))
 
 /** While searching, everything found is shown: a match hidden in a closed group would look like no match. */
 fun isCollapsed(group: String, query: String, collapsed: Set<String>): Boolean = group in collapsed && query.isBlank()

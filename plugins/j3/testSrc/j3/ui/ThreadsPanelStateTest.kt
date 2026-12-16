@@ -502,13 +502,14 @@ class ThreadsPanelStateTest {
     assertEquals(null, locateTarget(state, "gone"))
     assertEquals(null, locateTarget(state, null))
     // What the list draws, from the top: the draft row (no head), a head and a row, a head and two rows, a head and two rows.
-    assertEquals(0, listIndex(state, emptySet(), DRAFT_ID to 0))
-    assertEquals(2, listIndex(state, emptySet(), WORKING_ID to 0))
-    assertEquals(5, listIndex(state, emptySet(), DONE_ID to 1))
-    assertEquals(8, listIndex(state, emptySet(), SETTLED_ID to 1))
+    fun items(collapsed: Set<String>) = threadListItems(state, "", collapsed, closedKids = emptySet())
+    assertEquals(0, listIndex(items(emptySet()), "N"))
+    assertEquals(2, listIndex(items(emptySet()), "W"))
+    assertEquals(5, listIndex(items(emptySet()), "C"))
+    assertEquals(8, listIndex(items(emptySet()), "T"))
     // A closed section before it draws its head only.
-    assertEquals(6, listIndex(state, setOf(DONE_ID), SETTLED_ID to 1))
-    assertEquals(null, listIndex(state, emptySet(), "nothing" to 0))
+    assertEquals(6, listIndex(items(setOf(DONE_ID)), "T"))
+    assertEquals(null, listIndex(items(emptySet()), "nothing"))
   }
 
   @Test

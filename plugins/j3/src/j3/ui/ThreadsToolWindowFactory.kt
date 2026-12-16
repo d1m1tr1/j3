@@ -475,15 +475,10 @@ internal class ThreadsController(private val project: Project, private val scope
     val all = j3.threads.listed(everyone) { it.archivedAt }
     // The builder of the list reads no file: the threads with no project are found here, once per thread.
     val scratchIds = all.filter { Scratch.isScratch(it.projectPath) }.mapTo(HashSet()) { it.id }
-    val marked = marks.value
-    val shown = threadsPanelState(
-      filterThreads(all, projectFilter.value, marked.labels, marked.unreadOnly, selected), selectedId = selected, waiting = waiting.value, byProject = byProject.value, kept = keptWhy.value, doing = doingNow(all),
-      archived = archivedCount, known = everyone, scratchIds = scratchIds,
-    ).copy(filtered = marked.narrows)
-    if (projectFilter.value == null && !marked.narrows) return shown
-    // What needs the user is about every thread, whichever project is being looked at.
-    val everything = threadsPanelState(all, selectedId = selected, known = everyone, scratchIds = scratchIds)
-    return shown.copy(summary = everything.summary, needsYouId = everything.needsYouId, needsYouCount = everything.needsYouCount, workingCount = everything.workingCount)
+    return threadListState(
+      all, everyone, projectFilter.value, marks.value, selected, scratchIds, waiting = waiting.value, byProject = byProject.value, kept = keptWhy.value,
+      doing = doingNow(all), archived = archivedCount,
+    )
   }
 
   private val _choices = MutableStateFlow(listOf(ProjectChoice(null, "All projects", 0)))

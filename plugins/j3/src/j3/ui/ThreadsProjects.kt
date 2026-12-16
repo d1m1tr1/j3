@@ -49,6 +49,27 @@ fun shownInProject(threads: List<J3Thread>, project: String?): List<J3Thread> {
 fun filterThreads(threads: List<J3Thread>, project: String?, labels: Set<String> = emptySet(), unreadOnly: Boolean = false, inFront: String? = null): List<J3Thread> =
   filterByMarks(shownInProject(threads, project), MarksFilter(labels = labels, unreadOnly = unreadOnly)) { ThreadMarks(it.id, it.projectPath, it.label, isUnread(it, inFront = it.id == inFront)) }
 
+/**
+ * The thread list of [all] (the listed threads; [everyone] has the archived ones too) with the switcher's [project]
+ * and the filter popup's [marks]: the sections hold what passes, and their heads count it. The bottom bar
+ * ([ThreadsPanelState.summary], the counts and the first thread that needs the user) counts every thread whatever
+ * is filtered. [scratchIds] are the threads with no project, found by the caller off the UI thread.
+ */
+fun threadListState(
+  all: List<J3Thread>, everyone: List<J3Thread>, project: String?, marks: MarksFilter, selected: String?, scratchIds: Set<String>,
+  nowMs: Long = System.currentTimeMillis(), waiting: Map<String, Waiting> = emptyMap(), byProject: Boolean = false, kept: Map<String, String> = emptyMap(),
+  doing: Map<String, ThreadNow> = emptyMap(), archived: Int = 0,
+): ThreadsPanelState {
+  val shown = threadsPanelState(
+    filterThreads(all, project, marks.labels, marks.unreadOnly, selected), nowMs = nowMs, selectedId = selected, waiting = waiting, byProject = byProject, kept = kept,
+    doing = doing, archived = archived, known = everyone, scratchIds = scratchIds,
+  ).copy(filtered = marks.narrows)
+  if (project == null && !marks.narrows) return shown
+  // What needs the user is about every thread, whichever project is being looked at.
+  val everything = threadsPanelState(all, nowMs = nowMs, selectedId = selected, waiting = waiting, known = everyone, scratchIds = scratchIds)
+  return shown.copy(summary = everything.summary, needsYouId = everything.needsYouId, needsYouCount = everything.needsYouCount, workingCount = everything.workingCount)
+}
+
 fun toolbarTitle(thread: J3Thread?): ToolbarTitle {
   if (thread == null) return ToolbarTitle(null, "j3", null)
   val project = if (Scratch.isScratch(thread.projectPath)) SCRATCH
