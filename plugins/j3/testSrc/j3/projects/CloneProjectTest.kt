@@ -439,7 +439,7 @@ class CloneProjectTest {
   @Test
   fun `the line at the foot of the list says what is going on`() {
     assertEquals("Cloning postplan…" to "Cancel", CloneNotice("postplan").let { it.text to it.button })
-    assertEquals("postplan was not cloned: repository not found" to "Dismiss", CloneNotice("postplan", "repository not found").let { it.text to it.button })
+    assertEquals("Could not clone postplan: repository not found" to "Dismiss", CloneNotice("postplan", "repository not found").let { it.text to it.button })
   }
 
   @Test

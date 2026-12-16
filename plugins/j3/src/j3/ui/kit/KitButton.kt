@@ -109,7 +109,8 @@ fun KitButton(
     horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s1_5), verticalAlignment = Alignment.CenterVertically,
   ) {
     if (run) PlayGlyph(runGlyphColor(kind, enabled, colors))
-    BasicText(label, style = style, maxLines = 1)
+    // Too narrow for the label: it ends in `…`, and the button still says it whole.
+    BasicText(label, style = style, maxLines = 1, softWrap = false, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
   }
 }
 

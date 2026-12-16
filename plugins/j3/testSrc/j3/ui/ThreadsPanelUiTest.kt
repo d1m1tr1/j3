@@ -304,7 +304,7 @@ class ThreadsPanelUiTest {
   @Test
   fun `the clone notice says its problem in danger and Dismiss`() = runComposeUiTest {
     page(clone = j3.projects.CloneNotice("shop", "the address asks for a sign-in that git does not have."))
-    assertEquals(kitValues(KitMode.Light).colors.danger, layoutOf("shop was not cloned").layoutInput.style.color)
+    assertEquals(kitValues(KitMode.Light).colors.danger, layoutOf("Could not clone shop:").layoutInput.style.color)
     onNodeWithContentDescription("Dismiss").performClick()
     waitForIdle()
     assertEquals(listOf("clone"), pageActions)
@@ -319,5 +319,32 @@ class ThreadsPanelUiTest {
     waitForIdle()
     assertEquals(listOf("add", "without", "archived"), pageActions)
     assertEquals(kitValues(KitMode.Light).colors.ink, layoutOf("What should we work on?").layoutInput.style.color)
+  }
+
+  @Test
+  fun `Codex on 5200f5e - the keyboard reaches the whole words of a cut bar`() = runComposeUiTest {
+    val words = "PaperSpace is out of j3 and out of every workspace. Its 4 threads are out of sight, not deleted. The folder, its files, worktrees and branches stay."
+    page(bar = SettleBar(REMOVAL_BAR, words, canUndo = false, act = BarAct.UndoRemoval(j3.projects.RemovedPlaces("/w/PaperSpace", 1, emptyMap()), "PaperSpace")), width = 240)
+    onNodeWithContentDescription(words).requestFocus()
+    waitForIdle()
+    onNodeWithContentDescription(words).assertIsFocused()
+    val layout = layoutOf("PaperSpace is out of j3")
+    assertTrue(layout.lineCount > 4 && !layout.hasVisualOverflow, "${layout.lineCount}")
+  }
+
+  @Test
+  fun `Codex on 5200f5e - a button too narrow for its words ends them in an ellipsis and says them whole`() = runComposeUiTest {
+    setContent {
+      CompositionLocalProvider(LocalKit provides kitValues(KitMode.Light, base = 18)) {
+        Box(Modifier.size(120.dp, 100.dp)) { j3.ui.kit.KitButton("Start without a project", {}) }
+      }
+    }
+    onNodeWithContentDescription("Start without a project").assertExists()
+    val cut = layoutOf("Start without")
+    // One line, cut where the button ends, with the ellipsis (Skia does not report the ellipsis back).
+    assertEquals(androidx.compose.ui.text.style.TextOverflow.Ellipsis, cut.layoutInput.overflow)
+    assertEquals(false, cut.layoutInput.softWrap)
+    assertTrue(cut.getLineEnd(0, visibleEnd = true) < "Start without a project".length)
+    assertEquals(1, cut.lineCount)
   }
 }

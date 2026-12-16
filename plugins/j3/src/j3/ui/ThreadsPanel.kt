@@ -3,6 +3,7 @@ package j3.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -32,6 +33,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
@@ -330,7 +332,7 @@ private fun EmptyPage(archivedLink: String?, actions: ThreadsPanelActions, modif
 /**
  * A card at the panel's foot (ThreadListA.png A8): `surfaceSunken`, `radius-card`, padding `s2` × `s3`, `s2` from the
  * panel's sides and foot. [text] in `body` (in `danger` for a [danger] notice), at most [maxLines], cut; when it is cut
- * the whole of it, [full], is its tooltip. [act] is a ghost button at its right that does [onAct].
+ * the whole of it, [full], is its tooltip, and the words are a Tab stop that shows them whole while it has the focus. [act] is a ghost button at its right that does [onAct].
  */
 @Composable
 private fun BarCard(text: String, act: String?, onAct: () -> Unit, maxLines: Int, danger: Boolean = false, full: String = text) {
@@ -341,11 +343,21 @@ private fun BarCard(text: String, act: String?, onAct: () -> Unit, maxLines: Int
     horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s3), verticalAlignment = Alignment.Top,
   ) {
     var cut by remember(text) { mutableStateOf(false) }
-    Box(Modifier.weight(1f).heightIn(min = Kit.size.controlH.dp), contentAlignment = Alignment.CenterStart) {
-      j3.ui.kit.KitTooltip(full, enabled = cut || full != text) {
+    // The keyboard's route to words that are cut: Tab stops on them, and while they have the focus they are whole.
+    var open by remember(text) { mutableStateOf(false) }
+    val more = cut || full != text
+    val ringShape = RoundedCornerShape(KitRadius.dp.control)
+    Box(
+      Modifier.weight(1f).heightIn(min = Kit.size.controlH.dp).kitFocusRing(open, ringShape)
+        .onFocusChanged { open = it.isFocused }.focusable(enabled = more || open)
+        .semantics { contentDescription = full },
+      contentAlignment = Alignment.CenterStart,
+    ) {
+      j3.ui.kit.KitTooltip(full, enabled = more && !open) {
         BasicText(
-          text, style = Kit.type.body.copy(color = if (danger) colors.danger else colors.ink), maxLines = maxLines, overflow = TextOverflow.Ellipsis,
-          softWrap = maxLines > 1, onTextLayout = { cut = it.hasVisualOverflow },
+          if (open) full else text, style = Kit.type.body.copy(color = if (danger) colors.danger else colors.ink),
+          maxLines = if (open) Int.MAX_VALUE else maxLines, overflow = TextOverflow.Ellipsis,
+          softWrap = open || maxLines > 1, onTextLayout = { if (!open) cut = it.hasVisualOverflow },
         )
       }
     }

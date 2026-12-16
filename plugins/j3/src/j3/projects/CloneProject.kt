@@ -325,7 +325,7 @@ private fun removeIfEmpty(folder: Path) {
 
 /** The line at the foot of the thread list about a clone: running, or failed with [problem]. */
 data class CloneNotice(val name: String, val problem: String? = null) {
-  val text: String get() = if (problem == null) "Cloning $name…" else "$name was not cloned: $problem"
+  val text: String get() = if (problem == null) "Cloning $name…" else "Could not clone $name: $problem"
   val button: String get() = if (problem == null) "Cancel" else "Dismiss"
 }
 
