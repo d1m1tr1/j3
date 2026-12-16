@@ -15,11 +15,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -34,6 +37,10 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
@@ -178,6 +185,125 @@ const val THREAD_ROW_LINE2 = "thread-row-line2"
 
 /** The test tag of the link to the starter on line 2. */
 const val STARTER_LINK = "thread-row-starter"
+
+/** The test tags of a row's card and of each of its lines. */
+const val THREAD_ROW_CARD = "thread-row-card"
+const val THREAD_ROW_CARD_LINE = "thread-row-card-line"
+
+/** How far in under its row a row's card stands, and how far before the row's right it ends (Kit.png frame 3 `tipcard`). */
+internal const val CARD_IN = 32
+internal const val CARD_END = 8
+
+/** The least height of a line of the card, and the width of its icon's place (`tipcard`). */
+private const val CARD_LINE = 20
+private const val CARD_ICON = 16
+
+private val TALK_ICON = listOf("M3 4h10v7H7l-3 2.5V11H3z")
+private val FOLDER_ICON = listOf("M2.5 4.5h4l1.5 1.5h5.5v7h-11z")
+private val LAYERS_ICON = listOf("M8 2.5l5.5 3L8 8.5 2.5 5.5z", "M2.5 8.5L8 11.5l5.5-3", "M2.5 11L8 14l5.5-3")
+private val FILE_ICON = listOf("M4 2.5h5l3 3v8H4z", "M9 2.5v3h3")
+private val STARTER_ICON = listOf("M11.5 11.5L4.5 4.5", "M4.5 9.5v-5h5")
+
+/**
+ * A row's card (Kit.png frame 3 `tipcard`): a [Popover] with padding `s2` × `s3`, one line a [line][TipLine], gap
+ * `s1`, each at least [CARD_LINE] high: its badge or icon in a place [CARD_ICON] wide, then its words in `secondary`,
+ * the quiet parts ([j3.ui.tipParts]) in `inkMuted`.
+ */
+@Composable
+fun KitThreadCard(lines: List<j3.ui.TipLine>, modifier: Modifier = Modifier) {
+  val colors = Kit.colors
+  Popover(modifier.testTag(THREAD_ROW_CARD), padding = androidx.compose.foundation.layout.PaddingValues(horizontal = KitSpace.dp.s3, vertical = KitSpace.dp.s2)) {
+    Column(verticalArrangement = Arrangement.spacedBy(KitSpace.dp.s1)) {
+      for (line in lines) {
+        Row(
+          Modifier.heightIn(min = CARD_LINE.dp).testTag(THREAD_ROW_CARD_LINE),
+          horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s2), verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Box(Modifier.size(CARD_ICON.dp), contentAlignment = Alignment.Center) { CardIcon(line) }
+          val parts = j3.ui.tipParts(line)
+          val words = buildAnnotatedString {
+            if (parts.lead.isNotEmpty()) withStyle(SpanStyle(color = colors.inkMuted)) { append(parts.lead); append(" ") }
+            append(parts.text)
+            if (parts.tail.isNotEmpty()) withStyle(SpanStyle(color = colors.inkMuted)) { append(" "); append(parts.tail) }
+          }
+          BasicText(words, style = Kit.type.secondary.copy(color = colors.ink), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+        }
+      }
+    }
+  }
+}
+
+/** The badge of the agent of [line], or the icon of its kind, in `inkMuted`. */
+@Composable
+private fun CardIcon(line: j3.ui.TipLine) {
+  val muted = Kit.colors.inkMuted
+  val icon = when (line.kind) {
+    j3.ui.TipKind.Agent, j3.ui.TipKind.CheckedBy -> return AgentBadge(line.agentId ?: REPLAY_AGENT, line.text, size = BadgeSize.Inline)
+    j3.ui.TipKind.Place -> if (line.text == j3.ui.OWN_WORKTREE || line.muted == j3.ui.OWN_WORKTREE) WORKTREE_ICON else FOLDER_ICON
+    j3.ui.TipKind.Talked -> TALK_ICON
+    j3.ui.TipKind.Subagents -> LAYERS_ICON
+    j3.ui.TipKind.Pull -> PULL_ICON
+    j3.ui.TipKind.ReadOnly -> FILE_ICON
+    j3.ui.TipKind.WorktreeKept -> WORKTREE_ICON
+    j3.ui.TipKind.StartedBy -> STARTER_ICON
+  }
+  LineIcon(icon, muted)
+}
+
+/**
+ * Where a row's card stands: [inPx] in from the row's left and [gapPx] under it; where there is no room under the
+ * row, over it.
+ */
+private class CardPlace(private val inPx: Int, private val gapPx: Int) : androidx.compose.ui.window.PopupPositionProvider {
+  override fun calculatePosition(
+    anchorBounds: androidx.compose.ui.unit.IntRect, windowSize: androidx.compose.ui.unit.IntSize,
+    layoutDirection: androidx.compose.ui.unit.LayoutDirection, popupContentSize: androidx.compose.ui.unit.IntSize,
+  ): androidx.compose.ui.unit.IntOffset {
+    val under = anchorBounds.bottom + gapPx
+    val y = if (under + popupContentSize.height <= windowSize.height) under else (anchorBounds.top - gapPx - popupContentSize.height).coerceAtLeast(0)
+    return androidx.compose.ui.unit.IntOffset(anchorBounds.left + inPx, y)
+  }
+}
+
+/**
+ * [content], a row, with its card ([KitThreadCard] of [lines]) under it after [TOOLTIP_DELAY_MS] while the pointer is
+ * [over] it. The card goes when the pointer leaves the row or presses it, and it takes no focus: the pointer that
+ * moves onto it has left the row, so a press there is the press of what is under it.
+ */
+@Composable
+fun KitThreadCardArea(lines: List<j3.ui.TipLine>, over: Boolean, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+  var shown by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+  var pressed by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+  if (!over) pressed = false
+  androidx.compose.runtime.LaunchedEffect(over, pressed, lines) {
+    shown = false
+    if (over && !pressed && lines.isNotEmpty()) {
+      kotlinx.coroutines.delay(TOOLTIP_DELAY_MS.toLong())
+      shown = true
+    }
+  }
+  var width by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(0) }
+  val density = androidx.compose.ui.platform.LocalDensity.current
+  Box(
+    modifier.onSizeChanged { width = it.width }.pointerInput(Unit) {
+      awaitPointerEventScope {
+        while (true) {
+          if (awaitPointerEvent(PointerEventPass.Initial).type == PointerEventType.Press) pressed = true
+        }
+      }
+    },
+  ) {
+    content()
+    if (shown && over && !pressed) {
+      val inPx = with(density) { CARD_IN.dp.roundToPx() }
+      val place = remember(inPx, density) { CardPlace(inPx, with(density) { KitSpace.dp.s1.roundToPx() }) }
+      androidx.compose.ui.window.Popup(popupPositionProvider = place, properties = androidx.compose.ui.window.PopupProperties(focusable = false)) {
+        val cardWidth = with(density) { (width - inPx - CARD_END.dp.roundToPx()).coerceAtLeast(0).toDp() }
+        KitThreadCard(lines, Modifier.width(cardWidth))
+      }
+    }
+  }
+}
 
 /** The arrow before a review row's badge. */
 private const val REVIEW_ARROW = "↳"

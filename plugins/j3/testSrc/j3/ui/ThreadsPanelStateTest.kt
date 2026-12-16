@@ -1845,6 +1845,16 @@ class ThreadsPanelStateTest {
   )
 
   @Test
+  fun `a card line puts its quiet words where frame 3 draws them`() {
+    assertEquals(TipParts("Checked by", "Codex", ""), tipParts(TipLine(TipKind.CheckedBy, "Checked by Codex", agentId = "codex")))
+    assertEquals(TipParts("Talked to", "Cart totals with tax", ""), tipParts(TipLine(TipKind.Talked, "Talked to Cart totals with tax")))
+    assertEquals(TipParts("", "Claude Code", "· Opus 5.5"), tipParts(TipLine(TipKind.Agent, "Claude Code", "Opus 5.5", agentId = "claude")))
+    assertEquals(TipParts("", "c/audit-images", "· own worktree"), tipParts(TipLine(TipKind.Place, "c/audit-images", "own worktree")))
+    assertEquals(TipParts("", "scratch folder", ""), tipParts(TipLine(TipKind.Place, "scratch folder")))
+    assertEquals(TipParts("", "Read-only review", ""), tipParts(TipLine(TipKind.ReadOnly, "Read-only review")))
+  }
+
+  @Test
   fun `a request whose call is called Run says its command once`() {
     // Replay's request: a call called "Run echo hello" that runs `echo hello`.
     fun named(command: String?) = request("Run echo hello", "execute").map {

@@ -362,6 +362,22 @@ enum class TipKind { Agent, Place, CheckedBy, Talked, Subagents, Pull, ReadOnly,
 /** One line of the card of a row: [text], then [muted] in the quiet ink. [agentId] names the agent of the badge before it. */
 data class TipLine(val kind: TipKind, val text: String, val muted: String = "", val agentId: String? = null)
 
+/** Where a thread with a worktree of its own works, as its card says it. */
+const val OWN_WORKTREE = "own worktree"
+
+/** A line of the card as frame 3 draws it: [lead] in the quiet ink, then [text], then [tail] in the quiet ink. */
+data class TipParts(val lead: String, val text: String, val tail: String)
+
+/** The parts of the card's [line] (Kit.png frame 3 `tipcard`): `Checked by` and `Talked to` quiet before the name, a model or a place quiet after it. */
+fun tipParts(line: TipLine): TipParts {
+  val lead = when (line.kind) {
+    TipKind.CheckedBy -> "Checked by"
+    TipKind.Talked -> "Talked to"
+    else -> null
+  }?.takeIf { line.text.startsWith("$it ") }
+  return TipParts(lead.orEmpty(), if (lead == null) line.text else line.text.removePrefix("$lead "), if (line.muted.isEmpty()) "" else "· ${line.muted}")
+}
+
 /** The state word of [row]: for a thread that needs the user, works, or was found by a message in such a state. Null for no word. */
 fun stateWord(row: ThreadRow): StateWord? {
   if (row.kind != RowKind.NEEDS_YOU && row.kind != RowKind.WORKING && row.kind != RowKind.FOUND) return null
@@ -1129,7 +1145,7 @@ fun threadsPanelState(
       branch = branch,
       place = when {
         scratch -> "scratch folder"
-        thread.worktreePath != null -> "own worktree"
+        thread.worktreePath != null -> OWN_WORKTREE
         else -> "project folder"
       },
       prTone = thread.pull?.let { prToneOf(it) },

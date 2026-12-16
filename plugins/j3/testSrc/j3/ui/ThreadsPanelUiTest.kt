@@ -12,6 +12,7 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.MouseButton
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -19,6 +20,7 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performMouseInput
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.test.runComposeUiTest
@@ -58,6 +60,8 @@ class ThreadsPanelUiTest {
   private val actions = ThreadsPanelActions(
     newThread = { asked += "new" },
     open = { opened += it },
+    settle = { id, on -> asked += "settle $id $on" },
+    pin = { id, on -> asked += "pin $id $on" },
     openAt = { id, key -> openedAt += id to key },
     menu = { menus += it },
     listMenu = { _, _ -> asked += "list menu" },
@@ -71,7 +75,6 @@ class ThreadsPanelUiTest {
     }
   }
 
-  private fun androidx.compose.ui.test.ComposeUiTest.row(title: String) = onNodeWithContentDescription(title, substring = true)
 
   @Test
   fun `the header has the field, Group and sort and New Thread, in Tab order`() = runComposeUiTest {
@@ -138,14 +141,14 @@ class ThreadsPanelUiTest {
   @Test
   fun `the right press and Control-press open the menu`() = runComposeUiTest {
     panel()
-    row("Cart totals with tax").performMouseInput { moveTo(center); press(MouseButton.Secondary); release(MouseButton.Secondary) }
+    rowOf("Cart totals with tax").performMouseInput { moveTo(center); press(MouseButton.Secondary); release(MouseButton.Secondary) }
     waitForIdle()
     assertEquals(listOf("tax"), menus)
     assertEquals(emptyList<String>(), opened, "the right press opens no thread")
     // Control with the left button is the right press on macOS ([opensRowMenu]); elsewhere it opens the thread.
-    row("Cart totals with tax").performKeyInput { keyDown(Key.CtrlLeft) }
-    row("Cart totals with tax").performMouseInput { moveTo(center); press(MouseButton.Primary); release(MouseButton.Primary) }
-    row("Cart totals with tax").performKeyInput { keyUp(Key.CtrlLeft) }
+    rowOf("Cart totals with tax").performKeyInput { keyDown(Key.CtrlLeft) }
+    rowOf("Cart totals with tax").performMouseInput { moveTo(center); press(MouseButton.Primary); release(MouseButton.Primary) }
+    rowOf("Cart totals with tax").performKeyInput { keyUp(Key.CtrlLeft) }
     waitForIdle()
     if (com.intellij.openapi.util.SystemInfo.isMac) {
       assertEquals(listOf("tax", "tax"), menus)
@@ -173,11 +176,11 @@ class ThreadsPanelUiTest {
   }
 
   @Test
-  fun `Codex on 1f957ef - until the card, a row's tooltip says why it keeps its worktree, its agent, place and checks`() {
+  fun `Codex on 1f957ef - a settled row's card says why it keeps its worktree, its agent, place and checks`() {
     val row = ThreadRow("a", "Fix it", "", ThreadStatus.IDLE, "2d", kind = RowKind.SETTLED, agentId = "claude", agentName = "Claude Code", model = "Opus 5.5",
       branch = "c/fix", place = "own worktree", checkedBy = listOf("Codex"), tip = "Keeps its worktree: 2 files not committed")
-    val tip = rowTipText(row).lines()
-    assertEquals("Keeps its worktree: 2 files not committed", tip.first())
+    val tip = tipLines(row).map { line -> tipParts(line).let { listOf(it.lead, it.text, it.tail).filter { part -> part.isNotEmpty() }.joinToString(" ") } }
+    assertTrue("Keeps its worktree: 2 files not committed" in tip, tip.toString())
     assertTrue("Claude Code · Opus 5.5" in tip, tip.toString())
     assertTrue("c/fix · own worktree" in tip, tip.toString())
     assertTrue("Checked by Codex" in tip, tip.toString())
@@ -532,5 +535,194 @@ class ThreadsPanelUiTest {
     archive()
     assertTrue(has("shop · archived 3d"))
     assertEquals(false, has("3d ago"))
+  }
+
+  // --- Task 16: the buttons under the pointer and the focus, and the card ------------------------------------------
+
+  private fun saidFirst(title: String) = androidx.compose.ui.test.SemanticsMatcher("the row of $title") { node ->
+    node.config.getOrElse(SemanticsProperties.ContentDescription) { emptyList() }.any { it.startsWith("$title, ") }
+  }
+  private fun androidx.compose.ui.test.ComposeUiTest.rowOf(title: String) = onNode(saidFirst(title))
+  private fun androidx.compose.ui.test.ComposeUiTest.hover(title: String) {
+    rowOf(title).performMouseInput { moveTo(androidx.compose.ui.geometry.Offset(width * 0.4f, 4f)) }
+    waitForIdle()
+  }
+  private fun androidx.compose.ui.test.ComposeUiTest.buttons(words: String) =
+    onAllNodes(androidx.compose.ui.test.hasContentDescription(words) and androidx.compose.ui.test.SemanticsMatcher.expectValue(SemanticsProperties.Role, androidx.compose.ui.semantics.Role.Button))
+      .fetchSemanticsNodes()
+
+  @Test
+  fun `a done row shows Settle, Pin and More on line 1 under the pointer and with the focus inside`() = runComposeUiTest {
+    panel()
+    assertEquals(0, buttons("Settle — moves to Settled").size)
+    hover("Update button in Settings › Agents")
+    val row = rowOf("Update button in Settings › Agents").fetchSemanticsNode().boundsInRoot
+    for (words in listOf("Settle — moves to Settled", "Pin", "More actions")) {
+      val shown = buttons(words).map { it.boundsInRoot }.filter { it.center.y in row.top..row.bottom }
+      assertEquals(1, shown.size, words)
+      assertTrue(shown.single().center.y < row.center.y, "$words stands on line 1")
+    }
+    // The pointer leaves; the focus comes to the row from the keyboard: the same buttons.
+    onRoot().performMouseInput { moveTo(androidx.compose.ui.geometry.Offset(1f, 899f)) }
+    waitForIdle()
+    assertEquals(0, buttons("Settle — moves to Settled").size)
+    onNodeWithTag(THREAD_LIST).requestFocus()
+    onNodeWithTag(THREAD_LIST).performKeyInput { pressKey(Key.U) }
+    waitForIdle()
+    assertEquals(1, buttons("Settle — moves to Settled").size)
+  }
+
+  @Test
+  fun `a live row shows them on line 2 and keeps its word`() = runComposeUiTest {
+    panel()
+    hover("Fix the flaky terminal test")
+    val row = rowOf("Fix the flaky terminal test").fetchSemanticsNode().boundsInRoot
+    val settle = buttons("Settle — moves to Settled").single().boundsInRoot
+    assertTrue(settle.center.y > row.center.y, "on line 2: $settle in $row")
+    assertTrue(has("Failed"))
+  }
+
+  @Test
+  fun `a settled row shows Reopen and More`() = runComposeUiTest {
+    panel(ThreadListSamples.moreState())
+    onNodeWithContentDescription("Settled", substring = true).performClick()
+    waitForIdle()
+    hover("Move the docs to the new site")
+    assertEquals(1, buttons("Reopen thread").size)
+    assertTrue(buttons("More actions").isNotEmpty())
+    assertEquals(0, buttons("Settle — moves to Settled").size)
+    onNode(androidx.compose.ui.test.hasContentDescription("Reopen thread")).performClick()
+    waitForIdle()
+    assertEquals(listOf("settle old false"), asked)
+  }
+
+  /** A starter, Release 0.2.0, and three threads it started: read, unread and working. And one whose starter is gone. */
+  private fun starters(): ThreadsPanelState {
+    val now = ThreadListSamples.NOW_MS
+    val starter = ThreadListSamples.frame3.first { it.id == "rel" }
+    fun started(id: String, title: String, change: (j3.threads.J3Thread) -> j3.threads.J3Thread) = change(
+      j3.threads.J3Thread(id, title, "/work/j3", "claude", null, j3.threads.ThreadState.IDLE, "s-$id", 0, 0, startedBy = j3.threads.StartedBy("rel", "Release 0.2.0")),
+    )
+    val threads = listOf(
+      starter,
+      started("rd", "Check the read notes") { it.copy(finishedAt = now - 60_000, outcome = j3.threads.TurnOutcome.DONE, readAt = now) },
+      started("un", "Note the unread change") { it.copy(finishedAt = now - 60_000, outcome = j3.threads.TurnOutcome.DONE, readAt = 0) },
+      started("lv", "Keep the live index") { it.copy(state = j3.threads.ThreadState.WORKING, turnStartedAt = now - 60_000) },
+      started("gn", "Go over the old plan") { it.copy(finishedAt = now - 60_000, outcome = j3.threads.TurnOutcome.DONE, readAt = 0, startedBy = j3.threads.StartedBy("nothere", "Old planning thread")) },
+    )
+    return j3.ui.threadsPanelState(threads, now)
+  }
+
+  @Test
+  fun `a read row, an unread row and a live row with a starter each reach Open starter by pointer and by Tab`() = runComposeUiTest {
+    panel(starters())
+    for ((title, letter) in listOf("Check the read notes" to Key.C, "Note the unread change" to Key.N, "Keep the live index" to Key.K)) {
+      hover(title)
+      val row = rowOf(title).fetchSemanticsNode().boundsInRoot
+      assertEquals(1, buttons("Open Release 0.2.0").count { it.boundsInRoot.center.y in row.top..row.bottom }, "pointer: $title")
+      onRoot().performMouseInput { moveTo(androidx.compose.ui.geometry.Offset(1f, 899f)) }
+      waitForIdle()
+      // The keyboard: the list's focus on the row, then Tab through its buttons.
+      onNodeWithTag(THREAD_LIST).requestFocus()
+      onNodeWithTag(THREAD_LIST).performKeyInput { pressKey(letter) }
+      waitForIdle()
+      var reached = false
+      repeat(4) {
+        if (!reached) {
+          onRoot().performKeyInput { pressKey(Key.Tab) }
+          waitForIdle()
+          reached = onAllNodes(androidx.compose.ui.test.isFocused()).fetchSemanticsNodes()
+            .any { it.config.getOrElse(SemanticsProperties.ContentDescription) { emptyList() }.contains("Open Release 0.2.0") }
+        }
+      }
+      assertTrue(reached, "Tab: $title")
+      onRoot().performKeyInput { pressKey(Key.Enter) }
+      waitForIdle()
+      assertEquals("rel", opened.lastOrNull(), title)
+    }
+  }
+
+  @Test
+  fun `a gone starter has no button`() = runComposeUiTest {
+    panel(starters())
+    hover("Go over the old plan")
+    assertEquals(0, buttons("Open Old planning thread").size)
+    assertTrue(has("Old planning thread"))
+  }
+
+  @Test
+  fun `each button is a custom action`() = runComposeUiTest {
+    panel()
+    val node = rowOf("Update button in Settings › Agents").fetchSemanticsNode()
+    val custom = node.config.getOrElse(SemanticsProperties.ContentDescription) { emptyList() }.let {
+      node.config.getOrElse(androidx.compose.ui.semantics.SemanticsActions.CustomActions) { emptyList() }
+    }
+    assertEquals(listOf("Settle — moves to Settled", "Pin", "More actions"), custom.map { it.label })
+    runOnIdle { custom.first { it.label == "Settle — moves to Settled" }.action() }
+    runOnIdle { custom.first { it.label == "Pin" }.action() }
+    assertEquals(listOf("settle upd true", "pin upd true"), asked)
+  }
+
+  private fun androidx.compose.ui.test.ComposeUiTest.showCard(title: String) {
+    mainClock.autoAdvance = false
+    hover(title)
+    mainClock.advanceTimeBy(j3.ui.kit.TOOLTIP_DELAY_MS + 200L)
+    waitForIdle()
+  }
+
+  @Test
+  fun `the card's frame is radius-popup with 8 and 12 inside and stands 32 in`() = runComposeUiTest {
+    panel()
+    mainClock.autoAdvance = false
+    hover("Audit image sizes on product pages")
+    mainClock.advanceTimeBy(j3.ui.kit.TOOLTIP_DELAY_MS / 2L)
+    waitForIdle()
+    assertEquals(0, onAllNodesWithTag(j3.ui.kit.THREAD_ROW_CARD, useUnmergedTree = true).fetchSemanticsNodes().size, "not before the delay")
+    mainClock.advanceTimeBy(j3.ui.kit.TOOLTIP_DELAY_MS.toLong())
+    waitForIdle()
+    val px = density.density
+    val row = rowOf("Audit image sizes on product pages").fetchSemanticsNode().boundsInWindow
+    val card = onNodeWithTag(j3.ui.kit.THREAD_ROW_CARD, useUnmergedTree = true).fetchSemanticsNode().boundsInWindow
+    assertEquals(row.left + 32 * px, card.left, 1f, "32 in: $row $card")
+    assertEquals(row.bottom + 4 * px, card.top, 1f, "s1 under the row: $row $card")
+    assertEquals(row.right - 8 * px, card.right, 1f, "8 from the row's right: $row $card")
+    val first = onAllNodesWithTag(j3.ui.kit.THREAD_ROW_CARD_LINE, useUnmergedTree = true).fetchSemanticsNodes().first().boundsInWindow
+    assertEquals(card.left + 12 * px, first.left, 1f, "s3 inside: $card $first")
+    assertEquals(card.top + 8 * px, first.top, 1f, "s2 inside: $card $first")
+    assertTrue(first.height >= 20 * px - 0.5f, "a line is 20 high at least: $first")
+  }
+
+  @Test
+  fun `the card shows only the lines that apply and takes no press`() = runComposeUiTest {
+    panel()
+    showCard("Audit image sizes on product pages")
+    val lines = onAllNodesWithTag(j3.ui.kit.THREAD_ROW_CARD_LINE, useUnmergedTree = true).fetchSemanticsNodes()
+    val said = lines.map { line -> line.children.flatMap { it.config.getOrElse(SemanticsProperties.Text) { emptyList() } }.joinToString("") { it.text } }
+    assertEquals(listOf("Claude Code · Opus 5.5", "c/audit-images · own worktree", "Checked by Codex", "Talked to Cart totals with tax"), said)
+    // The pointer goes down onto the card: the card goes, and the press is the row's under it.
+    val card = onNodeWithTag(j3.ui.kit.THREAD_ROW_CARD, useUnmergedTree = true).fetchSemanticsNode().boundsInWindow
+    val at = androidx.compose.ui.geometry.Offset(card.left + 20, card.bottom - 6)
+    onAllNodes(androidx.compose.ui.test.isRoot())[0].performMouseInput { moveTo(at) }
+    mainClock.advanceTimeBy(100)
+    waitForIdle()
+    assertEquals(0, onAllNodesWithTag(j3.ui.kit.THREAD_ROW_CARD, useUnmergedTree = true).fetchSemanticsNodes().size, "the card goes")
+    onAllNodes(androidx.compose.ui.test.isRoot())[0].performMouseInput { click(at) }
+    mainClock.advanceTimeBy(100)
+    waitForIdle()
+    assertTrue(opened.isNotEmpty() || openedAt.isNotEmpty(), "the row under the card took the press")
+    // A row with less to say has fewer lines.
+    onAllNodes(androidx.compose.ui.test.isRoot())[0].performMouseInput { moveTo(androidx.compose.ui.geometry.Offset(1f, 899f)) }
+    mainClock.advanceTimeBy(100)
+    showCard("Cart totals with tax")
+    val tax = onAllNodesWithTag(j3.ui.kit.THREAD_ROW_CARD_LINE, useUnmergedTree = true).fetchSemanticsNodes()
+    val row = ThreadListSamples.frame3State().groups.flatMap { it.rows }.first { it.threadId == "tax" }
+    assertEquals(tipLines(row).size, tax.size)
+  }
+
+  @Test
+  fun `the row says its card's lines`() = runComposeUiTest {
+    panel()
+    val said = rowOf("Audit image sizes on product pages").fetchSemanticsNode().config.getOrElse(SemanticsProperties.ContentDescription) { emptyList() }.joinToString()
+    for (line in listOf("Claude Code · Opus 5.5", "c/audit-images · own worktree", "Checked by Codex", "Talked to Cart totals with tax")) assertTrue(line in said, "$line in $said")
   }
 }

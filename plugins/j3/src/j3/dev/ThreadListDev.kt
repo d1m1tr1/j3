@@ -78,8 +78,10 @@ object ThreadListSamples {
       .copy(limitedUntil = (NOW_MS + HOUR + 12 * MINUTE) / 1000),
     thread("rel", "claude", "Release 0.2.0", "j3", ThreadState.WORKING)
       .copy(turnStartedAt = NOW_MS - 13 * HOUR - 21 * MINUTE, label = "Blue", branch = "j3/release-0.2.0", worktreePath = "/work/.worktrees/release"),
+    // Its card is frame 3's `tipcard`: the agent and model, the branch in its own worktree, a check and a talk.
     thread("img", "claude", "Audit image sizes on product pages", "shop", ThreadState.WORKING).copy(
-      turnStartedAt = NOW_MS - 4 * MINUTE,
+      turnStartedAt = NOW_MS - 4 * MINUTE, modelId = "Opus 5.5", branch = "c/audit-images", worktreePath = "/work/.worktrees/audit-images",
+      checkedBy = listOf("Codex"), talked = listOf(j3.threads.Talked("tax", "Cart totals with tax")),
       subagents = listOf(SubagentInfo("k1", "Read the product templates", startedAt = NOW_MS - 3 * MINUTE), SubagentInfo("k2", "Measure image weights", startedAt = NOW_MS - MINUTE)),
     ),
     thread("upd", "codex", "Update button in Settings › Agents", "j3", finishedAgo = 12 * MINUTE, read = false)

@@ -170,14 +170,6 @@ internal fun ThreadRowButtons(row: ThreadRow, actions: ThreadsPanelActions, onHo
   }
 }
 
-/**
- * What the tooltip of [row] says until the row has its card (#47, Task 16): why a settled thread keeps its worktree,
- * then the card's lines ([tipLines]), one a line.
- */
-internal fun rowTipText(row: ThreadRow): String =
-  (listOfNotNull(row.tip.takeIf { it.isNotEmpty() }) + tipLines(row).map { line -> listOf(line.text, line.muted).filter { it.isNotEmpty() }.joinToString(" · ") })
-    .filter { it.isNotEmpty() }.joinToString("\n")
-
 @Composable
 fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = ThreadsPanelActions(), bar: SettleBar? = null, hits: MessageHits = MessageHits(), typeQuery: String? = null,
   clone: j3.projects.CloneNotice? = null,
@@ -436,10 +428,10 @@ private fun ThreadListRow(
 ) {
   val state = rememberRowShown()
   val over = state.shown().over
-  // The row's tooltip gives way to the tooltip of a button under the pointer.
+  // The row's card gives way to the tooltip of a button under the pointer.
   val buttonsSource = remember { MutableInteractionSource() }
   val overButtons by buttonsSource.collectIsHoveredAsState()
-  val tip = remember(row) { rowTipText(row) }
+  val card = remember(row) { tipLines(row) }
   val custom = hoverButtons(row).map { button ->
     val act = rowButtonAct(button, row, actions)
     CustomAccessibilityAction(rowButtonLook(button, row.startedBy?.title).second) { act(); true }
@@ -459,7 +451,7 @@ private fun ThreadListRow(
       }
     },
   ) {
-    j3.ui.kit.KitTooltip(tip, enabled = tip.isNotEmpty() && !overButtons) {
+    j3.ui.kit.KitThreadCardArea(card, over = over && !overButtons) {
       KitThreadRow(
         row, inList = shown, kidsOpen = kidsOpen, onToggleKids = onToggleKids, buttons = { ThreadRowButtons(row, actions, over, buttonsSource) },
         onStarter = actions.open, onOpen = { actions.open(row.threadId) }, onMenu = { actions.menu(row.threadId) }, customActions = custom, state = state,
