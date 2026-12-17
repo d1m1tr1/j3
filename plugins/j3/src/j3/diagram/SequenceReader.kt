@@ -35,15 +35,26 @@ fun readSequence(text: String, stop: Stop = Stop { false }): Read<Sequence> = Se
 
 private class InvalidStep(val words: String) : RuntimeException(null, null, false, false)
 
+private class SequenceLimit(val words: String, val local: Boolean = false) : RuntimeException(null, null, false, false)
+
+private fun sequenceLabel(raw: String): String {
+  val text = labelText(raw)
+  if (text.length > LABEL_MAX) throw SequenceLimit(LABEL_LONG, local = true)
+  return text
+}
+
 private class SequenceReader {
   private val participants = ArrayList<Participant>()
   private val byId = HashMap<String, Int>()
   private val steps = ArrayList<Step>()
   private val blocks = ArrayDeque<Pair<String, Int>>()
+  private val active = IntArray(NODES_MAX)
+  private var messages = 0
   private var title: String? = null
   private var numbered = false
 
   fun read(text: String, stop: Stop): Read<Sequence> {
+    if (text.length > TEXT_MAX) return Read.Bad(listOf(Mistake(null, OVER_SIZE)))
     val header = blockKind(text)
     if (header !is BlockKind.Drawn || header.kind != DiagramKind.SEQUENCE) return Read.Bad(listOf(Mistake(1, UNKNOWN_KIND)))
     val mistakes = ArrayList<Mistake>()
@@ -51,6 +62,9 @@ private class SequenceReader {
       stop.check()
       try {
         statement(statement.text, statement.line)
+      }
+      catch (limit: SequenceLimit) {
+        return Read.Bad(mistakes + Mistake(statement.line.takeIf { limit.local }, limit.words))
       }
       catch (bad: InvalidStep) {
         mistakes.add(Mistake(statement.line, bad.words))
@@ -65,11 +79,25 @@ private class SequenceReader {
   }
 
   private fun participant(id: String, name: String = id, actor: Boolean = false): Int {
-    if (id.isEmpty() || name.isEmpty()) throw InvalidStep("the participant has no name.")
+    val label = sequenceLabel(name)
+    if (id.isEmpty() || label.isBlank()) throw InvalidStep(NO_NAME)
     return byId.getOrPut(id) {
-      participants.add(Participant(id, labelText(name), actor))
+      if (participants.size >= NODES_MAX) throw SequenceLimit("This diagram has over 400 participants.")
+      participants.add(Participant(id, label, actor))
       participants.lastIndex
     }
+  }
+
+  private fun activation(who: Int, on: Boolean) {
+    if (on) active[who]++
+    else if (active[who] > 0) active[who]--
+    else throw InvalidStep("\"${takeWhole(participants[who].id, 40)}\" is not active here.")
+  }
+
+  private fun addMessage(step: Step) {
+    if (messages >= EDGES_MAX) throw SequenceLimit("This diagram has over 800 messages.")
+    messages++
+    steps.add(step)
   }
 
   private fun statement(text: String, line: Int) {
@@ -77,22 +105,32 @@ private class SequenceReader {
     when {
       word == "actor" || word == "participant" -> {
         val rest = text.substring(word.length).trim()
+        if (rest.startsWith("as ") || (rest.endsWith(" as") && " as " !in rest)) throw InvalidStep(NO_NAME)
         val id = rest.substringBefore(" as ").trim()
         participant(id, rest.substringAfter(" as ", id).trim(), actor = word == "actor")
       }
-      word == "activate" || word == "deactivate" -> steps.add(Activate(participant(text.substring(word.length).trim()), word == "activate"))
+      word == "activate" || word == "deactivate" -> {
+        val who = participant(text.substring(word.length).trim())
+        val on = word == "activate"
+        activation(who, on)
+        steps.add(Activate(who, on))
+      }
       word.equals("note", ignoreCase = true) -> note(text.substring(word.length).trim())
       word == "autonumber" -> numbered = true
-      word == "title" || text.startsWith("title:") -> title = labelText(text.removePrefix("title").removePrefix(":"))
+      word == "title" || text.startsWith("title:") -> title = sequenceLabel(text.removePrefix("title").removePrefix(":"))
       word in ignored -> return
       word in openers -> {
+        if (blocks.size >= DEPTH_MAX) throw SequenceLimit("a block is over 16 deep.", local = true)
         blocks.addLast(word to line)
-        if (word != "box") steps.add(Open(word, if (word == "rect") "" else labelText(text.substring(word.length))))
+        if (word != "box") steps.add(Open(word, if (word == "rect") "" else sequenceLabel(text.substring(word.length))))
       }
       word in dividers -> {
         val parent = dividers.getValue(word)
-        if (blocks.lastOrNull()?.first != parent) throw InvalidStep("\"$word\" stands outside an \"$parent\" block.")
-        steps.add(Divide(word, labelText(text.substring(word.length))))
+        if (blocks.lastOrNull()?.first != parent) {
+          val article = if (parent == "alt") "an" else "a"
+          throw InvalidStep("\"$word\" stands outside $article \"$parent\" block.")
+        }
+        steps.add(Divide(word, sequenceLabel(text.substring(word.length))))
       }
       text == "end" -> {
         val block = blocks.removeLastOrNull() ?: throw InvalidStep("\"end\" has no block to close.")
@@ -115,7 +153,7 @@ private class SequenceReader {
     val first = names.substringBefore(',').trim()
     val last = names.substringAfter(',', first).trim()
     if (first.isEmpty() || last.isEmpty() || ',' in last || (place != NotePlace.OVER && ',' in names)) throw InvalidStep(BAD_NOTE_PLACE)
-    steps.add(Note(place, participant(first), participant(last), labelText(rest.substring(colon + 1))))
+    addMessage(Note(place, participant(first), participant(last), sequenceLabel(rest.substring(colon + 1))))
   }
 
   private fun message(text: String) {
@@ -132,8 +170,12 @@ private class SequenceReader {
       if (colon < 0) throw InvalidStep("the message has no \":\" before its text.")
       val receiver = text.substring(start, colon).trim()
       if (receiver.isEmpty()) throw InvalidStep("the message has no receiver.")
-      val label = labelText(text.substring(colon + 1))
-      steps.add(Message(participant(sender), participant(receiver), label, arrow.token.startsWith("--"), arrow.head, on, off))
+      val label = sequenceLabel(text.substring(colon + 1))
+      val from = participant(sender)
+      val to = participant(receiver)
+      if (on) activation(to, true)
+      if (off) activation(from, false)
+      addMessage(Message(from, to, label, arrow.token.startsWith("--"), arrow.head, on, off))
       return
     }
     val piece = if (text.length > 40) takeWhole(text, 40) + "…" else text
@@ -145,5 +187,6 @@ private class SequenceReader {
     val openers = setOf("loop", "opt", "alt", "par", "critical", "break", "rect", "box")
     val dividers = mapOf("else" to "alt", "and" to "par", "option" to "critical")
     const val BAD_NOTE_PLACE = "j3 cannot read the place of the note."
+    const val NO_NAME = "the participant has no name."
   }
 }

@@ -6,6 +6,11 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
 
 class SequenceReaderTest {
+  private fun mistakes(body: String): List<String> = when (val read = readSequence("sequenceDiagram\n$body")) {
+    is Read.Ok -> fail("expected a mistake")
+    is Read.Bad -> read.mistakes.map { it.text }
+  }
+
   private fun diagram(body: String): Sequence = when (val read = readSequence("sequenceDiagram\n$body")) {
     is Read.Ok -> read.value
     is Read.Bad -> fail("mistakes: ${read.mistakes.map { it.text }}")
@@ -122,5 +127,73 @@ class SequenceReaderTest {
     val diagram = diagram("box Team; participant A; actor B; end")
     assertEquals(listOf(Participant("A", "A", false), Participant("B", "B", true)), diagram.participants)
     assertEquals(emptyList<Step>(), diagram.steps)
+  }
+
+  @Test
+  fun malformedStatements() {
+    val cases = mapOf(
+      "A->>B" to "the message has no \":\" before its text.",
+      "->>B: x" to "the message has no sender.",
+      "A->>: x" to "the message has no receiver.",
+      "Note over A" to "the note has no \":\" before its text.",
+      "Note under A: x" to "j3 cannot read the place of the note.",
+      "Note over A,B,C: x" to "j3 cannot read the place of the note.",
+      "else" to "\"else\" stands outside an \"alt\" block.",
+      "and" to "\"and\" stands outside a \"par\" block.",
+      "option" to "\"option\" stands outside a \"critical\" block.",
+      "end" to "\"end\" has no block to close.",
+      "loop x" to "the \"loop\" block that begins here has no end.",
+      "?".repeat(41) to "j3 cannot read \"" + "?".repeat(40) + "…\".",
+    )
+    for ((statement, words) in cases) assertEquals(listOf("Line 3: $words"), mistakes("%% comment\n$statement"), statement)
+    assertEquals((2..4).map { "Line $it: \"end\" has no block to close." }, mistakes("end\n".repeat(5)))
+  }
+
+  @Test
+  fun missingNames() {
+    for (body in listOf("participant", "actor", "participant A as \"\"", "participant A as", "actor as Alice")) {
+      assertEquals(listOf("Line 2: the participant has no name."), mistakes(body), body)
+    }
+  }
+
+  @Test
+  fun activationDepth() {
+    diagram("activate A; B->>+A: next; deactivate A; A-->>-B: end")
+    for (body in listOf("deactivate A", "A-->>-B: end", "activate A; deactivate A; deactivate A")) {
+      assertEquals(listOf("Line 2: \"A\" is not active here."), mistakes(body))
+    }
+    assertEquals(listOf("Line 2: \"" + "x".repeat(40) + "\" is not active here."), mistakes("deactivate " + "x".repeat(80)))
+  }
+
+  @Test
+  fun participantAndMessageLimits() {
+    val participants = (1..400).joinToString("\n") { "participant A$it" }
+    assertEquals(400, diagram(participants).participants.size)
+    assertEquals(listOf("This diagram has over 400 participants."), mistakes("$participants\nA1->>new: test\nend"))
+    val messages = "A->>B: hi\nNote over A: reply\n".repeat(400)
+    assertEquals(800, diagram(messages).steps.size)
+    for (extra in listOf("Note left of A: extra", "A->>B: extra")) {
+      assertEquals(listOf("This diagram has over 800 messages."), mistakes(messages + extra))
+    }
+  }
+
+  @Test
+  fun depthAndLabelLimits() {
+    val nested = "loop x\n".repeat(16)
+    diagram(nested + "end\n".repeat(16))
+    assertEquals(listOf("Line 18: a block is over 16 deep."), mistakes(nested + "box y\nend"))
+    for (body in listOf("A->>B: %s", "Note over A: %s", "title %s", "actor A as %s", "loop %s; end", "alt x; else %s; end")) {
+      diagram(body.format("a".repeat(2000)))
+      assertEquals(listOf("Line 2: $LABEL_LONG"), mistakes(body.format("a".repeat(2001))))
+    }
+    assertEquals(listOf("Line 2: \"end\" has no block to close.", "Line 3: $LABEL_LONG"),
+                 mistakes("end\ntitle " + "x".repeat(2001) + "\nend"))
+  }
+
+  @Test
+  fun sourceLimit() {
+    val padding = " ".repeat(TEXT_MAX - "sequenceDiagram\n".length)
+    diagram(padding)
+    assertEquals(listOf(OVER_SIZE), mistakes(padding + " "))
   }
 }
