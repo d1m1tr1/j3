@@ -1,6 +1,12 @@
 package j3.agents.acp
 
+import com.agentclientprotocol.model.SessionUpdate
+import com.agentclientprotocol.model.ToolCallId
+import com.agentclientprotocol.model.ToolCallStatus
+import com.agentclientprotocol.model.ToolKind
 import com.agentclientprotocol.rpc.JsonRpcNotification
+import com.agentclientprotocol.rpc.JsonRpcSuccessResponse
+import com.agentclientprotocol.rpc.RequestId
 import com.agentclientprotocol.rpc.MethodName
 import j3.agents.AgentEvent
 import j3.agents.agentTest
@@ -11,11 +17,15 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
@@ -51,6 +61,77 @@ class AcpCodexBackgroundTest {
       assertEquals("child-1", finished.taskId)
       assertEquals(BackgroundState.FINISHED, finished.state)
       assertNull(withTimeoutOrNull(200) { connection.ownTurnSignals.first() })
+    }
+    finally {
+      connection.close()
+    }
+  }
+
+  @Test
+  fun aFullQueueReservesAnEndForEachChildAndEachRunningCommand() = agentTest {
+    val events = CodexEvents()
+    val result = JsonRpcSuccessResponse(RequestId.StringId("p"), buildJsonObject { put("stopReason", "end_turn") })
+    fun finish(): List<String> {
+      events.result(result)
+      val tasks = events.takeStarts().map { it.task.taskId }
+      events.installed()
+      return tasks
+    }
+    fun group(ids: List<String>, start: Boolean) {
+      val raw = buildJsonObject {
+        put("receiverThreadIds", buildJsonArray { for (id in ids) add(kotlinx.serialization.json.JsonPrimitive(id)) })
+        put("agentsStates", buildJsonObject { for (id in ids) put(id, if (start) "running" else "completed") })
+      }
+      events.note(SessionUpdate.ToolCall(ToolCallId("g" + ids.first()), if (start) "spawnAgent" else "wait", rawInput = raw), start)
+    }
+    fun command(id: String) {
+      events.note(SessionUpdate.ToolCall(ToolCallId(id), "command", ToolKind.EXECUTE, ToolCallStatus.IN_PROGRESS), true)
+    }
+    fun done(id: String) {
+      events.note(SessionUpdate.ToolCallUpdate(ToolCallId(id), status = ToolCallStatus.COMPLETED), false)
+    }
+    // Two updates hold 398 ends. One more command is already running before we offer the next three.
+    val children = List(398) { "child$it" }
+    for (batch in children.chunked(199)) {
+      group(batch, true)
+      assertEquals(batch, finish())
+      group(batch, false)
+    }
+    command("a")
+    assertEquals(listOf("a"), finish())
+    for (id in listOf("b", "c", "d")) command(id)
+    assertEquals(listOf("b"), finish())
+    done("a")
+    done("b")
+    group(listOf("extra"), true)
+    assertEquals(emptyList<String>(), finish())
+    val ends = events.updates.take(4).toList().flatMap { it.ends }.map { it.taskId }
+    assertEquals(children + listOf("a", "b"), ends)
+    command("next")
+    assertEquals(listOf("next"), finish())
+    events.close()
+  }
+
+  @Test
+  fun commandDataAfterItsEndDoesNotEndItTwice() = agentTest { background ->
+    val content = """[{"type":"content","content":{"type":"text","text":"tail"}}]"""
+    val script = """
+      update '{"sessionUpdate":"tool_call","toolCallId":"c","title":"Test","kind":"execute","status":"in_progress"}'
+      result '{"stopReason":"end_turn"}'
+      update '{"sessionUpdate":"tool_call_update","toolCallId":"c","status":"completed"}'
+      update '{"sessionUpdate":"tool_call_update","toolCallId":"c","rawOutput":{"exitCode":0},"content":$content}'
+      read -r line
+    """
+    val connection = processForPrompt(background, script)
+    try {
+      connection.enableCodexBackground()
+      connection.start(folder)
+      connection.prompt("trial").toList()
+      connection.codexStartsInstalled()
+      val updates = withTimeout(3_000) { connection.codexUpdates.take(2).toList() }
+      assertEquals("c", updates.first().ends.single().taskId)
+      assertEquals(j3.agents.CodexUpdate(emptyList(), "c", 0, "tail"), updates.last())
+      assertNull(connection.takeOwnTurn())
     }
     finally {
       connection.close()

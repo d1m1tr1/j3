@@ -51,23 +51,31 @@ internal class CodexBackground {
   private val executing = linkedMapOf<String, SeenCall>()
   private val runningChildren = mutableSetOf<String>()
   private val runningCommands = mutableSetOf<String>()
+  private val ambiguous = mutableSetOf<String>()
+  private val retiredCommands = linkedSetOf<String>()
   private val endedChildren = linkedSetOf<String>()
   private val consumedCalls = linkedSetOf<String>()
 
   /** Read a tool event before its normal route. A matched activity can have a new call id. */
   fun note(call: SeenCall, inPrompt: Boolean): CodexRoute {
     val id = call.id
-    if (id in runningCommands) {
+    if (call.fresh) {
+      consumedCalls.remove(id)
+      retiredCommands.remove(id)
+      // Later updates cannot identify which call they mean. Leave the old command to end with its session.
+      if (id in runningCommands) ambiguous.add(id)
+    }
+    if (id in retiredCommands) return CodexRoute(true, commandId = id)
+    if (id in runningCommands && id !in ambiguous) {
       val state = when (call.status) {
         ToolStatus.DONE -> BackgroundState.FINISHED
         ToolStatus.FAILED -> BackgroundState.FAILED
         else -> return CodexRoute(true, commandId = id)
       }
       runningCommands.remove(id)
-      consumedCalls.remember(id)
+      retiredCommands.remember(id)
       return CodexRoute(true, listOf(CodexEnd(id, state, kind = BackgroundKind.COMMAND)), id)
     }
-    if (call.fresh) consumedCalls.remove(id)
     if (id in consumedCalls) return CodexRoute(true)
     val ends = mutableListOf<CodexEnd>()
     fun child(key: String, start: Boolean, state: ChildState?, message: String? = null): Child? {
@@ -109,7 +117,7 @@ internal class CodexBackground {
         }
       }
     }
-    if (inPrompt && commandId.matches(id)) {
+    if (inPrompt && id !in ambiguous && commandId.matches(id)) {
       val before = executing[id]
       if (call.status == ToolStatus.DONE || call.status == ToolStatus.FAILED) executing.remove(id)
       else if ((call.kind ?: before?.kind) == "execute" && (before != null || executing.size < MAX_RUNNING)) {
@@ -121,10 +129,11 @@ internal class CodexBackground {
   }
 
   /** Commit ownership at the prompt result. The reader of the transcript can still be behind. */
-  fun finish(stopReason: String, commands: Boolean = true): List<CodexStart> {
+  fun finish(stopReason: String, commands: Boolean = true, capacity: Int = MAX_RUNNING): List<CodexStart> {
+    val limit = minOf(MAX_RUNNING, capacity)
     val starts = mutableListOf<CodexStart>()
     for ((id, child) in children) {
-      if (runningChildren.size + runningCommands.size >= MAX_RUNNING) break
+      if (runningChildren.size + runningCommands.size >= limit) break
       if (!child.running) continue
       runningChildren += id
       val task = BackgroundStart(id, "", BackgroundKind.SUBAGENT, child.model)
@@ -132,7 +141,7 @@ internal class CodexBackground {
     }
     if (commands && stopReason == "end_turn") {
       for ((id, call) in executing) {
-        if (runningChildren.size + runningCommands.size >= MAX_RUNNING) break
+        if (runningChildren.size + runningCommands.size >= limit) break
         if (call.status != ToolStatus.RUNNING) continue
         runningCommands += id
         starts += CodexStart(id, BackgroundStart(id, ""), plainLine(shownCommand(call.command, call.title.orEmpty())))

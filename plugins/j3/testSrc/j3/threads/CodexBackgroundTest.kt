@@ -147,6 +147,26 @@ class CodexBackgroundTest {
   }
 
   @Test
+  fun aFreshToolCannotEndAnOlderCommandWithTheSameId() {
+    work.note(SeenCall("a", "test", "execute", ToolStatus.RUNNING, fresh = true), true)
+    assertEquals("a", work.finish("end_turn").single().task.taskId)
+    val other = SeenCall("a", "inspect", "read", ToolStatus.DONE, fresh = true)
+    assertEquals(CodexRoute(), work.note(other, true))
+    assertEquals(CodexRoute(), work.note(SeenCall("a", status = ToolStatus.DONE), true))
+    assertTrue(work.finish("end_turn").isEmpty())
+  }
+
+  @Test
+  fun lateDataBelongsToTheEndedCommandUntilTheNextFreshCall() {
+    work.note(SeenCall("a", "test", "execute", ToolStatus.RUNNING, fresh = true), true)
+    work.finish("end_turn")
+    assertEquals(1, work.note(SeenCall("a", status = ToolStatus.DONE), false).ends.size)
+    assertEquals(CodexRoute(true, commandId = "a"), work.note(SeenCall("a"), false))
+    assertEquals(CodexRoute(), work.note(SeenCall("a", "inspect", "read", fresh = true), true))
+    assertEquals(CodexRoute(), work.note(SeenCall("a"), true))
+  }
+
+  @Test
   fun neverAdvertiseMoreWorkThanTheConnectionCanFollow() {
     repeat(201) { work.note(activity("start$it", "child$it", true), true) }
     assertEquals(200, work.finish("end_turn").size)

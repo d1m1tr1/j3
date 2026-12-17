@@ -26,6 +26,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.decodeFromJsonElement
 
 private val codexJson = Json { ignoreUnknownKeys = true }
+private const val DELIVERY_LIMIT = 400
 
 /** Read only tool notifications from this session. The SDK still receives all unrelated traffic. */
 internal class CodexEvents {
@@ -103,7 +104,9 @@ internal class CodexEvents {
   fun result(message: JsonRpcResponse) {
     val result = (message as? JsonRpcSuccessResponse)?.result as? JsonObject ?: return
     val reason = (result["stopReason"] as? JsonPrimitive)?.content ?: return
-    starts = tracker.finish(reason)
+    // Reserve a place for each running task. One notification can end several children.
+    val pending = synchronized(deliveries) { deliveries.sumOf { it.update.ends.size } }
+    starts = tracker.finish(reason, capacity = DELIVERY_LIMIT - pending)
     if (starts.isNotEmpty()) pendingStarts = CompletableDeferred()
   }
 
@@ -118,12 +121,11 @@ internal class CodexEvents {
       val merged = if (old == null) update else update.copy(
         output = update.output ?: old.update.output, exitCode = update.exitCode ?: old.update.exitCode,
       )
-      // Two full sets of tasks can wait while the session handles the turn result.
-      if (deliveries.size >= 400) {
+      // Only progress can use a place reserved for an end. Never evict an end.
+      if (deliveries.size >= DELIVERY_LIMIT) {
         val progress = deliveries.indexOfFirst { it.update.ends.isEmpty() }
         if (progress >= 0) deliveries.removeAt(progress)
         else if (merged.ends.isEmpty()) return
-        else deliveries.removeFirst()
       }
       deliveries.addLast(Delivery(pendingStarts, merged))
     }
