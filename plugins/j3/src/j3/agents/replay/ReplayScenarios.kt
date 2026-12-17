@@ -102,6 +102,9 @@ internal object ReplayScenarios {
     "evidence" -> evidence
     "waiting" -> waiting
     "background" -> background
+    "codex-background" -> codexBackground()
+    "codex-background-answer" -> codexAnswer()
+    "codex-background-output" -> codexOutput()
     "background-two" -> backgroundTwo
     "subagent" -> subagentBehind
     "subagent-mix" -> subagentMix
@@ -559,6 +562,54 @@ internal object ReplayScenarios {
   /** The agent ends its turn. Then it sends fifty numbered pieces of an answer, with no prompt. */
   val wakeMany: List<ReplayStep> = message("started", 1) +
     ReplayStep.Later(300, (0 until 50).map { ReplayStep.Send(SessionUpdate.AgentMessageChunk(ContentBlock.Text(it.toString()))) })
+
+  /** The trial sent two activity calls for one child. Replay shortens the waits but keeps their order. */
+  private fun codexBackground(): List<ReplayStep> {
+    fun activity(id: String, title: String, kind: String) = ReplayStep.Send(SessionUpdate.ToolCall(
+      ToolCallId(id), title, ToolKind.OTHER, ToolCallStatus.IN_PROGRESS,
+      rawInput = buildJsonObject {
+        put("agentThreadId", "child-1")
+        put("agentPath", "worker")
+        put("activityKind", kind)
+      },
+    ))
+    return listOf(
+      activity("activity-1", "Start subagent Worker", "started"), done("activity-1"),
+      codexCommand("sleep 30; echo done"),
+    ) + message("started", 1) + ReplayStep.Later(2_000, listOf(
+      done("command-1"),
+      ReplayStep.Later(2_000, listOf(activity("activity-2", "Complete subagent Worker", "completed"), done("activity-2"))),
+    ))
+  }
+
+  private fun codexCommand(command: String) = ReplayStep.Send(SessionUpdate.ToolCall(
+    ToolCallId("command-1"), command, ToolKind.EXECUTE, ToolCallStatus.IN_PROGRESS, rawInput = buildJsonObject { put("command", command) },
+  ))
+
+  /** Synthetic examples for the board. The trial gave no model, answer, exit code or output. */
+  private fun codexAnswer(): List<ReplayStep> {
+    fun child(id: String, start: Boolean) = ReplayStep.Send(SessionUpdate.ToolCall(
+      ToolCallId(id), if (start) "spawnAgent" else "wait", ToolKind.OTHER, ToolCallStatus.COMPLETED,
+      rawInput = buildJsonObject {
+        put("receiverThreadIds", kotlinx.serialization.json.JsonArray(listOf(kotlinx.serialization.json.JsonPrimitive("child-1"))))
+        if (start) {
+          put("model", "gpt-5.2-codex")
+          put("prompt", "Review the price feed")
+        }
+        putJsonObject("agentsStates") {
+          putJsonObject("child-1") {
+            put("status", if (start) "running" else "completed")
+            if (!start) put("message", "done")
+          }
+        }
+      },
+    ))
+    return listOf(child("spawn", true)) + message("started", 1) + ReplayStep.Later(7_000, listOf(child("wait", false)))
+  }
+
+  private fun codexOutput(): List<ReplayStep> =
+    listOf(codexCommand("npm run test -- --watch=false")) + message("started", 1) +
+    ReplayStep.Later(7_000, listOf(stepDone("command-1", "done")))
 
   private fun message(text: String, chunks: Int): List<ReplayStep> {
     val size = (text.length + chunks - 1) / chunks

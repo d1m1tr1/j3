@@ -272,6 +272,7 @@ internal class DevCommands : ProjectActivity {
           "background-shots" -> LOG.info("j3 dev background-shots: " + backgroundShots(project))
           "background-real" -> LOG.info("j3 dev background-real: " + backgroundReal(project))
           "codex-background-real" -> LOG.info("j3 dev codex-background-real: " + codexBackgroundReal())
+          "codex-background" -> LOG.info("j3 dev codex-background: " + codexBackgroundDev(::rememberDevThread) { showThread(project, it) })
           "mermaid-shots" -> LOG.info("j3 dev mermaid-shots: " + mermaidShots(project) { frame(project, it, quiet = true, logs = false) })
           "subagents" -> LOG.info("j3 dev subagents: " + subagentsBehindDev(project))
           "subagents-shots" -> LOG.info("j3 dev subagents-shots: " + subagentsShots(project))
