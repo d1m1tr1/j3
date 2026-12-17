@@ -234,6 +234,45 @@ class MarkdownGfmTest {
   }
 
   @Test
+  fun `list quote alert and details keep the complete closed diagram`() {
+    val code = "flowchart TD\nA[Paste] --> B{Has pictures?}"
+    val fence = "```mermaid\n$code\n```"
+    val quote = fence.prependIndent("> ")
+    val list = blocks("- " + fence.replace("\n", "\n  ")).single() as MarkdownBlock.ListBlock
+    val quoted = blocks(quote).single() as MarkdownBlock.BlockQuote
+    val note = requireNotNull(alertOf(blocks("> [!NOTE]\n$quote").single()))
+    val details = blocks("<details>\n<summary>Diagram</summary>\n\n$fence\n\n</details>").single() as DetailsBlock
+    for (children in listOf(list.children.single().children, quoted.children, note.blocks, details.children)) {
+      val nested = children.single() as MarkdownBlock.CodeBlock.FencedCodeBlock
+      assertEquals(MarkdownPart.Code("mermaid", code, arriving = false), codePart(nested))
+    }
+  }
+
+  @Test
+  fun `a fence that starts with a list marker keeps task syntax in its source`() {
+    val open = "- - ~~~mermaid\n    - [x] literal"
+    assertEquals("$open\n- ☑ next", taskMarks("$open\n- [x] next"))
+    assertEquals("- ```inline```\n- ☑ next", taskMarks("- ```inline```\n- [x] next"))
+    for (marker in listOf("- ", "1. ", "2) ", "* ", "+ ")) {
+      val code = "flowchart TD\n- [x] literal\n- [ ] literal"
+      val fence = "```mermaid\n$code\n```"
+      val item = marker + fence.replace("\n", "\n" + " ".repeat(marker.length))
+      val marked = taskMarks("$item\n- [x] actual task")
+      assertEquals("$item\n- ☑ actual task", marked)
+      val list = blocks(marked).first() as MarkdownBlock.ListBlock
+      val nested = list.children.first().children.single() as MarkdownBlock.CodeBlock.FencedCodeBlock
+      assertEquals(MarkdownPart.Code("mermaid", code), codePart(nested))
+    }
+  }
+
+  @Test
+  fun `forty diagrams remain separate in one message`() {
+    val text = (1..40).joinToString("\n\n") { "```mermaid\nflowchart TD\nA --> B$it\n```" }
+    val expected = (1..40).map { MarkdownPart.Code("mermaid", "flowchart TD\nA --> B$it") }
+    assertEquals(expected, readMarkdown(text, processor))
+  }
+
+  @Test
   fun `the sample text has every construct the renderer draws`() {
     val all = parseMessage(taskMarks(MARKDOWN_SAMPLE), processor)
     val flat = all.flatMap { if (it is MarkdownPart.Blocks) it.blocks else emptyList() }

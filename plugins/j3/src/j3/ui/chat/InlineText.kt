@@ -104,6 +104,9 @@ private fun unmarked(text: String): String {
 
 private val TASK_ITEM = Regex("^(\\s*(?:[-*+]|\\d+[.)])\\s+)\\[([ xX])]\\s+")
 
+/** List markers before a fence on the same line, including a list inside another list. */
+private val BEFORE_FENCE = Regex("^\\s*(?:(?:[-*+]|\\d{1,9}[.)])\\s{1,4})++(?=[`~])")
+
 /**
  * [markdown] with the boxes of its task lists (`- [ ] open`, `- [x] done`) written as `☐` and `☑`: the renderer
  * draws a list item and has no box of its own. Lines of a fenced block of code are left as they are. The very
@@ -113,22 +116,29 @@ fun taskMarks(markdown: String): String {
   if (!markdown.contains("[ ]") && !markdown.contains("[x]") && !markdown.contains("[X]")) return markdown
   // The fence that is open: its sign and how many of it. It ends at a line of that sign alone, at least as many.
   var fence: Pair<Char, Int>? = null
+  var listIndent = 0
   // Whether the lines stand under an item of a list: there, four spaces in is an item of the list and not code.
   var inList = false
   var blankBefore = false
   return markdown.split('\n').joinToString("\n") { line ->
     val start = line.trimStart()
     val indent = line.length - start.length
-    val sign = start.firstOrNull()?.takeIf { it == '`' || it == '~' }
-    val run = if (sign == null) 0 else start.takeWhile { it == sign }.length
+    // A fence at the start of a list item also ends when a nonblank line leaves that item.
+    if (fence != null && start.isNotEmpty() && indent < listIndent) fence = null
     val open = fence
+    val marker = if (open == null) BEFORE_FENCE.find(line) else null
+    val content = if (marker == null) start else line.substring(marker.range.last + 1)
+    val sign = content.firstOrNull()?.takeIf { it == '`' || it == '~' }
+    val run = if (sign == null) 0 else content.takeWhile { it == sign }.length
     when {
       open != null -> {
         if (sign == open.first && run >= open.second && start.substring(run).isBlank()) fence = null
         line
       }
-      run >= 3 && (indent < 4 || inList) -> {
+      run >= 3 && (indent < 4 || inList) && (sign != '`' || content.indexOf('`', run) == -1) -> {
         fence = sign!! to run
+        listIndent = marker?.value?.length ?: 0
+        if (marker != null) inList = true
         line
       }
       start.isEmpty() -> {
