@@ -54,6 +54,24 @@ class FlowchartLayoutTest {
   }
 
   @Test
+  fun expandedLabelsAreBoundedBeforeDrawing() {
+    val left = (1..20).joinToString(" & ") { "A$it" }
+    val right = (1..40).joinToString(" & ") { "B$it" }
+    fun fan(label: String) = "flowchart TD\n$left -->|$label| $right"
+    val large = fan("x<br>".repeat(350) + "x")
+    assertEquals(800, (readFlowchart(large) as Read.Ok).value.edges.size)
+    var measurements = 0
+    val counted = Measure { text, size ->
+      assertTrue(++measurements <= 2_000, "The same label was measured for every arrow")
+      measure.width(text, size)
+    }
+    assertEquals(DiagramResult.TooLarge("Flowchart"), readDiagram(large, counted))
+    assertEquals(DiagramResult.TooLarge("Flowchart"), readDiagram(fan("word ".repeat(70)), measure))
+    val ordinary = readDiagram(fan("yes"), measure) as DiagramResult.Drawn
+    assertEquals(800, ordinary.drawing.items.filterIsInstance<DrawItem.Words>().count { it.text == "yes" })
+  }
+
+  @Test
   fun orderAndGroups() {
     fun order(body: String): List<List<Int>> {
       val chart = chart(body)

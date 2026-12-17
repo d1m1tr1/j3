@@ -26,6 +26,9 @@ internal class Ranked(val rank: IntArray, val turned: BooleanArray, val seq: Int
 
 private const val MAX_POINTS = 25_000
 
+/** Each line needs a text layout in the painter, even when many arrows share one label. */
+private const val MAX_TEXT_LINES = 4_096
+
 /** Use the first node in each group as the end of an arrow to that group. */
 private fun groupEnds(chart: Flowchart, stop: Stop): IntArray {
   val first = IntArray(chart.groups.size) { -1 }
@@ -486,8 +489,22 @@ private fun MutableList<DrawItem>.words(text: Sized, x: Float, y: Float, size: I
 fun layoutFlowchart(chart: Flowchart, measure: Measure, stop: Stop = Stop { false }): Drawing {
   stop.check()
   val direction = chart.direction
-  val sizes = chart.nodes.map { stop.check(); nodeSize(it, measure) }
-  val labels = chart.edges.map { edge -> stop.check(); edge.label?.let { labelSize(it, measure) } }
+  var linesLeft = MAX_TEXT_LINES - chart.groups.count { it.title.isNotBlank() }
+  fun counted(size: Sized): Sized {
+    linesLeft -= size.lines.size
+    if (linesLeft < 0) throw Stopped()
+    return size
+  }
+  val sizes = chart.nodes.map {
+    stop.check()
+    counted(nodeSize(it, measure))
+  }
+  // A link between sets can give hundreds of arrows. Wrap once, but count each copy before making any drawing items.
+  val measured = HashMap<String, Sized>()
+  val labels = chart.edges.map { edge ->
+    stop.check()
+    edge.label?.let { text -> counted(measured.getOrPut(text) { labelSize(text, measure) }) }
+  }
   val ranked = rankNodes(chart, stop)
   val order = orderRanks(chart, ranked, stop)
   val placed = place(chart, sizes, ranked, order, direction, labels)
