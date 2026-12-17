@@ -163,7 +163,9 @@ internal suspend fun openPlaced(
       beside.window != null -> manager.openFile(file, beside.window, options)
       else -> manager.openFile(file, null, options.copy(openMode = com.intellij.openapi.fileEditor.impl.FileEditorManagerImpl.OpenMode.RIGHT_SPLIT))
     }
-    val editor = opened.allEditors.filterIsInstance<com.intellij.openapi.fileEditor.TextEditor>().firstOrNull()?.editor
+    val textEditor = opened.allEditors.filterIsInstance<com.intellij.openapi.fileEditor.TextEditor>().firstOrNull()
+    if (editable && textEditor is j3.ui.files.DiagramTextEditor) textEditor.revealSource()
+    val editor = textEditor?.editor
     // A file that was in the tab of a click and is now opened to stay keeps its tab.
     if (!preview) (manager.getComposite(file) as? com.intellij.openapi.fileEditor.impl.EditorComposite)?.let { if (it.isPreview) it.isPreview = false }
     if (editor == null) return Placed.OPENED

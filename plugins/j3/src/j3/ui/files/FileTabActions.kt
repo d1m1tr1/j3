@@ -92,6 +92,8 @@ internal class EditFileAction : DumbAwareAction() {
     val project = e.project ?: return
     val file = tabFile(e) ?: return
     UnlockedFiles.of(project).unlock(file)
+    val editor = e.getData(PlatformCoreDataKeys.FILE_EDITOR) ?: FileEditorManager.getInstance(project).selectedEditor
+    if (editor is DiagramTextEditor && editor.file == file) editor.revealSource()
   }
 }
 

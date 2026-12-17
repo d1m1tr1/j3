@@ -169,6 +169,7 @@ internal class PicturePane(
   // A missing image uses the nullable content constructor, so PicturePane(null, message) is unambiguous.
   constructor(image: BufferedImage, missing: String = "") : this(ImageContent(image), missing)
 
+  var checkeredWhenEmpty = true
   var content: PaneContent? = content
     set(value) {
       field = value
@@ -228,7 +229,7 @@ internal class PicturePane(
     val g2 = g.create() as Graphics2D
     try {
       val item = content
-      if (item?.checkered != false) paintChecks(g2)
+      if (item?.checkered ?: checkeredWhenEmpty) paintChecks(g2)
       else {
         g2.color = shade(j3.ui.kit.DiagramShades.ground)
         g2.fillRect(0, 0, width, height)
@@ -289,6 +290,7 @@ internal class PictureTabPanel(content: PaneContent?, missing: String, line: Str
   )
 
   val pane = PicturePane(content, missing) { said() }
+  val statusLine = JLabel(line)
   private val tabs = j3.ui.J3Tabs { pick(it) }
   private val zoom = JLabel("100 %").apply { foreground = shade(J3Palette.dim); font = JBUI.Fonts.smallFont() }
 
@@ -302,7 +304,7 @@ internal class PictureTabPanel(content: PaneContent?, missing: String, line: Str
       add(zoom)
       add(pressWord("+", "Zoom in") { step(up = true) })
     }
-    val size = JLabel(line).apply {
+    statusLine.apply {
       foreground = shade(J3Palette.dim)
       font = JBUI.Fonts.smallFont()
       horizontalAlignment = SwingConstants.LEFT
@@ -310,7 +312,7 @@ internal class PictureTabPanel(content: PaneContent?, missing: String, line: Str
     }
     add(bar, BorderLayout.NORTH)
     add(com.intellij.ui.components.JBScrollPane(pane).apply { border = JBUI.Borders.empty() }, BorderLayout.CENTER)
-    add(size, BorderLayout.SOUTH)
+    add(statusLine, BorderLayout.SOUTH)
     pick(0)
     // A pinch on the trackpad, and the wheel with the zoom key.
     installZoom(pane) { scale, at -> pane.zoomAt(scale, at).also { said() } }

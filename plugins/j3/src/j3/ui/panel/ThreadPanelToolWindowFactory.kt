@@ -831,8 +831,15 @@ internal class ThreadPanelController(private val project: Project, private val s
       if (!opened) gone()
       else {
         // As the row asked, for this tab and for now: what the user chose for the window stays chosen.
-        val editor = FileEditorManager.getInstance(project).selectedEditor as? j3.ui.files.MarkdownFileEditor
-        if (editor?.file?.name == path.substringAfterLast('/')) editor.showAs(if (source) j3.ui.files.PreviewLayout.SOURCE else j3.ui.files.PreviewLayout.PREVIEW)
+        val editor = FileEditorManager.getInstance(project).selectedEditor
+        if (editor?.file?.name == path.substringAfterLast('/')) {
+          when (editor) {
+            is j3.ui.files.MarkdownFileEditor -> {
+              editor.showAs(if (source) j3.ui.files.PreviewLayout.SOURCE else j3.ui.files.PreviewLayout.PREVIEW)
+            }
+            is j3.ui.files.DiagramTextEditor -> if (source) editor.showAs(j3.ui.files.DiagramLayout.TEXT)
+          }
+        }
       }
     }
   }
