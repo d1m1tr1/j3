@@ -2,12 +2,15 @@ package j3.agents
 
 import j3.agents.acp.ProcessAgentConnection
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Files
 import java.nio.file.Path
 
 class ProcessUpdatesTest {
@@ -53,6 +56,51 @@ class ProcessUpdatesTest {
                      listOf(ModelChoice("low", "Low"), ModelChoice("high", "High")), "high"),
         withTimeout(5_000) { connection.modelAnnouncements.firstOrNull() },
       )
+    }
+    finally {
+      connection.close()
+    }
+  }
+
+  private val chunk = """update '{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"answer"}}'"""
+
+  @Test
+  fun aSlowReaderGetsTheReplyEvenIfTheProcessExitsBeforeTheReaderResumes() = agentTest { background ->
+    val connection = process(background, """
+      $chunk
+      result '{"stopReason":"end_turn"}'
+      while [ ! -f exit-now ]; do sleep 0.02; done
+      exit 3
+    """)
+    try {
+      connection.start(folder)
+      val seen = mutableListOf<AgentEvent>()
+      // The reply waits in send while this reader handles the first word. Exit before it accepts the reply.
+      connection.prompt("reply").buffer(0).collect { event ->
+        seen += event
+        if (event is AgentEvent.MessageChunk) {
+          delay(300)
+          Files.createFile(folder.resolve("exit-now"))
+          assertEquals(3, withTimeout(5_000) { connection.exited.await() })
+          // Keep the reply waiting past the time the exit watcher allows for the pipe to drain.
+          delay(1_300)
+        }
+      }
+      assertEquals(listOf(AgentEvent.MessageChunk("answer"), AgentEvent.TurnEnded("end_turn")), seen)
+    }
+    finally {
+      connection.close()
+    }
+  }
+
+  @Test
+  fun anExitWithoutAReplyGivesOneFailure() = agentTest { background ->
+    val connection = process(background, "exit 4")
+    try {
+      connection.start(folder)
+      val seen = withTimeout(5_000) { connection.prompt("exit").toList() }
+      assertEquals(1, seen.size)
+      assertEquals(true, seen.single() is AgentEvent.Failed)
     }
     finally {
       connection.close()

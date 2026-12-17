@@ -37,6 +37,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 
@@ -502,21 +503,26 @@ class ProcessAgentConnection(
       send(AgentEvent.Failed("The agent is not connected."))
       return@channelFlow
     }
-    var ended = false
+    val ended = AtomicBoolean()
     val turn = launch {
       connection.prompt(message).collect {
-        if (it is AgentEvent.TurnEnded || it is AgentEvent.Failed) ended = true
+        // Claim the reply before send can suspend for a slow reader.
+        if ((it is AgentEvent.TurnEnded || it is AgentEvent.Failed) && !ended.compareAndSet(false, true)) return@collect
         send(it)
       }
     }
     val died = launch {
       val code = exit.await()
-      turn.cancelAndJoin()
-      send(AgentEvent.Failed(exitMessage(code)))
+      // The exit can reach us before the last reply in the pipe.
+      withTimeoutOrNull(EXIT_NOTICED_MS) { turn.join() }
+      if (ended.compareAndSet(false, true)) {
+        turn.cancelAndJoin()
+        send(AgentEvent.Failed(exitMessage(code)))
+      }
     }
     turn.join()
     // A turn without an end: the conversation closed, and the exit of the process may be a moment behind it.
-    if (!ended) withTimeoutOrNull(EXIT_NOTICED_MS) { died.join() }
+    if (!ended.get()) withTimeoutOrNull(EXIT_NOTICED_MS) { died.join() }
     if (!exit.isCompleted) died.cancel()
   }
 
