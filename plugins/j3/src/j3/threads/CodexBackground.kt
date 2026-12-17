@@ -1,0 +1,149 @@
+package j3.threads
+
+import j3.agents.ToolStatus
+import j3.agents.acp.ChildActivity
+import j3.agents.acp.ChildState
+import j3.agents.acp.CollabCall
+import j3.agents.acp.childAnswer
+import j3.agents.acp.childWords
+
+internal data class SeenCall(
+  val id: String,
+  val title: String? = null,
+  val kind: String? = null,
+  val status: ToolStatus? = null,
+  val collab: CollabCall? = null,
+  val activity: ChildActivity? = null,
+  val command: String? = null,
+  val fresh: Boolean = false,
+)
+
+data class CodexStart(val callId: String, val task: BackgroundStart, val words: String)
+data class CodexEnd(val taskId: String, val state: BackgroundState, val answer: String? = null, val kind: BackgroundKind = BackgroundKind.SUBAGENT)
+internal data class CodexRoute(val consume: Boolean = false, val ends: List<CodexEnd> = emptyList(), val commandId: String? = null)
+
+private const val MAX_RUNNING = 200
+private const val MAX_RECENT = 4_096
+private val commandId = Regex("[a-zA-Z0-9_-]{1,256}")
+
+private fun MutableSet<String>.remember(id: String) {
+  add(id)
+  if (size > MAX_RECENT) remove(first())
+}
+
+private fun ChildState.end(): BackgroundState? = when (this) {
+  ChildState.PENDING, ChildState.RUNNING -> null
+  ChildState.COMPLETED -> BackgroundState.FINISHED
+  ChildState.INTERRUPTED -> BackgroundState.STOPPED
+  ChildState.ERRORED, ChildState.SHUTDOWN, ChildState.NOT_FOUND -> BackgroundState.FAILED
+}
+
+/** One connection. The caller holds the same lock for all events and the result of each prompt. */
+internal class CodexBackground {
+  private class Child(val callId: String) {
+    var name: String? = null
+    var prompt: String? = null
+    var model: String? = null
+    var running = false
+  }
+
+  private val children = linkedMapOf<String, Child>()
+  private val executing = linkedMapOf<String, SeenCall>()
+  private val runningChildren = mutableSetOf<String>()
+  private val runningCommands = mutableSetOf<String>()
+  private val endedChildren = linkedSetOf<String>()
+  private val consumedCalls = linkedSetOf<String>()
+
+  /** Read a tool event before its normal route. A matched activity can have a new call id. */
+  fun note(call: SeenCall, inPrompt: Boolean): CodexRoute {
+    val id = call.id
+    if (id in runningCommands) {
+      val state = when (call.status) {
+        ToolStatus.DONE -> BackgroundState.FINISHED
+        ToolStatus.FAILED -> BackgroundState.FAILED
+        else -> return CodexRoute(true, commandId = id)
+      }
+      runningCommands.remove(id)
+      consumedCalls.remember(id)
+      return CodexRoute(true, listOf(CodexEnd(id, state, kind = BackgroundKind.COMMAND)), id)
+    }
+    if (call.fresh) consumedCalls.remove(id)
+    if (id in consumedCalls) return CodexRoute(true)
+    val ends = mutableListOf<CodexEnd>()
+    fun child(key: String, start: Boolean, state: ChildState?, message: String? = null): Child? {
+      if (key in endedChildren) return null
+      val end = state?.end()
+      if (key in runningChildren) {
+        if (end != null) {
+          runningChildren.remove(key)
+          endedChildren.remember(key)
+          ends += CodexEnd(key, end, childAnswer(message))
+        }
+        return null
+      }
+      if (!inPrompt || (!start && key !in children)) return null
+      if (end != null) {
+        children.remove(key)
+        endedChildren.remember(key)
+        return null
+      }
+      if (children.size >= MAX_RUNNING && key !in children) return null
+      return children.getOrPut(key) { Child(id) }.also { if (state != null) it.running = true }
+    }
+    call.activity?.let { activity ->
+      val matched = activity.id in runningChildren
+      val start = activity.kind == "start"
+      val pending = child(activity.id, start, if (start) ChildState.RUNNING else activity.ended)
+      if (pending != null && start) pending.name = activity.name
+      if (matched) {
+        consumedCalls.remember(id)
+        return CodexRoute(true, ends)
+      }
+    }
+    call.collab?.let { collab ->
+      for (seen in collab.children) {
+        val pending = child(seen.id, collab.spawn, seen.state, seen.message) ?: continue
+        if (collab.spawn) {
+          pending.model = collab.model ?: pending.model
+          pending.prompt = collab.prompt ?: pending.prompt
+        }
+      }
+    }
+    if (inPrompt && commandId.matches(id)) {
+      val before = executing[id]
+      if (call.status == ToolStatus.DONE || call.status == ToolStatus.FAILED) executing.remove(id)
+      else if ((call.kind ?: before?.kind) == "execute" && (before != null || executing.size < MAX_RUNNING)) {
+        executing[id] = SeenCall(id, call.title ?: before?.title, "execute", call.status ?: before?.status,
+                                 command = call.command ?: before?.command)
+      }
+    }
+    return CodexRoute(ends = ends)
+  }
+
+  /** Commit ownership at the prompt result. The reader of the transcript can still be behind. */
+  fun finish(stopReason: String, commands: Boolean = true): List<CodexStart> {
+    val starts = mutableListOf<CodexStart>()
+    for ((id, child) in children) {
+      if (runningChildren.size + runningCommands.size >= MAX_RUNNING) break
+      if (!child.running) continue
+      runningChildren += id
+      val task = BackgroundStart(id, "", BackgroundKind.SUBAGENT, child.model)
+      starts += CodexStart(child.callId, task, childWords(child.name, child.prompt).ifEmpty { "Subagent" })
+    }
+    if (commands && stopReason == "end_turn") {
+      for ((id, call) in executing) {
+        if (runningChildren.size + runningCommands.size >= MAX_RUNNING) break
+        if (call.status != ToolStatus.RUNNING) continue
+        runningCommands += id
+        starts += CodexStart(id, BackgroundStart(id, ""), plainLine(shownCommand(call.command, call.title.orEmpty())))
+      }
+    }
+    resetTurn()
+    return starts
+  }
+
+  fun resetTurn() {
+    children.clear()
+    executing.clear()
+  }
+}

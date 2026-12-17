@@ -1,5 +1,7 @@
 package j3.agents.acp
 
+import j3.agents.ToolStatus
+import j3.threads.SeenCall
 import j3.threads.isLaunchReceipt
 import j3.threads.plainLine
 import kotlinx.serialization.json.JsonArray
@@ -16,6 +18,10 @@ internal enum class ChildState {
 internal data class ChildSeen(val id: String, val state: ChildState?, val message: String?)
 internal data class CollabCall(val spawn: Boolean, val children: List<ChildSeen>, val prompt: String?, val model: String?)
 internal data class ChildActivity(val id: String, val name: String, val kind: String, val ended: ChildState?)
+
+internal fun codexCall(id: String, title: String?, kind: String?, status: ToolStatus?, rawInput: JsonElement?, fresh: Boolean = false): SeenCall =
+  SeenCall(id, title, kind, status, codexCollab(title, kind, rawInput),
+           if (kind == null || kind == "other") codexActivity(title, rawInput) else null, toolCommand(rawInput), fresh)
 
 private val childId = Regex("[a-zA-Z0-9_-]{1,64}")
 private val collaboration = setOf("spawnAgent", "wait", "sendInput", "resumeAgent", "closeAgent")
