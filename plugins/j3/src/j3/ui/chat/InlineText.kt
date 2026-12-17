@@ -107,6 +107,13 @@ private val TASK_ITEM = Regex("^(\\s*(?:[-*+]|\\d+[.)])\\s+)\\[([ xX])]\\s+")
 /** List markers before a fence on the same line, including a list inside another list. */
 private val BEFORE_FENCE = Regex("^\\s*(?:(?:[-*+]|\\d{1,9}[.)])\\s{1,4})++(?=[`~])")
 
+/** In Markdown a tab advances to the next multiple of four columns. */
+private fun columns(line: String, end: Int): Int {
+  var column = 0
+  for (i in 0 until end) column += if (line[i] == '\t') 4 - column % 4 else 1
+  return column
+}
+
 /**
  * [markdown] with the boxes of its task lists (`- [ ] open`, `- [x] done`) written as `☐` and `☑`: the renderer
  * draws a list item and has no box of its own. Lines of a fenced block of code are left as they are. The very
@@ -116,15 +123,15 @@ fun taskMarks(markdown: String): String {
   if (!markdown.contains("[ ]") && !markdown.contains("[x]") && !markdown.contains("[X]")) return markdown
   // The fence that is open: its sign and how many of it. It ends at a line of that sign alone, at least as many.
   var fence: Pair<Char, Int>? = null
-  var listIndent = 0
+  var fenceMargin = 0
   // Whether the lines stand under an item of a list: there, four spaces in is an item of the list and not code.
-  var inList = false
+  var listMargin = 0
   var blankBefore = false
   return markdown.split('\n').joinToString("\n") { line ->
     val start = line.trimStart()
-    val indent = line.length - start.length
+    val indent = columns(line, line.length - start.length)
     // A fence at the start of a list item also ends when a nonblank line leaves that item.
-    if (fence != null && start.isNotEmpty() && indent < listIndent) fence = null
+    if (fence != null && start.isNotEmpty() && indent < fenceMargin) fence = null
     val open = fence
     val marker = if (open == null) BEFORE_FENCE.find(line) else null
     val content = if (marker == null) start else line.substring(marker.range.last + 1)
@@ -132,13 +139,13 @@ fun taskMarks(markdown: String): String {
     val run = if (sign == null) 0 else content.takeWhile { it == sign }.length
     when {
       open != null -> {
-        if (sign == open.first && run >= open.second && start.substring(run).isBlank()) fence = null
+        if (indent <= fenceMargin + 3 && sign == open.first && run >= open.second && start.substring(run).isBlank()) fence = null
         line
       }
-      run >= 3 && (indent < 4 || inList) && (sign != '`' || content.indexOf('`', run) == -1) -> {
+      run >= 3 && (indent < 4 || listMargin > 0) && (sign != '`' || content.indexOf('`', run) == -1) -> {
         fence = sign!! to run
-        listIndent = marker?.value?.length ?: 0
-        if (marker != null) inList = true
+        if (marker != null) listMargin = columns(line, marker.range.last + 1)
+        fenceMargin = if (marker != null || indent >= listMargin) listMargin else 0
         line
       }
       start.isEmpty() -> {
@@ -146,12 +153,12 @@ fun taskMarks(markdown: String): String {
         line
       }
       else -> {
-        val item = TASK_ITEM.containsMatchIn(line) || LIST_ITEM.containsMatchIn(line)
+        val item = LIST_ITEM.find(line)
         // A line at the margin that is no item, after an empty line, ends the list.
-        if (indent == 0 && !item && blankBefore) inList = false
+        if (indent == 0 && item == null && blankBefore) listMargin = 0
         blankBefore = false
-        val code = indent >= 4 && !inList
-        if (item && !code) inList = true
+        val code = indent >= 4 && listMargin == 0
+        if (item != null && !code) listMargin = columns(line, item.range.last + 1)
         if (code) line else TASK_ITEM.replace(line) { found -> found.groupValues[1] + (if (found.groupValues[2] == " ") "☐ " else "☑ ") }
       }
     }

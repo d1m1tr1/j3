@@ -266,6 +266,26 @@ class MarkdownGfmTest {
   }
 
   @Test
+  fun `list fences use columns for tabs and allow only three extra spaces before a closer`() {
+    val tabbed = "- ```mermaid\n\t- [x] literal\n  ```"
+    val indented = "- ```mermaid\n      ```\n  - [x] literal\n     ```"
+    val continued = "10. item\n\n    ```mermaid\n    - [x] literal\n    ```"
+    val items = listOf(tabbed, indented, continued)
+    val marked = items.map { taskMarks("$it\n- [x] actual task") }
+    assertEquals(items.map { "$it\n- ☑ actual task" }, marked)
+    fun source(text: String): MarkdownPart.Code {
+      val list = blocks(text).first() as MarkdownBlock.ListBlock
+      val nested = list.children.first().children.last() as MarkdownBlock.CodeBlock.FencedCodeBlock
+      return codePart(nested)
+    }
+    for ((item, result) in items.zip(marked)) {
+      val code = source(result)
+      assertEquals(source(item), code)
+      assertFalse(code.arriving)
+    }
+  }
+
+  @Test
   fun `forty diagrams remain separate in one message`() {
     val text = (1..40).joinToString("\n\n") { "```mermaid\nflowchart TD\nA --> B$it\n```" }
     val expected = (1..40).map { MarkdownPart.Code("mermaid", "flowchart TD\nA --> B$it") }
