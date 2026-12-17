@@ -95,4 +95,54 @@ class SequenceLayoutTest {
     assertEquals(20f to 80f, rows[5].left to rows[5].right)
     for (row in rows.takeLast(3)) assertEquals(row.top + 4, row.line)
   }
+
+  private fun activationLayout(input: Sequence): Activations {
+    val columns = columns(input, measure)
+    return bars(input, columns, rows(input, columns, measure))
+  }
+
+  @Test
+  fun `the sample includes the first and last arrows of an activation`() {
+    val active = activationLayout(sample)
+    assertEquals(listOf(Bar(2, 0, 90f, 222f)), active.bars)
+    assertEquals(365f, active.toX[1])
+    assertEquals(365f, active.fromX[2])
+    assertEquals(370f, active.fromX[7])
+  }
+
+  @Test
+  fun `nested bars close from the inside and an open bar reaches the end`() {
+    val nested = activationLayout(diagram("A->>+B: start; A->>+B: more; B-->>-A: back; B-->>-A: done"))
+    assertEquals(listOf(Bar(1, 0, 60f, 150f), Bar(1, 1, 90f, 120f)), nested.bars)
+    assertEquals(209f, nested.toX[1])
+    assertEquals(209f, nested.fromX[2])
+    assertEquals(Bar(1, 0, 60f, 74f), activationLayout(diagram("A->>+B: start")).bars.single())
+  }
+
+  private fun frameList(body: String): List<Frame> {
+    val input = diagram(body)
+    val columns = columns(input, measure)
+    val rows = rows(input, columns, measure)
+    return frames(input, columns, rows, bars(input, columns, rows), measure)
+  }
+
+  @Test
+  fun `nested frames surround the messages with room on each side`() {
+    val (outer, inner) = frameList("opt; loop; A->>B: hi; B->>A: bye; end; end")
+    assertEquals(40f to 220f, inner.left to inner.right)
+    assertEquals(30f to 230f, outer.left to outer.right)
+    assertEquals(0, outer.depth)
+    assertEquals(1, inner.depth)
+    val empty = frameList("participant A; participant B; loop; end").single()
+    assertEquals(40f to 220f, empty.left to empty.right)
+  }
+
+  @Test
+  fun `frames include the divider text and the outer edges of notes and loops`() {
+    val frame = frameList("alt yes; A->>B: hi; else $long; B->>A: bye; end").single()
+    assertEquals(listOf(90f to "else $long"), frame.dividers)
+    assertEquals(406f, frame.right - frame.left)
+    val sides = frameList("rect red; Note left of A: note; A->>A: self; end").single()
+    assertEquals(-14f to 120f, sides.left to sides.right)
+  }
 }

@@ -116,3 +116,113 @@ internal fun rows(diagram: Sequence, columns: Columns, measure: Measure, stop: S
     row
   }
 }
+
+internal data class Bar(val who: Int, val level: Int, val from: Float, val to: Float)
+
+/** Arrow endpoints and bars from the same walk. Each endpoint uses the active level at that step. */
+internal class Activations(val bars: List<Bar>, val fromX: FloatArray, val toX: FloatArray)
+
+private fun lifeEnd(diagram: Sequence, columns: Columns, rows: List<Row>): Float =
+  (rows.lastOrNull()?.let { it.top + it.height } ?: (diagram.boxTop() + columns.boxH + 4)) + 10
+
+internal fun bars(diagram: Sequence, columns: Columns, rows: List<Row>, stop: Stop = Stop { false }): Activations {
+  val end = lifeEnd(diagram, columns, rows)
+  val result = ArrayList<Bar>()
+  val active = Array(columns.x.size) { ArrayDeque<Int>() }
+  val fromX = FloatArray(rows.size)
+  val toX = FloatArray(rows.size)
+  fun change(who: Int, on: Boolean, line: Float) {
+    val stack = active[who]
+    if (on) {
+      result.add(Bar(who, stack.size, line, end))
+      stack.addLast(result.lastIndex)
+    }
+    else {
+      val index = stack.removeLast()
+      result[index] = result[index].copy(to = line)
+    }
+  }
+  fun endpoint(who: Int, other: Int): Float {
+    val level = active[who].size - 1
+    val x = columns.x[who]
+    if (level < 0) return x
+    return x + 4 * level + if (other >= who) 5 else -5
+  }
+  for ((i, step) in diagram.steps.withIndex()) {
+    stop.check()
+    val line = rows[i].line
+    when (step) {
+      is Activate -> change(step.who, step.on, line)
+      is Message -> {
+        fromX[i] = endpoint(step.from, step.to)
+        if (step.on) change(step.to, true, line)
+        if (step.off) change(step.from, false, line)
+        toX[i] = endpoint(step.to, step.from)
+      }
+      is Open, is Divide, is Note, Close -> Unit
+    }
+  }
+  return Activations(result, fromX, toX)
+}
+
+private fun frameWords(word: String, text: String): String =
+  if (word == "rect") "" else "$word $text".trimEnd().replace('\n', ' ')
+
+internal class Frame(
+  val depth: Int, val top: Float, val bottom: Float, val left: Float, val right: Float,
+  val word: String, val text: String, val dividers: List<Pair<Float, String>>,
+) {
+  val label = frameWords(word, text)
+}
+
+/** A frame grows to include each step and each inner frame as it closes. */
+private class PendingFrame(val start: Open, val top: Float, val index: Int) {
+  val dividers = ArrayList<Pair<Float, String>>()
+  var left = Float.POSITIVE_INFINITY
+  var right = Float.NEGATIVE_INFINITY
+
+  fun include(a: Float, b: Float) {
+    left = minOf(left, a, b)
+    right = maxOf(right, a, b)
+  }
+
+  fun finish(depth: Int, bottom: Float, columns: Columns, measure: Measure): Frame {
+    if (!left.isFinite()) include(columns.x.firstOrNull() ?: 0f, columns.x.lastOrNull() ?: 0f)
+    val caption = frameWords(start.word, start.text)
+    val widest = maxOf(measure.widest(caption), dividers.maxOfOrNull { measure.widest(it.second) } ?: 0f)
+    return Frame(depth, top, bottom, left - 10, maxOf(right + 10, left - 10 + widest + 16), start.word, start.text, dividers)
+  }
+}
+
+internal fun frames(
+  diagram: Sequence, columns: Columns, rows: List<Row>, active: Activations, measure: Measure, stop: Stop = Stop { false },
+): List<Frame> {
+  val open = ArrayDeque<PendingFrame>()
+  val result = ArrayList<Frame?>()
+  for ((i, step) in diagram.steps.withIndex()) {
+    stop.check()
+    val row = rows[i]
+    when (step) {
+      is Open -> {
+        open.addLast(PendingFrame(step, row.line, result.size))
+        result.add(null)
+      }
+      is Divide -> open.last().dividers.add(row.line to frameWords(step.word, step.text))
+      Close -> {
+        val pending = open.removeLast()
+        val frame = pending.finish(open.size, row.line, columns, measure)
+        result[pending.index] = frame
+        open.lastOrNull()?.include(frame.left, frame.right)
+      }
+      is Note -> open.lastOrNull()?.include(row.left, row.right)
+      is Message -> {
+        val frame = open.lastOrNull() ?: continue
+        frame.include(active.fromX[i], active.toX[i])
+        frame.include(row.left, row.right)
+        if (step.from == step.to) frame.include(row.left, row.right + maxOf(active.fromX[i], active.toX[i]) - row.left)
+      }
+      is Activate -> Unit
+    }
+  }
+  return result.requireNoNulls()
+}
