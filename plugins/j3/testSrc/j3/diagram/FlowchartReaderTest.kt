@@ -293,4 +293,55 @@ class FlowchartReaderTest {
     assertEquals(listOf(1, 2), c.nodes.map { it.group })
     assertEquals(End.Group(1) to End.Group(2), c.edges.single().let { it.from to it.to })
   }
+
+  @Test
+  fun mistakesByLine() {
+    val cases = mapOf(
+      "A[Paste] --> B{Has pictures?" to "the shape that begins with { has no end.",
+      "A[\"abc" to "the text that begins with \" has no end.",
+      "A -->|x" to "the label that begins with | has no end.",
+      "A -->" to "the arrow has no box after it.",
+      "--> A" to "the arrow has no box before it.",
+      "A &" to "\"&\" has no box after it.",
+      "end" to "\"end\" has no subgraph to close.",
+      "subgraph x" to "the subgraph that begins here has no end.",
+      "?".repeat(41) to "j3 cannot read \"" + "?".repeat(40) + "…\".",
+    )
+    for ((body, words) in cases) assertEquals(listOf("Line 2: $words"), mistakes("flowchart TD\n$body"))
+    for (op in listOf("--", "==", "-.")) {
+      assertEquals(listOf("Line 2: the arrow text that begins with $op has no arrow after it."), mistakes("flowchart TD\nA $op text"))
+    }
+    assertEquals(3, mistakes("flowchart TD\n" + "end\n".repeat(5)).size)
+  }
+
+  @Test
+  fun boxAndArrowLimits() {
+    val nodes = "flowchart TD\n" + (1..400).joinToString("\n") { "N$it" }
+    assertEquals(400, chart(nodes).nodes.size)
+    for (extra in listOf("X", "subgraph X\nend")) {
+      assertEquals(listOf("This diagram has over 400 boxes."), mistakes("$nodes\n$extra"))
+    }
+    val edges = "flowchart TD\n" + "A --> B\n".repeat(800)
+    assertEquals(800, chart(edges).edges.size)
+    for (text in listOf(edges + "A --> B", "flowchart TD\n" + "A & B & C --> D & E & F\n".repeat(100))) {
+      assertEquals(listOf("This diagram has over 800 arrows."), mistakes(text))
+    }
+  }
+
+  @Test
+  fun depthLabelAndSourceLimits() {
+    val head = "flowchart TD\n"
+    val nested = head + "subgraph\n".repeat(16)
+    chart(nested + "X\n" + "end\n".repeat(16))
+    assertEquals(listOf("Line 18: a subgraph is over 16 deep."), mistakes(nested + "subgraph\nend"))
+    for (body in listOf("A[%s]", "A -->|%s| B", "subgraph g[%s]\nX\nend", "%s")) {
+      chart(head + body.format("a".repeat(2000)))
+      assertEquals(listOf("Line 2: a label is over 2 000 characters."), mistakes(head + body.format("a".repeat(2001)) + "\nend"))
+    }
+    val full = head.padEnd(65536)
+    chart(full)
+    assertEquals(listOf("This diagram is over 64 KB."), mistakes(full + " "))
+    assertEquals(listOf("Line 2: \"end\" has no subgraph to close.", "Line 3: a label is over 2 000 characters."),
+                 mistakes(head + "end\nA[" + "a".repeat(2001) + "]\nend"))
+  }
 }

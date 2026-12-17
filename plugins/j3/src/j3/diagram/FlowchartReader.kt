@@ -128,6 +128,15 @@ fun readFlowchart(text: String, stop: Stop = Stop { false }): Read<Flowchart> = 
 /** A mistake of one statement, thrown inside the statement's reading. */
 private class Wrong(val words: String) : RuntimeException(null, null, false, false)
 
+private class FlowLimit(val words: String, val local: Boolean = false) : RuntimeException(null, null, false, false)
+
+private const val TOO_MANY_BOXES = "This diagram has over 400 boxes."
+
+private fun checkedLabel(text: String): String {
+  if (text.length > LABEL_MAX) throw FlowLimit(LABEL_LONG, local = true)
+  return text
+}
+
 private class NodeBuild(val id: String, var shape: Shape, var text: String, var shaped: Boolean, var group: Int?)
 
 private class FlowReader(private val stop: Stop) {
@@ -142,6 +151,7 @@ private class FlowReader(private val stop: Stop) {
   private var unnamed = 0
 
   fun read(text: String): Read<Flowchart> {
+    if (text.length > TEXT_MAX) return Read.Bad(listOf(Mistake(null, OVER_SIZE)))
     val kind = blockKind(text)
     if (kind !is BlockKind.Drawn || kind.kind != DiagramKind.FLOWCHART) return Read.Bad(listOf(Mistake(1, UNKNOWN_KIND)))
     var end = 0
@@ -162,13 +172,19 @@ private class FlowReader(private val stop: Stop) {
       stop.check()
       try {
         statement(statement.text, statement.line)
-      } catch (wrong: Wrong) {
+      }
+      catch (limit: FlowLimit) {
+        return Read.Bad(mistakes + Mistake(statement.line.takeIf { limit.local }, limit.words))
+      }
+      catch (wrong: Wrong) {
         mistakes.add(Mistake(statement.line, wrong.words))
       }
     }
     if (open.isNotEmpty() && mistakes.size < MISTAKES_SHOWN) mistakes.add(Mistake(open.first().second, "the subgraph that begins here has no end."))
     if (mistakes.isNotEmpty()) return Read.Bad(mistakes.take(MISTAKES_SHOWN))
-    return Read.Ok(finish(direction))
+    val chart = finish(direction)
+    if (chart.nodes.size > NODES_MAX) return Read.Bad(listOf(Mistake(null, TOO_MANY_BOXES)))
+    return Read.Ok(chart)
   }
 
   /**
@@ -241,6 +257,7 @@ private class FlowReader(private val stop: Stop) {
       cursor.spaces()
       val right = readSet(cursor) ?: throw Wrong("the arrow has no box after it.")
       for (from in left!!) for (to in right) {
+        if (edges.size >= EDGES_MAX) throw FlowLimit("This diagram has over 800 arrows.")
         edges.add(FlowEdge(End.Node(from), End.Node(to), link.line, link.head, link.tail, link.label))
       }
       left = right
@@ -252,6 +269,7 @@ private class FlowReader(private val stop: Stop) {
    * that title. Anything else: [rest] without its quotes is both the title and the id.
    */
   private fun openGroup(rest: String, line: Int) {
+    if (open.size >= DEPTH_MAX) throw FlowLimit("a subgraph is over 16 deep.", local = true)
     var id: String? = null
     var title: String? = null
     if (rest.isEmpty()) {
@@ -271,7 +289,7 @@ private class FlowReader(private val stop: Stop) {
       title = labelText(rest)
       id = title
     }
-    groups.add(FlowGroup(id, title, open.lastOrNull()?.first))
+    groups.add(FlowGroup(id, checkedLabel(title), open.lastOrNull()?.first))
     open.add(groups.size - 1 to line)
   }
 
@@ -302,7 +320,8 @@ private class FlowReader(private val stop: Stop) {
     val inside = open.lastOrNull()?.first
     val index = nodeIndex[id]
     if (index == null) {
-      nodes.add(NodeBuild(id, shaped?.first ?: Shape.BOX, shaped?.second ?: id, shaped = shaped != null, group = inside))
+      if (nodes.size >= NODES_MAX) throw FlowLimit(TOO_MANY_BOXES)
+      nodes.add(NodeBuild(id, shaped?.first ?: Shape.BOX, shaped?.second ?: checkedLabel(id), shaped = shaped != null, group = inside))
       nodeIndex[id] = nodes.size - 1
       return nodes.size - 1
     }
@@ -346,7 +365,7 @@ private class FlowReader(private val stop: Stop) {
       raw = s.substring(textStart, end)
       cursor.at = end + closer.length
     }
-    return opener.shape to labelText(raw)
+    return opener.shape to checkedLabel(labelText(raw))
   }
 }
 
@@ -424,7 +443,7 @@ private fun readLink(cursor: Cursor): Link? {
   var label = text?.let { labelText(it) }
   cursor.spaces()
   if (!cursor.atEnd() && s[cursor.at] == '|') label = readBars(cursor)
-  return Link(line, head, tail, label)
+  return Link(line, head, tail, label?.let(::checkedLabel))
 }
 
 /** The head at [at]: `>` an arrow, `o` a circle, `x` a cross, else none. */
