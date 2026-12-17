@@ -15,6 +15,7 @@ import j3.agents.AgentConnection
 import j3.agents.AgentDefinition
 import j3.agents.AgentEvent
 import j3.agents.OwnTurn
+import j3.agents.ToolStatus
 import j3.threads.BackgroundKind
 import j3.threads.BackgroundState
 import j3.threads.codexTaskId
@@ -209,6 +210,8 @@ class ThreadSession(
   private var codexOwner: AgentConnection? = null
   private var codexExited = false
   private var codexJob: Job? = null
+  /** Item keys of this connection only. A final update can give the exit code after completion. */
+  private val codexCommands = LinkedHashMap<String, String>()
 
   /**
    * The ids of the background tasks that the live connection started and that still run. It changes only under
@@ -1938,7 +1941,10 @@ class ThreadSession(
       val open = reducer.close().filter { it.key !in steps }
       if (open.isEmpty()) return
       val stored = store.transcript(threadId).associateBy { it.key }
-      j3.threads.storeEach(open.filter { (stored[it.key] as? TranscriptItem.ToolCall)?.endedAt == null }) { store.append(threadId, it) }
+      val running = stored.values.filterIsInstance<TranscriptItem.Background>()
+        .filter { it.codex && it.kind == BackgroundKind.COMMAND.word && it.state == BackgroundState.RUNNING.word }
+        .mapTo(HashSet()) { it.toolKey }
+      j3.threads.storeEach(open.filter { it.key !in running && (stored[it.key] as? TranscriptItem.ToolCall)?.endedAt == null }) { store.append(threadId, it) }
     }
   }
 
@@ -4060,7 +4066,7 @@ class ThreadSession(
         val sessionId = store.get(threadId)?.sessionId
         val secrets = talkTools?.secrets?.invoke().orEmpty()
         for (start in event.codexStarts) {
-          if (start.task.kind != BackgroundKind.SUBAGENT) continue
+          if (start.task.kind == BackgroundKind.COMMAND && (stopRequested || event.reason != "end_turn")) continue
           val item = start.codexItem(reducer.keyOf(start.callId), sessionId, System.currentTimeMillis(), secrets)
           if (item.taskId in followedTasks) continue
           startedHere += startedKey(item.key)
@@ -4074,6 +4080,13 @@ class ThreadSession(
             throw e
           }
           if (start.task.kind == BackgroundKind.SUBAGENT) child = true
+          else {
+            codexCommands[item.taskId] = item.key
+            // Keep live commands and a bounded history for extra fields sent after the end.
+            if (codexCommands.size > ENDED_AGENTS_MAX * 2) {
+              codexCommands.keys.firstOrNull { it !in followedTasks }?.let { codexCommands.remove(it) }
+            }
+          }
           if (codexExited) lost += item.taskId
         }
       }
@@ -4091,10 +4104,28 @@ class ThreadSession(
       if (codexOwner !== owner || codexExited) return
       talkTools?.secrets?.invoke().orEmpty()
     }
+    val command = update.commandId
+    if (command != null) {
+      val id = codexTaskId(BackgroundKind.COMMAND, command)
+      val key = synchronized(transcriptOrder) {
+        if (codexOwner !== owner || codexExited) return
+        val key = codexCommands[id]
+        if (key != null && id !in followedTasks && update.exitCode != null) {
+          try {
+            codexExitCode(key, update.exitCode)
+          }
+          catch (e: java.io.IOException) {
+            LOG.warn("j3: a command exit code was not written (${e.javaClass.simpleName})")
+          }
+        }
+        key
+      }
+      if (key != null && update.output != null) codexTails.update(key, j3.talk.withoutSecrets(update.output, secrets))
+    }
     for (end in update.ends) {
-      if (end.kind != BackgroundKind.SUBAGENT) continue
-      val answer = j3.threads.codexAnswer(end.answer, secrets)
-      endCodex(owner, codexTaskId(end.kind, end.taskId), end.state, answer = answer)
+      val exit = update.exitCode.takeIf { end.kind == BackgroundKind.COMMAND && end.taskId == update.commandId }
+      val answer = if (end.kind == BackgroundKind.SUBAGENT) j3.threads.codexAnswer(end.answer, secrets) else null
+      endCodex(owner, codexTaskId(end.kind, end.taskId), end.state, exit, answer)
     }
   }
 
@@ -4105,6 +4136,31 @@ class ThreadSession(
     catch (e: java.io.IOException) {
       LOG.warn("j3: a background task end was not written (${e.javaClass.simpleName})")
     }
+  }
+
+  /** A later packet can fill a missing exit code. The end time, state and notice key stay as they were. */
+  private fun codexExitCode(key: String, exit: Int) {
+    val items = store.transcript(threadId)
+    val row = items.firstOrNull { it.key == key } as? TranscriptItem.Background ?: return
+    val state = j3.threads.backgroundState(row.state)
+    if (row.exit != null || state != BackgroundState.FINISHED && state != BackgroundState.FAILED) return
+    val (ended, notice) = j3.threads.backgroundEnd(row, state, exit, row.endedAt)
+    val call = items.firstOrNull { it.key == row.toolKey } as? TranscriptItem.ToolCall
+    if (call != null && call.exitCode == null) store.append(threadId, call.copy(exitCode = exit))
+    store.append(threadId, ended)
+    store.append(threadId, notice)
+    store.flush(threadId)
+  }
+
+  /** Only the final status goes back to the command row. Output stays in the open window. */
+  private fun endCodexCommand(item: TranscriptItem.Background, state: BackgroundState, exit: Int?, at: Long?) {
+    val call = store.transcript(threadId).firstOrNull { it.key == item.toolKey } as? TranscriptItem.ToolCall ?: return
+    if (call.status != ToolStatus.RUNNING && call.status != ToolStatus.PENDING) return
+    store.append(threadId, call.copy(
+      status = if (state == BackgroundState.FINISHED) ToolStatus.DONE else ToolStatus.FAILED,
+      interrupted = state == BackgroundState.GONE || state == BackgroundState.STOPPED,
+      exitCode = exit, endedAt = at,
+    ))
   }
 
   /**
@@ -4391,6 +4447,7 @@ class ThreadSession(
         // The notice first, and on the disk before the item has its end: an ended item never stands with no notice,
         // in memory or in the file. A notice with a running item is put right by the next end of that item.
         if (!store.appendFlushed(threadId, notice)) throw java.io.IOException("the notice of an end was not written")
+        if (item.codex && item.kind == BackgroundKind.COMMAND.word) endCodexCommand(item, state, exit, at)
         store.append(threadId, ended)
         // What the agent says next stands after the notice, in a row of its own.
         steered = true
@@ -4508,6 +4565,7 @@ class ThreadSession(
     // A step or a report that waited for the start of its subagent waits for nothing now.
     synchronized(transcriptOrder) {
       codexOwner = null
+      codexCommands.clear()
       codexJob?.cancel()
       codexJob = null
       agentStepsEarly.clear()

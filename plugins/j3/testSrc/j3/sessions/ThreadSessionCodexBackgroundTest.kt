@@ -24,10 +24,13 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicInteger
 
 class ThreadSessionCodexBackgroundTest {
   private fun child(id: String) = CodexStart("launch", BackgroundStart(id, "", BackgroundKind.SUBAGENT, "model"), "Worker $id")
+  private val command = CodexStart("same", BackgroundStart("same", ""), "sleep 30; echo done")
+
   private class Fake(val agent: ScriptedAgent) : AgentConnection by agent {
     val updates = Channel<CodexUpdate>(Channel.UNLIMITED)
     override val codexUpdates = updates.receiveAsFlow()
@@ -47,8 +50,12 @@ class ThreadSessionCodexBackgroundTest {
     fun items() = store.transcript(id)
     fun rows() = items().filterIsInstance<TranscriptItem.Background>()
     fun notices() = items().filterIsInstance<TranscriptItem.CommandEnded>()
+    fun call() = items().filterIsInstance<TranscriptItem.ToolCall>().single { it.kind == "execute" }
     suspend fun await(test: () -> Boolean) = withTimeout(5_000) { while (!test()) delay(5) }
     fun end(vararg ends: CodexEnd) = fake.update(CodexUpdate(ends.toList()))
+    fun commandEnd(state: BackgroundState, code: Int, output: String? = null) {
+      fake.update(CodexUpdate(listOf(CodexEnd("same", state, kind = BackgroundKind.COMMAND)), "same", code, output))
+    }
   }
 
   private fun trial(
@@ -61,6 +68,10 @@ class ThreadSessionCodexBackgroundTest {
           if (starts.any { it.task.kind == BackgroundKind.SUBAGENT }) {
             add(AgentEvent.ToolCallStarted("launch", "spawnAgent", "other"))
             add(AgentEvent.ToolCallUpdated("launch", ToolStatus.DONE, null, null, null))
+          }
+          if (starts.any { it.task.kind == BackgroundKind.COMMAND } || reason == "cancelled") {
+            add(AgentEvent.ToolCallStarted("same", "Terminal", "execute", command = command.words))
+            add(AgentEvent.ToolCallUpdated("same", ToolStatus.RUNNING, null, null, null))
           }
           add(AgentEvent.TurnEnded(reason, starts))
         }
@@ -126,15 +137,60 @@ class ThreadSessionCodexBackgroundTest {
   }
 
   @Test
-  fun `an idle process exit ends its remaining work once without inventing an answer`() = trial(listOf(child("one"))) {
+  fun `an idle process exit ends its remaining work once without inventing an answer`() = trial(listOf(child("one"), command)) {
     session.send("go")
-    assertEquals(1, rows().size)
+    assertEquals(2, rows().size)
     fake.agent.exit.complete(1)
     await { session.followedTasks.isEmpty() }
     session.close()
-    assertEquals(listOf("gone"), rows().map { it.state })
+    assertEquals(listOf("gone", "gone"), rows().map { it.state })
     assertTrue(rows().all { it.answer == null })
-    assertEquals(1, notices().size)
+    assertEquals(2, notices().size)
+    assertTrue(call().interrupted)
+  }
+
+  @Test
+  fun `a child and command can share an id and late command output stays off disk`() = trial(listOf(child("same"), command)) {
+    session.send("go")
+    assertEquals(setOf("command:same", "child:same"), session.followedTasks)
+    assertEquals(ToolStatus.RUNNING, call().status)
+    assertFalse(call().interrupted)
+    val item = rows().single { it.taskId == "command:same" }
+    val tail = session.codexTails.watch(item.key)
+    try {
+      commandEnd(BackgroundState.FINISHED, 0, "PRIVATE-LATE-OUTPUT")
+      await { session.followedTasks == setOf("child:same") }
+      assertEquals(TailRead.Text("PRIVATE-LATE-OUTPUT"), tail.value)
+      assertEquals(0, rows().single { it.key == item.key }.exit)
+      assertEquals(0, notices().single().exit)
+      assertEquals(ToolStatus.DONE, call().status)
+      assertFalse(call().interrupted)
+      assertFalse(Files.readString(store.notesFile(id).resolveSibling("transcript.jsonl")).contains("PRIVATE-LATE-OUTPUT"))
+    }
+    finally {
+      session.codexTails.release(item.key)
+    }
+    session.close()
+    assertEquals("gone", rows().single { it.taskId == "child:same" }.state)
+    assertEquals("finished", rows().single { it.key == item.key }.state)
+  }
+
+  @Test
+  fun `a failed command keeps its exit code and never becomes interrupted`() = trial(listOf(command)) {
+    session.send("go")
+    commandEnd(BackgroundState.FAILED, 3)
+    await { rows().single().state == "failed" }
+    assertEquals(3, rows().single().exit)
+    assertEquals(ToolStatus.FAILED, call().status)
+    assertFalse(call().interrupted)
+  }
+
+  @Test
+  fun `a cancelled command gets the usual interrupted row and no background task`() = trial(emptyList(), reason = "cancelled") {
+    session.send("go")
+    assertTrue(rows().isEmpty())
+    assertTrue(call().interrupted)
+    assertEquals(0, fake.installed)
   }
 
   @Test
@@ -154,7 +210,7 @@ class ThreadSessionCodexBackgroundTest {
 
   @Test
   fun `task words are masked and the child answer keeps Markdown and its length limit`() =
-    trial(listOf(child("one").copy(words = "Worker API_TOKEN=PRIVATE"))) {
+    trial(listOf(child("one").copy(words = "Worker API_TOKEN=PRIVATE"), command.copy(words = "curl -H Authorization: PRIVATE"))) {
       session.send("go")
       assertTrue(rows().none { "PRIVATE" in it.command })
       val markdown = "**answer**\n\n- item\n" + "a".repeat(100_000)
@@ -164,6 +220,16 @@ class ThreadSessionCodexBackgroundTest {
       session.close()
       assertTrue(notices().none { "PRIVATE" in it.command })
     }
+
+  @Test
+  fun `a command end in the pipe at process exit counts before the sweep`() = trial(listOf(command)) {
+    session.send("go")
+    fake.agent.exit.complete(0)
+    commandEnd(BackgroundState.FINISHED, 0)
+    await { session.followedTasks.isEmpty() }
+    assertEquals("finished", rows().single().state)
+    assertEquals(1, notices().size)
+  }
 
   @Test
   fun `exit before the prompt result leaves no child running even after the exit wait`() = trial(listOf(child("one"))) {
@@ -178,4 +244,41 @@ class ThreadSessionCodexBackgroundTest {
     assertEquals(1, notices().size)
   }
 
+  @Test
+  fun `a command already finished before prompt cleanup is never overwritten as interrupted`() = trial(listOf(command)) {
+    fake.afterInstall = {
+      commandEnd(BackgroundState.FINISHED, 0)
+      kotlinx.coroutines.runBlocking { await { call().status == ToolStatus.DONE } }
+    }
+    session.send("go")
+    assertEquals(ToolStatus.DONE, call().status)
+    assertFalse(call().interrupted)
+    assertEquals(0, call().exitCode)
+    assertEquals("finished", rows().single().state)
+    assertEquals(1, notices().size)
+  }
+
+  @Test
+  fun `output and exit code after completion update the same command without a second notice`() = trial(listOf(command)) {
+    session.send("go")
+    assertEquals(1, rows().size)
+    val key = rows().single().key
+    val tail = session.codexTails.watch(key)
+    try {
+      fake.update(CodexUpdate(listOf(CodexEnd("same", BackgroundState.FINISHED, kind = BackgroundKind.COMMAND)), "same"))
+      await { session.followedTasks.isEmpty() }
+      assertNull(notices().single().exit)
+      val ended = rows().single().endedAt
+      fake.update(CodexUpdate(emptyList(), "same", 0, "PRIVATE-EXTRA"))
+      await { tail.value == TailRead.Text("PRIVATE-EXTRA") && notices().single().exit == 0 }
+      assertEquals(0, rows().single().exit)
+      assertEquals(ended, rows().single().endedAt)
+      assertEquals(0, call().exitCode)
+      assertEquals(ToolStatus.DONE, call().status)
+      assertFalse(Files.readString(store.notesFile(id).resolveSibling("transcript.jsonl")).contains("PRIVATE-EXTRA"))
+    }
+    finally {
+      session.codexTails.release(key)
+    }
+  }
 }
