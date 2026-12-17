@@ -17,12 +17,28 @@ internal fun codexTaskId(kind: BackgroundKind, id: String): String =
 private fun String.limitedTo(size: Int): String =
   if (length <= size) this else take(if (this[size - 1].isHighSurrogate()) size - 1 else size)
 
+/** The reader can cut a name or an answer in the middle of a tool secret. */
+private fun withoutCodexSecrets(text: String, secrets: Collection<String>): String {
+  var cut = 0
+  for (secret in secrets) {
+    if (secret.length < 16) continue
+    for (size in minOf(secret.length, text.length) downTo maxOf(8, cut + 1)) {
+      if (text.regionMatches(text.length - size, secret, 0, size)) {
+        cut = size
+        break
+      }
+    }
+  }
+  val safe = if (cut == 0) text else text.dropLast(cut) + "[secret]"
+  return j3.talk.withoutSecrets(safe, secrets)
+}
+
 /** The fields of a new background row. No raw input, output or file path goes with it. */
 internal fun CodexStart.codexItem(toolKey: String, sessionId: String?, now: Long, secrets: Collection<String>): TranscriptItem.Background {
   val id = codexTaskId(task.kind, task.taskId)
   val child = task.kind == BackgroundKind.SUBAGENT
   fun line(text: String, size: Int): String {
-    val safe = j3.talk.withoutSecrets(text, secrets)
+    val safe = withoutCodexSecrets(text, secrets)
     // A very long title may have a secret at the cut. Keep only whole words from its start.
     val head = if (safe.length <= 4_000) safe else safe.take(4_000).substringBeforeLast(' ', "")
     return j3.git.maskedLine(plainLine(head)).limitedTo(size)
@@ -36,5 +52,5 @@ internal fun CodexStart.codexItem(toolKey: String, sessionId: String?, now: Long
 
 internal fun codexAnswer(text: String?, secrets: Collection<String>): String? {
   if (text == null || isLaunchReceipt(text)) return null
-  return j3.talk.withoutSecrets(text, secrets).limitedTo(100_000)
+  return withoutCodexSecrets(text, secrets).limitedTo(100_000)
 }

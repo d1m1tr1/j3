@@ -210,8 +210,9 @@ class ThreadSession(
   private var codexOwner: AgentConnection? = null
   private var codexExited = false
   private var codexJob: Job? = null
-  /** Item keys of this connection only. A final update can give the exit code after completion. */
-  private val codexCommands = LinkedHashMap<String, String>()
+  /** The exit code can come before or after completion. Keep it with this command of this connection only. */
+  private class CodexCommand(val key: String, var exit: Int? = null)
+  private val codexCommands = LinkedHashMap<String, CodexCommand>()
 
   /**
    * The ids of the background tasks that the live connection started and that still run. It changes only under
@@ -4081,7 +4082,7 @@ class ThreadSession(
           }
           if (start.task.kind == BackgroundKind.SUBAGENT) child = true
           else {
-            codexCommands[item.taskId] = item.key
+            codexCommands[item.taskId] = CodexCommand(item.key)
             // Keep live commands and a bounded history for extra fields sent after the end.
             if (codexCommands.size > ENDED_AGENTS_MAX * 2) {
               codexCommands.keys.firstOrNull { it !in followedTasks }?.let { codexCommands.remove(it) }
@@ -4109,23 +4110,30 @@ class ThreadSession(
       val id = codexTaskId(BackgroundKind.COMMAND, command)
       val key = synchronized(transcriptOrder) {
         if (codexOwner !== owner || codexExited) return
-        val key = codexCommands[id]
-        if (key != null && id !in followedTasks && update.exitCode != null) {
+        val tracked = codexCommands[id] ?: return@synchronized null
+        if (id in followedTasks) {
+          if (update.exitCode != null) tracked.exit = update.exitCode
+        }
+        else if (update.exitCode != null) {
           try {
-            codexExitCode(key, update.exitCode)
+            codexExitCode(tracked.key, update.exitCode)
           }
           catch (e: java.io.IOException) {
             LOG.warn("j3: a command exit code was not written (${e.javaClass.simpleName})")
           }
         }
-        key
+        tracked.key
       }
       if (key != null && update.output != null) codexTails.update(key, j3.talk.withoutSecrets(update.output, secrets))
     }
     for (end in update.ends) {
-      val exit = update.exitCode.takeIf { end.kind == BackgroundKind.COMMAND && end.taskId == update.commandId }
+      val id = codexTaskId(end.kind, end.taskId)
+      val exit = if (end.kind == BackgroundKind.COMMAND) synchronized(transcriptOrder) {
+        if (codexOwner !== owner) return
+        codexCommands[id]?.exit
+      } else null
       val answer = if (end.kind == BackgroundKind.SUBAGENT) j3.threads.codexAnswer(end.answer, secrets) else null
-      endCodex(owner, codexTaskId(end.kind, end.taskId), end.state, exit, answer)
+      endCodex(owner, id, end.state, exit, answer)
     }
   }
 

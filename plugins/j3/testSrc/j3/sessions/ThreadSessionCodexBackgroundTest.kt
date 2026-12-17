@@ -12,6 +12,8 @@ import j3.threads.BackgroundState
 import j3.threads.CodexEnd
 import j3.threads.CodexFormsDev
 import j3.threads.CodexStart
+import j3.threads.codexAnswer
+import j3.threads.codexItem
 import j3.threads.ThreadStore
 import j3.threads.TranscriptItem
 import j3.withTempHome
@@ -280,5 +282,41 @@ class ThreadSessionCodexBackgroundTest {
     finally {
       session.codexTails.release(key)
     }
+  }
+
+  @Test
+  fun `a command keeps its exit code when completion arrives in a later update`() = trial(listOf(command)) {
+    session.send("go")
+    val key = rows().single().key
+    val tail = session.codexTails.watch(key)
+    try {
+      fake.update(CodexUpdate(emptyList(), "same", 7, "first packet"))
+      // Make sure the first update was read before sending the second one.
+      await { tail.value == TailRead.Text("first packet") }
+      assertEquals("running", rows().single().state)
+      assertTrue(notices().isEmpty())
+      fake.update(CodexUpdate(listOf(CodexEnd("same", BackgroundState.FAILED, kind = BackgroundKind.COMMAND)), "same"))
+      await { session.followedTasks.isEmpty() }
+      assertEquals(7, rows().single().exit)
+      assertEquals(7, notices().single().exit)
+      assertEquals(7, call().exitCode)
+      assertEquals(ToolStatus.FAILED, call().status)
+    }
+    finally {
+      session.codexTails.release(key)
+    }
+  }
+
+  @Test
+  fun `a tool secret cut short by the name or answer limit is still hidden`() {
+    val secret = "abcdefgh12345678abcdefgh"
+    val secrets = listOf(secret)
+    val fragment = secret.take(8)
+    val child = child("one").copy(words = "x".repeat(72) + fragment).codexItem("tool", null, 0, secrets)
+    assertEquals("x".repeat(72) + "[secret]", child.command)
+    val answer = "**hello**\n".padEnd(99_992, 'a')
+    assertEquals(answer + "[secret]", codexAnswer(answer + fragment, secrets))
+    assertEquals("**hello**\n[secret] ok", codexAnswer("**hello**\n$secret ok", secrets))
+    assertEquals("hello", codexAnswer("hello", secrets))
   }
 }
