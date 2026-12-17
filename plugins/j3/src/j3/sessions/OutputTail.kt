@@ -84,7 +84,7 @@ fun readTail(outputPath: String, taskId: String, sessionId: String?): TailRead {
  * [bytes] without the part line at their start. Bytes with no line break are one long line: they are kept, without
  * the part of a character at their start.
  */
-private fun wholeLines(bytes: ByteArray): ByteArray {
+internal fun wholeLines(bytes: ByteArray): ByteArray {
   val firstBreak = bytes.indexOf(LINE_BREAK)
   if (firstBreak >= 0) return bytes.copyOfRange(firstBreak + 1, bytes.size)
   // The bytes 10xxxxxx continue a character of UTF-8 that started before the read.
