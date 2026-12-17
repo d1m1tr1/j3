@@ -38,6 +38,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.awt.BorderLayout
 import javax.swing.JComponent
 import javax.swing.JLabel
@@ -181,8 +182,9 @@ internal class DiagramFilePanel(private val file: VirtualFile, document: Documen
       val language = when (kind) {
         DiagramFileKind.MERMAID -> DiagramLanguage.MERMAID
       }
-      val dark = !JBColor.isBright()
       fileShown(texts, Dispatchers.Default) { code ->
+        // The tab can outlive a theme change. Only the theme lookup belongs on the UI thread.
+        val dark = withContext(Dispatchers.EDT) { !JBColor.isBright() }
         Diagrams.result(DiagramKey(language, code, font.family, dark))
       }.collect { shown ->
         val current = picture.pane.content as? DiagramContent
