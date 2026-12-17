@@ -18,7 +18,14 @@ fun readDiagram(text: String, measure: Measure, stop: Stop = Stop { false }): Di
   }
   return try {
     when (kind) {
-      DiagramKind.SEQUENCE -> DiagramResult.NotDrawn(notDrawnLine("a sequence diagram"))
+      DiagramKind.SEQUENCE -> when (val read = readSequence(text, stop)) {
+        is Read.Bad -> DiagramResult.Mistaken(kind.title, read.mistakes.map { it.text })
+        is Read.Ok -> {
+          val diagram = read.value
+          val description = described(kind, diagram.participants.size, diagram.steps.count { it is Message })
+          DiagramResult.Drawn(kind.title, layoutSequence(diagram, measure, stop), description)
+        }
+      }
       DiagramKind.FLOWCHART -> when (val read = readFlowchart(text, stop)) {
         is Read.Bad -> DiagramResult.Mistaken(kind.title, read.mistakes.map { it.text })
         is Read.Ok -> {

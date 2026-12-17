@@ -7,6 +7,27 @@ class DiagramsTest {
   private fun read(text: String) = readDiagram(text, Measure { word, _ -> word.length * 7f })
 
   @Test
+  fun sequenceOutcomes() {
+    val sample = """
+      sequenceDiagram
+        You->>j3: Send a message
+        j3->>+Agent: Prompt
+        Agent-->>j3: May I run the tests?
+        Note over You,j3: Approval card
+        You->>j3: Approve once
+        j3->>Agent: Allowed
+        deactivate Agent
+        Agent-->>You: Answer
+    """.trimIndent()
+    val drawn = read(sample) as DiagramResult.Drawn
+    assertEquals("Sequence diagram, 3 participants, 6 messages", drawn.description)
+    assertEquals("Sequence diagram", drawn.title)
+    assertEquals(DiagramResult.Mistaken("Sequence diagram", listOf("Line 2: the message has no \":\" before its text.")),
+                 read("sequenceDiagram\nA->>B"))
+    assertEquals(DiagramResult.TooLarge("Sequence diagram"), readDiagram(sample, measure = Measure { _, _ -> 1f }, stop = Stop { true }))
+  }
+
+  @Test
   fun outcomes() {
     val drawn = read("flowchart TD\nA --> B; B --> C & D; C & D --> E") as DiagramResult.Drawn
     assertEquals("Flowchart, 5 boxes, 5 arrows", drawn.description)

@@ -9,8 +9,11 @@ private fun Message.caption(number: Int?) = if (number == null) text else "$numb
 private fun Measure.widest(text: String): Float = text.lineSequence().maxOf { width(it, SECONDARY_SIZE) }
 
 /** Keep the initial gaps between boxes. Increase the distances in step order when a message or note needs more room. */
-internal fun columns(diagram: Sequence, measure: Measure): Columns {
-  val names = diagram.participants.map { wrap(it.name, BODY_SIZE, measure) }
+internal fun columns(diagram: Sequence, measure: Measure, stop: Stop = Stop { false }): Columns {
+  val names = diagram.participants.map {
+    stop.check()
+    wrap(it.name, BODY_SIZE, measure)
+  }
   val boxW = FloatArray(names.size) { i ->
     val width = names[i].maxOf { measure.width(it, BODY_SIZE) }
     maxOf(100f, width + 28) + if (diagram.participants[i].actor) 16 else 0
@@ -34,6 +37,7 @@ internal fun columns(diagram: Sequence, measure: Measure): Columns {
 
   var number = 0
   for (step in diagram.steps) {
+    stop.check()
     when (step) {
       is Message -> {
         val width = measure.widest(step.caption(if (diagram.numbered) ++number else null))
@@ -87,7 +91,9 @@ internal fun rows(diagram: Sequence, columns: Columns, measure: Measure, stop: S
         val to = x[step.to]
         if (step.from == step.to) {
           val width = lines.maxOf { measure.width(it, SECONDARY_SIZE) }
-          Row(top, top + 10, maxOf(textHeight, 16f) + 20, from, from + 36 + width, lines)
+          val height = maxOf(textHeight, 16f) + 20
+          val line = if (lines.size == 1) top + 10 else top + height / 2 - 8
+          Row(top, line, height, from, from + 36 + width, lines)
         }
         else Row(top, top + textHeight + 9, textHeight + 13, minOf(from, to), maxOf(from, to), lines)
       }
@@ -225,4 +231,118 @@ internal fun frames(
     }
   }
   return result.requireNoNulls()
+}
+
+private fun MutableList<DrawItem>.dashedLine(x: Float, y: Float, endX: Float, endY: Float) {
+  add(DrawItem.Line(listOf(x, y, endX, endY), 0f, Tone.NODE_LINE, 1f, 4f, 4f, Head.NONE, Head.NONE))
+}
+
+private fun MutableList<DrawItem>.centredLines(lines: List<String>, x: Float, y: Float, size: Int, spacing: Float) {
+  for ((i, text) in lines.withIndex()) {
+    add(DrawItem.Words(text, x, y + (i - lines.lastIndex / 2f) * spacing, size, Tone.TEXT, Anchor.MIDDLE))
+  }
+}
+
+/** Draw the frames in opening order, with the dividers inside each frame. */
+private fun MutableList<DrawItem>.drawFrames(frames: List<Frame>, dx: Float, stop: Stop) {
+  for (frame in frames) {
+    stop.check()
+    val left = frame.left + dx
+    val right = frame.right + dx
+    add(DrawItem.Box(left, frame.top + 2, right - left, frame.bottom - frame.top, 4f, null, Tone.NODE_LINE))
+    if (frame.label.isNotEmpty()) add(DrawItem.Words(frame.label, left + 8, frame.top + 11, SECONDARY_SIZE, Tone.DIM, Anchor.START))
+    for ((y, text) in frame.dividers) {
+      dashedLine(left, y + 2, right, y + 2)
+      add(DrawItem.Words(text, left + 8, y + 11, SECONDARY_SIZE, Tone.DIM, Anchor.START))
+    }
+  }
+}
+
+/** Return a drawing with two units of space around the whole diagram, including notes outside the life lines. */
+fun layoutSequence(diagram: Sequence, measure: Measure, stop: Stop = Stop { false }): Drawing {
+  stop.check()
+  val columns = columns(diagram, measure, stop)
+  val rows = rows(diagram, columns, measure, stop)
+  val active = bars(diagram, columns, rows, stop)
+  val frames = frames(diagram, columns, rows, active, measure, stop)
+  val title = diagram.title?.replace('\n', ' ')
+  val top = diagram.boxTop() + 2
+  val x = columns.x
+  val end = lifeEnd(diagram, columns, rows) + 2
+  var left = 0f
+  var right = if (x.isEmpty()) 0f else x.last() + columns.boxW.last() / 2
+  for (frame in frames) {
+    left = minOf(left, frame.left)
+    right = maxOf(right, frame.right)
+  }
+  for (bar in active.bars) right = maxOf(right, x[bar.who] + 4 * bar.level + 5)
+  for ((i, step) in diagram.steps.withIndex()) {
+    stop.check()
+    val row = rows[i]
+    left = minOf(left, row.left)
+    right = maxOf(right, row.right)
+    if (step is Message && step.from == step.to) {
+      right = maxOf(right, maxOf(active.fromX[i], active.toX[i]) + (row.right - row.left))
+    }
+  }
+  val width = maxOf(right - left, title?.let { measure.width(it, BODY_SIZE) } ?: 0f) + 4
+  val dx = (width - (right - left)) / 2 - left
+  val items = buildList<DrawItem> {
+    drawFrames(frames, dx, stop)
+    for (at in x) dashedLine(at + dx, top + columns.boxH, at + dx, end)
+    for (bar in active.bars) {
+      stop.check()
+      add(DrawItem.Box(x[bar.who] + dx + 4 * bar.level - 5, bar.from + 2, 10f, bar.to - bar.from, 2f, Tone.NODE, Tone.NODE_LINE))
+    }
+    val captions = ArrayList<DrawItem.Words>()
+    for ((i, step) in diagram.steps.withIndex()) {
+      stop.check()
+      if (step !is Message) continue
+      val row = rows[i]
+      val y = row.line + 2
+      val from = active.fromX[i] + dx
+      val to = active.toX[i] + dx
+      val loop = step.from == step.to
+      val side = maxOf(from, to) + 30
+      val points = if (loop) listOf(from, y, side, y, side, y + 16, to, y + 16) else listOf(from, y, to, y)
+      add(DrawItem.Line(points, if (loop) 6f else 0f, Tone.EDGE, 1.3f, if (step.dashed) 5f else 0f, if (step.dashed) 4f else 0f,
+                        step.head, Head.NONE))
+      for ((index, line) in row.lines.withIndex()) {
+        if (loop) {
+          val centre = y + 8 + (index - row.lines.lastIndex / 2f) * STEP_LINE
+          captions.add(DrawItem.Words(line, side + 6, centre, SECONDARY_SIZE, Tone.TEXT, Anchor.START))
+        }
+        else {
+          val centre = y - 13.5f - (row.lines.lastIndex - index) * STEP_LINE
+          captions.add(DrawItem.Words(line, (row.left + row.right) / 2 + dx, centre, SECONDARY_SIZE, Tone.TEXT, Anchor.MIDDLE))
+        }
+      }
+    }
+    for ((i, step) in diagram.steps.withIndex()) {
+      if (step !is Note) continue
+      stop.check()
+      val row = rows[i]
+      val h = row.height - 12
+      add(DrawItem.Box(row.left + dx, row.line + 2, row.right - row.left, h, 6f, Tone.NOTE, Tone.NOTE_LINE))
+      centredLines(row.lines, (row.left + row.right) / 2 + dx, row.line + 2 + h / 2, SECONDARY_SIZE, STEP_LINE)
+    }
+    for ((i, participant) in diagram.participants.withIndex()) {
+      stop.check()
+      val start = x[i] + dx - columns.boxW[i] / 2
+      val centre = top + columns.boxH / 2
+      add(DrawItem.Box(start, top, columns.boxW[i], columns.boxH, 8f, Tone.NODE, Tone.NODE_LINE))
+      if (participant.actor) add(DrawItem.Figure(start + 14, centre, Tone.TEXT))
+      val nameX = x[i] + dx + if (participant.actor) 8 else 0
+      centredLines(columns.names[i], nameX, centre, BODY_SIZE, lineHeight(BODY_SIZE))
+    }
+    addAll(captions)
+    if (title != null) add(DrawItem.Words(title, width / 2, 2 + lineHeight(BODY_SIZE) / 2, BODY_SIZE, Tone.TEXT, Anchor.MIDDLE))
+  }
+  val height = when {
+    x.isNotEmpty() -> end + 2
+    rows.isNotEmpty() -> rows.last().let { it.top + it.height + 4 }
+    title != null -> lineHeight(BODY_SIZE) + 4
+    else -> 4f
+  }
+  return Drawing(width, height, items)
 }

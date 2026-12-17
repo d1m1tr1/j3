@@ -145,4 +145,72 @@ class SequenceLayoutTest {
     val sides = frameList("rect red; Note left of A: note; A->>A: self; end").single()
     assertEquals(-14f to 120f, sides.left to sides.right)
   }
+
+  @Test
+  fun `sample dimensions and all drawing items agree with the board`() {
+    val drawing = layoutSequence(sample, measure)
+    assertEquals(drawing, layoutSequence(sample, measure))
+    assertEquals(424f to 270f, drawing.width to drawing.height)
+    val lines = drawing.items.filterIsInstance<DrawItem.Line>()
+    assertEquals(listOf(52f, 212f, 372f), lines.filter { it.tone == Tone.NODE_LINE }.map { it.points.first() })
+    val note = drawing.items.filterIsInstance<DrawItem.Box>().single { it.fill == Tone.NOTE }
+    assertEquals(42f to 222f, note.x to note.x + note.w)
+    assertEquals(132f to 162f, note.y to note.y + note.h)
+    assertEquals(6, lines.count { it.tone == Tone.EDGE })
+    assertInside(drawing)
+  }
+
+  private fun assertInside(drawing: Drawing) {
+    fun bounds(x: Float, y: Float, w: Float, h: Float) {
+      check(x >= 0 && y >= 0 && x + w <= drawing.width && y + h <= drawing.height) {
+        "$x, $y plus $w by $h in ${drawing.width} by ${drawing.height}"
+      }
+    }
+    for (item in drawing.items) when (item) {
+      is DrawItem.Box -> bounds(item.x, item.y, item.w, item.h)
+      is DrawItem.Line -> item.points.chunked(2).forEach { (x, y) -> bounds(x, y, 0f, 0f) }
+      is DrawItem.Words -> {
+        val w = measure.width(item.text, item.size)
+        val h = lineHeight(item.size)
+        bounds(if (item.anchor == Anchor.MIDDLE) item.x - w / 2 else item.x, item.y - h / 2, w, h)
+      }
+      is DrawItem.Figure -> bounds(item.cx - 6, item.cy - 8, 12f, 16f)
+      is DrawItem.Circle, is DrawItem.Diamond -> error("Unexpected shape")
+    }
+  }
+
+  @Test
+  fun `outer notes, frames, wide titles and actor figures stay inside the drawing`() {
+    for (body in listOf("", "title $long", "loop $long; end", "Note left of A: $long; Note right of B: $long",
+                        "title $long; actor A; alt $long; A->>+B: first; else B; B-->>-A: second; end", "A->>A: $long")) {
+      assertInside(layoutSequence(diagram(body), measure))
+    }
+    val actor = layoutSequence(diagram("actor A"), measure)
+    assertEquals(16f, actor.items.filterIsInstance<DrawItem.Figure>().single().cx)
+  }
+
+  @Test
+  fun `a multiline self message stays below the previous arrow and centres on the loop`() {
+    val drawing = layoutSequence(diagram("A->>B: first; B->>B: two<br>three<br>four<br>five"), measure)
+    assertInside(drawing)
+    val (first, loop) = drawing.items.filterIsInstance<DrawItem.Line>().filter { it.tone == Tone.EDGE }
+    val labels = drawing.items.filterIsInstance<DrawItem.Words>().takeLast(4)
+    check(labels.first().y - 8 > first.points.last())
+    assertEquals((loop.points[1] + loop.points.last()) / 2, (labels.first().y + labels.last().y) / 2)
+  }
+
+  @Test
+  fun `large sequence completes within the budget and checks cancellation during the steps`() {
+    val input = diagram(buildString {
+      repeat(400) { appendLine("participant P$it") }
+      repeat(800) { appendLine("P0->>P399: hello") }
+    })
+    org.junit.jupiter.api.Assertions.assertTimeout(java.time.Duration.ofSeconds(2)) {
+      val drawing = layoutSequence(input, measure)
+      assertEquals(800, drawing.items.filterIsInstance<DrawItem.Line>().count { it.tone == Tone.EDGE })
+    }
+    var checks = 0
+    org.junit.jupiter.api.assertThrows<Stopped> { layoutSequence(input, measure, Stop { ++checks > 900 }) }
+    assertEquals(901, checks)
+  }
 }
