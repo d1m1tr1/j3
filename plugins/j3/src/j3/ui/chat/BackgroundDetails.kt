@@ -83,7 +83,13 @@ internal fun codexDetailsWords(kind: j3.threads.BackgroundKind, running: Boolean
  * One task in the dialog: its [state] words, and whether it runs, which gives it a `Stop`. A command that runs gets
  * a fresh output too. A subagent ([kind]) has its description as [command], and no output.
  */
-data class BackgroundBlock(val taskId: String, val command: String, val state: String, val running: Boolean, val kind: j3.threads.BackgroundKind = j3.threads.BackgroundKind.COMMAND)
+data class BackgroundBlock(
+  val taskId: String, val command: String, val state: String, val running: Boolean,
+  val kind: j3.threads.BackgroundKind = j3.threads.BackgroundKind.COMMAND, val displayKey: String = taskId,
+)
+
+/** Codex can reuse a task id. Only the transcript key identifies the same block across turns. */
+private val BackgroundRow.displayKey: String get() = if (codex && itemKey.isNotEmpty()) itemKey else taskId
 
 /** The head of a block of the dialog, for its [kind]. */
 fun blockHead(kind: j3.threads.BackgroundKind): String = when (kind) {
@@ -92,21 +98,21 @@ fun blockHead(kind: j3.threads.BackgroundKind): String = when (kind) {
 }
 
 /**
- * The blocks of the dialog. [shown] holds the ids of the tasks that the dialog showed until now, in order. The
+ * The blocks of the dialog. [shown] holds the keys of the tasks that the dialog showed until now, in order. The
  * first of the pair is the new list: [shown], and at its end each task that runs now ([backgroundRunning]) and is
- * not in it, in the order they started. The second has a block for each id of that list that [rows] has. A task
+ * not in it, in the order they started. The second has a block for each key of that list that [rows] has. A task
  * that ended keeps its block, with its end in the state words. A task that ended before the dialog showed it gets
  * no block. A running task that no live session follows reads as ended with its session.
  */
 fun detailsBlocks(shown: List<String>, rows: List<BackgroundRow>, followed: Set<String>, now: Long): Pair<List<String>, List<BackgroundBlock>> {
-  val running = backgroundRunning(rows, followed).map { it.taskId }
+  val latest = rows.associateBy { it.taskId }
+  val running = backgroundRunning(rows, followed).filter { !it.codex || latest[it.taskId] === it }.map { it.displayKey }
   val all = shown + running.filter { it !in shown }.distinct()
   val blocks = all.mapNotNull { id ->
-    // The last row of an id: the task that the live session can follow.
-    val row = rows.lastOrNull { it.taskId == id } ?: return@mapNotNull null
+    val row = rows.lastOrNull { it.displayKey == id } ?: return@mapNotNull null
     val runs = id in running && row.state == BackgroundState.RUNNING
     val read = if (row.state == BackgroundState.RUNNING && !runs) row.copy(state = BackgroundState.GONE) else row
-    BackgroundBlock(id, row.command, detailsState(read, now), runs, row.kind)
+    BackgroundBlock(row.taskId, row.command, detailsState(read, now), runs, row.kind, id)
   }
   return all to blocks
 }
@@ -178,8 +184,8 @@ internal fun BackgroundDetails(
   state: ChatState, model: ChatViewModel, pane: IntSize, stopOf: (String) -> StopLook, onStop: (String) -> Unit,
   onReveal: (String) -> Unit = {}, look: StepsLook? = null, onClose: () -> Unit,
 ) {
-  // The ids that the dialog showed, for as long as it is open.
-  val shown = remember { arrayOf(emptyList<String>()) }
+  // The keys that the dialog showed, for as long as it is open.
+  val shown = remember(model) { arrayOf(emptyList<String>()) }
   var now by remember { mutableStateOf(System.currentTimeMillis()) }
   LaunchedEffect(Unit) {
     while (true) {
@@ -193,9 +199,9 @@ internal fun BackgroundDetails(
   val codex = mutableMapOf<String, TailRead>()
   for (block in blocks) {
     if (block.kind != j3.threads.BackgroundKind.COMMAND) continue
-    val row = state.background.lastOrNull { it.taskId == block.taskId } ?: continue
+    val row = state.background.lastOrNull { it.displayKey == block.displayKey } ?: continue
     if (!row.codex) continue
-    codex[block.taskId] = androidx.compose.runtime.key(model, row.itemKey) {
+    codex[block.displayKey] = androidx.compose.runtime.key(model, row.itemKey) {
       val output by produceState<TailRead>(TailRead.Empty, model, row.itemKey) {
         val flow = model.codexTails.watch(row.itemKey)
         try {
@@ -210,11 +216,11 @@ internal fun BackgroundDetails(
   }
   val tails = remember { mutableStateMapOf<String, TailRead>() }
   // The subagent that the user opened from the list; it is of this thread, as the dialog is.
-  var opened by remember { mutableStateOf<String?>(null) }
+  var opened by remember(model) { mutableStateOf<String?>(null) }
   val agents = blocks.filter { it.kind == j3.threads.BackgroundKind.SUBAGENT }
-  val page = subagentPage(agents.map { it.taskId }, opened)
+  val page = subagentPage(agents.map { it.displayKey }, opened)
   val openedId = (page as? SubagentPage.Opened)?.taskId
-  val openedRow = openedId?.let { id -> state.background.lastOrNull { it.taskId == id } }
+  val openedRow = openedId?.let { id -> state.background.lastOrNull { it.displayKey == id } }
   // The work of the turns, with what a cut hides taken out: the steps of the subagents are in it.
   val work = remember(state.blocks) { state.blocks.filterIsInstance<ChatBlock.Activity>().flatMap { it.steps } }
   val (paneWidth, paneHeight) = with(LocalDensity.current) { pane.width.toDp() to pane.height.toDp() }
@@ -258,24 +264,24 @@ internal fun BackgroundDetails(
             SubagentPage.None -> {}
             SubagentPage.List -> SubagentList(agents, state, work, now) { opened = it }
             is SubagentPage.Opened -> {
-              val block = agents.first { it.taskId == page.taskId }
-              if (openedRow != null) androidx.compose.runtime.key(block.taskId) {
+              val block = agents.first { it.displayKey == page.taskId }
+              if (openedRow != null) androidx.compose.runtime.key(block.displayKey) {
                 SubagentPanel(block, openedRow, state, work, now, look, stopOf(block.taskId)) { onStop(block.taskId) }
               }
             }
           }
           if (commandsShown) for (block in blocks) {
             if (block.kind != j3.threads.BackgroundKind.COMMAND) continue
-            androidx.compose.runtime.key(block.taskId) {
-              val live = codex[block.taskId]
+            androidx.compose.runtime.key(block.displayKey) {
+              val live = codex[block.displayKey]
               if (live == null) LaunchedEffect(block.running) {
                 // A command that ended is read once more: its last lines are there now.
                 do {
-                  tails[block.taskId] = model.outputTail(block.taskId)
+                  tails[block.displayKey] = model.outputTail(block.taskId)
                   delay(DETAILS_TICK_MS)
                 } while (block.running)
               }
-              BlockView(block, live ?: tails[block.taskId], stopOf(block.taskId), live != null) { onStop(block.taskId) }
+              BlockView(block, live ?: tails[block.displayKey], stopOf(block.taskId), live != null) { onStop(block.taskId) }
             }
           }
         }
@@ -313,8 +319,8 @@ private fun SubagentList(agents: List<BackgroundBlock>, state: ChatState, work: 
   val behind = subagentsBehind(state.background, state.followed)
   Column(Modifier.fillMaxWidth().border(1.dp, shadeColor(J3Palette.line), RoundedCornerShape(10.dp)).padding(horizontal = 6.dp, vertical = 6.dp)) {
     for (block in agents) {
-      val row = state.background.lastOrNull { it.taskId == block.taskId } ?: continue
-      androidx.compose.runtime.key(block.taskId) { SubagentListRow(block, row, state, work, now, home, behind) { onOpen(block.taskId) } }
+      val row = state.background.lastOrNull { it.displayKey == block.displayKey } ?: continue
+      androidx.compose.runtime.key(block.displayKey) { SubagentListRow(block, row, state, work, now, home, behind) { onOpen(block.displayKey) } }
     }
   }
 }
