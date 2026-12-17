@@ -92,7 +92,8 @@ internal class DevCommands : ProjectActivity {
       watched(this, command, devLimitMs(command), { message, error -> LOG.warn(message, error) }) {
         // What makes threads and pictures of its own runs in the dev home only: asked here, before anything of it runs.
         devOnlyProblem(command, System.getProperty("j3.home"), System.getProperty("user.home"))?.let {
-          LOG.info("j3 dev ${command.substringBefore(' ')}: not run: $it")
+          val reason = if (command == "codex-background-real") "not a dev home" else it
+          LOG.info("j3 dev ${command.substringBefore(' ')}: not run: $reason")
           return@watched
         }
         // Each command acts as the user in j3: a popup it opens is not closed for a leave of the app before it.
@@ -270,6 +271,7 @@ internal class DevCommands : ProjectActivity {
           "background" -> LOG.info("j3 dev background: " + background(project))
           "background-shots" -> LOG.info("j3 dev background-shots: " + backgroundShots(project))
           "background-real" -> LOG.info("j3 dev background-real: " + backgroundReal(project))
+          "codex-background-real" -> LOG.info("j3 dev codex-background-real: " + codexBackgroundReal())
           "mermaid-shots" -> LOG.info("j3 dev mermaid-shots: " + mermaidShots(project) { frame(project, it, quiet = true, logs = false) })
           "subagents" -> LOG.info("j3 dev subagents: " + subagentsBehindDev(project))
           "subagents-shots" -> LOG.info("j3 dev subagents-shots: " + subagentsShots(project))

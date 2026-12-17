@@ -47,6 +47,7 @@ internal suspend fun watched(scope: CoroutineScope, name: String, limitMs: Long,
 internal fun devLimitMs(command: String): Long = netWatchSeconds(command)?.let { (it + 60) * 1000L } ?: if (command.startsWith("model-check-real")) 120_000L else when (command) {
   "background-shots" -> 180_000L
   "background-real" -> 240_000L
+  "codex-background-real" -> 360_000L
   "own-turn-shots" -> 180_000L
   "pictures" -> 180_000L
   "files-calm", "files-calm-own", "files-keep", "files-terminal" -> 120_000L

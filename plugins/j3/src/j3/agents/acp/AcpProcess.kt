@@ -36,6 +36,14 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+
+/** A dev observer of one connection. It never receives the lines of a different scope. */
+internal class ProcessWire(val inbound: (String) -> Unit, val outbound: (String) -> Unit) :
+  AbstractCoroutineContextElement(Key) {
+  companion object Key : CoroutineContext.Key<ProcessWire>
+}
 
 /**
  * The process of an agent that was started: whether it leads a process group of its own, and when it began.
@@ -106,6 +114,7 @@ fun startAgentProcess(
     throw e
   }
 
+  val wire = scope.coroutineContext[ProcessWire]
   val lines: Flow<String> = callbackFlow {
     val reader = process.inputStream
     launch(Dispatchers.IO) {
@@ -113,7 +122,7 @@ fun startAgentProcess(
         val bounded = BoundedLines(reader, lineMaxBytes, Long.MAX_VALUE, Int.MAX_VALUE)
         while (true) {
           val line = bounded.next() ?: break
-          AcpWireTap.inbound?.invoke(line)
+          if (wire == null) AcpWireTap.inbound?.invoke(line) else wire.inbound(line)
           send(normaliseIncoming(line))
         }
         if (bounded.gaveUp) {
@@ -133,7 +142,7 @@ fun startAgentProcess(
   val writer = process.outputStream.bufferedWriter()
   return StdioTransport(scope, Dispatchers.IO, lines, { line ->
     withContext(Dispatchers.IO) {
-      AcpWireTap.outbound?.invoke(line)
+      if (wire == null) AcpWireTap.outbound?.invoke(line) else wire.outbound(line)
       writer.write(line)
       writer.write("\n")
       writer.flush()
