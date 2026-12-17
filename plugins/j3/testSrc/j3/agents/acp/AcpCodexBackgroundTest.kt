@@ -113,6 +113,58 @@ class AcpCodexBackgroundTest {
   }
 
   @Test
+  fun reuseWhileTheReaderIsBehindKeepsTheOldExitWithItsOwnCommand() = agentTest {
+    val events = CodexEvents()
+    val id = ToolCallId("same")
+    fun turn() {
+      events.note(SessionUpdate.ToolCall(id, "run", ToolKind.EXECUTE, ToolCallStatus.IN_PROGRESS), true)
+      events.result(JsonRpcSuccessResponse(RequestId.StringId("p"), buildJsonObject { put("stopReason", "end_turn") }))
+      assertEquals("same", events.takeStarts().single().task.taskId)
+      events.installed()
+      events.note(SessionUpdate.ToolCallUpdate(id, status = ToolCallStatus.COMPLETED), false)
+    }
+    turn()
+    events.note(SessionUpdate.ToolCallUpdate(id, rawOutput = buildJsonObject { put("exitCode", 7) }), false)
+    turn()
+    events.close()
+    val updates = events.updates.toList()
+    assertEquals(listOf(null, 7, null), updates.map { it.exitCode })
+    assertEquals(listOf(0L, 0L, 1L), updates.map { it.generation })
+  }
+
+  @Test
+  fun drainWaitsForStartInstallationAndForTheLastCollectorToFinish() = agentTest {
+    val events = CodexEvents()
+    val id = ToolCallId("c")
+    events.note(SessionUpdate.ToolCall(id, "run", ToolKind.EXECUTE, ToolCallStatus.IN_PROGRESS), true)
+    events.result(JsonRpcSuccessResponse(RequestId.StringId("p"), buildJsonObject { put("stopReason", "end_turn") }))
+    events.takeStarts()
+    events.note(SessionUpdate.ToolCallUpdate(id, status = ToolCallStatus.COMPLETED), false)
+    val received = kotlinx.coroutines.CompletableDeferred<Unit>()
+    val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+    val reader = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+      events.updates.collect {
+        received.complete(Unit)
+        release.await()
+      }
+    }
+    val drain = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { events.awaitUpdates() }
+    try {
+      assertFalse(drain.isCompleted)
+      events.installed()
+      withTimeout(2_000) { received.await() }
+      assertFalse(drain.isCompleted)
+      release.complete(Unit)
+      withTimeout(2_000) { drain.await() }
+    }
+    finally {
+      events.close()
+      release.complete(Unit)
+      reader.cancel()
+    }
+  }
+
+  @Test
   fun commandDataAfterItsEndDoesNotEndItTwice() = agentTest { background ->
     val content = """[{"type":"content","content":{"type":"text","text":"tail"}}]"""
     val script = """

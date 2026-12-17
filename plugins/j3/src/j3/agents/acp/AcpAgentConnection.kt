@@ -533,6 +533,8 @@ class AcpAgentConnection(
 
   override val codexUpdates: Flow<j3.agents.CodexUpdate> get() = codex?.updates ?: emptyFlow()
 
+  override suspend fun awaitCodexUpdates() { codex?.awaitUpdates() }
+
   override fun codexStartsInstalled() {
     synchronized(turnLock) { codex?.installed() }
   }

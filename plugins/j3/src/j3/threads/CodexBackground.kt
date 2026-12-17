@@ -18,9 +18,9 @@ internal data class SeenCall(
   val fresh: Boolean = false,
 )
 
-data class CodexStart(val callId: String, val task: BackgroundStart, val words: String)
+data class CodexStart(val callId: String, val task: BackgroundStart, val words: String, val generation: Long = 0)
 data class CodexEnd(val taskId: String, val state: BackgroundState, val answer: String? = null, val kind: BackgroundKind = BackgroundKind.SUBAGENT)
-internal data class CodexRoute(val consume: Boolean = false, val ends: List<CodexEnd> = emptyList(), val commandId: String? = null)
+internal data class CodexRoute(val consume: Boolean = false, val ends: List<CodexEnd> = emptyList(), val commandId: String? = null, val generation: Long = 0)
 
 private const val MAX_RUNNING = 200
 private const val MAX_RECENT = 4_096
@@ -50,31 +50,37 @@ internal class CodexBackground {
   private val children = linkedMapOf<String, Child>()
   private val executing = linkedMapOf<String, SeenCall>()
   private val runningChildren = mutableSetOf<String>()
-  private val runningCommands = mutableSetOf<String>()
+  // A new command can reuse an id while the previous command’s last updates are still in the queue.
+  private var nextGeneration = 0L
+  private val runningCommands = mutableMapOf<String, Long>()
   private val ambiguous = mutableSetOf<String>()
-  private val retiredCommands = linkedSetOf<String>()
+  private val retiredCommands = linkedMapOf<String, Long>()
   private val endedChildren = linkedSetOf<String>()
   private val consumedCalls = linkedSetOf<String>()
 
   /** Read a tool event before its normal route. A matched activity can have a new call id. */
   fun note(call: SeenCall, inPrompt: Boolean): CodexRoute {
     val id = call.id
+    if (id.length > 256) return CodexRoute()
     if (call.fresh) {
+      executing.remove(id)
       consumedCalls.remove(id)
       retiredCommands.remove(id)
       // Later updates cannot identify which call they mean. Leave the old command to end with its session.
       if (id in runningCommands) ambiguous.add(id)
     }
-    if (id in retiredCommands) return CodexRoute(true, commandId = id)
-    if (id in runningCommands && id !in ambiguous) {
+    retiredCommands[id]?.let { return CodexRoute(true, commandId = id, generation = it) }
+    val generation = runningCommands[id]
+    if (generation != null && id !in ambiguous) {
       val state = when (call.status) {
         ToolStatus.DONE -> BackgroundState.FINISHED
         ToolStatus.FAILED -> BackgroundState.FAILED
-        else -> return CodexRoute(true, commandId = id)
+        else -> return CodexRoute(true, commandId = id, generation = generation)
       }
       runningCommands.remove(id)
-      retiredCommands.remember(id)
-      return CodexRoute(true, listOf(CodexEnd(id, state, kind = BackgroundKind.COMMAND)), id)
+      retiredCommands[id] = generation
+      if (retiredCommands.size > MAX_RECENT) retiredCommands.remove(retiredCommands.keys.first())
+      return CodexRoute(true, listOf(CodexEnd(id, state, kind = BackgroundKind.COMMAND)), id, generation)
     }
     if (id in consumedCalls) return CodexRoute(true)
     val ends = mutableListOf<CodexEnd>()
@@ -121,7 +127,8 @@ internal class CodexBackground {
       val before = executing[id]
       if (call.status == ToolStatus.DONE || call.status == ToolStatus.FAILED) executing.remove(id)
       else if ((call.kind ?: before?.kind) == "execute" && (before != null || executing.size < MAX_RUNNING)) {
-        executing[id] = SeenCall(id, call.title ?: before?.title, "execute", call.status ?: before?.status,
+        val title = call.title?.let { if (it.length <= 4_000) it else it.take(4_000).substringBeforeLast(' ', "") }
+        executing[id] = SeenCall(id, title ?: before?.title, "execute", call.status ?: before?.status,
                                  command = call.command ?: before?.command)
       }
     }
@@ -143,8 +150,9 @@ internal class CodexBackground {
       for ((id, call) in executing) {
         if (runningChildren.size + runningCommands.size >= limit) break
         if (call.status != ToolStatus.RUNNING) continue
-        runningCommands += id
-        starts += CodexStart(id, BackgroundStart(id, ""), plainLine(shownCommand(call.command, call.title.orEmpty())))
+        val generation = nextGeneration++
+        runningCommands[id] = generation
+        starts += CodexStart(id, BackgroundStart(id, ""), plainLine(shownCommand(call.command, call.title.orEmpty())), generation)
       }
     }
     resetTurn()

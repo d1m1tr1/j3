@@ -147,6 +147,31 @@ class CodexBackgroundTest {
   }
 
   @Test
+  fun aFreshReadClearsAnExecuteCandidateBeforeTheResult() {
+    work.note(SeenCall("x", "old", "execute", ToolStatus.RUNNING, fresh = true), true)
+    work.note(SeenCall("x", "read", "read", ToolStatus.RUNNING, fresh = true), true)
+    assertTrue(work.finish("end_turn").isEmpty())
+    assertFalse(work.note(SeenCall("x", status = ToolStatus.DONE), false).consume)
+  }
+
+  @Test
+  fun oversizedActivityCallIdsNeverEnterTheTracker() {
+    val large = "a".repeat(257)
+    work.note(activity(large, "child", true), true)
+    assertTrue(work.finish("end_turn").isEmpty())
+    work.note(spawn("child"), true)
+    work.finish("end_turn")
+    assertFalse(work.note(activity(large, "child", false), false).consume)
+    assertEquals(1, work.note(activity("end", "child", false), false).ends.size)
+  }
+
+  @Test
+  fun theFallbackCommandTitleIsBoundedBeforeItReachesTheTranscript() {
+    work.note(SeenCall("x", "run " + "x".repeat(5000), "execute", ToolStatus.RUNNING), true)
+    assertEquals("run", work.finish("end_turn").single().words)
+  }
+
+  @Test
   fun aFreshToolCannotEndAnOlderCommandWithTheSameId() {
     work.note(SeenCall("a", "test", "execute", ToolStatus.RUNNING, fresh = true), true)
     assertEquals("a", work.finish("end_turn").single().task.taskId)

@@ -338,6 +338,8 @@ class ProcessAgentConnection(
 
   override fun codexStartsInstalled() { delegate?.codexStartsInstalled() }
 
+  override suspend fun awaitCodexUpdates() { delegate?.awaitCodexUpdates() }
+
   /** Completed by [close]. A close while the command is resolved, as during a download, ends that wait, and no process starts. */
   private val closing = CompletableDeferred<Unit>()
   private val closed: Boolean get() = closing.isCompleted

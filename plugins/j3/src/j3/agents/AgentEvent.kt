@@ -118,6 +118,7 @@ data class CodexUpdate(
   val commandId: String? = null,
   val exitCode: Int? = null,
   val output: String? = null,
+  val generation: Long = 0,
 )
 
 /**
@@ -348,6 +349,9 @@ interface AgentConnection {
 
   /** The session has installed all the starts from the last turn with new background work. */
   fun codexStartsInstalled() {}
+
+  /** Wait for queued Codex updates, including the one being delivered. The caller bounds the wait on exit. */
+  suspend fun awaitCodexUpdates() {}
 
   /**
    * The end of the agent's processes. It completes after [close], when the processes are gone or the stop gave up.

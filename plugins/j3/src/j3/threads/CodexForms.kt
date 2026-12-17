@@ -11,8 +11,11 @@ internal fun codexForms(agentId: String, threadId: String): Boolean =
   agentId == "codex" || (agentId == "replay" && threadId in CodexFormsDev.replay)
 
 /** A child and a command can have the same id. Their tasks are separate in the thread. */
-internal fun codexTaskId(kind: BackgroundKind, id: String): String =
-  if (kind == BackgroundKind.SUBAGENT) "child:$id" else "command:$id"
+internal fun codexTaskId(kind: BackgroundKind, id: String, generation: Long = 0): String = when {
+  kind == BackgroundKind.SUBAGENT -> "child:$id"
+  generation == 0L -> "command:$id"
+  else -> "command-$generation:$id"
+}
 
 private fun String.limitedTo(size: Int): String =
   if (length <= size) this else take(if (this[size - 1].isHighSurrogate()) size - 1 else size)
@@ -35,7 +38,7 @@ private fun withoutCodexSecrets(text: String, secrets: Collection<String>): Stri
 
 /** The fields of a new background row. No raw input, output or file path goes with it. */
 internal fun CodexStart.codexItem(toolKey: String, sessionId: String?, now: Long, secrets: Collection<String>): TranscriptItem.Background {
-  val id = codexTaskId(task.kind, task.taskId)
+  val id = codexTaskId(task.kind, task.taskId, generation)
   val child = task.kind == BackgroundKind.SUBAGENT
   fun line(text: String, size: Int): String {
     val safe = withoutCodexSecrets(text, secrets)

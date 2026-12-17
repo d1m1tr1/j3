@@ -36,12 +36,26 @@ internal class CodexEvents {
   private data class Delivery(val ready: CompletableDeferred<Unit>?, val update: CodexUpdate)
   private val deliveries = ArrayDeque<Delivery>()
   private val available = Channel<Unit>(Channel.CONFLATED)
+  private var draining: CompletableDeferred<Unit>? = null
+
+  suspend fun awaitUpdates() {
+    synchronized(deliveries) { draining }?.await()
+  }
+
   val updates = flow {
     for (signal in available) {
       while (true) {
         val delivery = synchronized(deliveries) { deliveries.removeFirstOrNull() } ?: break
-        delivery.ready?.await()
-        emit(delivery.update)
+        try {
+          delivery.ready?.await()
+          emit(delivery.update)
+        }
+        finally {
+          val done = synchronized(deliveries) {
+            if (deliveries.isEmpty()) draining.also { draining = null } else null
+          }
+          done?.complete(Unit)
+        }
       }
     }
   }
@@ -77,7 +91,9 @@ internal class CodexEvents {
         ToolCallStatus.PENDING -> ToolStatus.PENDING
         null -> null
       }
-      val route = tracker.note(codexCall(id, name, type?.name?.lowercase(), state, input, fresh = first), inPrompt)
+      // The cached header identifies sparse collaboration calls. It is too short for a command title.
+      val call = codexCall(id, if (type == ToolKind.EXECUTE) title else name, type?.name?.lowercase(), state, input, fresh = first)
+      val route = tracker.note(call, inPrompt)
       if (route.commandId != null) {
         val (raw, content) = when (update) {
           is SessionUpdate.ToolCall -> update.rawOutput to update.content
@@ -87,7 +103,7 @@ internal class CodexEvents {
         val code = exitCode(raw)
         val output = lateOutput(content)
         if (route.ends.isNotEmpty() || code != null || output != null) {
-          deliver(CodexUpdate(route.ends, route.commandId, code, output))
+          deliver(CodexUpdate(route.ends, route.commandId, code, output, route.generation))
         }
       }
       else if (route.ends.isNotEmpty()) deliver(CodexUpdate(route.ends))
@@ -116,7 +132,9 @@ internal class CodexEvents {
   private fun deliver(update: CodexUpdate) {
     synchronized(deliveries) {
       val id = update.commandId
-      val old = if (id == null) null else deliveries.lastOrNull { it.update.commandId == id && it.update.ends.isEmpty() }
+      val old = if (id == null) null else deliveries.lastOrNull {
+        it.update.commandId == id && it.update.generation == update.generation && it.update.ends.isEmpty()
+      }
       if (old != null) deliveries.remove(old)
       val merged = if (old == null) update else update.copy(
         output = update.output ?: old.update.output, exitCode = update.exitCode ?: old.update.exitCode,
@@ -127,6 +145,7 @@ internal class CodexEvents {
         if (progress >= 0) deliveries.removeAt(progress)
         else if (merged.ends.isEmpty()) return
       }
+      if (draining == null) draining = CompletableDeferred()
       deliveries.addLast(Delivery(pendingStarts, merged))
     }
     available.trySend(Unit)
