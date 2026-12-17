@@ -7,6 +7,7 @@ import j3.agents.AgentEnd
 import j3.agents.AgentEvent
 import j3.agents.BoundedLines
 import j3.agents.Message
+import j3.agents.ModelsListed
 import j3.agents.SteerOutcome
 import j3.agents.SessionInfo
 import j3.agents.SessionOptions
@@ -344,6 +345,9 @@ class ProcessAgentConnection(
 
   /** Of the started agent. Empty for a connection that was not started when this is collected. */
   override val modeAnnouncements: Flow<AgentEvent.ModeChanged> = kotlinx.coroutines.flow.flow { delegate?.modeAnnouncements?.let { emitAll(it) } }
+
+  /** Model and effort lists from the running process. */
+  override val modelAnnouncements: Flow<ModelsListed> = kotlinx.coroutines.flow.flow { delegate?.modelAnnouncements?.let { emitAll(it) } }
 
   /** Of the started agent. Empty for a connection that was not started when this is collected. */
   override val ownTurnSignals: Flow<Unit> = kotlinx.coroutines.flow.flow { delegate?.ownTurnSignals?.let { emitAll(it) } }
