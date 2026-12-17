@@ -413,7 +413,7 @@ private fun SubagentPanel(
         SendLinks(answer, row.toolKey)
       }
       !block.running -> {}
-      words != null -> Text(words.foot.orEmpty(), color = dim, fontSize = 12.sp)
+      words != null -> Text(words.foot.orEmpty(), color = dim, style = j3.ui.kit.Kit.type.secondary)
       following -> Text(FOLLOWS_NEWEST, color = dim, fontSize = 12.sp)
       else -> {
         Text("Scrolled up ·", color = dim, fontSize = 12.sp)
@@ -450,5 +450,5 @@ private fun BlockView(block: BackgroundBlock, tail: TailRead?, stop: StopLook, c
     if (text != null) SelectionContainer { Text(text, color = dim, fontSize = 12.sp, fontFamily = FontFamily.Monospace) }
     else Text(words?.body ?: tail?.let { tailWords(it) }.orEmpty(), color = dim, fontSize = 12.sp)
   }
-  words?.foot?.let { Text(it, color = dim, fontSize = 12.sp) }
+  words?.foot?.let { Text(it, color = dim, style = j3.ui.kit.Kit.type.secondary) }
 }
