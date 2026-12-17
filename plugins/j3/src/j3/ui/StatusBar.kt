@@ -82,9 +82,10 @@ internal fun pageName(name: String, title: String?): String = (title?.takeIf { i
  * The kind of [file], from its name alone. The file's own type is not asked: for a name that says nothing the
  * platform reads the file to find it out, and this runs on the UI thread.
  */
-private fun typeOf(file: VirtualFile): String? {
-  // The platform knows Markdown only as text here; the tab of such a file is j3's own, and the bar names it.
+internal fun typeOf(file: VirtualFile): String? {
+  // Name the files j3 previews even when the platform knows them only as text.
   if (j3.ui.files.isMarkdown(file.name)) return "Markdown"
+  j3.ui.files.diagramFileKind(file.name)?.let { return it.title }
   val type = com.intellij.openapi.fileTypes.FileTypeManager.getInstance().getFileTypeByFileName(file.name)
   return typeWord(type.displayName, known = type !is com.intellij.openapi.fileTypes.UnknownFileType)
 }

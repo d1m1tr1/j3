@@ -11,11 +11,16 @@ const val FILE_TOO_LARGE = "This file is too large to draw."
 
 fun fileTooLarge(chars: Int): Boolean = chars > TEXT_MAX
 
-fun isMermaidFile(name: String): Boolean {
+internal val MERMAID_ENDINGS = setOf("mmd", "mermaid")
+
+fun isMermaidFile(name: String): Boolean = hasDiagramEnding(name, MERMAID_ENDINGS)
+
+/** A diagram file needs a name before the final dot. The ending can be in either case. */
+internal fun hasDiagramEnding(name: String, endings: Set<String>): Boolean {
   val dot = name.lastIndexOf('.')
   if (dot <= 0) return false
   val ending = name.substring(dot + 1)
-  return ending.equals("mmd", ignoreCase = true) || ending.equals("mermaid", ignoreCase = true)
+  return endings.any { ending.equals(it, ignoreCase = true) }
 }
 
 /** The language of a fence by its first word, in any case. Null for a fence that is no diagram. */

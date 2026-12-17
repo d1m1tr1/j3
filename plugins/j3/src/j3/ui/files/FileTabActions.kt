@@ -158,15 +158,17 @@ private class LockedGuard(delegate: com.intellij.openapi.actionSystem.AnAction) 
 internal fun fileTabActions(): com.intellij.openapi.actionSystem.ActionGroup? =
   com.intellij.openapi.actionSystem.ActionManager.getInstance().getAction("j3.FileTab") as? com.intellij.openapi.actionSystem.ActionGroup
 
-/**
- * A text file on disk in the j3 window: the platform's own text editor, as it is, with j3's actions at the right of
- * the tab row. The platform draws there only what the editor of the tab names. Markdown has an editor of its own.
- */
+/** Leave files with a dedicated editor out of the ordinary text provider. */
+internal fun plainTextEditorName(name: String): Boolean =
+  !isMarkdown(name) && !isPictureName(name) && !isPdfName(name) && diagramFileKind(name) == null
+
+/** A text file on disk in the j3 window, with j3's actions at the right of the tab row. */
 internal class J3TextEditorProvider : com.intellij.openapi.fileEditor.FileEditorProvider, com.intellij.openapi.project.DumbAware {
   private val text get() = com.intellij.openapi.fileEditor.impl.text.TextEditorProvider.getInstance()
 
   override fun accept(project: Project, file: VirtualFile): Boolean =
-    file.isInLocalFileSystem && !file.isDirectory && !isMarkdown(file.name) && !isPictureName(file.name) && !isPdfName(file.name) && J3Workspace.isWorkspace(project) && text.accept(project, file)
+    file.isInLocalFileSystem && !file.isDirectory && plainTextEditorName(file.name) &&
+    J3Workspace.isWorkspace(project) && text.accept(project, file)
 
   override fun createEditor(project: Project, file: VirtualFile): com.intellij.openapi.fileEditor.FileEditor =
     J3TextEditor(text.createEditor(project, file) as com.intellij.openapi.fileEditor.TextEditor)
