@@ -98,4 +98,29 @@ class SequenceReaderTest {
     assertEquals(emptyList<Step>(), diagram(ignored).steps)
     assertEquals(listOf("A", "C"), diagram("$ignored; A->>C: x").participants.map { it.id })
   }
+
+  @Test
+  fun `the last block to open closes first`() {
+    val diagram = diagram("opt awake; loop every minute; A->>B: ping; end; end")
+    assertEquals(listOf(
+      Open("opt", "awake"), Open("loop", "every minute"), Message(0, 1, "ping", false, Head.ARROW, false, false), Close, Close,
+    ), diagram.steps)
+    assertEquals(listOf(Open("rect", ""), Open("break", "done"), Close, Close),
+                 diagram("rect rgb(0, 0, 0); break done; end; end").steps)
+  }
+
+  @Test
+  fun `each divider belongs to the block it divides`() {
+    for ((open, divide) in mapOf("alt" to "else", "par" to "and", "critical" to "option")) {
+      val diagram = diagram("$open first; $divide second; $divide third; end")
+      assertEquals(listOf(Open(open, "first"), Divide(divide, "second"), Divide(divide, "third"), Close), diagram.steps)
+    }
+  }
+
+  @Test
+  fun `a box keeps its participants and consumes its own end`() {
+    val diagram = diagram("box Team; participant A; actor B; end")
+    assertEquals(listOf(Participant("A", "A", false), Participant("B", "B", true)), diagram.participants)
+    assertEquals(emptyList<Step>(), diagram.steps)
+  }
 }

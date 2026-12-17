@@ -14,6 +14,10 @@ enum class NotePlace { LEFT, RIGHT, OVER }
 /** [a] and [b] are the same for a note about one participant. */
 data class Note(val place: NotePlace, val a: Int, val b: Int, val text: String) : Step
 
+data class Open(val word: String, val text: String) : Step
+data class Divide(val word: String, val text: String) : Step
+data object Close : Step
+
 /** [on] activates the receiver. [off] deactivates the sender. */
 data class Message(
   val from: Int, val to: Int, val text: String, val dashed: Boolean, val head: Head, val on: Boolean, val off: Boolean,
@@ -35,6 +39,7 @@ private class SequenceReader {
   private val participants = ArrayList<Participant>()
   private val byId = HashMap<String, Int>()
   private val steps = ArrayList<Step>()
+  private val blocks = ArrayDeque<Pair<String, Int>>()
   private var title: String? = null
   private var numbered = false
 
@@ -45,12 +50,16 @@ private class SequenceReader {
     for (statement in statements(text, header.line, header.rest, flowchart = false)) {
       stop.check()
       try {
-        statement(statement.text)
+        statement(statement.text, statement.line)
       }
       catch (bad: InvalidStep) {
         mistakes.add(Mistake(statement.line, bad.words))
         if (mistakes.size == MISTAKES_SHOWN) break
       }
+    }
+    if (blocks.isNotEmpty() && mistakes.size < MISTAKES_SHOWN) {
+      val (word, line) = blocks.first()
+      mistakes.add(Mistake(line, "the \"$word\" block that begins here has no end."))
     }
     return if (mistakes.isEmpty()) Read.Ok(Sequence(title, participants, steps, numbered)) else Read.Bad(mistakes)
   }
@@ -63,7 +72,7 @@ private class SequenceReader {
     }
   }
 
-  private fun statement(text: String) {
+  private fun statement(text: String, line: Int) {
     val word = text.takeWhile { !it.isWhitespace() }
     when {
       word == "actor" || word == "participant" -> {
@@ -76,6 +85,19 @@ private class SequenceReader {
       word == "autonumber" -> numbered = true
       word == "title" || text.startsWith("title:") -> title = labelText(text.removePrefix("title").removePrefix(":"))
       word in ignored -> return
+      word in openers -> {
+        blocks.addLast(word to line)
+        if (word != "box") steps.add(Open(word, if (word == "rect") "" else labelText(text.substring(word.length))))
+      }
+      word in dividers -> {
+        val parent = dividers.getValue(word)
+        if (blocks.lastOrNull()?.first != parent) throw InvalidStep("\"$word\" stands outside an \"$parent\" block.")
+        steps.add(Divide(word, labelText(text.substring(word.length))))
+      }
+      text == "end" -> {
+        val block = blocks.removeLastOrNull() ?: throw InvalidStep("\"end\" has no block to close.")
+        if (block.first != "box") steps.add(Close)
+      }
       else -> message(text)
     }
   }
@@ -120,6 +142,8 @@ private class SequenceReader {
 
   private companion object {
     val ignored = setOf("links", "link", "properties", "create", "destroy")
+    val openers = setOf("loop", "opt", "alt", "par", "critical", "break", "rect", "box")
+    val dividers = mapOf("else" to "alt", "and" to "par", "option" to "critical")
     const val BAD_NOTE_PLACE = "j3 cannot read the place of the note."
   }
 }
