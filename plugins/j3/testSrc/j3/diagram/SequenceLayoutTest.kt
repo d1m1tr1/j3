@@ -213,4 +213,32 @@ class SequenceLayoutTest {
     org.junit.jupiter.api.assertThrows<Stopped> { layoutSequence(input, measure, Stop { ++checks > 900 }) }
     assertEquals(901, checks)
   }
+
+  @Test
+  fun `deep activations leave room for arrows, loops and notes before the next participant`() {
+    val input = diagram("participant A; participant B; " + "activate A; ".repeat(40) +
+                        "A->>B: hi; B->>A: back; A->>A: $long; Note right of A: $long; Note left of B: $long")
+    val drawing = layoutSequence(input, measure)
+    val lines = drawing.items.filterIsInstance<DrawItem.Line>()
+    val (forward, back, loop) = lines.filter { it.tone == Tone.EDGE }
+    val second = lines.filter { it.tone == Tone.NODE_LINE }[1].points.first()
+    val bars = drawing.items.filterIsInstance<DrawItem.Box>().filter { it.corner == 2f }
+    val edge = bars.last().x + bars.last().w
+    check(forward.points[0] < forward.points[2] && back.points[0] > back.points[2])
+    assertEquals(edge, forward.points[0])
+    assertEquals(edge, loop.points[0])
+    val loopText = drawing.items.filterIsInstance<DrawItem.Words>().single { it.text == long && it.anchor == Anchor.START }
+    check(loopText.x + measure.width(long, SECONDARY_SIZE) < second)
+    for (note in drawing.items.filterIsInstance<DrawItem.Box>().filter { it.fill == Tone.NOTE }) {
+      check(note.x > edge && note.x + note.w < second)
+    }
+    assertInside(drawing)
+  }
+
+  @Test
+  fun `forty active bars never reverse a short arrow`() {
+    val input = diagram("activate A; ".repeat(40) + "A->>B: hi")
+    val ends = activationLayout(input)
+    check(ends.fromX.last() < ends.toX.last())
+  }
 }

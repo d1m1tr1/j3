@@ -1,7 +1,11 @@
 package j3.diagram
 
 /** Each life line starts at [x] below a box of [boxW] by [boxH]. All boxes have the same height. */
-internal class Columns(val x: FloatArray, val boxW: FloatArray, val boxH: Float, val names: List<List<String>>)
+internal class Columns(
+  val x: FloatArray, val boxW: FloatArray, val boxH: Float, val names: List<List<String>>, val noteShift: FloatArray,
+)
+
+private const val BAR_SHIFT = 4f
 
 /** A message number belongs to the first line of the text. */
 private fun Message.caption(number: Int?) = if (number == null) text else "$number. $text"
@@ -20,6 +24,14 @@ internal fun columns(diagram: Sequence, measure: Measure, stop: Stop = Stop { fa
   }
   val boxH = (names.maxOfOrNull { it.size } ?: 1) * lineHeight(BODY_SIZE) + 12
   val gaps = FloatArray((names.size - 1).coerceAtLeast(0)) { (boxW[it] + boxW[it + 1]) / 2 + 60 }
+  val depth = IntArray(names.size)
+  val furthest = FloatArray(names.size)
+  val noteShift = FloatArray(diagram.steps.size)
+  fun offset(who: Int) = (depth[who] - 1).coerceAtLeast(0) * BAR_SHIFT
+  fun change(who: Int, on: Boolean) {
+    depth[who] += if (on) 1 else -1
+    furthest[who] = maxOf(furthest[who], offset(who))
+  }
 
   fun grow(index: Int, width: Float) {
     if (index in gaps.indices) gaps[index] = maxOf(gaps[index], width)
@@ -36,10 +48,12 @@ internal fun columns(diagram: Sequence, measure: Measure, stop: Stop = Stop { fa
   }
 
   var number = 0
-  for (step in diagram.steps) {
+  for ((i, step) in diagram.steps.withIndex()) {
     stop.check()
     when (step) {
       is Message -> {
+        if (step.on) change(step.to, true)
+        if (step.off) change(step.from, false)
         val width = measure.widest(step.caption(if (diagram.numbered) ++number else null))
         if (step.from == step.to) grow(step.from, width + 48)
         else span(step.from, step.to, width + 34)
@@ -48,7 +62,10 @@ internal fun columns(diagram: Sequence, measure: Measure, stop: Stop = Stop { fa
         val width = measure.widest(step.text)
         when (step.place) {
           NotePlace.LEFT -> grow(step.a - 1, width + 40)
-          NotePlace.RIGHT -> grow(step.a, width + 40)
+          NotePlace.RIGHT -> {
+            noteShift[i] = offset(step.a)
+            grow(step.a, width + 40)
+          }
           NotePlace.OVER -> if (step.a == step.b) {
             grow(step.a - 1, (width + 40) / 2)
             grow(step.a, (width + 40) / 2)
@@ -56,14 +73,16 @@ internal fun columns(diagram: Sequence, measure: Measure, stop: Stop = Stop { fa
           else span(step.a, step.b, width)
         }
       }
-      is Activate, is Open, is Divide, Close -> Unit
+      is Activate -> change(step.who, step.on)
+      is Open, is Divide, Close -> Unit
     }
   }
 
   val x = FloatArray(names.size)
   if (x.isNotEmpty()) x[0] = boxW[0] / 2
-  for (i in gaps.indices) x[i + 1] = x[i] + gaps[i]
-  return Columns(x, boxW, boxH, names)
+  // Each message stays centred between the life lines. Give each half room for the deepest bar on the left.
+  for (i in gaps.indices) x[i + 1] = x[i] + gaps[i] + 2 * furthest[i]
+  return Columns(x, boxW, boxH, names, noteShift)
 }
 
 /** The position of one step. [line] is the arrow, the top of a note or a frame line. */
@@ -81,7 +100,7 @@ internal fun rows(diagram: Sequence, columns: Columns, measure: Measure, stop: S
   var number = 0
   var previousArrow: Float? = null
   val x = columns.x
-  return diagram.steps.map { step ->
+  return diagram.steps.mapIndexed { i, step ->
     stop.check()
     val row = when (step) {
       is Message -> {
@@ -108,7 +127,7 @@ internal fun rows(diagram: Sequence, columns: Columns, measure: Measure, stop: S
         val left = when (step.place) {
           NotePlace.OVER -> (a + b - width) / 2
           NotePlace.LEFT -> a - width - 10
-          NotePlace.RIGHT -> a + 10
+          NotePlace.RIGHT -> a + 10 + columns.noteShift[i]
         }
         val lines = step.text.lines()
         Row(top, top + 6, STEP_LINE * lines.size + 25, left, left + width, lines)
@@ -152,7 +171,7 @@ internal fun bars(diagram: Sequence, columns: Columns, rows: List<Row>, stop: St
     val level = active[who].size - 1
     val x = columns.x[who]
     if (level < 0) return x
-    return x + 4 * level + if (other >= who) 5 else -5
+    return x + BAR_SHIFT * level + if (other >= who) 5 else -5
   }
   for ((i, step) in diagram.steps.withIndex()) {
     stop.check()
@@ -275,7 +294,7 @@ fun layoutSequence(diagram: Sequence, measure: Measure, stop: Stop = Stop { fals
     left = minOf(left, frame.left)
     right = maxOf(right, frame.right)
   }
-  for (bar in active.bars) right = maxOf(right, x[bar.who] + 4 * bar.level + 5)
+  for (bar in active.bars) right = maxOf(right, x[bar.who] + BAR_SHIFT * bar.level + 5)
   for ((i, step) in diagram.steps.withIndex()) {
     stop.check()
     val row = rows[i]
@@ -292,7 +311,7 @@ fun layoutSequence(diagram: Sequence, measure: Measure, stop: Stop = Stop { fals
     for (at in x) dashedLine(at + dx, top + columns.boxH, at + dx, end)
     for (bar in active.bars) {
       stop.check()
-      add(DrawItem.Box(x[bar.who] + dx + 4 * bar.level - 5, bar.from + 2, 10f, bar.to - bar.from, 2f, Tone.NODE, Tone.NODE_LINE))
+      add(DrawItem.Box(x[bar.who] + dx + BAR_SHIFT * bar.level - 5, bar.from + 2, 10f, bar.to - bar.from, 2f, Tone.NODE, Tone.NODE_LINE))
     }
     val captions = ArrayList<DrawItem.Words>()
     for ((i, step) in diagram.steps.withIndex()) {
