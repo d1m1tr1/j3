@@ -327,7 +327,15 @@ private class FlowReader(private val stop: Stop) {
     if (cursor.s.startsWith(":::", cursor.at)) {
       cursor.at += 3
       val name = cursor.at
-      while (!cursor.atEnd() && (isIdChar(cursor.s[cursor.at]) || cursor.s[cursor.at] == '-')) cursor.at++
+      while (!cursor.atEnd()) {
+        val c = cursor.s[cursor.at]
+        if (c == '-') {
+          // A single dash can belong to the class, but -- and -. start links even without a space.
+          if (cursor.s.startsWith("--", cursor.at) || cursor.s.startsWith("-.", cursor.at)) break
+        }
+        else if (!isIdChar(c)) break
+        cursor.at++
+      }
       if (cursor.at > name) metadata.leftOut = true
     }
     val inside = open.lastOrNull()?.first

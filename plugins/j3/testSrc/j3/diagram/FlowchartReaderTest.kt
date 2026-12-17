@@ -136,6 +136,23 @@ class FlowchartReaderTest {
   }
 
   @Test
+  fun `a class touching a line leaves the line and its destination in place`() {
+    val plain = chart("flowchart TD\nA---B")
+    assertEquals(Read.Ok(plain, true), readFlowchart("flowchart TD\nA:::warm---B"))
+  }
+
+  @Test
+  fun `a class touching an arrow stops before its first dash`() {
+    for (arrow in listOf("-->", "-.->", "--o", "--x")) {
+      val plain = chart("flowchart TD\nA${arrow}B")
+      for (name in listOf("warm", "warm-ish")) {
+        val text = "flowchart TD\nA:::$name${arrow}B"
+        assertEquals(Read.Ok(plain, true), readFlowchart(text), text)
+      }
+    }
+  }
+
+  @Test
   fun `an id is letters, digits and underscores, with a dash or a dot between them`() {
     assertEquals(listOf("my-node", "a.b", "a_1", "1x"), ids("flowchart TD\n  my-node\n  a.b\n  a_1\n  1x"))
   }
