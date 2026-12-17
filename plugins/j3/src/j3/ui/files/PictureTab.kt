@@ -139,73 +139,124 @@ internal fun pictureImage(bytes: ByteArray): Pair<BufferedImage, j3.ui.chat.Pict
 
 private fun shade(shade: j3.ui.Shade): Color = Color(if (com.intellij.ui.JBColor.isBright()) shade.light else shade.dark)
 
-/** A picture on a checkered ground, at [percent] of its size or fitted ([fit]), in the middle of the pane. */
-internal class PicturePane(private val image: BufferedImage?, private val missing: String = "") : JComponent() {
+/** A picture or diagram at its natural size. The pane supplies its position and zoomed size. */
+internal interface PaneContent {
+  val width: Int
+  val height: Int
+  val checkered: Boolean
+  fun draw(g: Graphics2D, x: Int, y: Int, w: Int, h: Int)
+}
+
+internal class ImageContent(val image: BufferedImage) : PaneContent {
+  override val width = image.width
+  override val height = image.height
+  override val checkered = true
+
+  override fun draw(g: Graphics2D, x: Int, y: Int, w: Int, h: Int) {
+    val filter = if (w < width || h < height) RenderingHints.VALUE_INTERPOLATION_BILINEAR
+    else RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR
+    g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, filter)
+    g.drawImage(image, x, y, w, h, null)
+  }
+}
+
+/** Replacing the drawing in the same pane keeps its zoom and the viewport's scroll position. */
+internal class PicturePane(
+  content: PaneContent?,
+  private val missing: String = "",
+  private val onContentChanged: () -> Unit = {},
+) : JComponent() {
+  // A missing image uses the nullable content constructor, so PicturePane(null, message) is unambiguous.
+  constructor(image: BufferedImage, missing: String = "") : this(ImageContent(image), missing)
+
+  var content: PaneContent? = content
+    set(value) {
+      field = value
+      revalidate()
+      repaint()
+      onContentChanged()
+    }
   var fit = true
     set(value) { field = value; revalidate(); repaint() }
   var percent = 100
     set(value) { field = value; revalidate(); repaint() }
 
   /** The zoom the picture is drawn at now. */
-  fun shownPercent(): Int = if (fit && image != null) fitPercent(image.width, image.height, width - 2 * PAD, height - 2 * PAD) else percent
+  fun shownPercent(): Int {
+    val item = content ?: return percent
+    return if (fit) fitPercent(item.width, item.height, width - 2 * PAD, height - 2 * PAD) else percent
+  }
 
   /**
    * Zooms by [scale] about the point [at] of the pane, and gives where that point of the picture stands afterwards.
    * The zoom leaves Fit. With no picture, nothing changes.
    */
   fun zoomAt(scale: Double, at: java.awt.Point): java.awt.Point {
-    val image = image ?: return at
+    val item = content ?: return at
     val before = shownPercent()
     val after = pinchPercent(before, scale, pictureZoomMin(before), ZOOM_MAX)
-    fun drawn(side: Int, percent: Int) = (side * percent / 100.0).toInt().coerceAtLeast(1)
     val box = parent?.size ?: size
     // The pane is as large as its picture with the pad round it, and as its viewport at least.
     fun origin(pane: Int, side: Int, percent: Int) = pictureOrigin(maxOf(pane, drawn(side, percent) + 2 * PAD), drawn(side, percent), PAD)
     val moved = java.awt.Point(
-      pinchPoint(at.x, pictureOrigin(width, drawn(image.width, before), PAD), origin(box.width, image.width, after), before, after),
-      pinchPoint(at.y, pictureOrigin(height, drawn(image.height, before), PAD), origin(box.height, image.height, after), before, after),
+      pinchPoint(at.x, pictureOrigin(width, drawn(item.width, before), PAD), origin(box.width, item.width, after), before, after),
+      pinchPoint(at.y, pictureOrigin(height, drawn(item.height, before), PAD), origin(box.height, item.height, after), before, after),
     )
     fit = false
     percent = after
     return moved
   }
 
+  private fun drawn(side: Int, percent: Int): Int =
+    (side.toLong() * percent / 100).coerceIn(1L, Int.MAX_VALUE.toLong() - 2 * PAD).toInt()
+
   override fun getPreferredSize(): java.awt.Dimension {
-    if (image == null || fit) return java.awt.Dimension(JBUI.scale(200), JBUI.scale(120))
-    return java.awt.Dimension(image.width * percent / 100 + 2 * PAD, image.height * percent / 100 + 2 * PAD)
+    val item = content
+    if (item == null || fit) return java.awt.Dimension(JBUI.scale(200), JBUI.scale(120))
+    return java.awt.Dimension(drawn(item.width, percent) + 2 * PAD, drawn(item.height, percent) + 2 * PAD)
   }
 
   override fun paintComponent(g: Graphics) {
     val g2 = g.create() as Graphics2D
     try {
-      // The checkered ground of the board: 16 px squares in two shades.
-      val square = JBUI.scale(8)
-      val dark = !com.intellij.ui.JBColor.isBright()
-      val a = if (dark) Color(0x26272B) else Color(0xF0F0F2)
-      val b = if (dark) Color(0x1E1F22) else Color(0xFFFFFF)
-      // Only what is to be painted: a picture zoomed far in is a large pane.
-      val clip = g2.clipBounds ?: java.awt.Rectangle(0, 0, width, height)
-      val fromX = clip.x / square * square
-      val fromY = clip.y / square * square
-      for (y in fromY until minOf(height, clip.y + clip.height) step square) for (x in fromX until minOf(width, clip.x + clip.width) step square) {
-        g2.color = if (((x / square) + (y / square)) % 2 == 0) a else b
-        g2.fillRect(x, y, square, square)
+      val item = content
+      if (item?.checkered != false) paintChecks(g2)
+      else {
+        g2.color = shade(j3.ui.kit.DiagramShades.ground)
+        g2.fillRect(0, 0, width, height)
       }
-      if (image == null) {
+      if (item == null) {
         g2.color = shade(J3Palette.dim)
         g2.font = UIUtil.getLabelFont()
         val words = g2.fontMetrics.stringWidth(missing)
         g2.drawString(missing, (width - words) / 2, height / 2)
         return
       }
-      val scale = shownPercent() / 100.0
-      val w = (image.width * scale).toInt().coerceAtLeast(1)
-      val h = (image.height * scale).toInt().coerceAtLeast(1)
-      g2.setRenderingHint(RenderingHints.KEY_INTERPOLATION, if (scale < 1) RenderingHints.VALUE_INTERPOLATION_BILINEAR else RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR)
-      g2.drawImage(image, ((width - w) / 2).coerceAtLeast(PAD), ((height - h) / 2).coerceAtLeast(PAD), w, h, null)
+      val shown = shownPercent()
+      val w = drawn(item.width, shown)
+      val h = drawn(item.height, shown)
+      item.draw(g2, ((width - w) / 2).coerceAtLeast(PAD), ((height - h) / 2).coerceAtLeast(PAD), w, h)
     }
     finally {
       g2.dispose()
+    }
+  }
+
+  private fun paintChecks(g2: Graphics2D) {
+    // The checkered ground of the board: 16 px squares in two shades.
+    val square = JBUI.scale(8)
+    val dark = !com.intellij.ui.JBColor.isBright()
+    val a = if (dark) Color(0x26272B) else Color(0xF0F0F2)
+    val b = if (dark) Color(0x1E1F22) else Color(0xFFFFFF)
+    // Only what is to be painted: a picture zoomed far in is a large pane.
+    val clip = g2.clipBounds ?: java.awt.Rectangle(0, 0, width, height)
+    val fromX = clip.x / square * square
+    val fromY = clip.y / square * square
+    for (y in fromY until minOf(height, clip.y + clip.height) step square) {
+      for (x in fromX until minOf(width, clip.x + clip.width) step square) {
+        g2.color = if (((x / square) + (y / square)) % 2 == 0) a else b
+        g2.fillRect(x, y, square, square)
+      }
     }
   }
 
@@ -224,8 +275,12 @@ private fun pressWord(text: String, tip: String, onPress: () -> Unit): JLabel = 
 }
 
 /** The picture tab's panel: the bar with Fit / 100 % and the zoom, the picture, and the size line under it. */
-internal class PictureTabPanel(private val read: Pair<BufferedImage, j3.ui.chat.Picture>?, missing: String) : JPanel(BorderLayout()) {
-  val pane = PicturePane(read?.first, missing)
+internal class PictureTabPanel(content: PaneContent?, missing: String, line: String) : JPanel(BorderLayout()) {
+  constructor(read: Pair<BufferedImage, j3.ui.chat.Picture>?, missing: String) : this(
+    read?.first?.let(::ImageContent), missing, read?.second?.let { pictureSizeLine(it.width, it.height, it.type, it.bytes) }.orEmpty(),
+  )
+
+  val pane = PicturePane(content, missing) { said() }
   private val tabs = j3.ui.J3Tabs { pick(it) }
   private val zoom = JLabel("100 %").apply { foreground = shade(J3Palette.dim); font = JBUI.Fonts.smallFont() }
 
@@ -239,7 +294,7 @@ internal class PictureTabPanel(private val read: Pair<BufferedImage, j3.ui.chat.
       add(zoom)
       add(pressWord("+", "Zoom in") { step(up = true) })
     }
-    val size = JLabel(read?.second?.let { pictureSizeLine(it.width, it.height, it.type, it.bytes) } ?: "").apply {
+    val size = JLabel(line).apply {
       foreground = shade(J3Palette.dim)
       font = JBUI.Fonts.smallFont()
       horizontalAlignment = SwingConstants.LEFT

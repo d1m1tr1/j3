@@ -5,9 +5,87 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import java.awt.Graphics2D
+import java.awt.Point
+import java.awt.Rectangle
+import java.awt.image.BufferedImage
+import javax.swing.JViewport
+import javax.swing.SwingUtilities
 
 /** M.3, board `Viewers` (1): a picture in its own tab. */
 class PictureTabTest {
+  private class RecordingContent(override val width: Int = 200, override val height: Int = 100) : PaneContent {
+    override val checkered = false
+    var drawn: Rectangle? = null
+
+    override fun draw(g: Graphics2D, x: Int, y: Int, w: Int, h: Int) {
+      drawn = Rectangle(x, y, w, h)
+    }
+  }
+
+  private fun paint(pane: PicturePane): BufferedImage {
+    val image = BufferedImage(pane.width, pane.height, BufferedImage.TYPE_INT_ARGB)
+    val graphics = image.createGraphics()
+    try {
+      pane.paint(graphics)
+    }
+    finally {
+      graphics.dispose()
+    }
+    return image
+  }
+
+  @Test
+  fun `fit centres content at no more than full size and pinch leaves fit`() = SwingUtilities.invokeAndWait {
+    val content = RecordingContent()
+    val pane = PicturePane(content)
+    pane.setSize(400, 400)
+    assertEquals(100, pane.shownPercent())
+    val padding = com.intellij.util.ui.JBUI.scale(12)
+    pane.setSize(100 + 2 * padding, 400)
+    assertEquals(50, pane.shownPercent())
+    val image = paint(pane)
+    assertEquals(Rectangle(padding, 175, 100, 50), content.drawn)
+    assertEquals(image.getRGB(0, 0), image.getRGB(com.intellij.util.ui.JBUI.scale(8), 0))
+
+    pane.setSize(400, 400)
+    pane.zoomAt(2.0, Point(0, 0))
+    assertFalse(pane.fit)
+    assertEquals(200, pane.shownPercent())
+  }
+
+  @Test
+  fun `a new drawing keeps the zoom and viewport and paints at its own size`() = SwingUtilities.invokeAndWait {
+    val pane = PicturePane(RecordingContent())
+    pane.fit = false
+    pane.percent = 200
+    val viewport = JViewport()
+    viewport.setSize(120, 80)
+    viewport.view = pane
+    viewport.doLayout()
+    viewport.viewPosition = Point(80, 40)
+    val replacement = RecordingContent(250, 120)
+    pane.content = replacement
+    viewport.doLayout()
+    assertEquals(Point(80, 40), viewport.viewPosition)
+    assertFalse(pane.fit)
+    assertEquals(200, pane.shownPercent())
+    paint(pane)
+    assertEquals(500, replacement.drawn?.width)
+    assertEquals(240, replacement.drawn?.height)
+  }
+
+  @Test
+  fun `an image still paints on a checkered ground`() = SwingUtilities.invokeAndWait {
+    val image = BufferedImage(2, 2, BufferedImage.TYPE_INT_ARGB)
+    image.setRGB(1, 1, java.awt.Color.RED.rgb)
+    val pane = PicturePane(image)
+    pane.setSize(100, 100)
+    val painted = paint(pane)
+    assertEquals(java.awt.Color.RED.rgb, painted.getRGB(50, 50))
+    assertTrue(painted.getRGB(0, 0) != painted.getRGB(com.intellij.util.ui.JBUI.scale(8), 0))
+  }
+
   @Test
   fun `a file tab trusts j3's folder and the projects, not the whole home folder`() = j3.withTempHome { home ->
     val project = java.nio.file.Files.createDirectories(home.resolve("code").resolve("app"))
