@@ -3,6 +3,7 @@ package j3.agents.acp
 import j3.threads.LAUNCH_RECEIPT
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -31,9 +32,12 @@ class CodexCollabTest {
     for (title in listOf("Start subagents", "Complete subagentX", "Task", null)) assertNull(codexActivity(title, input))
     for (key in listOf("agentThreadId", "activityKind")) assertNull(codexActivity("Start subagent", JsonObject(input - key)))
     assertNull(codexActivity("Start subagent", Json.parseToJsonElement("[]")))
-    assertNull(codexActivity("Start subagent", Json.parseToJsonElement("""{"activityKind":"start","agentThreadId":"bad/id"}""")))
-    assertEquals("interact", codexActivity("Interact with subagent A", input)?.kind)
-    assertEquals(ChildActivity("child-1", "A", "interrupt", null), codexActivity("Interrupt subagent A", input))
+    assertNull(codexActivity("Start subagent", Json.parseToJsonElement("""{"activityKind":"started","agentThreadId":"bad/id"}""")))
+    fun kind(value: String) = JsonObject(input + ("activityKind" to JsonPrimitive(value)))
+    assertNull(codexActivity("Complete subagent A", input))
+    assertNull(codexActivity("Start subagent A", kind("unknown")))
+    assertEquals("interact", codexActivity("Interact with subagent A", kind("interacted"))?.kind)
+    assertEquals(ChildActivity("child-1", "A", "interrupt", null), codexActivity("Interrupt subagent A", kind("interrupted")))
   }
 
   @Test

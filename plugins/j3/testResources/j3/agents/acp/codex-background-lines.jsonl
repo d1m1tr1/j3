@@ -1,7 +1,7 @@
-{"sessionUpdate":"tool_call","toolCallId":"activity-1","title":"Start subagent Worker","rawInput":{"agentThreadId":"child-1","agentPath":"worker","activityKind":"opaque"}}
+{"sessionUpdate":"tool_call","toolCallId":"activity-1","title":"Start subagent Worker","rawInput":{"agentThreadId":"child-1","agentPath":"worker","activityKind":"started"}}
 {"sessionUpdate":"tool_call_update","toolCallId":"activity-1","status":"completed"}
 {"sessionUpdate":"tool_call","toolCallId":"command-1","kind":"execute","title":"sleep 30; echo done","status":"in_progress"}
 {"stopReason":"end_turn"}
 {"sessionUpdate":"tool_call_update","toolCallId":"command-1","status":"completed"}
-{"sessionUpdate":"tool_call","toolCallId":"activity-2","title":"Complete subagent Worker","rawInput":{"agentThreadId":"child-1","agentPath":"worker","activityKind":"opaque"}}
+{"sessionUpdate":"tool_call","toolCallId":"activity-2","title":"Complete subagent Worker","rawInput":{"agentThreadId":"child-1","agentPath":"worker","activityKind":"completed"}}
 {"sessionUpdate":"tool_call_update","toolCallId":"activity-2","status":"completed"}

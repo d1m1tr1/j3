@@ -52,11 +52,13 @@ internal fun codexCollab(title: String?, kind: String?, rawInput: JsonElement?):
   return CollabCall(title == "spawnAgent", children, childWords(null, rawInput["prompt"].text()).ifEmpty { null }, model)
 }
 
-/** The activity title says what happened. The trial confirmed the field but did not keep its value. */
+/** The activity title and the field from the adapter must agree. */
 internal fun codexActivity(title: String?, rawInput: JsonElement?): ChildActivity? {
-  if (title == null || rawInput !is JsonObject || rawInput["activityKind"].text().isNullOrBlank()) return null
+  if (title == null || rawInput !is JsonObject) return null
   val id = rawInput["agentThreadId"].text()?.takeIf(childId::matches) ?: return null
   val (prefix, kind) = activityNames.entries.firstOrNull { title == it.key || title.startsWith(it.key + " ") } ?: return null
+  val expected = if (kind == "complete") "completed" else kind + "ed"
+  if (rawInput["activityKind"].text() != expected) return null
   return ChildActivity(id, childWords(title.removePrefix(prefix), null), kind, if (kind == "complete") ChildState.COMPLETED else null)
 }
 
