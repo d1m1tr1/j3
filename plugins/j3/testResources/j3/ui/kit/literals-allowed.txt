@@ -52,7 +52,7 @@ src/j3/ui/chat/Controls.kt	21	0	0	2	4	0
 src/j3/ui/chat/CopyButton.kt	12	1	0	0	1	0
 src/j3/ui/chat/EvidenceCard.kt	10	4	0	0	2	0
 src/j3/ui/chat/FirstStepsView.kt	31	5	0	0	4	0
-src/j3/ui/chat/MarkdownMessage.kt	11	3	0	2	1	0
+src/j3/ui/chat/MarkdownMessage.kt	8	2	0	2	0	0
 src/j3/ui/chat/MarkdownRenderer.kt	38	3	4	2	3	0
 src/j3/ui/chat/MessagePictureView.kt	8	0	0	0	2	0
 src/j3/ui/chat/ModelPicker.kt	42	19	0	2	5	0

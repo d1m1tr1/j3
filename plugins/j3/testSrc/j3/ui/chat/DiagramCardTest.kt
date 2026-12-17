@@ -1,11 +1,28 @@
 package j3.ui.chat
 
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.test.requestFocus
+import androidx.compose.ui.test.runComposeUiTest
+import j3.diagram.DiagramLanguage
 import j3.diagram.DiagramResult
 import j3.diagram.Drawing
+import j3.diagram.OVER_SIZE
+import j3.diagram.TEXT_MAX
+import j3.diagram.TOO_LARGE
 import j3.diagram.Measure
 import j3.diagram.PathStep
 import j3.diagram.readDiagram
+import j3.ui.kit.awaitSwingTimers
+import org.jetbrains.jewel.foundation.theme.OverrideDarkMode
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -24,6 +41,82 @@ class DiagramCardTest {
 
   private val drawing = Drawing(520f, 330f, emptyList())
   private val flowchart = DiagramResult.Drawn("Flowchart", drawing, "Flowchart, 5 boxes, 5 arrows")
+
+  @OptIn(ExperimentalTestApi::class)
+  @Test
+  fun onlyAClosedFenceStartsAJobAndSourceKeepsFocus() {
+    val key = DiagramKey(DiagramLanguage.MERMAID, "graph LR\nBefore --> After", "Dialog")
+    val arriving = mutableStateOf(true)
+    var jobs = 0
+    var copied = ""
+    try {
+      runComposeUiTest {
+        setContent {
+          OverrideDarkMode(false) {
+            val block = MarkdownPart.Code("mermaid", key.code, arriving.value)
+            DiagramCard(block, key, read = {
+              jobs++
+              flowchart
+            }, copyButton = { text ->
+              HeadWord("Copy", null) { copied = text() }
+            })
+          }
+        }
+        onNodeWithText(key.code).assertExists()
+        onNodeWithText("Source").assertDoesNotExist()
+        assertEquals(0, jobs)
+        runOnIdle { arriving.value = false }
+        onNodeWithContentDescription(flowchart.description).assertExists()
+        onNodeWithText("Copy").performClick()
+        assertEquals(key.code, copied)
+        onNodeWithText("Source").requestFocus()
+        onNodeWithText("Source").performKeyInput { pressKey(Key.Spacebar) }
+        onNodeWithText("Source").assertIsFocused()
+        onNodeWithText(key.code).assertExists()
+        onNodeWithText("Source").performClick()
+        onNodeWithContentDescription(flowchart.description).assertExists()
+        assertEquals(1, jobs)
+      }
+    }
+    finally {
+      SourceChoices.set(key.code, false)
+      awaitSwingTimers()
+    }
+  }
+
+  @OptIn(ExperimentalTestApi::class)
+  @Test
+  fun aLargeSourceOrCanvasStillHasTheSourceAndCopy() {
+    val original = "graph TD\nTall"
+    val code = mutableStateOf(original)
+    var copied = ""
+    try {
+      runComposeUiTest {
+        setContent {
+          OverrideDarkMode(false) {
+            val block = MarkdownPart.Code("mermaid", code.value)
+            val key = DiagramKey(DiagramLanguage.MERMAID, block.code, "Dialog")
+            DiagramCard(block, key, read = {
+              assertEquals(original, it.code)
+              flowchart.copy(drawing = drawing.copy(height = 100_000f))
+            }, copyButton = { text ->
+              HeadWord("Copy", null) { copied = text() }
+            })
+          }
+        }
+        onNodeWithText(TOO_LARGE).assertExists()
+        onNodeWithText(original).assertExists()
+        onNodeWithText("Source").assertDoesNotExist()
+        runOnIdle { code.value = "a".repeat(TEXT_MAX + 1) }
+        onNodeWithText(OVER_SIZE).assertExists()
+        onNodeWithText("Copy").performClick()
+        assertEquals(code.value, copied)
+      }
+    }
+    finally {
+      awaitSwingTimers()
+    }
+  }
 
   @Test
   fun pathScalesEachPointAndTheControlPoint() {

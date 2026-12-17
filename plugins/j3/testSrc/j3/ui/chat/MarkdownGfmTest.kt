@@ -222,8 +222,8 @@ class MarkdownGfmTest {
   }
 
   @Test
-  fun `a mermaid or math block is shown as its source with a label that says what it is`() {
-    assertEquals("diagram", languageLabel("mermaid"))
+  fun `mermaid and math keep their language names outside a diagram card`() {
+    assertEquals("mermaid", languageLabel("mermaid"))
     assertEquals("math", languageLabel("math"))
   }
 

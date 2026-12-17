@@ -7,6 +7,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.intellij.openapi.application.EDT
+import com.intellij.ui.JBColor
+import j3.diagram.diagramLanguage
+import j3.ui.chat.Diagrams
+import j3.ui.chat.MarkdownPart
+import j3.ui.chat.diagramKey
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.nio.file.Path
@@ -17,20 +22,40 @@ import javax.imageio.ImageIO
  */
 
 /**
- * `p13 markdown` (M.1, board `Markdown`): [j3.ui.chat.MARKDOWN_SAMPLE] drawn as an agent's message, 760 wide on the
+ * `p13 markdown` (M.1, board `Markdown`): [j3.ui.chat.MARKDOWN_SAMPLE] and a sequence diagram, 760 wide on the
  * ground of a thread's tab, to `p13-markdown.png`. The line says the parts and the blocks the text was read into.
  */
 internal suspend fun p13Markdown(pictures: Path): String {
-  val text = j3.ui.chat.taskMarks(j3.ui.chat.MARKDOWN_SAMPLE)
+  val sample = j3.ui.chat.MARKDOWN_SAMPLE + """
+
+```mermaid
+sequenceDiagram
+  You->>j3: Send a message
+  j3->>+Agent: Prompt
+  Agent-->>j3: May I run the tests?
+  Note over You,j3: Approval card
+  You->>j3: Approve once
+  j3->>Agent: Allowed
+  deactivate Agent
+  Agent-->>You: Answer
+```
+"""
+  val text = j3.ui.chat.taskMarks(sample)
   val parts = withContext(Dispatchers.Default) { j3.ui.chat.parseMessage(text, j3.ui.chat.chatMarkdownProcessor()) }
   // Parsed here, so the picture shows the drawn text and not the text as it is while it is read.
   j3.ui.chat.ParsedMessages.put(text, parts)
+  val keys = withContext(Dispatchers.EDT) {
+    parts.filterIsInstance<MarkdownPart.Code>().filterNot { it.arriving }.mapNotNull { block ->
+      diagramLanguage(block.language)?.let { diagramKey(it, block.code, !JBColor.isBright()) }
+    }
+  }
+  for (key in keys) Diagrams.result(key)
   val blocks = parts.flatMap { if (it is j3.ui.chat.MarkdownPart.Blocks) it.blocks.map { block -> block::class.simpleName } else listOf("Code") }
   val image = withContext(Dispatchers.EDT) {
-    StatesSheet.compose(760, 1800) {
+    StatesSheet.compose(760, 3200) {
       j3.ui.chat.ProvideChatMarkdown {
         Box(Modifier.fillMaxWidth().background(j3.ui.shadeColor(j3.ui.J3Palette.panel)).padding(horizontal = 32.dp, vertical = 24.dp)) {
-          j3.ui.chat.MarkdownMessage(j3.ui.chat.MARKDOWN_SAMPLE, card = false)
+          j3.ui.chat.MarkdownMessage(sample, card = false)
         }
       }
     }

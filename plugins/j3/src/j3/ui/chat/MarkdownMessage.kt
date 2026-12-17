@@ -7,10 +7,13 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -44,6 +47,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.intellij.ide.BrowserUtil
 import com.intellij.openapi.ide.CopyPasteManager
+import j3.diagram.diagramLanguage
+import j3.ui.kit.KitRadius
+import j3.ui.kit.KitSpace
+import j3.ui.kit.LocalKit
 import java.awt.datatransfer.StringSelection
 import org.jetbrains.jewel.foundation.ExperimentalJewelApi
 import org.jetbrains.jewel.foundation.theme.JewelTheme
@@ -282,9 +289,48 @@ private fun MarkdownBody(markdown: String, modifier: Modifier, onLink: ((String)
  */
 @Composable
 internal fun CodeBlock(block: MarkdownPart.Code) {
+  val language = diagramLanguage(block.language)
+  if (language != null) {
+    DiagramCard(block, diagramKey(language, block.code, JewelTheme.isDark))
+    return
+  }
+  val label = remember(block.language, if (block.language.isBlank()) firstLineOf(block.code) else "") {
+    blockLabel(block.language, block.code)
+  }
+  CodeCard(block, label, tools = { CopyButton({ block.code }) })
+}
+
+/** Keep the header and its keyboard focus when a diagram switches between the drawing and its source. */
+@Composable
+internal fun CodeCard(
+  block: MarkdownPart.Code,
+  label: String,
+  tools: @Composable RowScope.() -> Unit,
+  foot: (@Composable () -> Unit)? = null,
+  body: @Composable () -> Unit = { CodeBody(block) },
+) {
+  val kit = LocalKit.current
+  val shape = RoundedCornerShape(KitRadius.dp.popup)
+  Column(Modifier.fillMaxWidth().clip(shape).border(1.dp, kit.colors.border, shape)) {
+    DisableSelection {
+      Row(
+        Modifier.fillMaxWidth().background(kit.colors.surfaceSunken)
+          .padding(horizontal = KitSpace.dp.s2 + KitSpace.dp.s0_5, vertical = KitSpace.dp.s1),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        BasicText(label, Modifier.weight(1f), style = kit.text.secondary.copy(color = kit.colors.inkMuted),
+                  maxLines = 1, overflow = TextOverflow.Ellipsis)
+        tools()
+      }
+    }
+    body()
+    foot?.invoke()
+  }
+}
+
+@Composable
+private fun CodeBody(block: MarkdownPart.Code) {
   val codeSize = LocalCodeSp.current
-  val colors = JewelTheme.globalColors
-  val shape = RoundedCornerShape(8.dp)
   val code = block.code
   // A block with no word after its fence is told by the shebang of its first line, which may still be arriving.
   val fileName = remember(block.language, if (block.language.isBlank()) firstLineOf(code) else "") { blockFile(block.language, code) }
@@ -321,34 +367,25 @@ internal fun CodeBlock(block: MarkdownPart.Code) {
   val added = grounds.added?.let { Color(it) } ?: j3.ui.shadeColor(j3.ui.J3Palette.green).copy(alpha = 0.16f)
   val removed = grounds.removed?.let { Color(it) } ?: j3.ui.shadeColor(j3.ui.J3Palette.red).copy(alpha = 0.16f)
   var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
-  Column(Modifier.fillMaxWidth().clip(shape).border(1.dp, colors.borders.normal, shape)) {
-    Row(
-      Modifier.fillMaxWidth().background(colors.borders.normal.copy(alpha = 0.35f)).padding(horizontal = 10.dp, vertical = 4.dp),
-      verticalAlignment = Alignment.CenterVertically,
-    ) {
-      Text(remember(block.language, fileName) { blockLabel(block.language, code) }, color = colors.text.info, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-      CopyButton({ block.code })
-    }
-    Text(
-      text, color = Color(grounds.text), fontFamily = FontFamily.Monospace, fontSize = codeSize.sp, softWrap = false,
-      onTextLayout = { if (sides.isNotEmpty()) layout = it },
-      modifier = Modifier.fillMaxWidth().background(Color(grounds.ground)).horizontalScroll(rememberScrollState()).padding(vertical = 10.dp)
-        .drawBehind {
-          // Each line of the code is one line of the layout: nothing wraps. The ground runs to the edge of the block.
-          val lines = layout ?: return@drawBehind
-          for (line in 0 until minOf(lines.lineCount, sides.size)) {
-            val ground = when (sides[line]) {
-              DiffSide.ADDED -> added
-              DiffSide.REMOVED -> removed
-              null -> continue
-            }
-            val top = lines.getLineTop(line)
-            drawRect(ground, Offset(-size.width, top), Size(size.width * 3 + 4000.dp.toPx(), lines.getLineBottom(line) - top))
+  Text(
+    text, color = Color(grounds.text), fontFamily = FontFamily.Monospace, fontSize = codeSize.sp, softWrap = false,
+    onTextLayout = { if (sides.isNotEmpty()) layout = it },
+    modifier = Modifier.fillMaxWidth().background(Color(grounds.ground)).horizontalScroll(rememberScrollState()).padding(vertical = 10.dp)
+      .drawBehind {
+        // Each line of the code is one line of the layout: nothing wraps. The ground runs to the edge of the block.
+        val lines = layout ?: return@drawBehind
+        for (line in 0 until minOf(lines.lineCount, sides.size)) {
+          val ground = when (sides[line]) {
+            DiffSide.ADDED -> added
+            DiffSide.REMOVED -> removed
+            null -> continue
           }
+          val top = lines.getLineTop(line)
+          drawRect(ground, Offset(-size.width, top), Size(size.width * 3 + 4000.dp.toPx(), lines.getLineBottom(line) - top))
         }
-        .padding(horizontal = 12.dp),
-    )
-  }
+      }
+      .padding(horizontal = 12.dp),
+  )
 }
 
 /**

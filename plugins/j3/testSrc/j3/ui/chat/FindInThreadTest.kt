@@ -7,6 +7,12 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
 
 class FindInThreadTest {
+  @Test
+  fun `a drawn flowchart is searched by its source`() {
+    val text = "```mermaid\nflowchart TD\nA[Paste] --> B{Has pictures?}\nB -->|yes| C[Attach pictures]\n```"
+    assertEquals(listOf(FindMatch("diagram", 1)), findInThread(listOf(TranscriptItem.AgentMessage("diagram", text)), "Has pictures?"))
+  }
+
   private val items = listOf(
     TranscriptItem.UserMessage("t1-u", "Add expiry to share links"),
     TranscriptItem.Thought("t1-th1", "The share module has a ShareLink class."),
