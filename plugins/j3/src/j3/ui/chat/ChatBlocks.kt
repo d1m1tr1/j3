@@ -424,13 +424,16 @@ data class BackgroundRow(
   val kind: j3.threads.BackgroundKind = j3.threads.BackgroundKind.COMMAND, val toolKey: String = "",
   /** The model of a subagent, when the agent named it; null otherwise. */
   val model: String? = null,
+  val codex: Boolean = false,
+  val answer: String? = null,
+  val itemKey: String = "",
 )
 
 /** The background work of [items], in order. */
 fun backgroundRows(items: List<TranscriptItem>): List<BackgroundRow> = items.filterIsInstance<TranscriptItem.Background>().map {
   BackgroundRow(
     it.taskId, it.command, it.startedAt, j3.threads.backgroundState(it.state), it.exit, it.endedAt, it.outputPath, it.sessionId,
-    j3.threads.backgroundKind(it.kind), it.toolKey, it.model,
+    j3.threads.backgroundKind(it.kind), it.toolKey, it.model, it.codex, it.answer, if (it.codex) it.key else "",
   )
 }
 

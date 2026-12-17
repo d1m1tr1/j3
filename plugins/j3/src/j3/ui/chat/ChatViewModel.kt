@@ -1738,9 +1738,12 @@ class ChatViewModel(
    */
   suspend fun outputTail(taskId: String): j3.sessions.TailRead {
     val row = _state.value.background.lastOrNull { it.taskId == taskId } ?: return j3.sessions.TailRead.Unreadable
+    if (row.codex) return j3.sessions.TailRead.Empty
     if (row.kind != j3.threads.BackgroundKind.COMMAND) return j3.sessions.TailRead.Unreadable
     return withContext(Dispatchers.IO) { readOutput(row.outputPath, row.taskId, row.sessionId) }
   }
+
+  internal val codexTails get() = session.codexTails
 
   /**
    * `Stop` was pressed for the background tasks [taskIds]. Sends the stop message ([stopMessage]) for those of them

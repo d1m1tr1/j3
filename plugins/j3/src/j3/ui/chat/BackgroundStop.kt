@@ -13,7 +13,8 @@ fun stopMessage(tasks: List<BackgroundRow>): String = tasks.joinToString("\n") {
   val line = task.command.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }.orEmpty()
   val command = if (line.length > STOP_COMMAND_MAX) line.take(STOP_COMMAND_MAX - 1) + "…" else line
   val what = if (task.kind == j3.threads.BackgroundKind.SUBAGENT) "agent" else "command"
-  "Stop the background $what ${task.taskId}: $command"
+  val id = if (task.codex) task.taskId.substringAfter(':') else task.taskId
+  "Stop the background $what $id: $command"
 }
 
 /** How the button `Stop` is drawn: its [text], whether a press does something, and the [tip] that says why not. */

@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -62,6 +63,21 @@ import org.jetbrains.jewel.ui.component.Text
 
 /** The title of the dialog of the background work. */
 const val DETAILS_TITLE = "Background work"
+
+internal data class CodexDetailsWords(val body: String?, val foot: String?)
+
+internal fun codexDetailsWords(kind: j3.threads.BackgroundKind, running: Boolean, hasAnswer: Boolean, hasOutput: Boolean): CodexDetailsWords =
+  when (kind) {
+    j3.threads.BackgroundKind.SUBAGENT -> CodexDetailsWords(
+      "Codex does not send the steps of its subagents to j3.",
+      if (running && !hasAnswer) "If Codex sends an answer, it appears here." else null,
+    )
+    j3.threads.BackgroundKind.COMMAND -> when {
+      hasOutput -> CodexDetailsWords(null, null)
+      running -> CodexDetailsWords("No output yet.", "The output shows here when Codex sends it.")
+      else -> CodexDetailsWords("No output received.", null)
+    }
+  }
 
 /**
  * One task in the dialog: its [state] words, and whether it runs, which gives it a `Stop`. A command that runs gets
@@ -173,6 +189,25 @@ internal fun BackgroundDetails(
   }
   val (all, blocks) = detailsBlocks(shown[0], state.background, state.followed, now)
   shown[0] = all
+  // Keep the subscription while looking at a subagent in this dialog, even when its commands are hidden.
+  val codex = mutableMapOf<String, TailRead>()
+  for (block in blocks) {
+    if (block.kind != j3.threads.BackgroundKind.COMMAND) continue
+    val row = state.background.lastOrNull { it.taskId == block.taskId } ?: continue
+    if (!row.codex) continue
+    codex[block.taskId] = androidx.compose.runtime.key(model, row.itemKey) {
+      val output by produceState<TailRead>(TailRead.Empty, model, row.itemKey) {
+        val flow = model.codexTails.watch(row.itemKey)
+        try {
+          flow.collect { value = it }
+        }
+        finally {
+          model.codexTails.release(row.itemKey)
+        }
+      }
+      output
+    }
+  }
   val tails = remember { mutableStateMapOf<String, TailRead>() }
   // The subagent that the user opened from the list; it is of this thread, as the dialog is.
   var opened by remember { mutableStateOf<String?>(null) }
@@ -232,14 +267,15 @@ internal fun BackgroundDetails(
           if (commandsShown) for (block in blocks) {
             if (block.kind != j3.threads.BackgroundKind.COMMAND) continue
             androidx.compose.runtime.key(block.taskId) {
-              LaunchedEffect(block.running) {
+              val live = codex[block.taskId]
+              if (live == null) LaunchedEffect(block.running) {
                 // A command that ended is read once more: its last lines are there now.
                 do {
                   tails[block.taskId] = model.outputTail(block.taskId)
                   delay(DETAILS_TICK_MS)
                 } while (block.running)
               }
-              BlockView(block, tails[block.taskId], stopOf(block.taskId)) { onStop(block.taskId) }
+              BlockView(block, live ?: tails[block.taskId], stopOf(block.taskId), live != null) { onStop(block.taskId) }
             }
           }
         }
@@ -315,7 +351,8 @@ private fun SubagentPanel(
   val steps = remember(work, row.toolKey) { subagentWork(work, row.toolKey) }
   val counts = remember { LineCounts() }
   val agent = remember(steps, row, state.workDir, behind, subagentClock(block.running, now)) { subagentOf(steps, row.toolKey, state.workDir, home, now, behind, counts = counts::of) }
-  val answer = if (block.running) null else remember(work, row.toolKey) { subagentAnswer(work, row.toolKey) }
+  val answer = if (block.running) null else if (row.codex) row.answer else remember(work, row.toolKey) { subagentAnswer(work, row.toolKey) }
+  val words = if (row.codex) codexDetailsWords(block.kind, block.running, answer != null, false) else null
   val toggled = remember { mutableStateMapOf<String, Boolean>() }
   Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
     SubagentMark(row, block.running)
@@ -360,7 +397,7 @@ private fun SubagentPanel(
       Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(1.dp).background(shadeColor(J3Palette.line)))
     }
     val children = agent?.children.orEmpty()
-    if (children.isEmpty()) Text("No steps yet.", color = dim, fontSize = 12.sp, modifier = Modifier.padding(vertical = 4.dp))
+    if (children.isEmpty()) Text(words?.body ?: "No steps yet.", color = dim, fontSize = 12.sp, modifier = Modifier.padding(vertical = 4.dp))
     else if (look != null) StepRows(children, steps, toggled, state.workDir, look.onOpenDiff, look.onOpenFile, look.item)
   }
   Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -370,6 +407,7 @@ private fun SubagentPanel(
         SendLinks(answer, row.toolKey)
       }
       !block.running -> {}
+      words != null -> Text(words.foot.orEmpty(), color = dim, fontSize = 12.sp)
       following -> Text(FOLLOWS_NEWEST, color = dim, fontSize = 12.sp)
       else -> {
         Text("Scrolled up ·", color = dim, fontSize = 12.sp)
@@ -384,7 +422,7 @@ private fun SubagentPanel(
  * read yet.
  */
 @Composable
-private fun BlockView(block: BackgroundBlock, tail: TailRead?, stop: StopLook, onStop: () -> Unit) {
+private fun BlockView(block: BackgroundBlock, tail: TailRead?, stop: StopLook, codex: Boolean, onStop: () -> Unit) {
   val dim = JewelTheme.globalColors.text.info
   val small = RoundedCornerShape(8.dp)
   Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -399,10 +437,12 @@ private fun BlockView(block: BackgroundBlock, tail: TailRead?, stop: StopLook, o
   }
   val scroll = rememberScrollState()
   val text = (tail as? TailRead.Text)?.text
+  val words = if (codex) codexDetailsWords(block.kind, block.running, false, text != null) else null
   // The newest lines are in view after each read.
   LaunchedEffect(text, scroll.maxValue) { scroll.scrollTo(scroll.maxValue) }
   Box(Modifier.fillMaxWidth().border(1.dp, shadeColor(J3Palette.line), small).heightIn(max = 240.dp).verticalScroll(scroll).padding(horizontal = 10.dp, vertical = 8.dp)) {
     if (text != null) SelectionContainer { Text(text, color = dim, fontSize = 12.sp, fontFamily = FontFamily.Monospace) }
-    else Text(tail?.let { tailWords(it) }.orEmpty(), color = dim, fontSize = 12.sp)
+    else Text(words?.body ?: tail?.let { tailWords(it) }.orEmpty(), color = dim, fontSize = 12.sp)
   }
+  words?.foot?.let { Text(it, color = dim, fontSize = 12.sp) }
 }
