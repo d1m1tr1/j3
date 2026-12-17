@@ -77,6 +77,29 @@ class DiagramPainterTest {
   }
 
   @Test
+  fun `rounding a narrow width never pushes the last row past the bottom at full size or minimum fit`() {
+    fun check(width: Float, percent: Int) {
+      val lastRow = DrawItem.Box(0f, 29_000f, width, 1_000f, 0f, Tone.NODE, null)
+      val content = DiagramContent(Drawing(width, 30_000f, listOf(lastRow)), Font.SANS_SERIF, 1.0)
+      val w = (content.width * percent / 100).coerceAtLeast(1)
+      val h = content.height * percent / 100
+      // Paint only the last few rows and the space just below the pane's drawing.
+      val image = BufferedImage(w, 20, BufferedImage.TYPE_INT_ARGB)
+      val g = image.createGraphics()
+      try {
+        content.draw(g, 0, 10 - h, w, h)
+      }
+      finally {
+        g.dispose()
+      }
+      assertNotEquals(0, image.getRGB(0, 8))
+      assertEquals(0, image.getRGB(0, 11))
+    }
+    check(100.25f, 100)
+    check(75.25f, 1)
+  }
+
+  @Test
   fun `diagram content rounds up and paints at the pane origin with the current kit colours`() {
     val drawing = Drawing(20.5f, 10.5f, listOf(DrawItem.Box(0f, 0f, 20f, 10f, 0f, Tone.NODE, null)))
     val content = DiagramContent(drawing, Font.SANS_SERIF, 1.5)

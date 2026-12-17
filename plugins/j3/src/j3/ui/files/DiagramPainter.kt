@@ -29,13 +29,15 @@ internal class DiagramContent(val drawing: Drawing, private val family: String, 
   override val checkered = false
 
   override fun draw(g: Graphics2D, x: Int, y: Int, w: Int, h: Int) {
-    if (drawing.width <= 0 || w <= 0 || h <= 0) return
+    if (drawing.width <= 0 || drawing.height <= 0 || w <= 0 || h <= 0) return
     val copy = g.create() as Graphics2D
     try {
       copy.translate(x, y)
       val dark = !JBColor.isBright()
       val colors = Tone.entries.associateWith { Color(toneShade(it).argb(dark).toInt()) }
-      paintDrawing(copy, drawing, w.toDouble() / drawing.width, family, colors::getValue)
+      // The pane rounds each axis independently. A rounded-up width can otherwise push the bottom out of view.
+      val unit = minOf(w.toDouble() / drawing.width, h.toDouble() / drawing.height)
+      paintDrawing(copy, drawing, unit, family, colors::getValue)
     }
     finally {
       copy.dispose()
