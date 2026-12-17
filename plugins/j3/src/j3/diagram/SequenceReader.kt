@@ -57,6 +57,7 @@ private class SequenceReader {
   fun read(text: String, stop: Stop): Read<Sequence> {
     if (text.length > TEXT_MAX) return Read.Bad(listOf(Mistake(null, OVER_SIZE)))
     val header = blockKind(text, metadata)
+    metadata.unclosedDirective?.let { return Read.Bad(listOf(it)) }
     if (header !is BlockKind.Drawn || header.kind != DiagramKind.SEQUENCE) return Read.Bad(listOf(Mistake(1, UNKNOWN_KIND)))
     val mistakes = ArrayList<Mistake>()
     for (statement in statements(text, header.line, header.rest, flowchart = false, metadata = metadata)) {
@@ -72,6 +73,7 @@ private class SequenceReader {
         if (mistakes.size == MISTAKES_SHOWN) break
       }
     }
+    if (mistakes.size < MISTAKES_SHOWN) metadata.unclosedDirective?.let { mistakes.add(it) }
     if (blocks.isNotEmpty() && mistakes.size < MISTAKES_SHOWN) {
       val (word, line) = blocks.first()
       mistakes.add(Mistake(line, "the \"$word\" block that begins here has no end."))

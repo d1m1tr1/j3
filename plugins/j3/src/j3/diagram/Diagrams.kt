@@ -12,8 +12,12 @@ sealed interface DiagramResult {
 
 fun readDiagram(text: String, measure: Measure, stop: Stop = Stop { false }): DiagramResult {
   if (text.length > TEXT_MAX) return DiagramResult.Mistaken(null, listOf(OVER_SIZE))
-  val kind = when (val header = blockKind(text)) {
-    is BlockKind.Unknown -> return DiagramResult.Mistaken(null, listOf(Mistake(header.line, UNKNOWN_KIND).text))
+  val metadata = MermaidMetadata()
+  val kind = when (val header = blockKind(text, metadata)) {
+    is BlockKind.Unknown -> {
+      val mistake = metadata.unclosedDirective ?: Mistake(header.line, UNKNOWN_KIND)
+      return DiagramResult.Mistaken(null, listOf(mistake.text))
+    }
     is BlockKind.NoEnd -> return DiagramResult.Mistaken(null, listOf(Mistake(header.line, NO_FRONT_END).text))
     is BlockKind.Other -> return DiagramResult.NotDrawn(notDrawnLine(header.name))
     is BlockKind.Drawn -> header.kind

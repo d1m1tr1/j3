@@ -95,13 +95,17 @@ fun blockKind(text: String): BlockKind = blockKind(text, MermaidMetadata())
 /** One reading only. Directives can span lines, both before and after the kind. */
 internal class MermaidMetadata {
   var leftOut = false
-  private var inDirective = false
+  private var directiveLine: Int? = null
   private var needName = false
 
-  fun skipDirective(line: String): Boolean {
+  val unclosedDirective: Mistake?
+    get() = directiveLine?.let { Mistake(it, "the directive that begins with %%{ has no end.") }
+
+  fun skipDirective(line: String, number: Int): Boolean {
     val body = when {
-      inDirective -> line
+      directiveLine != null -> line
       line.startsWith("%%{") -> {
+        directiveLine = number
         needName = true
         line.substring(3).trimStart()
       }
@@ -112,7 +116,7 @@ internal class MermaidMetadata {
       if (name == "init" || name == "initialize") leftOut = true
       needName = false
     }
-    inDirective = "}%%" !in body
+    if ("}%%" in body) directiveLine = null
     return true
   }
 }
@@ -129,7 +133,7 @@ internal fun blockKind(text: String, metadata: MermaidMetadata): BlockKind {
     start = newline + 1
     when {
       frontLine > 0 -> if (content == "---") frontLine = 0
-      metadata.skipDirective(content) -> seen = true
+      metadata.skipDirective(content, line) -> seen = true
       content.isEmpty() -> {}
       content == "---" && !seen -> {
         metadata.leftOut = true

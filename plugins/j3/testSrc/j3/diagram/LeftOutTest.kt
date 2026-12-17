@@ -33,6 +33,31 @@ class LeftOutTest {
   }
 
   @Test
+  fun unfinishedDirectiveInAFlowchartReportsItsOpeningLine() {
+    val text = "$chart\n%%{init:\nB --> C"
+    val problem = Mistake(3, "the directive that begins with %%{ has no end.")
+    assertEquals(Read.Bad(listOf(problem)), readFlowchart(text))
+    assertEquals(DiagramResult.Mistaken("Flowchart", listOf(problem.text)), readDiagram(text, Measure { _, _ -> 1f }))
+  }
+
+  @Test
+  fun unfinishedDirectiveInASequenceReportsItsOpeningLine() {
+    val text = "$sequence\n%%{init}%%\n  %%{init:\nB-->>A: Hello"
+    val problem = Mistake(4, "the directive that begins with %%{ has no end.")
+    assertEquals(Read.Bad(listOf(problem)), readSequence(text))
+    assertEquals(DiagramResult.Mistaken("Sequence diagram", listOf(problem.text)), readDiagram(text, Measure { _, _ -> 1f }))
+  }
+
+  @Test
+  fun unfinishedDirectiveBeforeTheKindAlsoReportsItsOpeningLine() {
+    val prefix = "%% a comment\n%%{init:\n"
+    val problem = Mistake(2, "the directive that begins with %%{ has no end.")
+    assertEquals(Read.Bad(listOf(problem)), readFlowchart(prefix + chart))
+    assertEquals(Read.Bad(listOf(problem)), readSequence(prefix + sequence))
+    assertEquals(DiagramResult.Mistaken(null, listOf(problem.text)), readDiagram(prefix + chart, Measure { _, _ -> 1f }))
+  }
+
+  @Test
   fun flowchartStylesAndClickActionsDoNotChangeTheDrawing() {
     for (statement in listOf(
       "classDef warm fill:#f96", "class A warm", "style A fill:#f9f", "linkStyle 0 stroke:#ff3",

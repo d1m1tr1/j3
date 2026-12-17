@@ -41,7 +41,7 @@ internal fun statements(
   val out = ArrayList<Statement>()
   fun accept(content: String, line: Int) {
     val start = content.trimStart()
-    if (!metadata.skipDirective(start) && !start.startsWith("%%")) splitLine(content, line, out, flowchart)
+    if (!metadata.skipDirective(start, line) && !start.startsWith("%%")) splitLine(content, line, out, flowchart)
   }
   accept(first, fromLine)
   var start = 0
@@ -158,6 +158,7 @@ private class FlowReader(private val stop: Stop) {
   fun read(text: String): Read<Flowchart> {
     if (text.length > TEXT_MAX) return Read.Bad(listOf(Mistake(null, OVER_SIZE)))
     val kind = blockKind(text, metadata)
+    metadata.unclosedDirective?.let { return Read.Bad(listOf(it)) }
     if (kind !is BlockKind.Drawn || kind.kind != DiagramKind.FLOWCHART) return Read.Bad(listOf(Mistake(1, UNKNOWN_KIND)))
     var end = 0
     while (end < kind.rest.length && kind.rest[end] != ';' && !kind.rest[end].isWhitespace()) end++
@@ -185,6 +186,7 @@ private class FlowReader(private val stop: Stop) {
         mistakes.add(Mistake(statement.line, wrong.words))
       }
     }
+    if (mistakes.size < MISTAKES_SHOWN) metadata.unclosedDirective?.let { mistakes.add(it) }
     if (open.isNotEmpty() && mistakes.size < MISTAKES_SHOWN) mistakes.add(Mistake(open.first().second, "the subgraph that begins here has no end."))
     if (mistakes.isNotEmpty()) return Read.Bad(mistakes.take(MISTAKES_SHOWN))
     val chart = finish(direction)
