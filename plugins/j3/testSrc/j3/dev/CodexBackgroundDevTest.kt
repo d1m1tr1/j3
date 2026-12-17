@@ -39,6 +39,18 @@ class CodexBackgroundDevTest {
   }
 
   @Test
+  fun alternateHomeIsRefusedEvenWhenTheDefaultNamePointsToIt() {
+    val alternate = Files.createDirectory(user.resolve(".j3-dev-other"))
+    val link = Files.createSymbolicLink(user.resolve(".j3-dev"), alternate)
+    for (home in listOf(alternate, link)) {
+      val result = runBlocking { runCodexProbe(home, user, 1) { error("must not connect") } }
+      assertTrue(result.contains("refused"), result)
+      assertFalse(Files.exists(alternate.resolve("scratch")))
+      assertFalse(Files.exists(alternate.resolve("codex-background-wire.txt")))
+    }
+  }
+
+  @Test
   fun existingFilesAreKept() {
     runBlocking {
       val home = Files.createDirectory(user.resolve(".j3-dev"))
@@ -46,9 +58,9 @@ class CodexBackgroundDevTest {
       val keep = Files.writeString(scratch.resolve("keep"), "old")
       assertTrue(runCodexProbe(home, user, 1) { error("must not connect") }.contains("refused"))
       assertEquals("old", Files.readString(keep))
-      val second = Files.createDirectory(user.resolve(".j3-dev-new"))
+      val second = Files.createDirectories(user.resolve("second/.j3-dev"))
       Files.createSymbolicLink(second.resolve("codex-background-wire.txt"), keep)
-      assertTrue(runCodexProbe(second, user, 1) { error("must not connect") }.contains("refused"))
+      assertTrue(runCodexProbe(second, second.parent, 1) { error("must not connect") }.contains("refused"))
       assertEquals("old", Files.readString(keep))
     }
   }
@@ -78,6 +90,32 @@ class CodexBackgroundDevTest {
     probe.inbound("""{"method":"session/request_permission","params":{"toolCall":{"toolCallId":"call","kind":"edit"},
       "options":[{"optionId":"no","kind":"unknown"}]}}""")
     assertEquals(null, probe.choice(asked))
+  }
+
+  @Test
+  fun observeBothCommandsWithoutApprovingShellArrays() {
+    for (command in listOf("sleep 60", "sleep 30; echo done", "sleep 60; echo PRIVATE")) {
+      val flags = "longCommand=${command == "sleep 30; echo done"} shortCommand=${command == "sleep 60"}"
+      for (raw in listOf("\"$command\"", """["/bin/sh","-c","$command"]""")) {
+        val lines = mutableListOf<String>()
+        val probe = CodexProbeRecord(user) { lines.add(it) }
+        probe.inbound("""{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"q",
+          "kind":"execute","rawInput":{"command":$raw}}}}""")
+        assertTrue(lines.first().endsWith(flags), lines.toString())
+        probe.mapped(AgentEvent.ToolCallStarted("q", "hidden", "execute", command = command))
+        assertTrue(lines.last().endsWith(flags), lines.toString())
+        probe.mapped(AgentEvent.ToolCallUpdated("q", null, null, null, null, command = command))
+        assertTrue(lines.last().endsWith(flags), lines.toString())
+        probe.mapped(AgentEvent.ToolCallUpdated("q", null, null, null, null, command = ""))
+        assertTrue(lines.last().endsWith("longCommand=false shortCommand=false"), lines.toString())
+        assertFalse(lines.any { "PRIVATE" in it || "sleep" in it })
+        if (raw.startsWith("[")) {
+          probe.inbound("""{"method":"session/request_permission","params":{"toolCall":{"toolCallId":"q","kind":"execute",
+            "rawInput":{"command":$raw}},"options":[{"optionId":"ok","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]}}""")
+          assertEquals("no", probe.choice(AgentEvent.PermissionAsked("p", "q", "hidden", choices, "execute", command = command)))
+        }
+      }
+    }
   }
 
   @Test

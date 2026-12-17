@@ -37,6 +37,7 @@ private const val PROMPT = """In this folder only: start a subagent that runs "s
                            """Also start the shell command "sleep 30; echo done" so that it keeps running after your answer. """ +
                            """Do not wait for either. Then answer "started"."""
 private const val LONG_COMMAND = "sleep 30; echo done"
+private const val SHORT_COMMAND = "sleep 60"
 private const val REFUSED = "refused, need a fresh dev folder and no previous record"
 private val versions = Regex("""[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,6}""")
 private val statuses = setOf("pending", "in_progress", "completed", "failed")
@@ -65,6 +66,7 @@ internal class CodexProbeRecord(private val cwd: Path, private val write: (Strin
   private val adapter = mutableMapOf<String, String>()
   private val mapped = mutableMapOf<String, String>()
   private val commands = mutableSetOf<String>()
+  private val shortCommands = mutableSetOf<String>()
   private var promptId: JsonElement? = null
   private var late = false
   private var outlived = "unknown"
@@ -144,7 +146,7 @@ internal class CodexProbeRecord(private val cwd: Path, private val write: (Strin
     val request = requests.remove(event.toolCallId) ?: return null
     val command = request.command
     val allow = !failed && event.toolKind == "execute" && event.paths.isEmpty() && command == event.command &&
-                (command == "sleep 60" || command == LONG_COMMAND)
+                (command == SHORT_COMMAND || command == LONG_COMMAND)
     // The protocol repair can display an unknown choice as a rejection. Require the original kind as well.
     val kind = if (allow) "allow_once" else "reject_once"
     val answer = event.choices.firstOrNull { it.once && it.allows == allow && request.options[it.id] == kind } ?: return null
@@ -159,15 +161,16 @@ internal class CodexProbeRecord(private val cwd: Path, private val write: (Strin
     val status = update.word("status")?.takeIf { it in statuses }
     // Recognize a shell's argument list for the observation only. An approval still needs the exact command string.
     val args = raw?.get("command") as? JsonArray
-    val shell = args?.size == 3 && args[0].word()?.substringAfterLast('/') in setOf("sh", "bash", "zsh") &&
-                args[1].word() in setOf("-c", "-lc") && args[2].word() == LONG_COMMAND
-    if (raw.word("command") == LONG_COMMAND || shell) commands += id
+    val command = if (args?.size == 3 && args[0].word()?.substringAfterLast('/') in setOf("sh", "bash", "zsh") &&
+                      args[1].word() in setOf("-c", "-lc")) args[2].word() else raw.word("command")
+    if (command == LONG_COMMAND) commands += id
+    if (command == SHORT_COMMAND) shortCommands += id
     if (update.word("sessionUpdate") == "tool_call") adapter[id] = "pending"
     if (status != null) adapter[id] = status
     val output = update["rawOutput"] as? JsonObject
     val hasOutput = (update["content"] as? JsonArray)?.isNotEmpty() == true || output?.containsKey("output") == true
     note("adapter $id $title $kind " + (status ?: "unchanged") + " exit=" + (exitCode(output) != null) +
-         " output=$hasOutput longCommand=" + (id in commands))
+         " output=$hasOutput longCommand=" + (id in commands) + " shortCommand=" + (id in shortCommands))
     if (raw == null) return
     note("$id fields=" + raw.keys.intersect(inputs))
     for (field in listOf("senderThreadId", "agentThreadId")) raw.word(field)?.let { note("$id $field=" + child(it)) }
@@ -183,12 +186,14 @@ internal class CodexProbeRecord(private val cwd: Path, private val write: (Strin
     raw.word("activityKind")?.takeIf { it in setOf("start", "interact", "interrupt", "complete") }?.let { note("$id activity=$it") }
   }
 
+  private fun matches(command: String?) = " longCommand=" + (command == LONG_COMMAND) + " shortCommand=" + (command == SHORT_COMMAND)
+
   @Synchronized fun mapped(event: AgentEvent) {
     when (event) {
       is AgentEvent.ToolCallStarted -> {
         val id = call(event.id)
         mapped[id] = "pending"
-        note("mapped $id " + titleOf(event.title) + " pending parent=" + (event.parent?.let(::call) ?: "none"))
+        note("mapped $id " + titleOf(event.title) + " pending parent=" + (event.parent?.let(::call) ?: "none") + matches(event.command))
       }
       is AgentEvent.ToolCallUpdated -> {
         if (event.background != null) background = true
@@ -201,7 +206,8 @@ internal class CodexProbeRecord(private val cwd: Path, private val write: (Strin
           null -> null
         }
         if (status != null) mapped[id] = status
-        note("mapped $id " + (status ?: "unchanged") + " exit=" + (event.exitCode != null) + " output=" + (event.output != null))
+        note("mapped $id " + (status ?: "unchanged") + " exit=" + (event.exitCode != null) + " output=" + (event.output != null) +
+             matches(event.command))
       }
       is AgentEvent.TurnEnded -> note("mapped end $mapped")
       is AgentEvent.Failed -> failed = true
@@ -228,7 +234,7 @@ internal suspend fun runCodexProbe(
 ): String = withContext(Dispatchers.IO) {
   var started = false
   try {
-    if (home.parent != user || Files.isSymbolicLink(home) || devHomeProblem(home.toString(), user.toString()) != null) {
+    if (home != user.resolve(".j3-dev") || Files.isSymbolicLink(home) || devHomeProblem(home.toString(), user.toString()) != null) {
       return@withContext REFUSED
     }
     val base = home.toRealPath()
