@@ -123,4 +123,83 @@ class AcpCodexBackgroundTest {
     }
     assertEquals(run(false), run(true))
   }
+
+  @Test
+  fun onlyTheLateChannelGetsTheCommandOutput() = agentTest { background ->
+    val content = """[{"type":"content","content":{"type":"text","text":"late"}}]"""
+    val script = """
+      update '{"sessionUpdate":"tool_call","toolCallId":"c","title":"Test","kind":"execute","status":"in_progress"}'
+      result '{"stopReason":"end_turn"}'
+      update '{"sessionUpdate":"tool_call_update","toolCallId":"c","status":"failed","rawOutput":{"exitCode":7},"content":${content}}'
+      read -r line
+    """
+    val connection = processForPrompt(background, script)
+    try {
+      connection.enableCodexBackground()
+      connection.start(folder)
+      val events = connection.prompt("test").toList()
+      val end = events.last() as AgentEvent.TurnEnded
+      assertEquals("c", end.codexStarts.single().task.taskId)
+      connection.codexStartsInstalled()
+      assertFalse(events.filterIsInstance<AgentEvent.ToolCallUpdated>().any { it.output != null || it.exitCode != null })
+      val late = withTimeout(5_000) { connection.codexUpdates.first() }
+      assertEquals("c", late.commandId)
+      assertEquals(7, late.exitCode)
+      assertEquals("late", late.output)
+      assertEquals(BackgroundState.FAILED, late.ends.single().state)
+      assertNull(withTimeoutOrNull(200) { connection.ownTurnSignals.first() })
+    }
+    finally {
+      connection.close()
+    }
+  }
+
+  @Test
+  fun aCancelledCommandStaysPartOfItsPrompt() = agentTest { background ->
+    val script = """
+      update '{"sessionUpdate":"tool_call","toolCallId":"c","title":"Test","kind":"execute","status":"in_progress"}'
+      result '{"stopReason":"cancelled"}'
+      read -r line
+    """
+    val connection = processForPrompt(background, script)
+    try {
+      connection.enableCodexBackground()
+      connection.start(folder)
+      val events = connection.prompt("test").toList()
+      assertEquals(AgentEvent.TurnEnded("cancelled"), events.last())
+    }
+    finally {
+      connection.close()
+    }
+  }
+
+  @Test
+  fun aBurstOfProgressCannotDisplaceTheFinalUpdate() = agentTest { background ->
+    val content = """[{"type":"content","content":{"type":"text","text":"waiting"}}]"""
+    val script = """
+      update '{"sessionUpdate":"tool_call","toolCallId":"c","title":"Test","kind":"execute","status":"in_progress"}'
+      result '{"stopReason":"end_turn"}'
+      i=0
+      while [ ${'$'}i -lt 250 ]; do
+        update '{"sessionUpdate":"tool_call_update","toolCallId":"c","status":"in_progress","content":$content}'
+        i=${'$'}((i+1))
+      done
+      update '{"sessionUpdate":"tool_call_update","toolCallId":"c","status":"completed"}'
+      read -r line
+    """
+    val connection = processForPrompt(background, script)
+    try {
+      connection.enableCodexBackground()
+      connection.start(folder)
+      val end = connection.prompt("test").toList().last() as AgentEvent.TurnEnded
+      assertEquals("c", end.codexStarts.single().task.taskId)
+      delay(250)
+      connection.codexStartsInstalled()
+      val done = withTimeout(5_000) { connection.codexUpdates.first { it.ends.isNotEmpty() } }
+      assertEquals(BackgroundState.FINISHED, done.ends.single().state)
+    }
+    finally {
+      connection.close()
+    }
+  }
 }

@@ -1,6 +1,8 @@
 package j3.agents.acp
 
+import com.agentclientprotocol.model.ContentBlock
 import com.agentclientprotocol.model.SessionUpdate
+import com.agentclientprotocol.model.ToolCallContent
 import com.agentclientprotocol.model.ToolCallStatus
 import com.agentclientprotocol.model.ToolKind
 import com.agentclientprotocol.rpc.JsonRpcNotification
@@ -9,12 +11,14 @@ import com.agentclientprotocol.rpc.JsonRpcSuccessResponse
 import com.agentclientprotocol.rpc.MethodName
 import j3.agents.CodexUpdate
 import j3.agents.ToolStatus
+import j3.sessions.TAIL_MAX_BYTES
+import j3.sessions.TailRead
+import j3.sessions.commandTail
 import j3.threads.CodexBackground
 import j3.threads.CodexStart
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -29,10 +33,16 @@ internal class CodexEvents {
   private var starts = emptyList<CodexStart>()
   private var pendingStarts: CompletableDeferred<Unit>? = null
   private data class Delivery(val ready: CompletableDeferred<Unit>?, val update: CodexUpdate)
-  private val deliveries = Channel<Delivery>(200)
-  val updates = deliveries.receiveAsFlow().map {
-    it.ready?.await()
-    it.update
+  private val deliveries = ArrayDeque<Delivery>()
+  private val available = Channel<Unit>(Channel.CONFLATED)
+  val updates = flow {
+    for (signal in available) {
+      while (true) {
+        val delivery = synchronized(deliveries) { deliveries.removeFirstOrNull() } ?: break
+        delivery.ready?.await()
+        emit(delivery.update)
+      }
+    }
   }
 
   fun tool(message: JsonRpcNotification, session: String): SessionUpdate? {
@@ -67,7 +77,19 @@ internal class CodexEvents {
         null -> null
       }
       val route = tracker.note(codexCall(id, name, type?.name?.lowercase(), state, input, fresh = first), inPrompt)
-      if (route.ends.isNotEmpty()) deliveries.trySend(Delivery(pendingStarts, CodexUpdate(route.ends)))
+      if (route.commandId != null) {
+        val (raw, content) = when (update) {
+          is SessionUpdate.ToolCall -> update.rawOutput to update.content
+          is SessionUpdate.ToolCallUpdate -> update.rawOutput to update.content
+          else -> return route.consume
+        }
+        val code = exitCode(raw)
+        val output = lateOutput(content)
+        if (route.ends.isNotEmpty() || code != null || output != null) {
+          deliver(CodexUpdate(route.ends, route.commandId, code, output))
+        }
+      }
+      else if (route.ends.isNotEmpty()) deliver(CodexUpdate(route.ends))
       return route.consume
     }
     return when (update) {
@@ -81,11 +103,32 @@ internal class CodexEvents {
   fun result(message: JsonRpcResponse) {
     val result = (message as? JsonRpcSuccessResponse)?.result as? JsonObject ?: return
     val reason = (result["stopReason"] as? JsonPrimitive)?.content ?: return
-    starts = tracker.finish(reason, commands = false)
+    starts = tracker.finish(reason)
     if (starts.isNotEmpty()) pendingStarts = CompletableDeferred()
   }
 
   fun takeStarts() = starts.also { starts = emptyList() }
+
+  /** ACP output replaces the previous text. Keep one pending update per running command, in wire order. */
+  private fun deliver(update: CodexUpdate) {
+    synchronized(deliveries) {
+      val id = update.commandId
+      val old = if (id == null) null else deliveries.lastOrNull { it.update.commandId == id && it.update.ends.isEmpty() }
+      if (old != null) deliveries.remove(old)
+      val merged = if (old == null) update else update.copy(
+        output = update.output ?: old.update.output, exitCode = update.exitCode ?: old.update.exitCode,
+      )
+      // Two full sets of tasks can wait while the session handles the turn result.
+      if (deliveries.size >= 400) {
+        val progress = deliveries.indexOfFirst { it.update.ends.isEmpty() }
+        if (progress >= 0) deliveries.removeAt(progress)
+        else if (merged.ends.isEmpty()) return
+        else deliveries.removeFirst()
+      }
+      deliveries.addLast(Delivery(pendingStarts, merged))
+    }
+    available.trySend(Unit)
+  }
 
   fun installed() {
     pendingStarts?.complete(Unit)
@@ -103,6 +146,20 @@ internal class CodexEvents {
   fun close() {
     abortPending()
     installed()
-    deliveries.close()
+    available.close()
   }
+}
+
+/** Read from the last block first. Never join all the blocks of a large output in memory. */
+private fun lateOutput(content: List<ToolCallContent>?): String? {
+  val parts = ArrayDeque<String>()
+  var left = TAIL_MAX_BYTES + 1
+  for (item in content.orEmpty().asReversed()) {
+    val text = ((item as? ToolCallContent.Content)?.content as? ContentBlock.Text)?.text ?: continue
+    parts.addFirst(text.takeLast(left))
+    left -= text.length + 1
+    if (left <= 0) break
+  }
+  if (parts.isEmpty()) return null
+  return (commandTail(parts.joinToString("\n")) as? TailRead.Text)?.text.orEmpty()
 }
