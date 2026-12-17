@@ -366,7 +366,7 @@ fun KitThreadRow(
   val look = threadRowLook(colors, mode, row.selected, shown.over, quiet, row.unread, word?.tone, word?.dot, second?.tone ?: RowTone.Quiet, row.prTone)
   val slots = rowSlots(Kit.px, badgeSide(BadgeSize.Inline, Kit.px.badge.line), Kit.size.dot)
   // Kit.png frame 3: a selected row that is not under the pointer keeps its time and project ("Selected approval").
-  val showButtons = buttons != null && (shown.over || shown.inside)
+  val showButtons = buttons != null && (shown.over || shown.ring || (inList == null && shown.inside && !state.byPointer))
   val shape = RoundedCornerShape(KitRadius.dp.card)
   val label = row.label?.let { KitLabels.of(it, dark = mode != KitMode.Light) }?.let { kitColor(it) }
     ?.let { if (row.selected) markOnSelection(KitMark.Label, it, mode, colors) else it }
@@ -451,6 +451,7 @@ fun KitThreadRow(
         AnswerLines(
           row, second, look, slots, inset, room, answerOffered(row), answerPressed, onAnswer!!, inList != null, onStarter,
           buttons = if (showButtons && place == HoverPlace.Line2) buttons else null, buttonsFocus = inList?.actionsFocus.takeIf { enterButtons },
+          actionCount = if (buttons == null) 0 else j3.ui.hoverButtons(row).size,
         )
       }
       else if (!one) {
@@ -459,7 +460,11 @@ fun KitThreadRow(
           horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s2), verticalAlignment = Alignment.CenterVertically,
         ) {
           Box(Modifier.weight(1f)) { if (second != null) Line2Words(second, look, row.selected, inList != null, onStarter) }
-          if (showButtons && place == HoverPlace.Line2) RowButtons(if (groupAll) null else inList, buttons!!)
+          if (showButtons && place == HoverPlace.Line2) {
+            Box(Modifier.height(slots.line2.dp), contentAlignment = Alignment.Center) {
+              RowButtons(if (groupAll) null else inList, buttons!!)
+            }
+          }
           else RowProject(
             row, look, nameShown = room >= NAME_GOES, markShown = row.kind == RowKind.DONE || room >= MARK_GOES,
             linesShown = room >= CHIP_GOES, chipShown = room >= CHIP_GOES,
@@ -475,7 +480,7 @@ fun KitThreadRow(
  * as it goes to a [KitRow]'s actions.
  */
 @Composable
-private fun RowScope.RowButtons(inList: RowShown?, buttons: @Composable RowScope.() -> Unit) {
+private fun RowButtons(inList: RowShown?, buttons: @Composable RowScope.() -> Unit) {
   val group = if (inList != null) actionsGroup(inList, reachable = true) else Modifier
   Row(group, horizontalArrangement = Arrangement.spacedBy(ROW_ACTION_GAP.dp), verticalAlignment = Alignment.CenterVertically) { buttons() }
 }
@@ -672,7 +677,7 @@ private fun Line2Words(line: Line2, look: ThreadRowLook, selected: Boolean, inLi
 private fun AnswerLines(
   row: ThreadRow, second: Line2, look: ThreadRowLook, slots: RowSlots, inset: androidx.compose.ui.unit.Dp, room: Float, offered: Boolean, pressed: Boolean,
   onAnswer: (String) -> Unit, inList: Boolean, onStarter: (String) -> Unit, buttons: (@Composable RowScope.() -> Unit)?,
-  buttonsFocus: androidx.compose.ui.focus.FocusRequester?,
+  buttonsFocus: androidx.compose.ui.focus.FocusRequester?, actionCount: Int,
 ) {
   val measurer = androidx.compose.ui.text.rememberTextMeasurer()
   val code = Kit.type.code
@@ -685,14 +690,17 @@ private fun AnswerLines(
   val inkAsked = Kit.colors.inkOnSelectionMuted
   androidx.compose.ui.layout.SubcomposeLayout(Modifier.fillMaxWidth().padding(start = inset).testTag(THREAD_ROW_LINE2)) { constraints ->
     val any = androidx.compose.ui.unit.Constraints()
-    // The row's buttons under the pointer or the focus, else the project: the words are measured beside what is there.
-    val end = subcompose("end") {
-      if (buttons != null) Row(
+    // Reserve the wider end so that the request wraps the same way with and without the buttons.
+    val project = subcompose("project") {
+      RowProject(row, look, nameShown = room >= NAME_GOES, markShown = room >= MARK_GOES, linesShown = room >= CHIP_GOES, chipShown = room >= CHIP_GOES)
+    }.single().measure(any)
+    val end = if (buttons == null) project else subcompose("actions") {
+      Row(
         (if (buttonsFocus != null) Modifier.focusRequester(buttonsFocus) else Modifier).focusGroup(), horizontalArrangement = Arrangement.spacedBy(ROW_ACTION_GAP.dp), verticalAlignment = Alignment.CenterVertically,
       ) { buttons() }
-      else RowProject(row, look, nameShown = room >= NAME_GOES, markShown = room >= MARK_GOES, linesShown = room >= CHIP_GOES, chipShown = room >= CHIP_GOES)
-    }.map { it.measure(any) }
-    val endWidth = end.maxOfOrNull { it.width } ?: 0
+    }.single().measure(any)
+    val actionsWidth = actionCount * IconButtonSize.Row.px.dp.roundToPx() + (actionCount - 1).coerceAtLeast(0) * ROW_ACTION_GAP.dp.roundToPx()
+    val endWidth = maxOf(project.width, actionsWidth)
     val gap = KitSpace.dp.s2.roundToPx()
     val width = (constraints.maxWidth - endWidth - if (endWidth > 0) gap else 0).coerceAtLeast(0)
     val fits = offered && measurer.measure(
@@ -723,7 +731,7 @@ private fun AnswerLines(
     val line = maxOf(text.maxOfOrNull { it.height } ?: 0, slot)
     layout(constraints.maxWidth, line + below.sumOf { it.height }) {
       for (placeable in text) placeable.place(0, 0)
-      for (placeable in end) placeable.place(constraints.maxWidth - endWidth, ((slot - placeable.height) / 2).coerceAtLeast(0))
+      end.place(constraints.maxWidth - end.width, ((slot - end.height) / 2).coerceAtLeast(0))
       var y = line
       for (placeable in below) { placeable.place(0, y); y += placeable.height }
     }

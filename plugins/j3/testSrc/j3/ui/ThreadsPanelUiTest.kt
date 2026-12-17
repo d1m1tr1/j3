@@ -794,6 +794,45 @@ class ThreadsPanelUiTest {
   private val asks = Waiting("Question", "which port?", since = ThreadListSamples.NOW_MS - 30_000)
 
   @Test
+  fun `the approval buttons stay in place when the pointer enters and leaves`() = runComposeUiTest {
+    answering({ asking(command("npm install @pay/sdk@3.2.0")) }, width = 240)
+    fun bounds() = button("Approve once").fetchSemanticsNode().boundsInRoot
+    val before = bounds()
+    hover("Move checkout to the new payments API")
+    assertTrue(hasButton("Pin"))
+    assertEquals(before, bounds())
+    away()
+    assertEquals(before, bounds())
+  }
+
+  @Test
+  fun `hovering a live row leaves it and the next row in place`() = runComposeUiTest {
+    holding({ holdState(listOf(alpha, beta, gamma)) })
+    fun bounds() = listOf("Beta work", "Gamma work").map { rowOf(it).fetchSemanticsNode().boundsInRoot }
+    val before = bounds()
+    hover("Beta work")
+    assertEquals(1, buttons("Pin").size)
+    assertEquals(before, bounds())
+    away()
+    assertEquals(before, bounds())
+  }
+
+  @Test
+  fun `a pointer click does not keep Pin over the project when the pointer leaves`() = runComposeUiTest {
+    holding({ holdState(listOf(beta), selected = "b") })
+    hover("Beta work")
+    assertEquals(1, buttons("Pin").size)
+    rowOf("Beta work").performMouseInput { click() }
+    away()
+    assertEquals(0, buttons("Pin").size)
+    assertTrue(has("j3"))
+    onNodeWithTag(THREAD_LIST).requestFocus()
+    onNodeWithTag(THREAD_LIST).performKeyInput { pressKey(Key.B) }
+    waitForIdle()
+    assertEquals(1, buttons("Pin").size)
+  }
+
+  @Test
   fun `a row under the pointer that starts to wait changes its word and stays until the pointer leaves`() = runComposeUiTest {
     var threads by androidx.compose.runtime.mutableStateOf(listOf(alpha, beta, gamma))
     var waiting by androidx.compose.runtime.mutableStateOf(emptyMap<String, Waiting>())
