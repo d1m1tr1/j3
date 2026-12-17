@@ -36,6 +36,33 @@ class MarkdownPartsTest {
   }
 
   @Test
+  fun `only a closing fence completes a Mermaid block even after a message ends`() {
+    val code = "flowchart TD\nA --> B"
+    val open = "```mermaid\n$code"
+    assertEquals(MarkdownPart.Code("mermaid", code), parts("$open\n```").single())
+    assertEquals(MarkdownPart.Code("mermaid", code, arriving = true), parts(open).single())
+    assertEquals(MarkdownPart.Code("mermaid", code, arriving = true), readMarkdown("$open\n", processor).single())
+    assertEquals(MarkdownPart.Code("Mermaid", code, arriving = true), parts("~~~Mermaid\toptions\n$code").single())
+    assertEquals(MarkdownPart.Code("mermaidjs", code), parts("```mermaidjs\n$code").single())
+  }
+
+  @Test
+  fun `open Mermaid fences keep their state inside a list and a quote`() {
+    val list = (parts("- ```Mermaid\n  graph TD").single() as MarkdownPart.Blocks).blocks.single() as MarkdownBlock.ListBlock
+    val quote = (parts("> ```Mermaid\n> graph TD").single() as MarkdownPart.Blocks).blocks.single() as MarkdownBlock.BlockQuote
+    for (block in listOf(list.children.single().children.single(), quote.children.single())) {
+      assertEquals(MarkdownPart.Code("Mermaid", "graph TD", arriving = true), codePart(block as MarkdownBlock.CodeBlock.FencedCodeBlock))
+    }
+  }
+
+  @Test
+  fun `a message cannot mark a closed block as open`() {
+    for (marker in listOf("\u0000open", "&#0;open", "&#x0;open")) {
+      assertEquals(MarkdownPart.Code("mermaid", "graph TD"), parts("```mermaid $marker\ngraph TD\n```").single())
+    }
+  }
+
+  @Test
   fun `a fence inside a list item stays in the list, and what follows is not swallowed`() {
     // Splitting by lines would take the indented closing fence for an opening one and turn "After" into code.
     val all = parts("- ```\n  x\n  ```\n\nAfter")

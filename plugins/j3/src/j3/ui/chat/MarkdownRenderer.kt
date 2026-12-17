@@ -241,7 +241,7 @@ internal open class J3BlockRenderer(
   /** A fenced block anywhere, in a list and a quote too, is j3's code block: highlighted, with its language and Copy. */
   @Composable
   override fun RenderFencedCodeBlock(block: MarkdownBlock.CodeBlock.FencedCodeBlock, styling: MarkdownStyling.Code.Fenced, enabled: Boolean, modifier: Modifier) {
-    Box(modifier) { CodeBlock(MarkdownPart.Code(block.language.orEmpty().trim().substringBefore(' '), block.content.trimEnd('\n', '\r'))) }
+    Box(modifier) { CodeBlock(codePart(block)) }
   }
 
   override fun createCopy(rootStyling: MarkdownStyling?, rendererExtensions: List<MarkdownRendererExtension>?, inlineRenderer: InlineMarkdownRenderer?): MarkdownBlockRenderer =

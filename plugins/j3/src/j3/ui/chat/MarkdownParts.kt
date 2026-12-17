@@ -12,8 +12,8 @@ sealed interface MarkdownPart {
   /** Anything but a top-level fenced code block: drawn by the markdown renderer. */
   data class Blocks(val blocks: List<MarkdownBlock>) : MarkdownPart
 
-  /** A fenced code block at the top level of the message: drawn by j3, with its language and a copy button. */
-  data class Code(val language: String, val code: String) : MarkdownPart
+  /** [arriving] stays true for a diagram without a closing fence, even after the message ends. */
+  data class Code(val language: String, val code: String, val arriving: Boolean = false) : MarkdownPart
 
   /** Text the parser could not take ([readMarkdown]): shown as it is, in monospace, with [UNREADABLE_MARKDOWN] under it. [error] is the class of what it threw. */
   data class Unreadable(val error: String) : MarkdownPart
@@ -177,6 +177,29 @@ internal object PicturesAsLinks : org.jetbrains.jewel.markdown.extensions.Markdo
   }
 }
 
+/** CommonMark replaces a null character in the source before it reads the fence. */
+internal const val OPEN_FENCE = "\u0000open"
+
+private fun fenceLanguage(info: String) = info.trimStart().takeWhile { !it.isWhitespace() }
+
+/** Carry the state of a diagram fence through the language field of the Markdown block. */
+@OptIn(ExperimentalJewelApi::class)
+internal object OpenFences : org.jetbrains.jewel.markdown.extensions.MarkdownProcessorExtension {
+  override val parserExtension = org.commonmark.parser.Parser.ParserExtension { builder ->
+    builder.postProcessor { document ->
+      document.accept(object : org.commonmark.node.AbstractVisitor() {
+        override fun visit(block: org.commonmark.node.FencedCodeBlock) {
+          val info = block.info.orEmpty()
+          if (block.closingFenceLength == null && j3.diagram.diagramLanguage(fenceLanguage(info)) != null) {
+            block.info = "$info $OPEN_FENCE"
+          }
+        }
+      })
+      document
+    }
+  }
+}
+
 /**
  * The parser for agent messages: tables, strikethrough, bare links and alerts on top of plain markdown, then what
  * [GfmExtras] reads, then pictures as blocks of their own ([PicturesAsBlocks]), and those left in a link, a heading or
@@ -186,9 +209,15 @@ internal object PicturesAsLinks : org.jetbrains.jewel.markdown.extensions.Markdo
 fun chatMarkdownProcessor(): MarkdownProcessor = MarkdownProcessor(
   extensions = listOf(
     GitHubTableProcessorExtension, GitHubStrikethroughProcessorExtension(), AutolinkProcessorExtension,
-    org.jetbrains.jewel.markdown.extensions.github.alerts.GitHubAlertProcessorExtension, GfmExtras, PicturesAsBlocks, PicturesAsLinks,
+    org.jetbrains.jewel.markdown.extensions.github.alerts.GitHubAlertProcessorExtension, GfmExtras, PicturesAsBlocks, PicturesAsLinks, OpenFences,
   ),
 )
+
+/** Read a fenced block the same way at the top level and inside another block. */
+internal fun codePart(block: MarkdownBlock.CodeBlock.FencedCodeBlock): MarkdownPart.Code {
+  val info = block.language.orEmpty()
+  return MarkdownPart.Code(fenceLanguage(info), block.content.trimEnd('\n', '\r'), arriving = info.endsWith(OPEN_FENCE))
+}
 
 /**
  * Parses the whole message once, then takes the top-level fenced code blocks out for j3 to draw. The message is
@@ -207,7 +236,7 @@ fun parseMessage(text: String, processor: MarkdownProcessor): List<MarkdownPart>
   for (block in processor.processMarkdownDocument(text)) {
     if (block is MarkdownBlock.CodeBlock.FencedCodeBlock) {
       closeRun()
-      parts += MarkdownPart.Code(block.language.orEmpty().trim().substringBefore(' '), block.content.trimEnd('\n', '\r'))
+      parts += codePart(block)
     }
     else {
       run += block
