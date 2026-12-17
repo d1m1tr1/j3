@@ -1,11 +1,32 @@
 package j3.ui.files
 
+import j3.ui.chat.MarkdownPart
+import j3.ui.chat.chatMarkdownProcessor
+import j3.ui.chat.parseMessage
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class MarkdownFileEditorTest {
+  @Test
+  fun `a preview cut keeps a completed diagram but leaves an unfinished fence as source`() {
+    val chart = "flowchart TD\nA --> B"
+    val sequence = "sequenceDiagram\nA->>B: hello"
+    val before = "```mermaid\n$chart\n```\n"
+    val inside = "$before\n```mermaid\n$sequence\n"
+    val file = "$inside\nB-->>A: reply\n```\n\nAfter the diagrams."
+    val processor = chatMarkdownProcessor()
+    fun preview(max: Int): List<MarkdownPart> {
+      val (shown, cut) = previewText(file, max)
+      assertTrue(cut)
+      return parseMessage(shown, processor)
+    }
+    val complete = MarkdownPart.Code("mermaid", chart, arriving = false)
+    assertEquals(listOf(complete), preview(before.length))
+    assertEquals(listOf(complete, MarkdownPart.Code("mermaid", sequence, arriving = true)), preview(inside.length))
+  }
+
   @Test
   fun `a Markdown file is told by its ending`() {
     for (name in listOf("notes.md", "README.MD", "a.markdown", "x.y.Markdown")) assertTrue(isMarkdown(name), name)
