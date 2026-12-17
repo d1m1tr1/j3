@@ -61,3 +61,58 @@ internal fun columns(diagram: Sequence, measure: Measure): Columns {
   for (i in gaps.indices) x[i + 1] = x[i] + gaps[i]
   return Columns(x, boxW, boxH, names)
 }
+
+/** The position of one step. [line] is the arrow, the top of a note or a frame line. */
+internal class Row(
+  val top: Float, val line: Float, val height: Float,
+  val left: Float = 0f, val right: Float = 0f, val lines: List<String> = emptyList(),
+)
+
+private const val STEP_LINE = 17f
+
+private fun Sequence.boxTop(): Float = if (title == null) 0f else 28f
+
+internal fun rows(diagram: Sequence, columns: Columns, measure: Measure, stop: Stop = Stop { false }): List<Row> {
+  var top = diagram.boxTop() + columns.boxH + 4
+  var number = 0
+  var previousArrow: Float? = null
+  val x = columns.x
+  return diagram.steps.map { step ->
+    stop.check()
+    val row = when (step) {
+      is Message -> {
+        val lines = step.caption(if (diagram.numbered) ++number else null).lines()
+        val textHeight = STEP_LINE * lines.size
+        val from = x[step.from]
+        val to = x[step.to]
+        if (step.from == step.to) {
+          val width = lines.maxOf { measure.width(it, SECONDARY_SIZE) }
+          Row(top, top + 10, maxOf(textHeight, 16f) + 20, from, from + 36 + width, lines)
+        }
+        else Row(top, top + textHeight + 9, textHeight + 13, minOf(from, to), maxOf(from, to), lines)
+      }
+      is Note -> {
+        val textWidth = measure.widest(step.text) + 20
+        val a = x[step.a]
+        val b = x[step.b]
+        val width = when (step.place) {
+          NotePlace.OVER -> maxOf(textWidth, if (step.a == step.b) 60f else kotlin.math.abs(a - b) + 20)
+          NotePlace.LEFT, NotePlace.RIGHT -> textWidth
+        }
+        val left = when (step.place) {
+          NotePlace.OVER -> (a + b - width) / 2
+          NotePlace.LEFT -> a - width - 10
+          NotePlace.RIGHT -> a + 10
+        }
+        val lines = step.text.lines()
+        Row(top, top + 6, STEP_LINE * lines.size + 25, left, left + width, lines)
+      }
+      is Open, is Divide -> Row(top, top + 4, 22f)
+      Close -> Row(top, top + 4, 8f)
+      is Activate -> Row(top, previousArrow ?: top, 0f)
+    }
+    if (step is Message) previousArrow = row.line
+    top += row.height
+    row
+  }
+}
