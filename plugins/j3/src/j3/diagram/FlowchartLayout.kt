@@ -253,11 +253,17 @@ internal fun place(
   val main = FloatArray(n) { sizes.getOrNull(it)?.main(direction) ?: 0f }
   val cross = FloatArray(n) { sizes.getOrNull(it)?.cross(direction) ?: 0f }
   val loops = FloatArray(n)
+  val captionSpace = FloatArray(order.size)
   for ((edge, path) in ranked.points.withIndex()) {
     val node = path.first()
+    val label = labels.getOrNull(edge)
     if (node == path.last()) {
-      val label = labels.getOrNull(edge)
       loops[node] = maxOf(loops[node], if (label == null) 18f else 22f + label.cross(direction))
+    }
+    else if (label != null && path.size == 2) {
+      // The gap before the next rank holds the caption and leaves 12 units at each end for an arrowhead.
+      val next = ranked.rank[path.last()]
+      captionSpace[next] = maxOf(captionSpace[next], label.main(direction) + 24f)
     }
   }
 
@@ -307,7 +313,10 @@ internal fun place(
       before = maxOf(before, start)
       after = maxOf(after, end)
     }
-    if (rank > 0) bandStart[rank] = bandStart[rank - 1] + bandSize[rank - 1] + maxOf(46f, 16f + previousEnd + before)
+    if (rank > 0) {
+      val space = maxOf(16f, captionSpace[rank]) + previousEnd + before
+      bandStart[rank] = bandStart[rank - 1] + bandSize[rank - 1] + maxOf(46f, space)
+    }
     previousEnd = after
     for (node in row) {
       crossStart[node] -= width / 2
@@ -462,7 +471,11 @@ internal fun routes(
       val atTarget = clip(forward, edge.to, if (reversed) b else a)
       val atSource = clip(atTarget.asReversed(), edge.from, if (reversed) a else b)
       points = simplify(atSource.asReversed())
-      label = midpoint(points)
+      // Nodes of different sizes can put the middle of the whole path outside the gap that holds its caption.
+      label = if (path.size == 2 && labels[index] != null && edge.from is End.Node && edge.to is End.Node) {
+        raw[1].toward(raw[2], 0.5f)
+      }
+      else midpoint(points)
     }
     Routed(points.flatMap { listOf(it.m, it.c) }, label.m, label.c)
   }

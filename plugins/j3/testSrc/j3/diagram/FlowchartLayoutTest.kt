@@ -136,6 +136,32 @@ class FlowchartLayoutTest {
   }
 
   @Test
+  fun horizontalCaptionsLeaveBothNodesAndArrowheadsVisible() {
+    for (direction in listOf(Direction.RIGHT, Direction.LEFT)) {
+      for (extra in listOf("", "; C[A much wider node on the starting rank]")) {
+        val input = chart("A -->|A moderately long explanation| B$extra").copy(direction = direction)
+        val boxes = layoutFlowchart(input, measure).items.filterIsInstance<DrawItem.Box>()
+        val nodes = boxes.filter { it.fill == Tone.NODE }.take(2).sortedBy { it.x }
+        val label = boxes.single { it.fill == Tone.GROUND }
+        assertTrue(nodes[0].x + nodes[0].w + 10 <= label.x)
+        assertTrue(label.x + label.w + 10 <= nodes[1].x)
+      }
+    }
+  }
+
+  @Test
+  fun verticalCaptionsLeaveBothNodesAndArrowheadsVisible() {
+    for (direction in listOf(Direction.DOWN, Direction.UP)) {
+      val input = chart("A -->|one<br>two<br>three<br>four| B").copy(direction = direction)
+      val boxes = layoutFlowchart(input, measure).items.filterIsInstance<DrawItem.Box>()
+      val nodes = boxes.filter { it.fill == Tone.NODE }.sortedBy { it.y }
+      val label = boxes.single { it.fill == Tone.GROUND }
+      assertTrue(nodes[0].y + nodes[0].h + 10 <= label.y)
+      assertTrue(label.y + label.h + 10 <= nodes[1].y)
+    }
+  }
+
+  @Test
   fun drawing() {
     val chart = chart(sample)
     val down = layoutFlowchart(chart, measure)
