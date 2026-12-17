@@ -15,6 +15,10 @@ import j3.agents.AgentConnection
 import j3.agents.AgentDefinition
 import j3.agents.AgentEvent
 import j3.agents.OwnTurn
+import j3.threads.BackgroundKind
+import j3.threads.BackgroundState
+import j3.threads.codexTaskId
+import j3.threads.codexItem
 import j3.agents.ModelChoice
 import j3.permissions.PermissionMode
 import j3.permissions.PermissionRequest
@@ -199,6 +203,12 @@ class ThreadSession(
 
   /** Held while a row of the running turn, or a steered message, is written: the two never interleave. */
   private val transcriptOrder = Any()
+
+  internal val codexTails = CodexTails()
+  /** The connection whose late updates we take. Guarded by [transcriptOrder]. */
+  private var codexOwner: AgentConnection? = null
+  private var codexExited = false
+  private var codexJob: Job? = null
 
   /**
    * The ids of the background tasks that the live connection started and that still run. It changes only under
@@ -1848,7 +1858,7 @@ class ThreadSession(
           // call and the new revision of its request.
           if (made is TranscriptItem.ToolCall) requestChanged(made.key)
           // A call that now runs in the background gets its item after the call, once.
-          if (made is TranscriptItem.ToolCall && event is AgentEvent.ToolCallUpdated) {
+          if (made is TranscriptItem.ToolCall && event is AgentEvent.ToolCallUpdated && codexOwner !== connection) {
             backgroundStarts.note(event.id, event.backgroundAsked, event.background)?.let { start ->
               val background = j3.threads.backgroundItem(made, start, store.get(threadId)?.sessionId, System.currentTimeMillis(), callId = event.id)
               // Followed before the item is there: a reader of the item finds its task followed. Noted as started
@@ -1897,7 +1907,7 @@ class ThreadSession(
         is AgentEvent.CommandsAvailable -> _commands.value = event.commands
         // The agent took the report of a subagent: the subagent is over. The record tells the same end, and it
         // alone knows a failure and a stop. The first of the two counts. A command ends by the record only.
-        is AgentEvent.BackgroundReported -> if (event.taskId in followedTasks && followsSubagent(event.taskId)) {
+        is AgentEvent.BackgroundReported -> if (event.taskId in followedTasks && followsSubagent(event.taskId) && synchronized(transcriptOrder) { codexOwner !== connection }) {
           backgroundEnded(event.taskId, j3.threads.BackgroundState.FINISHED, null, System.currentTimeMillis())
         }
         is AgentEvent.Failed -> {
@@ -1906,6 +1916,7 @@ class ThreadSession(
         }
         is AgentEvent.TurnEnded -> {
           sawEnd = true
+          if (ofPrompt && !own && synchronized(transcriptOrder) { codexOwner === connection }) codexStarts(connection, reducer, event)
           if (stopRequested) store.append(threadId, reducer.notice("Stopped.", isError = false))
           else if (event.reason == "end_turn") endedNormally = true
           // Ended for a reason of the agent's own in a turn in which it reported a limit as reached: said in words.
@@ -3903,6 +3914,8 @@ class ThreadSession(
       // A Stop or a close while the tools were made closed the agent already: it is not started.
       if (ended()) return endedNotice()
       // Without tools, the start as it always was: a connection that wraps another may know only that one.
+      val codex = j3.threads.codexForms(agent.id, threadId)
+      if (codex) fresh.enableCodexBackground()
       val info = if (tools == null) fresh.start(Path.of(thread.workDir), thread.sessionId, said) else fresh.start(Path.of(thread.workDir), thread.sessionId, said, tools)
       if (ended()) return endedNotice()
       resumed = info.resumed
@@ -3982,7 +3995,8 @@ class ThreadSession(
         agentStepsOver.clear()
         agentStepOf.values.retainAll(agentSteps.keys)
       }
-      agentStepsJob = scope.launch { fresh.backgroundSteps.collect { lateStep(it) } }
+      if (codex) watchCodex(fresh)
+      else agentStepsJob = scope.launch { fresh.backgroundSteps.collect { lateStep(it) } }
       handedOver = true
       return fresh
     }
@@ -4010,6 +4024,86 @@ class ThreadSession(
           releaseTools(tools)
         }
       }
+    }
+  }
+
+  /** Observe only this connection. The process can exit before the last updates have left its pipe. */
+  private fun watchCodex(fresh: AgentConnection) {
+    synchronized(transcriptOrder) {
+      if (connection !== fresh) return
+      codexOwner = fresh
+      codexExited = false
+      codexJob = scope.launch(Dispatchers.IO) {
+        val updates = launch { fresh.codexUpdates.collect { codexUpdate(fresh, it) } }
+        val exit = fresh.exited ?: return@launch
+        exit.await()
+        withTimeoutOrNull(1_000) { updates.join() }
+        val left = synchronized(transcriptOrder) {
+          if (codexOwner !== fresh) return@launch
+          codexExited = true
+          followedTasks
+        }
+        updates.cancel()
+        for (id in left) endCodex(fresh, id, BackgroundState.GONE)
+      }
+    }
+  }
+
+  /** Install all the rows before the connection releases any end that already arrived. */
+  private fun codexStarts(owner: AgentConnection, reducer: TranscriptReducer, event: AgentEvent.TurnEnded) {
+    if (event.codexStarts.isEmpty()) return
+    val lost = mutableListOf<String>()
+    var child = false
+    try {
+      synchronized(transcriptOrder) {
+        if (codexOwner !== owner || connection !== owner) return
+        val sessionId = store.get(threadId)?.sessionId
+        val secrets = talkTools?.secrets?.invoke().orEmpty()
+        for (start in event.codexStarts) {
+          if (start.task.kind != BackgroundKind.SUBAGENT) continue
+          val item = start.codexItem(reducer.keyOf(start.callId), sessionId, System.currentTimeMillis(), secrets)
+          if (item.taskId in followedTasks) continue
+          startedHere += startedKey(item.key)
+          followedTasks = followedTasks + item.taskId
+          try {
+            store.append(threadId, item)
+          }
+          catch (e: Exception) {
+            followedTasks = followedTasks - item.taskId
+            startedHere -= startedKey(item.key)
+            throw e
+          }
+          if (start.task.kind == BackgroundKind.SUBAGENT) child = true
+          if (codexExited) lost += item.taskId
+        }
+      }
+      if (child) agentsChanged(null)
+      for (id in lost) endCodex(owner, id, BackgroundState.GONE)
+    }
+    finally {
+      owner.codexStartsInstalled()
+    }
+  }
+
+  /** A late update belongs to its original connection and to a task that it still follows. */
+  private fun codexUpdate(owner: AgentConnection, update: j3.agents.CodexUpdate) {
+    val secrets = synchronized(transcriptOrder) {
+      if (codexOwner !== owner || codexExited) return
+      talkTools?.secrets?.invoke().orEmpty()
+    }
+    for (end in update.ends) {
+      if (end.kind != BackgroundKind.SUBAGENT) continue
+      val answer = j3.threads.codexAnswer(end.answer, secrets)
+      endCodex(owner, codexTaskId(end.kind, end.taskId), end.state, answer = answer)
+    }
+  }
+
+  private fun endCodex(owner: AgentConnection, id: String, state: BackgroundState, exit: Int? = null, answer: String? = null) {
+    try {
+      backgroundEnded(id, state, exit, System.currentTimeMillis(), owner = owner, answer = answer)
+    }
+    catch (e: java.io.IOException) {
+      LOG.warn("j3: a background task end was not written (${e.javaClass.simpleName})")
     }
   }
 
@@ -4128,12 +4222,13 @@ class ThreadSession(
    * when no session started it in this run of the app. The tasks that this session follows stay as they are: a live
    * task can have the same task id as the item.
    */
-  internal fun backgroundEnded(taskId: String, state: j3.threads.BackgroundState, exit: Int?, at: Long?, sweptKey: String? = null) {
+  internal fun backgroundEnded(taskId: String, state: j3.threads.BackgroundState, exit: Int?, at: Long?, sweptKey: String? = null,
+                               owner: AgentConnection? = null, answer: String? = null) {
     // How the count of the thread is told after this end. Null when the end changes no count.
     var agents: j3.threads.BackgroundState? = null
     var call: String? = null
     try {
-      backgroundEndedOf(taskId, state, exit, at, sweptKey, { call = it }) { agents = it }
+      backgroundEndedOf(taskId, state, exit, at, sweptKey, owner, answer, { call = it }) { agents = it }
     }
     finally {
       // After the task is not followed any more, and not under [transcriptOrder]. Also after a write that failed:
@@ -4252,10 +4347,11 @@ class ThreadSession(
    * a subagent that got its end here.
    */
   private fun backgroundEndedOf(
-    taskId: String, state: j3.threads.BackgroundState, exit: Int?, at: Long?, sweptKey: String?, ofCall: (String) -> Unit,
+    taskId: String, state: j3.threads.BackgroundState, exit: Int?, at: Long?, sweptKey: String?, owner: AgentConnection?, answer: String?, ofCall: (String) -> Unit,
     counted: (j3.threads.BackgroundState) -> Unit,
   ) {
     synchronized(transcriptOrder) {
+      if (owner != null && (codexOwner !== owner || taskId !in followedTasks)) return
       val item = if (sweptKey != null) {
         if (startedKey(sweptKey) in startedHere) return
         store.transcript(threadId).firstOrNull { it.key == sweptKey } as? TranscriptItem.Background ?: return
@@ -4274,7 +4370,7 @@ class ThreadSession(
       }
       if (j3.threads.backgroundState(item.state) != j3.threads.BackgroundState.RUNNING) return
       if (j3.threads.backgroundKind(item.kind) == j3.threads.BackgroundKind.SUBAGENT) counted(state)
-      val (ended, notice) = j3.threads.backgroundEnd(item, state, exit, at)
+      val (ended, notice) = j3.threads.backgroundEnd(if (answer == null) item else item.copy(answer = answer), state, exit, at)
       // The subagent has its end: no step of it stays running. The reducer of its steps is let go.
       // The sweep ends an item of a session that is over. It has no reducer here.
       if (sweptKey == null) item.callId?.let { callId ->
@@ -4411,6 +4507,9 @@ class ThreadSession(
     agentStepsJob = null
     // A step or a report that waited for the start of its subagent waits for nothing now.
     synchronized(transcriptOrder) {
+      codexOwner = null
+      codexJob?.cancel()
+      codexJob = null
       agentStepsEarly.clear()
       agentReportsEarly.clear()
     }

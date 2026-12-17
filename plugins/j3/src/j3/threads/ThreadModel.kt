@@ -444,6 +444,8 @@ sealed interface TranscriptItem {
     val kind: String = "command", val callId: String? = null,
     /** The model of a subagent, when the agent named it at the start ([BackgroundStart.model]); null for a command and when it named none. */
     val model: String? = null,
+    /** Codex tasks have a kind before the id. Only a child can have an answer. */
+    val codex: Boolean = false, val answer: String? = null,
   ) : TranscriptItem
 
   /**
