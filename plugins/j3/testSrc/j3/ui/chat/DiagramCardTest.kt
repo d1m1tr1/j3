@@ -1,17 +1,47 @@
 package j3.ui.chat
 
+import androidx.compose.ui.geometry.Rect
 import j3.diagram.DiagramResult
 import j3.diagram.Drawing
 import j3.diagram.Measure
+import j3.diagram.PathStep
 import j3.diagram.readDiagram
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
 
 class DiagramCardTest {
+  companion object {
+    /** Start Skia's process-wide cleaner before the first path test checks for leaked threads. */
+    @JvmStatic
+    @BeforeAll
+    fun startSkia() {
+      androidx.compose.ui.graphics.ImageBitmap(1, 1)
+    }
+  }
+
   private val drawing = Drawing(520f, 330f, emptyList())
   private val flowchart = DiagramResult.Drawn("Flowchart", drawing, "Flowchart, 5 boxes, 5 arrows")
+
+  @Test
+  fun pathScalesEachPointAndTheControlPoint() {
+    val steps = listOf(PathStep.Move(1f, 2f), PathStep.To(8f, 4f), PathStep.Curve(9f, 12f, 7f, 10f))
+    assertEquals(Rect(2f, 4f, 18f, 24f), composeSteps(steps, 2f).getBounds())
+  }
+
+  @Test
+  fun canvasLimitsApplyToBothDimensionsInPixels() {
+    assertTrue(diagramFitsCanvas(drawing.copy(width = 16_000f, height = 16_000f), 2f))
+    assertFalse(diagramFitsCanvas(drawing.copy(width = 16_500f), 2f))
+    assertFalse(diagramFitsCanvas(drawing.copy(height = 16_500f), 2f))
+    assertFalse(diagramFitsCanvas(drawing.copy(height = Float.NaN), 1f))
+    assertFalse(diagramFitsCanvas(drawing.copy(width = 0f), 1f))
+    for (unit in listOf(0f, -1f, Float.NaN, Float.POSITIVE_INFINITY, Float.MAX_VALUE)) {
+      assertFalse(diagramFitsCanvas(drawing, unit))
+    }
+  }
 
   @Test
   fun waitsForAClosedFenceEvenWhenTheDrawingIsCached() {
