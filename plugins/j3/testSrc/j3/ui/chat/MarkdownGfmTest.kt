@@ -1,5 +1,9 @@
 package j3.ui.chat
 
+import j3.diagram.DiagramKind
+import j3.diagram.DiagramResult
+import j3.diagram.Measure
+import j3.diagram.readDiagram
 import org.jetbrains.jewel.markdown.InlineMarkdown
 import org.jetbrains.jewel.markdown.MarkdownBlock
 import org.jetbrains.jewel.markdown.WithInlineMarkdown
@@ -295,6 +299,15 @@ class MarkdownGfmTest {
   @Test
   fun `the sample text has every construct the renderer draws`() {
     val all = parseMessage(taskMarks(MARKDOWN_SAMPLE), processor)
+    val diagrams = all.filterIsInstance<MarkdownPart.Code>().filter { it.language == "mermaid" }
+    assertEquals(2, diagrams.size)
+    assertTrue(diagrams.none { it.arriving })
+    val measure = Measure { text, _ -> text.length * 7f }
+    val drawings = diagrams.map { readDiagram(it.code, measure) as DiagramResult.Drawn }
+    assertEquals(DiagramKind.FLOWCHART, drawings[0].kind)
+    assertEquals("Flowchart, 5 boxes, 5 arrows", drawings[0].description)
+    assertEquals(DiagramKind.SEQUENCE, drawings[1].kind)
+    assertEquals("Sequence diagram, 3 participants, 6 messages", drawings[1].description)
     val flat = all.flatMap { if (it is MarkdownPart.Blocks) it.blocks else emptyList() }
     fun deep(list: List<MarkdownBlock>): List<MarkdownBlock> = list.flatMap { block ->
       listOf(block) + when (block) {

@@ -1,5 +1,25 @@
 package j3.ui.chat
 
+internal const val MERMAID_FLOW_SAMPLE = """flowchart TD
+  A[Paste] --> B{Has pictures?}
+  B -->|yes| C[Attach pictures]
+  B -->|no| D(Has text?)
+  C --> E[Insert text]
+  D -->|yes| E"""
+
+internal const val MERMAID_SEQUENCE_SAMPLE = """sequenceDiagram
+  participant You
+  participant j3
+  participant Agent
+  You->>j3: Send a message
+  j3->>+Agent: Prompt
+  Agent-->>j3: May I run the tests?
+  Note over You,j3: Approval card
+  You->>j3: Approve once
+  j3->>Agent: Allowed
+  deactivate Agent
+  Agent-->>You: Answer"""
+
 /**
  * A text with every construct the renderer draws, in the order of board `Markdown`: the dev command `p13 markdown`
  * draws it, and a test checks that it has each construct.
@@ -52,7 +72,11 @@ Keys: <kbd>⌘</kbd><kbd>K</kbd> · Emoji shortcodes: :rocket: · H<sub>2</sub>O
   ```
 
 ```mermaid
-graph LR; Clipboard --> Composer
+$MERMAID_FLOW_SAMPLE
+```
+
+```mermaid
+$MERMAID_SEQUENCE_SAMPLE
 ```
 
 [^1]: Footnotes gather at the end of the message, each with a link back.
