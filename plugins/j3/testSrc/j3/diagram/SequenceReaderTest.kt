@@ -68,4 +68,34 @@ class SequenceReaderTest {
     var checks = 0
     assertThrows<Stopped> { readSequence("sequenceDiagram\nparticipant A; A->>B: hi", Stop { ++checks == 2 }) }
   }
+
+  @Test
+  fun `activations and notes introduce participants in order`() {
+    val diagram = diagram("activate A; Note left of A: left; note right of B: right; " +
+                          "NOTE over C: solo; Note over A, C: a<br>b; deactivate A")
+    assertEquals(listOf("A", "B", "C"), diagram.participants.map { it.id })
+    assertEquals(listOf(
+      Activate(0, true), Note(NotePlace.LEFT, 0, 0, "left"), Note(NotePlace.RIGHT, 1, 1, "right"),
+      Note(NotePlace.OVER, 2, 2, "solo"), Note(NotePlace.OVER, 0, 2, "a\nb"), Activate(0, false),
+    ), diagram.steps)
+  }
+
+  @Test
+  fun `the title and numbering are properties of the diagram`() {
+    val diagram = diagram("title First diagram; autonumber 10 5")
+    assertEquals(true, diagram.numbered)
+    assertEquals("First diagram", diagram.title)
+    assertEquals("Other: title", diagram("title: Other: title").title)
+    assertEquals(true, diagram("autonumber").numbered)
+    assertEquals(false, diagram("participant A").numbered)
+    assertEquals(emptyList<Step>(), diagram.steps)
+  }
+
+  @Test
+  fun `metadata and lifetime commands do not introduce participants`() {
+    val ignored = "links A: {\"x\": \"https://example.com\"}; link A: page; properties A: {}; create participant C; destroy D"
+    assertEquals(emptyList<Participant>(), diagram(ignored).participants)
+    assertEquals(emptyList<Step>(), diagram(ignored).steps)
+    assertEquals(listOf("A", "C"), diagram("$ignored; A->>C: x").participants.map { it.id })
+  }
 }

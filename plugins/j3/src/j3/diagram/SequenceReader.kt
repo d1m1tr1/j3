@@ -1,11 +1,18 @@
 package j3.diagram
 
 /** The participants appear in the order of their first declaration or use. */
-data class Sequence(val title: String?, val participants: List<Participant>, val steps: List<Step>)
+data class Sequence(val title: String?, val participants: List<Participant>, val steps: List<Step>, val numbered: Boolean = false)
 
 data class Participant(val id: String, val name: String, val actor: Boolean)
 
 sealed interface Step
+
+data class Activate(val who: Int, val on: Boolean) : Step
+
+enum class NotePlace { LEFT, RIGHT, OVER }
+
+/** [a] and [b] are the same for a note about one participant. */
+data class Note(val place: NotePlace, val a: Int, val b: Int, val text: String) : Step
 
 /** [on] activates the receiver. [off] deactivates the sender. */
 data class Message(
@@ -28,6 +35,8 @@ private class SequenceReader {
   private val participants = ArrayList<Participant>()
   private val byId = HashMap<String, Int>()
   private val steps = ArrayList<Step>()
+  private var title: String? = null
+  private var numbered = false
 
   fun read(text: String, stop: Stop): Read<Sequence> {
     val header = blockKind(text)
@@ -43,7 +52,7 @@ private class SequenceReader {
         if (mistakes.size == MISTAKES_SHOWN) break
       }
     }
-    return if (mistakes.isEmpty()) Read.Ok(Sequence(null, participants, steps)) else Read.Bad(mistakes)
+    return if (mistakes.isEmpty()) Read.Ok(Sequence(title, participants, steps, numbered)) else Read.Bad(mistakes)
   }
 
   private fun participant(id: String, name: String = id, actor: Boolean = false): Int {
@@ -56,14 +65,35 @@ private class SequenceReader {
 
   private fun statement(text: String) {
     val word = text.takeWhile { !it.isWhitespace() }
-    when (word) {
-      "actor", "participant" -> {
+    when {
+      word == "actor" || word == "participant" -> {
         val rest = text.substring(word.length).trim()
         val id = rest.substringBefore(" as ").trim()
         participant(id, rest.substringAfter(" as ", id).trim(), actor = word == "actor")
       }
+      word == "activate" || word == "deactivate" -> steps.add(Activate(participant(text.substring(word.length).trim()), word == "activate"))
+      word.equals("note", ignoreCase = true) -> note(text.substring(word.length).trim())
+      word == "autonumber" -> numbered = true
+      word == "title" || text.startsWith("title:") -> title = labelText(text.removePrefix("title").removePrefix(":"))
+      word in ignored -> return
       else -> message(text)
     }
+  }
+
+  private fun note(rest: String) {
+    val colon = rest.indexOf(':')
+    if (colon < 0) throw InvalidStep("the note has no \":\" before its text.")
+    val where = rest.substring(0, colon).trim()
+    val (place, names) = when {
+      where.startsWith("left of ", ignoreCase = true) -> NotePlace.LEFT to where.substring(8)
+      where.startsWith("right of ", ignoreCase = true) -> NotePlace.RIGHT to where.substring(9)
+      where.startsWith("over ", ignoreCase = true) -> NotePlace.OVER to where.substring(5)
+      else -> throw InvalidStep(BAD_NOTE_PLACE)
+    }
+    val first = names.substringBefore(',').trim()
+    val last = names.substringAfter(',', first).trim()
+    if (first.isEmpty() || last.isEmpty() || ',' in last || (place != NotePlace.OVER && ',' in names)) throw InvalidStep(BAD_NOTE_PLACE)
+    steps.add(Note(place, participant(first), participant(last), labelText(rest.substring(colon + 1))))
   }
 
   private fun message(text: String) {
@@ -86,5 +116,10 @@ private class SequenceReader {
     }
     val piece = if (text.length > 40) takeWhole(text, 40) + "…" else text
     throw InvalidStep("j3 cannot read \"$piece\".")
+  }
+
+  private companion object {
+    val ignored = setOf("links", "link", "properties", "create", "destroy")
+    const val BAD_NOTE_PLACE = "j3 cannot read the place of the note."
   }
 }
