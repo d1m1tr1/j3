@@ -212,7 +212,15 @@ internal class PicturePane(
 
   override fun getPreferredSize(): java.awt.Dimension {
     val item = content
-    if (item == null || fit) return java.awt.Dimension(JBUI.scale(200), JBUI.scale(120))
+    if (item == null || fit) {
+      val minimum = java.awt.Dimension(JBUI.scale(200), JBUI.scale(120))
+      // Fit stops at 1%. The viewport must still be able to scroll to the far edge of a large drawing.
+      if (item != null) {
+        minimum.width = maxOf(minimum.width, drawn(item.width, 1) + 2 * PAD)
+        minimum.height = maxOf(minimum.height, drawn(item.height, 1) + 2 * PAD)
+      }
+      return minimum
+    }
     return java.awt.Dimension(drawn(item.width, percent) + 2 * PAD, drawn(item.height, percent) + 2 * PAD)
   }
 

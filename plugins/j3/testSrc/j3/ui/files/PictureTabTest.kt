@@ -76,6 +76,28 @@ class PictureTabTest {
   }
 
   @Test
+  fun `fit lets the viewport reach both ends when one percent is still too large`() = SwingUtilities.invokeAndWait {
+    val pane = PicturePane(RecordingContent(50_000, 60_000))
+    val viewport = JViewport()
+    viewport.setSize(300, 300)
+    viewport.view = pane
+    viewport.doLayout()
+    val padding = com.intellij.util.ui.JBUI.scale(12)
+    assertTrue(pane.fit)
+    assertEquals(1, pane.shownPercent())
+    assertEquals(500 + 2 * padding, pane.width)
+    assertEquals(600 + 2 * padding, pane.height)
+    val end = Point(pane.width - viewport.width, pane.height - viewport.height)
+    viewport.viewPosition = end
+    viewport.doLayout()
+    assertEquals(end, viewport.viewPosition)
+    pane.content = RecordingContent()
+    viewport.doLayout()
+    assertEquals(Point(0, 0), viewport.viewPosition)
+    assertEquals(100, pane.shownPercent())
+  }
+
+  @Test
   fun `an image still paints on a checkered ground`() = SwingUtilities.invokeAndWait {
     val image = BufferedImage(2, 2, BufferedImage.TYPE_INT_ARGB)
     image.setRGB(1, 1, java.awt.Color.RED.rgb)
