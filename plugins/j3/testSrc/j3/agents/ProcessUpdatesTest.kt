@@ -68,6 +68,7 @@ class ProcessUpdatesTest {
   fun aSlowReaderGetsTheReplyEvenIfTheProcessExitsBeforeTheReaderResumes() = agentTest { background ->
     val connection = process(background, """
       $chunk
+      $chunk
       result '{"stopReason":"end_turn"}'
       while [ ! -f exit-now ]; do sleep 0.02; done
       exit 3
@@ -75,10 +76,10 @@ class ProcessUpdatesTest {
     try {
       connection.start(folder)
       val seen = mutableListOf<AgentEvent>()
-      // The reply waits in send while this reader handles the first word. Exit before it accepts the reply.
+      // The second chunk waits in send while the result is already in the pipe.
       connection.prompt("reply").buffer(0).collect { event ->
         seen += event
-        if (event is AgentEvent.MessageChunk) {
+        if (seen.size == 1 && event is AgentEvent.MessageChunk) {
           delay(300)
           Files.createFile(folder.resolve("exit-now"))
           assertEquals(3, withTimeout(5_000) { connection.exited.await() })
@@ -86,7 +87,7 @@ class ProcessUpdatesTest {
           delay(1_300)
         }
       }
-      assertEquals(listOf(AgentEvent.MessageChunk("answer"), AgentEvent.TurnEnded("end_turn")), seen)
+      assertEquals(listOf(AgentEvent.MessageChunk("answer"), AgentEvent.MessageChunk("answer"), AgentEvent.TurnEnded("end_turn")), seen)
     }
     finally {
       connection.close()

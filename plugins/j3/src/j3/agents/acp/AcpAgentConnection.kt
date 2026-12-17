@@ -1209,8 +1209,11 @@ class AcpAgentConnection(
     return blocks
   }
 
-  override fun prompt(message: Message): Flow<AgentEvent> {
-    val run = PromptRun()
+  override fun prompt(message: Message): Flow<AgentEvent> = prompt(message) {}
+
+  /** Tell the process watcher as soon as this prompt has put its end in the queue. */
+  internal fun prompt(message: Message, queued: () -> Unit): Flow<AgentEvent> {
+    val run = PromptRun(queued)
     // No limit: an update that the library hands over outside the prompt goes in with no wait.
     return promptEvents(message, run).buffer(kotlinx.coroutines.channels.Channel.UNLIMITED).onCompletion {
       // A message that was not sent opened no prompt.
@@ -1230,15 +1233,19 @@ class AcpAgentConnection(
   }
 
   /** One collection of [prompt]: its sink when the prompt opened, and the channel of the own turn that it took over. */
-  private class PromptRun {
+  private class PromptRun(val queued: () -> Unit) {
     @Volatile var sink: SendChannel<AgentEvent>? = null
     @Volatile var adopted: SendChannel<AgentEvent>? = null
   }
 
   private fun promptEvents(message: Message, run: PromptRun): Flow<AgentEvent> = channelFlow {
+    suspend fun finish(event: AgentEvent) {
+      send(event)
+      run.queued()
+    }
     val session = session
     if (session == null) {
-      send(AgentEvent.Failed("The agent is not connected."))
+      finish(AgentEvent.Failed("The agent is not connected."))
       return@channelFlow
     }
     // What [check] read for this very message is what goes; a message nobody checked is read now.
@@ -1249,7 +1256,7 @@ class AcpAgentConnection(
     }
     catch (e: Unsendable) {
       // Nothing has been sent: the turn ends here with the reason.
-      send(AgentEvent.Failed("Nothing was sent: ${e.reason}"))
+      finish(AgentEvent.Failed("Nothing was sent: ${e.reason}"))
       return@channelFlow
     }
     var adopted: SendChannel<AgentEvent>? = null
@@ -1281,7 +1288,7 @@ class AcpAgentConnection(
             send(mapped)
             noteToolCall(mapped)
           }
-          is Event.PromptResponseEvent -> send(AgentEvent.TurnEnded(event.response.stopReason.name.lowercase()))
+          is Event.PromptResponseEvent -> finish(AgentEvent.TurnEnded(event.response.stopReason.name.lowercase()))
         }
       }
     }
@@ -1290,7 +1297,9 @@ class AcpAgentConnection(
     }
     catch (e: Throwable) {
       // The agent asks for a sign-in: the thread offers one. The agent's own words are not shown for it.
-      send(if (j3.agents.needsSignIn(e)) AgentEvent.Failed(j3.agents.SIGN_IN_NEEDED, signIn = true) else AgentEvent.Failed(e.message ?: e.javaClass.simpleName))
+      val failure = if (j3.agents.needsSignIn(e)) AgentEvent.Failed(j3.agents.SIGN_IN_NEEDED, signIn = true)
+                    else AgentEvent.Failed(e.message ?: e.javaClass.simpleName)
+      finish(failure)
     }
     finally {
       // The requests of the prompt wait until its reader has read the last event ([prompt]).

@@ -504,8 +504,9 @@ class ProcessAgentConnection(
       return@channelFlow
     }
     val ended = AtomicBoolean()
+    val queued = AtomicBoolean()
     val turn = launch {
-      connection.prompt(message).collect {
+      connection.prompt(message) { queued.set(true) }.collect {
         // Claim the reply before send can suspend for a slow reader.
         if ((it is AgentEvent.TurnEnded || it is AgentEvent.Failed) && !ended.compareAndSet(false, true)) return@collect
         send(it)
@@ -515,7 +516,8 @@ class ProcessAgentConnection(
       val code = exit.await()
       // The exit can reach us before the last reply in the pipe.
       withTimeoutOrNull(EXIT_NOTICED_MS) { turn.join() }
-      if (ended.compareAndSet(false, true)) {
+      // The reply may be waiting behind earlier chunks. Only this prompt's successful send sets queued.
+      if (!queued.get() && ended.compareAndSet(false, true)) {
         turn.cancelAndJoin()
         send(AgentEvent.Failed(exitMessage(code)))
       }
