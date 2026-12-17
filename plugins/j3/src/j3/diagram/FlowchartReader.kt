@@ -33,11 +33,11 @@ internal class Statement(val line: Int, val text: String)
 /**
  * The statements of [text] after the line [fromLine], with the statements of [first] (the rest of line [fromLine])
  * before them. A statement ends at a line end, or at a `;` outside double quotes and outside a shape. A line that
- * begins with `%%` is no statement. An empty statement is none. The text is read forward once.
+ * begins with `%%` is no statement. Only a [flowchart] uses shapes and labels between bars.
  */
-internal fun statements(text: String, fromLine: Int, first: String): List<Statement> {
+internal fun statements(text: String, fromLine: Int, first: String, flowchart: Boolean = true): List<Statement> {
   val out = ArrayList<Statement>()
-  splitLine(first, fromLine, out)
+  splitLine(first, fromLine, out, flowchart)
   var start = 0
   var line = 1
   while (line <= fromLine && start <= text.length) {
@@ -48,7 +48,7 @@ internal fun statements(text: String, fromLine: Int, first: String): List<Statem
   }
   while (start <= text.length) {
     val newline = text.indexOf('\n', start).let { if (it < 0) text.length else it }
-    splitLine(text.substring(start, newline), line, out)
+    splitLine(text.substring(start, newline), line, out, flowchart)
     if (newline == text.length) break
     start = newline + 1
     line++
@@ -61,7 +61,7 @@ internal fun statements(text: String, fromLine: Int, first: String): List<Statem
  * past spaces, is a character of an id. It ends at its own closer, so another bracket inside it is text. Text in
  * double quotes and a label between `|` hold no end of a statement either.
  */
-private fun splitLine(content: String, line: Int, out: MutableList<Statement>) {
+private fun splitLine(content: String, line: Int, out: MutableList<Statement>, flowchart: Boolean) {
   if (content.trimStart().startsWith("%%")) return
   var quoted = false
   var label = false
@@ -84,9 +84,9 @@ private fun splitLine(content: String, line: Int, out: MutableList<Statement>) {
           continue
         }
       }
-      c == '|' -> label = !label
+      flowchart && c == '|' -> label = !label
       label -> {}
-      (c == '[' || c == '(' || c == '{' || c == '>') && isIdChar(last) -> {
+      flowchart && (c == '[' || c == '(' || c == '{' || c == '>') && isIdChar(last) -> {
         val opener = OPENERS.first { content.startsWith(it.open, i) }
         closers = opener.close
         i += opener.open.length
