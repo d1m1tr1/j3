@@ -1662,6 +1662,7 @@ class ThreadSession(
       }
       else if (!events.sawEnd && !stopRequested) {
         broken = "The agent stopped without an answer."
+        awaitCodexExit(connection)
         dropConnection()
       }
     }
@@ -1916,6 +1917,7 @@ class ThreadSession(
         }
         is AgentEvent.Failed -> {
           sawEnd = true
+          awaitCodexExit(connection)
           if (own) dropIfCurrent(connection) else dropConnection()
         }
         is AgentEvent.TurnEnded -> {
@@ -3791,12 +3793,17 @@ class ThreadSession(
 
   /** The existing connection, or a newly started one. On failure writes an error notice and returns null. */
   private suspend fun connect(reducer: TranscriptReducer): AgentConnection? {
+    val closesBefore = closes.get()
+    suspend fun retire() {
+      connection?.let { awaitCodexExit(it) }
+      dropConnection()
+    }
     val thread = store.get(threadId) ?: return null
     if (currentAgent != null) {
       // The agent as the settings have it now. One that was changed is another program: the old one is let go.
       // One that was removed answers nothing, also in a session that was open.
       val now = currentAgent.invoke(thread.agentId)
-      if (now !== agent) dropConnection()
+      if (now !== agent) retire()
       if (now == null) {
         reducer.apply(AgentEvent.Failed(j3.agents.missingAgentNotice(thread.agentId)))?.let { store.append(threadId, it) }
         return null
@@ -3805,18 +3812,17 @@ class ThreadSession(
     }
     // An agent stays in the folder it was started in. When the thread works in another folder by now, for one
     // because a clean-up took its worktree, that agent is let go: it must not work in a folder that can go away.
-    if (connection != null && connectionFolder != thread.workDir) dropConnection()
+    if (connection != null && connectionFolder != thread.workDir) retire()
     // An update of the agent's CLI runs, or ended since this agent started: the next turn starts the new program.
-    if (connection != null && (j3.agents.AGENT_UPDATES.running(agent.id) || connectionGeneration != j3.agents.AGENT_UPDATES.generation(agent.id))) dropConnection()
+    if (connection != null && (j3.agents.AGENT_UPDATES.running(agent.id) || connectionGeneration != j3.agents.AGENT_UPDATES.generation(agent.id))) retire()
     // Replace an agent that exited between turns. Never retry a prompt that may have reached it.
     connection?.let {
       if (it.exited?.isCompleted != true) return it
-      dropConnection()
+      retire()
     }
     // The folder is noted before the agent is started in it, and until the session names it or the agent that did
     // not start is noted as ending: a clean-up never finds the folder without an agent in between.
     var before = thread
-    val closesBefore = closes.get()
     try {
       while (true) {
         // Put in place before Stop and a close are asked about: either is seen below from here on, or ends the wait.
@@ -4034,6 +4040,13 @@ class ThreadSession(
     }
   }
 
+  /** An immediate reconnect must give the old process the same chance to deliver its last updates. */
+  private suspend fun awaitCodexExit(owner: AgentConnection) {
+    if (owner.exited?.isCompleted != true) return
+    val watch = synchronized(transcriptOrder) { codexJob.takeIf { codexOwner === owner } } ?: return
+    withTimeoutOrNull(CODEX_DRAIN_MS + 2_000) { watch.join() }
+  }
+
   /** Observe only this connection. The process can exit before the last updates have left its pipe. */
   private fun watchCodex(fresh: AgentConnection) {
     synchronized(transcriptOrder) {
@@ -4045,6 +4058,9 @@ class ThreadSession(
         val exit = fresh.exited ?: return@launch
         exit.await()
         withTimeoutOrNull(1_000) { updates.join() }
+        // The pipe may be empty while a known end still waits for the prompt reader to install its rows.
+        // Bound the wait in case the reader never returns. Neither wait holds the transcript lock.
+        withTimeoutOrNull(CODEX_DRAIN_MS) { fresh.awaitCodexUpdates() }
         val left = synchronized(transcriptOrder) {
           if (codexOwner !== fresh) return@launch
           codexExited = true
@@ -4107,7 +4123,7 @@ class ThreadSession(
     }
     val command = update.commandId
     if (command != null) {
-      val id = codexTaskId(BackgroundKind.COMMAND, command)
+      val id = codexTaskId(BackgroundKind.COMMAND, command, update.generation)
       val key = synchronized(transcriptOrder) {
         if (codexOwner !== owner || codexExited) return
         val tracked = codexCommands[id] ?: return@synchronized null
@@ -4127,7 +4143,7 @@ class ThreadSession(
       if (key != null && update.output != null) codexTails.update(key, j3.talk.withoutSecrets(update.output, secrets))
     }
     for (end in update.ends) {
-      val id = codexTaskId(end.kind, end.taskId)
+      val id = codexTaskId(end.kind, end.taskId, update.generation)
       val exit = if (end.kind == BackgroundKind.COMMAND) synchronized(transcriptOrder) {
         if (codexOwner !== owner) return
         codexCommands[id]?.exit
@@ -4717,6 +4733,9 @@ class ThreadSession(
 
     /** How many steps of background subagents the session keeps for a subagent whose start it has not read yet. */
     const val EARLY_STEPS_MAX = 2_000
+
+    /** Allow a slow prompt reader to release the updates that were already in the pipe at exit. */
+    const val CODEX_DRAIN_MS = 30_000L
 
     /** How many calls of ended background subagents the session keeps, to drop their late steps. */
     const val ENDED_AGENTS_MAX = 200

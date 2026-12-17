@@ -17,9 +17,12 @@ import j3.threads.codexItem
 import j3.threads.ThreadStore
 import j3.threads.TranscriptItem
 import j3.withTempHome
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -35,7 +38,19 @@ class ThreadSessionCodexBackgroundTest {
 
   private class Fake(val agent: ScriptedAgent) : AgentConnection by agent {
     val updates = Channel<CodexUpdate>(Channel.UNLIMITED)
-    override val codexUpdates = updates.receiveAsFlow()
+    var hold: CompletableDeferred<Unit>? = null
+    private val delivered = CompletableDeferred<Unit>()
+    override val codexUpdates = flow {
+      for (update in updates) {
+        hold?.await()
+        emit(update)
+        delivered.complete(Unit)
+      }
+    }
+    override suspend fun awaitCodexUpdates() {
+      if (hold != null) delivered.await()
+    }
+    var nextStarts: List<CodexStart>? = null
     var enabled = false
     var installed = 0
     var afterInstall: () -> Unit = {}
@@ -75,10 +90,12 @@ class ThreadSessionCodexBackgroundTest {
             add(AgentEvent.ToolCallStarted("same", "Terminal", "execute", command = command.words))
             add(AgentEvent.ToolCallUpdated("same", ToolStatus.RUNNING, null, null, null))
           }
-          add(AgentEvent.TurnEnded(reason, starts))
+          add(AgentEvent.TurnEnded(reason, fake.nextStarts ?: starts))
         }
       })
-      val agent = AgentDefinition(agentId, "Fake") { fake }
+      val agent = AgentDefinition(agentId, "Fake") {
+        if (!fake.agent.closed) fake else ScriptedAgent { listOf(AgentEvent.TurnEnded("end_turn")) }
+      }
       val store = ThreadStore()
       val id = store.create(root.toString(), agentId, null, "New thread").id
       val reads = AtomicInteger()
@@ -318,5 +335,59 @@ class ThreadSessionCodexBackgroundTest {
     assertEquals(answer + "[secret]", codexAnswer(answer + fragment, secrets))
     assertEquals("**hello**\n[secret] ok", codexAnswer("**hello**\n$secret ok", secrets))
     assertEquals("hello", codexAnswer("hello", secrets))
+  }
+
+  @Test
+  fun `a child end already in the pipe waits for a slow prompt to install the child`() = trial(listOf(child("one"))) {
+    val ready = CompletableDeferred<Unit>()
+    fake.hold = ready
+    fake.beforeResult = {
+      end(CodexEnd("one", BackgroundState.FINISHED, "known answer"))
+      fake.agent.exit.complete(0)
+      delay(1_300)
+    }
+    fake.afterInstall = { ready.complete(Unit) }
+    session.send("go")
+    await { session.followedTasks.isEmpty() }
+    assertEquals("finished", rows().single().state)
+    assertEquals("known answer", rows().single().answer)
+    assertEquals(1, notices().size)
+  }
+
+  @Test
+  fun `reconnecting right after exit lets a queued command end reach its own row`() = trial(listOf(command)) {
+    session.send("go")
+    val ready = CompletableDeferred<Unit>()
+    fake.hold = ready
+    commandEnd(BackgroundState.FAILED, 4)
+    fake.agent.exit.complete(0)
+    coroutineScope {
+      launch { delay(300); ready.complete(Unit) }
+      session.send("next")
+    }
+    assertTrue(fake.agent.closed)
+    assertEquals("failed", rows().single().state)
+    assertEquals(4, notices().single().exit)
+    assertEquals(4, call().exitCode)
+  }
+
+  @Test
+  fun `an old command end and late exit code cannot update a new command of the same name`() = trial(listOf(command)) {
+    session.send("first")
+    fake.nextStarts = listOf(command.copy(generation = 1L))
+    session.send("second")
+    assertEquals(setOf("command:same", "command-1:same"), session.followedTasks)
+    val ended = CodexEnd("same", BackgroundState.FINISHED, kind = BackgroundKind.COMMAND)
+    fake.update(CodexUpdate(listOf(ended), "same"))
+    fake.update(CodexUpdate(emptyList(), "same", exitCode = 0))
+    await { rows().first().exit == 0 }
+    assertEquals("running", rows().last().state)
+    assertNull(rows().last().exit)
+    assertEquals(setOf("command-1:same"), session.followedTasks)
+    fake.update(CodexUpdate(listOf(ended.copy(state = BackgroundState.FAILED)), "same", exitCode = 3, generation = 1L))
+    await { session.followedTasks.isEmpty() }
+    assertEquals(listOf(0, 3), rows().map { it.exit })
+    assertEquals(listOf(0, 3), notices().map { it.exit })
+    assertEquals(listOf(0, 3), items().filterIsInstance<TranscriptItem.ToolCall>().map { it.exitCode })
   }
 }
