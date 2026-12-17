@@ -139,7 +139,7 @@ fun wrap(text: String, size: Int, measure: Measure, max: Float = WRAP_MAX): List
 }
 
 /** The longest start of [word] that fits in [max] with `…` after it, with the `…`. Found by halving, not one by one. */
-private fun cut(word: String, size: Int, measure: Measure, max: Float): String {
+internal fun cut(word: String, size: Int, measure: Measure, max: Float): String {
   var low = 0
   var high = word.length
   while (low < high) {
