@@ -35,9 +35,15 @@ internal class Statement(val line: Int, val text: String)
  * before them. A statement ends at a line end, or at a `;` outside double quotes and outside a shape. A line that
  * begins with `%%` is no statement. Only a [flowchart] uses shapes and labels between bars.
  */
-internal fun statements(text: String, fromLine: Int, first: String, flowchart: Boolean = true): List<Statement> {
+internal fun statements(
+  text: String, fromLine: Int, first: String, flowchart: Boolean = true, metadata: MermaidMetadata = MermaidMetadata(),
+): List<Statement> {
   val out = ArrayList<Statement>()
-  splitLine(first, fromLine, out, flowchart)
+  fun accept(content: String, line: Int) {
+    val start = content.trimStart()
+    if (!metadata.skipDirective(start) && !start.startsWith("%%")) splitLine(content, line, out, flowchart)
+  }
+  accept(first, fromLine)
   var start = 0
   var line = 1
   while (line <= fromLine && start <= text.length) {
@@ -48,7 +54,7 @@ internal fun statements(text: String, fromLine: Int, first: String, flowchart: B
   }
   while (start <= text.length) {
     val newline = text.indexOf('\n', start).let { if (it < 0) text.length else it }
-    splitLine(text.substring(start, newline), line, out, flowchart)
+    accept(text.substring(start, newline), line)
     if (newline == text.length) break
     start = newline + 1
     line++
@@ -62,7 +68,6 @@ internal fun statements(text: String, fromLine: Int, first: String, flowchart: B
  * double quotes and a label between `|` hold no end of a statement either.
  */
 private fun splitLine(content: String, line: Int, out: MutableList<Statement>, flowchart: Boolean) {
-  if (content.trimStart().startsWith("%%")) return
   var quoted = false
   var label = false
   var closers: List<String>? = null
@@ -108,8 +113,7 @@ private fun add(piece: String, line: Int, out: MutableList<Statement>) {
   if (text.isNotEmpty()) out.add(Statement(line, text))
 }
 
-/** The first words of statements that are read and left out: styling, links and the direction of a subgraph. */
-private val LEFT_OUT = setOf("direction", "classDef", "class", "style", "linkStyle", "click")
+private val STYLES_AND_LINKS = setOf("classDef", "class", "style", "linkStyle", "click")
 
 /** The first word of [text], up to a space or the end. */
 private fun firstWord(text: String): String {
@@ -140,6 +144,7 @@ private fun checkedLabel(text: String): String {
 private class NodeBuild(val id: String, var shape: Shape, var text: String, var shaped: Boolean, var group: Int?)
 
 private class FlowReader(private val stop: Stop) {
+  private val metadata = MermaidMetadata()
   private val nodes = ArrayList<NodeBuild>()
   private val nodeIndex = HashMap<String, Int>()
   private val edges = ArrayList<FlowEdge>()
@@ -152,7 +157,7 @@ private class FlowReader(private val stop: Stop) {
 
   fun read(text: String): Read<Flowchart> {
     if (text.length > TEXT_MAX) return Read.Bad(listOf(Mistake(null, OVER_SIZE)))
-    val kind = blockKind(text)
+    val kind = blockKind(text, metadata)
     if (kind !is BlockKind.Drawn || kind.kind != DiagramKind.FLOWCHART) return Read.Bad(listOf(Mistake(1, UNKNOWN_KIND)))
     var end = 0
     while (end < kind.rest.length && kind.rest[end] != ';' && !kind.rest[end].isWhitespace()) end++
@@ -167,7 +172,7 @@ private class FlowReader(private val stop: Stop) {
         Direction.DOWN
       }
     }
-    for (statement in statements(text, kind.line, kind.rest.substring(end))) {
+    for (statement in statements(text, kind.line, kind.rest.substring(end), metadata = metadata)) {
       if (mistakes.size >= MISTAKES_SHOWN) break
       stop.check()
       try {
@@ -184,7 +189,7 @@ private class FlowReader(private val stop: Stop) {
     if (mistakes.isNotEmpty()) return Read.Bad(mistakes.take(MISTAKES_SHOWN))
     val chart = finish(direction)
     if (chart.nodes.size > NODES_MAX) return Read.Bad(listOf(Mistake(null, TOO_MANY_BOXES)))
-    return Read.Ok(chart)
+    return Read.Ok(chart, metadata.leftOut)
   }
 
   /**
@@ -236,7 +241,11 @@ private class FlowReader(private val stop: Stop) {
    */
   private fun statement(text: String, line: Int) {
     val word = firstWord(text)
-    if (word in LEFT_OUT) return
+    if (word == "direction") return
+    if (word in STYLES_AND_LINKS) {
+      metadata.leftOut = true
+      return
+    }
     if (word == "subgraph") return openGroup(text.substring(word.length).trim(), line)
     if (text == "end") {
       if (open.isEmpty()) throw Wrong("\"end\" has no subgraph to close.")
@@ -315,7 +324,9 @@ private class FlowReader(private val stop: Stop) {
     val shaped = readShape(cursor)
     if (cursor.s.startsWith(":::", cursor.at)) {
       cursor.at += 3
+      val name = cursor.at
       while (!cursor.atEnd() && (isIdChar(cursor.s[cursor.at]) || cursor.s[cursor.at] == '-')) cursor.at++
+      if (cursor.at > name) metadata.leftOut = true
     }
     val inside = open.lastOrNull()?.first
     val index = nodeIndex[id]

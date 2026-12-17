@@ -6,6 +6,18 @@ package j3.diagram
  */
 enum class DiagramLanguage { MERMAID }
 
+const val FILE_LEFT_OUT = "j3 left out the styling and links of this file."
+const val FILE_TOO_LARGE = "This file is too large to draw."
+
+fun fileTooLarge(chars: Int): Boolean = chars > TEXT_MAX
+
+fun isMermaidFile(name: String): Boolean {
+  val dot = name.lastIndexOf('.')
+  if (dot <= 0) return false
+  val ending = name.substring(dot + 1)
+  return ending.equals("mmd", ignoreCase = true) || ending.equals("mermaid", ignoreCase = true)
+}
+
 /** The language of a fence by its first word, in any case. Null for a fence that is no diagram. */
 fun diagramLanguage(fence: String): DiagramLanguage? = when {
   fence.equals("mermaid", ignoreCase = true) -> DiagramLanguage.MERMAID
@@ -73,12 +85,38 @@ private val OTHER_KINDS: Map<String, String> = buildMap {
  * `%%{ … }%%` directive (also over several lines, and with a comment after its end) and front matter (a first line `---` to the next line `---`) are
  * skipped. The first word of the next line, up to a space or `;`, gives the kind. The text is read forward once.
  */
-fun blockKind(text: String): BlockKind {
+fun blockKind(text: String): BlockKind = blockKind(text, MermaidMetadata())
+
+/** One reading only. Directives can span lines, both before and after the kind. */
+internal class MermaidMetadata {
+  var leftOut = false
+  private var inDirective = false
+  private var needName = false
+
+  fun skipDirective(line: String): Boolean {
+    val body = when {
+      inDirective -> line
+      line.startsWith("%%{") -> {
+        needName = true
+        line.substring(3).trimStart()
+      }
+      else -> return false
+    }
+    if (needName && body.isNotEmpty()) {
+      val name = body.takeWhile { it != ':' && it != '}' && !it.isWhitespace() }
+      if (name == "init" || name == "initialize") leftOut = true
+      needName = false
+    }
+    inDirective = "}%%" !in body
+    return true
+  }
+}
+
+internal fun blockKind(text: String, metadata: MermaidMetadata): BlockKind {
   var start = 0
   var line = 0
   var seen = false
   var frontLine = 0
-  var directiveLine = 0
   while (start <= text.length) {
     val newline = text.indexOf('\n', start).let { if (it < 0) text.length else it }
     line++
@@ -86,10 +124,13 @@ fun blockKind(text: String): BlockKind {
     start = newline + 1
     when {
       frontLine > 0 -> if (content == "---") frontLine = 0
-      directiveLine > 0 -> if ("}%%" in content) directiveLine = 0
+      metadata.skipDirective(content) -> seen = true
       content.isEmpty() -> {}
-      content == "---" && !seen -> { seen = true; frontLine = line }
-      content.startsWith("%%{") -> { seen = true; if (content.indexOf("}%%", 3) < 0) directiveLine = line }
+      content == "---" && !seen -> {
+        metadata.leftOut = true
+        seen = true
+        frontLine = line
+      }
       content.startsWith("%%") -> seen = true
       else -> return kindOf(content, line)
     }

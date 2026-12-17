@@ -44,6 +44,7 @@ private fun sequenceLabel(raw: String): String {
 }
 
 private class SequenceReader {
+  private val metadata = MermaidMetadata()
   private val participants = ArrayList<Participant>()
   private val byId = HashMap<String, Int>()
   private val steps = ArrayList<Step>()
@@ -55,10 +56,10 @@ private class SequenceReader {
 
   fun read(text: String, stop: Stop): Read<Sequence> {
     if (text.length > TEXT_MAX) return Read.Bad(listOf(Mistake(null, OVER_SIZE)))
-    val header = blockKind(text)
+    val header = blockKind(text, metadata)
     if (header !is BlockKind.Drawn || header.kind != DiagramKind.SEQUENCE) return Read.Bad(listOf(Mistake(1, UNKNOWN_KIND)))
     val mistakes = ArrayList<Mistake>()
-    for (statement in statements(text, header.line, header.rest, flowchart = false)) {
+    for (statement in statements(text, header.line, header.rest, flowchart = false, metadata = metadata)) {
       stop.check()
       try {
         statement(statement.text, statement.line)
@@ -75,7 +76,7 @@ private class SequenceReader {
       val (word, line) = blocks.first()
       mistakes.add(Mistake(line, "the \"$word\" block that begins here has no end."))
     }
-    return if (mistakes.isEmpty()) Read.Ok(Sequence(title, participants, steps, numbered)) else Read.Bad(mistakes)
+    return if (mistakes.isEmpty()) Read.Ok(Sequence(title, participants, steps, numbered), metadata.leftOut) else Read.Bad(mistakes)
   }
 
   private fun participant(id: String, name: String = id, actor: Boolean = false): Int {
@@ -118,7 +119,8 @@ private class SequenceReader {
       word.equals("note", ignoreCase = true) -> note(text.substring(word.length).trim())
       word == "autonumber" -> numbered = true
       word == "title" || text.startsWith("title:") -> title = sequenceLabel(text.removePrefix("title").removePrefix(":"))
-      word in ignored -> return
+      word == "links" || word == "link" || word == "properties" -> metadata.leftOut = true
+      word == "create" || word == "destroy" -> return
       word in openers -> {
         if (blocks.size >= DEPTH_MAX) throw SequenceLimit("a block is over 16 deep.", local = true)
         blocks.addLast(word to line)
@@ -183,7 +185,6 @@ private class SequenceReader {
   }
 
   private companion object {
-    val ignored = setOf("links", "link", "properties", "create", "destroy")
     val openers = setOf("loop", "opt", "alt", "par", "critical", "break", "rect", "box")
     val dividers = mapOf("else" to "alt", "and" to "par", "option" to "critical")
     const val BAD_NOTE_PLACE = "j3 cannot read the place of the note."

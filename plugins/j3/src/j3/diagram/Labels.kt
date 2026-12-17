@@ -60,7 +60,7 @@ data class Mistake(val line: Int?, val words: String) {
 
 /** What a reader gives: the model, or the mistakes. */
 sealed interface Read<out T> {
-  data class Ok<T>(val value: T) : Read<T>
+  data class Ok<T>(val value: T, val leftOut: Boolean = false) : Read<T>
   data class Bad(val mistakes: List<Mistake>) : Read<Nothing>
 }
 

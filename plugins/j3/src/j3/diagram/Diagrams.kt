@@ -2,7 +2,7 @@ package j3.diagram
 
 /** The card can show a drawing, a reason to keep the source, or a list of mistakes. */
 sealed interface DiagramResult {
-  data class Drawn(val kind: DiagramKind, val drawing: Drawing, val description: String) : DiagramResult {
+  data class Drawn(val kind: DiagramKind, val drawing: Drawing, val description: String, val leftOut: Boolean = false) : DiagramResult {
     val title: String get() = kind.title
   }
   data class NotDrawn(val words: String) : DiagramResult
@@ -25,7 +25,7 @@ fun readDiagram(text: String, measure: Measure, stop: Stop = Stop { false }): Di
         is Read.Ok -> {
           val diagram = read.value
           val description = described(kind, diagram.participants.size, diagram.steps.count { it is Message })
-          DiagramResult.Drawn(kind, layoutSequence(diagram, measure, stop), description)
+          DiagramResult.Drawn(kind, layoutSequence(diagram, measure, stop), description, read.leftOut)
         }
       }
       DiagramKind.FLOWCHART -> when (val read = readFlowchart(text, stop)) {
@@ -33,7 +33,7 @@ fun readDiagram(text: String, measure: Measure, stop: Stop = Stop { false }): Di
         is Read.Ok -> {
           val chart = read.value
           val description = described(kind, chart.nodes.size, chart.edges.size)
-          DiagramResult.Drawn(kind, layoutFlowchart(chart, measure, stop), description)
+          DiagramResult.Drawn(kind, layoutFlowchart(chart, measure, stop), description, read.leftOut)
         }
       }
     }
