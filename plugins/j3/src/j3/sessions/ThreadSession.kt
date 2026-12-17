@@ -1465,10 +1465,9 @@ class ThreadSession(
         store.append(threadId, reducer.notice("Stopped.", isError = false))
         return false
       }
-      // A connection in another folder than the thread's is not used again: see [connect].
-      val hadConnection = connection != null && connectionFolder == store.get(threadId)?.workDir
       val connectionBefore = connection
       val connection = connect(reducer) ?: return false
+      val anew = connection !== connectionBefore && !first
       turnConnection = connection
       if (stopRequested) {
         // Stopped while the agent was still starting (or being downloaded): nothing has been sent to it yet.
@@ -1480,7 +1479,7 @@ class ThreadSession(
       // then it goes with the message after.
       val handoffDue = store.get(threadId)?.handoffDue == true
       val handsOver = handoffDue && !text.trimStart().startsWith("/")
-      if (!hadConnection && !first && !resumed && !handoffDue) {
+      if (anew && !resumed && !handoffDue) {
         store.append(threadId, reducer.notice(j3.agents.restartNotice(agent.id, agent.name), isError = false))
       }
       // What the agent is sent. The message is kept and shown as the user wrote it.
@@ -1498,7 +1497,7 @@ class ThreadSession(
       // The notes of the thread: made once, with their headings, and the agent is told where they are in front of
       // the first message; again with the first message after its context was summarised or its session began
       // anew, also when [connect] let an open agent go for a changed program. The path only: j3 never sends what is in them, and never writes in them again.
-      val notes = notesNote(text, anew = (!hadConnection || connection !== connectionBefore) && !first)
+      val notes = notesNote(text, anew = anew)
       // The project's rules, read now from its own j3.json: in front of the first message this agent session gets,
       // and again when they changed since. Not in front of a command of the agent's own, which must stand at the start.
       val rules = if (from == null && text.trimStart().startsWith("/")) null else store.get(threadId)?.let { projectRulesOf(it.projectPath) }
@@ -3756,7 +3755,11 @@ class ThreadSession(
     if (connection != null && connectionFolder != thread.workDir) dropConnection()
     // An update of the agent's CLI runs, or ended since this agent started: the next turn starts the new program.
     if (connection != null && (j3.agents.AGENT_UPDATES.running(agent.id) || connectionGeneration != j3.agents.AGENT_UPDATES.generation(agent.id))) dropConnection()
-    connection?.let { return it }
+    // Replace an agent that exited between turns. Never retry a prompt that may have reached it.
+    connection?.let {
+      if (it.exited?.isCompleted != true) return it
+      dropConnection()
+    }
     // The folder is noted before the agent is started in it, and until the session names it or the agent that did
     // not start is noted as ending: a clean-up never finds the folder without an agent in between.
     var before = thread
