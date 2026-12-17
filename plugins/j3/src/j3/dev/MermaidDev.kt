@@ -37,6 +37,7 @@ import j3.ui.chat.taskMarks
 import j3.ui.files.DiagramContent
 import j3.ui.files.DiagramFileEditor
 import j3.ui.files.DiagramLayout
+import j3.ui.files.DiagramTabFile
 import j3.ui.files.DiagramTextEditor
 import j3.ui.files.MarkdownFileEditor
 import j3.ui.files.PreviewLayout
@@ -203,6 +204,8 @@ private suspend fun diagramFrames(
 ): String {
   val manager = FileEditorManager.getInstance(project)
   val existing = withContext(Dispatchers.EDT) { sameDiagram(manager.openFiles.toList(), drawn.kind, MERMAID_FLOW_SAMPLE) }
+  // Use a fresh Fit tab to preserve the zoom and scroll position of any matching tab.
+  val separate = existing?.let { DiagramTabFile(drawn.kind, MERMAID_FLOW_SAMPLE, drawn.drawing, drawn.description, family) }
   val folder = withContext(Dispatchers.IO) { Files.createTempDirectory(J3Paths.home(), "mermaid-") }
   val path = folder.resolve("mermaid.md")
   try {
@@ -221,21 +224,23 @@ private suspend fun diagramFrames(
       val keys = if (name == "light") diagramKeys(page, manager) else ""
       SourceChoices.set(MERMAID_FLOW_SAMPLE, false)
       withContext(Dispatchers.EDT) {
-        openDiagram(project, drawn.kind, MERMAID_FLOW_SAMPLE, drawn.drawing, drawn.description, family)
+        if (separate != null) manager.openFile(separate, true)
+        else openDiagram(project, drawn.kind, MERMAID_FLOW_SAMPLE, drawn.drawing, drawn.description, family)
       }
       delay(900)
       val zoom = withContext(Dispatchers.EDT) {
         val editor = manager.selectedEditor as DiagramFileEditor
         val pane = editor.picturePanel.pane
+        check(pane.fit && (separate == null || editor.file === separate))
         val label = if (name == "light") editor.javaClass.simpleName else ""
-        "$label ${if (pane.fit) "Fit" else "Zoom"}=${pane.shownPercent()}%"
+        "$label Fit=${pane.shownPercent()}%"
       }
       frame("mermaid-tab-$name")
       return listOf(name, keys, zoom.trim()).filter { it.isNotEmpty() }.joinToString(" ")
     }
     finally {
       withContext(NonCancellable + Dispatchers.EDT) {
-        if (existing == null) sameDiagram(manager.openFiles.toList(), drawn.kind, MERMAID_FLOW_SAMPLE)?.let { manager.closeFile(it) }
+        (separate ?: sameDiagram(manager.openFiles.toList(), drawn.kind, MERMAID_FLOW_SAMPLE))?.let { manager.closeFile(it) }
         manager.closeFile(file)
       }
     }
