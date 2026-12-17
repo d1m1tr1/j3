@@ -13,27 +13,29 @@ import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.Path
 
+/** The shell answers the greeting, opens a session, then reads one prompt and runs the test's script. */
+internal fun processForPrompt(scope: CoroutineScope, script: String): ProcessAgentConnection {
+  val program = """
+    request() {
+      read -r line || exit 2
+      id=$(printf '%s' "${'$'}line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+    }
+    result() { echo '{"jsonrpc":"2.0","id":'${'$'}id',"result":'"${'$'}1"'}'; }
+    update() { echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":'"${'$'}1"'}}'; }
+    request
+    result '{"protocolVersion":1,"agentCapabilities":{}}'
+    request
+    result '{"sessionId":"s1"}'
+    request
+    $script
+  """.trimIndent()
+  return ProcessAgentConnection(scope, mapOf("PATH" to "/usr/bin:/bin")) { _, _ -> listOf("/bin/sh", "-c", program) }
+}
+
 class ProcessUpdatesTest {
   @TempDir lateinit var folder: Path
 
-  /** The shell answers the greeting, opens a session, then reads one prompt and runs the test's script. */
-  private fun process(scope: CoroutineScope, script: String): ProcessAgentConnection {
-    val program = """
-      request() {
-        read -r line || exit 2
-        id=$(printf '%s' "${'$'}line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
-      }
-      result() { echo '{"jsonrpc":"2.0","id":'${'$'}id',"result":'"${'$'}1"'}'; }
-      update() { echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":'"${'$'}1"'}}'; }
-      request
-      result '{"protocolVersion":1,"agentCapabilities":{}}'
-      request
-      result '{"sessionId":"s1"}'
-      request
-      $script
-    """.trimIndent()
-    return ProcessAgentConnection(scope, mapOf("PATH" to "/usr/bin:/bin")) { _, _ -> listOf("/bin/sh", "-c", program) }
-  }
+  private fun process(scope: CoroutineScope, script: String) = processForPrompt(scope, script)
 
   @Test
   fun modelAndEffortUpdatesReachTheRunningConnection() = agentTest { background ->

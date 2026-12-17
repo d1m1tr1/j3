@@ -37,6 +37,7 @@ import com.agentclientprotocol.model.ToolCallLocation
 import com.agentclientprotocol.model.ToolCallStatus
 import com.agentclientprotocol.model.ToolKind
 import com.agentclientprotocol.protocol.Protocol
+import com.agentclientprotocol.rpc.TransportFrame
 import com.agentclientprotocol.transport.Transport
 import j3.agents.AgentCommand
 import j3.agents.AgentConnection
@@ -448,7 +449,7 @@ class AcpAgentConnection(
 ) : AgentConnection {
   private val scope = CoroutineScope(parentScope.coroutineContext + SupervisorJob(parentScope.coroutineContext.job))
   private var protocol: Protocol? = null
-  private var session: ClientSession? = null
+  @Volatile private var session: ClientSession? = null
 
   /** Whether the agent announced that it takes a message in the middle of a turn. */
   @Volatile
@@ -522,14 +523,28 @@ class AcpAgentConnection(
 
   private var promptOnWire = PromptOnWire.NOT_SENT
 
-  private fun messages(frame: com.agentclientprotocol.rpc.TransportFrame): List<com.agentclientprotocol.rpc.JsonRpcMessage> = when (frame) {
-    is com.agentclientprotocol.rpc.TransportFrame.Single -> listOf(frame.message)
-    is com.agentclientprotocol.rpc.TransportFrame.Batch -> frame.entries.filterIsInstance<com.agentclientprotocol.rpc.TransportFrame.Single>().map { it.message }
+  @Volatile private var codex: CodexEvents? = null
+
+  override fun enableCodexBackground() {
+    synchronized(turnLock) {
+      if (!closed && codex == null) codex = CodexEvents()
+    }
+  }
+
+  override val codexUpdates: Flow<j3.agents.CodexUpdate> get() = codex?.updates ?: emptyFlow()
+
+  override fun codexStartsInstalled() {
+    synchronized(turnLock) { codex?.installed() }
+  }
+
+  private fun messages(frame: TransportFrame): List<com.agentclientprotocol.rpc.JsonRpcMessage> = when (frame) {
+    is TransportFrame.Single -> listOf(frame.message)
+    is TransportFrame.Batch -> frame.entries.filterIsInstance<TransportFrame.Single>().map { it.message }
     else -> emptyList()
   }
 
   /** A frame goes to the agent. The request of the open prompt is noted: from now the agent has the prompt. */
-  private fun frameSent(frame: com.agentclientprotocol.rpc.TransportFrame) {
+  private fun frameSent(frame: TransportFrame) {
     for (message in messages(frame)) {
       if (message !is com.agentclientprotocol.rpc.JsonRpcRequest || message.method != PROMPT_METHOD) continue
       synchronized(turnLock) {
@@ -541,26 +556,47 @@ class AcpAgentConnection(
     }
   }
 
-  /** A frame came from the agent. The result of the open prompt is noted: what comes after it is no part of the prompt. */
-  private fun frameReceived(frame: com.agentclientprotocol.rpc.TransportFrame) {
-    for (message in messages(frame)) {
-      if (message !is com.agentclientprotocol.rpc.JsonRpcResponse) continue
-      synchronized(turnLock) {
-        if (promptOnWire == PromptOnWire.SENT && message.id == promptRequest) promptOnWire = PromptOnWire.RESULTED
+  /** Keep the order of a batch. Only the matched background calls bypass the SDK's prompt and own turn. */
+  private fun frameReceived(frame: TransportFrame): TransportFrame? {
+    fun consumed(message: com.agentclientprotocol.rpc.JsonRpcMessage): Boolean {
+      if (message is com.agentclientprotocol.rpc.JsonRpcResponse) {
+        synchronized(turnLock) {
+          if (promptOnWire == PromptOnWire.SENT && message.id == promptRequest) {
+            promptOnWire = PromptOnWire.RESULTED
+            codex?.result(message)
+          }
+        }
       }
+      val events = codex ?: return false
+      if (message !is com.agentclientprotocol.rpc.JsonRpcNotification) return false
+      val update = events.tool(message, session?.sessionId?.value ?: return false) ?: return false
+      return synchronized(turnLock) {
+        !closed && events.note(update, promptOnWire == PromptOnWire.SENT && turn != null)
+      }
+    }
+    return when (frame) {
+      is TransportFrame.Single -> frame.takeUnless { consumed(it.message) }
+      is TransportFrame.Batch -> {
+        val left = frame.entries.filterNot { it is TransportFrame.Single && consumed(it.message) }
+        when {
+          left.size == frame.entries.size -> frame
+          left.isEmpty() -> null
+          else -> TransportFrame.Batch(left)
+        }
+      }
+      else -> frame
     }
   }
 
   /** [delegate], and the connection is told of each frame before the protocol library handles it. */
   private inner class WatchedTransport(private val delegate: Transport) : Transport by delegate {
-    override fun send(frame: com.agentclientprotocol.rpc.TransportFrame) {
+    override fun send(frame: TransportFrame) {
       frameSent(frame)
       delegate.send(frame)
     }
 
-    override fun onFrame(handler: (com.agentclientprotocol.rpc.TransportFrame) -> Unit) = delegate.onFrame {
-      frameReceived(it)
-      handler(it)
+    override fun onFrame(handler: (TransportFrame) -> Unit) = delegate.onFrame {
+      frameReceived(it)?.let(handler)
     }
   }
 
@@ -1288,7 +1324,11 @@ class AcpAgentConnection(
             send(mapped)
             noteToolCall(mapped)
           }
-          is Event.PromptResponseEvent -> finish(AgentEvent.TurnEnded(event.response.stopReason.name.lowercase()))
+          is Event.PromptResponseEvent -> {
+            val reason = event.response.stopReason.name.lowercase()
+            val starts = synchronized(turnLock) { codex?.takeStarts().orEmpty() }
+            finish(AgentEvent.TurnEnded(reason, starts))
+          }
         }
       }
     }
@@ -1303,7 +1343,10 @@ class AcpAgentConnection(
     }
     finally {
       // The requests of the prompt wait until its reader has read the last event ([prompt]).
-      synchronized(turnLock) { turn = null }
+      synchronized(turnLock) {
+        codex?.abortPending()
+        turn = null
+      }
     }
   }
 
@@ -1423,6 +1466,7 @@ class AcpAgentConnection(
   override fun close() {
     synchronized(turnLock) {
       closed = true
+      codex?.close()
       own?.let { endOwnTurn(it, "closed", null) }
       // The turns that no caller took stay for [takeOwnTurn]: each has its end now, and its events are work of
       // the agent. A turn that waited for the end of a prompt is newer than each turn of the list.

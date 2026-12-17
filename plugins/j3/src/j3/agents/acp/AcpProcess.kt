@@ -328,6 +328,15 @@ class ProcessAgentConnection(
 
   private fun exitMessage(code: Int) = if (lineTooLong) AGENT_LINE_TOO_LONG else "Agent process exited (code $code)"
   @Volatile private var delegate: AcpAgentConnection? = null
+  @Volatile private var codex = false
+
+  override fun enableCodexBackground() { codex = true }
+
+  override val codexUpdates: Flow<j3.agents.CodexUpdate> = kotlinx.coroutines.flow.flow {
+    delegate?.codexUpdates?.let { emitAll(it) }
+  }
+
+  override fun codexStartsInstalled() { delegate?.codexStartsInstalled() }
 
   /** Completed by [close]. A close while the command is resolved, as during a download, ends that wait, and no process starts. */
   private val closing = CompletableDeferred<Unit>()
@@ -447,6 +456,7 @@ class ProcessAgentConnection(
     val connection = AcpAgentConnection(scope) { connectionScope ->
       startAgentProcess(connectionScope, resolved, cwd, env, { started = it }, lineMaxBytes, { lineTooLong = true }) { exit.complete(it) }
     }
+    if (codex) connection.enableCodexBackground()
     delegate = connection
     // A close that came before the delegate was set did not close it.
     if (closed) {

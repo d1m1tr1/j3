@@ -102,7 +102,7 @@ sealed interface AgentEvent {
   data class BackgroundReported(val taskId: String) : AgentEvent
   /** The commands the agent offers from now on, replacing any list sent before. Not part of the transcript. */
   data class CommandsAvailable(val commands: List<AgentCommand>) : AgentEvent
-  data class TurnEnded(val reason: String) : AgentEvent
+  data class TurnEnded(val reason: String, val codexStarts: List<j3.threads.CodexStart> = emptyList()) : AgentEvent
   /** The turn failed with [message]; [signIn]: the agent asked for a sign-in, and the line offers one. */
   data class Failed(val message: String, val signIn: Boolean = false) : AgentEvent
 }
@@ -111,6 +111,14 @@ sealed interface AgentEvent {
 data class PlanEntry(val text: String, val done: Boolean)
 
 enum class ToolStatus { PENDING, RUNNING, DONE, FAILED }
+
+/** Work reported after the turn. The command output is for the open window only. */
+data class CodexUpdate(
+  val ends: List<j3.threads.CodexEnd>,
+  val commandId: String? = null,
+  val exitCode: Int? = null,
+  val output: String? = null,
+)
 
 /**
  * One edit of a file. A side of [tooLarge] diff is not kept: [before] and [after] are null, and the Changes tab
@@ -332,6 +340,15 @@ interface OwnTurn {
 
 /** One live conversation with one agent. Not thread-safe across turns: one [prompt] at a time. */
 interface AgentConnection {
+  /** Call before start for a Codex session. The connection sends the same greeting in either case. */
+  fun enableCodexBackground() {}
+
+  /** Collect after start. The stream belongs to this connection alone. */
+  val codexUpdates: Flow<CodexUpdate> get() = kotlinx.coroutines.flow.emptyFlow()
+
+  /** The session has installed all the starts from the last turn with new background work. */
+  fun codexStartsInstalled() {}
+
   /**
    * The end of the agent's processes. It completes after [close], when the processes are gone or the stop gave up.
    * Null for a connection that has no process to end.
