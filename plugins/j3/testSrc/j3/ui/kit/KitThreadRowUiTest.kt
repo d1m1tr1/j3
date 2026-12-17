@@ -304,10 +304,38 @@ class KitThreadRowUiTest {
   }
 
   @Test
+  fun `a read Done row shows the reply and project together`() = runComposeUiTest {
+    val done = rows.single { it.threadId == "tax" }.copy(lastSaid = "Fixed tax")
+    setContent {
+      CompositionLocalProvider(LocalKit provides kitValues(KitMode.Dark)) {
+        KitThreadRow(done, Modifier.width(300.dp))
+      }
+    }
+    for (text in listOf("Fixed tax", "shop", "#41")) {
+      onNode(androidx.compose.ui.test.hasText(text) and hasAnyAncestor(hasTestTag(THREAD_ROW_LINE2)), useUnmergedTree = true).assertExists()
+    }
+  }
+
+  @Test
+  fun `a narrow read Done row keeps the project colour without the name`() = runComposeUiTest {
+    val done = rows.single { it.threadId == "tax" }
+    val kit = kitValues(KitMode.Light, base = 18)
+    setContent {
+      CompositionLocalProvider(LocalKit provides kit) {
+        KitThreadRow(done, Modifier.width(184.dp))
+      }
+    }
+    assertTrue(onAllNodesWithText("shop", useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
+    val pixels = onNodeWithTag(THREAD_ROW_LINE2, useUnmergedTree = true).captureToImage().toPixelMap()
+    val x = pixels.width - (PROJECT_MARK * density.density / 2).toInt()
+    assertEquals(kit.colors.projects[2], pixels[x, pixels.height / 2])
+  }
+
+  @Test
   fun `a row of two lines has its pull request's chip on line 2 after the project, and a row of one line on line 1 (ThreadListA A4)`() = runComposeUiTest {
     val two = ThreadRow("c2", "Add the RSS feed", "", ThreadStatus.DONE_UNREAD, "1h", kind = RowKind.DONE, unread = true, lastSaid = "Opened the pull request",
       prTone = PrTone.Open, prNumber = "#52", projectLabel = "PaperSpace")
-    val one = ThreadRow("c1", "Old checkout flow", "", ThreadStatus.IDLE, "3d", kind = RowKind.DONE, prTone = PrTone.Closed, prNumber = "#38")
+    val one = ThreadRow("c1", "Old checkout flow", "", ThreadStatus.SETTLED, "3d", kind = RowKind.SETTLED, prTone = PrTone.Closed, prNumber = "#38")
     setContent {
       CompositionLocalProvider(LocalKit provides kitValues(KitMode.Light)) {
         Column(Modifier.width((316 - 2 * KitSpace.s2).dp)) {

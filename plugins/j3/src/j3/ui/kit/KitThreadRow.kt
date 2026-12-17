@@ -98,11 +98,11 @@ private fun toneColor(tone: RowTone, colors: KitColors): Color = when (tone) {
  * The look of a thread row (Kit.png frame 3, plan #47 Call 12). Hover `surfaceControl` (High Contrast: no ground, an
  * outline); selected `selection`, its time and meta `inkOnSelectionMuted`, and its word, a line 2 with a tone, a read
  * title, the starter link and the lines changed `ink`; the dot keeps its state's colour, white in High Contrast
- * ([dotColor]). A row of [oneLine] is read: its title `body` in `inkMuted`. An [unread] row's time is `ink`. The glyph
+ * ([dotColor]). A [quietTitle] uses `body` in `inkMuted`. An [unread] row's time is `ink`. The glyph
  * of a pull request stands on its chip's `surfaceControl`: merged `prMerged`, open `success`, closed `danger`, draft `inkMuted`.
  */
 fun threadRowLook(
-  colors: KitColors, mode: KitMode, selected: Boolean, over: Boolean, oneLine: Boolean, unread: Boolean, word: RowTone?, dot: DotState?,
+  colors: KitColors, mode: KitMode, selected: Boolean, over: Boolean, quietTitle: Boolean, unread: Boolean, word: RowTone?, dot: DotState?,
   line2: RowTone, pr: PrTone?,
 ): ThreadRowLook {
   val c = colors
@@ -114,8 +114,8 @@ fun threadRowLook(
   val quietOnRow = if (selected) c.inkOnSelectionMuted else c.inkMuted
   return ThreadRowLook(
     ground = ground,
-    title = if (!oneLine || selected) c.ink else c.inkMuted,
-    titleStrong = !oneLine,
+    title = if (!quietTitle || selected) c.ink else c.inkMuted,
+    titleStrong = !quietTitle,
     word = if (selected) stateWordOnSelection(c) else toneColor(word ?: RowTone.Quiet, c),
     dot = dot?.let { dotColor(it, selected, mode, c) } ?: Color.Transparent,
     time = if (unread) c.ink else quietOnRow,
@@ -164,7 +164,7 @@ private const val LABEL_BAR = KitSpace.s0_5
 private const val LABEL_BAR_CORNER = 1f
 
 /**
- * Narrow rows give way (plan #47 Call 11): under a panel of 260 the project's name goes, under 220 its mark too. The
+ * Narrow rows give way (plan #47 Call 11): under a panel of 260 the project's name goes, under 220 only Done rows keep the mark. The
  * row is the panel less the list's padding (`s2` each side).
  */
 private const val NAME_GOES = 260 - 2 * KitSpace.s2
@@ -338,7 +338,7 @@ private val PULL_ICON = listOf(ring(4.5f, 3.5f, 1.5f), ring(4.5f, 12.5f, 1.5f), 
  * A thread row of version A (Kit.png frame 3), drawn from [row] by the kit's tokens only. Line 1: the label bar, the
  * agent badge (and the chevron of its subagents), the title, a pin, then the state word with its dot and time, or the
  * time, or `draft`, and a pull request's chip. Line 2, under the title: what the thread does or needs ([line2]), the
- * project and the lines changed. A read row with no word is one quiet line. [buttons] stand where [hoverPlace] says,
+ * project and the lines changed. Read Done rows keep both lines and use a quiet title. [buttons] stand where [hoverPlace] says,
  * while the pointer is over the row or the focus is inside it; [answer] is under line 2. The row says
  * [rowSaid]. In a [KitList], [inList] is what the list shows of the row; else the row is a Tab stop of its own.
  */
@@ -360,9 +360,10 @@ fun KitThreadRow(
   val own = state.shown()
   val shown = inList?.copy(over = own.over) ?: own
   val one = oneLine(row)
+  val quiet = one || (row.kind == RowKind.DONE && !row.unread)
   val word = stateWord(row)
-  val second = if (one) null else line2(row)
-  val look = threadRowLook(colors, mode, row.selected, shown.over, one, row.unread, word?.tone, word?.dot, second?.tone ?: RowTone.Quiet, row.prTone)
+  val second = line2(row)
+  val look = threadRowLook(colors, mode, row.selected, shown.over, quiet, row.unread, word?.tone, word?.dot, second?.tone ?: RowTone.Quiet, row.prTone)
   val slots = rowSlots(Kit.px, badgeSide(BadgeSize.Inline, Kit.px.badge.line), Kit.size.dot)
   // Kit.png frame 3: a selected row that is not under the pointer keeps its time and project ("Selected approval").
   val showButtons = buttons != null && (shown.over || shown.inside)
@@ -459,7 +460,10 @@ fun KitThreadRow(
         ) {
           Box(Modifier.weight(1f)) { if (second != null) Line2Words(second, look, row.selected, inList != null, onStarter) }
           if (showButtons && place == HoverPlace.Line2) RowButtons(if (groupAll) null else inList, buttons!!)
-          else RowProject(row, look, nameShown = room >= NAME_GOES, markShown = room >= MARK_GOES, linesShown = room >= CHIP_GOES, chipShown = room >= CHIP_GOES)
+          else RowProject(
+            row, look, nameShown = room >= NAME_GOES, markShown = row.kind == RowKind.DONE || room >= MARK_GOES,
+            linesShown = room >= CHIP_GOES, chipShown = room >= CHIP_GOES,
+          )
         }
       }
     }
@@ -753,7 +757,7 @@ fun KitThreadChild(child: SubagentRow, onOpen: () -> Unit, modifier: Modifier = 
   val own = state.shown()
   val shown = inList?.copy(over = own.over) ?: own
   val shape = RoundedCornerShape(KitRadius.dp.card)
-  val look = threadRowLook(colors, Kit.mode, selected = false, over = shown.over, oneLine = true, unread = false, word = childTone(child.status), dot = childDot(child.status),
+  val look = threadRowLook(colors, Kit.mode, selected = false, over = shown.over, quietTitle = true, unread = false, word = childTone(child.status), dot = childDot(child.status),
     line2 = RowTone.Quiet, pr = null)
   val said = listOf(child.task, child.word, child.time).filter { it.isNotEmpty() }.joinToString(", ")
   var frame = modifier.fillMaxWidth().height(Kit.size.row1.dp).clip(shape).background(look.ground, shape)
@@ -782,13 +786,13 @@ internal fun threadRowInks(mode: KitMode, c: KitColors, add: (String, Color, Col
   for (ground in RowGround.entries) {
     val selected = ground == RowGround.Selected
     val over = ground == RowGround.Hover
-    fun at(oneLine: Boolean = false, unread: Boolean = false, word: RowTone? = null, dot: DotState? = null, line2: RowTone = RowTone.Quiet) =
-      threadRowLook(c, mode, selected, over, oneLine, unread, word, dot, line2, null)
+    fun at(quietTitle: Boolean = false, unread: Boolean = false, word: RowTone? = null, dot: DotState? = null, line2: RowTone = RowTone.Quiet) =
+      threadRowLook(c, mode, selected, over, quietTitle, unread, word, dot, line2, null)
     val base = at()
     val under = if (base.ground == Color.Transparent) c.surfaceIsland else base.ground
     val g = ground.name.lowercase()
     add("row $g title strong", base.title, under, j3.ui.TEXT_CONTRAST)
-    add("row $g title read", at(oneLine = true).title, under, j3.ui.TEXT_CONTRAST)
+    add("row $g title read", at(quietTitle = true).title, under, j3.ui.TEXT_CONTRAST)
     for (tone in listOf(RowTone.Success, RowTone.Warning, RowTone.Danger)) add("row $g word $tone", at(word = tone).word, under, j3.ui.TEXT_CONTRAST)
     for (dot in DotState.entries) add("row $g dot $dot", at(dot = dot).dot, under, j3.ui.QUIET_CONTRAST)
     add("row $g time", base.time, under, j3.ui.TEXT_CONTRAST)

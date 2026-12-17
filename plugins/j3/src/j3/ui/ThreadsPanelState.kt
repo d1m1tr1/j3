@@ -425,8 +425,8 @@ fun line2OfNow(now: ThreadNow?, nowMs: Long): Line2? = when (now) {
     Line2("Waiting for ", code = now.name, tail = " · held by “${j3.ui.chat.plain(now.holder, 40, oneLine = true)}”" + now.heldMs?.let { " · " + j3.actions.heldFor(it) }.orEmpty())
 }
 
-/** Whether [row] is one quiet line: a read row with no state word. A row that needs the user, works, or is unread has two. */
-fun oneLine(row: ThreadRow): Boolean = row.kind == RowKind.SETTLED || (row.kind == RowKind.DONE && !row.unread)
+/** Only settled rows omit the preview and project line. */
+fun oneLine(row: ThreadRow): Boolean = row.kind == RowKind.SETTLED
 
 /**
  * Line 2 of [row]: what a live thread does or needs, the problem of a failed one, the words a search found, and for

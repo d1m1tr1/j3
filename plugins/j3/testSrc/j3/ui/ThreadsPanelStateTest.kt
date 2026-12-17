@@ -1631,22 +1631,24 @@ class ThreadsPanelStateTest {
   }
 
   @Test
-  fun `a read done row is one line`() {
+  fun `a read done row keeps its preview and project`() {
     val row = rowOf(doneThread(read = true) { it.copy(branch = "j3/fix") }).copy(lastSaid = "Added the button")
     assertFalse(row.unread)
     assertNull(stateWord(row))
-    assertTrue(oneLine(row))
-    assertNull(line2(row))
+    assertFalse(oneLine(row))
+    assertEquals(Line2("Added the button"), line2(row))
+    assertEquals(Line2("j3/fix"), line2(row.copy(lastSaid = null)))
+    assertTrue("Added the button, alpha" in rowSaid(row), rowSaid(row))
   }
 
   @Test
-  fun `settled, pinned read and review read rows are one line`() {
+  fun `only settled rows are compact`() {
     assertTrue(oneLine(rowOf(doneThread(read = true) { it.copy(state = ThreadState.SETTLED) })))
-    assertTrue(oneLine(rowOf(doneThread(read = true) { it.copy(pinned = true) })))
+    assertFalse(oneLine(rowOf(doneThread(read = true) { it.copy(pinned = true) })))
     val reviewed = doneThread(read = true)
     val review = doneThread(read = true) { it.copy(id = "R", reviewOf = j3.review.ReviewOf("D", "Title D", "")) }
     val rows = threadsPanelState(listOf(reviewed, review), nowMs = now).groups.flatMap { it.rows }
-    assertTrue(rows.all { oneLine(it) })
+    assertTrue(rows.none { oneLine(it) })
     assertTrue(rows.single { it.threadId == "R" }.reviews)
     // An unread one is two lines, and nothing that needs the user is ever one line.
     assertFalse(oneLine(rowOf(doneThread(read = false) { it.copy(pinned = true) })))

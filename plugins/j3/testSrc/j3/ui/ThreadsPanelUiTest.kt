@@ -20,6 +20,7 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performMouseInput
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.graphics.toPixelMap
@@ -621,7 +622,9 @@ class ThreadsPanelUiTest {
     panel(ThreadListSamples.moreState())
     onNodeWithContentDescription("Settled", substring = true).performClick()
     waitForIdle()
-    hover("Move the docs to the new site")
+    val title = "Move the docs to the new site"
+    onNode(androidx.compose.ui.test.hasScrollToIndexAction()).performScrollToNode(saidFirst(title))
+    hover(title)
     assertEquals(1, buttons("Reopen thread").size)
     assertTrue(buttons("More actions").isNotEmpty())
     assertEquals(0, buttons("Settle — moves to Settled").size)
@@ -961,7 +964,7 @@ class ThreadsPanelUiTest {
     menuFor = "b"
     waitForIdle()
     val before = rowOf("Beta work").fetchSemanticsNode().boundsInRoot
-    // Beta ends and is read while its menu is open: a row of one line in Done, held in Working at its height.
+    // Beta ends and is read while its menu is open: the row stays in Working at its height.
     threads = listOf(alpha, beta.copy(state = j3.threads.ThreadState.IDLE, finishedAt = ThreadListSamples.NOW_MS - 1_000, outcome = j3.threads.TurnOutcome.DONE,
       readAt = ThreadListSamples.NOW_MS), gamma)
     waitForIdle()
