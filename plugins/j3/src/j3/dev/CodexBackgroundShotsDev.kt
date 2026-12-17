@@ -1,18 +1,29 @@
 package j3.dev
 
+import com.intellij.ide.ui.LafManager
+import com.intellij.notification.Notification
+import com.intellij.notification.NotificationsManager
+import com.intellij.openapi.application.EDT
+import com.intellij.openapi.project.Project
 import j3.J3Paths
 import j3.agents.AgentDefinitions
+import j3.sessions.TailRead
 import j3.sessions.ThreadSession
 import j3.sessions.ThreadSessions
 import j3.threads.CodexFormsDev
 import j3.threads.TranscriptItem
 import j3.threads.nextOwnPart
 import j3.threads.runningBackground
+import j3.ui.J3_DARK
+import j3.ui.J3_LIGHT
 import j3.ui.chat.BackgroundDev
 import j3.ui.chat.backgroundLine
 import j3.ui.chat.backgroundRows
 import j3.ui.chat.backgroundRunning
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 
 /** Enable Codex events for this Replay thread only. The caller keeps the id for dev-clean. */
@@ -53,3 +64,66 @@ internal suspend fun codexBackgroundDev(remember: (String) -> Unit, show: suspen
     check(runningBackground(items()).isEmpty())
     "line=${line.words} dashed=${line.dashed} count=$count notice=${notices().size} ownTurns=$ownTurns"
   }
+
+internal suspend fun codexBackgroundShots(
+  project: Project, remember: (String) -> Unit, show: suspend (String) -> Unit, frame: suspend (String) -> Unit,
+): String {
+  require(devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home")) == null)
+  val laf = LafManager.getInstance()
+  val before = withContext(Dispatchers.EDT) { laf.currentUIThemeLookAndFeel }
+  val store = ThreadSessions.getInstance().store
+  var pictures = 0
+  try {
+    for ((theme, name) in listOf(J3_LIGHT to "light", J3_DARK to "dark")) {
+      withContext(Dispatchers.EDT) {
+        laf.setCurrentLookAndFeel(laf.installedThemes.first { it.id == theme }, false)
+        laf.updateUI()
+        val notices = NotificationsManager.getNotificationsManager()
+        for (owner in listOf(project, null)) notices.getNotificationsOfType(Notification::class.java, owner).forEach { it.hideBalloon() }
+      }
+      delay(2_500)
+      suspend fun shot(page: String) {
+        delay(1_000)
+        frame("codex-bg-$page-$name")
+        pictures++
+      }
+      for (child in listOf(true, false)) {
+        val scenario = if (child) "codex-background-answer" else "codex-background-output"
+        codexReplay(scenario, remember, show) { id, session ->
+          fun items() = store.transcript(id)
+          val running = runningBackground(items()).single()
+          if (child) shot("line")
+          BackgroundDev.open.value = id
+          shot(if (child) "child" else "command")
+          check(runningBackground(items()).size == 1)
+          withTimeout(15_000) { while (runningBackground(items()).isNotEmpty()) delay(50) }
+          val ended = items().filterIsInstance<TranscriptItem.Background>().single()
+          check(ended.state == "finished" && (if (child) ended.answer == "done" else ended.exit == 0))
+          shot(if (child) "answer" else "output")
+          fun hasOutput(): Boolean {
+            val watch = session.codexTails.watch(running.key)
+            try {
+              return (watch.value as? TailRead.Text)?.text?.trim() == "done"
+            }
+            finally {
+              session.codexTails.release(running.key)
+            }
+          }
+          if (!child) check(hasOutput())
+          BackgroundDev.open.value = null
+          if (child) shot("notice")
+          else withTimeout(3_000) { while (hasOutput()) delay(100) }
+        }
+      }
+    }
+  }
+  finally {
+    withContext(NonCancellable + Dispatchers.EDT) {
+      if (before != null) {
+        laf.setCurrentLookAndFeel(before, false)
+        laf.updateUI()
+      }
+    }
+  }
+  return "pictures=$pictures outputCleared=true"
+}

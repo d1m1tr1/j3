@@ -55,6 +55,11 @@ class ReplayCodexBackgroundTest {
   }
 
   @Test
+  fun thePicturesRunOnlyInTheDevHome() {
+    assertTrue("codex-background-shots" in DEV_HOME_ONLY)
+  }
+
+  @Test
   fun syntheticExamplesHaveAnAnswerAndCommandOutputOnlyThere() {
     val child = ReplayScenarios.byPrompt("codex-background-answer")
     val wait = child.filterIsInstance<ReplayStep.Later>().single().steps.sent().first() as SessionUpdate.ToolCall

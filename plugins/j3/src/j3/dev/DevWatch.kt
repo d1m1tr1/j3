@@ -48,6 +48,7 @@ internal fun devLimitMs(command: String): Long = netWatchSeconds(command)?.let {
   "background-shots" -> 180_000L
   "background-real" -> 240_000L
   "codex-background-real" -> 360_000L
+  "codex-background-shots" -> 120_000L
   "own-turn-shots" -> 180_000L
   "pictures" -> 180_000L
   "files-calm", "files-calm-own", "files-keep", "files-terminal" -> 120_000L
