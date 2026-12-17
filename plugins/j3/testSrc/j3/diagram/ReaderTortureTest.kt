@@ -2,6 +2,7 @@ package j3.diagram
 
 import java.time.Duration
 import kotlin.random.Random
+import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTimeout
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -27,6 +28,9 @@ class ReaderTortureTest {
                    "j3->>Agent: Allowed\ndeactivate Agent\nAgent-->>You: Answer"
       for (length in 0..sample.length) check(sample.take(length))
       check(head + "loop x\n".repeat(10000))
+      val nested = head + "loop\n".repeat(10000)
+      assertTrue(nested.length <= TEXT_MAX)
+      assertEquals(Read.Bad(listOf(Mistake(18, "a block is over 16 deep."))), readSequence(nested))
       check(head + "[".repeat(60000))
     }
   }
