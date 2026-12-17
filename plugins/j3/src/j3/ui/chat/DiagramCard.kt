@@ -27,6 +27,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.sp
+import com.intellij.ide.impl.ProjectUtil
 import com.intellij.util.ui.JBFont
 import j3.diagram.DiagramLanguage
 import j3.diagram.DiagramResult
@@ -35,6 +36,8 @@ import j3.diagram.OVER_SIZE
 import j3.diagram.TEXT_MAX
 import j3.diagram.TOO_LARGE
 import j3.diagram.Tone
+import j3.ui.LocalHostPanel
+import j3.ui.files.openDiagram
 import j3.ui.kit.FOCUS_OFFSET_BUTTON
 import j3.ui.kit.KIT_BASE
 import j3.ui.kit.KitRadius
@@ -47,6 +50,8 @@ import j3.ui.kit.rememberRowShown
 
 const val SOURCE = "Source"
 const val OPEN = "Open"
+
+internal fun opensTab(look: CardLook, host: java.awt.Component?): Boolean = look.tools && host != null
 
 data class CardLook(
   val head: String,
@@ -105,7 +110,7 @@ internal fun DiagramCard(
   block: MarkdownPart.Code,
   key: DiagramKey,
   read: suspend (DiagramKey) -> DiagramResult = { Diagrams.result(it) },
-  copyButton: @Composable (() -> String) -> Unit = { CopyButton(it) },
+  copyButton: @Composable (() -> String, Boolean) -> Unit = { text, compact -> CopyButton(text, iconOnly = compact) },
 ) {
   var result by remember(key, block.arriving) {
     mutableStateOf(when {
@@ -117,10 +122,14 @@ internal fun DiagramCard(
   if (!block.arriving && result == null) LaunchedEffect(key) { result = read(key) }
   val kit = LocalKit.current
   val initial = cardLook(block.arriving, result)
+  val drawn = result as? DiagramResult.Drawn
+  val host = LocalHostPanel.current
   var source by remember(block.code) { mutableStateOf(block.code.length <= TEXT_MAX && SourceChoices.shown(block.code)) }
   BoxWithConstraints(Modifier.fillMaxWidth()) {
     val density = LocalDensity.current
     val room = with(density) { (maxWidth - dp.s3 * 2).toSp().value }
+    // Below 18 em, use the square Copy button so Source and Open keep their words.
+    val compact = room < kit.type.secondary.size * 18
     val drawing = initial.drawing
     val natural = kit.type.body.size.toFloat() / KIT_BASE
     val width = (drawing?.width ?: 0f) * natural
@@ -130,11 +139,17 @@ internal fun DiagramCard(
     }
     else initial
     CodeCard(block, look.head, tools = {
-      if (look.tools) HeadWord(SOURCE, source) {
+      if (look.tools) HeadWord(SOURCE, source, compact) {
         source = !source
         SourceChoices.set(block.code, source)
       }
-      copyButton { block.code }
+      copyButton({ block.code }, compact && look.tools)
+      if (look.tools && drawn != null) HeadWord(OPEN, pressed = null, compact = compact) {
+        val panel = host()
+        if (!opensTab(look, panel)) return@HeadWord
+        val project = ProjectUtil.getProjectForComponent(panel) ?: return@HeadWord
+        openDiagram(project, drawn.kind, block.code, drawn.drawing, drawn.description, key.font)
+      }
     }, foot = { if (look.foot.isNotEmpty()) DiagramFoot(look) }) {
       if (source || look.drawing == null) {
         DiagramSource(block.code)
@@ -177,7 +192,7 @@ private fun DiagramFoot(look: CardLook) {
 }
 
 @Composable
-internal fun HeadWord(label: String, pressed: Boolean?, onPress: () -> Unit) {
+internal fun HeadWord(label: String, pressed: Boolean?, compact: Boolean = false, onPress: () -> Unit) {
   val kit = LocalKit.current
   val state = rememberRowShown()
   val shown = state.partShown()
@@ -189,7 +204,7 @@ internal fun HeadWord(label: String, pressed: Boolean?, onPress: () -> Unit) {
       .kitFocusRing(shown.ring, shape, FOCUS_OFFSET_BUTTON)
       .pointerHoverIcon(PointerIcon.Hand)
       .kitPress(state, null, Role.Button, true, onPress, pressed)
-      .padding(horizontal = dp.s2, vertical = dp.s0_5),
+      .padding(horizontal = if (compact) dp.s1 else dp.s2, vertical = dp.s0_5),
     style = kit.text.secondary.copy(color = ink), maxLines = 1,
   )
 }

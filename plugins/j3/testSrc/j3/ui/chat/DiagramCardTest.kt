@@ -1,8 +1,13 @@
 package j3.ui.chat
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -12,6 +17,9 @@ import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.test.runComposeUiTest
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.dp
+import j3.diagram.DiagramKind
 import j3.diagram.DiagramLanguage
 import j3.diagram.DiagramResult
 import j3.diagram.Drawing
@@ -21,7 +29,10 @@ import j3.diagram.TOO_LARGE
 import j3.diagram.Measure
 import j3.diagram.PathStep
 import j3.diagram.readDiagram
+import j3.ui.kit.KitMode
+import j3.ui.kit.LocalKit
 import j3.ui.kit.awaitSwingTimers
+import j3.ui.kit.kitValues
 import org.jetbrains.jewel.foundation.theme.OverrideDarkMode
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -40,7 +51,51 @@ class DiagramCardTest {
   }
 
   private val drawing = Drawing(520f, 330f, emptyList())
-  private val flowchart = DiagramResult.Drawn("Flowchart", drawing, "Flowchart, 5 boxes, 5 arrows")
+  private val flowchart = DiagramResult.Drawn(DiagramKind.FLOWCHART, drawing, "Flowchart, 5 boxes, 5 arrows")
+
+  @Test
+  fun onlyADrawingWithAHostOpensATab() {
+    val host = java.awt.Canvas()
+    val drawn = cardLook(false, flowchart)
+    assertTrue(opensTab(drawn, host))
+    assertFalse(opensTab(drawn, null))
+    assertFalse(opensTab(cardLook(true, flowchart), host))
+    assertFalse(opensTab(cardLook(false, DiagramResult.TooLarge("Flowchart")), host))
+  }
+
+  @OptIn(ExperimentalTestApi::class)
+  @Test
+  fun narrowCardKeepsBothButtonLabelsAtLargeType() {
+    val key = DiagramKey(DiagramLanguage.MERMAID, "graph LR\nA --> Narrow", "Dialog")
+    try {
+      runComposeUiTest {
+        setContent {
+          OverrideDarkMode(false) {
+            CompositionLocalProvider(LocalKit provides kitValues(KitMode.Light, 18)) {
+              Box(Modifier.width(200.dp)) {
+                DiagramCard(MarkdownPart.Code("mermaid", key.code), key, read = { flowchart }, copyButton = { _, compact ->
+                  if (compact) Box(Modifier.width(28.dp)) else HeadWord("Copy", null) {}
+                })
+              }
+            }
+          }
+        }
+        for (label in listOf(SOURCE, OPEN)) {
+          val layouts = mutableListOf<TextLayoutResult>()
+          val text = onNodeWithText(label, useUnmergedTree = true).fetchSemanticsNode()
+          text.config[SemanticsActions.GetTextLayoutResult].action!!.invoke(layouts)
+          val layout = layouts.single()
+          val bounds = "$label width=${layout.size.width} right=${layout.getLineRight(0)}"
+          assertEquals(label.length, layout.getLineEnd(0, visibleEnd = true), bounds)
+          // Text edges are fractional. Compose rounds the width of the button to whole pixels.
+          assertTrue(layout.getLineRight(0) <= layout.size.width + 1, bounds)
+        }
+      }
+    }
+    finally {
+      awaitSwingTimers()
+    }
+  }
 
   @OptIn(ExperimentalTestApi::class)
   @Test
@@ -57,13 +112,14 @@ class DiagramCardTest {
             DiagramCard(block, key, read = {
               jobs++
               flowchart
-            }, copyButton = { text ->
+            }, copyButton = { text, _ ->
               HeadWord("Copy", null) { copied = text() }
             })
           }
         }
         onNodeWithText(key.code).assertExists()
         onNodeWithText("Source").assertDoesNotExist()
+        onNodeWithText("Open").assertDoesNotExist()
         assertEquals(0, jobs)
         runOnIdle { arriving.value = false }
         onNodeWithContentDescription(flowchart.description).assertExists()
@@ -73,7 +129,14 @@ class DiagramCardTest {
         onNodeWithText("Source").performKeyInput { pressKey(Key.Spacebar) }
         onNodeWithText("Source").assertIsFocused()
         onNodeWithText(key.code).assertExists()
+        onNodeWithText("Source").performKeyInput { pressKey(Key.Tab) }
+        onNodeWithText("Copy").assertIsFocused()
+        onNodeWithText("Copy").performKeyInput { pressKey(Key.Tab) }
+        onNodeWithText("Open").assertIsFocused()
+        onNodeWithText("Open").performKeyInput { pressKey(Key.Enter) }
+        onNodeWithText(key.code).assertExists()
         onNodeWithText("Source").performClick()
+        onNodeWithText("Open").assertExists()
         onNodeWithContentDescription(flowchart.description).assertExists()
         assertEquals(1, jobs)
       }
@@ -99,7 +162,7 @@ class DiagramCardTest {
             DiagramCard(block, key, read = {
               assertEquals(original, it.code)
               flowchart.copy(drawing = drawing.copy(height = 100_000f))
-            }, copyButton = { text ->
+            }, copyButton = { text, _ ->
               HeadWord("Copy", null) { copied = text() }
             })
           }
@@ -146,7 +209,7 @@ class DiagramCardTest {
 
   @Test
   fun drawn() {
-    val sequence = DiagramResult.Drawn("Sequence diagram", drawing, "Sequence diagram, 3 participants, 6 messages")
+    val sequence = DiagramResult.Drawn(DiagramKind.SEQUENCE, drawing, "Sequence diagram, 3 participants, 6 messages")
     for (result in listOf(flowchart, sequence)) {
       assertEquals(CardLook(result.title, drawing, result.description, true, emptyList(), false), cardLook(false, result))
     }
