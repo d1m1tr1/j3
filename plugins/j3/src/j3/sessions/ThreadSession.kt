@@ -612,6 +612,9 @@ class ThreadSession(
   /** How long a cancel may take before the agent is given up on. */
   internal var cancelTimeoutMs = 5_000L
 
+  /** The last turn whose agent sent an end. The worker can still be saving its reply. Guarded by [gate]. */
+  private var agentEndedTurn = 0L
+
   /** How long a count of the changed lines may take. A count that takes longer is stopped and leaves no numbers. */
   internal var countLimitMs = 20_000L
 
@@ -1787,6 +1790,9 @@ class ThreadSession(
      * Such an event does not show that the agent has the message.
      */
     suspend fun take(event: AgentEvent, ofPrompt: Boolean = true) {
+      if (ofPrompt && (event is AgentEvent.TurnEnded || event is AgentEvent.Failed)) {
+        synchronized(gate) { agentEndedTurn = number }
+      }
       // A step of a running background subagent is no work of this turn. Its own reducer writes it, under the row
       // of its subagent. It does not show that the agent has the message, and it repeats no Stop.
       if (synchronized(transcriptOrder) { agentStep(event) } != null) {
@@ -3463,7 +3469,23 @@ class ThreadSession(
         // An own turn that has its end at the agent is read to that end. It gets no cancel.
         if (ownRead?.endedBy != null) return
         val answered = withTimeoutOrNull(cancelTimeoutMs) { connection.cancel() }
-        if (answered == null) dropConnection()
+        if (answered == null) dropIfCurrent(connection)
+        else watchCancelledTurn(turn, connection)
+      }
+    }
+  }
+
+  /** Delivery of a cancel does not mean the agent ended the prompt. Let Stop return while we wait for its end. */
+  private fun watchCancelledTurn(turn: Long, agent: AgentConnection) {
+    scope.launch(Dispatchers.IO) {
+      delay(cancelTimeoutMs)
+      // Keep a later turn from starting between the check and the close, even if it uses the same agent.
+      transition.withLock {
+        val stuck = synchronized(gate) {
+          turnNumber == turn && running.get() && stopRequested && agentEndedTurn != turn &&
+          connection === agent && ownRead?.endedBy == null
+        }
+        if (stuck) dropIfCurrent(agent)
       }
     }
   }

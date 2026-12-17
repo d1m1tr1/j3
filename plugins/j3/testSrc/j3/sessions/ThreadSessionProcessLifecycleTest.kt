@@ -11,18 +11,26 @@ import j3.threads.ThreadStore
 import j3.threads.TranscriptItem
 import j3.withTempHome
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.nio.file.Path
 import java.util.concurrent.CopyOnWriteArrayList
 
 class ThreadSessionProcessLifecycleTest {
-  private class FakeProcess(var canResume: Boolean = true) : AgentConnection {
+  private class FakeProcess(val holdFirst: Boolean = false) : AgentConnection {
     override val exited = CompletableDeferred<Int>()
+    var canResume = true
+    val cancelled = CompletableDeferred<Unit>()
+    val release = CompletableDeferred<Unit>()
+    val second = CompletableDeferred<Unit>()
+    val finish = CompletableDeferred<Unit>()
     val prompted = CompletableDeferred<Unit>()
     val closed = CompletableDeferred<Unit>()
     val prompts = CopyOnWriteArrayList<String>()
@@ -36,8 +44,17 @@ class ThreadSessionProcessLifecycleTest {
     override fun prompt(text: String): Flow<AgentEvent> = flow {
       prompts.add(text.lineSequence().last())
       prompted.complete(Unit)
+      if (holdFirst && prompts.last() == "first") release.await()
+      if (prompts.last() == "held") {
+        second.complete(Unit)
+        finish.await()
+      }
       if (exited.isCompleted) {
         emit(AgentEvent.Failed("Agent process exited (code 1)"))
+        return@flow
+      }
+      if (cancelled.isCompleted && prompts.last() == "first") {
+        emit(AgentEvent.TurnEnded("cancelled"))
         return@flow
       }
       emit(AgentEvent.MessageChunk("reply to ${prompts.last()}"))
@@ -49,11 +66,13 @@ class ThreadSessionProcessLifecycleTest {
     override suspend fun selectEffort(effortId: String) {}
     override suspend fun selectMode(modeId: String) = true
 
-    override suspend fun cancel() {}
+    override suspend fun cancel() { cancelled.complete(Unit) }
 
     override fun close() {
       exited.complete(1)
       closed.complete(Unit)
+      release.complete(Unit)
+      finish.complete(Unit)
     }
   }
 
@@ -111,6 +130,58 @@ class ThreadSessionProcessLifecycleTest {
       assertEquals(listOf("second", "third"), next.prompts)
       val notice = j3.agents.restartNotice("fake-process", "Fake process")
       assertEquals(1, items().count { it is TranscriptItem.Notice && it.text == notice })
+    }
+  }
+
+  @Test
+  fun `Stop releases the worker when cancel returns but the prompt never ends`() {
+    val first = FakeProcess(holdFirst = true)
+    withSession(first) { session, next, items ->
+      session.cancelTimeoutMs = 200
+      val turn = session.start("first")
+      withTimeout(10_000) { first.prompted.await() }
+      val queued = session.queue("second")
+      withTimeout(5_000) { session.stop() }
+      assertTrue(first.cancelled.isCompleted)
+      val stopped = withTimeoutOrNull(3_000) { turn.join() }
+      assertTrue(stopped != null, "Stop delivered cancel, but the worker still waits for the prompt")
+      assertTrue(first.closed.isCompleted)
+      assertEquals(listOf(queued), session.queued.value)
+      withTimeout(10_000) { session.sendNow(queued.id).join() }
+      assertEquals(listOf("second"), next.prompts)
+      assertEquals(listOf("reply to second"), items().filterIsInstance<TranscriptItem.AgentMessage>().map { it.text })
+    }
+  }
+
+  @Test
+  fun `a slow normal cancellation leaves the next turn alone on the same connection`() = nextTurnAfterStop(replace = false)
+
+  @Test
+  fun `a delayed Stop cannot close the next turn on a replacement connection`() = nextTurnAfterStop(replace = true)
+
+  private fun nextTurnAfterStop(replace: Boolean) {
+    val first = FakeProcess(holdFirst = true)
+    withSession(first) { session, next, _ ->
+      session.cancelTimeoutMs = 600
+      val turn = session.start("first")
+      withTimeout(10_000) { first.prompted.await() }
+      withTimeout(5_000) { session.stop() }
+      assertTrue(first.cancelled.isCompleted)
+      delay(80)
+      assertFalse(first.closed.isCompleted)
+      first.release.complete(Unit)
+      withTimeout(5_000) { turn.join() }
+      assertFalse(first.closed.isCompleted)
+      if (replace) session.close()
+      val live = if (replace) next else first
+      val held = session.start("held")
+      withTimeout(5_000) { live.second.await() }
+      delay(800)
+      assertFalse(live.closed.isCompleted)
+      assertFalse(held.isCompleted)
+      live.finish.complete(Unit)
+      withTimeout(5_000) { held.join() }
+      assertEquals("held", live.prompts.last())
     }
   }
 }
