@@ -12,6 +12,7 @@ import com.intellij.ide.ui.LafManager
 import com.intellij.notification.Notification
 import com.intellij.notification.NotificationsManager
 import com.intellij.openapi.application.EDT
+import com.intellij.openapi.command.WriteCommandAction
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.LocalFileSystem
@@ -33,9 +34,13 @@ import j3.ui.chat.chatMarkdownProcessor
 import j3.ui.chat.diagramKey
 import j3.ui.chat.parseMessage
 import j3.ui.chat.taskMarks
+import j3.ui.files.DiagramContent
 import j3.ui.files.DiagramFileEditor
+import j3.ui.files.DiagramLayout
+import j3.ui.files.DiagramTextEditor
 import j3.ui.files.MarkdownFileEditor
 import j3.ui.files.PreviewLayout
+import j3.ui.files.UnlockedFiles
 import j3.ui.files.openDiagram
 import j3.ui.files.sameDiagram
 import j3.ui.kit.KitSpace
@@ -44,6 +49,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import java.awt.Component
 import java.awt.Container
 import java.awt.event.KeyEvent
@@ -64,7 +70,7 @@ private const val MISTAKE = """flowchart TD
 
 private fun fenced(code: String) = "```mermaid\n$code\n```"
 
-/** Board Mermaid, frames 1 to 5, the narrow cards, the Markdown preview and the diagram tab. Dev home only. */
+/** Board Mermaid, frames 1 to 6, the narrow cards, the Markdown preview and the diagram tab. Dev home only. */
 internal suspend fun mermaidShots(project: Project, frame: suspend (String) -> Unit): String {
   devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home"))?.let { return it }
   val laf = LafManager.getInstance()
@@ -105,6 +111,7 @@ internal suspend fun mermaidShots(project: Project, frame: suspend (String) -> U
       sheet("mistake-$name", fenced(MISTAKE))
       sheet("narrow-$name", flow, wide = fenced(wide))
       results += diagramFrames(project, name, "$flow\n\n$sequence", samples.first() as DiagramResult.Drawn, keys.first().font, frame)
+      diagramFileFrame(project, name, frame)
     }
   }
   finally {
@@ -117,6 +124,52 @@ internal suspend fun mermaidShots(project: Project, frame: suspend (String) -> U
     }
   }
   return results.joinToString(" ") + " restored=" + withContext(Dispatchers.EDT) { laf.currentUIThemeLookAndFeel?.id }
+}
+
+/** Make the seventh line a real edit so the picture must survive the failed read. */
+private suspend fun diagramFileFrame(project: Project, name: String, frame: suspend (String) -> Unit) {
+  val manager = FileEditorManager.getInstance(project)
+  val folder = withContext(Dispatchers.IO) { Files.createTempDirectory(J3Paths.home(), "mermaid-") }
+  val path = folder.resolve("paste-flow.mmd")
+  try {
+    val file = withContext(Dispatchers.IO) {
+      Files.writeString(path, MERMAID_FLOW_SAMPLE)
+      requireNotNull(LocalFileSystem.getInstance().refreshAndFindFileByNioFile(path))
+    }
+    try {
+      withContext(Dispatchers.EDT) {
+        val editor = manager.openFile(file, true).filterIsInstance<DiagramTextEditor>().first()
+        editor.showAs(DiagramLayout.BOTH)
+        val picture = editor.panel.picture
+        withTimeout(5000) {
+          while (picture.pane.content !is DiagramContent) delay(100)
+        }
+        val good = picture.pane.content
+        check(manager.selectedEditor === editor)
+        UnlockedFiles.of(project).unlock(file)
+        val document = editor.editor.document
+        WriteCommandAction.runWriteCommandAction(project) {
+          document.insertString(document.textLength, "\n  E --> F[Send")
+        }
+        editor.editor.caretModel.moveToOffset(document.textLength)
+        withTimeout(5000) {
+          while (!picture.statusLine.text.startsWith("Line 7:")) delay(100)
+        }
+        check(picture.statusLine.text.endsWith("The drawing is the last one that was read."))
+        check(picture.pane.content === good && manager.selectedEditor === editor)
+      }
+      frame("mermaid-mmd-$name")
+    }
+    finally {
+      withContext(NonCancellable + Dispatchers.EDT) { if (!project.isDisposed) manager.closeFile(file) }
+    }
+  }
+  finally {
+    withContext(NonCancellable + Dispatchers.IO) {
+      Files.deleteIfExists(path)
+      Files.deleteIfExists(folder)
+    }
+  }
 }
 
 private suspend fun sheet(name: String, message: String, wide: String? = null) {
