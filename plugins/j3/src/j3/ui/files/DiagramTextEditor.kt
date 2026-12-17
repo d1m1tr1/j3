@@ -10,6 +10,8 @@ import com.intellij.openapi.actionSystem.ToggleAction
 import com.intellij.openapi.actionSystem.ex.ActionUtil
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.editor.Document
+import com.intellij.openapi.editor.event.DocumentEvent
+import com.intellij.openapi.editor.event.DocumentListener
 import com.intellij.openapi.fileEditor.FileEditor
 import com.intellij.openapi.fileEditor.FileEditorPolicy
 import com.intellij.openapi.fileEditor.FileEditorProvider
@@ -24,10 +26,7 @@ import com.intellij.ui.JBColor
 import com.intellij.util.ui.UIUtil
 import j3.diagram.BODY_SIZE
 import j3.diagram.DiagramLanguage
-import j3.diagram.DiagramResult
-import j3.diagram.FILE_LEFT_OUT
 import j3.diagram.FILE_TOO_LARGE
-import j3.diagram.TOO_LARGE
 import j3.diagram.fileTooLarge
 import j3.ui.chat.DiagramKey
 import j3.ui.chat.Diagrams
@@ -37,9 +36,12 @@ import j3.workspace.J3Workspace
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import java.awt.BorderLayout
 import javax.swing.JComponent
+import javax.swing.JLabel
+import javax.swing.JPanel
 
 enum class DiagramLayout(val label: String) { TEXT("Text"), BOTH("Both"), DIAGRAM("Diagram") }
 
@@ -81,8 +83,20 @@ internal class DiagramTextEditor(
   source: TextEditor,
   val panel: DiagramFilePanel,
   kind: DiagramFileKind,
-) : TextEditorWithPreview(source, panel, "j3 ${kind.title}", remembered(project).platform(), false, remembered(project).platform()) {
+) : TextEditorWithPreview(
+  source, panel, "j3 ${kind.title}", remembered(project).platform(), false,
+  openingLayout(remembered(project), source.editor.document.textLength).platform(),
+) {
   private var restoring = false
+  // The preview is hidden in Text mode. Keep the size warning outside both halves of the splitter.
+  private val container by lazy {
+    JPanel(BorderLayout()).apply {
+      add(super@DiagramTextEditor.getComponent(), BorderLayout.CENTER)
+      add(panel.sizeWarning, BorderLayout.SOUTH)
+    }
+  }
+
+  override fun getComponent(): JComponent = container
 
   private inner class Toggle(private val choice: DiagramLayout) : ToggleAction(choice.label, choice.label, null), DumbAware {
     init {
@@ -113,7 +127,7 @@ internal class DiagramTextEditor(
 
   override fun setState(state: FileEditorState) {
     super.setState(state)
-    showAs(remembered(project))
+    showAs(openingLayout(remembered(project), editor.document.textLength))
   }
 
   /** A one-off request such as Open Source does not change the choice for the next file. */
@@ -142,29 +156,41 @@ internal class DiagramFilePanel(private val file: VirtualFile, document: Documen
   val picture = PictureTabPanel(null, "", "")
   private val scope = CoroutineScope(Dispatchers.EDT)
   private val font = UIUtil.getLabelFont()
+  val sizeWarning = JLabel(FILE_TOO_LARGE).apply {
+    isVisible = fileTooLarge(document.textLength)
+    border = picture.statusLine.border
+    foreground = JBColor(KitColor.InkMuted.light, KitColor.InkMuted.dark)
+  }
 
   init {
     picture.pane.checkeredWhenEmpty = false
     picture.statusLine.apply {
       putClientProperty("html.disable", true)
       font = this@DiagramFilePanel.font.deriveFont(kitType(this@DiagramFilePanel.font.size).secondary.size.toFloat())
+      // An empty JLabel collapses. Reserve one line so a mistake never moves the drawing or changes Fit.
+      preferredSize = java.awt.Dimension(0, getFontMetrics(font).height + insets.top + insets.bottom)
     }
-    val snapshot = document.immutableCharSequence
-    if (fileTooLarge(snapshot.length)) status(FILE_TOO_LARGE)
-    else scope.launch {
+    sizeWarning.font = picture.statusLine.font
+    val texts = MutableStateFlow(document.immutableCharSequence)
+    document.addDocumentListener(object : DocumentListener {
+      override fun documentChanged(event: DocumentEvent) {
+        texts.value = event.document.immutableCharSequence
+      }
+    }, this)
+    scope.launch {
       val language = when (kind) {
         DiagramFileKind.MERMAID -> DiagramLanguage.MERMAID
       }
       val dark = !JBColor.isBright()
-      val result = withContext(Dispatchers.Default) { Diagrams.result(DiagramKey(language, snapshot.toString(), font.family, dark)) }
-      when (result) {
-        is DiagramResult.Drawn -> {
-          picture.pane.content = DiagramContent(result.drawing, font.family, font.size2D.toDouble() / BODY_SIZE)
-          status(if (result.leftOut) FILE_LEFT_OUT else "")
+      fileShown(texts, Dispatchers.Default) { code ->
+        Diagrams.result(DiagramKey(language, code, font.family, dark))
+      }.collect { shown ->
+        val current = picture.pane.content as? DiagramContent
+        if (current?.drawing !== shown.drawing) {
+          picture.pane.content = shown.drawing?.let { DiagramContent(it, font.family, font.size2D.toDouble() / BODY_SIZE) }
         }
-        is DiagramResult.Mistaken -> status(result.lines.firstOrNull().orEmpty(), red = true)
-        is DiagramResult.NotDrawn -> status(result.words)
-        is DiagramResult.TooLarge -> status(TOO_LARGE)
+        sizeWarning.isVisible = shown.line == FILE_TOO_LARGE
+        status(if (sizeWarning.isVisible) "" else shown.line.orEmpty(), shown.red)
       }
     }
   }
