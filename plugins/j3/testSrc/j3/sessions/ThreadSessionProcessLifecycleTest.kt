@@ -24,7 +24,7 @@ import java.nio.file.Path
 import java.util.concurrent.CopyOnWriteArrayList
 
 class ThreadSessionProcessLifecycleTest {
-  private class FakeProcess(val holdFirst: Boolean = false) : AgentConnection {
+  private class FakeProcess(val holdFirst: Boolean = false, val silentClose: Boolean = false) : AgentConnection {
     override val exited = CompletableDeferred<Int>()
     var canResume = true
     val cancelled = CompletableDeferred<Unit>()
@@ -50,7 +50,7 @@ class ThreadSessionProcessLifecycleTest {
         finish.await()
       }
       if (exited.isCompleted) {
-        emit(AgentEvent.Failed("Agent process exited (code 1)"))
+        if (!silentClose) emit(AgentEvent.Failed("Agent process exited (code 1)"))
         return@flow
       }
       if (cancelled.isCompleted && prompts.last() == "first") {
@@ -147,9 +147,65 @@ class ThreadSessionProcessLifecycleTest {
       assertTrue(stopped != null, "Stop delivered cancel, but the worker still waits for the prompt")
       assertTrue(first.closed.isCompleted)
       assertEquals(listOf(queued), session.queued.value)
+      assertEquals(listOf("Stopped."), items().filterIsInstance<TranscriptItem.Notice>().map { it.text })
       withTimeout(10_000) { session.sendNow(queued.id).join() }
       assertEquals(listOf("second"), next.prompts)
       assertEquals(listOf("reply to second"), items().filterIsInstance<TranscriptItem.AgentMessage>().map { it.text })
+    }
+  }
+
+  @Test
+  fun `a forced Stop says Stopped when the closed process sends no event`() {
+    val first = FakeProcess(holdFirst = true, silentClose = true)
+    withSession(first) { session, _, items ->
+      session.cancelTimeoutMs = 200
+      val turn = session.start("first")
+      withTimeout(10_000) { first.prompted.await() }
+      session.stop()
+      withTimeout(3_000) { turn.join() }
+      assertTrue(first.closed.isCompleted)
+      assertEquals(listOf("Stopped."), items().filterIsInstance<TranscriptItem.Notice>().map { it.text })
+    }
+  }
+
+  @Test
+  fun `a process failure before the Stop timeout keeps the error`() {
+    val first = FakeProcess(holdFirst = true)
+    withSession(first) { session, _, items ->
+      val turn = session.start("first")
+      withTimeout(10_000) { first.prompted.await() }
+      session.stop()
+      first.exited.complete(1)
+      first.release.complete(Unit)
+      withTimeout(3_000) { turn.join() }
+      assertTrue(items().any { it is TranscriptItem.Notice && it.isError && it.text == "Agent process exited (code 1)" })
+    }
+  }
+
+  @Test
+  fun `an own turn still winding down after the prompt timeout keeps its connection`() = withTempHome { root ->
+    agentTest { background ->
+      val f = ThreadSessionOwnTurnTest.fixture(background, folder = root.toString())
+      try {
+        f.session.cancelTimeoutMs = 200
+        f.session.send("go")
+        val agent = f.agent()
+        val own = agent.wake()
+        own.send(AgentEvent.MessageChunk("working"))
+        f.await("the own turn") { "t1-o1-m1" in f.keys() }
+        f.session.stop()
+        assertTrue(agent.cancels.get() > 0)
+        own.send(AgentEvent.MessageChunk(" winding down"))
+        delay(500)
+        assertFalse(agent.closed)
+        own.finish(by = "stop")
+        f.awaitIdle()
+        f.session.send("next")
+        assertTrue(f.agent() === agent)
+      }
+      finally {
+        f.session.close()
+      }
     }
   }
 

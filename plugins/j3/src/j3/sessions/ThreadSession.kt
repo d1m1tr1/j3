@@ -615,6 +615,9 @@ class ThreadSession(
   /** The last turn whose agent sent an end. The worker can still be saving its reply. Guarded by [gate]. */
   private var agentEndedTurn = 0L
 
+  /** The prompt whose connection we closed after Stop timed out. Guarded by [gate]. */
+  private var forcedStopTurn = 0L
+
   /** How long a count of the changed lines may take. A count that takes longer is stopped and leaves no numbers. */
   internal var countLimitMs = 20_000L
 
@@ -1640,7 +1643,10 @@ class ThreadSession(
         watch.cancel()
       }
       // The events stopped with no end: the agent is gone, and an answer will not come. A Stop explains it as well.
-      if (!events.sawEnd && !stopRequested) {
+      if (!events.sawEnd && synchronized(gate) { forcedStopTurn == number }) {
+        store.append(threadId, reducer.notice("Stopped.", isError = false))
+      }
+      else if (!events.sawEnd && !stopRequested) {
         broken = "The agent stopped without an answer."
         dropConnection()
       }
@@ -1791,7 +1797,11 @@ class ThreadSession(
      */
     suspend fun take(event: AgentEvent, ofPrompt: Boolean = true) {
       if (ofPrompt && (event is AgentEvent.TurnEnded || event is AgentEvent.Failed)) {
-        synchronized(gate) { agentEndedTurn = number }
+        synchronized(gate) {
+          agentEndedTurn = number
+          // The exit after our forced close is not a failure of the agent.
+          if (event is AgentEvent.Failed && forcedStopTurn == number) return
+        }
       }
       // A step of a running background subagent is no work of this turn. Its own reducer writes it, under the row
       // of its subagent. It does not show that the agent has the message, and it repeats no Stop.
@@ -3470,7 +3480,8 @@ class ThreadSession(
         if (ownRead?.endedBy != null) return
         val answered = withTimeoutOrNull(cancelTimeoutMs) { connection.cancel() }
         if (answered == null) dropIfCurrent(connection)
-        else watchCancelledTurn(turn, connection)
+        // An own turn has its own quiet period at the connection. Only prompts need this limit.
+        else if (ownRead == null) watchCancelledTurn(turn, connection)
       }
     }
   }
@@ -3482,8 +3493,10 @@ class ThreadSession(
       // Keep a later turn from starting between the check and the close, even if it uses the same agent.
       transition.withLock {
         val stuck = synchronized(gate) {
-          turnNumber == turn && running.get() && stopRequested && agentEndedTurn != turn &&
-          connection === agent && ownRead?.endedBy == null
+          val waiting = turnNumber == turn && running.get() && stopRequested && agentEndedTurn != turn &&
+                        connection === agent && ownRead == null
+          if (waiting && agent.exited?.isCompleted != true) forcedStopTurn = turn
+          waiting
         }
         if (stuck) dropIfCurrent(agent)
       }
