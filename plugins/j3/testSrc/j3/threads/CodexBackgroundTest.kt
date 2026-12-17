@@ -172,13 +172,26 @@ class CodexBackgroundTest {
   }
 
   @Test
-  fun aFreshToolCannotEndAnOlderCommandWithTheSameId() {
+  fun aFreshToolRetiresAnOlderCommandWithTheSameIdOnceAndKeepsItsOwnUpdates() {
     work.note(SeenCall("a", "test", "execute", ToolStatus.RUNNING, fresh = true), true)
     assertEquals("a", work.finish("end_turn").single().task.taskId)
     val other = SeenCall("a", "inspect", "read", ToolStatus.DONE, fresh = true)
-    assertEquals(CodexRoute(), work.note(other, true))
+    val lost = CodexEnd("a", BackgroundState.GONE, kind = BackgroundKind.COMMAND)
+    assertEquals(CodexRoute(ends = listOf(lost)), work.note(other, true))
     assertEquals(CodexRoute(), work.note(SeenCall("a", status = ToolStatus.DONE), true))
     assertTrue(work.finish("end_turn").isEmpty())
+  }
+
+  @Test
+  fun freshCollaborationCanBothRetireAnOlderCommandAndFinishItsChild() {
+    work.note(spawn("child"), true)
+    work.note(SeenCall("wait", "run", "execute", ToolStatus.RUNNING, fresh = true), true)
+    work.finish("end_turn")
+    val update = work.note(state("child", ChildState.COMPLETED).copy(fresh = true), true)
+    assertEquals(CodexRoute(ends = listOf(
+      CodexEnd("wait", BackgroundState.GONE, kind = BackgroundKind.COMMAND),
+      CodexEnd("child", BackgroundState.FINISHED),
+    )), update)
   }
 
   @Test

@@ -1,6 +1,8 @@
 package j3.agents.acp
 
+import com.agentclientprotocol.model.ContentBlock
 import com.agentclientprotocol.model.SessionUpdate
+import com.agentclientprotocol.model.ToolCallContent
 import com.agentclientprotocol.model.ToolCallId
 import com.agentclientprotocol.model.ToolCallStatus
 import com.agentclientprotocol.model.ToolKind
@@ -110,6 +112,28 @@ class AcpCodexBackgroundTest {
     command("next")
     assertEquals(listOf("next"), finish())
     events.close()
+  }
+
+  @Test
+  fun overlappingCommandsRetireOnlyThePreviousGenerationWithoutTakingNewContent() = agentTest {
+    val events = CodexEvents()
+    val id = ToolCallId("same")
+    repeat(3) { index ->
+      val call = SessionUpdate.ToolCall(id, "run $index", ToolKind.EXECUTE, ToolCallStatus.IN_PROGRESS,
+                                        content = listOf(ToolCallContent.Content(ContentBlock.Text("new output"))),
+                                        rawOutput = buildJsonObject { put("exitCode", 7) })
+      assertFalse(events.note(call, true))
+      events.result(JsonRpcSuccessResponse(RequestId.StringId("p"), buildJsonObject { put("stopReason", "end_turn") }))
+      assertEquals(index.toLong(), events.takeStarts().single().generation)
+      events.installed()
+    }
+    events.note(SessionUpdate.ToolCallUpdate(id, status = ToolCallStatus.COMPLETED), false)
+    events.close()
+    val updates = events.updates.toList()
+    assertEquals(listOf(0L, 1L, 2L), updates.map { it.generation })
+    assertEquals(listOf(null, null, "same"), updates.map { it.commandId })
+    assertFalse(updates.any { it.exitCode != null || it.output != null })
+    assertEquals(listOf(BackgroundState.GONE, BackgroundState.GONE, BackgroundState.FINISHED), updates.map { it.ends.single().state })
   }
 
   @Test

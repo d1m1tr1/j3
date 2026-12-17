@@ -53,7 +53,6 @@ internal class CodexBackground {
   // A new command can reuse an id while the previous command’s last updates are still in the queue.
   private var nextGeneration = 0L
   private val runningCommands = mutableMapOf<String, Long>()
-  private val ambiguous = mutableSetOf<String>()
   private val retiredCommands = linkedMapOf<String, Long>()
   private val endedChildren = linkedSetOf<String>()
   private val consumedCalls = linkedSetOf<String>()
@@ -62,16 +61,17 @@ internal class CodexBackground {
   fun note(call: SeenCall, inPrompt: Boolean): CodexRoute {
     val id = call.id
     if (id.length > 256) return CodexRoute()
-    if (call.fresh) {
+    val lost = if (call.fresh) {
       executing.remove(id)
       consumedCalls.remove(id)
       retiredCommands.remove(id)
-      // Later updates cannot identify which call they mean. Leave the old command to end with its session.
-      if (id in runningCommands) ambiguous.add(id)
+      // Stop can no longer address this command. The fresh call keeps its own routing and content.
+      runningCommands.remove(id)
     }
+    else null
     retiredCommands[id]?.let { return CodexRoute(true, commandId = id, generation = it) }
     val generation = runningCommands[id]
-    if (generation != null && id !in ambiguous) {
+    if (generation != null) {
       val state = when (call.status) {
         ToolStatus.DONE -> BackgroundState.FINISHED
         ToolStatus.FAILED -> BackgroundState.FAILED
@@ -84,6 +84,7 @@ internal class CodexBackground {
     }
     if (id in consumedCalls) return CodexRoute(true)
     val ends = mutableListOf<CodexEnd>()
+    if (lost != null) ends += CodexEnd(id, BackgroundState.GONE, kind = BackgroundKind.COMMAND)
     fun child(key: String, start: Boolean, state: ChildState?, message: String? = null): Child? {
       if (key in endedChildren) return null
       val end = state?.end()
@@ -111,7 +112,7 @@ internal class CodexBackground {
       if (pending != null && start) pending.name = activity.name
       if (matched) {
         consumedCalls.remember(id)
-        return CodexRoute(true, ends)
+        return CodexRoute(true, ends, generation = lost ?: 0)
       }
     }
     call.collab?.let { collab ->
@@ -123,7 +124,7 @@ internal class CodexBackground {
         }
       }
     }
-    if (inPrompt && id !in ambiguous && commandId.matches(id)) {
+    if (inPrompt && commandId.matches(id)) {
       val before = executing[id]
       if (call.status == ToolStatus.DONE || call.status == ToolStatus.FAILED) executing.remove(id)
       else if ((call.kind ?: before?.kind) == "execute" && (before != null || executing.size < MAX_RUNNING)) {
@@ -132,7 +133,7 @@ internal class CodexBackground {
                                  command = call.command ?: before?.command)
       }
     }
-    return CodexRoute(ends = ends)
+    return CodexRoute(ends = ends, generation = lost ?: 0)
   }
 
   /** Commit ownership at the prompt result. The reader of the transcript can still be behind. */

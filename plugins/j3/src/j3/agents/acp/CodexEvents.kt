@@ -106,7 +106,7 @@ internal class CodexEvents {
           deliver(CodexUpdate(route.ends, route.commandId, code, output, route.generation))
         }
       }
-      else if (route.ends.isNotEmpty()) deliver(CodexUpdate(route.ends))
+      else if (route.ends.isNotEmpty()) deliver(CodexUpdate(route.ends, generation = route.generation))
       return route.consume
     }
     return when (update) {
