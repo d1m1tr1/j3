@@ -7,6 +7,8 @@ import com.intellij.openapi.application.PathManager
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.registry.Registry
+import com.intellij.ui.mac.foundation.Foundation
+import com.intellij.ui.mac.foundation.ID
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import j3.J3Paths
@@ -187,6 +189,49 @@ private class SmokeRun(private val project: Project, private val fixture: LocalP
     }
   }
 
+  /** Only the isolated Mac trial. Chromium sets the window title when its frontend attaches to our loopback page. */
+  private fun inspectors(close: Boolean = false): List<Long> {
+    val ids = mutableListOf<Long>()
+    val target = fixture.base.substringAfter("http://").substringBefore('/')
+    Foundation.executeOnMainThread(true, true) {
+      val app = Foundation.invoke("NSApplication", "sharedApplication")
+      val windows = Foundation.NSArray(Foundation.invoke(app, "windows"))
+      for (window in windows.list) {
+        if (Foundation.invoke(window, "isVisible").toInt() == 0) continue
+        val title = Foundation.toStringViaUTF8(Foundation.invoke(window, "title")).orEmpty()
+        if (!title.startsWith("DevTools - $target/")) continue
+        ids.add(Foundation.invoke(window, "windowNumber").toLong())
+        if (close) Foundation.invoke(window, "performClose:", ID.NIL)
+      }
+    }
+    return ids
+  }
+
+  private suspend fun inspector(tab: BrowserTabFile) {
+    step = "developer-tools"
+    suspend fun click() = withContext(Dispatchers.EDT) {
+      fun find(c: java.awt.Component): javax.swing.AbstractButton? {
+        if (c is javax.swing.AbstractButton && c.toolTipText == "Developer Tools") return c
+        return (c as? java.awt.Container)?.components?.firstNotNullOfOrNull(::find)
+      }
+      val panel = FileEditorManager.getInstance(project).getEditors(tab).first().component
+      checkNotNull(find(panel)).doClick()
+      check(java.awt.Window.getWindows().none { it is javax.swing.JDialog && it.isShowing && it.title == "Developer Tools" })
+    }
+    click()
+    while (inspectors().isEmpty()) delay(100)
+    val first = inspectors().single()
+    click()
+    delay(350)
+    check(inspectors(close = true).single() == first)
+    while (inspectors().isNotEmpty()) delay(100)
+    delay(250)
+    click()
+    while (inspectors().isEmpty()) delay(100)
+    check(inspectors(close = true).size == 1)
+    while (inspectors().isNotEmpty()) delay(100)
+  }
+
   suspend fun run(restart: Boolean) {
     if (restart) {
       read(open("restart", "Restored"))
@@ -195,6 +240,7 @@ private class SmokeRun(private val project: Project, private val fixture: LocalP
     }
     localHtml()
     val user = open("start", "Controls")
+    inspector(user)
     val text = read(user)
     delay(250)
     val image = withContext(Dispatchers.EDT) {
@@ -240,6 +286,7 @@ private class SmokeRun(private val project: Project, private val fixture: LocalP
         .single { it.tabId == opened.text && it.threadId == first && it.agentCreated }.also { tabs.add(it) }
     }
     waitTitle(agent, "Private")
+    inspector(agent)
     read(agent)
     request(agent, "navigate", WebCommand.Navigate(fixture.base + "agent-check"))
     waitTitle(agent, "AgentReady")
@@ -283,7 +330,7 @@ internal suspend fun browserSmoke(project: Project, prior: String? = null): Stri
         smoke.close()
       }
     }
-    if (prior == null) "controls=true ownership=true isolation=true stale=true html=true run=$run"
+    if (prior == null) "controls=true ownership=true isolation=true stale=true html=true inspector=true run=$run"
     else "restored=true private=true"
   }
   catch (e: Exception) {

@@ -30,20 +30,16 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.cef.CefApp
 import org.cef.CefClient
-import org.cef.browser.CefBrowser
 import org.cef.browser.CefBrowserOsrWithHandler
 import org.cef.browser.CefRequestContext
 import org.cef.handler.CefRequestContextHandlerAdapter
 import org.cef.network.CefCookieManager
 import java.awt.BorderLayout
-import java.awt.event.WindowAdapter
-import java.awt.event.WindowEvent
 import java.net.URI
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicLong
-import javax.swing.JDialog
 import javax.swing.JPanel
 import javax.swing.SwingUtilities
 
@@ -151,7 +147,6 @@ internal class ChromiumPage(
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.EDT)
   private var client: JBCefClient? = null
   private var browser: JBCefBrowser? = null
-  private var tools: JDialog? = null
   private var pending: String? = null
   private var lastFind = ""
   @Volatile private var controls: PageControls? = null
@@ -218,7 +213,7 @@ internal class ChromiumPage(
       }
     }
     else null
-    val view = view(session, context, null)
+    val view = view(session, context)
     browser = view
     val cef = view.cefBrowser
     check(!isolated || cef.requestContext === context)
@@ -231,10 +226,10 @@ internal class ChromiumPage(
   }
 
   /** Supply a request context without installing the default IntelliJ URL and certificate handlers. */
-  private fun view(session: JBCefClient, context: CefRequestContext?, parent: CefBrowser?): JBCefBrowser {
+  private fun view(session: JBCefClient, context: CefRequestContext?): JBCefBrowser {
     val factory = JBCefOSRHandlerFactory.getInstance()
     val panel = factory.createComponent(true)
-    val cef = CefBrowserOsrWithHandler(session.cefClient, "about:blank", context, factory.createCefRenderHandler(panel), panel, parent, null)
+    val cef = CefBrowserOsrWithHandler(session.cefClient, "about:blank", context, factory.createCefRenderHandler(panel), panel, null, null)
     return JBCefBrowser.createBuilder().setClient(session).setOffScreenRendering(true).setCefBrowser(cef).build()
   }
 
@@ -309,26 +304,11 @@ internal class ChromiumPage(
 
   override fun developerTools() {
     if (!usable()) return
-    tools?.let {
-      it.toFront()
-      return
-    }
     val parent = browser?.cefBrowser ?: return
-    val inspector = view(client ?: return, null, parent)
-    val dialog = JDialog(SwingUtilities.getWindowAncestor(component), "Developer Tools")
-    tools = dialog
-    dialog.defaultCloseOperation = JDialog.DISPOSE_ON_CLOSE
-    dialog.contentPane = inspector.component
-    dialog.addWindowListener(object : WindowAdapter() {
-      override fun windowClosed(e: WindowEvent) {
-        tools = null
-        if (!inspector.isDisposed) Disposer.dispose(inspector)
-      }
-    })
-    dialog.setSize(860, 600)
-    dialog.setLocationRelativeTo(component)
-    dialog.isVisible = true
-    if (!CefClient.isNativeBrowserCreationStarted(inspector.cefBrowser)) inspector.createImmediately()
+    // With a parent, the bundled Mac JCEF opens Chromium's own inspector window.
+    // Leave its component and context unset. The inspected page owns its profile.
+    val inspector = CefBrowserOsrWithHandler(parent.client, "", null, parent.renderHandler, null, parent, null)
+    inspector.createImmediately()
   }
 
   override suspend fun perform(command: WebCommand, document: Long, allowed: () -> Boolean): WebReply =
@@ -342,7 +322,7 @@ internal class ChromiumPage(
     generation.incrementAndGet()
     scope.cancel()
     remove(this)
-    tools?.dispose()
+    browser?.cefBrowser?.closeDevTools()
     controls = null
     client?.let { if (!it.isDisposed) Disposer.dispose(it) }
     component.removeAll()
