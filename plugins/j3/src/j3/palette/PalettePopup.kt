@@ -299,7 +299,7 @@ internal object PalettePopup {
           val was = identity?.await()
           val moved = java.util.concurrent.atomic.AtomicBoolean(was == null)
           val placed = if (was == null) j3.ui.right.Placed.REFUSED else j3.ui.right.openPlaced(
-            project, folder, act.path, owner = owner, line = act.line, column = if (act.beside) ({ j3.ui.right.columnBeside(project) }) else null,
+            project, folder, act.path, owner = owner, line = act.line, html = true, column = if (act.beside) ({ j3.ui.right.columnBeside(project) }) else null,
             inside = { held(was).also { moved.set(!it) } },
             // From memory, right before the tab opens: a folder that was detached meanwhile opens nothing.
             stillWanted = { (!wasRoot || isRoot(folder)).also { if (!it) moved.set(true) } },

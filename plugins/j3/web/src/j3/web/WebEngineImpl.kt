@@ -119,11 +119,13 @@ private fun sandboxedRenderer(): Boolean = ProcessHandle.current().descendants()
 }
 
 class WebEngineImpl : WebEngine {
+  override val supportsLocalHtml: Boolean get() = SystemInfoRt.isMac && CpuArch.isArm64() && safeSettings()
+
   private val pages = mutableSetOf<ChromiumPage>()
 
   override fun open(ownerThread: String, privateProfile: Boolean, events: WebEvents): WebPage? {
     check(SwingUtilities.isEventDispatchThread())
-    if (ownerThread.isBlank() || !SystemInfoRt.isMac || !CpuArch.isArm64() || !safeSettings()) {
+    if (ownerThread.isBlank() || !supportsLocalHtml) {
       events.blocked("The browser needs the bundled Apple silicon engine with its sandbox on and remote debugging off.")
       return null
     }

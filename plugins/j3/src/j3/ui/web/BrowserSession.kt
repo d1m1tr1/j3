@@ -27,6 +27,8 @@ private val engines = ExtensionPointName.create<WebEngine>("j3.webEngine")
 internal fun browserEnabled(): Boolean = com.intellij.openapi.util.SystemInfoRt.isMac &&
   com.intellij.openapi.application.ApplicationManager.getApplication() != null && engines.hasAnyExtensions()
 
+internal fun htmlBrowserEnabled(): Boolean = browserEnabled() && engines.extensionList.firstOrNull()?.supportsLocalHtml == true
+
 private fun webAddress(url: String) = url.length <= 8192 && browserUrl(url) != null
 
 /** One version per change of control. A queued action must keep its original version. */
@@ -53,15 +55,15 @@ internal class BrowserAccess(private val owner: String) {
 
 private val tabs = ConcurrentHashMap<String, LiveTab>()
 
-internal fun createBrowserView(project: Project, threadId: String, tabId: String, address: String, agentCreated: Boolean): BrowserView {
+internal fun createBrowserView(project: Project, threadId: String, tabId: String, address: String, agentCreated: Boolean, local: LocalHtml? = null): BrowserView {
   val engine = engines.extensionList.firstOrNull()
-  val tab = LiveTab(project, threadId, tabId, agentCreated, engine)
+  val tab = LiveTab(project, threadId, tabId, agentCreated, engine, local)
   tab.start(address)
   return tab
 }
 
 private class LiveTab(
-  val project: Project, val owner: String, val id: String, val agentCreated: Boolean, val engine: WebEngine?,
+  val project: Project, val owner: String, val id: String, val agentCreated: Boolean, val engine: WebEngine?, private val local: LocalHtml?,
 ) : BrowserView, WebEvents {
   override val state = MutableStateFlow(BrowserState())
   private var page: WebPage? = null
@@ -71,8 +73,14 @@ private class LiveTab(
   @Volatile private var closed = false
   override val component: JComponent get() = page?.component ?: JLabel(state.value.notice ?: "Browser unavailable", JLabel.CENTER)
 
+  override val localHost = local?.host
+  private fun currentFolder() = local == null || (!project.isDisposed &&
+    j3.sessions.ThreadSessions.getInstance().store.get(owner)?.workDir == local.folder)
+
+  override fun localResource(url: String) = if (closed || !currentFolder()) null else local?.read(url)?.takeIf { !closed && currentFolder() }
+
   fun start(address: String) {
-    page = engine?.open(owner, agentCreated, this)
+    page = engine?.open(owner, agentCreated || local != null, this)
     if (page == null) {
       state.update { it.copy(unavailable = true) }
       return
@@ -95,7 +103,9 @@ private class LiveTab(
   }
 
   override fun popup(url: String) {
-    if (!closed && !project.isDisposed && webAddress(url)) openBrowserTab(project, owner, url, agentCreated)
+    if (closed || project.isDisposed || !webAddress(url)) return
+    if (local == null) openBrowserTab(project, owner, url, agentCreated)
+    else if (url.startsWith("https://${local.host}/")) navigate(url)
   }
 
   override fun blocked(reason: String) {
@@ -135,7 +145,7 @@ private class LiveTab(
   }
 
   fun available(thread: String): Boolean = access.allows(thread, access.version) &&
-    tabs[id] === this && !project.isDisposed
+    tabs[id] === this && !project.isDisposed && currentFolder()
 
   suspend fun firstVisit(thread: String, url: String, valid: () -> Boolean): WebReply {
     val stamp = access.version
@@ -150,6 +160,7 @@ private class LiveTab(
 
   suspend fun act(thread: String, command: WebCommand, valid: () -> Boolean): WebReply {
     val stamp = access.version
+    if (local != null && command is WebCommand.Navigate && !command.url.startsWith("https://${local.host}/")) return refused()
     val revision = document
     fun allowed() = access.allows(thread, stamp) && available(thread) && valid()
     return serial.withLock {

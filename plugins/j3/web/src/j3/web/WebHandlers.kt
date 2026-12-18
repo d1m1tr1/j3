@@ -20,6 +20,7 @@ import org.cef.handler.CefLifeSpanHandlerAdapter
 import org.cef.handler.CefLoadHandler
 import org.cef.handler.CefLoadHandlerAdapter
 import org.cef.handler.CefRequestHandlerAdapter
+import org.cef.handler.CefResourceHandler
 import org.cef.handler.CefResourceRequestHandler
 import org.cef.handler.CefResourceRequestHandlerAdapter
 import org.cef.misc.BoolRef
@@ -52,7 +53,7 @@ internal fun installHandlers(page: ChromiumPage, client: JBCefClient, cef: CefBr
     val document = page.document
     val site = address?.let(::webUri)
     val current = webUri(page.address)
-    if (permission == null || frame?.isMain != true || site?.scheme != "https" || current == null ||
+    if (page.events.localHost != null || permission == null || frame?.isMain != true || site?.scheme != "https" || current == null ||
         site.rawAuthority != current.rawAuthority || current.scheme != "https" || !page.usable()) {
       callback.Cancel()
     }
@@ -74,8 +75,14 @@ internal fun installHandlers(page: ChromiumPage, client: JBCefClient, cef: CefBr
   }, cef)
 }
 
+private fun ChromiumPage.accepts(url: String): Boolean {
+  val uri = webUri(url) ?: return false
+  val host = events.localHost ?: return true
+  return uri.scheme == "https" && uri.rawAuthority == host
+}
+
 private fun ChromiumPage.popup(url: String?): Boolean {
-  if (url == null || webUri(url) == null) blocked("Only HTTP and HTTPS links can open a new tab.")
+  if (url == null || !accepts(url)) blocked("Only HTTP and HTTPS links can open a new tab.")
   else onEdt { if (usable()) events.popup(url) }
   return true
 }
@@ -85,10 +92,12 @@ private class Popups(private val page: ChromiumPage) : CefLifeSpanHandlerAdapter
 }
 
 private class Navigation(private val page: ChromiumPage) : CefRequestHandlerAdapter() {
+  private val resources = Resources(page)
+
   override fun onBeforeBrowse(browser: CefBrowser, frame: CefFrame, request: CefRequest, gesture: Boolean, redirect: Boolean): Boolean {
     val url = request.url ?: return true
     if (url == "about:blank" && !page.ready && page.address.isEmpty()) return false
-    if (!page.usable() || webUri(url) == null) {
+    if (!page.usable() || !page.accepts(url)) {
       if (frame.isMain) page.blocked("This address cannot open in the browser.")
       return true
     }
@@ -101,7 +110,10 @@ private class Navigation(private val page: ChromiumPage) : CefRequestHandlerAdap
   override fun getResourceRequestHandler(
     browser: CefBrowser?, frame: CefFrame?, request: CefRequest, navigation: Boolean, download: Boolean,
     initiator: String?, disableDefaultHandling: BoolRef,
-  ): CefResourceRequestHandler = Resources
+  ): CefResourceRequestHandler {
+    if (page.events.localHost != null || localPreviewHost(request.url)) disableDefaultHandling.set(true)
+    return resources
+  }
 
   override fun onCertificateError(
     browser: CefBrowser, error: CefLoadHandler.ErrorCode, url: String?, info: CefSSLInfo?, callback: CefCallback,
@@ -112,9 +124,13 @@ private class Navigation(private val page: ChromiumPage) : CefRequestHandlerAdap
   }
 }
 
-private object Resources : CefResourceRequestHandlerAdapter() {
+private class Resources(private val page: ChromiumPage) : CefResourceRequestHandlerAdapter() {
+  override fun getResourceHandler(browser: CefBrowser?, frame: CefFrame?, request: CefRequest): CefResourceHandler? =
+    if (localPreviewHost(request.url)) LocalPreviewResource(page) else null
+
   override fun onBeforeResourceLoad(browser: CefBrowser?, frame: CefFrame?, request: CefRequest): Boolean {
     val url = request.url ?: return true
+    if (page.events.localHost != null) return !page.accepts(url)
     return url != "about:blank" && url.substringBefore(':').lowercase() !in setOf("http", "https", "ws", "wss", "blob", "data")
   }
 
@@ -159,6 +175,7 @@ private class Display(private val page: ChromiumPage) : CefDisplayHandlerAdapter
 
 private class Downloads(private val page: ChromiumPage) : CefDownloadHandlerAdapter() {
   override fun onBeforeDownload(browser: CefBrowser, item: CefDownloadItem, suggestedName: String?, callback: CefBeforeDownloadCallback): Boolean {
+    if (page.events.localHost != null) return true
     val url = item.url ?: return true
     val name = suggestedName.orEmpty().take(140).filter { it.isLetterOrDigit() || it in " .-_" }.trim(' ', '.').ifEmpty { "download" }
     val document = page.document

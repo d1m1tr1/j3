@@ -287,6 +287,13 @@ class ChatBlocksTest {
     key, "Write $path", "edit", j3.agents.ToolStatus.DONE, diff = j3.agents.FileDiff(path, null, "# $title\n"), paths = listOf(path))
 
   @Test
+  fun `a completed turn lists HTML in its document card by file name`() {
+    val items = listOf(TranscriptItem.UserMessage("t1-u", "design it"), wrote("t1-a", "docs/demo.HTM", "Ignore this"))
+    val documents = chatBlocks(items, turnRunning = false).filterIsInstance<ChatBlock.Documents>().single()
+    assertEquals(listOf(j3.threads.TurnDocument("docs/demo.HTM", "demo.HTM", 1)), documents.card.rows)
+  }
+
+  @Test
   fun `the documents a turn wrote stand in a card at its end, once the turn is over`() {
     val items = listOf(
       TranscriptItem.UserMessage("t1-u", "design it"), wrote("t1-a", "/w/docs/spec.md", "Spec"), TranscriptItem.AgentMessage("t1-m", "Done."),

@@ -80,8 +80,9 @@ internal suspend fun openInEditor(
   line: Int? = null,
   /** Where the tab opens when not where the platform puts it: asked on the UI thread right before the opening. */
   column: (() -> TabColumn)? = null,
+  html: Boolean = false,
   stillWanted: () -> Boolean = { true },
-): Boolean = openPlaced(project, folder, path, preview, editable, owner, line, stillWanted = stillWanted, column = column) != Placed.REFUSED
+): Boolean = openPlaced(project, folder, path, preview, editable, owner, line, stillWanted = stillWanted, column = column, html = html) != Placed.REFUSED
 
 /** The column of tabs a tab opens in: one that is there ([window]), or a new one split off to the right of the tab in front. */
 internal class TabColumn(val window: com.intellij.openapi.fileEditor.impl.EditorWindow?)
@@ -108,6 +109,7 @@ internal suspend fun openPlaced(
   inside: () -> Boolean = { true },
   stillWanted: () -> Boolean = { true },
   column: (() -> TabColumn)? = null,
+  html: Boolean = false,
   place: (suspend (String) -> Int?)? = null,
 ): Placed {
   // What the user does from here on in a tab of the file: a caret they moved and a text they typed in are theirs, and
@@ -145,11 +147,14 @@ internal suspend fun openPlaced(
         }
       }, watch)
     }
-    val file = withContext(Dispatchers.IO) {
+    val wantsPage = j3.ui.web.renderHtml(path, html, owner?.threadId, editable, line, place != null) &&
+      owner?.folder == folder && j3.ui.web.htmlBrowserEnabled()
+    val (file, page) = withContext(Dispatchers.IO) {
       val inside = insideFolder(Path.of(folder), path)
       val found = inside?.let { LocalFileSystem.getInstance().refreshAndFindFileByNioFile(it.file) }?.takeIf { !it.isDirectory }
       // Looked at again after the file was found: a link put on the way in the meantime is refused.
       found?.takeIf { insideFolder(Path.of(folder), path)?.file == inside.file && !it.`is`(com.intellij.openapi.vfs.VFileProperty.SYMLINK) && inside() }
+        ?.let { it to if (wantsPage) j3.ui.web.LocalHtml.from(inside.file, folder) else null }
     } ?: return Placed.REFUSED
     // The panel may have gone on to another thread while the disk was read: its file is not opened then.
     if (project.isDisposed || !stillWanted()) return Placed.NOT_WANTED
@@ -158,16 +163,24 @@ internal suspend fun openPlaced(
     val manager = FileEditorManagerEx.getInstanceEx(project)
     val beside = column?.invoke()
     val options = FileEditorOpenOptions(requestFocus = !preview, usePreviewTab = preview)
+    val threadId = owner?.threadId
+    val target = if (page != null && threadId != null && j3.ui.web.htmlBrowserEnabled() &&
+        j3.sessions.ThreadSessions.getInstance().store.get(threadId)?.workDir == folder) {
+      manager.openFiles.filterIsInstance<j3.ui.web.BrowserTabFile>().firstOrNull {
+        it.threadId == threadId && it.local?.file == page.file && it.currentAddress == it.local.url
+      } ?: j3.ui.web.BrowserTabFile(threadId, false, page.url, local = page)
+    }
+    else file
     val opened = when {
-      beside == null -> manager.openFile(file, null, options)
-      beside.window != null -> manager.openFile(file, beside.window, options)
-      else -> manager.openFile(file, null, options.copy(openMode = com.intellij.openapi.fileEditor.impl.FileEditorManagerImpl.OpenMode.RIGHT_SPLIT))
+      beside == null -> manager.openFile(target, null, options)
+      beside.window != null -> manager.openFile(target, beside.window, options)
+      else -> manager.openFile(target, null, options.copy(openMode = com.intellij.openapi.fileEditor.impl.FileEditorManagerImpl.OpenMode.RIGHT_SPLIT))
     }
     val textEditor = opened.allEditors.filterIsInstance<com.intellij.openapi.fileEditor.TextEditor>().firstOrNull()
     if (editable && textEditor is j3.ui.files.DiagramTextEditor) textEditor.revealSource()
     val editor = textEditor?.editor
     // A file that was in the tab of a click and is now opened to stay keeps its tab.
-    if (!preview) (manager.getComposite(file) as? com.intellij.openapi.fileEditor.impl.EditorComposite)?.let { if (it.isPreview) it.isPreview = false }
+    if (!preview) (manager.getComposite(target) as? com.intellij.openapi.fileEditor.impl.EditorComposite)?.let { if (it.isPreview) it.isPreview = false }
     if (editor == null) return Placed.OPENED
     watch(editor)
     val document = editor.document
@@ -2209,7 +2222,7 @@ internal class FilesTab(
         say(refusal)
         return@launch
       }
-      val opened = openInEditor(project, now.folder, path, preview, owner = owner(now), column = if (beside) ({ columnBeside(project) }) else null) { now in roots }
+      val opened = openInEditor(project, now.folder, path, preview, owner = owner(now), html = true, column = if (beside) ({ columnBeside(project) }) else null) { now in roots }
       if (now in roots) say(if (opened) "" else cannotOpen(path, now))
     }
   }

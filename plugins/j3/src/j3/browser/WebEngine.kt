@@ -5,12 +5,18 @@ import javax.swing.JComponent
 
 /** The platform may load this interface without installing the optional Chromium plugin. */
 interface WebEngine {
+  val supportsLocalHtml: Boolean get() = false
   /** Call on the event thread. A null page means the reason was reported to [events]. */
   fun open(ownerThread: String, privateProfile: Boolean, events: WebEvents): WebPage?
   fun closeThread(ownerThread: String)
 }
 
+class WebResource(val bytes: ByteArray, val mime: String)
+
 interface WebEvents {
+  val localHost: String? get() = null
+  /** Only the local page of this tab can answer. Call on a worker thread. */
+  fun localResource(url: String): WebResource? = null
   fun state(address: String, title: String, loading: Boolean, back: Boolean, forward: Boolean, document: Long)
   fun popup(url: String)
   fun blocked(reason: String)

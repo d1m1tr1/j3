@@ -37,6 +37,33 @@ class DocumentsTest {
   }
 
   @Test
+  fun `HTML writes use the file name even with heading text and count only inside the thread folder`() {
+    val items = listOf(
+      TranscriptItem.UserMessage("t1-u", "design it"),
+      edit("t1-a", "docs/demo.dc.HtMl", "<!--\n# Ignore this\n-->"),
+      edit("t1-b", "docs/demo.dc.HtMl"),
+      edit("t1-c", "/w/index.HTM"),
+      edit("t1-d", "../other/index.html"),
+      edit("t1-e", "failed.html", status = ToolStatus.FAILED),
+    )
+    assertEquals(listOf(
+      TurnDocument("docs/demo.dc.HtMl", "demo.dc.HtMl", 1),
+      TurnDocument("/w/index.HTM", "index.HTM", 1),
+    ), documentsOf(items, "/w"))
+  }
+
+  @Test
+  fun `only HTML extensions on bounded paths count and Markdown stays separate`() {
+    for (path in listOf("a.htm", "a.html", "page.HTML", "x".repeat(4091) + ".html")) {
+      assertTrue(isHtmlPath(path))
+      assertEquals(false, isMarkdownPath(path))
+    }
+    for (path in listOf("a.xhtml", "a.html.bak", "a.md", "a.markdown", "x".repeat(4092) + ".html")) {
+      assertEquals(false, isHtmlPath(path))
+    }
+  }
+
+  @Test
   fun `a file outside the thread's folder is no document of the thread`() {
     val items = listOf(
       TranscriptItem.UserMessage("t1-u", "go"),

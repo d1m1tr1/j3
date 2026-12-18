@@ -45,6 +45,8 @@ private class LocalPages(private val run: String) : AutoCloseable {
   private val host = "127.0.0.1:" + server.address.port
   private val prefix = "/" + UUID.randomUUID().toString() + "/"
   val base = "http://$host$prefix"
+  @Volatile var escaped = false
+    private set
 
   fun start() {
     server.createContext("/") { request -> request.use { respond(it) } }
@@ -63,6 +65,7 @@ private class LocalPages(private val run: String) : AutoCloseable {
     val marker = request.requestHeaders["Cookie"].orEmpty().flatMap { it.split(';') }.map { it.trim() }
       .firstOrNull { it.startsWith("$cookie=") }?.substringAfter('=')
     val step = path.removePrefix(prefix)
+    if (step == "blocked") escaped = true
     val title = when (step) {
       "start" -> if (marker == null) "Controls" else "Unexpected"
       "agent" -> if (marker == null) "Private" else "Unexpected"
@@ -150,12 +153,47 @@ private class SmokeRun(private val project: Project, private val fixture: LocalP
     return line.substringAfter('[').substringBefore(']')
   }
 
+  private suspend fun localHtml() {
+    step = "local-html"
+    val root = Files.createTempDirectory(J3Paths.home(), "html-")
+    val file = root.resolve("Local #1.html")
+    val css = root.resolve("style.css")
+    val script = root.resolve("check.js")
+    val store = j3.sessions.ThreadSessions.getInstance().store
+    val thread = store.create(root.toString(), "replay", null, "Local HTML")
+    try {
+      Files.writeString(css, "body { color: rgb(1, 2, 3) }")
+      Files.writeString(script, "document.title = getComputedStyle(document.body).color === 'rgb(1, 2, 3)' ? 'Сторінка' : 'Unexpected'")
+      Files.writeString(file, """<!doctype html><link rel="stylesheet" href="style.css"><button>Activate</button><script src="check.js"></script>
+        <script>window.open('${fixture.base}blocked'); location.href='${fixture.base}blocked';</script>""")
+      val tab = withContext(Dispatchers.EDT) {
+        val owner = j3.ui.files.Owner(thread.id, thread.projectPath, thread.workDir)
+        check(j3.ui.right.openInEditor(project, thread.workDir, file.fileName.toString(), owner = owner, html = true))
+        FileEditorManager.getInstance(project).openFiles.filterIsInstance<BrowserTabFile>()
+          .single { it.threadId == thread.id }.also { tabs.add(it) }
+      }
+      step = "local-assets"
+      waitTitle(tab, "Сторінка")
+      delay(350)
+      check(!fixture.escaped)
+      check(browserCall(thread.id, "navigate", tab.tabId, WebCommand.Navigate(fixture.base + "blocked")) { true }.error)
+      read(tab)
+      check(browserCall(second, "read", tab.tabId, WebCommand.Read) { true }.error)
+    }
+    finally {
+      store.delete(thread.id)
+      check(browserCall(thread.id, "read", tabs.firstOrNull { it.threadId == thread.id }?.tabId, WebCommand.Read) { true }.error)
+      for (path in listOf(file, css, script, root)) Files.deleteIfExists(path)
+    }
+  }
+
   suspend fun run(restart: Boolean) {
     if (restart) {
       read(open("restart", "Restored"))
       open("other", "Separate", true)
       return
     }
+    localHtml()
     val user = open("start", "Controls")
     val text = read(user)
     delay(250)
@@ -245,7 +283,7 @@ internal suspend fun browserSmoke(project: Project, prior: String? = null): Stri
         smoke.close()
       }
     }
-    if (prior == null) "controls=true ownership=true isolation=true stale=true run=$run"
+    if (prior == null) "controls=true ownership=true isolation=true stale=true html=true run=$run"
     else "restored=true private=true"
   }
   catch (e: Exception) {

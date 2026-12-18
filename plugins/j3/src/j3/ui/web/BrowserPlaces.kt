@@ -50,6 +50,7 @@ internal fun browserTitle(title: String, address: String): String {
 /** Keep no titles, fragment, query or credentials. Long opaque paths and sign-in links keep only the origin. */
 internal fun savedAddress(address: String): String? {
   val url = URI(browserUrl(address) ?: return null)
+  if (localHtmlHost(url.host)) return null
   val site = url.scheme.lowercase() + "://" + url.rawAuthority.lowercase()
   val path = url.rawPath.orEmpty()
   val safe = path.length <= 512 && path.split('/').all { part ->

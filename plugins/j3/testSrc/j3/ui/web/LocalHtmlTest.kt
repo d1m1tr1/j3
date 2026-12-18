@@ -1,0 +1,72 @@
+package j3.ui.web
+
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Files
+import java.nio.file.Path
+
+class LocalHtmlTest {
+  @TempDir lateinit var dir: Path
+
+  @Test
+  fun onlyOrdinaryThreadOpensUseTheBrowser() {
+    for (name in listOf("demo.html", "path/to/Index.HTM", "design.dc.HTML")) {
+      assertTrue(renderHtml(name, true, "thread", false, null, false))
+      assertFalse(renderHtml(name, false, "thread", false, null, false))
+      assertFalse(renderHtml(name, true, null, false, null, false))
+      assertFalse(renderHtml(name, true, "thread", true, null, false))
+      assertFalse(renderHtml(name, true, "thread", false, 1, false))
+      assertFalse(renderHtml(name, true, "thread", false, null, true))
+    }
+    assertFalse(renderHtml("demo.html.txt", true, "thread", false, null, false))
+  }
+
+  @Test
+  fun reloadReadsTheSavedFileAndEachTabOwnsItsResources() {
+    val file = Files.writeString(dir.resolve("a #?% + ü.HTML"), "one")
+    val page = checkNotNull(LocalHtml.from(file))
+    val other = checkNotNull(LocalHtml.from(file))
+    assertNull(other.read(page.url))
+    assertEquals(page.url, browserUrl(page.url))
+    assertNull(savedAddress(page.url))
+    assertEquals("one", page.read(page.url)!!.bytes.decodeToString())
+    Files.writeString(file, "two")
+    assertEquals("two", page.read(page.url + "?v=2#title")!!.bytes.decodeToString())
+    val folder = Files.createDirectory(dir.resolve("my assets"))
+    Files.writeString(folder.resolve("style.css"), "body {}")
+    val css = page.read(page.url.substringBeforeLast('/') + "/my%20assets/style.css?v=3")!!
+    assertEquals("text/css", css.mime)
+    assertEquals("body {}", css.bytes.decodeToString())
+  }
+
+  @Test
+  fun refuseOtherOriginsEscapesLinksAndNonWebFiles() {
+    val folder = Files.createDirectory(dir.resolve("site"))
+    val file = Files.writeString(folder.resolve("demo.html"), "page")
+    val page = checkNotNull(LocalHtml.from(file))
+    assertNull(LocalHtml.from(file, Files.createDirectory(dir.resolve("other")).toString()))
+    val outside = Files.writeString(dir.resolve("secret.js"), "secret")
+    Files.writeString(folder.resolve("notes.txt"), "private")
+    Files.writeString(folder.resolve(".hidden.js"), "private")
+    val root = page.url.substringBeforeLast('/')
+    for (name in listOf("../secret.js", "%2e%2e/secret.js", "..%2fsecret.js", "%5Csecret.js", "notes.txt", ".hidden.js", "%00.js")) {
+      assertNull(page.read("$root/$name"), name)
+    }
+    assertNull(page.read(page.url.replace("https:", "http:")))
+    assertNull(page.read(page.url.replace("https://", "https://other@")))
+    assertNull(page.read(page.url.replace(".invalid/", ".invalid:8080/")))
+    assertNull(page.read(file.toUri().toString()))
+    Files.delete(file)
+    assertNull(page.read(page.url))
+    if (java.io.File.separatorChar == '/') {
+      Files.createSymbolicLink(file, outside)
+      Files.createSymbolicLink(folder.resolve("link"), dir)
+      assertNull(page.read(page.url))
+      assertNull(page.read("$root/link/secret.js"))
+    }
+  }
+}

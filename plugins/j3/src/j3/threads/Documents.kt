@@ -6,9 +6,9 @@ import java.nio.file.LinkOption
 import java.nio.file.Path
 
 /**
- * A Markdown file that a turn wrote. [path] is the path as the agent gave it: text of the agent's, shown clipped
- * and resolved inside the thread's folder before anything is opened ([lookAt]). [title] is the first heading of
- * what was written, else the name of the file. [turn] is the number of the turn.
+ * A Markdown or HTML file that a turn wrote. [path] is shown clipped and resolved inside the thread's folder
+ * before anything is opened ([lookAt]). [title] is the first Markdown heading or the file name.
+ * [turn] is the number of the turn.
  */
 data class TurnDocument(val path: String, val title: String, val turn: Int)
 
@@ -26,13 +26,17 @@ const val DOCUMENTS_LISTED = 50
 /** Whether [path] names a Markdown file. */
 fun isMarkdownPath(path: String): Boolean = path.length <= PATH_MAX && (path.endsWith(".md", ignoreCase = true) || path.endsWith(".markdown", ignoreCase = true))
 
+/** Whether [path] names an HTML file. */
+fun isHtmlPath(path: String): Boolean =
+  path.length <= PATH_MAX && (path.endsWith(".html", ignoreCase = true) || path.endsWith(".htm", ignoreCase = true))
+
 /**
- * What a document is called: the first heading among the first [TITLE_SCANNED] characters of [text], as one plain
- * line of at most [TITLE_SHOWN] characters; the name of the file at [path] when there is none, and for no text.
+ * The first Markdown heading among the first [TITLE_SCANNED] characters of [text], as one plain line of at most
+ * [TITLE_SHOWN] characters. HTML files and files without a known heading use the file name.
  */
 fun documentTitle(text: String?, path: String): String {
   val name = j3.ui.chat.plain(path.substringAfterLast('/'), TITLE_SHOWN - 1, oneLine = true).ifBlank { "document" }
-  if (text == null) return name
+  if (text == null || isHtmlPath(path)) return name
   var fenced = false
   for (line in text.take(TITLE_SCANNED).lineSequence()) {
     val trimmed = line.trimStart()
@@ -101,7 +105,7 @@ private fun realName(path: java.nio.file.Path): java.nio.file.Path {
 }
 
 /**
- * The Markdown files that the turns of [items] wrote, in the order they were first written, each once in a turn.
+ * The Markdown and HTML files that the turns of [items] wrote, in the order they were first written, each once in a turn.
  * [items] is the transcript as it is shown. Only an edit that ended well wrote anything: not one that runs, failed,
  * was refused or was cut off. The last write of a file in a turn gives its title. A file outside [workDir] is no
  * document of the thread: j3 opens no file there. That holds for the notes of the thread too, which have their own row.
@@ -123,7 +127,7 @@ fun documentsOf(items: List<TranscriptItem>, workDir: String? = null): List<Turn
     item.diff?.path?.let { paths += it }
     paths += item.paths
     for (path in paths) {
-      if (!isMarkdownPath(path) || !insideFolder(path, workDir)) continue
+      if ((!isMarkdownPath(path) && !isHtmlPath(path)) || !insideFolder(path, workDir)) continue
       val document = TurnDocument(path, documentTitle(item.diff?.takeIf { it.path == path }?.after, path), turn)
       val at = inTurn[path]
       if (at == null) {

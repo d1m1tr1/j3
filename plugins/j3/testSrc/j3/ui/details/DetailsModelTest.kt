@@ -39,6 +39,17 @@ class DetailsModelTest {
   private fun wrote(key: String, path: String) = TranscriptItem.ToolCall(key, "Write $path", "edit", ToolStatus.DONE, diff = FileDiff(path, null, "# Title of $path\n"), paths = listOf(path))
 
   @Test
+  fun `Details lists an HTML document in the thread folder`() = inFolder { root ->
+    val project = Files.createDirectories(root.resolve("project"))
+    Files.writeString(project.resolve("page.HTML"), "<title>Page</title>")
+    val shown = thread("a", project)
+    val items = listOf(TranscriptItem.UserMessage("t1-u", "go"), wrote("t1-a", "page.HTML"))
+    val facts = model(listOf(shown), mapOf("a" to items)).facts(DetailsAsk(threadPanelState(shown, null, null), emptyList(), null, null))
+    assertEquals("page.HTML", facts.documents.single().path)
+    assertEquals(DocState.THERE, facts.documents.single().state)
+  }
+
+  @Test
   fun `the documents of a thread say whether each can still be opened`() = inFolder { root ->
     val project = Files.createDirectories(root.resolve("project"))
     Files.createDirectories(project.resolve("docs"))

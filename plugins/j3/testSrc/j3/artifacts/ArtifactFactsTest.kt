@@ -55,6 +55,13 @@ class ArtifactFactsTest {
   }
 
   @Test
+  fun `the HTML artifact has its file name and turn`() {
+    val written = listOf(user(1), edit("t1-a", "docs/demo.html", "<title>Demo</title>"))
+    val facts = artifactFacts("t1", "Demo", written, scripts, null, null, { false }, nowMs = 0)
+    assertEquals(listOf(FileFacts("docs/demo.html", "demo.html", 1)), facts.documents)
+  }
+
+  @Test
   fun `what a conversation holds becomes the facts of its thread`() {
     assertEquals(
       ArtifactFacts(

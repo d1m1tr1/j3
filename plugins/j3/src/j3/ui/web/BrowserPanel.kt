@@ -290,6 +290,7 @@ internal class BrowserPanel(
       }
     })
     address.bind(KeyEvent.VK_ENTER) {
+      if (!address.isEditable) return@bind
       val url = browserAddress(address.text)
       if (url == null) message("Enter a web address or search words.")
       else navigate(url)
@@ -343,9 +344,16 @@ internal class BrowserPanel(
     view.component.requestFocusInWindow()
   }
 
+  private fun displayAddress(url: String): String {
+    val uri = browserUrl(url)?.let { java.net.URI(it) } ?: return url
+    return if (localHtmlHost(uri.host)) "local:" + uri.path else url
+  }
+
   private fun restoreAddress() {
-    if (address.text != state.address) {
-      address.text = state.address
+    val shown = displayAddress(state.address)
+    address.isEditable = shown == state.address
+    if (address.text != shown) {
+      address.text = shown
       address.caretPosition = 0
     }
     typing = false
@@ -370,12 +378,12 @@ internal class BrowserPanel(
     if (!typing) restoreAddress()
     back.isEnabled = next.back
     forward.isEnabled = next.forward
-    external.isEnabled = browserUrl(next.address) != null
+    external.isEnabled = browserUrl(next.address)?.let { !localHtmlHost(java.net.URI(it).host) } == true
     reload.icon = if (next.loading) AllIcons.General.Close else AllIcons.General.Refresh
     reload.toolTipText = if (next.loading) "Stop loading" else "Reload"
     reload.getAccessibleContext().accessibleName = reload.toolTipText
     reload.isEnabled = next.address.isNotBlank() || next.loading
-    addressBox.lock.isVisible = next.address.startsWith("https://", true)
+    addressBox.lock.isVisible = external.isEnabled && next.address.startsWith("https://", true)
     val (color, status) = when {
       next.unavailable -> KitColor.Danger to "Unavailable"
       next.loading -> KitColor.Warning to "Loading"
@@ -389,7 +397,7 @@ internal class BrowserPanel(
     noticeText.text = next.notice.orEmpty()
     control.isVisible = next.control != BrowserControl.NONE
     val agent = next.control == BrowserControl.AGENT
-    val site = browserSite(next.address)?.let { " · $it" }.orEmpty()
+    val site = browserSite(next.address)?.takeIf { external.isEnabled }?.let { " · $it" }.orEmpty()
     controlText.text = (if (agent) "$agentName controls this tab" else "You control this tab") + site
     controlButton.text = if (agent) "Take over" else "Resume"
     controlButton.getAccessibleContext().accessibleName = controlButton.text
@@ -451,7 +459,7 @@ internal class BrowserPanel(
         if (!button.isVisible) menu.add(item(button.toolTipText) { button.doClick(0) }.apply { isEnabled = button.isEnabled })
       }
       menu.add(item("Copy Address") {
-        browserUrl(view.state.value.address)?.let { CopyPasteManager.getInstance().setContents(java.awt.datatransfer.StringSelection(it)) }
+        browserUrl(view.state.value.address)?.let { CopyPasteManager.getInstance().setContents(java.awt.datatransfer.StringSelection(displayAddress(it))) }
       }.apply { isEnabled = browserUrl(this@BrowserPanel.state.address) != null })
       menu.add(item("Find on Page…") { showFind() })
       menu.add(item("Zoom In") { view.zoom(1) })

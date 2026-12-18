@@ -43,14 +43,15 @@ internal class BrowserTabFile(
   val agentCreated: Boolean,
   address: String,
   val tabId: String = UUID.randomUUID().toString(),
+  val local: LocalHtml? = null,
 ) : LightVirtualFile("browser-$tabId", BrowserFileType, "") {
-  @Volatile var caption = browserTitle("", address)
+  @Volatile var caption = browserTitle(local?.file?.fileName?.toString().orEmpty(), address)
   var currentAddress = address
 
   init {
     isWritable = false
     putUserData(FileEditorManagerKeys.FORBID_TAB_SPLIT, true)
-    putUserData(FileEditorManagerKeys.FORBID_PREVIEW_TAB, true)
+    if (local == null) putUserData(FileEditorManagerKeys.FORBID_PREVIEW_TAB, true)
   }
 }
 
@@ -69,13 +70,13 @@ internal class BrowserEditorProvider : FileEditorProvider, DumbAware {
 
 private class BrowserEditor(project: Project, private val tab: BrowserTabFile) : FileEditorBase() {
   private val scope = CoroutineScope(Dispatchers.EDT)
-  private val view = createBrowserView(project, tab.threadId, tab.tabId, tab.currentAddress, tab.agentCreated)
+  private val view = createBrowserView(project, tab.threadId, tab.tabId, tab.currentAddress, tab.agentCreated, tab.local)
   private val agentId = j3.sessions.ThreadSessions.getInstance().store.get(tab.threadId)?.agentId
   private val agent = agentId?.let(j3.agents.AgentDefinitions::byId)
-  private val panel = BrowserPanel(view, tab.agentCreated, scope, project, agent?.name ?: "Agent")
+  private val panel = BrowserPanel(view, tab.agentCreated || tab.local != null, scope, project, agent?.name ?: "Agent")
 
   init {
-    if (!tab.agentCreated) scope.launch {
+    if (!tab.agentCreated && tab.local == null) scope.launch {
       val sessions = j3.sessions.ThreadSessions.getInstance()
       val scans = PreviewServers.get().found
       val retry = PreviewRetry(tab.threadId, tab.agentCreated)
@@ -94,7 +95,8 @@ private class BrowserEditor(project: Project, private val tab: BrowserTabFile) :
       view.state.collect { state ->
         if (project.isDisposed || isDisposed) return@collect
         browserUrl(state.address)?.let { tab.currentAddress = it }
-        val title = browserTitle(state.title, tab.currentAddress)
+        val fallback = tab.local?.file?.fileName?.toString().orEmpty().takeIf { tab.currentAddress == tab.local?.url }
+        val title = browserTitle(state.title.ifBlank { fallback.orEmpty() }, tab.currentAddress)
         if (tab.caption != title) {
           tab.caption = title
           FileEditorManager.getInstance(project).updateFilePresentation(tab)
