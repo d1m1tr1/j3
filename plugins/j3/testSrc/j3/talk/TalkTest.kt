@@ -202,8 +202,8 @@ class TalkTest {
     assertEquals(ToolReply.Stop("t-41"), toolAnswer(TOOL_STOP, params { put("id", "t-41") }, a, all))
     assertEquals(ToolReply.Error("stop_thread needs \"id\"."), toolAnswer(TOOL_STOP, JsonObject(emptyMap()), a, all))
     assertEquals(ToolReply.Error("stop_thread needs \"id\"."), toolAnswer(TOOL_STOP, params { put("id", 41) }, a, all))
-    assertEquals(ToolReply.Error("j3 has no tool of that name. Its tools: start_thread, stop_thread."),
-                 toolAnswer("merge_pull_request", JsonObject(emptyMap()), a, all, tools = listOf(TOOL_START, TOOL_STOP)))
+    assertEquals(ToolReply.Error("j3 has no tool of that name. Its tools: start_thread, stop_thread, list_started_threads."),
+                 toolAnswer("merge_pull_request", JsonObject(emptyMap()), a, all, tools = listOf(TOOL_START, TOOL_STOP, TOOL_LIST_STARTED)))
   }
 
   @Test

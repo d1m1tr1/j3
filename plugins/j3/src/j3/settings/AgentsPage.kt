@@ -343,6 +343,7 @@ internal class TalkSettings(
   private val projects: () -> List<String>,
   private val store: () -> j3.talk.TalkStore = { j3.talk.TalkStore() },
   private val io: kotlinx.coroutines.CoroutineDispatcher = kotlinx.coroutines.Dispatchers.IO,
+  private val changed: (String) -> Unit = {},
   private val write: (j3.talk.TalkStore, TalkRow, TalkSetting, j3.talk.Level) -> Boolean = ::storeTalkPick,
 ) {
   private val _rows = kotlinx.coroutines.flow.MutableStateFlow(emptyList<TalkRow>())
@@ -361,6 +362,7 @@ internal class TalkSettings(
       reread()
       for (press in presses) {
         val kept = write(store(), press.row, press.setting, press.level)
+        if (kept) changed(press.row.project)
         // Only a stored press of the same project and setting takes its mark away.
         if (kept) failed -= press.row.project to press.setting else failed += press.row.project to press.setting
         reread()
@@ -410,8 +412,7 @@ internal fun talkProjects(threads: List<j3.threads.J3Thread>, max: Int = 6): Lis
  * `Threads may message each other` as the board `Talk` (5) draws it: per project, the project's name and that j3
  * keeps it on this Mac, when a level takes effect ([j3.talk.TALK_WHEN]), `Off | Ask each time | Allowed` as segments,
  * and the line of limits under the rows. Under it `Threads may start threads` (#25, frame 4) with its own line and the
- * same segments. Stored at the press: a level starts nothing, and only a session that starts afterwards gets the
- * tools; Off refuses every call at once.
+ * same segments. Each press saves the setting. Off refuses every call at once.
  */
 @Composable
 private fun TalkRows(rows: List<TalkRow>, pick: (TalkRow, TalkSetting, j3.talk.Level) -> Unit) {
@@ -802,7 +803,11 @@ internal class J3AgentsConfigurable(
       // Read off the UI thread when the page opens, and again after each press, stored in the order of the presses: what the file holds is what is shown.
       val talkScope = androidx.compose.runtime.rememberCoroutineScope()
       val talk = androidx.compose.runtime.remember {
-        TalkSettings(talkScope, { talkProjects(j3.projects.shownThreads(j3.sessions.ThreadSessions.getInstance().store.list())) })
+        TalkSettings(
+          talkScope,
+          projects = { talkProjects(j3.projects.shownThreads(j3.sessions.ThreadSessions.getInstance().store.list())) },
+          changed = { j3.sessions.ThreadSessions.getInstance().talk.toolsChanged(it) },
+        )
       }
       val talkRows by talk.rows.collectAsState()
       // The agents' PATH is read off the UI thread when the page opens: the login shell's answer may wait.

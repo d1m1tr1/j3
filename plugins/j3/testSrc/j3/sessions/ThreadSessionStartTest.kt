@@ -103,7 +103,8 @@ class ThreadSessionStartTest {
     val talk = TalkService(store, home, agentName = { "Replay" }, deliverer = sessionDeliverer { registry.get(it) },
                            levels = { level }, startLevels = { starts.get() }, starting = true,
                            starter = ThreadStarter(store, session = { registry.get(it) }, offered = { listOf("replay" to "Replay") }, defaults = { null }),
-                           stopper = { id -> registry.get(id)?.stopRunningTurn() ?: false })
+                           stopper = { id -> registry.get(id)?.stopRunningTurn() ?: false },
+                           browserTurn = { registry.existing(it)?.browserTurn }, canStop = { registry.existing(it)?.canStopRunningTurn == true })
     // The session's link is j3's own; it only keeps a copy of the tools each session was given.
     val link = object : TalkLink by talk {
       override fun toolsFor(thread: J3Thread): AgentTools? = talk.toolsFor(thread)?.also { given[thread.id] = it }
@@ -249,11 +250,34 @@ class ThreadSessionStartTest {
     assertEquals(j3.talk.REFUSED_START_OFF, f.tools(a).last().output)
     assertTrue(f.startedBy(a).isEmpty())
     assertTrue(f.cards(a).isEmpty())
-    // On again: the next session lists both tools.
+    // On again: the next session lists the starting tools.
     f.startLevel.set(Level.ALLOWED)
     f.session(a).close()
     f.session(a).send("talk: list_threads")
-    assertEquals(listOf("list_threads", "send_message", "read_thread", "start_thread", "stop_thread"), listed(f.given[a]!!))
+    assertEquals(listOf("list_threads", "send_message", "read_thread", "start_thread", "stop_thread", "list_started_threads"), listed(f.given[a]!!))
+  }
+
+  @Test
+  fun `a parent can check a waiting child and then stop it with messaging off`() = run(Level.OFF, Level.ALLOWED) { f ->
+    val a = f.thread("Alpha")
+    f.session(a).start(startLine("two-asks", "Long work"))
+    val id = idIn(f.reply(a, 1).output!!)
+    f.idle(a)
+    f.until("the child waits for approval") {
+      f.store.get(id)?.state == ThreadState.WAITING && f.session(id).canStopRunningTurn
+    }
+    f.session(a).start("talk: list_started_threads")
+    val report = Json.parseToJsonElement(f.reply(a, 2).output!!) as JsonObject
+    val child = (report["threads"] as JsonArray).single() as JsonObject
+    assertEquals(JsonPrimitive(id), child["id"])
+    assertEquals(JsonPrimitive("waiting"), child["state"])
+    assertEquals(JsonPrimitive(true), child["stoppable"])
+    assertEquals(JsonPrimitive(false), report["read_thread"])
+    assertEquals(JsonPrimitive(false), report["send_message"])
+    f.idle(a)
+    f.session(a).start(stopLine(id))
+    assertEquals(j3.talk.stoppedReply("Long work"), f.reply(a, 3).output)
+    f.until("the child stopped") { f.store.get(id)?.outcome == TurnOutcome.STOPPED && !f.session(id).canStopRunningTurn }
   }
 
   @Test

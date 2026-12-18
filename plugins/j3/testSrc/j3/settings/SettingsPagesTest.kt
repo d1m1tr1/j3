@@ -730,6 +730,23 @@ class SettingsPagesTest {
   }
 
   @Test
+  fun `refresh each project only after its messaging or starting level is saved`() = withTalk { file, scope ->
+    val refreshed = java.util.concurrent.CopyOnWriteArrayList<Pair<j3.talk.Level, j3.talk.Level>>()
+    val store = j3.talk.TalkStore(file)
+    val row = TalkRow("/w/shop", "shop", j3.talk.Level.OFF)
+    val settings = TalkSettings(scope, { listOf(row.project) }, { store }, changed = { project ->
+      refreshed += store.level(project) to store.startLevel(project)
+    }) { target, pick, setting, level ->
+      level != j3.talk.Level.ASK && storeTalkPick(target, pick, setting, level)
+    }
+    settings.pick(row, TalkSetting.MESSAGE, j3.talk.Level.ALLOWED)
+    settings.pick(row, TalkSetting.MESSAGE, j3.talk.Level.ASK)
+    settings.pick(row, TalkSetting.START, j3.talk.Level.OFF)
+    runBlocking { withTimeout(10_000) { settings.handled.first { it == 3 } } }
+    assertEquals(listOf(j3.talk.Level.ALLOWED to j3.talk.Level.ASK, j3.talk.Level.ALLOWED to j3.talk.Level.OFF), refreshed.toList())
+  }
+
+  @Test
   fun `issue 25 - presses on the setting are stored in the order they were made, the last one wins`() = withTalk { file, scope ->
     val order = java.util.Collections.synchronizedList(ArrayList<j3.talk.Level>())
     val first = AtomicInteger()

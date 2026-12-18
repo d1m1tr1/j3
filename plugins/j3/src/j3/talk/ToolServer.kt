@@ -17,6 +17,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.net.StandardProtocolFamily
 import java.net.UnixDomainSocketAddress
+import java.nio.ByteBuffer
 import java.nio.channels.Channels
 import java.nio.channels.ServerSocketChannel
 import java.nio.channels.SocketChannel
@@ -25,6 +26,8 @@ import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermissions
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /*
  * The agents' messaging tools reach j3 here (plan phase 11 section 7c, ruling 19): one Unix socket per thread in
@@ -65,6 +68,9 @@ interface TalkHost {
 
   /** A stop of [target] for [from]: the reply. */
   fun stop(from: ThreadFacts, target: String, generation: Long? = null): String = REFUSED_START_OFF
+
+  /** Status only, scoped to the caller of this socket. */
+  fun listStarted(self: ThreadFacts, generation: Long): JsonObject = toolResult(REFUSED_START_OFF, true)
 
   /** The server supplies both the caller and its socket generation. */
   fun browser(self: ThreadFacts, name: String, args: JsonObject, generation: Long): JsonObject = toolResult(BROWSER_REFUSED, true)
@@ -115,6 +121,8 @@ private const val CLOSE_WAIT_NANOS = 5_000_000_000L
 /** The reply to a call that came in as the thread's socket closed. */
 private const val CLOSED = "This thread's tools are closed."
 
+private const val LIST_CHANGED = """{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}"""
+
 private const val PROTOCOL = "2025-06-18"
 
 private val JSON = Json { ignoreUnknownKeys = true }
@@ -134,15 +142,19 @@ private val TOOLS: List<JsonObject> = listOf(
     putJsonObject("last") { put("type", "integer"); put("description", "How many of its last messages, 1 to 20.") }
   },
   tool(TOOL_START, "Start a new thread of this project in j3, with its first message. The user's settings decide whether it starts. " +
-                   "When the new thread's first turn ends, j3 gives this thread one note with the outcome, so there is no need to poll it with $TOOL_READ.") {
+                   "When the new thread's first turn ends, j3 gives this thread one note with the outcome. " +
+                   "Use $TOOL_LIST_STARTED for status or $TOOL_READ for messages if enabled.") {
     putJsonObject("text") { put("type", "string"); put("description", "The first message of the new thread, at most 20,000 characters.") }
     putJsonObject("title") { put("type", "string"); put("description", "The title of the new thread, one line. None: the first line of text.") }
     putJsonObject("agent") { put("type", "string"); put("description", "The name of the agent of the new thread. None: this thread's agent.") }
     putJsonObject("worktree") { put("type", "boolean"); put("description", "True for a worktree of its own, false for the project's folder. None: the user's default.") }
   },
   tool(TOOL_STOP, "Stop the running turn of a thread that this thread started.") {
-    putJsonObject("id") { put("type", "string"); put("description", "The id of the thread, from start_thread's reply.") }
+    putJsonObject("id") { put("type", "string"); put("description", "The id of the thread, from start_thread or list_started_threads.") }
   },
+  tool(TOOL_LIST_STARTED, "List up to $STARTED_LIST_MAX threads this thread started directly in this project, most recently updated first. " +
+                          "Returns id, title, state, lastOutcome, agent, archived and stoppable, with a truncated flag. " +
+                          "Also reports whether $TOOL_READ and $TOOL_SEND are enabled. No messages or notes.") {},
 ) + browserSchemas
 
 private val TOOL_NAMES: List<String> = TOOLS.map { (it["name"] as JsonPrimitive).content }
@@ -160,6 +172,7 @@ private fun tool(name: String, description: String, properties: kotlinx.serializ
       TOOL_SEND -> putJsonArray("required") { add("to"); add("text") }
       TOOL_READ, TOOL_STOP -> putJsonArray("required") { add("id") }
       TOOL_START -> putJsonArray("required") { add("text") }
+      TOOL_LIST_STARTED -> put("additionalProperties", false)
     }
   }
 }
@@ -178,36 +191,47 @@ internal fun toolResult(text: String, isError: Boolean): JsonObject = buildJsonO
  * The reply line to one [line] of thread [threadId], or null for none (a notification). The thread's facts and the
  * others' are asked of [host] at each call.
  */
-internal fun answerLine(line: String, threadId: String, host: TalkHost, gate: CallGate = CallGate.OPEN): String? {
+internal fun answerLine(line: String, threadId: String, host: TalkHost, gate: CallGate = CallGate.OPEN): String? =
+  handleLine(line, threadId, host, gate, null)
+
+private fun handleLine(line: String, threadId: String, host: TalkHost, gate: CallGate, peer: ToolPeer?): String? {
   val message = try { JSON.parseToJsonElement(line) } catch (_: Exception) { return error(JsonNull, -32700, "Parse error") }
   if (message !is JsonObject) return error(JsonNull, -32600, "Invalid Request")
   val id = message["id"]
   val method = (message["method"] as? JsonPrimitive)?.takeIf { it.isString }?.content
   // A notification is not answered; nor is a reply to something j3 never asked.
-  if (id == null || id is JsonNull) return null
+  if (id == null || id is JsonNull) {
+    if (id == null && method == "notifications/initialized") peer?.initialized()
+    return null
+  }
   if (id !is JsonPrimitive) return error(JsonNull, -32600, "Invalid Request")
   if (method == null) return error(id, -32600, "Invalid Request")
   val params = message["params"] as? JsonObject ?: JsonObject(emptyMap())
   return when (method) {
     "initialize" -> {
+      peer?.initialize()
       val asked = (params["protocolVersion"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.length <= 20 }
       reply(id, buildJsonObject {
         put("protocolVersion", asked ?: PROTOCOL)
-        putJsonObject("capabilities") { putJsonObject("tools") {} }
+        putJsonObject("capabilities") { putJsonObject("tools") { put("listChanged", true) } }
         putJsonObject("serverInfo") { put("name", "j3"); put("version", "1") }
       })
     }
     "ping" -> reply(id, JsonObject(emptyMap()))
     "tools/list" -> {
-      // Asked of the levels at this moment; a thread that is gone gets none, a lookup that failed is an error.
-      val allowed = try { host.facts(threadId)?.let(host::tools).orEmpty() }
-      catch (e: InterruptedException) { Thread.currentThread().interrupt(); return error(id, -32603, "j3 could not list its tools.") }
-      catch (_: Exception) { return error(id, -32603, "j3 could not list its tools.") }
-      reply(id, buildJsonObject { put("tools", JsonArray(TOOLS.filterIndexed { k, _ -> TOOL_NAMES[k] in allowed })) })
+      fun list(): String {
+        val allowed = try { host.facts(threadId)?.let(host::tools).orEmpty() }
+        catch (e: InterruptedException) { Thread.currentThread().interrupt(); return error(id, -32603, "j3 could not list its tools.") }
+        catch (_: Exception) { return error(id, -32603, "j3 could not list its tools.") }
+        peer?.listed(allowed)
+        return reply(id, buildJsonObject { put("tools", JsonArray(TOOLS.filterIndexed { k, _ -> TOOL_NAMES[k] in allowed })) })
+      }
+      // A change during the lookup must follow the list reply on the wire.
+      if (peer == null) list() else peer.writeList(::list)
     }
     "tools/call" -> {
       val name = (params["name"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return error(id, -32602, "Invalid params")
-      if (name in browserToolNames && "arguments" in params && params["arguments"] !is JsonObject) {
+      if ((name == TOOL_LIST_STARTED || name in browserToolNames) && "arguments" in params && params["arguments"] !is JsonObject) {
         return error(id, -32602, "Invalid params")
       }
       val arguments = params["arguments"] as? JsonObject ?: JsonObject(emptyMap())
@@ -258,6 +282,13 @@ private fun call(name: String, arguments: JsonObject, threadId: String, host: Ta
     // no tool of j3's is the host's to refuse too (messaging Off answers it with its own words).
     val refused = host.refusal(self, name) ?: if (name !in TOOL_NAMES || name in allowed) null else offWords(name)
     if (refused != null) return toolResult(refused, true)
+    if (name == TOOL_LIST_STARTED) {
+      if (arguments.isNotEmpty()) return toolResult("$TOOL_LIST_STARTED takes no arguments.", true)
+      return gated(gate) {
+        val generation = gate.generation ?: return@gated toolResult(CLOSED, true)
+        host.listStarted(self, generation)
+      }
+    }
     when (val answer = toolAnswer(name, arguments, self, host.all(), TOOL_NAMES.filter { it in allowed })) {
       is ToolReply.Text -> toolResult(answer.text, false)
       is ToolReply.Error -> toolResult(answer.message, true)
@@ -290,6 +321,84 @@ private fun readLine(input: InputStream, max: Int = LINE_MAX): String? {
 
 private class TooLong : IOException("line too long")
 
+/** Only authenticated peers get a writer. Reads and approval waits hold no writer lock. */
+private class ToolPeer(
+  private val client: SocketChannel,
+  private val current: () -> Boolean,
+  private val tools: () -> Set<String>?,
+) {
+  private var hello = false
+  private var ready = false
+  private var names: Set<String>? = null
+  private val pending = AtomicInteger()
+
+  @Synchronized fun initialize() {
+    hello = true
+    ready = false
+    names = null
+  }
+
+  @Synchronized fun initialized() {
+    ready = hello
+  }
+
+  /** [writeList] holds the lock from the lookup through the last byte of the reply. */
+  fun listed(allowed: Set<String>) {
+    if (ready) names = allowed.toSet()
+  }
+
+  @Synchronized fun writeList(list: () -> String): String? {
+    write(list())
+    return null
+  }
+
+  /** Coalesce rapid changes. A change during a lookup queues another check on the same worker. */
+  fun refresh() {
+    if (pending.getAndIncrement() != 0) return
+    Thread({
+      while (true) {
+        val count = pending.get()
+        try {
+          refreshNow()
+        }
+        catch (_: IOException) {
+          runCatching { client.close() }
+        }
+        if (pending.addAndGet(-count) == 0) break
+      }
+    }, "j3-talk-refresh").apply { isDaemon = true }.start()
+  }
+
+  @Synchronized private fun refreshNow() {
+    val previous = names ?: return
+    if (!current()) return
+    // A failed lookup leaves the session and its previous list intact.
+    val now = try { tools()?.toSet() ?: return }
+    catch (e: InterruptedException) { Thread.currentThread().interrupt(); return }
+    catch (_: Exception) { return }
+    if (previous != now && current()) {
+      write(LIST_CHANGED)
+      names = now
+    }
+  }
+
+  /** A client that stops reading can block only its own writer. Close it on a partial or stalled write. */
+  @Synchronized fun write(line: String) {
+    val bytes = ByteBuffer.wrap((line + "\n").toByteArray())
+    val deadline = DEADLINES.schedule({ runCatching { client.close() } }, 5, TimeUnit.SECONDS)
+    try {
+      while (bytes.hasRemaining()) client.write(bytes)
+    }
+    finally {
+      deadline.cancel(false)
+    }
+  }
+}
+
+private val DEADLINES = java.util.concurrent.ScheduledThreadPoolExecutor(1) { run ->
+  Thread(run, "j3-talk-deadlines").apply { isDaemon = true }
+}.apply { removeOnCancelPolicy = true }
+
 /**
  * The sockets of the threads of one j3 [home]. [open] makes a thread's socket and answers on it until [close]. Not
  * for the UI thread: it touches files.
@@ -302,6 +411,7 @@ class ToolServer(
   private class Open(val threadId: String, val path: Path, val server: ServerSocketChannel, val secret: ByteArray, val generation: Long) {
     /** The connections being served, each with the thread that serves it. */
     val clients: MutableMap<SocketChannel, Thread> = ConcurrentHashMap()
+    val peers = ConcurrentHashMap<SocketChannel, ToolPeer>()
     @Volatile var closed = false
 
     /** Calls in the host now; guarded by this object. */
@@ -390,6 +500,13 @@ class ToolServer(
     if (open[threadId]?.generation == generation) close(threadId)
   }
 
+  /** Refresh only the clients of this lease. No socket writes on the caller's thread. */
+  internal fun toolsChanged(threadId: String, generation: Long) {
+    val opened = open[threadId] ?: return
+    if (opened.generation != generation) return
+    for (peer in opened.peers.values) peer.refresh()
+  }
+
   private fun accept(opened: Open) {
     while (true) {
       val client = try { opened.server.accept() } catch (_: IOException) { return }
@@ -412,12 +529,11 @@ class ToolServer(
     val threadId = opened.threadId
     try {
       val input = Channels.newInputStream(client).buffered()
-      val output = Channels.newOutputStream(client)
       // The first line proves the thread: the secret of the session the socket was opened for, compared in constant
       // time. Without it the connection is closed unanswered, and nothing it sent reaches the host. A connection that
       // has not proved it by the deadline is closed, so that silent ones cannot keep the thread's bridge out.
       // One timer for all connections; each connection's is cancelled whether it proved the thread or not.
-      val deadline = PROOFS.schedule({ runCatching { client.close() } }, proofMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+      val deadline = DEADLINES.schedule({ runCatching { client.close() } }, proofMs, TimeUnit.MILLISECONDS)
       val proof = try {
         try { readLine(input, max = opened.secret.size + 1) } catch (_: TooLong) { null }
       }
@@ -425,18 +541,18 @@ class ToolServer(
         deadline.cancel(false)
       }
       if (proof == null || !java.security.MessageDigest.isEqual(proof.toByteArray(Charsets.UTF_8), opened.secret)) return
+      val peer = ToolPeer(client, current = { client.isOpen && open[threadId] === opened },
+                          tools = { host.facts(threadId)?.let(host::tools) })
+      opened.peers[client] = peer
       while (true) {
         val line = try { readLine(input) } catch (_: TooLong) {
-          output.write((error(JsonNull, -32600, "The message is too long.") + "\n").toByteArray())
-          output.flush()
+          peer.write(error(JsonNull, -32600, "The message is too long."))
           return
         } ?: return
         if (line.isBlank()) continue
         // Answered only while the thread's socket is open.
         if (opened.closed) return
-        val answer = answerLine(line, threadId, host, opened.gate) ?: continue
-        output.write((answer + "\n").toByteArray(Charsets.UTF_8))
-        output.flush()
+        handleLine(line, threadId, host, opened.gate, peer)?.let(peer::write)
       }
     }
     catch (_: IOException) {
@@ -447,6 +563,7 @@ class ToolServer(
       LOG.warn("A talk connection ended: ${e.javaClass.simpleName}")
     }
     finally {
+      opened.peers -= client
       opened.clients -= client
       runCatching { client.close() }
     }
@@ -484,9 +601,5 @@ class ToolServer(
 
   private companion object {
     val LOG = Logger.getInstance(ToolServer::class.java)
-
-    /** The one timer of the deadlines of proofs; a cancelled deadline leaves its queue at once. */
-    val PROOFS = java.util.concurrent.ScheduledThreadPoolExecutor(1) { run -> Thread(run, "j3-talk-proofs").apply { isDaemon = true } }
-      .apply { removeOnCancelPolicy = true }
   }
 }

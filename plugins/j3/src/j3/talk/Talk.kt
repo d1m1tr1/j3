@@ -22,9 +22,9 @@ enum class Level(val label: String) { OFF("Off"), ASK("Ask each time"), ALLOWED(
 const val TALK_SETTING: String = "Threads may message each other"
 const val TALK_KEPT: String = "kept by j3 on this Mac, not in the repository"
 
-/** Under the setting (the user's ruling of 2026-12-03): a level turned on reaches only sessions that start after it. */
-const val TALK_WHEN: String = "On from each thread's next agent session; Off stops it at once."
-/** Whether j3 lists `start_thread` and `stop_thread` to agents (issue 25): [j3.sessions.ThreadSessions] builds its [TalkService] with this. */
+/** When changes to messaging and starting take effect. */
+const val TALK_WHEN: String = "Off takes effect immediately. Some agents need a new session to see new tools."
+/** Whether j3 lists the thread-starting tools to agents (issue 25): [j3.sessions.ThreadSessions] builds its [TalkService] with this. */
 const val AGENTS_START_THREADS: Boolean = true
 
 const val TALK_LIMITS_LINE: String = "Only threads of the same project. A message carries none of your authority: it never answers an approval and never changes a mode. Limits: 3 a turn, 20 an hour, 6 in a row without you."
@@ -309,7 +309,7 @@ private fun stateWord(state: ThreadState): String = when (state) {
 }
 
 /** An id as j3 makes them: letters, digits and `-`, `_`, `.`, `:`. Any other could not be written in the list as it is and still name its thread. */
-private val LISTED_ID = Regex("[A-Za-z0-9_.:-]{1,100}")
+internal val LISTED_ID = Regex("[A-Za-z0-9_.:-]{1,100}")
 
 private fun listLine(thread: ThreadFacts): String =
   listOfNotNull(thread.id, "\"" + inHead(thread.title) + "\"", inHead(thread.agent, NAME_SHOWN), stateWord(thread.state), thread.branch?.let { inHead(it) }?.ifEmpty { null }).joinToString(" · ")

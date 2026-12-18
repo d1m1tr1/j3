@@ -214,7 +214,7 @@ class TalkServiceTest {
       assertEquals(emptySet<String>(), talk.tools(a))
       assertEquals(null, talk.toolsFor(thread), "both Off: no tool server")
       starts.set(Level.ASK)
-      assertEquals(setOf(TOOL_START, TOOL_STOP), talk.tools(a))
+      assertEquals(setOf(TOOL_START, TOOL_STOP, TOOL_LIST_STARTED), talk.tools(a))
       val tools = talk.toolsFor(thread)
       assertTrue(tools != null, "starting on alone gives a tool server")
       tools!!.release()
@@ -229,15 +229,16 @@ class TalkServiceTest {
       assertEquals(setOf(TOOL_LIST, TOOL_SEND, TOOL_READ), talk.tools(a))
       assertEquals(REFUSED_START_OFF, talk.refusal(a, TOOL_START))
       assertEquals(REFUSED_START_OFF, talk.refusal(a, TOOL_STOP))
+      assertEquals(REFUSED_START_OFF, talk.refusal(a, TOOL_LIST_STARTED))
       assertEquals(null, talk.refusal(a, TOOL_READ))
       assertEquals(0, store.transcript(a.id).count { it is TranscriptItem.Notice && it.text == REFUSED_START_OFF }, "no notice for starting")
       starts.set(Level.ALLOWED)
-      assertEquals(setOf(TOOL_LIST, TOOL_SEND, TOOL_READ, TOOL_START, TOOL_STOP), talk.tools(a))
+      assertEquals(setOf(TOOL_LIST, TOOL_SEND, TOOL_READ, TOOL_START, TOOL_STOP, TOOL_LIST_STARTED), talk.tools(a))
     }
     finally {
       talk.close()
     }
-    // Not yet on for users: without starting, the two tools are never given and the tool server follows messaging alone.
+    // Not yet on for users: without starting, the starting tools are never given and the tool server follows messaging alone.
     val before = service(starting = false)
     try {
       val thread = store.create("/p", "replay", null, "B")
@@ -265,7 +266,7 @@ class TalkServiceTest {
     try {
       val thread = store.create("/p", "replay", null, "A")
       val a = talk.facts(thread.id)!!
-      assertEquals(setOf(TOOL_START, TOOL_STOP), talk.tools(a))
+      assertEquals(setOf(TOOL_START, TOOL_STOP, TOOL_LIST_STARTED), talk.tools(a))
       val tools = talk.toolsFor(thread)
       assertTrue(tools != null, "starting on gives a tool server while messaging is Off")
       tools!!.release()

@@ -196,7 +196,7 @@ class TalkService(
   private val startLevelLock: (project: String) -> Any = { TalkStore().changeLock },
   /** How often a project's start level was turned Off ([TalkStore.startOffs]): read under [startLevelLock]. */
   private val startLevelOffs: (project: String) -> Long = { TalkStore().startOffs(it) },
-  /** Whether threads may start threads at all: false keeps `start_thread` and `stop_thread` from every thread. */
+  /** Whether threads may start threads at all: false hides all three starting tools. */
   private val starting: Boolean = false,
   /** Makes a thread that a thread starts under Allowed. */
   private val starter: Starter = Starter { _, _, _, _ -> Started.Not(REFUSED_START_OFF) },
@@ -204,7 +204,10 @@ class TalkService(
   private val isScratch: (String) -> Boolean = j3.threads.Scratch::isScratch,
   /** Stops the running turn of a thread that a thread started ([stop]). */
   private val stopper: Stopper = Stopper { false },
+  /** The session check of stop_thread, without creating a session or requesting a stop. */
+  private val canStop: (String) -> Boolean = { false },
   private val browserEnabled: () -> Boolean = { false },
+  /** The live prompt of the calling session, shared by the browser and started-thread status checks. */
   private val browserTurn: (String) -> Long? = { null },
   private val browserCall: suspend (String, String, String?, WebCommand?, () -> Boolean) -> WebReply =
     { _, _, _, _, _ -> WebReply(BROWSER_REFUSED, error = true) },
@@ -218,6 +221,14 @@ class TalkService(
 
   /** The cards that wait for the user, by key: completed with true for `Send once` and `Start`, false for `Deny` and `Don't start`. */
   private val asks = ConcurrentHashMap<String, Pair<String, CompletableFuture<Boolean>>>()
+
+  /** Settings calls this after a successful write. Never create a bridge for an existing session. */
+  internal fun toolsChanged(project: String) {
+    val sessions = synchronized(lock) { current.toMap() }
+    for ((id, generation) in sessions) {
+      if (generation >= 0 && store.get(id)?.projectPath == project) server.toolsChanged(id, generation)
+    }
+  }
 
   /** The hops as they are now, oldest first. For tests. */
   internal fun hops(): List<Hop> = synchronized(lock) { hops.toList() }
@@ -295,7 +306,7 @@ class TalkService(
 
   override fun tools(self: ThreadFacts): Set<String> = buildSet {
     if (levelOf(self.project) != Level.OFF) addAll(listOf(TOOL_LIST, TOOL_SEND, TOOL_READ))
-    if (startsOn(self.project)) addAll(listOf(TOOL_START, TOOL_STOP))
+    if (startsOn(self.project)) addAll(listOf(TOOL_START, TOOL_STOP, TOOL_LIST_STARTED))
     if (browserOn(self)) addAll(browserToolNames)
   }
 
@@ -303,7 +314,7 @@ class TalkService(
   // said once in the thread; starting's is told to the agent alone. A name that is no tool of j3's gets messaging's
   // answer, as before starting was there.
   override fun refusal(self: ThreadFacts, tool: String): String? = when (tool) {
-    TOOL_START, TOOL_STOP -> if (startsOn(self.project)) null else REFUSED_START_OFF
+    TOOL_START, TOOL_STOP, TOOL_LIST_STARTED -> if (startsOn(self.project)) null else REFUSED_START_OFF
     in browserToolNames -> if (browserOn(self)) null else BROWSER_REFUSED
     else -> messagingRefusal(self)
   }
@@ -713,6 +724,39 @@ class TalkService(
     return notTakenReply(made.title, made.id)
   }
 
+  /** Only the live caller can inspect its direct children. Recheck after resolving agents and session state. */
+  override fun listStarted(self: ThreadFacts, generation: Long): JsonObject {
+    fun closed() = toolResult(TOOLS_CLOSED, true)
+    val turn = browserTurn(self.id) ?: return closed()
+    val seen = synchronized(lock) {
+      synchronized(startLevelLock(self.project)) { Seen(stops[self.id] ?: 0L, startLevelOffs(self.project)) }
+    }
+    fun refusal(): String? {
+      if (!server.isCurrent(self.id, generation) || browserTurn(self.id) != turn) return TOOLS_CLOSED
+      if (j3.projects.hiddenByRemoval(self.project, removedNow())) return REFUSED_START_OFF
+      return synchronized(lock) {
+        synchronized(startLevelLock(self.project)) {
+          val now = store.get(self.id)
+          when {
+            !live(self.id, generation) || (stops[self.id] ?: 0L) != seen.stops -> TOOLS_CLOSED
+            now == null || now.projectPath != self.project || now.archivedAt != null || !now.hasRunningTurn() -> TOOLS_CLOSED
+            !startsOn(self.project) || startLevelOffs(self.project) != seen.offs -> REFUSED_START_OFF
+            else -> null
+          }
+        }
+      }
+    }
+    refusal()?.let { return toolResult(it, true) }
+    if (self.project.isBlank() || isScratch(self.project)) return toolResult(REFUSED_NO_PROJECT, true)
+    // Removal is project-wide. Filter on the exact project and the stored parent before looking up an agent or a session.
+    val children = store.list().asSequence().filter { it.directChildOf(self) }.take(STARTED_LIST_MAX + 1).toList()
+    val report = startedThreads(self, children, levelOf(self.project) != Level.OFF, ::factsOf, canStop)
+    if (children.any { store.get(it.id)?.directChildOf(self) != true }) return closed()
+    refusal()?.let { return toolResult(it, true) }
+    if (!server.isCurrent(self.id, generation) || browserTurn(self.id) != turn) return closed()
+    return toolResult(report, false)
+  }
+
   /**
    * `stop_thread` of [from]: it stops the turn that runs now in the thread [target], only when [from] started that
    * thread. The user allowed this, so nobody is asked. The look at the store and the call to [stopper] are one step
@@ -727,7 +771,7 @@ class TalkService(
       synchronized(startLevelLock(from.project)) {
         if (!startsOn(from.project)) return@synchronized REFUSED_START_OFF to null
         val thread = store.get(target)
-        val running = thread != null && (thread.state == ThreadState.WORKING || (thread.state == ThreadState.WAITING && thread.turnStartedAt != null))
+        val running = thread?.hasRunningTurn() == true
         stopRefusal(from, thread?.let(::factsOf), thread?.startedBy?.threadId, running)?.let { return@synchronized it to null }
         // Lock order: this lock, then the session's own. The session takes this lock again only on this thread.
         val caught = try {

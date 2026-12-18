@@ -3468,6 +3468,11 @@ class ThreadSession(
 
   suspend fun stop() = stop(null)
 
+  /** A read-only snapshot for the starter. The stop checks again while holding the gate. */
+  internal val canStopRunningTurn: Boolean get() = synchronized(gate) { stoppableUnderGate() }
+
+  private fun stoppableUnderGate(): Boolean = workerActive && running.get() && !stopRequested
+
   /**
    * Stops the turn that runs now, without a question: the stop of the thread that started this one
    * ([j3.talk.TalkService.stop]). False, and nothing stopped, when no turn runs now or a Stop of it is under way. The
@@ -3477,7 +3482,7 @@ class ThreadSession(
    */
   fun stopRunningTurn(): Boolean {
     val turn = synchronized(gate) {
-      if (!workerActive || !running.get() || stopRequested) return false
+      if (!stoppableUnderGate()) return false
       stopSawRunning?.invoke()
       stops++
       stopRequested = true

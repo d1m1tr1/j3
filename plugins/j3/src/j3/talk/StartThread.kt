@@ -3,12 +3,16 @@ package j3.talk
 import j3.git.lineOf
 import j3.permissions.PermissionMode
 import j3.permissions.label
+import j3.threads.J3Thread
 import j3.threads.ThreadState
 import j3.threads.TurnOutcome
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 
 /*
  * A thread whose agent starts a new thread, the pure parts: what a `start_thread` call asks for, whether it may
@@ -21,6 +25,8 @@ import kotlinx.serialization.json.booleanOrNull
 
 const val TOOL_START: String = "start_thread"
 const val TOOL_STOP: String = "stop_thread"
+const val TOOL_LIST_STARTED: String = "list_started_threads"
+internal const val STARTED_LIST_MAX = 50
 const val START_SETTING: String = "Threads may start threads"
 const val START_SETTING_LINE: String = "In the same project, in the mode of the thread that asks or a stricter one. A thread that an agent started always asks."
 const val START_TURN_LIMIT: Int = 3
@@ -191,6 +197,42 @@ fun stopRefusal(self: ThreadFacts, target: ThreadFacts?, startedBy: String?, run
   !running || target.archived || target.state == ThreadState.SETTLED -> REFUSED_NOT_RUNNING
   else -> null
 }
+
+/** The part of stop_thread's check that can be made from the stored state. */
+internal fun J3Thread.hasRunningTurn(): Boolean =
+  state == ThreadState.WORKING || (state == ThreadState.WAITING && turnStartedAt != null)
+
+/** Only stored children of this caller count. A title, a continued thread or a shared project does not confer ownership. */
+internal fun J3Thread.directChildOf(self: ThreadFacts): Boolean =
+  id != self.id && startedBy?.threadId == self.id && projectPath == self.project && LISTED_ID.matches(id)
+
+/** A bounded snapshot, newest update first as supplied by the store. No transcript, notes, paths or agent output. */
+internal fun startedThreads(
+  self: ThreadFacts,
+  children: List<J3Thread>,
+  messaging: Boolean,
+  facts: (J3Thread) -> ThreadFacts,
+  canStop: (String) -> Boolean,
+): String = buildJsonObject {
+  put(TOOL_READ, messaging)
+  put(TOOL_SEND, messaging)
+  putJsonArray("threads") {
+    for (child in children.take(STARTED_LIST_MAX)) {
+      val of = facts(child)
+      val allowed = stopRefusal(self, of, child.startedBy?.threadId, child.hasRunningTurn()) == null
+      add(buildJsonObject {
+        put("id", child.id)
+        put("title", oneLine(child.title, GIVEN_TITLE_MAX))
+        put("state", child.state.name.lowercase())
+        put("lastOutcome", child.outcome?.let { JsonPrimitive(it.name.lowercase()) } ?: JsonNull)
+        put("agent", oneLine(of.agent, NAME_MAX))
+        put("archived", of.archived)
+        put("stoppable", allowed && canStop(child.id))
+      })
+    }
+  }
+  put("truncated", children.size > STARTED_LIST_MAX)
+}.toString()
 
 /** The head of the muted line in a stopped thread: `Stopped by <starter> · 14:09`. */
 const val STOPPED_BY: String = "Stopped by"

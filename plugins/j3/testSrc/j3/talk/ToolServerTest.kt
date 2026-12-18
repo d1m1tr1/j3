@@ -83,6 +83,16 @@ class ToolServerTest {
       return Json.parseToJsonElement(reader.readLine()).jsonObject
     }
 
+    fun next(): JsonObject = java.util.concurrent.CompletableFuture.supplyAsync {
+      Json.parseToJsonElement(reader.readLine()).jsonObject
+    }.get(5, java.util.concurrent.TimeUnit.SECONDS)
+
+    fun initialize() {
+      val hello = ask("""{"jsonrpc":"2.0","id":1,"method":"initialize"}""")
+      assertTrue(hello["result"]!!.jsonObject["capabilities"]!!.jsonObject["tools"]!!.jsonObject["listChanged"]!!.jsonPrimitive.boolean)
+      tell("""{"jsonrpc":"2.0","method":"notifications/initialized"}""")
+    }
+
     fun tell(line: String) {
       writer.write((line + "\n").toByteArray())
       writer.flush()
@@ -93,7 +103,91 @@ class ToolServerTest {
 
   private companion object {
     val SECRET = "s".repeat(64)
+    const val LIST = """{"jsonrpc":"2.0","id":2,"method":"tools/list"}"""
     const val PING = """{"jsonrpc":"2.0","id":1,"method":"ping"}"""
+  }
+
+  private fun names(reply: JsonObject) =
+    reply["result"]!!.jsonObject["tools"]!!.jsonArray.map { it.jsonObject["name"]!!.jsonPrimitive.content }
+
+  private fun assertChanged(reply: JsonObject) {
+    assertEquals("2.0", reply["jsonrpc"]!!.jsonPrimitive.content)
+    assertEquals("notifications/tools/list_changed", reply["method"]!!.jsonPrimitive.content)
+    assertFalse("id" in reply)
+  }
+
+  @Test
+  fun `only initialized peers of the current lease get live changes and Off still refuses cached calls`() {
+    val allowed = java.util.concurrent.atomic.AtomicReference(setOf(TOOL_START, TOOL_STOP))
+    val checked = java.util.concurrent.CountDownLatch(3)
+    val changing = object : TalkHost by host {
+      override fun tools(self: ThreadFacts): Set<String> {
+        val names = allowed.get()
+        checked.countDown()
+        return names
+      }
+    }
+    ToolServer(home, changing).use { live ->
+      val old = live.openGeneration("a", SECRET)
+      val path = live.open("a", SECRET)
+      val generation = live.generation("a")!!
+      Client(path).use { active ->
+        Client(path).use { unready ->
+          active.initialize()
+          assertEquals(listOf(TOOL_START, TOOL_STOP), names(active.ask(LIST)))
+          unready.ask("""{"jsonrpc":"2.0","id":1,"method":"initialize"}""")
+          unready.ask(LIST)
+          live.toolsChanged("a", generation)
+          assertTrue(checked.await(5, java.util.concurrent.TimeUnit.SECONDS))
+          // Switching between Ask and Allowed leaves the same schema.
+          assertEquals(1, active.ask(PING)["id"]!!.jsonPrimitive.int)
+          allowed.set(setOf(TOOL_LIST, TOOL_SEND, TOOL_READ))
+          live.toolsChanged("a", old)
+          assertEquals(1, active.ask(PING)["id"]!!.jsonPrimitive.int)
+          live.toolsChanged("a", generation)
+          assertChanged(active.next())
+          assertEquals(listOf(TOOL_LIST, TOOL_SEND, TOOL_READ), names(active.ask(LIST)))
+          allowed.set(emptySet())
+          live.toolsChanged("a", generation)
+          assertChanged(active.next())
+          // Even a client that ignores the refresh cannot send with the old schema.
+          assertTrue(isError(active.ask(call(4, TOOL_SEND, """{"to":"b","text":"hello"}"""))))
+          assertTrue(sent.isEmpty())
+          assertEquals(emptyList<String>(), names(active.ask(LIST)))
+          assertEquals(1, unready.ask(PING)["id"]!!.jsonPrimitive.int)
+        }
+      }
+    }
+  }
+
+  @Test
+  fun `a change during a list lookup follows its complete reply and never blocks Settings`() {
+    val entered = java.util.concurrent.CountDownLatch(1)
+    val resume = java.util.concurrent.CountDownLatch(1)
+    val changing = object : TalkHost by host {
+      override fun tools(self: ThreadFacts): Set<String> {
+        if (entered.count == 0L) return setOf(TOOL_SEND)
+        entered.countDown()
+        check(resume.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        return setOf(TOOL_START)
+      }
+    }
+    ToolServer(home, changing).use { live ->
+      Client(live.open("a", SECRET)).use { client ->
+        client.initialize()
+        client.tell(LIST)
+        assertTrue(entered.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        try {
+          live.toolsChanged("a", live.generation("a")!!)
+        }
+        finally {
+          resume.countDown()
+        }
+        assertEquals(listOf(TOOL_START), names(client.next()))
+        assertChanged(client.next())
+        assertEquals(listOf(TOOL_SEND), names(client.ask(LIST)))
+      }
+    }
   }
 
   @Test
@@ -411,6 +505,8 @@ class ToolServerTest {
     override fun tools(self: ThreadFacts) = listed
     override fun start(from: ThreadFacts, ask: StartAsk, generation: Long?) = "Started \"${ask.title}\" (id t-1).".also { reached += "start ${from.id} ${ask.text} $generation" }
     override fun stop(from: ThreadFacts, target: String, generation: Long?) = "Stopped.".also { reached += "stop ${from.id} $target $generation" }
+    override fun listStarted(self: ThreadFacts, generation: Long) =
+      toolResult("status", false).also { reached += "status ${self.id} $generation" }
     override fun refusal(self: ThreadFacts, tool: String) = refused
   }
 
@@ -420,14 +516,14 @@ class ToolServerTest {
     answered(host, """{"jsonrpc":"2.0","id":2,"method":"tools/list"}""")["result"]!!.jsonObject["tools"]!!.jsonArray.map { it.jsonObject }
 
   private val messaging = setOf(TOOL_LIST, TOOL_SEND, TOOL_READ)
-  private val starting = setOf(TOOL_START, TOOL_STOP)
+  private val starting = setOf(TOOL_START, TOOL_STOP, TOOL_LIST_STARTED)
 
   @Test
   fun `issue 25 - the list holds the tools of the levels that are on, in one order`() {
     assertEquals(listOf(TOOL_LIST, TOOL_SEND, TOOL_READ), listed(LevelsHost(messaging)).map { it["name"]!!.jsonPrimitive.content })
-    assertEquals(listOf(TOOL_START, TOOL_STOP), listed(LevelsHost(starting)).map { it["name"]!!.jsonPrimitive.content })
-    assertEquals(listOf(TOOL_LIST, TOOL_SEND, TOOL_READ, TOOL_START, TOOL_STOP),
-                 listed(LevelsHost(setOf(TOOL_STOP, TOOL_READ, TOOL_START, TOOL_LIST, TOOL_SEND))).map { it["name"]!!.jsonPrimitive.content }, "the host's order is not the list's")
+    assertEquals(listOf(TOOL_START, TOOL_STOP, TOOL_LIST_STARTED), listed(LevelsHost(starting)).map { it["name"]!!.jsonPrimitive.content })
+    assertEquals(listOf(TOOL_LIST, TOOL_SEND, TOOL_READ, TOOL_START, TOOL_STOP, TOOL_LIST_STARTED),
+                 listed(LevelsHost(setOf(TOOL_LIST_STARTED, TOOL_STOP, TOOL_READ, TOOL_START, TOOL_LIST, TOOL_SEND))).map { it["name"]!!.jsonPrimitive.content }, "the host's order is not the list's")
     assertEquals(emptyList<JsonObject>(), listed(LevelsHost(emptySet())))
     // A host that says nothing of the levels lists the three tools of messaging, as before.
     assertEquals(listOf(TOOL_LIST, TOOL_SEND, TOOL_READ), listed(host).map { it["name"]!!.jsonPrimitive.content })
@@ -438,12 +534,15 @@ class ToolServerTest {
     val tools = listed(LevelsHost(messaging + starting)).associateBy { it["name"]!!.jsonPrimitive.content }
     val start = tools.getValue(TOOL_START)
     val description = start["description"]!!.jsonPrimitive.content
-    assertTrue("first turn" in description && "note" in description && TOOL_READ in description, description)
+    assertTrue("first turn" in description && "note" in description && TOOL_READ in description && "if enabled" in description, description)
     val schema = start["inputSchema"]!!.jsonObject
     assertEquals(listOf("text", "title", "agent", "worktree"), schema["properties"]!!.jsonObject.keys.toList())
     assertEquals("string", schema["properties"]!!.jsonObject["text"]!!.jsonObject["type"]!!.jsonPrimitive.content)
     assertEquals("boolean", schema["properties"]!!.jsonObject["worktree"]!!.jsonObject["type"]!!.jsonPrimitive.content)
     assertEquals(listOf("text"), schema["required"]!!.jsonArray.map { it.jsonPrimitive.content })
+    val status = tools.getValue(TOOL_LIST_STARTED)["inputSchema"]!!.jsonObject
+    assertTrue(status.getValue("properties").jsonObject.isEmpty())
+    assertFalse(status.getValue("additionalProperties").jsonPrimitive.boolean)
     val stop = tools.getValue(TOOL_STOP)["inputSchema"]!!.jsonObject
     assertEquals(listOf("id"), stop["properties"]!!.jsonObject.keys.toList())
     assertEquals(listOf("id"), stop["required"]!!.jsonArray.map { it.jsonPrimitive.content })
@@ -452,7 +551,7 @@ class ToolServerTest {
   @Test
   fun `issue 25 - a tool that is not listed now is refused with its level's words and reaches no host method`() {
     val onlyMessaging = LevelsHost(messaging)
-    for (tool in listOf(TOOL_START, TOOL_STOP)) {
+    for (tool in listOf(TOOL_START, TOOL_STOP, TOOL_LIST_STARTED)) {
       val reply = answered(onlyMessaging, call(1, tool, """{"text":"go","id":"b"}"""))
       assertTrue(isError(reply))
       assertEquals(REFUSED_START_OFF, text(reply))
@@ -493,6 +592,21 @@ class ToolServerTest {
   }
 
   @Test
+  fun `list_started_threads uses only the gate identity and refuses a caller supplied id or a missing generation`() {
+    val host = LevelsHost(starting)
+    val gate = object : CallGate {
+      override fun enter() = true
+      override fun leave() {}
+      override val generation: Long = 17
+    }
+    assertTrue(isError(answered(host, call(1, TOOL_LIST_STARTED, """{"id":"b"}"""), gate)))
+    assertTrue("error" in answered(host, call(2, TOOL_LIST_STARTED, "[]"), gate))
+    assertTrue(isError(answered(host, call(3, TOOL_LIST_STARTED, "{}"))))
+    assertEquals("status", text(answered(host, call(4, TOOL_LIST_STARTED, "{}"), gate)))
+    assertEquals(listOf("status a 17"), host.reached.toList())
+  }
+
+  @Test
   fun `issue 25 - a closed gate lets no start and no stop into the host`() {
     val both = LevelsHost(messaging + starting)
     val closed = object : CallGate {
@@ -501,6 +615,7 @@ class ToolServerTest {
     }
     assertEquals("This thread's tools are closed.", text(answered(both, call(1, TOOL_START, """{"text":"go"}"""), closed)))
     assertEquals("This thread's tools are closed.", text(answered(both, call(2, TOOL_STOP, """{"id":"b"}"""), closed)))
+    assertEquals("This thread's tools are closed.", text(answered(both, call(3, TOOL_LIST_STARTED, "{}"), closed)))
     assertEquals(emptyList<String>(), both.reached.toList())
   }
 

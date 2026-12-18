@@ -84,6 +84,7 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
     ),
     // `stop_thread`: the running turn of a thread that the caller started, stopped without a question.
     stopper = { id -> getOrNull(id)?.stopRunningTurn() ?: false },
+    canStop = ::canStopTurn,
     browserEnabled = { j3.ui.web.browserEnabled() },
     browserTurn = ::currentBrowserTurn,
     browserCall = { thread, operation, tab, command, valid -> j3.ui.web.browserCall(thread, operation, tab, command, valid) },
@@ -131,6 +132,8 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
 
   /** The session of [threadId]; null for a thread that is gone or is being deleted, which takes no new work. */
   fun getOrNull(threadId: String): ThreadSession? = if (store.get(threadId) == null) null else try { sessions.get(threadId) } catch (_: IllegalStateException) { null }
+
+  private fun canStopTurn(id: String): Boolean = !sessions.isDeleting(id) && sessions.existing(id)?.canStopRunningTurn == true
 
   private fun currentBrowserTurn(threadId: String): Long? = sessions.existing(threadId)?.browserTurn
 
