@@ -6,6 +6,7 @@ import com.intellij.openapi.ide.CopyPasteManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.Messages
 import com.intellij.ui.JBColor
+import com.intellij.ui.components.panels.VerticalLayout
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
 import j3.J3Paths
@@ -35,7 +36,6 @@ import java.io.IOException
 import javax.swing.AbstractAction
 import javax.swing.BorderFactory
 import javax.swing.Box
-import javax.swing.BoxLayout
 import javax.swing.Icon
 import javax.swing.JButton
 import javax.swing.JComponent
@@ -256,8 +256,7 @@ internal class BrowserPanel(
       add(addressBox, BorderLayout.CENTER)
       add(row().apply { add(external); add(tools); add(more) }, BorderLayout.EAST)
     }
-    add(JPanel().apply {
-      layout = BoxLayout(this, BoxLayout.Y_AXIS)
+    add(JPanel(VerticalLayout(0)).apply {
       add(bar)
       add(notice)
       add(control)
@@ -317,9 +316,6 @@ internal class BrowserPanel(
     forward.isVisible = width >= px(270)
     back.isVisible = width >= px(235)
     reload.isVisible = width >= px(200)
-    // The address may wrap after the previous pass set the viewport width.
-    val header = addressBox.parent.parent
-    (header.layout as BoxLayout).invalidateLayout(header)
     super.doLayout()
   }
 

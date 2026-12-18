@@ -65,6 +65,20 @@ class BrowserTabTest {
     root.components.flatMap { listOf(it) + if (it is java.awt.Container) parts(it) else emptyList() }
 
   @Test
+  fun toolbarCanInvalidateWhileSwingMeasuresItsChildren() = withPanel { panel, _, _ ->
+    val header = (panel.layout as java.awt.BorderLayout).getLayoutComponent(java.awt.BorderLayout.NORTH) as JPanel
+    header.add(object : JPanel() {
+      override fun getPreferredSize(): java.awt.Dimension {
+        header.invalidate()
+        return java.awt.Dimension(10, 20)
+      }
+    })
+    panel.setSize(664, 450)
+    panel.doLayout()
+    assertTrue(header.height >= 20)
+  }
+
+  @Test
   fun compactBarKeepsRoomForTheAddressAndMoreAtEveryWidth() = withPanel { panel, _, _ ->
     fun px(n: Int) = com.intellij.util.ui.JBUI.scale(n)
     fun layout(root: java.awt.Container) {
