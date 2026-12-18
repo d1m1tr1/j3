@@ -1,9 +1,11 @@
 package j3.ui.right
 
+import j3.ui.kit.KitColor
+import j3.ui.kit.KitSwing
+import j3.ui.kit.KitSwingType
+import j3.ui.kit.KitSpace
 import com.intellij.ui.components.JBLabel
 import j3.ui.Ink
-import j3.ui.J3Colors
-import j3.ui.J3Palette
 import j3.ui.diff.clipped
 import j3.ui.diff.graphemes
 import j3.ui.windows.J3Icons
@@ -32,8 +34,8 @@ fun branchLineFit(branch: String, counts: String, room: Int, measure: (String) -
  * the Changes window, and on the window ground.
  */
 fun branchLineInks(dark: Boolean): List<Ink> = listOf(
-  j3.ui.ink("Branch line", J3Palette.boxDim, J3Palette.panel, dark),
-  j3.ui.ink("Branch line on the window ground", J3Palette.boxDim, J3Palette.window, dark),
+  j3.ui.ink("Branch line", KitColor.InkMuted, KitColor.SurfaceIsland, dark),
+  j3.ui.ink("Branch line on the window ground", KitColor.InkMuted, KitColor.SurfaceFrame, dark),
 )
 
 /**
@@ -49,8 +51,9 @@ internal class BranchLine : JBLabel() {
   private var counts = ""
 
   init {
-    foreground = J3Colors.boxDim
-    iconTextGap = 6
+    foreground = KitSwing.color(KitColor.InkMuted)
+    font = KitSwingType().secondary
+    iconTextGap = KitSwing.space(KitSpace.s1_5)
   }
 
   /** Says the line for [branch] (none for a thread with no branch) and the [counts] of its state; no [counts] say nothing. */

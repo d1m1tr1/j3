@@ -49,11 +49,11 @@ class J3ThemeTest {
 
   @Test
   fun `the colours j3 names itself for the list are the values of the boards`() {
-    assertEquals(0x2E436E, J3Palette.selection.dark)
-    assertEquals(0xB4B8BF, J3Palette.soft.dark)
-    assertEquals(0xC4C8D0, J3Palette.onSelection.dark)
-    assertEquals(0x4A3D1C, J3Palette.amberGround.dark)
-    assertEquals(0x131416, J3Palette.window.dark)
+    assertEquals(0x32426B, j3.ui.kit.KitColor.Selection.dark)
+    assertEquals(0x9EA0A7, j3.ui.kit.KitColor.InkMuted.dark)
+    assertEquals(0xC5C8CF, j3.ui.kit.KitColor.InkOnSelectionMuted.dark)
+    assertEquals(0x191A1C, j3.ui.kit.KitColor.SurfaceSunken.dark)
+    assertEquals(0x131416, j3.ui.kit.KitColor.SurfaceFrame.dark)
   }
 
   @Test

@@ -21,6 +21,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
@@ -57,7 +61,8 @@ fun IslandTabs(tabs: List<IslandTab>, chosen: Int, onChoose: (Int) -> Unit, modi
     modifier.height(ISLAND_TABS_H.dp).kitFocusRing(j3.ui.LocalShown.current?.focused ?: focused, androidx.compose.foundation.shape.RoundedCornerShape(KitRadius.dp.control), FOCUS_OFFSET_BUTTON)
       .focusRequester(strip).onFocusChanged { focused = it.isFocused }
       .onKeyEvent { event ->
-        if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
+        if (event.type != KeyEventType.KeyDown || event.isCtrlPressed || event.isMetaPressed ||
+            event.isAltPressed || event.isShiftPressed) return@onKeyEvent false
         val next = segmentedMove(current, tabs.map { true }, event.key) ?: return@onKeyEvent false
         if (next >= 0 && next != current) onChoose(next)
         true

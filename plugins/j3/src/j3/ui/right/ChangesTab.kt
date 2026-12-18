@@ -1,15 +1,14 @@
 package j3.ui.right
 
 import com.intellij.diff.FrameDiffTool
-import com.intellij.openapi.components.service
 import com.intellij.icons.AllIcons
-import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.Disposable
+import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.application.EDT
+import com.intellij.openapi.components.service
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Key
 import com.intellij.ui.CollectionListModel
-import com.intellij.ui.JBColor
 import com.intellij.ui.SimpleColoredComponent
 import com.intellij.ui.SimpleTextAttributes
 import com.intellij.ui.components.JBLabel
@@ -19,12 +18,13 @@ import com.intellij.ui.components.JBTextArea
 import com.intellij.ui.components.panels.VerticalLayout
 import com.intellij.ui.render.RenderingUtil
 import com.intellij.util.ui.JBUI
-import com.intellij.util.ui.UIUtil
 import j3.changes.ChangeKind
-import j3.changes.FileChange
-import j3.ui.J3Colors
-import j3.ui.J3Palette
-import j3.ui.Shade
+import j3.ui.kit.KitColor
+import j3.ui.kit.KitRadius
+import j3.ui.kit.KitSizes
+import j3.ui.kit.KitSpace
+import j3.ui.kit.KitSwing
+import j3.ui.kit.KitSwingType
 import j3.ui.panel.ThreadPanelState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -124,7 +124,8 @@ internal fun plainText(): JBTextArea = JBTextArea().apply {
   lineWrap = true
   wrapStyleWord = true
   border = JBUI.Borders.empty()
-  font = UIUtil.getLabelFont()
+  font = KitSwingType().body
+  foreground = KitSwing.color(KitColor.Ink)
   isFocusable = false
 }
 
@@ -135,7 +136,7 @@ private val HOVERED_ROW = com.intellij.openapi.util.Key.create<Int>("j3.changes.
  * It also turns off the hover ground of the platform. The row paints the only hover ground, so the contrast test checks what is painted.
  */
 internal fun styleChangeList(list: JList<*>) {
-  list.background = JBColor(J3Palette.panel.light, J3Palette.panel.dark)
+  list.background = KitSwing.color(KitColor.SurfaceIsland)
   // The row draws its own selection ground, rounded. The platform fills a square one first, from this property, focused or not: make it the plain ground.
   list.selectionBackground = list.background
   val plain = list.background
@@ -176,20 +177,21 @@ private fun installChangeHover(list: JList<*>) {
 }
 
 /**
- * The words of a file row, drawn as one line. First the name in the text colour. Then the folder, dim and 12 sp,
+ * The words of a file row, drawn as one line. First the name in the text colour. Then the folder, in the secondary style,
  * cut from its left side with `…` to the room that is left ([cutFolder]). The name is cut at its end when it alone
  * is too long. The preferred width is small, so the row takes the width of the list. Right-to-left layout is out of scope.
  */
 internal class ChangeFileText : javax.swing.JComponent() {
   var fileName = ""
   var folder = ""
-  var nameInk: java.awt.Color = UIUtil.getListForeground()
-  var folderInk: java.awt.Color = J3Colors.dim
+  var nameInk: java.awt.Color = KitSwing.color(KitColor.Ink)
+  var folderInk: java.awt.Color = KitSwing.color(KitColor.InkMuted)
 
-  private val folderFont: java.awt.Font get() = UIUtil.getLabelFont().deriveFont(JBUI.scaleFontSize(12f).toFloat())
+  private val type = KitSwingType()
+  private val folderFont = type.secondary
 
   override fun getPreferredSize(): java.awt.Dimension {
-    return java.awt.Dimension(JBUI.scale(MIN_WIDTH), getFontMetrics(UIUtil.getLabelFont()).height)
+    return java.awt.Dimension(JBUI.scale(MIN_WIDTH), getFontMetrics(type.body).height)
   }
 
   override fun getMinimumSize(): java.awt.Dimension = java.awt.Dimension(0, preferredSize.height)
@@ -198,11 +200,11 @@ internal class ChangeFileText : javax.swing.JComponent() {
     val g2 = g.create() as java.awt.Graphics2D
     try {
       com.intellij.util.ui.GraphicsUtil.setupAAPainting(g2)
-      val nameMetrics = g2.getFontMetrics(UIUtil.getLabelFont())
+      val nameMetrics = g2.getFontMetrics(type.body)
       val folderMetrics = g2.getFontMetrics(folderFont)
       val base = (height - nameMetrics.height) / 2 + nameMetrics.ascent
       val shown = cutEnd(fileName) { nameMetrics.stringWidth(it) <= width }
-      g2.font = UIUtil.getLabelFont()
+      g2.font = type.body
       g2.color = nameInk
       g2.drawString(shown, 0, base)
       val room = width - nameMetrics.stringWidth(shown) - GAP
@@ -218,7 +220,7 @@ internal class ChangeFileText : javax.swing.JComponent() {
   }
 
   private companion object {
-    val GAP get() = JBUI.scale(8)
+    val GAP get() = KitSwing.space(KitSpace.s2)
     const val MIN_WIDTH = 60
   }
 }
@@ -228,17 +230,34 @@ internal class ChangeFileText : javax.swing.JComponent() {
  * status letter, its name, its folder (dim) and its counts, with a tick when it is viewed. The row under the
  * pointer has a hover ground, and the row that is picked has a rounded ground. [grouped] says whether the list has groups.
  */
-internal class ChangeRowView(private val grouped: () -> Boolean) : JPanel(BorderLayout(JBUI.scale(6), 0)), ListCellRenderer<ChangeRow> {
+internal class ChangeRowView(private val grouped: () -> Boolean) : JPanel(BorderLayout(KitSwing.space(KitSpace.s2), 0)), ListCellRenderer<ChangeRow> {
   private val chevron = JBLabel()
   private val letter = JBLabel().apply {
     horizontalAlignment = javax.swing.SwingConstants.CENTER
-    font = UIUtil.getLabelFont().deriveFont(mapOf(java.awt.font.TextAttribute.WEIGHT to java.awt.font.TextAttribute.WEIGHT_SEMIBOLD, java.awt.font.TextAttribute.SIZE to JBUI.scaleFontSize(12f).toFloat()))
-    preferredSize = java.awt.Dimension(JBUI.scale(LETTER_WIDTH), preferredSize.height)
+    font = KitSwingType().secondary
+    preferredSize = java.awt.Dimension(maxOf(KitSwing.space(j3.ui.kit.CHANGE_KIND_W), getFontMetrics(font).stringWidth("M")), preferredSize.height)
   }
-  private val name = SimpleColoredComponent().apply { isOpaque = false; iconTextGap = JBUI.scale(6); ipad = JBUI.emptyInsets(); myBorder = null }
+  private val name = SimpleColoredComponent().apply { isOpaque = false; iconTextGap = KitSwing.space(KitSpace.s1_5); ipad = JBUI.emptyInsets(); myBorder = null }
   private val fileText = ChangeFileText()
-  private val tag = SimpleColoredComponent().apply { isOpaque = false; ipad = JBUI.emptyInsets(); myBorder = null }
+  private val tag = SimpleColoredComponent().apply {
+    isOpaque = false
+    ipad = JBUI.emptyInsets()
+    myBorder = null
+    font = java.awt.Font(java.awt.Font.MONOSPACED, java.awt.Font.PLAIN, KitSwingType().secondary.size)
+  }
+
+  /** The text and colours of the rendered counts, including a renderer reused after selection. */
+  @org.jetbrains.annotations.TestOnly
+  internal fun countInks(): Map<String, Int> = buildMap {
+    val fragments = tag.iterator()
+    while (fragments.hasNext()) {
+      val text = fragments.next()
+      fragments.textAttributes.fgColor?.let { put(text, it.rgb) }
+    }
+  }
+
   private var ground = RowGround.PLAIN
+  private var active = false
   private var spoken = ""
   private var letterTip: String? = null
 
@@ -258,13 +277,16 @@ internal class ChangeRowView(private val grouped: () -> Boolean) : JPanel(Border
   }
 
   override fun getListCellRendererComponent(list: JList<out ChangeRow>, value: ChangeRow, index: Int, selected: Boolean, focused: Boolean): Component {
+    active = focused || list.hasFocus()
     ground = when {
       selected -> RowGround.SELECTED
       changeHovered(list) == index -> RowGround.HOVER
       else -> RowGround.PLAIN
     }
     val small = SimpleTextAttributes.STYLE_SMALLER
-    val dimInk = inkOf(dimInk(ground))
+    val dimInk = KitSwing.color(dimInk(ground))
+    val addedInk = KitSwing.color(countInk(ground, added = true))
+    val removedInk = KitSwing.color(countInk(ground, added = false))
     val dim = SimpleTextAttributes(small, dimInk)
     name.clear()
     tag.clear()
@@ -273,60 +295,58 @@ internal class ChangeRowView(private val grouped: () -> Boolean) : JPanel(Border
     showFile(value is ChangeRow.File)
     when (value) {
       is ChangeRow.Folder -> {
-        border = JBUI.Borders.empty(3, 6)
+        border = JBUI.Borders.empty(KitSpace.s0_5, KitSpace.s1_5)
         chevron.icon = if (value.open) AllIcons.General.ArrowDown else AllIcons.General.ArrowRight
         chevron.isVisible = true
         name.icon = j3.ui.windows.J3Icons.of(folderTone(value.label))
-        name.append(value.label, SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, UIUtil.getListForeground()))
+        name.append(value.label, SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, KitSwing.color(KitColor.Ink)))
         name.append("  ${value.count}", dim)
         spoken = "${value.label}, ${value.count}, ${if (value.open) "open" else "closed"}"
       }
       is ChangeRow.Repo -> {
         // The head of a repository: its name, its branch and its count, and a line in place of files.
-        border = JBUI.Borders.empty(6, 6, 3, 6)
+        border = JBUI.Borders.empty(KitSpace.s1_5, KitSpace.s1_5, KitSpace.s0_5, KitSpace.s1_5)
         chevron.icon = if (value.open) AllIcons.General.ArrowDown else AllIcons.General.ArrowRight
         chevron.isVisible = true
         name.icon = null
-        name.append(value.label, SimpleTextAttributes(SimpleTextAttributes.STYLE_BOLD, UIUtil.getListForeground()))
+        name.append(value.label, SimpleTextAttributes(SimpleTextAttributes.STYLE_BOLD, KitSwing.color(KitColor.Ink)))
         value.note?.let { name.append("  $it", dim) }
         spoken = "${value.label}${value.note?.let { ", $it" }.orEmpty()}"
       }
       is ChangeRow.Pointer -> {
-        border = JBUI.Borders.empty(3, TOP_INDENT, 3, 6)
+        border = JBUI.Borders.empty(KitSpace.s0_5, TOP_INDENT, KitSpace.s0_5, KitSpace.s1_5)
         chevron.isVisible = false
         name.icon = if (value.ticked) AllIcons.Diff.GutterCheckBoxSelected else AllIcons.Diff.GutterCheckBox
-        name.append(value.text, SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, UIUtil.getListForeground()))
+        name.append(value.text, SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, KitSwing.color(KitColor.Ink)))
         name.append("  ${value.path}", dim)
         spoken = "${value.text}, ${value.path}, ${if (value.ticked) "taken" else "not taken"}"
       }
       is ChangeRow.File -> {
         // In a list of groups a file stands under the name of its group, as drawn. A flat list starts at the letter.
         val indent = when {
-          !grouped() -> 6
+          !grouped() -> KitSpace.s2
           value.folder.isEmpty() && '/' in value.name -> FILE_INDENT
           else -> TOP_INDENT
         }
-        border = JBUI.Borders.empty(3, indent, 3, 6)
+        border = JBUI.Borders.empty(KitSpace.s0_5, indent, KitSpace.s0_5, KitSpace.s1_5)
         val word = statusWord(value.change.kind, value.change.untracked)
         letter.text = statusLetter(value.change.kind)
-        letter.foreground = inkOf(
-          when (value.change.kind) {
-            ChangeKind.ADDED -> J3Palette.stateGreen
-            ChangeKind.DELETED -> J3Palette.stateRed
-            ChangeKind.MODIFIED, ChangeKind.RENAMED -> dimInkOf()
-          },
-        )
+        letter.foreground = when (value.change.kind) {
+          ChangeKind.ADDED -> addedInk
+          ChangeKind.DELETED -> removedInk
+          ChangeKind.MODIFIED, ChangeKind.RENAMED -> dimInk
+        }
         letter.accessibleContext.accessibleName = word
         letterTip = word
         fileText.fileName = value.name
         fileText.folder = value.folder
-        fileText.nameInk = UIUtil.getListForeground()
+        fileText.nameInk = KitSwing.color(KitColor.Ink)
         fileText.folderInk = dimInk
-        if (value.viewed) tag.append("✓  ", SimpleTextAttributes(small, J3Colors.tick))
+        if (value.viewed) tag.append("✓  ", SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, addedInk))
         val (added, removed) = changeCounts(value.change)
-        added?.let { tag.append(it, SimpleTextAttributes(small, inkOf(J3Palette.stateGreen))) }
+        added?.let { tag.append(it, SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, addedInk)) }
         if (added != null && removed != null) tag.append(" ", dim)
-        removed?.let { tag.append(it, SimpleTextAttributes(small, inkOf(J3Palette.stateRed))) }
+        removed?.let { tag.append(it, SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, removedInk)) }
         changeWord(value.change)?.let { tag.append(it, dim) }
         spoken = listOfNotNull(word, value.name, value.change.path.substringBeforeLast('/', "").takeIf { it.isNotEmpty() }, added, removed, changeWord(value.change), if (value.viewed) "viewed" else null).joinToString(", ")
       }
@@ -334,7 +354,9 @@ internal class ChangeRowView(private val grouped: () -> Boolean) : JPanel(Border
     return this
   }
 
-  private fun dimInkOf(): Shade = dimInk(ground)
+  private val rowHeight = KitSwing.space(KitSwingType().sizes.row1)
+
+  override fun getPreferredSize() = super.getPreferredSize().apply { height = maxOf(height, rowHeight) }
 
   /** The status word, over the letter of a file row. */
   override fun getToolTipText(event: java.awt.event.MouseEvent): String? {
@@ -354,8 +376,8 @@ internal class ChangeRowView(private val grouped: () -> Boolean) : JPanel(Border
       val g2 = g.create() as java.awt.Graphics2D
       try {
         g2.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING, java.awt.RenderingHints.VALUE_ANTIALIAS_ON)
-        g2.color = inkOf(rowGround(ground))
-        val arc = JBUI.scale(CORNER) * 2
+        g2.color = KitSwing.color(rowGround(ground, active))
+        val arc = KitSwing.space(KitRadius.control) * 2
         g2.fillRoundRect(0, 0, width, height, arc, arc)
       }
       finally {
@@ -366,13 +388,8 @@ internal class ChangeRowView(private val grouped: () -> Boolean) : JPanel(Border
   }
 
   private companion object {
-    val FILE_INDENT get() = 40
-    val TOP_INDENT get() = 22
-    const val LETTER_WIDTH = 12
-    /** The radius of the ground of a row. */
-    const val CORNER = 7
-
-    fun inkOf(shade: Shade) = JBColor(shade.light, shade.dark)
+    const val TOP_INDENT = KitSizes.ICON + KitSpace.s1_5
+    const val FILE_INDENT = TOP_INDENT + KitSizes.ICON + KitSpace.s0_5
   }
 }
 
@@ -380,17 +397,17 @@ internal class ChangeRowView(private val grouped: () -> Boolean) : JPanel(Border
 private class ViewedBar : javax.swing.JComponent() {
   var share = 0f
 
-  override fun getPreferredSize() = java.awt.Dimension(JBUI.scale(40), JBUI.scale(4))
+  override fun getPreferredSize() = java.awt.Dimension(0, KitSwing.space(j3.ui.kit.METER_H))
 
   override fun paintComponent(g: java.awt.Graphics) {
     val g2 = g.create() as java.awt.Graphics2D
     try {
       g2.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING, java.awt.RenderingHints.VALUE_ANTIALIAS_ON)
       val arc = height
-      g2.color = J3Colors.hover
+      g2.color = KitSwing.color(KitColor.SurfaceControl)
       g2.fillRoundRect(0, 0, width, height, arc, arc)
       val filled = (width * share).toInt().coerceAtLeast(if (share > 0f) height else 0)
-      g2.color = J3Colors.viewedBar
+      g2.color = KitSwing.color(KitColor.Success)
       if (filled > 0) g2.fillRoundRect(0, 0, filled, height, arc, arc)
     }
     finally {
@@ -424,7 +441,7 @@ internal class ChangesTab(
   private val agentReady: (threadId: String) -> Boolean = { true },
 ) : JPanel(BorderLayout()), Disposable {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.EDT)
-  private val branchCount = JBLabel().apply { foreground = J3Colors.dim; font = JBUI.Fonts.smallFont() }
+  private val branchCount = JBLabel().apply { foreground = KitSwing.color(KitColor.InkMuted); font = KitSwingType().secondary }
   /** What a press of Review asks for: the scope, its base, the files and the scope's words, as the list shows them. */
   private var reviewAsk: (() -> Unit)? = null
 
@@ -449,7 +466,7 @@ internal class ChangesTab(
 
   private val summaryLine = JPanel(BorderLayout()).apply {
     isOpaque = false
-    add(JPanel(java.awt.FlowLayout(java.awt.FlowLayout.RIGHT, JBUI.scale(8), 0)).apply {
+    add(JPanel(java.awt.FlowLayout(java.awt.FlowLayout.RIGHT, KitSwing.space(KitSpace.s2), 0)).apply {
       isOpaque = false
       add(branchCount)
     }, BorderLayout.EAST)
@@ -499,11 +516,11 @@ internal class ChangesTab(
 
   /** How many of the listed files are viewed, as a bar and a line. Drawn only when a file is viewed, as board 2 has it. */
   private val viewedBar = ViewedBar()
-  private val viewedWords = JBLabel().apply { foreground = J3Colors.dim; font = JBUI.Fonts.smallFont() }
-  private val viewedPanel = JPanel(BorderLayout(0, JBUI.scale(3))).apply {
+  private val viewedWords = JBLabel().apply { foreground = KitSwing.color(KitColor.InkMuted); font = KitSwingType().secondary }
+  private val viewedPanel = JPanel(BorderLayout(0, KitSwing.space(KitSpace.s1))).apply {
     isOpaque = false
-    border = JBUI.Borders.empty(0, 12, 8, 12)
-    add(viewedBar, BorderLayout.NORTH)
+    border = changesInset(KitSpace.s2)
+    add(viewedBar, BorderLayout.SOUTH)
     add(viewedWords, BorderLayout.CENTER)
     isVisible = false
   }
@@ -515,21 +532,21 @@ internal class ChangesTab(
   private var filter: ChangesFilter? = null
   private val filterWords = JBLabel()
   private val filterCross = JBLabel("×").apply {
-    foreground = J3Colors.dim
+    foreground = KitSwing.color(KitColor.InkMuted)
     toolTipText = FILTER_OFF
     accessibleContext.accessibleName = FILTER_OFF
     horizontalAlignment = javax.swing.SwingConstants.CENTER
-    preferredSize = java.awt.Dimension(JBUI.scale(18), JBUI.scale(18))
+    preferredSize = java.awt.Dimension(KitSwing.space(KitSizes.ICON), KitSwing.space(KitSizes.ICON))
     cursor = java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.HAND_CURSOR)
     addMouseListener(j3.ui.ReleaseClick(j3.ui.ReleaseClick.slop(), at = { Unit }) { _, _ -> showAllChanges() })
   }
   /** The chip of the filter, as the board `DocumentCard` draws it in the header: the words, and a cross that shows all changes again. */
   private val filterRow = JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)).apply {
     isOpaque = false
-    border = JBUI.Borders.empty(0, 12, 2, 12)
-    add(JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(6), 0)).apply {
+    border = changesInset(KitSpace.s0_5)
+    add(JPanel(FlowLayout(FlowLayout.LEFT, KitSwing.space(KitSpace.s1_5), 0)).apply {
       isOpaque = false
-      border = javax.swing.BorderFactory.createCompoundBorder(com.intellij.ui.RoundedLineBorder(J3Colors.strongLine, JBUI.scale(12), 1), JBUI.Borders.empty(1, 2, 1, 0))
+      border = javax.swing.BorderFactory.createCompoundBorder(com.intellij.ui.RoundedLineBorder(KitSwing.color(KitColor.BorderStrong), KitSwing.space(KitRadius.card) * 2, 1), JBUI.Borders.empty(KitSpace.stroke.value.toInt(), KitSpace.s0_5, KitSpace.stroke.value.toInt(), 0))
       add(filterWords)
       add(filterCross)
     })
@@ -574,7 +591,7 @@ internal class ChangesTab(
     selectionMode = ListSelectionModel.SINGLE_SELECTION
     cellRenderer = ChangeRowView { grouped }
     emptyText.text = ""
-    border = JBUI.Borders.empty(0, 6)
+    border = horizontalInset(KitSpace.s1_5)
     styleChangeList(this)
   }
 
@@ -646,16 +663,16 @@ internal class ChangesTab(
 
   private val cards = CardLayout()
   private val center = JPanel(cards)
-  private val message = plainText().apply { border = JBUI.Borders.empty(14); foreground = UIUtil.getContextHelpForeground() }
+  private val message = plainText().apply { border = JBUI.Borders.empty(KitSpace.s4); foreground = KitSwing.color(KitColor.InkMuted) }
 
-  private val status = plainText().apply { foreground = UIUtil.getContextHelpForeground() }
+  private val status = plainText().apply { foreground = KitSwing.color(KitColor.InkMuted) }
   /** The line about junk files, above the bottom area: how many, and the two links. */
-  private val junkWords = JBLabel().apply { foreground = J3Colors.dim; font = JBUI.Fonts.smallFont() }
-  private val junkToggleLink = com.intellij.ui.components.ActionLink("") { toggleJunk() }.apply { font = JBUI.Fonts.smallFont() }
-  private val junkIgnoreLink = com.intellij.ui.components.ActionLink(j3.changes.JUNK_IGNORE) { ignoreJunk() }.apply { font = JBUI.Fonts.smallFont() }
+  private val junkWords = JBLabel().apply { foreground = KitSwing.color(KitColor.InkMuted); font = KitSwingType().secondary }
+  private val junkToggleLink = com.intellij.ui.components.ActionLink("") { toggleJunk() }.apply { foreground = KitSwing.color(KitColor.Link); font = KitSwingType().secondary }
+  private val junkIgnoreLink = com.intellij.ui.components.ActionLink(j3.changes.JUNK_IGNORE) { ignoreJunk() }.apply { foreground = KitSwing.color(KitColor.Link); font = KitSwingType().secondary }
   private val junkPanel = JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)).apply {
-    border = JBUI.Borders.empty(0, 12, 6, 12)
-    fun dot() = JBLabel(" · ").apply { foreground = J3Colors.dim; font = JBUI.Fonts.smallFont() }
+    border = changesInset(KitSpace.s1_5)
+    fun dot() = JBLabel(" · ").apply { foreground = KitSwing.color(KitColor.InkMuted); font = KitSwingType().secondary }
     add(junkWords)
     add(dot())
     add(junkToggleLink)
@@ -704,30 +721,32 @@ internal class ChangesTab(
     drafted = { draft -> thread?.threadId?.let { id -> actions.draftCommit(id, draft, commitRoot) } },
   ))
   /** `Merge into main…` of the scope Branch, where board 2 has it, with the ⋮ menu at its right and one line under it. */
-  private val mergeButton = j3.ui.diff.OutlineButton("").apply { border = JBUI.Borders.empty(4, 12); addActionListener { thread?.let { now -> now.branchBase?.let { base -> actions.askMerge(now.threadId, base) } } } }
+  private val mergeButton = j3.ui.diff.reviewButton("").apply { border = JBUI.Borders.empty(KitSpace.s1, KitSpace.s3); addActionListener { thread?.let { now -> now.branchBase?.let { base -> actions.askMerge(now.threadId, base) } } } }
   private val mergeMoreAction = object : com.intellij.openapi.project.DumbAwareAction("More options", null, AllIcons.Actions.More) {
     override fun actionPerformed(e: com.intellij.openapi.actionSystem.AnActionEvent) { showMore(mergeMore) }
   }
   private val mergeMore: com.intellij.openapi.actionSystem.impl.ActionButton = com.intellij.openapi.actionSystem.impl.ActionButton(
     mergeMoreAction, mergeMoreAction.templatePresentation.clone(), "j3.Changes.Merge", com.intellij.openapi.actionSystem.ActionToolbar.DEFAULT_MINIMUM_BUTTON_SIZE,
   )
-  private val mergeNote = plainText().apply { font = JBUI.Fonts.smallFont() }
+  private val mergeNote = plainText().apply { font = KitSwingType().secondary }
   private val mergeStop = com.intellij.ui.components.ActionLink("Stop") { thread?.threadId?.let { id -> actions.stopMerge(id) } }.apply {
-    font = JBUI.Fonts.smallFont()
+    foreground = KitSwing.color(KitColor.Link)
+    font = KitSwingType().secondary
     toolTipText = "Stop the merge. j3 then says what to look at in the folder of the base"
   }
   private val settleLink = com.intellij.ui.components.ActionLink(SETTLE_AFTER_MERGE) { thread?.threadId?.let { id -> actions.settle(id) } }.apply {
-    font = JBUI.Fonts.smallFont()
+    foreground = KitSwing.color(KitColor.Link)
+    font = KitSwingType().secondary
     toolTipText = "The thread is done: it moves to Settled"
   }
-  private val mergeArea = JPanel(VerticalLayout(JBUI.scale(8))).apply {
+  private val mergeArea = JPanel(VerticalLayout(KitSpace.s2)).apply {
     isOpaque = false
     add(JPanel(BorderLayout()).apply {
       isOpaque = false
       add(JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)).apply { isOpaque = false; add(mergeButton) }, BorderLayout.WEST)
       add(mergeMore, BorderLayout.EAST)
     })
-    add(JPanel(BorderLayout(JBUI.scale(8), 0)).apply {
+    add(JPanel(BorderLayout(KitSwing.space(KitSpace.s2), 0)).apply {
       isOpaque = false
       add(mergeNote, BorderLayout.CENTER)
       add(JPanel(FlowLayout(FlowLayout.RIGHT, 0, 0)).apply { isOpaque = false; add(mergeStop); add(settleLink) }, BorderLayout.EAST)
@@ -744,7 +763,7 @@ internal class ChangesTab(
     mergeButton.toolTipText = view.tooltip
     mergeNote.text = view.note.orEmpty()
     mergeNote.isVisible = view.note != null
-    mergeNote.foreground = if (view.problem) J3Colors.red else J3Colors.dim
+    mergeNote.foreground = if (view.problem) KitSwing.color(KitColor.Danger) else KitSwing.color(KitColor.InkMuted)
     mergeStop.isVisible = view.running
     settleLink.isVisible = view.settle
   }
@@ -755,22 +774,25 @@ internal class ChangesTab(
     "${if (mergeStop.isVisible) " [Stop]" else ""}${if (settleLink.isVisible) " [${settleLink.text}]" else ""} more='${mergeMoreAction.templatePresentation.text}'"
 
   /** The Pull request block (boards `Review` and `Pulls` 4): its head with the chip and the base, then `Push & create PR…`, or `Open in browser` and when it was read. */
-  private val pullChip = JBLabel().apply { font = JBUI.Fonts.smallFont() }
-  private val pullLine = JBLabel().apply { foreground = UIUtil.getContextHelpForeground(); font = JBUI.Fonts.smallFont() }
-  private val pullButton = j3.ui.diff.OutlineButton(j3.pulls.PUSH_AND_CREATE, main = true).apply {
-    border = JBUI.Borders.empty(4, 12)
+  private val pullChip = JBLabel().apply { font = KitSwingType().secondary }
+  private val pullLine = JBLabel().apply { foreground = KitSwing.color(KitColor.InkMuted); font = KitSwingType().secondary }
+  private val pullButton = j3.ui.diff.reviewButton(j3.pulls.PUSH_AND_CREATE, main = true).apply {
+    border = JBUI.Borders.empty(KitSpace.s1, KitSpace.s3)
     toolTipText = "Push the branch and open a pull request"
     addActionListener { thread?.threadId?.let { id -> actions.ship(id, shipSelection()) } }
   }
   private var shownPullUrl: String? = null
-  private val pullOpen = com.intellij.ui.components.ActionLink("Open in browser") { shownPullUrl?.takeIf { it.startsWith("https://github.com/") }?.let { actions.browse(it) } }
-  private val pullRead = JBLabel().apply { foreground = UIUtil.getContextHelpForeground(); font = JBUI.Fonts.smallFont() }
-  private val pullArea = JPanel(VerticalLayout(JBUI.scale(8))).apply {
+  private val pullOpen = com.intellij.ui.components.ActionLink("Open in browser") { shownPullUrl?.takeIf { it.startsWith("https://github.com/") }?.let { actions.browse(it) } }.apply {
+    foreground = KitSwing.color(KitColor.Link)
+    font = KitSwingType().secondary
+  }
+  private val pullRead = JBLabel().apply { foreground = KitSwing.color(KitColor.InkMuted); font = KitSwingType().secondary }
+  private val pullArea = JPanel(VerticalLayout(KitSpace.s2)).apply {
     isOpaque = false
-    add(JPanel(BorderLayout(JBUI.scale(8), 0)).apply {
+    add(JPanel(BorderLayout(KitSwing.space(KitSpace.s2), 0)).apply {
       isOpaque = false
-      add(JBLabel("Pull request").apply { foreground = UIUtil.getContextHelpForeground(); font = JBUI.Fonts.smallFont() }, BorderLayout.WEST)
-      add(JPanel(FlowLayout(FlowLayout.RIGHT, JBUI.scale(6), 0)).apply { isOpaque = false; add(pullChip); add(pullLine) }, BorderLayout.EAST)
+      add(JBLabel("Pull request").apply { foreground = KitSwing.color(KitColor.InkMuted); font = KitSwingType().secondary }, BorderLayout.WEST)
+      add(JPanel(FlowLayout(FlowLayout.RIGHT, KitSwing.space(KitSpace.s1_5), 0)).apply { isOpaque = false; add(pullChip); add(pullLine) }, BorderLayout.EAST)
     })
     add(JPanel(BorderLayout()).apply {
       isOpaque = false
@@ -791,10 +813,10 @@ internal class ChangesTab(
     pullChip.text = block.chip.orEmpty()
     pullChip.isVisible = block.chip != null
     pullChip.foreground = when (block.tone) {
-      j3.pulls.PullTone.OPEN -> J3Colors.green
-      j3.pulls.PullTone.MERGED -> com.intellij.ui.JBColor(0x6B3FC0, 0xC7B0FA)
-      j3.pulls.PullTone.CLOSED -> J3Colors.red
-      else -> J3Colors.dim
+      j3.pulls.PullTone.OPEN -> KitSwing.color(KitColor.Success)
+      j3.pulls.PullTone.MERGED -> KitSwing.color(KitColor.PrMerged)
+      j3.pulls.PullTone.CLOSED -> KitSwing.color(KitColor.Danger)
+      else -> KitSwing.color(KitColor.InkMuted)
     }
     pullLine.text = block.line
     pullButton.isVisible = block.button != null
@@ -817,7 +839,7 @@ internal class ChangesTab(
   private val pushConfirm = JButton("Push now").apply { addActionListener { thread?.threadId?.let { id -> shownAsking?.let { shown -> actions.confirmPush(id, shown) } } } }
   private val pushDismiss = JButton("Cancel").apply { addActionListener { thread?.threadId?.let { id -> actions.dismissPush(id) } } }
   private val pullRequest = JButton("Create pull request").apply { addActionListener { shownLink?.let { actions.browse(it) } } }
-  private val pushButtons = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(6), 0))
+  private val pushButtons = JPanel(FlowLayout(FlowLayout.LEFT, KitSwing.space(KitSpace.s1_5), 0))
   private val branchLine = BranchLine()
 
   /** The push that the window shows and asks about, as it was drawn. */
@@ -836,18 +858,18 @@ internal class ChangesTab(
   private var filledFor: Pair<String?, String?>? = null
 
   init {
-    val top = JPanel(VerticalLayout(JBUI.scale(4))).apply {
+    val top = JPanel(VerticalLayout(KitSpace.s1)).apply {
       add(filterRow)
-      add(summaryLine.apply { border = JBUI.Borders.empty(0, 12, 2, 12) })
+      add(summaryLine.apply { border = changesInset(KitSpace.s0_5) })
       add(viewedPanel)
-      add(note.apply { border = JBUI.Borders.empty(0, 12) })
+      add(note.apply { border = horizontalInset(KitSpace.s3) })
     }
     center.add(message, MESSAGE)
     center.add(listScroll, LIST)
     center.add(reading, READING)
     // As board 1 draws the bottom of Changes: a line above, 10 by 12 px around, 8 px between the parts.
-    val bottom = JPanel(VerticalLayout(JBUI.scale(8))).apply {
-      border = JBUI.Borders.compound(JBUI.Borders.customLineTop(J3Colors.hover), JBUI.Borders.empty(10, 12))
+    val bottom = JPanel(VerticalLayout(KitSpace.s2)).apply {
+      border = JBUI.Borders.compound(JBUI.Borders.customLineTop(KitSwing.color(KitColor.Border)), JBUI.Borders.empty(KitSpace.s3, KitSpace.s3))
       add(commitArea)
       add(mergeArea)
       add(pullArea)
@@ -1043,7 +1065,7 @@ internal class ChangesTab(
     // In sight first: the hover service does not know what the scroll pane hides.
     list.ensureIndexIsVisible(index)
     val cell = list.getCellBounds(index, index) ?: return "no bounds"
-    j3.ui.postPointerMoveForDev(list, cell.x + cell.width - JBUI.scale(8), cell.y + cell.height / 2)
+    j3.ui.postPointerMoveForDev(list, cell.x + cell.width - KitSwing.space(KitSpace.s2), cell.y + cell.height / 2)
     return "row=$index width=${cell.width} of ${list.width}"
   }
 
@@ -1241,7 +1263,7 @@ internal class ChangesTab(
     val line = pushState?.let { pushLine(it) }
     pushText.text = line?.text.orEmpty()
     pushText.isVisible = line != null
-    pushText.foreground = if (line?.problem == true) J3Colors.red else UIUtil.getLabelForeground()
+    pushText.foreground = if (line?.problem == true) KitSwing.color(KitColor.Danger) else KitSwing.color(KitColor.Ink)
     pushConfirm.isVisible = line?.confirm == true
     shownLink = line?.link
     pullRequest.isVisible = line?.link != null
@@ -1358,7 +1380,7 @@ internal class ChangesTab(
     else filteredNote(turn, ownFiles.isEmpty() && besideOfTurn.isEmpty(), filterEmptySaid(turn, anyChange, read = changes != null), state.note, uncommitted = scope == ChangeScope.UNCOMMITTED, top = topName(now.folder))
     note.text = said.orEmpty()
     note.isVisible = said != null
-    note.foreground = if (state.problem || pathUnread) J3Colors.red else UIUtil.getContextHelpForeground()
+    note.foreground = if (state.problem || pathUnread) KitSwing.color(KitColor.Danger) else KitSwing.color(KitColor.InkMuted)
     // The thread's own files, with the moved pointers of its submodules above them, and a head for each other repository under them.
     val pointers = now.ownPointers.map { ChangeRow.Pointer(now.folder, it.path, j3.changes.pointerText(it), pointerKey(now.folder, it.path) !in choice.pointersOff) }
     val beside = if (now.others.isEmpty()) emptyList() else repoRows(now.others, now.repos, now.folder, grouped, choice.collapsed, now.viewed, choice.pointersOff)
@@ -1439,7 +1461,7 @@ internal class ChangesTab(
     val said = if (pathUnread) WHY_CHANGES_FAILED else filteredNote(shown, listed.isEmpty(), filterEmptySaid(shown, files.isNotEmpty(), read), state.note, top = topName(now.folder))
     note.text = said.orEmpty()
     note.isVisible = said != null
-    note.foreground = if (pathUnread) J3Colors.red else UIUtil.getContextHelpForeground()
+    note.foreground = if (pathUnread) KitSwing.color(KitColor.Danger) else KitSwing.color(KitColor.InkMuted)
     val rows = repoRows(listed, now.repos, now.folder, grouped, choice.collapsed, now.viewed, choice.pointersOff)
     fill(rows, choice.selected)
     showViewed(rows.count { it is ChangeRow.File && it.viewed }, files.size)
@@ -1512,3 +1534,8 @@ internal class ChangesTab(
     const val ROW_MENU = "j3.Changes.RowMenu"
   }
 }
+
+private fun changesInset(bottom: Int) =
+  JBUI.Borders.compound(horizontalInset(KitSpace.s3), JBUI.Borders.emptyBottom(bottom))
+
+private fun horizontalInset(space: Int) = JBUI.Borders.compound(JBUI.Borders.emptyLeft(space), JBUI.Borders.emptyRight(space))

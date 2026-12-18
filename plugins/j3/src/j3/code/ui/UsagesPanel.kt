@@ -287,8 +287,9 @@ private class UsageRowsView(private val look: NavLook, private val onOpen: (Usag
     if (name.isNotEmpty()) {
       val width = look.width(look.code(), name) + 2 * pad
       g.fillRound(look.color(NavShades.selection), at, line - code.ascent - look.px(1), width, code.ascent + code.descent + look.px(2), look.px(3))
-      g.color = words
+      g.color = if (hit.certain) words else look.color(NavShades.selectedDim)
       g.drawString(name, at + pad, line)
+      g.color = words
       at += width
     }
     g.drawString(fitted(look, look.code(), text.substring(to), x + room - at), at, line)

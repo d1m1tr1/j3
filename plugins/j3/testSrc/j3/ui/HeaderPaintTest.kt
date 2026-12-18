@@ -72,7 +72,7 @@ class HeaderPaintTest {
 
   @Test
   fun `the colours of the boards take the shade of the header, not of the theme`() {
-    assertEquals(Color(0xF2C55C), headerShade(J3Palette.amber, dark = true))
-    assertEquals(Color(0x9A6700), headerShade(J3Palette.amber, dark = false))
+    assertEquals(Color(0xEBC76D), headerShade(j3.ui.kit.KitColor.Warning, dark = true))
+    assertEquals(Color(0x8F5C00), headerShade(j3.ui.kit.KitColor.Warning, dark = false))
   }
 }

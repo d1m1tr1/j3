@@ -21,6 +21,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -30,7 +31,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.graphics.toComposeImageBitmap
 import com.intellij.ide.DataManager
 import com.intellij.openapi.actionSystem.ActionGroup
 import com.intellij.openapi.actionSystem.ActionManager
@@ -39,6 +39,8 @@ import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.ex.ActionUtil
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.EDT
+import com.intellij.openapi.application.asContextElement
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.keymap.KeymapUtil
@@ -48,18 +50,26 @@ import com.intellij.openapi.ui.popup.JBPopup
 import com.intellij.openapi.ui.popup.JBPopupFactory
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.wm.WindowManager
+import com.intellij.ui.scale.JBUIScale
 import com.intellij.util.ui.JBUI
 import j3.sessions.ThreadSessions
 import j3.ui.ThreadsController
 import j3.ui.chat.FindRequests
+import j3.ui.kit.KitColor
+import j3.ui.kit.KitSwing
+import j3.ui.kit.KitSwingType
 import j3.workspace.J3Workspace
+import java.awt.Component
+import java.awt.Dimension
+import java.awt.KeyboardFocusManager
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import javax.swing.JComponent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
-import com.intellij.openapi.application.EDT
-import com.intellij.openapi.application.asContextElement
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -70,15 +80,8 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.jetbrains.jewel.foundation.theme.JewelTheme
 import org.jetbrains.jewel.ui.component.Text
 import org.jetbrains.jewel.ui.component.TextField
-import java.awt.Component
-import java.awt.Dimension
-import java.awt.KeyboardFocusManager
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicBoolean
-import javax.swing.JComponent
 
 /**
  * What the palette searches: the threads, the text of their messages, and j3's actions. The message index is built
@@ -328,17 +331,19 @@ internal object PalettePopup {
 
     val panel = j3.ui.j3ComposePanel { PalettePanel(model, where, ::rowIcon, { key, item, asked -> press(key, item, asked) }) { popup?.cancel() } }
     val width = JBUI.scale(PALETTE_WIDTH)
+    val sizes = KitSwingType().sizes
     fun height(shown: PaletteShown): Int {
       val results = shown.results
       val lines = (if (results.stoppedEarly) 1 else 0) + (if (shown.asked?.let { emptyLine(it, where, results) } != null) 1 else 0)
-      return JBUI.scale(paletteHeight(listOf(results.threads.size, results.symbols.size, results.files.size, results.text.size, results.actions.size).filter { it > 0 }, lines))
+      val counts = listOf(results.threads.size, results.symbols.size, results.files.size, results.text.size, results.actions.size)
+      return JBUI.scale(paletteHeight(counts.filter { it > 0 }, lines, sizes))
     }
     panel.preferredSize = Dimension(width, height(model.shown.value))
     popup = JBPopupFactory.getInstance().createComponentPopupBuilder(panel, panel)
       .setRequestFocus(true).setFocusable(true).setMovable(false).setResizable(false)
       .setCancelOnClickOutside(true).setCancelOnWindowDeactivation(true).setCancelKeyEnabled(true)
       // The board's outline; the corners are the window's own, which the system rounds.
-      .setBorderColor(com.intellij.ui.JBColor(PALETTE_LINE.light, PALETTE_LINE.dark))
+      .setBorderColor(KitSwing.color(KitColor.Border))
       .createPopup()
     Disposer.register(popup) {
       unwatch?.invoke()
@@ -383,7 +388,7 @@ internal object PalettePopup {
     finally {
       g.dispose()
     }
-    val unit = JBUI.scale(1f)
+    val unit = JBUIScale.scale(1f)
     return RowIcon(image.toComposeImageBitmap(), w / unit, h / unit)
   }
 

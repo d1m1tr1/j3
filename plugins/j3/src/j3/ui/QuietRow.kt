@@ -1,52 +1,29 @@
 package j3.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.layout.IntrinsicMeasurable
-import androidx.compose.ui.layout.IntrinsicMeasureScope
-import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.layout.Measurable
-import androidx.compose.ui.layout.MeasurePolicy
-import androidx.compose.ui.layout.MeasureResult
-import androidx.compose.ui.layout.MeasureScope
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Constraints
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import j3.ui.kit.kitRowBehaviour
-import j3.ui.kit.rememberRowShown
-import j3.ui.kit.shown
-import org.jetbrains.jewel.foundation.theme.JewelTheme
-import org.jetbrains.jewel.ui.component.Text
-import org.jetbrains.jewel.ui.component.Tooltip
+import j3.ui.chat.LineIcon
+import j3.ui.kit.Kit
+import j3.ui.kit.KitRadius
+import j3.ui.kit.KitRow
+import j3.ui.kit.KitSizes
+import j3.ui.kit.KitSpace
+import j3.ui.kit.KitTooltip
+import j3.ui.kit.kitType
 
-/** The sizes of [QuietRow] (board `Panels`), in dp and sp. */
+/** The default dimensions for drawings. The live row uses the current appearance size. */
 object QuietRowLook {
-  const val HEIGHT = 28
-  const val CORNER = 6
-  const val PAD = 8
-  const val GAP = 8
-  const val ICON = 16
-  const val NAME = 13
-  const val SMALL = 12
+  const val HEIGHT = KitSizes.ROW1
+  const val CORNER = KitRadius.control
+  const val PAD = KitSpace.s2
+  const val GAP = KitSpace.s2
+  const val ICON = KitSizes.ICON
+  val NAME = kitType().body.size
+  val SMALL = kitType().secondary.size
 }
 
 /** The tone of the fact of a [QuietRow]: quiet, something that runs, a wait for the user, a failure. */
@@ -59,14 +36,7 @@ enum class RowFact { QUIET, LIVE, ASK, FAILED }
 fun quietRowSaid(name: String, tail: String, fact: String, expanded: Boolean? = null): String =
   listOf(name, tail, fact, when (expanded) { true -> "expanded"; false -> "collapsed"; null -> "" }).filter { it.isNotEmpty() }.joinToString(", ")
 
-/**
- * One row of the Artifacts window and of Details (board `Panels`), one line of [QuietRowLook.HEIGHT]. It holds a 16 px
- * line [icon] in the quiet colour, the [name] and a dim [tail] after it. One [fact] stands at the right edge. The widths come
- * from [quietRowWidths]: the tail gives way first, then the name. The fact, [actions] and [trailing] give way only
- * to the icon. [strong] false draws the name dim. [live] gives the row the ground of a row that runs. [tip] is the tooltip.
- * [lead] is a mark that is drawn in the box of the icon, in place of the icon. [expanded] is for a row that opens in place:
- * a screen reader says `expanded` or `collapsed` after the fact.
- */
+/** A kit row with an optional icon, tooltip and background for a live task. */
 @Composable
 fun QuietRow(
   icon: List<String>?, name: String, modifier: Modifier = Modifier, tail: String = "", fact: String = "", factTone: RowFact = RowFact.QUIET,
@@ -86,48 +56,20 @@ fun QuietRow(
   actions: (@Composable RowScope.() -> Unit)? = null, trailing: (@Composable RowScope.() -> Unit)? = null, lead: (@Composable () -> Unit)? = null,
   expanded: Boolean? = null, onMenu: (() -> Unit)? = null, onClick: (() -> Unit)? = null,
 ) {
-  // The quiet row's tested keys and states are the kit's row behaviour; its look stays its own until its panels move.
-  val state = rememberRowShown()
-  val seen = state.shown()
-  val shown = LocalShown.current
-  val over = seen.over
-  val ring = seen.ring
-  val inside = seen.inside
-  val quiet = shadeColor(J3Palette.quiet)
-  val shape = RoundedCornerShape(QuietRowLook.CORNER.dp)
-  val ground = when {
-    over || ring -> shadeColor(J3Palette.hover)
-    live -> shadeColor(J3Palette.liveGround)
-    else -> Color.Transparent
+  val ground = Kit.colors.successSurface
+  val base = if (live && ground != null) modifier.background(ground, RoundedCornerShape(KitRadius.dp.control)) else modifier
+  val mark: (@Composable () -> Unit)? = when {
+    lead != null -> lead
+    icon != null -> ({ LineIcon(icon, Kit.colors.inkMuted, size = Kit.size.icon.toFloat()) })
+    else -> null
   }
-  val said = quietRowSaid(name.text, tail.text, fact, expanded)
-  var row = modifier.fillMaxWidth().height(QuietRowLook.HEIGHT.dp).clip(shape).background(ground, shape)
-  if (ring) row = row.border(1.dp, shadeColor(J3Palette.focus), shape)
-  row = row.kitRowBehaviour(state, said, onMenu, onClick).padding(horizontal = QuietRowLook.PAD.dp)
-  val content = @Composable {
-    QuietLine(row, icon, lead, quiet) {
-      Text(name, color = if (strong) shadeColor(J3Palette.text) else shadeColor(J3Palette.dim), fontSize = QuietRowLook.NAME.sp, maxLines = 1, softWrap = false,
-           overflow = TextOverflow.Ellipsis)
-      Text(tail, color = quiet, fontSize = QuietRowLook.SMALL.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-      Row(Modifier.clipToBounds(), horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (actions != null && (over || inside || shown?.focused == true)) actions()
-        else if (fact.isNotEmpty()) {
-          Text(fact, color = factColor(factTone), fontSize = QuietRowLook.SMALL.sp, maxLines = 1, softWrap = false,
-               style = JewelTheme.defaultTextStyle.copy(fontFeatureSettings = "tnum"))
-        }
-        trailing?.invoke(this)
-      }
-    }
+  val content: @Composable () -> Unit = {
+    KitRow(
+      name, base, mark, tail, fact, factTone, strong = strong, expanded = expanded,
+      actions = actions, trailing = trailing, onMenu = onMenu, onClick = onClick,
+    )
   }
-  if (tip != null) Tooltip(tooltip = { Text(tip) }) { content() } else content()
-}
-
-@Composable
-private fun factColor(tone: RowFact): Color = when (tone) {
-  RowFact.QUIET -> shadeColor(J3Palette.quiet)
-  RowFact.LIVE -> shadeColor(J3Palette.live)
-  RowFact.ASK -> shadeColor(J3Palette.stateAmber)
-  RowFact.FAILED -> shadeColor(J3Palette.stateRed)
+  if (tip == null) content() else KitTooltip(tip, content = content)
 }
 
 /** The widths a quiet row gives its parts, in pixels. [row] is the width of the whole row. */
@@ -151,65 +93,4 @@ fun quietRowWidths(room: Int?, icon: Int, gap: Int, name: Int, tail: Int, end: I
   val tailRoom = (left - if (nameWidth > 0) nameWidth + gap else 0).coerceAtLeast(0)
   val tailWidth = tail.coerceAtMost(tailRoom).takeIf { it >= tailMin || it == tail } ?: 0
   return QuietWidths(maxOf(room, 0), nameWidth, tailWidth, endWidth)
-}
-
-/**
- * The line of a [QuietRow]: the icon, the name, the tail and the end, in this order. The widths are those of
- * [quietRowWidths]. The mark [lead] stands in place of the icon.
- */
-@Composable
-private fun QuietLine(modifier: Modifier, icon: List<String>?, lead: (@Composable () -> Unit)?, ink: Color, parts: @Composable () -> Unit) {
-  val policy = remember {
-    object : MeasurePolicy {
-      fun widths(room: Int?, measurables: List<IntrinsicMeasurable>, height: Int, gap: Int, tailMin: Int): QuietWidths {
-        val (mark, name, tail, end) = measurables
-        return quietRowWidths(room, mark.maxIntrinsicWidth(height), gap, name.maxIntrinsicWidth(height), tail.maxIntrinsicWidth(height), end.maxIntrinsicWidth(height), tailMin)
-      }
-
-      override fun MeasureScope.measure(measurables: List<Measurable>, constraints: Constraints): MeasureResult {
-        val height = if (constraints.hasBoundedHeight) constraints.maxHeight else QuietRowLook.HEIGHT.dp.roundToPx()
-        val gap = QuietRowLook.GAP.dp.roundToPx()
-        val room = if (constraints.hasBoundedWidth) constraints.maxWidth else null
-        val shared = widths(room, measurables, height, gap, 16.dp.roundToPx())
-        val (mark, name, tail, end) = measurables
-        fun fixed(width: Int) = Constraints(maxWidth = width, maxHeight = height)
-        val markPlaced = mark.measure(Constraints(maxHeight = height))
-        val namePlaced = name.measure(fixed(shared.name))
-        val tailPlaced = tail.measure(fixed(shared.tail))
-        val endPlaced = end.measure(fixed(shared.end))
-        val width = shared.row.coerceIn(constraints.minWidth, constraints.maxWidth)
-        return layout(width, height) {
-          fun middle(h: Int) = (height - h) / 2
-          var x = 0
-          markPlaced.place(x, middle(markPlaced.height))
-          if (markPlaced.width > 0) x += markPlaced.width + gap
-          if (shared.name > 0) {
-            namePlaced.place(x, middle(namePlaced.height))
-            x += shared.name + gap
-          }
-          if (shared.tail > 0) tailPlaced.place(x, middle(tailPlaced.height))
-          if (shared.end > 0) endPlaced.place(width - shared.end, middle(endPlaced.height))
-        }
-      }
-
-      override fun IntrinsicMeasureScope.maxIntrinsicWidth(measurables: List<IntrinsicMeasurable>, height: Int): Int =
-        widths(null, measurables, height, QuietRowLook.GAP.dp.roundToPx(), 16.dp.roundToPx()).row
-
-      override fun IntrinsicMeasureScope.minIntrinsicWidth(measurables: List<IntrinsicMeasurable>, height: Int): Int {
-        val (mark, _, _, end) = measurables
-        return quietRowWidths(null, mark.maxIntrinsicWidth(height), QuietRowLook.GAP.dp.roundToPx(), 0, 0, end.maxIntrinsicWidth(height), 0).row
-      }
-
-      override fun IntrinsicMeasureScope.minIntrinsicHeight(measurables: List<IntrinsicMeasurable>, width: Int): Int = QuietRowLook.HEIGHT.dp.roundToPx()
-
-      override fun IntrinsicMeasureScope.maxIntrinsicHeight(measurables: List<IntrinsicMeasurable>, width: Int): Int = QuietRowLook.HEIGHT.dp.roundToPx()
-    }
-  }
-  Layout(content = {
-    // The row says its own words: a mark with letters is not said a second time.
-    if (lead != null) Box(Modifier.size(QuietRowLook.ICON.dp).clearAndSetSemantics {}, contentAlignment = Alignment.Center) { lead() }
-    else if (icon != null) j3.ui.chat.LineIcon(icon, ink, size = QuietRowLook.ICON.toFloat())
-    else androidx.compose.foundation.layout.Spacer(Modifier)
-    parts()
-  }, modifier = modifier, measurePolicy = policy)
 }

@@ -1,14 +1,15 @@
 package j3.ui.right
 
 import com.intellij.ui.ClientProperty
-import com.intellij.ui.JBColor
 import com.intellij.ui.hover.TreeHoverListener
 import com.intellij.ui.render.RenderingUtil
 import com.intellij.ui.tree.ui.Control
 import com.intellij.ui.treeStructure.Tree
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.tree.TreeUtil
-import j3.ui.J3Palette
+import j3.ui.kit.KitColor
+import j3.ui.kit.KitSwing
+import j3.ui.kit.KitSwingType
 import java.awt.BasicStroke
 import java.awt.Color
 import java.awt.Component
@@ -20,24 +21,29 @@ import java.awt.geom.RoundRectangle2D
 import java.util.function.Supplier
 import javax.swing.Icon
 import javax.swing.JTree
-import javax.swing.tree.DefaultMutableTreeNode
 import javax.swing.tree.TreeModel
 import javax.swing.tree.TreePath
 
 /**
  * The tree of Files as the board draws it. It paints the grounds of the rows on screen itself, over the width of
  * the screen less [FilesLook.SIDE] at each side, then lets the platform draw the marks and the rows. The platform's
- * own grounds are off: its picked ground stops short of the edge, and its others have no margin. [testRow] says
- * whether the row of a node is a file of tests. Made and used on the UI thread.
+ * own grounds are off: its picked ground stops short of the edge, and its others have no margin. Made and used on the UI thread.
  */
-internal class FilesTree(model: TreeModel, private val testRow: (Any?) -> Boolean) : Tree(model) {
+internal class FilesTree(model: TreeModel) : Tree(model) {
+  override fun updateUI() {
+    super.updateUI()
+    val type = KitSwingType()
+    rowHeight = KitSwing.space(type.sizes.row1)
+    font = type.body
+    background = KitSwing.color(FilesGround.NONE.token)
+  }
+
   /** The row under the pointer; -1 for none. */
   var hovered = -1
     private set
 
-  private val picked = JBColor(J3Palette.filesPicked.light, J3Palette.filesPicked.dark)
-  private val hover = JBColor(J3Palette.hover.light, J3Palette.hover.dark)
-  private val test = JBColor(J3Palette.filesTest.light, J3Palette.filesTest.dark)
+  private val picked = KitSwing.color(FilesGround.PICKED.token)
+  private val hover = KitSwing.color(FilesGround.HOVER.token)
 
   init {
     ClientProperty.put(this, RenderingUtil.CUSTOM_SELECTION_BACKGROUND, Supplier<Color> { CLEAR })
@@ -75,10 +81,7 @@ internal class FilesTree(model: TreeModel, private val testRow: (Any?) -> Boolea
   }
 
   /** The ground of [row] as the board draws it. */
-  fun groundOf(row: Int): FilesGround {
-    val node = (getPathForRow(row)?.lastPathComponent as? DefaultMutableTreeNode)?.userObject
-    return filesGround(testRow(node), row == hovered, isRowSelected(row))
-  }
+  fun groundOf(row: Int): FilesGround = filesGround(row == hovered, isRowSelected(row))
 
   override fun paintComponent(g: Graphics) {
     val g2 = g.create() as Graphics2D
@@ -101,10 +104,6 @@ internal class FilesTree(model: TreeModel, private val testRow: (Any?) -> Boolea
           val bounds = getRowBounds(row) ?: continue
           when (groundOf(row)) {
             FilesGround.NONE -> continue
-            FilesGround.TEST -> {
-              g2.color = test
-              g2.fillRect(left, bounds.y, wide, bounds.height)
-            }
             FilesGround.HOVER, FilesGround.PICKED -> {
               g2.color = if (isRowSelected(row)) picked else hover
               g2.fill(RoundRectangle2D.Float(left.toFloat(), bounds.y.toFloat(), wide.toFloat(), bounds.height.toFloat(), arc, arc))
@@ -129,7 +128,7 @@ internal class FilesTree(model: TreeModel, private val testRow: (Any?) -> Boolea
   }
 
   private companion object {
-    val CLEAR = Color(0, 0, 0, 0)
+    val CLEAR = KitSwing.argb(0)
   }
 }
 
@@ -147,7 +146,7 @@ internal object FilesPainter : Control.Painter {
 
 /** The mark that opens and closes a folder: a chevron of 12, in the faint ink of the board. */
 internal object FilesMark : Control {
-  private val ink = JBColor(J3Palette.faint.light, J3Palette.faint.dark)
+  private val ink = KitSwing.color(KitColor.InkMuted)
 
   override fun getIcon(expanded: Boolean, selected: Boolean): Icon = com.intellij.util.ui.EmptyIcon.create(JBUI.scale(FilesLook.MARK))
 

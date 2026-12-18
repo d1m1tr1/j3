@@ -35,6 +35,10 @@ data class Ink(val name: String, val text: Int, val ground: Int, val limit: Doub
 fun ink(name: String, text: Shade, ground: Shade, dark: Boolean, limit: Double = TEXT_CONTRAST): Ink =
   Ink(name, if (dark) text.dark else text.light, if (dark) ground.dark else ground.light, limit)
 
+/** A contrast pair resolved from the same tokens as the panel. */
+fun ink(name: String, text: j3.ui.kit.KitColor, ground: j3.ui.kit.KitColor, dark: Boolean, limit: Double = TEXT_CONTRAST): Ink =
+  Ink(name, text.of(dark), ground.of(dark), limit)
+
 /**
  * An ink that is known to be under its limit: its [name], the theme ([dark] or light), both colours as `0xRRGGBB`,
  * and [least], the lowest contrast that is accepted for it.

@@ -42,20 +42,21 @@ class NavBoardsTest {
       when (file.fileName.toString()) {
         "nav-index-bar-reading.png" -> assertTrue(has(image, KitColor.InkMuted.dark))
         "nav-index-bar-cap.png" -> assertTrue(has(image, KitColor.Warning.dark))
-        else -> assertTrue(has(image, 0xDFE1E5) || has(image, 0x9DA0A8) || has(image, 0xE0A84A), "${file.fileName}: no words drawn")
+        else -> assertTrue(has(image, KitColor.Ink.dark) || has(image, KitColor.InkMuted.dark) || has(image, KitColor.Warning.dark), "${file.fileName}: no words drawn")
       }
     }
     fun image(name: String): BufferedImage = ImageIO.read(dir.resolve("nav-$name.png").toFile())
-    assertTrue(has(image("definition-list-by-name"), 0x2E436E), "the picked row is filled")
-    assertTrue(has(image("definition-list-by-name"), 0x2B2D30) && has(image("definition-list-by-name"), 0x43454A), "the ground and the line of a popup")
-    assertTrue(has(image("usages-list"), 0x2E436E), "the name is marked in a usage")
+    assertTrue(has(image("definition-list-by-name"), KitColor.Selection.dark), "the picked row is filled")
+    assertTrue(has(image("definition-list-by-name"), KitColor.SurfaceIsland.dark) && has(image("definition-list-by-name"), KitColor.BorderStrong.dark), "the ground and the line of a popup")
+    assertTrue(has(image("definition-list-by-name"), KitColor.InkOnSelectionMuted.dark), "paths use the selection ink")
+    assertTrue(has(image("usages-list"), KitColor.Selection.dark), "the name is marked in a usage")
     // One row high, with no row picked: the line that nothing matches what was typed.
     assertEquals((2 * 5 + 24 + 1 * 27 + 1 + 30 + 2 * 16) * 2, image("structure-popup-no-match").height)
-    assertTrue(!has(image("structure-popup-no-match"), 0x2E436E) && has(image("structure-popup-no-match"), 0xDFE1E5))
+    assertTrue(!has(image("structure-popup-no-match"), KitColor.Selection.dark) && has(image("structure-popup-no-match"), KitColor.Ink.dark))
     val meter = image("index-bar-reading")
     assertTrue(has(meter, KitColor.Accent.dark) && has(meter, KitColor.SurfaceControl.dark), "the bar and its track")
-    assertTrue(has(image("index-cap-notice"), 0x6B5A2E))
-    assertTrue(has(image("index-strip-too-large"), 0x26282B))
+    assertTrue(has(image("index-cap-notice"), KitColor.Warning.dark))
+    assertTrue(has(image("index-strip-too-large"), KitColor.SurfaceSunken.dark))
     assertEquals(696 * 2, image("index-strip-too-large").width)
     assertEquals((5 + 18 + 5 + 1) * 2, image("index-strip-too-large").height, "the strip is as high as the board's")
     // A row of a list is 26 high and a pixel apart, the title 24, the footer 30, the padding 4 and the line 1: three rows.
@@ -67,7 +68,7 @@ class NavBoardsTest {
     assertTrue(has(reading, KitColor.InkMuted.light))
     assertTrue(has(reading, KitColor.Accent.light) && has(reading, KitColor.SurfaceControl.light))
     assertTrue(has(imageFrom("nav-index-bar-cap.png"), KitColor.Warning.light))
-    assertTrue(has(ImageIO.read(light.first().toFile()), 0xD4E2FF), "the picked row of the light theme")
+    assertTrue(has(ImageIO.read(light.first().toFile()), KitColor.Selection.light), "the picked row of the light theme")
   }
 
   private fun press(component: JComponent, code: Int, char: Char = KeyEvent.CHAR_UNDEFINED) {

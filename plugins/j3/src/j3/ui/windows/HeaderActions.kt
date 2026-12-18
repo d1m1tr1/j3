@@ -1,5 +1,10 @@
 package j3.ui.windows
 
+import j3.ui.kit.KitColor
+import j3.ui.kit.KitSwing
+import j3.ui.kit.KitSwingType
+import j3.ui.kit.KitRadius
+import j3.ui.kit.KitSpace
 import com.intellij.icons.AllIcons
 import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnActionEvent
@@ -8,12 +13,10 @@ import com.intellij.openapi.actionSystem.Presentation
 import com.intellij.openapi.actionSystem.ex.CustomComponentAction
 import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.project.DumbAwareToggleAction
-import com.intellij.openapi.ui.popup.JBPopupFactory
 import com.intellij.openapi.wm.ToolWindow
 import com.intellij.openapi.wm.impl.content.ToolWindowContentUi
 import com.intellij.ui.components.JBLabel
 import com.intellij.util.ui.JBUI
-import j3.ui.J3Colors
 import j3.ui.right.ChangeScope
 import j3.ui.right.ScopeMenu
 import j3.ui.right.scopeLabel
@@ -84,9 +87,9 @@ internal class HeaderChoice(private val onClick: (JComponent) -> Unit) : JBLabel
       }
     })
     horizontalTextPosition = SwingConstants.LEFT
-    iconTextGap = JBUI.scale(4)
-    font = JBUI.Fonts.smallFont()
-    border = JBUI.Borders.empty(1, 8)
+    iconTextGap = KitSwing.space(KitSpace.s1)
+    font = KitSwingType().secondary
+    border = JBUI.Borders.empty(KitSpace.s0_5, KitSpace.s2)
     cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
     // As a closed select is: reached with Tab, and every key of a closed select opens the list ([j3.ui.closedKey]).
     isFocusable = true
@@ -147,8 +150,8 @@ internal class HeaderChoice(private val onClick: (JComponent) -> Unit) : JBLabel
       val g2 = g.create() as Graphics2D
       try {
         g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-        g2.color = JBUI.CurrentTheme.Focus.focusColor()
-        val arc = JBUI.scale(6) * 2
+        g2.color = KitSwing.color(KitColor.FocusRing)
+        val arc = KitSwing.space(KitRadius.control * 2)
         g2.drawRoundRect(0, 0, width - 1, height - 1, arc, arc)
       }
       finally {
@@ -187,7 +190,7 @@ internal class HeaderScopes(
 
   init {
     isOpaque = false
-    border = JBUI.Borders.emptyLeft(4)
+    border = JBUI.Borders.emptyLeft(KitSpace.s1)
     add(tabs)
     add(choice)
     tabs.isVisible = false
@@ -382,13 +385,13 @@ internal class HeaderIconButton(onPress: (HeaderIconButton) -> Unit) : javax.swi
     val g2 = g.create() as Graphics2D
     try {
       g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-      val arc = JBUI.scale(6) * 2
+      val arc = KitSwing.space(KitRadius.control * 2)
       if (hovered && isEnabled) {
-        g2.color = J3Colors.hover
+        g2.color = KitSwing.color(KitColor.SurfaceControl)
         g2.fillRoundRect(0, 0, width, height, arc, arc)
       }
       if (isFocusOwner) {
-        g2.color = JBUI.CurrentTheme.Focus.focusColor()
+        g2.color = KitSwing.color(KitColor.FocusRing)
         g2.drawRoundRect(0, 0, width - 1, height - 1, arc, arc)
       }
       val now = icon ?: return
@@ -494,9 +497,9 @@ internal class TotalsAction(private val totals: () -> j3.ui.right.HeaderTotals?,
     label.icon = if (turns) com.intellij.ui.AnimatedIcon.Default.INSTANCE else null
     if (now != null) {
       val lines = listOfNotNull(now.added, now.removed)
-      if (lines.isEmpty()) label.append(now.tip, com.intellij.ui.SimpleTextAttributes(com.intellij.ui.SimpleTextAttributes.STYLE_PLAIN, J3Colors.dim))
-      now.added?.let { label.append(it, com.intellij.ui.SimpleTextAttributes(com.intellij.ui.SimpleTextAttributes.STYLE_PLAIN, J3Colors.green)) }
-      now.removed?.let { label.append(if (now.added == null) it else " $it", com.intellij.ui.SimpleTextAttributes(com.intellij.ui.SimpleTextAttributes.STYLE_PLAIN, J3Colors.red)) }
+      if (lines.isEmpty()) label.append(now.tip, com.intellij.ui.SimpleTextAttributes(com.intellij.ui.SimpleTextAttributes.STYLE_PLAIN, KitSwing.color(KitColor.InkMuted)))
+      now.added?.let { label.append(it, com.intellij.ui.SimpleTextAttributes(com.intellij.ui.SimpleTextAttributes.STYLE_PLAIN, KitSwing.color(KitColor.Success))) }
+      now.removed?.let { label.append(if (now.added == null) it else " $it", com.intellij.ui.SimpleTextAttributes(com.intellij.ui.SimpleTextAttributes.STYLE_PLAIN, KitSwing.color(KitColor.Danger))) }
     }
     label.toolTipText = now?.tip
     label.accessibleContext.accessibleName = listOfNotNull(now?.added, now?.removed).joinToString(" ").ifEmpty { now?.tip.orEmpty() }
@@ -514,8 +517,8 @@ internal class TotalsAction(private val totals: () -> j3.ui.right.HeaderTotals?,
   override fun createCustomComponent(presentation: Presentation, place: String): JComponent =
     com.intellij.ui.SimpleColoredComponent().apply {
       isOpaque = false
-      font = JBUI.Fonts.smallFont()
-      border = JBUI.Borders.emptyRight(8)
+      font = KitSwingType().secondary
+      border = JBUI.Borders.emptyRight(KitSpace.s2)
     }.also {
       made += it
       fill(it)

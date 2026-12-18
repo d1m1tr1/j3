@@ -1,9 +1,17 @@
 package j3.dev
 
+import androidx.compose.foundation.text.BasicText
+import j3.ui.kit.Kit
+import j3.ui.kit.KitColor
+import j3.ui.kit.KitRadius
+import j3.ui.kit.KitSpace
+import j3.ui.kit.KitSpace.dp as S
+import j3.ui.kit.KitSwing
+import j3.ui.kit.KitSwingType
+import j3.ui.kit.swingColor
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.width
-import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -53,6 +61,15 @@ import kotlinx.coroutines.withContext
 import java.nio.file.Files
 import kotlin.io.path.exists
 import kotlin.io.path.readText
+
+// Logical dimensions of the sample windows on the dev boards.
+private const val PANEL_WIDTH = 330
+private const val PLAN_HEIGHT = 520
+private const val SELECT_WIDTH = 220
+private const val SELECT_MENU_WIDTH = 300
+private const val TAB_PREVIEW_HEIGHT = 120
+private const val CHANGES_TABS_WIDTH = 420
+private const val WIDE_CHANGES_WIDTH = 560
 
 private val LOG = logger<DevCommands>()
 
@@ -3875,7 +3892,7 @@ internal class DevCommands : ProjectActivity {
   }
 
   /** The size of the Plan window on its board, less its header. */
-  private fun p8bWindowSize(): androidx.compose.ui.Modifier = androidx.compose.ui.Modifier.fillMaxWidth().height(520.dp)
+  private fun p8bWindowSize(): androidx.compose.ui.Modifier = androidx.compose.ui.Modifier.fillMaxWidth().height(PLAN_HEIGHT.dp)
 
   private suspend fun p8bPicture(name: String, image: BufferedImage): String {
     withContext(Dispatchers.IO) { ImageIO.write(image, "png", J3Paths.home().resolve("p8b-$name.png").toFile()) }
@@ -4008,7 +4025,7 @@ internal class DevCommands : ProjectActivity {
     )
     val drawn = withContext(Dispatchers.EDT) {
       states.mapNotNull { (name, front) ->
-        front?.let { name to StatesSheet.compose(330, 520, whole = true) { androidx.compose.foundation.layout.Box(p8bWindowSize().background(j3.ui.shadeColor(j3.ui.J3Palette.panel))) { j3.ui.windows.PlanWindowView(it) { _, _, _ -> } } } }
+        front?.let { name to StatesSheet.compose(PANEL_WIDTH, PLAN_HEIGHT, whole = true) { androidx.compose.foundation.layout.Box(p8bWindowSize().background(Kit.colors.surfaceIsland)) { j3.ui.windows.PlanWindowView(it) { _, _, _ -> } } } }
       }
     }
     val pictures = drawn.map { (name, image) -> p8bPicture("window-$name", image) }
@@ -4344,7 +4361,7 @@ internal class DevCommands : ProjectActivity {
       // What a paste leaves: a picture and a text of 42 lines, under the names j3 gives them.
       val pastedPicture = folder.resolve("pasted-1-1.png")
       val drawn = BufferedImage(1280, 720, BufferedImage.TYPE_INT_RGB)
-      drawn.createGraphics().apply { color = java.awt.Color(0x35, 0x74, 0xF0); fillRect(0, 0, 640, 720); color = java.awt.Color(0x7E, 0xC4, 0x82); fillRect(640, 0, 640, 720); dispose() }
+      drawn.createGraphics().apply { color = swingColor(KitColor.Accent, false); fillRect(0, 0, 640, 720); color = swingColor(KitColor.Success, true); fillRect(640, 0, 640, 720); dispose() }
       ImageIO.write(drawn, "png", pastedPicture.toFile())
       val pastedText = folder.resolve("pasted-1-2.txt")
       Files.writeString(pastedText, (1..42).joinToString("\n") { "at j3.ui.chat.Composer.paste(Composer.kt:${118 + it})" })
@@ -5776,7 +5793,7 @@ internal class DevCommands : ProjectActivity {
   @androidx.compose.runtime.Composable
   private fun p7lGround(content: @androidx.compose.runtime.Composable () -> Unit) {
     androidx.compose.foundation.layout.Box(
-      androidx.compose.ui.Modifier.fillMaxWidth().background(j3.ui.shadeColor(j3.ui.J3Palette.panel)).padding(12.dp),
+      androidx.compose.ui.Modifier.fillMaxWidth().background(Kit.colors.surfaceIsland).padding(S.s3),
     ) { content() }
   }
 
@@ -6263,7 +6280,7 @@ internal class DevCommands : ProjectActivity {
     val image = withContext(Dispatchers.EDT) {
       StatesSheet.compose(760, 200) {
         p7lGround {
-          androidx.compose.foundation.layout.Column(verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp)) {
+          androidx.compose.foundation.layout.Column(verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(S.s3)) {
             j3.ui.chat.WhereLine(row(false), cloning = false, prompt = "Fix the paste", onProject = {}, onWorktree = {}, onBase = {})
             j3.ui.chat.WhereLine(row(true), cloning = false, prompt = "Fix the paste", onProject = {}, onWorktree = {}, onBase = {})
           }
@@ -6598,25 +6615,25 @@ internal class DevCommands : ProjectActivity {
     )
     val lines = samples.map { (_, choices, prompt) ->
       StatesSheet.compose(width) {
-        androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.background(j3.ui.shadeColor(j3.ui.J3Palette.hover)).padding(12.dp)) {
+        androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.background(Kit.colors.surfaceControl).padding(S.s3)) {
           j3.ui.chat.WhereLine(choices, cloning = false, prompt = prompt, onProject = {}, onWorktree = {}, onBase = {})
         }
       }
     }
     val cloning = StatesSheet.compose(width) {
-      androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.background(j3.ui.shadeColor(j3.ui.J3Palette.hover)).padding(12.dp)) {
+      androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.background(Kit.colors.surfaceControl).padding(S.s3)) {
         j3.ui.chat.WhereLine(row(canWorktree = false, on = null), cloning = true, prompt = "", onProject = {}, onWorktree = {}, onBase = {})
       }
     }
     val start = StatesSheet.compose(width) {
-      androidx.compose.foundation.layout.Row(androidx.compose.ui.Modifier.background(j3.ui.shadeColor(j3.ui.J3Palette.hover)).padding(12.dp), horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
+      androidx.compose.foundation.layout.Row(androidx.compose.ui.Modifier.background(Kit.colors.surfaceControl).padding(S.s3), horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(S.s2)) {
         j3.ui.chat.StartButton(enabled = true) {}
         androidx.compose.runtime.CompositionLocalProvider(j3.ui.LocalShown provides j3.ui.Shown(hovered = true)) { j3.ui.chat.StartButton(enabled = true) {} }
         j3.ui.chat.StartButton(enabled = false) {}
       }
     }
     val head = StatesSheet.compose(width) {
-      androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.padding(12.dp)) {
+      androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.padding(S.s3)) {
         j3.ui.chat.FormHead(j3.ui.chat.formHeading("j3"), null)
         j3.ui.chat.FormHead(j3.ui.chat.formHeading(null), null)
       }
@@ -6663,7 +6680,7 @@ internal class DevCommands : ProjectActivity {
       return widths.map { width ->
         StatesSheet.stack(samples.map { (_, shown) ->
           StatesSheet.compose(width, if (shown.firstSteps != null) 620 else 300, whole = true) {
-            androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.background(j3.ui.shadeColor(j3.ui.J3Palette.panel))) {
+            androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.background(Kit.colors.surfaceIsland)) {
               j3.ui.chat.NewThreadForm(shown, model, j3.ui.chat.ThreadTabActions()) { j3.ui.chat.Composer(shown, model, form = true) }
             }
           }
@@ -6705,7 +6722,7 @@ internal class DevCommands : ProjectActivity {
     val samples = addedSamples()
     return StatesSheet.stack(samples.map { (_, first) ->
       StatesSheet.compose(width, whole = true) {
-        androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.padding(16.dp), verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(16.dp)) {
+        androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.padding(S.s4), verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(S.s4)) {
           j3.ui.chat.FormHead(j3.ui.chat.formHeading(first.name), first)
           first.clone?.let { j3.ui.chat.CloneCard(it, cancel = {}, retry = {}) }
           j3.ui.chat.FirstStepsBlock(first, {}, j3.ui.chat.FirstStepsActions())
@@ -6723,7 +6740,7 @@ internal class DevCommands : ProjectActivity {
     val states = listOf("value" to "main", "placeholder" to "Choose a branch", "focused" to "main", "open" to "main", "off" to "main")
     val compose = StatesSheet.compose(width) {
       val dark = org.jetbrains.jewel.foundation.theme.JewelTheme.isDark
-      androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.padding(12.dp), verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
+      androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.padding(S.s3), verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(S.s2)) {
         for ((name, text) in states) {
           val look = when (name) {
             "placeholder" -> j3.ui.selectLook(false, false, true, true, dark)
@@ -6732,18 +6749,18 @@ internal class DevCommands : ProjectActivity {
             "off" -> j3.ui.selectLook(false, false, false, false, dark)
             else -> j3.ui.selectLook(false, false, true, false, dark)
           }
-          org.jetbrains.jewel.ui.component.Text("Compose · $name", color = org.jetbrains.jewel.foundation.theme.JewelTheme.globalColors.text.info)
-          j3.ui.SelectFieldShown(text, look, androidx.compose.ui.Modifier.widthIn(max = 220.dp))
+          BasicText("Compose · $name", style = Kit.type.secondary.copy(color = Kit.colors.inkMuted))
+          j3.ui.SelectFieldShown(text, look, androidx.compose.ui.Modifier.widthIn(max = SELECT_WIDTH.dp))
           if (name == "open") j3.ui.SelectRows(listOf("where the checkout is", "main", "j3/paste-fix", "j3/drop-images-onto-the-composer"), selected = 1, at = 2, list = look.list,
-                                               modifier = androidx.compose.ui.Modifier.widthIn(min = 220.dp, max = 300.dp))
+                                               modifier = androidx.compose.ui.Modifier.widthIn(min = SELECT_WIDTH.dp, max = SELECT_MENU_WIDTH.dp))
         }
-        org.jetbrains.jewel.ui.component.Text("Compose · one choice is text", color = org.jetbrains.jewel.foundation.theme.JewelTheme.globalColors.text.info)
+        BasicText("Compose · one choice is text", style = Kit.type.secondary.copy(color = Kit.colors.inkMuted))
         j3.ui.J3Select(listOf("Claude Code"), 0, {})
       }
     }
-    fun combo(title: String, items: List<String>, focused: Boolean = false, enabled: Boolean = true) = javax.swing.JPanel(com.intellij.ui.components.panels.VerticalLayout(4)).apply {
+    fun combo(title: String, items: List<String>, focused: Boolean = false, enabled: Boolean = true) = javax.swing.JPanel(com.intellij.ui.components.panels.VerticalLayout(KitSpace.s1)).apply {
       isOpaque = false
-      add(javax.swing.JLabel("Swing · $title").apply { foreground = j3.ui.J3Colors.dim; font = com.intellij.util.ui.JBUI.Fonts.smallFont() })
+      add(javax.swing.JLabel("Swing · $title").apply { foreground = KitSwing.color(KitColor.InkMuted); font = KitSwingType().secondary })
       // In a row of its own: at the width it wants, as in a form of Settings.
       add(javax.swing.JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 0, 0)).apply {
         isOpaque = false
@@ -6754,9 +6771,9 @@ internal class DevCommands : ProjectActivity {
         })
       })
     }
-    val swing = javax.swing.JPanel(com.intellij.ui.components.panels.VerticalLayout(8)).apply {
-      background = com.intellij.util.ui.UIUtil.getPanelBackground()
-      border = com.intellij.util.ui.JBUI.Borders.empty(12)
+    val swing = javax.swing.JPanel(com.intellij.ui.components.panels.VerticalLayout(KitSpace.s2)).apply {
+      background = KitSwing.color(KitColor.SurfaceIsland)
+      border = com.intellij.util.ui.JBUI.Borders.empty(KitSpace.s3)
       val modes = listOf("Supervised", "Auto-accept edits", "Auto", "Full access")
       add(combo("value", modes))
       add(combo("focused", modes, focused = true))
@@ -6769,10 +6786,10 @@ internal class DevCommands : ProjectActivity {
   /** Every button with words and every button that is a picture, in each of its states, in a panel [width] wide. On the UI thread only. */
   private fun buttonStates(width: Int): BufferedImage {
     val long = "A label that is longer than the panel is wide, so that it must be cut"
-    fun row(title: String, vararg buttons: javax.swing.JComponent) = javax.swing.JPanel(com.intellij.ui.components.panels.VerticalLayout(4)).apply {
+    fun row(title: String, vararg buttons: javax.swing.JComponent) = javax.swing.JPanel(com.intellij.ui.components.panels.VerticalLayout(KitSpace.s1)).apply {
       isOpaque = false
-      add(javax.swing.JLabel(title).apply { foreground = j3.ui.J3Colors.dim; font = com.intellij.util.ui.JBUI.Fonts.smallFont() })
-      add(javax.swing.JPanel(com.intellij.util.ui.WrapLayout(java.awt.FlowLayout.LEFT, 6, 6)).apply {
+      add(javax.swing.JLabel(title).apply { foreground = KitSwing.color(KitColor.InkMuted); font = KitSwingType().secondary })
+      add(javax.swing.JPanel(com.intellij.util.ui.WrapLayout(java.awt.FlowLayout.LEFT, KitSwing.space(KitSpace.s1_5), KitSwing.space(KitSpace.s1_5))).apply {
         isOpaque = false
         for (button in buttons) add(button)
       })
@@ -6781,15 +6798,15 @@ internal class DevCommands : ProjectActivity {
       j3.ui.diff.OutlineButton(text, main, small, bare).apply { this.on = on; isEnabled = enabled; this.shown = shown }
     val over = j3.ui.Shown(hovered = true)
     val focus = j3.ui.Shown(focused = true)
-    val swing = javax.swing.JPanel(com.intellij.ui.components.panels.VerticalLayout(8)).apply {
-      background = java.awt.Color(j3.ui.J3Palette.panel.dark)
-      border = com.intellij.util.ui.JBUI.Borders.empty(10)
+    val swing = javax.swing.JPanel(com.intellij.ui.components.panels.VerticalLayout(KitSpace.s2)).apply {
+      background = KitSwing.color(KitColor.SurfaceIsland)
+      border = com.intellij.util.ui.JBUI.Borders.empty(KitSpace.s2 + KitSpace.s0_5)
       add(row("OutlineButton: enabled, hovered, focused, on, disabled", button("Commit and Push…"), button("Commit and Push…", shown = over), button("Commit and Push…", shown = focus), button("Unified", on = true), button("Commit and Push…", enabled = false)))
       add(row("main: enabled, hovered, focused, disabled", button("Commit", main = true), button("Commit", main = true, shown = over), button("Commit", main = true, shown = focus), button("Commit", main = true, enabled = false)))
       add(row("small: enabled, hovered, on, disabled", button("Ignore whitespace", small = true), button("Ignore whitespace", small = true, shown = over), button("Ignore whitespace", small = true, on = true), button("Ignore whitespace", small = true, enabled = false)))
       add(row("bare: enabled, hovered, disabled", button("Cancel", bare = true), button("Cancel", bare = true, shown = over), button("Cancel", bare = true, enabled = false)))
       // Each as wide as the panel lets it be, as in a row of a window: the button cuts its own words.
-      add(javax.swing.JLabel("a long label, in a row as wide as the panel").apply { foreground = j3.ui.J3Colors.dim; font = com.intellij.util.ui.JBUI.Fonts.smallFont() })
+      add(javax.swing.JLabel("a long label, in a row as wide as the panel").apply { foreground = KitSwing.color(KitColor.InkMuted); font = KitSwingType().secondary })
       for (wide in listOf(button(long), button(long, main = true), button(long, enabled = false))) add(wide)
     }
     val compose = StatesSheet.compose(width) { ButtonStatesPage(long) }
@@ -6829,8 +6846,7 @@ internal class DevCommands : ProjectActivity {
   /** The head of a state on a sheet that is drawn off screen, as the boards write theirs. */
   @androidx.compose.runtime.Composable
   private fun p8dHead(text: String) {
-    org.jetbrains.jewel.ui.component.Text(text.uppercase(), color = j3.ui.shadeColor(j3.ui.J3Palette.dim), fontSize = 11.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
-                                          letterSpacing = 0.66.sp)
+    BasicText(text.uppercase(), style = Kit.type.badge.copy(color = Kit.colors.inkMuted))
   }
 
   /** A sheet of board states, drawn off screen as the boards are: 760 wide, 24 by 32 around, the states 14 apart. */
@@ -6838,8 +6854,8 @@ internal class DevCommands : ProjectActivity {
     val image = withContext(Dispatchers.EDT) {
       StatesSheet.compose(760, height) {
         androidx.compose.foundation.layout.Column(
-          androidx.compose.ui.Modifier.fillMaxWidth().background(j3.ui.shadeColor(j3.ui.J3Palette.panel)).padding(horizontal = 32.dp, vertical = 24.dp),
-          verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(14.dp),
+          androidx.compose.ui.Modifier.fillMaxWidth().background(Kit.colors.surfaceIsland).padding(horizontal = S.s8, vertical = S.s6),
+          verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(S.s4),
         ) { content() }
       }
     }
@@ -6884,7 +6900,7 @@ internal class DevCommands : ProjectActivity {
       j3.ui.chat.EvidenceCard(running) {}
       j3.ui.chat.EvidenceCard(stopped) {}
       p8dHead("5 · Details › Now: the last result of each kind in this turn")
-      androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.width(330.dp).border(1.dp, j3.ui.shadeColor(j3.ui.J3Palette.line), androidx.compose.foundation.shape.RoundedCornerShape(8.dp)).padding(horizontal = 12.dp, vertical = 10.dp)) {
+      androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.width(PANEL_WIDTH.dp).border(KitSpace.stroke, Kit.colors.border, androidx.compose.foundation.shape.RoundedCornerShape(KitRadius.dp.card)).padding(horizontal = S.s3, vertical = S.s2 + S.s0_5)) {
         j3.ui.details.EvidenceRows(listOf(j3.actions.EvidenceRow(j3.actions.CommandKind.TEST, passed, 4), j3.actions.EvidenceRow(j3.actions.CommandKind.BUILD, built, 4), j3.actions.EvidenceRow(j3.actions.CommandKind.LINT, null, 0)))
       }
     }
@@ -7445,15 +7461,14 @@ internal class DevCommands : ProjectActivity {
   private fun standInPicture(file: java.nio.file.Path, width: Int, height: Int, dark: Boolean) {
     val image = BufferedImage(width, height, BufferedImage.TYPE_INT_RGB)
     val g = image.createGraphics()
-    // The colours of the board's stand-in, `shot`, `a` and `b`, for the theme.
-    g.color = java.awt.Color(if (dark) 0x232427 else 0xF6F6F7)
+    g.color = swingColor(KitColor.SurfaceSunken, dark)
     g.fillRect(0, 0, width, height)
     val unit = width / 240.0
     val bars = listOf(0.5, 0.9, 0.75, 0.4, 0.85, 0.6, 0.3)
     var y = 14 * unit
     var n = 0
     while (y + 6 * unit < height - 8 * unit) {
-      g.color = java.awt.Color(if (n % 3 == 0) (if (dark) 0x4A4E57 else 0xC3C8D2) else (if (dark) 0x3A3D44 else 0xD9DCE3))
+      g.color = swingColor(if (n % 3 == 0) KitColor.BorderStrong else KitColor.Border, dark)
       g.fill(java.awt.geom.RoundRectangle2D.Double(12 * unit, y, (width - 24 * unit) * bars[n % bars.size], 6 * unit, 6 * unit, 6 * unit))
       y += 14 * unit
       n++
@@ -7778,11 +7793,11 @@ internal class DevCommands : ProjectActivity {
       j3.ui.ThreadNow.ForResource("dev-app", "Fix paste", 3 * minute),
     ).mapNotNull { j3.ui.waitingLine(it, at) }
     val quiet = TranscriptItem.ToolCall("t1-tool-q", "./build.cmd -Dtarget.os=current", "execute", j3.agents.ToolStatus.RUNNING, startedAt = at - 12 * minute, outputAt = at - 5 * minute - 1000)
-    val box = androidx.compose.foundation.shape.RoundedCornerShape(8.dp)
+    val box = androidx.compose.foundation.shape.RoundedCornerShape(KitRadius.dp.card)
     val board = p8dSheet("waiting-board", 560) {
       p8dHead("1 · Details › Now and the status line say what the agent waits for")
-      for (pair in lines.chunked(2)) androidx.compose.foundation.layout.Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp)) {
-        for (line in pair) androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.width(330.dp).border(1.dp, j3.ui.shadeColor(j3.ui.J3Palette.line), box).padding(horizontal = 12.dp, vertical = 8.dp)) {
+      for (pair in lines.chunked(2)) androidx.compose.foundation.layout.Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(S.s3)) {
+        for (line in pair) androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.width(PANEL_WIDTH.dp).border(KitSpace.stroke, Kit.colors.border, box).padding(horizontal = S.s3, vertical = S.s2)) {
           j3.ui.details.WaitingLineText(line)
         }
       }
@@ -7824,21 +7839,21 @@ internal class DevCommands : ProjectActivity {
    * played. The line says what was made, told and counted, by numbers and yes or no: no word of the notes is in it.
    */
   private suspend fun p8dNotes(project: Project) {
-    val box = androidx.compose.foundation.shape.RoundedCornerShape(8.dp)
+    val box = androidx.compose.foundation.shape.RoundedCornerShape(KitRadius.dp.card)
     val documents = listOf(
       j3.ui.details.DocumentRow("Paste images from the clipboard: plan", "docs/plans/2026-11-29-paste.md", 2, j3.threads.DocState.THERE),
       j3.ui.details.DocumentRow("Paste images: design", "docs/specs/2026-11-29-paste.md", 1, j3.threads.DocState.THERE),
     )
     val board = p8dSheet("notes-board", 720) {
       p8dHead("1 · Details › Documents: the thread's notes are always the first row")
-      androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.width(330.dp).border(1.dp, j3.ui.shadeColor(j3.ui.J3Palette.line), box).padding(horizontal = 4.dp, vertical = 6.dp)) {
+      androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.width(PANEL_WIDTH.dp).border(KitSpace.stroke, Kit.colors.border, box).padding(horizontal = S.s1, vertical = S.s1_5)) {
         j3.ui.details.DocumentsBody(documents, j3.ui.details.NotesRow("4 decisions · 2 open", "4 decisions · 2 open · changed in turn 6 · kept by the agent", kept = true), j3.ui.details.DetailsActions())
       }
       p8dHead("3 · Empty, and after a summary or a resume")
-      androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.width(330.dp).border(1.dp, j3.ui.shadeColor(j3.ui.J3Palette.line), box).padding(horizontal = 4.dp, vertical = 4.dp)) {
+      androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.width(PANEL_WIDTH.dp).border(KitSpace.stroke, Kit.colors.border, box).padding(horizontal = S.s1, vertical = S.s1)) {
         j3.ui.details.NotesRowView(j3.ui.details.NotesRow("empty · the agent was told where they are", "empty · the agent was told where they are", kept = false)) {}
       }
-      org.jetbrains.jewel.ui.component.Text(j3.threads.NOTES_AFTER_SUMMARY, color = j3.ui.shadeColor(j3.ui.J3Palette.dim))
+      BasicText(j3.threads.NOTES_AFTER_SUMMARY, style = Kit.type.body.copy(color = Kit.colors.inkMuted))
     }
     val repository = devRepository()
     if (!withContext(Dispatchers.IO) { devRepositoryIsOurs(repository) }) {
@@ -7908,26 +7923,26 @@ internal class DevCommands : ProjectActivity {
     val piece = "The routes file still names the old share links in three places; they should go when the paste work lands."
     val board = p8dSheet("send-board", 720) {
       p8dHead("1 · On a message, a selection, a check result or a document: Send to thread…")
-      androidx.compose.foundation.layout.Column(verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp)) {
-        org.jetbrains.jewel.ui.component.Text(piece, color = j3.ui.shadeColor(j3.ui.J3Palette.soft))
-        androidx.compose.foundation.layout.Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp)) {
-          for (word in listOf("Copy", j3.ui.chat.SEND_TO_THREAD, j3.ui.chat.ASK_ANOTHER_THREAD)) org.jetbrains.jewel.ui.component.Text(word, color = j3.ui.shadeColor(j3.ui.J3Palette.dim), fontSize = 12.sp)
+      androidx.compose.foundation.layout.Column(verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(S.s1_5)) {
+        BasicText(piece, style = Kit.type.body.copy(color = Kit.colors.inkMuted))
+        androidx.compose.foundation.layout.Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(S.s3)) {
+          for (word in listOf("Copy", j3.ui.chat.SEND_TO_THREAD, j3.ui.chat.ASK_ANOTHER_THREAD)) BasicText(word, style = Kit.type.secondary.copy(color = Kit.colors.inkMuted))
         }
       }
       p8dHead("2 · In the other thread's message box: a quoted block, not sent")
-      androidx.compose.foundation.layout.Column(
-        androidx.compose.ui.Modifier.fillMaxWidth().background(j3.ui.shadeColor(j3.ui.J3Palette.hover), androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
-          .border(1.dp, j3.ui.shadeColor(j3.ui.J3Palette.accent), androidx.compose.foundation.shape.RoundedCornerShape(12.dp)).padding(12.dp),
-        verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
-      ) {
-        j3.ui.chat.QuotedBlock(j3.sessions.ThreadQuote("q", "a", "Fix paste into the composer", 3, piece)) {}
-        org.jetbrains.jewel.ui.component.Text(j3.ui.chat.QUOTE_PLACEHOLDER, color = j3.ui.shadeColor(j3.ui.J3Palette.quiet), modifier = androidx.compose.ui.Modifier.height(22.dp))
-        org.jetbrains.jewel.ui.component.Text(j3.ui.chat.QUOTE_NOTE, color = j3.ui.shadeColor(j3.ui.J3Palette.dim), fontSize = 12.sp)
-      }
+      j3.ui.kit.ComposerWell(
+        field = {
+          androidx.compose.foundation.layout.Column(verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(S.s2)) {
+            j3.ui.chat.QuotedBlock(j3.sessions.ThreadQuote("q", "a", "Fix paste into the composer", 3, piece)) {}
+            BasicText(j3.ui.chat.QUOTE_PLACEHOLDER, style = Kit.type.body.copy(color = Kit.colors.inkMuted))
+          }
+        },
+        bar = { j3.ui.kit.ComposerHint(j3.ui.chat.QUOTE_NOTE) },
+      )
       p8dHead("4 · The link stays visible in both threads")
-      androidx.compose.foundation.layout.Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp)) {
-        org.jetbrains.jewel.ui.component.Text(j3.sessions.sentLine("Tidy routes", 3, 9), color = j3.ui.shadeColor(j3.ui.J3Palette.dim))
-        org.jetbrains.jewel.ui.component.Text("Open", color = j3.ui.shadeColor(j3.ui.J3Palette.link))
+      androidx.compose.foundation.layout.Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(S.s2 + S.s0_5)) {
+        BasicText(j3.sessions.sentLine("Tidy routes", 3, 9), style = Kit.type.body.copy(color = Kit.colors.inkMuted))
+        BasicText("Open", style = Kit.type.body.copy(color = Kit.colors.link))
       }
     }
     val repository = devRepository()
@@ -9234,7 +9249,7 @@ internal class DevCommands : ProjectActivity {
         val gap = 24
         val image = BufferedImage(narrow.width + gap + wide.width, maxOf(narrow.height, wide.height), BufferedImage.TYPE_INT_RGB)
         val g = image.createGraphics()
-        g.color = java.awt.Color(if (name == "dark") 0x131416 else 0xF2F3F5)
+        g.color = swingColor(KitColor.SurfaceFrame, name == "dark")
         g.fillRect(0, 0, image.width, image.height)
         g.drawImage(narrow, 0, 0, null)
         g.drawImage(wide, narrow.width + gap, 0, null)
@@ -9246,7 +9261,7 @@ internal class DevCommands : ProjectActivity {
         val shown = lines.filterIsInstance<j3.artifacts.ArtifactLine.Item>().map { it.row }.filter { !it.check && !it.dim }.take(3)
         val hover = withContext(Dispatchers.EDT) {
           StatesSheet.compose(320, 3 * j3.ui.QuietRowLook.HEIGHT + 8, whole = true) {
-            androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.background(j3.ui.shadeColor(j3.ui.J3Palette.panel)).padding(4.dp)) {
+            androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.background(Kit.colors.surfaceIsland).padding(S.s1)) {
               shown.forEachIndexed { at, row ->
                 androidx.compose.runtime.CompositionLocalProvider(j3.ui.LocalShown provides (if (at == 1) j3.ui.Shown(hovered = true) else j3.ui.LocalShown.current)) {
                   j3.ui.QuietRow(j3.ui.windows.artifactIcon(row.kind), row.title, tail = row.detail, fact = row.fact, tip = row.path, onClick = {})
@@ -9357,7 +9372,7 @@ internal class DevCommands : ProjectActivity {
           val gap = 24
           val image = BufferedImage(narrow.width + gap + wide.width, maxOf(narrow.height, wide.height), BufferedImage.TYPE_INT_RGB)
           val g = image.createGraphics()
-          g.color = java.awt.Color(if (name == "dark") 0x131416 else 0xF2F3F5)
+          g.color = swingColor(KitColor.SurfaceFrame, name == "dark")
           g.fillRect(0, 0, image.width, image.height)
           g.drawImage(narrow, 0, 0, null)
           g.drawImage(wide, narrow.width + gap, 0, null)
@@ -9369,7 +9384,7 @@ internal class DevCommands : ProjectActivity {
         // An icon button of Details as it is, then with the ring of the keyboard focus.
         val buttons = withContext(Dispatchers.EDT) {
           StatesSheet.compose(80, 40, whole = true) {
-            androidx.compose.foundation.layout.Row(androidx.compose.ui.Modifier.background(j3.ui.shadeColor(j3.ui.J3Palette.panel)).padding(8.dp)) {
+            androidx.compose.foundation.layout.Row(androidx.compose.ui.Modifier.background(Kit.colors.surfaceIsland).padding(S.s2)) {
               for (focused in listOf(false, true)) androidx.compose.runtime.CompositionLocalProvider(j3.ui.LocalShown provides j3.ui.Shown(focused = focused)) {
                 j3.ui.details.GlyphButton("Copy path", j3.ui.details.copyGlyph) {}
               }
@@ -9437,11 +9452,11 @@ internal class DevCommands : ProjectActivity {
     val details = j3.ui.details.detailsArtifacts(rows.filter { it.threadId == "t1" })!!
     val detailsImage = withContext(Dispatchers.EDT) { StatesSheet.compose(320, 200, whole = true) {
       // On the window's own ground, as in the app.
-      androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.background(j3.ui.shadeColor(j3.ui.J3Palette.panel)).padding(8.dp)) { j3.ui.details.ArtifactsBody(details, j3.ui.details.DetailsActions()) }
+      androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.background(Kit.colors.surfaceIsland).padding(S.s2)) { j3.ui.details.ArtifactsBody(details, j3.ui.details.DetailsActions()) }
     } }
     pictures += p9dPicture("p11-artifacts-details", detailsImage)
     val settingsImage = withContext(Dispatchers.EDT) { StatesSheet.compose(560, 175, whole = true) {
-      androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.background(j3.ui.shadeColor(j3.ui.J3Palette.panel)).padding(8.dp)) { j3.settings.ArtifactsPageContent(listOf("claude.ai", "design.example.com"), {}) }
+      androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.background(Kit.colors.surfaceIsland).padding(S.s2)) { j3.settings.ArtifactsPageContent(listOf("claude.ai", "design.example.com"), {}) }
     } }
     pictures += p9dPicture("p11-artifacts-settings", settingsImage)
     val tabs = j3.artifacts.artifactChips(rows).joinToString(",") { "${it.label} ${it.count}" }
@@ -10536,7 +10551,7 @@ internal class DevCommands : ProjectActivity {
     val image = BufferedImage(component.width * 2, component.height * 2, BufferedImage.TYPE_INT_RGB)
     val graphics = image.createGraphics()
     graphics.scale(2.0, 2.0)
-    graphics.color = j3.ui.J3Colors.panel
+    graphics.color = KitSwing.color(KitColor.SurfaceIsland)
     graphics.fillRect(0, 0, component.width, component.height)
     component.paint(graphics)
     graphics.dispose()
@@ -10553,17 +10568,17 @@ internal class DevCommands : ProjectActivity {
     val words = j3.ui.right.showTabs(14, false).map { it.second }
     val (picture, names, height) = withContext(Dispatchers.EDT) {
       fun card(picked: Int): javax.swing.JComponent = javax.swing.JPanel(java.awt.BorderLayout()).apply {
-        background = j3.ui.J3Colors.panel
-        border = com.intellij.util.ui.JBUI.Borders.customLine(j3.ui.J3Colors.line)
-        preferredSize = java.awt.Dimension(com.intellij.util.ui.JBUI.scale(330), com.intellij.util.ui.JBUI.scale(120))
+        background = KitSwing.color(KitColor.SurfaceIsland)
+        border = com.intellij.util.ui.JBUI.Borders.customLine(KitSwing.color(KitColor.Border))
+        preferredSize = java.awt.Dimension(KitSwing.space(PANEL_WIDTH), KitSwing.space(TAB_PREVIEW_HEIGHT))
         add(javax.swing.JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 0, 0)).apply {
           isOpaque = false
-          border = com.intellij.util.ui.JBUI.Borders.compound(com.intellij.util.ui.JBUI.Borders.customLineBottom(j3.ui.J3Colors.line), com.intellij.util.ui.JBUI.Borders.empty(6, 10))
+          border = com.intellij.util.ui.JBUI.Borders.compound(com.intellij.util.ui.JBUI.Borders.customLineBottom(KitSwing.color(KitColor.Border)), com.intellij.util.ui.JBUI.Borders.empty(KitSpace.s1_5, KitSpace.s2 + KitSpace.s0_5))
           add(j3.ui.J3Tabs {}.apply { show(words, picked) })
         }, java.awt.BorderLayout.NORTH)
       }
-      val sheet = javax.swing.JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, com.intellij.util.ui.JBUI.scale(14), com.intellij.util.ui.JBUI.scale(14))).apply {
-        background = j3.ui.J3Colors.panel
+      val sheet = javax.swing.JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, KitSwing.space(KitSpace.s4), KitSwing.space(KitSpace.s4))).apply {
+        background = KitSwing.color(KitColor.SurfaceIsland)
         add(card(0))
         add(card(1))
       }
@@ -10635,18 +10650,18 @@ internal class DevCommands : ProjectActivity {
       fun scopes(control: j3.ui.Control, words: List<String>) = j3.ui.windows.HeaderScopes({}, {}).apply { show(words.map { j3.ui.TabWord(it) }, 0, words.first(), control, "Which changes are listed") }
       val sheet = javax.swing.JPanel().apply {
         layout = javax.swing.BoxLayout(this, javax.swing.BoxLayout.Y_AXIS)
-        background = j3.ui.J3Colors.panel
-        border = com.intellij.util.ui.JBUI.Borders.empty(10)
+        background = KitSwing.color(KitColor.SurfaceIsland)
+        border = com.intellij.util.ui.JBUI.Borders.empty(KitSpace.s2 + KitSpace.s0_5)
         for (part in listOf(scopes(j3.ui.Control.TABS, labels), scopes(j3.ui.Control.SELECT, labels + "Branch vs main"), scopes(j3.ui.Control.TEXT, listOf("Uncommitted")))) {
-          add(javax.swing.JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, com.intellij.util.ui.JBUI.scale(8), com.intellij.util.ui.JBUI.scale(6))).apply {
+          add(javax.swing.JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, KitSwing.space(KitSpace.s2), KitSwing.space(KitSpace.s1_5))).apply {
             isOpaque = false
             alignmentX = java.awt.Component.LEFT_ALIGNMENT
-            add(com.intellij.ui.components.JBLabel("Changes").apply { font = com.intellij.util.ui.JBUI.Fonts.label().asBold() })
+            add(com.intellij.ui.components.JBLabel("Changes").apply { font = KitSwingType().bodyStrong })
             add(part)
           })
         }
       }
-      p10Draw("p10b-changes-tabs.png", sheet, com.intellij.util.ui.JBUI.scale(420))
+      p10Draw("p10b-changes-tabs.png", sheet, KitSwing.space(CHANGES_TABS_WIDTH))
     }
     val window = withContext(Dispatchers.EDT) { ToolWindowManager.getInstance(project).getToolWindow("Changes") }
     val tab = withContext(Dispatchers.EDT) { window?.takeIf { it.isVisible }?.component?.let { com.intellij.util.ui.UIUtil.findComponentOfType(it, j3.ui.right.ChangesTab::class.java) } }
@@ -10654,7 +10669,7 @@ internal class DevCommands : ProjectActivity {
     suspend fun said() = withContext(Dispatchers.EDT) { "width=${tab.width} control=${tab.scopeControl().name.lowercase()} drawn=${tab.scopeSaid()}" }
     val narrow = said()
     val was = withContext(Dispatchers.EDT) { tab.width }
-    withContext(Dispatchers.EDT) { (window as? com.intellij.openapi.wm.ex.ToolWindowEx)?.stretchWidth(com.intellij.util.ui.JBUI.scale(560) - was) }
+    withContext(Dispatchers.EDT) { (window as? com.intellij.openapi.wm.ex.ToolWindowEx)?.stretchWidth(KitSwing.space(WIDE_CHANGES_WIDTH) - was) }
     delay(1800)
     val wide = said()
     frame(project, "p10b-changes", quiet = true)

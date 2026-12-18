@@ -3,6 +3,7 @@ package j3.ui.right
 import j3.git.CommitResult
 import j3.git.CommitSelection
 import j3.git.CommitState
+import j3.ui.kit.KitColor
 
 /** What is typed for the next commit of a thread: the message, and whether Amend is ticked. Kept in memory only. */
 data class CommitDraft(val message: String = "", val amend: Boolean = false)
@@ -52,13 +53,14 @@ fun amendAfter(allowed: Boolean, now: Boolean, wanted: Boolean): Boolean = if (a
  * the label of the filled button, which is the window ground on the text colour. For the test of their contrast.
  */
 fun commitBoxInks(dark: Boolean): List<j3.ui.Ink> {
-  val palette = j3.ui.J3Palette
+  val frame = KitColor.SurfaceFrame.of(dark)
+  fun button(name: String, bare: Boolean = false, inverse: Boolean = false): j3.ui.Ink {
+    val look = j3.ui.diff.buttonLook(false, false, true, false, dark, bare, inverse)
+    return j3.ui.Ink(name, look.text, look.ground ?: frame)
+  }
   return listOf(
-    j3.ui.ink("Commit message placeholder", palette.boxDim, palette.window, dark),
-    j3.ui.ink("Generate", palette.boxDim, palette.window, dark),
-    // The label of the outline button is the one the painter uses: the look says it.
-    j3.ui.Ink("Commit button", j3.ui.diff.buttonLook(main = false, on = false, enabled = true, hover = false, dark = dark).text, if (dark) palette.window.dark else palette.window.light),
-    j3.ui.ink("Commit and Push… button", palette.window, palette.text, dark),
+    j3.ui.Ink("Commit message placeholder", KitColor.InkMuted.of(dark), frame),
+    button("Generate", bare = true), button("Commit button"), button("Commit and Push… button", inverse = true),
   )
 }
 

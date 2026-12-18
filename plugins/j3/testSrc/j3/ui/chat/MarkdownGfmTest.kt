@@ -44,7 +44,7 @@ class MarkdownGfmTest {
   fun `each alert has its own colour, readable on a panel in both themes, and its own icon`() {
     val kinds = AlertKind.entries
     for (dark in listOf(true, false)) {
-      val ground = if (dark) j3.ui.J3Palette.panel.dark else j3.ui.J3Palette.panel.light
+      val ground = if (dark) j3.ui.kit.KitColor.SurfaceIsland.dark else j3.ui.kit.KitColor.SurfaceIsland.light
       for (kind in kinds) assertTrue(contrast(alertColor(kind, dark), ground) >= 4.5) { "$kind dark=$dark" }
       assertEquals(kinds.size, kinds.map { alertColor(it, dark) }.toSet().size)
     }

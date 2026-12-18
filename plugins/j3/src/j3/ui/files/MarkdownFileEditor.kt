@@ -12,15 +12,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import com.intellij.openapi.application.EDT
-import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
 import com.intellij.icons.AllIcons
 import com.intellij.ide.util.PropertiesComponent
 import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.ToggleAction
+import com.intellij.openapi.application.EDT
 import com.intellij.openapi.editor.Document
 import com.intellij.openapi.editor.event.DocumentEvent
 import com.intellij.openapi.editor.event.DocumentListener
@@ -39,15 +37,18 @@ import j3.ui.chat.HeadingLook
 import j3.ui.chat.MarkdownMessage
 import j3.ui.chat.PageMarkdown
 import j3.ui.chat.ProvideChatMarkdown
+import j3.ui.kit.Kit
+import j3.ui.kit.KitSpace
 import j3.workspace.J3Workspace
+import java.beans.PropertyChangeListener
+import javax.swing.Icon
+import javax.swing.JComponent
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
-import java.beans.PropertyChangeListener
-import javax.swing.Icon
-import javax.swing.JComponent
+import kotlinx.coroutines.launch
 
 /** Whether the file called [name] is Markdown, by its ending. */
 fun isMarkdown(name: String): Boolean {
@@ -250,13 +251,13 @@ internal fun PreviewPage(markdown: String, cut: Boolean = false, place: j3.ui.ch
   ProvideChatMarkdown {
   androidx.compose.runtime.CompositionLocalProvider(j3.ui.chat.LocalMarkdownPlace provides place) {
     PageMarkdown(::pageHeading) {
-      Box(Modifier.fillMaxSize().background(j3.ui.shadeColor(j3.ui.J3Palette.panel))) {
+      Box(Modifier.fillMaxSize().background(Kit.colors.surfaceIsland)) {
         SelectionContainer {
-          Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 16.dp)) {
+          Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = KitSpace.dp.s6, vertical = KitSpace.dp.s4)) {
             MarkdownMessage(markdown)
             if (cut) org.jetbrains.jewel.ui.component.Text(
               "The preview ends here: it shows the first $PREVIEW_MAX_CHARS characters of the file. The source has all of it.",
-              color = org.jetbrains.jewel.foundation.theme.JewelTheme.globalColors.text.info, modifier = Modifier.padding(top = 12.dp),
+              color = Kit.colors.inkMuted, modifier = Modifier.padding(top = KitSpace.dp.s3),
             )
           }
         }

@@ -5,10 +5,11 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -25,9 +26,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.fileEditor.impl.EditorEmptyStateComponentProvider
@@ -45,10 +44,17 @@ import j3.settings.welcomeAgentRow
 import j3.settings.showJ3Settings
 import j3.ui.ThreadsController
 import j3.workspace.J3Workspace
+import j3.ui.RowOrStack
+import j3.ui.kit.AgentBadge
+import j3.ui.kit.ButtonKind
+import j3.ui.kit.DotState
+import j3.ui.kit.StatusDot
+import j3.ui.kit.Kit
+import j3.ui.kit.KitButton
+import j3.ui.kit.KitRadius
+import j3.ui.kit.KitSpace
+import j3.ui.kit.KitSpace.dp as S
 import kotlinx.coroutines.flow.MutableStateFlow
-import org.jetbrains.jewel.foundation.theme.JewelTheme
-import org.jetbrains.jewel.ui.component.DefaultButton
-import org.jetbrains.jewel.ui.component.OutlinedButton
 import org.jetbrains.jewel.ui.component.Text
 import javax.swing.JComponent
 
@@ -73,65 +79,73 @@ internal class WelcomeActions(
   val addProject: () -> Unit, val startWithoutProject: () -> Unit,
 )
 
-/** One agent of the welcome page, for its narrow column: a dot for its state, its name and its buttons on one line, and what is known of it under them. */
+/** Keep the name and state together. Actions wrap below them in a narrow editor. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun WelcomeRow(row: WelcomeAgentRow, buttons: @Composable () -> Unit) {
-  val colors = JewelTheme.globalColors
+  val colors = Kit.colors
   val dot = when (row.dot) {
-    AgentDot.READY -> j3.ui.statusColor(j3.ui.ThreadStatus.WORKING)
-    AgentDot.ATTENTION -> j3.ui.statusColor(j3.ui.ThreadStatus.APPROVAL)
-    AgentDot.OFF -> colors.text.info
+    AgentDot.READY -> DotState.Working
+    AgentDot.ATTENTION -> DotState.Waiting
+    AgentDot.OFF -> DotState.Idle
   }
   Column(
-    Modifier.fillMaxWidth().border(1.dp, colors.borders.normal, RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 8.dp),
-    verticalArrangement = Arrangement.spacedBy(4.dp),
+    Modifier.fillMaxWidth().border(KitSpace.stroke, colors.border, RoundedCornerShape(KitRadius.dp.card))
+      .padding(horizontal = S.s3, vertical = S.s2),
+    verticalArrangement = Arrangement.spacedBy(S.s1),
   ) {
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-      Box(Modifier.size(8.dp).background(dot, androidx.compose.foundation.shape.CircleShape).semantics { contentDescription = row.dot.meaning })
-      // j3's own letter mark of the agent, as Settings › Agents draws it: no vendor's logo.
-      if (row.id != "custom") {
-        val mark = j3.settings.agentMark(row.id, row.name)
-        Box(Modifier.size(18.dp).background(androidx.compose.ui.graphics.Color(0xFF000000 or mark.back), RoundedCornerShape(4.dp)), contentAlignment = Alignment.Center) {
-          Text(mark.letter, color = androidx.compose.ui.graphics.Color(0xFF000000 or mark.fore), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-        }
+    FlowRow(
+      Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.SpaceBetween,
+      verticalArrangement = Arrangement.spacedBy(S.s2),
+    ) {
+      Row(Modifier.align(Alignment.CenterVertically).padding(end = S.s2), horizontalArrangement = Arrangement.spacedBy(S.s2),
+          verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.semantics { contentDescription = row.dot.meaning }) { StatusDot(dot) }
+        if (row.id != "custom") AgentBadge(row.id, row.name)
+        Text(row.name, style = Kit.type.bodyStrong, color = colors.ink)
       }
-      Text(row.name, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
       buttons()
     }
-    Text(row.line, color = colors.text.info)
-    row.note?.let { Text(it, color = colors.text.info) }
+    Text(row.line, style = Kit.type.body, color = colors.inkMuted)
+    row.note?.let { Text(it, style = Kit.type.secondary, color = colors.inkMuted) }
   }
 }
 
+private const val CARD_WIDTH = 560
+
 @Composable
 internal fun WelcomeCard(rows: List<Pair<WelcomeAgentRow, List<WelcomeAction>>>, usedAgent: String?, signInNote: String?, actions: WelcomeActions) {
-  val colors = JewelTheme.globalColors
-  Column(Modifier.widthIn(max = 560.dp).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+  val colors = Kit.colors
+  Column(Modifier.widthIn(max = CARD_WIDTH.dp).padding(S.s4), verticalArrangement = Arrangement.spacedBy(S.s3)) {
     Column(
-      Modifier.background(colors.borders.normal.copy(alpha = 0.18f), RoundedCornerShape(10.dp)).border(1.dp, colors.borders.normal, RoundedCornerShape(10.dp)).padding(12.dp),
-      verticalArrangement = Arrangement.spacedBy(8.dp),
+      Modifier.background(colors.surfaceIsland, RoundedCornerShape(KitRadius.dp.panel)).padding(S.s4),
+      verticalArrangement = Arrangement.spacedBy(S.s2),
     ) {
-      Text(WELCOME_TITLE, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-      Text(WELCOME_TEXT, color = colors.text.info)
+      Text(WELCOME_TITLE, style = Kit.type.title, color = colors.ink)
+      Text(WELCOME_TEXT, color = colors.inkMuted, style = Kit.type.body)
       for ((row, offered) in rows) {
         WelcomeRow(row) {
-          Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+          RowOrStack(gap = S.s1_5, centred = false) {
             for (action in offered) {
               when {
-                action == WelcomeAction.USE && usedAgent == row.id -> Text("New threads use it", color = colors.text.info)
-                action == WelcomeAction.USE -> OutlinedButton(onClick = { actions.use(row.id) }) { Text(action.label) }
-                action == WelcomeAction.INSTALL -> OutlinedButton(onClick = { actions.install(row.id) }) { Text(action.label) }
-                else -> OutlinedButton(onClick = { actions.signIn(row.id) }) { Text(action.label) }
+                action == WelcomeAction.USE && usedAgent == row.id -> Text("New threads use it", color = colors.inkMuted, style = Kit.type.body)
+                action == WelcomeAction.USE -> KitButton(action.label, { actions.use(row.id) })
+                action == WelcomeAction.INSTALL -> KitButton(action.label, { actions.install(row.id) })
+                else -> KitButton(action.label, { actions.signIn(row.id) })
               }
             }
           }
         }
       }
-      WelcomeRow(WelcomeAgentRow("custom", "Custom agent", AgentDot.OFF, CUSTOM_AGENT_LINE)) { OutlinedButton(onClick = actions.addAgent) { Text("Add…") } }
-      signInNote?.let { Text(it, color = colors.text.info) }
-      j3.ui.StartButtons("Add a project", actions.addProject, actions.startWithoutProject)
+      WelcomeRow(WelcomeAgentRow("custom", "Custom agent", AgentDot.OFF, CUSTOM_AGENT_LINE)) { KitButton("Add…", actions.addAgent) }
+      signInNote?.let { Text(it, color = colors.inkMuted, style = Kit.type.body) }
+      RowOrStack(gap = S.s2) {
+        KitButton("Add a project", actions.addProject, kind = ButtonKind.Primary)
+        KitButton("Start without a project", actions.startWithoutProject)
+      }
     }
-    Text(WELCOME_FOOT, color = colors.text.info)
+    Text(WELCOME_FOOT, color = colors.inkMuted, style = Kit.type.body)
   }
 }
 
@@ -164,8 +178,8 @@ private fun EmptyArea(project: Project) {
     welcome.forced.value = false
     settings.change { it.copy(welcomed = true) }
   }
-  Box(Modifier.fillMaxSize().background(JewelTheme.globalColors.panelBackground), contentAlignment = Alignment.Center) {
-    if (!shown) Text(NO_THREAD_OPEN, color = JewelTheme.globalColors.text.info)
+  Box(Modifier.fillMaxSize().background(Kit.colors.surfaceFrame), contentAlignment = Alignment.Center) {
+    if (!shown) Text(NO_THREAD_OPEN, color = Kit.colors.inkMuted, style = Kit.type.body)
     else {
       val controller = project.service<ThreadsController>()
       val rows = agentsRevision.let { welcomeAgents(AgentDefinitions.all().map { it.id to it.name }) }.map { (id, name) -> welcomeAgentRow(id, name, checks[id]) to welcomeActions(id, checks[id]) }

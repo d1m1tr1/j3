@@ -15,7 +15,6 @@ import j3.code.UsageHit
 import j3.code.UsageResult
 import j3.code.fileNotIndexedLine
 import j3.ui.ListKey
-import java.awt.Color
 import java.awt.Component
 import java.awt.Container
 import java.awt.image.BufferedImage
@@ -44,7 +43,7 @@ fun drawNavPart(component: JComponent, look: NavLook, width: Int? = null, height
   val image = BufferedImage((wide + 2 * margin) * zoom, (high + 2 * margin) * zoom, BufferedImage.TYPE_INT_RGB)
   val g = image.createGraphics()
   try {
-    g.color = if (look.dark) Color(0x1E1F22) else Color(0xFFFFFF)
+    g.color = look.color(NavShades.panel)
     g.fillRect(0, 0, image.width, image.height)
     g.scale(zoom.toDouble(), zoom.toDouble())
     g.translate(margin, margin)

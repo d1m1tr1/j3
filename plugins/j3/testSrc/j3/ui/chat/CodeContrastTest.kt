@@ -17,8 +17,8 @@ class CodeContrastTest {
    * The grounds code stands on in j3 Dark: the editor's (`#191A1C`, Islands Dark) and a message's (`#1E1F22`, the
    * panel); in the light theme both are white.
    */
-  private val darkGrounds = listOf(0x191A1C, j3.ui.J3Palette.panel.dark)
-  private val lightGrounds = listOf(0xFFFFFF, j3.ui.J3Palette.panel.light)
+  private val darkGrounds = listOf(0x191A1C, j3.ui.kit.KitColor.SurfaceIsland.dark)
+  private val lightGrounds = listOf(0xFFFFFF, j3.ui.kit.KitColor.SurfaceIsland.light)
 
   @Test
   fun `comments in j3 Dark are 4·5 to 1 at least on the editor and in a message`() {

@@ -20,6 +20,8 @@ import com.intellij.terminal.JBTerminalWidget
 import com.intellij.ui.content.Content
 import com.intellij.ui.content.ContentManagerEvent
 import com.intellij.ui.content.ContentManagerListener
+import j3.repos.folderName
+import j3.ui.ProjectDotIcon
 import j3.ui.chat.ComposerRequests
 import j3.ui.panel.ThreadPanelController
 import j3.ui.panel.ThreadPanelState
@@ -124,7 +126,9 @@ internal class TerminalWindow(
   }
 
   init {
-    val addSelectionAction = object : DumbAwareAction("Add Selection to Message", "Put the text selected in the terminal into the message of the thread", J3Icons.AddToMessage) {
+    val addSelectionAction = object : DumbAwareAction(
+      bottomWords("terminal.add"), bottomWords("terminal.add.description"), J3Icons.AddToMessage,
+    ) {
       override fun getActionUpdateThread() = ActionUpdateThread.EDT
       override fun update(e: AnActionEvent) {
         e.presentation.isEnabled = selectionGoesTo(selectedOwner(), shownThread())
@@ -132,7 +136,9 @@ internal class TerminalWindow(
 
       override fun actionPerformed(e: AnActionEvent) = addSelection()
     }
-    (toolWindow as? ToolWindowEx)?.setTabActions(object : DumbAwareAction("New Terminal", "New terminal in the thread's folder", AllIcons.General.Add) {
+    (toolWindow as? ToolWindowEx)?.setTabActions(object : DumbAwareAction(
+      bottomWords("terminal.new"), bottomWords("terminal.new.description"), AllIcons.General.Add,
+    ) {
       override fun getActionUpdateThread() = ActionUpdateThread.EDT
       override fun update(e: AnActionEvent) {
         val offered = choices()
@@ -147,7 +153,9 @@ internal class TerminalWindow(
       override fun actionPerformed(e: AnActionEvent) = newTerminal(e.inputEvent?.component as? JComponent)
     })
     toolWindow.setTitleActions(listOf(
-      object : com.intellij.openapi.project.DumbAwareToggleAction("All Threads", "List the terminals of every thread and project, not only those of the thread in front", AllIcons.Actions.ShowAsTree) {
+      object : com.intellij.openapi.project.DumbAwareToggleAction(
+        bottomWords("terminal.all"), bottomWords("terminal.all.description"), AllIcons.Actions.ShowAsTree,
+      ) {
         override fun getActionUpdateThread() = ActionUpdateThread.EDT
         override fun isSelected(e: AnActionEvent) = allThreads.value
         override fun setSelected(e: AnActionEvent, state: Boolean) {
@@ -226,10 +234,10 @@ internal class TerminalWindow(
       }
       for (tab in tabs()) {
         val project = tab.getUserData(TERMINAL_ID)?.let { terminals.ownerOf(it) }?.let(::projectOf)
-        val dot = if (dots && project != null) projectDotIcon(project) else null
+        val dot = terminalProjectDot(tab.icon, project.takeIf { dots })
         // First that the icon is drawn, then the icon: the tab is drawn again when its icon changes.
         tab.putUserData(ToolWindow.SHOW_CONTENT_ICON, dot != null)
-        if (tab.icon !== dot && !(tab.icon is ProjectDot && dot is ProjectDot && (tab.icon as ProjectDot).project == dot.project)) tab.icon = dot
+        if (tab.icon !== dot) tab.icon = dot
       }
       // The tabs stand in the order of the list: those of a project together. Tabs that stand otherwise are put in again.
       val order = entries.map { it.id }
@@ -263,7 +271,7 @@ internal class TerminalWindow(
       override fun actionPerformed(e: AnActionEvent) = start(choice)
     })
     val context = com.intellij.ide.DataManager.getInstance().getDataContext(under ?: toolWindow.component)
-    val popup = j3.ui.selectPopup("New Terminal In", group, context)
+    val popup = j3.ui.selectPopup(bottomWords("terminal.folder"), group, context)
     if (under != null) popup.showUnderneathOf(under) else popup.showInCenterOf(toolWindow.component)
   }
 
@@ -306,22 +314,11 @@ internal class TerminalWindow(
   }
 }
 
-/** A dot in the colour of the project at [project], as the thread list draws it: round, 8 px. */
-private class ProjectDot(val project: String) : javax.swing.Icon {
-  private val color = project.trimEnd('/').substringAfterLast('/').ifEmpty { project }.let { name -> j3.ui.J3Palette.projects[j3.ui.projectColor(name)].let { com.intellij.ui.JBColor(it.light, it.dark) } }
-  override fun getIconWidth() = com.intellij.util.ui.JBUI.scale(8)
-  override fun getIconHeight() = com.intellij.util.ui.JBUI.scale(8)
-  override fun paintIcon(c: java.awt.Component?, g: java.awt.Graphics, x: Int, y: Int) {
-    val g2 = g.create() as java.awt.Graphics2D
-    try {
-      g2.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING, java.awt.RenderingHints.VALUE_ANTIALIAS_ON)
-      g2.color = color
-      g2.fillOval(x, y, iconWidth, iconHeight)
-    }
-    finally {
-      g2.dispose()
-    }
-  }
-}
+/** Keep the tab icon while the project stays the same. */
+internal class TerminalProjectDot(val project: String) : javax.swing.Icon by ProjectDotIcon(folderName(project))
 
-private fun projectDotIcon(project: String): ProjectDot = ProjectDot(project)
+internal fun terminalProjectDot(current: javax.swing.Icon?, project: String?): TerminalProjectDot? = when {
+  project == null -> null
+  current is TerminalProjectDot && current.project == project -> current
+  else -> TerminalProjectDot(project)
+}

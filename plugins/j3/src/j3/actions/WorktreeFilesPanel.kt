@@ -5,9 +5,11 @@ import com.intellij.ui.components.JBScrollPane
 import com.intellij.ui.components.JBTextField
 import com.intellij.ui.components.panels.VerticalLayout
 import com.intellij.util.ui.JBUI
-import j3.ui.J3Colors
-import j3.ui.J3Palette
-import j3.ui.selectLook
+import j3.ui.kit.KitColor
+import j3.ui.kit.KitRadius
+import j3.ui.kit.KitSpace
+import j3.ui.kit.KitSwing
+import j3.ui.kit.KitSwingType
 import j3.worktrees.shownName
 import java.awt.BasicStroke
 import java.awt.BorderLayout
@@ -26,16 +28,14 @@ import javax.swing.JCheckBox
 import javax.swing.JComponent
 import javax.swing.JPanel
 
-private fun dark(): Boolean = !com.intellij.ui.JBColor.isBright()
-private fun shade(shade: j3.ui.Shade): Color = Color(if (dark()) shade.dark else shade.light)
-private fun textFont(size: Float): Font = JBUI.Fonts.label(size)
-/** The fixed-width font of the editor, at the size the board gives a path. */
-private fun monoFont(): Font = try {
-  com.intellij.openapi.editor.colors.EditorColorsManager.getInstance().globalScheme.getFont(com.intellij.openapi.editor.colors.EditorFontType.PLAIN).deriveFont(JBUI.scaleFontSize(12f).toFloat())
+/** The same code size in the command table and in the paths. */
+internal fun monoFont(): Font {
+  val secondary = KitSwingType().secondary
+  val family = com.intellij.openapi.application.ApplicationManager.getApplication()
+    ?.getService(com.intellij.openapi.editor.colors.EditorColorsManager::class.java)?.globalScheme?.editorFontName ?: Font.MONOSPACED
+  return secondary.deriveFont(mapOf(TextAttribute.FAMILY to family))
 }
-catch (_: Exception) {
-  com.intellij.util.ui.JBFont.create(Font(Font.MONOSPACED, Font.PLAIN, 12), false)
-}
+
 private fun smooth(g: Graphics): Graphics2D = (g.create() as Graphics2D).apply {
   setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
   setRenderingHint(RenderingHints.KEY_STROKE_CONTROL, RenderingHints.VALUE_STROKE_PURE)
@@ -44,14 +44,14 @@ private fun smooth(g: Graphics): Graphics2D = (g.create() as Graphics2D).apply {
 
 /** A caption over a group of rows: small capitals, spaced, dim. */
 internal fun caption(text: String): JBLabel = JBLabel(text.uppercase()).apply {
-  font = textFont(11f).deriveFont(mapOf(TextAttribute.WEIGHT to TextAttribute.WEIGHT_SEMIBOLD, TextAttribute.TRACKING to 0.06f))
-  foreground = shade(J3Palette.dim)
-  border = JBUI.Borders.emptyBottom(4)
+  font = KitSwingType().badge.deriveFont(mapOf(TextAttribute.WEIGHT to TextAttribute.WEIGHT_SEMIBOLD, TextAttribute.TRACKING to 0.06f))
+  foreground = KitSwing.color(KitColor.InkMuted)
+  border = JBUI.Borders.emptyBottom(KitSpace.s1)
 }
 
 /** Words that wrap at [width], in [color]: [html] is the body of the label. A px of Swing's HTML is 1.3 px of the panel. */
-internal fun wrapped(html: String, width: Int, color: Color, size: Float = 13f): JBLabel = JBLabel("<html><div style='width:${(width / 1.3).toInt()}px'>$html</div></html>").apply {
-  font = textFont(size)
+internal fun wrapped(html: String, width: Int, color: Color, style: Font = KitSwingType().body): JBLabel = JBLabel("<html><div style='width:${(width / 1.3).toInt()}px'>$html</div></html>").apply {
+  font = style
   foreground = color
 }
 
@@ -61,6 +61,8 @@ internal fun wrapped(html: String, width: Int, color: Color, size: Float = 13f):
  */
 internal class FileTick(val row: FileRow, onTurn: () -> Unit) : JCheckBox() {
   private val path = shownName(row.path)
+  private val type = KitSwingType()
+  private val mono = monoFont()
 
   init {
     isSelected = row.ticked
@@ -73,13 +75,13 @@ internal class FileTick(val row: FileRow, onTurn: () -> Unit) : JCheckBox() {
     addActionListener { onTurn() }
   }
 
-  private fun s(px: Int) = JBUI.scale(px)
+  private fun s(px: Int) = KitSwing.space(px)
 
   override fun getPreferredSize(): Dimension {
-    val mono = getFontMetrics(monoFont())
-    val small = getFontMetrics(textFont(12f))
-    val words = mono.stringWidth(path) + (row.note?.let { s(10) + small.stringWidth(it) } ?: 0)
-    return Dimension(s(8) + s(14) + s(10) + words + s(8), s(28))
+    val code = getFontMetrics(mono)
+    val small = getFontMetrics(type.secondary)
+    val words = code.stringWidth(path) + (row.note?.let { s(KitSpace.s2) + small.stringWidth(it) } ?: 0)
+    return Dimension(s(KitSpace.s2) + s(14) + s(KitSpace.s2) + words + s(KitSpace.s2), s(type.sizes.controlH))
   }
 
   override fun getMaximumSize(): Dimension = Dimension(Int.MAX_VALUE, preferredSize.height)
@@ -87,48 +89,47 @@ internal class FileTick(val row: FileRow, onTurn: () -> Unit) : JCheckBox() {
   override fun paintComponent(g: Graphics) {
     val g2 = smooth(g)
     try {
-      val round = s(6).toFloat()
+      val round = s(KitRadius.control) * 2f
       if (model.isRollover) {
-        g2.color = shade(J3Palette.hover)
+        g2.color = KitSwing.color(KitColor.SurfaceControl)
         g2.fill(RoundRectangle2D.Float(0f, 0f, width.toFloat(), height.toFloat(), round, round))
       }
       if (isFocusOwner) {
-        g2.color = shade(J3Palette.accent)
+        g2.color = KitSwing.color(KitColor.FocusRing)
         g2.stroke = BasicStroke(1f)
         g2.draw(RoundRectangle2D.Float(0.5f, 0.5f, width - 1f, height - 1f, round, round))
       }
       val box = s(14).toFloat()
-      val left = s(8).toFloat()
+      val left = s(KitSpace.s2).toFloat()
       val top = (height - box) / 2f
-      val corner = s(3) * 2f
+      val corner = s(KitRadius.control) * 2f
       if (isSelected) {
-        g2.color = shade(J3Palette.accent)
+        g2.color = KitSwing.color(KitColor.Accent)
         g2.fill(RoundRectangle2D.Float(left, top, box, box, corner, corner))
         // The mark of the board, `M5 12l5 5 9-10` of a 24 px square, in the 10 px middle of the box.
         val unit = s(10) / 24f
         val x = left + (box - s(10)) / 2f
         val y = top + (box - s(10)) / 2f
         val mark = Path2D.Float().apply { moveTo(x + 5 * unit, y + 12 * unit); lineTo(x + 10 * unit, y + 17 * unit); lineTo(x + 19 * unit, y + 7 * unit) }
-        g2.color = shade(J3Palette.onAccent)
+        g2.color = KitSwing.color(KitColor.InkOnAccent)
         g2.stroke = BasicStroke(3.2f * unit, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
         g2.draw(mark)
       }
       else {
-        g2.color = shade(J3Palette.faint)
+        g2.color = KitSwing.color(KitColor.InkSubtle)
         g2.stroke = BasicStroke(s(1).toFloat())
         g2.draw(RoundRectangle2D.Float(left + 0.5f, top + 0.5f, box - 1f, box - 1f, corner, corner))
       }
-      var at = left + box + s(10)
-      val mono = monoFont()
+      var at = left + box + s(KitSpace.s2)
       g2.font = mono
-      g2.color = shade(J3Palette.text)
+      g2.color = KitSwing.color(KitColor.Ink)
       val metrics = g2.fontMetrics
       val base = (height - metrics.height) / 2 + metrics.ascent
       g2.drawString(path, at, base.toFloat())
-      at += metrics.stringWidth(path) + s(10)
+      at += metrics.stringWidth(path) + s(KitSpace.s2)
       row.note?.let { note ->
-        g2.font = textFont(12f)
-        g2.color = shade(if (row.warns) J3Palette.warnMark else J3Palette.dim)
+        g2.font = type.secondary
+        g2.color = KitSwing.color(if (row.warns) KitColor.Warning else KitColor.InkMuted)
         g2.drawString(note, at, base.toFloat())
       }
     }
@@ -145,25 +146,25 @@ internal class LineButton(text: String) : JButton(text) {
     isContentAreaFilled = false
     isBorderPainted = false
     isRolloverEnabled = true
-    font = textFont(13f)
-    foreground = shade(J3Palette.text)
-    border = JBUI.Borders.empty(4, 12)
+    font = KitSwingType().body
+    foreground = KitSwing.color(KitColor.Ink)
+    border = JBUI.Borders.empty(KitSpace.s1, KitSpace.s3)
   }
 
   override fun paintComponent(g: Graphics) {
     val g2 = smooth(g)
     try {
-      val round = JBUI.scale(6) * 2f
+      val round = KitSwing.space(KitRadius.control) * 2f
       val shape = RoundRectangle2D.Float(0.5f, 0.5f, width - 1f, height - 1f, round, round)
       if (model.isRollover && isEnabled) {
-        g2.color = shade(J3Palette.hover)
+        g2.color = KitSwing.color(KitColor.SurfaceControl)
         g2.fill(shape)
       }
-      g2.color = shade(if (isFocusOwner) J3Palette.accent else J3Palette.strongLine)
+      g2.color = KitSwing.color(if (isFocusOwner) KitColor.FocusRing else KitColor.BorderStrong)
       g2.stroke = BasicStroke(1f)
       g2.draw(shape)
       g2.font = font
-      g2.color = shade(if (isEnabled) J3Palette.text else J3Palette.disabledText)
+      g2.color = KitSwing.color(if (isEnabled) KitColor.Ink else KitColor.InkSubtle)
       val metrics = g2.fontMetrics
       g2.drawString(text, (width - metrics.stringWidth(text)) / 2f, ((height - metrics.height) / 2 + metrics.ascent).toFloat())
     }
@@ -179,14 +180,14 @@ internal class TabButton(private val name: String, private val count: () -> Stri
     isOpaque = false
     isContentAreaFilled = false
     isBorderPainted = false
-    font = textFont(13f)
+    font = KitSwingType().body
     cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
     addActionListener { onPick() }
   }
 
   private fun words(): Int = getFontMetrics(font).let { metrics -> metrics.stringWidth(name) + (count()?.let { metrics.stringWidth(" $it") } ?: 0) }
 
-  override fun getPreferredSize(): Dimension = Dimension(words() + JBUI.scale(20), JBUI.scale(18 + 12 + 2))
+  override fun getPreferredSize(): Dimension = Dimension(words() + KitSwing.space(KitSpace.s3) * 2, KitSwing.space(KitSwingType().sizes.controlH + KitSpace.s1))
   override fun getMinimumSize(): Dimension = preferredSize
   override fun getMaximumSize(): Dimension = preferredSize
 
@@ -197,23 +198,23 @@ internal class TabButton(private val name: String, private val count: () -> Stri
       getAccessibleContext().accessibleName = listOfNotNull(name, count()).joinToString(" ") + if (on) ", shown" else ""
       g2.font = font
       val metrics = g2.fontMetrics
-      val base = JBUI.scale(6) + (JBUI.scale(18) - metrics.height) / 2 + metrics.ascent
-      var at = JBUI.scale(10)
-      g2.color = shade(if (on) J3Palette.text else J3Palette.soft)
+      val base = (height - KitSwing.space(KitSpace.s0_5) - metrics.height) / 2 + metrics.ascent
+      var at = KitSwing.space(KitSpace.s3)
+      g2.color = KitSwing.color(if (on) KitColor.Ink else KitColor.InkMuted)
       g2.drawString(name, at, base)
       at += metrics.stringWidth("$name ")
       count()?.let {
-        g2.color = shade(J3Palette.dim)
+        g2.color = KitSwing.color(KitColor.InkMuted)
         g2.drawString(it, at, base)
       }
       if (on) {
-        g2.color = shade(J3Palette.accent)
-        g2.fillRect(0, height - JBUI.scale(2), width, JBUI.scale(2))
+        g2.color = KitSwing.color(KitColor.Accent)
+        g2.fillRect(0, height - KitSwing.space(KitSpace.s0_5), width, KitSwing.space(KitSpace.s0_5))
       }
       if (isFocusOwner) {
-        g2.color = shade(J3Palette.accent)
+        g2.color = KitSwing.color(KitColor.FocusRing)
         g2.stroke = BasicStroke(1f)
-        g2.draw(RoundRectangle2D.Float(0.5f, 0.5f, width - 1f, height - JBUI.scale(3).toFloat(), JBUI.scale(6).toFloat(), JBUI.scale(6).toFloat()))
+        g2.draw(RoundRectangle2D.Float(0.5f, 0.5f, width - 1f, height - KitSwing.space(KitSpace.s1).toFloat(), KitSwing.space(KitRadius.control) * 2f, KitSwing.space(KitRadius.control) * 2f))
       }
     }
     finally {
@@ -246,23 +247,22 @@ internal class WorktreeFilesPanel(
   var tab: FilesTab = filesTab(files.listed, files.found.names)
     private set
 
-  private val copied = JPanel(VerticalLayout(JBUI.scale(2))).apply { isOpaque = false }
-  private val found = JPanel(VerticalLayout(JBUI.scale(2))).apply { isOpaque = false }
+  private val copied = JPanel(VerticalLayout(KitSwing.space(KitSpace.s0_5))).apply { isOpaque = false }
+  private val found = JPanel(VerticalLayout(KitSwing.space(KitSpace.s0_5))).apply { isOpaque = false }
   private val field = JBTextField()
-  private val refusal = JBLabel().apply { font = textFont(12f); foreground = shade(J3Palette.warnMark); isVisible = false }
-  private val inner = width - JBUI.scale(40)
+  private val refusal = JBLabel().apply { font = KitSwingType().secondary; foreground = KitSwing.color(KitColor.Warning); isVisible = false }
+  private val inner = width - 2 * KitSwing.space(KitSpace.s4)
 
   init {
     isOpaque = false
-    val look = selectLook(focused = false, open = false, enabled = true, placeholder = false, dark = dark())
-    val content = JPanel(VerticalLayout(JBUI.scale(14))).apply {
+    val content = JPanel(VerticalLayout(KitSwing.space(KitSpace.s4))).apply {
       isOpaque = false
-      border = JBUI.Borders.empty(16, 20)
+      border = JBUI.Borders.empty(KitSpace.s4, KitSpace.s4)
     }
-    content.add(wrapped(FILES_INTRO, inner, shade(J3Palette.dim)))
-    files.elsewhere?.let { content.add(wrapped(escape(it), inner, shade(J3Palette.dim), 12f)) }
+    content.add(wrapped(FILES_INTRO, inner, KitSwing.color(KitColor.InkMuted)))
+    files.elsewhere?.let { content.add(wrapped(escape(it), inner, KitSwing.color(KitColor.InkMuted), KitSwingType().secondary)) }
     if (files.problem != null) {
-      content.add(wrapped(escape(files.problem), inner, shade(J3Palette.warnMark)))
+      content.add(wrapped(escape(files.problem), inner, KitSwing.color(KitColor.Warning)))
     }
     else {
       content.add(copied)
@@ -271,13 +271,16 @@ internal class WorktreeFilesPanel(
       field.emptyText.text = "path/in/the/project"
       field.emptyText.setFont(monoFont())
       // A field that is typed in keeps its ground and its line: a select has neither.
-      field.background = shade(j3.ui.FIELD_GROUND)
-      field.foreground = Color(look.text)
-      field.border = javax.swing.BorderFactory.createCompoundBorder(com.intellij.ui.RoundedLineBorder(shade(J3Palette.strongLine), JBUI.scale(look.radius * 2), 1), JBUI.Borders.empty(4, 8))
+      field.background = KitSwing.color(KitColor.SurfaceSunken)
+      field.foreground = KitSwing.color(KitColor.Ink)
+      field.border = javax.swing.BorderFactory.createCompoundBorder(
+        com.intellij.ui.RoundedLineBorder(KitSwing.color(KitColor.BorderStrong), KitSwing.space(KitRadius.control) * 2, 1),
+        JBUI.Borders.empty(KitSpace.s1, KitSpace.s2),
+      )
       field.accessibleContext.accessibleName = "Path of a file in the project"
-      field.preferredSize = Dimension(field.preferredSize.width, JBUI.scale(28))
+      field.preferredSize = Dimension(field.preferredSize.width, maxOf(field.preferredSize.height, KitSwing.space(KitSwingType().sizes.controlH)))
       val add = LineButton("Add path")
-      val adding = JPanel(BorderLayout(JBUI.scale(8), 0)).apply {
+      val adding = JPanel(BorderLayout(KitSwing.space(KitSpace.s2), 0)).apply {
         isOpaque = false
         add(field, BorderLayout.CENTER)
         add(add, BorderLayout.EAST)
@@ -286,7 +289,7 @@ internal class WorktreeFilesPanel(
       field.addActionListener { addTyped() }
       content.add(adding)
       content.add(refusal)
-      content.add(wrapped(FILES_FOOT, inner, shade(J3Palette.disabledText), 12f))
+      content.add(wrapped(FILES_FOOT, inner, KitSwing.color(KitColor.InkMuted), KitSwingType().secondary))
     }
     val scroll = JBScrollPane(content).apply {
       border = JBUI.Borders.empty()
@@ -362,7 +365,7 @@ internal class WorktreeFilesPanel(
       into.isVisible = rows.isNotEmpty() || none != null
       if (!into.isVisible) return
       into.add(caption(title))
-      if (rows.isEmpty()) into.add(JBLabel(none.orEmpty()).apply { font = textFont(12f); foreground = shade(J3Palette.disabledText); border = JBUI.Borders.empty(5, 8) })
+      if (rows.isEmpty()) into.add(JBLabel(none.orEmpty()).apply { font = KitSwingType().secondary; foreground = KitSwing.color(KitColor.InkSubtle); border = JBUI.Borders.empty(KitSpace.s1, KitSpace.s2) })
       for (row in rows) {
         val tick = FileTick(row) { turn(row.path) }
         into.add(tick)

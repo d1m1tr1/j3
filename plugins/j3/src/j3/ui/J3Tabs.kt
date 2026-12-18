@@ -1,6 +1,9 @@
 package j3.ui
 
-import com.intellij.util.ui.JBUI
+import j3.ui.kit.KitColor
+import j3.ui.kit.KitSwing
+import j3.ui.kit.KitSwingType
+import j3.ui.kit.swingColor
 import java.awt.Color
 import java.awt.Cursor
 import java.awt.Dimension
@@ -114,9 +117,8 @@ class J3Tabs(private val onPick: (Int) -> Unit) : JComponent(), Accessible {
   fun said(): List<String> = words.map { it.label + (it.countShown()?.let { count -> " $count" } ?: "") }
 
   /** Between two words, at the scale of the screen. */
-  internal fun gap(): Int = JBUI.scale(TABS_LOOK.gap)
-  private fun wordFont(): Font = JBUI.Fonts.label(TABS_LOOK.textSize.toFloat())
-  private fun countFont(): Font = JBUI.Fonts.label(TABS_LOOK.countSize.toFloat())
+  internal fun gap(): Int = KitSwing.space(TABS_LOOK.gap)
+  private fun wordFont(): Font = KitSwingType().body
 
   /** How wide each word is, its count with it. */
   internal fun wordWidths(): List<Int> = widths(words, this)
@@ -139,16 +141,16 @@ class J3Tabs(private val onPick: (Int) -> Unit) : JComponent(), Accessible {
     if (isPreferredSizeSet) return super.getPreferredSize()
     val look = TABS_LOOK
     // Room for the ring round every side: it stands a little away from the word and its line, inside the row.
-    return Dimension(tabsWidth(wordWidths(), gap()) + 2 * ringRoom(), getFontMetrics(wordFont()).height + JBUI.scale(look.padY * 2 + look.line) + 2 * ringRoom())
+    return Dimension(tabsWidth(wordWidths(), gap()) + 2 * ringRoom(), getFontMetrics(wordFont()).height + KitSwing.space(look.padY * 2 + look.line) + 2 * ringRoom())
   }
 
   override fun getMinimumSize(): Dimension = preferredSize
   override fun getMaximumSize(): Dimension = preferredSize
 
   /** The room round the words that the keyboard's ring takes ([TAB_RING]): its distance and its width. */
-  internal fun ringRoom(): Int = JBUI.scale(TAB_RING.offset + TAB_RING.width)
+  internal fun ringRoom(): Int = KitSwing.space(TAB_RING.offset + TAB_RING.width)
 
-  override fun getBaseline(width: Int, height: Int): Int = getFontMetrics(wordFont()).let { (height - JBUI.scale(TABS_LOOK.line) - it.height) / 2 + it.ascent }
+  override fun getBaseline(width: Int, height: Int): Int = getFontMetrics(wordFont()).let { (height - KitSwing.space(TABS_LOOK.line) - it.height) / 2 + it.ascent }
 
   override fun paintComponent(g: Graphics) {
     val room = ringRoom()
@@ -159,19 +161,20 @@ class J3Tabs(private val onPick: (Int) -> Unit) : JComponent(), Accessible {
       com.intellij.ide.ui.UISettings.setupAntialiasing(g2)
       val look = TABS_LOOK
       val dark = darkTheme()
-      val count = g2.getFontMetrics(countFont())
-      val line = JBUI.scale(look.line)
+      val type = KitSwingType()
+      val count = g2.getFontMetrics(type.secondary)
+      val line = KitSwing.space(look.line)
       val height = this.height - 2 * room
       val baseline = getBaseline(this.width - 2 * room, height)
       var left = 0
       for ((index, width) in wordWidths().withIndex()) {
         val word = words[index]
         val tab = tabLook(selected = index == picked, enabled = word.enabled && isEnabled, dark = dark)
-        g2.font = wordFont()
+        g2.font = type.body
         g2.color = Color(tab.text)
         g2.drawString(word.label, left, baseline)
         word.countShown()?.let {
-          g2.font = countFont()
+          g2.font = type.secondary
           g2.color = Color(tab.count)
           g2.drawString(it.toString(), left + width - count.stringWidth(it.toString()), baseline)
         }
@@ -181,15 +184,16 @@ class J3Tabs(private val onPick: (Int) -> Unit) : JComponent(), Accessible {
         }
         // The keyboard reached the row: a thin ring a little away from the picked word. A click leaves none.
         if (tabRing(isFocusOwner || ringForDev, byPointer) && index == picked.coerceAtLeast(0)) {
-          val away = JBUI.scale(TAB_RING.offset)
-          g2.color = Color(if (dark) J3Palette.link.dark else J3Palette.link.light)
-          g2.stroke = java.awt.BasicStroke(JBUI.scale(TAB_RING.width).toFloat())
+          val away = KitSwing.space(TAB_RING.offset)
+          g2.color = swingColor(KitColor.FocusRing, dark)
+          g2.stroke = java.awt.BasicStroke(KitSwing.space(TAB_RING.width).toFloat())
           val ring = g.create() as Graphics2D
           try {
             ring.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
             ring.color = g2.color
             ring.stroke = g2.stroke
-            ring.drawRoundRect(room + left - away, room - away, width + 2 * away - 1, height + 2 * away - 1, JBUI.scale(2 * TAB_RING.corner), JBUI.scale(2 * TAB_RING.corner))
+            val arc = KitSwing.space(TAB_RING.corner * 2)
+            ring.drawRoundRect(room + left - away, room - away, width + 2 * away - 1, height + 2 * away - 1, arc, arc)
           }
           finally {
             ring.dispose()
@@ -229,13 +233,14 @@ class J3Tabs(private val onPick: (Int) -> Unit) : JComponent(), Accessible {
 
   companion object {
     private fun widths(words: List<TabWord>, on: JComponent): List<Int> {
-      val text = on.getFontMetrics(JBUI.Fonts.label(TABS_LOOK.textSize.toFloat()))
-      val count = on.getFontMetrics(JBUI.Fonts.label(TABS_LOOK.countSize.toFloat()))
-      return words.map { word -> text.stringWidth(word.label) + (word.countShown()?.let { JBUI.scale(TABS_LOOK.countGap) + count.stringWidth(it) } ?: 0) }
+      val type = KitSwingType()
+      val text = on.getFontMetrics(type.body)
+      val count = on.getFontMetrics(type.secondary)
+      return words.map { word -> text.stringWidth(word.label) + (word.countShown()?.let { KitSwing.space(TABS_LOOK.countGap) + count.stringWidth(it) } ?: 0) }
     }
 
     /** How wide a row of [words] is drawn, by the fonts as [on] has them. */
-    fun width(words: List<TabWord>, on: JComponent): Int = tabsWidth(widths(words, on), JBUI.scale(TABS_LOOK.gap))
+    fun width(words: List<TabWord>, on: JComponent): Int = tabsWidth(widths(words, on), KitSwing.space(TABS_LOOK.gap))
   }
 
   /** One word of the row, for whoever does not see it. */

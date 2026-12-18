@@ -1,5 +1,7 @@
 package j3.ui
 
+import j3.ui.kit.KitColor
+import j3.ui.kit.KitSwing
 import com.intellij.ui.ColorUtil
 import com.intellij.ui.JBColor
 import com.intellij.util.ui.UIUtil
@@ -32,10 +34,10 @@ fun headerPaint(theme: (String) -> Color?, panel: HeaderPaint): HeaderPaint {
 }
 
 /** The shade of a colour of the boards that fits a header that is [dark] or light, whatever the theme is. */
-fun headerShade(shade: Shade, dark: Boolean): Color = Color(if (dark) shade.dark else shade.light)
+fun headerShade(shade: KitColor, dark: Boolean): Color = Color(shade.of(dark))
 
 /** The header's colours of the theme that is on. On the UI thread. */
 internal fun currentHeaderPaint(): HeaderPaint = headerPaint(
   { key -> UIManager.getColor(key) },
-  HeaderPaint(dark = !JBColor.isBright(), foreground = UIUtil.getLabelForeground(), dim = J3Colors.dim, hover = J3Colors.hover, pillGround = J3Colors.panel),
+  HeaderPaint(dark = !JBColor.isBright(), foreground = UIUtil.getLabelForeground(), dim = KitSwing.color(KitColor.InkMuted), hover = KitSwing.color(KitColor.SurfaceControl), pillGround = KitSwing.color(KitColor.SurfaceIsland)),
 )

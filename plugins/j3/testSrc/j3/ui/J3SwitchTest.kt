@@ -1,5 +1,8 @@
 package j3.ui
 
+import j3.ui.kit.KitColor
+import j3.ui.kit.KitSwing
+
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -8,12 +11,12 @@ import javax.accessibility.AccessibleState
 
 class J3SwitchTest {
   @Test
-  fun `the switch of the board is 28 by 16, a toggle named by its setting, and a click turns it and says so`() {
+  fun `the kit switch has a name and a click turns it and says so`() {
     val turned = ArrayList<Boolean>()
     val switch = J3Switch("Start in Plan") { turned += it }
-    // At the scale of the screen: 28 by 16 at 100%.
-    assertEquals(28 * switch.preferredSize.height, 16 * switch.preferredSize.width)
-    assertTrue(switch.preferredSize.height >= 16)
+    val room = 2 * KitSwing.space(4)
+    assertEquals(KitSwing.space(36) + room, switch.preferredSize.width)
+    assertEquals(KitSwing.space(20) + room, switch.preferredSize.height)
     assertEquals("", switch.text, "the switch draws no words: its label is the row's")
     assertEquals("Start in Plan", switch.accessibleContext.accessibleName)
     assertTrue(switch.isFocusable)
@@ -41,5 +44,29 @@ class J3SwitchTest {
       assertTrue(ring.x - stroke / 2 >= 0f && ring.y - stroke / 2 >= 0f, "stroke $stroke")
       assertTrue(ring.x + ring.width + stroke / 2 <= 56f && ring.y + ring.height + stroke / 2 <= 32f, "stroke $stroke")
     }
+  }
+
+  @Test
+  fun `the switch draws the kit track and thumb for off, on and disabled`() {
+    val switch = J3Switch("Plan") {}
+    switch.size = switch.preferredSize
+    val image = java.awt.image.BufferedImage(switch.width, switch.height, java.awt.image.BufferedImage.TYPE_INT_ARGB)
+    fun check(track: KitColor, thumb: KitColor) {
+      val graphics = image.createGraphics()
+      try {
+        switch.paint(graphics)
+      }
+      finally {
+        graphics.dispose()
+      }
+      val x = KitSwing.space(4) + KitSwing.space(2) + KitSwing.space(16) / 2
+      assertEquals(KitSwing.color(track).rgb, image.getRGB(if (switch.on) x else switch.width - x, switch.height / 2))
+      assertEquals(KitSwing.color(thumb).rgb, image.getRGB(if (switch.on) switch.width - x else x, switch.height / 2))
+    }
+    check(KitColor.BorderStrong, KitColor.Ink)
+    switch.on = true
+    check(KitColor.Accent, KitColor.InkOnAccent)
+    switch.isEnabled = false
+    check(KitColor.Border, KitColor.InkSubtle)
   }
 }

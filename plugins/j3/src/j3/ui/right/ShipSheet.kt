@@ -1,7 +1,9 @@
 package j3.ui.right
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import j3.ui.kit.Kit
+import j3.ui.kit.KitButton
+import j3.ui.kit.ButtonKind
+import j3.ui.kit.KitSpace
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,24 +13,17 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import com.intellij.openapi.application.EDT
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.project.Project
@@ -45,16 +40,11 @@ import j3.pulls.ShipPlan
 import j3.pulls.ShipSheet
 import j3.pulls.ShipStep
 import j3.pulls.StepEnd
-import j3.ui.J3Palette
-import j3.ui.Shade
-import j3.ui.shadeColor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import org.jetbrains.jewel.foundation.theme.JewelTheme
 import org.jetbrains.jewel.ui.component.Checkbox
 import org.jetbrains.jewel.ui.component.Text
 import org.jetbrains.jewel.ui.component.TextArea
@@ -65,6 +55,13 @@ import org.jetbrains.jewel.ui.component.TextField
  * it; then each step as it runs; and when it stopped half-way, what was done and only the step that is left. One
  * press of the button, whose words name every step, does them; nothing is pushed or created without it.
  */
+
+private object ShipSize {
+  const val content = 560
+  const val width = 580
+  const val height = 380
+  const val label = 92
+}
 
 /** What the sheet needs of a thread at the press: its folder and branch, the files to commit and the message. */
 internal data class ShipFacts(
@@ -277,12 +274,12 @@ internal class ShipDialog(project: Project, private val ship: ShipController, pr
 
   override fun createCenterPanel(): javax.swing.JComponent = j3.ui.j3ComposePanel {
     val views by ship.views.collectAsState()
-    Box(Modifier.width(560.dp)) { ShipSheetView(views[threadId], ShipSheetActions(
+    Box(Modifier.width(ShipSize.content.dp)) { ShipSheetView(views[threadId], ShipSheetActions(
       close = { close(CANCEL_EXIT_CODE) },
       run = { facts, steps, button, title, body, draft, previous -> ship.run(threadId, facts, steps, button, title, body, draft, previous) },
       signIn = { folder -> ship.signIn(folder) },
     )) }
-  }.apply { preferredSize = java.awt.Dimension(com.intellij.util.ui.JBUI.scale(580), com.intellij.util.ui.JBUI.scale(380)) }
+  }.apply { preferredSize = java.awt.Dimension(com.intellij.util.ui.JBUI.scale(ShipSize.width), com.intellij.util.ui.JBUI.scale(ShipSize.height)) }
 
   override fun createActions(): Array<javax.swing.Action> = emptyArray()
   override fun createSouthPanel(): javax.swing.JComponent? = null
@@ -313,14 +310,11 @@ internal class ShipSheetActions(
   val signIn: (folder: String) -> Unit = {},
 )
 
-private val EDGE = Shade(0xB4B8C4, 0x4E5157)
-private val BLUE = Shade(0x3574F0, 0x3574F0)
-
 /** The sheet's content, for each of its states (board `Ship` 1–3). */
 @Composable
 internal fun ShipSheetView(view: ShipView?, actions: ShipSheetActions) {
-  val dim = JewelTheme.globalColors.text.info
-  Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+  val dim = Kit.colors.inkMuted
+  Column(Modifier.fillMaxWidth().padding(horizontal = KitSpace.dp.s4, vertical = KitSpace.dp.s3), verticalArrangement = Arrangement.spacedBy(KitSpace.dp.s2)) {
     when (view) {
       null, ShipView.Reading -> Text("Reading the branch…", color = dim)
       is ShipView.Ready -> Ready(view, actions)
@@ -330,7 +324,7 @@ internal fun ShipSheetView(view: ShipView?, actions: ShipSheetActions) {
       }
       is ShipView.Ended -> Ended(view, actions)
       is ShipView.Failed -> {
-        Text(view.reason, color = shadeColor(J3Palette.red))
+        Text(view.reason, color = Kit.colors.danger)
         Row(Modifier.fillMaxWidth()) { Box(Modifier.weight(1f)); Button("Close", primary = false, enabled = true, onClick = actions.close) }
       }
     }
@@ -349,11 +343,11 @@ private fun Ready(view: ShipView.Ready, actions: ShipSheetActions) {
   sheet.pullLine?.let { Line("Pull request", it) }
   if (ShipStep.CREATE in view.plan.steps || (view.plan.refusal != null && "create" in sheet.button.lowercase())) {
     Field("Title") { TextField(title, Modifier.fillMaxWidth()) }
-    Field("Description") { TextArea(body, Modifier.fillMaxWidth().heightIn(min = 54.dp)) }
+    Field("Description") { TextArea(body, Modifier.fillMaxWidth().heightIn(min = (Kit.size.controlH * 2).dp)) }
   }
-  sheet.refusal?.let { Text(it, color = shadeColor(J3Palette.red)) }
-  Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-    if (ShipStep.CREATE in view.plan.steps) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+  sheet.refusal?.let { Text(it, color = Kit.colors.danger) }
+  Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s2), verticalAlignment = Alignment.CenterVertically) {
+    if (ShipStep.CREATE in view.plan.steps) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s1_5)) {
       Checkbox(draft, { draft = it })
       Text("Draft", modifier = Modifier.clickable { draft = !draft })
     }
@@ -380,8 +374,8 @@ private fun Ended(view: ShipView.Ended, actions: ShipSheetActions) {
   Text(buildString {
     if (done != null) append(done)
   }.ifEmpty { if (failed == null) end.sentence(view.facts.branch) else "" })
-  failed?.let { Text(it, color = shadeColor(J3Palette.red)) }
-  Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+  failed?.let { Text(it, color = Kit.colors.danger) }
+  Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s2), verticalAlignment = Alignment.CenterVertically) {
     if (view.problem == GhProblem.NotSignedIn) Button("Sign in in terminal", primary = false, enabled = true) { actions.signIn(view.facts.workDir) }
     Box(Modifier.weight(1f))
     Button("Close", primary = false, enabled = true, onClick = actions.close)
@@ -401,39 +395,29 @@ private fun Ended(view: ShipView.Ended, actions: ShipSheetActions) {
 
 @Composable
 private fun Line(label: String, value: String) {
-  Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-    Text(label, color = JewelTheme.globalColors.text.info, modifier = Modifier.width(92.dp))
+  Row(horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s3)) {
+    Text(label, color = Kit.colors.inkMuted, modifier = Modifier.width(ShipSize.label.dp))
     Text(value, modifier = Modifier.weight(1f), fontFamily = if (label == "Push") null else null)
   }
 }
 
 @Composable
 private fun Field(label: String, content: @Composable () -> Unit) {
-  Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-    Text(label, color = JewelTheme.globalColors.text.info, fontSize = 12.sp)
+  Column(verticalArrangement = Arrangement.spacedBy(KitSpace.dp.s1)) {
+    Text(label, color = Kit.colors.inkMuted, style = Kit.type.secondary)
     content()
   }
 }
 
 @Composable
 private fun Step(done: Boolean?, words: String) {
-  Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-    Text(if (done == true) "✓" else "…", color = if (done == true) shadeColor(J3Palette.green) else JewelTheme.globalColors.text.info, modifier = Modifier.width(14.dp))
+  Row(horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s2)) {
+    Text(if (done == true) "✓" else "…", color = if (done == true) Kit.colors.success else Kit.colors.inkMuted, modifier = Modifier.width(KitSpace.dp.s4))
     Text(words, fontFamily = null)
   }
 }
 
 @Composable
 private fun Button(text: String, primary: Boolean, enabled: Boolean, onClick: () -> Unit) {
-  val shape = RoundedCornerShape(6.dp)
-  val ground = if (primary) shadeColor(BLUE) else androidx.compose.ui.graphics.Color.Transparent
-  Text(
-    text, color = if (primary) androidx.compose.ui.graphics.Color.White else JewelTheme.globalColors.text.normal, maxLines = 1,
-    modifier = Modifier.semantics { role = Role.Button }.then(if (!enabled) Modifier.padding(0.dp) else Modifier)
-      .background(ground.copy(alpha = if (enabled) 1f else 0.45f), shape).border(1.dp, if (primary) ground.copy(alpha = if (enabled) 1f else 0.45f) else shadeColor(EDGE), shape)
-      .then(if (enabled) Modifier.clickable(onClick = onClick) else Modifier).padding(horizontal = 10.dp, vertical = 3.dp),
-  )
+  KitButton(text, onClick, kind = if (primary) ButtonKind.Primary else ButtonKind.Default, enabled = enabled)
 }
-
-@Suppress("unused")
-private val MONO = FontFamily.Monospace

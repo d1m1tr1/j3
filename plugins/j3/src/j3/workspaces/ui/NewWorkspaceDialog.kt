@@ -5,6 +5,10 @@ import com.intellij.openapi.ui.DialogWrapper
 import com.intellij.openapi.ui.ValidationInfo
 import com.intellij.ui.components.JBTextField
 import com.intellij.util.ui.JBUI
+import j3.ui.kit.KitColor
+import j3.ui.kit.KitSpace
+import j3.ui.kit.KitSwing
+import j3.ui.kit.KitSwingType
 import j3.workspaces.Workspace
 import j3.workspaces.WorkspacesService
 import j3.workspaces.nameProblem
@@ -32,12 +36,12 @@ internal class NewWorkspaceDialog(project: Project?) : DialogWrapper(project, tr
 
   override fun createCenterPanel(): JComponent = JPanel().apply {
     layout = BoxLayout(this, BoxLayout.Y_AXIS)
-    border = JBUI.Borders.empty(4, 0)
+    border = JBUI.Borders.empty(KitSpace.s1, 0)
     add(JLabel("Name").apply {
-      font = JBUI.Fonts.label(12f)
-      foreground = com.intellij.util.ui.UIUtil.getContextHelpForeground()
+      font = KitSwingType().secondary
+      foreground = KitSwing.color(KitColor.InkMuted)
       alignmentX = java.awt.Component.LEFT_ALIGNMENT
-      border = JBUI.Borders.emptyBottom(3)
+      border = JBUI.Borders.emptyBottom(KitSpace.s1)
     })
     add(nameField.apply { alignmentX = java.awt.Component.LEFT_ALIGNMENT })
   }

@@ -6,6 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -23,23 +25,25 @@ import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.intellij.ide.BrowserUtil
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.DialogWrapper
-import j3.ui.J3Palette
-import j3.ui.shadeColor
+import j3.ui.RowOrStack
+import j3.ui.kit.KitSwing
+import j3.ui.kit.ButtonKind
+import j3.ui.kit.Kit
+import j3.ui.kit.KitButton
+import j3.ui.kit.KitRadius
+import j3.ui.kit.KitSpace
+import j3.ui.kit.KitSpace.dp as S
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import org.jetbrains.jewel.ui.component.DefaultButton
-import org.jetbrains.jewel.ui.component.OutlinedButton
 import org.jetbrains.jewel.ui.component.Text
 import java.nio.file.Path
 import javax.swing.Action
@@ -96,7 +100,7 @@ internal class J3UpdateWindow(private val project: Project?, private val updates
       androidx.compose.runtime.SideEffect { primary = view.primary?.let { it to state } }
       j3.ui.chat.ProvideChatMarkdown { UpdateBody(view, state, actions, measured = ::fit) }
     }.also {
-      it.preferredSize = java.awt.Dimension(com.intellij.util.ui.JBUI.scale(WIDTH), com.intellij.util.ui.JBUI.scale(180))
+      it.preferredSize = java.awt.Dimension(KitSwing.space(WIDTH), KitSwing.space(INITIAL_HEIGHT))
       panel = it
     }
   }
@@ -117,7 +121,7 @@ internal class J3UpdateWindow(private val project: Project?, private val updates
     val host = panel ?: return
     val height = j3.ui.hostHeight(pixels, com.intellij.ui.scale.JBUIScale.sysScale(host))
     if (height <= 0 || host.preferredSize.height == height) return
-    host.preferredSize = java.awt.Dimension(com.intellij.util.ui.JBUI.scale(WIDTH), height)
+    host.preferredSize = java.awt.Dimension(KitSwing.space(WIDTH), height)
     host.revalidate()
     // Not while Compose measures: the window is packed after it.
     javax.swing.SwingUtilities.invokeLater { if (!isDisposed) window?.pack() }
@@ -126,6 +130,7 @@ internal class J3UpdateWindow(private val project: Project?, private val updates
   /** The width of the drawing's window. */
   private companion object {
     const val WIDTH = 452
+    const val INITIAL_HEIGHT = 180
   }
 
   private fun press(words: String, state: UpdateState) {
@@ -178,66 +183,82 @@ internal fun openInstaller(file: Path) {
 }
 
 /** The body of the window: the title, the notes, the bar, the lines, the facts and the foot. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun UpdateBody(view: UpdateView, state: UpdateState, actions: UpdateWindowActions, measured: (Int) -> Unit = {}) {
-  val blue = shadeColor(J3Palette.blue)
-  val dim = shadeColor(J3Palette.dim)
+  val colors = Kit.colors
+  val blue = colors.link
+  val dim = colors.inkMuted
+  val secondary = Kit.type.secondary
   // As high as it needs, whatever the window is now: the window follows ([J3UpdateWindow.fit]).
-  Column(Modifier.fillMaxWidth().wrapContentHeight(Alignment.Top, unbounded = true).onSizeChanged { measured(it.height) }.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-    // The design system's dialog title: 600, 16 on 22.
-    Text(view.title, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, lineHeight = 22.sp, modifier = Modifier.semantics { heading() })
+  Column(
+    Modifier.fillMaxWidth().wrapContentHeight(Alignment.Top, unbounded = true)
+      .onSizeChanged { measured(it.height) }.background(colors.surfaceIsland).padding(S.s4),
+    verticalArrangement = Arrangement.spacedBy(S.s3),
+  ) {
+    Text(view.title, style = Kit.type.title, color = colors.ink, modifier = Modifier.semantics { heading() })
     view.notes?.let { (text, cut) ->
-      val shape = RoundedCornerShape(6.dp)
+      val shape = RoundedCornerShape(KitRadius.dp.card)
+      val maxNotes = with(LocalDensity.current) { Kit.type.body.lineHeight.toDp() * 12 } + S.s4
       // At most 12 lines of the notes' text, and a scroll for the rest.
       Box(
-        Modifier.fillMaxWidth().heightIn(max = (12 * 18 + 16).dp).border(1.dp, shadeColor(J3Palette.line), shape).background(shadeColor(J3Palette.panel), shape)
-          .verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp),
+        Modifier.fillMaxWidth().heightIn(max = maxNotes).border(KitSpace.stroke, colors.border, shape).background(colors.surfaceSunken, shape)
+          .verticalScroll(rememberScrollState()).padding(horizontal = S.s3, vertical = S.s2),
       ) {
         j3.ui.chat.MarkdownMessage(text, onLink = { url -> if (notesLinkOpens(url)) BrowserUtil.browse(url) })
       }
       if (cut) Row {
-        Text(SHOW_ALL, color = blue, fontSize = 12.sp, modifier = Modifier.clickable(role = Role.Button) { actions.showAll(pageOf(state)) })
-        Text(" · $NOTES_CUT", color = dim, fontSize = 12.sp)
+        Text(SHOW_ALL, color = blue, style = secondary, modifier = Modifier.clickable(role = Role.Button) { actions.showAll(pageOf(state)) })
+        Text(" · $NOTES_CUT", color = dim, style = secondary)
       }
     }
     view.meter?.let { (what, how) ->
       Row(Modifier.fillMaxWidth()) {
-        Text(what, fontSize = 12.sp)
+        Text(what, style = secondary)
         Box(Modifier.weight(1f))
-        Text(how, fontSize = 12.sp)
+        Text(how, style = secondary)
       }
     }
     view.bar?.let { done ->
-      Box(Modifier.fillMaxWidth().height(4.dp).background(shadeColor(J3Palette.line), RoundedCornerShape(2.dp))) {
-        Box(Modifier.fillMaxWidth(done).height(4.dp).background(shadeColor(J3Palette.accent), RoundedCornerShape(2.dp)))
+      Box(Modifier.fillMaxWidth().height(S.s1).background(colors.border, RoundedCornerShape(S.s0_5))) {
+        Box(Modifier.fillMaxWidth(done).height(S.s1).background(colors.accent, RoundedCornerShape(S.s0_5)))
       }
     }
     for (line in view.lines) UpdateLine(line)
-    view.settingsLink?.let { Text(it, color = blue, fontSize = 12.sp, modifier = Modifier.clickable(role = Role.Button, onClick = actions.settings)) }
-    if (view.facts.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    view.settingsLink?.let { Text(it, color = blue, style = secondary, modifier = Modifier.clickable(role = Role.Button, onClick = actions.settings)) }
+    val labelWidth = with(LocalDensity.current) { secondary.fontSize.toDp() * 7.5f }
+    if (view.facts.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(S.s1)) {
       for (fact in view.facts) Row(Modifier.semantics(mergeDescendants = true) { contentDescription = "${fact.label}: ${fact.value}" }) {
-        Text(fact.label, color = dim, fontSize = 12.sp, modifier = Modifier.width(90.dp))
+        Text(fact.label, color = dim, style = secondary, modifier = Modifier.width(labelWidth))
         val link = fact.link
         val code = fact.code?.takeIf { fact.value.startsWith(it) }
-        val mono = org.jetbrains.jewel.foundation.theme.JewelTheme.editorTextStyle.fontFamily
+        val mono = Kit.type.code.fontFamily
         if (link == null && code != null) Text(
           // A file name in the editor's family, the rest of the value as the others.
           androidx.compose.ui.text.buildAnnotatedString {
             withStyle(androidx.compose.ui.text.SpanStyle(fontFamily = mono)) { append(code) }
             append(fact.value.removePrefix(code))
           },
-          fontSize = 12.sp,
+          style = secondary,
         )
-        else if (link == null) Text(fact.value, fontSize = 12.sp)
-        else Text(fact.value, color = blue, fontSize = 12.sp, modifier = Modifier.clickable(role = Role.Button) { if (notesLinkOpens(link)) BrowserUtil.browse(link) })
+        else if (link == null) Text(fact.value, style = secondary)
+        else Text(fact.value, color = blue, style = secondary, modifier = Modifier.clickable(role = Role.Button) { if (notesLinkOpens(link)) BrowserUtil.browse(link) })
       }
     }
-    Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-      view.left?.let { Text(it, color = blue, fontSize = 12.sp, modifier = Modifier.clickable(role = Role.Button) { actions.left(state) }) }
-      Box(Modifier.weight(1f))
-      for (button in view.buttons) {
-        if (button == view.primary) DefaultButton(onClick = { actions.press(button, state) }) { Text(button) }
-        else OutlinedButton(onClick = { actions.press(button, state) }) { Text(button) }
+    FlowRow(
+      Modifier.fillMaxWidth().padding(top = S.s1),
+      horizontalArrangement = if (view.left == null) Arrangement.End else Arrangement.SpaceBetween,
+      verticalArrangement = Arrangement.spacedBy(S.s2),
+    ) {
+      view.left?.let {
+        Text(it, color = blue, style = secondary, modifier = Modifier.padding(end = S.s2).align(Alignment.CenterVertically)
+          .clickable(role = Role.Button) { actions.left(state) })
+      }
+      RowOrStack(gap = S.s2) {
+        for (button in view.buttons) {
+          val kind = if (button == view.primary) ButtonKind.Primary else ButtonKind.Default
+          KitButton(button, { actions.press(button, state) }, kind = kind)
+        }
       }
     }
   }
@@ -247,17 +268,19 @@ internal fun UpdateBody(view: UpdateView, state: UpdateState, actions: UpdateWin
 @Composable
 private fun UpdateLine(line: Pair<String, Tone>) {
   val (text, tone) = line
-  Row(Modifier.semantics(mergeDescendants = true) { contentDescription = lineSaid(line) }, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+  val colors = Kit.colors
+  val secondary = Kit.type.secondary
+  Row(Modifier.semantics(mergeDescendants = true) { contentDescription = lineSaid(line) }, horizontalArrangement = Arrangement.spacedBy(S.s1_5)) {
     when (tone) {
-      Tone.PASSED -> Text("✓", color = shadeColor(J3Palette.green), fontSize = 12.sp)
-      Tone.FAILED -> Text("✕", color = shadeColor(J3Palette.red), fontSize = 12.sp)
-      Tone.AMBER -> Text("⚠", color = shadeColor(J3Palette.amber), fontSize = 12.sp)
+      Tone.PASSED -> Text("✓", color = colors.success, style = secondary)
+      Tone.FAILED -> Text("✕", color = colors.danger, style = secondary)
+      Tone.AMBER -> Text("⚠", color = colors.warning, style = secondary)
       else -> {}
     }
     val color = when (tone) {
-      Tone.DIM -> shadeColor(J3Palette.dim)
-      else -> org.jetbrains.jewel.foundation.theme.JewelTheme.globalColors.text.normal
+      Tone.DIM -> colors.inkMuted
+      else -> colors.ink
     }
-    Text(text, color = color, fontSize = 12.sp)
+    Text(text, color = color, style = secondary)
   }
 }

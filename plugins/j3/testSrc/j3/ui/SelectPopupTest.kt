@@ -1,5 +1,6 @@
 package j3.ui
 
+import j3.ui.kit.KitColor
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
@@ -34,9 +35,8 @@ class SelectPopupTest {
 
   @Test
   fun `every row of a menu has the same edge and the same shape, whatever the platform gives it`() {
-    // Board RowMenu: rows 4 by 10 inside, corners of 6, in a list padded by 4; a line of 1 with 3 above and below, as wide as the rows.
-    assertEquals(MenuLook(padX = 10, padY = 4, rowRadius = 6, linePad = 3, line = 1), MENU_LOOK)
-    assertEquals(7, MENU_LOOK.above)
+    assertEquals(MenuLook(padX = 8, padY = 4, rowRadius = 4, linePad = 4, line = 1), MENU_LOOK)
+    assertEquals(9, MENU_LOOK.above)
     assertEquals(4, selectLook(focused = false, open = true, enabled = true, placeholder = false, dark = true).list.padding)
     // The picture before a row's words. A list with rows that can be ticked gives the others an empty picture as
     // wide as a tick: that is no picture, and the words of all rows begin at one place.
@@ -51,6 +51,10 @@ class SelectPopupTest {
     // Where several rows can be ticked, the tick says which, and the others keep its room.
     assertEquals(RowPicture.TICK, rowPicture(multi = true, chosen = true, toggle = true, own = false, ownEmpty = false))
     assertEquals(RowPicture.TICK_ROOM, rowPicture(multi = true, chosen = false, toggle = true, own = false, ownEmpty = false))
+    // Repository group headings show their project dot. Unchecked repositories still align with checked ones.
+    assertEquals(RowPicture.OWN, rowPicture(multi = true, chosen = false, toggle = false, own = true, ownEmpty = false))
+    assertEquals(RowPicture.TICK_ROOM, rowPicture(multi = true, chosen = false, toggle = false, own = true, ownEmpty = true))
+    assertEquals(RowPicture.TICK_ROOM, rowPicture(multi = true, chosen = false, toggle = true, own = true, ownEmpty = false))
     // A cell with a line above its row: the row's ground begins under the line, and ends where the cell ends.
     assertEquals(listOf(7, 22), rowGround(cellHeight = 29, above = 7).toList())
     assertEquals(listOf(0, 22), rowGround(cellHeight = 22, above = 0).toList())
@@ -59,7 +63,7 @@ class SelectPopupTest {
   @Test
   fun `a row that is off has no ground, also under the pointer, and its words are the ones of a control that is off`() {
     for (dark in listOf(true, false)) {
-      val off = if (dark) J3Palette.disabledText.dark else J3Palette.disabledText.light
+      val off = KitColor.InkSubtle.of(dark)
       assertEquals(PopupRowLook(null, off), popupRowLook(chosen = false, under = true, enabled = false, dark = dark))
       assertEquals(PopupRowLook(null, off), popupRowLook(chosen = true, under = false, enabled = false, dark = dark))
     }

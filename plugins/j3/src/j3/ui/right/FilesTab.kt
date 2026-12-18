@@ -21,26 +21,15 @@ import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
 import com.intellij.util.ui.tree.TreeUtil
 import j3.changes.FileChange
-import j3.ui.J3Colors
-import j3.ui.J3Palette
 import j3.ui.chat.ComposerRequests
 import j3.ui.chat.mention
+import j3.ui.files.pictureSaid
+import j3.ui.kit.KitColor
+import j3.ui.kit.KitSizes
+import j3.ui.kit.KitSpace
+import j3.ui.kit.KitSwing
 import j3.ui.panel.ThreadPanelState
 import j3.ui.windows.J3Icons
-import j3.ui.files.pictureSaid
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.runInterruptible
-import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 import java.awt.BorderLayout
 import java.awt.Cursor
 import java.awt.FlowLayout
@@ -64,6 +53,19 @@ import javax.swing.tree.DefaultMutableTreeNode
 import javax.swing.tree.DefaultTreeModel
 import javax.swing.tree.TreePath
 import javax.swing.tree.TreeSelectionModel
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /**
  * Opens the file at [path] of a thread's [folder] as a tab of the editor area. False when there is no such file
@@ -227,9 +229,6 @@ private data class TopRow(val row: RootRow, val place: String) : TreeRow {
 private data class Entry(val place: String, val node: FileNode) : TreeRow {
   override val key: RowKey get() = RowKey(place, node.path, node.folder)
 
-  /** Whether the row is a file of tests: asked at each paint, so made once. */
-  val test: Boolean by lazy { !node.folder && isTestFile(node.path) }
-
   /** What is said under the pointer, and what a screen reader hears after the name: made once for the row. */
   val tip: String? by lazy { rowTip(node.status, node.link) }
   val saidAfter: String? by lazy { rowSaid(node).removePrefix(node.name).removePrefix(", ").ifEmpty { null } }
@@ -237,14 +236,14 @@ private data class Entry(val place: String, val node: FileNode) : TreeRow {
 
 /** The dot of a project, in its colour, before its name. */
 private class Dot(private val colour: java.awt.Color) : javax.swing.Icon {
-  override fun getIconWidth(): Int = JBUI.scale(16)
-  override fun getIconHeight(): Int = JBUI.scale(16)
+  override fun getIconWidth(): Int = JBUI.scale(KitSizes.ICON)
+  override fun getIconHeight(): Int = JBUI.scale(KitSizes.ICON)
   override fun paintIcon(c: java.awt.Component?, g: Graphics, x: Int, y: Int) {
     val g2 = g.create() as Graphics2D
     try {
       g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
       g2.color = colour
-      val size = JBUI.scale(8)
+      val size = JBUI.scale(KitSizes.DOT)
       g2.fillOval(x + (iconWidth - size) / 2, y + (iconHeight - size) / 2, size, size)
     }
     finally {
@@ -279,16 +278,16 @@ internal class FilesTab(
 ) : JPanel(BorderLayout()), Disposable {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.EDT)
   private val filter = JBTextField().apply { emptyText.text = "Go to file" }
-  private val filterRow = JPanel(BorderLayout()).apply { border = JBUI.Borders.empty(0, 8, 6, 8); add(filter, BorderLayout.CENTER); isVisible = false; isOpaque = false }
+  private val filterRow = JPanel(BorderLayout()).apply { border = KitSwing.rowInsets(KitSpace.s2, KitSpace.s1_5, KitSpace.s2); add(filter, BorderLayout.CENTER); isVisible = false; isOpaque = false }
   /** The entries of the switch that are on show, in the order of its tabs. */
   private var shows: List<FilesShow> = emptyList()
 
-  /** The switch, as the board `Filters` draws it: underlined tabs, the count of Changed dim beside its word, 6 by 10 around the row and a line under it. */
+  /** The switch, as the board `Filters` draws it: underlined tabs, the count of Changed dim beside its word, a line under the row. */
   private val tabs = j3.ui.J3Tabs { at -> shows.getOrNull(at)?.let { pick(it) } }
-  private val pillRow = JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)).apply { border = JBUI.Borders.compound(JBUI.Borders.customLineBottom(J3Colors.line), JBUI.Borders.empty(6, 10)); isOpaque = false; add(tabs) }
+  private val pillRow = JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)).apply { border = JBUI.Borders.compound(JBUI.Borders.customLineBottom(KitSwing.color(KitColor.Border)), JBUI.Borders.empty(KitSpace.s0_5, KitSpace.s3)); isOpaque = false; add(tabs) }
   private val treeRoot = DefaultMutableTreeNode()
   private val model = DefaultTreeModel(treeRoot)
-  private val tree = FilesTree(model) { shown -> (shown as? Entry)?.test == true }.apply {
+  private val tree = FilesTree(model).apply {
     isRootVisible = true
     showsRootHandles = true
     selectionModel.selectionMode = TreeSelectionModel.SINGLE_TREE_SELECTION
@@ -325,12 +324,12 @@ internal class FilesTab(
 
     override fun say(text: String) = this@FilesTab.say(text)
   })
-  private val status = plainText().apply { foreground = J3Colors.dim; border = JBUI.Borders.empty(0, 12, 4, 12) }
+  private val status = plainText().apply { foreground = KitSwing.color(KitColor.InkMuted); border = KitSwing.rowInsets(KitSpace.s3, KitSpace.s1, KitSpace.s3) }
 
   /** What `Undo` beside the line does: put back what the last act changed. Null when the line has no Undo. */
   private var undo: (() -> Unit)? = null
 
-  private val undoLink = com.intellij.ui.components.ActionLink("Undo") { undo?.invoke() }.apply { border = JBUI.Borders.empty(0, 0, 4, 12); isVisible = false }
+  private val undoLink = com.intellij.ui.components.ActionLink("Undo") { undo?.invoke() }.apply { border = KitSwing.rowInsets(0, KitSpace.s1, KitSpace.s3); isVisible = false }
 
   /** The line under the tree, with `Undo` at its end after an act that can be undone. */
   private val lineRow = JPanel(BorderLayout()).apply { isOpaque = false; add(status, BorderLayout.CENTER); add(undoLink, BorderLayout.EAST); isVisible = false }
@@ -450,9 +449,11 @@ internal class FilesTab(
   private var filling = false
 
   init {
-    tree.rowHeight = JBUI.scale(FilesLook.ROW)
-    tree.font = JBUI.Fonts.label(FilesLook.NAME_SP.toFloat())
+    background = KitSwing.color(KitColor.SurfaceIsland)
+    treeScroll.viewport.background = background
     tree.cellRenderer = object : ColoredTreeCellRenderer() {
+      private val inks = KitColor.entries.associateWith(KitSwing::color)
+
       /** What a screen reader hears after the name of the row: its status, and that it is a file of tests. */
       private var said: String? = null
 
@@ -466,14 +467,15 @@ internal class FilesTab(
         iconTextGap = JBUI.scale(FilesLook.GAP)
         toolTipText = null
         said = null
+        val detail = inks.getValue(if (selected) KitColor.InkOnSelectionMuted else KitColor.InkMuted)
         when (val shown = (value as? DefaultMutableTreeNode)?.userObject) {
           is TopRow -> {
             // One folder has the picture of a folder. Among several, each project has its dot, in its colour.
-            icon = if (roots.size > 1) J3Palette.projects[j3.ui.projectColor(shown.row.name)].let { Dot(com.intellij.ui.JBColor(it.light, it.dark)) } else j3.ui.files.FilePictures.folder
+            icon = if (roots.size > 1) Dot(KitSwing.color(KitColor.projects[j3.ui.projectColor(shown.row.name)])) else j3.ui.files.FilePictures.folder
             // The board's weight 600: the name alone is drawn with it, by a font of its own.
             font = strongWeight(tree.font)
-            append(shown.row.name, SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, J3Colors.text))
-            append("  " + shown.row.path, SimpleTextAttributes(SimpleTextAttributes.STYLE_SMALLER, J3Colors.dim))
+            append(shown.row.name, SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, inks.getValue(KitColor.Ink)))
+            append("  " + shown.row.path, SimpleTextAttributes(SimpleTextAttributes.STYLE_SMALLER, detail))
           }
           is Entry -> {
             val node = shown.node
@@ -483,14 +485,14 @@ internal class FilesTab(
             // Under the pointer: added, modified, ignored, and where a link leads. A screen reader hears it after the name.
             toolTipText = shown.tip
             said = shown.saidAfter
-            val shade = nameShade(node.status, (tree as FilesTree).groundOf(row))
+            val shade = nameInk(node.status, (tree as FilesTree).groundOf(row))
             // A row that was cut is pale until it is pasted (board frame 4).
             val cut = standingCut?.target?.let { it.root.place == shown.place && it.path == node.path } == true
             if (cut) icon = icon?.let { com.intellij.openapi.util.IconLoader.getTransparentIcon(it, 0.5f) }
-            val nameColour: java.awt.Color = com.intellij.ui.JBColor(shade.light, shade.dark).let { if (cut) com.intellij.ui.ColorUtil.withAlpha(it, 0.5) else it }
+            val nameColour: java.awt.Color = inks.getValue(shade).let { if (cut) com.intellij.ui.ColorUtil.withAlpha(it, 0.5) else it }
             append(node.name, SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, nameColour))
             // The branch of a repository, or the count of its files: dim, after the name.
-            node.note?.takeIf { it.isNotEmpty() }?.let { append("  $it", SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, J3Colors.dim)) }
+            node.note?.takeIf { it.isNotEmpty() }?.let { append("  $it", SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, detail)) }
           }
         }
       }
@@ -1144,7 +1146,7 @@ internal class FilesTab(
     // In sight first: the hover service does not know what the scroll pane hides.
     tree.scrollRowToVisible(row)
     val bounds = tree.getRowBounds(row) ?: return "no bounds"
-    val x = tree.visibleRect.let { it.x + it.width } - JBUI.scale(8)
+    val x = tree.visibleRect.let { it.x + it.width } - JBUI.scale(KitSpace.s2)
     j3.ui.postPointerMoveForDev(tree, x, bounds.y + bounds.height / 2)
     return "row=$row labelEnd=${bounds.x + bounds.width} at=$x of ${tree.width}"
   }
@@ -1225,7 +1227,7 @@ internal class FilesTab(
     tree.scrollPathToVisible(treePath)
     val bounds = tree.getPathBounds(treePath) ?: return "no bounds"
     val target = targetOf(node.userObject) ?: return "no target"
-    val popup = acts.showMenu(target, bounds.x + JBUI.scale(40), bounds.y + bounds.height)
+    val popup = acts.showMenu(target, bounds.x + JBUI.scale(nameLeft(0)), bounds.y + bounds.height)
     lastMenuForDev = popup
     val said = "menu=${j3.ui.popupRowsSaid(popup)}"
     if (sub == null) return said
@@ -1922,10 +1924,10 @@ internal class FilesTab(
   private fun fieldBounds(path: TreePath): java.awt.Rectangle? {
     val row = tree.getPathBounds(path) ?: return null
     // The text of the field stands where the name was: its border and its inner space are to the left of it.
-    val x = row.x + JBUI.scale(FilesLook.PICTURE + FilesLook.GAP) - JBUI.scale(6)
-    val right = tree.visibleRect.let { it.x + it.width } - JBUI.scale(FilesLook.SIDE + 2)
-    val high = JBUI.scale(20)
-    return java.awt.Rectangle(x, row.y + (row.height - high) / 2, (right - x).coerceAtLeast(JBUI.scale(60)), high)
+    val x = row.x + JBUI.scale(FilesLook.PICTURE + FilesLook.GAP) - JBUI.scale(FilesLook.GAP)
+    val right = tree.visibleRect.let { it.x + it.width } - JBUI.scale(FilesLook.SIDE + KitSpace.s0_5)
+    val high = row.height - JBUI.scale(KitSpace.s1)
+    return java.awt.Rectangle(x, row.y + (row.height - high) / 2, (right - x).coerceAtLeast(tree.getFontMetrics(tree.font).stringWidth("MMMMMM")), high)
   }
 
   /** Opens the field of Rename in the row of [target] (board frame 4). */

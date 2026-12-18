@@ -1,43 +1,50 @@
 package j3.ui.diff
 
 import com.intellij.util.ui.JBUI
-import com.intellij.util.ui.UIUtil
-import j3.ui.J3Colors
+import j3.ui.kit.ButtonKind
+import j3.ui.kit.KitColor
+import j3.ui.kit.KitRadius
+import j3.ui.kit.KitSpace
+import j3.ui.kit.KitSwing
+import j3.ui.kit.KitSwingType
+import j3.ui.kit.PRIMARY_BUTTON
+import j3.ui.kit.kitColors
+import j3.ui.kit.kitRgb
 import java.awt.Cursor
-import java.awt.Dimension
 import java.awt.Graphics
 import java.awt.Graphics2D
 import java.awt.RenderingHints
-import java.awt.event.FocusAdapter
-import java.awt.event.FocusEvent
-import java.awt.event.KeyEvent
-import java.awt.event.MouseAdapter
-import java.awt.event.MouseEvent
 import javax.swing.JButton
-import javax.swing.JComponent
-import javax.swing.KeyStroke
 import javax.swing.plaf.basic.BasicButtonUI
+
+private val lightButtons by lazy { kitColors(false) }
+private val darkButtons by lazy { kitColors(true) }
+private const val OPAQUE = -0x1000000
 
 private fun smooth(g: Graphics): Graphics2D = (g.create() as Graphics2D).apply { setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON) }
 
 /** How a button is drawn: its fill, null for none, its outline and its words, each as `0xRRGGBB`. */
-data class ButtonLook(val ground: Int?, val line: Int, val text: Int)
+data class ButtonLook(val ground: Int?, val line: Int?, val text: Int)
 
 /**
  * The look of an [OutlineButton]. A button that is disabled has no fill. This is also true of the [main] one and one
  * that is [on]. It has a quiet outline. Its words are dimmer than those of an enabled button, and they are still
  * plainly readable on the panel.
  */
-fun buttonLook(main: Boolean, on: Boolean, enabled: Boolean, hover: Boolean, dark: Boolean): ButtonLook {
-  fun of(shade: j3.ui.Shade) = if (dark) shade.dark else shade.light
-  if (!enabled) return ButtonLook(null, of(j3.ui.J3Palette.line), of(j3.ui.J3Palette.disabledText))
-  if (main) return (if (hover) j3.ui.J3Palette.accentHover else j3.ui.J3Palette.accent).let { ButtonLook(of(it), of(it), of(j3.ui.J3Palette.onAccent)) }
-  val ground = when {
-    on -> of(j3.ui.J3Palette.selection)
-    hover -> of(j3.ui.J3Palette.hover)
-    else -> null
+fun buttonLook(
+  main: Boolean, on: Boolean, enabled: Boolean, hover: Boolean, dark: Boolean,
+  bare: Boolean = false, inverse: Boolean = false, pressed: Boolean = false,
+): ButtonLook {
+  val colors = if (dark) darkButtons else lightButtons
+  val kind = when {
+    main -> ButtonKind.Primary
+    bare -> ButtonKind.Ghost
+    else -> ButtonKind.Default
   }
-  return ButtonLook(ground, of(j3.ui.J3Palette.strongLine), of(j3.ui.J3Palette.text))
+  val look = j3.ui.kit.buttonLook(kind, hover, pressed, enabled, colors)
+  if (enabled && inverse) return ButtonLook(colors.ink.kitRgb(), colors.ink.kitRgb(), colors.surfaceFrame.kitRgb())
+  val fill = if (enabled && on && !main) colors.selection else look.ground
+  return ButtonLook(fill.takeIf { it.alpha > 0f }?.kitRgb(), look.edge?.kitRgb(), look.ink.kitRgb())
 }
 
 /**
@@ -46,9 +53,8 @@ fun buttonLook(main: Boolean, on: Boolean, enabled: Boolean, hover: Boolean, dar
  * colour. When that has less than 3 to 1 on the ground or the fill, the ring is the text colour.
  */
 fun focusRing(fill: Int?, ground: Int, dark: Boolean): Int {
-  fun of(shade: j3.ui.Shade) = if (dark) shade.dark else shade.light
   fun least(ring: Int) = minOf(j3.ui.contrast(ring, ground), fill?.let { j3.ui.contrast(ring, it) } ?: Double.MAX_VALUE)
-  val choices = listOf(of(j3.ui.J3Palette.focus), of(j3.ui.J3Palette.text))
+  val choices = listOf(KitColor.FocusRing.of(dark), KitColor.Ink.of(dark))
   return choices.firstOrNull { least(it) >= 3.0 } ?: choices.maxByOrNull { least(it) }!!
 }
 
@@ -56,7 +62,10 @@ fun focusRing(fill: Int?, ground: Int, dark: Boolean): Int {
 fun outlineDrawn(bare: Boolean, focused: Boolean): Boolean = !bare || focused
 
 /** The colour of the picture of an icon button, as `0xRRGGBB`: one that is off has a colour of its own, which is still seen on the panel. */
-fun iconInk(enabled: Boolean, dark: Boolean): Int = (if (enabled) j3.ui.J3Palette.soft else j3.ui.J3Palette.disabledText).let { if (dark) it.dark else it.light }
+fun iconInk(enabled: Boolean, dark: Boolean, hover: Boolean = false): Int {
+  val colors = if (dark) darkButtons else lightButtons
+  return j3.ui.kit.iconButtonLook(hover, false, enabled, false, colors).ink.kitRgb()
+}
 
 /**
  * The words of every kind of button in every state on the ground they stand on, in the theme that is [dark] or
@@ -64,21 +73,24 @@ fun iconInk(enabled: Boolean, dark: Boolean): Int = (if (enabled) j3.ui.J3Palett
  * one that is off also in the box of a comment.
  */
 fun buttonInks(dark: Boolean): List<j3.ui.Ink> {
-  val palette = j3.ui.J3Palette
-  fun of(shade: j3.ui.Shade) = if (dark) shade.dark else shade.light
-  fun look(name: String, main: Boolean = false, on: Boolean = false, enabled: Boolean = true, hover: Boolean = false, ground: j3.ui.Shade = palette.panel, limit: Double = j3.ui.TEXT_CONTRAST): j3.ui.Ink {
-    val made = buttonLook(main, on, enabled, hover, dark)
-    return j3.ui.Ink(name, made.text, made.ground ?: of(ground), limit)
+  fun look(
+    name: String, main: Boolean = false, on: Boolean = false, enabled: Boolean = true, hover: Boolean = false,
+    ground: KitColor = KitColor.SurfaceIsland, bare: Boolean = false,
+  ): j3.ui.Ink {
+    val made = buttonLook(main, on, enabled, hover, dark, bare = bare)
+    return j3.ui.Ink(name, made.text, made.ground ?: ground.of(dark), if (enabled) j3.ui.TEXT_CONTRAST else j3.ui.QUIET_CONTRAST)
   }
+  fun icon(name: String, enabled: Boolean, ground: KitColor) =
+    j3.ui.Ink(name, iconInk(enabled, dark, hover = ground == KitColor.SurfaceControl), ground.of(dark), j3.ui.QUIET_CONTRAST)
   return listOf(
-    look("button"), look("button under the pointer", hover = true), look("button that is on", on = true), look("main button", main = true),
-    look("main button under the pointer", main = true, hover = true), look("button that is off", enabled = false, limit = j3.ui.QUIET_CONTRAST),
-    look("main button that is off", main = true, enabled = false, limit = j3.ui.QUIET_CONTRAST),
-    look("button that is off, in the box of a comment", enabled = false, ground = palette.commentGround, limit = j3.ui.QUIET_CONTRAST),
-    j3.ui.Ink("button without an outline", of(palette.dim), of(palette.panel)),
-    j3.ui.Ink("Cancel in the box of a comment", of(palette.boxDim), of(palette.commentGround)),
-    j3.ui.Ink("icon button", iconInk(true, dark), of(palette.panel), j3.ui.QUIET_CONTRAST), j3.ui.Ink("icon button under the pointer", iconInk(true, dark), of(palette.hover), j3.ui.QUIET_CONTRAST),
-    j3.ui.Ink("icon button that is off", iconInk(false, dark), of(palette.panel), j3.ui.QUIET_CONTRAST),
+    look("button"), look("button under the pointer", hover = true), look("button that is on", on = true),
+    look(PRIMARY_BUTTON, main = true), look("primary button under the pointer", main = true, hover = true),
+    look("button that is off", enabled = false), look("main button that is off", main = true, enabled = false),
+    look("button that is off, in the box of a comment", enabled = false, ground = KitColor.SurfaceSunken),
+    look("button without an outline", bare = true),
+    look("Cancel in the box of a comment", bare = true, ground = KitColor.SurfaceSunken),
+    icon("icon button", true, KitColor.SurfaceIsland), icon("icon button under the pointer", true, KitColor.SurfaceControl),
+    icon("icon button that is off", false, KitColor.SurfaceIsland),
   )
 }
 
@@ -117,9 +129,13 @@ fun clipped(text: String, room: Int, measure: (String) -> Int): String {
  * one main act of a row. [small] is the size of a control of a toolbar. [bare] has no outline: `Cancel`.
  * While [on] is true the button is filled as a choice that is picked.
  */
-internal class OutlineButton(text: String, private val main: Boolean = false, private val small: Boolean = false, private val bare: Boolean = false, private val inverse: Boolean = false) : JButton(text) {
-  /** The colour of the words of a [bare] button; null for the dim one. */
-  var bareInk: java.awt.Color? = null
+internal class OutlineButton(
+  text: String,
+  private val main: Boolean = false,
+  private val small: Boolean = false,
+  private val bare: Boolean = false,
+  private val inverse: Boolean = false,
+) : JButton(text) {
   var on: Boolean = false
     set(value) {
       field = value
@@ -142,7 +158,7 @@ internal class OutlineButton(text: String, private val main: Boolean = false, pr
 
   /** The ground behind the button, which the ring has to show on: [standsOn], else the first opaque ancestor, else the panel. */
   internal fun ringGround(): java.awt.Color =
-    standsOn ?: generateSequence<java.awt.Component>(this) { it.parent }.firstOrNull { it !== this && it.isOpaque }?.background ?: J3Colors.panel
+    standsOn ?: generateSequence<java.awt.Component>(this) { it.parent }.firstOrNull { it !== this && it.isOpaque }?.background ?: KitSwing.color(KitColor.SurfaceIsland)
 
   /** For the states sheet: the pointer and the keyboard as the button is drawn with, whatever they do. Null in every window. */
   var shown: j3.ui.Shown? = null
@@ -159,9 +175,23 @@ internal class OutlineButton(text: String, private val main: Boolean = false, pr
 
   private fun applySize() {
     val tight = small || compact
-    border = if (tight) JBUI.Borders.empty(if (small) 1 else 2, if (bare && compact) 4 else 8) else JBUI.Borders.empty(3, 10)
-    font = if (tight) JBUI.Fonts.smallFont() else UIUtil.getLabelFont()
+    val type = KitSwingType()
+    border = JBUI.Borders.empty(KitSpace.s0_5, when {
+      bare && compact -> KitSpace.s1
+      tight -> KitSpace.s2
+      else -> KitSpace.s3
+    })
+    font = when {
+      main -> type.bodyStrong
+      tight -> type.secondary
+      else -> type.body
+    }
+    minimumHeight = KitSwing.space(if (tight) type.sizes.row1 else type.sizes.controlH)
   }
+
+  private var minimumHeight = 0
+
+  override fun getPreferredSize() = super.getPreferredSize().apply { height = maxOf(height, minimumHeight) }
 
   init {
     setUI(BasicButtonUI())
@@ -185,55 +215,38 @@ internal class OutlineButton(text: String, private val main: Boolean = false, pr
   override fun paintComponent(g: Graphics) {
     val g2 = smooth(g)
     try {
-      val arc = JBUI.scale(6) * 2
-      // A disabled button is drawn from its look alone; an enabled one in the colours of the theme, as before.
-      val off = if (isEnabled) null else buttonLook(main, on, enabled = false, hover = false, dark = !com.intellij.ui.JBColor.isBright())
+      val arc = KitSwing.space(KitRadius.control) * 2
       val over = shown?.hovered ?: model.isRollover
-      val focused = shown?.focused ?: isFocusOwner
+      val focused = isEnabled && (shown?.focused ?: isFocusOwner)
       val dark = !com.intellij.ui.JBColor.isBright()
-      val ground = when {
-        off != null -> null
-        main -> java.awt.Color(buttonLook(main = true, on = on, enabled = true, hover = over, dark = dark).ground!!)
-        inverse -> J3Colors.text
-        on -> J3Colors.selection
-        over && !bare -> J3Colors.hover
-        else -> null
-      }
-      if (focused && off == null) {
+      val look = buttonLook(main, on, isEnabled, over, dark, bare, inverse, model.isPressed)
+      val ground = look.ground?.let { KitSwing.argb(it or OPAQUE) }
+      val gap = if (focused) KitSwing.space(j3.ui.kit.FOCUS_RING + j3.ui.kit.FOCUS_OFFSET_BUTTON) else 0
+      if (focused) {
         // The ring is the outermost line. One pixel of the ground behind stays between it and the button, which is drawn smaller.
         val behind = ringGround()
         val fill = ground?.let { it.rgb and 0xFFFFFF }
-        g2.color = java.awt.Color(focusRing(fill, behind.rgb and 0xFFFFFF, dark))
-        g2.drawRoundRect(0, 0, width - 1, height - 1, arc, arc)
-        val gap = JBUI.scale(2)
+        g2.color = KitSwing.argb(focusRing(fill, behind.rgb and 0xFFFFFF, dark) or OPAQUE)
+        val ring = KitSwing.space(j3.ui.kit.FOCUS_RING)
+        val oldStroke = g2.stroke
+        g2.stroke = java.awt.BasicStroke(ring.toFloat())
+        g2.drawRoundRect(ring / 2, ring / 2, width - ring, height - ring, arc, arc)
+        g2.stroke = oldStroke
         g2.translate(gap, gap)
       }
-      val w = if (focused && off == null) width - 2 * JBUI.scale(2) else width
-      val h = if (focused && off == null) height - 2 * JBUI.scale(2) else height
+      val w = width - 2 * gap
+      val h = height - 2 * gap
       if (ground != null) {
         g2.color = ground
         g2.fillRoundRect(0, 0, w - 1, h - 1, arc, arc)
       }
-      if (outlineDrawn(bare, focused) && !(bare && focused)) {
-        g2.color = when {
-          off != null -> java.awt.Color(off.line)
-          main -> ground ?: J3Colors.accent
-          inverse -> J3Colors.text
-          small -> J3Colors.line
-          else -> J3Colors.strongLine
-        }
+      val edge = look.line?.let { KitSwing.argb(it or OPAQUE) }
+      if (edge != null) {
+        g2.color = edge
         g2.drawRoundRect(0, 0, w - 1, h - 1, arc, arc)
       }
-      if (focused && off == null) JBUI.scale(2).let { g2.translate(-it, -it) }
-      // The words, once, in the middle of what the border leaves: where the platform's own painter put them, without
-      // its second, shifted pass for a disabled button.
-      g2.color = when {
-        off != null -> java.awt.Color(off.text)
-        main -> J3Colors.onAccent
-        inverse -> J3Colors.window
-        bare -> bareInk ?: J3Colors.dim
-        else -> J3Colors.text
-      }
+      g2.translate(-gap, -gap)
+      g2.color = KitSwing.argb(look.text or OPAQUE)
       g2.font = font
       // Measured as the button's size was, and drawn by the painter the platform's own buttons use, with their smoothing.
       val metrics = getFontMetrics(font)
@@ -255,3 +268,6 @@ internal class OutlineButton(text: String, private val main: Boolean = false, pr
     }
   }
 }
+
+internal fun reviewButton(text: String, main: Boolean = false, small: Boolean = false, bare: Boolean = false, inverse: Boolean = false) =
+  OutlineButton(text, main, small, bare, inverse)

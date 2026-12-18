@@ -3,15 +3,13 @@ package j3.ui
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
-import org.jetbrains.jewel.ui.component.DefaultButton
-import org.jetbrains.jewel.ui.component.OutlinedButton
-import org.jetbrains.jewel.ui.component.Text
+import j3.ui.kit.ButtonKind
+import j3.ui.kit.KitButton
+import j3.ui.kit.KitSpace
 
 /**
  * Whether buttons as wide as [widths], [gap] apart, go one under the other: they do when there are two or more and
@@ -45,7 +43,7 @@ fun places(sizes: List<Pair<Int, Int>>, gap: Int, stack: Boolean, centred: Boole
  * as wide as it wants to be and never wider than the width there is. See [stacked].
  */
 @Composable
-fun RowOrStack(modifier: Modifier = Modifier, gap: Dp = 8.dp, centred: Boolean = true, content: @Composable () -> Unit) {
+fun RowOrStack(modifier: Modifier = Modifier, gap: Dp = KitSpace.dp.s2, centred: Boolean = true, content: @Composable () -> Unit) {
   Layout(content, modifier) { measurables, constraints ->
     val between = gap.roundToPx()
     val available = if (constraints.hasBoundedWidth) constraints.maxWidth else Constraints.Infinity
@@ -67,8 +65,7 @@ fun RowOrStack(modifier: Modifier = Modifier, gap: Dp = 8.dp, centred: Boolean =
 @Composable
 fun StartButtons(addLabel: String, onAdd: () -> Unit, onStartWithout: () -> Unit, modifier: Modifier = Modifier, centred: Boolean = true) {
   RowOrStack(modifier, centred = centred) {
-    // One line each. A label wider than the whole width, as with a very large font, ends in `…` and is not cut through.
-    DefaultButton(onClick = onAdd) { Text(addLabel, maxLines = 1, softWrap = false, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }
-    OutlinedButton(onClick = onStartWithout) { Text("Start without a project", maxLines = 1, softWrap = false, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }
+    KitButton(addLabel, onAdd, kind = ButtonKind.Primary)
+    KitButton("Start without a project", onStartWithout)
   }
 }

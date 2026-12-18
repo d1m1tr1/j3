@@ -3,6 +3,8 @@ package j3.palette
 import j3.threads.J3Thread
 import j3.threads.ThreadState
 import j3.threads.TurnOutcome
+import j3.ui.kit.kitSize
+import j3.ui.kit.kitType
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -455,16 +457,18 @@ class PaletteSearchTest {
   fun `the palette is as high as its rows, up to the height where they scroll`() {
     // The tab row, the field and the last line alone.
     val bare = paletteHeight(emptyList(), 0)
-    assertEquals(34 + 54 + 6 + 33, bare)
-    // One section of two rows: its head and the rows. Every further section stands a little lower.
-    assertEquals(bare + 25 + 2 * 32, paletteHeight(listOf(2), 0))
-    assertEquals(bare + 25 + 2 * 32 + 27 + 32, paletteHeight(listOf(2, 1), 0))
+    assertEquals(36 + 44 + 4 + 28, bare)
+    // One section of two rows: its head and the rows.
+    assertEquals(bare + 24 + 2 * 24, paletteHeight(listOf(2), 0))
+    assertEquals(bare + 2 * 24 + 3 * 24, paletteHeight(listOf(2, 1), 0))
     // A line under the rows.
-    assertEquals(bare + 32, paletteHeight(emptyList(), 1))
+    assertEquals(bare + 24, paletteHeight(emptyList(), 1))
     // As the board: two threads, two files, two actions.
-    assertEquals(bare + 25 + 27 + 27 + 6 * 32, paletteHeight(listOf(2, 2, 2), 0))
+    assertEquals(bare + 3 * 24 + 6 * 24, paletteHeight(listOf(2, 2, 2), 0))
     assertEquals(560, paletteHeight(listOf(50), 0))
     assertEquals(560, paletteHeight(listOf(5, 5, 5, 5), 1))
+    val large = kitSize(kitType(18))
+    assertEquals(3 * large.controlH + 28 + 3 * large.row1, paletteHeight(listOf(2), 0, large))
     assertEquals(720 to 90, PALETTE_WIDTH to PALETTE_TOP)
   }
 

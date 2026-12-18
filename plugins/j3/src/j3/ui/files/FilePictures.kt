@@ -2,11 +2,11 @@ package j3.ui.files
 
 import com.intellij.icons.AllIcons
 import com.intellij.openapi.util.IconLoader
-import com.intellij.ui.JBColor
 import com.intellij.util.ui.JBFont
 import com.intellij.util.ui.JBUI
-import j3.ui.J3Palette
-import j3.ui.Shade
+import j3.ui.kit.KitColor
+import j3.ui.kit.KitSizes
+import j3.ui.kit.KitSwing
 import java.awt.Component
 import java.awt.Font
 import java.awt.Graphics
@@ -21,7 +21,7 @@ sealed interface FilePicture {
   data class Ship(val name: String) : FilePicture
 
   /** Letters in a colour, for a type that the icon set has no picture of. */
-  data class Letters(val text: String, val shade: Shade) : FilePicture
+  data class Letters(val text: String) : FilePicture
 }
 
 /** The pictures of whole names, in small letters. */
@@ -51,11 +51,11 @@ private val BY_ENDING = mapOf(
 
 /** The letters of the types that the icon set has no picture of. */
 private val LETTERS = mapOf(
-  "go" to FilePicture.Letters("GO", J3Palette.goLetters),
-  "kt" to FilePicture.Letters("K", J3Palette.kotlinLetters), "kts" to FilePicture.Letters("K", J3Palette.kotlinLetters),
-  "py" to FilePicture.Letters("PY", J3Palette.pythonLetters), "pyi" to FilePicture.Letters("PY", J3Palette.pythonLetters),
-  "rs" to FilePicture.Letters("RS", J3Palette.rustLetters), "rb" to FilePicture.Letters("RB", J3Palette.rubyLetters),
-  "php" to FilePicture.Letters("PHP", J3Palette.phpLetters),
+  "go" to FilePicture.Letters("GO"),
+  "kt" to FilePicture.Letters("K"), "kts" to FilePicture.Letters("K"),
+  "py" to FilePicture.Letters("PY"), "pyi" to FilePicture.Letters("PY"),
+  "rs" to FilePicture.Letters("RS"), "rb" to FilePicture.Letters("RB"),
+  "php" to FilePicture.Letters("PHP"),
 )
 
 /** Every picture of the icon set that [filePicture] can give. */
@@ -94,11 +94,15 @@ internal object FilePictures {
 
 /** Letters in their colour, bold, in a square of 16: 13 px for one letter, 10 px for more. */
 internal class LettersIcon(private val picture: FilePicture.Letters) : Icon {
-  private val ink = JBColor(picture.shade.light, picture.shade.dark)
+  companion object {
+    val INK = KitColor.AccentText
+    private val ink = KitSwing.color(INK)
+  }
 
-  override fun getIconWidth(): Int = JBUI.scale(16)
 
-  override fun getIconHeight(): Int = JBUI.scale(16)
+  override fun getIconWidth(): Int = JBUI.scale(KitSizes.ICON)
+
+  override fun getIconHeight(): Int = JBUI.scale(KitSizes.ICON)
 
   override fun paintIcon(c: Component?, g: Graphics, x: Int, y: Int) {
     val g2 = g.create() as Graphics2D

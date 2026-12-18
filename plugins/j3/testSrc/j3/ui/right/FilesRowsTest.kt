@@ -1,9 +1,14 @@
 package j3.ui.right
 
-import j3.ui.J3Palette
-import j3.ui.Shade
+import com.intellij.ui.JBColor
 import j3.ui.TEXT_CONTRAST
 import j3.ui.contrast
+import j3.ui.kit.KitColor
+import j3.ui.kit.KitSwing
+import j3.ui.kit.KitSwingType
+import javax.swing.SwingUtilities
+import javax.swing.tree.DefaultMutableTreeNode
+import javax.swing.tree.DefaultTreeModel
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
@@ -12,6 +17,53 @@ import org.junit.jupiter.api.Test
 
 /** Part 40, Task 9: the rows of Files, as the board draws them. */
 class FilesRowsTest {
+  @Test
+  fun `a rename warning wraps within the remaining tree width`() = SwingUtilities.invokeAndWait {
+    val tree = javax.swing.JPanel().apply { setSize(240, 400) }
+    val root = FilesRoot("k", "t1", "shop", "shop", "/work/shop")
+    val target = FileTarget(root, "src/feed.go", RowKind.FILE, ignored = false)
+    val rename = RenameField(tree, target, setOf("taken.go"), false, {}, {})
+    rename.open(java.awt.Rectangle(120, 30, 120, 24))
+    tree.components.filterIsInstance<javax.swing.JTextField>().single().text = "taken.go"
+    val warning = rename.said
+    assertEquals(RENAME_TAKEN, warning.text)
+    assertTrue(warning.x + warning.width <= tree.width)
+    val line = warning.getFontMetrics(warning.font).height
+    assertTrue(warning.height >= 2 * line + warning.insets.top + warning.insets.bottom)
+    tree.setSize(800, 400)
+    rename.place(java.awt.Rectangle(0, 30, 240, 24))
+    assertTrue(warning.height < 2 * line + warning.insets.top + warning.insets.bottom)
+    rename.remove()
+  }
+
+  @Test
+  fun `refreshing the tree follows the kit and keeps the selected row`() = SwingUtilities.invokeAndWait {
+    val originalDark = !JBColor.isBright()
+    try {
+      val root = DefaultMutableTreeNode("j3").apply { add(DefaultMutableTreeNode("README.md")) }
+      val tree = FilesTree(DefaultTreeModel(root)).apply {
+        isRootVisible = true
+        showsRootHandles = true
+        isLargeModel = true
+      }
+      tree.expandRow(0)
+      tree.setSelectionRow(1)
+      assertEquals(FilesGround.PICKED, tree.groundOf(1))
+      for (dark in listOf(false, true, false)) {
+        JBColor.setDark(dark)
+        SwingUtilities.updateComponentTreeUI(tree)
+        val type = KitSwingType()
+        assertEquals(KitSwing.space(type.sizes.row1), tree.rowHeight)
+        assertEquals(type.body, tree.font)
+        assertEquals(KitColor.SurfaceIsland.of(dark), tree.background.rgb and 0xFFFFFF)
+        assertEquals(FilesGround.PICKED, tree.groundOf(1))
+      }
+    }
+    finally {
+      JBColor.setDark(originalDark)
+    }
+  }
+
   @Test
   fun `a file of tests is told by its folders and by its name, for endings of code only`() {
     for (path in listOf("test/a.kt", "tests/b.py", "__tests__/c.js", "plugins/j3/testSrc/j3/D.kt", "src/test/java/A.java", "x/test/deep/e.go")) assertTrue(isTestFile(path), path)
@@ -23,36 +75,27 @@ class FilesRowsTest {
   }
 
   @Test
-  fun `the picked ground wins over the hover, and the hover over a test`() {
-    assertEquals(FilesGround.NONE, filesGround(test = false, under = false, picked = false))
-    assertEquals(FilesGround.TEST, filesGround(test = true, under = false, picked = false))
-    assertEquals(FilesGround.HOVER, filesGround(test = true, under = true, picked = false))
-    assertEquals(FilesGround.PICKED, filesGround(test = true, under = true, picked = true))
-    assertEquals(FilesGround.PICKED, filesGround(test = false, under = false, picked = true))
+  fun `selection wins over hover and test files keep their spoken description without a tinted band`() {
+    assertEquals(FilesGround.NONE, filesGround(under = false, picked = false))
+    assertEquals(FilesGround.HOVER, filesGround(under = true, picked = false))
+    assertEquals(FilesGround.PICKED, filesGround(under = true, picked = true))
+    assertEquals(FilesGround.PICKED, filesGround(under = false, picked = true))
+    assertEquals("FileTest.kt, test file", rowSaid(FileNode("FileTest.kt", "FileTest.kt", folder = false)))
   }
 
   @Test
-  fun `each name reads at 4 and a half to 1 on each ground it can stand on, in both themes`() {
-    val grounds = mapOf(
-      FilesGround.NONE to listOf(J3Palette.filesPanel, J3Palette.panel), FilesGround.TEST to listOf(J3Palette.filesTest),
-      FilesGround.HOVER to listOf(J3Palette.hover), FilesGround.PICKED to listOf(J3Palette.filesPicked),
-    )
-    for ((ground, shades) in grounds) for (shade in shades) for (status in listOf(null) + FileStatus.entries) {
-      val ink = nameShade(status, ground)
+  fun `each name has text contrast on its actual ground in both themes`() {
+    for (ground in FilesGround.entries) for (status in listOf(null) + FileStatus.entries) {
+      val ink = nameInk(status, ground)
       for (dark in listOf(false, true)) {
-        fun of(s: Shade) = if (dark) s.dark else s.light
-        val ratio = contrast(of(ink), of(shade))
-        // The one known exception: an ignored name on the plain panel stays as it was, 3 to 1 in the light theme.
-        val least = if (status == FileStatus.IGNORED && ground == FilesGround.NONE) 3.0 else TEXT_CONTRAST
-        assertTrue(ratio >= least, "$status on $ground ${Integer.toHexString(of(shade))}, dark=$dark: $ratio")
+        val ratio = contrast(ink.of(dark), ground.token.of(dark))
+        assertTrue(ratio >= TEXT_CONTRAST, "$status on $ground, dark=$dark: $ratio")
       }
     }
-    // On a plain row the colours stay those of the legend that goes; on a lit one they are stronger shades of the same.
-    assertEquals(J3Palette.fileAdded, nameShade(FileStatus.ADDED, FilesGround.NONE))
-    assertEquals(J3Palette.stateGreen, nameShade(FileStatus.ADDED, FilesGround.PICKED))
-    assertEquals(J3Palette.blue, nameShade(FileStatus.MODIFIED, FilesGround.PICKED))
-    assertEquals(J3Palette.onSelection, nameShade(FileStatus.IGNORED, FilesGround.PICKED))
-    assertEquals(J3Palette.text, nameShade(null, FilesGround.PICKED))
+    assertEquals(KitColor.Success, nameInk(FileStatus.ADDED, FilesGround.NONE))
+    assertEquals(KitColor.Link, nameInk(FileStatus.MODIFIED, FilesGround.HOVER))
+    assertEquals(KitColor.InkSubtle, nameInk(FileStatus.IGNORED, FilesGround.NONE))
+    assertEquals(KitColor.InkOnSelectionMuted, nameInk(FileStatus.IGNORED, FilesGround.PICKED))
   }
 
   @Test
@@ -70,14 +113,13 @@ class FilesRowsTest {
   }
 
   @Test
-  fun `the name of a row starts at 44, 62 and 80 from the left of its ground`() {
-    assertEquals(listOf(44, 62, 80), (0..2).map { nameLeft(it) })
+  fun `the name of a row starts at 44, 60 and 76 from the left of its ground`() {
+    assertEquals(listOf(44, 60, 76), (0..2).map { nameLeft(it) })
     // The platform's depth of a row is one more than the board's: the project's own row has the depth 1 there.
     for (depth in 0..4) {
       assertEquals(FilesLook.SIDE + nameLeft(depth), rendererLeft(depth + 1) + FilesLook.PICTURE + FilesLook.GAP)
       assertEquals(FilesLook.SIDE + FilesLook.PAD + depth * FilesLook.STEP, markLeft(depth + 1))
     }
-    assertEquals(24, FilesLook.ROW)
     assertEquals(FilesLook.MARK + FilesLook.GAP, FilesLook.HANDLE)
   }
 

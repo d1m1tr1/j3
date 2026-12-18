@@ -581,12 +581,12 @@ class ThreadsPanelStateTest {
   @Test
   fun `a project's dot has one colour of the palette, the same each time, and projects differ`() {
     assertEquals(projectColor("alpha"), projectColor("alpha"))
-    for (name in listOf("alpha", "beta", "j3", "postplan", "", "Ünïcode", "x".repeat(1000))) assertTrue(projectColor(name) in J3Palette.projects.indices, name)
+    for (name in listOf("alpha", "beta", "j3", "postplan", "", "Ünïcode", "x".repeat(1000))) assertTrue(projectColor(name) in j3.ui.kit.KitColor.projects.indices, name)
     // Not all in one place.
     assertTrue(listOf("alpha", "beta", "j3", "postplan", "dev-repo", "site", "api", "docs").map(::projectColor).toSet().size >= 4)
     // Kept between starts: the place does not come from anything that changes with the run.
-    assertEquals(listOf(projectColor("j3"), projectColor("postplan")), listOf("j3", "postplan").map { name -> Math.floorMod(name.fold(7) { sum, c -> sum * 31 + c.code }, J3Palette.projects.size) })
-    assertTrue(J3Palette.projects.size >= 6)
+    assertEquals(listOf(projectColor("j3"), projectColor("postplan")), listOf("j3", "postplan").map { name -> Math.floorMod(name.fold(7) { sum, c -> sum * 31 + c.code }, j3.ui.kit.KitColor.projects.size) })
+    assertTrue(j3.ui.kit.KitColor.projects.size >= 6)
   }
 
   // --- what a waiting thread waits for --------------------------------------------------------------------------------

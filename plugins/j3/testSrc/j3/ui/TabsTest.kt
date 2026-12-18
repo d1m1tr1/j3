@@ -1,5 +1,7 @@
 package j3.ui
 
+import j3.ui.kit.KitColor
+
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
@@ -9,27 +11,26 @@ import java.awt.event.KeyEvent
 
 class TabsTest {
   @Test
-  fun `the tabs are plain words 14 apart, with a 2 px line under the active one and the count at 12 beside its word`() {
-    // Board Filters, option A: gap 14; padding 2 above and below; a 2 px line; words at 13, the count at 12.
-    assertEquals(TabsLook(gap = 14, padY = 2, line = 2, textSize = 13, countSize = 12, countGap = 4), TABS_LOOK)
+  fun `the tabs are plain words 16 apart, with a 2 px line under the active one and the count at 12 beside its word`() {
+    assertEquals(TabsLook(gap = 16, padY = 2, line = 2, textSize = 13, countSize = 12, countGap = 4), TABS_LOOK)
   }
 
   @Test
   fun `the active word is in the text colour over the accent line, the others are dim with no line, and no tab has a ground`() {
     val on = tabLook(selected = true, enabled = true, dark = true)
-    assertEquals(TabLook(text = 0xDFE1E5, line = 0x3574F0, count = 0x9DA0A8), on)
+    assertEquals(TabLook(text = 0xDFE1E5, line = 0x759AF3, count = 0x9EA0A7), on)
     val other = tabLook(selected = false, enabled = true, dark = true)
-    assertEquals(TabLook(text = 0x9DA0A8, line = null, count = 0x9DA0A8), other)
+    assertEquals(TabLook(text = 0x9EA0A7, line = null, count = 0x9EA0A7), other)
     val light = tabLook(selected = true, enabled = true, dark = false)
-    assertEquals(TabLook(text = J3Palette.text.light, line = 0x3574F0, count = J3Palette.dim.light), light)
-    assertEquals(J3Palette.dim.light, tabLook(selected = false, enabled = true, dark = false).text)
+    assertEquals(TabLook(text = 0x1E1F22, line = 0x2F5FC9, count = 0x5F6370), light)
+    assertEquals(KitColor.InkMuted.light, tabLook(selected = false, enabled = true, dark = false).text)
   }
 
   @Test
   fun `a tab that cannot be picked is quieter than the dim ones and never has the line`() {
     for (dark in listOf(true, false)) {
       val off = tabLook(selected = false, enabled = false, dark = dark)
-      assertEquals(if (dark) J3Palette.quiet.dark else J3Palette.quiet.light, off.text)
+      assertEquals(KitColor.InkSubtle.of(dark), off.text)
       assertNull(off.line)
     }
   }
@@ -108,10 +109,10 @@ class TabsTest {
   }
 
   @Test
-  fun `P15D - the ring is drawn only for a row the keyboard reached, 1 px and 3 px away from the word`() {
+  fun `P15D - the ring is drawn only for a row the keyboard reached, 2 px and 1 px away from the word`() {
     assertTrue(tabRing(focused = true, byPointer = false))
     assertFalse(tabRing(focused = true, byPointer = true), "after a click: no box")
     assertFalse(tabRing(focused = false, byPointer = false))
-    assertEquals(TabRing(width = 1, offset = 3, corner = 3), TAB_RING)
+    assertEquals(TabRing(width = 2, offset = 1, corner = 4), TAB_RING)
   }
 }

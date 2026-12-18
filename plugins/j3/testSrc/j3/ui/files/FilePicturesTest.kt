@@ -1,7 +1,8 @@
 package j3.ui.files
 
-import j3.ui.J3Palette
 import j3.ui.contrast
+import j3.ui.kit.KitColor
+import j3.ui.right.FilesGround
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -13,11 +14,10 @@ class FilePicturesTest {
 
   @Test
   fun `the names of the board have the board's pictures`() {
-    assertEquals(FilePicture.Letters("GO", J3Palette.goLetters), filePicture("book.go"))
-    assertEquals(0x1E88A8 to 0x5FC3DE, J3Palette.goLetters.light to J3Palette.goLetters.dark)
-    assertEquals(FilePicture.Letters("K", J3Palette.kotlinLetters), filePicture("Feed.kt"))
-    assertEquals(FilePicture.Letters("K", J3Palette.kotlinLetters), filePicture("build.gradle.kts"))
-    assertEquals(0x7B4FD6 to 0xB196F5, J3Palette.kotlinLetters.light to J3Palette.kotlinLetters.dark)
+    assertEquals(FilePicture.Letters("GO"), filePicture("book.go"))
+    assertEquals(KitColor.AccentText, LettersIcon.INK)
+    assertEquals(FilePicture.Letters("K"), filePicture("Feed.kt"))
+    assertEquals(FilePicture.Letters("K"), filePicture("build.gradle.kts"))
     assertEquals(ship("gradle"), filePicture("build.gradle"))
     assertEquals(ship("markdown"), filePicture("plan.md"))
     assertEquals(ship("image"), filePicture("screen.png"))
@@ -58,10 +58,10 @@ class FilePicturesTest {
 
   @Test
   fun `Python, Rust, Ruby and PHP have coloured letters too`() {
-    assertEquals(FilePicture.Letters("PY", J3Palette.pythonLetters), filePicture("main.py"))
-    assertEquals(FilePicture.Letters("RS", J3Palette.rustLetters), filePicture("lib.rs"))
-    assertEquals(FilePicture.Letters("RB", J3Palette.rubyLetters), filePicture("app.rb"))
-    assertEquals(FilePicture.Letters("PHP", J3Palette.phpLetters), filePicture("index.php"))
+    assertEquals(FilePicture.Letters("PY"), filePicture("main.py"))
+    assertEquals(FilePicture.Letters("RS"), filePicture("lib.rs"))
+    assertEquals(FilePicture.Letters("RB"), filePicture("app.rb"))
+    assertEquals(FilePicture.Letters("PHP"), filePicture("index.php"))
   }
 
   @Test
@@ -71,21 +71,16 @@ class FilePicturesTest {
   }
 
   @Test
-  fun `letters read on the panel, on the picked ground and on a test row, in both themes`() {
-    val grounds = mapOf("panel" to J3Palette.filesPanel, "picked" to J3Palette.filesPicked, "test" to J3Palette.filesTest)
-    val letters = mapOf("GO" to J3Palette.goLetters, "K" to J3Palette.kotlinLetters, "PY" to J3Palette.pythonLetters, "RS" to J3Palette.rustLetters,
-                        "RB" to J3Palette.rubyLetters, "PHP" to J3Palette.phpLetters)
-    for ((text, shade) in letters) for ((name, ground) in grounds) {
-      // The board's two at 3 to 1, as a picture; the four the board does not draw at 4.5 to 1, as text.
-      val least = if (text == "GO" || text == "K") 3.0 else 4.5
-      assertTrue(contrast(shade.light, ground.light) >= least, "$text on $name, light: ${contrast(shade.light, ground.light)}")
-      assertTrue(contrast(shade.dark, ground.dark) >= least, "$text on $name, dark: ${contrast(shade.dark, ground.dark)}")
+  fun `file type icons have graphical contrast on every tree ground in both themes`() {
+    for (ground in FilesGround.entries) for (dark in listOf(false, true)) {
+      val ratio = contrast(LettersIcon.INK.of(dark), ground.token.of(dark))
+      assertTrue(ratio >= 3.0, "$ground, dark=$dark: $ratio")
     }
   }
 
   @Test
   fun `letters stay inside their square of 16, also three of them`() {
-    for (picture in listOf(FilePicture.Letters("PHP", J3Palette.phpLetters), FilePicture.Letters("GO", J3Palette.goLetters), FilePicture.Letters("K", J3Palette.kotlinLetters))) {
+    for (picture in listOf(FilePicture.Letters("PHP"), FilePicture.Letters("GO"), FilePicture.Letters("K"))) {
       val icon = LettersIcon(picture)
       // Painted 16 in from the left of a wider picture: no ink may fall outside the icon's own square.
       val image = java.awt.image.BufferedImage(icon.iconWidth + 32, icon.iconHeight, java.awt.image.BufferedImage.TYPE_INT_ARGB)

@@ -22,8 +22,8 @@ class QuietRowTest {
   }
 
   @Test
-  fun `the sizes of the row are those of the board`() {
-    assertEquals(listOf(28, 6, 8, 8, 16, 13, 12), with(QuietRowLook) { listOf(HEIGHT, CORNER, PAD, GAP, ICON, NAME, SMALL) })
+  fun `the default row matches the kit`() {
+    assertEquals(listOf(24, 4, 8, 8, 16, 13, 12), with(QuietRowLook) { listOf(HEIGHT, CORNER, PAD, GAP, ICON, NAME, SMALL) })
   }
 
   private fun widths(room: Int?, name: Int, tail: Int, end: Int) = quietRowWidths(room, icon = 16, gap = 8, name = name, tail = tail, end = end, tailMin = 16)

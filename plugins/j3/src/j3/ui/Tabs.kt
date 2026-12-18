@@ -1,5 +1,13 @@
 package j3.ui
 
+import j3.ui.kit.FOCUS_OFFSET_BUTTON
+import j3.ui.kit.FOCUS_RING
+import j3.ui.kit.KitColor
+import j3.ui.kit.KitRadius
+import j3.ui.kit.KitSpace
+import j3.ui.kit.TAB_UNDERLINE
+import j3.ui.kit.kitType
+
 /**
  * One word of a row of tabs: its [label], the [count] that stands dim beside it (null for none), whether it can be
  * picked ([enabled]), and what it says under the pointer ([tip]).
@@ -14,13 +22,13 @@ data class TabWord(
 }
 
 /**
- * The measures of a row of tabs, in px at 100 %, as the board `Filters` draws its option A: plain words [gap]
- * apart, [padY] above and below a word, a [line] under the active one, words at [textSize], a count at [countSize]
- * and [countGap] after its word. No tab has a ground or an outline.
+ * The spacing of a compact strip. [textSize] and [countSize] describe the default appearance size for drawings.
  */
 data class TabsLook(val gap: Int, val padY: Int, val line: Int, val textSize: Int, val countSize: Int, val countGap: Int)
 
-val TABS_LOOK = TabsLook(gap = 14, padY = 2, line = 2, textSize = 13, countSize = 12, countGap = 4)
+val TABS_LOOK = kitType().let {
+  TabsLook(KitSpace.s4, KitSpace.s0_5, TAB_UNDERLINE, it.body.size, it.secondary.size, KitSpace.s1)
+}
 
 /** A tab as it is drawn: the colour of its word, of the [line] under it (null for none) and of its count, as `0xRRGGBB`. */
 data class TabLook(val text: Int, val line: Int?, val count: Int)
@@ -30,17 +38,18 @@ data class TabLook(val text: Int, val line: Int?, val count: Int)
  * or light: the active word in the colour of the text over the accent line, any other dim, one that is off quiet.
  */
 fun tabLook(selected: Boolean, enabled: Boolean, dark: Boolean): TabLook {
-  fun of(shade: Shade) = if (dark) shade.dark else shade.light
+  val muted = KitColor.InkMuted.of(dark)
+  val subtle = KitColor.InkSubtle.of(dark)
   return when {
-    !enabled -> TabLook(of(J3Palette.quiet), null, of(J3Palette.quiet))
-    selected -> TabLook(of(J3Palette.text), of(J3Palette.accent), of(J3Palette.dim))
-    else -> TabLook(of(J3Palette.dim), null, of(J3Palette.dim))
+    !enabled -> TabLook(subtle, null, subtle)
+    selected -> TabLook(KitColor.Ink.of(dark), KitColor.AccentText.of(dark), muted)
+    else -> TabLook(muted, null, muted)
   }
 }
 
 /** The words of the tabs on the ground they stand on, in the theme that is [dark] or light: for the states sheet and its test. */
 fun tabInks(dark: Boolean): List<Ink> {
-  val ground = if (dark) J3Palette.panel.dark else J3Palette.panel.light
+  val ground = KitColor.SurfaceIsland.of(dark)
   val on = tabLook(selected = true, enabled = true, dark = dark)
   val other = tabLook(selected = false, enabled = true, dark = dark)
   return listOf(Ink("active tab", on.text, ground), Ink("tab", other.text, ground), Ink("count of a tab", other.count, ground))
@@ -92,7 +101,7 @@ fun tabsWidth(widths: List<Int>, gap: Int): Int = widths.sum() + gap * (widths.s
 /** The ring round the picked tab of a row the keyboard reached (board `FilesStates`, section 1): [width] px, [offset] px away from the word, corners of [corner]. */
 data class TabRing(val width: Int, val offset: Int, val corner: Int)
 
-val TAB_RING = TabRing(width = 1, offset = 3, corner = 3)
+val TAB_RING = TabRing(FOCUS_RING, FOCUS_OFFSET_BUTTON, KitRadius.control)
 
 /** Whether the ring is drawn: the row has the keyboard ([focused]), and not because a press of the mouse gave it ([byPointer]). */
 fun tabRing(focused: Boolean, byPointer: Boolean): Boolean = focused && !byPointer

@@ -190,62 +190,6 @@ internal fun literalsIn(code: String): Map<String, Int> {
   return counts
 }
 
-private const val HEADER = "# path\tdp\tsp\tem\tcolor\tshape\tswing (KitLiteralsTest: the counts only go down)"
-
-/** `path<TAB>dp<TAB>sp<TAB>em<TAB>color<TAB>shape<TAB>swing`, one line per file with any literal, sorted by path. */
-internal fun allowList(counts: Map<String, Map<String, Int>>): String =
-  (listOf(HEADER) + counts.filterValues { kinds -> kinds.values.any { it > 0 } }.toSortedMap().map { (path, kinds) ->
-    (listOf(path) + LITERAL_KINDS.map { (kinds[it] ?: 0).toString() }).joinToString("\t")
-  }).joinToString("\n", postfix = "\n")
-
-/** The allow-list file read back: path to counts by kind. */
-internal fun parseAllowList(text: String): Map<String, Map<String, Int>> =
-  text.lines().filter { it.isNotBlank() && !it.startsWith("#") }.associate { line ->
-    val cells = line.split('\t')
-    require(cells.size == LITERAL_KINDS.size + 1) { "a line of the allow-list has ${cells.size} cells: $line" }
-    cells[0] to LITERAL_KINDS.withIndex().associate { (index, kind) -> kind to cells[index + 1].toInt() }.filterValues { it > 0 }
-  }
-
-/** What the ratchet says of [found] against [allowed]: every problem, and the list as it may be written now. */
-internal data class Ratchet(val problems: List<String>, val corrected: Map<String, Map<String, Int>>)
-
-/**
- * The ratchet of spec section 6. A file not in [allowed] with a literal, a listed file with more of a kind than its
- * count, a listed file with fewer, and a listed file that is gone are each a problem. The corrected list only lowers:
- * a count that went up keeps the old count, and a new file is not added. Only an empty list ([allowed] has no file
- * at all) is seeded from [found].
- */
-internal fun ratchet(allowed: Map<String, Map<String, Int>>, found: Map<String, Map<String, Int>>): Ratchet {
-  if (allowed.isEmpty()) return Ratchet(listOf("the allow-list is empty: seed it from the list below"), found)
-  val problems = ArrayList<String>()
-  val corrected = LinkedHashMap<String, Map<String, Int>>()
-  for (path in (allowed.keys + found.keys).sorted()) {
-    val was = allowed[path]
-    val now = found[path].orEmpty()
-    if (was == null) {
-      if (now.isNotEmpty()) problems.add("$path: new raw sizes or colours outside the kit: $now. Use the kit's names")
-      continue
-    }
-    if (now.isEmpty()) {
-      problems.add("$path: is in the allow-list but is gone or has no literal: remove its line")
-      continue
-    }
-    val kept = LinkedHashMap<String, Int>()
-    for (kind in LITERAL_KINDS) {
-      val before = was[kind] ?: 0
-      val after = now[kind] ?: 0
-      when {
-        after > before -> problems.add("$path: $kind went up from $before to $after. Use the kit's names")
-        after < before -> problems.add("$path: $kind went down from $before to $after: lower its line in the same change")
-      }
-      val keep = minOf(before, after)
-      if (keep > 0) kept[kind] = keep
-    }
-    if (kept.isNotEmpty()) corrected[path] = kept
-  }
-  return Ratchet(problems, corrected)
-}
-
 /**
  * The folder `plugins/j3` of the checkout the test runs in. Under Bazel the test runs in its runfiles, whose parent
  * folders lead to the execution root, which links to the source folders. Null when it is not found.
@@ -334,42 +278,21 @@ class KitLiteralsTest {
   }
 
   @Test
-  fun `the ratchet refuses a new file and a higher count, asks to lower a lower one, and notices a file that is gone`() {
-    val allowed = mapOf("src/j3/A.kt" to mapOf("dp" to 3, "sp" to 1), "src/j3/Gone.kt" to mapOf("dp" to 1))
-    val found = mapOf("src/j3/A.kt" to mapOf("dp" to 4), "src/j3/New.kt" to mapOf("color" to 1))
-    val result = ratchet(allowed, found)
-    assertEquals(4, result.problems.size, result.problems.joinToString("\n"))
-    assertTrue(result.problems.any { it.startsWith("src/j3/New.kt") && "new" in it })
-    assertTrue(result.problems.any { it.startsWith("src/j3/A.kt: dp went up from 3 to 4") })
-    assertTrue(result.problems.any { it.startsWith("src/j3/A.kt: sp went down from 1 to 0") })
-    assertTrue(result.problems.any { it.startsWith("src/j3/Gone.kt") })
-    // The list as it may be written only lowers: no raise, no new file, the gone one out.
-    assertEquals(mapOf("src/j3/A.kt" to mapOf("dp" to 3)), result.corrected)
-    assertEquals(emptyList<String>(), ratchet(allowed.minus("src/j3/Gone.kt"), allowed.minus("src/j3/Gone.kt")).problems)
+  fun `no file outside the kit has raw sizes or colours`() {
+    val plugin = checkNotNull(j3PluginFolder())
+    val found = scanLiterals(plugin)
+    assertTrue(found.isEmpty(), found.entries.joinToString("\n"))
   }
 
   @Test
-  fun `the allow-list is written and read back the same`() {
-    val counts = mapOf("src/j3/b/B.kt" to mapOf("color" to 2), "src/j3/A.kt" to mapOf("dp" to 3, "swing" to 1))
-    val text = allowList(counts)
-    assertEquals("src/j3/A.kt\t3\t0\t0\t0\t0\t1", text.lines()[1])
-    assertEquals(counts, parseAllowList(text))
-  }
-
-  @Test
-  fun `no file outside the kit has a raw size or colour that the allow-list does not hold`() {
-    val plugin = j3PluginFolder()
-    assertNotNull(plugin, "the source folder plugins/j3 is not found from the test's folders")
-    val found = scanLiterals(plugin!!)
-    assertTrue(found.keys.none { it.startsWith("src/j3/ui/kit/") }, "the kit's own files are not counted")
-    val listed = javaClass.getResource("/j3/ui/kit/literals-allowed.txt")
-    assertNotNull(listed, "literals-allowed.txt is not on the test classpath")
-    val result = ratchet(parseAllowList(listed!!.readText()), found)
-    if (result.problems.isNotEmpty()) {
-      println("--- literals-allowed.txt ---\n" + allowList(result.corrected) + "--- literals-allowed.txt ---")
-      val totals = LITERAL_KINDS.associateWith { kind -> found.values.sumOf { it[kind] ?: 0 } }
-      println("literals found outside the kit: $totals in ${found.size} files")
+  fun `the retired palette and exceptions do not return`() {
+    val plugin = checkNotNull(j3PluginFolder())
+    assertFalse(Files.exists(plugin.resolve("testResources/j3/ui/kit/literals-allowed.txt")))
+    val old = Regex("""\b(J3Palette|J3Colors)\b""")
+    Files.walk(plugin.resolve("src/j3").toRealPath()).use { files ->
+      files.filter { it.toString().endsWith(".kt") }.forEach { file ->
+        assertFalse(old.containsMatchIn(stripCommentsAndStrings(file.readText())), file.toString())
+      }
     }
-    assertEquals(emptyList<String>(), result.problems, result.problems.joinToString("\n"))
   }
 }

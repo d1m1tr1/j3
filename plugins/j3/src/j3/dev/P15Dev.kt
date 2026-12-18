@@ -1,5 +1,8 @@
 package j3.dev
 
+import j3.ui.kit.KitColor
+import j3.ui.kit.KitSpace
+import j3.ui.kit.KitSwing
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.application.asContextElement
@@ -208,14 +211,19 @@ internal suspend fun p15FilesStates(pictures: Path): String = withContext(ANY_ED
     j3.ui.right.listShown(true, 0, 0, null, j3.ui.right.Reading.CHANGES, "j3") to root,
     j3.ui.right.listShown(true, 0, 0, "Changes could not be read: git did not answer in 30 s.", j3.ui.right.Reading.CHANGES, "j3") to root,
   )
-  val views = states.map { (shown, row) -> j3.ui.right.ReadingView(if (row == null) 10 else 24) {}.also { it.show(shown, row) } }
+  val views = states.map { (shown, row) -> j3.ui.right.ReadingView(if (row == null) KitSpace.s2 + KitSpace.s0_5 else KitSpace.s6) {}.also { it.show(shown, row) } }
   val sheet = javax.swing.JPanel().apply {
     layout = javax.swing.BoxLayout(this, javax.swing.BoxLayout.Y_AXIS)
-    background = j3.ui.J3Colors.panel
-    border = com.intellij.util.ui.JBUI.Borders.empty(16)
-    fun line(c: javax.swing.JComponent) = add(javax.swing.JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 0, 6)).apply { isOpaque = false; add(c) })
+    background = KitSwing.color(KitColor.SurfaceIsland)
+    border = com.intellij.util.ui.JBUI.Borders.empty(KitSpace.s4)
+    fun line(c: javax.swing.JComponent) = add(javax.swing.JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 0, KitSwing.space(KitSpace.s1_5))).apply { isOpaque = false; add(c) })
     line(clicked); line(keyed); line(counting)
-    for (view in views) add(view.apply { alignmentX = 0f; border = javax.swing.BorderFactory.createCompoundBorder(javax.swing.BorderFactory.createLineBorder(j3.ui.J3Colors.line), com.intellij.util.ui.JBUI.Borders.empty(4, 0)) })
+    for (view in views) add(view.apply {
+      alignmentX = 0f
+      border = javax.swing.BorderFactory.createCompoundBorder(
+        javax.swing.BorderFactory.createLineBorder(KitSwing.color(KitColor.Border)), com.intellij.util.ui.JBUI.Borders.empty(KitSpace.s1, 0),
+      )
+    })
   }
   val holder = javax.swing.JWindow().apply { contentPane.add(sheet); setSize(380, 640); addNotify(); validate() }
   try {

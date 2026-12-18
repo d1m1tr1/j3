@@ -53,10 +53,12 @@ private fun p49Png(colour: java.awt.Color): ByteArray {
 internal suspend fun p49LogPicture(project: Project, repository: String, frame: suspend (String) -> Unit): String {
   val dir = "pics/p49"
   val files = listOf("logo.svg" to "svg", "licensed.svg" to "long", "dot.png" to "png")
+  // The PNG and the unlicensed SVG represent the same two revisions of the sample image.
+  fun logoColor(round: Int) = if (round == 1) "#3b6fd8" else "#d8503b"
   fun bytesOf(name: String, round: Int): ByteArray = when (name) {
-    "logo.svg" -> p49Svg(if (round == 1) "#3b6fd8" else "#d8503b").toByteArray()
+    "logo.svg" -> p49Svg(logoColor(round)).toByteArray()
     "licensed.svg" -> p49Svg(if (round == 1) "#2e9e5b" else "#8a3bd8", P49_LICENCE).toByteArray()
-    else -> p49Png(if (round == 1) java.awt.Color(59, 111, 216) else java.awt.Color(216, 80, 59))
+    else -> p49Png(java.awt.Color.decode(logoColor(round)))
   }
   val (parent, commit) = withContext(Dispatchers.IO) {
     val folder = Path.of(repository)

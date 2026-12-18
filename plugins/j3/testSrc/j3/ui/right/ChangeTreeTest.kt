@@ -253,12 +253,12 @@ class ChangeTreeTest {
 
   @Test
   fun `the dim words of a row read at 4 and a half to 1 on the plain, hover and selection grounds`() {
-    for (ground in RowGround.values()) for (dark in listOf(false, true)) {
-      val back = rowGround(ground)
-      val inks = mapOf("dim" to dimInk(ground), "green" to j3.ui.J3Palette.stateGreen, "red" to j3.ui.J3Palette.stateRed)
+    for (ground in RowGround.entries) for (dark in listOf(false, true)) for (active in listOf(true, false)) {
+      val back = rowGround(ground, active)
+      val inks = mapOf("dim" to dimInk(ground), "added" to countInk(ground, true), "removed" to countInk(ground, false))
       for ((name, ink) in inks) {
-        val ratio = j3.ui.contrast(if (dark) ink.dark else ink.light, if (dark) back.dark else back.light)
-        assertTrue(ratio >= j3.ui.TEXT_CONTRAST, "$name on $ground, dark=$dark: $ratio")
+        val ratio = j3.ui.contrast(ink.of(dark), back.of(dark))
+        assertTrue(ratio >= j3.ui.TEXT_CONTRAST, "$name on $ground, active=$active, dark=$dark: $ratio")
       }
     }
   }

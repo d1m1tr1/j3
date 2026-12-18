@@ -65,8 +65,8 @@ class CodeGroundTest {
 
   @Test
   fun `the amber of an escaped character is 4·5 to 1 at least on the ground of a command box in both themes`() {
-    val amber = j3.ui.J3Palette.amberOnCode
-    val ground = j3.ui.J3Palette.inlineCode
+    val amber = j3.ui.kit.KitColor.Warning
+    val ground = j3.ui.kit.KitColor.SurfaceControl
     assertTrue(j3.ui.contrast(amber.light, ground.light) >= j3.ui.TEXT_CONTRAST, "light: %.2f".format(j3.ui.contrast(amber.light, ground.light)))
     assertTrue(j3.ui.contrast(amber.dark, ground.dark) >= j3.ui.TEXT_CONTRAST, "dark: %.2f".format(j3.ui.contrast(amber.dark, ground.dark)))
   }

@@ -4,7 +4,8 @@ import com.intellij.ui.components.JBList
 import com.intellij.ui.render.RenderingUtil
 import j3.changes.ChangeKind
 import j3.changes.FileChange
-import j3.ui.J3Palette
+import j3.ui.kit.KitColor
+import j3.ui.kit.KitSwing
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
@@ -69,7 +70,7 @@ class ChangeRowViewTest {
     val list = JBList<ChangeRow>()
     styleChangeList(list)
     assertTrue(RenderingUtil.isHoverPaintingDisabled(list))
-    assertEquals(com.intellij.ui.JBColor(J3Palette.panel.light, J3Palette.panel.dark), list.background)
+    assertEquals(KitSwing.color(KitColor.SurfaceIsland), list.background)
   }
 
   @Test

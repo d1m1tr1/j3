@@ -3,7 +3,10 @@ package j3.ui
 import com.intellij.openapi.ui.ComboBox
 import com.intellij.ui.JBColor
 import com.intellij.util.ui.JBUI
+import j3.ui.kit.KitSizes
+import j3.ui.kit.KitSpace
 import java.awt.BasicStroke
+import java.awt.Color
 import java.awt.Component
 import java.awt.Dimension
 import java.awt.Graphics
@@ -59,8 +62,6 @@ private fun Graphics.smooth(): Graphics2D = (create() as Graphics2D).apply {
   setRenderingHint(RenderingHints.KEY_STROKE_CONTROL, RenderingHints.VALUE_STROKE_PURE)
 }
 
-private fun color(rgb: Int) = java.awt.Color(rgb)
-
 /** The look of [combo] as it is now. */
 private fun lookOf(combo: javax.swing.JComboBox<*>): SelectLook =
   selectLook(focused = combo.isFocusOwner || (combo as? J3ComboBox<*>)?.shownFocused == true, open = combo.isPopupVisible, enabled = combo.isEnabled, placeholder = combo.selectedItem == null, dark = darkTheme())
@@ -87,10 +88,10 @@ private class J3ComboUI : BasicComboBoxUI() {
       if ((comboBox as? J3ComboBox<*>)?.single == true) return
       val look = lookOf(comboBox)
       val g2 = g.smooth()
-      val unit = JBUI.scale(10) / 24f
-      val x0 = (width - JBUI.scale(10)) / 2f
-      val y0 = (height - JBUI.scale(10)) / 2f
-      g2.color = color(look.chevron)
+      val unit = JBUI.scale(KitSizes.ICON) / 24f
+      val x0 = (width - JBUI.scale(KitSizes.ICON)) / 2f
+      val y0 = (height - JBUI.scale(KitSizes.ICON)) / 2f
+      g2.color = Color(look.chevron)
       g2.stroke = BasicStroke(2.6f * unit, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
       g2.draw(Path2D.Float().apply {
         moveTo(x0 + 6 * unit, y0 + 9 * unit)
@@ -116,11 +117,11 @@ private class J3ComboUI : BasicComboBoxUI() {
     val width = if (ring != null) JBUI.scale(look.ringWidth).toFloat() else JBUI.scale(look.lineWidth).toFloat()
     val shape = RoundRectangle2D.Float(width / 2, width / 2, c.width - width, c.height - width, arc, arc)
     look.ground?.let {
-      g2.color = color(it)
+      g2.color = Color(it)
       g2.fill(shape)
     }
     (ring ?: look.line)?.let {
-      g2.color = color(it)
+      g2.color = Color(it)
       g2.stroke = BasicStroke(width)
       g2.draw(shape)
     }
@@ -134,14 +135,14 @@ private class J3ComboUI : BasicComboBoxUI() {
     val look = lookOf(comboBox)
     val label = JLabel(comboBox.selectedItem?.toString().orEmpty()).apply {
       font = comboBox.font
-      foreground = color(look.text)
+      foreground = Color(look.text)
       isOpaque = false
     }
     currentValuePane.paintComponent(g, label, comboBox, bounds.x, bounds.y, bounds.width, bounds.height, false)
   }
 
   // As tall as one line of the value with the board's padding, not as tall as a row of the list.
-  private fun fieldHeight(): Int = comboBox.getFontMetrics(comboBox.font).height + JBUI.scale(2 * (SelectLookPadding.vertical + 1))
+  private fun fieldHeight(): Int = comboBox.getFontMetrics(comboBox.font).height + getInsets().let { it.top + it.bottom }
 
   override fun getMinimumSize(c: JComponent): Dimension = super.getMinimumSize(c).let { Dimension(it.width, fieldHeight()) }
 
@@ -158,17 +159,17 @@ private class J3ComboUI : BasicComboBoxUI() {
       super.configurePopup()
       val list = selectLook(focused = false, open = true, enabled = true, placeholder = false, dark = darkTheme()).list
       border = RoundLine(list.line, list.radius, list.padding)
-      background = color(list.ground)
+      background = Color(list.ground)
     }
 
     override fun configureList() {
       super.configureList()
-      list.background = color(selectLook(false, true, true, false, darkTheme()).list.ground)
+      list.background = Color(selectLook(false, true, true, false, darkTheme()).list.ground)
     }
 
     override fun computePopupBounds(px: Int, py: Int, pw: Int, ph: Int): Rectangle {
       // At the field's width or wider, never narrower.
-      val content = list.preferredSize.width + JBUI.scale(2 * (selectLook(false, true, true, false, darkTheme()).list.padding + 1))
+      val content = list.preferredSize.width + insets.left + insets.right
       return super.computePopupBounds(px, py, popupWidth(pw, content), ph)
     }
   }
@@ -181,7 +182,7 @@ private val SelectLookPadding = selectLook(false, false, true, false, true).padd
 private class RoundLine(private val rgb: Int, private val radius: Int, private val inner: Int) : AbstractBorder() {
   override fun paintBorder(c: Component, g: Graphics, x: Int, y: Int, width: Int, height: Int) {
     val g2 = g.smooth()
-    g2.color = color(rgb)
+    g2.color = Color(rgb)
     val arc = JBUI.scale(radius * 2).toFloat()
     g2.draw(RoundRectangle2D.Float(x + 0.5f, y + 0.5f, width - 1f, height - 1f, arc, arc))
     g2.dispose()
@@ -200,14 +201,14 @@ private class J3SelectRenderer<T>(private val combo: ComboBox<T>) : ListCellRend
     val words = JLabel(value?.toString().orEmpty()).apply {
       isOpaque = false
       font = list.font
-      foreground = color(row.text)
+      foreground = Color(row.text)
     }
     // One component is the whole row: its ground, the words at the start and the tick at the row's end.
-    return object : javax.swing.JPanel(java.awt.BorderLayout(JBUI.scale(12), 0)) {
+    return object : javax.swing.JPanel(java.awt.BorderLayout(JBUI.scale(KitSpace.s3), 0)) {
       override fun paintComponent(g: Graphics) {
         if (ground != null) {
           val g2 = g.smooth()
-          g2.color = color(ground)
+          g2.color = Color(ground)
           val arc = JBUI.scale(look.rowRadius * 2).toFloat()
           g2.fill(RoundRectangle2D.Float(0f, 0f, width.toFloat(), height.toFloat(), arc, arc))
           g2.dispose()
@@ -215,12 +216,12 @@ private class J3SelectRenderer<T>(private val combo: ComboBox<T>) : ListCellRend
       }
     }.apply {
       isOpaque = false
-      border = JBUI.Borders.empty(4, 8)
+      border = JBUI.Borders.empty(KitSpace.s1, KitSpace.s2)
       add(words, java.awt.BorderLayout.CENTER)
       if (chosen) add(JLabel(com.intellij.icons.AllIcons.Actions.Checked), java.awt.BorderLayout.EAST)
     }
   }
 }
 
-private const val CHEVRON_BOX = 20
-private const val CHEVRON_HEIGHT = 14
+private const val CHEVRON_BOX = KitSizes.ICON + KitSpace.s1
+private const val CHEVRON_HEIGHT = KitSizes.ICON

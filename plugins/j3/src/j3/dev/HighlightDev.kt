@@ -1,5 +1,7 @@
 package j3.dev
 
+import j3.ui.kit.Kit
+import j3.ui.kit.KitSpace.dp as S
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -10,7 +12,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.Density
-import androidx.compose.ui.unit.dp
 import com.intellij.ide.ui.LafManager
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.readAction
@@ -186,8 +187,8 @@ private suspend fun look(project: Project, scheme: EditorColorsScheme, files: Ma
     for (colour in tab) inTabs.getOrPut(colour) { ArrayList() } += sample.name
     for (colour in chat) inChat.getOrPut(colour) { ArrayList() } += sample.name
   }
-  val dark = j3.ui.luminance(scheme.defaultBackground.rgb and 0xFFFFFF) < 0.2
-  val chatGround = if (dark) j3.ui.J3Palette.panel.dark else j3.ui.J3Palette.panel.light
+  // CodeBody paints the editor scheme's ground, even if the window uses the other theme.
+  val chatGround = j3.ui.chat.codeGrounds(scheme).ground
   val faintTabs = lowContrast(inTabs, scheme.defaultBackground.rgb)
   val faintChat = lowContrast(inChat, chatGround)
   val line = "samples=${files.size} problems=${problems.size} [${problems.joinToString("; ")}] " +
@@ -239,7 +240,7 @@ private suspend fun chatPicture(): BufferedImage {
   val columns = named.chunked((named.size + 2) / 3).map { part ->
     settledCompose(560, 4000) {
       j3.ui.chat.ProvideChatMarkdown {
-        Column(Modifier.fillMaxWidth().background(j3.ui.shadeColor(j3.ui.J3Palette.panel)).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.fillMaxWidth().background(Kit.colors.surfaceIsland).padding(S.s4), verticalArrangement = Arrangement.spacedBy(S.s2 + S.s0_5)) {
           for (sample in part) j3.ui.chat.CodeBlock(j3.ui.chat.MarkdownPart.Code(sample.fence, sample.code))
         }
       }

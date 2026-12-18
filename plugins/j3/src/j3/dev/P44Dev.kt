@@ -1,5 +1,6 @@
 package j3.dev
 
+import j3.ui.kit.KitSwing
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.DialogWrapper
@@ -28,6 +29,10 @@ import java.security.MessageDigest
 import javax.imageio.ImageIO
 import kotlin.io.path.ExperimentalPathApi
 import kotlin.io.path.deleteRecursively
+
+// Frame 5 captures just the two update switches.
+private const val SWITCHES_WIDTH = 600
+private const val SWITCHES_HEIGHT = 190
 
 /*
  * The dev command of part 44 (issue #18), `p44 j3-update`: dev home only. A release server of the run on 127.0.0.1
@@ -284,7 +289,7 @@ private suspend fun drawSwitch(name: String): String {
   val panel = withContext(Dispatchers.EDT) {
     j3.ui.j3ComposePanel {
       j3.settings.AgentsPageContent(emptyList(), 0, j3.settings.AgentsPageActions(press = { _, _ -> }, add = {}, dismiss = {}), look = true, j3Look = true)
-    }.also { it.preferredSize = java.awt.Dimension(com.intellij.util.ui.JBUI.scale(600), com.intellij.util.ui.JBUI.scale(190)) }
+    }.also { it.preferredSize = java.awt.Dimension(KitSwing.space(SWITCHES_WIDTH), KitSwing.space(SWITCHES_HEIGHT)) }
   }
   // Packed and never shown: a Compose panel draws only when it is in a window.
   val window = withContext(Dispatchers.EDT) { javax.swing.JWindow().apply { contentPane.add(panel); pack() } }

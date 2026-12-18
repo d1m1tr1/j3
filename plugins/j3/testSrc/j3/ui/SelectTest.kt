@@ -1,5 +1,6 @@
 package j3.ui
 
+import j3.ui.kit.KitColor
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
@@ -7,6 +8,20 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class SelectTest {
+  @Test
+  fun `both picker themes use the popup surface and keep the saved choice separate from focus`() {
+    for (dark in listOf(false, true)) {
+      val look = selectLook(focused = true, open = true, enabled = true, placeholder = false, dark = dark)
+      assertEquals(KitColor.FocusRing.of(dark), look.ring)
+      assertEquals(KitColor.SurfaceIsland.of(dark), look.list.ground)
+      assertEquals(KitColor.Border.of(dark), look.list.line)
+      assertNull(listRowLook(chosen = true, under = false, look.list).ground)
+      assertEquals(KitColor.Selection.of(dark), listRowLook(chosen = false, under = true, look.list).ground)
+      assertEquals(KitColor.InkOnSelectionMuted.of(dark), popupHint(enabled = true, selected = true).of(dark))
+      assertEquals(KitColor.InkSubtle.of(dark), popupHint(enabled = false, selected = true).of(dark))
+    }
+  }
+
   @Test
   fun `the field is its value and a chevron - no ground and no outline, closed or open`() {
     for (open in listOf(false, true)) for (dark in listOf(false, true)) {
@@ -16,8 +31,8 @@ class SelectTest {
       assertNull(look.ring)
     }
     val look = selectLook(focused = false, open = false, enabled = true, placeholder = false, dark = true)
-    assertEquals(0xDFE1E5, look.text)
-    assertEquals(0xB4B8BF, look.chevron)
+    assertEquals(KitColor.Ink.dark, look.text)
+    assertEquals(KitColor.InkMuted.dark, look.chevron)
     assertEquals(6, look.radius)
     // Room for the ring of the keyboard round the words; the chevron stands right after them.
     assertEquals(SelectPadding(start = 6, end = 6, vertical = 3), look.padding)
@@ -26,7 +41,7 @@ class SelectTest {
   @Test
   fun `keyboard focus draws a 2 px accent ring, the one outline a select ever has`() {
     val focused = selectLook(focused = true, open = false, enabled = true, placeholder = false, dark = true)
-    assertEquals(J3Palette.accent.dark, focused.ring)
+    assertEquals(KitColor.FocusRing.dark, focused.ring)
     assertEquals(2, focused.ringWidth)
     assertNull(focused.line)
   }
@@ -34,10 +49,10 @@ class SelectTest {
   @Test
   fun `a placeholder is dim and a disabled select is quiet and has no ring`() {
     val placeholder = selectLook(focused = false, open = false, enabled = true, placeholder = true, dark = true)
-    assertEquals(J3Palette.dim.dark, placeholder.text)
+    assertEquals(KitColor.InkMuted.dark, placeholder.text)
     val off = selectLook(focused = true, open = true, enabled = false, placeholder = false, dark = true)
     assertNull(off.ring)
-    assertEquals(J3Palette.disabledText.dark, off.text)
+    assertEquals(KitColor.InkSubtle.dark, off.text)
     assertNull(off.line)
     assertNull(off.ground)
   }
@@ -48,8 +63,8 @@ class SelectTest {
     assertEquals(8, list.radius)
     assertEquals(4, list.padding)
     assertEquals(4, list.rowRadius)
-    assertEquals(J3Palette.selection.dark, list.chosenGround)
-    assertEquals(J3Palette.hover.dark, list.hoverGround)
+    assertEquals(KitColor.Selection.dark, list.chosenGround)
+    assertEquals(KitColor.SurfaceControl.dark, list.hoverGround)
     assertEquals(120, popupWidth(field = 120, content = 80))
     assertEquals(200, popupWidth(field = 120, content = 200))
     assertNotNull(list.ground)

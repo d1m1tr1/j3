@@ -16,6 +16,10 @@ import com.intellij.ui.popup.PopupFactoryImpl
 import com.intellij.ui.popup.WizardPopup
 import com.intellij.ui.popup.list.ListPopupImpl
 import com.intellij.util.ui.JBUI
+import j3.ui.kit.KitColor
+import j3.ui.kit.KitSpace
+import j3.ui.kit.KitSwingType
+import j3.ui.kit.swingColor
 import java.awt.BorderLayout
 import java.awt.Color
 import java.awt.Component
@@ -175,7 +179,7 @@ private class PopupLine(private val rgb: Int, private val radius: Int) : Abstrac
     g2.dispose()
   }
 
-  override fun getBorderInsets(c: Component) = JBUI.insets(1)
+  override fun getBorderInsets(c: Component) = JBUI.insets(MENU_LOOK.line)
 }
 
 /**
@@ -196,7 +200,8 @@ private class SelectPopupRenderer(private val popup: SelectActionPopup, private 
     val multi = popup.multi
     // Several rows can be ticked: the tick says which, and no row is "the chosen one".
     val look = popupRowLook(chosen = chosen && !multi, under = isSelected, enabled = enabled, dark = dark)
-    fun shade(of: Shade) = Color(if (dark) of.dark else of.light)
+    val type = KitSwingType(list.font)
+    val hint = swingColor(popupHint(enabled, look.ground != null), dark)
 
     val own = item?.getIcon(false)
     val text = step.getTextFor(value)
@@ -214,14 +219,14 @@ private class SelectPopupRenderer(private val popup: SelectActionPopup, private 
         RowPicture.LINE -> line
         RowPicture.NONE -> null
       }
-      iconTextGap = JBUI.scale(if (line != null) 10 else 6)
+      iconTextGap = JBUI.scale(if (line != null) KitSpace.s2 else KitSpace.s1_5)
     }
     val mark: JComponent? = when {
       step.hasSubstep(value) || item?.action is OpensList -> JLabel(AllIcons.Icons.Ide.MenuArrow)
       else -> item?.shortcut?.let { KeymapUtil.getFirstKeyboardShortcutText(it) }?.takeIf { it.isNotEmpty() }?.let { key ->
         JLabel(key).apply {
-          font = JBUI.Fonts.smallFont()
-          foreground = shade(if (enabled) POPUP_KEY else J3Palette.disabledText)
+          font = type.secondary
+          foreground = hint
         }
       }
     }
@@ -230,7 +235,7 @@ private class SelectPopupRenderer(private val popup: SelectActionPopup, private 
     val end: JComponent? = when {
       tick == null -> mark
       mark == null -> tick
-      else -> JPanel(java.awt.FlowLayout(java.awt.FlowLayout.RIGHT, JBUI.scale(8), 0)).apply {
+      else -> JPanel(java.awt.FlowLayout(java.awt.FlowLayout.RIGHT, JBUI.scale(KitSpace.s2), 0)).apply {
         isOpaque = false
         add(mark)
         add(tick)
@@ -245,22 +250,22 @@ private class SelectPopupRenderer(private val popup: SelectActionPopup, private 
       layout = javax.swing.BoxLayout(this, javax.swing.BoxLayout.Y_AXIS)
       isOpaque = false
       for ((place, heading) in headings.withIndex()) add(JLabel(heading).apply {
-        font = list.font.deriveFont(JBUI.scaleFontSize(11f).toFloat())
-        foreground = shade(J3Palette.dim)
+        font = type.secondary
+        foreground = swingColor(KitColor.InkMuted, dark)
         alignmentX = Component.LEFT_ALIGNMENT
-        border = JBUI.Borders.empty(if (index == 0 && place == 0) 2 else 8, menu.padX, 2, menu.padX)
+        border = JBUI.Borders.empty(if (index == 0 && place == 0) KitSpace.s0_5 else KitSpace.s2, menu.padX, KitSpace.s0_5, menu.padX)
       })
     }
     // What stands above the row in its cell: its headings, or the line of a bare separator; nothing above the first row.
     val above = captions?.preferredSize?.height ?: if (separator != null && index != 0) JBUI.scale(menu.above) else 0
     // One component is the whole cell, and draws the line and the ground itself, each where it belongs in the cell.
-    return object : JPanel(BorderLayout(JBUI.scale(16), 0)) {
+    return object : JPanel(BorderLayout(JBUI.scale(KitSpace.s4), 0)) {
       override fun paintComponent(g: Graphics) {
         val g2 = g.create() as Graphics2D
         g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
         if (captions == null && above > 0) {
           // As wide as the rows' grounds.
-          g2.color = shade(J3Palette.line)
+          g2.color = swingColor(KitColor.Border, dark)
           g2.fillRect(0, JBUI.scale(menu.linePad), width, JBUI.scale(menu.line))
         }
         if (ground != null) {
@@ -288,8 +293,8 @@ private class SelectPopupRenderer(private val popup: SelectActionPopup, private 
         add(words)
         add(JLabel(note).apply {
           font = list.font
-          foreground = shade(if (!enabled) J3Palette.disabledText else if (ground != null) J3Palette.onSelection else J3Palette.dim)
-          border = JBUI.Borders.emptyLeft(8)
+          foreground = hint
+          border = JBUI.Borders.emptyLeft(KitSpace.s2)
         })
       }, BorderLayout.CENTER)
       end?.let { add(it, BorderLayout.EAST) }

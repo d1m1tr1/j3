@@ -1,49 +1,31 @@
 package j3.ui.windows
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.hoverable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsHoveredAsState
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.runtime.remember
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.DefaultActionGroup
@@ -51,37 +33,47 @@ import com.intellij.openapi.actionSystem.Presentation
 import com.intellij.openapi.actionSystem.ex.CustomComponentAction
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.components.service
+import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.project.DumbAwareToggleAction
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.launch
-import javax.swing.JComponent
-import j3.pulls.PullsMessage
-import j3.pulls.pullLine
-import j3.pulls.pullRowSaid
-import j3.pulls.pullStateShade
-import j3.pulls.pullStateWord
-import j3.pulls.pullsChoiceLabel
-import j3.pulls.pullsMessage
-import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.wm.ToolWindow
 import com.intellij.openapi.wm.ToolWindowFactory
+import javax.swing.JComponent
 import j3.pulls.GhProblem
 import j3.pulls.PullRow
+import j3.pulls.PullTone
+import j3.pulls.PullsMessage
 import j3.pulls.PullsService
 import j3.pulls.PullsView
+import j3.pulls.pullLine
+import j3.pulls.pullRowSaid
+import j3.pulls.pullStateWord
+import j3.pulls.pullsChoiceLabel
 import j3.pulls.pullsHeader
-import j3.ui.J3Palette
-import j3.ui.Shade
-import j3.ui.ThemeKeys
+import j3.pulls.pullsMessage
 import j3.ui.addJ3ComposeTab
-import j3.ui.shadeColor
-import j3.ui.themeColor
+import j3.ui.kit.EmptyState
+import j3.ui.kit.FOCUS_OFFSET_BUTTON
+import j3.ui.kit.Kit
+import j3.ui.kit.KitButton
+import j3.ui.kit.KitList
+import j3.ui.kit.KitListState
+import j3.ui.kit.KitRadius
+import j3.ui.kit.KitSpace.dp as S
+import j3.ui.kit.RowShown
+import j3.ui.kit.RowShownState
+import j3.ui.kit.kitFocusRing
+import j3.ui.kit.kitListRowBehaviour
+import j3.ui.kit.kitPress
+import j3.ui.kit.partShown
+import j3.ui.kit.rememberRowShown
+import j3.ui.kit.shown
 import j3.workspace.J3Workspace
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
-import org.jetbrains.jewel.ui.component.Text
+import kotlinx.coroutines.launch
 
 /*
  * The Pull requests window (board `Pulls`, 1 to 3): the open pull requests of the project in front, read through the
@@ -223,93 +215,112 @@ internal class PullsActions(
   val signIn: () -> Unit = {},
 )
 
-private val SMALL = 12.sp
-private val BODY = 13.sp
-private val TITLE = 14.sp
-private val EDGE = Shade(0xB4B8C4, 0x4E5157)
-
-/** The window's content (board `Pulls`, 4): the line of the repository and the rows, or one message in the middle. The choice and Refresh are in the title row. */
+/** The native header owns the filter and Refresh. */
 @Composable
 internal fun PullsPanel(view: PullsView, hasProject: Boolean, actions: PullsActions = PullsActions(), nowMs: () -> Long = System::currentTimeMillis) {
-  val dim = shadeColor(J3Palette.soft)
-  // The age under the head moves with the clock.
-  val now by produceState(nowMs()) { while (true) { delay(30_000); value = nowMs() } }
   val message = pullsMessage(view, hasProject)
+  if (message != null) {
+    Message(message, (view as? PullsView.Failed)?.takeIf { hasProject }, actions)
+    return
+  }
+  if (view !is PullsView.Shown) return
+  val now by produceState(nowMs()) { while (true) { delay(30_000); value = nowMs() } }
   Column(Modifier.fillMaxSize()) {
-    when {
-      message != null -> Message(message, view, actions)
-      view is PullsView.Shown -> {
-        Text(pullsHeader(view.slug, view.readAt, now), color = dim, fontSize = SMALL, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp))
-        LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 6.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-          items(view.rows, key = { it.number }) { row -> PullRowView(row, actions) }
-        }
-      }
+    BasicText(
+      pullsHeader(view.slug, view.readAt, now), Modifier.fillMaxWidth().padding(horizontal = S.s3, vertical = S.s1),
+      style = Kit.type.secondary.copy(color = Kit.colors.inkMuted), maxLines = 1, overflow = TextOverflow.Ellipsis,
+    )
+    key(view.slug, view.mine) {
+      KitList(
+        view.rows.size, remember { KitListState() }, Modifier.weight(1f).fillMaxWidth().padding(horizontal = S.s1),
+        key = { view.rows[it].number },
+        label = { view.rows[it].let { row -> "${row.title}, pull request #${row.number}, ${pullStateWord(row.tone)}" } },
+        onOpen = { actions.open(view.rows[it]) },
+      ) { index, shown -> PullRowView(view.rows[index], shown, actions) }
     }
   }
 }
 
-/** A message in the middle of the window: a pull request glyph, a heading, the sentence, and what a failure offers. */
+private val pullIcon = listOf(
+  "M3 4a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0M3 12a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0",
+  "M10 12a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0M4.5 5.5v5M11.5 10.5V6.5a2 2 0 0 0-2-2H7",
+)
+
 @Composable
-private fun Message(message: PullsMessage, view: PullsView, actions: PullsActions) {
-  val dim = shadeColor(J3Palette.soft)
-  Column(Modifier.fillMaxSize().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically), horizontalAlignment = Alignment.CenterHorizontally) {
-    Canvas(Modifier.size(28.dp)) { pullGlyph(dim) }
-    message.heading?.let { Text(it, fontSize = TITLE, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center) }
-    message.sentence?.let { Text(it, color = dim, fontSize = BODY, textAlign = TextAlign.Center, modifier = Modifier.widthIn(max = 220.dp)) }
-    if (view is PullsView.Failed) {
-      if (view.problem == GhProblem.NotInstalled && view.compare != null) Link("Open the compare page") { actions.compare(view.compare) }
-      if (view.problem == GhProblem.NotSignedIn) EdgeButton("Sign in in terminal", actions.signIn)
-    }
+private fun Message(message: PullsMessage, failure: PullsView.Failed?, actions: PullsActions) {
+  val compare = failure?.compare?.takeIf { failure.problem == GhProblem.NotInstalled }
+  val button = when {
+    compare != null -> "Open the compare page"
+    failure?.problem == GhProblem.NotSignedIn -> "Sign in in terminal"
+    else -> null
   }
-}
-
-/** The mark of a pull request: two dots on a line, and a dot with an arrow that bends to it. */
-private fun androidx.compose.ui.graphics.drawscope.DrawScope.pullGlyph(ink: Color) {
-  val w = size.width
-  val stroke = androidx.compose.ui.graphics.drawscope.Stroke(width = w * 1.7f / 24f, cap = androidx.compose.ui.graphics.StrokeCap.Round)
-  for ((x, y) in listOf(6f to 5f, 6f to 19f, 18f to 19f)) drawCircle(ink, radius = w * 2.2f / 24f, center = Offset(w * x / 24f, w * y / 24f), style = stroke)
-  drawLine(ink, Offset(w * 6f / 24f, w * 7.2f / 24f), Offset(w * 6f / 24f, w * 16.8f / 24f), strokeWidth = stroke.width, cap = stroke.cap)
-  val bend = androidx.compose.ui.graphics.Path().apply { moveTo(w * 18f / 24f, w * 16.8f / 24f); lineTo(w * 18f / 24f, w * 9f / 24f); cubicTo(w * 18f / 24f, w * 6f / 24f, w * 16f / 24f, w * 5f / 24f, w * 13f / 24f, w * 5f / 24f) }
-  drawPath(bend, ink, style = stroke)
-  drawPath(androidx.compose.ui.graphics.Path().apply { moveTo(w * 15f / 24f, w * 2.6f / 24f); lineTo(w * 12.4f / 24f, w * 5f / 24f); lineTo(w * 15f / 24f, w * 7.4f / 24f) }, ink, style = stroke)
-}
-
-@Composable
-private fun Link(text: String, onClick: () -> Unit) {
-  Text(text, color = shadeColor(J3Palette.blue), fontSize = BODY, maxLines = 1, modifier = Modifier.semantics { role = Role.Button }.clickable(onClick = onClick))
-}
-
-/** One row, in the shape of a thread row. The title is first. The line `#45 · j3/paste-fix → main · 2h · thread` follows, with the state word at its right. */
-@Composable
-private fun PullRowView(row: PullRow, actions: PullsActions) {
-  val dim = shadeColor(J3Palette.soft)
-  val source = remember { MutableInteractionSource() }
-  val hovered by source.collectIsHoveredAsState()
-  val shape = RoundedCornerShape(9.dp)
+  val sentence = when (failure?.problem) {
+    GhProblem.NotSignedIn -> "Sign in to read pull requests for this project."
+    GhProblem.NotInstalled -> if (compare != null) "Pull requests open on the compare page instead." else "Install gh to read pull requests for this project."
+    else -> message.sentence.orEmpty()
+  }
   Column(
-    Modifier.fillMaxWidth().background(if (hovered) shadeColor(J3Palette.hover) else Color.Transparent, shape).hoverable(source)
-      .semantics { role = Role.Button; contentDescription = pullRowSaid(row) }.clickable { actions.open(row) }.padding(horizontal = 10.dp, vertical = 8.dp),
-    verticalArrangement = Arrangement.spacedBy(2.dp),
+    Modifier.fillMaxSize().padding(start = S.s3, end = S.s3, bottom = S.s3)
+      .background(Kit.colors.surfaceSunken, RoundedCornerShape(KitRadius.dp.card))
+      .verticalScroll(rememberScrollState()).padding(S.s3),
+    horizontalAlignment = Alignment.CenterHorizontally,
+    verticalArrangement = Arrangement.spacedBy(S.s2, Alignment.CenterVertically),
   ) {
-    Text(row.title, fontSize = TITLE, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-      Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-        Text(pullLine(row), color = dim, fontSize = SMALL, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-        row.threadId?.let { id ->
-          Text(" \u00b7 ", color = dim, fontSize = SMALL)
-          Text("thread", color = shadeColor(J3Palette.blue), fontSize = SMALL, maxLines = 1, modifier = Modifier.semantics { role = Role.Button }.clickable { actions.thread(id) })
-        }
-      }
-      Text(pullStateWord(row.tone), color = shadeColor(pullStateShade(row.tone)), fontSize = SMALL, maxLines = 1, softWrap = false)
-    }
+    EmptyState(pullIcon, message.heading.orEmpty(), sentence)
+    if (button != null) KitButton(button, onClick = {
+      if (compare != null) actions.compare(compare) else actions.signIn()
+    }, wrapLabel = true)
   }
 }
 
 @Composable
-private fun EdgeButton(text: String, onClick: () -> Unit) {
-  val shape = RoundedCornerShape(6.dp)
-  Text(
-    text, fontSize = BODY, maxLines = 1,
-    modifier = Modifier.border(1.dp, shadeColor(EDGE), shape).semantics { role = Role.Button }.clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 2.dp),
+private fun PullRowView(row: PullRow, shown: RowShown, actions: PullsActions) {
+  val state = rememberRowShown()
+  val linkState = rememberRowShown()
+  val colors = Kit.colors
+  val shape = RoundedCornerShape(KitRadius.dp.control)
+  val tone = when (row.tone) {
+    PullTone.OPEN -> colors.success
+    PullTone.DRAFT -> colors.inkMuted
+    PullTone.CLOSED -> colors.danger
+    PullTone.MERGED -> colors.prMerged
+  }
+  Column(
+    Modifier.fillMaxWidth().background(if (state.shown().over) colors.surfaceControl else Color.Transparent, shape)
+      .kitFocusRing(shown.ring && !linkState.focused, shape)
+      .kitListRowBehaviour(state, pullRowSaid(row), onMenu = null, onClick = { actions.open(row) })
+      .padding(horizontal = S.s2, vertical = S.s1_5),
+    verticalArrangement = Arrangement.spacedBy(S.s0_5),
+  ) {
+    BasicText(row.title, style = Kit.type.bodyStrong.copy(color = colors.ink), maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(S.s2)) {
+      Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(S.s2)) {
+        BasicText(
+          pullLine(row), Modifier.weight(1f, fill = false), style = Kit.type.secondary.copy(color = colors.inkMuted),
+          maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
+        row.threadId?.let { id -> ThreadLink(row.number, shown, linkState) { actions.thread(id) } }
+      }
+      BasicText(pullStateWord(row.tone), style = Kit.type.secondary.copy(color = tone), maxLines = 1, softWrap = false)
+    }
+  }
+}
+
+/** A separate Tab destination. Enter on this link must never propagate to the list. */
+@Composable
+private fun ThreadLink(number: Int, shown: RowShown, state: RowShownState, open: () -> Unit) {
+  val requester = shown.actionsFocus
+  val report = shown.actionsShown
+  DisposableEffect(requester, report) {
+    report?.invoke(requester != null)
+    onDispose { report?.invoke(false) }
+  }
+  val focus = if (requester == null) Modifier else Modifier.focusRequester(requester)
+  BasicText(
+    "thread",
+    focus.onFocusChanged { shown.actionsFocused?.invoke(it.hasFocus) }
+      .kitFocusRing(state.partShown().ring, RoundedCornerShape(KitRadius.dp.control), FOCUS_OFFSET_BUTTON)
+      .kitPress(state, "Open thread for pull request #$number", Role.Button, true, open),
+    style = Kit.type.secondary.copy(color = Kit.colors.link), maxLines = 1,
   )
 }

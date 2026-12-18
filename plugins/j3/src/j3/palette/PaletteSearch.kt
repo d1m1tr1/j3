@@ -2,6 +2,10 @@ package j3.palette
 
 import j3.threads.J3Thread
 import j3.threads.Scratch
+import j3.ui.kit.KitSizes
+import j3.ui.kit.KitSpace
+import j3.ui.kit.kitSize
+import j3.ui.kit.kitType
 import j3.ui.threadStatus
 
 /** What the palette searches: everything, or one kind of thing. The tabs of the palette, in their order. */
@@ -445,13 +449,8 @@ const val PALETTE_TOP = 90
  * lines under them (`No matches`, `Stopped early…`): its tab row, its field and its last line, and between them
  * the heads and the rows; never more than [PALETTE_MAX_HEIGHT], where the rows scroll.
  */
-fun paletteHeight(sections: List<Int>, lines: Int): Int {
-  // As the board measures them: the tab row, the field with its margins, the space under the rows, the last line with its rule.
-  val frame = 34 + 54 + 6 + 33
-  val heads = sections.indices.sumOf { if (it == 0) FIRST_HEAD else HEAD }
-  return (frame + heads + (sections.sum() + lines.coerceAtLeast(0)) * ROW).coerceAtMost(PALETTE_MAX_HEIGHT)
+fun paletteHeight(sections: List<Int>, lines: Int, sizes: KitSizes = kitSize(kitType())): Int {
+  val frame = 3 * sizes.controlH + 3 * KitSpace.s2 + KitSpace.s1
+  val rows = sections.size + sections.sum() + lines.coerceAtLeast(0)
+  return (frame + rows * sizes.row1).coerceAtMost(PALETTE_MAX_HEIGHT)
 }
-
-private const val ROW = 32
-private const val FIRST_HEAD = 25
-private const val HEAD = 27

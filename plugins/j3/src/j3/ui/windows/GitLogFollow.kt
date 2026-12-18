@@ -2,6 +2,7 @@ package j3.ui.windows
 
 import com.intellij.icons.AllIcons
 import com.intellij.openapi.actionSystem.ActionUpdateThread
+import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.DefaultActionGroup
 import com.intellij.openapi.actionSystem.Separator
@@ -12,7 +13,6 @@ import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.project.DumbAwareToggleAction
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.ui.popup.JBPopupFactory
 import com.intellij.openapi.wm.ToolWindow
 import com.intellij.openapi.wm.ex.ToolWindowEx
 import com.intellij.vcs.log.VcsLogFilterCollection
@@ -31,10 +31,9 @@ import j3.repos.scanNote
 import j3.sessions.ThreadSessions
 import j3.threads.Scratch
 import j3.threads.ThreadState
-import j3.ui.J3Palette
+import j3.ui.ProjectDotIcon
 import j3.ui.ThreadsController
 import j3.ui.panel.ThreadPanelController
-import j3.ui.projectColor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -268,7 +267,9 @@ val GIT_LOG_HEADER_IDS: List<String> = listOf(GIT_LOG_ALL_PROJECTS, GIT_LOG_REPO
 private fun follow(e: AnActionEvent): GitLogFollow? = e.project?.takeIf { j3.workspace.J3Workspace.isWorkspace(it) }?.service<GitLogFollow>()
 
 /** The switch All projects of the header of the Git log. */
-internal class GitLogAllProjectsAction : DumbAwareToggleAction("All Projects", "Show the commits of every project. The place stays as it is", AllIcons.Actions.GroupByModule) {
+internal class GitLogAllProjectsAction : DumbAwareToggleAction(
+  bottomWords("log.all"), bottomWords("log.all.description"), AllIcons.Actions.GroupByModule,
+) {
   override fun getActionUpdateThread() = ActionUpdateThread.EDT
   override fun isSelected(e: AnActionEvent) = follow(e)?.allProjects?.value == true
   override fun setSelected(e: AnActionEvent, state: Boolean) {
@@ -277,7 +278,9 @@ internal class GitLogAllProjectsAction : DumbAwareToggleAction("All Projects", "
 }
 
 /** The switch Show thread branches of the header of the Git log. */
-internal class GitLogThreadBranchesAction : DumbAwareToggleAction("Show Thread Branches", "Show the branches of the threads that are open, each in its worktree", AllIcons.Vcs.Branch) {
+internal class GitLogThreadBranchesAction : DumbAwareToggleAction(
+  bottomWords("log.branches"), bottomWords("log.branches.description"), AllIcons.Vcs.Branch,
+) {
   override fun getActionUpdateThread() = ActionUpdateThread.EDT
   override fun isSelected(e: AnActionEvent) = follow(e)?.threadBranches?.value == true
   override fun setSelected(e: AnActionEvent, state: Boolean) {
@@ -285,57 +288,55 @@ internal class GitLogThreadBranchesAction : DumbAwareToggleAction("Show Thread B
   }
 }
 
-/** A dot in the colour of a project, as the thread list draws it. */
-private fun projectDot(name: String): javax.swing.Icon = com.intellij.util.ui.ColorIcon(12, 8, J3Palette.projects[projectColor(name)].let { com.intellij.ui.JBColor(it.light, it.dark) }, true)
-
 /** The chooser of repositories of the header of the Git log: boxes, in groups by project. */
-internal class GitLogRepositoriesAction : DumbAwareAction("Repositories", "Choose the repositories whose commits are shown", AllIcons.Actions.ListFiles) {
+internal class GitLogRepositoriesAction : DumbAwareAction(
+  bottomWords("log.repositories"), bottomWords("log.repositories.description"), AllIcons.Actions.ListFiles,
+) {
   override fun getActionUpdateThread() = ActionUpdateThread.EDT
 
   override fun update(e: AnActionEvent) {
     val rows = follow(e)?.chooser().orEmpty()
     e.presentation.isEnabled = rows.isNotEmpty()
-    e.presentation.description = if (rows.isEmpty()) "Repositories: no project has a repository yet" else "Choose the repositories whose commits are shown"
+    e.presentation.description = if (rows.isEmpty()) "Repositories: no project has a repository yet" else bottomWords("log.repositories.description")
   }
 
   override fun actionPerformed(e: AnActionEvent) {
     val follow = follow(e) ?: return
-    val group = DefaultActionGroup()
-    for (row in follow.chooser()) when (row) {
-      is ChooserRow.Head -> {
-        group.add(Separator.create())
-        group.add(object : DumbAwareAction(row.name, null, projectDot(row.name)) {
-          override fun getActionUpdateThread() = ActionUpdateThread.EDT
-          override fun update(e: AnActionEvent) {
-            e.presentation.isEnabled = false
-          }
-          override fun actionPerformed(e: AnActionEvent) {}
-        })
-      }
-      is ChooserRow.Item -> {
-        val text = "    ".repeat(row.indent + 1) + row.label + (row.note?.let { "  ·  $it" }.orEmpty())
-        if (row.enabled) group.add(object : DumbAwareToggleAction(text) {
-          override fun getActionUpdateThread() = ActionUpdateThread.EDT
-          override fun isSelected(e: AnActionEvent) = row.ticked
-          override fun setSelected(e: AnActionEvent, state: Boolean) = follow.pick(row.root, state)
-        })
-        else group.add(object : DumbAwareAction(text) {
-          override fun getActionUpdateThread() = ActionUpdateThread.EDT
-          override fun update(e: AnActionEvent) {
-            e.presentation.isEnabled = false
-          }
-          override fun actionPerformed(e: AnActionEvent) {}
-        })
-      }
-    }
-    val popup = j3.ui.selectPopup("Repositories", group, e.dataContext, multi = true)
+    val group = DefaultActionGroup(repositoryActions(follow.chooser(), follow::pick))
+    val popup = j3.ui.selectPopup(bottomWords("log.repositories"), group, e.dataContext, showDisabled = true, multi = true)
     val under = e.inputEvent?.component
     if (under != null) popup.showUnderneathOf(under) else popup.showInBestPositionFor(e.dataContext)
   }
 }
 
+internal fun repositoryActions(rows: List<ChooserRow>, pick: (String, Boolean) -> Unit): List<AnAction> = buildList {
+  for (row in rows) when (row) {
+    is ChooserRow.Head -> {
+      add(Separator.create())
+      add(RepositoryLabel(row.name, ProjectDotIcon(row.name)))
+    }
+    is ChooserRow.Item -> {
+      val text = "    ".repeat(row.indent + 1) + row.label + (row.note?.let { "  ·  $it" }.orEmpty())
+      if (row.enabled) add(object : DumbAwareToggleAction(text) {
+        override fun getActionUpdateThread() = ActionUpdateThread.EDT
+        override fun isSelected(e: AnActionEvent) = row.ticked
+        override fun setSelected(e: AnActionEvent, state: Boolean) = pick(row.root, state)
+      })
+      else add(RepositoryLabel(text))
+    }
+  }
+}
+
+private class RepositoryLabel(text: String, icon: javax.swing.Icon? = null) : DumbAwareAction(text, null, icon) {
+  override fun getActionUpdateThread() = ActionUpdateThread.EDT
+  override fun update(e: AnActionEvent) {
+    e.presentation.isEnabled = false
+  }
+  override fun actionPerformed(e: AnActionEvent) {}
+}
+
 /** Rescan repositories, under ⋮ of the Git log. Its tooltip says when a scan stopped at its cap. */
-internal class GitLogRescanAction : DumbAwareAction("Rescan Repositories") {
+internal class GitLogRescanAction : DumbAwareAction(bottomWords("log.rescan")) {
   override fun getActionUpdateThread() = ActionUpdateThread.EDT
   override fun update(e: AnActionEvent) {
     e.presentation.description = follow(e)?.rescanTip()

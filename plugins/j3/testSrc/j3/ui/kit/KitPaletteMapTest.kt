@@ -1,16 +1,11 @@
 package j3.ui.kit
 
-import j3.ui.J3Palette
-import j3.ui.Shade
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class KitPaletteMapTest {
-  /** The members of J3Palette, by their getters: a new shade shows up here and fails the test until it is mapped. */
-  private val members: Set<String> = J3Palette::class.java.declaredMethods
-    .filter { it.name.startsWith("get") && it.parameterCount == 0 && (it.returnType == Shade::class.java || List::class.java.isAssignableFrom(it.returnType)) }
-    .map { it.name.removePrefix("get").replaceFirstChar(Char::lowercase) }.toSet()
+  private val members = PALETTE_MAP.keys
 
   /** Spec 3.8, row by row, with the rulings (pullMerged, the project ramp): the token each shade becomes, by its Kotlin name. */
   private val spec: Map<String, String> = mapOf(
@@ -94,9 +89,8 @@ class KitPaletteMapTest {
   private fun KitColor.kotlinName() = name.replaceFirstChar(Char::lowercase)
 
   @Test
-  fun `every member of J3Palette is in the map, and nothing else`() {
-    assertEquals(81, members.size, "J3Palette has 81 members today: $members")
-    assertEquals(members, PALETTE_MAP.keys)
+  fun `the migration covers every original shade`() {
+    assertEquals(81, members.size, "Original palette: $members")
   }
 
   @Test
@@ -124,9 +118,8 @@ class KitPaletteMapTest {
   }
 
   @Test
-  fun `the old shades keep their values until their panels move`() {
-    // Plan, Call 4: no panel is recoloured in this step.
-    assertEquals(0x2E436E, J3Palette.selection.dark)
-    assertEquals(0x3574F0, J3Palette.accent.dark)
+  fun `the selection and accent are the approved kit values`() {
+    assertEquals(0x32426B, KitColor.Selection.dark)
+    assertEquals(0x4573E8, KitColor.Accent.dark)
   }
 }

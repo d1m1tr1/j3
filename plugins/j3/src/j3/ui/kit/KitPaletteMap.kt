@@ -1,6 +1,6 @@
 package j3.ui.kit
 
-/** What becomes of an old shade of j3 ([j3.ui.J3Palette]) in the kit, and the [step] of spec section 7 that moves its first user. */
+/** What becomes of an old shade of j3 (the original palette) in the kit, and the [step] of spec section 7 that moves its first user. */
 sealed interface PaletteFate {
   val step: Int
 
@@ -18,7 +18,7 @@ sealed interface PaletteFate {
 }
 
 /**
- * Spec 3.8 with the lead's and the user's rulings: every member of [j3.ui.J3Palette] by name, in its order. The
+ * Spec 3.8 with the lead's and the user's rulings: every member of the original palette by name, in its order. The
  * project dots become `project-1` to `project-8`; the merged pull request's glyph `pr-merged`; a state word on a
  * selected row takes `ink` and its dot keeps its colour. A shade keeps its value until the step of its panel moves
  * that panel whole (plan, Call 4). Each step is the first step of spec section 7 whose panel uses the shade; a shade

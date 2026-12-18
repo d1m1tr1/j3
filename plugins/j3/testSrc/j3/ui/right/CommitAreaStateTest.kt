@@ -3,6 +3,7 @@ package j3.ui.right
 import j3.git.CommitResult
 import j3.git.CommitSelection
 import j3.git.CommitState
+import j3.ui.kit.KitColor
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
@@ -196,9 +197,9 @@ class CommitAreaStateTest {
     for (dark in listOf(false, true)) for (ink in commitBoxInks(dark)) assertTrue(ink.readable, ink.line())
     // The filled button is the text colour with the window ground for its label, as the round send button is.
     val filled = commitBoxInks(false).first { it.name == "Commit and Push… button" }
-    assertEquals(listOf(j3.ui.J3Palette.window.light, j3.ui.J3Palette.text.light), listOf(filled.text, filled.ground))
+    assertEquals(listOf(KitColor.SurfaceFrame.light, KitColor.Ink.light), listOf(filled.text, filled.ground))
     val night = commitBoxInks(true).first { it.name == "Commit and Push… button" }
-    assertEquals(listOf(j3.ui.J3Palette.window.dark, j3.ui.J3Palette.text.dark), listOf(night.text, night.ground))
+    assertEquals(listOf(KitColor.SurfaceFrame.dark, KitColor.Ink.dark), listOf(night.text, night.ground))
   }
 
   @Test
@@ -347,8 +348,8 @@ class CommitAreaStateTest {
 
   @Test
   fun `the focus colour is a shade of the palette and is seen on the box and the panel`() {
-    for (dark in listOf(false, true)) for (ground in listOf(j3.ui.J3Palette.window, j3.ui.J3Palette.panel)) {
-      val ink = j3.ui.ink("focus ring", j3.ui.J3Palette.focus, ground, dark, j3.ui.QUIET_CONTRAST)
+    for (dark in listOf(false, true)) for (ground in listOf(KitColor.SurfaceFrame, KitColor.SurfaceIsland)) {
+      val ink = j3.ui.Ink("focus ring", KitColor.FocusRing.of(dark), ground.of(dark), j3.ui.QUIET_CONTRAST)
       assertTrue(ink.readable, ink.line())
     }
   }

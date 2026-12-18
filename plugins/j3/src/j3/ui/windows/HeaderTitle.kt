@@ -1,8 +1,11 @@
 package j3.ui.windows
 
+import j3.ui.kit.KitColor
+import j3.ui.kit.KitSwing
+import j3.ui.kit.KitSwingType
+import j3.ui.kit.KitSpace
 import com.intellij.ui.components.JBLabel
 import com.intellij.util.ui.JBUI
-import j3.ui.J3Colors
 import java.awt.Dimension
 
 /**
@@ -30,8 +33,9 @@ internal class DimTitle : JBLabel() {
   private var whole = ""
 
   init {
-    foreground = J3Colors.dim
-    border = JBUI.Borders.emptyLeft(4)
+    font = KitSwingType().secondary
+    foreground = KitSwing.color(KitColor.InkMuted)
+    border = JBUI.Borders.emptyLeft(KitSpace.s1)
   }
 
   /** Says [title], cut to the length of a header ([headerWords]). */

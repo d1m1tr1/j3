@@ -121,11 +121,11 @@ fun pullStateWord(tone: PullTone): String = when (tone) {
 }
 
 /** The shade of the state word of a row: green, dim, purple or red. It reads at 4.5 to 1 on the window ground and on the hover ground. */
-fun pullStateShade(tone: PullTone): j3.ui.Shade = when (tone) {
-  PullTone.OPEN -> j3.ui.J3Palette.stateGreen
-  PullTone.DRAFT -> j3.ui.J3Palette.soft
-  PullTone.MERGED -> j3.ui.J3Palette.pullMerged
-  PullTone.CLOSED -> j3.ui.J3Palette.stateRed
+fun pullStateShade(tone: PullTone): j3.ui.kit.KitColor = when (tone) {
+  PullTone.OPEN -> j3.ui.kit.KitColor.Success
+  PullTone.DRAFT -> j3.ui.kit.KitColor.InkMuted
+  PullTone.MERGED -> j3.ui.kit.KitColor.PrMerged
+  PullTone.CLOSED -> j3.ui.kit.KitColor.Danger
 }
 
 /** What a screen reader says of a row: the number, the title and the state. */

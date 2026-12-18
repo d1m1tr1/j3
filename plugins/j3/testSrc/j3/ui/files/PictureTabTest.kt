@@ -1,7 +1,7 @@
 package j3.ui.files
 
 import com.intellij.ui.JBColor
-import j3.ui.J3Palette
+import j3.ui.kit.KitColor
 import j3.ui.chat.PictureType
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -64,11 +64,11 @@ class PictureTabTest {
       for (dark in listOf(false, true, false)) {
         JBColor.setDark(dark)
         SwingUtilities.updateComponentTreeUI(tab)
-        assertEquals(J3Palette.panel.argb(dark).toInt(), tab.background.rgb)
+        assertEquals(java.awt.Color(KitColor.SurfaceIsland.of(dark)).rgb, tab.background.rgb)
         assertEquals(listOf("−", "125 %", "+"), labels.map { it.text })
-        for (label in labels + tab.statusLine) assertEquals(J3Palette.dim.argb(dark).toInt(), label.foreground.rgb)
-        assertEquals(J3Palette.hover.argb(dark).toInt(), divider(bar, 23))
-        assertEquals(J3Palette.hover.argb(dark).toInt(), divider(tab.statusLine, 0))
+        for (label in labels + tab.statusLine) assertEquals(java.awt.Color(KitColor.InkMuted.of(dark)).rgb, label.foreground.rgb)
+        assertEquals(java.awt.Color(KitColor.Border.of(dark)).rgb, divider(bar, 23))
+        assertEquals(java.awt.Color(KitColor.Border.of(dark)).rgb, divider(tab.statusLine, 0))
         assertEquals(125, tab.pane.shownPercent())
       }
     }

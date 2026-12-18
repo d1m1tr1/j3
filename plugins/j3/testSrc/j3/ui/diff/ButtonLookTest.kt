@@ -1,6 +1,9 @@
 package j3.ui.diff
 
-import j3.ui.J3Palette
+import j3.ui.kit.KitColor
+import j3.ui.kit.KitSwing
+import j3.ui.kit.PRIMARY_BUTTON
+import j3.ui.kit.accentHover
 import j3.ui.chat.contrast
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
@@ -8,7 +11,7 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class ButtonLookTest {
-  private fun panel(dark: Boolean) = if (dark) J3Palette.panel.dark else J3Palette.panel.light
+  private fun panel(dark: Boolean) = KitColor.SurfaceIsland.of(dark)
 
   @Test
   fun `the words of a disabled button are readable on the panel, and dimmer than those of an enabled one`() {
@@ -25,30 +28,38 @@ class ButtonLookTest {
     for (dark in listOf(true, false)) for (main in listOf(true, false)) for (on in listOf(true, false)) for (hover in listOf(true, false)) {
       assertNull(buttonLook(main, on, enabled = false, hover = hover, dark = dark).ground)
     }
-    assertEquals(ButtonLook(null, 0x393B40, 0x868A91), buttonLook(main = true, on = false, enabled = false, hover = false, dark = true))
-    assertEquals(ButtonLook(null, 0xC9CCD6, 0x666A78), buttonLook(main = true, on = false, enabled = false, hover = false, dark = false))
+    for (dark in listOf(true, false)) {
+      val muted = KitColor.InkSubtle.of(dark)
+      assertEquals(ButtonLook(null, KitColor.Border.of(dark), muted), buttonLook(true, false, false, false, dark))
+      assertEquals(ButtonLook(null, null, muted), buttonLook(false, true, false, true, dark, bare = true))
+    }
   }
 
   @Test
-  fun `an enabled button looks as it did`() {
-    // Dark.
-    assertEquals(ButtonLook(0x3574F0, 0x3574F0, 0xFFFFFF), buttonLook(main = true, on = false, enabled = true, hover = false, dark = true))
-    // The main button under the pointer is darker: its words are not harder to read there.
-    assertEquals(ButtonLook(0x2E66D4, 0x2E66D4, 0xFFFFFF), buttonLook(main = true, on = true, enabled = true, hover = true, dark = true))
-    assertEquals(ButtonLook(null, 0x4E5157, 0xDFE1E5), buttonLook(main = false, on = false, enabled = true, hover = false, dark = true))
-    assertEquals(ButtonLook(0x2B2D30, 0x4E5157, 0xDFE1E5), buttonLook(main = false, on = false, enabled = true, hover = true, dark = true))
-    assertEquals(ButtonLook(0x2E436E, 0x4E5157, 0xDFE1E5), buttonLook(main = false, on = true, enabled = true, hover = true, dark = true))
-    // Light.
-    assertEquals(ButtonLook(0x3574F0, 0x3574F0, 0xFFFFFF), buttonLook(main = true, on = false, enabled = true, hover = false, dark = false))
-    assertEquals(ButtonLook(null, 0xB4B8BF, 0x000000), buttonLook(main = false, on = false, enabled = true, hover = false, dark = false))
-    assertEquals(ButtonLook(0xEBECF0, 0xB4B8BF, 0x000000), buttonLook(main = false, on = false, enabled = true, hover = true, dark = false))
-    assertEquals(ButtonLook(0xD4E2FF, 0xB4B8BF, 0x000000), buttonLook(main = false, on = true, enabled = true, hover = false, dark = false))
+  fun `the same kit colors apply to review actions and ordinary buttons in both themes`() {
+    for (dark in listOf(true, false)) {
+      val accent = KitColor.Accent.of(dark)
+      val hovered = accentHover(accent)
+      val ink = KitColor.Ink.of(dark)
+      val edge = KitColor.BorderStrong.of(dark)
+      val control = KitColor.SurfaceControl.of(dark)
+      val white = KitColor.InkOnAccent.of(dark)
+      assertEquals(ButtonLook(accent, accent, white), buttonLook(true, false, true, false, dark))
+      assertEquals(ButtonLook(hovered, hovered, white), buttonLook(true, true, true, true, dark))
+      assertEquals(ButtonLook(null, edge, ink), buttonLook(false, false, true, false, dark))
+      assertEquals(ButtonLook(control, edge, ink), buttonLook(false, false, true, true, dark))
+      assertEquals(ButtonLook(control, edge, ink), buttonLook(false, false, true, false, dark, pressed = true))
+      assertEquals(ButtonLook(KitColor.Selection.of(dark), edge, ink), buttonLook(false, true, true, true, dark))
+      assertEquals(ButtonLook(null, null, KitColor.InkMuted.of(dark)), buttonLook(false, false, true, false, dark, bare = true))
+      assertEquals(ButtonLook(control, null, ink), buttonLook(false, false, true, true, dark, bare = true))
+      assertEquals(ButtonLook(ink, ink, KitColor.SurfaceFrame.of(dark)), buttonLook(false, false, true, false, dark, inverse = true))
+    }
   }
 
   @Test
   fun `the words of a disabled button are readable in the box of a comment too`() {
     for (dark in listOf(true, false)) {
-      val ground = if (dark) J3Palette.commentGround.dark else J3Palette.commentGround.light
+      val ground = KitColor.SurfaceSunken.of(dark)
       val off = buttonLook(main = true, on = false, enabled = false, hover = false, dark = dark)
       assertTrue(contrast(off.text, ground) >= 4.5, "dark=$dark: ${contrast(off.text, ground)}")
     }
@@ -80,7 +91,7 @@ class ButtonLookTest {
     for (dark in listOf(true, false)) {
       val inks = buttonInks(dark)
       // White on the accent is as the boards draw the main button: known, and said in the states sheet.
-      assertEquals(listOf("main button"), inks.filter { !it.readable }.map { it.name }, "dark=$dark " + inks.filter { !it.readable }.joinToString { it.line() })
+      assertEquals(listOf(PRIMARY_BUTTON), inks.filter { !it.readable }.map { it.name }, "dark=$dark " + inks.filter { !it.readable }.joinToString { it.line() })
       assertTrue(inks.filter { !it.readable }.all { j3.ui.acceptedLow(it, dark) })
       assertTrue(inks.any { it.name == "button that is off" } && inks.any { it.name == "icon button that is off" })
     }
@@ -89,7 +100,7 @@ class ButtonLookTest {
   @Test
   fun `the picture of an icon button that is off is drawn in a colour of its own, not in a faded one`() {
     for (dark in listOf(true, false)) {
-      val panel = if (dark) j3.ui.J3Palette.panel.dark else j3.ui.J3Palette.panel.light
+      val panel = panel(dark)
       assertTrue(j3.ui.contrast(iconInk(enabled = false, dark = dark), panel) >= j3.ui.QUIET_CONTRAST)
       assertTrue(j3.ui.contrast(iconInk(enabled = true, dark = dark), panel) > j3.ui.contrast(iconInk(enabled = false, dark = dark), panel))
     }
@@ -106,16 +117,15 @@ class ButtonLookTest {
   fun `the words of an enabled outline button are the text shade of the palette`() {
     val plain = buttonLook(main = false, on = false, enabled = true, hover = false, dark = false)
     val night = buttonLook(main = false, on = false, enabled = true, hover = false, dark = true)
-    assertEquals(listOf(J3Palette.text.light, J3Palette.text.dark), listOf(plain.text, night.text))
+    assertEquals(listOf(KitColor.Ink.light, KitColor.Ink.dark), listOf(plain.text, night.text))
   }
 
   @Test
   fun `the focus ring has 3 to 1 on the ground and on the fill of every kind of button`() {
-    val p = J3Palette
     for (dark in listOf(false, true)) {
-      fun of(shade: j3.ui.Shade) = if (dark) shade.dark else shade.light
-      val grounds = listOf("window" to p.window, "panel" to p.panel, "hover" to p.hover, "selection" to p.selection, "comment" to p.commentGround)
-      val fills = listOf("bare" to null, "outline" to null, "main" to of(p.accent), "inverse" to of(p.text))
+      fun of(token: KitColor) = token.of(dark)
+      val grounds = listOf("window" to KitColor.SurfaceFrame, "panel" to KitColor.SurfaceIsland, "hover" to KitColor.SurfaceControl, "selection" to KitColor.Selection, "comment" to KitColor.SurfaceSunken)
+      val fills = listOf("bare" to null, "outline" to null, "main" to of(KitColor.Accent), "inverse" to of(KitColor.Ink))
       for ((kind, fill) in fills) for ((name, ground) in grounds) {
         // A light fill on the dark selection has no colour that is 3 to 1 on both: the commit box is never there.
         if (kind == "inverse" && dark && name == "selection") continue
@@ -138,21 +148,20 @@ class ButtonLookTest {
   fun `a button stands on the ground its owner names, else on the first opaque ancestor`() {
     val button = OutlineButton("Commit")
     val box = javax.swing.JPanel().apply { isOpaque = false; add(button) }
-    javax.swing.JPanel().apply { isOpaque = true; background = java.awt.Color(0x123456); add(box) }
-    assertEquals(0x123456, button.ringGround().rgb and 0xFFFFFF, "no ground named: the first opaque ancestor")
-    button.standsOn = j3.ui.J3Colors.commentGround
-    assertEquals(j3.ui.J3Colors.commentGround.rgb, button.ringGround().rgb)
+    javax.swing.JPanel().apply { isOpaque = true; background = KitSwing.color(KitColor.SuccessSurface); add(box) }
+    assertEquals(KitSwing.color(KitColor.SuccessSurface).rgb, button.ringGround().rgb, "no ground named: the first opaque ancestor")
+    button.standsOn = KitSwing.color(KitColor.SurfaceSunken)
+    assertEquals(KitSwing.color(KitColor.SurfaceSunken).rgb, button.ringGround().rgb)
   }
 
   @Test
   fun `the focus ring has 3 to 1 in the box of a commit and in the box of a comment, for each button in them`() {
-    val p = J3Palette
     for (dark in listOf(false, true)) {
-      fun of(shade: j3.ui.Shade) = if (dark) shade.dark else shade.light
+      fun of(token: KitColor) = token.of(dark)
       // The buttons of the commit box: Generate and Commit have no fill, Commit and Push has the text colour. The buttons of the comment box: Add to message has the accent.
       val cases = listOf(
-        Triple("Generate", null, p.window), Triple("Commit", null, p.window), Triple("Commit and Push", of(p.text), p.window),
-        Triple("Add to message", of(p.accent), p.commentGround), Triple("Send now", null, p.commentGround), Triple("Cancel", null, p.commentGround),
+        Triple("Generate", null, KitColor.SurfaceFrame), Triple("Commit", null, KitColor.SurfaceFrame), Triple("Commit and Push", of(KitColor.Ink), KitColor.SurfaceFrame),
+        Triple("Add to message", of(KitColor.Accent), KitColor.SurfaceSunken), Triple("Send now", null, KitColor.SurfaceSunken), Triple("Cancel", null, KitColor.SurfaceSunken),
       )
       for ((name, fill, box) in cases) {
         val ring = focusRing(fill, of(box), dark)

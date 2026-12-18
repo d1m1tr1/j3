@@ -26,14 +26,13 @@ import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.DefaultActionGroup
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.components.service
+import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.editor.event.CaretEvent
 import com.intellij.openapi.editor.event.CaretListener
 import com.intellij.openapi.editor.event.SelectionEvent
 import com.intellij.openapi.editor.event.SelectionListener
-import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.project.DumbAwareToggleAction
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.ui.popup.JBPopupFactory
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.UserDataHolderBase
 import com.intellij.ui.components.JBCheckBox
@@ -46,9 +45,13 @@ import j3.changes.FileChange
 import j3.review.commentTarget
 import j3.sessions.ThreadSessions
 import j3.threads.ThreadState
-import j3.ui.J3Colors
 import j3.ui.chat.J3_DIFF_PATH
 import j3.ui.chat.J3_DIFF_THREAD
+import j3.ui.kit.KitColor
+import j3.ui.kit.KitRadius
+import j3.ui.kit.KitSpace
+import j3.ui.kit.KitSwing
+import j3.ui.kit.KitSwingType
 import j3.ui.panel.ThreadPanelController
 import j3.ui.panel.ThreadPanelState
 import j3.ui.right.ActionView
@@ -75,7 +78,6 @@ import j3.ui.right.openInEditor
 import j3.ui.right.plainText
 import j3.ui.right.scopeLabel
 import j3.ui.right.scopeShown
-import j3.ui.right.scopesFor
 import j3.ui.windows.HeaderChoice
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -116,24 +118,28 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
   /** The six actions of the diff, each with the action of its id. [refreshToolbar] makes them say what [changesActions] says. */
   private val buttons: List<ChangesIconButton> = CHANGES_ACTION_IDS.mapNotNull { id -> ActionManager.getInstance().getAction(id)?.let { ChangesIconButton(id, it) } }
   private var shortcuts: Map<String, String> = emptyMap()
-  private val position = JBLabel().apply { foreground = J3Colors.dim; font = JBUI.Fonts.smallFont(); border = JBUI.Borders.emptyRight(8) }
-  private val scopeChoice = HeaderChoice { showScopes(it) }.apply { toolTipText = "Which changes are compared" }
+  private val position = JBLabel().apply { foreground = KitSwing.color(KitColor.InkMuted); font = KitSwingType().secondary; border = JBUI.Borders.emptyRight(KitSpace.s2) }
+  private val scopeChoice = HeaderChoice { showScopes(it) }.apply {
+    font = KitSwingType().body
+    foreground = KitSwing.color(KitColor.Ink)
+    toolTipText = "Which changes are compared"
+  }
   private val layoutPick = j3.ui.J3Tabs { pickLayout(DiffLayout.entries[it]) }.apply { show(DiffLayout.entries.map { j3.ui.TabWord(it.label, tip = "How the two sides are laid out") }, 0) }
-  private val whitespace = OutlineButton("Ignore whitespace", small = true).apply {
+  private val whitespace = reviewButton("Ignore whitespace", small = true).apply {
     toolTipText = "Hide whitespace-only changes"
     addActionListener { ignoreWhitespace(!on) }
   }
   private val viewedBox = JBCheckBox("Viewed").apply {
     isOpaque = false
-    font = JBUI.Fonts.smallFont()
-    foreground = J3Colors.soft
+    font = KitSwingType().secondary
+    foreground = KitSwing.color(KitColor.InkMuted)
     addActionListener { if (!filling) path?.let { controller.setViewed(threadId, it, isSelected) } }
   }
   private fun icons(ids: List<String>, into: JPanel) = buttons.filter { it.id in ids }.forEach { into.add(it) }
 
   // One line: what does not fit gives way ([toolbarFit]). When even that is not enough, as with a very long name of
   // a branch in the scope, the rest goes on in a second line and nothing is cut off.
-  private val barLeft = JPanel(com.intellij.util.ui.WrapLayout(FlowLayout.LEFT, JBUI.scale(4), JBUI.scale(4))).apply {
+  private val barLeft = JPanel(com.intellij.util.ui.WrapLayout(FlowLayout.LEFT, KitSwing.space(KitSpace.s1), KitSwing.space(KitSpace.s1))).apply {
     isOpaque = false
     icons(listOf(CHANGES_PREVIOUS, CHANGES_NEXT), this)
     add(position)
@@ -141,13 +147,13 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
     add(layoutPick)
     add(whitespace)
   }
-  private val barRight = JPanel(FlowLayout(FlowLayout.RIGHT, JBUI.scale(4), JBUI.scale(4))).apply {
+  private val barRight = JPanel(FlowLayout(FlowLayout.RIGHT, KitSwing.space(KitSpace.s1), KitSwing.space(KitSpace.s1))).apply {
     isOpaque = false
     icons(listOf(CHANGES_COMMENT, CHANGES_OPEN, CHANGES_COLLAPSE, CHANGES_OPTIONS), this)
     add(viewedBox)
   }
   private val toolbar = JPanel(BorderLayout()).apply {
-    border = JBUI.Borders.compound(JBUI.Borders.customLineBottom(J3Colors.hover), JBUI.Borders.empty(1, 6))
+    border = JBUI.Borders.compound(JBUI.Borders.customLineBottom(KitSwing.color(KitColor.Border)), JBUI.Borders.empty(KitSpace.stroke.value.toInt(), KitSpace.s1_5))
     add(barLeft, BorderLayout.CENTER)
     add(barRight, BorderLayout.EAST)
     addComponentListener(object : java.awt.event.ComponentAdapter() {
@@ -165,8 +171,8 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
   /** Draws in the toolbar what it has room for, so that it stays one line. */
   private fun fitToolbar() {
     val metrics = position.getFontMetrics(position.font)
-    val gap = JBUI.scale(4)
-    val pad = JBUI.scale(8)
+    val gap = KitSwing.space(KitSpace.s1)
+    val pad = KitSwing.space(KitSpace.s2)
     val words = if (positionWords.isEmpty()) 0 else metrics.stringWidth(positionWords) + pad
     val numbers = if (positionNumbers.isEmpty()) 0 else metrics.stringWidth(positionNumbers) + pad
     // Everything at its full size: the parts of the left, each with the gap after it, and the right as it is.
@@ -185,40 +191,41 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
     barLeft.revalidate()
   }
 
-  private fun sideLabel() = JBLabel().apply { foreground = J3Colors.dim; font = JBUI.Fonts.smallFont() }
+  private fun sideLabel() = JBLabel().apply { foreground = KitSwing.color(KitColor.InkMuted); font = KitSwingType().secondary }
   private val leftLabel = sideLabel()
   private val rightLabel = sideLabel()
   private val oneLabel = sideLabel()
   private val labelCards = CardLayout()
   private val labels = JPanel(labelCards).apply {
-    border = JBUI.Borders.compound(JBUI.Borders.customLineBottom(J3Colors.hover), JBUI.Borders.empty(4, 10))
-    add(JPanel(GridLayout(1, 2, JBUI.scale(10), 0)).apply { isOpaque = false; add(leftLabel); add(rightLabel) }, DiffLayout.SIDE_BY_SIDE.name)
+    border = JBUI.Borders.compound(JBUI.Borders.customLineBottom(KitSwing.color(KitColor.Border)), JBUI.Borders.empty(KitSpace.s1, KitSpace.s3))
+    add(JPanel(GridLayout(1, 2, KitSwing.space(KitSpace.s3), 0)).apply { isOpaque = false; add(leftLabel); add(rightLabel) }, DiffLayout.SIDE_BY_SIDE.name)
     add(oneLabel, DiffLayout.UNIFIED.name)
   }
 
   private val cards = CardLayout()
   private val center = JPanel(cards)
-  private val message = plainText().apply { border = JBUI.Borders.empty(14); foreground = UIUtil.getContextHelpForeground() }
+  private val message = plainText().apply { border = JBUI.Borders.empty(KitSpace.s4); foreground = KitSwing.color(KitColor.InkMuted) }
   private val diffHolder = JPanel(BorderLayout())
 
   /** A changed picture: Before and After side by side (board `Viewers`). */
   private val picturesHolder = JPanel(BorderLayout())
 
-  private val commentTitle = JBLabel().apply { foreground = J3Colors.markText; font = JBUI.Fonts.smallFont() }
+  private val commentTitle = JBLabel().apply { foreground = KitSwing.color(KitColor.Ink); font = KitSwingType().secondary }
   private val commentText = JBTextArea(2, 20).apply {
     lineWrap = true
     wrapStyleWord = true
-    font = UIUtil.getLabelFont()
-    background = J3Colors.window
-    border = JBUI.Borders.empty(6, 8)
+    font = KitSwingType().body
+    foreground = KitSwing.color(KitColor.Ink)
+    background = KitSwing.color(KitColor.SurfaceFrame)
+    border = JBUI.Borders.empty(KitSpace.s1_5, KitSpace.s2)
   }
-  private val addButton = OutlineButton("Add to message", main = true).apply { standsOn = J3Colors.commentGround; toolTipText = "Attach to the next message"; addActionListener { addComment(sendNow = false) } }
-  private val sendNowButton = OutlineButton("Send now").apply { standsOn = J3Colors.commentGround; toolTipText = "Send this comment to the agent now"; addActionListener { addComment(sendNow = true) } }
-  private val cancelButton = OutlineButton("Cancel", bare = true).apply { standsOn = J3Colors.commentGround; bareInk = J3Colors.boxDim; toolTipText = "Cancel"; addActionListener { closeComment() } }
+  private val addButton = reviewButton("Add to message", main = true).apply { standsOn = KitSwing.color(KitColor.SurfaceSunken); toolTipText = "Attach to the next message"; addActionListener { addComment(sendNow = false) } }
+  private val sendNowButton = reviewButton("Send now").apply { standsOn = KitSwing.color(KitColor.SurfaceSunken); toolTipText = "Send this comment to the agent now"; addActionListener { addComment(sendNow = true) } }
+  private val cancelButton = reviewButton("Cancel", bare = true).apply { standsOn = KitSwing.color(KitColor.SurfaceSunken); toolTipText = "Cancel"; addActionListener { closeComment() } }
 
   /** `Cancel` as an ✕ in the corner of the box, for a box with no room for the word ([commentRow]). */
-  private val cancelCorner = OutlineButton("✕", bare = true).apply {
-    standsOn = J3Colors.commentGround
+  private val cancelCorner = reviewButton("✕", bare = true).apply {
+    standsOn = KitSwing.color(KitColor.SurfaceSunken)
     compact = true
     toolTipText = "Cancel"
     isVisible = false
@@ -235,11 +242,11 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
     cancelCorner.isVisible = row.cancelInCorner
   }
 
-  /** The box of a comment as board 2 draws it: an accent outline on a dark blue ground, the lines it is about, two rows of text and its buttons. */
-  private val commentCard = object : JPanel(BorderLayout(0, JBUI.scale(6))) {
+  /** The box of a comment as board 2 draws it: an accent outline on a recessed surface, the lines it is about, two rows of text and its buttons. */
+  private val commentCard = object : JPanel(BorderLayout(0, KitSwing.space(KitSpace.s1_5))) {
     init {
       isOpaque = false
-      border = JBUI.Borders.empty(8, 10)
+      border = JBUI.Borders.empty(KitSpace.s2, KitSpace.s3)
       add(JPanel(BorderLayout()).apply {
         isOpaque = false
         add(commentTitle, BorderLayout.CENTER)
@@ -248,18 +255,25 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
       add(object : JPanel(BorderLayout()) {
         init {
           isOpaque = false
-          border = JBUI.Borders.empty(1)
+          border = JBUI.Borders.empty(j3.ui.kit.FOCUS_RING)
           add(commentText, BorderLayout.CENTER)
+          commentText.addFocusListener(object : java.awt.event.FocusAdapter() {
+            override fun focusGained(e: java.awt.event.FocusEvent) = repaint()
+            override fun focusLost(e: java.awt.event.FocusEvent) = repaint()
+          })
         }
 
-        override fun paintComponent(g: java.awt.Graphics) = rounded(g, this, J3Colors.window, J3Colors.line, 6)
+        override fun paintComponent(g: java.awt.Graphics) {
+          val edge = if (commentText.isFocusOwner) KitColor.FocusRing else KitColor.Border
+          rounded(g, this, KitSwing.color(KitColor.SurfaceFrame), KitSwing.color(edge), KitRadius.control, commentText.isFocusOwner)
+        }
       }, BorderLayout.CENTER)
       // One line down to a box of [COMMENT_ROW_CANCEL]: in a narrow side the buttons are smaller, and then `Cancel`
       // goes to the corner. In a box too narrow even for the two that are left they go on in a second line: none is cut off.
-      add(JPanel(com.intellij.util.ui.WrapLayout(FlowLayout.LEFT, JBUI.scale(6), JBUI.scale(4))).apply {
+      add(JPanel(com.intellij.util.ui.WrapLayout(FlowLayout.LEFT, KitSwing.space(KitSpace.s1_5), KitSwing.space(KitSpace.s1))).apply {
         isOpaque = false
         // The layout puts its gap before the first button too: the first button stands at the edge of the box.
-        border = javax.swing.BorderFactory.createEmptyBorder(0, -JBUI.scale(6), 0, 0)
+        border = javax.swing.BorderFactory.createEmptyBorder(0, -KitSwing.space(KitSpace.s1_5), 0, 0)
         add(addButton)
         add(sendNowButton)
         add(cancelButton)
@@ -269,13 +283,13 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
       })
     }
 
-    override fun paintComponent(g: java.awt.Graphics) = rounded(g, this, J3Colors.commentGround, J3Colors.accent, 8)
+    override fun paintComponent(g: java.awt.Graphics) = rounded(g, this, KitSwing.color(KitColor.SurfaceSunken), KitSwing.color(KitColor.Accent), KitRadius.card)
   }
 
   /** The card with the room around it that the board gives it: it begins where the text of the lines begins. */
   private val commentBox = JPanel(BorderLayout()).apply {
     isOpaque = false
-    border = JBUI.Borders.empty(4, 40, 6, 10)
+    border = JBUI.Borders.empty(KitSpace.s1, KitSpace.s8 + KitSpace.s2, KitSpace.s1_5, KitSpace.s3)
     add(commentCard, BorderLayout.CENTER)
     isVisible = false
   }
@@ -289,21 +303,21 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
 
   private val chip = object : JBLabel() {
     init {
-      foreground = J3Colors.markText
-      font = JBUI.Fonts.smallFont()
-      border = JBUI.Borders.empty(2, 8)
+      foreground = KitSwing.color(KitColor.Ink)
+      font = KitSwingType().secondary
+      border = JBUI.Borders.empty(KitSpace.s0_5, KitSpace.s2)
       isVisible = false
     }
 
     override fun paintComponent(g: java.awt.Graphics) {
-      rounded(g, this, J3Colors.markGround, null, 6)
+      rounded(g, this, KitSwing.color(KitColor.SurfaceControl), null, KitRadius.control)
       super.paintComponent(g)
     }
   }
-  private val commentButton = OutlineButton("Comment on lines").apply { isVisible = false; addActionListener { openComment(selectedLines()) } }
-  private val askButton = OutlineButton(ASK_FULL).apply { toolTipText = "Start a message about this file"; addActionListener { askAboutFile() } }
-  private val status = JBLabel().apply { foreground = J3Colors.dim; font = JBUI.Fonts.smallFont() }
-  private val nextFileButton = OutlineButton("Next file").apply { addActionListener { goToFile(forward = true) } }
+  private val commentButton = reviewButton("Comment on lines").apply { isVisible = false; addActionListener { openComment(selectedLines()) } }
+  private val askButton = reviewButton(ASK_FULL).apply { toolTipText = "Start a message about this file"; addActionListener { askAboutFile() } }
+  private val status = JBLabel().apply { foreground = KitSwing.color(KitColor.InkMuted); font = KitSwingType().secondary }
+  private val nextFileButton = reviewButton("Next file").apply { addActionListener { goToFile(forward = true) } }
 
   /** What the chip says in whole, and the number alone; what `Next file` says in whole, its key, and what it says under the pointer. */
   private var chipFull = ""
@@ -321,7 +335,7 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
    * over another: it is asked again with every layout, which follows every change of width and of a part.
    */
   private inner class FooterLayout : java.awt.LayoutManager {
-    private val gap get() = JBUI.scale(8)
+    private val gap get() = KitSwing.space(KitSpace.s2)
     private fun wide(part: javax.swing.JComponent, text: String): Int =
       if (!part.isVisible || text.isEmpty()) 0 else part.getFontMetrics(part.font).stringWidth(text) + part.insets.left + part.insets.right
 
@@ -420,7 +434,7 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
   private val footer = JPanel().apply {
     layout = FooterLayout()
     isOpaque = false
-    border = JBUI.Borders.compound(JBUI.Borders.customLineTop(J3Colors.hover), JBUI.Borders.empty(8, 12))
+    border = JBUI.Borders.compound(JBUI.Borders.customLineTop(KitSwing.color(KitColor.Border)), JBUI.Borders.empty(KitSpace.s2, KitSpace.s3))
     add(chip); add(commentButton); add(status); add(askButton); add(nextFileButton)
   }
 
@@ -1127,7 +1141,7 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
       )
       outline.customRenderer = com.intellij.openapi.editor.markup.CustomHighlighterRenderer { drawn, highlighter, g ->
         // One thin accent line around each of the lines, as the board draws it.
-        g.color = J3Colors.accent
+        g.color = KitSwing.color(KitColor.Accent)
         val width = drawn.contentComponent.width
         val first = drawn.document.getLineNumber(highlighter.startOffset)
         val last = drawn.document.getLineNumber(highlighter.endOffset)
@@ -1231,7 +1245,7 @@ internal const val NEXT_FILE = "j3.Diff.NextFile"
 internal const val PREVIOUS_FILE = "j3.Diff.PreviousFile"
 
 /** Fills [component] with a rounded [ground] and draws a rounded [line] around it, as the cards of the boards are drawn. */
-private fun rounded(g: java.awt.Graphics, component: JComponent, ground: java.awt.Color?, line: java.awt.Color?, radius: Int) {
+private fun rounded(g: java.awt.Graphics, component: JComponent, ground: java.awt.Color?, line: java.awt.Color?, radius: Int, focused: Boolean = false) {
   val g2 = g.create() as java.awt.Graphics2D
   try {
     g2.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING, java.awt.RenderingHints.VALUE_ANTIALIAS_ON)
@@ -1242,7 +1256,9 @@ private fun rounded(g: java.awt.Graphics, component: JComponent, ground: java.aw
     }
     if (line != null) {
       g2.color = line
-      g2.drawRoundRect(0, 0, component.width - 1, component.height - 1, arc, arc)
+      val stroke = if (focused) KitSwing.space(j3.ui.kit.FOCUS_RING).toFloat() else 1f
+      g2.stroke = java.awt.BasicStroke(stroke)
+      g2.draw(java.awt.geom.RoundRectangle2D.Float(stroke / 2, stroke / 2, component.width - stroke, component.height - stroke, arc.toFloat(), arc.toFloat()))
     }
   }
   finally {
@@ -1272,14 +1288,14 @@ internal fun coloursOf(highlighter: com.intellij.openapi.editor.highlighter.Edit
 }
 
 /** Before and After of a changed picture, side by side, each with its words over it and its size line under it. */
-internal fun beforeAfter(pair: PicturePair, name: String): JComponent = JPanel(GridLayout(1, 2, JBUI.scale(10), 0)).apply {
+internal fun beforeAfter(pair: PicturePair, name: String): JComponent = JPanel(GridLayout(1, 2, KitSwing.space(KitSpace.s3), 0)).apply {
   isOpaque = false
-  border = JBUI.Borders.empty(8)
+  border = JBUI.Borders.empty(KitSpace.s2)
   for ((words, side) in listOf("Before" to Triple(pair.beforeThere, pair.before, pair.beforeShown), "After" to Triple(pair.afterThere, pair.after, pair.afterShown))) {
     val (there, bytes, shown) = side
     add(JPanel(BorderLayout()).apply {
       isOpaque = false
-      add(JBLabel(words).apply { foreground = UIUtil.getContextHelpForeground(); border = JBUI.Borders.empty(0, 2, 4, 0) }, BorderLayout.NORTH)
+      add(JBLabel(words).apply { foreground = KitSwing.color(KitColor.InkMuted); border = JBUI.Borders.compound(JBUI.Borders.emptyLeft(KitSpace.s0_5), JBUI.Borders.emptyBottom(KitSpace.s1)) }, BorderLayout.NORTH)
       // Not there is said apart from there but not read: a picture past the cap is not a removed one.
       val content = when {
         !there -> j3.ui.files.PicturePane(null, if (words == "Before") "Not there before" else "Removed")

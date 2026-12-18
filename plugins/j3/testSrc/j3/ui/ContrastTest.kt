@@ -1,5 +1,10 @@
 package j3.ui
 
+import j3.ui.kit.KitColor
+import j3.ui.kit.KitMode
+import j3.ui.kit.kitRgb
+import j3.ui.kit.kitValues
+import j3.ui.kit.threadRowLook
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -40,11 +45,13 @@ class ContrastTest {
 
   @Test
   fun `the state words of a row read at 4 and a half to 1 on the plain, hover and selection grounds in both themes`() {
-    val words = mapOf("green" to J3Palette.stateGreen, "amber" to J3Palette.stateAmber, "red" to J3Palette.stateRed)
-    val grounds = mapOf("selection" to J3Palette.selection, "panel" to J3Palette.panel, "hover" to J3Palette.hover)
-    for ((word, ink) in words) for ((ground, shade) in grounds) {
-      assertTrue(contrast(ink.light, shade.light) >= TEXT_CONTRAST, "$word on $ground, light")
-      assertTrue(contrast(ink.dark, shade.dark) >= TEXT_CONTRAST, "$word on $ground, dark")
+    for (mode in listOf(KitMode.Dark, KitMode.Light)) {
+      val colors = kitValues(mode).colors
+      for (tone in RowTone.entries) for ((selected, over) in listOf(false to false, false to true, true to false)) {
+        val look = threadRowLook(colors, mode, selected, over, false, false, tone, null, RowTone.Quiet, null)
+        val ground = if (look.ground.alpha == 0f) colors.surfaceIsland else look.ground
+        assertTrue(contrast(look.word.kitRgb(), ground.kitRgb()) >= TEXT_CONTRAST, "$mode $tone selected=$selected over=$over")
+      }
     }
   }
 
@@ -61,12 +68,13 @@ class ContrastTest {
 
   @Test
   fun `the state words of a subagent read at 4 and a half to 1 on the grounds they stand on`() {
-    val grounds = mapOf("selection" to J3Palette.selection, "panel" to J3Palette.panel, "hover" to J3Palette.hover)
-    for (dark in listOf(false, true)) {
-      fun of(shade: Shade) = if (dark) shade.dark else shade.light
-      for (status in ThreadStatus.entries) {
-        val ink = subagentWordShade(status) ?: continue
-        for ((name, ground) in grounds) assertTrue(contrast(of(ink), of(ground)) >= TEXT_CONTRAST, "subagent $status on $name, dark=$dark: ${contrast(of(ink), of(ground))}")
+    for (mode in listOf(KitMode.Dark, KitMode.Light)) {
+      val colors = kitValues(mode).colors
+      for (status in ThreadStatus.entries) for (over in listOf(false, true)) {
+        val tone = j3.ui.kit.childTone(status)
+        val look = threadRowLook(colors, mode, false, over, true, false, tone, null, RowTone.Quiet, null)
+        val ground = if (look.ground.alpha == 0f) colors.surfaceIsland else look.ground
+        assertTrue(contrast(look.word.kitRgb(), ground.kitRgb()) >= TEXT_CONTRAST, "$mode $status over=$over")
       }
     }
   }
@@ -74,8 +82,8 @@ class ContrastTest {
   @Test
   fun `the state words of a pull request row read at 4 and a half to 1 on the window ground and on the hover ground`() {
     for (dark in listOf(false, true)) {
-      fun of(shade: Shade) = if (dark) shade.dark else shade.light
-      for (tone in j3.pulls.PullTone.entries) for ((name, ground) in mapOf("window" to J3Palette.panel, "hover" to J3Palette.hover)) {
+      fun of(shade: KitColor) = if (dark) shade.dark else shade.light
+      for (tone in j3.pulls.PullTone.entries) for ((name, ground) in mapOf("window" to KitColor.SurfaceIsland, "hover" to KitColor.SurfaceControl)) {
         val ink = j3.pulls.pullStateShade(tone)
         assertTrue(contrast(of(ink), of(ground)) >= TEXT_CONTRAST, "$tone on $name, dark=$dark: ${contrast(of(ink), of(ground))}")
       }
@@ -85,10 +93,10 @@ class ContrastTest {
   @Test
   fun `all the text of a pull request row reads at 4 and a half to 1 on the window ground and on the hover ground`() {
     // The line under the title, the dot before the link, the link to the thread, and the state words: the title is the theme's own text.
-    val texts = mapOf("line" to J3Palette.soft, "thread link" to J3Palette.blue) + j3.pulls.PullTone.entries.associate { "state $it" to j3.pulls.pullStateShade(it) }
+    val texts = mapOf("line" to KitColor.InkMuted, "thread link" to KitColor.Link) + j3.pulls.PullTone.entries.associate { "state $it" to j3.pulls.pullStateShade(it) }
     for (dark in listOf(false, true)) {
-      fun of(shade: Shade) = if (dark) shade.dark else shade.light
-      for ((word, ink) in texts) for ((name, ground) in mapOf("window" to J3Palette.panel, "hover" to J3Palette.hover)) {
+      fun of(shade: KitColor) = if (dark) shade.dark else shade.light
+      for ((word, ink) in texts) for ((name, ground) in mapOf("window" to KitColor.SurfaceIsland, "hover" to KitColor.SurfaceControl)) {
         assertTrue(contrast(of(ink), of(ground)) >= TEXT_CONTRAST, "$word on $name, dark=$dark: ${contrast(of(ink), of(ground))}")
       }
     }

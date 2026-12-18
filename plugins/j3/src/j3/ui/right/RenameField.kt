@@ -3,13 +3,17 @@ package j3.ui.right
 import com.intellij.ui.RoundedLineBorder
 import com.intellij.ui.components.JBTextField
 import com.intellij.util.ui.JBUI
-import j3.ui.J3Colors
+import j3.ui.kit.KitColor
+import j3.ui.kit.KitRadius
+import j3.ui.kit.KitSpace
+import j3.ui.kit.KitSwing
+import j3.ui.kit.KitSwingType
 import java.awt.Rectangle
 import java.awt.event.FocusAdapter
 import java.awt.event.FocusEvent
 import java.awt.event.KeyEvent
 import javax.swing.JComponent
-import javax.swing.JLabel
+import javax.swing.JTextArea
 import javax.swing.KeyStroke
 
 const val RENAME_NO_NAME = "Type a name."
@@ -88,20 +92,24 @@ internal class RenameField(
 
   val field: JBTextField = JBTextField(now).apply {
     font = tree.font
-    border = JBUI.Borders.compound(RoundedLineBorder(J3Colors.accent, JBUI.scale(8), 1), JBUI.Borders.empty(0, 5))
-    background = J3Colors.panel
-    selectionColor = com.intellij.ui.JBColor(j3.ui.J3Palette.filesPicked.light, j3.ui.J3Palette.filesPicked.dark)
-    selectedTextColor = J3Colors.text
+    border = JBUI.Borders.compound(RoundedLineBorder(KitSwing.color(KitColor.FocusRing), JBUI.scale(KitRadius.control * 2), 1), KitSwing.horizontalInsets(FilesLook.GAP - 1))
+    background = KitSwing.color(KitColor.SurfaceIsland)
+    selectionColor = KitSwing.color(KitColor.Selection)
+    selectedTextColor = KitSwing.color(KitColor.Ink)
     putClientProperty("JTextField.variant", null)
   }
 
   /** The refusal, under the field. */
-  val said: JLabel = JLabel().apply {
+  val said: JTextArea = JTextArea().apply {
+    isEditable = false
+    isFocusable = false
+    lineWrap = true
+    wrapStyleWord = true
     isOpaque = true
-    background = J3Colors.panel
-    foreground = J3Colors.red
-    font = JBUI.Fonts.smallFont()
-    border = JBUI.Borders.empty(1, 6)
+    background = KitSwing.color(KitColor.SurfaceIsland)
+    foreground = KitSwing.color(KitColor.Danger)
+    font = KitSwingType().secondary
+    border = JBUI.Borders.empty(KitSpace.s0_5, KitSpace.s1_5)
     isVisible = false
   }
 
@@ -147,8 +155,11 @@ internal class RenameField(
   /** Puts the field at [bounds] of the tree, and the refusal under it. */
   fun place(bounds: Rectangle) {
     field.bounds = bounds
-    val size = said.preferredSize
-    said.setBounds(bounds.x, bounds.y + bounds.height + JBUI.scale(2), minOf(size.width, tree.width - bounds.x), size.height)
+    if (said.isVisible) {
+      val width = (tree.width - bounds.x).coerceAtLeast(1)
+      said.setSize(width, Short.MAX_VALUE.toInt())
+      said.setBounds(bounds.x, bounds.y + bounds.height + JBUI.scale(KitSpace.s0_5), width, said.preferredSize.height)
+    }
     tree.repaint()
   }
 

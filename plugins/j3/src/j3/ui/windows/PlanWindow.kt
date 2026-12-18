@@ -1,5 +1,10 @@
 package j3.ui.windows
 
+import j3.ui.kit.Kit
+import j3.ui.kit.KitButton
+import j3.ui.kit.ButtonKind
+import j3.ui.kit.KitRadius
+import j3.ui.kit.KitSpace
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -20,11 +25,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -45,11 +50,9 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
@@ -307,8 +310,8 @@ internal fun noteText(note: String): AnnotatedString = buildAnnotatedString {
  */
 @Composable
 internal fun PlanWindowView(front: PlanFront, onApprove: (key: String, choiceId: String, revision: Int) -> Unit) {
-  val soft = j3.ui.shadeColor(j3.ui.J3Palette.soft)
-  val dim = j3.ui.shadeColor(j3.ui.J3Palette.dim)
+  val soft = Kit.colors.inkMuted
+  val dim = Kit.colors.inkMuted
   j3.ui.chat.ProvideChatMarkdown { PlanWindowBody(front, soft, dim, onApprove) }
 }
 
@@ -316,37 +319,37 @@ internal fun PlanWindowView(front: PlanFront, onApprove: (key: String, choiceId:
 private fun PlanWindowBody(front: PlanFront, soft: Color, dim: Color, onApprove: (key: String, choiceId: String, revision: Int) -> Unit) {
   Column(Modifier.fillMaxSize()) {
     Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-      if (front.plan.steps.isNotEmpty()) Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+      if (front.plan.steps.isNotEmpty()) Column(Modifier.fillMaxWidth().padding(horizontal = KitSpace.dp.s2, vertical = KitSpace.dp.s1), verticalArrangement = Arrangement.spacedBy(KitSpace.dp.s0_5)) {
         for (step in front.plan.steps) {
-          Row(Modifier.fillMaxWidth().padding(6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Top) {
-            Box(Modifier.padding(top = 3.dp)) { StepMark(step.done) }
+          Row(Modifier.fillMaxWidth().padding(KitSpace.dp.s1_5), horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s3), verticalAlignment = Alignment.Top) {
+            Box(Modifier.padding(top = KitSpace.dp.s1)) { StepMark(step.done) }
             // What the agent wrote for the step, drawn as its messages are: code, bold and links, not their marks.
             androidx.compose.runtime.key(step.text) { j3.ui.chat.MarkdownMessage(step.text, Modifier.weight(1f)) }
           }
         }
       }
-      val dash = j3.ui.shadeColor(j3.ui.J3Palette.strongLine)
+      val dash = Kit.colors.borderStrong
       Box(
-        Modifier.padding(horizontal = 14.dp, vertical = 6.dp).fillMaxWidth()
+        Modifier.padding(horizontal = KitSpace.dp.s4, vertical = KitSpace.dp.s1_5).fillMaxWidth()
           .drawBehind {
-            val line = 1.dp.toPx()
-            drawRoundRect(dash, Offset(line / 2, line / 2), androidx.compose.ui.geometry.Size(size.width - line, size.height - line), CornerRadius(8.dp.toPx()),
-                          style = Stroke(line, pathEffect = PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 3.dp.toPx()))))
+            val line = KitSpace.stroke.toPx()
+            drawRoundRect(dash, Offset(line / 2, line / 2), androidx.compose.ui.geometry.Size(size.width - line, size.height - line), CornerRadius(KitRadius.dp.card.toPx()),
+                          style = Stroke(line, pathEffect = PathEffect.dashPathEffect(floatArrayOf(KitSpace.dp.s1.toPx(), KitSpace.dp.s1.toPx()))))
           }
-          .padding(horizontal = 10.dp, vertical = 8.dp),
+          .padding(horizontal = KitSpace.dp.s3, vertical = KitSpace.dp.s2),
       ) {
-        Text(noteText(front.note), color = soft, fontSize = 12.sp)
+        Text(noteText(front.note), color = soft, style = Kit.type.secondary)
       }
     }
     val foot = front.foot
     val review = front.plan.review
     if (foot == PlanFoot.None || review == null) return@Column
-    val rule = j3.ui.shadeColor(j3.ui.J3Palette.hover)
+    val rule = Kit.colors.border
     Column(
-      Modifier.fillMaxWidth().drawBehind { drawLine(rule, Offset(0f, 0f), Offset(size.width, 0f), 1.dp.toPx()) }.padding(horizontal = 12.dp, vertical = 10.dp),
-      verticalArrangement = Arrangement.spacedBy(8.dp),
+      Modifier.fillMaxWidth().drawBehind { drawLine(rule, Offset(0f, 0f), Offset(size.width, 0f), KitSpace.stroke.toPx()) }.padding(horizontal = KitSpace.dp.s3, vertical = KitSpace.dp.s3),
+      verticalArrangement = Arrangement.spacedBy(KitSpace.dp.s2),
     ) {
-      Text("When it builds", color = dim, fontSize = 12.sp)
+      Text("When it builds", color = dim, style = Kit.type.secondary)
       // The way that is picked, for this review: another review starts from its own first way.
       var picked by remember(front.threadId, review.key, review.revision, foot) { mutableStateOf((foot as? PlanFoot.Choose)?.chosen) }
       when (foot) {
@@ -354,10 +357,10 @@ private fun PlanWindowBody(front: PlanFront, soft: Color, dim: Color, onApprove:
           Text("Permissions", color = soft)
           val now = picked ?: foot.chosen
           // One way is no choice: it is said, and nothing opens.
-          if (foot.choices.size == 1) Text(j3.ui.chat.buildLabel(now), fontSize = 12.sp) else BuildChooser(foot.choices, now) { picked = it }
+          if (foot.choices.size == 1) Text(j3.ui.chat.buildLabel(now), style = Kit.type.secondary) else BuildChooser(foot.choices, now) { picked = it }
         }
-        is PlanFoot.Plain -> Text(foot.line, color = soft, fontSize = 12.sp)
-        is PlanFoot.CardOnly -> Text(foot.line, color = soft, fontSize = 12.sp)
+        is PlanFoot.Plain -> Text(foot.line, color = soft, style = Kit.type.secondary)
+        is PlanFoot.CardOnly -> Text(foot.line, color = soft, style = Kit.type.secondary)
         PlanFoot.None -> {}
       }
       val answer = when (foot) {
@@ -368,17 +371,13 @@ private fun PlanWindowBody(front: PlanFront, soft: Color, dim: Color, onApprove:
       if (answer != null) {
         // One press for a review as it is drawn: a second one answers nothing, and says nothing either.
         var pressed by remember(front.threadId, review.key, review.revision) { mutableStateOf(false) }
-        val accent = j3.ui.shadeColor(j3.ui.J3Palette.accent)
-        val shape = RoundedCornerShape(6.dp)
         Tooltip(tooltip = { Text("Approve the plan and switch to Normal mode") }) {
-          Box(
-            Modifier.fillMaxWidth().clip(shape).background(if (pressed) accent.copy(alpha = 0.4f) else accent, shape)
-              .clickable(enabled = !pressed, role = Role.Button) { pressed = true; onApprove(review.key, answer, review.revision) }
-              .padding(horizontal = 12.dp, vertical = 4.dp),
-            contentAlignment = Alignment.Center,
-          ) {
-            Text("Approve plan and build", color = Color.White, fontWeight = FontWeight.Medium, maxLines = 1)
-          }
+          KitButton("Approve plan and build", {
+            if (!pressed) {
+              pressed = true
+              onApprove(review.key, answer, review.revision)
+            }
+          }, Modifier.fillMaxWidth(), kind = ButtonKind.Primary, enabled = !pressed)
         }
       }
     }
@@ -388,14 +387,15 @@ private fun PlanWindowBody(front: PlanFront, soft: Color, dim: Color, onApprove:
 /** The box of a step: empty, or filled with a tick when the agent says the step is done. It is the agent's: nothing happens on a click. */
 @Composable
 private fun StepMark(done: Boolean) {
-  val accent = j3.ui.shadeColor(j3.ui.J3Palette.accent)
-  val line = j3.ui.shadeColor(j3.ui.J3Palette.dim)
-  val shape = RoundedCornerShape(3.dp)
-  Box(Modifier.size(13.dp).background(if (done) accent else Color.Transparent, shape).border(1.dp, if (done) accent else line, shape), contentAlignment = Alignment.Center) {
-    if (done) Canvas(Modifier.size(9.dp)) {
-      val stroke = 1.6.dp.toPx()
-      drawLine(Color.White, Offset(size.width * 0.12f, size.height * 0.55f), Offset(size.width * 0.4f, size.height * 0.82f), stroke, StrokeCap.Round)
-      drawLine(Color.White, Offset(size.width * 0.4f, size.height * 0.82f), Offset(size.width * 0.9f, size.height * 0.2f), stroke, StrokeCap.Round)
+  val accent = Kit.colors.accent
+  val line = Kit.colors.inkMuted
+  val shape = RoundedCornerShape(KitRadius.dp.control)
+  Box(Modifier.size(Kit.size.icon.dp).background(if (done) accent else Color.Transparent, shape).border(KitSpace.stroke, if (done) accent else line, shape), contentAlignment = Alignment.Center) {
+    val tick = Kit.colors.inkOnAccent
+    if (done) Canvas(Modifier.size(KitSpace.dp.s3)) {
+      val stroke = KitSpace.dp.s0_5.toPx()
+      drawLine(tick, Offset(size.width * 0.12f, size.height * 0.55f), Offset(size.width * 0.4f, size.height * 0.82f), stroke, StrokeCap.Round)
+      drawLine(tick, Offset(size.width * 0.4f, size.height * 0.82f), Offset(size.width * 0.9f, size.height * 0.2f), stroke, StrokeCap.Round)
     }
   }
 }
@@ -406,8 +406,7 @@ private fun StepMark(done: Boolean) {
  */
 @Composable
 private fun BuildChooser(choices: List<BuildChoice>, chosen: BuildChoice, onPick: (BuildChoice) -> Unit) {
-  val colors = JewelTheme.globalColors
-  val amber = j3.ui.shadeColor(j3.ui.J3Palette.amber)
+  val amber = Kit.colors.warning
   var open by remember { mutableStateOf(false) }
   var closedAt by remember { mutableStateOf(0L) }
   var height by remember { mutableStateOf(0) }
@@ -415,16 +414,16 @@ private fun BuildChooser(choices: List<BuildChoice>, chosen: BuildChoice, onPick
     closedAt = System.currentTimeMillis()
     open = false
   }
-  val shape = RoundedCornerShape(6.dp)
+  val shape = RoundedCornerShape(KitRadius.dp.control)
   Box {
     Tooltip(tooltip = { Text(j3.ui.chat.buildLabel(chosen)) }) {
       Row(
         Modifier.onSizeChanged { height = it.height }.clip(shape)
-          .clickable(role = Role.Button) { if (!open && System.currentTimeMillis() - closedAt > 250) open = true }.padding(horizontal = 8.dp, vertical = 1.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically,
+          .clickable(role = Role.Button) { if (!open && System.currentTimeMillis() - closedAt > 250) open = true }.padding(horizontal = KitSpace.dp.s2, vertical = KitSpace.stroke),
+        horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s1), verticalAlignment = Alignment.CenterVertically,
       ) {
-        Text(j3.ui.chat.buildLabel(chosen), fontSize = 12.sp, maxLines = 1, softWrap = false, color = if (chosen.mode == PermissionMode.FULL_ACCESS) amber else colors.text.normal)
-        j3.ui.Chevron(colors.text.normal)
+        Text(j3.ui.chat.buildLabel(chosen), style = Kit.type.secondary, maxLines = 1, softWrap = false, color = if (chosen.mode == PermissionMode.FULL_ACCESS) amber else Kit.colors.ink)
+        j3.ui.Chevron(Kit.colors.ink)
       }
     }
     if (!open) return@Box
@@ -437,7 +436,7 @@ private fun BuildChooser(choices: List<BuildChoice>, chosen: BuildChoice, onPick
       // The list of every select of j3 ([j3.ui.selectLook]).
       val look = j3.ui.selectLook(focused = false, open = true, enabled = true, placeholder = false, dark = JewelTheme.isDark).list
       val list = RoundedCornerShape(look.radius.dp)
-      Column(Modifier.width(300.dp).background(j3.ui.argb(look.ground), list).border(1.dp, j3.ui.argb(look.line), list).padding(look.padding.dp)) {
+      Column(Modifier.width((Kit.size.controlH * 11).dp).background(j3.ui.argb(look.ground), list).border(KitSpace.stroke, j3.ui.argb(look.line), list).padding(look.padding.dp)) {
         for (choice in choices) {
           val on = choice == chosen
           // The way in force has a tick at its row's end, and no ground: only the row under the pointer is filled.
@@ -446,14 +445,14 @@ private fun BuildChooser(choices: List<BuildChoice>, chosen: BuildChoice, onPick
           val row = j3.ui.listRowLook(chosen = on, under = over, look)
           Row(
             Modifier.fillMaxWidth().then(row.ground?.let { Modifier.background(j3.ui.argb(it), RoundedCornerShape(look.rowRadius.dp)) } ?: Modifier)
-              .hoverable(hover).clickable(role = Role.Button) { onPick(choice); close() }.padding(horizontal = 8.dp, vertical = 5.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
+              .hoverable(hover).clickable(role = Role.Button) { onPick(choice); close() }.padding(horizontal = KitSpace.dp.s2, vertical = KitSpace.dp.s1_5),
+            horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s3), verticalAlignment = Alignment.CenterVertically,
           ) {
             Column(Modifier.weight(1f)) {
               Text(j3.ui.chat.buildLabel(choice))
-              Text(choice.mode.warning ?: choice.mode.description, color = if (choice.mode.warning != null) amber else colors.text.info, fontSize = 12.sp)
+              Text(choice.mode.warning ?: choice.mode.description, color = if (choice.mode.warning != null) amber else Kit.colors.inkMuted, style = Kit.type.secondary)
             }
-            if (on) j3.ui.Tick(colors.text.normal)
+            if (on) j3.ui.Tick(Kit.colors.ink)
           }
         }
       }

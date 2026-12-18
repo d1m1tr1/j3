@@ -1,19 +1,19 @@
 package j3.ui.right
 
-import j3.ui.J3Palette
-import j3.ui.Shade
+import j3.ui.kit.KitColor
+import j3.ui.kit.KitRadius
+import j3.ui.kit.KitSizes
+import j3.ui.kit.KitSpace
 
 /** The sizes of a row of Files, as the board draws them, before the scale of the screen. */
 object FilesLook {
-  const val ROW = 24
-  const val STEP = 18
-  const val MARK = 12
-  const val PICTURE = 16
-  const val GAP = 6
-  const val PAD = 4
-  const val SIDE = 6
-  const val CORNER = 6
-  const val NAME_SP = 13
+  const val STEP = KitSpace.s4
+  const val MARK = KitSpace.s3
+  const val PICTURE = KitSizes.ICON
+  const val GAP = KitSpace.s1_5
+  const val PAD = KitSpace.s1
+  const val SIDE = KitSpace.s1_5
+  const val CORNER = KitRadius.control
 
   /** The part left of a folder's picture that opens and closes it, not the row: the mark and the gap after it. */
   const val HANDLE = MARK + GAP
@@ -48,28 +48,27 @@ fun isTestFile(path: String): Boolean {
 }
 
 /** The ground of a row. */
-enum class FilesGround { NONE, TEST, HOVER, PICKED }
+enum class FilesGround(val token: KitColor) {
+  NONE(KitColor.SurfaceIsland), HOVER(KitColor.SurfaceControl), PICKED(KitColor.Selection)
+}
 
-/** The ground of a row: the picked one wins over the one under the pointer, and that over a file of tests. */
-fun filesGround(test: Boolean, under: Boolean, picked: Boolean): FilesGround = when {
+fun filesGround(under: Boolean, picked: Boolean): FilesGround = when {
   picked -> FilesGround.PICKED
   under -> FilesGround.HOVER
-  test -> FilesGround.TEST
   else -> FilesGround.NONE
 }
 
-/**
- * The colour of a name with [status] on [ground]. On a lit ground a stronger shade of the same colour, so that it
- * reads at 4.5 to 1. An ignored name on a plain row stays as it was.
- */
-fun nameShade(status: FileStatus?, ground: FilesGround): Shade {
-  val lit = ground != FilesGround.NONE
-  return when (status) {
-    FileStatus.ADDED -> if (lit) J3Palette.stateGreen else J3Palette.fileAdded
-    FileStatus.MODIFIED -> if (lit) J3Palette.blue else J3Palette.fileModified
-    FileStatus.IGNORED -> if (lit) J3Palette.onSelection else J3Palette.fileIgnored
-    null -> J3Palette.text
+/** Selected state words use the kit's ordinary ink. Status remains in the tooltip and accessible name. */
+fun nameInk(status: FileStatus?, ground: FilesGround): KitColor = when {
+  status == FileStatus.IGNORED -> when (ground) {
+    FilesGround.NONE -> KitColor.InkSubtle
+    FilesGround.HOVER -> KitColor.InkMuted
+    FilesGround.PICKED -> KitColor.InkOnSelectionMuted
   }
+  ground == FilesGround.PICKED -> KitColor.Ink
+  status == FileStatus.ADDED -> KitColor.Success
+  status == FileStatus.MODIFIED -> KitColor.Link
+  else -> KitColor.Ink
 }
 
 private fun FileStatus.word(): String = name.lowercase()

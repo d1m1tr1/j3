@@ -1,11 +1,16 @@
 package j3.dev
 
+import j3.ui.kit.Kit
+import j3.ui.kit.KitColor
+import j3.ui.kit.KitSpace.dp as S
+import j3.ui.kit.KitSwing
+import j3.ui.kit.kitType
+import j3.ui.kit.swingColor
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
 import com.intellij.openapi.application.EDT
 import com.intellij.ui.JBColor
 import j3.diagram.diagramLanguage
@@ -41,7 +46,7 @@ internal suspend fun p13Markdown(pictures: Path): String {
   val image = withContext(Dispatchers.EDT) {
     StatesSheet.compose(760, 3200) {
       j3.ui.chat.ProvideChatMarkdown {
-        Box(Modifier.fillMaxWidth().background(j3.ui.shadeColor(j3.ui.J3Palette.panel)).padding(horizontal = 32.dp, vertical = 24.dp)) {
+        Box(Modifier.fillMaxWidth().background(Kit.colors.surfaceIsland).padding(horizontal = S.s8, vertical = S.s6)) {
           j3.ui.chat.MarkdownMessage(sample, card = false)
         }
       }
@@ -64,9 +69,9 @@ internal suspend fun p13Pictures(project: com.intellij.openapi.project.Project, 
     java.nio.file.Files.createDirectories(folder.resolve("docs"))
     val image = java.awt.image.BufferedImage(360, 120, java.awt.image.BufferedImage.TYPE_INT_RGB)
     val graphics = image.createGraphics()
-    graphics.paint = java.awt.GradientPaint(0f, 0f, java.awt.Color(0x2B3A55), 360f, 120f, java.awt.Color(0x3B2B55))
+    graphics.paint = java.awt.GradientPaint(0f, 0f, swingColor(KitColor.Selection, true), 360f, 120f, swingColor(KitColor.RepoTag1, true))
     graphics.fillRect(0, 0, 360, 120)
-    graphics.color = java.awt.Color(0x9DA0A8)
+    graphics.color = swingColor(KitColor.InkOnSelectionMuted, true)
     graphics.setRenderingHint(java.awt.RenderingHints.KEY_TEXT_ANTIALIASING, java.awt.RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
     graphics.drawString("docs/paste-flow.png", 120, 64)
     graphics.dispose()
@@ -86,7 +91,7 @@ internal suspend fun p13Pictures(project: com.intellij.openapi.project.Project, 
       StatesSheet.compose(760, 900) {
         j3.ui.chat.ProvideChatMarkdown {
           androidx.compose.runtime.CompositionLocalProvider(j3.ui.chat.LocalMarkdownPlace provides place) {
-            Box(Modifier.fillMaxWidth().background(j3.ui.shadeColor(j3.ui.J3Palette.panel)).padding(horizontal = 32.dp, vertical = 24.dp)) {
+            Box(Modifier.fillMaxWidth().background(Kit.colors.surfaceIsland).padding(horizontal = S.s8, vertical = S.s6)) {
               j3.ui.chat.MarkdownMessage(text, card = false)
             }
           }
@@ -125,7 +130,7 @@ internal fun drawnAt(component: javax.swing.JComponent, width: Int, height: Int)
   }
   val image = java.awt.image.BufferedImage(width, height, java.awt.image.BufferedImage.TYPE_INT_RGB)
   val graphics = image.createGraphics()
-  graphics.color = java.awt.Color(j3.ui.J3Palette.panel.dark)
+  graphics.color = KitSwing.color(KitColor.SurfaceIsland)
   graphics.fillRect(0, 0, width, height)
   graphics.setRenderingHint(java.awt.RenderingHints.KEY_TEXT_ANTIALIASING, java.awt.RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
   component.paint(graphics)
@@ -134,13 +139,13 @@ internal fun drawnAt(component: javax.swing.JComponent, width: Int, height: Int)
 }
 
 /** A picture for `p13 picture-tab`: [width] × [height], a gradient of the board with words on it. */
-private fun boardPicture(width: Int, height: Int, words: String, from: Int, to: Int): ByteArray {
+private fun boardPicture(width: Int, height: Int, words: String, from: KitColor, to: KitColor): ByteArray {
   val image = java.awt.image.BufferedImage(width, height, java.awt.image.BufferedImage.TYPE_INT_RGB)
   val graphics = image.createGraphics()
-  graphics.paint = java.awt.GradientPaint(0f, 0f, java.awt.Color(from), width.toFloat(), height.toFloat(), java.awt.Color(to))
+  graphics.paint = java.awt.GradientPaint(0f, 0f, swingColor(from, true), width.toFloat(), height.toFloat(), swingColor(to, true))
   graphics.fillRect(0, 0, width, height)
-  graphics.color = java.awt.Color(0xDFE1E5)
-  graphics.font = graphics.font.deriveFont(48f)
+  graphics.color = swingColor(KitColor.Ink, true)
+  graphics.font = graphics.font.deriveFont(kitType().title.size * 3f)
   graphics.setRenderingHint(java.awt.RenderingHints.KEY_TEXT_ANTIALIASING, java.awt.RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
   graphics.drawString(words, width / 3, height / 2)
   graphics.dispose()
@@ -155,8 +160,8 @@ private fun boardPicture(width: Int, height: Int, words: String, from: Int, to: 
  */
 internal suspend fun p13PictureTab(project: com.intellij.openapi.project.Project, pictures: Path): String {
   val folder = pictures.resolve("p13-picture-tab")
-  val after = boardPicture(1440, 620, "paste flow", 0x2B3A55, 0x3B2B55)
-  val before = boardPicture(1440, 620, "old flow", 0x553A2B, 0x2B3B55)
+  val after = boardPicture(1440, 620, "paste flow", KitColor.Selection, KitColor.RepoTag1)
+  val before = boardPicture(1440, 620, "old flow", KitColor.DiffRemoved, KitColor.Selection)
   val file = withContext(Dispatchers.IO) {
     java.nio.file.Files.createDirectories(folder)
     java.nio.file.Files.write(folder.resolve("paste-flow.png"), after)

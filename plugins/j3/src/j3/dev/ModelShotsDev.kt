@@ -1,5 +1,7 @@
 package j3.dev
 
+import j3.ui.kit.Kit
+import j3.ui.kit.KitSpace.dp as S
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,6 +22,8 @@ import j3.ui.chat.NewThreadChoices
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import javax.imageio.ImageIO
+
+private const val CHANGED_MODEL_WIDTH = 560
 
 /**
  * `model-shots` (part 46): the picker of a new thread in the states of board `ModelAtStart`, drawn off screen from
@@ -57,7 +61,7 @@ internal suspend fun modelShotsDev(): String {
     val pictures = withContext(Dispatchers.EDT) {
       scenes.map { (name, scene) ->
         StatesSheet.compose(330, 700) {
-          Box(Modifier.background(j3.ui.shadeColor(j3.ui.J3Palette.window)).padding(12.dp)) {
+          Box(Modifier.background(Kit.colors.surfaceFrame).padding(S.s3)) {
             j3.ui.chat.PickerSections(scene, checks, onAgent = {}, onModel = {}, onEffort = {}, onSetUp = {})
           }
         }
@@ -65,7 +69,7 @@ internal suspend fun modelShotsDev(): String {
     }
     val line = withContext(Dispatchers.EDT) {
       StatesSheet.compose(600, 120) {
-        Column(Modifier.background(j3.ui.shadeColor(j3.ui.J3Palette.window)).padding(12.dp).width(560.dp)) {
+        Column(Modifier.background(Kit.colors.surfaceFrame).padding(S.s3).width(CHANGED_MODEL_WIDTH.dp)) {
           j3.ui.chat.GoneLine(j3.ui.chat.goneLine(gone, "Codex"))
         }
       }

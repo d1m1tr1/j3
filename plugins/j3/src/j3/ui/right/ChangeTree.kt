@@ -2,8 +2,7 @@ package j3.ui.right
 
 import j3.changes.ChangeKind
 import j3.changes.FileChange
-import j3.ui.J3Palette
-import j3.ui.Shade
+import j3.ui.kit.KitColor
 
 /** One row of the list of Changes: a group of files in a folder, or a file. */
 sealed interface ChangeRow {
@@ -195,18 +194,20 @@ fun cutEnd(text: String, fits: (String) -> Boolean): String {
 /** The ground a row of Changes stands on. */
 enum class RowGround { PLAIN, HOVER, SELECTED }
 
-/** The shade of the ground [ground]. */
-fun rowGround(ground: RowGround): Shade = when (ground) {
-  RowGround.PLAIN -> J3Palette.panel
-  RowGround.HOVER -> J3Palette.hover
-  RowGround.SELECTED -> J3Palette.selection
+/** Selection stays visible when the list loses keyboard focus. */
+fun rowGround(ground: RowGround, active: Boolean = true): KitColor = when (ground) {
+  RowGround.PLAIN -> KitColor.SurfaceIsland
+  RowGround.HOVER -> KitColor.SurfaceControl
+  RowGround.SELECTED -> if (active) KitColor.Selection else KitColor.SelectionQuiet
 }
 
-/** The shade of the dim words of a row on [ground]: 4.5 to 1 at least in both themes. [J3Palette.dim] is too light on the other two grounds. */
-fun dimInk(ground: RowGround): Shade = when (ground) {
-  RowGround.PLAIN -> J3Palette.dim
-  RowGround.HOVER -> J3Palette.soft
-  RowGround.SELECTED -> J3Palette.onSelection
+fun dimInk(ground: RowGround): KitColor = if (ground == RowGround.SELECTED) KitColor.InkOnSelectionMuted else KitColor.InkMuted
+
+/** The signs distinguish the counts on a selection, where both use the normal text ink. */
+fun countInk(ground: RowGround, added: Boolean): KitColor = when {
+  ground == RowGround.SELECTED -> KitColor.Ink
+  added -> KitColor.Success
+  else -> KitColor.Danger
 }
 
 /** What kind of folder a row of Changes stands for: its icon is blue for sources, green for tests and grey for anything else. */

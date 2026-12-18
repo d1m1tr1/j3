@@ -1,5 +1,11 @@
 package j3.dev
 
+import j3.ui.kit.Kit
+import j3.ui.kit.KitColor
+import j3.ui.kit.KitSpace
+import j3.ui.kit.KitSpace.dp as S
+import j3.ui.kit.KitSwing
+import j3.ui.kit.kitType
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -8,20 +14,15 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import j3.ui.LocalShown
 import j3.ui.Shown
-import j3.ui.shadeColor
-import org.jetbrains.jewel.ui.component.Text
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.Density
 import j3.ui.Ink
-import j3.ui.J3Palette
-import java.awt.Color
 import java.awt.Font
 import java.awt.RenderingHints
 import java.awt.image.BufferedImage
@@ -76,21 +77,22 @@ internal object StatesSheet {
   }
 
   /** [images] one under the other, each under its [titles] line, on the ground of the window. */
-  fun stack(images: List<BufferedImage>, titles: List<String> = emptyList(), gap: Int = 12): BufferedImage {
-    val head = if (titles.isEmpty()) 0 else 18
+  fun stack(images: List<BufferedImage>, titles: List<String> = emptyList(), gap: Int = KitSpace.s3): BufferedImage {
+    val caption = kitType().badge
+    val head = if (titles.isEmpty()) 0 else caption.line + KitSpace.s1
     val width = images.maxOfOrNull { it.width } ?: 1
     val height = images.sumOf { it.height + head } + gap * (images.size - 1).coerceAtLeast(0)
     val out = BufferedImage(width.coerceAtLeast(1), height.coerceAtLeast(1), BufferedImage.TYPE_INT_RGB)
     val graphics = out.createGraphics()
-    graphics.color = Color(J3Palette.window.dark)
+    graphics.color = KitSwing.color(KitColor.SurfaceFrame)
     graphics.fillRect(0, 0, out.width, out.height)
     graphics.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
-    graphics.font = Font(Font.SANS_SERIF, Font.PLAIN, 11)
+    graphics.font = Font(Font.SANS_SERIF, Font.PLAIN, caption.size)
     var y = 0
     for ((at, image) in images.withIndex()) {
       titles.getOrNull(at)?.let {
-        graphics.color = Color(J3Palette.dim.dark)
-        graphics.drawString(it, 4, y + 13)
+        graphics.color = KitSwing.color(KitColor.InkMuted)
+        graphics.drawString(it, KitSpace.s1, y + KitSpace.s0_5 + graphics.fontMetrics.ascent)
       }
       graphics.drawImage(image, 0, y + head, null)
       y += image.height + head + gap
@@ -100,12 +102,12 @@ internal object StatesSheet {
   }
 
   /** [images] side by side, their tops level. */
-  fun beside(images: List<BufferedImage>, gap: Int = 24): BufferedImage {
+  fun beside(images: List<BufferedImage>, gap: Int = KitSpace.s6): BufferedImage {
     val width = images.sumOf { it.width } + gap * (images.size + 1)
     val height = (images.maxOfOrNull { it.height } ?: 1) + 2 * gap
     val out = BufferedImage(width.coerceAtLeast(1), height, BufferedImage.TYPE_INT_RGB)
     val graphics = out.createGraphics()
-    graphics.color = Color(J3Palette.window.dark)
+    graphics.color = KitSwing.color(KitColor.SurfaceFrame)
     graphics.fillRect(0, 0, out.width, out.height)
     var x = gap
     for (image in images) {
@@ -135,8 +137,8 @@ internal object StatesSheet {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun StateRow(title: String, content: @Composable () -> Unit) {
-  Text(title, color = shadeColor(J3Palette.dim), fontSize = 11.sp)
-  FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+  BasicText(title, style = Kit.type.badge.copy(color = Kit.colors.inkMuted))
+  FlowRow(horizontalArrangement = Arrangement.spacedBy(S.s1_5), verticalArrangement = Arrangement.spacedBy(S.s1_5)) {
     content()
     CompositionLocalProvider(LocalShown provides Shown(hovered = true)) { content() }
   }
@@ -145,7 +147,7 @@ internal fun StateRow(title: String, content: @Composable () -> Unit) {
 /** The buttons of the Compose parts in each of their states. [long] is a label longer than a panel is wide. */
 @Composable
 internal fun ButtonStatesPage(long: String) {
-  Column(Modifier.fillMaxWidth().background(shadeColor(J3Palette.panel)).padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+  Column(Modifier.fillMaxWidth().background(Kit.colors.surfaceIsland).padding(S.s2 + S.s0_5), verticalArrangement = Arrangement.spacedBy(S.s2)) {
     StateRow("PillButton: main, plain, both disabled; then all hovered") {
       j3.ui.chat.PillButton(j3.ui.chat.APPROVE_ONCE, primary = true, tip = null) {}
       j3.ui.chat.PillButton(j3.ui.chat.DENY_ONCE, primary = false, tip = null) {}
@@ -158,9 +160,9 @@ internal fun ButtonStatesPage(long: String) {
       j3.ui.chat.IconBox("Attach", {}, enabled = false) { ink -> with(j3.ui.chat.ControlGlyphs) { plus(ink) } }
       j3.ui.details.GlyphButton("Open a terminal here", j3.ui.details.terminalGlyph) {}
       j3.ui.details.GlyphButton("Copy path", j3.ui.details.copyGlyph) {}
-      j3.ui.details.GlyphButton("Restore", j3.ui.details.restoreGlyph, box = 22.dp, picture = 14.dp, off = true) {}
-      j3.ui.details.GlyphButton("Run", j3.ui.details.runTriangle, box = 22.dp, picture = 14.dp) {}
-      j3.ui.details.GlyphButton("Stop", j3.ui.details.stopSquare, box = 22.dp, picture = 14.dp) {}
+      j3.ui.details.GlyphButton("Restore", j3.ui.details.restoreGlyph, off = true) {}
+      j3.ui.details.GlyphButton("Run", j3.ui.details.runTriangle) {}
+      j3.ui.details.GlyphButton("Stop", j3.ui.details.stopSquare) {}
     }
     StateRow("Links") {
       j3.ui.details.LinkText("Show in thread") {}

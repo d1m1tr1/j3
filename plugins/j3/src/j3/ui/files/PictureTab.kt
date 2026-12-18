@@ -12,8 +12,12 @@ import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.ui.JBColor
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
-import j3.ui.J3Palette
 import j3.ui.chat.PictureType
+import j3.ui.kit.DocumentSurface
+import j3.ui.kit.KitColor
+import j3.ui.kit.KitSpace
+import j3.ui.kit.KitSwing
+import j3.ui.kit.KitSwingType
 import j3.workspace.J3Workspace
 import java.awt.BorderLayout
 import java.awt.Color
@@ -215,7 +219,7 @@ internal class PicturePane(
   override fun getPreferredSize(): java.awt.Dimension {
     val item = content
     if (item == null || fit) {
-      val minimum = java.awt.Dimension(JBUI.scale(200), JBUI.scale(120))
+      val minimum = java.awt.Dimension(KitSwing.space(DocumentSurface.previewMinWidth), KitSwing.space(DocumentSurface.previewMinHeight))
       // Fit stops at 1%. The viewport must still be able to scroll to the far edge of a large drawing.
       if (item != null) {
         minimum.width = maxOf(minimum.width, drawn(item.width, 1) + 2 * PAD)
@@ -236,7 +240,7 @@ internal class PicturePane(
         g2.fillRect(0, 0, width, height)
       }
       if (item == null) {
-        g2.color = shade(J3Palette.dim)
+        g2.color = KitSwing.color(KitColor.InkMuted)
         g2.font = UIUtil.getLabelFont()
         val words = g2.fontMetrics.stringWidth(missing)
         g2.drawString(missing, (width - words) / 2, height / 2)
@@ -253,11 +257,9 @@ internal class PicturePane(
   }
 
   private fun paintChecks(g2: Graphics2D) {
-    // The checkered ground of the board: 16 px squares in two shades.
-    val square = JBUI.scale(8)
-    val dark = !JBColor.isBright()
-    val a = if (dark) Color(0x26272B) else Color(0xF0F0F2)
-    val b = if (dark) Color(0x1E1F22) else Color(0xFFFFFF)
+    val square = JBUI.scale(KitSpace.s2)
+    val a = KitSwing.color(KitColor.SurfaceControl)
+    val b = KitSwing.color(KitColor.SurfaceIsland)
     // Only what is to be painted: a picture zoomed far in is a large pane.
     val clip = g2.clipBounds ?: java.awt.Rectangle(0, 0, width, height)
     val fromX = clip.x / square * square
@@ -271,14 +273,14 @@ internal class PicturePane(
   }
 
   private companion object {
-    val PAD = JBUI.scale(12)
+    val PAD = JBUI.scale(KitSpace.s3)
   }
 }
 
 /** A word of the bar that is pressed: `−`, `+`. */
 private fun pressWord(text: String, tip: String, onPress: () -> Unit): JLabel = JLabel(text).apply {
-  foreground = shade(J3Palette.dim)
-  font = JBUI.Fonts.smallFont()
+  foreground = KitSwing.color(KitColor.InkMuted)
+  font = KitSwingType().secondary
   toolTipText = tip
   cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
   addMouseListener(j3.ui.ReleaseClick(j3.ui.ReleaseClick.slop(), at = { Unit }) { _, _ -> onPress() })
@@ -293,23 +295,23 @@ internal class PictureTabPanel(content: PaneContent?, missing: String, line: Str
   val pane = PicturePane(content, missing) { said() }
   val statusLine = JLabel(line)
   private val tabs = j3.ui.J3Tabs { pick(it) }
-  private val zoom = JLabel("100 %").apply { foreground = shade(J3Palette.dim); font = JBUI.Fonts.smallFont() }
+  private val zoom = JLabel("100 %").apply { foreground = KitSwing.color(KitColor.InkMuted); font = KitSwingType().secondary }
 
   init {
-    background = shade(J3Palette.panel)
-    val bar = JPanel(FlowLayout(FlowLayout.RIGHT, JBUI.scale(10), JBUI.scale(4))).apply {
+    background = KitSwing.color(KitColor.SurfaceIsland)
+    val bar = JPanel(FlowLayout(FlowLayout.RIGHT, JBUI.scale(KitSpace.s3), JBUI.scale(KitSpace.s1))).apply {
       isOpaque = false
-      border = JBUI.Borders.customLineBottom(shade(J3Palette.hover))
+      border = JBUI.Borders.customLineBottom(KitSwing.color(KitColor.Border))
       add(tabs)
       add(pressWord("−", "Zoom out") { step(up = false) })
       add(zoom)
       add(pressWord("+", "Zoom in") { step(up = true) })
     }
     statusLine.apply {
-      foreground = shade(J3Palette.dim)
-      font = JBUI.Fonts.smallFont()
+      foreground = KitSwing.color(KitColor.InkMuted)
+      font = KitSwingType().secondary
       horizontalAlignment = SwingConstants.LEFT
-      border = JBUI.Borders.compound(JBUI.Borders.customLineTop(shade(J3Palette.hover)), JBUI.Borders.empty(4, 10))
+      border = JBUI.Borders.compound(JBUI.Borders.customLineTop(KitSwing.color(KitColor.Border)), JBUI.Borders.empty(KitSpace.s1, KitSpace.s3))
     }
     add(bar, BorderLayout.NORTH)
     add(com.intellij.ui.components.JBScrollPane(pane).apply { border = JBUI.Borders.empty() }, BorderLayout.CENTER)
@@ -351,8 +353,8 @@ internal fun pictureMissing(name: String, read: Boolean): String = if (!read) "$
  */
 internal class PictureFileEditor(private val file: VirtualFile) : UserDataHolderBase(), FileEditor {
   private val panel = JPanel(BorderLayout()).apply {
-    background = shade(J3Palette.panel)
-    add(JLabel("Reading…", SwingConstants.CENTER).apply { foreground = shade(J3Palette.dim) }, BorderLayout.CENTER)
+    background = KitSwing.color(KitColor.SurfaceIsland)
+    add(JLabel("Reading…", SwingConstants.CENTER).apply { foreground = KitSwing.color(KitColor.InkMuted) }, BorderLayout.CENTER)
   }
 
   init {

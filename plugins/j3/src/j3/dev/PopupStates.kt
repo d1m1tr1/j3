@@ -1,5 +1,7 @@
 package j3.dev
 
+import j3.ui.kit.KitColor
+import j3.ui.kit.KitSwing
 import com.intellij.ide.DataManager
 import com.intellij.openapi.actionSystem.ActionGroup
 import com.intellij.openapi.actionSystem.ActionUpdateThread
@@ -107,7 +109,7 @@ internal object PopupStates {
           list?.let { it.selectedIndex = it.model.size - 1 }
           val image = BufferedImage(content.width, content.height, BufferedImage.TYPE_INT_RGB)
           val graphics = image.createGraphics()
-          graphics.color = java.awt.Color(j3.ui.J3Palette.window.dark)
+          graphics.color = KitSwing.color(KitColor.SurfaceFrame)
           graphics.fillRect(0, 0, image.width, image.height)
           content.paint(graphics)
           graphics.dispose()

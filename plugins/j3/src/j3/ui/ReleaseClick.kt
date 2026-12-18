@@ -36,7 +36,7 @@ class ReleaseClick<T : Any>(private val slop: Int, private val at: (Point) -> T?
 
   companion object {
     /** How far a click may move and still be one, in px at the screen's scale. */
-    fun slop(): Int = com.intellij.util.ui.JBUI.scale(4)
+    fun slop(): Int = j3.ui.kit.KitSwing.space(j3.ui.kit.KitSpace.s1)
   }
 }
 

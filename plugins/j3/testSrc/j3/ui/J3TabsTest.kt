@@ -84,12 +84,17 @@ class J3TabsTest {
   }
 
   @Test
-  fun `a row is as wide as its words with 14 between them, and a click on a word asks for it`() {
+  fun `a row is as wide as its words with the kit gap between them, and a click on a word asks for it`() {
     val picks = ArrayList<Int>()
     val tabs = J3Tabs { picks += it }
     tabs.show(listOf(TabWord("All"), TabWord("Changed", 14)), picked = 0)
     val widths = tabs.wordWidths()
     assertEquals(2, widths.size)
+    assertEquals(j3.ui.kit.KitSwing.space(16), tabs.gap())
+    val type = j3.ui.kit.KitSwingType()
+    val body = tabs.getFontMetrics(type.body)
+    val count = tabs.getFontMetrics(type.secondary)
+    assertEquals(body.stringWidth("Changed") + j3.ui.kit.KitSwing.space(4) + count.stringWidth("14"), widths[1])
     // With the room for the keyboard's ring on each side.
     assertEquals(tabsWidth(widths, tabs.gap()) + 2 * tabs.ringRoom(), tabs.preferredSize.width)
     assertFalse(tabs.preferredSize.height <= 0)
@@ -103,7 +108,7 @@ class J3TabsTest {
   }
 
   @Test
-  fun `P15D - a click leaves no ring round the tab, the keyboard shows the thin one`() {
+  fun `P15D - a click leaves no ring round the tab, the keyboard shows the focus ring`() {
     val tabs = J3Tabs {}
     tabs.show(listOf(TabWord("All"), TabWord("Changed", 3)), picked = 0)
     // Reached with the Tab key: the ring.

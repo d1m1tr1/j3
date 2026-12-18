@@ -1,5 +1,10 @@
 package j3.ui
 
+import j3.ui.kit.KitColor
+import j3.ui.kit.KitRadius
+import j3.ui.kit.KitSizes
+import j3.ui.kit.KitSpace
+
 /** What a set of choices is drawn as: see [choiceControl]. */
 enum class Control { TEXT, TABS, SELECT }
 
@@ -33,35 +38,32 @@ data class SelectLook(
   val text: Int, val chevron: Int, val radius: Int, val padding: SelectPadding, val list: SelectList,
 )
 
-/** The ground of a field that takes a choice: the board's `#2B2D30` in the dark theme. */
-val FIELD_GROUND = Shade(0xFFFFFF, 0x2B2D30)
-
 /**
  * The look of a select that is [focused] by the keyboard, [open], [enabled], showing a [placeholder] or a value, in
  * the theme that is [dark] or light. As the user decided on 2026-12-01: the value as text and a chevron after it,
  * with no pill outline and no ground; the list opens under it.
  */
 fun selectLook(focused: Boolean, open: Boolean, enabled: Boolean, placeholder: Boolean, dark: Boolean): SelectLook {
-  fun of(shade: Shade) = if (dark) shade.dark else shade.light
+  fun of(token: KitColor) = token.of(dark)
   val list = SelectList(
-    ground = of(J3Palette.panel), line = of(J3Palette.strongLine), radius = 8, padding = 4, rowRadius = 4,
-    chosenGround = of(J3Palette.selection), chosenText = of(J3Palette.text), hoverGround = of(J3Palette.hover), text = of(J3Palette.text),
+    ground = of(KitColor.SurfaceIsland), line = of(KitColor.Border), radius = KitRadius.popup, padding = KitSpace.s1, rowRadius = KitRadius.control,
+    chosenGround = of(KitColor.Selection), chosenText = of(KitColor.Ink), hoverGround = of(KitColor.SurfaceControl), text = of(KitColor.Ink),
   )
   return SelectLook(
     // A select is its value and a chevron: no ground and no outline, closed or open. Only the keyboard draws a ring.
     ground = null,
     line = null,
     lineWidth = 1,
-    ring = of(J3Palette.accent).takeIf { focused && enabled },
-    ringWidth = 2,
+    ring = of(KitColor.FocusRing).takeIf { focused && enabled },
+    ringWidth = KitSpace.s0_5,
     text = of(when {
-      !enabled -> J3Palette.disabledText
-      placeholder -> J3Palette.dim
-      else -> J3Palette.text
+      !enabled -> KitColor.InkSubtle
+      placeholder -> KitColor.InkMuted
+      else -> KitColor.Ink
     }),
-    chevron = of(if (enabled) J3Palette.soft else J3Palette.disabledText),
-    radius = 6,
-    padding = SelectPadding(start = 6, end = 6, vertical = 3),
+    chevron = of(if (enabled) KitColor.InkMuted else KitColor.InkSubtle),
+    radius = KitRadius.card,
+    padding = SelectPadding(start = KitSpace.s1_5, end = KitSpace.s1_5, vertical = KitSizes.ROW_ROOM / 2),
     list = list,
   )
 }
@@ -73,7 +75,7 @@ fun popupWidth(field: Int, content: Int): Int = maxOf(field, content)
 fun selectInks(dark: Boolean): List<Ink> {
   fun field(name: String, enabled: Boolean = true, placeholder: Boolean = false, limit: Double = TEXT_CONTRAST): Ink {
     val look = selectLook(focused = false, open = false, enabled = enabled, placeholder = placeholder, dark = dark)
-    return Ink(name, look.text, look.ground ?: (if (dark) J3Palette.panel.dark else J3Palette.panel.light), limit)
+    return Ink(name, look.text, look.ground ?: KitColor.SurfaceIsland.of(dark), limit)
   }
   val list = selectLook(focused = false, open = true, enabled = true, placeholder = false, dark = dark).list
   return listOf(
@@ -117,7 +119,7 @@ data class PopupRowLook(val ground: Int?, val text: Int)
 fun popupRowLook(chosen: Boolean, under: Boolean, enabled: Boolean, dark: Boolean): PopupRowLook {
   val list = selectLook(focused = false, open = true, enabled = true, placeholder = false, dark = dark).list
   return when {
-    !enabled -> PopupRowLook(null, if (dark) J3Palette.disabledText.dark else J3Palette.disabledText.light)
+    !enabled -> PopupRowLook(null, KitColor.InkSubtle.of(dark))
     // Only the row under the pointer or the keys is filled: the chosen row is told by its tick ([endTick]), so two rows never look selected.
     under -> PopupRowLook(list.chosenGround, list.chosenText)
     else -> PopupRowLook(null, list.text)
@@ -141,18 +143,19 @@ data class MenuLook(val padX: Int, val padY: Int, val rowRadius: Int, val linePa
   val above: Int get() = linePad + line + linePad
 }
 
-val MENU_LOOK = MenuLook(padX = 10, padY = 4, rowRadius = 6, linePad = 3, line = 1)
+val MENU_LOOK = MenuLook(padX = KitSpace.s2, padY = KitSpace.s1, rowRadius = KitRadius.control, linePad = KitSpace.s1, line = 1)
 
 /** What stands before the words of a row. */
 enum class RowPicture { NONE, OWN, TICK, TICK_ROOM, LINE }
 
 /**
  * The picture before a row's words. Where several rows can be ticked ([multi]) a tick says which, and the others
- * keep its room. Elsewhere a row that can be ticked ([toggle]) has none: its ground says that it is chosen. Any
+ * keep its room. Group headings keep their own icons. Elsewhere a row that can be ticked ([toggle]) has none: its ground says that it is chosen. Any
  * other row has its [own] picture, when it has one that is a picture: the platform gives a row beside rows that
  * can be ticked an empty one as wide as a tick ([ownEmpty]), which would set its words in from the others'.
  */
 fun rowPicture(multi: Boolean, chosen: Boolean, toggle: Boolean, own: Boolean, ownEmpty: Boolean, line: Boolean = false): RowPicture = when {
+  multi && !toggle && own && !ownEmpty -> RowPicture.OWN
   multi -> if (chosen) RowPicture.TICK else RowPicture.TICK_ROOM
   line -> RowPicture.LINE
   toggle || !own || ownEmpty -> RowPicture.NONE
@@ -162,20 +165,23 @@ fun rowPicture(multi: Boolean, chosen: Boolean, toggle: Boolean, own: Boolean, o
 /** Where the ground of a row stands in its cell, as top and height: under what is [above] it, to the cell's end. */
 fun rowGround(cellHeight: Int, above: Int): IntArray = intArrayOf(above, maxOf(cellHeight - above, 0))
 
-/** The key of a row of a popup, at its end: readable on the ground, on the hover colour and on the chosen row. */
-val POPUP_KEY = J3Palette.soft
+internal fun popupHint(enabled: Boolean, selected: Boolean): KitColor = when {
+  !enabled -> KitColor.InkSubtle
+  selected -> KitColor.InkOnSelectionMuted
+  else -> KitColor.InkMuted
+}
 
 /** The words of a popup that lists actions on the ground they stand on, in the theme that is [dark] or light: for the states sheet and its test. */
 fun popupInks(dark: Boolean): List<Ink> {
   val list = selectLook(focused = false, open = true, enabled = true, placeholder = false, dark = dark).list
   fun row(name: String, chosen: Boolean = false, under: Boolean = false, enabled: Boolean = true): Ink =
     popupRowLook(chosen, under, enabled, dark).let { Ink(name, it.text, it.ground ?: list.ground) }
-  fun of(shade: Shade) = if (dark) shade.dark else shade.light
+  fun of(token: KitColor) = token.of(dark)
   return listOf(
     row("row of a popup"), row("row of a popup under the pointer", under = true), row("chosen row of a popup", chosen = true),
     row("row of a popup that is off", enabled = false),
-    Ink("heading in a popup", of(J3Palette.dim), list.ground), Ink("key of a row of a popup", of(POPUP_KEY), list.ground),
-    Ink("key of a row of a popup under the pointer", of(POPUP_KEY), list.hoverGround), Ink("key of the chosen row of a popup", of(POPUP_KEY), list.chosenGround),
+    Ink("heading in a popup", of(KitColor.InkMuted), list.ground), Ink("key of a row of a popup", of(KitColor.InkMuted), list.ground),
+    Ink("key of a row of a popup under the pointer", of(KitColor.InkOnSelectionMuted), list.chosenGround), Ink("key of the chosen row of a popup", of(KitColor.InkOnSelectionMuted), list.chosenGround),
   )
 }
 

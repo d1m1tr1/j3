@@ -15,6 +15,11 @@ import com.intellij.ui.dsl.builder.panel
 import com.intellij.ui.table.TableView
 import com.intellij.util.ui.ColumnInfo
 import com.intellij.util.ui.ListTableModel
+import j3.ui.kit.KitColor
+import j3.ui.kit.KitRadius
+import j3.ui.kit.KitSpace
+import j3.ui.kit.KitSwing
+import j3.ui.kit.KitSwingType
 import j3.threads.Scratch
 import j3.ui.panel.shortPath
 import java.nio.file.Files
@@ -141,26 +146,28 @@ internal class ProjectCommandsDialog(private val project: Project?, private val 
       g2.font = font
       val metrics = g2.fontMetrics
       val layout = layoutNow()
-      val top = (height - 20) / 2
-      val base = top + (20 - metrics.height) / 2 + metrics.ascent
+      val chipHeight = minOf(height, metrics.height + KitSwing.space(KitSpace.s1))
+      val top = (height - chipHeight) / 2
+      val base = top + (chipHeight - metrics.height) / 2 + metrics.ascent
+      val arc = KitSwing.space(KitRadius.control) * 2
       for (chip in layout.chips) {
-        g2.color = j3.ui.J3Colors.strongLine
-        g2.drawRoundRect(chip.x, top, chip.width - 1, 19, 6, 6)
-        g2.color = com.intellij.util.ui.UIUtil.getLabelForeground()
+        g2.color = KitSwing.color(KitColor.BorderStrong)
+        g2.drawRoundRect(chip.x, top, chip.width - 1, chipHeight - 1, arc, arc)
+        g2.color = KitSwing.color(KitColor.Ink)
         g2.drawString(chip.name, chip.x + 8, base)
-        g2.color = j3.ui.J3Colors.dim
+        g2.color = KitSwing.color(KitColor.InkMuted)
         g2.drawString("×", chip.crossX + (NEEDS_CROSS - metrics.stringWidth("×")) / 2, base)
       }
-      g2.color = j3.ui.J3Colors.strongLine
+      g2.color = KitSwing.color(KitColor.BorderStrong)
       g2.stroke = java.awt.BasicStroke(1f, java.awt.BasicStroke.CAP_BUTT, java.awt.BasicStroke.JOIN_MITER, 10f, floatArrayOf(3f, 3f), 0f)
-      g2.drawRoundRect(layout.addX, top, layout.addWidth - 1, 19, 6, 6)
-      g2.color = j3.ui.J3Colors.dim
+      g2.drawRoundRect(layout.addX, top, layout.addWidth - 1, chipHeight - 1, arc, arc)
+      g2.color = KitSwing.color(KitColor.InkMuted)
       g2.drawString(NEEDS_ADD, layout.addX + 8, base)
       g2.dispose()
     }
   }
 
-  private val needsCell = NeedsCell().apply { font = com.intellij.util.ui.JBUI.Fonts.create(java.awt.Font.MONOSPACED, 12) }
+  private val needsCell = NeedsCell().apply { font = monoFont() }
 
   private val needsColumn = object : ColumnInfo<Row, String>("Needs") {
     override fun valueOf(item: Row): String = item.needs.joinToString(" ")
@@ -243,7 +250,7 @@ internal class ProjectCommandsDialog(private val project: Project?, private val 
   private val shown = javax.swing.JPanel(cards)
   private val south = com.intellij.ui.components.JBLabel(FILES_SOUTH)
   private var onFiles = false
-  private val tabs = javax.swing.JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, com.intellij.util.ui.JBUI.scale(2), 0))
+  private val tabs = javax.swing.JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, KitSwing.space(KitSpace.s0_5), 0))
 
   init {
     title = "Project commands · ${java.nio.file.Path.of(target.files.folder.ifEmpty { target.folder }).fileName ?: target.folder}"
@@ -292,8 +299,8 @@ internal class ProjectCommandsDialog(private val project: Project?, private val 
   /** Under the tabs, at the left of the buttons: what a save of the files does not do. Only with that tab. */
   override fun createSouthAdditionalPanel(): javax.swing.JPanel = javax.swing.JPanel(java.awt.BorderLayout()).apply {
     isOpaque = false
-    south.font = com.intellij.util.ui.JBUI.Fonts.label(12f)
-    south.foreground = j3.ui.J3Colors.dim
+    south.font = KitSwingType().secondary
+    south.foreground = KitSwing.color(KitColor.InkMuted)
     south.isVisible = onFiles
     add(south, java.awt.BorderLayout.CENTER)
   }
@@ -331,9 +338,9 @@ internal class ProjectCommandsDialog(private val project: Project?, private val 
     table.tableHeader.defaultRenderer = javax.swing.table.TableCellRenderer { _, value, _, _, _, _ ->
       val cell = headerCell(value)
       com.intellij.ui.components.JBLabel(cell.words).apply {
-        font = com.intellij.util.ui.JBUI.Fonts.label(12f)
-        foreground = j3.ui.J3Colors.dim
-        border = com.intellij.util.ui.JBUI.Borders.empty(4, 4)
+        font = KitSwingType().secondary
+        foreground = KitSwing.color(KitColor.InkMuted)
+        border = com.intellij.util.ui.JBUI.Borders.empty(KitSpace.s1, KitSpace.s1)
         toolTipText = cell.tip.ifEmpty { null }
       }
     }
@@ -359,21 +366,22 @@ internal class ProjectCommandsDialog(private val project: Project?, private val 
     val commands = panel {
       row { comment(heading, 90) }
       row { cell(decorated).align(Align.FILL) }.resizableRow()
-      for (problem in needsProblems) row { label(problem).applyToComponent { foreground = j3.ui.J3Colors.red } }
+      for (problem in needsProblems) row { label(problem).applyToComponent { foreground = KitSwing.color(KitColor.Danger) } }
       row { comment("A command that is ticked for a new worktree runs there by itself, before the agent starts. Every other command runs when its button is pressed.", 90) }
       if (target.main != null) row { cell(alsoMain) }
     }
-    commands.border = com.intellij.util.ui.JBUI.Borders.empty(12, 8, 0, 8)
-    val width = com.intellij.util.ui.JBUI.scale(760)
+    commands.border = com.intellij.util.ui.JBUI.Borders.empty(KitSpace.s3, KitSpace.s2, 0, KitSpace.s2)
+    val dialogSize = com.intellij.util.ui.JBUI.size(760, 480)
+    val width = dialogSize.width
     val filesPanel = WorktreeFilesPanel(target.files, width) { tabs.repaint() }
     files = filesPanel
     shown.add(commands, "commands")
     shown.add(filesPanel, "files")
-    shown.preferredSize = java.awt.Dimension(width, com.intellij.util.ui.JBUI.scale(480))
+    shown.preferredSize = dialogSize
     // The row of tabs, as the board draws it: the one that is shown has the accent line, and a line runs under the row.
     tabs.isOpaque = false
     tabs.border = javax.swing.BorderFactory.createCompoundBorder(
-      com.intellij.util.ui.JBUI.Borders.customLineBottom(j3.ui.J3Colors.hover), com.intellij.util.ui.JBUI.Borders.empty(8, 20, 0, 20))
+      com.intellij.util.ui.JBUI.Borders.customLineBottom(KitSwing.color(KitColor.Border)), com.intellij.util.ui.JBUI.Borders.empty(KitSpace.s2, KitSpace.s4, 0, KitSpace.s4))
     tabs.add(TabButton("Commands", { null }, { !onFiles }) { showTab(files = false) })
     tabs.add(TabButton(filesTabTitle(filesPanel.tab).first, { filesTabTitle(filesPanel.tab).second }, { onFiles }) { showTab(files = true) })
     return javax.swing.JPanel(java.awt.BorderLayout()).apply {

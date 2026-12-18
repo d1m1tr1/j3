@@ -13,9 +13,12 @@ import com.intellij.ui.components.JBScrollPane
 import com.intellij.ui.components.JBTextArea
 import com.intellij.ui.components.panels.VerticalLayout
 import com.intellij.util.ui.JBUI
-import com.intellij.util.ui.UIUtil
-import j3.ui.J3Colors
-import j3.ui.diff.OutlineButton
+import j3.ui.diff.reviewButton
+import j3.ui.kit.KitColor
+import j3.ui.kit.KitRadius
+import j3.ui.kit.KitSpace
+import j3.ui.kit.KitSwing
+import j3.ui.kit.KitSwingType
 import java.awt.BorderLayout
 import java.awt.FlowLayout
 import java.awt.event.InputEvent
@@ -154,14 +157,18 @@ internal abstract class WindowKeyAction : DumbAwareAction()
  * What the user does goes to [actions].
  * Made and used on the UI thread.
  */
-internal class CommitArea(private val actions: CommitAreaActions) : JPanel(VerticalLayout(JBUI.scale(8))) {
+internal class CommitArea(private val actions: CommitAreaActions) : JPanel(VerticalLayout(KitSpace.s2)) {
   /** `Commit in: backend`, in a place of several repositories: a choice when there is more than one to commit in. */
-  private val repository = j3.ui.windows.HeaderChoice { under -> chooseRepository(under) }.apply { toolTipText = "The one repository that Commit acts on" }
-  private val repositoryWords = JBLabel().apply { foreground = J3Colors.soft; font = JBUI.Fonts.smallFont() }
+  private val repository = j3.ui.windows.HeaderChoice { under -> chooseRepository(under) }.apply {
+    font = KitSwingType().body
+    foreground = KitSwing.color(KitColor.Ink)
+    toolTipText = "The one repository that Commit acts on"
+  }
+  private val repositoryWords = JBLabel().apply { foreground = KitSwing.color(KitColor.InkMuted); font = KitSwingType().secondary }
 
   /** What to commit first: a submodule of the repository has changes of its own. */
-  private val before = plainText().apply { font = JBUI.Fonts.smallFont(); foreground = J3Colors.dim }
-  private val repositoryRow = JPanel(VerticalLayout(JBUI.scale(4))).apply {
+  private val before = plainText().apply { font = KitSwingType().secondary; foreground = KitSwing.color(KitColor.InkMuted) }
+  private val repositoryRow = JPanel(VerticalLayout(KitSpace.s1)).apply {
     isOpaque = false
     add(JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)).apply { isOpaque = false; add(repository); add(repositoryWords) })
     add(before)
@@ -179,30 +186,29 @@ internal class CommitArea(private val actions: CommitAreaActions) : JPanel(Verti
     j3.ui.selectPopup(null, group, context).showUnderneathOf(under)
   }
   /** `Generate`: quiet text at the left of the row under the message. */
-  private val generateButton = OutlineButton("Generate", small = true, bare = true).apply {
-    standsOn = J3Colors.window
-    border = JBUI.Borders.empty(4, 0, 4, 8)
-    bareInk = J3Colors.boxDim
+  private val generateButton = reviewButton("Generate", small = true, bare = true).apply {
+    standsOn = KitSwing.color(KitColor.SurfaceFrame)
+    border = JBUI.Borders.empty(KitSpace.s1, 0, KitSpace.s1, KitSpace.s2)
     addActionListener { actions.generate() }
   }
 
   /** The line under the box while Generate runs, or why it gave no message. */
-  private val generateLine = plainText().apply { font = JBUI.Fonts.smallFont(); isVisible = false }
+  private val generateLine = plainText().apply { font = KitSwingType().secondary; isVisible = false }
 
   /** A generated message offered beside what the user typed: `Generated`, the text, `Use it` and `Dismiss`, in a dashed frame. */
   private val offeredText = plainText()
-  private val offer = JPanel(VerticalLayout(JBUI.scale(6))).apply {
+  private val offer = JPanel(VerticalLayout(KitSpace.s1_5)).apply {
     isOpaque = false
     border = javax.swing.BorderFactory.createCompoundBorder(
-      javax.swing.BorderFactory.createDashedBorder(J3Colors.line, 1f, 4f, 3f, true), JBUI.Borders.empty(6, 8),
+      javax.swing.BorderFactory.createLineBorder(KitSwing.color(KitColor.Border)), JBUI.Borders.empty(KitSpace.s1_5, KitSpace.s2),
     )
-    add(JBLabel("Generated").apply { foreground = J3Colors.dim; font = JBUI.Fonts.smallFont() })
+    add(JBLabel("Generated").apply { foreground = KitSwing.color(KitColor.InkMuted); font = KitSwingType().secondary })
     add(offeredText)
     add(JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)).apply {
       isOpaque = false
-      add(OutlineButton("Use it", small = true).apply { border = JBUI.Borders.empty(2, 10); addActionListener { actions.useGenerated() } })
-      add(Box.createHorizontalStrut(JBUI.scale(8)))
-      add(OutlineButton("Dismiss", small = true).apply { border = JBUI.Borders.empty(2, 10); addActionListener { actions.dismissGenerated() } })
+      add(reviewButton("Use it", small = true).apply { border = JBUI.Borders.empty(KitSpace.s0_5, KitSpace.s3); addActionListener { actions.useGenerated() } })
+      add(Box.createHorizontalStrut(KitSwing.space(KitSpace.s2)))
+      add(reviewButton("Dismiss", small = true).apply { border = JBUI.Borders.empty(KitSpace.s0_5, KitSpace.s3); addActionListener { actions.dismissGenerated() } })
     })
     isVisible = false
   }
@@ -210,12 +216,13 @@ internal class CommitArea(private val actions: CommitAreaActions) : JPanel(Verti
   private val message = JBTextArea().apply {
     lineWrap = true
     wrapStyleWord = true
-    font = UIUtil.getLabelFont()
-    background = J3Colors.window
+    font = KitSwingType().body
+    foreground = KitSwing.color(KitColor.Ink)
+    background = KitSwing.color(KitColor.SurfaceFrame)
     // The room around the text is of the box, not of the text: a line never shows in it.
     border = JBUI.Borders.empty()
     accessibleContext.accessibleName = "Commit message"
-    emptyText.appendText("Commit message", SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, J3Colors.boxDim))
+    emptyText.appendText("Commit message", SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, KitSwing.color(KitColor.InkMuted)))
   }
 
   /** The height of one row of the message. */
@@ -242,10 +249,14 @@ internal class CommitArea(private val actions: CommitAreaActions) : JPanel(Verti
 
   /** Whether Amend can be ticked now: not while the area is hidden or a commit runs. */
   private var amendAllowed = false
-  private val commitButton = OutlineButton(commitLabel(false)).apply { standsOn = J3Colors.window; border = JBUI.Borders.empty(4, 12); addActionListener { actions.commit(false) } }
-  private val pushButton = OutlineButton("Commit and Push…", inverse = true).apply { standsOn = J3Colors.window; border = JBUI.Borders.empty(4, 12); addActionListener { actions.commit(true) } }
-  private val note = plainText().apply { font = JBUI.Fonts.smallFont() }
-  private val stop = ActionLink("Stop") { actions.stop() }.apply { font = JBUI.Fonts.smallFont(); toolTipText = "Stop the commit. Nothing is committed" }
+  private val commitButton = reviewButton(commitLabel(false)).apply { standsOn = KitSwing.color(KitColor.SurfaceFrame); border = JBUI.Borders.empty(KitSpace.s1, KitSpace.s3); addActionListener { actions.commit(false) } }
+  private val pushButton = reviewButton("Commit and Push…", inverse = true).apply { standsOn = KitSwing.color(KitColor.SurfaceFrame); border = JBUI.Borders.empty(KitSpace.s1, KitSpace.s3); addActionListener { actions.commit(true) } }
+  private val note = plainText().apply { font = KitSwingType().secondary }
+  private val stop = ActionLink("Stop") { actions.stop() }.apply {
+    font = KitSwingType().secondary
+    foreground = KitSwing.color(KitColor.Link)
+    toolTipText = "Stop the commit. Nothing is committed"
+  }
 
   /** True while the controls are filled from the state: a change made then is not the user's. */
   private var filling = false
@@ -257,17 +268,16 @@ internal class CommitArea(private val actions: CommitAreaActions) : JPanel(Verti
 
   init {
     isOpaque = false
-    border = JBUI.Borders.empty(0)
+    border = JBUI.Borders.empty()
     add(repositoryRow)
-    add(object : JPanel(BorderLayout(0, JBUI.scale(8))) {
+    add(object : JPanel(BorderLayout(0, KitSwing.space(KitSpace.s2))) {
       init {
         isOpaque = false
-        // One pixel for the line. Then 10 px above, 12 at the left, 10 at the right and 8 below, as the board has them.
-        border = JBUI.Borders.empty(11, 13, 9, 11)
+        border = JBUI.Borders.empty(KitSpace.s2, KitSpace.s3)
         add(messageScroll, BorderLayout.CENTER)
         // `Generate` at the left, the two commit buttons at the right, 6 px apart.
         // When the box is too narrow for all three, Generate goes on a row above the two commit buttons.
-        add(JPanel(CommitRowLayout(JBUI.scale(8), JBUI.scale(4), JBUI.scale(6))).apply {
+        add(JPanel(CommitRowLayout(KitSwing.space(KitSpace.s2), KitSwing.space(KitSpace.s1), KitSwing.space(KitSpace.s1_5))).apply {
           isOpaque = false
           add(generateButton)
           add(commitButton)
@@ -280,12 +290,13 @@ internal class CommitArea(private val actions: CommitAreaActions) : JPanel(Verti
         try {
           g2.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING, java.awt.RenderingHints.VALUE_ANTIALIAS_ON)
           g2.setRenderingHint(java.awt.RenderingHints.KEY_STROKE_CONTROL, java.awt.RenderingHints.VALUE_STROKE_PURE)
-          val arc = JBUI.scale(12) * 2f
-          // Half a pixel inside the bounds: each of the four edges is one whole pixel of the line colour.
-          val box = java.awt.geom.RoundRectangle2D.Float(0.5f, 0.5f, width - 1f, height - 1f, arc, arc)
-          g2.color = J3Colors.window
+          val arc = KitSwing.space(KitRadius.card) * 2f
+          val stroke = if (message.isFocusOwner) KitSwing.space(j3.ui.kit.FOCUS_RING).toFloat() else 1f
+          g2.stroke = java.awt.BasicStroke(stroke)
+          val box = java.awt.geom.RoundRectangle2D.Float(stroke / 2, stroke / 2, width - stroke, height - stroke, arc, arc)
+          g2.color = KitSwing.color(KitColor.SurfaceFrame)
           g2.fill(box)
-          g2.color = if (message.isFocusOwner) J3Colors.focus else J3Colors.strongLine
+          g2.color = if (message.isFocusOwner) KitSwing.color(KitColor.FocusRing) else KitSwing.color(KitColor.BorderStrong)
           g2.draw(box)
         }
         finally {
@@ -295,7 +306,7 @@ internal class CommitArea(private val actions: CommitAreaActions) : JPanel(Verti
     })
     add(generateLine)
     add(offer)
-    add(JPanel(BorderLayout(JBUI.scale(8), 0)).apply {
+    add(JPanel(BorderLayout(KitSwing.space(KitSpace.s2), 0)).apply {
       isOpaque = false
       add(note, BorderLayout.CENTER)
       add(JPanel(FlowLayout(FlowLayout.RIGHT, 0, 0)).apply { isOpaque = false; add(stop) }, BorderLayout.EAST)
@@ -355,11 +366,11 @@ internal class CommitArea(private val actions: CommitAreaActions) : JPanel(Verti
     when (val now = generate.state) {
       is j3.git.GenerateState.Running -> {
         generateLine.text = generatingNote(generate.agent, generate.files)
-        generateLine.foreground = J3Colors.dim
+        generateLine.foreground = KitSwing.color(KitColor.InkMuted)
       }
       is j3.git.GenerateState.Failed -> {
         generateLine.text = j3.git.generateFailure(now.reason)
-        generateLine.foreground = J3Colors.red
+        generateLine.foreground = KitSwing.color(KitColor.Danger)
       }
       else -> generateLine.text = ""
     }
@@ -396,7 +407,7 @@ internal class CommitArea(private val actions: CommitAreaActions) : JPanel(Verti
       pushButton.toolTipText = pushTip
       note.text = state.note.orEmpty()
       note.isVisible = state.note != null
-      note.foreground = if (state.problem) J3Colors.red else J3Colors.dim
+      note.foreground = if (state.problem) KitSwing.color(KitColor.Danger) else KitSwing.color(KitColor.InkMuted)
       stop.isVisible = state.running
     }
     finally {

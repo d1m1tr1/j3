@@ -95,11 +95,11 @@ class NavListPanel(private val look: NavLook, private var list: NavList, private
   /** Whether the one line that says there is nothing stands in place of the rows. */
   private val saysNone: Boolean get() = list.rows.isEmpty() && list.none.isNotEmpty()
   private val shownRows: Int get() = if (saysNone) 1 else minOf(list.rows.size, NAV_LIST_ROWS)
-  private val pad: Int get() = look.px(4) + 1
-  private val titleHeight: Int get() = look.px(24)
-  private val rowHeight: Int get() = look.px(26)
+  private val pad: Int get() = look.px(j3.ui.kit.KitSpace.s1) + 1
+  private val titleHeight: Int get() = look.px(look.type.body.line + j3.ui.kit.KitSpace.s1_5)
+  private val rowHeight: Int get() = look.px(look.type.body.line + j3.ui.kit.KitSpace.s2)
   private val gap: Int get() = maxOf(1, look.px(1))
-  private val footHeight: Int get() = look.px(3) + 1 + look.px(26)
+  private val footHeight: Int get() = look.px(3) + 1 + rowHeight
 
   /** The row at the height [y] of this component, or -1. */
   private fun rowAt(y: Int): Int {
@@ -115,7 +115,7 @@ class NavListPanel(private val look: NavLook, private var list: NavList, private
   }
 
   override fun getPreferredSize(): Dimension {
-    var width = look.px(20) + maxOf(look.width(look.words(11), list.title), look.width(look.words(12), list.footer))
+    var width = look.px(20) + maxOf(look.width(look.words(look.type.badge.size), list.title), look.width(look.secondary, list.footer))
     for (row in list.rows) width = maxOf(width, rowWidth(row))
     if (saysNone) width = maxOf(width, look.px(20) + list.none.sumOf { look.width(if (it.mono) look.code() else look.words(), it.text) })
     val height = 2 * pad + titleHeight + shownRows * (rowHeight + gap) + gap + footHeight
@@ -127,21 +127,22 @@ class NavListPanel(private val look: NavLook, private var list: NavList, private
   override fun paintComponent(graphics: Graphics) {
     val g = graphics.smooth()
     try {
-      g.fillRound(look.color(NavShades.popupGround), 0, 0, width, height, look.px(8))
-      g.lineRound(look.color(NavShades.popupLine), 0, 0, width, height, look.px(8))
+      g.fillRound(look.color(NavShades.popupGround), 0, 0, width, height, look.px(j3.ui.kit.KitRadius.popup))
+      g.lineRound(look.color(NavShades.popupLine), 0, 0, width, height, look.px(j3.ui.kit.KitRadius.popup))
       val left = pad
       val inner = width - 2 * pad
       var y = pad
-      g.font = look.words(11)
+      g.font = look.words(look.type.badge.size)
       g.color = look.color(NavShades.dim)
       g.drawString(fitted(look, g.font, list.title, inner - look.px(20)), left + look.px(10), baseline(look, y + look.px(3)))
       y += titleHeight + gap
       for (index in first until minOf(list.rows.size, first + NAV_LIST_ROWS)) {
         val row = list.rows[index]
-        if (index == selected) g.fillRound(look.color(NavShades.selection), left, y, inner, rowHeight, look.px(6))
-        val line = baseline(look, y + look.px(4))
-        g.font = look.words(11)
-        g.color = look.color(NavShades.dim)
+        val dim = look.color(if (index == selected) NavShades.selectedDim else NavShades.dim)
+        if (index == selected) g.fillRound(look.color(NavShades.selection), left, y, inner, rowHeight, look.px(j3.ui.kit.KitRadius.control))
+        val line = baseline(look, y + look.px(j3.ui.kit.KitSpace.s1))
+        g.font = look.words(look.type.badge.size)
+        g.color = dim
         g.drawString(row.kind, left + look.px(10), line)
         val code = look.code()
         // A place longer than half the row is cut at its start, so the declaration keeps its room.
@@ -150,7 +151,7 @@ class NavListPanel(private val look: NavLook, private var list: NavList, private
         val placeAt = left + inner - look.px(10) - placeWidth
         val textAt = left + look.px(10 + 34 + 10)
         g.font = look.code()
-        g.color = look.color(NavShades.quiet)
+        g.color = dim
         g.drawString(place, placeAt, line)
         g.color = look.color(NavShades.text)
         val text = fitted(look, code, row.text, placeAt - look.px(10) - textAt)
@@ -158,14 +159,14 @@ class NavListPanel(private val look: NavLook, private var list: NavList, private
         if (row.middle.isNotEmpty()) {
           val from = textAt + look.width(code, text) + look.px(10)
           g.font = look.words()
-          g.color = look.color(NavShades.dim)
+          g.color = dim
           g.drawString(fitted(look, g.font, row.middle, placeAt - look.px(10) - from), from, line)
         }
         y += rowHeight + gap
       }
       if (saysNone) {
         // No row is picked and none can be: the words quieter, what was typed in the code font.
-        val line = baseline(look, y + look.px(4))
+        val line = baseline(look, y + look.px(j3.ui.kit.KitSpace.s1))
         var x = left + look.px(10)
         val room = left + inner - look.px(10)
         for (part in list.none) {
@@ -180,9 +181,9 @@ class NavListPanel(private val look: NavLook, private var list: NavList, private
       y += look.px(3)
       g.color = look.color(NavShades.line)
       g.fillRect(left, y, inner, 1)
-      g.font = look.words(12)
+      g.font = look.secondary
       g.color = look.color(NavShades.quiet)
-      g.drawString(fitted(look, g.font, list.footer, inner - look.px(20)), left + look.px(10), baseline(look, y + 1 + look.px(4)))
+      g.drawString(fitted(look, g.font, list.footer, inner - look.px(20)), left + look.px(10), baseline(look, y + 1 + look.px(j3.ui.kit.KitSpace.s1)))
     }
     finally {
       g.dispose()

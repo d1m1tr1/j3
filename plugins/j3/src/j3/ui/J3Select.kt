@@ -6,7 +6,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.hoverable
-import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -19,8 +18,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -40,27 +40,30 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
 import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.isMetaPressed
-import androidx.compose.ui.input.key.isAltPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.key.utf16CodePoint
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
+import j3.ui.kit.Kit
+import j3.ui.kit.KitSizes
+import j3.ui.kit.KitSpace
+import j3.ui.kit.kitColor
 import org.jetbrains.jewel.foundation.theme.JewelTheme
 import org.jetbrains.jewel.ui.component.Text
 
@@ -93,7 +96,8 @@ fun J3Select(
 ) {
   // One choice, or none, is plain text: not a select, and not a disabled one ([choiceControl]).
   if (choiceControl(items.size, grows = true, fits = false) == Control.TEXT) {
-    Text(items.firstOrNull() ?: placeholder.orEmpty(), color = argb(selectLook(false, false, enabled, items.isEmpty(), JewelTheme.isDark).text), maxLines = 1,
+    Text(items.firstOrNull() ?: placeholder.orEmpty(), style = if (mono) Kit.type.code else Kit.type.body,
+         color = argb(selectLook(false, false, enabled, items.isEmpty(), JewelTheme.isDark).text), maxLines = 1,
          overflow = TextOverflow.Ellipsis, modifier = modifier)
     return
   }
@@ -164,7 +168,7 @@ fun J3Select(
       horizontalArrangement = Arrangement.spacedBy(CHEVRON_GAP.dp), verticalAlignment = Alignment.CenterVertically,
     ) {
       Text(fieldText ?: items.getOrNull(selected) ?: placeholder.orEmpty(), color = argb(look.text), maxLines = 1,
-           fontFamily = if (mono) androidx.compose.ui.text.font.FontFamily.Monospace else null, fontSize = if (mono) 12.sp else androidx.compose.ui.unit.TextUnit.Unspecified,
+           style = if (mono) Kit.type.code else Kit.type.body,
            overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
       Chevron(argb(look.chevron))
     }
@@ -173,10 +177,10 @@ fun J3Select(
 }
 
 /** Between the value of a select and its chevron, in px at 100 %. */
-internal const val CHEVRON_GAP = 5
+internal const val CHEVRON_GAP = KitSpace.s1
 
 /** `0xRRGGBB` as an opaque colour. */
-internal fun argb(rgb: Int): Color = Color(0xFF000000 or rgb.toLong())
+internal fun argb(rgb: Int): Color = kitColor(rgb)
 
 /** The ground and the line of a select's field; with keyboard focus the 2 px accent ring in place of the line. */
 internal fun Modifier.selectField(look: SelectLook): Modifier {
@@ -196,15 +200,15 @@ internal fun SelectFieldShown(text: String, look: SelectLook, modifier: Modifier
     modifier.selectField(look).padding(start = look.padding.start.dp, end = look.padding.end.dp, top = look.padding.vertical.dp, bottom = look.padding.vertical.dp),
     horizontalArrangement = Arrangement.spacedBy(CHEVRON_GAP.dp), verticalAlignment = Alignment.CenterVertically,
   ) {
-    Text(text, color = argb(look.text), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+    Text(text, style = Kit.type.body, color = argb(look.text), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
     Chevron(argb(look.chevron))
   }
 }
 
-/** The tick of the chosen row of a list: 10 px, a 2.6 px stroke with round ends. */
+/** The tick of the chosen row of a list: a 2.6 px stroke on a 24 px grid with round ends. */
 @Composable
 internal fun Tick(color: Color) {
-  Canvas(Modifier.size(10.dp)) {
+  Canvas(Modifier.size(KitSizes.ICON.dp)) {
     val stroke = size.width * 2.6f / 24f
     val unit = size.width / 24f
     drawLine(color, Offset(5 * unit, 12.5f * unit), Offset(10 * unit, 17.5f * unit), stroke, StrokeCap.Round)
@@ -212,10 +216,10 @@ internal fun Tick(color: Color) {
   }
 }
 
-/** The chevron of a select: 10 px, a 2.6 px stroke with round ends, as the board draws it. */
+/** The chevron of a select: a 2.6 px stroke on a 24 px grid with round ends, as the board draws it. */
 @Composable
 internal fun Chevron(color: Color) {
-  Canvas(Modifier.size(10.dp)) {
+  Canvas(Modifier.size(KitSizes.ICON.dp)) {
     val stroke = size.width * 2.6f / 24f
     val unit = size.width / 24f
     drawLine(color, Offset(6 * unit, 9 * unit), Offset(12 * unit, 15 * unit), stroke, StrokeCap.Round)
@@ -282,12 +286,12 @@ internal fun SelectRows(items: List<String>, selected: Int, at: Int, list: Selec
   val shape = RoundedCornerShape(list.radius.dp)
   Column(
     // As wide as its longest row, and never narrower than the field ([popupWidth]).
-    modifier.width(androidx.compose.foundation.layout.IntrinsicSize.Max).heightIn(max = 280.dp).background(argb(list.ground), shape).border(1.dp, argb(list.line), shape).padding(list.padding.dp)
+    modifier.width(androidx.compose.foundation.layout.IntrinsicSize.Max).heightIn(max = (Kit.size.controlH * 10).dp).background(argb(list.ground), shape).border(KitSpace.stroke, argb(list.line), shape).padding(list.padding.dp)
       .verticalScroll(rememberScrollState()),
   ) {
     for ((index, label) in items.withIndex()) {
       // What follows is of another kind: a line, as a separator of a popup.
-      if (index == lineBefore && index > 0) Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp).height(1.dp).background(argb(list.line)))
+      if (index == lineBefore && index > 0) Box(Modifier.fillMaxWidth().padding(horizontal = KitSpace.dp.s2, vertical = KitSpace.dp.s1).height(KitSpace.stroke).background(argb(list.line)))
       // The row the keys moved to, and the chosen row when the list opens, are scrolled into sight.
       val sight = remember { androidx.compose.foundation.relocation.BringIntoViewRequester() }
       if (index == at) androidx.compose.runtime.LaunchedEffect(at) { sight.bringIntoView() }
@@ -300,10 +304,10 @@ internal fun SelectRows(items: List<String>, selected: Int, at: Int, list: Selec
         Modifier.fillMaxWidth()
           .then(row.ground?.let { Modifier.background(argb(it), RoundedCornerShape(list.rowRadius.dp)) } ?: Modifier)
           .bringIntoViewRequester(sight).hoverable(hover).clickable { onPick(index) }
-          .semantics { this.selected = index == selected }.padding(horizontal = 8.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
+          .semantics { this.selected = index == selected }.heightIn(min = Kit.size.row1.dp).padding(horizontal = KitSpace.dp.s2),
+        horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s3), verticalAlignment = Alignment.CenterVertically,
       ) {
-        Text(label, color = argb(row.text), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        Text(label, style = Kit.type.body, color = argb(row.text), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
         if (index == selected) Tick(argb(row.text))
       }
     }

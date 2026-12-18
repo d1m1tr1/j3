@@ -20,8 +20,11 @@ import com.intellij.ui.components.JBScrollPane
 import com.intellij.util.concurrency.AppExecutorUtil
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
-import j3.ui.J3Palette
-import j3.ui.Shade
+import j3.ui.kit.DocumentSurface
+import j3.ui.kit.KitColor
+import j3.ui.kit.KitSpace
+import j3.ui.kit.KitSwing
+import j3.ui.kit.KitSwingType
 import j3.workspace.J3Workspace
 import java.awt.AlphaComposite
 import java.awt.BasicStroke
@@ -309,18 +312,13 @@ sealed interface PdfOpened {
   class Problem(val words: String) : PdfOpened
 }
 
-private fun shade(shade: Shade): Color = Color(if (com.intellij.ui.JBColor.isBright()) shade.light else shade.dark)
-
-/** The ground behind the pages (board: `#18191B`). */
-private val PAGES_GROUND = Shade(0xE6E7EA, 0x18191B)
-
-/** The outline of the page that is in front, among the small pictures (board: `#3574F0`). */
-private val PICKED = Color(0x3574F0)
+private val PAGES_GROUND = KitSwing.color(KitColor.SurfaceFrame)
+private val PICKED = KitSwing.color(KitColor.Accent)
 
 /** A word of the bar that is pressed: ‹, ›, −, +. */
 private fun pressWord(text: String, tip: String, onPress: () -> Unit): JLabel = JLabel(text).apply {
-  foreground = shade(J3Palette.dim)
-  font = JBUI.Fonts.smallFont()
+  foreground = KitSwing.color(KitColor.InkMuted)
+  font = KitSwingType().secondary
   toolTipText = tip
   cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
   addMouseListener(j3.ui.ReleaseClick(j3.ui.ReleaseClick.slop(), at = { Unit }) { _, _ -> onPress() })
@@ -536,7 +534,7 @@ internal class PdfPagesPane(private val reader: PdfReader, private val sizes: Li
   override fun paintComponent(g: Graphics) {
     val g2 = g.create() as Graphics2D
     try {
-      g2.color = shade(PAGES_GROUND)
+      g2.color = PAGES_GROUND
       val clip = g2.clipBounds ?: Rectangle(0, 0, width, height)
       g2.fillRect(clip.x, clip.y, clip.width, clip.height)
       g2.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR)
@@ -550,10 +548,10 @@ internal class PdfPagesPane(private val reader: PdfReader, private val sizes: Li
         val image = cache.get(page)
         if (image != null) g2.drawImage(image, box.x, box.y, box.width, box.height, null)
         else {
-          g2.color = Color(0xF4F4F2)
+          g2.color = KitSwing.color(KitColor.SurfaceSunken)
           g2.fillRect(box.x, box.y, box.width, box.height)
           if (page in failed) {
-            g2.color = Color(0x6C707E)
+            g2.color = KitSwing.color(KitColor.InkMuted)
             g2.font = UIUtil.getLabelFont()
             val words = "This page cannot be drawn."
             g2.drawString(words, box.x + (box.width - g2.fontMetrics.stringWidth(words)) / 2, box.y + box.height / 2)
@@ -588,9 +586,9 @@ internal class PdfPagesPane(private val reader: PdfReader, private val sizes: Li
     }
     for ((index, found) in hits.withIndex()) {
       if (found.page != page) continue
-      fill(found.start until found.end, if (index == hit) Color(255, 150, 0, 140) else Color(255, 210, 0, 90))
+      fill(found.start until found.end, if (index == hit) DocumentSurface.activeMatch else DocumentSurface.match)
     }
-    selection?.takeIf { it.first == page }?.let { fill(it.second, Color(53, 116, 240, 90)) }
+    selection?.takeIf { it.first == page }?.let { fill(it.second, DocumentSurface.selection) }
   }
 
   /** Draws [page] on the reader at [scale] pixels per point, once for each width it is asked at. */
@@ -669,12 +667,14 @@ internal class PdfPagesPane(private val reader: PdfReader, private val sizes: Li
   }
 
   override fun getPreferredScrollableViewportSize(): Dimension = preferredSize
-  override fun getScrollableUnitIncrement(visibleRect: Rectangle, orientation: Int, direction: Int): Int = JBUI.scale(24)
+  override fun getScrollableUnitIncrement(visibleRect: Rectangle, orientation: Int, direction: Int): Int = JBUI.scale(KitSpace.s6)
   override fun getScrollableBlockIncrement(visibleRect: Rectangle, orientation: Int, direction: Int): Int =
-    if (orientation == SwingConstants.VERTICAL) visibleRect.height - JBUI.scale(24) else visibleRect.width
+    if (orientation == SwingConstants.VERTICAL) visibleRect.height - JBUI.scale(KitSpace.s6) else visibleRect.width
   override fun getScrollableTracksViewportWidth(): Boolean = parent is javax.swing.JViewport && parent.width > preferredSize.width
   override fun getScrollableTracksViewportHeight(): Boolean = false
 }
+
+private const val PDF_THUMB_COLUMN = 80
 
 /** The small pictures of the pages at the left: 46 points wide, the page in front outlined. */
 internal class PdfThumbnails(private val reader: PdfReader, private val sizes: List<PdfSize>, private val onPick: (Int) -> Unit) : JComponent() {
@@ -709,13 +709,13 @@ internal class PdfThumbnails(private val reader: PdfReader, private val sizes: L
   }
 
   override fun getPreferredSize(): Dimension =
-    Dimension(JBUI.scale(COLUMN), (0 until shown).sumOf { heightOf(it) + JBUI.scale(GAP) } + JBUI.scale(GAP))
+    Dimension(JBUI.scale(PDF_THUMB_COLUMN), (0 until shown).sumOf { heightOf(it) + JBUI.scale(GAP) } + JBUI.scale(GAP))
 
   override fun paintComponent(g: Graphics) {
     val g2 = g.create() as Graphics2D
     try {
       g2.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR)
-      val clip = (g2.clipBounds ?: Rectangle(0, 0, width, height)).apply { grow(0, JBUI.scale(4)) }
+      val clip = (g2.clipBounds ?: Rectangle(0, 0, width, height)).apply { grow(0, JBUI.scale(KitSpace.s1)) }
       val screen = com.intellij.ui.scale.JBUIScale.sysScale(this).toDouble()
       for (page in 0 until shown) {
         val box = box(page)
@@ -725,15 +725,15 @@ internal class PdfThumbnails(private val reader: PdfReader, private val sizes: L
         val image = cache.get(page)
         if (image != null) g2.drawImage(image, box.x, box.y, box.width, box.height, null)
         else {
-          g2.color = Color(0xDFE1E5)
+          g2.color = KitSwing.color(KitColor.SurfaceControl)
           g2.fillRect(box.x, box.y, box.width, box.height)
-          if (page !in failed) draw(page, pdfThumbScale(sizes[page].width, sizes[page].height, screen * JBUI.scale(1f)))
+          if (page !in failed) draw(page, pdfThumbScale(sizes[page].width, sizes[page].height, screen * com.intellij.ui.scale.JBUIScale.scale(1f)))
         }
         g2.composite = AlphaComposite.SrcOver
         if (page == picked) {
           g2.color = PICKED
-          g2.stroke = BasicStroke(JBUI.scale(2).toFloat())
-          val o = JBUI.scale(1)
+          g2.stroke = BasicStroke(JBUI.scale(KitSpace.s0_5).toFloat())
+          val o = JBUI.scale(KitSpace.s0_5) / 2
           g2.drawRect(box.x - o, box.y - o, box.width + 2 * o - 1, box.height + 2 * o - 1)
         }
       }
@@ -755,8 +755,7 @@ internal class PdfThumbnails(private val reader: PdfReader, private val sizes: L
 
   private companion object {
     const val WIDTH = 46
-    const val GAP = 8
-    const val COLUMN = 80
+    const val GAP = KitSpace.s2
   }
 }
 
@@ -767,33 +766,33 @@ internal class PdfTabPanel(reader: PdfReader, layout: PdfLayout) : JPanel(Border
   val pages = PdfPagesPane(reader, layout.sizes) { said() }
   val thumbnails = PdfThumbnails(reader, layout.sizes) { go(it) }
   private val scroll = JBScrollPane(pages).apply { border = JBUI.Borders.empty() }
-  private val pageLine = JLabel(pdfPageLine(1, count)).apply { foreground = shade(J3Palette.dim); font = JBUI.Fonts.smallFont() }
+  private val pageLine = JLabel(pdfPageLine(1, count)).apply { foreground = KitSwing.color(KitColor.InkMuted); font = KitSwingType().secondary }
   private val zoom = pressWord("Fit width", "Fit width") { fitWidth() }
   private val capLine = JLabel().apply {
-    foreground = shade(J3Palette.dim)
-    font = JBUI.Fonts.smallFont()
-    border = JBUI.Borders.compound(JBUI.Borders.customLineTop(shade(J3Palette.hover)), JBUI.Borders.empty(4, 10))
+    foreground = KitSwing.color(KitColor.InkMuted)
+    font = KitSwingType().secondary
+    border = JBUI.Borders.compound(JBUI.Borders.customLineTop(KitSwing.color(KitColor.Border)), JBUI.Borders.empty(KitSpace.s1, KitSpace.s3))
   }
   val findField = JTextField(16).apply { isVisible = false; toolTipText = "Find in the PDF" }
-  private val findCount = JLabel().apply { foreground = shade(J3Palette.dim); font = JBUI.Fonts.smallFont(); isVisible = false }
+  private val findCount = JLabel().apply { foreground = KitSwing.color(KitColor.InkMuted); font = KitSwingType().secondary; isVisible = false }
 
   /** Whether the zoom follows the width of the tab. */
   var fit: Boolean = true
     private set
 
   init {
-    background = shade(J3Palette.panel)
+    background = KitSwing.color(KitColor.SurfaceIsland)
     // A pinch on the trackpad, and the wheel with the zoom key.
     installZoom(pages) { scale, at -> zoomAt(scale, at) }
-    val gap = JBUI.scale(10)
-    val arrows = JPanel(FlowLayout(FlowLayout.CENTER, JBUI.scale(6), 0)).apply {
+    val gap = JBUI.scale(KitSpace.s3)
+    val arrows = JPanel(FlowLayout(FlowLayout.CENTER, JBUI.scale(KitSpace.s1_5), 0)).apply {
       isOpaque = false
       add(pressWord("‹", "Page before") { go(current() - 1) })
       add(pressWord("›", "Page after") { go(current() + 1) })
     }
-    val bar = JPanel(FlowLayout(FlowLayout.RIGHT, gap, JBUI.scale(4))).apply {
+    val bar = JPanel(FlowLayout(FlowLayout.RIGHT, gap, JBUI.scale(KitSpace.s1))).apply {
       isOpaque = false
-      border = JBUI.Borders.customLineBottom(shade(J3Palette.hover))
+      border = JBUI.Borders.customLineBottom(KitSwing.color(KitColor.Border))
       add(findField)
       add(findCount)
       add(pageLine)
@@ -803,13 +802,13 @@ internal class PdfTabPanel(reader: PdfReader, layout: PdfLayout) : JPanel(Border
       add(pressWord("+", "Zoom in") { step(up = true) })
     }
     val left = JBScrollPane(thumbnails).apply {
-      border = JBUI.Borders.customLineRight(shade(J3Palette.hover))
+      border = JBUI.Borders.customLineRight(KitSwing.color(KitColor.Border))
       viewport.isOpaque = false
       isOpaque = false
       horizontalScrollBarPolicy = JBScrollPane.HORIZONTAL_SCROLLBAR_NEVER
-      preferredSize = Dimension(JBUI.scale(80), 0)
+      preferredSize = Dimension(JBUI.scale(PDF_THUMB_COLUMN), 0)
     }
-    scroll.viewport.background = shade(PAGES_GROUND)
+    scroll.viewport.background = PAGES_GROUND
     scroll.viewport.addChangeListener { said() }
     scroll.addComponentListener(object : java.awt.event.ComponentAdapter() {
       override fun componentResized(e: java.awt.event.ComponentEvent) {
@@ -963,7 +962,7 @@ internal class PdfTabPanel(reader: PdfReader, layout: PdfLayout) : JPanel(Border
  */
 internal class PdfFileEditor(private val file: VirtualFile) : UserDataHolderBase(), FileEditor {
   private val panel = JPanel(BorderLayout()).apply {
-    background = shade(J3Palette.panel)
+    background = KitSwing.color(KitColor.SurfaceIsland)
     add(words("Reading…"), BorderLayout.CENTER)
   }
   private val executor = AppExecutorUtil.createBoundedApplicationPoolExecutor("j3 PDF", 1)
@@ -1014,7 +1013,7 @@ internal class PdfFileEditor(private val file: VirtualFile) : UserDataHolderBase
     }
   }
 
-  private fun words(text: String) = JLabel(text, SwingConstants.CENTER).apply { foreground = shade(J3Palette.dim) }
+  private fun words(text: String) = JLabel(text, SwingConstants.CENTER).apply { foreground = KitSwing.color(KitColor.InkMuted) }
 
   /** The PDF panel once the file is open; null before, and for a PDF that is not shown. For the dev command. */
   val pdfPanel: PdfTabPanel? get() = panel.components.firstOrNull() as? PdfTabPanel

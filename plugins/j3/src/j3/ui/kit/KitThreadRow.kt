@@ -747,7 +747,7 @@ private fun childDot(status: ThreadStatus): DotState = when (status) {
 }
 
 /** The tone of a subagent's word in [status]. */
-private fun childTone(status: ThreadStatus): RowTone = when (childDot(status)) {
+internal fun childTone(status: ThreadStatus): RowTone = when (childDot(status)) {
   DotState.Working -> RowTone.Success
   DotState.Waiting -> RowTone.Warning
   DotState.Failed -> RowTone.Danger

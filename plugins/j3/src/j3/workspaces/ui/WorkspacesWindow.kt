@@ -13,8 +13,11 @@ import com.intellij.openapi.wm.WelcomeScreen
 import com.intellij.openapi.wm.WelcomeScreenProvider
 import com.intellij.openapi.wm.impl.welcomeScreen.WelcomeFrame
 import com.intellij.util.ui.JBUI
-import j3.ui.J3Palette
-import j3.ui.Shade
+import j3.ui.kit.KitColor
+import j3.ui.kit.KitRadius
+import j3.ui.kit.KitSpace
+import j3.ui.kit.KitSwing
+import j3.ui.kit.KitSwingType
 import j3.workspace.J3Workspace
 import j3.workspaces.DEFAULT_ID
 import j3.workspaces.WorkspaceRow
@@ -30,7 +33,6 @@ import java.awt.Component
 import java.awt.Cursor
 import java.awt.Dimension
 import java.awt.FlowLayout
-import java.awt.Font
 import java.awt.Graphics
 import java.awt.Graphics2D
 import java.awt.RenderingHints
@@ -78,14 +80,13 @@ private class WorkspacesScreen : WelcomeScreen {
   override fun dispose() = panel.stop()
 }
 
-private fun shade(of: Shade): Color = com.intellij.ui.JBColor(Color(of.light), Color(of.dark))
 
 /** The window's content: the head with `New Workspace…`, a row for each workspace, and the foot. */
 internal class WorkspacesPanel : JPanel(BorderLayout()) {
   private val list = JPanel().apply {
     layout = BoxLayout(this, BoxLayout.Y_AXIS)
     isOpaque = false
-    border = JBUI.Borders.empty(8)
+    border = JBUI.Borders.empty(KitSpace.s2)
   }
   private val foot = JLabel()
 
@@ -105,11 +106,11 @@ internal class WorkspacesPanel : JPanel(BorderLayout()) {
     private set
 
   init {
-    background = shade(J3Palette.panel)
+    background = KitSwing.color(KitColor.SurfaceIsland)
     val head = JPanel(BorderLayout()).apply {
       isOpaque = false
-      border = BorderFactory.createCompoundBorder(JBUI.Borders.customLineBottom(shade(J3Palette.line)), JBUI.Borders.empty(12, 16))
-      add(JLabel("Workspaces").apply { font = JBUI.Fonts.label(15f).asBold() }, BorderLayout.CENTER)
+      border = BorderFactory.createCompoundBorder(JBUI.Borders.customLineBottom(KitSwing.color(KitColor.Border)), JBUI.Borders.empty(KitSpace.s3, KitSpace.s4))
+      add(JLabel("Workspaces").apply { font = KitSwingType().title; foreground = KitSwing.color(KitColor.Ink) }, BorderLayout.CENTER)
       add(j3.ui.diff.OutlineButton("New Workspace…", main = true).apply { addActionListener { newWorkspace(this) } }, BorderLayout.EAST)
     }
     add(head, BorderLayout.NORTH)
@@ -120,10 +121,10 @@ internal class WorkspacesPanel : JPanel(BorderLayout()) {
     }, BorderLayout.CENTER)
     add(JPanel(BorderLayout()).apply {
       isOpaque = false
-      border = BorderFactory.createCompoundBorder(JBUI.Borders.customLineTop(shade(J3Palette.line)), JBUI.Borders.empty(8, 16))
+      border = BorderFactory.createCompoundBorder(JBUI.Borders.customLineTop(KitSwing.color(KitColor.Border)), JBUI.Borders.empty(KitSpace.s2, KitSpace.s4))
       add(foot.apply {
-        font = JBUI.Fonts.label(12f)
-        foreground = shade(J3Palette.dim)
+        font = KitSwingType().secondary
+        foreground = KitSwing.color(KitColor.InkMuted)
       }, BorderLayout.CENTER)
       add(iconButton(j3.ui.windows.J3Icons.Settings, "Settings") {
         com.intellij.openapi.actionSystem.ActionManager.getInstance().getAction("ShowSettings")?.let { settings ->
@@ -192,7 +193,7 @@ internal class WorkspacesPanel : JPanel(BorderLayout()) {
     list.removeAll()
     for (row in rows) {
       list.add(RowPanel(row).apply { alignmentX = Component.LEFT_ALIGNMENT })
-      list.add(Box.createVerticalStrut(JBUI.scale(2)))
+      list.add(Box.createVerticalStrut(KitSwing.space(KitSpace.s0_5)))
     }
     list.revalidate()
     list.repaint()
@@ -205,12 +206,12 @@ internal class WorkspacesPanel : JPanel(BorderLayout()) {
   }
 
   /** A row: mark, name with `open`, projects, counts, `Open` or `Show`, and `⋮`. */
-  private inner class RowPanel(private val row: WorkspaceRow) : JPanel(BorderLayout(JBUI.scale(12), 0)) {
+  private inner class RowPanel(private val row: WorkspaceRow) : JPanel(BorderLayout(KitSwing.space(KitSpace.s3), 0)) {
     private var hovered = false
 
     init {
       isOpaque = false
-      border = JBUI.Borders.empty(10, 12)
+      border = JBUI.Borders.empty(KitSpace.s2, KitSpace.s3)
       add(Mark(row.mark, row.name), BorderLayout.WEST)
       val words = JPanel().apply {
         layout = BoxLayout(this, BoxLayout.Y_AXIS)
@@ -218,30 +219,31 @@ internal class WorkspacesPanel : JPanel(BorderLayout()) {
         add(JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)).apply {
           isOpaque = false
           alignmentX = Component.LEFT_ALIGNMENT
-          add(JLabel(row.name).apply { font = JBUI.Fonts.label().asBold() })
+          add(JLabel(row.name).apply { font = KitSwingType().bodyStrong; foreground = KitSwing.color(KitColor.Ink) })
           if (row.open) add(JLabel("open").apply {
-            font = JBUI.Fonts.label(11f)
-            foreground = shade(J3Palette.dim)
-            border = BorderFactory.createCompoundBorder(JBUI.Borders.emptyLeft(6), LabelLine(shade(J3Palette.strongLine)))
+            font = KitSwingType().badge
+            foreground = KitSwing.color(KitColor.InkMuted)
+            border = BorderFactory.createCompoundBorder(JBUI.Borders.emptyLeft(KitSpace.s1_5), LabelLine(KitSwing.color(KitColor.BorderStrong)))
           })
         })
         add(JLabel(row.projects).apply {
-          foreground = shade(J3Palette.dim)
+          font = KitSwingType().body
+          foreground = KitSwing.color(KitColor.InkMuted)
           alignmentX = Component.LEFT_ALIGNMENT
         })
         add(JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)).apply {
           isOpaque = false
           alignmentX = Component.LEFT_ALIGNMENT
-          val small = JBUI.Fonts.label(12f)
+          val small = KitSwingType().secondary
           if (row.working > 0) {
-            add(JLabel("${row.working} working").apply { font = small; foreground = shade(J3Palette.green) })
-            add(JLabel(" · ").apply { font = small; foreground = shade(J3Palette.dim) })
+            add(JLabel("${row.working} working").apply { font = small; foreground = KitSwing.color(KitColor.Success) })
+            add(JLabel(" · ").apply { font = small; foreground = KitSwing.color(KitColor.InkMuted) })
           }
-          add(JLabel(row.rest).apply { font = small; foreground = shade(J3Palette.dim) })
+          add(JLabel(row.rest).apply { font = small; foreground = KitSwing.color(KitColor.InkMuted) })
         })
       }
       add(words, BorderLayout.CENTER)
-      add(JPanel(FlowLayout(FlowLayout.RIGHT, JBUI.scale(8), 0)).apply {
+      add(JPanel(FlowLayout(FlowLayout.RIGHT, KitSwing.space(KitSpace.s2), 0)).apply {
         isOpaque = false
         add(j3.ui.diff.OutlineButton(row.button).apply { addActionListener { J3Workspace.openWorkspace(row.id) } })
         add(textButton("⋮", "More for ${row.name}") { more(it) })
@@ -260,8 +262,8 @@ internal class WorkspacesPanel : JPanel(BorderLayout()) {
       if (!hovered && !row.open) return
       val g2 = g.create() as Graphics2D
       g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-      g2.color = shade(J3Palette.hover)
-      g2.fillRoundRect(0, 0, width, height, JBUI.scale(16), JBUI.scale(16))
+      g2.color = KitSwing.color(KitColor.SurfaceControl)
+      g2.fillRoundRect(0, 0, width, height, KitSwing.space(KitRadius.card) * 2, KitSwing.space(KitRadius.card) * 2)
       g2.dispose()
     }
 
@@ -320,8 +322,8 @@ private fun action(words: String, run: () -> Unit) = object : DumbAwareAction(wo
 
 /** Words that act on a click, dim: the `⋮` of a row. */
 private fun textButton(words: String, name: String, onClick: (JComponent) -> Unit): JComponent = JLabel(words).apply {
-  foreground = shade(J3Palette.dim)
-  border = JBUI.Borders.empty(0, 4)
+  foreground = KitSwing.color(KitColor.InkMuted)
+  border = JBUI.Borders.empty(KitSpace.s0_5, KitSpace.s1)
   cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
   accessibleContext.accessibleName = name
   toolTipText = name
@@ -341,9 +343,10 @@ private fun iconButton(icon: javax.swing.Icon, name: String, onClick: () -> Unit
 
 /** The mark of a workspace: its first letter on a rounded square of the colour its name gives. */
 private class Mark(private val letter: Char, name: String) : JComponent() {
-  private val ground: Color = J3Palette.projects[j3.ui.projectColor(name)].let { com.intellij.ui.JBColor(Color(it.light), Color(it.dark)) }
+  private val ground = KitSwing.color(KitColor.projects[j3.ui.projectColor(name)])
+  private val type = KitSwingType()
 
-  override fun getPreferredSize(): Dimension = JBUI.size(28, 28)
+  override fun getPreferredSize(): Dimension = JBUI.size(type.sizes.controlH, type.sizes.controlH)
   override fun getMinimumSize(): Dimension = preferredSize
   override fun getMaximumSize(): Dimension = preferredSize
 
@@ -351,12 +354,12 @@ private class Mark(private val letter: Char, name: String) : JComponent() {
     val g2 = g.create() as Graphics2D
     g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
     g2.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
-    val size = JBUI.scale(28)
+    val size = preferredSize.width
     val top = (height - size) / 2
     g2.color = ground
-    g2.fillRoundRect(0, top, size, size, JBUI.scale(10), JBUI.scale(10))
-    g2.font = JBUI.Fonts.label(14f).deriveFont(Font.BOLD)
-    g2.color = shade(J3Palette.panel)
+    g2.fillRoundRect(0, top, size, size, KitSwing.space(KitRadius.control) * 2, KitSwing.space(KitRadius.control) * 2)
+    g2.font = type.bodyStrong
+    g2.color = KitSwing.color(KitColor.InkOnAgent)
     val metrics = g2.fontMetrics
     val text = letter.toString()
     g2.drawString(text, (size - metrics.stringWidth(text)) / 2, top + (size - metrics.height) / 2 + metrics.ascent)
@@ -370,9 +373,9 @@ private class LabelLine(private val color: Color) : javax.swing.border.AbstractB
     val g2 = g.create() as Graphics2D
     g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
     g2.color = color
-    g2.drawRoundRect(x, y, width - 1, height - 1, JBUI.scale(16), JBUI.scale(16))
+    g2.drawRoundRect(x, y, width - 1, height - 1, KitSwing.space(KitRadius.card) * 2, KitSwing.space(KitRadius.card) * 2)
     g2.dispose()
   }
 
-  override fun getBorderInsets(c: Component) = JBUI.insets(0, 6)
+  override fun getBorderInsets(c: Component) = JBUI.insets(KitSpace.s0_5, KitSpace.s1_5)
 }
