@@ -273,4 +273,78 @@ class SuggestionTest {
     assertTrue(suggestionInput(thread(mode = j3.permissions.PermissionMode.PLAN), listOf(user, steps), false, 0, null).planWaits)
     assertFalse(suggestionInput(thread(), listOf(user, steps), false, 0, null).planWaits)
   }
+
+  private val edit = j3.threads.TranscriptItem.ToolCall("e", "Edit", "edit", j3.agents.ToolStatus.DONE, paths = listOf("App.kt"))
+
+  private fun suggest(vararg items: j3.threads.TranscriptItem) =
+    suggestionsFor(suggestionInput(thread(), listOf(user, *items), running = false, requests = 0, uncommitted = null))
+
+  @Test
+  fun `a reply can report an edit and skipped tests without a tool call`() {
+    for (reply in listOf(
+      "I changed the code but didn't run the tests.",
+      "Updated the parser. Tests were not run.",
+      "I fixed the bug.\n- **Tests:** skipped",
+      "I implemented the fix and skipped tests.",
+      "Changed `App.kt`. I haven’t run tests yet.",
+    )) assertEquals(listOf("Run the tests"), suggest(said(reply)), reply)
+    assertEquals(listOf("Run the tests"), suggest(edit, said("Tests not run.")))
+    assertEquals(listOf("Review the changes"), suggest(said("The changes are ready for review.")))
+    assertEquals(listOf("Review the changes"), suggest(edit, said("All tests passed.")))
+  }
+
+  @Test
+  fun `only completed work from this turn contributes to the latest reply`() {
+    val skipped = said("Tests not run.")
+    val passed = ran("Run checks", j3.agents.ToolStatus.DONE).copy(command = "npm test")
+    assertEquals(listOf("Review the changes"), suggest(edit, passed, said("Done.")))
+    assertEquals(emptyList<String>(), suggest(passed, edit, said("Done.")))
+    assertEquals(emptyList<String>(), suggest(edit, passed, skipped))
+    assertEquals(emptyList<String>(), suggest(edit.copy(paths = listOf("notes.md")), skipped))
+    assertEquals(emptyList<String>(), suggest(edit.copy(parent = "subagent"), skipped))
+    assertEquals(emptyList<String>(), suggest(edit, passed.copy(parent = "subagent"), said("Done.")))
+    assertEquals(emptyList<String>(), suggest(edit.copy(interrupted = true), skipped))
+    assertEquals(emptyList<String>(), suggest(edit.copy(status = j3.agents.ToolStatus.FAILED), skipped))
+    assertEquals(emptyList<String>(), suggest(edit, j3.threads.TranscriptItem.UserMessage("u2", "again"), skipped))
+    assertEquals(emptyList<String>(), suggest(said("Ready for review."), said("Done.")))
+    assertEquals(listOf("Fix the failing tests"), suggest(edit, passed.copy(exitCode = 1), said("Ready for review.")))
+  }
+
+  @Test
+  fun `examples quotes completed tasks and ambiguous replies offer no work`() {
+    for (reply in listOf(
+      "I updated the README. Tests not run.", "I changed the parser. Tests not run. I then ran the tests.",
+      "I changed the code. Tests not run. Tests passed.", "I changed my mind. Tests skipped.",
+      "Done.", "No changes were needed. Tests not run.", "I would change the parser. Tests not run.",
+      "Tests not run.", "If the changes are ready for review, let me know.", "The changes are not ready for review.",
+      "I changed the code. Tests were not run initially. All tests passed.",
+      "I changed the parser. Tests passed. I reviewed the changes.",
+      "I changed the code. Tests failed.", "I changed the code. Tests not run at your request.",
+      "> I changed the parser. Tests not run.", "`Ready for review.`", "Example: “Ready for review.”",
+      "\"I changed the code. Tests not run.\"", "~~~\nReady for review.\n~~~", "    Ready for review.",
+      "The README says `I changed the code. Tests not run.`",
+    )) assertEquals(emptyList<String>(), suggest(said(reply)), reply)
+  }
+
+  @Test
+  fun `a request for a decision blocks even a commit or plan suggestion`() {
+    val state = ended.copy(uncommitted = true, planWaits = true)
+    for (reply in listOf(
+      "Which branch? The changes are ready for review.",
+      "Ready for review. Should I push? The branch is local.",
+      "Ready for review. Please confirm before I continue.",
+      "I need your approval to run the tests.", "Ready for review. Which branch should I use？",
+    )) assertEquals(emptyList<String>(), suggestionsFor(state.copy(lastMessage = reply)), reply)
+  }
+
+  @Test
+  fun `context precedes commit and shares the limit and duplicate check`() {
+    val state = ended.copy(lastMessage = "I changed the code. Tests not run. Ready for review.", uncommitted = true)
+    assertEquals(listOf("Run the tests", "Review the changes", "Commit these changes"), suggestionsFor(state))
+    assertEquals(listOf("First", "run the tests", "Review the changes"),
+                 suggestionsFor(state.copy(fromAgent = listOf("First", "run the tests"))))
+    assertEquals(listOf("Continue", "Commit these changes"), suggestionsFor(state.copy(stopped = true)))
+    assertEquals(listOf("Try again", "Commit these changes"), suggestionsFor(state.copy(failed = true)))
+    assertEquals(emptyList<String>(), suggestionsFor(state.copy(waits = true)))
+  }
 }

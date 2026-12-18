@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.runtime.Composable
@@ -209,6 +210,26 @@ internal const val SETTLED_REFUSAL = "Not sent: this thread is settled. Reopen i
 
 /** What the box says when the session took nothing and the thread is not known to be settled: its agent or the thread itself went in this moment. */
 internal const val NOT_TAKEN_REFUSAL = "Not sent: this thread does not take a message now."
+
+/** Applies a suggestion to the composer. A release only checks whether the box takes the key. */
+internal fun TextFieldState.suggestionKey(key: Key, current: Suggesting, press: Boolean, menu: Boolean): Suggesting? {
+  if (key != Key.Tab && key != Key.DirectionRight && key != Key.Escape) return null
+  val now = text.toString()
+  if (key == Key.Escape) {
+    val (next, did) = current.escape(now)
+    if (!did.taken) return null
+    if (press && did.clears) clearText()
+    return if (press) next else current
+  }
+  val (next, take) = if (key == Key.Tab) current.tab(now, menu) else current.right(now, menu)
+  if (take == null) return null
+  if (!press) return current
+  edit {
+    replace(0, length, take)
+    selection = TextRange(take.length)
+  }
+  return next
+}
 
 /**
  * Where the user types: one box holding what is waiting to go out (queued follow-ups, review comments), the text, and
@@ -594,35 +615,21 @@ fun Composer(
     }
     return true
   }
-  /**
-   * What [key] (`tab`, `right`, `escape`) does to the suggested message; false when the key is not for it. With
-   * [press] the step is taken; without, only asked, for the release of the key. Tab and the arrow put the suggestion
-   * in the prompt as ordinary text, the caret at its end. Nothing is sent: only Enter sends.
-   */
-  fun suggestionKey(key: String, press: Boolean): Boolean {
-    val now = input.text.toString()
-    if (key == "escape") {
-      val (next, did) = suggesting.escape(now)
-      if (!did.taken) return false
-      if (press) {
-        suggesting = next
-        if (did.clears) input.edit { replace(0, length, "") }
-      }
-      return true
-    }
-    val (next, take) = if (key == "right") suggesting.right(now, menu) else suggesting.tab(now, menu)
-    if (take == null) return false
+  fun suggestionKey(key: Key, press: Boolean): Boolean {
+    val next = input.suggestionKey(key, suggesting, press, menu) ?: return false
     if (press) {
       suggesting = next
-      input.edit {
-        replace(0, length, take)
-        selection = TextRange(take.length)
-      }
-      touched()
+      if (key != Key.Escape) touched()
     }
     return true
   }
-  val onPressed by rememberUpdatedState<(String) -> Unit> { suggestionKey(it, press = true) }
+  val onPressed by rememberUpdatedState<(String) -> Unit> { word ->
+    when (word) {
+      "tab" -> suggestionKey(Key.Tab, press = true)
+      "right" -> suggestionKey(Key.DirectionRight, press = true)
+      "escape" -> suggestionKey(Key.Escape, press = true)
+    }
+  }
   LaunchedEffect(Unit) { pressed.collect { onPressed(it) } }
   /** Takes a waiting message out of the queue and into the box, behind what is there. */
   fun editQueued(id: String) {
@@ -781,13 +788,7 @@ fun Composer(
         // A suggested message: Tab takes it, and swaps it while it stands untouched; the right arrow takes it at an
         // empty prompt; Esc removes it. Each only where a suggestion shows: everywhere else the key is what it always is.
         if (!event.isShiftPressed && !event.isAltPressed && !event.isCtrlPressed && !event.isMetaPressed) {
-          val word = when (event.key) {
-            Key.Tab -> "tab"
-            Key.DirectionRight -> "right"
-            Key.Escape -> "escape"
-            else -> null
-          }
-          if (word != null && suggestionKey(word, press = event.type == KeyEventType.KeyDown)) {
+          if (suggestionKey(event.key, press = event.type == KeyEventType.KeyDown)) {
             // Once for a press: a key that is held down does not go round the suggestions.
             if (event.type == KeyEventType.KeyDown) heldKey.take(event.key)
             return@onPreviewKeyEvent true

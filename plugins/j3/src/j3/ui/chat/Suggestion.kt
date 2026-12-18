@@ -1,5 +1,9 @@
 package j3.ui.chat
 
+import j3.agents.ToolStatus
+import j3.threads.TranscriptItem.ToolCall
+import j3.threads.TurnOutcome
+
 /** What a suggestion for the next message is made from: the state of the thread when its turn has ended. */
 data class SuggestionInput(
   /** A turn of the thread has ended and none runs. */
@@ -24,6 +28,12 @@ data class SuggestionInput(
   val uncommitted: Boolean = false,
   /** The agent's last message of the turn; null for none. */
   val lastMessage: String? = null,
+  /** The last edit of a source file in this turn succeeded. */
+  val edited: Boolean = false,
+  /** The last command ran tests successfully after any source edit. */
+  val tested: Boolean = false,
+  /** The agent reached its usage limit. */
+  val limited: Boolean = false,
 )
 
 const val SUGGEST_PLAN = "Go ahead with the plan"
@@ -57,15 +67,17 @@ private fun endsWithQuestion(message: String?): Boolean = message?.trimEnd { it.
  */
 fun suggestionsFor(state: SuggestionInput): List<String> {
   if (!state.turnEnded || state.waits || endsWithQuestion(state.lastMessage)) return emptyList()
+  if (state.lastMessage?.let(::needsAnswer) == true) return emptyList()
   val own = state.fromAgent.map { BLANKS.replace(it, " ").trim() }.filter { it.isNotEmpty() && showsWhole(it) }
-  val rules = listOfNotNull(
-    SUGGEST_PLAN.takeIf { state.planWaits },
-    SUGGEST_FIX_TESTS.takeIf { state.testsFailed },
-    SUGGEST_CONTINUE.takeIf { state.stopped },
-    SUGGEST_AGAIN.takeIf { state.failed },
-    SUGGEST_COMMIT.takeIf { state.uncommitted },
-  )
-  return (own + rules).distinctBy { it.lowercase() }.take(SUGGESTIONS_MOST)
+  return buildList {
+    addAll(own)
+    if (state.planWaits) add(SUGGEST_PLAN)
+    if (state.testsFailed) add(SUGGEST_FIX_TESTS)
+    if (state.stopped) add(SUGGEST_CONTINUE)
+    if (state.failed) add(SUGGEST_AGAIN)
+    addAll(nextMessages(state))
+    if (state.uncommitted) add(SUGGEST_COMMIT)
+  }.distinctBy { it.lowercase() }.take(SUGGESTIONS_MOST)
 }
 
 /**
@@ -78,20 +90,30 @@ fun suggestionInput(thread: j3.threads.J3Thread, items: List<j3.threads.Transcri
   val turn = if (last < 0) items else items.subList(last, items.size)
   val draft = planDrafts(items).lastOrNull()
   val planning = thread.permissionMode == j3.permissions.PermissionMode.PLAN && threadPlan(items)?.let { it.draft == null } == true
-  // What ran last decides. A command after failed tests may be the run that passed, whatever the agent calls it: the
-  // name of a tool call is the agent's word for it, and only one that reads as a test command says that tests ran.
-  val test = (turn.lastOrNull { it is j3.threads.TranscriptItem.ToolCall && it.kind == "execute" } as? j3.threads.TranscriptItem.ToolCall)?.takeIf { isTestCommand(it.title) }
+  val lastRun = turn.indexOfLast { it is ToolCall && it.kind == "execute" }
+  val test = (turn.getOrNull(lastRun) as? ToolCall)?.takeIf { isTestCommand(it.command ?: it.title) }
+  val lastEdit = turn.indexOfLast { it is ToolCall && it.kind == "edit" && it.parent == null && it.changesSource() }
+  val edited = lastEdit >= 0 && (turn[lastEdit] as ToolCall).succeeded()
+  val tested = test != null && test.parent == null && test.succeeded() && lastRun > lastEdit
   return SuggestionInput(
     turnEnded = !running && thread.outcome != null && thread.state == j3.threads.ThreadState.IDLE,
     waits = requests > 0,
     planWaits = planning || (draft != null && draft.state != DraftState.APPROVED),
-    testsFailed = test != null && (test.status == j3.agents.ToolStatus.FAILED || (test.exitCode ?: 0) != 0),
-    stopped = thread.outcome == j3.threads.TurnOutcome.STOPPED,
-    failed = thread.outcome == j3.threads.TurnOutcome.FAILED,
+    edited = edited,
+    tested = tested,
+    limited = thread.outcome == TurnOutcome.LIMITED,
+    testsFailed = test != null && (test.status == ToolStatus.FAILED || (test.exitCode ?: 0) != 0),
+    stopped = thread.outcome == TurnOutcome.STOPPED,
+    failed = thread.outcome == TurnOutcome.FAILED,
     uncommitted = uncommitted == true,
     lastMessage = (turn.lastOrNull { it is j3.threads.TranscriptItem.AgentMessage } as? j3.threads.TranscriptItem.AgentMessage)?.text,
   )
 }
+
+private fun ToolCall.changesSource(): Boolean =
+  paths.any { j3.code.langOf(it) != null } || diff?.path?.let { j3.code.langOf(it) } != null
+
+private fun ToolCall.succeeded(): Boolean = status == ToolStatus.DONE && !interrupted && (exitCode ?: 0) == 0
 
 /** [text] as the box draws it: one line of [SUGGESTION_DRAWN] characters at most, cut with `…`. The tooltip says it whole. */
 fun suggestionDrawn(text: String): String = if (text.length <= SUGGESTION_DRAWN) text else text.take(SUGGESTION_DRAWN - 1) + "…"
