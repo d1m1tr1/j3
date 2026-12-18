@@ -35,7 +35,9 @@ internal fun createCommunityBuildContext(
 ): BuildContext {
   return createBuildContext(
     projectHome = projectHome,
-    productProperties = RebasedProperties(COMMUNITY_ROOT.communityRoot),
+    productProperties = RebasedProperties(COMMUNITY_ROOT.communityRoot).apply {
+      configureJ3Browser(options.targetOs, options.targetArch)
+    },
     setupTracer = true,
     // j3: the macOS image is signed on this Mac when J3_MACOS_SIGN_IDENTITY and J3_MACOS_KEYCHAIN are set; else as before.
     proprietaryBuildTools = j3ProprietaryBuildTools(System.getenv(), COMMUNITY_ROOT.communityRoot),
@@ -153,6 +155,33 @@ open class RebasedProperties(private val communityHomeDir: Path) : JetBrainsProd
     @Suppress("SpellCheckingInspection")
     qodanaProductProperties = QodanaProductProperties("QDJVMC", "Qodana Community for JVM")
     additionalVmOptions = persistentListOf("-Dllm.show.ai.promotion.window.on.start=false")
+  }
+
+  val bundlesJ3Browser: Boolean get() = "intellij.jcef.plugin" in productLayout.bundledPluginModules
+
+  /**
+   * Only the separate Apple silicon build of j3 ships Chromium. The other builds keep the upstream
+   * non-bundled layouts. Let the plugin builder put the jars in the indexes and keep the framework links.
+   */
+  fun configureJ3Browser(targetOs: List<OsFamily>, arch: JvmArchitecture?) {
+    if (targetOs.singleOrNull() != OsFamily.MACOS || arch != JvmArchitecture.aarch64 || bundlesJ3Browser) return
+    val module = "intellij.jcef.plugin"
+    val layout = productLayout.pluginLayouts.value.single {
+      it.mainModule == module && it.bundlingRestrictions.supportedOs.singleOrNull() == OsFamily.MACOS &&
+      it.bundlingRestrictions.supportedArch.singleOrNull() == arch
+    }
+    productLayout.bundledPluginModules += module
+    additionalIdeJvmArguments += listOf(
+      "-Djcef.native.bundle.path=\$APP_PACKAGE/Contents/plugins/${layout.directoryName}/jcef",
+      "-Djcef.remote.enabled=false",
+      "-Dide.browser.jcef.osr.siteIsolation.disable=false",
+      "-Dide.browser.jcef.debug.port=-1",
+      "-Dide.browser.jcef.debug.port.random.enabled=false",
+      "-Dide.browser.jcef.sandbox.enable=true",
+      "-Djcef_skip_chromium_special_args=true",
+      "-Dide.browser.jcef.component.update.disable=true",
+      "-Dide.browser.jcef.run-under-superuser.allowed=false",
+    )
   }
 
   override val baseFileName: String

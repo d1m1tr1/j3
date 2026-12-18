@@ -223,7 +223,15 @@ private fun buildOsSpecificBundledPlugins(
               context = context,
               additionalScrambleDescriptorsProvider = { commonPlugins },
               layoutOnly = layoutOnly,
-            )
+            ) { plugin, _, _ ->
+              if (!layoutOnly && !isUpdateFromSources && !context.options.isDevDistribution &&
+                  context.productProperties.platformPrefix == "Rebased" && context.productProperties.baseFileName == "j3" &&
+                  task.dist.os == OsFamily.MACOS && task.dist.arch == JvmArchitecture.aarch64 &&
+                  plugin.mainModule == "intellij.jcef.plugin") {
+                restoreJ3MacQuit(plugin.dir)
+              }
+              emptyList()
+            }
           }
       }
 
