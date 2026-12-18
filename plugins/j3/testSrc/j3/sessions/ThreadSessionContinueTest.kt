@@ -17,16 +17,17 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import java.nio.file.Files
 
 /** A thread that starts from the conversation of another thread. */
 class ThreadSessionContinueTest {
-  private class Fixture(val store: ThreadStore, val source: String, val id: String, val session: ThreadSession, val prompts: List<String>, val sent: List<String> = emptyList()) {
+  private class Fixture(val store: ThreadStore, val source: String, val id: String, val session: ThreadSession, val agent: AgentDefinition, val prompts: List<String>, val sent: List<String> = emptyList()) {
     fun thread() = store.get(id)!!
     fun users() = store.transcript(id).filterIsInstance<TranscriptItem.UserMessage>().map { it.text }
     fun notices() = store.transcript(id).filterIsInstance<TranscriptItem.Notice>().map { it.text }
   }
 
-  private fun fixture(background: CoroutineScope, project: String = "/tmp", manager: WorktreeManager = WorktreeManager(), worktreeFrom: String? = null, failFirst: Boolean = false): Fixture {
+  private fun fixture(background: CoroutineScope, project: String = "/tmp", manager: WorktreeManager = WorktreeManager(), worktreeFrom: String? = null, failFirst: Boolean = false, notes: Boolean = false): Fixture {
     val prompts = java.util.concurrent.CopyOnWriteArrayList<String>()
     val sent = java.util.concurrent.CopyOnWriteArrayList<String>()
     val lost = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -62,11 +63,146 @@ class ThreadSessionContinueTest {
     if (worktreeFrom != null) store.update(source) { it.copy(branch = worktreeFrom) }
     val id = store.create(project, "fake", null, "New thread", wantsWorktree = worktreeFrom != null, baseBranch = worktreeFrom).id
     store.update(id) { it.copy(continues = source, continuesTitle = "Fix paste into composer") }
-    return Fixture(store, source, id, ThreadSession(id, store, fake, background, manager), prompts, sent)
+    return Fixture(store, source, id, ThreadSession(id, store, fake, background, manager, keepsNotes = notes), fake, prompts, sent)
   }
 
-  private fun handed(branch: String? = null) = listOf(
-    HANDOFF_START, continueHead("Fix paste into composer", branch), "> User: fix the paste", "> Agent: done", HANDOFF_END,
+  private fun Fixture.writeSource(text: String) {
+    store.makeNotes(source)
+    Files.writeString(store.notesFile(source), text)
+  }
+
+  @Test
+  fun `an early decision survives a long conversation in independent notes`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background, notes = true)
+      val original = "## Decisions\n- Early decision\n## Rules given\n- Ask first\n## Open\n- Review changes\n## Done\n- Private detail\n"
+      f.writeSource(original)
+      f.store.append(f.source, TranscriptItem.AgentMessage("long", "x".repeat(21_000) + "latest reply"))
+      f.session.send("/usage")
+      f.session.send("go")
+      assertEquals("/usage", f.prompts.first())
+      val prompt = f.prompts.last()
+      val child = f.store.notesFile(f.id)
+      assertTrue("j3://thread/${f.source}" in prompt && "latest reply" in prompt && "start of the conversation is left out" in prompt)
+      assertTrue(child.toString() in prompt && "Read" in prompt && "Early decision" !in prompt && "Private detail" !in prompt)
+      val copied = Files.readString(child)
+      assertTrue(listOf("Early decision", "Ask first", "Review changes", "## Done").all { it in copied }, copied)
+      assertTrue("Private detail" !in copied && f.store.transcript(f.id).none { "Early decision" in it.toString() })
+      Files.writeString(child, "edited here")
+      assertEquals(original, Files.readString(f.store.notesFile(f.source)))
+      assertEquals(listOf("/usage", "go"), f.users())
+    }
+  }
+
+  @Test
+  fun `a further continuation retains both links and the edited decisions`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background, notes = true)
+      f.writeSource("## Decisions\n- Original\n")
+      f.session.send("second")
+      val second = f.store.notesFile(f.id)
+      Files.writeString(second, Files.readString(second).replace("Original", "Revised"))
+      val third = f.store.create("/tmp", "fake", null, "Third").id
+      f.store.update(third) { it.copy(continues = f.id) }
+      val prompts = java.util.concurrent.CopyOnWriteArrayList<String>()
+      val session = ThreadSession(third, f.store, f.agent, background, keepsNotes = true)
+      session.sentToAgent = { prompts += it }
+      session.send("third")
+      val links = f.store.transcript(third).filterIsInstance<TranscriptItem.Notice>().mapNotNull { it.link }
+      assertEquals(setOf(f.source, f.id), links.toSet())
+      assertTrue(links.all { "j3://thread/$it" in prompts.single() })
+      assertTrue("Revised" in Files.readString(f.store.notesFile(third)))
+      assertTrue("Original" in Files.readString(f.store.notesFile(f.source)))
+    }
+  }
+
+  @Test
+  fun `a rewind keeps hidden messages and stale notes out of the new thread`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background, notes = true)
+      f.writeSource("## Decisions\n- removed decision")
+      f.store.append(f.source, TranscriptItem.Cut("cut", "t1-m0", 123))
+      f.session.send("go")
+      val prompt = f.prompts.single()
+      assertTrue("fix the paste" in prompt && "Agent: done" !in prompt && "removed decision" !in prompt)
+      assertEquals(j3.threads.notesTemplate(), Files.readString(f.store.notesFile(f.id)))
+      assertTrue(f.notices().any { "rewind" in it.lowercase() })
+    }
+  }
+
+  @Test
+  fun `missing notes leave the recent conversation and a working link`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background, notes = true)
+      f.session.send("go")
+      val prompt = f.prompts.single()
+      assertTrue("fix the paste" in prompt && "unavailable" in prompt)
+      assertTrue(f.store.transcript(f.id).filterIsInstance<TranscriptItem.Notice>().any { it.link == f.source })
+      assertTrue(f.notices().any { "unavailable" in it })
+      assertEquals(j3.threads.notesTemplate(), Files.readString(f.store.notesFile(f.id)))
+    }
+  }
+
+  @Test
+  fun `existing notes in the new thread stay intact`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background, notes = true)
+      f.writeSource("## Open\n- older task")
+      f.store.makeNotes(f.id)
+      Files.writeString(f.store.notesFile(f.id), "New work")
+      f.session.send("go")
+      assertEquals("New work", Files.readString(f.store.notesFile(f.id)))
+      assertTrue(f.notices().any { "existing notes" in it })
+    }
+  }
+
+  @Test
+  fun `fenced examples cannot move private details into active sections`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background, notes = true)
+      val text = "\uFEFF# OPEN ##\r\n~~~\r\n## Done\r\n~~~\r\n- active task\r\n" +
+                 "## Done\n```md\n## Open\nprivate detail\n```\nmore private detail\n## Open#\nprivate again"
+      f.writeSource(text)
+      f.session.send("go")
+      val child = Files.readString(f.store.notesFile(f.id))
+      assertTrue("active task" in child && "private" !in child, child)
+    }
+  }
+
+  @Test
+  fun `a link in place of the new notes is never offered to the agent`() = withTempHome { home ->
+    agentTest { background ->
+      val f = fixture(background, notes = true)
+      f.writeSource("## Open\n- task")
+      val outside = Files.writeString(home.resolve("other.txt"), "untouched")
+      val child = f.store.notesFile(f.id)
+      Files.createDirectories(child.parent)
+      Files.createSymbolicLink(child, outside)
+      f.session.send("go")
+      f.session.send("again")
+      assertEquals("untouched", Files.readString(outside))
+      assertTrue(f.prompts.none { child.toString() in it })
+      assertTrue(f.notices().any { "could not create notes" in it })
+    }
+  }
+
+
+  @Test
+  fun `a directory in place of the notes stays unavailable after the handoff`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background, notes = true)
+      f.writeSource("## Open\n- task")
+      val child = Files.createDirectories(f.store.notesFile(f.id))
+      f.session.send("go")
+      f.session.send("again")
+      assertTrue(f.prompts.none { child.toString() in it })
+      assertTrue(f.notices().any { "could not create notes" in it })
+      assertTrue(Files.isDirectory(child))
+    }
+  }
+
+  private fun Fixture.handed(branch: String? = null) = listOf(
+    HANDOFF_START, continueHead("Fix paste into composer", branch) + "\nSource history: j3://thread/$source", "> User: fix the paste", "> Agent: done", HANDOFF_END,
   ).joinToString("\n\n")
 
   @Test
@@ -74,7 +210,7 @@ class ThreadSessionContinueTest {
     agentTest { background ->
       val f = fixture(background)
       f.session.send("now add drag and drop")
-      assertEquals(listOf(handed() + "\n\nnow add drag and drop"), f.prompts.toList())
+      assertEquals(listOf(f.handed() + "\n\nnow add drag and drop"), f.prompts.toList())
       assertTrue("a thought" !in f.prompts.single() && "Stopped." !in f.prompts.single())
       assertEquals(listOf("now add drag and drop"), f.users())
       assertEquals(listOf("The agent was given the conversation of “Fix paste into composer” as text."), f.notices())
@@ -94,7 +230,7 @@ class ThreadSessionContinueTest {
       assertEquals(f.source, f.thread().continues)
       assertTrue(f.notices().none { "was given the conversation" in it })
       f.session.send("now add drag and drop")
-      assertEquals(handed() + "\n\nnow add drag and drop", f.prompts.last())
+      assertEquals(f.handed() + "\n\nnow add drag and drop", f.prompts.last())
       assertNull(f.thread().continues)
     }
   }
@@ -131,7 +267,7 @@ class ThreadSessionContinueTest {
       val f = fixture(background, repo.toString(), WorktreeManager(real.resolve("worktrees")), worktreeFrom = "j3/paste-fix")
       f.session.send("Add drag and drop")
       assertEquals("j3/add-drag-and-drop", f.thread().branch)
-      assertEquals(handed("j3/paste-fix") + "\n\nAdd drag and drop", f.prompts.single())
+      assertEquals(f.handed("j3/paste-fix") + "\n\nAdd drag and drop", f.prompts.single())
       assertEquals("Add drag and drop", f.thread().title)
     }
   }
@@ -159,7 +295,7 @@ class ThreadSessionContinueTest {
       val f = fixture(background, failFirst = true)
       runCatching { f.session.send("now add drag and drop") }
       // Whether the agent has it cannot be known: it was sent.
-      assertEquals(listOf(handed() + "\n\nnow add drag and drop"), f.sent.toList())
+      assertEquals(listOf(f.handed() + "\n\nnow add drag and drop"), f.sent.toList())
       assertTrue(f.prompts.isEmpty())
       assertEquals(null to null, f.thread().continues to f.thread().continuesTitle)
       assertTrue(f.notices().none { "was given the conversation" in it }, "${f.notices()}")

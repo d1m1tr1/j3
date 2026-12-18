@@ -4,6 +4,10 @@ import j3.sessions.HANDOFF_START
 import j3.threads.FIRST_PROMPT_MAX_CHARS
 import j3.threads.J3Thread
 import j3.threads.Scratch
+import java.text.MessageFormat
+import java.util.ResourceBundle
+
+private val continuationWords by lazy { ResourceBundle.getBundle("messages.J3Continuation") }
 
 /**
  * The thread whose conversation a new thread offers to continue: the one of the same project that was updated
@@ -22,7 +26,8 @@ data class StartCard(val title: String, val line: String, val chosen: Boolean)
 /** The card that hands over the conversation of [source]. [branchThere]: the repository still has the branch of [source]. */
 fun continueCard(source: J3Thread, branchThere: Boolean, chosen: Boolean): StartCard = StartCard(
   "Continue “${source.title}”",
-  if (source.branch != null && branchThere) "Hands over the conversation and the branch ${source.branch}" else "Hands over the conversation",
+  if (source.branch != null && branchThere) MessageFormat.format(continuationWords.getString("card.branch"), source.branch)
+  else continuationWords.getString("card"),
   chosen,
 )
 

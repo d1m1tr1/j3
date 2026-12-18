@@ -32,9 +32,9 @@ class StartFromTest {
   @Test
   fun `the card names the thread, and the branch only while the repository has it`() {
     val source = thread("s", title = "Fix paste into composer", branch = "j3/paste-fix")
-    assertEquals(StartCard("Continue “Fix paste into composer”", "Hands over the conversation and the branch j3/paste-fix", chosen = false), continueCard(source, branchThere = true, chosen = false))
-    assertEquals(StartCard("Continue “Fix paste into composer”", "Hands over the conversation", chosen = true), continueCard(source, branchThere = false, chosen = true))
-    assertEquals(StartCard("Continue “Notes”", "Hands over the conversation", chosen = false), continueCard(thread("n", title = "Notes"), branchThere = true, chosen = false))
+    assertEquals(StartCard("Continue “Fix paste into composer”", "Continue with recent messages, active notes and the branch j3/paste-fix", chosen = false), continueCard(source, branchThere = true, chosen = false))
+    assertEquals(StartCard("Continue “Fix paste into composer”", "Continue with recent messages and a copy of the active notes", chosen = true), continueCard(source, branchThere = false, chosen = true))
+    assertEquals(StartCard("Continue “Notes”", "Continue with recent messages and a copy of the active notes", chosen = false), continueCard(thread("n", title = "Notes"), branchThere = true, chosen = false))
   }
 
   private val day = 24L * 60 * 60 * 1000

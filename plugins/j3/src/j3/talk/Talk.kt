@@ -241,7 +241,8 @@ private fun blankAtStart(text: String): Boolean {
  */
 fun readThread(given: List<TranscriptItem>, last: Int = 5, maxChars: Int = 8_000): String {
   // A list that is walked to reach an item is copied once.
-  val items = if (given is RandomAccess) given else ArrayList(given)
+  val shown = j3.threads.visibleItems(given)
+  val items = if (shown is RandomAccess) shown else ArrayList(shown)
   val count = last.coerceIn(1, READ_LAST_MAX)
   var room = maxOf(maxChars, READ_MIN)
   val blocks = ArrayList<String>()

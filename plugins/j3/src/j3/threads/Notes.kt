@@ -20,18 +20,19 @@ fun notesTemplate(): String = NOTES_HEADINGS.joinToString("\n") { "## $it\n" }
 const val NOTES_MAX_BYTES = 1_048_576
 
 /**
- * Makes the notes file in [folder], the thread's own folder, with the four headings: as a new file only, never
+ * Makes the notes file in [folder] with [initial], the template or a copy of the active sections. Never write
  * through a link at its name, never over one that is there, and not in a folder that is a link. A link put in
  * the folder's place in the moment between that look and the making is not seen: whoever can do that in j3's own
  * home can write there anyway. True when it was made now. j3 writes nothing into it
  * afterwards. Writes a file: not for the UI thread.
  */
-fun makeNotes(folder: Path): Boolean = try {
+fun makeNotes(folder: Path, initial: String = notesTemplate()): Boolean = try {
   // The thread's own folder, and no other that a link put in its place leads to.
   if (Files.isSymbolicLink(folder)) throw IOException("the folder of the thread is a link")
   Files.createDirectories(folder)
   Files.newByteChannel(folder.resolve(NOTES_FILE), setOf(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)).use {
-    it.write(java.nio.ByteBuffer.wrap(notesTemplate().toByteArray()))
+    val bytes = java.nio.ByteBuffer.wrap(initial.toByteArray())
+    while (bytes.hasRemaining()) it.write(bytes)
   }
   true
 }
@@ -198,6 +199,40 @@ fun readNotes(file: Path): String? = try {
 }
 catch (_: IOException) {
   null
+}
+
+/** Copy only the active sections. A heading in a fenced example does not start a section. */
+internal fun continuedNotes(text: String): String? {
+  val sections = NOTES_HEADINGS.dropLast(1).associateWith { StringBuilder() }
+  var section: StringBuilder? = null
+  var fence: String? = null
+  for (line in text.removePrefix("\uFEFF").lineSequence()) {
+    val content = line.trimStart(' ')
+    if (line.length - content.length <= 3) {
+      val marker = content.firstOrNull()
+      if (marker == '`' || marker == '~') {
+        val run = content.takeWhile { it == marker }
+        if (fence == null && run.length >= 3 && (marker != '`' || '`' !in content.drop(run.length))) fence = run
+        else if (fence != null && run.startsWith(fence) && content.drop(run.length).isBlank()) fence = null
+      }
+      else if (marker == '#' && fence == null) {
+        val level = content.takeWhile { it == '#' }.length
+        if (level <= 6 && content.getOrNull(level)?.isWhitespace() != false) {
+          val name = content.drop(level).trim()
+          val bare = name.trimEnd('#')
+          val title = if (bare.lastOrNull()?.isWhitespace() == true) bare.trimEnd() else name
+          section = sections.entries.firstOrNull { it.key.equals(title, ignoreCase = true) }?.value
+          continue
+        }
+      }
+    }
+    section?.appendLine(line)
+  }
+  if (sections.values.all { it.isBlank() }) return null
+  return NOTES_HEADINGS.joinToString("\n") { title ->
+    val body = sections[title]?.toString()?.trimEnd().orEmpty()
+    if (body.isEmpty()) "## $title\n" else "## $title\n$body\n"
+  }.takeIf { it.toByteArray().size <= NOTES_MAX_BYTES }
 }
 
 /** What a notes file holds, for its row: the list items under `Decisions` and under `Open`, and whether there is nothing but headings in it. */

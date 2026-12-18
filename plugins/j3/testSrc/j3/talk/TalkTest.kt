@@ -142,6 +142,24 @@ class TalkTest {
   private fun tool(key: String) = TranscriptItem.ToolCall(key, "ls", "execute", ToolStatus.DONE, output = "tool output")
 
   @Test
+  fun `read_thread excludes rewound messages before counting the last messages`() {
+    val items = listOf(
+      asked("u1", "keep this"),
+      said("a1", "first discarded answer"),
+      asked("u2", "discarded question"),
+      said("a2", "second discarded answer"),
+      TranscriptItem.Cut("cut1", "u2", 1L),
+      said("a3", "discarded replacement"),
+      TranscriptItem.Cut("cut2", "a1", 2L),
+      said("a4", "keep this too"),
+    )
+    val visible = "User:\n> keep this\n\nAgent:\n> keep this too"
+    assertEquals(visible, readThread(items, last = 2))
+    assertEquals(visible, readThread(items, last = 20))
+    assertEquals("(no messages)", readThread(items + TranscriptItem.Cut("cut3", "u1", 3L)))
+  }
+
+  @Test
   fun readThread() {
     val items = listOf(asked("u1", "Where is the table?"), TranscriptItem.Thought("t", "a thought"), tool("x"), said("a1", "In routes/table.go.\nLine 4."), said("blank", "  "), asked("u2", "Thanks"))
     assertEquals("User:\n> Where is the table?\n\nAgent:\n> In routes/table.go.\n> Line 4.\n\nUser:\n> Thanks", readThread(items))

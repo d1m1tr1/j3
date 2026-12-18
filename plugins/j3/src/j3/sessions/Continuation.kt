@@ -1,0 +1,67 @@
+package j3.sessions
+
+import j3.threads.ThreadStore
+import j3.threads.TranscriptItem
+import j3.threads.continuedNotes
+import j3.threads.notesTemplate
+import j3.threads.readNotes
+import j3.ui.threadLink
+import j3.ui.threadOfLink
+import java.util.ResourceBundle
+
+private val words by lazy { ResourceBundle.getBundle("messages.J3Continuation") }
+private const val ORIGINAL = "-continuation-origin"
+
+/** Only a visible notice from j3 can identify the original thread. Messages and notes can contain arbitrary links. */
+private fun originalThread(shown: List<TranscriptItem>): String? = shown.firstNotNullOfOrNull { item ->
+  if (item is TranscriptItem.Notice && item.key.endsWith(ORIGINAL)) {
+    item.link?.takeIf { threadOfLink(threadLink(it)) == it }
+  }
+  else null
+}
+
+/** The source notes stay on disk. Only the new thread's path and the history links go into the prompt. */
+internal class Continuation(
+  private val source: String,
+  private val original: String?,
+  private val initial: String?,
+  private val explanation: String?,
+) {
+  fun head(title: String, branch: String?, hasNotes: Boolean): String = buildString {
+    append(continueHead(title, branch))
+    append("\nSource history: ").append(threadLink(source))
+    if (original != null) append("\nOriginal history: ").append(threadLink(original))
+    if (explanation != null) append('\n').append(explanation)
+    if (hasNotes) append("\nRead this thread's own notes before you start. Check the decisions, rules and open work there.")
+  }
+
+  class Notes(val message: String, val available: Boolean)
+
+  /** Wait for the attachment check. On refusal the user can select a different source. */
+  fun startNotes(store: ThreadStore, id: String): Notes? {
+    if (initial == null) return null
+    if (store.makeNotes(id, initial)) return Notes(explanation ?: words.getString("copied"), true)
+    return if (readNotes(store.notesFile(id)) != null) Notes(words.getString("exists"), true) else Notes(words.getString("failed"), false)
+  }
+
+  fun links(notice: TranscriptItem.Notice): List<TranscriptItem.Notice> {
+    val previous = notice.copy(link = source)
+    if (original == null) return listOf(previous.copy(key = notice.key + ORIGINAL))
+    return listOf(previous, TranscriptItem.Notice(notice.key + ORIGINAL, words.getString("original"), false, link = original))
+  }
+}
+
+internal fun continuation(store: ThreadStore, source: String, shown: List<TranscriptItem>, keepsNotes: Boolean): Continuation {
+  val original = originalThread(shown)?.takeUnless { it == source }
+  if (!keepsNotes) return Continuation(source, original, null, null)
+  // Notes have no turn numbers. A rewind can hide the turn that added a decision.
+  if (shown.any { it is TranscriptItem.Cut }) return Continuation(source, original, notesTemplate(), words.getString("rewind"))
+  val notes = readNotes(store.notesFile(source))
+  val initial = notes?.let(::continuedNotes)
+  val reason = when {
+    notes == null -> words.getString("missing")
+    initial == null -> words.getString("empty")
+    else -> null
+  }
+  return Continuation(source, original, initial ?: notesTemplate(), reason)
+}

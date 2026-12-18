@@ -1490,16 +1490,16 @@ class ChatViewModelTest {
       val manager = j3.worktrees.WorktreeManager(real.resolve("worktrees"))
       val model = ChatViewModel(id, store, ThreadSession(id, store, AgentDefinitions.replay, background, manager), "Replay", AgentDefinitions.replay.modes, background, worktrees = manager)
       val offered = model.await { it.continueCard != null }.continueCard
-      assertEquals(StartCard("Continue “Fix paste into composer”", "Hands over the conversation and the branch j3/paste-fix", chosen = false), offered)
+      assertEquals(StartCard("Continue “Fix paste into composer”", "Continue with recent messages, active notes and the branch j3/paste-fix", chosen = false), offered)
       // Another thread of the project comes up after the card was drawn: the press is for the thread the card named.
       val later = store.create(repo.toString(), "replay", null, "Came up later").id
       store.update(later) { it.copy(sessionId = "s", finishedAt = 9) }
       model.toggleContinue(source)
       val chosen = model.await { it.continueCard?.chosen == true && it.newThread?.baseBranch == "j3/paste-fix" }
-      assertEquals("Hands over the conversation and the branch j3/paste-fix", chosen.continueCard!!.line)
+      assertEquals("Continue with recent messages, active notes and the branch j3/paste-fix", chosen.continueCard!!.line)
       // In This checkout the worktree does not start from that branch, and the card does not say it does.
       model.setWorktree(false)
-      assertEquals("Hands over the conversation", model.await { it.newThread?.worktree == false }.continueCard!!.line)
+      assertEquals("Continue with recent messages and a copy of the active notes", model.await { it.newThread?.worktree == false }.continueCard!!.line)
       model.setWorktree(true)
       model.setBaseBranch("j3/paste-fix")
       model.await { it.newThread?.baseBranch == "j3/paste-fix" }

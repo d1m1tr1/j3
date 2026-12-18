@@ -59,6 +59,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -1512,9 +1514,10 @@ class ThreadSession(
       }
       // What the agent is sent. The message is kept and shown as the user wrote it.
       // The conversation of another thread, under a head that names it. Its branch is named when this folder started from it.
-      val continued = other?.takeIf { !it.gone }?.let { from ->
+      fun continuedText(hasNotes: Boolean) = other?.context?.let { context ->
         val now = store.get(threadId)
-        handoffText(from.shown, head = continueHead(from.title, from.branch?.takeIf { now?.worktreePath != null && now.baseBranch == it }))
+        val head = context.head(other.title, other.branch?.takeIf { now?.worktreePath != null && now.baseBranch == it }, hasNotes)
+        handoffText(other.shown, head = head) ?: listOf(HANDOFF_START, head, HANDOFF_END).joinToString("\n\n")
       }
       // The pieces of other threads stand first, each under the line that says whose words they are.
       val told = when {
@@ -1525,25 +1528,36 @@ class ThreadSession(
       // The notes of the thread: made once, with their headings, and the agent is told where they are in front of
       // the first message; again with the first message after its context was summarised or its session began
       // anew, also when [connect] let an open agent go for a changed program. The path only: j3 never sends what is in them, and never writes in them again.
-      val notes = notesNote(text, anew = anew)
+      var notes = notesNote(text, anew = anew)
       // The project's rules, read now from its own j3.json: in front of the first message this agent session gets,
       // and again when they changed since. Not in front of a command of the agent's own, which must stand at the start.
       val rules = if (from == null && text.trimStart().startsWith("/")) null else store.get(threadId)?.let { projectRulesOf(it.projectPath) }
       val preface = rules?.let { j3.permissions.rules.rulesPreface(it) }?.takeIf { words -> rulesSentOn.let { it == null || it.first !== connection || it.second != words } }
-      val outgoing = Message(
-        j3.permissions.rules.withRules(preface, j3.threads.withNotes(notes?.text, when {
-          continued != null -> withHandoff(continued, told)
-          handsOver -> withHandoff(handoffText(visibleItems(before)), told)
-          else -> told
-        })),
-        message.attachments,
-      )
+      fun prepare(): Message {
+        val continued = continuedText(notes != null)
+        return Message(
+          j3.permissions.rules.withRules(preface, j3.threads.withNotes(notes?.text, when {
+            continued != null -> withHandoff(continued, told)
+            handsOver -> withHandoff(handoffText(visibleItems(before)), told)
+            else -> told
+          })),
+          message.attachments,
+        )
+      }
+      var outgoing = prepare()
       // Only now is it known what this agent takes: the first message of a thread is written before the agent starts.
       // And only now are the files read: what is read here is what is sent, so nothing can change in between.
-      val refusal = when {
+      var refusal = when {
         message.attachments.isEmpty() -> null
         message.attachments.any { it.kind == AttachmentKind.IMAGE } && _promptCapabilities.value?.images == false -> "This agent does not take images."
         else -> connection.check(outgoing)
+      }
+      val notesResult = if (refusal == null) other?.context?.startNotes(store, threadId) else null
+      if (notesResult?.available == false && notes != null) {
+        // Do not point the agent at an unsafe path. Check attachments again against the exact message we send.
+        notes = null
+        outgoing = prepare()
+        if (message.attachments.isNotEmpty()) refusal = connection.check(outgoing)
       }
       if (refusal != null) {
         // Back in the queue first, then out of the transcript: the message is always in one of the two. Nothing
@@ -1595,7 +1609,9 @@ class ThreadSession(
         }
         if (!handOverDue || other == null) return
         handOverDue = false
-        if (continued != null) store.append(threadId, reducer.notice(continuedNotice(other.title), isError = false))
+        val notice = reducer.notice(continuedNotice(other.title), isError = false)
+        other.context?.links(notice)?.forEach { store.append(threadId, it) }
+        if (notesResult != null) store.append(threadId, reducer.notice(notesResult.message, isError = !notesResult.available))
       }
       val number = synchronized(gate) { turnNumber }
       sentToAgent?.invoke(outgoing.text)
@@ -3415,12 +3431,16 @@ class ThreadSession(
   private fun notesNote(text: String, anew: Boolean): NotesNote? {
     if (!keepsNotes) return null
     val thread = store.get(threadId) ?: return null
-    val path = try { store.notesFile(threadId).toString() } catch (_: Exception) { return null }
-    if (!thread.notesTold) try { store.makeNotes(threadId) } catch (_: Exception) {}
+    val file = try { store.notesFile(threadId) } catch (_: Exception) { return null }
+    if (Files.isSymbolicLink(file.parent)) return null
+    if (!thread.notesTold && thread.continues == null) try { store.makeNotes(threadId) } catch (_: Exception) {}
+    // A continuation creates its notes only after the agent accepts the attachments.
+    val pending = thread.continues != null && Files.notExists(file, LinkOption.NOFOLLOW_LINKS)
+    if (!pending && !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) return null
     val due = thread.notesDue ?: NOTES_DUE_RESUME.takeIf { anew && thread.notesTold }
     // Kept with the thread: a command of the agent's own takes nothing in front of it, and the next message does.
     if (due != null && thread.notesDue == null) store.update(threadId) { it.copy(notesDue = due) }
-    val note = j3.threads.notesFor(text, path, thread.notesTold, due != null) ?: return null
+    val note = j3.threads.notesFor(text, file.toString(), thread.notesTold, due != null) ?: return null
     return NotesNote(note, if (!thread.notesTold) null else if (due == NOTES_DUE_SUMMARY) j3.threads.NOTES_AFTER_SUMMARY else j3.threads.NOTES_AFTER_RESUME)
   }
 
@@ -3577,7 +3597,15 @@ class ThreadSession(
   private fun refs(selections: List<SelectionPayload>) = selections.map { j3.threads.SelectionRef(it.path, it.startLine, it.endLine) }
 
   /** The thread whose conversation goes with a message: its [id] and [title], what it [shown] said and its [branch]; or that it is [gone]. */
-  private class Continued(val id: String, val title: String, val shown: List<TranscriptItem>, val branch: String?, val gone: Boolean)
+  private class Continued(
+    val id: String,
+    val title: String,
+    val shown: List<TranscriptItem> = emptyList(),
+    val branch: String? = null,
+    val context: Continuation? = null,
+  ) {
+    val gone: Boolean get() = context == null
+  }
 
   /** Reads the thread this one continues; null when it continues none. Reads a transcript: off the UI thread. */
   private suspend fun readContinued(): Continued? {
@@ -3587,14 +3615,18 @@ class ThreadSession(
       val source = store.get(id)
       // A thread of another project by now, and this thread itself, are not ones to continue.
       val same = source != null && id != threadId && source.projectPath.trimEnd('/') == thread.projectPath.trimEnd('/')
-      if (source != null && !same) Continued(id, thread.continuesTitle ?: source.title, emptyList(), null, gone = true)
-      else if (source == null) Continued(id, thread.continuesTitle ?: "The other thread", emptyList(), null, gone = true)
-      else {
-        // Read once; a thread deleted in this moment is gone.
-        val shown = try { visibleItems(store.peekTranscript(id)) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
-        if (shown == null || store.get(id) == null) Continued(id, source.title, emptyList(), null, gone = true)
-        else Continued(id, source.title, shown, source.branch, gone = false)
+      val gone = Continued(id, thread.continuesTitle ?: source?.title ?: "The other thread")
+      if (!same || source == null || j3.ui.threadOfLink(j3.ui.threadLink(id)) != id) return@withContext gone
+      val shown = try {
+        store.peekTranscriptOrNull(id)?.let(::visibleItems) ?: return@withContext gone
       }
+      catch (e: Exception) {
+        rethrowControlFlowException(e)
+        return@withContext gone
+      }
+      val context = continuation(store, id, shown, keepsNotes)
+      if (store.get(id)?.projectPath != source.projectPath) gone
+      else Continued(id, source.title, shown, source.branch, context)
     }
   }
 
