@@ -9,6 +9,7 @@ import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.UserDataHolderBase
 import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.ui.JBColor
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
 import j3.ui.J3Palette
@@ -137,7 +138,7 @@ internal fun pictureImage(bytes: ByteArray): Pair<BufferedImage, j3.ui.chat.Pict
   return picture.bitmap.toAwtImage() to picture
 }
 
-private fun shade(shade: j3.ui.Shade): Color = Color(if (com.intellij.ui.JBColor.isBright()) shade.light else shade.dark)
+private fun shade(shade: j3.ui.Shade): Color = JBColor(shade.light, shade.dark)
 
 /** A picture or diagram at its natural size. The pane supplies its position and zoomed size. */
 internal interface PaneContent {
@@ -254,7 +255,7 @@ internal class PicturePane(
   private fun paintChecks(g2: Graphics2D) {
     // The checkered ground of the board: 16 px squares in two shades.
     val square = JBUI.scale(8)
-    val dark = !com.intellij.ui.JBColor.isBright()
+    val dark = !JBColor.isBright()
     val a = if (dark) Color(0x26272B) else Color(0xF0F0F2)
     val b = if (dark) Color(0x1E1F22) else Color(0xFFFFFF)
     // Only what is to be painted: a picture zoomed far in is a large pane.

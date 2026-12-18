@@ -1,14 +1,19 @@
 package j3.ui.files
 
+import com.intellij.ui.JBColor
+import j3.ui.J3Palette
 import j3.ui.chat.PictureType
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import java.awt.BorderLayout
 import java.awt.Graphics2D
 import java.awt.Point
 import java.awt.Rectangle
 import java.awt.image.BufferedImage
+import javax.swing.JComponent
+import javax.swing.JLabel
 import javax.swing.JViewport
 import javax.swing.SwingUtilities
 
@@ -33,6 +38,43 @@ class PictureTabTest {
       graphics.dispose()
     }
     return image
+  }
+
+  @Test
+  fun `an open picture follows both theme changes without resetting zoom`() = SwingUtilities.invokeAndWait {
+    val originalDark = !JBColor.isBright()
+    try {
+      JBColor.setDark(false)
+      val tab = PictureTabPanel(RecordingContent(), "", "200 × 100 · PNG")
+      tab.pick(1)
+      tab.step(up = true)
+      val bar = (tab.layout as BorderLayout).getLayoutComponent(BorderLayout.NORTH) as JComponent
+      val labels = bar.components.filterIsInstance<JLabel>()
+      fun divider(part: JComponent, y: Int): Int {
+        val image = BufferedImage(80, 24, BufferedImage.TYPE_INT_ARGB)
+        val g = image.createGraphics()
+        try {
+          part.border.paintBorder(part, g, 0, 0, image.width, image.height)
+        }
+        finally {
+          g.dispose()
+        }
+        return image.getRGB(40, y)
+      }
+      for (dark in listOf(false, true, false)) {
+        JBColor.setDark(dark)
+        SwingUtilities.updateComponentTreeUI(tab)
+        assertEquals(J3Palette.panel.argb(dark).toInt(), tab.background.rgb)
+        assertEquals(listOf("−", "125 %", "+"), labels.map { it.text })
+        for (label in labels + tab.statusLine) assertEquals(J3Palette.dim.argb(dark).toInt(), label.foreground.rgb)
+        assertEquals(J3Palette.hover.argb(dark).toInt(), divider(bar, 23))
+        assertEquals(J3Palette.hover.argb(dark).toInt(), divider(tab.statusLine, 0))
+        assertEquals(125, tab.pane.shownPercent())
+      }
+    }
+    finally {
+      JBColor.setDark(originalDark)
+    }
   }
 
   @Test
