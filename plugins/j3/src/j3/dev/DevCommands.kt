@@ -272,6 +272,7 @@ internal class DevCommands : ProjectActivity {
           "background-shots" -> LOG.info("j3 dev background-shots: " + backgroundShots(project))
           "background-real" -> LOG.info("j3 dev background-real: " + backgroundReal(project))
           "codex-background-real" -> LOG.info("j3 dev codex-background-real: " + codexBackgroundReal())
+          "jcef-trial" -> LOG.info("j3 dev jcef-trial: " + jcefTrial(project) { LOG.info("j3 trial ready: $it") })
           "codex-background" -> LOG.info("j3 dev codex-background: " + codexBackgroundDev(::rememberDevThread) { showThread(project, it) })
           "codex-background-shots" -> LOG.info("j3 dev codex-background-shots: " +
             codexBackgroundShots(project, ::rememberDevThread, { showThread(project, it) }) { frame(project, it, quiet = true, logs = false) })
