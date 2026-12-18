@@ -5,8 +5,6 @@ import com.intellij.openapi.ui.popup.JBPopup
 import com.intellij.openapi.ui.popup.JBPopupFactory
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.ui.awt.RelativePoint
-import com.intellij.ui.components.JBLabel
-import com.intellij.util.ui.JBUI
 import j3.code.IndexPhase
 import j3.code.IndexStatus
 import j3.code.capMark
@@ -14,7 +12,9 @@ import j3.code.ui.capNoticeContent
 import j3.code.ui.indexBar
 import j3.code.ui.indexBarContent
 import j3.code.ui.indexHoverContent
-import j3.ui.J3Colors
+import j3.ui.kit.KitSpace
+import j3.ui.kit.KitSwing.space
+import j3.ui.kit.StatusSurface
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import java.awt.BorderLayout
@@ -47,6 +47,14 @@ internal class IndexLine(private val project: Project, private val crumbs: JComp
   private fun status(): IndexStatus? = file?.let { project.getServiceIfCreated(CodeNav::class.java)?.engine?.status(it.path) }
 
   fun start(scope: CoroutineScope, ui: CoroutineContext, front: () -> VirtualFile?) {
+    // A capped index may never report a new value. Rebuild its measured line when Swing changes the theme or font.
+    slot.addPropertyChangeListener("UI") {
+      scope.launch(ui) {
+        if (shown != null) {
+          show(front()?.takeIf { it.isInLocalFileSystem && !it.isDirectory }, refresh = true)
+        }
+      }
+    }
     val nav = CodeNav.of(project)
     // Only what is said of the root of the file in front, and one look for all that came together.
     val waiting = java.util.concurrent.atomic.AtomicBoolean()
@@ -71,7 +79,7 @@ internal class IndexLine(private val project: Project, private val crumbs: JComp
         val content = status()?.takeIf { it.phase == IndexPhase.READY }?.let { indexHoverContent(it, appLook()) } ?: return
         hover?.cancel()
         hover = JBPopupFactory.getInstance().createComponentPopupBuilder(content, null).setRequestFocus(false).setFocusable(false).setShowBorder(false).setShowShadow(false).createPopup().also {
-          it.show(RelativePoint(crumbs, Point(0, -content.preferredSize.height - JBUI.scale(6))))
+          it.show(RelativePoint(crumbs, Point(0, -content.preferredSize.height - space(KitSpace.s1_5))))
         }
       }
 
@@ -83,7 +91,7 @@ internal class IndexLine(private val project: Project, private val crumbs: JComp
   }
 
   /** Shows what is to be said of the root of [front], a file on disk, or nothing. */
-  fun show(front: VirtualFile?) {
+  fun show(front: VirtualFile?, refresh: Boolean = false) {
     file = front
     val status = status()
     shownRoot = status?.root
@@ -94,11 +102,11 @@ internal class IndexLine(private val project: Project, private val crumbs: JComp
     val bar = if (moved != null) null else status?.let { indexBar(it) }
     val mark = if (moved != null) null else status?.let { capMark(it) }
     val now: Any? = moved ?: bar ?: mark
-    if (now != shown) {
+    if (refresh || now != shown) {
       shown = now
       slot.removeAll()
-      val look = appLook()
-      val content: JComponent? = moved?.let { JBLabel(it).apply { foreground = J3Colors.dim; font = JBUI.Fonts.label(12f) } } ?: status?.let { indexBarContent(it, look) } ?: mark?.let { JBLabel(it).apply { foreground = J3Colors.dim; font = JBUI.Fonts.label(12f) } }
+      val content = if (bar != null && status != null) indexBarContent(status, appLook())
+                    else (moved ?: mark)?.let { message -> StatusSurface().label().apply { text = message } }
       if (content != null) slot.add(content, BorderLayout.CENTER)
       slot.revalidate()
       slot.repaint()
@@ -115,7 +123,7 @@ internal class IndexLine(private val project: Project, private val crumbs: JComp
       IndexLineShown.notices++
       val content = capNoticeContent(status, appLook())
       val popup = JBPopupFactory.getInstance().createComponentPopupBuilder(content, null).setRequestFocus(false).setFocusable(false).setShowBorder(false).setCancelOnClickOutside(true).createPopup()
-      popup.show(RelativePoint(crumbs, Point(0, -content.preferredSize.height - JBUI.scale(8))))
+      popup.show(RelativePoint(crumbs, Point(0, -content.preferredSize.height - space(KitSpace.s2))))
       Timer(NOTICE_MS) { popup.cancel() }.apply { isRepeats = false }.start()
     }
   }

@@ -15,9 +15,11 @@ import com.intellij.openapi.wm.StatusBarWidget
 import com.intellij.openapi.wm.StatusBarWidgetFactory
 import com.intellij.openapi.wm.impl.status.IdeStatusBarImpl
 import com.intellij.openapi.wm.impl.status.widget.StatusBarWidgetSettings
-import com.intellij.ui.components.JBLabel
-import com.intellij.util.ui.JBUI
 import j3.ui.chat.ThreadVirtualFile
+import j3.ui.kit.KitColor
+import j3.ui.kit.STATUS_SELECTION_WIDTH
+import j3.ui.kit.StatusSurface
+import j3.ui.kit.statusHost
 import j3.ui.panel.ThreadPanelController
 import j3.ui.panel.ThreadPanelState
 import j3.workspace.J3Workspace
@@ -26,11 +28,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
-import java.awt.Cursor
-import java.awt.FlowLayout
-import java.awt.event.MouseAdapter
-import java.awt.event.MouseEvent
+import javax.swing.JButton
 import javax.swing.JComponent
+import javax.swing.JLabel
 import javax.swing.JPanel
 
 /**
@@ -40,7 +40,7 @@ import javax.swing.JPanel
  */
 internal class J3StatusWidgetFactory : StatusBarWidgetFactory {
   override fun getId(): String = ID
-  override fun getDisplayName(): String = "Threads and Context"
+  override fun getDisplayName(): String = statusWord("status.widget")
   override fun isAvailable(project: Project): Boolean = J3Workspace.isWorkspace(project)
   override fun createWidget(project: Project, scope: CoroutineScope): StatusBarWidget = J3StatusWidget(project, scope)
   override fun canBeEnabledOn(statusBar: StatusBar): Boolean = true
@@ -97,21 +97,14 @@ internal fun typeOf(file: VirtualFile): String? {
 internal fun holdsPlace(inPlace: JComponent?, own: JComponent): Boolean = inPlace === own
 
 private class J3StatusWidget(private val project: Project, private val scope: CoroutineScope) : CustomStatusBarWidget {
-  private val crumbs = JBLabel().apply {
-    foreground = J3Colors.dim
-    font = JBUI.Fonts.label(12f)
-    border = JBUI.Borders.emptyLeft(6)
-  }
-  private val needsYou = part().apply {
-    foreground = J3Colors.amber
-    cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
-    toolTipText = "Open the first thread that needs you"
-    addMouseListener(object : MouseAdapter() {
-      override fun mousePressed(e: MouseEvent) {
-        val controller = project.service<ThreadsController>()
-        controller.state.value.needsYouId?.let(controller.actions.open)
-      }
-    })
+  private val surface = StatusSurface()
+  private val crumbs = surface.label()
+  private val needsYou = surface.action("", STATUS_SELECTION_WIDTH, KitColor.Warning) {
+    val controller = project.service<ThreadsController>()
+    controller.state.value.needsYouId?.let(controller.actions.open)
+  }.apply {
+    toolTipText = statusWord("status.open")
+    isVisible = false
   }
   private val working = part()
   private val context = part()
@@ -121,45 +114,23 @@ private class J3StatusWidget(private val project: Project, private val scope: Co
   private val readOnly = part()
 
   /** `12–20 → Fix paste`: the lines selected in the tab in front and the thread whose next message they go with. */
-  private val selection = part().apply {
-    cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
-    addMouseListener(object : MouseAdapter() {
-      override fun mouseClicked(e: MouseEvent) {
-        // The tab of the thread the lines go to.
-        selectionThread?.let { project.service<ThreadsController>().actions.open(it) }
-      }
-    })
-  }
+  private val selection = surface.action("", STATUS_SELECTION_WIDTH, KitColor.Ink) {
+    selectionThread?.let { project.service<ThreadsController>().actions.open(it) }
+  }.apply { isVisible = false }
 
   /** The thread the selection of the tab in front goes to; null while the bar says none. On the UI thread. */
   private var selectionThread: String? = null
-  private val panel = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(14), 0)).apply {
-    isOpaque = false
-    add(selection)
-    add(fileType)
-    add(readOnly)
-    add(needsYou)
-    add(working)
-    add(context)
-  }
+  private val panel = surface.line(selection, fileType, readOnly, needsYou, working, context)
   private val front = MutableStateFlow<VirtualFile?>(null)
 
   /** The index line after the words about where the user is (board `IndexStatus`): empty when there is nothing to say. */
   private val indexSlot = JPanel(java.awt.BorderLayout()).apply { isOpaque = false }
 
   /** What stands at the left of the bar: where the user is, and what is being read of the code there. */
-  private val left = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(14), 0)).apply {
-    isOpaque = false
-    add(crumbs)
-    add(indexSlot)
-  }
+  private val left = surface.line(crumbs, indexSlot)
   private val index = j3.nav.IndexLine(project, crumbs, indexSlot)
 
-  private fun part() = JBLabel().apply {
-    foreground = J3Colors.dim
-    font = JBUI.Fonts.label(12f)
-    isVisible = false
-  }
+  private fun part() = surface.label().apply { isVisible = false }
 
   override fun ID(): String = J3StatusWidgetFactory.ID
   override fun getComponent(): JComponent = panel
@@ -176,6 +147,7 @@ private class J3StatusWidget(private val project: Project, private val scope: Co
     // Taken out of the bar before it was put in: the platform does both from different places.
     if (disposed) return
     bar = statusBar
+    panel.statusHost(statusBar.component)
     val ui = Dispatchers.EDT + ModalityState.any().asContextElement()
     project.messageBus.connect(own).subscribe(FileEditorManagerListener.FILE_EDITOR_MANAGER, object : FileEditorManagerListener {
       override fun selectionChanged(event: FileEditorManagerEvent) {
@@ -282,25 +254,31 @@ private class J3StatusWidget(private val project: Project, private val scope: Co
     val where = if (notesOf != null) breadcrumbText(listOfNotNull(j3.sessions.ThreadSessions.getInstance().store.get(notesOf)?.title, "Notes")) else breadcrumbText(breadcrumb(front))
     // After it, for the thread in front, what it does at this moment, in the words of its row in the list.
     val does = doingShown((file as? ThreadVirtualFile)?.threadId, threads.doing)
-    crumbs.text = if (does.isEmpty()) where
-                  else "<html>${com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(where)}&nbsp;&nbsp;&nbsp;&nbsp;${com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(does)}</html>"
+    crumbs.text = if (does.isEmpty()) where else "$where    $does"
     set(fileType, fileTypeText(front))
     index.show(file?.takeIf { local })
     val lines = j3.ui.files.selectionOfTab(file)
     selectionThread = lines?.threadId
     selection.toolTipText = lines?.tip
-    // The lines in the colour of text, where they go in the colour of the bar.
-    set(selection, lines?.let { "<html><span style='color:${com.intellij.ui.ColorUtil.toHtmlColor(com.intellij.ui.JBColor(J3Palette.text.light, J3Palette.text.dark))}'>${it.lines}</span> ${com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(it.where)}</html>" }.orEmpty())
+    set(selection, lines?.let { "${it.lines} ${it.where}" }.orEmpty())
     set(readOnly, j3.ui.files.readOnlyText(local, file, j3.ui.files.UnlockedFiles.of(project).unlocked.files()))
     set(needsYou, needsYouText(threads.needsYouCount))
     set(working, workingText(threads.workingCount))
     set(context, contextText(contextShown((file as? ThreadVirtualFile)?.threadId, thread)))
-    project.putUserData(SHOWN, "where='$where' does='${doingWord(does)}' right=${listOf(selection, fileType, readOnly, needsYou, working, context).filter { it.isVisible }.map { com.intellij.openapi.util.text.StringUtil.removeHtmlTags(it.text) }}")
+    val right = listOf(selection.text, fileType.text, readOnly.text, needsYou.text, working.text, context.text).filter { it.isNotEmpty() }
+    project.putUserData(SHOWN, "where='$where' does='${doingWord(does)}' right=$right")
+    left.revalidate()
+    left.repaint()
     panel.revalidate()
     panel.repaint()
   }
 
-  private fun set(label: JBLabel, text: String) {
+  private fun set(button: JButton, text: String) {
+    button.text = text
+    button.isVisible = text.isNotEmpty()
+  }
+
+  private fun set(label: JLabel, text: String) {
     label.text = text
     label.isVisible = text.isNotEmpty()
   }

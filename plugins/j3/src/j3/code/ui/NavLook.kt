@@ -22,6 +22,8 @@ import javax.swing.JComponent
  * the theme and hands them in; nothing here asks the platform for anything.
  */
 class NavLook(val dark: Boolean, private val ui: Font, private val mono: Font, val scale: Float = 1f) {
+  internal val secondary: Font get() = words(j3.ui.kit.kitType(Math.round(ui.size2D / scale)).secondary.size)
+
   /** [px] of the boards as pixels here. */
   fun px(px: Int): Int = Math.round(px * scale)
 

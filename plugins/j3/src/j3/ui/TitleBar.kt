@@ -27,7 +27,10 @@ fun panelFor(state: ThreadPanelState?, selectedId: String?): ThreadPanelState? =
 private const val BAR_TITLE = 40
 
 /** A thread's title as the run widget shows it: one line, cut when it is long, so the bar keeps its other parts. */
-fun barTitle(title: String): String = j3.ui.windows.headerWords(title, BAR_TITLE)
+fun barTitle(title: String): String {
+  val words = j3.ui.windows.headerWords(title, BAR_TITLE)
+  return if (words.endsWith("…") && words.getOrNull(words.lastIndex - 1)?.isHighSurrogate() == true) words.dropLast(2) + "…" else words
+}
 
 /** The run widget of a thread, as the title bar keeps it between two looks at the threads. */
 data class RunBar(val threadId: String, val widget: RunWidget)
@@ -110,4 +113,25 @@ fun runMenu(threads: List<J3Thread>, nowMs: Long = System.currentTimeMillis()): 
   return (waiting + working).distinctBy { it.id }.mapNotNull { thread ->
     runWidget(thread, nowMs)?.let { RunRow(thread.id, thread.title, it.status, if (thread.id in workingIds) it.tone else Tone.AMBER) }
   }
+}
+
+/** Only draw a complete status or shortcut. A dot still shows the state when the pill has room for the title alone. */
+internal data class BarText(val title: String, val note: String)
+
+internal fun fitBarText(title: String, note: String, space: Int, noteWidth: Int, gap: Int, measure: (String) -> Int): BarText {
+  val required = if (title.isEmpty()) 0 else minOf(measure(title), measure("…"))
+  val noteRoom = noteWidth + if (title.isEmpty()) 0 else gap
+  val keep = note.isNotEmpty() && space >= required + noteRoom
+  val available = if (keep) space - noteRoom else space
+  val shown = when {
+    available < required -> ""
+    measure(title) <= available -> title
+    else -> {
+      // The input is bounded by barTitle. Remove whole code points, including emoji.
+      var end = title.length
+      while (end > 0 && measure(title.substring(0, end) + "…") > available) end = title.offsetByCodePoints(end, -1)
+      title.substring(0, end).trimEnd() + "…"
+    }
+  }
+  return BarText(shown, if (keep) note else "")
 }

@@ -8,6 +8,7 @@ import j3.code.Decl
 import j3.code.UsageHit
 import j3.code.UsageFile
 import j3.code.UsageResult
+import j3.ui.kit.KitColor
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -38,7 +39,11 @@ class NavBoardsTest {
     for (file in written) {
       assertTrue(Files.size(file) > 500, "$file is no picture")
       val image = ImageIO.read(file.toFile())
-      assertTrue(has(image, 0xDFE1E5) || has(image, 0x9DA0A8) || has(image, 0xE0A84A), "${file.fileName}: no words of the boards' colours are drawn")
+      when (file.fileName.toString()) {
+        "nav-index-bar-reading.png" -> assertTrue(has(image, KitColor.InkMuted.dark))
+        "nav-index-bar-cap.png" -> assertTrue(has(image, KitColor.Warning.dark))
+        else -> assertTrue(has(image, 0xDFE1E5) || has(image, 0x9DA0A8) || has(image, 0xE0A84A), "${file.fileName}: no words drawn")
+      }
     }
     fun image(name: String): BufferedImage = ImageIO.read(dir.resolve("nav-$name.png").toFile())
     assertTrue(has(image("definition-list-by-name"), 0x2E436E), "the picked row is filled")
@@ -47,7 +52,8 @@ class NavBoardsTest {
     // One row high, with no row picked: the line that nothing matches what was typed.
     assertEquals((2 * 5 + 24 + 1 * 27 + 1 + 30 + 2 * 16) * 2, image("structure-popup-no-match").height)
     assertTrue(!has(image("structure-popup-no-match"), 0x2E436E) && has(image("structure-popup-no-match"), 0xDFE1E5))
-    assertTrue(has(image("index-bar-reading"), 0x6B9BFA) && has(image("index-bar-reading"), 0x393B40), "the bar and its track")
+    val meter = image("index-bar-reading")
+    assertTrue(has(meter, KitColor.Accent.dark) && has(meter, KitColor.SurfaceControl.dark), "the bar and its track")
     assertTrue(has(image("index-cap-notice"), 0x6B5A2E))
     assertTrue(has(image("index-strip-too-large"), 0x26282B))
     assertEquals(696 * 2, image("index-strip-too-large").width)
@@ -56,6 +62,11 @@ class NavBoardsTest {
     assertEquals((2 * 5 + 24 + 3 * 27 + 1 + 30 + 2 * 16) * 2, image("definition-list-by-name").height)
     // In the light theme the same parts are drawn with the light shades.
     val light = drawNavBoards(temp.resolve("light"), boardLook(dark = false))
+    fun imageFrom(name: String) = ImageIO.read(light.single { it.fileName.toString() == name }.toFile())
+    val reading = imageFrom("nav-index-bar-reading.png")
+    assertTrue(has(reading, KitColor.InkMuted.light))
+    assertTrue(has(reading, KitColor.Accent.light) && has(reading, KitColor.SurfaceControl.light))
+    assertTrue(has(imageFrom("nav-index-bar-cap.png"), KitColor.Warning.light))
     assertTrue(has(ImageIO.read(light.first().toFile()), 0xD4E2FF), "the picked row of the light theme")
   }
 
@@ -168,7 +179,7 @@ class NavBoardsTest {
     val ready = j3.code.IndexStatus("/p/x", j3.code.IndexPhase.READY)
     assertEquals(380 + 2 * 12 + 2, indexHoverContent(ready, look)!!.preferredSize.width, "380 wide inside its padding and its line")
     val reading = j3.code.IndexStatus("/p/x", j3.code.IndexPhase.INDEXING, first = true, done = 1, total = 2)
-    assertEquals(look.width(look.words(12), "Indexing code · 1 of 2 files") + 14 + 70, indexBarContent(reading, look)!!.preferredSize.width, "the bar stands 14 from the words")
+    assertEquals(look.width(look.secondary, "Indexing code · 1 of 2 files") + 16 + 64, indexBarContent(reading, look)!!.preferredSize.width, "the meter starts one kit gap after the words")
     val panel = UsagesPanel(look, {}, {})
     panel.show(UsageResult("x", null, emptyList(), 0, 0, 0, false), "/p")
     assertEquals(6 + 22 + 6 + 1, (panel.getComponent(0) as JComponent).preferredSize.height, "the head is as high as its button and its padding")

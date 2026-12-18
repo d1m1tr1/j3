@@ -2,6 +2,11 @@ package j3.code.ui
 
 import j3.code.CAP_NOTICE_BODY
 import j3.code.IndexStatus
+import j3.ui.kit.KitColor
+import j3.ui.kit.KitSpace
+import j3.ui.kit.METER_CORNER
+import j3.ui.kit.METER_H
+import j3.ui.kit.swingColor
 import java.awt.Dimension
 import java.awt.Graphics
 import javax.swing.JComponent
@@ -36,7 +41,7 @@ fun answerContent(parts: List<Part>, look: NavLook): JComponent = FloatingLine(l
 /** The hover line under ⌘ (board `Structure`, 3): the declaration as written and its place. */
 fun hoverContent(parts: List<Part>, look: NavLook): JComponent = FloatingLine(look, parts, 6, 900)
 
-/** The status bar's part while a root is read for the first time, and the quiet mark of the cap (board `IndexStatus`, 1 and 3): 12 px words, and a bar 70 by 4 while there is a share to show. */
+/** Show the index count and its progress on the same baseline as the file facts. */
 private class IndexBarView(private val look: NavLook, private val bar: IndexBar) : NavPart() {
   init {
     isOpaque = false
@@ -44,26 +49,28 @@ private class IndexBarView(private val look: NavLook, private val bar: IndexBar)
     bar.percent?.let { getAccessibleContext().accessibleDescription = indexBarSaid(it) }
   }
 
-  private val textWidth: Int get() = look.width(look.words(12), bar.text)
+  private val face = look.secondary
+  private val textWidth = look.width(face, bar.text)
+  private val meterWidth = look.px(KitSpace.s4 * 4)
+  private val start = textWidth + look.px(KitSpace.s4)
 
-  override fun getPreferredSize(): Dimension = Dimension(textWidth + (if (bar.percent == null) 0 else look.px(14 + 70)), look.px(18))
+  override fun getPreferredSize() = Dimension(if (bar.percent == null) textWidth else start + meterWidth, getFontMetrics(face).height)
 
   override fun paintComponent(graphics: Graphics) {
     val g = graphics.smooth()
     try {
-      g.font = look.words(12)
-      g.color = look.color(if (bar.warn) NavShades.warnText else NavShades.dim)
-      val line = baseline(look, (height - look.px(18)) / 2)
-      g.drawString(bar.text, 0, line)
+      g.font = face
+      g.color = swingColor(if (bar.warn) KitColor.Warning else KitColor.InkMuted, look.dark)
+      g.drawString(bar.text, 0, (height - g.fontMetrics.height) / 2 + g.fontMetrics.ascent)
       val percent = bar.percent ?: return
-      val x = textWidth + look.px(14)
-      // The bar stands a little above the line the words stand on, as the board has it.
-      val y = line - look.px(2) - look.px(4)
-      g.fillRound(look.color(NavShades.line), x, y, look.px(70), look.px(4), look.px(2))
-      val filled = look.px(70) * percent.coerceIn(0, 100) / 100
+      val high = look.px(METER_H)
+      val top = (height - high) / 2
+      val radius = look.px(METER_CORNER)
+      g.fillRound(swingColor(KitColor.SurfaceControl, look.dark), start, top, meterWidth, high, radius)
+      val filled = meterWidth * percent.coerceIn(0, 100) / 100
       if (filled > 0) {
-        g.clipRect(x, y, filled, look.px(4))
-        g.fillRound(look.color(NavShades.link), x, y, look.px(70), look.px(4), look.px(2))
+        g.clipRect(start, top, filled, high)
+        g.fillRound(swingColor(KitColor.Accent, look.dark), start, top, meterWidth, high, radius)
       }
     }
     finally {

@@ -8,9 +8,11 @@ import j3.workspace.J3Workspace
 import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.actionSystem.DefaultActionGroup
 import com.intellij.openapi.actionSystem.Presentation
-import com.intellij.openapi.actionSystem.ex.CustomComponentAction
 import com.intellij.openapi.components.service
 import com.intellij.openapi.project.DumbAwareAction
+import j3.ui.kit.KitColor
+import j3.ui.kit.KitSizes
+import j3.ui.kit.KitSwing
 import j3.ui.windows.J3Window
 import javax.swing.JComponent
 
@@ -62,11 +64,15 @@ internal class J3ProjectAction : com.intellij.openapi.wm.impl.ExpandableComboAct
   }
 
   /** The app's mark, as a rounded square before the name. */
-  private val mark by lazy { com.intellij.ui.AppUIUtil.loadSmallApplicationIcon(com.intellij.ui.scale.ScaleContext.create(), 20) }
+  private val mark = WordMark("j3", brand = true)
 
   override fun updateCustomComponent(component: JComponent, presentation: Presentation) {
+    component.putClientProperty("html.disable", true)
     super.updateCustomComponent(component, presentation)
-    (component as? com.intellij.openapi.wm.impl.ToolbarComboButton)?.leftIcons = listOf(mark)
+    (component as? com.intellij.openapi.wm.impl.ToolbarComboButton)?.let {
+      it.titleCombo(presentation)
+      it.leftIcons = listOf(mark)
+    }
   }
 
   /**
@@ -213,16 +219,18 @@ internal fun lineAction(words: String, icon: String, run: () -> Unit): DumbAware
 }
 
 /** A project's dot in a menu with icons: 8 px in the project's colour, in the room of a 16 px icon, as on its thread rows. */
-internal class ProjectDotIcon(name: String) : javax.swing.Icon {
-  private val colour = J3Palette.projects[projectColor(name)].let { com.intellij.ui.JBColor(java.awt.Color(it.light), java.awt.Color(it.dark)) }
+internal class ProjectDotIcon(token: KitColor) : javax.swing.Icon {
+  constructor(name: String) : this(KitColor.projects[projectColor(name)])
 
-  override fun getIconWidth(): Int = com.intellij.util.ui.JBUI.scale(16)
-  override fun getIconHeight(): Int = com.intellij.util.ui.JBUI.scale(16)
+  private val colour = KitSwing.color(token)
+
+  override fun getIconWidth(): Int = KitSwing.space(KitSizes.ICON)
+  override fun getIconHeight(): Int = KitSwing.space(KitSizes.ICON)
 
   override fun paintIcon(c: java.awt.Component?, g: java.awt.Graphics, x: Int, y: Int) {
     val g2 = g.create() as java.awt.Graphics2D
     g2.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING, java.awt.RenderingHints.VALUE_ANTIALIAS_ON)
-    val dot = com.intellij.util.ui.JBUI.scale(8)
+    val dot = KitSwing.space(KitSizes.DOT)
     g2.color = colour
     g2.fillOval(x + (iconWidth - dot) / 2, y + (iconHeight - dot) / 2, dot, dot)
     g2.dispose()

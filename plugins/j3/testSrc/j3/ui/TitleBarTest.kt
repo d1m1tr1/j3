@@ -3,9 +3,25 @@ package j3.ui
 import j3.threads.J3Thread
 import j3.threads.ThreadState
 import j3.threads.TurnOutcome
+import j3.ui.kit.KitColor
+import j3.ui.kit.KitSpace
+import j3.ui.kit.KitSwing.space as px
+import j3.ui.kit.KitSwingType
+import j3.ui.kit.swingColor
 import j3.ui.panel.ThreadPanelState
+import java.awt.Font
+import java.awt.event.ActionEvent
+import java.awt.event.KeyEvent
+import java.awt.image.BufferedImage
+import java.nio.file.Files
+import java.nio.file.Path
+import javax.accessibility.AccessibleRole
+import javax.imageio.ImageIO
+import javax.swing.KeyStroke
+import javax.swing.SwingUtilities
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class TitleBarTest {
@@ -158,5 +174,115 @@ class TitleBarTest {
     val failed = behind.copy(outcome = TurnOutcome.FAILED)
     assertEquals(listOf(RunRow("A", "Build the parser", "failed", Tone.AMBER)), runMenu(listOf(failed), now))
     assertEquals(emptyList<RunRow>(), runMenu(listOf(behind.copy(backgroundAgents = 0)), now))
+  }
+
+  @Test
+  fun `the title keeps whole emoji at both character and pixel limits`() {
+    assertEquals("x".repeat(38) + "…", barTitle("x".repeat(38) + "🚀 and more"))
+    assertEquals(BarText("a…", "working"), fitBarText("a🚀bc", "working", 10, 7, 1, String::length))
+    assertEquals(BarText("a🚀…", "working"), fitBarText("a🚀bc", "working", 12, 7, 1, String::length))
+    assertEquals(BarText("", ""), fitBarText("Title", "working", 0, 7, 1, String::length))
+  }
+
+  @Test
+  fun `the live button keeps an accessible name and a single action for Enter and Space`() {
+    SwingUtilities.invokeAndWait {
+      var presses = 0
+      val button = BarButton(outlined = true) { presses++ }
+      val title = "Review the changes in the browser before release"
+      button.showRun(RunWidget(title, "needs approval", Tone.AMBER, true))
+      val accessible = button.accessibleContext
+      assertEquals(AccessibleRole.PUSH_BUTTON, accessible.accessibleRole)
+      assertEquals("$title, needs approval", accessible.accessibleName)
+      assertEquals(1, accessible.accessibleAction.accessibleActionCount)
+      for (key in listOf(KeyEvent.VK_ENTER, KeyEvent.VK_SPACE)) {
+        for (released in listOf(false, true)) {
+          val binding = button.inputMap.get(KeyStroke.getKeyStroke(key, 0, released))
+          val action = checkNotNull(button.actionMap.get(binding))
+          action.actionPerformed(ActionEvent(button, ActionEvent.ACTION_PERFORMED, ""))
+        }
+      }
+      assertEquals(2, presses)
+      button.isEnabled = false
+      button.doClick(0)
+      assertEquals(2, presses)
+    }
+  }
+
+  @Test
+  fun `New thread releases space for the pill and restores its label on resize`() {
+    SwingUtilities.invokeAndWait {
+      val root = javax.swing.JRootPane()
+      val fonts = KitSwingType(Font(Font.DIALOG, Font.PLAIN, px(13)))
+      val button = BarButton(false, { false }, { fonts }) {}.apply {
+        icon = StopMark { false }
+        words = "New thread"
+        note = "⌘N"
+        getAccessibleContext().accessibleName = words
+      }
+      root.contentPane.add(button)
+      root.setSize(px(1280), px(40))
+      val wide = button.preferredSize
+      root.setSize(px(640), px(40))
+      assertEquals(button.minimumSize, button.preferredSize)
+      assertEquals(BarText("", ""), button.shownText(wide.width))
+      assertEquals("New thread", button.accessibleContext.accessibleName)
+      root.setSize(px(1280), px(40))
+      assertEquals(wide, button.preferredSize)
+      assertEquals(BarText("New thread", "⌘N"), button.shownText(wide.width))
+    }
+  }
+
+  @Test
+  fun `the narrow live pill retains its status and repaints when the header changes theme`() {
+    SwingUtilities.invokeAndWait {
+      for (base in listOf(13, 18)) {
+        var dark = false
+        val fonts = KitSwingType(Font(Font.DIALOG, Font.PLAIN, px(base)))
+        val button = BarButton(true, { dark }, { fonts }) {}.apply { chevron = true }
+        val stop = StopMark { dark }
+        val title = "Design review of the chat and composer in a narrow tab"
+        val status = "working · 6m"
+        button.showRun(RunWidget(title, status, Tone.GREEN, true))
+        assertTrue(button.minimumSize.width < button.preferredSize.width)
+        assertEquals(px(fonts.sizes.controlH), button.preferredSize.height)
+        assertEquals(status, button.shownText(button.minimumSize.width).note)
+        assertEquals(BarText(barTitle(title), status), button.shownText(button.preferredSize.width))
+        val wide = button.preferredSize.width
+        for (night in listOf(false, true)) {
+          dark = night
+          for (narrow in listOf(false, true)) {
+            val width = if (narrow) minOf(wide, button.minimumSize.width + px(40)) else wide
+            val shown = button.shownText(width)
+            assertEquals(status, shown.note)
+            if (narrow) assertTrue(shown.title.endsWith("…"))
+            val h = px(fonts.sizes.headerH)
+            val inset = px(KitSpace.s3)
+            val stopX = inset + width + px(KitSpace.s2)
+            val image = BufferedImage(stopX + stop.iconWidth + inset, h, BufferedImage.TYPE_INT_ARGB)
+            val graphics = image.createGraphics()
+            try {
+              graphics.color = swingColor(KitColor.SurfaceFrame, dark)
+              graphics.fillRect(0, 0, image.width, h)
+              button.setSize(width, h)
+              val area = graphics.create(inset, 0, width, h)
+              try { button.paint(area) }
+              finally { area.dispose() }
+              stop.paintIcon(button, graphics, stopX, (h - stop.iconHeight) / 2)
+            }
+            finally { graphics.dispose() }
+            val dotX = inset + px(KitSpace.s3) + px(fonts.sizes.dot) / 2
+            assertEquals(swingColor(KitColor.Success, dark).rgb, image.getRGB(dotX, h / 2))
+            assertEquals(swingColor(KitColor.Danger, dark).rgb, image.getRGB(stopX + stop.iconWidth / 2, h / 2))
+            if (System.getenv("J3_TITLE_SHOTS") == "1") {
+              val root = Path.of(System.getenv("TEST_UNDECLARED_OUTPUTS_DIR") ?: "/tmp/j3-48-preview").resolve("title")
+              Files.createDirectories(root)
+              val name = "${if (dark) "dark" else "light"}-$base-${if (narrow) "narrow" else "wide"}.png"
+              assertTrue(ImageIO.write(image, "png", root.resolve(name).toFile()))
+            }
+          }
+        }
+      }
+    }
   }
 }

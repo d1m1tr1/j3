@@ -12,7 +12,6 @@ src/j3/dev/P44Dev.kt	0	0	0	0	0	2
 src/j3/dev/P49Dev.kt	0	0	0	2	0	0
 src/j3/dev/PopupStates.kt	0	0	0	1	0	0
 src/j3/dev/StatesSheet.kt	10	1	0	0	0	1
-src/j3/nav/IndexLine.kt	0	0	0	0	0	2
 src/j3/palette/PalettePanel.kt	43	11	1	2	3	0
 src/j3/palette/PalettePopup.kt	0	0	0	0	0	1
 src/j3/projects/RemoveProjectDialog.kt	0	0	0	0	0	3
@@ -30,17 +29,13 @@ src/j3/ui/J3ComboBox.kt	0	0	0	1	0	7
 src/j3/ui/J3Select.kt	10	1	0	1	0	0
 src/j3/ui/J3Switch.kt	0	0	0	0	0	7
 src/j3/ui/J3Tabs.kt	0	0	0	0	0	2
-src/j3/ui/J3Toolbar.kt	0	0	0	2	0	3
 src/j3/ui/LabelSwatches.kt	0	0	0	0	0	10
 src/j3/ui/QuietRow.kt	4	0	0	0	0	0
 src/j3/ui/ReleaseClick.kt	0	0	0	0	0	1
 src/j3/ui/RowOrStack.kt	1	0	0	0	0	0
 src/j3/ui/Select.kt	0	0	0	1	0	0
 src/j3/ui/SelectPopup.kt	0	0	0	0	0	3
-src/j3/ui/StatusBar.kt	0	0	0	0	0	2
 src/j3/ui/TabsRow.kt	1	5	0	0	0	0
-src/j3/ui/TitleBarActions.kt	0	0	0	0	0	9
-src/j3/ui/UsagePopup.kt	0	0	0	0	0	5
 src/j3/ui/diff/DiffTab.kt	0	0	0	0	0	24
 src/j3/ui/diff/DiffWidgets.kt	0	0	0	4	0	6
 src/j3/ui/files/FilePictures.kt	0	0	0	0	0	2

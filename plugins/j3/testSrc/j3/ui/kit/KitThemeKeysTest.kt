@@ -5,6 +5,32 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class KitThemeKeysTest {
+  private val side = (TOOL_STRIP_W - KitSizes.CONTROL_H) / 2
+  private val end = KitSpace.s1_5 / 2
+  private val stripe = buildMap {
+    val size = "$TOOL_STRIP_W,${KitSizes.CONTROL_H + KitSpace.s1_5}"
+    put("StripeToolbar.Button.size", size)
+    put("StripeToolbar.Button.size.compact", size)
+    for (edge in listOf("left", "right")) {
+      for (suffix in listOf("", ".compact")) {
+        put("StripeToolbar.Button.${edge}StripeIcon.padding$suffix", "$end,$side,$end,$side")
+      }
+    }
+  }
+
+  @Test
+  fun `window captures can only run in a development folder`() {
+    assertTrue(j3.dev.devOnlyProblem("bars-shots", null, "/home/example") != null)
+  }
+
+  @Test
+  fun `both native strips have a square kit control with a gap between buttons`() {
+    for (theme in listOf("j3Dark", "j3Light")) {
+      val own = ThemeFiles.chain("/themes/$theme.theme.json").steps.first().ui
+      for ((key, expected) in stripe) assertEquals(expected, own[key], "$theme $key")
+    }
+  }
+
   private fun check(resource: String, dark: Boolean) {
     val chain = ThemeFiles.chain(resource)
     val wrong = KIT_THEME_KEYS.filter { (if (dark) !it.onlyLight else !it.onlyDark) }.mapNotNull { key ->
@@ -40,7 +66,7 @@ class KitThemeKeysTest {
     assertEquals("\"Light\"", file["editorScheme"].toString())
     val steps = ThemeFiles.chain("/themes/j3Light.theme.json").steps
     assertEquals("/themes/islands/ManyIslandsLight.theme.json", steps[1].resource)
-    val tableKeys = KIT_THEME_KEYS.map { it.key }.toSet()
+    val tableKeys = KIT_THEME_KEYS.map { it.key }.toSet() + stripe.keys
     val own = steps[0].colors.keys + steps[0].ui.keys
     assertTrue(tableKeys.containsAll(own), "keys of j3 Light outside the table: ${own - tableKeys}")
   }

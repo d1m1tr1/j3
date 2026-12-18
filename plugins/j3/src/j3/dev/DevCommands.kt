@@ -362,6 +362,28 @@ internal class DevCommands : ProjectActivity {
             delay(1500)
             LOG.info("j3 dev locate: front=${front?.take(4)} target=${j3.ui.locateTarget(controller.state.value, front)} asked=${controller.locate.value == null} filter=${controller.projectFilter.value}")
           }
+          "bars-shots" -> {
+            val sizes = mutableListOf<String>()
+            val window = withContext(Dispatchers.EDT) { WindowManager.getInstance().getFrame(project) } ?: return@watched
+            val before = withContext(Dispatchers.EDT) { window.bounds }
+            inBothThemes { theme ->
+              frame(project, "bars-$theme", quiet = true, logs = false)
+              try {
+                withContext(Dispatchers.EDT) { window.setSize(minOf(before.width, 640), before.height) }
+                delay(1000)
+                frame(project, "bars-narrow-$theme", quiet = true, logs = false)
+                withContext(Dispatchers.EDT) {
+                  val bar = WindowManager.getInstance().getStatusBar(project)?.component
+                  val buttons = com.intellij.util.ui.JBUI.CurrentTheme.Toolbar.stripeToolbarButtonSize()
+                  sizes += "$theme width=${window.width} status=${bar?.height} strip=${buttons.width}x${buttons.height}"
+                }
+              }
+              finally {
+                withContext(kotlinx.coroutines.NonCancellable + Dispatchers.EDT) { window.bounds = before }
+              }
+            }
+            LOG.info("j3 dev bars-shots: $sizes")
+          }
           "statusbar" -> {
             // What the bottom bar says, and which of the platform's widgets are still on.
             delay(1500)

@@ -1,5 +1,9 @@
 package j3.ui
 
+private val statusWords by lazy { java.util.ResourceBundle.getBundle("messages.J3Status") }
+
+internal fun statusWord(key: String): String = statusWords.getString(key)
+
 /** What is in front in the editor area, as the bottom bar says it. */
 sealed interface Front {
   /** A thread's conversation. [turns] is how many messages started a turn; [planning] says the thread is in plan mode. */

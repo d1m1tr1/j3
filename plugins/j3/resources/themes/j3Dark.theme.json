@@ -33,6 +33,20 @@
       "borderWidth": 6
     },
     "Popup.borderColor": "#4F5156",
+    "StripeToolbar.Button": {
+      "size": "32,34",
+      "size.compact": "32,34",
+      "iconSize": 16,
+      "leftStripeIcon.padding": "3,2,3,2",
+      "rightStripeIcon.padding": "3,2,3,2",
+      "leftStripeIcon.padding.compact": "3,2,3,2",
+      "rightStripeIcon.padding.compact": "3,2,3,2"
+    },
+    "Button.ToolWindow.arc": 12,
+    "ToolWindow.Button.foreground": "text-muted",
+    "ToolWindow.Button.hoverBackground": "toolbar-bg-hovered",
+    "StatusBar.Widget.foreground": "text-muted",
+    "StatusBar.Breadcrumbs.foreground": "text-muted",
     "ToolWindow.Button.selectedBackground": "#32426B",
     "ToolWindow.Button.selectedForeground": "#FFFFFF"
   }

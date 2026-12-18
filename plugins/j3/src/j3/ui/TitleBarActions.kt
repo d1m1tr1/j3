@@ -1,6 +1,5 @@
 package j3.ui
 
-import com.intellij.icons.AllIcons
 import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnActionEvent
@@ -12,11 +11,21 @@ import com.intellij.openapi.keymap.KeymapUtil
 import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.popup.JBPopup
-import com.intellij.openapi.ui.popup.JBPopupFactory
 import com.intellij.openapi.util.Key
 import com.intellij.openapi.wm.impl.ExpandableComboAction
 import com.intellij.openapi.wm.impl.ToolbarComboButton
-import com.intellij.util.ui.JBUI
+import j3.ui.kit.BadgeSize
+import j3.ui.kit.KitColor
+import j3.ui.kit.KitRadius
+import j3.ui.kit.KitSizes
+import j3.ui.kit.KitSpace
+import j3.ui.kit.KitSwing.space
+import j3.ui.kit.KitSwingType
+import j3.ui.kit.PILL_STOP_SQUARE
+import j3.ui.kit.STOP_CORNER
+import j3.ui.kit.TRIGGER_CHEVRON
+import j3.ui.kit.pillStopSaid
+import j3.ui.kit.swingColor
 import j3.ui.panel.ThreadPanelController
 import j3.ui.windows.J3Icons
 import j3.workspace.J3Workspace
@@ -29,42 +38,57 @@ import java.awt.Graphics
 import java.awt.Graphics2D
 import java.awt.RenderingHints
 import java.awt.event.KeyEvent
-import java.awt.event.MouseAdapter
-import java.awt.event.MouseEvent
 import javax.swing.Icon
 import javax.swing.JComponent
 import javax.swing.KeyStroke
 
-/** The colour of [tone] in the title bar: the shade that fits the header, which may be dark in a light theme. */
-internal fun toneColor(tone: Tone, paint: HeaderPaint = currentHeaderPaint()): Color = when (tone) {
-  Tone.AMBER -> headerShade(J3Palette.amber, paint.dark)
-  Tone.GREEN -> headerShade(J3Palette.green, paint.dark)
-  Tone.DIM -> paint.dim
+/** Resolve the colour against the actual toolbar. Some light themes have a dark header. */
+private fun toneToken(tone: Tone): KitColor = when (tone) {
+  Tone.AMBER -> KitColor.Warning
+  Tone.GREEN -> KitColor.Success
+  Tone.DIM -> KitColor.InkMuted
 }
 
-/** [icon] in the variant that fits the header: a light theme's dark header has the dark variant. */
-private fun headerIcon(icon: Icon, paint: HeaderPaint): Icon = com.intellij.openapi.util.IconLoader.getDarkIcon(icon, paint.dark)
+private fun headerDark() = currentHeaderPaint().dark
 
-/** The `worktree` mark beside a branch, as the boards draw it: small words on a rounded ground. */
-internal class WordMark(private val words: String) : Icon {
-  private val font: Font get() = JBUI.Fonts.label(11f)
+private fun Graphics2D.smooth() {
+  setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+  setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
+}
+
+/** The platform owns the combo, popup and keyboard. Use the same inset and type for the workspace and the branch. */
+internal fun ToolbarComboButton.titleCombo(presentation: Presentation) {
+  val dark = headerDark()
+  isVisible = presentation.isVisible
+  font = KitSwingType().body
+  foreground = swingColor(KitColor.Ink, dark)
+  hoverBackground = swingColor(KitColor.SurfaceControl, dark)
+  iconTextGap = space(KitSpace.s1_5)
+  margin = java.awt.Insets(space(KitSpace.s1), iconTextGap, space(KitSpace.s1), iconTextGap)
+  accessibleContext?.accessibleName = presentation.text
+}
+
+/** The workspace mark and the worktree tag. Both follow the Appearance font. */
+internal class WordMark(private val words: String, private val brand: Boolean = false) : Icon {
+  private val font: Font get() = KitSwingType().badge
   private fun metrics() = javax.swing.JLabel().getFontMetrics(font)
 
-  override fun getIconWidth(): Int = metrics().stringWidth(words) + JBUI.scale(12)
-  override fun getIconHeight(): Int = metrics().height + JBUI.scale(2)
+  override fun getIconWidth(): Int = if (brand) iconHeight.coerceAtLeast(metrics().stringWidth(words) + space(KitSpace.s1))
+                                    else metrics().stringWidth(words) + space(KitSpace.s1_5) * 2
+  override fun getIconHeight(): Int = maxOf(space(BadgeSize.Large.px), metrics().height + space(KitSpace.s0_5))
 
   override fun paintIcon(c: Component?, g: Graphics, x: Int, y: Int) {
     val g2 = g.create() as Graphics2D
     try {
-      g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-      g2.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
-      val dark = currentHeaderPaint().dark
-      g2.color = headerShade(J3Palette.markGround, dark)
-      g2.fillRoundRect(x, y, iconWidth, iconHeight, JBUI.scale(16), JBUI.scale(16))
-      g2.color = headerShade(J3Palette.markText, dark)
+      g2.smooth()
+      val dark = headerDark()
+      val arc = space(KitRadius.control) * 2
+      g2.color = swingColor(KitColor.SurfaceControl, dark)
+      g2.fillRoundRect(x, y, iconWidth, iconHeight, arc, arc)
+      g2.color = swingColor(KitColor.Ink, dark)
       g2.font = font
       val metrics = g2.fontMetrics
-      g2.drawString(words, x + JBUI.scale(6), y + (iconHeight - metrics.height) / 2 + metrics.ascent)
+      g2.drawString(words, x + (iconWidth - metrics.stringWidth(words)) / 2, y + (iconHeight - metrics.height) / 2 + metrics.ascent)
     }
     finally {
       g2.dispose()
@@ -72,117 +96,169 @@ internal class WordMark(private val words: String) : Icon {
   }
 }
 
-/**
- * A button of the title bar that j3 draws itself, after the boards: an icon or a dot, words, dimmer words after
- * them, and a chevron. The run widget has an outline and a ground of its own. A click, Space or Enter runs [onClick].
- */
-internal class BarButton(private val outlined: Boolean, private val onClick: (JComponent) -> Unit) : JComponent() {
-  var icon: Icon? = null
-  var dot: Color? = null
+/** The platform owns the Stop action. The square uses the same kit size as the Compose pill. */
+internal class StopMark(private val dark: () -> Boolean = ::headerDark) : Icon {
+  override fun getIconWidth(): Int = space(KitSizes.ICON)
+  override fun getIconHeight(): Int = iconWidth
+  override fun paintIcon(c: Component?, g: Graphics, x: Int, y: Int) {
+    val g2 = g.create() as Graphics2D
+    try {
+      g2.smooth()
+      val side = space(PILL_STOP_SQUARE)
+      val inset = (iconWidth - side) / 2
+      val arc = space(STOP_CORNER) * 2
+      g2.color = swingColor(KitColor.Danger, dark())
+      g2.fillRoundRect(x + inset, y + inset, side, side, arc, arc)
+    }
+    finally {
+      g2.dispose()
+    }
+  }
+}
+
+/** A Swing button keeps its native keyboard, pointer and accessibility behavior. Paint the content from the kit. */
+internal class BarButton(
+  private val outlined: Boolean,
+  private val dark: () -> Boolean = ::headerDark,
+  private val type: () -> KitSwingType = { KitSwingType() },
+  onClick: (JComponent) -> Unit,
+) : javax.swing.JButton() {
+  var tone: Tone? = null
   var words: String = ""
   var note: String = ""
-  /** The colour of the note; null for the header's dimmer words. */
-  var noteColor: Color? = null
   var chevron: Boolean = false
-  private var hovered = false
-
-  private val wordsFont: Font get() = JBUI.Fonts.label()
-  private val noteFont: Font get() = JBUI.Fonts.label(12f)
-  private val gap: Int get() = JBUI.scale(if (outlined) 8 else 6)
-  private val pad: Int get() = JBUI.scale(10)
-  private val dotSize: Int get() = JBUI.scale(8)
+  private val gap: Int get() = space(if (outlined) KitSpace.s2 else KitSpace.s1_5)
+  private val pad: Int get() = space(if (outlined) KitSpace.s3 else KitSpace.s1_5)
+  private val dotSize: Int get() = space(KitSizes.DOT)
+  private val arrow: Int get() = space(TRIGGER_CHEVRON)
 
   init {
     isOpaque = false
+    isBorderPainted = false
+    isContentAreaFilled = false
     isFocusable = true
+    isRolloverEnabled = true
     cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
-    addMouseListener(object : MouseAdapter() {
-      override fun mousePressed(e: MouseEvent) {
-        if (isEnabled) onClick(this@BarButton)
-      }
-
-      override fun mouseEntered(e: MouseEvent) {
-        hovered = true
-        repaint()
-      }
-
-      override fun mouseExited(e: MouseEvent) {
-        hovered = false
-        repaint()
-      }
-    })
-    addFocusListener(object : java.awt.event.FocusAdapter() {
-      override fun focusGained(e: java.awt.event.FocusEvent) = repaint()
-      override fun focusLost(e: java.awt.event.FocusEvent) = repaint()
-    })
-    for (key in listOf(KeyEvent.VK_SPACE, KeyEvent.VK_ENTER)) {
-      registerKeyboardAction({ if (isEnabled) onClick(this) }, KeyStroke.getKeyStroke(key, 0), WHEN_FOCUSED)
+    addActionListener { onClick(this) }
+    // Swing already binds Space. Use the same press and release actions for Enter.
+    val keys = getInputMap(WHEN_FOCUSED)
+    for (released in listOf(false, true)) {
+      keys.put(KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, 0, released), keys.get(KeyStroke.getKeyStroke(KeyEvent.VK_SPACE, 0, released)))
     }
   }
 
-  /** The parts from left to right, each with its width. */
-  private fun widths(): List<Int> {
-    val parts = ArrayList<Int>()
-    icon?.let { parts += it.iconWidth }
-    if (dot != null) parts += dotSize
-    if (words.isNotEmpty()) parts += getFontMetrics(wordsFont).stringWidth(words)
-    if (note.isNotEmpty()) parts += getFontMetrics(noteFont).stringWidth(note)
-    if (chevron) parts += AllIcons.General.ChevronDown.iconWidth
-    return parts
+  override fun updateUI() {
+    setUI(javax.swing.plaf.basic.BasicButtonUI())
   }
+
+  /** Always leave room for the dot or the icon and the chevron. */
+  private fun fixedWidth(): Int {
+    var fixed = pad * 2
+    icon?.let { fixed += it.iconWidth + gap }
+    if (tone != null) fixed += dotSize + gap
+    if (chevron) fixed += arrow + gap
+    return fixed
+  }
+
+  fun showRun(widget: RunWidget) {
+    tone = widget.tone
+    words = barTitle(widget.title)
+    note = widget.status
+    getAccessibleContext().accessibleName = "${widget.title}, ${widget.status}"
+    val tip = "${widget.title} · ${widget.status}"
+    toolTipText = if (javax.swing.plaf.basic.BasicHTML.isHTMLString(tip)) " $tip" else tip
+  }
+
+  private fun compactAction(): Boolean = !outlined && icon != null &&
+    (rootPane?.width ?: 0) in 1..space(j3.ui.kit.COMPACT_TITLE_WIDTH)
 
   override fun getPreferredSize(): Dimension {
-    val parts = widths()
-    val height = getFontMetrics(wordsFont).height + JBUI.scale(8)
-    return Dimension(parts.sum() + gap * (parts.size - 1).coerceAtLeast(0) + pad * 2, height)
+    if (compactAction()) return minimumSize
+    val fonts = type()
+    val titleWidth = getFontMetrics(fonts.body).stringWidth(words)
+    val noteWidth = if (note.isEmpty()) 0 else getFontMetrics(fonts.secondary).stringWidth(note) + gap
+    val natural = fixedWidth() + titleWidth + noteWidth
+    return Dimension(natural, space(fonts.sizes.controlH))
   }
 
-  override fun getMinimumSize(): Dimension = preferredSize
+  override fun getMinimumSize(): Dimension {
+    val fonts = type()
+    // MainToolbar compresses the widest components first. Keep the live status and leave Stop at its native size.
+    val minimum = if (outlined) {
+      val title = getFontMetrics(fonts.body)
+      val suffix = if (note.isEmpty()) 0 else gap + getFontMetrics(fonts.secondary).stringWidth(note)
+      fixedWidth() + minOf(title.stringWidth("…"), title.stringWidth(words)) + suffix
+    }
+    else pad * 2 + (icon?.iconWidth ?: 0)
+    return Dimension(minimum, space(fonts.sizes.controlH))
+  }
+
   override fun getMaximumSize(): Dimension = preferredSize
+
+  internal fun shownText(width: Int, fonts: KitSwingType = type()): BarText {
+    val metrics = getFontMetrics(fonts.body)
+    val room = width - fixedWidth()
+    if (compactAction() || (!outlined && room < metrics.stringWidth(words))) return BarText("", "")
+    return fitBarText(words, note, room, getFontMetrics(fonts.secondary).stringWidth(note), gap, metrics::stringWidth)
+  }
 
   override fun paintComponent(g: Graphics) {
     val g2 = g.create() as Graphics2D
     try {
-      g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-      g2.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
-      val arc = JBUI.scale(12)
-      // The header's colours, not the panel's: the header of a light theme may be dark.
-      val paint = currentHeaderPaint()
-      if (outlined) {
-        g2.color = paint.pillGround
-        g2.fillRoundRect(0, 0, width - 1, height - 1, arc, arc)
-        g2.color = if (isFocusOwner) JBUI.CurrentTheme.Focus.focusColor() else J3Colors.line
-        g2.drawRoundRect(0, 0, width - 1, height - 1, arc, arc)
+      g2.smooth()
+      val dark = dark()
+      val fonts = type()
+      val arc = space(if (outlined) KitRadius.card else KitRadius.control) * 2
+      val h = minOf(height, space(fonts.sizes.controlH))
+      val y = (height - h) / 2
+      val active = model.isRollover || model.isPressed
+      if (outlined || active) {
+        g2.color = swingColor(if (active) KitColor.SurfaceControl else KitColor.SurfaceIsland, dark)
+        g2.fillRoundRect(0, y, width - 1, h - 1, arc, arc)
       }
-      else if (hovered || isFocusOwner) {
-        g2.color = paint.hover
-        g2.fillRoundRect(0, 0, width, height, arc, arc)
+      if (outlined || isFocusOwner) {
+        g2.color = swingColor(if (isFocusOwner) KitColor.FocusRing else KitColor.Border, dark)
+        g2.drawRoundRect(0, y, width - 1, h - 1, arc, arc)
       }
+      val shown = shownText(width, fonts)
       var x = pad
-      icon?.let { headerIcon(it, paint) }?.let {
-        it.paintIcon(this, g2, x, (height - it.iconHeight) / 2)
+      icon?.let {
+        if (shown.title.isEmpty()) {
+          val half = space(KitSpace.s1_5)
+          val cx = width / 2
+          val cy = height / 2
+          g2.color = swingColor(KitColor.Ink, dark)
+          g2.stroke = java.awt.BasicStroke(space(KitSpace.s0_5).toFloat())
+          g2.drawLine(cx - half, cy, cx + half, cy)
+          g2.drawLine(cx, cy - half, cx, cy + half)
+        }
+        else com.intellij.openapi.util.IconLoader.getDarkIcon(it, dark).paintIcon(this, g2, x, (height - it.iconHeight) / 2)
         x += it.iconWidth + gap
       }
-      dot?.let {
-        g2.color = it
+      val noteInk = tone?.let { swingColor(toneToken(it), dark) } ?: swingColor(KitColor.InkMuted, dark)
+      if (tone != null) {
+        g2.color = noteInk
         g2.fillOval(x, (height - dotSize) / 2, dotSize, dotSize)
         x += dotSize + gap
       }
-      if (words.isNotEmpty()) {
-        g2.font = wordsFont
-        g2.color = paint.foreground
+      fun draw(text: String, font: Font, ink: Color) {
+        if (text.isEmpty()) return
+        g2.font = font
+        g2.color = ink
         val metrics = g2.fontMetrics
-        g2.drawString(words, x, (height - metrics.height) / 2 + metrics.ascent)
-        x += metrics.stringWidth(words) + gap
+        g2.drawString(text, x, (height - metrics.height) / 2 + metrics.ascent)
+        x += metrics.stringWidth(text) + gap
       }
-      if (note.isNotEmpty()) {
-        g2.font = noteFont
-        g2.color = noteColor ?: paint.dim
-        val metrics = g2.fontMetrics
-        g2.drawString(note, x, (height - metrics.height) / 2 + metrics.ascent)
-        x += metrics.stringWidth(note) + gap
+      draw(shown.title, fonts.body, swingColor(KitColor.Ink, dark))
+      draw(shown.note, fonts.secondary, noteInk)
+      if (chevron) {
+        val center = width - pad - arrow / 2
+        val half = arrow / 3
+        g2.color = swingColor(KitColor.InkMuted, dark)
+        g2.stroke = java.awt.BasicStroke(space(KitSpace.s0_5).toFloat() * 0.75f, java.awt.BasicStroke.CAP_ROUND, java.awt.BasicStroke.JOIN_ROUND)
+        val top = height / 2 - half / 2
+        g2.drawPolyline(intArrayOf(center - half, center, center + half), intArrayOf(top, top + half, top), 3)
       }
-      if (chevron) headerIcon(AllIcons.General.ChevronDown, paint).let { it.paintIcon(this, g2, x, (height - it.iconHeight) / 2) }
     }
     finally {
       g2.dispose()
@@ -219,11 +295,14 @@ internal class J3BranchAction : ExpandableComboAction() {
   }
 
   override fun updateCustomComponent(component: JComponent, presentation: Presentation) {
+    component.putClientProperty("html.disable", true)
     super.updateCustomComponent(component, presentation)
     (component as? ToolbarComboButton)?.let {
-      it.leftIcons = listOf(headerIcon(J3Icons.Branch, currentHeaderPaint()))
-      it.rightIcons = if (presentation.getClientProperty(WORKTREE) == true) listOf(WordMark("worktree")) else emptyList()
-      it.isVisible = presentation.isVisible
+      it.titleCombo(presentation)
+      it.leftIcons = listOf(com.intellij.openapi.util.IconLoader.getDarkIcon(J3Icons.Branch, headerDark()))
+      val worktree = presentation.getClientProperty(WORKTREE) == true
+      it.rightIcons = if (worktree) listOf(WordMark("worktree")) else emptyList()
+      if (worktree) it.accessibleContext?.accessibleName = "${presentation.text} · worktree"
     }
   }
 
@@ -321,10 +400,11 @@ internal class J3RunWidgetAction : DumbAwareAction(), CustomComponentAction {
 
         override fun actionPerformed(e: AnActionEvent) {}
       })
-      for (row in rows) group.add(object : DumbAwareAction("${barTitle(row.title)}   ${row.status}") {
+      for (row in rows) group.add(object : DumbAwareAction("${barTitle(row.title)}   ${row.status}"), RowIcon {
+        override val rowIcon: Icon = ProjectDotIcon(toneToken(row.tone))
         override fun actionPerformed(e: AnActionEvent) = controller.actions.open(row.threadId)
       })
-      j3.ui.selectPopup(null, group, context).showUnderneathOf(component)
+      j3.ui.selectPopup(null, group, context, showDisabled = true, icons = true).showUnderneathOf(component)
     }
   }.apply { chevron = true }.also { runButtons += it }
 
@@ -334,26 +414,23 @@ internal class J3RunWidgetAction : DumbAwareAction(), CustomComponentAction {
     val widget = presentation.getClientProperty(RUN)
     button.isVisible = widget != null
     if (widget == null) return
-    val color = toneColor(widget.tone)
-    button.dot = color
-    button.words = barTitle(widget.title)
-    button.note = widget.status
-    button.noteColor = color
-    button.toolTipText = "${widget.title} · ${widget.status}"
+    button.showRun(widget)
     button.revalidate()
     button.repaint()
   }
 }
 
 /** Stop, beside the run widget: there only while a turn of that thread runs. */
-internal class J3StopBarAction : DumbAwareAction("Stop", "Stop the turn", J3Icons.Stop) {
+internal class J3StopBarAction : DumbAwareAction("Stop", "Stop the turn", StopMark()) {
   override fun getActionUpdateThread() = ActionUpdateThread.EDT
 
   /** The thread whose turn Stop ends: the one the run widget shows, while its turn runs. */
   private fun stoppable(e: AnActionEvent): String? = workspace(e)?.let { runBar(it) }?.takeIf { it.widget.stoppable }?.threadId
 
   override fun update(e: AnActionEvent) {
-    e.presentation.isEnabledAndVisible = stoppable(e) != null
+    val current = workspace(e)?.let { runBar(it) }?.widget?.takeIf { it.stoppable }
+    e.presentation.isEnabledAndVisible = current != null
+    if (current != null) e.presentation.text = pillStopSaid(current.title)
   }
 
   override fun actionPerformed(e: AnActionEvent) {
@@ -382,6 +459,7 @@ internal class J3NewThreadBarAction : DumbAwareAction(), CustomComponentAction {
   }.apply {
     icon = J3Icons.NewThread
     words = "New thread"
+    getAccessibleContext().accessibleName = words
   }
 
   override fun updateCustomComponent(component: JComponent, presentation: Presentation) {
@@ -392,6 +470,7 @@ internal class J3NewThreadBarAction : DumbAwareAction(), CustomComponentAction {
     button.isVisible = presentation.isVisible
     // The key as the keymap has it now.
     val key = ActionManager.getInstance().getAction("j3.NewThread")?.let { KeymapUtil.getFirstKeyboardShortcutText(it) }.orEmpty()
+    button.toolTipText = listOf(button.words, key).filter { it.isNotBlank() }.joinToString(" · ")
     if (button.note != key) {
       button.note = key
       button.revalidate()
