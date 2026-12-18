@@ -1858,6 +1858,25 @@ class ChatViewModelTest {
   }
 
   @Test
+  fun `Enter cannot approve a request while a quote waits in the composer`() = withTempHome {
+    agentTest { background ->
+      val store = ThreadStore()
+      val id = store.create("/tmp", "replay", null, "New thread").id
+      val quotes = j3.sessions.ThreadQuotes()
+      val model = ChatViewModel(
+        id, store, ThreadSession(id, store, AgentDefinitions.replay, background), "Replay", AgentDefinitions.replay.modes,
+        background, quotes = quotes,
+      )
+      model.send("two-asks")
+      val waiting = model.await { it.enter != null }.enter!!
+      assertEquals(true, quotes.add(id, j3.sessions.ThreadQuote("q", "other", "Other thread", 1, "Check this", fromProject = "/tmp")))
+      assertEquals(false, model.approveByEnter(waiting))
+      quotes.remove(id, "q")
+      assertEquals(true, model.approveByEnter(waiting))
+    }
+  }
+
+  @Test
   fun `Enter approves nothing while a review comment waits to go out, although the view may not have it yet`() = withTempHome {
     agentTest { background ->
       val store = ThreadStore()

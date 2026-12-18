@@ -1,15 +1,9 @@
 package j3.ui.chat
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.hoverable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -21,28 +15,26 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import j3.actions.ProjectActions
 import j3.actions.ProjectScript
 import j3.permissions.PermissionMode
-import j3.permissions.label
 import j3.threads.TranscriptItem
-import j3.ui.J3Palette
-import j3.ui.ThemeKeys
-import j3.ui.shadeColor
-import j3.ui.themeColor
+import j3.ui.kit.ButtonKind
+import j3.ui.kit.Chip
+import j3.ui.kit.Kit
+import j3.ui.kit.KitButton
+import j3.ui.kit.KitRadius
+import j3.ui.kit.KitSpace
+import j3.ui.kit.KitSpace.dp as S
+import j3.ui.kit.KitTooltip
 import org.jetbrains.jewel.ui.component.Text
-import org.jetbrains.jewel.ui.component.Tooltip
 
 /**
  * Whether [item] is a message that started a turn: the user's, or one of another thread's agent. A steered message
@@ -181,76 +173,68 @@ class ThreadTabActions(
 @Composable
 fun ThreadBar(state: ChatState, actions: ThreadTabActions) {
   val submodules by actions.submodules.collectAsState()
-  val soft = shadeColor(J3Palette.soft)
-  val faint = shadeColor(J3Palette.faint)
-  val rule = themeColor(ThemeKeys.HOVER, J3Palette.hover)
+  val soft = Kit.colors.ink
+  val faint = Kit.colors.inkSubtle
+  val rule = Kit.colors.border
   FlowRow(
-    Modifier.fillMaxWidth().drawBehind { drawLine(rule, Offset(0f, size.height - 0.5.dp.toPx()), Offset(size.width, size.height - 0.5.dp.toPx()), 1.dp.toPx()) }
-      .padding(horizontal = 12.dp, vertical = 6.dp),
-    horizontalArrangement = Arrangement.SpaceBetween, verticalArrangement = Arrangement.spacedBy(6.dp),
+    Modifier.fillMaxWidth().drawBehind { drawLine(rule, Offset(0f, size.height - KitSpace.stroke.toPx() / 2), Offset(size.width, size.height - KitSpace.stroke.toPx() / 2), KitSpace.stroke.toPx()) }
+      .padding(horizontal = S.s3, vertical = S.s1_5),
+    horizontalArrangement = Arrangement.SpaceBetween, verticalArrangement = Arrangement.spacedBy(S.s1_5),
   ) {
-    Row(Modifier.heightIn(min = 26.dp).align(Alignment.CenterVertically), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.heightIn(min = Kit.size.controlH.dp).align(Alignment.CenterVertically), horizontalArrangement = Arrangement.spacedBy(S.s1_5), verticalAlignment = Alignment.CenterVertically) {
       if (state.place.isNotEmpty()) {
         val click = actions.showPlace?.takeIf { state.placeHasBranch }
-        Row(Modifier.weight(1f, fill = false).then(if (click != null) Modifier.clip(RoundedCornerShape(4.dp)).clickable(onClick = click) else Modifier),
-            horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.weight(1f, fill = false).then(if (click != null) Modifier.clip(RoundedCornerShape(KitRadius.dp.control)).clickable(onClick = click) else Modifier),
+            horizontalArrangement = Arrangement.spacedBy(S.s1_5), verticalAlignment = Alignment.CenterVertically) {
           for ((index, part) in threadBarParts(state.place).withIndex()) {
-            if (index > 0) Text("·", color = faint, fontSize = 14.sp)
-            Text(part, color = soft, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = if (index == 0) Modifier.weight(1f, fill = false) else Modifier)
+            if (index > 0) Text("·", color = faint, style = Kit.type.body)
+            Text(part, color = soft, style = Kit.type.body, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = if (index == 0) Modifier.weight(1f, fill = false) else Modifier)
           }
         }
       }
       // The skills loaded in the turn, as small chips: three, then a number.
       if (state.skills.isNotEmpty()) {
         val chips = j3.threads.skillChips(state.skills)
-        Tooltip(tooltip = { Text("Skills loaded in this turn: " + state.skills.take(12).joinToString(", ") { plain(it, 60, oneLine = true) } + if (state.skills.size > 12) ", …" else "") }) {
-          Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+        KitTooltip("Skills loaded in this turn: " + state.skills.take(12).joinToString(", ") { plain(it, 60, oneLine = true) } + if (state.skills.size > 12) ", …" else "") {
+          Row(horizontalArrangement = Arrangement.spacedBy(S.s1), verticalAlignment = Alignment.CenterVertically) {
             for (chip in chips.shown) {
-              Text(plain(chip, 40, oneLine = true), color = soft, fontSize = 11.sp, maxLines = 1, softWrap = false,
-                   modifier = Modifier.border(1.dp, themeColor(ThemeKeys.LINE, J3Palette.line), RoundedCornerShape(9.dp)).padding(horizontal = 6.dp))
+              Chip(plain(chip, 40, oneLine = true))
             }
-            if (chips.more > 0) Text("+${chips.more}", color = soft, fontSize = 11.sp, maxLines = 1, softWrap = false)
+            if (chips.more > 0) Text("+${chips.more}", color = soft, style = Kit.type.badge, maxLines = 1, softWrap = false)
           }
         }
       }
     }
     submodules?.let { line ->
       // Its own part of the line: what is not there yet, and the one button that fetches it. Nothing runs without the click.
-      Row(Modifier.heightIn(min = 26.dp).align(Alignment.CenterVertically), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(line.note, color = soft, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-        Tooltip(tooltip = { Text(line.tooltip) }) {
-          val shape = RoundedCornerShape(6.dp)
-          Text(line.button, maxLines = 1, softWrap = false,
-               modifier = Modifier.clip(shape).border(1.dp, themeColor(ThemeKeys.LINE, J3Palette.line), shape)
-                 .clickable(onClick = if (line.running) actions.stopSubmodules else actions.initSubmodules).padding(horizontal = 10.dp, vertical = 3.dp))
+      Row(Modifier.heightIn(min = Kit.size.controlH.dp).align(Alignment.CenterVertically), horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically) {
+        Text(line.note, color = soft, style = Kit.type.body, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+        KitTooltip(line.tooltip) {
+          KitButton(line.button, if (line.running) actions.stopSubmodules else actions.initSubmodules)
         }
         line.problem?.let { problem ->
-          Tooltip(tooltip = { Text(problem) }) { Text(problem.lineSequence().last(), color = shadeColor(J3Palette.red), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)) }
+          Box(Modifier.weight(1f, fill = false)) {
+            KitTooltip(problem) { Text(problem.lineSequence().last(), color = Kit.colors.danger, style = Kit.type.body, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+          }
         }
       }
     }
     val planning = state.permissionMode == PermissionMode.PLAN
     val ship = actions.ship?.takeIf { state.placeHasBranch }
     if (planning || ship != null || state.quick.scripts.isNotEmpty() || (state.quick.canAdd && actions.addQuickAction != null)) {
-      FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.align(Alignment.CenterVertically)) {
+      FlowRow(horizontalArrangement = Arrangement.spacedBy(S.s1_5), verticalArrangement = Arrangement.spacedBy(S.s1_5), modifier = Modifier.align(Alignment.CenterVertically)) {
         for (script in state.quick.scripts) ScriptButton(script) { actions.runScript(script) }
         if (state.quick.canAdd && actions.addQuickAction != null) {
           IconBox("Add quick action: set up the project's commands", onClick = actions.addQuickAction) { ink -> plusGlyph(ink) }
         }
         // `Commit & PR` at the right of the quick actions, after a thin rule, as the board `Main` draws it.
         if (ship != null) {
-          Box(Modifier.align(Alignment.CenterVertically).size(width = 1.dp, height = 18.dp).background(themeColor(ThemeKeys.LINE, J3Palette.line)))
-          Tooltip(tooltip = { Text("Commit, push and open a pull request") }) {
-            val shape = RoundedCornerShape(6.dp)
-            Text("Commit & PR", color = Color.White, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false,
-                 modifier = Modifier.clip(shape).background(Color(0xFF3574F0), shape).clickable(onClick = ship).padding(horizontal = 10.dp, vertical = 3.dp))
+          Box(Modifier.align(Alignment.CenterVertically).size(width = KitSpace.stroke, height = Kit.px.body.line.dp).background(Kit.colors.border))
+          KitTooltip("Commit, push and open a pull request") {
+            KitButton("Commit & PR", ship, kind = ButtonKind.Primary)
           }
         }
-        // The chip of plan mode, at the right end of the line, as the board `Plan` draws it: 12 px, 1 by 8 around, corners of 8.
-        if (planning) {
-          Text(PLAN_PILL, color = shadeColor(J3Palette.planText), fontSize = 12.sp, maxLines = 1, softWrap = false,
-               modifier = Modifier.align(Alignment.CenterVertically).background(shadeColor(J3Palette.planGround), RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 1.dp))
-        }
+        if (planning) Chip(PLAN_PILL, Modifier.align(Alignment.CenterVertically))
       }
     }
   }
@@ -259,21 +243,5 @@ fun ThreadBar(state: ChatState, actions: ThreadTabActions) {
 /** A script of `j3.json` as a button: a green mark of "run", and the script's name as the file writes it. Its tooltip is the command. */
 @Composable
 private fun ScriptButton(script: ProjectScript, onClick: () -> Unit) {
-  val source = remember { MutableInteractionSource() }
-  val hovered by source.collectIsHoveredAsState()
-  val green = shadeColor(J3Palette.green)
-  val shape = RoundedCornerShape(6.dp)
-  Tooltip(tooltip = { Text(script.command) }) {
-    Row(
-      Modifier.clip(shape).background(if (hovered) themeColor(ThemeKeys.HOVER, J3Palette.hover) else Color.Transparent).border(1.dp, themeColor(ThemeKeys.LINE, J3Palette.line), shape)
-        .hoverable(source).clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 3.dp),
-      horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
-    ) {
-      Canvas(Modifier.size(12.dp)) {
-        val w = size.width / 24f
-        drawPath(Path().apply { moveTo(7 * w, 5 * w); lineTo(19 * w, 12 * w); lineTo(7 * w, 19 * w); close() }, green)
-      }
-      Text(script.name, maxLines = 1, softWrap = false)
-    }
-  }
+  KitTooltip(script.command) { KitButton(script.name, onClick, run = true) }
 }

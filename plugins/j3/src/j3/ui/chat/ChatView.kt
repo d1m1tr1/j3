@@ -1,48 +1,37 @@
 package j3.ui.chat
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
-import androidx.compose.ui.input.pointer.PointerIcon
-import androidx.compose.ui.input.pointer.pointerHoverIcon
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.onClick
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.input.key.onKeyEvent
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.height
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -50,54 +39,95 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.boundsInWindow
-import androidx.compose.ui.layout.positionInWindow
-import org.jetbrains.jewel.ui.component.TextField
-import androidx.compose.ui.input.key.type
-import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.isShiftPressed
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.foundation.text.input.rememberTextFieldState
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.Dispatchers
 import com.intellij.openapi.application.EDT
-import androidx.compose.ui.unit.sp
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.foundation.text.selection.DisableSelection
+import com.intellij.openapi.components.service
 import com.intellij.openapi.fileChooser.FileChooser
 import com.intellij.openapi.fileChooser.FileChooserDescriptor
-import com.intellij.openapi.components.service
 import com.intellij.openapi.project.Project
 import j3.agents.FileDiff
 import j3.agents.ToolStatus
 import j3.permissions.label
 import j3.threads.TranscriptItem
+import j3.ui.kit.Kit
+import j3.ui.kit.KitButton
+import j3.ui.kit.KitField
+import j3.ui.kit.KitRadius
+import j3.ui.kit.KitSpace
+import j3.ui.kit.KitSpace.dp as S
+import j3.ui.kit.KitTooltip
 import javax.swing.JComponent
-import org.jetbrains.jewel.foundation.theme.JewelTheme
-import org.jetbrains.jewel.ui.component.DefaultButton
-import org.jetbrains.jewel.ui.component.OutlinedButton
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.jetbrains.jewel.ui.component.Text
+
+private val chatWords by lazy { java.util.ResourceBundle.getBundle("messages.J3Chat") }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun FindBar(
+  query: String, change: (String) -> Unit, summary: String, hasMatches: Boolean, go: (Boolean) -> Unit, close: () -> Unit,
+) {
+  val focus = remember { FocusRequester() }
+  LaunchedEffect(Unit) { focus.requestFocus() }
+  FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(S.s2), verticalArrangement = Arrangement.spacedBy(S.s1)) {
+    KitField(
+      value = query, onValueChange = change, placeholder = "Find in thread",
+      modifier = Modifier.weight(1f).widthIn(min = S.s8 * 4).focusRequester(focus).onPreviewKeyEvent { event ->
+        if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+        when (event.key) {
+          Key.Enter -> { go(!event.isShiftPressed); true }
+          Key.Escape -> { close(); true }
+          else -> false
+        }
+      },
+    )
+    Row(Modifier.heightIn(min = Kit.size.controlH.dp), horizontalArrangement = Arrangement.spacedBy(S.s1),
+        verticalAlignment = Alignment.CenterVertically) {
+      Text(summary, color = Kit.colors.inkMuted, style = Kit.type.secondary, modifier = Modifier.weight(1f, fill = false), maxLines = 1)
+      KitButton("↑", said = chatWords.getString("find.previous"), onClick = { go(false) }, enabled = hasMatches)
+      KitButton("↓", said = chatWords.getString("find.next"), onClick = { go(true) }, enabled = hasMatches)
+      KitButton("Close", onClick = close)
+    }
+  }
+}
 
 /** The chat as a Swing component, for hosting in an editor tab. */
 fun chatPanel(model: ChatViewModel, project: Project, threadId: String): JComponent = j3.ui.j3ComposePanel {
@@ -247,10 +277,10 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
   val detailsFocus = remember { FocusRequester() }
   val detailsDev by BackgroundDev.open.collectAsState()
   Column(
-    Modifier.widthIn(max = ChatLook.COLUMN.dp).fillMaxSize().padding(start = 28.dp, end = 28.dp, top = 18.dp, bottom = 12.dp)
+    Modifier.widthIn(max = ChatLook.COLUMN.dp).fillMaxSize().padding(start = S.s6, end = S.s6, top = S.s4, bottom = S.s3)
       // Escape closes the find bar from anywhere in the chat, not only from its own box.
       .onPreviewKeyEvent { event -> if (event.type == KeyEventType.KeyDown && event.key == Key.Escape) { closeFind++; false } else false },
-    verticalArrangement = Arrangement.spacedBy(ChatLook.BLOCK_GAP.dp),
+    verticalArrangement = Arrangement.spacedBy(S.s4),
   ) {
     val list = rememberLazyListState()
     // For a dev run: where the list stands, by its thread.
@@ -288,7 +318,7 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
     val scope = rememberCoroutineScope()
     // Find in thread: the bar, what it found, and which match is in front.
     var findOpen by remember { mutableStateOf(false) }
-    val findQuery = rememberTextFieldState()
+    var findQuery by remember { mutableStateOf("") }
     var findCurrent by remember { mutableStateOf(-1) }
     // Searched off the UI thread: a long conversation is searched again on every piece of a streaming answer.
     var matches by remember { mutableStateOf(emptyList<FindMatch>()) }
@@ -337,7 +367,7 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
         return
       }
       findOpen = true
-      request.query?.let { findQuery.edit { replace(0, length, it) } }
+      request.query?.let { findQuery = it }
     }
     LaunchedEffect(closeFind) { if (closeFind > 0) findOpen = false }
     LaunchedEffect(model.threadId) {
@@ -349,8 +379,8 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
         take(request)
       }
     }
-    LaunchedEffect(state.items, findQuery.text.toString(), findOpen) {
-      val query = if (findOpen) findQuery.text.toString() else ""
+    LaunchedEffect(state.items, findQuery, findOpen) {
+      val query = if (findOpen) findQuery else ""
       val found = if (query.isBlank()) emptyList() else withContext(Dispatchers.Default) { findInThread(state.items, query) }
       val newQuery = query != searched
       searched = query
@@ -364,25 +394,8 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
       }
     }
     if (findOpen) {
-      val colors = JewelTheme.globalColors
-      Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        val focus = remember { FocusRequester() }
-        LaunchedEffect(Unit) { focus.requestFocus() }
-        TextField(
-          state = findQuery, placeholder = { Text("Find in thread", color = colors.text.info) },
-          modifier = Modifier.weight(1f).focusRequester(focus).onPreviewKeyEvent { event ->
-            if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-            when (event.key) {
-              Key.Enter -> { go(forward = !event.isShiftPressed); true }
-              Key.Escape -> { findOpen = false; true }
-              else -> false
-            }
-          },
-        )
-        Text(findSummary(findQuery.text.toString(), matches, findCurrent), color = colors.text.info)
-        OutlinedButton(onClick = { go(forward = false) }, enabled = matches.isNotEmpty()) { Text("↑") }
-        OutlinedButton(onClick = { go(forward = true) }, enabled = matches.isNotEmpty()) { Text("↓") }
-        OutlinedButton(onClick = { findOpen = false }) { Text("Close") }
+      FindBar(findQuery, { findQuery = it }, findSummary(findQuery, matches, findCurrent), matches.isNotEmpty(), ::go) {
+        findOpen = false
       }
     }
     LaunchedEffect(list.isScrollInProgress) {
@@ -393,14 +406,14 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
     }
     Box(Modifier.weight(1f).fillMaxWidth().onGloballyPositioned { sight.view = it.boundsInWindow().let { bounds -> bounds.top.toInt() to bounds.bottom.toInt() } }) {
       if (state.readProblem != null && state.items.isEmpty()) {
-        Text(state.readProblem!!, color = JewelTheme.globalColors.text.info, modifier = Modifier.align(Alignment.Center))
+        Text(state.readProblem!!, color = Kit.colors.inkMuted, modifier = Modifier.align(Alignment.Center))
       }
       else if (state.items.isEmpty()) {
         Text("Say what you want done. ${state.agentName} will work in this thread's project folder.",
-             color = JewelTheme.globalColors.text.info, modifier = Modifier.align(Alignment.Center))
+             color = Kit.colors.inkMuted, modifier = Modifier.align(Alignment.Center))
       }
       SelectionContainer {
-        LazyColumn(Modifier.fillMaxSize(), state = list, verticalArrangement = Arrangement.spacedBy(ChatLook.BLOCK_GAP.dp)) {
+        LazyColumn(Modifier.fillMaxSize(), state = list, verticalArrangement = Arrangement.spacedBy(S.s4)) {
           items(state.blocks, key = { it.key }) { block ->
             // The block holding the match in front is outlined; marking the words inside it is not done.
             val found = currentKey != null && when (block) {
@@ -410,7 +423,7 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
               is ChatBlock.Files -> false
               is ChatBlock.PlanSteps -> false
             }
-            val mark = if (found) Modifier.border(1.dp, JewelTheme.globalColors.outlines.focused, RoundedCornerShape(8.dp)).padding(6.dp) else Modifier
+            val mark = if (found) Modifier.border(KitSpace.stroke, Kit.colors.focusRing, RoundedCornerShape(KitRadius.dp.card)).padding(S.s1_5) else Modifier
             Box(mark) {
               when (block) {
                 is ChatBlock.Single -> ItemView(block.item, model, onOpenDiff)
@@ -435,20 +448,20 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
         // Scrolled up to read: one click back to the newest output, which also resumes following it.
         Text(
           "↓ Newest",
-          modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp)
-            .background(JewelTheme.globalColors.panelBackground, RoundedCornerShape(14.dp))
-            .border(1.dp, JewelTheme.globalColors.borders.normal, RoundedCornerShape(14.dp))
+          modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = S.s2)
+            .background(Kit.colors.surfaceIsland, CircleShape)
+            .border(KitSpace.stroke, Kit.colors.border, CircleShape)
             .clickable {
               follow = true
               scope.launch { if (state.blocks.isNotEmpty()) list.scrollToItem(state.blocks.lastIndex, Int.MAX_VALUE / 2) }
             }
-            .padding(horizontal = 12.dp, vertical = 4.dp),
+            .padding(horizontal = S.s3, vertical = S.s1),
         )
       }
     }
     // The agent's question sits above the composer while the turn waits. The composer stays usable under it.
     // Read once and not again: what was read last is shown, said to be out of date, and takes no answer.
-    if (state.readProblem != null && state.items.isNotEmpty()) Text(state.readProblem!!, color = JewelTheme.globalColors.text.warning)
+    if (state.readProblem != null && state.items.isNotEmpty()) Text(state.readProblem!!, color = Kit.colors.warning)
     // The background commands that run now: one line, always in the composition while one runs. A row of the list
     // leaves the composition when the user scrolls up, and its live region and its place in the Tab order go with it.
     val backgroundNow = backgroundRunning(state.background, state.followed)
@@ -507,16 +520,16 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
  */
 @Composable
 internal fun GoneFolderBar(gone: GoneFolder, model: ChatViewModel, settle: (() -> Unit)?) {
-  val colors = JewelTheme.globalColors
-  val red = j3.ui.shadeColor(j3.ui.J3Palette.red)
-  val shape = RoundedCornerShape(10.dp)
+  val colors = Kit.colors
+  val red = Kit.colors.danger
+  val shape = RoundedCornerShape(KitRadius.dp.card)
   var working by remember { mutableStateOf(false) }
   var problem by remember(gone) { mutableStateOf<String?>(null) }
-  Column(Modifier.fillMaxWidth().border(1.dp, red.copy(alpha = 0.5f), shape).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+  Column(Modifier.fillMaxWidth().border(KitSpace.stroke, red.copy(alpha = 0.5f), shape).padding(S.s3), verticalArrangement = Arrangement.spacedBy(S.s2)) {
     SelectionContainer { Text(gone.text) }
-    gone.whyNot?.let { Text(it, color = colors.text.info) }
-    problem?.let { Text(it, color = colors.text.error) }
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    gone.whyNot?.let { Text(it, color = colors.inkMuted) }
+    problem?.let { Text(it, color = colors.danger) }
+    Row(horizontalArrangement = Arrangement.spacedBy(S.s1_5)) {
       gone.recreate?.let { label ->
         PillButton(label, primary = true, tip = "Checks the branch out into the folder again. What was not committed in the folder that is gone is not brought back.", enabled = !working) {
           working = true
@@ -564,13 +577,13 @@ private fun RunYourselfView(item: TranscriptItem.RunYourself, model: ChatViewMod
 
 @Composable
 private fun ItemView(item: TranscriptItem, model: ChatViewModel, onOpenDiff: (FileDiff) -> Unit) {
-  val colors = JewelTheme.globalColors
+  val colors = Kit.colors
   when (item) {
     is TranscriptItem.UserMessage -> UserMessageRow(item, model)
     is TranscriptItem.AgentMessage -> AgentMessageRow(item)
     is TranscriptItem.Thought -> MarkdownMessage(item.text)
-    is TranscriptItem.Plan -> Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-      Text("Plan", color = colors.text.info)
+    is TranscriptItem.Plan -> Column(verticalArrangement = Arrangement.spacedBy(S.s0_5)) {
+      Text("Plan", color = colors.inkMuted)
       MarkdownMessage(planMarkdown(item.entries))
     }
     is TranscriptItem.ToolCall -> ToolCallView(item, onOpenDiff)
@@ -580,10 +593,10 @@ private fun ItemView(item: TranscriptItem, model: ChatViewModel, onOpenDiff: (Fi
     is TranscriptItem.Notice -> if (item.signIn) SignInNotice(item.text, model)
                                 else if (item.opens != null) RuleNotice(item.text)
                                 else if (item.link != null) LinkLine(item.text, item.link)
-                                else if (item.isError) Text(item.text, color = colors.text.error)
+                                else if (item.isError) Text(item.text, color = colors.danger)
                                 // A line that has more to say says it under the pointer: the names of the files it counts.
-                                else if (item.tip != null) org.jetbrains.jewel.ui.component.Tooltip(tooltip = { Text(item.tip) }) { Text(styled(item.text), color = colors.text.info) }
-                                else Text(styled(item.text), color = colors.text.info)
+                                else if (item.tip != null) KitTooltip(item.tip) { Text(styled(item.text), color = colors.inkMuted) }
+                                else Text(styled(item.text), color = colors.inkMuted)
     is TranscriptItem.Cut -> CutView(item, model)
     is TranscriptItem.RunYourself -> RunYourselfView(item, model)
     is TranscriptItem.AnswerOffer -> AnswerOfferCard(item, onBack = { model.sendAnswerBack(item.key) }, onDismiss = { model.dismissOffer(item.key) }, notSaved = item.key in model.state.collectAsState().value.offersNotSaved)
@@ -609,24 +622,24 @@ private fun ItemView(item: TranscriptItem, model: ChatViewModel, onOpenDiff: (Fi
 @Composable
 private fun ReviewHead(review: j3.review.ReviewOf, there: Boolean, reviewer: String, model: ChatViewModel, openThread: (String) -> Unit) {
   val (lead, rest) = j3.review.reviewHead(review, reviewer)
-  val violet = j3.ui.shadeColor(j3.ui.J3Palette.markVioletText)
-  val shape = RoundedCornerShape(4.dp)
+  val violet = Kit.colors.prMerged
+  val shape = RoundedCornerShape(KitRadius.dp.control)
   Row(
-    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).background(j3.ui.shadeColor(j3.ui.J3Palette.panel), shape).height(androidx.compose.foundation.layout.IntrinsicSize.Min),
+    Modifier.fillMaxWidth().padding(horizontal = S.s4, vertical = S.s1_5).background(Kit.colors.surfaceSunken, shape).height(androidx.compose.foundation.layout.IntrinsicSize.Min),
     verticalAlignment = Alignment.CenterVertically,
   ) {
-    Box(Modifier.width(3.dp).fillMaxHeight().background(violet))
-    Row(Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+    Box(Modifier.width(S.s0_5).fillMaxHeight().background(violet))
+    Row(Modifier.weight(1f).padding(horizontal = S.s2, vertical = S.s1_5), horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically) {
       Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
         Text("$lead ", maxLines = 1, softWrap = false)
-        if (there) Text(review.title, color = j3.ui.shadeColor(j3.ui.J3Palette.link), maxLines = 1, softWrap = false, modifier = Modifier.clickable { openThread(review.threadId) })
+        if (there) Text(review.title, color = Kit.colors.link, maxLines = 1, softWrap = false, modifier = Modifier.clickable { openThread(review.threadId) })
         else Text("\"${review.title}\"", maxLines = 1, softWrap = false)
         Text(rest, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
       }
       if (there) PillButton(j3.review.sendFindingsLabel(review.title), primary = false, tip = "Puts the reviewer's last answer into that thread's message box. It is not sent.") {
         model.sendFindings(openThread)
       }
-      else Text(j3.review.goneNotice(review.title), color = JewelTheme.globalColors.text.info, fontSize = 12.sp, maxLines = 1)
+      else Text(j3.review.goneNotice(review.title), color = Kit.colors.inkMuted, style = Kit.type.secondary, maxLines = 1)
     }
   }
 }
@@ -643,32 +656,32 @@ private fun PullReviewHead(review: j3.pulls.PullReview, answer: String?, post: (
   // A dev run opens the confirmation as the press does, to draw it.
   val devAsk by PullReviewDev.asking.collectAsState()
   androidx.compose.runtime.LaunchedEffect(devAsk) { if (devAsk == review.url && !answer.isNullOrBlank()) asking = answer to java.util.UUID.randomUUID().toString() }
-  val violet = j3.ui.shadeColor(j3.ui.J3Palette.markVioletText)
-  val shape = RoundedCornerShape(4.dp)
-  Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+  val violet = Kit.colors.prMerged
+  val shape = RoundedCornerShape(KitRadius.dp.control)
+  Column(Modifier.fillMaxWidth().padding(horizontal = S.s4, vertical = S.s1_5), verticalArrangement = Arrangement.spacedBy(S.s2)) {
     Row(
-      Modifier.fillMaxWidth().background(j3.ui.shadeColor(j3.ui.J3Palette.panel), shape).height(androidx.compose.foundation.layout.IntrinsicSize.Min),
+      Modifier.fillMaxWidth().background(Kit.colors.surfaceSunken, shape).height(androidx.compose.foundation.layout.IntrinsicSize.Min),
       verticalAlignment = Alignment.CenterVertically,
     ) {
-      Box(Modifier.width(3.dp).fillMaxHeight().background(violet))
-      Row(Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+      Box(Modifier.width(S.s0_5).fillMaxHeight().background(violet))
+      Row(Modifier.weight(1f).padding(horizontal = S.s2, vertical = S.s1_5), horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically) {
         Text(j3.pulls.pullReviewNotice(review.number, review.slug), modifier = Modifier.weight(1f))
         if (!answer.isNullOrBlank()) PillButton(j3.pulls.postCommentLabel(review.number), primary = false, tip = "Shows the exact text first; nothing is posted before you confirm it") { asking = answer to java.util.UUID.randomUUID().toString() }
       }
     }
     asking?.let { (text, confirmation) ->
-      val frame = RoundedCornerShape(8.dp)
+      val frame = RoundedCornerShape(KitRadius.dp.card)
       Column(
-        Modifier.fillMaxWidth().background(j3.ui.shadeColor(j3.ui.J3Palette.panel), frame).border(1.dp, j3.ui.shadeColor(j3.ui.J3Palette.line), frame).padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        Modifier.fillMaxWidth().background(Kit.colors.surfaceSunken, frame).border(KitSpace.stroke, Kit.colors.border, frame).padding(horizontal = S.s3, vertical = S.s2),
+        verticalArrangement = Arrangement.spacedBy(S.s2),
       ) {
         Text(j3.pulls.postConfirmTitle(review.number), fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
-        Text(j3.pulls.postConfirmNote(review.slug), color = JewelTheme.globalColors.text.info, fontSize = 12.sp)
+        Text(j3.pulls.postConfirmNote(review.slug), color = Kit.colors.inkMuted, style = Kit.type.secondary)
         Box(
-          Modifier.fillMaxWidth().heightIn(max = 96.dp).border(1.dp, j3.ui.shadeColor(j3.ui.J3Palette.strongLine), RoundedCornerShape(6.dp))
-            .background(j3.ui.shadeColor(j3.ui.J3Palette.window), RoundedCornerShape(6.dp)).verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(horizontal = 8.dp, vertical = 6.dp),
+          Modifier.fillMaxWidth().heightIn(max = S.s8 * 3).border(KitSpace.stroke, Kit.colors.borderStrong, RoundedCornerShape(KitRadius.dp.card))
+            .background(Kit.colors.surfaceIsland, RoundedCornerShape(KitRadius.dp.card)).verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(horizontal = S.s2, vertical = S.s1_5),
         ) { Text(text) }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically) {
           Box(Modifier.weight(1f))
           PillButton("Cancel", primary = false, tip = "Nothing is posted") { asking = null }
           PillButton("Post comment", primary = true, tip = "Posts this text to the pull request through your gh") {
@@ -699,16 +712,16 @@ val LocalOpenRules = androidx.compose.runtime.staticCompositionLocalOf<(() -> Un
  */
 @Composable
 private fun SignInNotice(text: String, model: ChatViewModel) {
-  val shape = RoundedCornerShape(4.dp)
+  val shape = RoundedCornerShape(KitRadius.dp.control)
   Row(
-    Modifier.fillMaxWidth().background(j3.ui.shadeColor(j3.ui.J3Palette.panel), shape).height(androidx.compose.foundation.layout.IntrinsicSize.Min),
+    Modifier.fillMaxWidth().background(Kit.colors.surfaceSunken, shape).height(androidx.compose.foundation.layout.IntrinsicSize.Min),
     verticalAlignment = Alignment.CenterVertically,
   ) {
-    Box(Modifier.width(3.dp).fillMaxHeight().background(JewelTheme.globalColors.text.error))
-    Row(Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-      Text(text, color = JewelTheme.globalColors.text.error, modifier = Modifier.weight(1f))
+    Box(Modifier.width(S.s0_5).fillMaxHeight().background(Kit.colors.danger))
+    Row(Modifier.weight(1f).padding(horizontal = S.s2, vertical = S.s1_5), horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically) {
+      Text(text, color = Kit.colors.danger, modifier = Modifier.weight(1f))
       if (model.canSignIn()) DisableSelection {
-        Text(j3.settings.SIGN_IN_BUTTON, color = j3.ui.shadeColor(j3.ui.J3Palette.link), maxLines = 1, softWrap = false, modifier = Modifier.clickable { model.signIn() })
+        Text(j3.settings.SIGN_IN_BUTTON, color = Kit.colors.link, maxLines = 1, softWrap = false, modifier = Modifier.clickable { model.signIn() })
       }
     }
   }
@@ -717,15 +730,15 @@ private fun SignInNotice(text: String, model: ChatViewModel) {
 @Composable
 private fun RuleNotice(text: String) {
   val open = LocalOpenRules.current
-  val shape = RoundedCornerShape(4.dp)
+  val shape = RoundedCornerShape(KitRadius.dp.control)
   Row(
-    Modifier.fillMaxWidth().background(j3.ui.shadeColor(j3.ui.J3Palette.panel), shape).height(androidx.compose.foundation.layout.IntrinsicSize.Min),
+    Modifier.fillMaxWidth().background(Kit.colors.surfaceSunken, shape).height(androidx.compose.foundation.layout.IntrinsicSize.Min),
     verticalAlignment = Alignment.CenterVertically,
   ) {
-    Box(Modifier.width(3.dp).fillMaxHeight().background(JewelTheme.globalColors.text.error))
-    Row(Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+    Box(Modifier.width(S.s0_5).fillMaxHeight().background(Kit.colors.danger))
+    Row(Modifier.weight(1f).padding(horizontal = S.s2, vertical = S.s1_5), horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically) {
       ChipText(text, modifier = Modifier.weight(1f))
-      if (open != null) DisableSelection { Text("Open j3.json", color = j3.ui.shadeColor(j3.ui.J3Palette.link), maxLines = 1, softWrap = false, modifier = Modifier.clickable { open() }) }
+      if (open != null) DisableSelection { Text("Open j3.json", color = Kit.colors.link, maxLines = 1, softWrap = false, modifier = Modifier.clickable { open() }) }
     }
   }
 }
@@ -738,16 +751,16 @@ private fun RuleNotice(text: String) {
 internal fun ChipText(text: String, modifier: Modifier = Modifier, color: androidx.compose.ui.graphics.Color = androidx.compose.ui.graphics.Color.Unspecified, fontSize: androidx.compose.ui.unit.TextUnit = androidx.compose.ui.unit.TextUnit.Unspecified) {
   val shown = remember(text) { chipped(text) }
   var layout by remember(text) { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
-  val ground = j3.ui.shadeColor(j3.ui.J3Palette.panel)
-  val line = j3.ui.shadeColor(j3.ui.J3Palette.line)
+  val ground = Kit.colors.surfaceSunken
+  val line = Kit.colors.border
   Text(shown, color = color, fontSize = fontSize, onTextLayout = { layout = it }, modifier = modifier.drawBehind {
     val drawn = layout ?: return@drawBehind
     val chips = chipRanges(drawn.layoutInput.text)
     if (chips.isEmpty()) return@drawBehind
     val lines = (0 until drawn.lineCount).map { drawn.getLineStart(it) until drawn.getLineEnd(it, visibleEnd = true) }
-    val beside = 4.dp.toPx()
-    val one = 1.dp.toPx()
-    val round = androidx.compose.ui.geometry.CornerRadius(4.dp.toPx())
+    val beside = S.s1.toPx()
+    val one = KitSpace.stroke.toPx()
+    val round = androidx.compose.ui.geometry.CornerRadius(S.s1.toPx())
     for (chip in chips) for (piece in linePieces(chip, lines)) {
       val at = drawn.getLineForOffset(piece.first)
       val left = drawn.getHorizontalPosition(piece.first, usePrimaryDirection = true)
@@ -768,9 +781,9 @@ val LocalOpenThread = androidx.compose.runtime.staticCompositionLocalOf<((String
 @Composable
 private fun LinkLine(text: String, threadId: String) {
   val open = LocalOpenThread.current
-  Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-    Text(text, color = JewelTheme.globalColors.text.info, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-    if (open != null) DisableSelection { Text("Open", color = j3.ui.shadeColor(j3.ui.J3Palette.link), maxLines = 1, softWrap = false, modifier = Modifier.clickable { open(threadId) }) }
+  Row(horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically) {
+    Text(text, color = Kit.colors.inkMuted, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+    if (open != null) DisableSelection { Text("Open", color = Kit.colors.link, maxLines = 1, softWrap = false, modifier = Modifier.clickable { open(threadId) }) }
   }
 }
 
@@ -778,8 +791,8 @@ private fun LinkLine(text: String, threadId: String) {
 @Composable
 private fun QuestionView(item: TranscriptItem.Question, model: ChatViewModel) {
   val state by model.state.collectAsState()
-  Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-    for (line in questionLines(item, inRunningTurn(state.items, item.key, state.running), asCard = state.question?.key == item.key)) Text(line, color = JewelTheme.globalColors.text.info)
+  Column(verticalArrangement = Arrangement.spacedBy(S.s0_5)) {
+    for (line in questionLines(item, inRunningTurn(state.items, item.key, state.running), asCard = state.question?.key == item.key)) Text(line, color = Kit.colors.inkMuted)
   }
 }
 
@@ -787,16 +800,26 @@ private fun QuestionView(item: TranscriptItem.Question, model: ChatViewModel) {
 @Composable
 private fun CutView(item: TranscriptItem.Cut, model: ChatViewModel) {
   val state by model.state.collectAsState()
-  val dim = JewelTheme.globalColors.text.info
+  val dim = Kit.colors.inkMuted
   // The message it names is hidden: the line was worked out from the whole transcript, with the state.
   val line = state.cuts[item.key] ?: return
-  Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+  Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically) {
     Text("↶", color = dim)
     Text(line.text, color = dim, modifier = Modifier.weight(1f, fill = false))
     if (line.canUndo) DisableSelection {
-      Text("Undo", color = JewelTheme.globalColors.text.normal, fontSize = 12.sp, modifier = Modifier.clickable { model.undoRewind(item.key) })
+      Text("Undo", color = Kit.colors.ink, style = Kit.type.secondary, modifier = Modifier.clickable { model.undoRewind(item.key) })
     }
   }
+}
+
+@Composable
+internal fun UserBubble(text: String, maxWidth: Int, ring: androidx.compose.ui.graphics.Color) {
+  val shape = RoundedCornerShape(KitRadius.dp.card)
+  Text(
+    text, style = Kit.type.chat, color = Kit.colors.ink,
+    modifier = Modifier.widthIn(max = maxWidth.dp).border(KitSpace.stroke, ring, shape).background(Kit.colors.surfaceFrame, shape)
+      .focusable().padding(horizontal = S.s4, vertical = S.s3),
+  )
 }
 
 /**
@@ -806,7 +829,7 @@ private fun CutView(item: TranscriptItem.Cut, model: ChatViewModel) {
  */
 @Composable
 private fun UserMessageRow(item: TranscriptItem.UserMessage, model: ChatViewModel) {
-  val colors = JewelTheme.globalColors
+  val colors = Kit.colors
   // Only whether a turn runs: a row is not drawn again for each piece of an answer that arrives.
   val running by remember(model) { model.state.map { it.running }.distinctUntilChanged() }.collectAsState(model.state.value.running)
   val source = remember { MutableInteractionSource() }
@@ -814,38 +837,32 @@ private fun UserMessageRow(item: TranscriptItem.UserMessage, model: ChatViewMode
   var focused by remember { mutableStateOf(false) }
   val offer = userRowOffer(item, running, hovered, focused)
   val focus = userRowFocus(item)
-  val ring = if (focused) colors.outlines.focused else androidx.compose.ui.graphics.Color.Transparent
-  val shape = RoundedCornerShape(ChatLook.BUBBLE_CORNER.dp)
+  val ring = if (focused) colors.focusRing else androidx.compose.ui.graphics.Color.Transparent
   // The bubble is at most 80 percent of the column: see [bubbleMaxWidth].
   androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
   val bubbleMax = bubbleMaxWidth(maxWidth.value.toInt())
   Column(
     Modifier.fillMaxWidth().hoverable(source).onFocusChanged { focused = it.hasFocus },
-    horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp),
+    horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(S.s1),
   ) {
     if (item.text.isNotEmpty()) {
-      Text(
-        item.text,
-        modifier = Modifier.widthIn(max = bubbleMax.dp).border(1.dp, ring, shape).background(j3.ui.shadeColor(j3.ui.J3Palette.hover), shape)
-          .focusable().padding(horizontal = 15.dp, vertical = 9.dp),
-        fontSize = ChatLook.BODY_SP.sp,
-      )
+      UserBubble(item.text, bubbleMax, ring)
     }
     // The project's rules went to the agent in front of this message: one dim line, and the rules under `Show`.
     item.rulesSent?.let { RulesSentLine(it) }
     if (item.selections.isNotEmpty()) {
       // The lines of files that went with the message, as the chip in the box said them: each opens its file at those lines.
       val open = LocalOpenLines.current
-      val dim = j3.ui.shadeColor(j3.ui.J3Palette.dim)
-      Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+      val dim = Kit.colors.inkMuted
+      Row(horizontalArrangement = Arrangement.spacedBy(S.s1_5)) {
         for (selection in item.selections) {
-          org.jetbrains.jewel.ui.component.Tooltip(tooltip = { Text(j3.ui.files.SENT_TIP) }) {
+          KitTooltip(j3.ui.files.SENT_TIP) {
             Row(
               (if (open == null) Modifier else Modifier.clickable { open(selection) }),
-              horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(S.s1), verticalAlignment = Alignment.CenterVertically,
             ) {
-              androidx.compose.foundation.Canvas(Modifier.size(13.dp)) { selectionGlyph(dim) }
-              Text(j3.ui.files.selectionChip(selection.path, selection.startLine, selection.endLine), color = j3.ui.shadeColor(j3.ui.J3Palette.link), fontSize = 12.sp, maxLines = 1)
+              androidx.compose.foundation.Canvas(Modifier.size(Kit.size.icon.dp)) { selectionGlyph(dim) }
+              Text(j3.ui.files.selectionChip(selection.path, selection.startLine, selection.endLine), color = Kit.colors.link, style = Kit.type.secondary, maxLines = 1)
             }
           }
         }
@@ -854,16 +871,16 @@ private fun UserMessageRow(item: TranscriptItem.UserMessage, model: ChatViewMode
     if (item.attachments.isNotEmpty()) {
       // What went with the message: a picture as the picture, any other file by its name. The files stay where they are on disk.
       // A message without text has the keyboard here, so its actions can be reached without a pointer.
-      val held = if (focus == UserRowFocus.ATTACHMENTS) Modifier.border(1.dp, ring, RoundedCornerShape(10.dp)).focusable().padding(2.dp) else Modifier
+      val held = if (focus == UserRowFocus.ATTACHMENTS) Modifier.border(KitSpace.stroke, ring, RoundedCornerShape(KitRadius.dp.card)).focusable().padding(S.s0_5) else Modifier
       // 8 under the bubble, as the board has it: the rows of this column stand 4 apart.
-      SentAttachments(item.attachments, Modifier.padding(top = 4.dp).then(held))
+      SentAttachments(item.attachments, Modifier.padding(top = S.s1).then(held))
     }
-    Row(Modifier.heightIn(min = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.heightIn(min = Kit.size.controlH.dp), horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically) {
       // Given to the agent in the middle of its turn, not at the start of one.
-      if (offer.steer) Text("Steer", color = colors.text.info, fontSize = 12.sp)
-      if (offer.copy) CopyLink(item.text)
+      if (offer.steer) Text("Steer", color = colors.inkMuted, style = Kit.type.secondary)
+      if (offer.copy) DisableSelection { CopyButton({ item.text }, iconOnly = true, size = S.s6) }
       // The user's own earlier words can go to another thread like anything else of the conversation.
-      if (offer.copy) SendLinks(item.text, item.key)
+      if (offer.copy) SendButtons(item.text, item.key, size = S.s6)
       if (offer.edit) EditFromHereLink {
         // The tab's own scope: going back is worked out and asked about even when the link has gone from under the
         // pointer, or the row has been scrolled out of sight.
@@ -883,15 +900,15 @@ private fun UserMessageRow(item: TranscriptItem.UserMessage, model: ChatViewMode
 @Composable
 private fun RulesSentLine(sent: j3.permissions.rules.SentRules) {
   var open by remember(sent) { mutableStateOf(false) }
-  val dim = j3.ui.shadeColor(j3.ui.J3Palette.dim)
-  Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-      Text(j3.permissions.rules.rulesSentLine(sent) + " ·", color = dim, fontSize = 12.sp, maxLines = 1)
-      DisableSelection { Text(if (open) "Hide" else "Show", color = j3.ui.shadeColor(j3.ui.J3Palette.link), fontSize = 12.sp, maxLines = 1, modifier = Modifier.clickable { open = !open }) }
+  val dim = Kit.colors.inkMuted
+  Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(S.s0_5)) {
+    Row(horizontalArrangement = Arrangement.spacedBy(S.s1), verticalAlignment = Alignment.CenterVertically) {
+      Text(j3.permissions.rules.rulesSentLine(sent) + " ·", color = dim, style = Kit.type.secondary, maxLines = 1)
+      DisableSelection { Text(if (open) "Hide" else "Show", color = Kit.colors.link, style = Kit.type.secondary, maxLines = 1, modifier = Modifier.clickable { open = !open }) }
     }
     if (open) {
-      for (rule in sent.never) Text(styled("Never run `${rule.replace('`', '\'')}`"), color = dim, fontSize = 12.sp)
-      for (rule in sent.ask) Text(styled("Always asked `${rule.replace('`', '\'')}`"), color = dim, fontSize = 12.sp)
+      for (rule in sent.never) Text(styled("Never run `${rule.replace('`', '\'')}`"), color = dim, style = Kit.type.secondary)
+      for (rule in sent.ask) Text(styled("Always asked `${rule.replace('`', '\'')}`"), color = dim, style = Kit.type.secondary)
     }
   }
 }
@@ -910,10 +927,10 @@ private fun AgentMessageRow(item: TranscriptItem.AgentMessage) {
   val sendTo = LocalSendTo.current != null && item.text.isNotBlank()
   val shown = agentRowOffer(hovered, focused, sendTo).isNotEmpty()
   val all = agentRowOffer(hovered = true, focused = true, sendTo = sendTo)
-  Column(Modifier.hoverable(source).onFocusChanged { focused = it.hasFocus }, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+  Column(Modifier.hoverable(source).onFocusChanged { focused = it.hasFocus }, verticalArrangement = Arrangement.spacedBy(S.s1)) {
     MarkdownMessage(item.text, card = false)
     // The markdown as the agent wrote it, which is what pastes well elsewhere; and the ways to hand it to another thread.
-    Row(Modifier.height(28.dp).alpha(if (shown) 1f else 0f), horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.height(Kit.size.controlH.dp).alpha(if (shown) 1f else 0f), horizontalArrangement = Arrangement.spacedBy(S.s0_5), verticalAlignment = Alignment.CenterVertically) {
       DisableSelection {
         if (RowAction.COPY in all) CopyButton({ item.text }, iconOnly = true)
         if (RowAction.SEND in all) SendButtons(item.text, item.key)
@@ -926,7 +943,7 @@ private fun AgentMessageRow(item: TranscriptItem.AgentMessage) {
 @Composable
 private fun EditFromHereLink(onClick: () -> Unit) {
   DisableSelection {
-    Text("Edit from here", color = JewelTheme.globalColors.text.info, fontSize = 12.sp, maxLines = 1, softWrap = false, modifier = Modifier.clickable(onClick = onClick))
+    Text("Edit from here", color = Kit.colors.inkMuted, style = Kit.type.secondary, maxLines = 1, softWrap = false, modifier = Modifier.clickable(onClick = onClick))
   }
 }
 
@@ -941,7 +958,7 @@ private fun CopyLink(text: String) {
 
 @Composable
 private fun ToolCallView(item: TranscriptItem.ToolCall, onOpenDiff: (FileDiff) -> Unit) {
-  val colors = JewelTheme.globalColors
+  val colors = Kit.colors
   var open by remember(item.key) { mutableStateOf(false) }
   val detail = item.diff?.let { if (it.tooLarge) "${it.path}\n$TOO_LARGE_TEXT" else "${it.path}\n- ${it.before ?: ""}\n+ ${it.after ?: ""}" } ?: item.output
   Column {
@@ -952,16 +969,16 @@ private fun ToolCallView(item: TranscriptItem.ToolCall, onOpenDiff: (FileDiff) -
         ToolStatus.DONE -> "✓"
         ToolStatus.FAILED -> "✕"
       }
-      Text("$mark ", color = if (item.status == ToolStatus.FAILED) colors.text.error else colors.text.info)
-      Text(item.title, color = colors.text.info)
-      if (detail != null) Text(if (open) "  ▾" else "  ▸", color = colors.text.info)
+      Text("$mark ", color = if (item.status == ToolStatus.FAILED) colors.danger else colors.inkMuted)
+      Text(item.title, color = colors.inkMuted)
+      if (detail != null) Text(if (open) "  ▾" else "  ▸", color = colors.inkMuted)
       item.diff?.let { diff ->
-        Text("   Open diff", color = colors.outlines.focused, modifier = Modifier.clickable { onOpenDiff(diff) })
+        Text("   Open diff", color = colors.focusRing, modifier = Modifier.clickable { onOpenDiff(diff) })
       }
     }
     if (open && detail != null) {
-      Text(detail, fontFamily = FontFamily.Monospace, color = colors.text.info,
-           modifier = Modifier.padding(start = 18.dp, top = 4.dp).border(1.dp, colors.borders.normal, RoundedCornerShape(4.dp)).padding(8.dp))
+      Text(detail, fontFamily = FontFamily.Monospace, color = colors.inkMuted,
+           modifier = Modifier.padding(start = S.s4, top = S.s1).border(KitSpace.stroke, colors.border, RoundedCornerShape(KitRadius.dp.control)).padding(S.s2))
     }
   }
 }
@@ -970,7 +987,6 @@ private fun ToolCallView(item: TranscriptItem.ToolCall, onOpenDiff: (FileDiff) -
 @Composable
 private fun PermissionView(item: TranscriptItem.Permission, model: ChatViewModel) {
   val state by model.state.collectAsState()
-  val colors = JewelTheme.globalColors
   val tool = state.items.firstOrNull { it.key == item.toolCallKey } as? TranscriptItem.ToolCall
   // Which draft of the plan this review is: counted over what the thread shows.
   val draft = remember(state.items, item.key) { planDrafts(state.items).firstOrNull { it.key == item.key }?.number }
@@ -979,39 +995,57 @@ private fun PermissionView(item: TranscriptItem.Permission, model: ChatViewModel
     return
   }
   val card = approvalCard(item, tool, state.permissionMode, alone = state.openRequests == 1)
+  val sight = LocalApprovalSight.current?.takeIf { state.enter?.key == item.key }
+  ApprovalPanel(card, state.takesAnswers, sight) { button ->
+    val always = card.always
+    val once = item.choices.firstOrNull { it.allows && it.once }
+    if (button.id == ALWAYS_RULE_BUTTON && always != null && once != null) model.answerAlways(item.key, always.pattern, once.id, item.revision)
+    else if (button.id != ALWAYS_RULE_BUTTON) model.answer(item.key, button.id, item.revision)
+  }
+}
+
+@Composable
+private fun ApprovalChoice(button: ApprovalButton, onAnswer: () -> Unit) {
+  val kind = if (button.primary) j3.ui.kit.ButtonKind.Primary else j3.ui.kit.ButtonKind.Default
+  KitTooltip(button.tip) { KitButton(button.label, onAnswer, kind = kind, wrapLabel = true) }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun ApprovalPanel(card: ApprovalCard, answerable: Boolean, sight: ApprovalSight?, onAnswer: (ApprovalButton) -> Unit) {
+  val colors = Kit.colors
   if (card.outcome != null) {
     // Answered: one quiet line, so a long thread is not a wall of old cards.
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-      Text(card.heading, color = colors.text.info)
-      Text(card.outcome, color = colors.text.info)
+    Row(horizontalArrangement = Arrangement.spacedBy(S.s2)) {
+      Text(card.heading, color = colors.inkMuted)
+      Text(card.outcome, color = colors.inkMuted)
     }
     return
   }
   // The one thing in the thread waiting for the user: a quiet card, as board `Approval` draws it. Only the dot is amber.
-  val shape = RoundedCornerShape(12.dp)
+  val shape = RoundedCornerShape(KitRadius.dp.card)
   // The card Enter is for says where it is drawn, and that it is no longer drawn when it goes.
-  val sight = LocalApprovalSight.current?.takeIf { state.enter?.key == item.key }
   androidx.compose.runtime.DisposableEffect(sight) { onDispose { sight?.card = null } }
   Column(
     (if (sight == null) Modifier else Modifier.onGloballyPositioned {
       // Where the whole card is laid out, also the part of it that the list cuts off: a card that is half hidden is not seen.
       val top = it.positionInWindow().y.toInt()
       sight.card = top to top + it.size.height
-    }).fillMaxWidth().border(1.dp, j3.ui.shadeColor(j3.ui.J3Palette.strongLine), shape).padding(horizontal = 14.dp, vertical = 12.dp),
-    verticalArrangement = Arrangement.spacedBy(10.dp),
+    }).fillMaxWidth().border(KitSpace.stroke, Kit.colors.borderStrong, shape).padding(horizontal = S.s4, vertical = S.s3),
+    verticalArrangement = Arrangement.spacedBy(S.s2),
   ) {
     // Why this request is asked in this mode is said when the pointer rests on the head.
-    org.jetbrains.jewel.ui.component.Tooltip(tooltip = { Text(card.modeNote) }) {
+    KitTooltip(card.modeNote) {
       // A screen reader says "Approval" and then the question, as the chip and the question did.
-      Row(Modifier.semantics(mergeDescendants = true) { contentDescription = "Approval: ${card.heading}" }, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+      Row(Modifier.semantics(mergeDescendants = true) { contentDescription = "Approval: ${card.heading}" }, horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically) {
         // The dot is decoration: it has no name of its own.
-        Box(Modifier.size(7.dp).background(j3.ui.shadeColor(j3.ui.J3Palette.amber), CircleShape))
-        Text(styled(card.heading), fontWeight = FontWeight.Medium, fontSize = 14.sp, modifier = Modifier.weight(1f))
+        Box(Modifier.size(Kit.size.dot.dp).background(Kit.colors.warning, CircleShape))
+        Text(styled(card.heading), style = Kit.type.chatStrong, modifier = Modifier.weight(1f))
       }
     }
     if (card.detail != null) {
       // A character that is not drawn stands here as its number, in the colour of a warning: it is told from the same letters typed out.
-      val mark = j3.ui.shadeColor(j3.ui.J3Palette.amberOnCode)
+      val mark = Kit.colors.warning
       val words = androidx.compose.ui.text.buildAnnotatedString {
         for (piece in card.pieces) {
           if (piece.escaped) pushStyle(androidx.compose.ui.text.SpanStyle(color = mark, fontWeight = FontWeight.Medium))
@@ -1019,36 +1053,32 @@ private fun PermissionView(item: TranscriptItem.Permission, model: ChatViewModel
           if (piece.escaped) pop()
         }
       }
-      Text(words, fontFamily = FontFamily.Monospace, fontSize = 13.sp,
-           modifier = Modifier.fillMaxWidth().background(j3.ui.shadeColor(j3.ui.J3Palette.inlineCode), RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 8.dp))
+      Text(words, style = Kit.type.code,
+           modifier = Modifier.fillMaxWidth().background(Kit.colors.surfaceFrame, RoundedCornerShape(KitRadius.dp.card)).padding(horizontal = S.s2, vertical = S.s2))
     }
-    if (card.escaped) Text(ESCAPED_NOTE, color = j3.ui.shadeColor(j3.ui.J3Palette.amber), fontSize = 12.sp)
+    if (card.escaped) Text(ESCAPED_NOTE, color = Kit.colors.warning, style = Kit.type.secondary)
     // A project's rule made this ask: the card says which, as the board draws it.
-    card.ruleNote?.let { ChipText(it, color = colors.text.info, fontSize = 12.sp) }
-    if (state.takesAnswers) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-      for (button in card.buttons) PillButton(button.label, button.primary, button.tip, corner = 8.dp, horizontal = 14.dp, vertical = 5.dp, fontSize = 14.sp) {
-        val always = card.always
-        val once = item.choices.firstOrNull { it.allows && it.once }
-        if (button.id == ALWAYS_RULE_BUTTON && always != null && once != null) model.answerAlways(item.key, always.pattern, once.id, item.revision)
-        else if (button.id != ALWAYS_RULE_BUTTON) model.answer(item.key, button.id, item.revision)
+    card.ruleNote?.let { ChipText(it, color = colors.inkMuted, fontSize = Kit.type.secondary.fontSize) }
+    if (answerable) FlowRow(horizontalArrangement = Arrangement.spacedBy(S.s2), verticalArrangement = Arrangement.spacedBy(S.s2)) {
+      for (button in card.buttons) ApprovalChoice(button) {
+        onAnswer(button)
       }
     }
   }
 }
 
 /**
- * The card of a plan, as the board `Plan` draws it: 14 around, a line of 1 px with corners of 10, its own ground;
- * the [chip] and the [title] at weight 600 in one row, then [content] 10 below.
+ * A plan card with its [chip] and [title] above the [content].
  */
 @Composable
 internal fun PlanShell(chip: String, title: String?, content: @Composable () -> Unit) {
-  val shape = RoundedCornerShape(10.dp)
+  val shape = RoundedCornerShape(KitRadius.dp.card)
   Column(
-    Modifier.fillMaxWidth().background(j3.ui.shadeColor(j3.ui.J3Palette.planCard), shape).border(1.dp, j3.ui.shadeColor(j3.ui.J3Palette.planLine), shape).padding(14.dp),
-    verticalArrangement = Arrangement.spacedBy(10.dp),
+    Modifier.fillMaxWidth().background(Kit.colors.surfaceSunken, shape).border(KitSpace.stroke, Kit.colors.borderStrong, shape).padding(S.s4),
+    verticalArrangement = Arrangement.spacedBy(S.s2),
   ) {
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-      Pill(chip, j3.ui.shadeColor(j3.ui.J3Palette.planGround), j3.ui.shadeColor(j3.ui.J3Palette.planText))
+    Row(horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically) {
+      Pill(chip, Kit.colors.selection, Kit.colors.ink)
       if (title != null) Text(styled(title), fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
     }
     content()
@@ -1062,28 +1092,27 @@ internal fun PlanShell(chip: String, title: String?, content: @Composable () -> 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun PlanCardView(card: PlanCard, answerable: Boolean, onAnswer: (String) -> Unit) {
-  val colors = JewelTheme.globalColors
+  val colors = Kit.colors
   if (card.outcome != null) {
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-      Text(card.chip, color = colors.text.info)
-      Text(card.outcome, color = colors.text.info)
+    Row(horizontalArrangement = Arrangement.spacedBy(S.s2)) {
+      Text(card.chip, color = colors.inkMuted)
+      Text(card.outcome, color = colors.inkMuted)
     }
     return
   }
   PlanShell(card.chip, card.title) {
     // Drawn anew for each text: a plan that changed is never shown as it was while the buttons answer the new one.
-    if (card.plan.isBlank()) Text("The agent sent no text for its plan.", color = colors.text.info)
+    if (card.plan.isBlank()) Text("The agent sent no text for its plan.", color = colors.inkMuted)
     else if (card.body.isNotBlank()) androidx.compose.runtime.key(card.body) {
       // As the board: the rows of a list 6 apart, and the paragraph that closes the plan softer than its steps.
       val body = remember(card.body) { planBody(card.body) }
       PlanMarkdown(soft = false) { MarkdownMessage(body.main) }
       body.closes?.let { PlanMarkdown(soft = true) { MarkdownMessage(it) } }
     }
-    if (card.escaped) Text(ESCAPED_NOTE, color = j3.ui.shadeColor(j3.ui.J3Palette.amber), fontSize = 12.sp)
-    if (answerable) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    if (card.escaped) Text(ESCAPED_NOTE, color = Kit.colors.warning, style = Kit.type.secondary)
+    if (answerable) FlowRow(horizontalArrangement = Arrangement.spacedBy(S.s2), verticalArrangement = Arrangement.spacedBy(S.s1_5)) {
       for (button in card.buttons) {
-        if (button.primary) DefaultButton(onClick = { onAnswer(button.id) }) { Text(button.label) }
-        else OutlinedButton(onClick = { onAnswer(button.id) }) { Text(button.label) }
+        ApprovalChoice(button) { onAnswer(button.id) }
       }
     }
     if (card.plan.isNotBlank()) CopyLink(card.plan)
@@ -1123,22 +1152,22 @@ private fun DocumentsCardView(block: ChatBlock.Documents, workDir: String?, tab:
 }
 
 /**
- * The card of the documents of turn [turn], as its board draws it: 10 by 12 around, a line of 1 px with corners of
- * 8, a hairline between two rows. A row is the title over the path, with `Open` and `Open source` at the right
+ * Documents of turn [turn]. Each title stands above its path. The actions wrap below the path. Show `Open` and `Open source`
  * while [looks] says the file is there. A file that is gone says `removed`, dimmer, and has no link. More than
  * three documents are one line that counts them and names two of their folders, with `Show in Changes`.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun DocumentsCard(card: j3.threads.DocumentCard, turn: Int, workDir: String?, looks: Map<String, j3.threads.DocLook>, tab: ThreadTabActions, lookAgain: () -> Unit = {}) {
-  val shape = RoundedCornerShape(8.dp)
-  val line = j3.ui.shadeColor(j3.ui.J3Palette.line)
-  val dim = j3.ui.shadeColor(j3.ui.J3Palette.dim)
-  val quiet = j3.ui.shadeColor(j3.ui.J3Palette.quiet)
-  val link = j3.ui.shadeColor(j3.ui.J3Palette.link)
+  val shape = RoundedCornerShape(KitRadius.dp.card)
+  val line = Kit.colors.border
+  val dim = Kit.colors.inkMuted
+  val quiet = Kit.colors.inkSubtle
+  val link = Kit.colors.link
   DisableSelection {
-    Column(Modifier.fillMaxWidth().border(1.dp, line, shape).padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(Modifier.fillMaxWidth().border(KitSpace.stroke, line, shape).padding(horizontal = S.s3, vertical = S.s2), verticalArrangement = Arrangement.spacedBy(S.s1_5)) {
       card.line?.let { counted ->
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(horizontalArrangement = Arrangement.spacedBy(S.s3), verticalAlignment = Alignment.CenterVertically) {
           val folders = j3.threads.cardFolders(card.all, workDir)
           Text(buildAnnotatedString {
             append(counted)
@@ -1151,31 +1180,31 @@ internal fun DocumentsCard(card: j3.threads.DocumentCard, turn: Int, workDir: St
         }
       }
       card.rows.forEachIndexed { index, document ->
-        if (index > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(line))
+        if (index > 0) Box(Modifier.fillMaxWidth().height(KitSpace.stroke).background(line))
         val look = looks[document.path]
         val removed = look?.state == j3.threads.DocState.REMOVED
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-          Column(Modifier.weight(1f)) {
-            if (removed) {
-              // The word stays in sight beside a title that is cut.
-              Row {
-                Text(document.title, color = dim, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                Text(" · removed", color = quiet, maxLines = 1, softWrap = false)
-              }
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(S.s1)) {
+          if (removed) {
+            // The word stays in sight beside a title that is cut.
+            Row {
+              Text(document.title, color = dim, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+              Text(" · removed", color = quiet, maxLines = 1, softWrap = false)
             }
-            else Text(document.title, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-            Text(look?.relative ?: plain(document.path, 200, oneLine = true), color = if (removed) quiet else dim, fontSize = 12.sp, fontFamily = FontFamily.Monospace, maxLines = 1,
-                 overflow = androidx.compose.ui.text.style.TextOverflow.StartEllipsis)
           }
-          if (look?.state == j3.threads.DocState.THERE) {
-            Text("Open", color = link, maxLines = 1, softWrap = false, modifier = Modifier.clickable { tab.openDocument(look.relative, workDir, false, lookAgain) })
-            Text("Open source", color = link, maxLines = 1, softWrap = false, modifier = Modifier.clickable { tab.openDocument(look.relative, workDir, true, lookAgain) })
-          }
-          // To another thread goes where the document is, never what is in it: that thread reads the file itself.
-          tab.sendTo?.let { send ->
-            for ((words, ask) in listOf(SEND_TO_THREAD to false, ASK_ANOTHER_THREAD to true)) {
-              Text(words, color = dim, fontSize = 12.sp, maxLines = 1, softWrap = false,
-                   modifier = Modifier.clickable { send(j3.sessions.documentPiece(document.title, look?.relative ?: document.path), null, ask) })
+          else Text(document.title, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+          Text(look?.relative ?: plain(document.path, 200, oneLine = true), color = if (removed) quiet else dim, style = Kit.type.code, maxLines = 1,
+               overflow = androidx.compose.ui.text.style.TextOverflow.StartEllipsis)
+          FlowRow(horizontalArrangement = Arrangement.spacedBy(S.s3), verticalArrangement = Arrangement.spacedBy(S.s1)) {
+            if (look?.state == j3.threads.DocState.THERE) {
+              Text("Open", color = link, maxLines = 1, softWrap = false, modifier = Modifier.clickable { tab.openDocument(look.relative, workDir, false, lookAgain) })
+              Text("Open source", color = link, maxLines = 1, softWrap = false, modifier = Modifier.clickable { tab.openDocument(look.relative, workDir, true, lookAgain) })
+            }
+            // To another thread goes where the document is, never what is in it: that thread reads the file itself.
+            tab.sendTo?.let { send ->
+              for ((words, ask) in listOf(SEND_TO_THREAD to false, ASK_ANOTHER_THREAD to true)) {
+                Text(words, color = dim, style = Kit.type.secondary, maxLines = 1, softWrap = false,
+                     modifier = Modifier.clickable { send(j3.sessions.documentPiece(document.title, look?.relative ?: document.path), null, ask) })
+              }
             }
           }
         }
@@ -1189,7 +1218,7 @@ private class BoxArgs(val state: ChatState, val form: Boolean, val approvalSeenS
 
 /**
  * The row at the end of a turn that edited files, as its board draws it: a line of 1 dp with corners of 10, 12 by 9
- * around, 14 sp. It reads `[file] 3 files changed   +11 −2   Review`. The whole row is one button: the Tab key
+ * around. It reads `[file] 3 files changed   +11 −2   Review`. The whole row is one button: the Tab key
  * reaches it, Enter or Space presses it, and a screen reader says [turnFilesSpoken]. A press runs [onReview].
  */
 @Composable
@@ -1200,15 +1229,15 @@ internal fun FilesRow(turn: TurnFiles, onReview: () -> Unit) {
   val focus = remember { FocusRequester() }
   val keys = remember { CopyKeys() }
   val press by androidx.compose.runtime.rememberUpdatedState(onReview)
-  val shape = RoundedCornerShape(10.dp)
-  val ink = JewelTheme.globalColors.text.normal
-  val line = j3.ui.shadeColor(j3.ui.J3Palette.line)
-  val ring = JewelTheme.globalColors.outlines.focused
+  val shape = RoundedCornerShape(KitRadius.dp.card)
+  val ink = Kit.colors.ink
+  val line = Kit.colors.border
+  val ring = Kit.colors.focusRing
   DisableSelection {
     Row(
       Modifier.fillMaxWidth()
         .then(if (hovered) Modifier.background(line.copy(alpha = 0.25f), shape) else Modifier)
-        .border(if (focused) 2.dp else 1.dp, if (focused) ring else line, shape)
+        .border(if (focused) S.s0_5 else KitSpace.stroke, if (focused) ring else line, shape)
         .pointerHoverIcon(PointerIcon.Hand)
         .hoverable(source)
         .semantics(mergeDescendants = true) {
@@ -1225,21 +1254,21 @@ internal fun FilesRow(turn: TurnFiles, onReview: () -> Unit) {
         .onFocusChanged { if (!it.isFocused) keys.letGo() }
         .focusable(interactionSource = source)
         .pointerInput(Unit) { detectTapGestures(onTap = { focus.requestFocus(); press() }) }
-        .padding(horizontal = 12.dp, vertical = 9.dp),
-      horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
+        .padding(horizontal = S.s3, vertical = S.s2),
+      horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically,
     ) {
-      androidx.compose.foundation.Canvas(Modifier.size(14.dp)) {
+      androidx.compose.foundation.Canvas(Modifier.size(Kit.size.icon.dp)) {
         val u = size.width / 14f
         val page = androidx.compose.ui.graphics.Path().apply {
           moveTo(3f * u, 1.5f * u); lineTo(8.5f * u, 1.5f * u); lineTo(11.5f * u, 4.5f * u); lineTo(11.5f * u, 12.5f * u); lineTo(3f * u, 12.5f * u); close()
         }
         drawPath(page, ink, style = androidx.compose.ui.graphics.drawscope.Stroke(1.2f * u, join = androidx.compose.ui.graphics.StrokeJoin.Round))
       }
-      Text(turnFilesText(turn.files), color = ink, fontSize = 14.sp, maxLines = 1, softWrap = false)
-      Spacer(Modifier.weight(1f))
-      turn.added.takeIf { it > 0 }?.let { Text("+$it", color = j3.ui.shadeColor(j3.ui.J3Palette.green), fontSize = 14.sp, maxLines = 1, softWrap = false) }
-      turn.removed.takeIf { it > 0 }?.let { Text("−$it", color = j3.ui.shadeColor(j3.ui.J3Palette.red), fontSize = 14.sp, maxLines = 1, softWrap = false) }
-      Text("Review", color = j3.ui.shadeColor(j3.ui.J3Palette.link), fontSize = 14.sp, maxLines = 1, softWrap = false)
+      Text(turnFilesText(turn.files), color = ink, style = Kit.type.body, modifier = Modifier.weight(1f),
+           maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+      turn.added.takeIf { it > 0 }?.let { Text("+$it", color = Kit.colors.success, style = Kit.type.chat, maxLines = 1, softWrap = false) }
+      turn.removed.takeIf { it > 0 }?.let { Text("−$it", color = Kit.colors.danger, style = Kit.type.chat, maxLines = 1, softWrap = false) }
+      Text("Review", color = Kit.colors.link, style = Kit.type.chat, maxLines = 1, softWrap = false)
     }
   }
 }

@@ -1,7 +1,6 @@
 package j3.ui.chat
 
 import org.junit.jupiter.api.Assertions.assertEquals
-import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Test
 
 class MarkdownHeadingsTest {
@@ -14,12 +13,12 @@ class MarkdownHeadingsTest {
   }
 
   @Test
-  fun `a message of the agent's has the headings 20, 17 and 15, each with 10 above and no rule`() {
-    assertEquals(HeadingLook(20f, bold = true, rule = false, above = 10, below = 0), headingLook(1, inCard = false, body = 13f))
-    assertEquals(HeadingLook(17f, bold = true, rule = false, above = 10, below = 0), headingLook(2, inCard = false, body = 13f))
-    assertEquals(HeadingLook(15f, bold = true, rule = false, above = 10, below = 0), headingLook(3, inCard = false, body = 13f))
-    assertEquals(2, headingLook(4, inCard = false, body = 13f)!!.above)
-    for (level in 3..6) assertEquals(false, headingLook(level, inCard = false, body = 13f)!!.rule, "h$level")
-    assertEquals(13f, headingLook(6, inCard = false, body = 13f)!!.size)
+  fun `chat headings emphasize without changing the reading size or adding rules`() {
+    for (size in listOf(14f, 16f, 19f)) {
+      for (level in 1..6) {
+        val above = if (level <= 3) 8 else 2
+        assertEquals(HeadingLook(size, bold = true, rule = false, above = above, below = 0), headingLook(level, inCard = false, body = size))
+      }
+    }
   }
 }

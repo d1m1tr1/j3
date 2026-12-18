@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -84,7 +85,8 @@ fun Modifier.partFrame(look: PartLook, shape: androidx.compose.ui.graphics.Shape
 @Composable
 fun KitButton(
   label: String, onClick: () -> Unit, modifier: Modifier = Modifier, kind: ButtonKind = ButtonKind.Default, run: Boolean = false,
-  enabled: Boolean = true, default: Boolean = false, state: RowShownState = rememberRowShown(),
+  enabled: Boolean = true, default: Boolean = false, state: RowShownState = rememberRowShown(), said: String = label,
+  wrapLabel: Boolean = false,
 ) {
   // The default button of a dialog: Enter in the dialog presses it ([kitDialogEnter]).
   val dialog = LocalKitDialog.current
@@ -101,16 +103,17 @@ fun KitButton(
   val style = (if (look.strong) Kit.type.bodyStrong else Kit.type.body).copy(color = look.ink)
   Row(
     modifier
-      .height(Kit.size.controlH.dp)
+      .heightIn(min = Kit.size.controlH.dp, max = if (wrapLabel) androidx.compose.ui.unit.Dp.Infinity else Kit.size.controlH.dp)
       .kitFocusRing(shown.ring, shape, FOCUS_OFFSET_BUTTON)
       .partFrame(look, shape)
-      .kitPress(state, label, Role.Button, enabled, onClick)
+      .kitPress(state, said, Role.Button, enabled, onClick)
       .padding(horizontal = KitSpace.dp.s3),
     horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s1_5), verticalAlignment = Alignment.CenterVertically,
   ) {
     if (run) PlayGlyph(runGlyphColor(kind, enabled, colors))
-    // Too narrow for the label: it ends in `…`, and the button still says it whole.
-    BasicText(label, style = style, maxLines = 1, softWrap = false, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+    // Approval choices can differ only in their last words.
+    if (wrapLabel) BasicText(label, Modifier.padding(vertical = KitSpace.dp.s1), style = style)
+    else BasicText(label, style = style, maxLines = 1, softWrap = false, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
   }
 }
 
@@ -150,7 +153,7 @@ fun PlayGlyph(color: Color) {
 }
 
 /** What a round button does: send a message, or stop the turn. */
-enum class RoundKind { Send, Stop }
+enum class RoundKind { Send, Queue, Stop }
 
 /** The stop square of a round button, and its corner. */
 const val STOP_SQUARE = 10
@@ -168,7 +171,7 @@ private const val ARROW_STROKE = 1.6f
 fun roundLook(enabled: Boolean, colors: KitColors): PartLook =
   if (enabled) PartLook(colors.ink, null, colors.surfaceFrame) else PartLook(colors.borderStrong, null, colors.surfaceIsland)
 
-/** The round send or stop button of the composer: a `controlH` disc, said as [said]. */
+/** The round send, queue or stop button of the composer: a `controlH` disc, said as [said]. */
 @Composable
 fun RoundButton(kind: RoundKind, said: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, state: RowShownState = rememberRowShown()) {
   val colors = Kit.colors
@@ -184,13 +187,16 @@ fun RoundButton(kind: RoundKind, said: String, onClick: () -> Unit, modifier: Mo
       RoundKind.Stop -> Canvas(Modifier.size(STOP_SQUARE.dp)) {
         drawRoundRect(look.ink, size = Size(size.width, size.height), cornerRadius = CornerRadius(STOP_CORNER.dp.toPx()))
       }
-      RoundKind.Send -> Canvas(Modifier.size(Kit.size.icon.dp)) {
+      RoundKind.Send, RoundKind.Queue -> Canvas(Modifier.size(Kit.size.icon.dp)) {
         val w = size.width
         val stroke = ARROW_STROKE.dp.toPx()
-        // An arrow up: the stem and the two strokes of its head.
-        drawLine(look.ink, Offset(w / 2, w * 0.8f), Offset(w / 2, w * 0.2f), stroke, StrokeCap.Round)
-        drawLine(look.ink, Offset(w / 2, w * 0.2f), Offset(w * 0.25f, w * 0.45f), stroke, StrokeCap.Round)
-        drawLine(look.ink, Offset(w / 2, w * 0.2f), Offset(w * 0.75f, w * 0.45f), stroke, StrokeCap.Round)
+        val queue = kind == RoundKind.Queue
+        val top = w * (if (queue) 0.38f else 0.2f)
+        if (queue) drawLine(look.ink, Offset(w * 0.2f, w * 0.12f), Offset(w * 0.8f, w * 0.12f), stroke, StrokeCap.Round)
+        val head = Offset(w / 2, top)
+        drawLine(look.ink, Offset(w / 2, w * 0.8f), head, stroke, StrokeCap.Round)
+        drawLine(look.ink, head, Offset(w * 0.25f, top + w * 0.25f), stroke, StrokeCap.Round)
+        drawLine(look.ink, head, Offset(w * 0.75f, top + w * 0.25f), stroke, StrokeCap.Round)
       }
     }
   }

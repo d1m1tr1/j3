@@ -222,7 +222,12 @@ class SuggestionTest {
 
   @Test
   fun `every colour of a suggestion is readable on the box, in both themes`() {
-    for (dark in listOf(true, false)) for (ink in suggestionInks(dark)) assertTrue(ink.readable, ink.line())
+    for (dark in listOf(true, false)) {
+      val inks = suggestionInks(dark)
+      assertEquals(listOf(j3.ui.kit.KitColor.SurfaceFrame.of(dark)), inks.map { it.ground }.distinct())
+      assertEquals(j3.ui.kit.KitColor.InkMuted.of(dark), inks.first().text)
+      for (ink in inks) assertTrue(ink.readable, ink.line())
+    }
     assertEquals("Tab takes the suggestion. Esc removes it.", suggestionMarkTip(taken = false))
     assertEquals("Tab again swaps this text for the next suggestion, until you edit it", suggestionMarkTip(taken = true))
   }

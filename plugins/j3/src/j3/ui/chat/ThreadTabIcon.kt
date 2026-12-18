@@ -1,20 +1,22 @@
 package j3.ui.chat
 
+import androidx.compose.ui.graphics.toArgb
 import com.intellij.ide.FileIconProvider
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.ui.JBColor
 import com.intellij.util.ui.JBFont
 import com.intellij.util.ui.JBUI
-import j3.agents.AGENT_CATALOG
 import j3.agents.AgentDefinitions
 import j3.sessions.ThreadSessions
-import j3.settings.agentMark
 import j3.threads.J3Thread
-import j3.ui.J3Palette
 import j3.ui.Shade
 import j3.ui.StateTone
 import j3.ui.ThreadStatus
+import j3.ui.kit.KitColor
+import j3.ui.kit.badgeLetter
+import j3.ui.kit.badgeLook
+import j3.ui.kit.kitColors
 import j3.ui.threadStatus
 import java.awt.Color
 import java.awt.Component
@@ -41,23 +43,22 @@ fun tabDotTone(status: ThreadStatus): StateTone? = when (status) {
 /**
  * The mark of the tab of a thread of the agent [agentId], named [agentName], in [state].
  * It is null for a draft with no agent picked yet: that tab keeps the lines icon.
- * The letter is the one of [agentMark]. A catalogue agent keeps the colour of its mark in both themes.
+ * The letter and colours match the badge in the thread list.
  */
 fun threadTabMark(agentId: String, agentName: String, state: ThreadStatus): TabMark? {
   if (agentId.isBlank()) return null
-  val own = setOf("claude", "codex", "antigravity")
-  val catalogued = if (agentId in own) null else AGENT_CATALOG.firstOrNull { it.id == agentId }?.let { j3.agents.catalogMark(it) }
-  val mark = catalogued ?: agentMark(agentId, agentName)
-  val (ground, ink) = when {
-    catalogued != null -> Shade(mark.back.toInt(), mark.back.toInt()) to Shade(mark.fore.toInt(), mark.fore.toInt())
-    agentId == "claude" -> J3Palette.claudeMarkGround to J3Palette.claudeMarkInk
-    agentId == "codex" -> J3Palette.codexMarkGround to J3Palette.codexMarkInk
-    agentId == "antigravity" -> J3Palette.antigravityMarkGround to J3Palette.antigravityMarkInk
-    else -> J3Palette.plainMarkGround to J3Palette.plainMarkInk
-  }
-  val letter = mark.letter
-  return TabMark(letter, ground, ink, tabDotTone(state))
+  val light = badgeLook(agentId, tabLight)
+  val dark = badgeLook(agentId, tabDark)
+  return TabMark(
+    badgeLetter(agentId, agentName),
+    Shade(light.ground.toArgb() and 0xFFFFFF, dark.ground.toArgb() and 0xFFFFFF),
+    Shade(light.ink.toArgb() and 0xFFFFFF, dark.ink.toArgb() and 0xFFFFFF),
+    tabDotTone(state),
+  )
 }
+
+private val tabLight = kitColors(dark = false)
+private val tabDark = kitColors(dark = true)
 
 /** The mark of the tab of [thread], from its agent and the state its row shows at [nowMs]. */
 fun tabMarkOf(thread: J3Thread, nowMs: Long = System.currentTimeMillis()): TabMark? =
@@ -101,16 +102,16 @@ internal class ThreadTabIcon(
       g2.font = JBFont.label().deriveFont(Font.BOLD, JBUI.scale(if (tone == null) LETTER else SMALL_LETTER).toFloat())
       g2.color = colour(mark.ink)
       // With a dot the letter sits a pixel low, so that it stays under the box of the dot's gap.
-      val drop = if (tone == null) 0f else JBUI.scale(1f)
+      val drop = if (tone == null) 0f else JBUI.scale(GAP)
       val glyphs = g2.font.createGlyphVector(g2.fontRenderContext, mark.letter).visualBounds
       g2.drawString(mark.letter, (x + (side - glyphs.width.toFloat()) / 2 - glyphs.x.toFloat()), top + (side - glyphs.height.toFloat()) / 2 - glyphs.y.toFloat() + drop)
       val shade = when (tone) {
-        StateTone.GREEN -> J3Palette.stateGreen
-        StateTone.AMBER -> J3Palette.stateAmber
-        StateTone.RED -> J3Palette.stateRed
+        StateTone.GREEN -> KitColor.Success
+        StateTone.AMBER -> KitColor.Warning
+        StateTone.RED -> KitColor.Danger
         StateTone.DIM, StateTone.LINES, null -> return
       }
-      g2.color = colour(shade)
+      g2.color = Color(shade.of(dark()))
       g2.fill(java.awt.geom.Ellipse2D.Float(left, y.toFloat(), dot, dot))
     }
     finally {

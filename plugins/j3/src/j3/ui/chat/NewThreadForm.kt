@@ -1,47 +1,40 @@
 package j3.ui.chat
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.hoverable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import j3.ui.J3Palette
 import j3.ui.SCRATCH_PROJECT
-import j3.ui.shadeColor
-import org.jetbrains.jewel.foundation.theme.JewelTheme
+import j3.ui.kit.ComposerLimits
+import j3.ui.kit.Kit
+import j3.ui.kit.KitColor
+import j3.ui.kit.KitRadius
+import j3.ui.kit.KitSpace
+import j3.ui.kit.KitSpace.dp as S
+import j3.ui.kit.KitTooltip
 import org.jetbrains.jewel.ui.component.Text
-import org.jetbrains.jewel.ui.component.Tooltip
 
 /** The question at the head of the form: `What should the agent do in j3?`; with no project `What should the agent do?`. */
 fun formHeading(projectName: String?): String = if (projectName.isNullOrBlank()) "What should the agent do?" else "What should the agent do in $projectName?"
@@ -162,15 +155,18 @@ const val START_TIP = "Start the thread (⌘⏎)"
 
 /** Every colour of words of the form on its ground, in the theme [dark]: for the states sheet and its test. */
 fun formInks(dark: Boolean): List<j3.ui.Ink> {
-  fun of(shade: j3.ui.Shade) = if (dark) shade.dark else shade.light
-  val box = of(J3Palette.hover)
+  fun of(color: KitColor) = color.of(dark)
+  val box = of(KitColor.SurfaceFrame)
   return listOf(
-    j3.ui.Ink("heading of the form", of(J3Palette.text), of(J3Palette.panel)), j3.ui.Ink("word between two parts", of(J3Palette.boxDim), box),
-    j3.ui.Ink("branch of the worktree", of(J3Palette.soft), box), j3.ui.Ink("half that is on", of(J3Palette.text), of(J3Palette.selection)),
-    j3.ui.Ink("half that is off", of(J3Palette.soft), box), j3.ui.Ink("agent button", of(J3Palette.text), of(J3Palette.markGround)),
-    j3.ui.Ink("permissions button", of(J3Palette.text), box), j3.ui.Ink("key of Start", of(J3Palette.boxDim), box),
-    // Start is the main button: white on the accent, the one ink the boards draw under the limit ([j3.ui.KNOWN_LOW_CONTRAST]).
-    j3.ui.Ink("main button", of(J3Palette.onAccent), of(J3Palette.accent)),
+    j3.ui.Ink("heading of the form", of(KitColor.Ink), of(KitColor.SurfaceIsland)),
+    j3.ui.Ink("word between two parts", of(KitColor.InkMuted), box),
+    j3.ui.Ink("branch of the worktree", of(KitColor.Ink), box),
+    j3.ui.Ink("half that is on", of(KitColor.Ink), of(KitColor.Selection)),
+    j3.ui.Ink("half that is off", of(KitColor.Ink), box),
+    j3.ui.Ink("agent button", of(KitColor.Ink), box),
+    j3.ui.Ink("permissions button", of(KitColor.Ink), box),
+    j3.ui.Ink("key of Start", of(KitColor.InkMuted), box),
+    j3.ui.Ink(j3.ui.kit.PRIMARY_BUTTON, of(KitColor.InkOnAccent), of(KitColor.Accent)),
   )
 }
 
@@ -187,13 +183,13 @@ internal object FormSeen {
  */
 @Composable
 internal fun FormHead(heading: String, first: FirstStepsState?) {
-  Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-    Text(heading, fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold)
+  Column(verticalArrangement = Arrangement.spacedBy(S.s1)) {
+    Text(heading, style = Kit.type.title)
     if (first != null) {
       val lead = headLead(first.clone, first.added)
       Text(buildAnnotatedString {
-        withStyle(SpanStyle(color = shadeColor(J3Palette.dim))) { append(lead) }
-        withStyle(SpanStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = shadeColor(J3Palette.soft))) { append(first.folder) }
+        withStyle(SpanStyle(color = Kit.colors.inkMuted)) { append(lead) }
+        withStyle(SpanStyle(fontFamily = Kit.type.code.fontFamily, fontSize = Kit.type.code.fontSize, color = Kit.colors.ink)) { append(first.folder) }
       })
     }
   }
@@ -210,32 +206,32 @@ internal fun WhereLine(
   row: NewThreadChoices, cloning: Boolean, prompt: String, onProject: (ProjectPick) -> Unit, onWorktree: (Boolean) -> Unit, onBase: (String?) -> Unit,
   onRetry: () -> Unit = {},
 ) {
-  val dim = shadeColor(J3Palette.boxDim)
-  val soft = shadeColor(J3Palette.soft)
+  val dim = Kit.colors.inkMuted
+  val soft = Kit.colors.ink
   val where = whereRow(row, row.checkoutBranch, prompt)
   val parts = placeParts(row, cloning)
-  FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-    @Composable fun word(text: String) = Text(text, color = dim, fontSize = 12.5.sp, modifier = Modifier.align(Alignment.CenterVertically))
-    @Composable fun mono(text: String) = Text(text, fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = soft, maxLines = 1, overflow = TextOverflow.Ellipsis,
+  FlowRow(horizontalArrangement = Arrangement.spacedBy(S.s1_5), verticalArrangement = Arrangement.spacedBy(S.s1_5)) {
+    @Composable fun word(text: String) = Text(text, color = dim, style = Kit.type.secondary, modifier = Modifier.align(Alignment.CenterVertically))
+    @Composable fun mono(text: String) = Text(text, style = Kit.type.code, color = soft, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                                modifier = Modifier.align(Alignment.CenterVertically))
     // A select: the projects are a list that grows ([j3.ui.choiceControl]). Under a line, the ways to add one.
     val entries = projectEntries(row)
     j3.ui.J3Select(
       items = entries.labels, selected = entries.chosen.coerceAtLeast(0), onSelect = { index -> entries.pick(index)?.let(onProject) },
-      modifier = Modifier.widthIn(min = 100.dp, max = 220.dp).align(Alignment.CenterVertically), name = "project", lineBefore = entries.lineBefore,
+      modifier = Modifier.widthIn(min = ComposerLimits.projectMin, max = ComposerLimits.projectMax).align(Alignment.CenterVertically), name = "project", lineBefore = entries.lineBefore,
     )
     when (parts.kind) {
       PlaceKind.NONE -> {}
       // Whether the folder is a repository is not known: no place is offered, and none is said to be missing.
       PlaceKind.UNREAD -> {
         word("· $GIT_UNREAD ·")
-        Text(TRY_AGAIN, color = JewelTheme.globalColors.outlines.focused, fontSize = 12.5.sp, maxLines = 1, softWrap = false,
+        Text(TRY_AGAIN, color = Kit.colors.link, style = Kit.type.secondary, maxLines = 1, softWrap = false,
              modifier = Modifier.align(Alignment.CenterVertically).clickable(onClick = onRetry))
       }
       PlaceKind.CLONING -> word("· the place can be chosen when the clone is done")
       PlaceKind.THIS_FOLDER -> {
         word("in")
-        Text("this folder", fontSize = 12.5.sp, modifier = Modifier.align(Alignment.CenterVertically))
+        Text("this folder", style = Kit.type.secondary, modifier = Modifier.align(Alignment.CenterVertically))
         word("· no git, so no worktree to choose")
       }
       PlaceKind.CHOICE -> {
@@ -250,14 +246,14 @@ internal fun WhereLine(
           j3.ui.J3Select(
             items = baseChoices(row), selected = baseChosen(row),
             onSelect = { index -> if (index in branches.indices && branches[index] != row.baseBranch) onBase(branches[index]) },
-            modifier = Modifier.widthIn(min = 80.dp, max = 240.dp).align(Alignment.CenterVertically), name = "base", fieldText = from, mono = true,
+            modifier = Modifier.widthIn(min = ComposerLimits.branchMin, max = ComposerLimits.branchMax).align(Alignment.CenterVertically), name = "base", fieldText = from, mono = true,
           )
         }
         // In a narrow tab the word and its branch go to the next line together.
         where.branch?.let { branch ->
-          Row(Modifier.align(Alignment.CenterVertically), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("branch", color = dim, fontSize = 12.5.sp, maxLines = 1, softWrap = false)
-            Text(branch, fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = soft, maxLines = 1, overflow = TextOverflow.Ellipsis)
+          Row(Modifier.align(Alignment.CenterVertically), horizontalArrangement = Arrangement.spacedBy(S.s1_5), verticalAlignment = Alignment.CenterVertically) {
+            Text("branch", color = dim, style = Kit.type.secondary, maxLines = 1, softWrap = false)
+            Text(branch, style = Kit.type.code, color = soft, maxLines = 1, overflow = TextOverflow.Ellipsis)
           }
         }
         where.on?.let { branch ->
@@ -283,16 +279,8 @@ internal fun PlaceSwitch(worktree: Boolean, worktreeOffered: Boolean = true, wor
 /** Start: the one filled button of the form. */
 @Composable
 internal fun StartButton(enabled: Boolean, onClick: () -> Unit) {
-  val source = remember { MutableInteractionSource() }
-  val under by source.collectIsHoveredAsState()
-  val hovered = j3.ui.LocalShown.current?.hovered ?: under
-  val shape = RoundedCornerShape(6.dp)
-  val look = j3.ui.diff.buttonLook(main = true, on = false, enabled = enabled, hover = hovered, dark = JewelTheme.isDark)
-  Tooltip(tooltip = { Text(START_TIP) }) {
-    Box(Modifier.clip(shape).background(look.ground?.let { j3.ui.argb(it) } ?: Color.Transparent).border(1.dp, j3.ui.argb(look.line), shape)
-          .hoverable(source).clickable(enabled = enabled, onClick = onClick).padding(horizontal = 12.dp, vertical = 3.dp)) {
-      Text("Start", color = j3.ui.argb(look.text), fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
-    }
+  KitTooltip(START_TIP) {
+    j3.ui.kit.KitButton("Start", onClick, kind = j3.ui.kit.ButtonKind.Primary, enabled = enabled)
   }
 }
 
@@ -318,14 +306,17 @@ internal fun StartFrom(state: ChatState, model: ChatViewModel, pullCard: () -> P
 /** The heading and the cards of `Start from`, as board 4 draws them. */
 @Composable
 internal fun StartFromCards(cards: List<Pair<StartCard, () -> Unit>>) {
-  Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-    Text("START FROM", color = shadeColor(J3Palette.boxDim), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.44.sp)
+  Column(verticalArrangement = Arrangement.spacedBy(S.s2)) {
+    Text("Start from", style = Kit.type.secondary, color = Kit.colors.inkMuted)
     for ((card, press) in cards) {
-      val shape = RoundedCornerShape(8.dp)
-      Column(Modifier.fillMaxWidth().clip(shape).border(1.dp, shadeColor(if (card.chosen) J3Palette.accent else J3Palette.line), shape).clickable(onClick = press)
-               .padding(horizontal = 10.dp, vertical = 8.dp)) {
-        Text(card.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(card.line, color = shadeColor(J3Palette.boxDim), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+      val shape = RoundedCornerShape(KitRadius.dp.popup)
+      Column(Modifier.fillMaxWidth().clip(shape).border(KitSpace.stroke, if (card.chosen) Kit.colors.accent else Kit.colors.border, shape).clickable(onClick = press)
+               .padding(horizontal = S.s2, vertical = S.s2)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          Text(card.title, style = Kit.type.bodyStrong, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+          if (card.chosen) j3.ui.Tick(Kit.colors.accentText)
+        }
+        Text(card.line, color = Kit.colors.inkMuted, style = Kit.type.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
       }
     }
   }
@@ -342,20 +333,19 @@ internal fun NewThreadForm(state: ChatState, model: ChatViewModel, tab: ThreadTa
   val heading = formHeading(first?.name ?: projectNameOf(state.newThread))
   // A project just added is drawn from the top, its last line at the foot of the tab; the form alone stands in the middle.
   Box(Modifier.fillMaxSize(), contentAlignment = if (first != null) Alignment.TopCenter else Alignment.Center) {
-    val frame = Modifier.widthIn(max = 760.dp).fillMaxWidth()
+    val frame = Modifier.widthIn(max = ComposerLimits.form).fillMaxWidth()
     Column(
-      if (first != null) frame.fillMaxHeight().padding(start = 32.dp, end = 32.dp, top = 28.dp, bottom = 20.dp) else frame.padding(24.dp),
-      verticalArrangement = Arrangement.spacedBy(if (first != null) 16.dp else 18.dp),
+      frame.verticalScroll(rememberScrollState()).padding(horizontal = S.s6, vertical = S.s4),
+      verticalArrangement = Arrangement.spacedBy(S.s4),
     ) {
       FormHead(heading, first)
       first?.clone?.let { clone -> CloneCard(clone, cancel = tab.cancelClone, retry = { tab.retryClone(clone.folder) }) }
-      state.readProblem?.let { Text(it, color = JewelTheme.globalColors.text.warning) }
+      state.readProblem?.let { Text(it, color = Kit.colors.warning) }
       state.gone?.let { gone -> GoneFolderBar(gone, model, tab.settle) }
       box()
       if (first == null) StartFrom(state, model, tab.pullReviewCard)
       if (first != null) {
         FirstStepsBlock(first, { model.initGit() }, tab.firstSteps)
-        Spacer(Modifier.weight(1f))
         FirstStepsFoot(first)
       }
     }

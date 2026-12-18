@@ -34,7 +34,10 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import j3.ui.kit.Kit
+import j3.ui.kit.KitRadius
+import j3.ui.kit.KitSpace
+import j3.ui.kit.KitSpace.dp as S
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -111,7 +114,7 @@ private fun PictureOf(block: PictureBlock, modifier: Modifier) {
 private fun PictureWords(block: PictureBlock, modifier: Modifier) {
   val words = pictureWords(block.alt, block.address)
   val web = opensInBrowser(block.address.trim())
-  Text(words, color = j3.ui.shadeColor(if (web) j3.ui.J3Palette.markText else j3.ui.J3Palette.dim), modifier = if (web) modifier.clickable { com.intellij.ide.BrowserUtil.browse(block.address.trim()) } else modifier)
+  Text(words, color = if (web) Kit.colors.link else Kit.colors.inkMuted, modifier = if (web) modifier.clickable { com.intellij.ide.BrowserUtil.browse(block.address.trim()) } else modifier)
 }
 
 /** A picture of the folder: read off the UI thread, drawn at its size within the message and 480 high; a click opens its file. */
@@ -143,11 +146,11 @@ private fun LocalPicture(block: PictureBlock, source: PictureSource.Local, place
 /** A drawn picture: as wide as it is, never wider than its room or higher than [PICTURE_MAX_HEIGHT]; a frame 6 round. */
 @Composable
 private fun Drawn(picture: Picture, alt: String, modifier: Modifier) {
-  val shape = RoundedCornerShape(6.dp)
+  val shape = RoundedCornerShape(KitRadius.dp.card)
   Image(
     picture.bitmap, contentDescription = alt.ifEmpty { null }, contentScale = ContentScale.Fit,
     modifier = modifier.widthIn(max = picture.width.dp).heightIn(max = minOf(picture.height, PICTURE_MAX_HEIGHT).dp)
-      .clip(shape).border(1.dp, j3.ui.shadeColor(j3.ui.J3Palette.line), shape),
+      .clip(shape).border(KitSpace.stroke, Kit.colors.border, shape),
   )
 }
 
@@ -194,18 +197,18 @@ private fun WebPicture(block: PictureBlock, source: PictureSource.Web, place: Ma
 /** The card of board `Markdown`: 360 wide, a dashed frame, the host, what it is, and the two buttons. */
 @Composable
 private fun WebCard(block: PictureBlock, source: PictureSource.Web, state: WebState, onLoad: () -> Unit, onAlways: (() -> Unit)?, modifier: Modifier) {
-  val dim = j3.ui.shadeColor(j3.ui.J3Palette.dim)
-  val line = j3.ui.shadeColor(j3.ui.J3Palette.strongLine)
+  val dim = Kit.colors.inkMuted
+  val line = Kit.colors.borderStrong
   Column(
-    modifier.width(360.dp).drawBehind {
-      val one = 1.dp.toPx()
-      drawRoundRect(line, Offset(one / 2, one / 2), Size(size.width - one, size.height - one), CornerRadius(6.dp.toPx()), style = Stroke(one, pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx()))))
-    }.padding(horizontal = 12.dp, vertical = 10.dp),
-    verticalArrangement = Arrangement.spacedBy(8.dp),
+    modifier.width((ChatLook.COLUMN / 2).dp).drawBehind {
+      val one = KitSpace.stroke.toPx()
+      drawRoundRect(line, Offset(one / 2, one / 2), Size(size.width - one, size.height - one), CornerRadius(KitRadius.dp.card.toPx()), style = Stroke(one, pathEffect = PathEffect.dashPathEffect(floatArrayOf(S.s1.toPx(), S.s0_5.toPx()))))
+    }.padding(horizontal = S.s3, vertical = S.s2),
+    verticalArrangement = Arrangement.spacedBy(S.s2),
   ) {
     Row(verticalAlignment = Alignment.CenterVertically) {
       LineIcon(PICTURE_ICON, dim)
-      Spacer(Modifier.width(8.dp))
+      Spacer(Modifier.width(S.s2))
       Text("Picture from ")
       Text(source.host, fontWeight = FontWeight.Bold)
     }
@@ -215,8 +218,8 @@ private fun WebCard(block: PictureBlock, source: PictureSource.Web, state: WebSt
       is WebState.Failed -> "${what}not loaded: ${state.why}."
       else -> "${what}not loaded: j3 asks no server for a picture until you say so."
     }
-    Text(said, color = dim, fontSize = 12.sp)
-    if (state != WebState.Loading) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    Text(said, color = dim, style = Kit.type.secondary)
+    if (state != WebState.Loading) Row(horizontalArrangement = Arrangement.spacedBy(S.s2)) {
       CardButton("Load", onLoad)
       if (onAlways != null) CardButton("Always from ${source.host}", onAlways)
     }
@@ -226,8 +229,8 @@ private fun WebCard(block: PictureBlock, source: PictureSource.Web, state: WebSt
 /** A button of the card: its words in a frame 6 round, 10 beside and 2 above them. */
 @Composable
 private fun CardButton(words: String, onClick: () -> Unit) {
-  val shape = RoundedCornerShape(6.dp)
-  Text(words, modifier = Modifier.clip(shape).border(1.dp, j3.ui.shadeColor(j3.ui.J3Palette.strongLine), shape).clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 2.dp))
+  val shape = RoundedCornerShape(KitRadius.dp.card)
+  Text(words, modifier = Modifier.clip(shape).border(KitSpace.stroke, Kit.colors.borderStrong, shape).clickable(onClick = onClick).padding(horizontal = S.s2, vertical = S.s0_5))
 }
 
 /** Values by key, most recently used last, held to [maxBytes] by [weight]. A value heavier than all of it is not kept. */

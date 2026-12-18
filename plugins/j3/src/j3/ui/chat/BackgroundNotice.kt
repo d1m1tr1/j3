@@ -1,20 +1,15 @@
 package j3.ui.chat
 
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.unit.sp
 import j3.threads.BackgroundKind
 import j3.threads.BackgroundState
 import j3.threads.TranscriptItem
 import j3.threads.backgroundKind
 import j3.threads.backgroundState
 import j3.threads.shownCommand
-import j3.ui.J3Palette
-import j3.ui.shadeColor
-import org.jetbrains.jewel.foundation.theme.JewelTheme
+import j3.ui.kit.Kit
 import org.jetbrains.jewel.ui.component.Text
 
 /** The most characters of a command in the notice of its end. */
@@ -67,8 +62,8 @@ internal fun CommandEndedLine(item: TranscriptItem.CommandEnded) {
   val words = commandEndedWords(item)
   val text = buildAnnotatedString {
     append(words.before)
-    if (words.code) withStyle(SpanStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp)) { append(words.command) } else append(words.command)
+    if (words.code) withStyle(Kit.type.code.toSpanStyle()) { append(words.command) } else append(words.command)
     append(words.after)
   }
-  Text(text, color = if (words.failed) shadeColor(J3Palette.red) else JewelTheme.globalColors.text.info, fontSize = 13.sp)
+  Text(text, color = if (words.failed) Kit.colors.danger else Kit.colors.inkMuted, style = Kit.type.body)
 }

@@ -23,8 +23,8 @@ import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithContentDescription
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performScrollTo
@@ -37,29 +37,20 @@ import j3.threads.DocState
 import j3.ui.ThreadNow
 import j3.ui.WaitingLine
 import j3.ui.kit.KitMode
-import j3.ui.kit.KitValues
 import j3.ui.kit.LocalKit
 import j3.ui.kit.awaitSwingTimers
 import j3.ui.kit.kitValues
-import org.jetbrains.jewel.foundation.BorderColors
-import org.jetbrains.jewel.foundation.DisabledAppearanceValues
-import org.jetbrains.jewel.foundation.GlobalColors
-import org.jetbrains.jewel.foundation.GlobalMetrics
-import org.jetbrains.jewel.foundation.OutlineColors
-import org.jetbrains.jewel.foundation.TextColors
+import j3.ui.kit.testTheme
+import java.awt.image.BufferedImage
+import java.nio.file.Files
+import java.nio.file.Path
+import javax.imageio.ImageIO
 import org.jetbrains.jewel.foundation.theme.JewelTheme
-import org.jetbrains.jewel.foundation.theme.ThemeColorPalette
-import org.jetbrains.jewel.foundation.theme.ThemeDefinition
-import org.jetbrains.jewel.foundation.theme.ThemeIconData
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
-import java.awt.image.BufferedImage
-import java.nio.file.Files
-import java.nio.file.Path
-import javax.imageio.ImageIO
 
 /** Draw the real Details window with sample data. The test does not start the IDE or a thread. */
 @OptIn(ExperimentalTestApi::class)
@@ -122,23 +113,6 @@ class DetailsViewUiTest {
     ),
   )
 
-  private fun theme(kit: KitValues): ThemeDefinition {
-    val c = kit.colors
-    return ThemeDefinition(
-      name = kit.mode.name, isDark = kit.mode == KitMode.Dark,
-      globalColors = GlobalColors(
-        BorderColors(c.border, c.focusRing, c.border),
-        OutlineColors(c.focusRing, c.warning, c.danger, c.warning, c.danger),
-        TextColors(c.ink, c.ink, c.inkSubtle, c.inkOnSelectionMuted, c.inkMuted, c.danger, c.warning),
-        c.surfaceIsland, c.surfaceIsland,
-      ),
-      globalMetrics = GlobalMetrics(outlineWidth = 1.dp, rowHeight = kit.size.row1.dp),
-      defaultTextStyle = kit.text.body, editorTextStyle = kit.text.code, consoleTextStyle = kit.text.terminal,
-      contentColor = c.ink, colorPalette = ThemeColorPalette.Empty, iconData = ThemeIconData.Empty,
-      disabledAppearanceValues = DisabledAppearanceValues(brightness = 33, contrast = -35, alpha = 100), isIslands = true,
-    )
-  }
-
   private fun ComposeUiTest.capture(name: String, width: Int) {
     waitForIdle()
     val panel = onNodeWithTag("details")
@@ -184,7 +158,7 @@ class DetailsViewUiTest {
     setContent {
       key(facts.title, facts.needsYou, narrow) {
         val kit = kitValues(mode, base = if (narrow) 18 else 13)
-        JewelTheme(theme(kit), swingCompatMode = false) {
+        JewelTheme(testTheme(kit), swingCompatMode = false) {
           CompositionLocalProvider(LocalKit provides kit, LocalDensity provides Density(1f)) {
             Box(Modifier.size(if (narrow) 240.dp else 320.dp, 680.dp).testTag("details")) {
               DetailsView(facts, folded, actions)

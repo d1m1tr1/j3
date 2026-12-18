@@ -5,8 +5,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -14,24 +14,21 @@ import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import j3.threads.RunYourself
 import j3.threads.TranscriptItem
 import j3.threads.exitWords
 import j3.threads.runState
-import j3.ui.J3Palette
-import j3.ui.Shade
-import j3.ui.shadeColor
+import j3.ui.kit.ButtonKind
+import j3.ui.kit.Kit
+import j3.ui.kit.KitButton
+import j3.ui.kit.KitRadius
+import j3.ui.kit.KitSpace
+import j3.ui.kit.KitSpace.dp as S
 import org.jetbrains.jewel.ui.component.Text
 
 /** How a card "Run this yourself" reaches the terminals of its thread. Both run on any thread. */
@@ -67,24 +64,25 @@ fun runButtonsInHead(state: RunYourself): Boolean = runAgainOffered(state)
 /** The one line that is left of a card whose result was sent: `Result sent · exit 0 · ` and the command. */
 fun sentLine(exit: Int?): String = "Result sent · ${exitWords(exit)} · "
 
-/** The ground of a command and of its output, as the board `RunYourself` draws it. */
-private val CODE_GROUND = Shade(0xF2F3F5, 0x17181A)
-private val YOURS = Shade(0x9A6700, 0xE0A84A)
-private val CARD_ASK_LINE = Shade(0xE0C46C, 0x6B5A2E)
-private val FAILED = Shade(0xC62828, 0xE06C6C)
-
 @Composable
 private fun CardButton(text: String, main: Boolean = false, onClick: () -> Unit) {
-  val shape = RoundedCornerShape(6.dp)
-  val look = if (main) Modifier.background(shadeColor(J3Palette.accent), shape) else Modifier.border(1.dp, shadeColor(J3Palette.strongLine), shape)
-  Text(text, color = if (main) shadeColor(J3Palette.onAccent) else shadeColor(J3Palette.text), maxLines = 1, softWrap = false,
-       modifier = Modifier.clip(shape).then(look).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 10.dp, vertical = 2.dp))
+  KitButton(text, onClick, kind = if (main) ButtonKind.Primary else ButtonKind.Default)
+}
+
+/** Move a button to the next line before it takes space from an earlier action or its label. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun ChatCardActions(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+  FlowRow(
+    modifier, horizontalArrangement = Arrangement.spacedBy(S.s2), verticalArrangement = Arrangement.spacedBy(S.s1_5),
+    itemVerticalAlignment = Alignment.CenterVertically,
+  ) { content() }
 }
 
 @Composable
 private fun Code(text: String, ink: Color, lines: Int = Int.MAX_VALUE) {
-  Text(text, color = ink, fontFamily = FontFamily.Monospace, fontSize = 12.sp, maxLines = lines, overflow = TextOverflow.Ellipsis,
-       modifier = Modifier.fillMaxWidth().background(shadeColor(CODE_GROUND), RoundedCornerShape(6.dp)).padding(horizontal = 10.dp, vertical = 6.dp))
+  Text(text, color = ink, style = Kit.type.code, maxLines = lines, overflow = TextOverflow.Ellipsis,
+       modifier = Modifier.fillMaxWidth().background(Kit.colors.surfaceFrame, RoundedCornerShape(KitRadius.dp.card)).padding(horizontal = S.s2, vertical = S.s1_5))
 }
 
 /**
@@ -96,79 +94,77 @@ private fun Code(text: String, ink: Color, lines: Int = Int.MAX_VALUE) {
 @Composable
 fun RunYourselfCard(item: TranscriptItem.RunYourself, nowMs: Long, folderShown: String, actions: RunYourselfActions) {
   val state = runState(item)
-  val words = shadeColor(J3Palette.text)
-  val dim = shadeColor(J3Palette.dim)
-  val quiet = shadeColor(J3Palette.quiet)
-  val shape = RoundedCornerShape(8.dp)
+  val words = Kit.colors.ink
+  val dim = Kit.colors.inkMuted
+  val quiet = Kit.colors.inkMuted
+  val shape = RoundedCornerShape(KitRadius.dp.card)
   if (state == RunYourself.Dismissed) return
   if (state == RunYourself.Sent) {
     Text(buildAnnotatedString {
       append(sentLine(item.exit))
-      withStyle(SpanStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp)) { append(item.command.lineSequence().first()) }
-    }, color = dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+      withStyle(Kit.type.code.toSpanStyle()) { append(item.command.lineSequence().first()) }
+    }, color = dim, style = Kit.type.body, maxLines = 1, overflow = TextOverflow.Ellipsis)
     return
   }
-  val line = if (state is RunYourself.Offered) shadeColor(CARD_ASK_LINE) else shadeColor(J3Palette.line)
+  val line = if (state is RunYourself.Offered) Kit.colors.warning else Kit.colors.border
   DisableSelection {
-    Column(Modifier.fillMaxWidth().border(1.dp, line, shape).padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(Modifier.fillMaxWidth().border(KitSpace.stroke, line, shape).padding(horizontal = S.s4, vertical = S.s3), verticalArrangement = Arrangement.spacedBy(S.s1_5)) {
       when (state) {
         is RunYourself.Offered -> {
-          Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            val yours = shadeColor(YOURS)
-            Text("Yours", color = yours, fontSize = 11.sp, maxLines = 1, modifier = Modifier.border(1.dp, yours, RoundedCornerShape(4.dp)).padding(horizontal = 6.dp))
-            Text(RUN_TITLE, fontWeight = FontWeight.SemiBold, maxLines = 1)
+          ChatCardActions {
+            val yours = Kit.colors.warning
+            Text("Yours", color = yours, style = Kit.type.badge, maxLines = 1, modifier = Modifier.border(KitSpace.stroke, yours, RoundedCornerShape(KitRadius.dp.control)).padding(horizontal = S.s1_5))
+            Text(RUN_TITLE, style = Kit.type.bodyStrong, maxLines = 1)
           }
-          if (item.why.isNotBlank()) Text(item.why, color = shadeColor(J3Palette.soft))
+          if (item.why.isNotBlank()) Text(item.why, style = Kit.type.body, color = Kit.colors.ink)
           Code(item.command, words)
           Text(buildAnnotatedString {
             append("in ")
-            withStyle(SpanStyle(fontFamily = FontFamily.Monospace)) { append(folderShown) }
-          }, color = dim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.StartEllipsis)
-          Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            withStyle(Kit.type.code.toSpanStyle()) { append(folderShown) }
+          }, color = dim, style = Kit.type.secondary, maxLines = 1, overflow = TextOverflow.StartEllipsis)
+          ChatCardActions {
             CardButton("Run in terminal", main = true, onClick = actions.run)
             CardButton("Copy", onClick = actions.copy)
             CardButton("Dismiss", onClick = actions.dismiss)
-            Spacer(Modifier.weight(1f))
-            Text(RUN_HINT, color = quiet, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(RUN_HINT, color = quiet, style = Kit.type.secondary)
           }
         }
         is RunYourself.Running -> {
-          Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+          ChatCardActions {
             Text(buildAnnotatedString {
-              withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append("Running in terminal") }
+              withStyle(SpanStyle(fontWeight = Kit.type.bodyStrong.fontWeight)) { append("Running in terminal") }
               withStyle(SpanStyle(color = dim)) { append(" " + runTime(((nowMs - state.since) / 1000).coerceAtLeast(0)).orEmpty()) }
-            }, maxLines = 1, modifier = Modifier.weight(1f))
-            Text("Show terminal", color = shadeColor(J3Palette.link), maxLines = 1, softWrap = false, modifier = Modifier.clickable(onClick = actions.showTerminal))
+            }, style = Kit.type.body)
+            Text("Show terminal", color = Kit.colors.link, style = Kit.type.body, maxLines = 1, softWrap = false, modifier = Modifier.clickable(onClick = actions.showTerminal))
           }
           Code(item.command, words)
         }
         is RunYourself.Stopping -> {
           // The terminal was closed and the process is not known to be gone: nothing to press until it is.
-          Text(RUN_STOPPING, fontWeight = FontWeight.SemiBold, maxLines = 1)
+          Text(RUN_STOPPING, style = Kit.type.bodyStrong, maxLines = 1)
           Code(item.command, words)
         }
         is RunYourself.Ended -> {
-          Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            val exitInk = if (state.exit == 0) shadeColor(J3Palette.live) else if (state.exit == null) dim else shadeColor(FAILED)
+          ChatCardActions {
+            val exitInk = if (state.exit == 0) Kit.colors.success else if (state.exit == null) dim else Kit.colors.danger
             Text(buildAnnotatedString {
-              withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append("Ended") }
+              withStyle(SpanStyle(fontWeight = Kit.type.bodyStrong.fontWeight)) { append("Ended") }
               withStyle(SpanStyle(color = exitInk)) { append(" · ${exitWords(state.exit)}") }
               runTime(item.seconds)?.let { withStyle(SpanStyle(color = dim)) { append(" $it") } }
-            }, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            }, style = Kit.type.body)
             if (runButtonsInHead(state)) {
               // A run that failed: its buttons in the head, as the board draws it.
               CardButton("Send result", main = true, onClick = actions.send)
               CardButton("Run again", onClick = actions.run)
               CardButton("Dismiss", onClick = actions.dismiss)
             }
-            else Text("Show terminal", color = shadeColor(J3Palette.link), maxLines = 1, softWrap = false, modifier = Modifier.clickable(onClick = actions.showTerminal))
+            else Text("Show terminal", color = Kit.colors.link, style = Kit.type.body, maxLines = 1, softWrap = false, modifier = Modifier.clickable(onClick = actions.showTerminal))
           }
-          if (state.tail.isNotEmpty()) Code(state.tail, shadeColor(J3Palette.soft))
-          if (!runButtonsInHead(state)) Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+          if (state.tail.isNotEmpty()) Code(state.tail, Kit.colors.ink)
+          if (!runButtonsInHead(state)) ChatCardActions {
             CardButton("Send result", main = true, onClick = actions.send)
             CardButton("Dismiss", onClick = actions.dismiss)
-            Spacer(Modifier.weight(1f))
-            Text(SEND_HINT, color = quiet, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(SEND_HINT, color = quiet, style = Kit.type.secondary)
           }
         }
         else -> {}

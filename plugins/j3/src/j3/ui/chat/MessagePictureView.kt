@@ -44,14 +44,17 @@ import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.LocalFileSystem
 import j3.agents.Attachment
+import j3.ui.kit.Kit
+import j3.ui.kit.KitRadius
+import j3.ui.kit.KitSpace
+import j3.ui.kit.KitSpace.dp as S
+import j3.ui.kit.KitTooltip
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.jetbrains.jewel.foundation.theme.JewelTheme
 import org.jetbrains.jewel.ui.component.Text
-import org.jetbrains.jewel.ui.component.Tooltip
 
 /*
  * The attachments of a sent message as they are drawn (spec 2026-12-10, board `Pictures`): each picture as the
@@ -131,7 +134,7 @@ internal fun openMessagePicture(project: Project, path: String) {
 internal fun SentAttachments(attachments: List<Attachment>, modifier: Modifier = Modifier) {
   val parts = remember(attachments) { messageAttachments(attachments) }
   FlowRow(
-    modifier, horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalArrangement = Arrangement.spacedBy(8.dp),
+    modifier, horizontalArrangement = Arrangement.spacedBy(S.s2, Alignment.End), verticalArrangement = Arrangement.spacedBy(S.s2),
     itemVerticalAlignment = Alignment.Bottom,
   ) {
     for (picture in parts.pictures) SentPicture(picture, parts.pictures.size)
@@ -142,9 +145,9 @@ internal fun SentAttachments(attachments: List<Attachment>, modifier: Modifier =
 /** The name of an attachment, dim: a file that is no picture, and a picture until it is read or when it cannot be read. */
 @Composable
 private fun AttachmentName(name: String) {
-  val colors = JewelTheme.globalColors
-  Text(name, color = colors.text.info, maxLines = 1,
-       modifier = Modifier.border(1.dp, colors.borders.normal, RoundedCornerShape(10.dp)).padding(horizontal = 8.dp, vertical = 2.dp))
+  val colors = Kit.colors
+  Text(name, color = colors.inkMuted, maxLines = 1,
+       modifier = Modifier.border(KitSpace.stroke, colors.border, RoundedCornerShape(KitRadius.dp.card)).padding(horizontal = S.s2, vertical = S.s0_5))
 }
 
 /**
@@ -175,13 +178,13 @@ private fun SentPicture(attachment: Attachment, count: Int) {
 private fun SentPictureImage(attachment: Attachment, shown: ShownPicture) {
   val open = LocalOpenPicture.current
   var focused by remember { mutableStateOf(false) }
-  val shape = RoundedCornerShape(10.dp)
-  val line = if (focused) JewelTheme.globalColors.outlines.focused else j3.ui.themeColor(j3.ui.ThemeKeys.LINE, j3.ui.J3Palette.line)
+  val shape = RoundedCornerShape(KitRadius.dp.card)
+  val line = if (focused) Kit.colors.focusRing else Kit.colors.border
   val press = { open?.invoke(attachment.path); Unit }
-  Tooltip(tooltip = { Text(attachment.name) }) {
+  KitTooltip(attachment.name) {
     Image(
       shown.bitmap, contentDescription = messagePictureName(attachment.name), contentScale = ContentScale.FillBounds,
-      modifier = Modifier.size(shown.shown.width.dp, shown.shown.height.dp).clip(shape).border(1.dp, line, shape)
+      modifier = Modifier.size(shown.shown.width.dp, shown.shown.height.dp).clip(shape).border(KitSpace.stroke, line, shape)
         .onFocusChanged { focused = it.isFocused }
         .onKeyEvent { event ->
           val opens = event.key == Key.Enter || event.key == Key.NumPadEnter || event.key == Key.Spacebar

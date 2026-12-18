@@ -701,8 +701,8 @@ class ChatViewModel(
     if (!_state.value.takesAnswers) return false
     // What the view shows now, read from the state it was given: no question to the store on the UI thread.
     if (_state.value.enter != seen) return false
-    // A review comment that waits to go out is a chip of the box, whether the view has drawn it yet or not.
-    if (comments.pending(threadId).isNotEmpty()) return false
+    // The composer can lag behind the pending comments and quotes.
+    if (comments.pending(threadId).isNotEmpty() || quotes.of(threadId).isNotEmpty()) return false
     // So is a long paste that is still being made into a file: Enter is for the message it belongs to.
     if (pastePending) return false
     scope.launch {

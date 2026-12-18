@@ -1,7 +1,9 @@
 package j3.ui.chat
 
 import org.junit.jupiter.api.Assertions.assertEquals
-import org.junit.jupiter.api.Assertions.assertTrue
+import androidx.compose.ui.unit.sp
+import j3.ui.kit.KitMode
+import j3.ui.kit.kitValues
 import org.junit.jupiter.api.Test
 
 class ChatLookTest {
@@ -12,17 +14,18 @@ class ChatLookTest {
   }
 
   @Test
-  fun `code is 13 sp in a message of the agent's own and 12 in a card, a plan and a page`() {
-    assertEquals(13, codeSp(agentMessage = true))
-    assertEquals(12, codeSp(agentMessage = false))
-  }
-
-  @Test
-  fun `a note between two steps is smaller than an answer, with lines less far apart, and has the headings of a card`() {
-    assertEquals(13, ChatLook.NOTE_SP)
-    assertTrue(ChatLook.NOTE_SP < ChatLook.BODY_SP)
-    assertEquals(1.55f, ChatLook.NOTE_LINE)
-    assertTrue(ChatLook.NOTE_LINE < ChatLook.BODY_LINE)
-    assertEquals(HeadingLook(14f, true, false, 8, 2), headingLook(1, inCard = true, ChatLook.NOTE_SP.toFloat()))
+  fun `an answer uses chat and notes and cards use body at every Appearance size`() {
+    for (base in listOf(13, 15, 18)) {
+      val kit = kitValues(KitMode.Light, base)
+      assertEquals(kit.text.chat, kit.text.markdownText(inCard = false))
+      assertEquals(kit.text.body, kit.text.markdownText(inCard = true))
+      assertEquals((base - 1).sp, kit.text.code.fontSize)
+    }
+    val styles = kitValues(KitMode.Dark).text
+    assertEquals(14.sp, styles.markdownText(false).fontSize)
+    assertEquals(22.sp, styles.markdownText(false).lineHeight)
+    assertEquals(13.sp, styles.markdownText(true).fontSize)
+    assertEquals(18.sp, styles.markdownText(true).lineHeight)
+    assertEquals(18.sp, styles.code.lineHeight)
   }
 }

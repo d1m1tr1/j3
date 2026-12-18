@@ -228,7 +228,10 @@ fun suggestionMarkTip(taken: Boolean): String = if (taken) SUGGESTION_NEXT_TIP e
 
 /** The colours of words of a suggestion on the ground of the box, in the theme [dark]: for the states sheet and its test. */
 fun suggestionInks(dark: Boolean): List<j3.ui.Ink> {
-  fun of(shade: j3.ui.Shade) = if (dark) shade.dark else shade.light
-  val box = of(j3.ui.J3Palette.hover)
-  return listOf(j3.ui.Ink("suggested message", of(j3.ui.J3Palette.boxDim), box), j3.ui.Ink("Tab mark", of(j3.ui.J3Palette.boxDim), box), j3.ui.Ink("taken suggestion", of(j3.ui.J3Palette.text), box))
+  val frame = j3.ui.kit.KitColor.SurfaceFrame.of(dark)
+  val muted = j3.ui.kit.KitColor.InkMuted.of(dark)
+  return listOf(
+    j3.ui.Ink("suggested message", muted, frame), j3.ui.Ink("Tab mark", muted, frame),
+    j3.ui.Ink("taken suggestion", j3.ui.kit.KitColor.Ink.of(dark), frame),
+  )
 }

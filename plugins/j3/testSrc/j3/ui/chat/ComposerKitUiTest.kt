@@ -1,0 +1,200 @@
+package j3.ui.chat
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.test.requestFocus
+import androidx.compose.ui.test.runComposeUiTest
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import j3.agents.ModelChoice
+import j3.permissions.PermissionMode
+import j3.ui.kit.ComposerWell
+import j3.ui.kit.Kit
+import j3.ui.kit.KitMode
+import j3.ui.kit.KitSpace.dp as S
+import j3.ui.kit.LocalKit
+import j3.ui.kit.awaitSwingTimers
+import j3.ui.kit.capturePanel
+import j3.ui.kit.kitValues
+import j3.ui.kit.testTheme
+import org.jetbrains.jewel.foundation.theme.JewelTheme
+import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.BeforeAll
+import org.junit.jupiter.api.Test
+
+@OptIn(ExperimentalTestApi::class)
+class ComposerKitUiTest {
+  companion object {
+    @JvmStatic
+    @BeforeAll
+    fun startSkia() {
+      ImageBitmap(1, 1)
+    }
+  }
+
+  @AfterEach
+  fun settle() {
+    awaitSwingTimers()
+  }
+
+  private val state = ChatState(
+    title = "Keyboard shortcuts", items = emptyList(), blocks = emptyList(), running = false, canSend = true,
+    models = listOf(ModelChoice("opus", "Opus 5.5"), ModelChoice("sonnet", "Sonnet 4.6"), ModelChoice("haiku", "Haiku 4.5")) +
+      (1..6).map { ModelChoice("other-$it", "Other $it") },
+    modelId = "opus", agentName = "Claude Code", agentNames = listOf("Claude Code"),
+    permissionMode = PermissionMode.AUTO, permissionModes = listOf(PermissionMode.AUTO),
+    efforts = listOf(ModelChoice("low", "Low"), ModelChoice("medium", "Medium"), ModelChoice("high", "High")), effortId = "medium",
+  )
+
+  @Composable
+  private fun Panel(mode: KitMode, base: Int, width: Int, height: Int, content: @Composable () -> Unit) {
+    val kit = kitValues(mode, base)
+    JewelTheme(testTheme(kit), swingCompatMode = false) {
+      CompositionLocalProvider(LocalKit provides kit, LocalDensity provides Density(1f)) {
+        Column(
+          Modifier.size(width.dp, height.dp).background(Kit.colors.surfaceIsland).testTag("sample").padding(S.s3),
+          verticalArrangement = Arrangement.spacedBy(S.s3),
+        ) { content() }
+      }
+    }
+  }
+
+  @Test
+  fun lightComposer() = composer(KitMode.Light)
+
+  @Test
+  fun darkComposer() = composer(KitMode.Dark)
+
+  private fun composer(mode: KitMode) = runComposeUiTest {
+    var narrow by mutableStateOf(false)
+    var running by mutableStateOf(false)
+    val events = mutableListOf<String>()
+    val prefix = mode.name.lowercase()
+    val card = StartCard("Continue “working to 0.2.0”", "Continue with recent messages and a copy of the active notes", true)
+    setContent {
+      Panel(mode, if (narrow) 18 else 13, if (narrow) 240 else 660, if (narrow) 540 else 300) {
+        if (!running) FormHead("What should the agent do in j3?", null)
+        ComposerWell(
+          field = {
+            BasicText(
+              if (running) "Queue a message. ⌘↵ steers now" else "Check the keyboard shortcuts in the new composer.",
+              Modifier.testTag("field"), style = Kit.type.chat.copy(color = if (running) Kit.colors.inkMuted else Kit.colors.ink),
+            )
+          },
+          bar = {
+            ComposerToolbar(
+              attach = { IconBox("Attach", { events += "attach" }) { plusGlyph(it) } },
+              mode = {
+                QuietButton("Mode", { events += "mode" }) {
+                  BasicText("Auto", style = Kit.type.body.copy(color = Kit.colors.ink))
+                  j3.ui.Chevron(Kit.colors.inkMuted)
+                }
+              },
+              model = {
+                ComposerModelButton(state, "Model") { events += "model" }
+              },
+              actions = {
+                if (running) {
+                  QuietButton("Send now", { events += "steer" }) { BasicText("Steer", style = Kit.type.body.copy(color = Kit.colors.ink)) }
+                  ComposerAction(j3.ui.kit.RoundKind.Stop, "Stop", true) { events += "stop" }
+                }
+                else StartButton(true) { events += "start" }
+              },
+            )
+          },
+          modifier = Modifier.testTag("well"),
+        )
+        if (!running) StartFromCards(listOf(card to { events += "continue" }))
+      }
+    }
+    capturePanel("sample", "$prefix-composer", 660, 300)
+    val well = onNodeWithTag("well").getBoundsInRoot()
+    val field = onNodeWithTag("field").getBoundsInRoot()
+    val attach = onNodeWithContentDescription("Attach")
+    val start = onNodeWithContentDescription("Start")
+    assertEquals(S.s4, field.left - well.left)
+    assertEquals(S.s3, field.top - well.top)
+    assertEquals(S.s6, start.getBoundsInRoot().top - field.bottom)
+    assertEquals(S.s4, well.right - start.getBoundsInRoot().right)
+    attach.performClick()
+    runOnIdle { narrow = true }
+    capturePanel("sample", "$prefix-composer-narrow", 240, 540)
+    val box = onNodeWithTag("well").getBoundsInRoot()
+    val controls = listOf(attach, onNodeWithText("Auto"), onNodeWithText("Opus 5.5 · Medium"), start)
+    val bounds = controls.map { it.getBoundsInRoot() }
+    for ((i, rect) in bounds.withIndex()) {
+      assertTrue(rect.right > rect.left && rect.bottom > rect.top && rect.left >= box.left && rect.right <= box.right, "$rect in $box")
+      for (prior in bounds.take(i)) assertTrue(rect.top >= prior.bottom || rect.left >= prior.right, "$prior before $rect")
+    }
+    assertTrue(bounds.last().top >= bounds.first().bottom)
+    controls[1].performClick()
+    controls[2].performClick()
+    start.requestFocus()
+    start.performKeyInput { pressKey(Key.Enter) }
+    onNodeWithText(card.title).performClick()
+    runOnIdle {
+      assertEquals(listOf("attach", "mode", "model", "start", "continue"), events)
+      running = true
+    }
+    capturePanel("sample", "$prefix-composer-running", 240, 540)
+    val stop = onNodeWithContentDescription("Stop")
+    val steer = onNodeWithText("Steer")
+    val stopRect = stop.getBoundsInRoot()
+    assertEquals(kitValues(mode, 18).size.controlH.dp, stopRect.right - stopRect.left)
+    assertTrue(stopRect.left >= steer.getBoundsInRoot().right)
+    steer.performClick()
+    stop.performClick()
+    runOnIdle { assertEquals(listOf("steer", "stop"), events.takeLast(2)) }
+  }
+
+  @Test
+  fun lightPicker() = picker(KitMode.Light)
+
+  @Test
+  fun darkPicker() = picker(KitMode.Dark)
+
+  private fun picker(mode: KitMode) = runComposeUiTest {
+    val picked = mutableListOf<String>()
+    setContent {
+      Panel(mode, 13, 324, 590) {
+        PickerSections(state, emptyMap(), {}, { picked += it }, { picked += it }, {})
+      }
+    }
+    capturePanel("sample", mode.name.lowercase() + "-composer-picker", 324, 590)
+    onNodeWithText("Opus 5.5").assertIsSelected()
+    onNodeWithText("Medium").assertIsSelected()
+    onNode(hasSetTextAction()).performTextInput("sonn")
+    onNodeWithText("Opus 5.5").assertDoesNotExist()
+    onNodeWithText("Sonnet 4.6").performScrollTo().performClick()
+    onNodeWithText("High").performScrollTo().performClick()
+    runOnIdle { assertEquals(listOf("sonnet", "high"), picked) }
+  }
+}

@@ -1,107 +1,111 @@
 package j3.ui.chat
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import org.jetbrains.jewel.ui.component.Tooltip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.draganddrop.dragAndDropTarget
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.draganddrop.dragAndDropTarget
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.draganddrop.DragAndDropEvent
 import androidx.compose.ui.draganddrop.DragAndDropTarget
 import androidx.compose.ui.draganddrop.awtTransferable
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import com.intellij.ide.PasteProvider
 import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.DataContext
 import com.intellij.openapi.actionSystem.PlatformDataKeys
 import com.intellij.openapi.ide.CopyPasteManager
-import org.jetbrains.jewel.bridge.actionSystem.ComposePasteProvider
-import org.jetbrains.jewel.foundation.InternalJewelApi
-import org.jetbrains.jewel.foundation.actionSystem.provideData
 import j3.agents.Attachment
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.launch
+import j3.permissions.description
+import j3.permissions.label
+import j3.permissions.warning
+import j3.review.ReviewComment
+import j3.sessions.QueuedMessage
+import j3.ui.kit.ComposerLimits
+import j3.ui.kit.Kit
+import j3.ui.kit.KitRadius
+import j3.ui.kit.KitSpace
+import j3.ui.kit.KitSpace.dp as S
+import j3.ui.kit.KitTooltip
+import j3.ui.kit.RoundKind
 import java.awt.Image
 import java.awt.datatransfer.DataFlavor
 import java.awt.datatransfer.Transferable
 import java.awt.image.BufferedImage
 import java.io.File
 import java.nio.file.Path
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
-import androidx.compose.ui.input.key.isAltPressed
-import androidx.compose.ui.input.key.isCtrlPressed
-import androidx.compose.ui.input.key.isMetaPressed
-import androidx.compose.ui.text.TextRange
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
-import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onSubscription
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEvent
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.isShiftPressed
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.type
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.draw.shadow
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.ui.draw.clip
-import androidx.compose.foundation.layout.size
-import androidx.compose.ui.graphics.toComposeImageBitmap
-import androidx.compose.ui.unit.sp
-import androidx.compose.ui.draw.drawBehind
-import j3.permissions.description
-import j3.permissions.label
-import j3.review.ReviewComment
-import j3.sessions.QueuedMessage
-import j3.permissions.warning
-import org.jetbrains.jewel.foundation.theme.JewelTheme
+import org.jetbrains.jewel.bridge.actionSystem.ComposePasteProvider
+import org.jetbrains.jewel.ui.util.addUndoRedoSemantics
+import org.jetbrains.jewel.foundation.InternalJewelApi
+import org.jetbrains.jewel.foundation.actionSystem.provideData
 import org.jetbrains.jewel.ui.component.Text
-import org.jetbrains.jewel.ui.component.TextArea
 
 /** A review comment as a chip: `ShareLink.kt:41–44 · “use Instant, not Date”`. */
 fun commentChip(comment: ReviewComment): String {
@@ -236,7 +240,7 @@ internal fun TextFieldState.suggestionKey(key: Key, current: Suggesting, press: 
  * under it who answers and how much they may do. Enter sends, Shift+Enter starts a new line. While a turn runs the
  * same action queues the message, and Stop sits beside it.
  */
-@OptIn(ExperimentalLayoutApi::class, ExperimentalComposeUiApi::class, ExperimentalFoundationApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalComposeUiApi::class, ExperimentalFoundationApi::class, org.jetbrains.jewel.foundation.InternalJewelApi::class)
 @Composable
 fun Composer(
   state: ChatState, model: ChatViewModel, chooseFiles: (() -> List<Path>)? = null,
@@ -253,7 +257,6 @@ fun Composer(
   /** A click of the chip of the selection: its tab comes forward at the lines. */
   showSelection: () -> Unit = {},
 ) {
-  val colors = JewelTheme.globalColors
   val input = rememberTextFieldState()
   // The suggested next message of the turn that ended: view state, and gone with the next turn. Nothing of it is stored.
   var suggesting by remember { mutableStateOf(Suggesting(emptyList(), over = true)) }
@@ -658,269 +661,329 @@ fun Composer(
     show(text)
     return true
   }
-  Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-  // A command of this thread that waits for something another thread holds, and what this thread was asked to release.
-  ResourceLines(model.threadId) { id -> model.titleOf(id) }
-  // What waits behind the running turn, over the box and not in it.
-  for (message in state.queued) QueuedRow(message, state.takesAnswers, { model.sendNow(message.id) }, { editQueued(message.id) }, { model.removeQueued(message.id) })
-  val planAvailable = planAvailable(state.shownModes, state.permissionMode)
-  // A thread that has not started has the box of the new-thread boards; a conversation keeps its own.
-  val boxLook = composerBox(newThread = form)
-  val boxShape = RoundedCornerShape(boxLook.radius.dp)
-  // The outline is the accent while the caret is in the prompt, as the boards draw the box.
-  var boxFocused by remember { mutableStateOf(false) }
-  // A pick that the newest list lacks, said before anything is sent (part 46).
-  state.gonePick?.let { GoneLine(goneLine(it, state.agentName)) }
-  // The skills `$` offers, over the box as their board draws them.
-  if (skillMenu) SkillsMenu(skills.map { skillRow(it, state.usedSkills) }, selected, trigger?.query.orEmpty()) { pick(it) }
-  // One quiet box: the chips, the text with no outline of its own, and one row of controls with no outlines.
-  Column(
-    Modifier.fillMaxWidth()
-      // A soft shadow of 1 dp, in the light theme only.
-      .then(if (JewelTheme.isDark) Modifier else Modifier.shadow(1.dp, boxShape, clip = false, ambientColor = j3.ui.shadeColor(j3.ui.J3Palette.boxShadow).copy(alpha = 0.12f), spotColor = j3.ui.shadeColor(j3.ui.J3Palette.boxShadow).copy(alpha = 0.12f)))
-      .background(j3.ui.themeColor(j3.ui.ThemeKeys.WINDOW, j3.ui.J3Palette.window), boxShape).border(1.dp, j3.ui.shadeColor(boxOutline(boxFocused)), boxShape)
-      .dragAndDropTarget(shouldStartDragAndDrop = { event -> hasFiles(event) }, target = dropTarget)
-      .padding(start = boxLook.start.dp, top = boxLook.top.dp, end = boxLook.end.dp, bottom = boxLook.bottom.dp),
-    verticalArrangement = Arrangement.spacedBy(boxLook.gap.dp),
-  ) {
-    // Where the thread works can be chosen until its first message. After that the tab's info line says it.
-    if (form) state.newThread?.takeIf { !it.locked }?.let { row ->
-      WhereLine(
-        row, cloning = clone != null, prompt = namedFrom(text, state.comments), onRetry = { model.readRowAgain() },
-        onProject = { pick ->
-          when (pick) {
-            is ProjectPick.Project -> model.setProject(pick.path)
-            is ProjectPick.Add -> addProject(pick.way)
+  Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(S.s2)) {
+    // A command of this thread that waits for something another thread holds, and what this thread was asked to release.
+    ResourceLines(model.threadId) { id -> model.titleOf(id) }
+    // What waits behind the running turn, over the box and not in it.
+    for (message in state.queued) QueuedRow(message, state.takesAnswers, { model.sendNow(message.id) }, { editQueued(message.id) }, { model.removeQueued(message.id) })
+    val planAvailable = planAvailable(state.shownModes, state.permissionMode)
+    var boxFocused by remember { mutableStateOf(false) }
+    // A pick that the newest list lacks, said before anything is sent (part 46).
+    state.gonePick?.let { GoneLine(goneLine(it, state.agentName)) }
+    // The skills `$` offers, over the box as their board draws them.
+    if (skillMenu) SkillsMenu(skills.map { skillRow(it, state.usedSkills) }, selected, trigger?.query.orEmpty()) { pick(it) }
+    j3.ui.kit.ComposerWell(
+      modifier = Modifier.fillMaxWidth()
+        .dragAndDropTarget(shouldStartDragAndDrop = { event -> hasFiles(event) }, target = dropTarget)
+        .then(if (boxFocused) Modifier.border(KitSpace.stroke, boxOutline(boxFocused, Kit.colors), RoundedCornerShape(KitRadius.dp.card)) else Modifier),
+      field = {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(S.s2)) {
+          // Where the thread works can be chosen until its first message. After that the tab's info line says it.
+          if (form) state.newThread?.takeIf { !it.locked }?.let { row ->
+            WhereLine(
+              row, cloning = clone != null, prompt = namedFrom(text, state.comments), onRetry = { model.readRowAgain() },
+              onProject = { pick ->
+                when (pick) {
+                  is ProjectPick.Project -> model.setProject(pick.path)
+                  is ProjectPick.Add -> addProject(pick.way)
+                }
+              },
+              onWorktree = { model.setWorktree(it) }, onBase = { model.setBaseBranch(it) },
+            )
           }
-        },
-        onWorktree = { model.setWorktree(it) }, onBase = { model.setBaseBranch(it) },
-      )
-    }
-    if (state.comments.isNotEmpty()) {
-      // Review comments made in diffs and editors; they go out with the next message.
-      FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        for (comment in state.comments) {
-          Row(
-            Modifier.background(colors.borders.normal.copy(alpha = 0.35f), RoundedCornerShape(10.dp)).padding(horizontal = 8.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            Text(commentChip(comment))
-            Text("  ✕", color = colors.text.info, modifier = Modifier.clickable { model.removeComment(comment.id) })
-          }
-        }
-      }
-      val count = state.comments.size
-      Text("$count ${if (count == 1) "comment goes" else "comments go"} with your next message", color = colors.text.info)
-    }
-    // The pieces of other threads that wait here, as the board draws them: each a quoted block with its head and `×`.
-    // They go with the next message, on the user's own send, and with no other.
-    if (state.quotes.isNotEmpty()) {
-      for (quote in state.quotes) QuotedBlock(quote) { model.removeQuote(quote.id) }
-      Text(QUOTE_NOTE, color = colors.text.info, fontSize = 12.sp, modifier = Modifier.align(Alignment.End))
-    }
-    // A block that was taken out at the send: said here, where it stood, until the box is used again.
-    state.quotesNote?.let { Text(it, color = colors.text.info, fontSize = 12.sp) }
-    if (attachments.isNotEmpty() || state.selection != null || state.pinned.isNotEmpty()) {
-      FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        // What is selected in a file, left of what is attached: those that were pinned, then the live one, as they go.
-        for (pinned in state.pinned) {
-          SelectionChip(j3.ui.files.chipParts(pinned.path, pinned.startLine, pinned.endLine, pinned.textLines), j3.ui.files.PINNED_TIP, "Remove selection", pinned = true, onClick = null,
-                        // The lines that are pinned, as they would go with a message: to another thread's box, through the list.
-                        sendText = (j3.sessions.withSelections(listOf(pinned), "").takeIf { pinned.text != null })?.let { text -> { text } }) { model.unpinSelection(pinned.key) }
-        }
-        state.selection?.let { live ->
-          SelectionChip(j3.ui.files.chipParts(live.path, live.startLine, live.endLine, live.sentLines), j3.ui.files.selectionTip(live.path, live.startLine, live.endLine, live.sentLines),
-                        "Do not send this selection", pinned = false, onClick = showSelection,
-                        // The lines as they are selected at the press, read off the UI thread: nothing is taken, and the selection stays live.
-                        sendText = live.key.let { pressed -> { model.liveSelectionText(pressed) } }) { model.dismissSelection() }
-        }
-        // Each chip keeps its own state when one before it is taken out.
-        for (attachment in attachments) androidx.compose.runtime.key(attachment.path) {
-          AttachmentChip(attachment, facts[attachment.path], model) { attachments = attachments - attachment }
-        }
-      }
-    }
-    (refusal ?: state.notStarted)?.let { Text(it, color = colors.text.warning) }
-    state.missingAgent?.let { missing ->
-      Text("$missing. Add it again in Settings, or go on in a new thread.", color = j3.ui.statusColor(j3.ui.ThreadStatus.FAILED), maxLines = 2)
-    }
-    state.limit?.let { limit ->
-      // Sending is not blocked: a message goes out, or queues, as usual.
-      Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(limit.text, color = j3.ui.statusColor(j3.ui.ThreadStatus.LIMITED), maxLines = 1, modifier = Modifier.weight(1f, fill = false))
-        if (limit.scheduled) {
-          Text(state.continueLabel ?: "Will continue at reset", color = colors.text.info, maxLines = 1)
-          Text("Cancel", color = colors.outlines.focused, modifier = Modifier.clickable { model.cancelContinue() })
-        }
-        else if (limit.canContinueAtReset && state.takesAnswers) Text("Continue at reset", color = colors.outlines.focused, modifier = Modifier.clickable { model.continueAtReset() })
-        Text("Dismiss", color = colors.text.info, modifier = Modifier.clickable { model.dismissLimit() })
-      }
-    }
-    if (menu && !skillTrigger) ComposerMenu(rows, selected, { pick(it) }, noteAtEnd = !fileTrigger, status = status)
-    val withSelection = state.selection != null || state.pinned.isNotEmpty()
-    // The suggested message stands in the place of the placeholder, in its ink, with the mark of its key at the right.
-    val offered = suggesting.offered(text)
-    val mark = suggesting.mark(text)
-    Box {
-    TextArea(
-      state = input,
-      // A thread whose agent is gone takes nothing: not a message, and not a draft.
-      enabled = state.missingAgent == null,
-      // With a question open, what is typed here is a message of its own: it waits behind the turn.
-      placeholder = {
-        if (offered != null) SuggestedMessage(offered, colors.text.info)
-        else Text(if (state.quotes.isNotEmpty()) QUOTE_PLACEHOLDER else if (form) formPlaceholder(state.commands.isNotEmpty(), withSelection, state.skillsReader) else boxPlaceholder(state, withSelection), color = colors.text.info, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-      },
-      undecorated = true,
-      // Before everything that takes the focus, so that it is asked while the caret is in the box.
-      modifier = Modifier.provideData { set(PlatformDataKeys.PASTE_PROVIDER.name, pasteProvider) }
-        .fillMaxWidth().heightIn(min = if (form) FORM_PROMPT_MIN.dp else 56.dp, max = 220.dp).focusRequester(boxFocus)
-        // The focus coming to the box is a touch of it: a key held down elsewhere is not a press for a request here.
-        .onFocusChanged {
-          boxFocused = it.isFocused
-          if (it.isFocused) quietSince = monotonicMs() else heldKey.letGo()
-        }.onPreviewKeyEvent { event ->
-        // A key held down after it picked from a menu repeats; the repeats are not for the box.
-        if (heldKey.swallows(event.key, released = event.type == KeyEventType.KeyUp)) return@onPreviewKeyEvent true
-        // Any other key is a touch of the box, at once: Enter just after it was not meant for a request.
-        if (event.key != Key.Enter) quietSince = monotonicMs()
-        if (menuKey(event)) return@onPreviewKeyEvent true
-        // A suggested message: Tab takes it, and swaps it while it stands untouched; the right arrow takes it at an
-        // empty prompt; Esc removes it. Each only where a suggestion shows: everywhere else the key is what it always is.
-        if (!event.isShiftPressed && !event.isAltPressed && !event.isCtrlPressed && !event.isMetaPressed) {
-          if (suggestionKey(event.key, press = event.type == KeyEventType.KeyDown)) {
-            // Once for a press: a key that is held down does not go round the suggestions.
-            if (event.type == KeyEventType.KeyDown) heldKey.take(event.key)
-            return@onPreviewKeyEvent true
-          }
-        }
-        // ⇧Tab turns Plan on and off. With a menu open Tab picks, which was taken above.
-        if (event.key == Key.Tab && event.isShiftPressed && shiftTabToggles(menu, planAvailable)) {
-          // Once for a press: a key that is held down must not go in and out of plan mode.
-          if (event.type == KeyEventType.KeyDown) {
-            heldKey.take(event.key)
-            model.togglePlan()
-          }
-          return@onPreviewKeyEvent true
-        }
-        // What Enter is for here: in the form a new line, and ⌘⏎ starts; in a started thread it sends ([enterDoes]).
-        val enter = if (event.key == Key.Enter) enterDoes(form, command = (event.isMetaPressed || event.isCtrlPressed) && !event.isAltPressed, shift = event.isShiftPressed, running = state.running, canSteer = state.canSteer) else null
-        // ⌘⏎ hands the message to the agent in the turn it is in, where the agent takes that.
-        if (enter == EnterDoes.STEER) {
-          if (event.type == KeyEventType.KeyDown) {
-            quietSince = monotonicMs()
-            send(steer = true)
-          }
-          return@onPreviewKeyEvent true
-        }
-        if (event.type == KeyEventType.KeyDown && event.key == Key.V && (event.isMetaPressed || event.isCtrlPressed) && !event.isAltPressed) {
-          // Only where the platform's Paste action did not take the key first (see BoxPasteProvider). Files and
-          // pictures become attachments; text goes into the box as usual, a long one with an offer under it.
-          if (takePaste()) return@onPreviewKeyEvent true
-        }
-        val plain = !event.isShiftPressed && !event.isAltPressed && !event.isCtrlPressed && !event.isMetaPressed
-        when {
-          enter == EnterDoes.SEND -> {
-            if (event.type == KeyEventType.KeyUp) enterHeld = false
-            if (event.type == KeyEventType.KeyDown) {
-              val repeat = enterHeld
-              enterHeld = true
-              val approve = state.enter?.takeIf {
-                plain && enterApproves(input.text.isEmpty(), attachments.size + state.comments.size, menu, state.openRequests,
-                                       enterQuietMs(monotonicMs(), approvalSeenSince(), quietSince), repeat)
+          if (state.comments.isNotEmpty()) {
+            // Review comments made in diffs and editors; they go out with the next message.
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(S.s1_5), verticalArrangement = Arrangement.spacedBy(S.s1)) {
+              for (comment in state.comments) {
+                Row(
+                  Modifier.background(Kit.colors.border.copy(alpha = 0.35f), RoundedCornerShape(KitRadius.dp.panel)).padding(horizontal = S.s2, vertical = S.s0_5),
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Text(commentChip(comment))
+                  Text("  ✕", color = Kit.colors.inkMuted, modifier = Modifier.clickable { model.removeComment(comment.id) })
+                }
               }
-              // Every press counts as a touch of the box: a key that is held down, here or before the focus came, never gets through.
-              quietSince = monotonicMs()
-              // The view may be a moment behind the thread: the model looks again before it answers.
-              if (approve == null || !model.approveByEnter(approve)) send()
             }
-            true
+            val count = state.comments.size
+            Text("$count ${if (count == 1) "comment goes" else "comments go"} with your next message", color = Kit.colors.inkMuted)
           }
-          // ⌥↑ takes the message that was queued last back into the box.
-          event.type == KeyEventType.KeyDown && event.key == Key.DirectionUp && event.isAltPressed && !event.isShiftPressed && !event.isCtrlPressed && !event.isMetaPressed ->
-            newestQueued(state.queued)?.let { editQueued(it.id); true } ?: false
-          plain && event.type == KeyEventType.KeyDown && event.key == Key.DirectionUp -> recallKey(up = true)
-          plain && event.type == KeyEventType.KeyDown && event.key == Key.DirectionDown -> recallKey(up = false)
-          else -> false
+          // The pieces of other threads that wait here, as the board draws them: each a quoted block with its head and `×`.
+          // They go with the next message, on the user's own send, and with no other.
+          if (state.quotes.isNotEmpty()) {
+            for (quote in state.quotes) QuotedBlock(quote) { model.removeQuote(quote.id) }
+            Text(QUOTE_NOTE, color = Kit.colors.inkMuted, style = Kit.type.secondary, modifier = Modifier.align(Alignment.End))
+          }
+          // A block that was taken out at the send: said here, where it stood, until the box is used again.
+          state.quotesNote?.let { Text(it, color = Kit.colors.inkMuted, style = Kit.type.secondary) }
+          if (attachments.isNotEmpty() || state.selection != null || state.pinned.isNotEmpty()) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(S.s2), verticalArrangement = Arrangement.spacedBy(S.s1_5)) {
+              // What is selected in a file, left of what is attached: those that were pinned, then the live one, as they go.
+              for (pinned in state.pinned) {
+                SelectionChip(j3.ui.files.chipParts(pinned.path, pinned.startLine, pinned.endLine, pinned.textLines), j3.ui.files.PINNED_TIP, "Remove selection", pinned = true, onClick = null,
+                              // The lines that are pinned, as they would go with a message: to another thread's box, through the list.
+                              sendText = (j3.sessions.withSelections(listOf(pinned), "").takeIf { pinned.text != null })?.let { text -> { text } }) { model.unpinSelection(pinned.key) }
+              }
+              state.selection?.let { live ->
+                SelectionChip(j3.ui.files.chipParts(live.path, live.startLine, live.endLine, live.sentLines), j3.ui.files.selectionTip(live.path, live.startLine, live.endLine, live.sentLines),
+                              "Do not send this selection", pinned = false, onClick = showSelection,
+                              // The lines as they are selected at the press, read off the UI thread: nothing is taken, and the selection stays live.
+                              sendText = live.key.let { pressed -> { model.liveSelectionText(pressed) } }) { model.dismissSelection() }
+              }
+              // Each chip keeps its own state when one before it is taken out.
+              for (attachment in attachments) androidx.compose.runtime.key(attachment.path) {
+                AttachmentChip(attachment, facts[attachment.path], model) { attachments = attachments - attachment }
+              }
+            }
+          }
+          (refusal ?: state.notStarted)?.let { Text(it, color = Kit.colors.warning) }
+          state.missingAgent?.let { missing ->
+            Text("$missing. Add it again in Settings, or go on in a new thread.", color = Kit.colors.danger, maxLines = 2)
+          }
+          state.limit?.let { limit ->
+            // Sending is not blocked: a message goes out, or queues, as usual.
+            Row(horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically) {
+              Text(limit.text, color = Kit.colors.warning, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
+              if (limit.scheduled) {
+                Text(state.continueLabel ?: "Will continue at reset", color = Kit.colors.inkMuted, maxLines = 1)
+                Text("Cancel", color = Kit.colors.link, modifier = Modifier.clickable { model.cancelContinue() })
+              }
+              else if (limit.canContinueAtReset && state.takesAnswers) Text("Continue at reset", color = Kit.colors.link, modifier = Modifier.clickable { model.continueAtReset() })
+              Text("Dismiss", color = Kit.colors.inkMuted, modifier = Modifier.clickable { model.dismissLimit() })
+            }
+          }
+          if (menu && !skillTrigger) ComposerMenu(rows, selected, { pick(it) }, noteAtEnd = !fileTrigger, status = status)
+          val withSelection = state.selection != null || state.pinned.isNotEmpty()
+          // The suggested message stands in the place of the placeholder, in its ink, with the mark of its key at the right.
+          val offered = suggesting.offered(text)
+          val mark = suggesting.mark(text)
+          androidx.compose.foundation.text.BasicTextField(
+            state = input,
+            enabled = state.missingAgent == null,
+            textStyle = Kit.type.chat.copy(color = Kit.colors.ink),
+            cursorBrush = androidx.compose.ui.graphics.SolidColor(Kit.colors.ink),
+            decorator = { inner ->
+              FlowRow(
+                Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(S.s2, Alignment.End),
+                verticalArrangement = Arrangement.spacedBy(S.s1),
+              ) {
+                Box(Modifier.weight(1f).widthIn(min = S.s8 * 4)) {
+                  if (input.text.isEmpty()) {
+                    if (offered != null) SuggestedMessage(offered, Kit.colors.inkMuted)
+                    else {
+                      val hint = when {
+                        state.quotes.isNotEmpty() -> QUOTE_PLACEHOLDER
+                        form -> formPlaceholder(state.commands.isNotEmpty(), withSelection, state.skillsReader)
+                        else -> boxPlaceholder(state, withSelection)
+                      }
+                      Text(hint, style = Kit.type.chat, color = Kit.colors.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                  }
+                  inner()
+                }
+                if (mark != null) SuggestionMark(mark, taken = offered == null)
+              }
+            },
+            // Before everything that takes the focus, so that it is asked while the caret is in the box.
+            modifier = Modifier.addUndoRedoSemantics(input.undoState).provideData { set(PlatformDataKeys.PASTE_PROVIDER.name, pasteProvider) }
+              .fillMaxWidth().heightIn(min = if (form) FORM_PROMPT_MIN.dp else Kit.px.chat.line.dp, max = (Kit.px.chat.line * 10).dp).focusRequester(boxFocus)
+              // The focus coming to the box is a touch of it: a key held down elsewhere is not a press for a request here.
+              .onFocusChanged {
+                boxFocused = it.isFocused
+                if (it.isFocused) quietSince = monotonicMs() else heldKey.letGo()
+              }.onPreviewKeyEvent { event ->
+              // A key held down after it picked from a menu repeats; the repeats are not for the box.
+              if (heldKey.swallows(event.key, released = event.type == KeyEventType.KeyUp)) return@onPreviewKeyEvent true
+              // Any other key is a touch of the box, at once: Enter just after it was not meant for a request.
+              if (event.key != Key.Enter) quietSince = monotonicMs()
+              if (menuKey(event)) return@onPreviewKeyEvent true
+              // A suggested message: Tab takes it, and swaps it while it stands untouched; the right arrow takes it at an
+              // empty prompt; Esc removes it. Each only where a suggestion shows: everywhere else the key is what it always is.
+              if (!event.isShiftPressed && !event.isAltPressed && !event.isCtrlPressed && !event.isMetaPressed) {
+                if (suggestionKey(event.key, press = event.type == KeyEventType.KeyDown)) {
+                  // Once for a press: a key that is held down does not go round the suggestions.
+                  if (event.type == KeyEventType.KeyDown) heldKey.take(event.key)
+                  return@onPreviewKeyEvent true
+                }
+              }
+              // ⇧Tab turns Plan on and off. With a menu open Tab picks, which was taken above.
+              if (event.key == Key.Tab && event.isShiftPressed && shiftTabToggles(menu, planAvailable)) {
+                // Once for a press: a key that is held down must not go in and out of plan mode.
+                if (event.type == KeyEventType.KeyDown) {
+                  heldKey.take(event.key)
+                  model.togglePlan()
+                }
+                return@onPreviewKeyEvent true
+              }
+              // What Enter is for here: in the form a new line, and ⌘⏎ starts; in a started thread it sends ([enterDoes]).
+              val enter = if (event.key == Key.Enter) enterDoes(form, command = (event.isMetaPressed || event.isCtrlPressed) && !event.isAltPressed, shift = event.isShiftPressed, running = state.running, canSteer = state.canSteer) else null
+              // ⌘⏎ hands the message to the agent in the turn it is in, where the agent takes that.
+              if (enter == EnterDoes.STEER) {
+                if (event.type == KeyEventType.KeyDown) {
+                  quietSince = monotonicMs()
+                  send(steer = true)
+                }
+                return@onPreviewKeyEvent true
+              }
+              if (event.type == KeyEventType.KeyDown && event.key == Key.V && (event.isMetaPressed || event.isCtrlPressed) && !event.isAltPressed) {
+                // Only where the platform's Paste action did not take the key first (see BoxPasteProvider). Files and
+                // pictures become attachments; text goes into the box as usual, a long one with an offer under it.
+                if (takePaste()) return@onPreviewKeyEvent true
+              }
+              val plain = !event.isShiftPressed && !event.isAltPressed && !event.isCtrlPressed && !event.isMetaPressed
+              when {
+                enter == EnterDoes.SEND -> {
+                  if (event.type == KeyEventType.KeyUp) enterHeld = false
+                  if (event.type == KeyEventType.KeyDown) {
+                    val repeat = enterHeld
+                    enterHeld = true
+                    val approve = state.enter?.takeIf {
+                      plain && enterApproves(input.text.isEmpty(), attachments.size + state.comments.size + state.quotes.size, menu, state.openRequests,
+                                             enterQuietMs(monotonicMs(), approvalSeenSince(), quietSince), repeat)
+                    }
+                    // Every press counts as a touch of the box: a key that is held down, here or before the focus came, never gets through.
+                    quietSince = monotonicMs()
+                    // The view may be a moment behind the thread: the model looks again before it answers.
+                    if (approve == null || !model.approveByEnter(approve)) send()
+                  }
+                  true
+                }
+                // ⌥↑ takes the message that was queued last back into the box.
+                event.type == KeyEventType.KeyDown && event.key == Key.DirectionUp && event.isAltPressed && !event.isShiftPressed && !event.isCtrlPressed && !event.isMetaPressed ->
+                  newestQueued(state.queued)?.let { editQueued(it.id); true } ?: false
+                plain && event.type == KeyEventType.KeyDown && event.key == Key.DirectionUp -> recallKey(up = true)
+                plain && event.type == KeyEventType.KeyDown && event.key == Key.DirectionDown -> recallKey(up = false)
+                else -> false
+              }
+            },
+          )
         }
+      },
+      bar = {
+        val controls = composerControls(state.running, text.isNotBlank() || attachments.isNotEmpty() || state.comments.isNotEmpty() || state.quotes.isNotEmpty(), state.canSend, state.canSteer, state.missingAgent != null)
+        // One row of four things: Attach, space, the mode menu, the model picker, the round button. The row wraps in a narrow box,
+        // and the round button stays in it. Stop and Steer come before the round button while a turn runs.
+        // A review comment that waits is something to send, as a chip is.
+        val startable = canStart(text, attachments.size + state.comments.size + state.quotes.size, state.canSend) && state.missingAgent == null
+        if (form) {
+          // For a dev run: what the form draws now.
+          val heading = formHeading(state.firstSteps?.name ?: projectNameOf(state.newThread))
+          val where = state.newThread?.let { whereRow(it, it.checkoutBranch, namedFrom(text, state.comments)) }
+          val says = formPlaceholder(state.commands.isNotEmpty(), state.selection != null || state.pinned.isNotEmpty(), state.skillsReader)
+          androidx.compose.runtime.SideEffect { FormSeen.at[model.threadId] = FormSeen.Said(heading, where, startable, text, boxFocused, says) }
+        }
+        val trailing: @Composable () -> Unit = {
+          if (controls.stop) IconBox("Stop the turn (⌘.)", onClick = { model.stop() }, ink = Kit.colors.danger) { ink -> stopGlyph(ink) }
+          controls.steer?.let { enabled ->
+            QuietButton("Send now and redirect the running turn (⌘⏎)", onClick = { send(steer = true) }, enabled = enabled) {
+              Text("Steer", maxLines = 1, softWrap = false, color = if (enabled) Kit.colors.ink else Kit.colors.inkSubtle)
+            }
+          }
+          if (clone != null) {
+            // The thread can start only when the folder is there: by itself then, when that was asked.
+            if (clone.problem == null) {
+              // Pressed only in the tab that owns the press: a press here, while another tab owns it, moves it here.
+              val pressedHere = j3.projects.startPressedIn(clone, model.threadId)
+              if (pressedHere) Text("Starts when the clone is done", color = Kit.colors.inkMuted, style = Kit.type.secondary, maxLines = 1, softWrap = false)
+              SmallButton("Start after clone", "Start this thread by itself when the clone is done", pressed = pressedHere) {
+                // What is in the box is what starts: it is written now, not half a second later.
+                model.flushDraft(input.text.toString(), attachments)
+                startAfterClone(!pressedHere)
+              }
+            }
+          }
+          else if (form) {
+            StartButton(startable) { send() }
+          }
+          else when (controls.round) {
+            RoundAction.SEND -> ComposerAction(RoundKind.Send, "Send (⏎)", controls.roundEnabled, onClick = { send() })
+            RoundAction.QUEUE -> ComposerAction(RoundKind.Queue, "Queue: send when the turn ends (⏎)", controls.roundEnabled, onClick = { send() })
+            RoundAction.STOP -> ComposerAction(RoundKind.Stop, "Stop the turn (⌘.)", controls.roundEnabled, onClick = { model.stop() })
+          }
+        }
+        ComposerToolbar(
+          attach = {
+            if (chooseFiles != null) IconBox("Attach a file or picture", onClick = { attach(chooseFiles()) },
+                                            enabled = state.missingAgent == null && clone == null) { plusGlyph(it) }
+          },
+          mode = { PermissionsButton(state, model) },
+          model = {
+            if (clone == null || clone.problem != null) {
+              ModelPicker(state, model, pickerOpen, form = form, actions = agents) { pickerOpen = it }
+            }
+          },
+          actions = trailing,
+        )
       },
     )
-    if (mark != null) Box(Modifier.align(Alignment.TopEnd)) { SuggestionMark(mark, taken = offered == null) }
+    // A press of Start that did not start the thread: why, and the way to press again. The prompt is back in the box.
+    state.startProblem?.let { problem ->
+      Row(horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically) {
+        Text(problem, color = Kit.colors.warning, modifier = Modifier.weight(1f, fill = false))
+        Text(TRY_AGAIN, color = Kit.colors.link, maxLines = 1, softWrap = false, modifier = Modifier.clickable { send() })
+      }
     }
-    val controls = composerControls(state.running, text.isNotBlank() || attachments.isNotEmpty() || state.comments.isNotEmpty() || state.quotes.isNotEmpty(), state.canSend, state.canSteer, state.missingAgent != null)
-    // One row of four things: Attach, space, the mode menu, the model picker, the round button. The row wraps in a narrow box,
-    // and the round button stays in it. Stop and Steer come before the round button while a turn runs.
-    // A review comment that waits is something to send, as a chip is.
-    val startable = canStart(text, attachments.size + state.comments.size + state.quotes.size, state.canSend) && state.missingAgent == null
-    if (form) {
-      // For a dev run: what the form draws now.
-      val heading = formHeading(state.firstSteps?.name ?: projectNameOf(state.newThread))
-      val where = state.newThread?.let { whereRow(it, it.checkoutBranch, namedFrom(text, state.comments)) }
-      val says = formPlaceholder(state.commands.isNotEmpty(), state.selection != null || state.pinned.isNotEmpty(), state.skillsReader)
-      androidx.compose.runtime.SideEffect { FormSeen.at[model.threadId] = FormSeen.Said(heading, where, startable, text, boxFocused, says) }
+    // Under the box, only what says something now.
+    for (note in composerNotes(state.permissionMode, state.queued.size, attachments.size)) {
+      Text(note.text, color = if (note.warning) Kit.colors.warning else Kit.colors.inkMuted, style = Kit.type.secondary)
     }
-    val trailing: @Composable () -> Unit = {
-      if (controls.stop) IconBox("Stop the turn (⌘.)", onClick = { model.stop() }, ink = j3.ui.shadeColor(j3.ui.J3Palette.red)) { ink -> stopGlyph(ink) }
-      controls.steer?.let { enabled ->
-        QuietButton("Send now and redirect the running turn (⌘⏎)", onClick = { send(steer = true) }, enabled = enabled) {
-          Text("Steer", maxLines = 1, softWrap = false, color = if (enabled) colors.text.normal else colors.text.disabled)
+  }
+}
+
+/** Each control keeps its natural width. A new line starts before a control that does not fit. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun ComposerToolbar(
+  attach: @Composable () -> Unit,
+  mode: @Composable () -> Unit,
+  model: @Composable () -> Unit,
+  actions: @Composable () -> Unit,
+) {
+  androidx.compose.ui.layout.Layout(
+    content = {
+      Box { attach() }
+      Box { mode() }
+      Box { model() }
+      FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(S.s2, Alignment.End),
+        verticalArrangement = Arrangement.spacedBy(S.s1),
+        itemVerticalAlignment = Alignment.CenterVertically,
+      ) { actions() }
+    },
+    modifier = Modifier.fillMaxWidth(),
+  ) { items, bounds ->
+    val loose = bounds.copy(minWidth = 0, minHeight = 0)
+    val controls = items.map { it.measure(loose) }
+    val visible = controls.indices.filter { controls[it].width > 0 }
+    val width = bounds.maxWidth
+    val total = visible.sumOf { controls[it].width }
+    val gap = if (total + (visible.size - 1) * S.s4.roundToPx() <= width) S.s4.roundToPx() else S.s2.roundToPx()
+    val lines = mutableListOf<MutableList<Int>>()
+    var used = 0
+    for (index in visible) {
+      val need = controls[index].width
+      if (lines.isEmpty() || used + gap + need > width) {
+        lines.add(mutableListOf())
+        used = 0
+      }
+      lines.last().add(index)
+      used += need + if (used == 0) 0 else gap
+    }
+    val heights = lines.map { line -> line.maxOf { controls[it].height } }
+    val lineGap = S.s1.roundToPx()
+    val height = heights.sum() + (lines.size - 1).coerceAtLeast(0) * lineGap
+    layout(width, height.coerceIn(bounds.minHeight, bounds.maxHeight)) {
+      var y = 0
+      lines.forEachIndexed { i, line ->
+        var right = width
+        for (index in line.asReversed()) {
+          val child = controls[index]
+          val x = if (index == 0) 0 else right - child.width
+          child.placeRelative(x, y + (heights[i] - child.height) / 2)
+          right = x - gap
         }
-      }
-      if (clone != null) {
-        // The thread can start only when the folder is there: by itself then, when that was asked.
-        if (clone.problem == null) {
-          // Pressed only in the tab that owns the press: a press here, while another tab owns it, moves it here.
-          val pressedHere = j3.projects.startPressedIn(clone, model.threadId)
-          if (pressedHere) Text("Starts when the clone is done", color = j3.ui.shadeColor(j3.ui.J3Palette.boxDim), fontSize = 12.sp, maxLines = 1, softWrap = false)
-          SmallButton("Start after clone", "Start this thread by itself when the clone is done", pressed = pressedHere) {
-            // What is in the box is what starts: it is written now, not half a second later.
-            model.flushDraft(input.text.toString(), attachments)
-            startAfterClone(!pressedHere)
-          }
-        }
-      }
-      else if (form) {
-        Text("⌘⏎", color = j3.ui.shadeColor(j3.ui.J3Palette.boxDim), fontSize = 12.sp, maxLines = 1, softWrap = false)
-        StartButton(startable) { send() }
-      }
-      else when (controls.round) {
-        RoundAction.SEND -> RoundButton("Send (⏎)", controls.roundEnabled, onClick = { send() }) { ink -> sendGlyph(ink) }
-        RoundAction.QUEUE -> RoundButton("Queue: send when the turn ends (⏎)", controls.roundEnabled, onClick = { send() }) { ink -> queueGlyph(ink) }
-        RoundAction.STOP -> RoundButton("Stop the turn (⌘.)", controls.roundEnabled, onClick = { model.stop() }) { ink -> stopGlyph(ink) }
+        y += heights[i] + lineGap
       }
     }
-    if (form) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-      // The form of a new thread, as its board draws the line: Attach, who answers, the mode; at the right the key and Start.
-      Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (chooseFiles != null) IconBox("Attach", onClick = { attach(chooseFiles()) }, enabled = state.missingAgent == null && clone == null) { ink -> plusGlyph(ink) }
-        // While a clone runs the row ends with its toggle, as the board `Clone` draws it.
-        if (clone == null || clone.problem != null) Box(Modifier.weight(1f, fill = false)) { ModelPicker(state, model, pickerOpen, form = true, actions = agents) { pickerOpen = it } }
-        PermissionsButton(state, model, outlined = true)
-      }
-      trailing()
-    }
-    else FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp), itemVerticalAlignment = Alignment.CenterVertically) {
-      // Attach takes the space, which puts the mode menu, the model picker and the round button at the right.
-      Box(Modifier.weight(1f)) {
-        if (chooseFiles != null) IconBox("Attach a file or picture", onClick = { attach(chooseFiles()) }, enabled = state.missingAgent == null && clone == null) { ink -> clipGlyph(ink) }
-      }
-      PermissionsButton(state, model)
-      // While a clone runs the row ends with its toggle, as the board `Clone` draws it.
-      if (clone == null || clone.problem != null) ModelPicker(state, model, pickerOpen, actions = agents) { pickerOpen = it }
-      trailing()
-    }
-  }
-  // A press of Start that did not start the thread: why, and the way to press again. The prompt is back in the box.
-  state.startProblem?.let { problem ->
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-      Text(problem, color = colors.text.warning, modifier = Modifier.weight(1f, fill = false))
-      Text(TRY_AGAIN, color = colors.outlines.focused, maxLines = 1, softWrap = false, modifier = Modifier.clickable { send() })
-    }
-  }
-  // Under the box, only what says something now.
-  for (note in composerNotes(state.permissionMode, state.queued.size, attachments.size)) {
-    Text(note.text, color = if (note.warning) colors.text.warning else colors.text.info, fontSize = 11.sp)
-  }
   }
 }
 
@@ -929,9 +992,8 @@ fun Composer(
  * lists each mode with what it lets through, a warning in amber. A line that only says where the agent is cannot be picked.
  */
 @Composable
-private fun PermissionsButton(state: ChatState, model: ChatViewModel, outlined: Boolean = false) {
-  val colors = JewelTheme.globalColors
-  val amber = j3.ui.shadeColor(j3.ui.J3Palette.amber)
+private fun PermissionsButton(state: ChatState, model: ChatViewModel) {
+  val amber = Kit.colors.warning
   val entries = permissionEntries(state.shownModes)
   val label = modeButtonLabel(entries, state.permissionMode)
   var open by remember { mutableStateOf(false) }
@@ -944,8 +1006,8 @@ private fun PermissionsButton(state: ChatState, model: ChatViewModel, outlined: 
     // No outline in either place: the value and a chevron, the list under it.
     QuietButton(permissionsTip(state.shownModes, state.permissionMode), onClick = { if (!open && System.currentTimeMillis() - closedAt > 250) open = true }) {
       Text(label, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
-           color = if (state.permissionMode == j3.permissions.PermissionMode.FULL_ACCESS) amber else colors.text.normal)
-      if (outlined) j3.ui.Chevron(colors.text.normal) else Text("▾", color = colors.text.info, maxLines = 1, softWrap = false)
+           color = if (state.permissionMode == j3.permissions.PermissionMode.FULL_ACCESS) amber else Kit.colors.ink)
+      j3.ui.Chevron(Kit.colors.inkMuted)
     }
     if (!open) return@Box
     androidx.compose.ui.window.Popup(
@@ -953,29 +1015,36 @@ private fun PermissionsButton(state: ChatState, model: ChatViewModel, outlined: 
       onPreviewKeyEvent = { event -> if (event.key == Key.Escape) { if (event.type == KeyEventType.KeyDown) close(); true } else false },
     ) {
       j3.ui.CloseWhenAppLeft { close() }
-      // The popup of every select of j3 ([j3.ui.selectLook]); a menu chip keeps its own shape.
-      val look = j3.ui.selectLook(focused = false, open = true, enabled = true, placeholder = false, dark = JewelTheme.isDark).list
-      val shape = RoundedCornerShape(look.radius.dp)
-      Column(Modifier.width(340.dp).background(j3.ui.argb(look.ground), shape).border(1.dp, j3.ui.argb(look.line), shape).padding(look.padding.dp)) {
+      val shape = RoundedCornerShape(KitRadius.dp.popup)
+      Column(
+        Modifier.width(ComposerLimits.modes).clip(shape).background(Kit.colors.surfaceIsland)
+          .border(KitSpace.stroke, Kit.colors.border, shape).verticalScroll(rememberScrollState()).padding(S.s1),
+      ) {
         for ((index, entry) in entries.entries.withIndex()) {
           val on = index == entries.selected
           val mode = entry.mode
           // The mode in force has a tick at its row's end, and no ground: only the row under the pointer is filled.
           val hover = remember { MutableInteractionSource() }
           val over by hover.collectIsHoveredAsState()
-          val row = j3.ui.listRowLook(chosen = on, under = over && mode != null, look)
+          val ground = when {
+            on -> Kit.colors.selection
+            over && mode != null -> Kit.colors.surfaceControl
+            else -> Color.Transparent
+          }
           Row(
-            Modifier.fillMaxWidth().then(row.ground?.let { Modifier.background(j3.ui.argb(it), RoundedCornerShape(look.rowRadius.dp)) } ?: Modifier)
-              .hoverable(hover).clickable(enabled = mode != null && !on) { mode?.let { model.selectPermissionMode(it) }; close() }.padding(horizontal = 8.dp, vertical = 5.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
+            Modifier.fillMaxWidth().background(ground, RoundedCornerShape(KitRadius.dp.control))
+              .hoverable(hover).clickable(enabled = mode != null && !on) { mode?.let { model.selectPermissionMode(it) }; close() }.padding(horizontal = S.s2, vertical = S.s1),
+            horizontalArrangement = Arrangement.spacedBy(S.s3), verticalAlignment = Alignment.CenterVertically,
           ) {
-            Column(Modifier.weight(1f)) {
-              Text(entry.label, color = if (mode == null) colors.text.info else colors.text.normal)
-              if (mode != null) Text(mode.warning ?: mode.description, color = if (mode.warning != null) amber else colors.text.info, fontSize = 12.sp)
-              // A mode the agent has not said it has: greyed, with the reason.
-              entry.note?.let { Text(it, color = colors.text.info, fontSize = 12.sp) }
+            Box(Modifier.size(S.s4), contentAlignment = Alignment.Center) {
+              if (on) j3.ui.Tick(Kit.colors.ink)
             }
-            if (on) j3.ui.Tick(colors.text.normal)
+            Column(Modifier.weight(1f)) {
+              Text(entry.label, color = if (mode == null) Kit.colors.inkMuted else Kit.colors.ink)
+              if (mode != null) Text(mode.warning ?: mode.description, color = if (mode.warning != null) amber else Kit.colors.inkMuted, style = Kit.type.secondary)
+              // A mode the agent has not said it has: greyed, with the reason.
+              entry.note?.let { Text(it, color = Kit.colors.inkMuted, style = Kit.type.secondary) }
+            }
           }
         }
       }
@@ -989,23 +1058,23 @@ internal fun monotonicMs(): Long = System.nanoTime() / 1_000_000
 /** A message that waits behind the running turn: one line in an outline of dashes, and at its right what can be done with it. */
 @Composable
 private fun QueuedRow(message: QueuedMessage, answerable: Boolean, onSendNow: () -> Unit, onEdit: () -> Unit, onRemove: () -> Unit) {
-  val line = j3.ui.shadeColor(j3.ui.J3Palette.strongLine)
-  val link = j3.ui.shadeColor(j3.ui.J3Palette.link)
-  val dim = JewelTheme.globalColors.text.info
+  val line = Kit.colors.borderStrong
+  val link = Kit.colors.link
+  val dim = Kit.colors.inkMuted
   Row(
     Modifier.fillMaxWidth().drawBehind {
-      val stroke = 1.dp.toPx()
+      val stroke = KitSpace.stroke.toPx()
       drawRoundRect(line, topLeft = androidx.compose.ui.geometry.Offset(stroke / 2, stroke / 2), size = androidx.compose.ui.geometry.Size(size.width - stroke, size.height - stroke),
-                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(8.dp.toPx()),
-                    style = androidx.compose.ui.graphics.drawscope.Stroke(stroke, pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx()))))
-    }.padding(horizontal = 10.dp, vertical = 5.dp),
-    horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically,
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(S.s2.toPx()),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(stroke, pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(S.s1.toPx(), S.s1.toPx()))))
+    }.padding(horizontal = S.s2, vertical = S.s1),
+    horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically,
   ) {
     // A message of another thread's agent says whose it is: it waits here as that thread's, never as the user's.
     val label = message.from?.let { "From ${it.title}: ${queuedLabel(message)}" } ?: queuedLabel(message)
-    Text(label, color = j3.ui.shadeColor(j3.ui.J3Palette.soft), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+    Text(label, color = Kit.colors.ink, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
     @Composable fun action(label: String, tip: String, color: androidx.compose.ui.graphics.Color, onClick: () -> Unit) {
-      org.jetbrains.jewel.ui.component.Tooltip(tooltip = { Text(tip) }) { Text(label, color = color, maxLines = 1, softWrap = false, modifier = Modifier.clickable(onClick = onClick)) }
+      KitTooltip(tip) { Text(label, color = color, maxLines = 1, softWrap = false, modifier = Modifier.clickable(onClick = onClick)) }
     }
     // While the thread could not be read the row is only shown: what waits may not be what is drawn.
     if (answerable) {
@@ -1046,22 +1115,19 @@ class ComposerRequest(
 private fun SuggestedMessage(text: String, ink: Color) {
   val drawn = suggestionDrawn(text)
   val words: @Composable () -> Unit = {
-    Text(drawn, color = ink, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-         modifier = Modifier.padding(end = SUGGESTION_MARK_ROOM.dp).semantics { contentDescription = suggestionSpoken(text) })
+    Text(drawn, style = Kit.type.chat, color = ink, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+         modifier = Modifier.semantics { contentDescription = suggestionSpoken(text) })
   }
-  if (drawn == text) words() else Tooltip(tooltip = { Text(text) }) { words() }
+  if (drawn == text) words() else KitTooltip(text) { words() }
 }
-
-/** The room the mark of a suggestion takes at the right of the prompt. */
-private const val SUGGESTION_MARK_ROOM = 112
 
 /** The mark of the key of a suggestion, as its board draws it: `Tab · 1 of 3` in a thin outline, 11 px. */
 @Composable
 private fun SuggestionMark(mark: String, taken: Boolean) {
-  val shape = RoundedCornerShape(4.dp)
-  Tooltip(tooltip = { Text(suggestionMarkTip(taken)) }) {
-    Text(mark, color = j3.ui.shadeColor(j3.ui.J3Palette.boxDim), fontSize = 11.sp, lineHeight = 16.sp, maxLines = 1, softWrap = false,
-         modifier = Modifier.padding(top = 5.dp, end = 2.dp).border(1.dp, j3.ui.shadeColor(j3.ui.J3Palette.strongLine), shape).padding(horizontal = 6.dp))
+  val shape = RoundedCornerShape(KitRadius.dp.control)
+  KitTooltip(suggestionMarkTip(taken)) {
+    Text(mark, color = Kit.colors.inkMuted, style = Kit.type.badge, maxLines = 1, softWrap = false,
+         modifier = Modifier.padding(top = S.s1, end = S.s0_5).border(KitSpace.stroke, Kit.colors.borderStrong, shape).padding(horizontal = S.s1_5))
   }
 }
 
@@ -1179,33 +1245,35 @@ private fun SelectionChip(
 ) {
   val sendTo = LocalSendTo.current
   val presses = androidx.compose.runtime.rememberCoroutineScope()
-  val dim = j3.ui.shadeColor(j3.ui.J3Palette.dim)
-  val link = j3.ui.shadeColor(j3.ui.J3Palette.link)
-  val shape = RoundedCornerShape(6.dp)
+  val dim = Kit.colors.inkMuted
+  val link = Kit.colors.link
+  val shape = RoundedCornerShape(KitRadius.dp.card)
   Row(
-    Modifier.widthIn(max = 420.dp).background(j3.ui.themeColor(j3.ui.ThemeKeys.PANEL, j3.ui.J3Palette.panel), shape).border(1.dp, j3.ui.shadeColor(j3.ui.J3Palette.strongLine), shape)
-      .padding(horizontal = 8.dp, vertical = 3.dp),
-    horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically,
+    Modifier.widthIn(max = ComposerLimits.selection).background(Kit.colors.surfaceIsland, shape).border(KitSpace.stroke, Kit.colors.borderStrong, shape)
+      .padding(horizontal = S.s2, vertical = S.s1),
+    horizontalArrangement = Arrangement.spacedBy(S.s1), verticalAlignment = Alignment.CenterVertically,
   ) {
-    org.jetbrains.jewel.ui.component.Tooltip(tooltip = { Text(tip) }) {
-      Row((if (onClick == null) Modifier else Modifier.clickable(onClick = onClick)).weight(1f, fill = false), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-        // A pinned one has the pin, in the colour of a link; the live one the lines of a file.
-        androidx.compose.foundation.Canvas(Modifier.size(13.dp)) { if (pinned) pinGlyph(link) else selectionGlyph(dim) }
-        Text(parts.name, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-        Text(parts.lines, color = dim, maxLines = 1)
-        // Too long to go whole: what of it goes, as a warning.
-        parts.note?.let { Text(it, color = j3.ui.shadeColor(j3.ui.J3Palette.warnMark), maxLines = 1) }
+    Box(Modifier.weight(1f, fill = false)) {
+      KitTooltip(tip) {
+        Row(if (onClick == null) Modifier else Modifier.clickable(onClick = onClick), horizontalArrangement = Arrangement.spacedBy(S.s1_5), verticalAlignment = Alignment.CenterVertically) {
+          // A pinned one has the pin, in the colour of a link; the live one the lines of a file.
+          androidx.compose.foundation.Canvas(Modifier.size(S.s4)) { if (pinned) pinGlyph(link) else selectionGlyph(dim) }
+          Text(parts.name, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+          Text(parts.lines, color = dim, maxLines = 1)
+          // Too long to go whole: what of it goes, as a warning.
+          parts.note?.let { Text(it, color = Kit.colors.warning, maxLines = 1) }
+        }
       }
     }
     // A selection that is kept can go to another thread: the list opens, and nothing is sent.
     if (sendText != null && sendTo != null) for ((mark, words, ask) in listOf(Triple("→", SEND_TO_THREAD, false), Triple("?", ASK_ANOTHER_THREAD, true))) {
-      org.jetbrains.jewel.ui.component.Tooltip(tooltip = { Text(words) }) {
-        Text(mark, color = dim, fontSize = 12.sp, modifier = Modifier.clickable(role = androidx.compose.ui.semantics.Role.Button) {
+      KitTooltip(words) {
+        Text(mark, color = dim, style = Kit.type.secondary, modifier = Modifier.clickable(role = androidx.compose.ui.semantics.Role.Button) {
           presses.launch { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { sendText() }?.let { sendTo(it, null, ask) } }
-        }.padding(horizontal = 2.dp))
+        }.padding(horizontal = S.s0_5))
       }
     }
-    IconBox(removeTip, onClick = onRemove, size = 18.dp, ink = dim) { ink -> crossGlyph(ink) }
+    IconBox(removeTip, onClick = onRemove, size = S.s4, ink = dim) { ink -> crossGlyph(ink) }
   }
 }
 
@@ -1221,34 +1289,34 @@ private fun AttachmentChip(attachment: Attachment, facts: AttachmentFacts?, mode
   val chip = attachmentChip(attachment, facts, pasted, copied)
   val picture = attachment.kind == j3.agents.AttachmentKind.IMAGE
   val text = pasted && !picture
-  val dim = JewelTheme.globalColors.text.info
-  val shape = RoundedCornerShape(8.dp)
+  val dim = Kit.colors.inkMuted
+  val shape = RoundedCornerShape(KitRadius.dp.popup)
   var viewing by remember(attachment.path) { mutableStateOf(false) }
   Row(
-    Modifier.widthIn(max = 360.dp).background(j3.ui.themeColor(j3.ui.ThemeKeys.PANEL, j3.ui.J3Palette.panel), shape).border(1.dp, j3.ui.themeColor(j3.ui.ThemeKeys.LINE, j3.ui.J3Palette.line), shape)
-      .padding(start = if (picture) 4.dp else 8.dp, top = 4.dp, end = 4.dp, bottom = 4.dp),
-    horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
+    Modifier.widthIn(max = ComposerLimits.attachment).background(Kit.colors.surfaceIsland, shape).border(KitSpace.stroke, Kit.colors.border, shape)
+      .padding(start = if (picture) S.s1 else S.s2, top = S.s1, end = S.s1, bottom = S.s1),
+    horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically,
   ) {
     if (picture) {
       val small by androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, attachment.path) {
         value = model.thumbnail(attachment, THUMB_WIDTH * 2, THUMB_HEIGHT * 2)?.toComposeImageBitmap()
       }
-      Box(Modifier.size(THUMB_WIDTH.dp, THUMB_HEIGHT.dp).clip(RoundedCornerShape(5.dp)).background(j3.ui.themeColor(j3.ui.ThemeKeys.HOVER, j3.ui.J3Palette.hover)), contentAlignment = Alignment.Center) {
+      Box(Modifier.size(THUMB_WIDTH.dp, THUMB_HEIGHT.dp).clip(RoundedCornerShape(KitRadius.dp.control)).background(Kit.colors.surfaceControl), contentAlignment = Alignment.Center) {
         // The picture of "a picture" until the file is read, and for one that cannot be read.
         small?.let { androidx.compose.foundation.Image(it, contentDescription = "${chip.title} preview", modifier = Modifier.size(THUMB_WIDTH.dp, THUMB_HEIGHT.dp)) }
-          ?: androidx.compose.foundation.Canvas(Modifier.size(18.dp)) { pictureGlyph(dim) }
+          ?: androidx.compose.foundation.Canvas(Modifier.size(S.s4)) { pictureGlyph(dim) }
       }
     }
-    else androidx.compose.foundation.Canvas(Modifier.size(16.dp)) { if (text) linesGlyph(dim) else fileGlyph(dim) }
+    else androidx.compose.foundation.Canvas(Modifier.size(S.s4)) { if (text) linesGlyph(dim) else fileGlyph(dim) }
     Column(Modifier.weight(1f, fill = false)) {
       Text(chip.title, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
       if (chip.detail.isNotEmpty()) {
-        Text(chip.detail, color = dim, fontSize = 11.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+        Text(chip.detail, color = dim, style = Kit.type.secondary, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
              fontFamily = if (text) androidx.compose.ui.text.font.FontFamily.Monospace else null)
       }
     }
-    if (text) IconBox("View pasted text", onClick = { viewing = true }, size = 22.dp) { ink -> eyeGlyph(ink) }
-    IconBox(if (picture) "Remove image" else if (text) "Remove pasted text" else "Remove file", onClick = onRemove, size = 22.dp) { ink -> crossGlyph(ink) }
+    if (text) IconBox("View pasted text", onClick = { viewing = true }, size = S.s6) { ink -> eyeGlyph(ink) }
+    IconBox(if (picture) "Remove image" else if (text) "Remove pasted text" else "Remove file", onClick = onRemove, size = S.s6) { ink -> crossGlyph(ink) }
     if (viewing) PastedTextPopup(attachment, model) { viewing = false }
   }
 }
@@ -1261,7 +1329,6 @@ private const val THUMB_HEIGHT = 34
 /** The whole of a pasted text, to read and to copy. Nothing in it can be changed. */
 @Composable
 private fun PastedTextPopup(attachment: Attachment, model: ChatViewModel, onClose: () -> Unit) {
-  val colors = JewelTheme.globalColors
   // Null while it is read; then the text, or the word that it is gone.
   val read by androidx.compose.runtime.produceState<Pair<Boolean, PastedRead?>>(false to null, attachment.path) { value = true to model.pastedText(attachment) }
   androidx.compose.ui.window.Popup(
@@ -1269,28 +1336,28 @@ private fun PastedTextPopup(attachment: Attachment, model: ChatViewModel, onClos
     onPreviewKeyEvent = { event -> if (event.key == Key.Escape) { if (event.type == KeyEventType.KeyDown) onClose(); true } else false },
   ) {
     j3.ui.CloseWhenAppLeft(onClose)
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RoundedCornerShape(KitRadius.dp.popup)
     Column(
-      Modifier.widthIn(min = 320.dp, max = 640.dp).background(colors.panelBackground, shape).border(1.dp, colors.borders.normal, shape).padding(12.dp),
-      verticalArrangement = Arrangement.spacedBy(8.dp),
+      Modifier.widthIn(min = ComposerLimits.previewMin, max = ComposerLimits.previewMax).background(Kit.colors.surfaceIsland, shape).border(KitSpace.stroke, Kit.colors.border, shape).padding(S.s3),
+      verticalArrangement = Arrangement.spacedBy(S.s2),
     ) {
       val text = read.second
       // What is drawn at once is the start of the text: a long one is not laid out whole. Copy takes all that was read.
       val shown = remember(text) { text?.let { previewOf(it.text, PREVIEW_LINES, PREVIEW_CHARS) } }
       when {
-        !read.first -> Text("Reading…", color = colors.text.info)
-        text == null || shown == null -> Text("The file is no longer there.", color = colors.text.info)
+        !read.first -> Text("Reading…", color = Kit.colors.inkMuted)
+        text == null || shown == null -> Text("The file is no longer there.", color = Kit.colors.inkMuted)
         else -> {
           androidx.compose.foundation.text.selection.SelectionContainer {
-            Text(shown.text, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, fontSize = 12.sp,
-                 modifier = Modifier.heightIn(max = 360.dp).verticalScroll(androidx.compose.foundation.rememberScrollState()).horizontalScroll(androidx.compose.foundation.rememberScrollState()))
+            Text(shown.text, style = Kit.type.code,
+                 modifier = Modifier.heightIn(max = ComposerLimits.previewHeight).verticalScroll(androidx.compose.foundation.rememberScrollState()).horizontalScroll(androidx.compose.foundation.rememberScrollState()))
           }
           if (shown.cut || !text.whole) {
-            Text(if (text.whole) "The start of the text is shown. Copy takes all of it." else "The start of the text is shown. Copy takes its first 2 MB: the file has all of it.", color = colors.text.info, fontSize = 11.sp)
+            Text(if (text.whole) "The start of the text is shown. Copy takes all of it." else "The start of the text is shown. Copy takes its first 2 MB: the file has all of it.", color = Kit.colors.inkMuted, style = Kit.type.secondary)
           }
         }
       }
-      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+      Row(horizontalArrangement = Arrangement.spacedBy(S.s2)) {
         if (text != null) PillButton("Copy", primary = false, tip = null) { copyToClipboard(text.text) }
         PillButton("Close", primary = false, tip = null, onClick = onClose)
       }

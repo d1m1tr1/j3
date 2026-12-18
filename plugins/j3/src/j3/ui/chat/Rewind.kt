@@ -6,6 +6,7 @@ import j3.threads.ThreadState
 import j3.threads.TranscriptItem
 import j3.threads.cutIsLast
 import j3.threads.visibleItems
+import j3.ui.kit.KitSpace
 
 /** What going back to before one of the user's messages would do, for the dialog that asks. */
 data class RewindOffer(
@@ -100,7 +101,7 @@ fun askRewind(texts: RewindDialog): Boolean? {
   javax.swing.ButtonGroup().apply { add(keep); add(restore) }
   fun note(text: String) = com.intellij.ui.components.JBLabel("<html><body style='width: 340px'>${com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(text)}</body></html>").apply {
     foreground = com.intellij.util.ui.UIUtil.getContextHelpForeground()
-    border = com.intellij.util.ui.JBUI.Borders.empty(0, 24, 8, 0)
+    border = com.intellij.util.ui.JBUI.Borders.compound(com.intellij.util.ui.JBUI.Borders.emptyLeft(KitSpace.s6), com.intellij.util.ui.JBUI.Borders.emptyBottom(KitSpace.s2))
     alignmentX = java.awt.Component.LEFT_ALIGNMENT
   }
   val dialog = object : com.intellij.openapi.ui.DialogWrapper(true) {
@@ -113,7 +114,7 @@ fun askRewind(texts: RewindDialog): Boolean? {
     override fun createCenterPanel(): javax.swing.JComponent = javax.swing.JPanel().apply {
       layout = javax.swing.BoxLayout(this, javax.swing.BoxLayout.Y_AXIS)
       add(com.intellij.ui.components.JBLabel("<html><body style='width: 364px'>${com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(texts.body)}</body></html>").apply {
-        border = com.intellij.util.ui.JBUI.Borders.emptyBottom(12)
+        border = com.intellij.util.ui.JBUI.Borders.emptyBottom(KitSpace.s3)
         alignmentX = java.awt.Component.LEFT_ALIGNMENT
       })
       for ((button, text) in listOf(keep to texts.keepNote, restore to texts.restoreNote)) {

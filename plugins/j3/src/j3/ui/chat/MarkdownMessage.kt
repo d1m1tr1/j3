@@ -2,7 +2,6 @@ package j3.ui.chat
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -42,7 +41,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.conflate
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.TextStyle
+import j3.ui.kit.KitValues
+import org.jetbrains.jewel.markdown.rendering.InlinesStyling
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.intellij.ide.BrowserUtil
@@ -88,21 +89,23 @@ internal class CardMarkdown(val styling: MarkdownStyling, val renderer: Markdown
 
 internal val LocalCardMarkdown = androidx.compose.runtime.compositionLocalOf<CardMarkdown?> { null }
 
-/** The Markdown of a note: what the agent says between two steps. It is that of a card with lines further apart ([ChatLook.NOTE_LINE]). */
-internal val LocalNoteMarkdown = androidx.compose.runtime.compositionLocalOf<CardMarkdown?> { null }
+private val LocalNoteMarkdown = androidx.compose.runtime.compositionLocalOf<CardMarkdown?> { null }
 
-/** The headings of a card, as [headingLook] says them. */
+/** All Markdown contexts share the editor face and the same code size, including links and headings. */
 @OptIn(ExperimentalJewelApi::class)
-private fun cardHeadings(base: androidx.compose.ui.text.TextStyle): MarkdownStyling.Heading {
-  val body = base.fontSize.value
-  return headings(base) { level -> headingLook(level, inCard = true, body)!! }
-}
+private fun KitValues.inlines(style: TextStyle): InlinesStyling = InlinesStyling.create(
+  textStyle = style,
+  inlineCode = text.code.toSpanStyle().copy(background = colors.surfaceControl),
+  strongEmphasis = SpanStyle(fontWeight = text.chatStrong.fontWeight),
+  link = SpanStyle(color = colors.link),
+)
 
-/** Headings drawn as [look] says for each level, with no rule under any. */
+/** A file preview supplies its own heading sizes. In chat the kit sets both size and line height. */
 @OptIn(ExperimentalJewelApi::class)
-private fun headings(base: androidx.compose.ui.text.TextStyle, look: (Int) -> HeadingLook): MarkdownStyling.Heading {
-  fun inlines(look: HeadingLook) = org.jetbrains.jewel.markdown.rendering.InlinesStyling.create(
-    base.copy(fontSize = look.size.sp, lineHeight = (look.size * 1.25f).sp, fontWeight = if (look.bold) FontWeight.SemiBold else null),
+private fun KitValues.headings(base: TextStyle, page: Boolean = false, look: (Int) -> HeadingLook): MarkdownStyling.Heading {
+  fun inlines(look: HeadingLook) = this.inlines(
+    if (page) base.copy(fontSize = look.size.sp, lineHeight = (look.size * 1.25f).sp, fontWeight = if (look.bold) FontWeight.SemiBold else null)
+    else base,
   )
   fun padding(look: HeadingLook) = androidx.compose.foundation.layout.PaddingValues(top = look.above.dp, bottom = look.below.dp)
   val none = Color.Unspecified
@@ -123,53 +126,36 @@ private fun headings(base: androidx.compose.ui.text.TextStyle, look: (Int) -> He
 @OptIn(ExperimentalJewelApi::class)
 @Composable
 fun ProvideChatMarkdown(content: @Composable () -> Unit) {
-  val dark = JewelTheme.isDark
-  val base = JewelTheme.defaultTextStyle
-  // The body of an agent message: the IDE's text style, scaled so the IDE zoom still applies.
-  val body = base.copy(fontSize = base.fontSize * (ChatLook.BODY_SP / 13f), lineHeight = base.fontSize * (ChatLook.BODY_SP / 13f) * ChatLook.BODY_LINE)
-  val ground = inlineCodeGround(dark)
-  // The body of a note: the text style itself at [ChatLook.NOTE_SP], so that the zoom applies here too.
-  val note = base.copy(fontSize = base.fontSize * (ChatLook.NOTE_SP / 13f), lineHeight = base.fontSize * (ChatLook.NOTE_SP / 13f) * ChatLook.NOTE_LINE)
-  fun styling(inCard: Boolean, card: androidx.compose.ui.text.TextStyle = base): MarkdownStyling {
-    val quote = quoteColors(dark)
-    val bar = Color(0xFF000000L or quote.bar.toLong())
-    val text = if (inCard) card else body
-    // Inline code of a message: 13 sp, on the rounded ground that [J3BlockRenderer] draws.
-    val inlines = org.jetbrains.jewel.markdown.rendering.InlinesStyling.create(text).let { plain ->
-      if (inCard) plain else org.jetbrains.jewel.markdown.rendering.InlinesStyling.create(text, inlineCode = plain.inlineCode.copy(fontSize = ChatLook.CODE_SP.sp, background = ground))
-    }
-    val gap = PLAN_ROW_GAP.dp
-    // A quote and a rule in j3's own colours: the renderer's are those of a light page. The bar is 3 wide, the text
-    // stands 10 from it, and nothing is drawn behind a quote. A quote in a quote has one more bar and the same text.
+  val kit = LocalKit.current
+  val ground = kit.colors.surfaceControl
+  fun styling(inCard: Boolean): MarkdownStyling {
+    val text = kit.text.markdownText(inCard)
+    val heading = if (inCard) kit.text.heading else kit.text.chatStrong
+    val gap = KitSpace.dp.s1_5
     return MarkdownStyling.create(
       baseTextStyle = text,
-      inlinesStyling = inlines,
-      // A message has the headings of board `Markdown`: see [headingLook].
-      heading = if (inCard) cardHeadings(card) else headings(base) { level -> headingLook(level, inCard = false, body.fontSize.value)!! },
+      inlinesStyling = kit.inlines(text),
+      heading = kit.headings(heading) { level -> headingLook(level, inCard, text.fontSize.value) },
       blockQuote = MarkdownStyling.BlockQuote(
-        padding = androidx.compose.foundation.layout.PaddingValues(start = 13.dp), lineWidth = 3.dp,
-        lineColor = bar, pathEffect = null,
-        strokeCap = androidx.compose.ui.graphics.StrokeCap.Butt, textColor = Color(0xFF000000L or quote.text.toLong()),
+        padding = androidx.compose.foundation.layout.PaddingValues(start = KitSpace.dp.s3), lineWidth = KitSpace.dp.s0_5,
+        lineColor = kit.colors.borderStrong, pathEffect = null,
+        strokeCap = androidx.compose.ui.graphics.StrokeCap.Butt, textColor = kit.colors.inkMuted,
       ),
-      thematicBreak = MarkdownStyling.ThematicBreak(androidx.compose.foundation.layout.PaddingValues(), 1.dp, bar),
-      // An indented block of a message has code text of 13 sp; the rest of its style stays.
+      thematicBreak = MarkdownStyling.ThematicBreak(androidx.compose.foundation.layout.PaddingValues(), KitSpace.stroke, kit.colors.borderStrong),
       code = MarkdownStyling.Code.create().let { code ->
-        if (inCard) code else {
-          val old = code.indented
-          MarkdownStyling.Code(
-            MarkdownStyling.Code.Indented.create(
-              textStyle = old.editorTextStyle.copy(fontSize = codeSp(agentMessage = true).sp), padding = old.padding, shape = old.shape,
-              background = old.background, borderWidth = old.borderWidth, borderColor = old.borderColor, fillWidth = old.fillWidth,
-              scrollsHorizontally = old.scrollsHorizontally,
-            ),
-            code.fenced,
-          )
-        }
+        val old = code.indented
+        MarkdownStyling.Code(
+          MarkdownStyling.Code.Indented.create(
+            textStyle = kit.text.code, padding = old.padding, shape = old.shape,
+            background = kit.colors.surfaceSunken, borderWidth = old.borderWidth, borderColor = kit.colors.border, fillWidth = old.fillWidth,
+            scrollsHorizontally = old.scrollsHorizontally,
+          ),
+          code.fenced,
+        )
       },
-      // Rows of a list in a message stand 6 apart; a card keeps the platform's spacing.
-      list = if (inCard) MarkdownStyling.List.create(card) else MarkdownStyling.List(
-        MarkdownStyling.List.Ordered.create(numberStyle = body.copy(lineHeightStyle = FULL_LEADING), itemVerticalSpacing = gap, itemVerticalSpacingTight = gap),
-        MarkdownStyling.List.Unordered.create(bulletStyle = body.copy(fontWeight = FontWeight.Black, lineHeightStyle = FULL_LEADING), itemVerticalSpacing = gap, itemVerticalSpacingTight = gap),
+      list = MarkdownStyling.List(
+        MarkdownStyling.List.Ordered.create(numberStyle = text, itemVerticalSpacing = gap, itemVerticalSpacingTight = gap),
+        MarkdownStyling.List.Unordered.create(bulletStyle = text.copy(fontWeight = FontWeight.Black), itemVerticalSpacing = gap, itemVerticalSpacingTight = gap),
       ),
     )
   }
@@ -177,13 +163,13 @@ fun ProvideChatMarkdown(content: @Composable () -> Unit) {
     val extensions = chatRendererExtensions(GitHubTableRendererExtension(j3TableStyling(), styling))
     return J3BlockRenderer(styling, extensions, org.jetbrains.jewel.markdown.rendering.InlineMarkdownRenderer.create(extensions), codeGround, fullRows)
   }
-  val styling = remember(JewelTheme.instanceUuid, dark, base) { styling(inCard = false) }
+  val styling = remember(JewelTheme.instanceUuid, kit) { styling(inCard = false) }
   val processor = remember { chatMarkdownProcessor() }
   val renderer = remember(styling) { renderer(styling, ground, fullRows = true) }
-  // The same for a card, but for its headings: see [headingLook].
-  val card = remember(JewelTheme.instanceUuid, dark, base) { styling(inCard = true).let { CardMarkdown(it, renderer(it)) } }
-  val small = remember(JewelTheme.instanceUuid, dark, base) { styling(inCard = true, note).let { CardMarkdown(it, renderer(it)) } }
-  androidx.compose.runtime.CompositionLocalProvider(LocalCardMarkdown provides card, LocalNoteMarkdown provides small) {
+  // A note keeps the card style even inside a separately styled plan or file preview.
+  val card = remember(JewelTheme.instanceUuid, kit) { styling(inCard = true).let { CardMarkdown(it, renderer(it)) } }
+
+  androidx.compose.runtime.CompositionLocalProvider(LocalCardMarkdown provides card, LocalNoteMarkdown provides card) {
     ProvideMarkdownStyling(markdownStyling = styling, markdownProcessor = processor, markdownBlockRenderer = renderer, content = content)
   }
 }
@@ -196,20 +182,17 @@ fun ProvideChatMarkdown(content: @Composable () -> Unit) {
 @Composable
 fun PageMarkdown(look: (Int) -> HeadingLook, content: @Composable () -> Unit) {
   val card = LocalCardMarkdown.current
-  val base = JewelTheme.defaultTextStyle
+  val kit = LocalKit.current
+  val base = kit.text.body
   if (card == null) {
     content()
     return
   }
-  val ground = inlineCodeGround(JewelTheme.isDark)
-  val page = remember(card, base, ground) {
-    // Inline code as the board draws it: 12, on a ground that [PageBlockRenderer] rounds.
-    val inlines = org.jetbrains.jewel.markdown.rendering.InlinesStyling.create(base).let { plain ->
-      org.jetbrains.jewel.markdown.rendering.InlinesStyling.create(base, inlineCode = plain.inlineCode.copy(fontSize = 12.sp, background = ground))
-    }
+  val ground = kit.colors.surfaceControl
+  val page = remember(card, kit, ground) {
     val styling = MarkdownStyling.create(
-      paragraph = MarkdownStyling.Paragraph.create(inlines),
-      heading = headings(base, look), blockQuote = card.styling.blockQuote, thematicBreak = card.styling.thematicBreak,
+      paragraph = MarkdownStyling.Paragraph.create(kit.inlines(base)),
+      heading = kit.headings(base, page = true, look = look), blockQuote = card.styling.blockQuote, thematicBreak = card.styling.thematicBreak,
     )
     val extensions = chatRendererExtensions(GitHubTableRendererExtension(j3TableStyling(), styling))
     CardMarkdown(styling, J3BlockRenderer(styling, extensions, org.jetbrains.jewel.markdown.rendering.InlineMarkdownRenderer.create(extensions), ground))
@@ -221,7 +204,7 @@ fun PageMarkdown(look: (Int) -> HeadingLook, content: @Composable () -> Unit) {
  * An agent's message. It is parsed off the UI thread; until the first parse is in, the text is shown as it is, so a
  * message is never blank. Top-level code blocks are drawn by j3, everything else by the markdown renderer. Must be
  * inside [ProvideChatMarkdown]. In a [card], which is everywhere but in a message of the agent's own, a heading is
- * one step above the text: see [headingLook]. A [note] is drawn as in a card, with lines further apart. [onLink], when
+ * one step above the text: see [headingLook]. A [note] uses the body style of a card. [onLink], when
  * given, is all that a click on a link does.
  */
 @OptIn(ExperimentalJewelApi::class)
@@ -230,17 +213,17 @@ fun MarkdownMessage(markdown: String, modifier: Modifier = Modifier, card: Boole
   val inCard = if (note) LocalNoteMarkdown.current ?: LocalCardMarkdown.current else LocalCardMarkdown.current.takeIf { card }
   if (inCard != null) {
     ProvideMarkdownStyling(markdownStyling = inCard.styling, markdownProcessor = JewelTheme.markdownProcessor, markdownBlockRenderer = inCard.renderer) {
-      MarkdownBody(markdown, modifier, onLink)
+      MarkdownBody(markdown, modifier, inCard.styling.paragraph.inlinesStyling.textStyle, onLink)
     }
   }
   else {
-    androidx.compose.runtime.CompositionLocalProvider(LocalCodeSp provides codeSp(agentMessage = true)) { MarkdownBody(markdown, modifier, onLink) }
+    MarkdownBody(markdown, modifier, LocalKit.current.text.chat, onLink)
   }
 }
 
 @OptIn(ExperimentalJewelApi::class)
 @Composable
-private fun MarkdownBody(markdown: String, modifier: Modifier, onLink: ((String) -> Unit)? = null) {
+private fun MarkdownBody(markdown: String, modifier: Modifier, fallback: TextStyle, onLink: ((String) -> Unit)? = null) {
   // The boxes of task lists as marks: see [taskMarks]. What is copied from a message is the text as the agent wrote it.
   val text = remember(markdown) { taskMarks(markdown) }
   val processor = JewelTheme.markdownProcessor
@@ -254,10 +237,10 @@ private fun MarkdownBody(markdown: String, modifier: Modifier, onLink: ((String)
   val preview = j3.ui.web.LocalPreview.current
   val shown = parts
   if (shown == null) {
-    Text(text, modifier)
+    Text(text, modifier, style = fallback)
     return
   }
-  Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+  Column(modifier, verticalArrangement = Arrangement.spacedBy(KitSpace.dp.s2 + KitSpace.dp.s0_5)) {
     for (part in shown) {
       when (part) {
         // A link is followed only when it is clicked: a web link in the browser, a thread link to its thread in this j3, nothing else.
@@ -274,8 +257,8 @@ private fun MarkdownBody(markdown: String, modifier: Modifier, onLink: ((String)
         is MarkdownPart.Code -> CodeBlock(part)
         is MarkdownPart.Unreadable -> {
           // The text as it was written, before anything was read in it.
-          Text(markdown, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, fontSize = LocalCodeSp.current.sp)
-          Text(UNREADABLE_MARKDOWN, color = JewelTheme.globalColors.text.info, fontSize = 12.sp)
+          Text(markdown, style = LocalKit.current.text.code)
+          Text(UNREADABLE_MARKDOWN, color = LocalKit.current.colors.inkMuted, style = LocalKit.current.text.secondary)
         }
       }
     }
@@ -311,8 +294,8 @@ internal fun CodeCard(
   body: @Composable () -> Unit = { CodeBody(block) },
 ) {
   val kit = LocalKit.current
-  val shape = RoundedCornerShape(KitRadius.dp.popup)
-  Column(Modifier.fillMaxWidth().clip(shape).border(1.dp, kit.colors.border, shape)) {
+  val shape = RoundedCornerShape(KitRadius.dp.card)
+  Column(Modifier.fillMaxWidth().clip(shape).border(KitSpace.stroke, kit.colors.border, shape)) {
     DisableSelection {
       Row(
         Modifier.fillMaxWidth().background(kit.colors.surfaceSunken)
@@ -331,7 +314,7 @@ internal fun CodeCard(
 
 @Composable
 private fun CodeBody(block: MarkdownPart.Code) {
-  val codeSize = LocalCodeSp.current
+  val kit = LocalKit.current
   val code = block.code
   // A block with no word after its fence is told by the shebang of its first line, which may still be arriving.
   val fileName = remember(block.language, if (block.language.isBlank()) firstLineOf(code) else "") { blockFile(block.language, code) }
@@ -365,13 +348,13 @@ private fun CodeBody(block: MarkdownPart.Code) {
   val sides = remember(code, shown) { diffSidesFor(code, shown?.colors) }
   // The ground and the plain text are the scheme's, as the token colours are: a dark theme may have a light scheme.
   val grounds = remember(generation) { codeGrounds() }
-  val added = grounds.added?.let { Color(it) } ?: j3.ui.shadeColor(j3.ui.J3Palette.green).copy(alpha = 0.16f)
-  val removed = grounds.removed?.let { Color(it) } ?: j3.ui.shadeColor(j3.ui.J3Palette.red).copy(alpha = 0.16f)
+  val added = grounds.added?.let { Color(it) } ?: kit.colors.diffAdded
+  val removed = grounds.removed?.let { Color(it) } ?: kit.colors.diffRemoved
   var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
   Text(
-    text, color = Color(grounds.text), fontFamily = FontFamily.Monospace, fontSize = codeSize.sp, softWrap = false,
+    text, color = Color(grounds.text), style = kit.text.code, softWrap = false,
     onTextLayout = { if (sides.isNotEmpty()) layout = it },
-    modifier = Modifier.fillMaxWidth().background(Color(grounds.ground)).horizontalScroll(rememberScrollState()).padding(vertical = 10.dp)
+    modifier = Modifier.fillMaxWidth().background(Color(grounds.ground)).horizontalScroll(rememberScrollState()).padding(vertical = KitSpace.dp.s2 + KitSpace.dp.s0_5)
       .drawBehind {
         // Each line of the code is one line of the layout: nothing wraps. The ground runs to the edge of the block.
         val lines = layout ?: return@drawBehind
@@ -380,12 +363,12 @@ private fun CodeBody(block: MarkdownPart.Code) {
             DiffSide.ADDED -> added
             DiffSide.REMOVED -> removed
             null -> continue
-          }
+          } ?: continue
           val top = lines.getLineTop(line)
-          drawRect(ground, Offset(-size.width, top), Size(size.width * 3 + 4000.dp.toPx(), lines.getLineBottom(line) - top))
+          drawRect(ground, Offset(-size.width, top), Size(size.width * 3, lines.getLineBottom(line) - top))
         }
       }
-      .padding(horizontal = 12.dp),
+      .padding(horizontal = KitSpace.dp.s3),
   )
 }
 
@@ -436,17 +419,18 @@ fun opensInBrowser(url: String): Boolean = url.startsWith("http://") || url.star
 @Composable
 fun PlanMarkdown(soft: Boolean, content: @Composable () -> Unit) {
   val card = LocalCardMarkdown.current
-  val base = JewelTheme.defaultTextStyle
+  val kit = LocalKit.current
+  val base = kit.text.body
   if (card == null) {
     content()
     return
   }
-  val grey = j3.ui.shadeColor(j3.ui.J3Palette.soft)
+  val grey = kit.colors.inkMuted
   val plan = remember(card, base, soft, grey) {
     val ordered = card.styling.list.ordered
     val unordered = card.styling.list.unordered
     val styling = MarkdownStyling.create(
-      paragraph = if (soft) MarkdownStyling.Paragraph.create(org.jetbrains.jewel.markdown.rendering.InlinesStyling.create(base.copy(color = grey))) else card.styling.paragraph,
+      paragraph = if (soft) MarkdownStyling.Paragraph.create(kit.inlines(base.copy(color = grey))) else card.styling.paragraph,
       heading = card.styling.heading, blockQuote = card.styling.blockQuote, thematicBreak = card.styling.thematicBreak,
       list = MarkdownStyling.List(
         MarkdownStyling.List.Ordered(ordered.numberStyle, ordered.numberContentGap, ordered.numberMinWidth, ordered.numberTextAlign, PLAN_ROW_GAP.dp, PLAN_ROW_GAP.dp, ordered.padding, ordered.numberFormatStyles),
@@ -459,4 +443,4 @@ fun PlanMarkdown(soft: Boolean, content: @Composable () -> Unit) {
 }
 
 /** How far the rows of a list stand apart in a plan card. */
-const val PLAN_ROW_GAP = 6
+const val PLAN_ROW_GAP = KitSpace.s1_5

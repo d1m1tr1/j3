@@ -4,9 +4,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.text.selection.DisableSelection
-import androidx.compose.foundation.layout.height
-import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -15,25 +12,27 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -45,20 +44,24 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import j3.sessions.TailRead
 import j3.threads.BackgroundState
-import j3.ui.J3Palette
-import j3.ui.shadeColor
+import j3.ui.kit.ChatPanelSize
+import j3.ui.kit.Kit
+import j3.ui.kit.KitRadius
+import j3.ui.kit.KitRow
+import j3.ui.kit.KitSizes
+import j3.ui.kit.KitSpace
+import j3.ui.kit.KitSpace.dp as S
+import j3.ui.kit.chatVeil
+import j3.ui.kit.kitPopupFrame
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
-import org.jetbrains.jewel.foundation.theme.JewelTheme
 import org.jetbrains.jewel.ui.component.Text
 
 /** The title of the dialog of the background work. */
@@ -160,7 +163,7 @@ const val ALL_SUBAGENTS = "All subagents"
 const val FOLLOWS_NEWEST = "Follows the newest step · scroll up to stop following"
 
 /** The most height of the box of the steps of a subagent, in dp (board `SubagentView`). */
-private const val STEPS_BOX_MAX = 360
+private val STEPS_BOX_MAX = ChatPanelSize.stepsHeight
 
 /** How the work log draws the rows of a subagent: what a row needs from the chat. */
 internal class StepsLook(
@@ -229,28 +232,27 @@ internal fun BackgroundDetails(
     onPreviewKeyEvent = { event -> if (event.key == Key.Escape) { if (event.type == KeyEventType.KeyDown) onClose(); true } else false },
   ) {
     j3.ui.CloseWhenAppLeft(onClose)
-    val dim = JewelTheme.globalColors.text.info
-    val link = shadeColor(J3Palette.link)
+    val dim = Kit.colors.inkMuted
+    val link = Kit.colors.link
     val cross = remember { FocusRequester() }
     LaunchedEffect(Unit) { cross.requestFocus() }
     Box(
-      Modifier.size(paneWidth, paneHeight).background(Color.Black.copy(alpha = if (JewelTheme.isDark) 0.45f else 0.25f))
+      Modifier.size(paneWidth, paneHeight).background(chatVeil(Kit.mode))
         .pointerInput(Unit) { detectTapGestures { onClose() } },
       contentAlignment = Alignment.Center,
     ) {
-      val shape = RoundedCornerShape(12.dp)
       Column(
-        Modifier.width(minOf(620.dp, (paneWidth - 32.dp).coerceAtLeast(0.dp))).heightIn(max = (paneHeight - 32.dp).coerceAtLeast(0.dp))
-          .shadow(24.dp, shape).background(JewelTheme.globalColors.panelBackground, shape).border(1.dp, shadeColor(J3Palette.strongLine), shape)
+        Modifier.width(minOf(ChatPanelSize.backgroundWidth, (paneWidth - S.s8).coerceAtLeast(0.dp))).heightIn(max = (paneHeight - S.s8).coerceAtLeast(0.dp))
+          .kitPopupFrame()
           // A press on the card is not a press on the veil.
           .pointerInput(Unit) { detectTapGestures { } }
           .semantics { paneTitle = DETAILS_TITLE }
-          .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+          .padding(horizontal = S.s4, vertical = S.s3),
+        verticalArrangement = Arrangement.spacedBy(S.s2),
       ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(S.s2)) {
           if (agents.size > 1 && openedId != null) LinkText("‹ $ALL_SUBAGENTS", link) { opened = null }
-          Text(DETAILS_TITLE, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+          Text(DETAILS_TITLE, style = Kit.type.heading, modifier = Modifier.weight(1f))
           if (openedRow != null) LinkText(OPEN_IN_CONVERSATION, link) {
             onReveal(openedRow.toolKey)
             onClose()
@@ -259,7 +261,7 @@ internal fun BackgroundDetails(
         }
         // One subagent of several fills the card; with one alone the commands stand under it.
         val commandsShown = !(agents.size > 1 && openedId != null)
-        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(S.s3)) {
           when (page) {
             SubagentPage.None -> {}
             SubagentPage.List -> SubagentList(agents, state, work, now) { opened = it }
@@ -293,13 +295,13 @@ internal fun BackgroundDetails(
 /** A quiet link of the window. */
 @Composable
 private fun LinkText(text: String, color: Color, onClick: () -> Unit) {
-  Text(text, color = color, fontSize = 13.sp, maxLines = 1, softWrap = false, modifier = Modifier.clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onClick))
+  Text(text, color = color, style = Kit.type.body, maxLines = 1, softWrap = false, modifier = Modifier.clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onClick))
 }
 
 /** The mark of a subagent: the dashed circle while it runs, a check when it finished, a cross when it failed or stopped. */
 @Composable
-private fun SubagentMark(row: BackgroundRow, running: Boolean, size: Int = 14) {
-  val faint = shadeColor(J3Palette.quiet)
+private fun SubagentMark(row: BackgroundRow, running: Boolean, size: Int = KitSizes.ICON) {
+  val faint = Kit.colors.inkMuted
   Canvas(Modifier.size(size.dp)) {
     when {
       running -> dashedCircleGlyph(faint)
@@ -317,7 +319,7 @@ private fun SubagentMark(row: BackgroundRow, running: Boolean, size: Int = 14) {
 private fun SubagentList(agents: List<BackgroundBlock>, state: ChatState, work: List<j3.threads.TranscriptItem>, now: Long, onOpen: (String) -> Unit) {
   val home = remember { System.getProperty("user.home").orEmpty() }
   val behind = subagentsBehind(state.background, state.followed)
-  Column(Modifier.fillMaxWidth().border(1.dp, shadeColor(J3Palette.line), RoundedCornerShape(10.dp)).padding(horizontal = 6.dp, vertical = 6.dp)) {
+  Column(Modifier.fillMaxWidth().border(KitSpace.stroke, Kit.colors.border, RoundedCornerShape(KitRadius.dp.card)).padding(horizontal = S.s1_5, vertical = S.s1_5)) {
     for (block in agents) {
       val row = state.background.lastOrNull { it.displayKey == block.displayKey } ?: continue
       androidx.compose.runtime.key(block.displayKey) { SubagentListRow(block, row, state, work, now, home, behind) { onOpen(block.displayKey) } }
@@ -333,8 +335,8 @@ private fun SubagentListRow(block: BackgroundBlock, row: BackgroundRow, state: C
   val own = remember(work, row.toolKey) { subagentWork(work, row.toolKey) }
   val newest = remember(own, row, subagentClock(block.running, now)) { subagentOf(own, row.toolKey, state.workDir, home, now, behind, counts = { null })?.let { newestStep(it.children) } }
   val read = if (row.state == BackgroundState.RUNNING && !block.running) row.copy(state = BackgroundState.GONE) else row
-  j3.ui.QuietRow(
-    icon = null, name = block.command, tail = "", fact = subagentListState(read, now, newest),
+  KitRow(
+    name = AnnotatedString(block.command), fact = subagentListState(read, now, newest),
     lead = { SubagentMark(row, block.running) }, onClick = onOpen,
   )
 }
@@ -349,8 +351,8 @@ private fun SubagentPanel(
   block: BackgroundBlock, row: BackgroundRow, state: ChatState, work: List<j3.threads.TranscriptItem>, now: Long, look: StepsLook?,
   stop: StopLook, onStop: () -> Unit,
 ) {
-  val dim = shadeColor(J3Palette.dim)
-  val link = shadeColor(J3Palette.link)
+  val dim = Kit.colors.inkMuted
+  val link = Kit.colors.link
   val home = remember { System.getProperty("user.home").orEmpty() }
   val behind = subagentsBehind(state.background, state.followed)
   // Its own work is taken out of the thread once per change of the thread; the clock moves it only while it runs.
@@ -360,14 +362,14 @@ private fun SubagentPanel(
   val answer = if (block.running) null else if (row.codex) row.answer else remember(work, row.toolKey) { subagentAnswer(work, row.toolKey) }
   val words = if (row.codex) codexDetailsWords(block.kind, block.running, answer != null, false) else null
   val toggled = remember { mutableStateMapOf<String, Boolean>() }
-  Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+  Row(horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically) {
     SubagentMark(row, block.running)
     Column(Modifier.weight(1f)) {
-      Text(block.command, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-      Text(subagentLine(row.model, agent?.steps ?: 0) { id -> state.models.firstOrNull { it.id == id }?.label }, color = dim, fontSize = 12.sp, maxLines = 1,
+      Text(block.command, style = Kit.type.bodyStrong, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+      Text(subagentLine(row.model, agent?.steps ?: 0) { id -> state.models.firstOrNull { it.id == id }?.label }, color = dim, style = Kit.type.secondary, maxLines = 1,
            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
     }
-    Text(block.state, color = dim, fontSize = 12.sp, maxLines = 1, softWrap = false)
+    Text(block.state, color = dim, style = Kit.type.secondary, maxLines = 1, softWrap = false)
     if (block.running) WordButton(stop.text, stopName(0, 1), onStop, enabled = stop.enabled, tip = stop.tip)
   }
   val scroll = rememberScrollState()
@@ -388,35 +390,35 @@ private fun SubagentPanel(
     }
     wasRunning = block.running
   }
-  val small = RoundedCornerShape(8.dp)
+  val small = RoundedCornerShape(KitRadius.dp.card)
   Column(
-    Modifier.fillMaxWidth().clip(small).background(shadeColor(J3Palette.panel), small).border(1.dp, shadeColor(J3Palette.line), small)
-      .heightIn(max = STEPS_BOX_MAX.dp).verticalScroll(scroll).padding(horizontal = 12.dp, vertical = 6.dp),
+    Modifier.fillMaxWidth().clip(small).background(Kit.colors.surfaceIsland, small).border(KitSpace.stroke, Kit.colors.border, small)
+      .heightIn(max = STEPS_BOX_MAX).verticalScroll(scroll).padding(horizontal = S.s3, vertical = S.s1_5),
   ) {
     if (answer != null) {
       var all by remember { mutableStateOf(false) }
       val shownNow = remember(answer, all) { shownAnswer(answer, all) }
-      Text("Its answer", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp, bottom = 4.dp))
+      Text("Its answer", style = Kit.type.bodyStrong, modifier = Modifier.padding(top = S.s1, bottom = S.s1))
       SelectionContainer { MarkdownMessage(shownNow.answer.orEmpty(), note = true) }
-      if (shownNow.cut) Text("The rest is not drawn here. Copy has all of it.", color = shadeColor(J3Palette.quiet), fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+      if (shownNow.cut) Text("The rest is not drawn here. Copy has all of it.", color = Kit.colors.inkMuted, style = Kit.type.secondary, modifier = Modifier.padding(top = S.s1))
       if (shownNow.more) LinkText(if (all) "Show less" else "Show all", link) { all = !all }
-      Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(1.dp).background(shadeColor(J3Palette.line)))
+      Box(Modifier.fillMaxWidth().padding(vertical = S.s1_5).height(KitSpace.stroke).background(Kit.colors.border))
     }
     val children = agent?.children.orEmpty()
-    if (children.isEmpty()) Text(words?.body ?: "No steps yet.", color = dim, fontSize = 12.sp, modifier = Modifier.padding(vertical = 4.dp))
+    if (children.isEmpty()) Text(words?.body ?: "No steps yet.", color = dim, style = Kit.type.secondary, modifier = Modifier.padding(vertical = S.s1))
     else if (look != null) StepRows(children, steps, toggled, state.workDir, look.onOpenDiff, look.onOpenFile, look.item)
   }
-  Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+  Row(horizontalArrangement = Arrangement.spacedBy(S.s3), verticalAlignment = Alignment.CenterVertically) {
     when {
       answer != null -> {
         DisableSelection { CopyButton({ answer }) }
         SendLinks(answer, row.toolKey)
       }
       !block.running -> {}
-      words != null -> Text(words.foot.orEmpty(), color = dim, style = j3.ui.kit.Kit.type.secondary)
-      following -> Text(FOLLOWS_NEWEST, color = dim, fontSize = 12.sp)
+      words != null -> Text(words.foot.orEmpty(), color = dim, style = Kit.type.secondary)
+      following -> Text(FOLLOWS_NEWEST, color = dim, style = Kit.type.secondary)
       else -> {
-        Text("Scrolled up ·", color = dim, fontSize = 12.sp)
+        Text("Scrolled up ·", color = dim, style = Kit.type.secondary)
         LinkText("Newest", link) { following = true }
       }
     }
@@ -429,26 +431,26 @@ private fun SubagentPanel(
  */
 @Composable
 private fun BlockView(block: BackgroundBlock, tail: TailRead?, stop: StopLook, codex: Boolean, onStop: () -> Unit) {
-  val dim = JewelTheme.globalColors.text.info
-  val small = RoundedCornerShape(8.dp)
-  Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-    Canvas(Modifier.size(14.dp)) { terminalGlyph(dim) }
-    Text(blockHead(block.kind), fontSize = 14.sp, maxLines = 1, softWrap = false)
+  val dim = Kit.colors.inkMuted
+  val small = RoundedCornerShape(KitRadius.dp.card)
+  Row(horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically) {
+    Canvas(Modifier.size(Kit.size.icon.dp)) { terminalGlyph(dim) }
+    Text(blockHead(block.kind), style = Kit.type.body, maxLines = 1, softWrap = false)
     Spacer(Modifier.weight(1f))
-    Text(block.state, color = dim, fontSize = 12.sp, maxLines = 1, softWrap = false)
+    Text(block.state, color = dim, style = Kit.type.secondary, maxLines = 1, softWrap = false)
     if (block.running) WordButton(stop.text, stopName(1, 0), onStop, enabled = stop.enabled, tip = stop.tip)
   }
-  Box(Modifier.fillMaxWidth().background(shadeColor(J3Palette.inlineCode), small).horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 8.dp)) {
-    SelectionContainer { Text(block.command, fontSize = 12.sp, fontFamily = FontFamily.Monospace, maxLines = 1, softWrap = false) }
+  Box(Modifier.fillMaxWidth().background(Kit.colors.surfaceFrame, small).horizontalScroll(rememberScrollState()).padding(horizontal = S.s2, vertical = S.s2)) {
+    SelectionContainer { Text(block.command, style = Kit.type.code, maxLines = 1, softWrap = false) }
   }
   val scroll = rememberScrollState()
   val text = (tail as? TailRead.Text)?.text
   val words = if (codex) codexDetailsWords(block.kind, block.running, false, text != null) else null
   // The newest lines are in view after each read.
   LaunchedEffect(text, scroll.maxValue) { scroll.scrollTo(scroll.maxValue) }
-  Box(Modifier.fillMaxWidth().border(1.dp, shadeColor(J3Palette.line), small).heightIn(max = 240.dp).verticalScroll(scroll).padding(horizontal = 10.dp, vertical = 8.dp)) {
-    if (text != null) SelectionContainer { Text(text, color = dim, fontSize = 12.sp, fontFamily = FontFamily.Monospace) }
-    else Text(words?.body ?: tail?.let { tailWords(it) }.orEmpty(), color = dim, fontSize = 12.sp)
+  Box(Modifier.fillMaxWidth().border(KitSpace.stroke, Kit.colors.border, small).heightIn(max = ChatPanelSize.outputHeight).verticalScroll(scroll).padding(horizontal = S.s2, vertical = S.s2)) {
+    if (text != null) SelectionContainer { Text(text, color = dim, style = Kit.type.code) }
+    else Text(words?.body ?: tail?.let { tailWords(it) }.orEmpty(), color = dim, style = Kit.type.secondary)
   }
-  words?.foot?.let { Text(it, color = dim, style = j3.ui.kit.Kit.type.secondary) }
+  words?.foot?.let { Text(it, color = dim, style = Kit.type.secondary) }
 }

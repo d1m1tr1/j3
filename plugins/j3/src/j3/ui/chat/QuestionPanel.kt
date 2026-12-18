@@ -1,28 +1,22 @@
 package j3.ui.chat
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import org.jetbrains.jewel.ui.component.Tooltip
-import androidx.compose.ui.unit.sp
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.draw.clip
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -31,12 +25,13 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isAltPressed
@@ -45,15 +40,26 @@ import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import j3.agents.QuestionField
 import j3.permissions.label
 import j3.threads.TranscriptItem
+import j3.ui.kit.ButtonKind
+import j3.ui.kit.ChatPanelSize
+import j3.ui.kit.Kit
+import j3.ui.kit.KitButton
+import j3.ui.kit.KitField
+import j3.ui.kit.KitRadius
+import j3.ui.kit.KitSpace
+import j3.ui.kit.KitSpace.dp as S
+import j3.ui.kit.KitTooltip
+import j3.ui.kit.kitFocusRing
+import j3.ui.kit.kitPress
+import j3.ui.kit.rememberRowShown
+import j3.ui.kit.shown
 import kotlinx.coroutines.delay
-import org.jetbrains.jewel.foundation.theme.JewelTheme
 import org.jetbrains.jewel.ui.component.Text
-import org.jetbrains.jewel.ui.component.TextField
 
 /**
  * What the user has picked and typed for a question so far. [choices] holds option values by field id, [texts] the
@@ -224,30 +230,13 @@ fun autoAnswerLine(agentName: String, autoAnswerAt: Long?, now: Long): String? {
 
 private val DIGITS = listOf(Key.One, Key.Two, Key.Three, Key.Four, Key.Five, Key.Six, Key.Seven, Key.Eight, Key.Nine)
 
-/** A button of the question card, as the board `Plan` draws it: 4 by 12 around, corners of 6; the main one is filled. */
+/** The main answer is the only primary button in the question card. */
 @Composable
 private fun AnswerButton(text: String, main: Boolean, enabled: Boolean = true, tip: String? = null, onClick: () -> Unit) {
-  val shape = RoundedCornerShape(6.dp)
-  val accent = j3.ui.shadeColor(j3.ui.J3Palette.accent)
-  val look = if (main) Modifier.background(if (enabled) accent else accent.copy(alpha = 0.4f), shape).border(1.dp, if (enabled) accent else Color.Transparent, shape)
-             else Modifier.border(1.dp, j3.ui.shadeColor(j3.ui.J3Palette.strongLine), shape)
-  val ink = if (main) j3.ui.shadeColor(j3.ui.J3Palette.onAccent) else if (enabled) j3.ui.shadeColor(j3.ui.J3Palette.text) else j3.ui.shadeColor(j3.ui.J3Palette.quiet)
   val button = @Composable {
-    Text(text, color = ink, fontWeight = if (main) FontWeight.Medium else FontWeight.Normal, maxLines = 1, softWrap = false,
-         modifier = Modifier.clip(shape).then(look).clickable(enabled = enabled, role = Role.Button, onClick = onClick).padding(horizontal = 12.dp, vertical = 4.dp))
+    KitButton(text, onClick, kind = if (main) ButtonKind.Primary else ButtonKind.Default, enabled = enabled)
   }
-  if (tip != null) Tooltip(tooltip = { Text(tip) }) { button() } else button()
-}
-
-/** The mark of an option: round for one answer, square for several; filled when the option is chosen. */
-@Composable
-private fun OptionMark(several: Boolean, on: Boolean) {
-  val accent = j3.ui.shadeColor(j3.ui.J3Palette.accent)
-  val line = if (on) accent else j3.ui.shadeColor(j3.ui.J3Palette.dim)
-  val shape = if (several) RoundedCornerShape(3.dp) else androidx.compose.foundation.shape.CircleShape
-  Box(Modifier.padding(top = 3.dp).size(13.dp).border(1.dp, line, shape), contentAlignment = Alignment.Center) {
-    if (on) Box(Modifier.size(7.dp).background(accent, shape))
-  }
+  if (tip == null) button() else KitTooltip(tip) { button() }
 }
 
 /**
@@ -270,8 +259,8 @@ fun QuestionPanel(
   notAnswered: String? = null,
   onAnswer: (Map<String, List<String>>?) -> Unit,
 ) {
-  val colors = JewelTheme.globalColors
-  val dim = j3.ui.shadeColor(j3.ui.J3Palette.dim)
+  val colors = Kit.colors
+  val dim = Kit.colors.inkMuted
   val fields = question.fields
   var draft by remember(question.key) { mutableStateOf(fields.firstOrNull()?.let { first -> chosenFirst?.let { QuestionDraft().pick(first, it) } } ?: QuestionDraft()) }
   val index = draft.index.coerceIn(0, (fields.size - 1).coerceAtLeast(0))
@@ -289,66 +278,73 @@ fun QuestionPanel(
       delay(1000)
     }
   }
-  val shape = RoundedCornerShape(10.dp)
+  val shape = RoundedCornerShape(KitRadius.dp.card)
   Column(
-    Modifier.fillMaxWidth().background(j3.ui.shadeColor(j3.ui.J3Palette.askGround), shape).border(1.dp, j3.ui.shadeColor(j3.ui.J3Palette.askLine), shape)
+    Modifier.fillMaxWidth().border(KitSpace.stroke, colors.border, shape)
       // Before the focus target, so that it also gets the keys pressed while the panel itself has the focus.
       .onKeyEvent { event ->
         // Number keys pick an option. Not while the user types an answer: there a digit is a digit.
-        if (typing || field == null || event.type != KeyEventType.KeyDown || event.isCtrlPressed || event.isMetaPressed || event.isAltPressed) return@onKeyEvent false
+        if (!answerable || typing || field == null || event.type != KeyEventType.KeyDown || event.isCtrlPressed || event.isMetaPressed || event.isAltPressed) return@onKeyEvent false
         val value = optionForKey(field, DIGITS.indexOf(event.key) + 1) ?: return@onKeyEvent false
         draft = draft.pick(field, value)
         true
       }
       .focusRequester(focus).focusable()
-      .padding(14.dp),
-    verticalArrangement = Arrangement.spacedBy(10.dp),
+      .padding(horizontal = S.s4, vertical = S.s3),
+    verticalArrangement = Arrangement.spacedBy(S.s2),
   ) {
     val head = questionHead(question.message, field)
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-      Pill(questionChip(index + 1, fields.size.coerceAtLeast(1)), j3.ui.shadeColor(j3.ui.J3Palette.amberGround), j3.ui.shadeColor(j3.ui.J3Palette.amber))
-      // One line beside the chip: the question in front. The short name of its field, when it has one, is dim after it.
-      Text(head.line, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f, fill = false))
-      head.label?.let { Text(it, color = dim, fontSize = 12.sp, maxLines = 1, softWrap = false) }
+    Row(horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically) {
+      Text(questionChip(index + 1, fields.size.coerceAtLeast(1)), style = Kit.type.bodyStrong, modifier = Modifier.weight(1f))
+      if (answerable) IconBox("Dismiss without answering", onClick = { onAnswer(null) }) { crossGlyph(it) }
     }
+    Text(head.line, style = Kit.type.chat)
+    head.label?.let { Text(it, color = dim, style = Kit.type.secondary) }
     // What the agent wrote that the line does not say in full, as markdown, as its messages are.
     for (text in head.more) key(text) { MarkdownMessage(text) }
     if (field != null) {
       val chosen = draft.choices[field.id].orEmpty()
-      if (field.options.isNotEmpty()) Column(Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+      if (field.options.isNotEmpty()) Column(Modifier.heightIn(max = ChatPanelSize.choicesHeight).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(S.s1_5)) {
         for (option in field.options) {
           val on = option.value in chosen
-          val row = RoundedCornerShape(8.dp)
+          val row = RoundedCornerShape(KitRadius.dp.control)
+          val choice = rememberRowShown()
           Row(
-            Modifier.fillMaxWidth().clip(row).background(if (on) j3.ui.shadeColor(j3.ui.J3Palette.commentGround) else Color.Transparent)
-              .border(1.dp, if (on) j3.ui.shadeColor(j3.ui.J3Palette.accent) else j3.ui.shadeColor(j3.ui.J3Palette.line), row)
-              .clickable(enabled = answerable) { draft = draft.pick(field, option.value) }.padding(horizontal = 10.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Top,
+            Modifier.fillMaxWidth().kitFocusRing(choice.shown().ring, row).clip(row)
+              .background(if (on) colors.selection else Color.Transparent)
+              .kitPress(choice, null, if (field.multiple) Role.Checkbox else Role.RadioButton, answerable,
+                        onClick = { draft = draft.pick(field, option.value) }, toggled = on)
+              .padding(horizontal = S.s2, vertical = S.s1),
+            horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.Top,
           ) {
-            OptionMark(field.multiple, on)
+            Box(Modifier.size(Kit.size.icon.dp)) {
+              if (on) Canvas(Modifier.fillMaxSize()) { checkGlyph(colors.ink) }
+            }
             Column(Modifier.weight(1f)) {
               // One line: the label without its marks. Its second line is dim and smaller, also without marks.
               // A label or a second line of several lines is shown whole, as markdown: nothing the agent wrote about a choice is cut.
-              if (oneLine(option.label)) Text(plainLine(option.label)) else MarkdownMessage(option.label)
-              option.description?.takeIf { it.isNotBlank() }?.let { if (oneLine(it)) Text(plainLine(it), color = dim, fontSize = 12.sp) else MarkdownMessage(it) }
+              if (oneLine(option.label)) Text(plainLine(option.label), style = Kit.type.body, color = colors.ink) else MarkdownMessage(option.label)
+              option.description?.takeIf { it.isNotBlank() }?.let { if (oneLine(it)) Text(plainLine(it), color = if (on) colors.inkOnSelectionMuted else dim, style = Kit.type.secondary) else MarkdownMessage(it) }
             }
           }
         }
       }
       // A form whose answer the message box does not take keeps a field of its own for the user's words.
       if (field.freeText && !buttons.ownWords) {
-        // One text state per question, kept while the user moves between questions.
+        // The draft keeps the answer while the user moves between questions.
         key(question.key, field.id) {
-          val text = rememberTextFieldState(draft.texts[field.id].orEmpty())
-          LaunchedEffect(Unit) { snapshotFlow { text.text.toString() }.collect { typed -> draft = draft.copy(texts = draft.texts + (field.id to typed)) } }
-          if (field.options.isNotEmpty()) Text("Or answer in your own words", color = colors.text.info)
-          TextField(state = text, modifier = Modifier.fillMaxWidth().onFocusChanged { typing = it.isFocused })
+          val label = "Or answer in your own words"
+          if (field.options.isNotEmpty()) Text(label, color = dim, style = Kit.type.secondary)
+          KitField(
+            draft.texts[field.id].orEmpty(), { draft = draft.copy(texts = draft.texts + (field.id to it)) },
+            Modifier.fillMaxWidth().onFocusChanged { typing = it.hasFocus }, said = label, enabled = answerable,
+          )
         }
       }
     }
-    autoAnswerLine(agentName, question.autoAnswerAt, now)?.let { Text(it, color = colors.text.warning) }
+    autoAnswerLine(agentName, question.autoAnswerAt, now)?.let { Text(it, style = Kit.type.secondary, color = colors.warning) }
     // While the thread could not be read the question is only shown: the one that waits may be another.
-    if (answerable) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    if (answerable) FlowRow(horizontalArrangement = Arrangement.spacedBy(S.s1_5), verticalArrangement = Arrangement.spacedBy(S.s1_5)) {
       val ready = canSubmit(fields, draft)
       if (last) {
         if (buttons.build != null) AnswerButton(buttons.build, main = true, enabled = ready, tip = buttons.buildHint) { onBuild(answersOf(fields, draft)) }
@@ -356,12 +352,9 @@ fun QuestionPanel(
       }
       else AnswerButton("Next question", main = true) { draft = draft.copy(index = index + 1) }
       if (index > 0) AnswerButton("Previous", main = false) { draft = draft.copy(index = index - 1) }
-      if (last && buttons.ownWords) Text(OWN_WORDS_BELOW, color = dim, fontSize = 12.sp, modifier = Modifier.align(Alignment.CenterVertically))
-      Spacer(Modifier.weight(1f))
-      Text("Dismiss without answering", color = dim, fontSize = 12.sp, maxLines = 1, softWrap = false,
-           modifier = Modifier.align(Alignment.CenterVertically).clip(RoundedCornerShape(4.dp)).clickable(role = Role.Button) { onAnswer(null) }.padding(horizontal = 4.dp))
+      if (last && buttons.ownWords) Text(OWN_WORDS_BELOW, color = dim, style = Kit.type.secondary, modifier = Modifier.align(Alignment.CenterVertically))
     }
-    notAnswered?.let { Text(it, color = colors.text.warning, fontSize = 12.sp) }
-    if (last && !canSubmit(fields, draft)) Text("Every question marked as required needs an answer first.", color = colors.text.info)
+    notAnswered?.let { Text(it, color = colors.warning, style = Kit.type.secondary) }
+    if (last && !canSubmit(fields, draft)) Text("Every question marked as required needs an answer first.", style = Kit.type.secondary, color = dim)
   }
 }

@@ -4,57 +4,56 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.size
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.runtime.collectAsState
-import j3.ui.J3Palette
-import j3.ui.shadeColor
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import j3.agents.ModelChoice
-import org.jetbrains.jewel.foundation.theme.JewelTheme
+import j3.ui.kit.ComposerLimits
+import j3.ui.kit.Kit
+import j3.ui.kit.KitRadius
+import j3.ui.kit.KitSpace
+import j3.ui.kit.KitSpace.dp as S
 import org.jetbrains.jewel.ui.component.Text
-import org.jetbrains.jewel.ui.component.TextField
 
 /** `Claude Code · Opus · High`; parts that are unknown are left out; the agent's name is never left out. */
 fun pickerLabel(agentName: String, model: ModelChoice?, effort: ModelChoice?): String =
@@ -158,7 +157,6 @@ const val AGENT_FIXED = "The agent cannot be changed after the first message."
  */
 @Composable
 fun ModelPicker(state: ChatState, model: ChatViewModel, open: Boolean, form: Boolean = false, actions: AgentPickerActions = AgentPickerActions(), onOpen: (Boolean) -> Unit) {
-  val colors = JewelTheme.globalColors
   // A click on the button while the popup is open first closes it as a click outside; the same click must not open it again.
   var closedAt by remember { mutableStateOf(0L) }
   fun close() {
@@ -176,20 +174,7 @@ fun ModelPicker(state: ChatState, model: ChatViewModel, open: Boolean, form: Boo
   Box {
     // The shortcut as the keymap has it now.
     val tip = remember { pickerTip(runCatching { com.intellij.openapi.keymap.KeymapUtil.getFirstKeyboardShortcutText("j3.ModelPicker") }.getOrNull()) }
-    // In the form of a new thread: who answers, as a select whose list is not fixed is drawn: its value and a chevron, no outline.
-    if (form) QuietButton(tip, onClick = { if (!open && System.currentTimeMillis() - closedAt > 250) onOpen(true) }) {
-      Text(pickerLabel(state.agentName, chosen(state.models, state.modelId), chosen(state.efforts, state.effortId)),
-           maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-      j3.ui.Chevron(colors.text.normal)
-    }
-    // Plain text with the agent's mark. In a narrow box the name is cut with `…`: the mark and the arrow stay.
-    else QuietButton(tip, onClick = { if (!open && System.currentTimeMillis() - closedAt > 250) onOpen(true) }) {
-      Text(j3.ui.agentMark(state.agentName), color = colors.text.info, fontSize = 10.sp, maxLines = 1, softWrap = false, fontWeight = FontWeight.Medium,
-           modifier = Modifier.border(1.dp, colors.text.info.copy(alpha = 0.45f), RoundedCornerShape(4.dp)).padding(horizontal = 4.dp))
-      Text(modelButtonLabel(state.agentName, chosen(state.models, state.modelId), chosen(state.efforts, state.effortId)),
-           maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-      Text("▾", color = colors.text.info, maxLines = 1, softWrap = false)
-    }
+    ComposerModelButton(state, tip) { if (!open && System.currentTimeMillis() - closedAt > 250) onOpen(true) }
     if (!open) return@Box
     Popup(
       popupPositionProvider = PickerPosition,
@@ -221,7 +206,7 @@ fun ModelPicker(state: ChatState, model: ChatViewModel, open: Boolean, form: Boo
 /**
  * The popup of the picker, as board 4 draws it: 300 wide, the sections Agent, Model and Effort under each other.
  * Every agent's row can be chosen; `set up…` at its right opens the Agents page. A list of models that was kept is
- * followed by a line that says so. The effort levels are tabs in one row; with no levels the section is not drawn.
+ * followed by a line that says so. The effort section only appears when the agent offers a choice.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -232,9 +217,12 @@ internal fun PickerSections(
   /** The thread the sections are noted for, for a dev run; null for none. */
   seenAs: String? = null,
 ) {
-  val dim = shadeColor(J3Palette.boxDim)
-  val shape = RoundedCornerShape(8.dp)
-  Column(Modifier.width(300.dp).background(shadeColor(J3Palette.hover), shape).border(1.dp, shadeColor(J3Palette.strongLine), shape).padding(4.dp)) {
+  val dim = Kit.colors.inkMuted
+  val shape = RoundedCornerShape(KitRadius.dp.popup)
+  Column(
+    Modifier.width(ComposerLimits.models).clip(shape).background(Kit.colors.surfaceIsland, shape)
+      .border(KitSpace.stroke, Kit.colors.border, shape).verticalScroll(rememberScrollState()).padding(S.s1),
+  ) {
     val row = state.newThread
     val agents = ArrayList<String>()
     var note: String? = null
@@ -248,23 +236,21 @@ internal fun PickerSections(
         // Only an agent that cannot run is listed with this: the chosen one.
         val sign = signInText(checks[id]).takeIf { it == SET_UP }
         agents += name + "|" + agentRowRight(sign, chosen)
-        PickerRow(name, chosen, quiet = sign == SET_UP, mark = pickerMark(id, name), onPick = { onAgent(id) }) {
-          val ink = if (chosen) shadeColor(J3Palette.onSelection) else dim
+        PickerRow(name, chosen, quiet = sign == SET_UP, agentId = id, onPick = { onAgent(id) }) {
+          val ink = if (chosen) Kit.colors.ink else dim
           if (sign == SET_UP) {
             // A link of its own: the row chooses the agent, the words lead to where it is set up.
-            Text(SET_UP, color = ink, fontSize = 12.sp, maxLines = 1, softWrap = false, modifier = Modifier.clickable(onClick = onSetUp))
-            if (chosen) Text(" ✓", color = ink, fontSize = 12.sp, maxLines = 1, softWrap = false)
+            Text(SET_UP, color = ink, style = Kit.type.secondary, maxLines = 1, softWrap = false, modifier = Modifier.clickable(onClick = onSetUp))
           }
-          else Text(agentRowRight(null, chosen), color = ink, fontSize = 12.sp, maxLines = 1, softWrap = false)
         }
       }
       if (more) {
         // `More agents…` opens Settings › Agents; beside it, how many need a sign-in.
         val hint = j3.settings.pickerHint(row.agents.map { it.first }, checks)
         agents += j3.agents.MORE_AGENTS + "|" + hint.orEmpty()
-        Box(Modifier.fillMaxWidth().padding(vertical = 3.dp).height(1.dp).background(shadeColor(J3Palette.strongLine)))
+        Box(Modifier.fillMaxWidth().padding(vertical = S.s1).height(KitSpace.stroke).background(Kit.colors.borderStrong))
         PickerRow(j3.agents.MORE_AGENTS, false, onPick = onSetUp) {
-          hint?.let { Text(it, color = dim, fontSize = 12.sp, maxLines = 1, softWrap = false) }
+          hint?.let { Text(it, color = dim, style = Kit.type.secondary, maxLines = 1, softWrap = false) }
         }
       }
     }
@@ -272,12 +258,10 @@ internal fun PickerSections(
       for (name in state.agentNames) {
         val chosen = name == state.agentName
         agents += name + "|" + agentRowRight(null, chosen)
-        PickerRow(name, chosen, quiet = !chosen, enabled = false, onPick = {}) {
-          Text(agentRowRight(null, chosen), color = shadeColor(J3Palette.onSelection), fontSize = 12.sp, maxLines = 1, softWrap = false)
-        }
+        PickerRow(name, chosen, quiet = !chosen, agentId = composerAgentId(name), enabled = false, onPick = {}) {}
       }
       note = AGENT_FIXED
-      Text(AGENT_FIXED, color = dim, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+      Text(AGENT_FIXED, color = dim, style = Kit.type.secondary, modifier = Modifier.padding(horizontal = S.s2, vertical = S.s1))
     }
     PickerLabel("Model")
     val kept = if (state.modelsKept && state.models.isNotEmpty()) keptLine(state.agentName) else null
@@ -286,51 +270,46 @@ internal fun PickerSections(
       // Never an empty, silent section (part 46): while it is looked for, when the agent lists none, and why it comes later.
       val note = state.modelsNote ?: ModelsNote.LATER
       val words = modelsNoteText(note, state.agentName, state.modelsLeaveHistory)
-      Row(Modifier.padding(horizontal = 8.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+      Row(Modifier.padding(horizontal = S.s2, vertical = S.s1), verticalAlignment = Alignment.CenterVertically) {
         if (note == ModelsNote.LOOKING) {
           LookingRing()
-          Box(Modifier.width(7.dp))
+          Box(Modifier.width(S.s2))
         }
-        Text(words, color = dim, fontSize = 12.sp)
+        Text(words, color = dim, style = Kit.type.secondary)
       }
       // The agent's own default runs: the row says so, chosen, and it cannot be picked away.
-      if (note == ModelsNote.NONE) PickerRow(agentDefault(state.agentName), true, enabled = false, onPick = {}) {
-        Text("✓", color = shadeColor(J3Palette.onSelection), fontSize = 12.sp, maxLines = 1, softWrap = false)
-      }
+      if (note == ModelsNote.NONE) PickerRow(agentDefault(state.agentName), true, enabled = false, onPick = {}) {}
     }
     else {
       // The search is of this agent's list: another agent starts with none.
-      val search = androidx.compose.runtime.key(state.agentName) { rememberTextFieldState() }
+      var search by remember(state.agentName) { mutableStateOf("") }
       val searched = modelsSearched(state.models.size)
       if (searched) {
         val focus = remember { FocusRequester() }
         LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
-        TextField(state = search, placeholder = { Text("Search models", color = dim) }, modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp).focusRequester(focus))
+        j3.ui.kit.KitField(
+          search, { search = it }, Modifier.fillMaxWidth().padding(horizontal = S.s1, vertical = S.s0_5).focusRequester(focus),
+          placeholder = "Search models", icon = listOf("M11 7A4 4 0 1 1 3 7A4 4 0 1 1 11 7M10 10L14 14"),
+        )
       }
-      val found = if (searched) filterModels(state.models, search.text.toString()) else state.models
-      if (found.isEmpty()) Text("No model matches.", color = dim, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp))
-      Column(Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState())) {
+      val found = if (searched) filterModels(state.models, search) else state.models
+      if (found.isEmpty()) Text("No model matches.", color = dim, style = Kit.type.secondary, modifier = Modifier.padding(horizontal = S.s2, vertical = S.s1))
+      Column(Modifier.heightIn(max = ComposerLimits.choices).verticalScroll(rememberScrollState())) {
         // The pick that the newest list lacks stays at the top, dim and marked, and chosen.
-        if (gone != null) PickerRow(gone.label, true, quiet = true, dimChosen = true, enabled = false, after = NO_LONGER_OFFERED, onPick = {}) {
-          Text("✓", color = shadeColor(J3Palette.onSelection), fontSize = 12.sp, maxLines = 1, softWrap = false)
-        }
+        if (gone != null) PickerRow(gone.label, true, quiet = true, dimChosen = true, enabled = false, after = NO_LONGER_OFFERED, onPick = {}) {}
         for (choice in found) {
           val chosen = choice.id == state.modelId
-          PickerRow(choice.label, chosen, onPick = { onModel(choice.id) }) {
-            Text(if (chosen) "✓" else "", color = shadeColor(J3Palette.onSelection), fontSize = 12.sp, maxLines = 1, softWrap = false)
-          }
+          PickerRow(choice.label, chosen, onPick = { onModel(choice.id) }) {}
         }
       }
-      kept?.let { Text(it, color = dim, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) }
+      kept?.let { Text(it, color = dim, style = Kit.type.secondary, modifier = Modifier.padding(horizontal = S.s2, vertical = S.s1)) }
     }
     // An agent with no levels has no section.
     if (state.efforts.isNotEmpty()) {
       PickerLabel("Effort")
-      // A short fixed set: the tabs of every switch of j3 (board `Filters`), all levels on show.
-      j3.ui.TabsRow(
-        state.efforts.map { j3.ui.TabWord(it.label) }, state.efforts.indexOfFirst { it.id == state.effortId }, { at -> state.efforts.getOrNull(at)?.let { onEffort(it.id) } },
-        Modifier.padding(start = 8.dp, top = 4.dp, end = 8.dp, bottom = 6.dp), name = "effort",
-      )
+      for (choice in state.efforts) {
+        PickerRow(choice.label, choice.id == state.effortId, onPick = { onEffort(choice.id) }) {}
+      }
     }
     if (seenAs != null) {
       val models = state.models.map { it.label + if (it.id == state.modelId) " ✓" else "" }
@@ -342,6 +321,23 @@ internal fun PickerSections(
   }
 }
 
+@Composable
+internal fun ComposerModelButton(state: ChatState, tip: String, onClick: () -> Unit) {
+  val id = state.newThread?.agentId ?: composerAgentId(state.agentName)
+  QuietButton(tip, onClick = onClick) {
+    j3.ui.kit.AgentBadge(id, state.agentName, size = j3.ui.kit.BadgeSize.Inline)
+    Text(
+      modelButtonLabel(state.agentName, chosen(state.models, state.modelId), chosen(state.efforts, state.effortId)),
+      style = Kit.type.body, color = Kit.colors.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
+    )
+    j3.ui.Chevron(Kit.colors.inkMuted)
+  }
+}
+
+private fun composerAgentId(name: String) =
+  j3.agents.AGENT_CATALOG.firstOrNull { it.name.equals(name, ignoreCase = true) || it.id.equals(name, ignoreCase = true) }?.id
+    ?: if (name == "Claude Code") "claude" else name.lowercase()
+
 /** The words after a pick that the newest list lacks. */
 const val NO_LONGER_OFFERED = "no longer offered"
 
@@ -351,10 +347,10 @@ private fun LookingRing() {
   val turn by androidx.compose.animation.core.rememberInfiniteTransition(label = "looking").animateFloat(
     0f, 360f, androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.tween(900, easing = androidx.compose.animation.core.LinearEasing)), label = "turn",
   )
-  val line = shadeColor(J3Palette.strongLine)
-  val accent = shadeColor(J3Palette.accent)
-  androidx.compose.foundation.Canvas(Modifier.size(10.dp)) {
-    val stroke = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.5.dp.toPx())
+  val line = Kit.colors.borderStrong
+  val accent = Kit.colors.accent
+  androidx.compose.foundation.Canvas(Modifier.size(S.s2)) {
+    val stroke = androidx.compose.ui.graphics.drawscope.Stroke(width = ComposerLimits.progressStroke.toPx())
     drawCircle(line, style = stroke)
     drawArc(accent, turn - 90f, 90f, useCenter = false, style = stroke)
   }
@@ -366,53 +362,59 @@ private fun LookingRing() {
  */
 @Composable
 internal fun GoneLine(text: String) {
-  val shape = RoundedCornerShape(6.dp)
+  val shape = RoundedCornerShape(KitRadius.dp.card)
   Row(
-    Modifier.fillMaxWidth().background(shadeColor(J3Palette.panel), shape).border(1.dp, shadeColor(J3Palette.line), shape).padding(horizontal = 10.dp, vertical = 6.dp),
-    horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
+    Modifier.fillMaxWidth().background(Kit.colors.surfaceIsland, shape).border(KitSpace.stroke, Kit.colors.border, shape).padding(horizontal = S.s2, vertical = S.s1_5),
+    horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically,
   ) {
-    Text("●", color = shadeColor(J3Palette.amber), fontSize = 12.sp)
-    Text(text, color = shadeColor(J3Palette.text), fontSize = 12.sp, modifier = Modifier.weight(1f))
+    Text("●", color = Kit.colors.warning, style = Kit.type.secondary)
+    Text(text, color = Kit.colors.ink, style = Kit.type.secondary, modifier = Modifier.weight(1f))
   }
 }
 
-/** The label of a section: small capitals, dim. Every section after the first has a line above it. */
+/** The label of a section uses the secondary style. Every section after the first has a line above it. */
 @Composable
 private fun PickerLabel(title: String, first: Boolean = false) {
-  Column(if (first) Modifier.fillMaxWidth() else Modifier.fillMaxWidth().padding(top = 4.dp)) {
-    if (!first) Box(Modifier.fillMaxWidth().height(1.dp).background(shadeColor(J3Palette.line)))
-    Text(title.uppercase(), color = shadeColor(J3Palette.boxDim), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.44.sp,
-         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+  Column(if (first) Modifier.fillMaxWidth() else Modifier.fillMaxWidth().padding(top = S.s1)) {
+    if (!first) Box(Modifier.fillMaxWidth().height(KitSpace.stroke).background(Kit.colors.border))
+    Text(title, color = Kit.colors.inkMuted, style = Kit.type.secondary,
+         modifier = Modifier.padding(horizontal = S.s2, vertical = S.s1))
   }
 }
 
 /** A row of the picker: the [label] at the left, [right] at the right, the chosen row filled. [quiet] draws the label dim. */
 @Composable
 private fun PickerRow(
-  label: String, selected: Boolean, quiet: Boolean = false, enabled: Boolean = true, mark: j3.settings.AgentMark? = null,
+  label: String, selected: Boolean, quiet: Boolean = false, enabled: Boolean = true, agentId: String? = null,
   /** Draws the label dim also on the chosen row. */
   dimChosen: Boolean = false,
   /** Words after the label, in amber: ` · no longer offered`. */
   after: String? = null,
   onPick: () -> Unit, right: @Composable () -> Unit,
 ) {
-  val shape = RoundedCornerShape(4.dp)
+  val shape = RoundedCornerShape(KitRadius.dp.control)
+  val chosen = selected
+  val source = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+  val hovered by source.collectIsHoveredAsState()
+  val ground = when {
+    selected -> Kit.colors.selection
+    hovered && enabled -> Kit.colors.surfaceControl
+    else -> Color.Transparent
+  }
   Row(
-    Modifier.fillMaxWidth().clip(shape).background(if (selected) shadeColor(J3Palette.selection) else Color.Transparent)
-      .clickable(enabled = enabled && !selected, onClick = onPick).padding(horizontal = 8.dp, vertical = 5.dp),
-    horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
+    Modifier.fillMaxWidth().clip(shape).background(ground).hoverable(source).semantics { this.selected = chosen }
+      .clickable(enabled = enabled && !selected, onClick = onPick).padding(horizontal = S.s2, vertical = S.s1),
+    horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically,
   ) {
-    // The agent's letter mark, as the Agents board draws it in the picker: 14 px, corners of 3.
-    mark?.let {
-      Box(Modifier.size(14.dp).background(Color(0xFF000000 or it.back), RoundedCornerShape(3.dp)), contentAlignment = Alignment.Center) {
-        Text(it.letter, color = Color(0xFF000000 or it.fore), fontSize = 8.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
-      }
+    Box(Modifier.size(S.s4), contentAlignment = Alignment.Center) {
+      if (selected) j3.ui.Tick(Kit.colors.ink)
     }
-    val ink = if (quiet && (!selected || dimChosen)) shadeColor(J3Palette.boxDim) else shadeColor(J3Palette.text)
+    agentId?.let { j3.ui.kit.AgentBadge(it, label, size = j3.ui.kit.BadgeSize.Inline) }
+    val ink = if (quiet && (!selected || dimChosen)) Kit.colors.inkMuted else Kit.colors.ink
     if (after == null) Text(label, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
     else Text(androidx.compose.ui.text.buildAnnotatedString {
       append(label)
-      pushStyle(androidx.compose.ui.text.SpanStyle(color = shadeColor(J3Palette.amber), fontSize = 12.sp))
+      pushStyle(androidx.compose.ui.text.SpanStyle(color = Kit.colors.warning, fontSize = Kit.type.secondary.fontSize))
       append(" · $after")
       pop()
     }, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))

@@ -44,14 +44,17 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.BaselineShift
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
-import androidx.compose.ui.unit.sp
+import j3.ui.kit.Kit
+import j3.ui.kit.KitRadius
+import j3.ui.kit.KitSizes
+import j3.ui.kit.KitSpace
+import j3.ui.kit.kitColor
 import org.jetbrains.jewel.foundation.ExperimentalJewelApi
 import org.jetbrains.jewel.foundation.theme.JewelTheme
 import org.jetbrains.jewel.foundation.theme.LocalContentColor
@@ -74,7 +77,7 @@ internal const val KBD_TAG = "j3.kbd"
 
 /** A line icon of j3: [paths] of a 16 px drawing, stroked 1.3 wide in [color], with round ends. */
 @Composable
-internal fun LineIcon(paths: List<String>, color: Color, modifier: Modifier = Modifier, size: Float = 16f) {
+internal fun LineIcon(paths: List<String>, color: Color, modifier: Modifier = Modifier, size: Float = KitSizes.ICON.toFloat()) {
   val drawn = remember(paths) { paths.map { PathParser().parsePathString(it).toPath() } }
   Canvas(modifier.size(size.dp)) {
     scale(this.size.width / 16f, pivot = Offset.Zero) {
@@ -88,8 +91,8 @@ internal val LINK_ICON = listOf("M7 9a3 3 0 0 0 4.2 0l2-2a3 3 0 0 0-4.2-4.2l-.7.
 private val CHEVRON_RIGHT = listOf("M6 4l4 4-4 4")
 private val CHEVRON_DOWN = listOf("M4 6l4 4 4-4")
 
-/** The ground of a ticked task box, the accent of the boards. */
-private val TICKED = Color(0xFF3574F0)
+/** A superscript or subscript keeps the same proportion to its surrounding text at every zoom. */
+private const val SCRIPT_SCALE = 0.75f
 
 /** Whether the text drawn is in a list item of a renderer with full rows. */
 private val LocalInListItem = androidx.compose.runtime.compositionLocalOf { false }
@@ -123,7 +126,7 @@ private fun withFullLeading(styling: MarkdownStyling.Paragraph): MarkdownStyling
  * The renderer of Markdown in j3, in a message, a card, a plan and a page. It is the platform's renderer with four
  * changes. A heading has a link icon. A task list has real boxes. A fenced block is j3's own code block.
  * `<kbd>` has a frame round it.
- * With [codeGround], inline code of a paragraph has a rounded ground: 4 round and 3 wider than its letters.
+ * With [codeGround], inline code of a paragraph has a rounded ground: a control corner and a small inset on each side.
  * With [fullRows], the text of a list item keeps the half-leading above and under its lines.
  * Then the rows of a list stand one line height and the styled gap apart, as on the board.
  * The platform trims that leading from a block of text.
@@ -145,7 +148,7 @@ internal open class J3BlockRenderer(
   @Composable
   override fun RenderParagraph(block: MarkdownBlock.Paragraph, styling: MarkdownStyling.Paragraph, enabled: Boolean, onUrlClick: (String) -> Unit, modifier: Modifier) {
     var layout by remember(block) { mutableStateOf<TextLayoutResult?>(null) }
-    val frame = j3.ui.shadeColor(j3.ui.J3Palette.strongLine)
+    val frame = Kit.colors.borderStrong
     val inItem = LocalInListItem.current
     RenderParagraph(
       block = block, styling = if (inItem) remember(styling) { withFullLeading(styling) } else styling, enabled = enabled, onUrlClick = onUrlClick, onTextLayout = { layout = it },
@@ -165,14 +168,14 @@ internal open class J3BlockRenderer(
             draw(minOf(left, right), kotlin.math.abs(right - left), drawn.getLineTop(line), drawn.getLineBottom(line))
           }
         }
-        val beside = 3.dp.toPx()
+        val beside = KitSpace.dp.s0_5.toPx()
         if (ground != null) pieces(codes) { x, width, top, bottom ->
-          drawRoundRect(ground, Offset(x - beside, top), Size(width + beside * 2, bottom - top), CornerRadius(4.dp.toPx()))
+          drawRoundRect(ground, Offset(x - beside, top), Size(width + beside * 2, bottom - top), CornerRadius(KitRadius.dp.control.toPx()))
         }
         // A key as the board draws it: a frame 4 round, its lower edge 2 thick.
         pieces(keys) { x, width, top, bottom ->
-          val one = 1.dp.toPx()
-          val round = CornerRadius(4.dp.toPx())
+          val one = KitSpace.stroke.toPx()
+          val round = CornerRadius(KitRadius.dp.control.toPx())
           drawRoundRect(frame, Offset(x + one / 2, top + one / 2), Size(width - one, bottom - top - one * 1.5f), round, style = Stroke(one))
           drawRoundRect(frame, Offset(x + one / 2, top + one), Size(width - one, bottom - top - one * 1.5f), round, style = Stroke(one))
         }
@@ -188,10 +191,10 @@ internal open class J3BlockRenderer(
     val hovered by hover.collectIsHoveredAsState()
     Row(modifier.hoverable(hover), verticalAlignment = Alignment.CenterVertically) {
       super.RenderHeading(block, styling, enabled, onUrlClick, Modifier.weight(1f, fill = false))
-      Spacer(Modifier.width(6.dp))
+      Spacer(Modifier.width(KitSpace.dp.s1_5))
       val slug = remember(block) { headingSlug(inlineWords(block.inlineContent)) }
       Box(Modifier.padding(styling.padding).alpha(if (hovered) 1f else 0f).clickable(enabled = hovered) { copyToClipboard("#$slug") }) {
-        LineIcon(LINK_ICON, j3.ui.shadeColor(j3.ui.J3Palette.dim))
+        LineIcon(LINK_ICON, Kit.colors.inkMuted)
       }
     }
   }
@@ -206,10 +209,10 @@ internal open class J3BlockRenderer(
       for ((index, item) in block.children.withIndex()) {
         val task = tasks[index]
         Row {
-          if (task != null) TaskBox(task.done, if (fullRows) 5.dp else 2.dp) else Text(
+          if (task != null) TaskBox(task.done, taskTop(fullRows)) else Text(
             styling.bullet.toString(), style = styling.bulletStyle, modifier = Modifier.widthIn(min = styling.markerMinWidth),
           )
-          Spacer(Modifier.width(if (task != null) 6.dp else styling.bulletContentGap))
+          Spacer(Modifier.width(if (task != null) KitSpace.dp.s1_5 else styling.bulletContentGap))
           RenderListItem(task?.item ?: item, enabled, onUrlClick, Modifier)
         }
       }
@@ -229,8 +232,8 @@ internal open class J3BlockRenderer(
           Text("${block.startFrom + index}${block.delimiter}", style = styling.numberStyle, modifier = Modifier.widthIn(min = styling.numberMinWidth))
           Spacer(Modifier.width(styling.numberContentGap))
           if (task != null) {
-            TaskBox(task.done, if (fullRows) 5.dp else 2.dp)
-            Spacer(Modifier.width(6.dp))
+            TaskBox(task.done, taskTop(fullRows))
+            Spacer(Modifier.width(KitSpace.dp.s1_5))
           }
           RenderListItem(task?.item ?: item, enabled, onUrlClick, Modifier)
         }
@@ -251,15 +254,22 @@ internal open class J3BlockRenderer(
     J3BlockRenderer(rootStyling, rendererExtensions + extension, inlineRenderer, codeGround, fullRows)
 }
 
-/** A read-only task box, 14 px, as board `Markdown` draws it: ticked, it is the accent with a white tick. */
+/** Centre a read-only task mark on the first line, including at larger Appearance sizes. */
 @Composable
-internal fun TaskBox(done: Boolean, top: androidx.compose.ui.unit.Dp = 2.dp) {
-  val shape = RoundedCornerShape(3.dp)
+private fun taskTop(fullRows: Boolean): androidx.compose.ui.unit.Dp {
+  val line = if (fullRows) Kit.px.chat.line else Kit.px.body.line
+  return ((line - KitSizes.ICON) / 2f).coerceAtLeast(0f).dp
+}
+
+@Composable
+internal fun TaskBox(done: Boolean, top: androidx.compose.ui.unit.Dp = taskTop(false)) {
+  val shape = RoundedCornerShape(KitRadius.dp.control)
+  val colors = Kit.colors
   Box(
-    Modifier.padding(top = top).size(14.dp).background(if (done) TICKED else Color.Transparent, shape)
-      .border(1.dp, if (done) TICKED else j3.ui.shadeColor(j3.ui.J3Palette.strongLine), shape),
+    Modifier.padding(top = top).size(KitSizes.ICON.dp).background(if (done) colors.accent else Color.Transparent, shape)
+      .border(KitSpace.stroke, if (done) colors.accent else colors.borderStrong, shape),
   ) {
-    if (done) LineIcon(listOf("M4 7.3l2 2 4.2-4.4"), Color.White, size = 14f)
+    if (done) LineIcon(listOf("M4 7.3l2 2 4.2-4.4"), colors.inkOnAccent)
   }
 }
 
@@ -273,14 +283,14 @@ private object AlertRenderer : MarkdownBlockRendererExtension {
     block: MarkdownBlock.CustomBlock, blockRenderer: MarkdownBlockRenderer, inlineRenderer: InlineMarkdownRenderer, enabled: Boolean, modifier: Modifier, onUrlClick: (String) -> Unit,
   ) {
     val alert = alertOf(block) ?: return
-    val color = Color(0xFF000000L or alertColor(alert.kind, JewelTheme.isDark).toLong())
+    val color = kitColor(alertColor(alert.kind, JewelTheme.isDark))
     Column(
-      modifier.fillMaxWidth().drawBehind { drawRect(color, Offset.Zero, Size(3.dp.toPx(), size.height)) }.padding(start = 15.dp, top = 4.dp, bottom = 4.dp),
-      verticalArrangement = Arrangement.spacedBy(4.dp),
+      modifier.fillMaxWidth().drawBehind { drawRect(color, Offset.Zero, Size(KitSpace.dp.s0_5.toPx(), size.height)) }.padding(start = KitSpace.dp.s4, top = KitSpace.dp.s1, bottom = KitSpace.dp.s1),
+      verticalArrangement = Arrangement.spacedBy(KitSpace.dp.s1),
     ) {
       Row(verticalAlignment = Alignment.CenterVertically) {
         LineIcon(alertIcon(alert.kind), color)
-        Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.width(KitSpace.dp.s2))
         Text(alert.kind.title, color = color, fontWeight = FontWeight.SemiBold)
       }
       blockRenderer.RenderBlocks(alert.blocks, enabled, onUrlClick, Modifier)
@@ -300,15 +310,15 @@ private object DetailsRenderer : MarkdownBlockRendererExtension {
     val details = block as DetailsBlock
     // Kept while the message grows: what it folds changes as it arrives, its summary does not.
     var open by remember(details.summary, details.open) { mutableStateOf(details.open) }
-    val shape = RoundedCornerShape(6.dp)
-    val dim = j3.ui.shadeColor(j3.ui.J3Palette.dim)
-    Column(modifier.fillMaxWidth().border(1.dp, j3.ui.shadeColor(j3.ui.J3Palette.line), shape).padding(horizontal = 10.dp, vertical = 6.dp)) {
+    val shape = RoundedCornerShape(KitRadius.dp.card)
+    val dim = Kit.colors.inkMuted
+    Column(modifier.fillMaxWidth().border(KitSpace.stroke, Kit.colors.border, shape).padding(horizontal = KitSpace.dp.s2 + KitSpace.dp.s0_5, vertical = KitSpace.dp.s1_5)) {
       Row(Modifier.clickable { open = !open }, verticalAlignment = Alignment.CenterVertically) {
         LineIcon(if (open) CHEVRON_DOWN else CHEVRON_RIGHT, dim)
-        Spacer(Modifier.width(4.dp))
-        Text(details.summary)
+        Spacer(Modifier.width(KitSpace.dp.s1))
+        Text(details.summary, style = blockRenderer.rootStyling.paragraph.inlinesStyling.textStyle)
       }
-      if (open && details.children.isNotEmpty()) Box(Modifier.padding(top = 4.dp)) {
+      if (open && details.children.isNotEmpty()) Box(Modifier.padding(top = KitSpace.dp.s1)) {
         CompositionLocalProvider(LocalContentColor provides dim) { blockRenderer.RenderBlocks(details.children, enabled, onUrlClick, Modifier) }
       }
     }
@@ -330,7 +340,7 @@ private object AlignedRenderer : MarkdownBlockRendererExtension {
       HtmlAlign.RIGHT -> Alignment.End
       else -> Alignment.Start
     }
-    Column(modifier.fillMaxWidth(), horizontalAlignment = side, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(modifier.fillMaxWidth(), horizontalAlignment = side, verticalArrangement = Arrangement.spacedBy(KitSpace.dp.s2)) {
       for (child in aligned.children) blockRenderer.RenderBlock(child, enabled, onUrlClick, Modifier)
     }
   }
@@ -346,20 +356,20 @@ private object HtmlTableRenderer : MarkdownBlockRendererExtension {
     block: MarkdownBlock.CustomBlock, blockRenderer: MarkdownBlockRenderer, inlineRenderer: InlineMarkdownRenderer, enabled: Boolean, modifier: Modifier, onUrlClick: (String) -> Unit,
   ) {
     val table = block as HtmlTableBlock
-    val line = j3.ui.shadeColor(j3.ui.J3Palette.line)
-    val shape = RoundedCornerShape(6.dp)
-    val plain = InlinesStyling.create(JewelTheme.defaultTextStyle)
+    val line = Kit.colors.border
+    val shape = RoundedCornerShape(KitRadius.dp.card)
+    val plain = blockRenderer.rootStyling.paragraph.inlinesStyling
     // As many columns as the widest row: a shorter row keeps its cells in their columns and leaves the rest empty.
     val columns = table.rows.maxOfOrNull { it.size } ?: 0
     if (columns == 0) return
     // Lined up only while that stays small, as the table was made square: else each row draws the cells it has.
     val square = columns.toLong() * table.rows.size <= HTML_TABLE_CELLS_MAX
-    Column(modifier.border(1.dp, line, shape).clip(shape)) {
+    Column(modifier.border(KitSpace.stroke, line, shape).clip(shape)) {
       table.rows.forEachIndexed { index, row ->
-        if (index > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(line))
+        if (index > 0) Box(Modifier.fillMaxWidth().height(KitSpace.stroke).background(line))
         Row(Modifier.height(androidx.compose.foundation.layout.IntrinsicSize.Min)) {
           for (column in 0 until if (square) columns else row.size) {
-            if (column > 0) Box(Modifier.width(1.dp).fillMaxHeight().background(line))
+            if (column > 0) Box(Modifier.width(KitSpace.stroke).fillMaxHeight().background(line))
             val cell = row.getOrNull(column)
             if (cell == null) {
               Box(Modifier.weight(1f).fillMaxHeight())
@@ -367,7 +377,7 @@ private object HtmlTableRenderer : MarkdownBlockRendererExtension {
             }
             val words = remember(cell, plain) { inlineRenderer.renderAsAnnotatedString(cell.content, plain, enabled, onUrlClick) }
             Text(
-              words,
+              words, style = plain.textStyle,
               // A head cell is bold, as the head row of a Markdown table is.
               fontWeight = if (cell.header) androidx.compose.ui.text.font.FontWeight.SemiBold else null,
               textAlign = when (cell.align) {
@@ -377,7 +387,7 @@ private object HtmlTableRenderer : MarkdownBlockRendererExtension {
               },
               modifier = Modifier.weight(1f).fillMaxHeight()
                 .then(if (cell.header) Modifier.background(line.copy(alpha = 0.35f)) else Modifier)
-                .padding(horizontal = 10.dp, vertical = 5.dp),
+                .padding(horizontal = KitSpace.dp.s2 + KitSpace.dp.s0_5, vertical = KitSpace.dp.s1),
             )
           }
         }
@@ -396,25 +406,25 @@ private object FootnotesRenderer : MarkdownBlockRendererExtension {
     block: MarkdownBlock.CustomBlock, blockRenderer: MarkdownBlockRenderer, inlineRenderer: InlineMarkdownRenderer, enabled: Boolean, modifier: Modifier, onUrlClick: (String) -> Unit,
   ) {
     val notes = block as FootnotesBlock
-    val dim = j3.ui.shadeColor(j3.ui.J3Palette.dim)
-    val rule = j3.ui.shadeColor(j3.ui.J3Palette.line)
-    val styling = InlinesStyling.create(JewelTheme.defaultTextStyle.copy(fontSize = 12.sp, color = dim))
+    val dim = Kit.colors.inkMuted
+    val rule = Kit.colors.border
+    val styling = InlinesStyling.create(Kit.type.secondary.copy(color = dim), inlineCode = blockRenderer.rootStyling.paragraph.inlinesStyling.inlineCode)
     Column(
-      modifier.fillMaxWidth().drawBehind { drawRect(rule, Offset.Zero, Size(size.width, 1.dp.toPx())) }.padding(top = 6.dp),
-      verticalArrangement = Arrangement.spacedBy(4.dp),
+      modifier.fillMaxWidth().drawBehind { drawRect(rule, Offset.Zero, Size(size.width, KitSpace.stroke.toPx())) }.padding(top = KitSpace.dp.s1_5),
+      verticalArrangement = Arrangement.spacedBy(KitSpace.dp.s1),
     ) {
       for (note in notes.entries) {
         val first = note.blocks.firstOrNull() as? MarkdownBlock.Paragraph
         val words = remember(note, styling) {
           buildAnnotatedString {
-            withStyle(SpanStyle(baselineShift = BaselineShift.Superscript, fontSize = 0.75.em)) { append(note.number.toString()) }
+            withStyle(SpanStyle(baselineShift = BaselineShift.Superscript, fontSize = SCRIPT_SCALE.em)) { append(note.number.toString()) }
             append(" ")
             if (first != null) append(inlineRenderer.renderAsAnnotatedString(first.inlineContent, styling, enabled, onUrlClick))
           }
         }
-        Text(words, color = dim, fontSize = 12.sp)
+        Text(words, color = dim, style = Kit.type.secondary)
         val rest = if (first != null) note.blocks.drop(1) else note.blocks
-        if (rest.isNotEmpty()) CompositionLocalProvider(LocalContentColor provides dim) { blockRenderer.RenderBlocks(rest, enabled, onUrlClick, Modifier.padding(start = 10.dp)) }
+        if (rest.isNotEmpty()) CompositionLocalProvider(LocalContentColor provides dim) { blockRenderer.RenderBlocks(rest, enabled, onUrlClick, Modifier.padding(start = KitSpace.dp.s2 + KitSpace.dp.s0_5)) }
       }
     }
   }
@@ -434,13 +444,13 @@ private object SpanRenderer : MarkdownDelimitedInlineRendererExtension {
     val inner = inlineRenderer.renderAsAnnotatedString(span.inlineContent, inlinesStyling, enabled, onUrlClicked)
     return buildAnnotatedString {
       when (span.kind) {
-        SpanKind.SUB -> withStyle(SpanStyle(baselineShift = BaselineShift.Subscript, fontSize = 0.75.em)) { append(inner) }
-        SpanKind.SUP -> withStyle(SpanStyle(baselineShift = BaselineShift.Superscript, fontSize = 0.75.em)) { append(inner) }
-        SpanKind.NOTE -> withStyle(SpanStyle(baselineShift = BaselineShift.Superscript, fontSize = 0.75.em, color = inlinesStyling.link.color)) { append(inner) }
+        SpanKind.SUB -> withStyle(SpanStyle(baselineShift = BaselineShift.Subscript, fontSize = SCRIPT_SCALE.em)) { append(inner) }
+        SpanKind.SUP -> withStyle(SpanStyle(baselineShift = BaselineShift.Superscript, fontSize = SCRIPT_SCALE.em)) { append(inner) }
+        SpanKind.NOTE -> withStyle(SpanStyle(baselineShift = BaselineShift.Superscript, fontSize = SCRIPT_SCALE.em, color = inlinesStyling.link.color)) { append(inner) }
         SpanKind.KBD -> {
           // Room in the frame at each side, and a hair between two keys.
           val start = length
-          withStyle(SpanStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp)) { append(" "); append(inner); append(" ") }
+          withStyle(SpanStyle(fontFamily = inlinesStyling.inlineCode.fontFamily, fontSize = inlinesStyling.inlineCode.fontSize)) { append(" "); append(inner); append(" ") }
           addStringAnnotation(KBD_TAG, "", start, length)
           append(" ")
         }

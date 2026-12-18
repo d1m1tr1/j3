@@ -2,19 +2,12 @@ package j3.ui.chat
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.hoverable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
-import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -22,67 +15,55 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.TextUnit
-import androidx.compose.ui.unit.dp
-import j3.ui.J3Palette
-import j3.ui.ThemeKeys
-import j3.ui.shadeColor
-import j3.ui.themeColor
+import j3.ui.kit.ButtonKind
+import j3.ui.kit.FOCUS_OFFSET_BUTTON
+import j3.ui.kit.Kit
+import j3.ui.kit.KitButton
+import j3.ui.kit.KitRadius
+import j3.ui.kit.KitSpace
+import j3.ui.kit.KitSpace.dp as S
+import j3.ui.kit.KitTooltip
+import j3.ui.kit.RoundButton
+import j3.ui.kit.RoundKind
+import j3.ui.kit.iconButtonLook
+import j3.ui.kit.kitFocusRing
+import j3.ui.kit.kitPress
+import j3.ui.kit.partFrame
+import j3.ui.kit.partShown
+import j3.ui.kit.rememberRowShown
 import org.jetbrains.jewel.ui.component.Text
-import org.jetbrains.jewel.ui.component.Tooltip
 
-/**
- * A button that is a picture: a square with no outline, lighter under the pointer, with a ring while it has the keyboard. [tip] is its tooltip and what a
- * screen reader says. [glyph] draws the picture, 15 dp wide, in the colour it is given.
- */
+/** A kit icon button that draws a custom glyph. */
 @Composable
-internal fun IconBox(tip: String, onClick: () -> Unit, modifier: Modifier = Modifier, size: Dp = 26.dp, enabled: Boolean = true, ink: Color = shadeColor(J3Palette.soft), glyph: DrawScope.(Color) -> Unit) {
-  val source = remember { MutableInteractionSource() }
-  val under by source.collectIsHoveredAsState()
-  val focused by source.collectIsFocusedAsState()
-  val hovered = j3.ui.LocalShown.current?.hovered ?: under
-  val ring = org.jetbrains.jewel.foundation.theme.JewelTheme.globalColors.outlines.focused
-  Tooltip(tooltip = { Text(tip) }) {
+internal fun IconBox(
+  tip: String, onClick: () -> Unit, modifier: Modifier = Modifier, size: Dp = S.s6, enabled: Boolean = true,
+  ink: Color = Color.Unspecified, glyph: DrawScope.(Color) -> Unit,
+) {
+  val state = rememberRowShown()
+  val shown = state.partShown()
+  val look = iconButtonLook(shown.hovered, shown.pressed, enabled, false, Kit.colors)
+  val shape = RoundedCornerShape(KitRadius.dp.control)
+  KitTooltip(tip) {
     Box(
-      modifier.size(size).clip(RoundedCornerShape(6.dp)).background(if (hovered && enabled) themeColor(ThemeKeys.HOVER, J3Palette.hover) else Color.Transparent)
-        .then(if (focused) Modifier.border(1.dp, ring, RoundedCornerShape(6.dp)) else Modifier)
-        .hoverable(source).clickable(interactionSource = source, indication = androidx.compose.foundation.LocalIndication.current, enabled = enabled, onClick = onClick).semantics { contentDescription = tip },
+      modifier.size(size).kitFocusRing(shown.ring, shape, FOCUS_OFFSET_BUTTON).partFrame(look, shape)
+        .kitPress(state, tip, Role.Button, enabled, onClick),
       contentAlignment = Alignment.Center,
     ) {
-      // A button that is off has a colour of its own: a faded one could not be seen on the panel.
-      val off = Color(0xFF000000L or j3.ui.diff.iconInk(enabled = false, dark = org.jetbrains.jewel.foundation.theme.JewelTheme.isDark).toLong())
-      Canvas(Modifier.size(if (size < 26.dp) 12.dp else 15.dp)) { glyph(if (enabled) ink else off) }
+      val tint = if (enabled && ink != Color.Unspecified) ink else look.ink
+      Canvas(Modifier.size(if (size < S.s6) S.s3 else S.s4)) { glyph(tint) }
     }
   }
 }
 
-/**
- * A button with a word: the main one of its row on the accent ([primary]), any other in an outline. [tip] is its
- * tooltip; none for null.
- */
+/** A kit button with an optional tooltip from the agent. */
 @Composable
-internal fun PillButton(label: String, primary: Boolean, tip: String?, modifier: Modifier = Modifier, enabled: Boolean = true,
-  corner: Dp = 6.dp, horizontal: Dp = 10.dp, vertical: Dp = 4.dp, fontSize: TextUnit = TextUnit.Unspecified, onClick: () -> Unit) {
-  val source = remember { MutableInteractionSource() }
-  val under by source.collectIsHoveredAsState()
-  val hovered = j3.ui.LocalShown.current?.hovered ?: under
-  val shape = RoundedCornerShape(corner)
-  // The one look of a button with words: a button of a Swing part is drawn from the same.
-  val look = j3.ui.diff.buttonLook(main = primary, on = false, enabled = enabled, hover = hovered, dark = org.jetbrains.jewel.foundation.theme.JewelTheme.isDark)
-  fun colour(rgb: Int) = Color(0xFF000000L or rgb.toLong())
-  val button: @Composable () -> Unit = {
-    Box(
-      modifier.clip(shape).background(look.ground?.let { colour(it) } ?: Color.Transparent).border(1.dp, colour(look.line), shape)
-        .hoverable(source).clickable(enabled = enabled, onClick = onClick).padding(horizontal = horizontal, vertical = vertical),
-    ) {
-      Text(label, color = colour(look.text), fontSize = fontSize, fontWeight = if (primary) androidx.compose.ui.text.font.FontWeight.Medium else null, maxLines = 1, softWrap = false,
-           overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-    }
-  }
-  if (tip == null) button() else Tooltip(tooltip = { Text(tip) }) { button() }
+internal fun PillButton(
+  label: String, primary: Boolean, tip: String?, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit,
+) {
+  val kind = if (primary) ButtonKind.Primary else ButtonKind.Default
+  KitTooltip(tip.orEmpty(), enabled = tip != null) { KitButton(label, onClick, modifier, kind, enabled = enabled) }
 }
 
 /**
@@ -97,54 +78,27 @@ internal fun QuietButton(
   ground: Color? = null,
   content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit,
 ) {
-  val source = remember { MutableInteractionSource() }
-  val hovered by source.collectIsHoveredAsState()
-  val shape = RoundedCornerShape(6.dp)
-  val button: @Composable () -> Unit = {
+  val state = rememberRowShown()
+  val shown = state.partShown()
+  val shape = RoundedCornerShape(KitRadius.dp.control)
+  val active = enabled && (shown.hovered || shown.pressed)
+  KitTooltip(tip.orEmpty(), enabled = tip != null) {
     androidx.compose.foundation.layout.Row(
-      modifier.clip(shape).background(if (hovered && enabled) themeColor(ThemeKeys.LINE, J3Palette.line) else ground ?: Color.Transparent)
-        .then(if (line != null) Modifier.border(1.dp, line, shape) else Modifier)
-        .hoverable(source).clickable(enabled = enabled, onClick = onClick).padding(horizontal = if (line != null) 10.dp else 8.dp, vertical = 3.dp),
-      horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically, content = content,
+      modifier.kitFocusRing(shown.ring, shape, FOCUS_OFFSET_BUTTON)
+        .clip(shape).background(if (active) Kit.colors.surfaceControl else ground ?: Color.Transparent)
+        .then(if (line != null) Modifier.border(KitSpace.stroke, line, shape) else Modifier)
+        .kitPress(state, null, Role.Button, enabled, onClick)
+        .padding(horizontal = if (line != null) S.s3 else S.s2, vertical = S.s1),
+      horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(S.s1_5),
+      verticalAlignment = Alignment.CenterVertically, content = content,
     )
   }
-  if (tip == null) button() else Tooltip(tooltip = { Text(tip) }) { button() }
 }
 
-/**
- * The one round button of a row, 32 by 32: filled with the text colour, with a glyph in the colour of the window.
- * It is dim when it cannot be pressed.
- */
+/** Keep the shortcut in the tooltip and the accessible name. */
 @Composable
-internal fun RoundButton(tip: String, enabled: Boolean, onClick: () -> Unit, glyph: DrawScope.(Color) -> Unit) {
-  val source = remember { MutableInteractionSource() }
-  val hovered by source.collectIsHoveredAsState()
-  val ground = org.jetbrains.jewel.foundation.theme.JewelTheme.globalColors.text.normal
-  val ink = themeColor(ThemeKeys.WINDOW, J3Palette.window)
-  Tooltip(tooltip = { Text(tip) }) {
-    Box(
-      Modifier.size(32.dp).clip(androidx.compose.foundation.shape.CircleShape).background(ground.copy(alpha = if (!enabled) 0.35f else if (hovered) 0.88f else 1f))
-        .hoverable(source).clickable(enabled = enabled, onClick = onClick).semantics { contentDescription = tip },
-      contentAlignment = Alignment.Center,
-    ) {
-      Canvas(Modifier.size(16.dp)) { glyph(ink) }
-    }
-  }
-}
-
-/** An arrow up: send. */
-internal fun DrawScope.sendGlyph(ink: Color) {
-  stroke24(ink, 12f, 19f, 12f, 6f, 2.2f)
-  stroke24(ink, 6f, 12f, 12f, 6f, 2.2f)
-  stroke24(ink, 18f, 12f, 12f, 6f, 2.2f)
-}
-
-/** An arrow up to a line: send when the turn ends. */
-internal fun DrawScope.queueGlyph(ink: Color) {
-  stroke24(ink, 6f, 4f, 18f, 4f, 2.2f)
-  stroke24(ink, 12f, 20f, 12f, 9f, 2.2f)
-  stroke24(ink, 7f, 14f, 12f, 9f, 2.2f)
-  stroke24(ink, 17f, 14f, 12f, 9f, 2.2f)
+internal fun ComposerAction(kind: RoundKind, tip: String, enabled: Boolean, onClick: () -> Unit) {
+  KitTooltip(tip) { RoundButton(kind, tip, onClick, enabled = enabled) }
 }
 
 /** A filled square: stop. */
@@ -172,8 +126,8 @@ internal fun DrawScope.clipGlyph(ink: Color) {
 /** A word on a rounded ground: `Approval`, `Plan mode · read-only`. */
 @Composable
 internal fun Pill(text: String, ground: Color, ink: Color, modifier: Modifier = Modifier) {
-  Text(text, color = ink, fontSize = androidx.compose.ui.unit.TextUnit(12f, androidx.compose.ui.unit.TextUnitType.Sp), maxLines = 1, softWrap = false,
-       modifier = modifier.background(ground, RoundedCornerShape(9.dp)).padding(horizontal = 7.dp))
+  Text(text, color = ink, style = Kit.type.secondary, maxLines = 1, softWrap = false,
+       modifier = modifier.background(ground, RoundedCornerShape(KitRadius.dp.card)).padding(horizontal = S.s2))
 }
 
 /** A line of a glyph drawn on a field of 24 by 24, as the boards draw theirs. */

@@ -44,30 +44,29 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.offset
-import androidx.compose.ui.unit.sp
 import j3.agents.FileDiff
 import j3.threads.TranscriptItem
-import j3.ui.J3Palette
 import j3.ui.LocalShown
-import j3.ui.QuietRow
-import j3.ui.QuietRowLook
 import j3.ui.RowFact
 import j3.ui.Shown
-import j3.ui.ThemeKeys
-import j3.ui.shadeColor
-import j3.ui.themeColor
+import j3.ui.kit.Kit
+import j3.ui.kit.KitRadius
+import j3.ui.kit.KitRow
+import j3.ui.kit.KitSizes
+import j3.ui.kit.KitSpace
+import j3.ui.kit.KitSpace.dp as S
+import j3.ui.kit.KitTooltip
+import j3.ui.kit.ROW_ACTION_GAP
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import org.jetbrains.jewel.foundation.theme.JewelTheme
 import org.jetbrains.jewel.ui.component.Text
-import org.jetbrains.jewel.ui.component.Tooltip
 
 /**
  * Whether a group, a subagent or a step is open. [toggled] is what the user opened and closed by hand. A row that
@@ -299,10 +298,10 @@ private class LogContext(
 private const val NARROW = 480
 
 /** How far the words of a row stand from the left edge of the column, in dp. What a row opens stands there too. */
-private const val WORDS_EDGE = QuietRowLook.ICON + QuietRowLook.GAP
+private const val WORDS_EDGE = KitSizes.ICON + KitSpace.s2
 
 /** The side of the mark at the right of a row that opens, in dp. */
-private const val MARK = 11
+private const val MARK = KitSpace.s3
 
 private const val THOUGHT_DRAWN = 20_000
 
@@ -349,8 +348,8 @@ internal fun WorkLogView(
       ticks.longValue++
     }
   }
-  val dim = JewelTheme.globalColors.text.info
-  val rule = themeColor(ThemeKeys.HOVER, J3Palette.hover)
+  val dim = Kit.colors.inkMuted
+  val rule = Kit.colors.border
   val measurer = rememberTextMeasurer()
   Column(Modifier.fillMaxWidth()) {
     val steps = stepCount(log.second)
@@ -361,19 +360,22 @@ internal fun WorkLogView(
     Row(
       Modifier.fillMaxWidth().clickable(onClick = onToggle)
         .semantics(mergeDescendants = true) { contentDescription = spoken; role = Role.Button }
-        .drawBehind { drawLine(rule, Offset(0f, size.height - 0.5.dp.toPx()), Offset(size.width, size.height - 0.5.dp.toPx()), 1.dp.toPx()) }
-        .padding(vertical = 4.dp),
-      horizontalArrangement = Arrangement.spacedBy(8.dp),
+        .drawBehind { drawLine(rule, Offset(0f, size.height - KitSpace.stroke.toPx() / 2), Offset(size.width, size.height - KitSpace.stroke.toPx() / 2), KitSpace.stroke.toPx()) }
+        .padding(vertical = S.s1),
+      horizontalArrangement = Arrangement.spacedBy(S.s2),
     ) {
       // A long line goes on a second line when the column is too narrow for it: nothing is cut off at the right.
       val line: @Composable () -> Unit = {
-        Text("$head ${if (open) "⌄" else "›"}", color = dim, fontSize = 14.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically) {
+          LineIcon(if (open) WorkIcons.DOWN else WorkIcons.RIGHT, dim)
+          Text(head, color = dim, style = Kit.type.secondary)
+        }
       }
-      Box(Modifier.weight(1f)) { if (tip == null) line() else Tooltip(tooltip = { Text(tip) }) { line() } }
-      if (endTime != null) Text(endTime, color = dim, fontSize = 12.sp, maxLines = 1)
+      Box(Modifier.weight(1f)) { if (tip == null) line() else KitTooltip(tip) { line() } }
+      if (endTime != null) Text(endTime, color = dim, style = Kit.type.secondary, maxLines = 1)
     }
     val rows = if (open) log.second else outsideFold(log.second)
-    if (rows.isNotEmpty()) BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+    if (rows.isNotEmpty()) BoxWithConstraints(Modifier.fillMaxWidth().padding(top = S.s1_5)) {
       Rows(rows, LogContext(block, toggled, onOpenDiff, item, workDir, onOpenFile, counts::of, maxWidth.value.toInt(), measurer))
     }
   }
@@ -421,8 +423,8 @@ private fun WorkRowDrawn(row: WorkRow, context: LogContext) {
   val toggled = context.toggled
   when (row) {
     is WorkRow.Say -> SayRow(row.item)
-    is WorkRow.Ask -> Box(Modifier.padding(vertical = 6.dp)) { context.item(row.item) }
-    is WorkRow.Plan -> Box(Modifier.padding(start = WORDS_EDGE.dp, top = 4.dp, bottom = 4.dp)) { context.item(row.item) }
+    is WorkRow.Ask -> Box(Modifier.padding(vertical = S.s1_5)) { context.item(row.item) }
+    is WorkRow.Plan -> Box(Modifier.padding(start = WORDS_EDGE.dp, top = S.s1, bottom = S.s1)) { context.item(row.item) }
     is WorkRow.Step -> StepView(row.line, context)
     is WorkRow.Group -> {
       val open = groupOpen(toggled, row)
@@ -468,7 +470,7 @@ private fun SayRow(item: TranscriptItem.AgentMessage) {
   val sendTo = LocalSendTo.current != null && item.text.isNotBlank()
   val all = agentRowOffer(hovered = true, focused = true, sendTo = sendTo)
   val shown = agentRowOffer(hovered, focused, sendTo).isNotEmpty()
-  Row(Modifier.fillMaxWidth().hoverable(source).onFocusChanged { focused = it.hasFocus }.padding(start = WORDS_EDGE.dp, top = 6.dp, bottom = 6.dp)) {
+  Row(Modifier.fillMaxWidth().hoverable(source).onFocusChanged { focused = it.hasFocus }.padding(start = WORDS_EDGE.dp, top = S.s1_5, bottom = S.s1_5)) {
     MarkdownMessage(item.text, Modifier.weight(1f), note = true)
     Row(
       Modifier.width(noteGutter(all.size).dp).height(NOTE_ACTION.dp).alpha(if (shown) 1f else 0f),
@@ -482,32 +484,42 @@ private fun SayRow(item: TranscriptItem.AgentMessage) {
   }
 }
 
+@Composable
+private fun StepRow(tip: String?, content: @Composable () -> Unit) {
+  if (tip == null) content() else KitTooltip(tip) { content() }
+}
+
 /**
- * One row of the log: [words] in a [QuietRow]. [open] is whether it is open, null for a row that opens nothing in place.
- * The row goes [QuietRowLook.PAD] past the column at each side, so its icon begins at the x of the head. A note that has
+ * One row of the log: [words] in a [KitRow]. [open] is whether it is open, null for a row that opens nothing in place.
+ * The row goes [KitSpace.s2] past the column at each side, so its icon begins at the x of the head. A note that has
  * no room in the row and `no output for 5m` are lines under it. [link] draws the rest as a link, and [onOpenDiff] is
  * what its action `Diff` does.
  */
 @Composable
 private fun WorkLine(words: RowWords, open: Boolean?, context: LogContext, link: Boolean = false, onOpenDiff: (() -> Unit)? = null, onClick: (() -> Unit)?) {
-  val quiet = shadeColor(J3Palette.quiet)
+  val quiet = Kit.colors.inkMuted
   val (name, tail) = fittedWords(words, context, link, hasDiff = onOpenDiff != null)
-  QuietRow(
-    icon = rowIcon(words.icon), name = name, modifier = Modifier.pastColumn(), tail = tail, fact = words.fact, factTone = words.tone, strong = words.strong, tip = words.tip,
-    actions = onOpenDiff?.let { { DiffLink(it) } },
-    // A row that opens nothing keeps the room of the mark, so the times stand in one column.
-    trailing = { if (open == null) Spacer(Modifier.size(MARK.dp)) else LineIcon(if (open) WorkIcons.DOWN else WorkIcons.RIGHT, quiet, size = MARK.toFloat()) },
-    lead = words.mark?.let { { PluginMark(it) } }, expanded = open, onClick = onClick,
-  )
+  StepRow(words.tip) {
+    KitRow(
+      name = name, modifier = Modifier.pastColumn(), tail = tail, fact = words.fact, factTone = words.tone, strong = words.strong,
+      actions = onOpenDiff?.let { { DiffLink(it) } },
+      trailing = {
+        if (open == null) Spacer(Modifier.size(MARK.dp))
+        else LineIcon(if (open) WorkIcons.DOWN else WorkIcons.RIGHT, quiet, size = MARK.toFloat())
+      },
+      lead = { if (words.mark != null) PluginMark(words.mark) else LineIcon(rowIcon(words.icon), quiet) },
+      expanded = open, onClick = onClick,
+    )
+  }
   // `needs you` has the colour of a wait also where it has no room in the row.
-  words.under?.let { UnderRow(it, shadeColor(if (words.underBad) J3Palette.stateRed else if (words.tone == RowFact.ASK) J3Palette.stateAmber else J3Palette.quiet)) }
+  words.under?.let { UnderRow(it, if (words.underBad) Kit.colors.danger else if (words.tone == RowFact.ASK) Kit.colors.warning else quiet) }
   // One quiet mark for a command that has said nothing for five minutes, as the board `Waiting` draws it. j3 does nothing else about it.
-  words.quiet?.let { UnderRow(it, shadeColor(J3Palette.ranRunning)) }
+  words.quiet?.let { UnderRow(it, Kit.colors.warning) }
 }
 
-/** The row stands [QuietRowLook.PAD] out of the column at each side. The room that it takes stays that of the column. */
+/** The row stands [KitSpace.s2] out of the column at each side. The room that it takes stays that of the column. */
 private fun Modifier.pastColumn(): Modifier = layout { measurable, constraints ->
-  val out = QuietRowLook.PAD.dp.roundToPx()
+  val out = S.s2.roundToPx()
   val row = measurable.measure(constraints.offset(horizontal = 2 * out))
   layout(row.width - 2 * out, row.height) { row.place(-out, 0) }
 }
@@ -515,14 +527,14 @@ private fun Modifier.pastColumn(): Modifier = layout { measurable, constraints -
 /** A line of small text under a row, [start] from the edge of the row: where its words are. */
 @Composable
 private fun UnderRow(text: String, color: Color, start: Int = WORDS_EDGE) {
-  Text(text, color = color, fontSize = QuietRowLook.SMALL.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = start.dp, bottom = 4.dp))
+  Text(text, color = color, style = Kit.type.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = start.dp, bottom = S.s1))
 }
 
 /** The link that opens the diff of a step. */
 @Composable
 private fun DiffLink(onOpen: () -> Unit) {
   DisableSelection {
-    Text(DIFF, color = shadeColor(J3Palette.link), fontSize = QuietRowLook.SMALL.sp, maxLines = 1, softWrap = false, modifier = Modifier.clickable(role = Role.Button, onClick = onOpen))
+    Text(DIFF, color = Kit.colors.link, style = Kit.type.secondary, maxLines = 1, softWrap = false, modifier = Modifier.clickable(role = Role.Button, onClick = onOpen))
   }
 }
 
@@ -531,8 +543,8 @@ private const val DIFF = "Diff"
 /** The mark of a plugin that j3 knows, such as `Cx`, in the box of the icon. */
 @Composable
 private fun PluginMark(mark: String) {
-  Box(Modifier.size(QuietRowLook.ICON.dp).border(1.dp, shadeColor(J3Palette.strongLine), RoundedCornerShape(4.dp)), contentAlignment = Alignment.Center) {
-    Text(mark, color = shadeColor(J3Palette.quiet), fontSize = 9.sp, lineHeight = 11.sp, maxLines = 1, softWrap = false)
+  Box(Modifier.size(maxOf(KitSizes.ICON, Kit.px.badge.size * 2).dp).border(KitSpace.stroke, Kit.colors.borderStrong, RoundedCornerShape(KitRadius.dp.control)), contentAlignment = Alignment.Center) {
+    Text(mark, color = Kit.colors.inkMuted, style = Kit.type.badge, maxLines = 1, softWrap = false)
   }
 }
 
@@ -542,19 +554,19 @@ private fun PluginMark(mark: String) {
  */
 @Composable
 private fun fittedWords(words: RowWords, context: LogContext, link: Boolean, hasDiff: Boolean): Pair<AnnotatedString, AnnotatedString> {
-  val colors = TailColors(shadeColor(J3Palette.text), shadeColor(J3Palette.dim), shadeColor(J3Palette.link), shadeColor(J3Palette.green), shadeColor(J3Palette.red), shadeColor(J3Palette.stateRed))
-  val style = JewelTheme.defaultTextStyle
+  val colors = TailColors(Kit.colors.ink, Kit.colors.inkMuted, Kit.colors.link, Kit.colors.success, Kit.colors.danger, Kit.colors.danger)
+  val type = Kit.type
   val density = LocalDensity.current
-  return remember(words, context.width, link, hasDiff, colors, style, density) {
-    fun wide(text: String, size: Int = QuietRowLook.SMALL, family: FontFamily? = null): Int =
-      if (text.isEmpty()) 0 else context.measurer.measure(text, style.copy(fontSize = size.sp, fontFamily = family ?: style.fontFamily, fontFeatureSettings = if (text == words.fact) "tnum" else null), maxLines = 1, softWrap = false).size.width
+  return remember(words, context.width, link, hasDiff, colors, type, density) {
+    fun wide(text: String, style: TextStyle = type.secondary): Int =
+      if (text.isEmpty()) 0 else context.measurer.measure(text, style, maxLines = 1, softWrap = false).size.width
     fun px(dp: Int) = with(density) { dp.dp.roundToPx() }
     val file = words.mono.isNotEmpty() && words.tip != null
-    if (!file && words.state.isEmpty()) return@remember AnnotatedString(words.words) to tailOf(words, words.mono, words.rest, colors, link)
+    if (!file && words.state.isEmpty()) return@remember AnnotatedString(words.words) to tailOf(words, words.mono, words.rest, colors, link, type.code.toSpanStyle())
     // `Diff` can stand in place of the fact: the wider of the two is the end of the row.
-    val fact = maxOf(wide(words.fact), if (hasDiff) wide(DIFF) else 0)
+    val fact = maxOf(wide(words.fact, type.secondaryTnum), if (hasDiff) wide(DIFF) else 0)
     val end = px(MARK) + if (fact > 0) fact + px(QUIET_ROW_END_GAP) else 0
-    fun room(name: String) = tailRoom(px(context.width + 2 * QuietRowLook.PAD), wide(name, QuietRowLook.NAME), end, px(QuietRowLook.PAD), px(QuietRowLook.ICON), px(QuietRowLook.GAP))
+    fun room(name: String) = tailRoom(px(context.width + 2 * KitSpace.s2), wide(name, type.body), end, px(KitSpace.s2), px(KitSizes.ICON), px(KitSpace.s2))
     if (file) {
       val room = room(words.words)
       val counts = countsSaid(words)
@@ -562,9 +574,9 @@ private fun fittedWords(words: RowWords, context: LogContext, link: Boolean, has
         // The name is in a monospace font, and what follows it is not.
         val after = listOf(words.rest, counts).filter { it.isNotEmpty() }.joinToString(" ").takeIf { it.isNotEmpty() && text.endsWith(" $it") } ?: counts.takeIf { it.isNotEmpty() && text.endsWith(" $it") }
         val name = if (after == null) text else text.removeSuffix(" $after")
-        wide(name, family = FontFamily.Monospace) + (if (after == null) 0 else wide(" $after")) <= room
+        wide(name, type.code) + (if (after == null) 0 else wide(" $after")) <= room
       })
-      return@remember AnnotatedString(words.words) to tailOf(words, fitted.name, fitted.rest, colors, link)
+      return@remember AnnotatedString(words.words) to tailOf(words, fitted.name, fitted.rest, colors, link, type.code.toSpanStyle())
     }
     // A long name of a plugin gives way to the state: how a check stands is never cut.
     val state = fittedRest("", words.state) { true }
@@ -580,7 +592,7 @@ private fun fittedWords(words: RowWords, context: LogContext, link: Boolean, has
 }
 
 /** The room between the fact of a quiet row and the mark after it, in dp. */
-private const val QUIET_ROW_END_GAP = 2
+private const val QUIET_ROW_END_GAP = ROW_ACTION_GAP
 
 private data class TailColors(val text: Color, val dim: Color, val link: Color, val added: Color, val removed: Color, val bad: Color)
 
@@ -588,13 +600,13 @@ private data class TailColors(val text: Color, val dim: Color, val link: Color, 
 private fun countsSaid(words: RowWords): String = listOfNotNull(words.added?.let { "+$it" }, words.removed?.let { "−$it" }).joinToString(" ")
 
 /** The tail of a step: [mono] in a monospace font, [rest], and the lines that it added and removed. */
-private fun tailOf(words: RowWords, mono: String, rest: String, colors: TailColors, link: Boolean): AnnotatedString = buildAnnotatedString {
+private fun tailOf(words: RowWords, mono: String, rest: String, colors: TailColors, link: Boolean, code: SpanStyle): AnnotatedString = buildAnnotatedString {
   fun part(text: String, style: SpanStyle) {
     if (text.isEmpty()) return
     if (length > 0) append(" ")
     withStyle(style) { append(text) }
   }
-  part(mono, SpanStyle(color = colors.dim, fontFamily = FontFamily.Monospace))
+  part(mono, code.copy(color = colors.dim))
   part(rest, SpanStyle(color = if (link) colors.link else colors.dim))
   words.added?.let { part("+$it", SpanStyle(color = colors.added)) }
   words.removed?.let { part("−$it", SpanStyle(color = colors.removed)) }
@@ -602,7 +614,7 @@ private fun tailOf(words: RowWords, mono: String, rest: String, colors: TailColo
 
 /**
  * The answer of an [opened] subagent, whose call is [key]: small Markdown at the edge of the words of its row. The line
- * under it is always [QuietRowLook.HEIGHT] high. When there is [OpenedAgent.more], it begins with a link. The link does
+ * under it is always one row high. When there is [OpenedAgent.more], it begins with a link. The link does
  * [onAll]: it shows all of the answer, or only its first lines. The actions of an answer ([agentRowOffer]) are after the
  * link. They are always composed, so the Tab key reaches them. They can be seen while the pointer or the keyboard is on
  * the answer.
@@ -618,16 +630,16 @@ private fun AgentAnswer(opened: OpenedAgent, all: Boolean, key: String, onAll: (
   val sendTo = LocalSendTo.current != null && whole.isNotBlank()
   val offer = agentRowOffer(hovered = true, focused = true, sendTo = sendTo)
   val shown = agentRowOffer(hovered, focused, sendTo).isNotEmpty()
-  Column(Modifier.fillMaxWidth().hoverable(source).onFocusChanged { focused = it.hasFocus }.padding(start = WORDS_EDGE.dp, top = 6.dp)) {
+  Column(Modifier.fillMaxWidth().hoverable(source).onFocusChanged { focused = it.hasFocus }.padding(start = WORDS_EDGE.dp, top = S.s1_5)) {
     MarkdownMessage(answer, note = true)
-    if (opened.cut) Text("The rest is not drawn here. Copy has all of it.", color = shadeColor(J3Palette.quiet), fontSize = QuietRowLook.SMALL.sp, modifier = Modifier.padding(top = 4.dp))
+    if (opened.cut) Text("The rest is not drawn here. Copy has all of it.", color = Kit.colors.inkMuted, style = Kit.type.secondary, modifier = Modifier.padding(top = S.s1))
     DisableSelection {
-      Row(Modifier.height(QuietRowLook.HEIGHT.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+      Row(Modifier.height(Kit.size.row1.dp), horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically) {
         if (opened.more) {
-          Text(if (all) "Show less" else "Show all", color = shadeColor(J3Palette.link), fontSize = QuietRowLook.SMALL.sp, maxLines = 1, softWrap = false,
+          Text(if (all) "Show less" else "Show all", color = Kit.colors.link, style = Kit.type.secondary, maxLines = 1, softWrap = false,
                modifier = Modifier.clickable(role = Role.Button, onClick = onAll))
         }
-        Row(Modifier.alpha(if (shown) 1f else 0f), horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.alpha(if (shown) 1f else 0f), horizontalArrangement = Arrangement.spacedBy(S.s0_5), verticalAlignment = Alignment.CenterVertically) {
           if (RowAction.COPY in offer) CopyButton({ whole }, iconOnly = true)
           // What a check or a subagent answered can go to another thread, through the user's own send there.
           if (RowAction.SEND in offer) SendButtons(whole, key)
@@ -644,20 +656,22 @@ private fun AgentAnswer(opened: OpenedAgent, all: Boolean, key: String, onAll: (
 @Composable
 private fun GroupLine(line: OpenedLine, step: StepLine, context: LogContext) {
   val open = rowOpen(context.toggled, line.key)
-  val quiet = shadeColor(J3Palette.quiet)
-  val dim = shadeColor(J3Palette.dim)
-  val mono = SpanStyle(fontFamily = FontFamily.Monospace, fontSize = QuietRowLook.SMALL.sp)
+  val quiet = Kit.colors.inkMuted
+  val dim = Kit.colors.inkMuted
+  val mono = Kit.type.code.toSpanStyle()
   val words = stepWords(step, context.narrow)
   val diff = diffOf(step, context)
-  QuietRow(
-    icon = null, modifier = Modifier.pastColumn(),
-    name = if (line.said.isNotEmpty()) AnnotatedString(line.said) else if (line.mono.isNotEmpty()) AnnotatedString(line.mono, mono) else AnnotatedString(line.rest),
-    tail = if (line.said.isNotEmpty()) AnnotatedString(line.mono, mono.copy(color = dim)) else if (line.mono.isNotEmpty()) AnnotatedString(line.rest, SpanStyle(color = dim)) else AnnotatedString(""),
-    fact = words.fact, factTone = words.tone, strong = line.said.isNotEmpty(), tip = line.tip,
-    actions = diff?.let { { DiffLink { context.onOpenDiff(it) } } },
-    trailing = { LineIcon(if (open) WorkIcons.DOWN else WorkIcons.RIGHT, quiet, size = MARK.toFloat()) }, expanded = open,
-    onClick = { context.toggled[line.key] = !open },
-  )
+  StepRow(line.tip) {
+    KitRow(
+      modifier = Modifier.pastColumn(),
+      name = if (line.said.isNotEmpty()) AnnotatedString(line.said) else if (line.mono.isNotEmpty()) AnnotatedString(line.mono, mono) else AnnotatedString(line.rest),
+      tail = if (line.said.isNotEmpty()) AnnotatedString(line.mono, mono.copy(color = dim)) else if (line.mono.isNotEmpty()) AnnotatedString(line.rest, SpanStyle(color = dim)) else AnnotatedString(""),
+      fact = words.fact, factTone = words.tone, strong = line.said.isNotEmpty(),
+      actions = diff?.let { { DiffLink { context.onOpenDiff(it) } } },
+      trailing = { LineIcon(if (open) WorkIcons.DOWN else WorkIcons.RIGHT, quiet, size = MARK.toFloat()) }, expanded = open,
+      onClick = { context.toggled[line.key] = !open },
+    )
+  }
   words.under?.let { UnderRow(it, quiet, start = 0) }
   if (open) StepBody(step, context, start = 0, said = line.said.isNotEmpty())
 }
@@ -692,7 +706,7 @@ private fun StepView(line: StepLine, context: LogContext) {
   // j3's own card of the result of a command the project declared, under the step: `Output` opens the step.
   line.evidence?.let { command ->
     val stands = remember(context.block.steps, line.key, context.block.running) { evidenceEnd(context.block.steps, line.key, context.block.running) }
-    if (stands != null) EvidenceCardView(stands.first, command, stands.second, Modifier.padding(start = WORDS_EDGE.dp, top = 2.dp, bottom = 4.dp)) { context.toggled[line.key] = true }
+    if (stands != null) EvidenceCardView(stands.first, command, stands.second, Modifier.padding(start = WORDS_EDGE.dp, top = S.s0_5, bottom = S.s1)) { context.toggled[line.key] = true }
   }
   if (open) StepBody(line, context, start = WORDS_EDGE)
 }
@@ -707,29 +721,29 @@ private fun StepBody(line: StepLine, context: LogContext, start: Int, said: Bool
   val opened = remember(context.block.steps, line.key, context.workDir) {
     openedStep(context.block.steps, line.key, context.workDir, System.getProperty("user.home").orEmpty(), context.counts)
   } ?: return
-  val dim = JewelTheme.globalColors.text.info
-  if (opened.files.isNotEmpty()) Column(Modifier.padding(start = start.dp, bottom = 4.dp)) {
+  val dim = Kit.colors.inkMuted
+  if (opened.files.isNotEmpty()) Column(Modifier.padding(start = start.dp, bottom = S.s1)) {
     for (file in opened.files) FileLine(file, context, context.width - start, if (file.diff) diffOf(line, context) else null)
-    if (opened.moreFiles > 0) Text("and ${opened.moreFiles} more", color = dim, fontSize = QuietRowLook.SMALL.sp)
+    if (opened.moreFiles > 0) Text("and ${opened.moreFiles} more", color = dim, style = Kit.type.secondary)
   }
   val box = stepBox(opened, said, namesAct(line)) ?: return
   Column(
-    Modifier.padding(start = start.dp, bottom = 4.dp).fillMaxWidth().background(shadeColor(J3Palette.window), RoundedCornerShape(6.dp))
-      .border(1.dp, themeColor(ThemeKeys.HOVER, J3Palette.hover), RoundedCornerShape(6.dp)).padding(10.dp),
-    verticalArrangement = Arrangement.spacedBy(6.dp),
+    Modifier.padding(start = start.dp, bottom = S.s1).fillMaxWidth().background(Kit.colors.surfaceFrame, RoundedCornerShape(KitRadius.dp.card))
+      .border(KitSpace.stroke, Kit.colors.border, RoundedCornerShape(KitRadius.dp.card)).padding(S.s2),
+    verticalArrangement = Arrangement.spacedBy(S.s1_5),
   ) {
-    box.description?.let { Text(it, fontSize = QuietRowLook.NAME.sp) }
+    box.description?.let { Text(it, style = Kit.type.body) }
     // A thought is the agent's own text: drawn as markdown. A command is a command.
-    if (line.kind == StepKind.THOUGHT) MarkdownMessage(opened.command.take(THOUGHT_DRAWN)) else box.title?.let { Text(it, fontFamily = FontFamily.Monospace, fontSize = 12.sp) }
-    opened.note?.let { Text(it, color = dim, fontSize = 12.sp) }
+    if (line.kind == StepKind.THOUGHT) MarkdownMessage(opened.command.take(THOUGHT_DRAWN)) else box.title?.let { Text(it, style = Kit.type.code) }
+    opened.note?.let { Text(it, color = dim, style = Kit.type.secondary) }
     opened.detail.output?.let { output ->
       // The lines shown are the last ones: what is left out is above them.
-      if (opened.detail.moreLines > 0) Text("… ${opened.detail.moreLines} more lines", color = dim, fontSize = 12.sp)
-      if (opened.detail.moreLines < 0) Text("… more lines above", color = dim, fontSize = 12.sp)
-      Text(output, fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = dim)
+      if (opened.detail.moreLines > 0) Text("… ${opened.detail.moreLines} more lines", color = dim, style = Kit.type.secondary)
+      if (opened.detail.moreLines < 0) Text("… more lines above", color = dim, style = Kit.type.secondary)
+      Text(output, style = Kit.type.code, color = dim)
     }
-    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-      Text(opened.detail.footer, color = dim, fontSize = 12.sp, modifier = Modifier.weight(1f))
+    Row(horizontalArrangement = Arrangement.spacedBy(S.s3), verticalAlignment = Alignment.CenterVertically) {
+      Text(opened.detail.footer, color = dim, style = Kit.type.secondary, modifier = Modifier.weight(1f))
       DisableSelection {
         box.copy?.let { CopyButton({ opened.command }, label = it) }
         opened.output?.let { output -> CopyButton({ output }, label = "Copy output") }
@@ -744,7 +758,7 @@ private fun StepBody(line: StepLine, context: LogContext, start: Int, said: Bool
  */
 @Composable
 private fun FileLine(file: OpenedFile, context: LogContext, width: Int, diff: FileDiff?) {
-  val style = JewelTheme.defaultTextStyle.copy(fontFamily = FontFamily.Monospace, fontSize = QuietRowLook.SMALL.sp)
+  val style = Kit.type.code
   val density = LocalDensity.current
   val source = remember { MutableInteractionSource() }
   val under by source.collectIsHoveredAsState()
@@ -760,11 +774,13 @@ private fun FileLine(file: OpenedFile, context: LogContext, width: Int, diff: Fi
     Modifier.fillMaxWidth().hoverable(source).onFocusChanged { focused = it.hasFocus },
     horizontalArrangement = Arrangement.spacedBy(FILE_GAP.dp), verticalAlignment = Alignment.CenterVertically,
   ) {
-    Tooltip(tooltip = { Text(file.path) }, modifier = Modifier.weight(1f, fill = false)) {
-      Text(shown, style = style, color = shadeColor(J3Palette.dim), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+    Box(Modifier.weight(1f, fill = false)) {
+      KitTooltip(file.path) {
+        Text(shown, style = style, color = Kit.colors.inkMuted, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+      }
     }
-    file.added?.let { Text("+$it", color = shadeColor(J3Palette.green), fontSize = QuietRowLook.SMALL.sp, maxLines = 1, softWrap = false) }
-    file.removed?.let { Text("−$it", color = shadeColor(J3Palette.red), fontSize = QuietRowLook.SMALL.sp, maxLines = 1, softWrap = false) }
+    file.added?.let { Text("+$it", color = Kit.colors.success, style = Kit.type.secondary, maxLines = 1, softWrap = false) }
+    file.removed?.let { Text("−$it", color = Kit.colors.danger, style = Kit.type.secondary, maxLines = 1, softWrap = false) }
     if (diff != null) DiffLink { context.onOpenDiff(diff) }
     DisableSelection { CopyButton({ file.whole }, Modifier.alpha(if (hovered || focused) 1f else 0f), label = "Copy path", iconOnly = true, size = NOTE_ACTION.dp) }
   }
@@ -774,4 +790,4 @@ private fun FileLine(file: OpenedFile, context: LogContext, width: Int, diff: Fi
 private const val FILE_FACTS = 110
 
 /** The room between the parts of the line of a file, in dp. */
-private const val FILE_GAP = 6
+private const val FILE_GAP = KitSpace.s1_5

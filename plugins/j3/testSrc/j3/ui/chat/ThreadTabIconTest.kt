@@ -1,6 +1,6 @@
 package j3.ui.chat
 
-import j3.ui.J3Palette
+import j3.ui.kit.KitColor
 import j3.ui.StateTone
 import j3.ui.ThreadStatus
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -33,12 +33,12 @@ class ThreadTabIconTest {
   fun `the mark is the letter and the colours of the agent in both themes`() {
     val claude = threadTabMark("claude", "Claude Code", ThreadStatus.IDLE)!!
     assertEquals("C", claude.letter)
-    assertEquals(0x3A2A22 to 0xE8A25C, claude.ground.dark to claude.ink.dark)
-    assertEquals(0xF6E3D2 to 0x8A4A12, claude.ground.light to claude.ink.light)
+    assertEquals(0xD48C5F to 0x1E1F22, claude.ground.dark to claude.ink.dark)
+    assertEquals(0xB0582A to 0xFFFFFF, claude.ground.light to claude.ink.light)
     val codex = threadTabMark("codex", "Codex", ThreadStatus.IDLE)!!
-    assertEquals(listOf("X", 0xDCEBF6, 0x1F5F8A), listOf(codex.letter, codex.ground.light, codex.ink.light))
+    assertEquals(listOf("X", 0x2F5FC9, 0xFFFFFF), listOf(codex.letter, codex.ground.light, codex.ink.light))
     val other = threadTabMark("custom-1", " opencode", ThreadStatus.IDLE)!!
-    assertEquals(listOf("O", 0x2B2D30, 0xB4B8BF, 0xE6E7EA, 0x4A4D54), listOf(other.letter, other.ground.dark, other.ink.dark, other.ground.light, other.ink.light))
+    assertEquals(listOf("O", 0x4F5156, 0xDFE1E5, 0x8A8F9A, 0x1E1F22), listOf(other.letter, other.ground.dark, other.ink.dark, other.ground.light, other.ink.light))
     assertNotEquals(claude, threadTabMark("claude", "Claude Code", ThreadStatus.WORKING))
   }
 
@@ -62,7 +62,7 @@ class ThreadTabIconTest {
   @Test
   fun `the icon paints the ground, and a dot of the tone with a ring, in each theme`() {
     try {
-      for (dark in listOf(true, false)) for ((tone, shade) in mapOf(StateTone.GREEN to J3Palette.stateGreen, StateTone.AMBER to J3Palette.stateAmber, StateTone.RED to J3Palette.stateRed)) {
+      for (dark in listOf(true, false)) for ((tone, shade) in mapOf(StateTone.GREEN to KitColor.Success, StateTone.AMBER to KitColor.Warning, StateTone.RED to KitColor.Danger)) {
         val mark = threadTabMark("claude", "Claude", ThreadStatus.IDLE)!!.copy(tone = tone)
         val (image, icon) = picture(mark, dark)
         assertEquals(16, icon.iconWidth)
@@ -99,7 +99,7 @@ class ThreadTabIconTest {
       val (image, icon) = picture(mark, dark = true, scale = 2f)
       assertEquals(32, icon.iconWidth)
       assertEquals(mark.ground.dark, rgb(image, 4, 20))
-      assertEquals(J3Palette.stateGreen.dark, rgb(image, 26, 6))
+      assertEquals(KitColor.Success.dark, rgb(image, 26, 6))
       assertTrue(image.getRGB(18, 6) ushr 24 <= 40, "the gap is clear at twice the scale")
     }
     finally {
@@ -127,7 +127,7 @@ class ThreadTabIconTest {
         val letter = box(withLetter) { x, y -> withLetter.getRGB(x, y) != without.getRGB(x, y) }
         assertTrue(letter != null, "$id has ink")
         // The dot is the pixels of its colour. The gap round it is the width of the ring, cut out of the mark.
-        val shade = J3Palette.stateGreen
+        val shade = KitColor.Success
         val tint = if (dark) shade.dark else shade.light
         val dot = box(without) { x, y -> without.getRGB(x, y) ushr 24 == 255 && rgb(without, x, y) == tint }
         assertTrue(dot != null, "$id has a dot")
@@ -145,12 +145,16 @@ class ThreadTabIconTest {
   }
 
   @Test
-  fun `the shades of the marks are in the palette, the same as the marks j3 draws in the dark theme`() {
-    assertEquals(0x3A2A22 to 0xE8A25C, J3Palette.claudeMarkGround.dark to J3Palette.claudeMarkInk.dark)
-    assertEquals(0xF6E3D2 to 0x8A4A12, J3Palette.claudeMarkGround.light to J3Palette.claudeMarkInk.light)
-    assertEquals(0xDCEBF6 to 0x1F5F8A, J3Palette.codexMarkGround.light to J3Palette.codexMarkInk.light)
-    assertEquals(0xF5DDEF to 0x8A2A6E, J3Palette.antigravityMarkGround.light to J3Palette.antigravityMarkInk.light)
-    assertEquals(0xE6E7EA to 0x4A4D54, J3Palette.plainMarkGround.light to J3Palette.plainMarkInk.light)
+  fun `catalogue and custom marks match the badge in the thread list`() {
+    for (id in j3.agents.AGENT_CATALOG.map { it.id } + listOf("custom", "replay")) {
+      val tab = threadTabMark(id, "Example", ThreadStatus.IDLE)!!
+      assertEquals(j3.ui.kit.badgeLetter(id, "Example"), tab.letter)
+      for (dark in listOf(false, true)) {
+        val badge = j3.ui.kit.badgeLook(id, j3.ui.kit.kitColors(dark))
+        assertEquals(badge.ground, androidx.compose.ui.graphics.Color(tab.ground.argb(dark)))
+        assertEquals(badge.ink, androidx.compose.ui.graphics.Color(tab.ink.argb(dark)))
+      }
+    }
   }
 
   @Test

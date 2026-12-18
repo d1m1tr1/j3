@@ -2,8 +2,8 @@ package j3.ui.chat
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
@@ -22,7 +22,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -30,8 +31,6 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -40,20 +39,24 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import j3.ui.kit.FOCUS_OFFSET_BUTTON
+import j3.ui.kit.Kit
+import j3.ui.kit.KitRadius
+import j3.ui.kit.KitSpace
+import j3.ui.kit.KitSpace.dp as S
+import j3.ui.kit.KitTooltip
+import j3.ui.kit.kitFocusRing
 import kotlinx.coroutines.delay
-import org.jetbrains.jewel.foundation.theme.JewelTheme
 import org.jetbrains.jewel.ui.component.Text
-import org.jetbrains.jewel.ui.component.Tooltip
 
 /*
  * The one Copy button of j3 (board `CopyButton`): an icon beside the word so it reads as a button; under the pointer
@@ -114,7 +117,7 @@ fun copyKeyName(key: Key): String? = when (key) {
  * The tick still shows for a time after a copy.
  */
 @Composable
-fun CopyButton(text: () -> String, modifier: Modifier = Modifier, label: String = "Copy", iconOnly: Boolean = false, size: androidx.compose.ui.unit.Dp = 28.dp) {
+fun CopyButton(text: () -> String, modifier: Modifier = Modifier, label: String = "Copy", iconOnly: Boolean = false, size: androidx.compose.ui.unit.Dp = Kit.size.controlH.dp) {
   val source = remember { MutableInteractionSource() }
   val hovered by source.collectIsHoveredAsState()
   val focused by source.collectIsFocusedAsState()
@@ -144,30 +147,20 @@ fun CopyButton(text: () -> String, modifier: Modifier = Modifier, label: String 
     "ring" -> copyLook(hovered = false, focused = true, copiedAt = null, now = 0, label = label)
     else -> copyLook(hovered, focused, copiedAt, now, label)
   }
-  val colors = JewelTheme.globalColors
+  val colors = Kit.colors
   val ink = when (look.tone) {
-    CopyTone.REST -> colors.text.info
-    CopyTone.HOVER -> colors.text.normal
-    CopyTone.COPIED -> j3.ui.shadeColor(j3.ui.J3Palette.green)
+    CopyTone.REST -> colors.inkMuted
+    CopyTone.HOVER -> colors.ink
+    CopyTone.COPIED -> Kit.colors.success
   }
-  val shape = RoundedCornerShape(5.dp)
-  val ring = colors.outlines.focused
+  val shape = RoundedCornerShape(KitRadius.dp.control)
   val keys = remember { CopyKeys() }
-  Tooltip(tooltip = { Text(if (iconOnly) label else COPY_TIP) }) {
+  KitTooltip(if (iconOnly) label else COPY_TIP) {
     Row(
       modifier
         .then(if (iconOnly) Modifier.size(size) else Modifier)
-        .then(if (look.tone == CopyTone.HOVER) Modifier.background(j3.ui.shadeColor(j3.ui.J3Palette.line), shape) else Modifier)
-        // The ring stands 1 px off the button, as the board's outline does, and takes no room: the button does not move.
-        .then(if (look.ring) Modifier.drawBehind {
-          val off = 1.dp.toPx()
-          val width = 1.dp.toPx()
-          val out = off + width / 2
-          drawRoundRect(
-            ring, topLeft = Offset(-out, -out), size = Size(this.size.width + 2 * out, this.size.height + 2 * out),
-            cornerRadius = androidx.compose.ui.geometry.CornerRadius(5.dp.toPx() + out), style = Stroke(width),
-          )
-        } else Modifier)
+        .then(if (look.tone == CopyTone.HOVER) Modifier.background(Kit.colors.surfaceControl, shape) else Modifier)
+        .kitFocusRing(look.ring, shape, FOCUS_OFFSET_BUTTON)
         .pointerHoverIcon(PointerIcon.Hand)
         .hoverable(source)
         .semantics(mergeDescendants = true) {
@@ -188,11 +181,11 @@ fun CopyButton(text: () -> String, modifier: Modifier = Modifier, label: String 
         .focusable(interactionSource = source)
         // A click takes the keyboard too: Space then copies this button, not the one focused before.
         .pointerInput(Unit) { detectTapGestures(onTap = { focus.requestFocus(); copy() }) }
-        .padding(horizontal = if (iconOnly) 0.dp else 7.dp, vertical = if (iconOnly) 0.dp else 1.dp),
-      horizontalArrangement = if (iconOnly) Arrangement.Center else Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically,
+        .padding(horizontal = if (iconOnly) 0.dp else S.s2, vertical = if (iconOnly) 0.dp else KitSpace.stroke),
+      horizontalArrangement = if (iconOnly) Arrangement.Center else Arrangement.spacedBy(S.s1), verticalAlignment = Alignment.CenterVertically,
     ) {
-      Canvas(Modifier.size(if (!iconOnly) 14.dp else if (size < 26.dp) 12.dp else 15.dp)) { if (look.icon == CopyIcon.COPY) copyGlyph(ink) else tickGlyph(ink) }
-      if (!iconOnly) Text(look.label, color = ink, fontSize = 12.sp, maxLines = 1)
+      Canvas(Modifier.size(if (iconOnly && size < S.s6) S.s3 else S.s4)) { if (look.icon == CopyIcon.COPY) copyGlyph(ink) else tickGlyph(ink) }
+      if (!iconOnly) Text(look.label, color = ink, style = Kit.type.secondary, maxLines = 1)
     }
   }
 }

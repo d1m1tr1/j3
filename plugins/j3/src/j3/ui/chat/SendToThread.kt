@@ -15,17 +15,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.layout.boundsInRoot
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.DefaultActionGroup
@@ -35,8 +34,12 @@ import com.intellij.openapi.project.Project
 import j3.sessions.SendTarget
 import j3.sessions.ThreadQuote
 import j3.sessions.quoteHead
-import j3.ui.J3Palette
-import j3.ui.shadeColor
+import j3.ui.kit.IconButtonSize
+import j3.ui.kit.Kit
+import j3.ui.kit.KitButton
+import j3.ui.kit.KitRadius
+import j3.ui.kit.KitSpace
+import j3.ui.kit.KitSpace.dp as S
 import org.jetbrains.jewel.ui.component.Text
 
 /** What the two links are called, on a message, a card of a result, a check and a document. */
@@ -74,7 +77,7 @@ const val MORE_TIP = "More"
  * Drawn only where a list can open. Neither sends anything.
  */
 @Composable
-internal fun SendButtons(text: String, itemKey: String?, size: androidx.compose.ui.unit.Dp = 28.dp) {
+internal fun SendButtons(text: String, itemKey: String?, size: androidx.compose.ui.unit.Dp = IconButtonSize.Header.px.dp) {
   val send = LocalSendTo.current ?: return
   if (text.isBlank()) return
   DisableSelection {
@@ -109,10 +112,10 @@ private fun showMoreMenu(host: javax.swing.JComponent?, bounds: androidx.compose
 internal fun SendLinks(text: String, itemKey: String?) {
   val send = LocalSendTo.current ?: return
   if (text.isBlank()) return
-  val dim = shadeColor(J3Palette.dim)
+  val dim = Kit.colors.inkMuted
   DisableSelection {
-    Text(SEND_TO_THREAD, color = dim, fontSize = 12.sp, maxLines = 1, softWrap = false, modifier = Modifier.clickable(role = Role.Button) { send(text, itemKey, false) })
-    Text(ASK_ANOTHER_THREAD, color = dim, fontSize = 12.sp, maxLines = 1, softWrap = false, modifier = Modifier.clickable(role = Role.Button) { send(text, itemKey, true) })
+    Text(SEND_TO_THREAD, color = dim, style = Kit.type.secondary, maxLines = 1, softWrap = false, modifier = Modifier.clickable(role = Role.Button) { send(text, itemKey, false) })
+    Text(ASK_ANOTHER_THREAD, color = dim, style = Kit.type.secondary, maxLines = 1, softWrap = false, modifier = Modifier.clickable(role = Role.Button) { send(text, itemKey, true) })
   }
 }
 
@@ -123,21 +126,19 @@ internal fun SendLinks(text: String, itemKey: String?) {
  */
 @Composable
 internal fun QuotedBlock(quote: ThreadQuote, onRemove: () -> Unit) {
-  val dim = shadeColor(J3Palette.dim)
-  val rail = shadeColor(J3Palette.strongLine)
-  val shape = RoundedCornerShape(topStart = 0.dp, bottomStart = 0.dp, topEnd = 6.dp, bottomEnd = 6.dp)
+  val dim = Kit.colors.inkMuted
+  val rail = Kit.colors.borderStrong
+  val shape = RoundedCornerShape(topStart = 0.dp, bottomStart = 0.dp, topEnd = KitRadius.dp.card, bottomEnd = KitRadius.dp.card)
   Column(
-    Modifier.fillMaxWidth().clip(shape).background(shadeColor(J3Palette.quoteGround)).drawBehind { drawLine(rail, Offset(1.dp.toPx(), 0f), Offset(1.dp.toPx(), size.height), 2.dp.toPx()) }
-      .padding(horizontal = 10.dp, vertical = 8.dp),
-    verticalArrangement = Arrangement.spacedBy(4.dp),
+    Modifier.fillMaxWidth().clip(shape).background(Kit.colors.surfaceFrame).drawBehind { drawLine(rail, Offset(KitSpace.stroke.toPx(), 0f), Offset(KitSpace.stroke.toPx(), size.height), S.s0_5.toPx()) }
+      .padding(horizontal = S.s2, vertical = S.s2),
+    verticalArrangement = Arrangement.spacedBy(S.s1),
   ) {
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-      Text((if (quote.ask) "Question · " else "") + quoteHead(quote.title, quote.turn, quote.plain), color = dim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-      org.jetbrains.jewel.ui.component.Tooltip(tooltip = { Text("Remove the quoted block") }) {
-        Text("×", color = dim, fontSize = 12.sp, modifier = Modifier.clickable(role = Role.Button, onClick = onRemove).padding(horizontal = 4.dp))
-      }
+    Row(horizontalArrangement = Arrangement.spacedBy(S.s2)) {
+      Text((if (quote.ask) "Question · " else "") + quoteHead(quote.title, quote.turn, quote.plain), color = dim, style = Kit.type.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+      IconBox("Remove the quoted block", onClick = onRemove) { crossGlyph(it) }
     }
-    Text(plain(quote.text, QUOTE_DRAWN, oneLine = false), color = shadeColor(J3Palette.soft), maxLines = 6, overflow = TextOverflow.Ellipsis)
+    Text(plain(quote.text, QUOTE_DRAWN, oneLine = false), color = Kit.colors.ink, style = Kit.type.body, maxLines = 6, overflow = TextOverflow.Ellipsis)
   }
 }
 
@@ -230,31 +231,29 @@ internal fun showSendPopup(
  */
 @Composable
 internal fun AnswerOfferCard(offer: j3.threads.TranscriptItem.AnswerOffer, onBack: () -> Unit, onDismiss: () -> Unit, notSaved: Boolean = false) {
-  val dim = shadeColor(J3Palette.dim)
+  val dim = Kit.colors.inkMuted
   j3.sessions.offerOutcome(offer)?.let { said ->
-    Text(said, color = dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Text(said, color = dim, style = Kit.type.body, maxLines = 1, overflow = TextOverflow.Ellipsis)
     return
   }
   val (words, turn) = j3.sessions.offerWords(offer)
-  val shape = RoundedCornerShape(8.dp)
-  val button = RoundedCornerShape(6.dp)
+  val shape = RoundedCornerShape(KitRadius.dp.card)
   DisableSelection {
-    Column(Modifier.fillMaxWidth().border(1.dp, shadeColor(J3Palette.line), shape).padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-      Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+    Column(Modifier.fillMaxWidth().border(KitSpace.stroke, Kit.colors.border, shape).padding(horizontal = S.s4, vertical = S.s3), verticalArrangement = Arrangement.spacedBy(S.s1_5)) {
+      ChatCardActions {
         Text(androidx.compose.ui.text.buildAnnotatedString {
           append(words)
           pushStyle(androidx.compose.ui.text.SpanStyle(color = dim))
           append(turn)
           pop()
-        }, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        }, style = Kit.type.body, maxLines = 2, overflow = TextOverflow.Ellipsis)
         for ((label, press) in listOf("Send answer back" to onBack, "Dismiss" to onDismiss)) {
-          Text(label, maxLines = 1, softWrap = false,
-               modifier = Modifier.clip(button).border(1.dp, shadeColor(J3Palette.strongLine), button).clickable(role = Role.Button, onClick = press).padding(horizontal = 10.dp, vertical = 2.dp))
+          KitButton(label, press)
         }
       }
-      Text(j3.sessions.offerNote(offer), color = dim, fontSize = 12.sp)
+      Text(j3.sessions.offerNote(offer), color = dim, style = Kit.type.secondary)
       // The press was not written: the offer is open as before, and says so.
-      if (notSaved) Text(j3.sessions.OFFER_NOT_SAVED, color = shadeColor(J3Palette.ranFailed), fontSize = 12.sp)
+      if (notSaved) Text(j3.sessions.OFFER_NOT_SAVED, color = Kit.colors.danger, style = Kit.type.secondary)
     }
   }
 }

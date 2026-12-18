@@ -8,7 +8,7 @@ data class QuoteColors(val text: Int, val bar: Int)
  * of a light page, which nearly vanish on the dark ground of a panel.
  */
 fun quoteColors(dark: Boolean): QuoteColors =
-  if (dark) QuoteColors(j3.ui.J3Palette.soft.dark, j3.ui.J3Palette.strongLine.dark) else QuoteColors(j3.ui.J3Palette.soft.light, j3.ui.J3Palette.strongLine.light)
+  QuoteColors(j3.ui.kit.KitColor.InkMuted.of(dark), j3.ui.kit.KitColor.BorderStrong.of(dark))
 
 /**
  * How well a colour is told from another, both as `0xRRGGBB`: the contrast ratio of the guidelines for readable

@@ -1,8 +1,6 @@
 package j3.ui.chat
 
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.hoverable
@@ -26,7 +24,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -45,18 +42,18 @@ import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import j3.ui.J3Palette
-import j3.ui.ThemeKeys
-import j3.ui.shadeColor
-import j3.ui.themeColor
+import j3.ui.kit.ButtonKind
+import j3.ui.kit.Kit
+import j3.ui.kit.KitRadius
+import j3.ui.kit.KitSpace.dp as S
+import j3.ui.kit.KitTooltip
+import j3.ui.kit.buttonLook
+import j3.ui.kit.kitFocusRing
+import j3.ui.kit.partFrame
 import kotlinx.coroutines.delay
-import org.jetbrains.jewel.foundation.theme.JewelTheme
 import org.jetbrains.jewel.ui.component.Text
-import org.jetbrains.jewel.ui.component.Tooltip
 
 /**
  * What the line of the background work says. [command] and [since] are null for more than one task: the line then
@@ -118,14 +115,12 @@ internal fun WordButton(text: String, name: String, onClick: () -> Unit, modifie
   val focus = remember { FocusRequester() }
   val keys = remember { CopyKeys() }
   val press by rememberUpdatedState { if (enabled) onClick() }
-  val shape = RoundedCornerShape(6.dp)
-  val ink = if (enabled) JewelTheme.globalColors.text.normal else shadeColor(J3Palette.disabledText)
+  val shape = RoundedCornerShape(KitRadius.dp.control)
+  val look = buttonLook(ButtonKind.Ghost, hovered, false, enabled, Kit.colors)
   val button: @Composable () -> Unit = {
     Text(
-      text, color = ink, fontSize = 13.sp, maxLines = 1, softWrap = false,
-      modifier = modifier.clip(shape)
-        .then(if (hovered && enabled) Modifier.background(themeColor(ThemeKeys.HOVER, J3Palette.hover)) else Modifier)
-        .then(if (focused) Modifier.border(1.dp, JewelTheme.globalColors.outlines.focused, shape) else Modifier)
+      text, color = look.ink, style = Kit.type.body, maxLines = 1, softWrap = false,
+      modifier = modifier.kitFocusRing(focused, shape).partFrame(look, shape)
         .then(if (enabled) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
         .hoverable(source)
         .onKeyEvent { event ->
@@ -144,10 +139,10 @@ internal fun WordButton(text: String, name: String, onClick: () -> Unit, modifie
           onClick { press(); true }
         }
         .pointerInput(Unit) { detectTapGestures(onTap = { focus.requestFocus(); press() }) }
-        .padding(horizontal = 6.dp, vertical = 2.dp),
+        .padding(horizontal = S.s1_5, vertical = S.s0_5),
     )
   }
-  if (tip == null) button() else Tooltip(tooltip = { Text(tip) }) { button() }
+  if (tip == null) button() else KitTooltip(tip) { button() }
 }
 
 /**
@@ -161,7 +156,7 @@ internal fun WordButton(text: String, name: String, onClick: () -> Unit, modifie
  */
 @Composable
 internal fun BackgroundLineRow(line: LineWords, stop: StopLook, stopName: String, onDetails: () -> Unit, onStop: () -> Unit, detailsFocus: FocusRequester) {
-  val dim = JewelTheme.globalColors.text.info
+  val dim = Kit.colors.inkMuted
   var now by remember { mutableStateOf(System.currentTimeMillis()) }
   LaunchedEffect(line.since) {
     while (line.since != null) {
@@ -172,29 +167,29 @@ internal fun BackgroundLineRow(line: LineWords, stop: StopLook, stopName: String
   DisableSelection {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
       val command = line.command?.takeIf { commandShown(maxWidth.value.toInt()) }
-      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
+      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically) {
         // The words and the time take what the buttons leave. The command shrinks first.
-        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically) {
           Row(
             Modifier.weight(1f, fill = false).clearAndSetSemantics {
               liveRegion = LiveRegionMode.Polite
               contentDescription = backgroundSpoken(line)
             },
-            horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically,
           ) {
-            Canvas(Modifier.size(14.dp)) { if (line.dashed) dashedCircleGlyph(dim) else terminalGlyph(dim) }
-            Text(line.words, color = dim, fontSize = 13.sp, maxLines = 1, softWrap = false)
+            Canvas(Modifier.size(Kit.size.icon.dp)) { if (line.dashed) dashedCircleGlyph(dim) else terminalGlyph(dim) }
+            Text(line.words, color = dim, style = Kit.type.body, maxLines = 1, softWrap = false)
             if (command != null) {
-              Text("·", color = dim, fontSize = 13.sp, maxLines = 1, softWrap = false)
+              Text("·", color = dim, style = Kit.type.body, maxLines = 1, softWrap = false)
               // A command is code. The description of a subagent is text.
-              if (line.code) Text(command, color = dim, fontSize = 12.sp, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-              else Text(command, color = dim, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+              if (line.code) Text(command, color = dim, style = Kit.type.code, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+              else Text(command, color = dim, style = Kit.type.body, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
             }
           }
           line.since?.let { since ->
-            Row(Modifier.clearAndSetSemantics {}, horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
-              Text("·", color = dim, fontSize = 13.sp, maxLines = 1, softWrap = false)
-              Text(turnTime((now - since) / 1000), color = dim, fontSize = 13.sp, maxLines = 1, softWrap = false)
+            Row(Modifier.clearAndSetSemantics {}, horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically) {
+              Text("·", color = dim, style = Kit.type.body, maxLines = 1, softWrap = false)
+              Text(turnTime((now - since) / 1000), color = dim, style = Kit.type.body, maxLines = 1, softWrap = false)
             }
           }
         }

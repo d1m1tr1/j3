@@ -9,15 +9,18 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import j3.agents.AgentCommand
-import org.jetbrains.jewel.foundation.theme.JewelTheme
+import j3.ui.kit.Kit
+import j3.ui.kit.KitRadius
+import j3.ui.kit.KitSpace
+import j3.ui.kit.KitSpace.dp as S
 import org.jetbrains.jewel.ui.component.Text
 
 /** One row of a composer menu: what is picked, and a quieter note beside it. */
@@ -60,24 +63,23 @@ fun menuHead(rows: List<MenuRow>, index: Int, first: Int): String? {
 /** The list a `/` or `@` opens, drawn inside the composer box above the text. The keys are handled by the text box. */
 @Composable
 fun ComposerMenu(rows: List<MenuRow>, selected: Int, onPick: (Int) -> Unit, noteAtEnd: Boolean = false, status: String? = null) {
-  val colors = JewelTheme.globalColors
-  Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+  Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(KitSpace.stroke)) {
     // What the menu is still waiting for, when it has nothing to offer yet.
-    if (status != null) Text(status, color = colors.text.info, modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp))
+    if (status != null) Text(status, color = Kit.colors.inkMuted, modifier = Modifier.padding(horizontal = S.s2, vertical = S.s1))
     // Eight rows at most; the list moves so that the selected row stays among them.
     val window = menuWindow(selected, rows.size)
     for (index in window) {
       val row = rows[index]
       menuHead(rows, index, window.first)?.let { head ->
-        Text(head, color = colors.text.info, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 8.dp, top = 4.dp))
+        Text(head, color = Kit.colors.inkMuted, style = Kit.type.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = S.s2, top = S.s1))
       }
-      val mark = if (index == selected) Modifier.background(colors.outlines.focused.copy(alpha = 0.22f), RoundedCornerShape(6.dp)) else Modifier
+      val mark = if (index == selected) Modifier.background(Kit.colors.selection, RoundedCornerShape(KitRadius.dp.card)) else Modifier
       Row(
-        Modifier.fillMaxWidth().then(mark).clickable { onPick(index) }.padding(horizontal = 8.dp, vertical = 5.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
+        Modifier.fillMaxWidth().then(mark).clickable { onPick(index) }.padding(horizontal = S.s2, vertical = S.s1),
+        horizontalArrangement = Arrangement.spacedBy(S.s3), verticalAlignment = Alignment.CenterVertically,
       ) {
         Text(row.title, fontWeight = FontWeight.Medium, maxLines = 1)
-        Text(row.note, color = colors.text.info, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+        Text(row.note, style = Kit.type.secondary, color = if (index == selected) Kit.colors.inkOnSelectionMuted else Kit.colors.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
              textAlign = if (noteAtEnd) TextAlign.End else TextAlign.Start)
       }
     }

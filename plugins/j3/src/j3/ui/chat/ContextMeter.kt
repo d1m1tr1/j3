@@ -1,33 +1,29 @@
 package j3.ui.chat
 
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
-import j3.ui.meterColor
+import j3.ui.kit.Kit
+import j3.ui.kit.KitSpace.dp as S
+import j3.ui.kit.KitTooltip
 import j3.usage.ThreadUsage
 import j3.usage.costText
 import j3.usage.meterLevel
 import j3.usage.tokens
-import org.jetbrains.jewel.foundation.theme.JewelTheme
-import org.jetbrains.jewel.ui.component.Text
-import org.jetbrains.jewel.ui.component.Tooltip
 import kotlin.math.roundToInt
+import org.jetbrains.jewel.ui.component.Text
 
 typealias MeterLevel = j3.usage.MeterLevel
 
@@ -52,14 +48,21 @@ fun contextMeter(usage: ThreadUsage?): ContextMeter? {
 /** The words beside the meter. A nearly full context says so, so that it does not rest on the colour. */
 fun meterText(meter: ContextMeter): String = "${meter.percent}%" + if (meter.level == MeterLevel.FULL) " · almost full" else ""
 
+@Composable
+private fun contextInk(level: MeterLevel) = when (level) {
+  MeterLevel.NORMAL -> Kit.colors.inkMuted
+  MeterLevel.HIGH -> Kit.colors.warning
+  MeterLevel.FULL -> Kit.colors.danger
+}
+
 /** The meter in the composer: a ring filled by the share used, and the percentage. The numbers are in its tooltip. */
 @Composable
 fun ContextRing(meter: ContextMeter) {
-  val ink = meterColor(meter.level)
-  val track = JewelTheme.globalColors.borders.normal
-  Tooltip(tooltip = { Text(meter.tooltip) }) {
-    Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
-      Canvas(Modifier.size(14.dp)) {
+  val ink = contextInk(meter.level)
+  val track = Kit.colors.border
+  KitTooltip(meter.tooltip) {
+    Row(horizontalArrangement = Arrangement.spacedBy(S.s1), verticalAlignment = Alignment.CenterVertically) {
+      Canvas(Modifier.size(S.s4)) {
         val stroke = size.width * 0.18f
         val corner = Offset(stroke / 2, stroke / 2)
         val box = Size(size.width - stroke, size.height - stroke)
@@ -74,16 +77,13 @@ fun ContextRing(meter: ContextMeter) {
 /** The same meter as a bar with its numbers beside it, for the thread panel. */
 @Composable
 fun ContextBar(meter: ContextMeter) {
-  val ink = meterColor(meter.level)
-  val shape = RoundedCornerShape(3.dp)
+  val ink = contextInk(meter.level)
   // Everything is in the tooltip as well, for a panel too narrow for the words.
-  Tooltip(tooltip = { Text("${meterText(meter)} · ${meter.tooltip}") }) {
-  Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+  KitTooltip("${meterText(meter)} · ${meter.tooltip}") {
+  Row(horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically) {
     Text("Context")
-    Box(Modifier.width(72.dp).height(6.dp).background(JewelTheme.globalColors.borders.normal, shape)) {
-      if (meter.percent > 0) Box(Modifier.fillMaxWidth(meter.percent / 100f).fillMaxHeight().background(ink, shape))
-    }
-    Text(barText(meter), color = if (meter.level == MeterLevel.NORMAL) JewelTheme.globalColors.text.info else ink,
+    j3.ui.kit.Meter(meter.percent / 100f, meter.tooltip, Modifier.width(S.s6 * 3), fill = ink)
+    Text(barText(meter), color = if (meter.level == MeterLevel.NORMAL) Kit.colors.inkMuted else ink,
          maxLines = 1, overflow = TextOverflow.Ellipsis)
   }
   }

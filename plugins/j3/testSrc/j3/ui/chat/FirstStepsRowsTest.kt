@@ -118,9 +118,12 @@ class FirstStepsRowsTest {
   }
 
   @Test
-  fun `the outline of the box is the accent while the caret is in the prompt, and the strong line otherwise`() {
-    assertEquals(j3.ui.J3Palette.accent, boxOutline(focused = true))
-    assertEquals(j3.ui.J3Palette.strongLine, boxOutline(focused = false))
+  fun `the composer has the kit border and takes the focus ring when focused`() {
+    for (dark in listOf(true, false)) {
+      val colors = j3.ui.kit.kitColors(dark)
+      assertEquals(colors.focusRing, boxOutline(true, colors))
+      assertEquals(colors.border, boxOutline(false, colors))
+    }
   }
 
   @Test
@@ -128,16 +131,6 @@ class FirstStepsRowsTest {
     assertEquals("", boxAfterSent(box = "count", sent = "count"))
     assertEquals(null, boxAfterSent(box = "count and more", sent = "count"))
     assertEquals(null, boxAfterSent(box = "", sent = "count"))
-  }
-
-  @Test
-  fun `the box of a new thread is the board's, radius 18, padding 18 14 14 10 and 10 between its rows`() {
-    assertEquals(BoxLook(radius = 18, start = 18, end = 14, top = 14, bottom = 10, gap = 10), composerBox(newThread = true))
-  }
-
-  @Test
-  fun `the box of a started thread has the corners and the padding of the box of a new thread`() {
-    assertEquals(BoxLook(radius = 18, start = 18, end = 14, top = 14, bottom = 10, gap = 8), composerBox(newThread = false))
   }
 
   @Test

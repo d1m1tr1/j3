@@ -43,8 +43,8 @@ internal class ThreadTabLines(private val project: Project) : Disposable {
         val at = SwingUtilities.convertRectangle(label.parent, label.bounds, of)
         // The part of the row of tabs that every parent of it leaves to see: a line never stands outside it.
         val row = SwingUtilities.convertRectangle(tabs, tabs.visibleRect, of)
-        val line = tabLineIn(at, row, JBUI.scale(2)) ?: continue
-        out += line to java.awt.Color(argb.toInt(), true)
+        val line = tabLineIn(at, row, JBUI.scale(j3.ui.kit.KitSpace.s0_5)) ?: continue
+        out += line to j3.ui.kit.KitSwing.argb(argb.toInt())
       }
     }
     return out

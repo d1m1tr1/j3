@@ -15,13 +15,9 @@ import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import j3.actions.Counted
 import j3.actions.Evidence
 import j3.actions.EvidenceRow
@@ -37,8 +33,10 @@ import j3.actions.evidenceTime
 import j3.threads.CallEnd
 import j3.threads.TranscriptItem
 import j3.threads.callEnd
-import j3.ui.J3Palette
-import j3.ui.shadeColor
+import j3.ui.kit.Kit
+import j3.ui.kit.KitRadius
+import j3.ui.kit.KitSpace
+import j3.ui.kit.KitSpace.dp as S
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.jetbrains.jewel.ui.component.Text
@@ -160,10 +158,10 @@ fun evidenceWords(evidence: Evidence): String =
 /** The colour of a result, as the board draws it: green, red, amber while it runs, grey for one that was stopped. */
 @Composable
 internal fun evidenceColor(state: EvidenceState): Color = when (state) {
-  EvidenceState.ENDED -> shadeColor(J3Palette.live)
-  EvidenceState.FAILED -> shadeColor(J3Palette.ranFailed)
-  EvidenceState.RUNNING -> shadeColor(J3Palette.ranRunning)
-  EvidenceState.STOPPED -> shadeColor(J3Palette.dim)
+  EvidenceState.ENDED -> Kit.colors.success
+  EvidenceState.FAILED -> Kit.colors.danger
+  EvidenceState.RUNNING -> Kit.colors.warning
+  EvidenceState.STOPPED -> Kit.colors.inkMuted
 }
 
 /**
@@ -201,30 +199,30 @@ private fun tookOf(tool: TranscriptItem.ToolCall, end: RunEnd, nowMs: Long): Lon
 @Composable
 internal fun EvidenceCard(evidence: Evidence, modifier: Modifier = Modifier, itemKey: String? = null, onOutput: (() -> Unit)?) {
   val tint = evidenceColor(evidence.state)
-  val dim = shadeColor(J3Palette.dim)
+  val dim = Kit.colors.inkMuted
   val time = evidenceTime(evidence)
   Column(
-    modifier.fillMaxWidth().border(1.dp, shadeColor(J3Palette.line), RoundedCornerShape(8.dp)).padding(horizontal = 12.dp, vertical = 10.dp),
-    verticalArrangement = Arrangement.spacedBy(6.dp),
+    modifier.fillMaxWidth().border(KitSpace.stroke, Kit.colors.border, RoundedCornerShape(KitRadius.dp.card)).padding(horizontal = S.s4, vertical = S.s3),
+    verticalArrangement = Arrangement.spacedBy(S.s1_5),
   ) {
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-      Text(evidence.kind.label, color = tint, fontSize = 11.sp, lineHeight = 16.sp, maxLines = 1, softWrap = false,
-           modifier = Modifier.border(1.dp, tint, RoundedCornerShape(4.dp)).padding(horizontal = 6.dp))
-      Text(evidence.command, fontFamily = FontFamily.Monospace, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-      Text(evidence.result, color = tint, maxLines = 1, softWrap = false)
-      if (time.isNotEmpty()) Text("· $time", color = dim, maxLines = 1, softWrap = false)
-      if (onOutput != null) DisableSelection { Text("Output", color = shadeColor(J3Palette.link), maxLines = 1, softWrap = false, modifier = Modifier.clickable(onClick = onOutput)) }
+    Row(horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically) {
+      Text(evidence.kind.label, color = tint, style = Kit.type.badge, maxLines = 1, softWrap = false,
+           modifier = Modifier.border(KitSpace.stroke, tint, RoundedCornerShape(KitRadius.dp.control)).padding(horizontal = S.s1_5))
+      Text(evidence.command, style = Kit.type.code, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+      Text(evidence.result, color = tint, style = Kit.type.body, maxLines = 1, softWrap = false)
+      if (time.isNotEmpty()) Text("· $time", color = dim, style = Kit.type.secondaryTnum, maxLines = 1, softWrap = false)
+      if (onOutput != null) DisableSelection { Text("Output", color = Kit.colors.link, style = Kit.type.body, maxLines = 1, softWrap = false, modifier = Modifier.clickable(onClick = onOutput)) }
     }
     // What j3 saw of the run, in words, for another thread: the kind, the command, the result. Never the output.
-    if (itemKey != null && evidence.state != EvidenceState.RUNNING) Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) { SendLinks(evidenceWords(evidence), itemKey) }
+    if (itemKey != null && evidence.state != EvidenceState.RUNNING) Row(horizontalArrangement = Arrangement.spacedBy(S.s3)) { SendLinks(evidenceWords(evidence), itemKey) }
     evidence.note?.let { note ->
       // The kind as the file writes it, in the letters of code, as the board draws it.
       val id = evidence.kind.id
       val words = if (!note.endsWith(" $id")) buildAnnotatedString { append(note) } else buildAnnotatedString {
         append(note.removeSuffix(id))
-        withStyle(SpanStyle(fontFamily = FontFamily.Monospace)) { append(id) }
+        withStyle(Kit.type.code.toSpanStyle()) { append(id) }
       }
-      Text(words, color = dim, fontSize = 12.sp)
+      Text(words, color = dim, style = Kit.type.secondary)
     }
   }
 }

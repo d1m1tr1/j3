@@ -1,5 +1,10 @@
 package j3.ui.chat
 
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.toArgb
+import j3.ui.kit.KitColor
+import j3.ui.kit.KitColors
+
 import j3.projects.Changed
 import j3.projects.FileCount
 import j3.projects.FirstLook
@@ -163,17 +168,21 @@ data class FirstStepsState(
   val name: String, val folder: String, val added: String?, val look: FirstLook?, val clone: j3.projects.CloneTabState? = null, val initProblem: String? = null,
 )
 
-/** Every colour of words of the first steps on its ground, in the theme [dark]: for the states sheet and its test. */
+internal fun firstStepsWarningGround(colors: KitColors) = colors.warning.copy(alpha = 0.08f).compositeOver(colors.surfaceIsland)
+
+/** The text and its background in the first steps and the composer. */
 fun firstStepsInks(dark: Boolean): List<j3.ui.Ink> {
-  fun of(shade: j3.ui.Shade) = if (dark) shade.dark else shade.light
-  val panel = of(j3.ui.J3Palette.panel)
+  val panel = KitColor.SurfaceIsland.of(dark)
+  val words = KitColor.Ink.of(dark)
+  val muted = KitColor.InkMuted.of(dark)
+  val warning = firstStepsWarningGround(j3.ui.kit.kitColors(dark)).toArgb() and 0xFFFFFF
   return listOf(
-    j3.ui.Ink("heading", of(j3.ui.J3Palette.text), panel), j3.ui.Ink("added line", of(j3.ui.J3Palette.dim), panel),
-    j3.ui.Ink("folder", of(j3.ui.J3Palette.soft), panel), j3.ui.Ink("link of What j3 found", of(j3.ui.J3Palette.link), panel),
-    j3.ui.Ink("second line of a step", of(j3.ui.J3Palette.dim), panel), j3.ui.Ink("step under the pointer", of(j3.ui.J3Palette.text), of(j3.ui.J3Palette.hover)),
-    j3.ui.Ink("last line", of(j3.ui.J3Palette.disabledText), panel), j3.ui.Ink("line of a folder without git", of(j3.ui.J3Palette.text), of(j3.ui.J3Palette.warnGround)),
-    j3.ui.Ink("Start after clone pressed", of(j3.ui.J3Palette.text), of(j3.ui.J3Palette.selection)),
-    j3.ui.Ink("box words", of(j3.ui.J3Palette.boxDim), of(j3.ui.J3Palette.hover)),
+    j3.ui.Ink("heading", words, panel), j3.ui.Ink("added line", muted, panel),
+    j3.ui.Ink("folder", words, panel), j3.ui.Ink("link of What j3 found", KitColor.Link.of(dark), panel),
+    j3.ui.Ink("second line of a step", muted, panel), j3.ui.Ink("step under the pointer", words, KitColor.SurfaceControl.of(dark)),
+    j3.ui.Ink("last line", muted, panel), j3.ui.Ink("line of a folder without git", words, warning),
+    j3.ui.Ink("Start after clone pressed", words, KitColor.Selection.of(dark)),
+    j3.ui.Ink("box words", muted, KitColor.SurfaceFrame.of(dark)),
   )
 }
 
@@ -189,17 +198,8 @@ fun headLead(clone: j3.projects.CloneTabState?, added: String?): String = when {
   else -> ""
 }
 
-/**
- * The outline of the box of the prompt: the accent while the caret is in it ([focused]), else the stronger line.
- * The new-thread form has the same box as a conversation.
- */
-fun boxOutline(focused: Boolean): j3.ui.Shade = if (focused) j3.ui.J3Palette.accent else j3.ui.J3Palette.strongLine
-
-/** The box of the prompt in numbers: the [radius] of its corners, its padding on four sides, and the [gap] between its rows. */
-data class BoxLook(val radius: Int, val start: Int, val end: Int, val top: Int, val bottom: Int, val gap: Int)
-
-/** The box of a thread that has not started ([newThread]), and of a conversation: the same corners and padding, the rows of a conversation closer. */
-fun composerBox(newThread: Boolean): BoxLook = BoxLook(radius = 18, start = 18, end = 14, top = 14, bottom = 10, gap = if (newThread) 10 else 8)
+/** The field uses the focus ring while the caret is in it. */
+internal fun boxOutline(focused: Boolean, colors: KitColors) = if (focused) colors.focusRing else colors.border
 
 /** What the tab says when the thread did not start by itself because its prompt could not be read. */
 const val NOT_STARTED_UNREAD = "Not started: the prompt could not be read. Write it again and press Start."

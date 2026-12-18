@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -21,17 +23,16 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import j3.setup.SetupGroup
 import j3.setup.SetupSkill
-import j3.ui.J3Palette
-import j3.ui.shadeColor
+import j3.ui.kit.Kit
+import j3.ui.kit.KitRadius
+import j3.ui.kit.KitSpace
+import j3.ui.kit.KitSpace.dp as S
+import j3.ui.kit.KitTooltip
 import org.jetbrains.jewel.ui.component.Text
-import org.jetbrains.jewel.ui.component.Tooltip
 
 /** Whether j3 can read the skills of the agent with this id: only then the box names `$ skills`. */
 fun hasSkillsReader(agentId: String): Boolean = j3.setup.setupReaderFor(j3.setup.setupAgent(agentId)) != null
@@ -70,9 +71,6 @@ fun skillRow(skill: SetupSkill, used: Set<String>): SkillRow =
 /** The one row of a menu that has no skill for what was typed: the words, and what was typed with its `$`. */
 fun noSkill(query: String): Pair<String, String> = "No skill named " to "$" + query
 
-/** The outline of the menu, as its board draws it. */
-private val MENU_LINE = j3.ui.Shade(0xC9CCD6, 0x43454A)
-
 const val SKILLS_HINT = "↑↓ to move · ⏎ or Tab to insert · Esc to close · used in this thread first"
 
 /**
@@ -97,37 +95,37 @@ fun skillsAsked(trigger: Trigger?, dismissed: Trigger?): Boolean = trigger?.kind
  */
 @Composable
 fun SkillsMenu(rows: List<SkillRow>, selected: Int, typed: String, onPick: (Int) -> Unit) {
-  val shape = RoundedCornerShape(8.dp)
-  val ground = shadeColor(J3Palette.hover)
-  val line = shadeColor(MENU_LINE)
-  val dim = shadeColor(J3Palette.dim)
-  val quiet = shadeColor(J3Palette.quiet)
-  val words = shadeColor(J3Palette.text)
+  val shape = RoundedCornerShape(KitRadius.dp.popup)
+  val ground = Kit.colors.surfaceIsland
+  val line = Kit.colors.border
+  val dim = Kit.colors.inkMuted
+  val quiet = Kit.colors.inkMuted
+  val words = Kit.colors.ink
   if (rows.isEmpty()) {
     val (says, name) = noSkill(typed)
     Text(buildAnnotatedString {
       append(says)
-      withStyle(SpanStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = words)) { append(name) }
+      withStyle(SpanStyle(fontFamily = Kit.type.code.fontFamily, fontSize = Kit.type.code.fontSize, color = words)) { append(name) }
     }, color = dim, maxLines = 1, overflow = TextOverflow.Ellipsis,
-         modifier = Modifier.fillMaxWidth().background(ground, shape).border(1.dp, line, shape).padding(horizontal = 14.dp, vertical = 8.dp))
+         modifier = Modifier.fillMaxWidth().background(ground, shape).border(KitSpace.stroke, line, shape).padding(horizontal = S.s4, vertical = S.s2))
     return
   }
-  Column(Modifier.fillMaxWidth().background(ground, shape).border(1.dp, line, shape).padding(4.dp).semantics { contentDescription = "Skills" }, verticalArrangement = Arrangement.spacedBy(1.dp)) {
+  Column(Modifier.fillMaxWidth().background(ground, shape).border(KitSpace.stroke, line, shape).padding(S.s1).semantics { contentDescription = "Skills" }, verticalArrangement = Arrangement.spacedBy(KitSpace.stroke)) {
     // Eight rows at most; the list moves so that the selected row stays among them.
     for (index in menuWindow(selected, rows.size)) {
       val row = rows[index]
-      val mark = if (index == selected) Modifier.background(shadeColor(J3Palette.selection), RoundedCornerShape(6.dp)) else Modifier
-      Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).then(mark).clickable { onPick(index) }.padding(horizontal = 10.dp, vertical = 4.dp),
-          horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-          Text(row.name, color = words, fontFamily = FontFamily.Monospace, fontSize = 12.sp, maxLines = 1, softWrap = false)
-          if (row.used) Tooltip(tooltip = { Text("Used in this thread") }) { Box(Modifier.size(6.dp).background(shadeColor(J3Palette.live), CircleShape)) }
+      val mark = if (index == selected) Modifier.background(Kit.colors.selection, RoundedCornerShape(KitRadius.dp.card)) else Modifier
+      Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(KitRadius.dp.card)).then(mark).clickable { onPick(index) }.padding(horizontal = S.s2, vertical = S.s1),
+          horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically) {
+        Row(horizontalArrangement = Arrangement.spacedBy(S.s1_5), verticalAlignment = Alignment.CenterVertically) {
+          Text(row.name, color = words, style = Kit.type.code, maxLines = 1, softWrap = false)
+          if (row.used) KitTooltip("Used in this thread") { Box(Modifier.size(S.s1_5).background(Kit.colors.success, CircleShape)) }
         }
-        Text(row.note, color = dim, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-        Text(row.source, color = quiet, fontSize = 12.sp, maxLines = 1, softWrap = false)
+        Text(row.note, color = if (index == selected) Kit.colors.inkOnSelectionMuted else dim, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        Text(row.source, color = if (index == selected) Kit.colors.inkOnSelectionMuted else quiet, style = Kit.type.secondary, maxLines = 1, softWrap = false)
       }
     }
-    Box(Modifier.padding(top = 3.dp).fillMaxWidth().height(1.dp).background(shadeColor(J3Palette.line)))
-    Text(SKILLS_HINT, color = quiet, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp))
+    Box(Modifier.padding(top = S.s1).fillMaxWidth().height(KitSpace.stroke).background(Kit.colors.border))
+    Text(SKILLS_HINT, color = quiet, style = Kit.type.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = S.s2, vertical = S.s1))
   }
 }
