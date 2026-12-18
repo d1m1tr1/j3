@@ -225,6 +225,7 @@ class ReleaseDownload(
         }
       }
       making.exceptionOrNull()?.let { return Downloaded.Failed(it.message ?: DOWNLOADS_NOT_WRITTEN) }
+      if (own == null) return Downloaded.Failed(DOWNLOADS_NOT_WRITTEN)
       val stream = AtomicReference<InputStream?>()
       val last = AtomicLong(System.nanoTime())
       val idle = AtomicBoolean()
@@ -258,12 +259,17 @@ class ReleaseDownload(
       if (Files.isSymbolicLink(part) || !Files.isRegularFile(part, LinkOption.NOFOLLOW_LINKS)) throw IOException("not a plain file")
       Files.delete(part)
     }
-    val options = setOf(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)
+    val options = mutableSetOf<java.nio.file.OpenOption>(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)
+    // Keep the new Windows file at this name until the separate hold has captured its identity.
+    if (currentOs() == Os.WINDOWS) options.add(com.sun.nio.file.ExtendedOpenOption.NOSHARE_DELETE)
     val posix = part.fileSystem.supportedFileAttributeViews().contains("posix")
     Result.success(if (posix) FileChannel.open(part, options, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------"))) else FileChannel.open(part, options))
   }
   catch (_: AccessDeniedException) {
     Result.failure(IOException(DOWNLOADS_REFUSED))
+  }
+  catch (_: UnsupportedOperationException) {
+    Result.failure(IOException(DOWNLOADS_NOT_WRITTEN))
   }
   catch (_: IOException) {
     Result.failure(IOException(DOWNLOADS_NOT_WRITTEN))
@@ -305,8 +311,26 @@ class ReleaseDownload(
 }
 
 /** What the disk calls the file at [path] itself, not through a link; null when it cannot say. */
-internal fun fileKeyOf(path: Path): Any? =
-  runCatching { Files.readAttributes(path, java.nio.file.attribute.BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).fileKey() }.getOrNull()
+internal fun fileKeyOf(path: Path): Any? = lookup {
+  val attributes = Files.readAttributes(path, java.nio.file.attribute.BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+  if (!attributes.isRegularFile) null else downloadKey(path, attributes.fileKey(), currentOs() == Os.WINDOWS, ::windowsFileKey)
+}
+
+private inline fun <T> lookup(read: () -> T?): T? = try {
+  read()
+}
+catch (_: UnsupportedOperationException) {
+  null
+}
+catch (_: IOException) {
+  null
+}
+catch (_: SecurityException) {
+  null
+}
+
+internal fun downloadKey(path: Path, basic: Any?, windows: Boolean, nativeKey: (Path) -> Any?): Any? =
+  basic ?: if (windows) nativeKey(path) else null
 
 /**
  * A file that j3 made, by its [key] ([fileKeyOf]), and held open by [channel] from when j3 made it. Linux gives the key
@@ -319,7 +343,9 @@ class OwnFile private constructor(private val channel: FileChannel, private val 
   internal val held: Boolean get() = channel.isOpen
 
   /** Whether [path] is this file itself, not a link and not a file put in its place. False when j3 holds it no more. */
-  fun isAt(path: Path): Boolean = channel.isOpen && Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) && keyOf(path) == key
+  fun isAt(path: Path): Boolean = channel.isOpen && lookup {
+    Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) && keyOf(path) == key
+  } == true
 
   /** Lets the file go. After this, [isAt] is false. */
   override fun close() {
@@ -329,13 +355,16 @@ class OwnFile private constructor(private val channel: FileChannel, private val 
   internal companion object {
     /** The hold of the file that j3 just made at [path], not through a link; null when the disk gives no key or it cannot be opened. */
     fun open(path: Path, keyOf: (Path) -> Any? = ::fileKeyOf): OwnFile? {
-      val channel = runCatching { FileChannel.open(path, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS) }.getOrNull() ?: return null
-      val key = keyOf(path)
-      if (key == null) {
-        runCatching { channel.close() }
-        return null
+      val channel = lookup { FileChannel.open(path, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS) } ?: return null
+      var own: OwnFile? = null
+      try {
+        val key = lookup { keyOf(path) } ?: return null
+        own = OwnFile(channel, key, keyOf)
+        return own
       }
-      return OwnFile(channel, key, keyOf)
+      finally {
+        if (own == null) runCatching { channel.close() }
+      }
     }
   }
 }

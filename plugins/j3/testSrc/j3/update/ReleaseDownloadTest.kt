@@ -103,6 +103,23 @@ class ReleaseDownloadTest {
   private fun parts() = Files.list(downloads).use { list -> list.map { it.fileName.toString() }.toList() }
 
   @Test
+  fun installerCanBePlacedAfterTheWriterCloses() {
+    val base = serve { send(it, bytes) }
+    val installer = Asset("j3.exe", bytes.size.toLong(), base + path.replace("j3-aarch64.dmg", "j3.exe"), hex)
+    val done = runBlocking {
+      withTimeout(30_000) { download().get(installer, "0.1.4", downloads, "j3-0.1.4.exe") {} }
+    } as Downloaded.Done
+    done.own.use { own ->
+      assertEquals(hex, done.sha256)
+      val target = downloads.toRealPath().resolve("j3-0.1.4.exe")
+      assertEquals(target, placeFile(done.part, installer, "0.1.4", own))
+      assertTrue(bytes.contentEquals(Files.readAllBytes(target)))
+    }
+    // Windows may keep a deleted name until the last handle closes.
+    assertFalse(Files.exists(done.part))
+  }
+
+  @Test
   fun `the file of its size is downloaded to its part with its hash`() {
     val got = get(serve { send(it, bytes) }) as Downloaded.Done
     assertEquals(hex, got.sha256)

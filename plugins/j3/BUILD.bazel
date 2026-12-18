@@ -236,6 +236,8 @@ jvm_library(
         "@lib//:kotlin-stdlib",
         "//libraries/junit6",
         "//libraries/junit6:junit6_test_lib",
+        "//libraries/jna",
+        "//libraries/jna:jna_test_lib",
         "//libraries/acp-kotlin-sdk",
         "//libraries/acp-kotlin-sdk:acp-kotlin-sdk_test_lib",
         "//libraries/kotlinx/coroutines/core",
