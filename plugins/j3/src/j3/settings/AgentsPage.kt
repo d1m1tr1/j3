@@ -4,21 +4,28 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.runtime.remember
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -27,7 +34,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.update
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.graphics.Color
@@ -38,10 +44,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.intellij.openapi.options.SearchableConfigurable
 import com.intellij.openapi.ui.DialogPanel
 import com.intellij.openapi.ui.DialogWrapper
@@ -50,10 +53,19 @@ import com.intellij.ui.components.JBTextField
 import com.intellij.ui.dsl.builder.AlignX
 import com.intellij.ui.dsl.builder.panel
 import j3.agents.AgentDefinitions
-import j3.ui.J3Palette
-import j3.ui.shadeColor
-import org.jetbrains.jewel.foundation.theme.JewelTheme
-import org.jetbrains.jewel.ui.component.OutlinedButton
+import j3.ui.kit.AgentBadge
+import j3.ui.kit.Kit
+import j3.ui.kit.KitMenu
+import j3.ui.kit.KitRadius
+import j3.ui.kit.MenuItem
+import j3.ui.kit.MenuTrigger
+import j3.ui.kit.KitSpace
+import j3.ui.kit.KitSpace.dp as S
+import j3.ui.kit.KitTooltip
+import j3.ui.kit.SEGMENTED_MAX
+import j3.ui.kit.Segmented
+import j3.ui.kit.SettingsCard
+import j3.ui.kit.SettingsRow
 import org.jetbrains.jewel.ui.component.Text
 import javax.swing.JComponent
 import javax.swing.JTextArea
@@ -63,10 +75,10 @@ import javax.swing.event.DocumentListener
 /** The colour of the words under a row's name (board `Agents`): green, amber, dim or red. */
 @Composable
 private fun toneColor(tone: j3.agents.RowTone): Color = when (tone) {
-  j3.agents.RowTone.GOOD -> shadeColor(J3Palette.green)
-  j3.agents.RowTone.ATTENTION -> shadeColor(J3Palette.amber)
-  j3.agents.RowTone.DIM -> shadeColor(J3Palette.dim)
-  j3.agents.RowTone.BAD -> shadeColor(J3Palette.red)
+  j3.agents.RowTone.GOOD -> Kit.colors.success
+  j3.agents.RowTone.ATTENTION -> Kit.colors.warning
+  j3.agents.RowTone.DIM -> Kit.colors.inkMuted
+  j3.agents.RowTone.BAD -> Kit.colors.danger
 }
 
 /** Replay's row and an agent the user added, in the words of the Agents board: [row] as the older page made it. */
@@ -95,66 +107,64 @@ fun j3VersionsNote(host: String): String =
 /** A heading above a group of rows, as the settings pages and the welcome page write them. */
 @Composable
 internal fun SectionHeading(text: String) {
-  Text(text, color = JewelTheme.globalColors.text.info, fontSize = 12.sp)
+  Text(text, color = Kit.colors.inkMuted, style = Kit.type.secondary)
 }
 
-/** The line of the frame round the agents and between two of them (board `Settings`: `#2B2D30`). */
-private val FRAME_LINE = J3Palette.hover
-
-/**
- * A button of a row as the board draws it: a thin outline, corners of 6, 3 by 10 around its words; the [primary]
- * one filled in the accent colour with white words. One that cannot be pressed is drawn at 45 %. A [tip] is said
- * under the pointer, also over a button that cannot be pressed.
- */
-@Composable
-private fun RowButton(words: String, enabled: Boolean = true, primary: Boolean = false, tip: String? = null, press: () -> Unit) {
-  val shape = RoundedCornerShape(6.dp)
-  val accent = shadeColor(J3Palette.accent)
-  val button = @Composable {
-    Text(
-      words, color = shadeColor(if (primary) J3Palette.onAccent else J3Palette.text), maxLines = 1, softWrap = false,
-      modifier = Modifier.alpha(if (enabled) 1f else 0.45f).clip(shape).then(if (primary) Modifier.background(accent, shape) else Modifier)
-        .border(1.dp, if (primary) accent else shadeColor(J3Palette.strongLine), shape).clickable(enabled = enabled, role = Role.Button, onClick = press)
-        .padding(horizontal = 10.dp, vertical = 3.dp),
-    )
-  }
-  if (tip == null) button() else org.jetbrains.jewel.ui.component.Tooltip(tooltip = { Text(tip) }) { button() }
-}
-
-/**
- * One agent as the board `Agents` draws it: its letter mark (20 px, corners of 5, the letter in dark ink on the
- * agent's colour; no vendor's logo), its name over its words in the colour of its state, its controls (a button,
- * or a link to the vendor's page), and the `Show in pickers` switch. 8 by 12 around the row.
- */
+/** Keep the actions at the right while there is room for the name and status. Otherwise let them wrap underneath. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AgentRow(row: AgentsPageRow, editable: Boolean, press: (AgentButton) -> Unit, flip: () -> Unit) {
-  Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-    Box(Modifier.size(20.dp).background(Color(0xFF000000 or row.mark.back), RoundedCornerShape(5.dp)).clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
-      Text(row.mark.letter, color = Color(0xFF000000 or row.mark.fore), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-    }
-    Column(Modifier.weight(1f)) {
-      Text(row.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
-      RowWords(row)
-      row.extraLine?.let { Text(it, color = shadeColor(J3Palette.dim), fontSize = 12.sp) }
-      row.source?.let { SourceLineText(it) }
-    }
-    // Looking at a page and opening one is always possible; what changes the settings waits until they were read.
-    for (action in row.actions) {
-      val enabled = editable || action.link || action.button == AgentButton.RETRY
-      if (action.link) {
-        val link = @Composable {
-          Text(
-            action.label, color = shadeColor(J3Palette.blue), maxLines = 1, softWrap = false,
-            style = androidx.compose.ui.text.TextStyle(textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline),
-            modifier = Modifier.alpha(if (action.enabled) 1f else 0.45f).clickable(enabled = action.enabled, role = Role.Button) { press(action.button) }
-              .semantics { action.tip?.let { contentDescription = action.label + ". " + it } },
-          )
+  val room = (Kit.size.controlH * 6).dp
+  Layout(
+    modifier = Modifier.fillMaxWidth().padding(horizontal = S.s4, vertical = S.s1_5),
+    content = {
+      Row(horizontalArrangement = Arrangement.spacedBy(S.s3), verticalAlignment = Alignment.CenterVertically) {
+        AgentBadge(row.id, row.name)
+        Column(Modifier.weight(1f)) {
+          Text(row.name, color = Kit.colors.ink, style = Kit.type.body, maxLines = 1, overflow = TextOverflow.Ellipsis)
+          RowWords(row)
+          row.extraLine?.let { Text(it, color = Kit.colors.inkMuted, style = Kit.type.secondary) }
+          row.source?.let { SourceLineText(it) }
         }
-        if (action.tip != null) org.jetbrains.jewel.ui.component.Tooltip(tooltip = { Text(action.tip) }) { link() } else link()
       }
-      else RowButton(action.label, enabled = enabled && action.enabled, primary = action.primary, tip = action.tip) { press(action.button) }
+      FlowRow(horizontalArrangement = Arrangement.spacedBy(S.s2), verticalArrangement = Arrangement.spacedBy(S.s1)) {
+        for (action in row.actions) {
+          Box(Modifier.align(Alignment.CenterVertically)) {
+            KitTooltip(action.tip.orEmpty(), enabled = action.tip != null) {
+              // Vendor pages and retries remain available before the settings have loaded.
+              if (action.link) {
+                Text(
+                  action.label, color = if (action.enabled) Kit.colors.link else Kit.colors.inkSubtle,
+                  style = Kit.type.body.copy(textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline),
+                  modifier = Modifier.clickable(enabled = action.enabled, role = Role.Button) { press(action.button) }
+                    .semantics { action.tip?.let { contentDescription = action.label + ". " + it } },
+                )
+              }
+              else {
+                val enabled = action.enabled && (editable || action.button == AgentButton.RETRY)
+                PageButton(action.label, accent = action.primary, enabled = enabled) { press(action.button) }
+              }
+            }
+          }
+        }
+        row.switch?.let {
+          Box(Modifier.align(Alignment.CenterVertically)) {
+            PageSwitch(it.on, SHOW_IN_PICKERS_LABEL + " " + row.name, enabled = it.enabled && editable, flip = flip)
+          }
+        }
+      }
+    },
+  ) { children, constraints ->
+    val actions = children[1].measure(constraints.copy(minWidth = 0))
+    val left = constraints.maxWidth - actions.width - S.s3.roundToPx()
+    val stack = actions.width > 0 && left < room.roundToPx()
+    val width = if (stack || actions.width == 0) constraints.maxWidth else left
+    val words = children[0].measure(constraints.copy(minWidth = width, maxWidth = width))
+    val height = if (stack) words.height + S.s2.roundToPx() + actions.height else maxOf(words.height, actions.height)
+    layout(constraints.maxWidth, height) {
+      words.placeRelative(0, if (stack) 0 else (height - words.height) / 2)
+      actions.placeRelative(constraints.maxWidth - actions.width, if (stack) height - actions.height else (height - actions.height) / 2)
     }
-    row.switch?.let { PageSwitch(it.on, SHOW_IN_PICKERS_LABEL + " " + row.name, enabled = it.enabled && editable, flip = flip) }
   }
 }
 
@@ -169,18 +179,18 @@ private fun RowWords(row: AgentsPageRow) {
   val strong = row.strong?.takeIf { row.words.endsWith(it) }
   val text = androidx.compose.ui.text.buildAnnotatedString {
     append(if (strong == null) row.words else row.words.removeSuffix(strong))
-    if (strong != null) withStyle(androidx.compose.ui.text.SpanStyle(color = shadeColor(J3Palette.text), fontWeight = FontWeight.SemiBold)) { append(strong) }
+    if (strong != null) withStyle(androidx.compose.ui.text.SpanStyle(color = Kit.colors.ink, fontWeight = Kit.type.bodyStrong.fontWeight)) { append(strong) }
   }
-  val words = @Composable {
-    Text(text, color = toneColor(row.tone), fontSize = 12.sp, fontFamily = if (row.mono) FontFamily.Monospace else null, maxLines = 2, overflow = TextOverflow.Ellipsis)
+  KitTooltip(row.wordsTip.orEmpty(), enabled = row.wordsTip != null) {
+    Text(text, color = toneColor(row.tone), style = if (row.mono) Kit.type.code else Kit.type.secondary,
+         maxLines = 2, overflow = TextOverflow.Ellipsis)
   }
-  if (row.wordsTip == null) words() else org.jetbrains.jewel.ui.component.Tooltip(tooltip = { Text(row.wordsTip) }) { words() }
 }
 
 /** The dim line of where a newest version came from; a press on the place opens its whole address in the browser. */
 @Composable
 private fun SourceLineText(line: SourceLine) {
-  val blue = shadeColor(J3Palette.blue)
+  val blue = Kit.colors.link
   val text = androidx.compose.ui.text.buildAnnotatedString {
     append(line.before)
     if (line.place != null && line.address != null) {
@@ -192,7 +202,7 @@ private fun SourceLineText(line: SourceLine) {
     else if (line.place != null) append(line.place)
     append(line.after)
   }
-  Text(text, color = shadeColor(J3Palette.dim), fontSize = 12.sp, modifier = Modifier.semantics {
+  Text(text, color = Kit.colors.inkMuted, style = Kit.type.secondary, modifier = Modifier.semantics {
     line.address?.let { contentDescription = line.before + line.place + line.after + ". Open " + it }
   })
 }
@@ -200,14 +210,11 @@ private fun SourceLineText(line: SourceLine) {
 /** A warning that stays until it is closed. */
 @Composable
 private fun WarningRow(text: String, onDismiss: () -> Unit) {
-  val amber = shadeColor(J3Palette.amber)
-  Row(
-    Modifier.fillMaxWidth().background(amber.copy(alpha = 0.07f), RoundedCornerShape(8.dp)).border(1.dp, amber.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
-      .padding(horizontal = 10.dp, vertical = 6.dp),
-    horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically,
-  ) {
-    Text(text, modifier = Modifier.weight(1f))
-    OutlinedButton(onClick = onDismiss) { Text("Dismiss") }
+  SettingsCard {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(S.s3), verticalAlignment = Alignment.CenterVertically) {
+      Text(text, color = Kit.colors.warning, style = Kit.type.body, modifier = Modifier.weight(1f))
+      PageButton("Dismiss", press = onDismiss)
+    }
   }
 }
 
@@ -222,11 +229,7 @@ internal class AgentsPageActions(
   val flipJ3Look: (Boolean) -> Unit = {},
 )
 
-/**
- * The agents of the page, as the board `Settings` draws them: the warning about agents that were taken out, the
- * built-in agents and then the user's in one frame (a 1 px line, corners of 10, a line between two rows), and
- * `Add agent…` under it. The page's title and the line beside it are the window's.
- */
+/** The settings window supplies the page title. Keep agent rows closer together than the cards below. */
 @Composable
 internal fun AgentsPageContent(
   rows: List<AgentsPageRow>, dropped: Int, actions: AgentsPageActions,
@@ -246,64 +249,62 @@ internal fun AgentsPageContent(
   /** `Look for new versions of j3` (issue #18): on or off. Null: no such row. */
   j3Look: Boolean? = null,
 ) {
-  val line = shadeColor(FRAME_LINE)
   Column(
-    Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).onSizeChanged { measured(it.height) }.padding(bottom = 4.dp),
-    verticalArrangement = Arrangement.spacedBy(10.dp),
+    Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).onSizeChanged { measured(it.height) }.padding(bottom = S.s1),
+    verticalArrangement = Arrangement.spacedBy(S.s3),
   ) {
     if (dropped > 0) WarningRow(droppedAgentWarning(dropped)) { actions.dismiss() }
-    val frame = RoundedCornerShape(10.dp)
-    Column(Modifier.fillMaxWidth().clip(frame).border(1.dp, line, frame)) {
-      // The head of the switches' column, at the right over them.
-      // `Check again` at the left of the head, the head of the switches' column at the right over them.
-      Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+    val frame = RoundedCornerShape(KitRadius.dp.card)
+    Column(Modifier.fillMaxWidth().clip(frame).background(Kit.colors.surfaceIsland).border(KitSpace.stroke, Kit.colors.borderStrong, frame)) {
+      Row(Modifier.fillMaxWidth().padding(horizontal = S.s4, vertical = S.s1_5), verticalAlignment = Alignment.CenterVertically) {
         if (look != null) {
           Text(
-            CHECK_AGAIN, color = shadeColor(J3Palette.blue), fontSize = 12.sp, maxLines = 1, softWrap = false,
+            CHECK_AGAIN, color = Kit.colors.link, style = Kit.type.secondary,
             modifier = Modifier.clickable(role = Role.Button, onClick = actions.checkAgain),
           )
         }
         Box(Modifier.weight(1f))
-        Text(j3.agents.SHOW_IN_PICKERS, color = shadeColor(J3Palette.dim), fontSize = 12.sp, maxLines = 1, softWrap = false)
+        Text(j3.agents.SHOW_IN_PICKERS, color = Kit.colors.inkMuted, style = Kit.type.secondary)
       }
       for (row in rows) {
-        Box(Modifier.fillMaxWidth().height(1.dp).background(line))
+        Box(Modifier.fillMaxWidth().height(KitSpace.stroke).background(Kit.colors.border))
         AgentRow(row, editable, press = { actions.press(row, it) }, flip = { actions.flip(row) })
       }
       if (look != null) {
-        Box(Modifier.fillMaxWidth().height(1.dp).background(line))
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-          Column(Modifier.weight(1f)) {
-            Text(LOOK_SETTING)
-            Text(switchNote(j3.agents.NEWEST_HOSTS), color = shadeColor(J3Palette.dim), fontSize = 12.sp)
-          }
-          PageSwitch(look, LOOK_SETTING, enabled = editable, flip = { actions.flipLook(!look) })
-        }
+        VersionSwitch(LOOK_SETTING, switchNote(j3.agents.NEWEST_HOSTS), look, editable) { actions.flipLook(!look) }
       }
       if (j3Look != null) {
-        Box(Modifier.fillMaxWidth().height(1.dp).background(line))
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-          Column(Modifier.weight(1f)) {
-            Text(J3_VERSIONS_SETTING)
-            Text(j3VersionsNote(j3.update.GITHUB_API_HOST), color = shadeColor(J3Palette.dim), fontSize = 12.sp)
-          }
-          PageSwitch(j3Look, J3_VERSIONS_SETTING, enabled = editable, flip = { actions.flipJ3Look(!j3Look) })
-        }
+        VersionSwitch(J3_VERSIONS_SETTING, j3VersionsNote(j3.update.GITHUB_API_HOST), j3Look, editable) { actions.flipJ3Look(!j3Look) }
       }
     }
     pathSkip?.let { PathSkipLine(it) }
-    Row { RowButton("Add agent…", enabled = editable, press = actions.add) }
+    PageButton("Add agent…", enabled = editable, press = actions.add)
     reviewer?.let { (choices, picked, pick) -> ReviewerRow(choices, picked, editable, pick) }
     if (talk.isNotEmpty()) TalkRows(talk, pickTalk)
+  }
+}
+
+@Composable
+private fun VersionSwitch(title: String, note: String, on: Boolean, editable: Boolean, flip: () -> Unit) {
+  Box(Modifier.fillMaxWidth().height(KitSpace.stroke).background(Kit.colors.border))
+  Row(
+    Modifier.fillMaxWidth().padding(horizontal = S.s4, vertical = S.s2),
+    horizontalArrangement = Arrangement.spacedBy(S.s3), verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Column(Modifier.weight(1f)) {
+      Text(title, color = Kit.colors.ink, style = Kit.type.body)
+      Text(note, color = Kit.colors.inkMuted, style = Kit.type.secondary)
+    }
+    PageSwitch(on, title, enabled = editable, flip = flip)
   }
 }
 
 /** The line about folders of the PATH that j3 passed over, as board `PathSkip` draws it: dim, 12, with a mark of information. */
 @Composable
 private fun PathSkipLine(text: String) {
-  Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-    Text("ⓘ", color = shadeColor(J3Palette.dim), fontSize = 12.sp, modifier = Modifier.width(16.dp).clearAndSetSemantics {})
-    Text(text, color = shadeColor(J3Palette.dim), fontSize = 12.sp, modifier = Modifier.weight(1f))
+  Row(Modifier.fillMaxWidth().padding(horizontal = S.s3), horizontalArrangement = Arrangement.spacedBy(S.s2)) {
+    Text("ⓘ", color = Kit.colors.inkMuted, style = Kit.type.secondary, modifier = Modifier.width(Kit.size.icon.dp).clearAndSetSemantics {})
+    Text(text, color = Kit.colors.inkMuted, style = Kit.type.secondary, modifier = Modifier.weight(1f))
   }
 }
 
@@ -414,59 +415,64 @@ internal fun talkProjects(threads: List<j3.threads.J3Thread>, max: Int = 6): Lis
  */
 @Composable
 private fun TalkRows(rows: List<TalkRow>, pick: (TalkRow, TalkSetting, j3.talk.Level) -> Unit) {
-  // Frame 4 of #25: each setting a card of its own, 12 between the cards.
-  Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-    for (row in rows) {
-      TalkCard(row.level, talkWarning(row, TalkSetting.MESSAGE), { pick(row, TalkSetting.MESSAGE, it) }) {
-        Text(j3.talk.TALK_SETTING)
-        Text("${row.name} · ${j3.talk.TALK_KEPT}", color = shadeColor(J3Palette.dim), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(j3.talk.TALK_WHEN, color = shadeColor(J3Palette.dim), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-      }
-      TalkCard(row.start, talkWarning(row, TalkSetting.START), { pick(row, TalkSetting.START, it) }) {
-        Text(j3.talk.START_SETTING)
-        Text(j3.talk.START_SETTING_LINE, color = shadeColor(J3Palette.dim), fontSize = 12.sp)
-      }
-    }
-    Text(j3.talk.TALK_LIMITS_LINE, color = shadeColor(J3Palette.dim), fontSize = 12.sp)
+  for (row in rows) {
+    TalkCard(j3.talk.TALK_SETTING, "${row.name} · ${j3.talk.TALK_KEPT}\n${j3.talk.TALK_WHEN}",
+             row.level, talkWarning(row, TalkSetting.MESSAGE)) { pick(row, TalkSetting.MESSAGE, it) }
+    TalkCard(j3.talk.START_SETTING, j3.talk.START_SETTING_LINE,
+             row.start, talkWarning(row, TalkSetting.START)) { pick(row, TalkSetting.START, it) }
   }
+  Text(j3.talk.TALK_LIMITS_LINE, color = Kit.colors.inkMuted, style = Kit.type.secondary)
 }
 
-/**
- * A settings card of the design system: 1 px `border-strong`, corners of `radius-card`, 16 inside, the words and
- * the segments 16 apart. A [warning] (the file cannot be read, or the press was not stored) is a line of its own under the words.
- */
 @Composable
-private fun TalkCard(chosen: j3.talk.Level, warning: String?, pick: (j3.talk.Level) -> Unit, words: @Composable () -> Unit) {
-  val shape = RoundedCornerShape(6.dp)
-  Row(
-    Modifier.fillMaxWidth().border(1.dp, shadeColor(J3Palette.borderStrong), shape).padding(16.dp),
-    horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically,
-  ) {
-    Column(Modifier.weight(1f)) {
-      words()
-      warning?.let { Text(it, color = shadeColor(J3Palette.stateAmber), fontSize = 12.sp) }
+private fun TalkCard(title: String, note: String, chosen: j3.talk.Level, warning: String?, pick: (j3.talk.Level) -> Unit) {
+  SettingsCard {
+    SettingsRow(title, note) {
+      val levels = j3.talk.Level.entries
+      AgentChoices(title, levels.map { it.label }, levels.indexOf(chosen), true) { pick(levels[it]) }
     }
-    TalkSegments(chosen, pick)
+    warning?.let { Text(it, color = Kit.colors.warning, style = Kit.type.secondary, modifier = Modifier.padding(top = S.s1)) }
   }
 }
 
 const val REVIEWER_SETTING = "Reviewer"
 const val REVIEWER_NOTE = "Runs only when you press Review. Automatic picks a ready agent other than the thread's own."
 
-/**
- * `Off | Ask each time | Allowed` as the design system's segmented control: `border-strong` round it and between the
- * segments, corners of `radius-control`, the chosen one on `selection` with 1 px of `accent` inside; each a radio button with its words.
- */
+/** Leave the description room alongside the controls. Never squeeze the last option out of the group. */
 @Composable
-private fun TalkSegments(chosen: j3.talk.Level, pick: (j3.talk.Level) -> Unit) {
-  val shape = RoundedCornerShape(4.dp)
-  val edge = shadeColor(J3Palette.borderStrong)
-  Row(Modifier.clip(shape).border(1.dp, edge, shape).height(androidx.compose.foundation.layout.IntrinsicSize.Min).selectableGroup()) {
-    j3.talk.Level.entries.forEachIndexed { i, level ->
-      if (i > 0) Box(Modifier.width(1.dp).fillMaxHeight().background(edge))
-      Text(level.label, maxLines = 1, softWrap = false,
-           modifier = Modifier.then(if (level == chosen) Modifier.background(shadeColor(J3Palette.selection)).border(1.dp, shadeColor(J3Palette.accent)) else Modifier)
-             .selectable(selected = level == chosen, role = Role.RadioButton) { pick(level) }.padding(horizontal = 12.dp, vertical = 2.dp))
+private fun AgentChoices(title: String, labels: List<String>, selected: Int, enabled: Boolean, pick: (Int) -> Unit) {
+  if (labels.size < 2) {
+    Text(labels.firstOrNull().orEmpty(), style = Kit.type.body, color = Kit.colors.ink)
+    return
+  }
+  val measurer = rememberTextMeasurer()
+  val style = Kit.type.body
+  val density = androidx.compose.ui.platform.LocalDensity.current
+  val width = with(density) {
+    labels.sumOf { measurer.measure(it, style).size.width + 2 * S.s3.roundToPx() + KitSpace.stroke.roundToPx() }.toDp() + KitSpace.stroke
+  }
+  BoxWithConstraints {
+    val available = if (maxWidth < (Kit.size.controlH * 16).dp) maxWidth else maxWidth - (Kit.size.controlH * 6).dp
+    if (labels.size in 2..SEGMENTED_MAX && width <= available && selected >= 0) {
+      Segmented(labels, selected, pick, enabled = enabled)
+    }
+    else {
+      val value = labels.getOrNull(selected).orEmpty()
+      val requester = remember { FocusRequester() }
+      var open by remember(enabled, labels) { mutableStateOf(false) }
+      MenuTrigger(value, open, { open = true }, Modifier.widthIn(max = available).focusRequester(requester),
+                  enabled = enabled, said = "$title $value")
+      if (open) {
+        val close = {
+          open = false
+          requester.requestFocus()
+          Unit
+        }
+        Popup(onDismissRequest = close, properties = PopupProperties(focusable = true)) {
+          val items = labels.mapIndexed { index, label -> MenuItem(label) { pick(index) } }
+          KitMenu(listOf(items), close, Modifier.verticalScroll(rememberScrollState()))
+        }
+      }
     }
   }
 }
@@ -475,26 +481,12 @@ private fun TalkSegments(chosen: j3.talk.Level, pick: (j3.talk.Level) -> Unit) {
 fun reviewerChoices(agents: List<Pair<String, String>>): List<Pair<String?, String>> =
   listOf<Pair<String?, String>>(null to "Automatic") + agents.filter { it.first != "replay" }.map { it.first to it.second }
 
-/** `Reviewer` as the board `ReviewButton` draws it under Settings › Agents: its name, the line under it, and the choices as segments. */
 @Composable
 private fun ReviewerRow(choices: List<Pair<String?, String>>, picked: String?, editable: Boolean, pick: (String?) -> Unit) {
-  val line = shadeColor(FRAME_LINE)
-  val frame = RoundedCornerShape(10.dp)
-  Row(
-    Modifier.fillMaxWidth().clip(frame).border(1.dp, line, frame).padding(horizontal = 12.dp, vertical = 8.dp),
-    horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically,
-  ) {
-    Column(Modifier.weight(1f)) {
-      Text(REVIEWER_SETTING)
-      Text(REVIEWER_NOTE, color = shadeColor(J3Palette.dim), fontSize = 12.sp)
-    }
-    val shape = RoundedCornerShape(6.dp)
-    Row(Modifier.clip(shape).border(1.dp, shadeColor(J3Palette.strongLine), shape).height(androidx.compose.foundation.layout.IntrinsicSize.Min)) {
-      choices.forEachIndexed { i, (id, name) ->
-        if (i > 0) Box(Modifier.width(1.dp).fillMaxHeight().background(shadeColor(J3Palette.strongLine)))
-        Text(name, maxLines = 1, softWrap = false,
-             modifier = Modifier.then(if (id == picked) Modifier.background(shadeColor(J3Palette.selection)) else Modifier)
-               .clickable(enabled = editable, role = androidx.compose.ui.semantics.Role.RadioButton) { pick(id) }.padding(horizontal = 10.dp, vertical = 2.dp))
+  SettingsCard {
+    SettingsRow(REVIEWER_SETTING, REVIEWER_NOTE) {
+      AgentChoices(REVIEWER_SETTING, choices.map { it.second }, choices.indexOfFirst { it.first == picked }, editable) {
+        pick(choices[it].first)
       }
     }
   }
@@ -508,7 +500,7 @@ internal class CustomAgentDialog(parent: JComponent?, private val taken: Set<Str
   private val words = JTextArea(4, 32).apply {
     isEditable = false
     isOpaque = false
-    font = com.intellij.util.ui.JBFont.create(java.awt.Font(java.awt.Font.MONOSPACED, java.awt.Font.PLAIN, font.size))
+    font = j3.ui.kit.KitSwingType().body.deriveFont(mapOf(java.awt.font.TextAttribute.FAMILY to java.awt.Font.MONOSPACED))
   }
 
   /** The agent of the form, once it was accepted. */

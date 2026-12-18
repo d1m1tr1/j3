@@ -15,15 +15,6 @@ src/j3/dev/StatesSheet.kt	10	1	0	0	0	1
 src/j3/palette/PalettePanel.kt	43	11	1	2	3	0
 src/j3/palette/PalettePopup.kt	0	0	0	0	0	1
 src/j3/projects/RemoveProjectDialog.kt	0	0	0	0	0	3
-src/j3/settings/AgentUpdates.kt	0	0	0	0	0	6
-src/j3/settings/AgentsPage.kt	54	17	0	2	9	0
-src/j3/settings/ArtifactsPage.kt	16	4	0	0	2	0
-src/j3/settings/GitPage.kt	11	2	0	0	1	0
-src/j3/settings/J3SettingsDialog.kt	28	5	0	2	3	4
-src/j3/settings/J3SettingsWindow.kt	0	0	0	0	0	7
-src/j3/settings/PermissionsPage.kt	41	10	0	0	3	0
-src/j3/settings/PluginsPage.kt	37	7	0	2	4	0
-src/j3/settings/SignInTerminal.kt	0	0	0	0	0	3
 src/j3/ui/J3Colors.kt	0	0	0	88	0	0
 src/j3/ui/J3ComboBox.kt	0	0	0	1	0	7
 src/j3/ui/J3Select.kt	10	1	0	1	0	0

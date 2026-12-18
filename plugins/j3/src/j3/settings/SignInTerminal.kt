@@ -6,14 +6,11 @@ import com.intellij.openapi.project.ProjectManager
 import com.intellij.openapi.ui.DialogWrapper
 import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.util.Disposer
-import com.intellij.util.ui.JBUI
-import com.intellij.util.ui.NamedColorUtil
 import j3.agents.AgentDefinitions
 import org.jetbrains.plugins.terminal.LocalTerminalDirectRunner
 import org.jetbrains.plugins.terminal.shellStartupOptions
 import java.awt.BorderLayout
 import java.awt.Component
-import java.awt.Dimension
 import javax.swing.Action
 import javax.swing.JComponent
 import javax.swing.JLabel
@@ -86,15 +83,20 @@ internal class SignInWindow(
   override fun createCenterPanel(): JComponent {
     val runner = LocalTerminalDirectRunner.createTerminalRunner(project ?: ProjectManager.getInstance().defaultProject)
     val widget = runner.startShellTerminalWidget(terminal, shellStartupOptions(start.folder) { it.shellCommand(start.argv).envVariables(start.env) }, true)
-    val strip = JLabel(listOfNotNull(hint, SIGN_IN_STRIP).joinToString(" ")).apply {
-      foreground = NamedColorUtil.getInactiveTextColor()
-      border = JBUI.Borders.empty(8, 2, 0, 2)
+    val strip = object : JLabel() {
+      override fun updateUI() {
+        super.updateUI()
+        styleTerminalStrip()
+      }
+    }.apply {
+      putClientProperty("html.disable", true)
+      text = listOfNotNull(hint, SIGN_IN_STRIP).joinToString(" ")
     }
     this.widget = widget
     return JPanel(BorderLayout()).apply {
       add(widget.component, BorderLayout.CENTER)
       add(strip, BorderLayout.SOUTH)
-      preferredSize = Dimension(JBUI.scale(720), JBUI.scale(420))
+      preferredSize = agentTerminalSize()
     }
   }
 

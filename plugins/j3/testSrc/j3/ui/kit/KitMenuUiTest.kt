@@ -1,6 +1,11 @@
 package j3.ui.kit
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -40,6 +45,21 @@ class KitMenuUiTest {
   @org.junit.jupiter.api.AfterEach
   fun settle() {
     awaitSwingTimers()
+  }
+
+  @Test
+  fun `Home and End keep the keyboard choice visible in a long settings menu`() = runComposeUiTest {
+    setContent {
+      CompositionLocalProvider(LocalKit provides kitValues(KitMode.Dark)) {
+        val items = List(40) { MenuItem("Project $it", run = {}) }
+        KitMenu(listOf(items), {}, Modifier.testTag("menu").height(100.dp).verticalScroll(rememberScrollState()))
+      }
+    }
+    waitForIdle()
+    onNodeWithTag("menu").performKeyInput { pressKey(Key.MoveEnd) }
+    onNodeWithContentDescription("Project 39").assertIsDisplayed()
+    onNodeWithTag("menu").performKeyInput { pressKey(Key.MoveHome) }
+    onNodeWithContentDescription("Project 0").assertIsDisplayed()
   }
 
   @Test

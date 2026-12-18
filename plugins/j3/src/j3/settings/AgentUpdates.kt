@@ -10,7 +10,10 @@ import com.intellij.openapi.ui.DialogWrapper
 import com.intellij.openapi.util.Disposer
 import com.intellij.terminal.ui.TerminalWidget
 import com.intellij.util.ui.JBUI
-import com.intellij.util.ui.NamedColorUtil
+import j3.ui.kit.KitColor
+import j3.ui.kit.KitSpace
+import j3.ui.kit.KitSwing
+import j3.ui.kit.KitSwingType
 import j3.agents.AGENT_UPDATES
 import j3.agents.AgentDefinitions
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -32,6 +35,33 @@ private val LOG = com.intellij.openapi.diagnostic.logger<AgentUpdatesService>()
 /** How long a terminal's program may take to start before its update counts as ended. */
 private const val NO_CONNECTOR_MS = 15_000L
 
+/** Keep enough room for the CLI's prompts, in the user's UI scale. */
+internal fun agentTerminalSize(): Dimension = Dimension(KitSwing.space(720), KitSwing.space(420))
+
+internal fun JLabel.styleTerminalStrip(finished: Boolean = false) {
+  font = KitSwingType().secondary
+  foreground = KitSwing.color(if (finished) KitColor.Ink else KitColor.InkMuted)
+  border = JBUI.Borders.empty(KitSpace.s2, KitSpace.s0_5, 0, KitSpace.s0_5)
+}
+
+private fun factLabel(value: String, muted: Boolean = false, mono: Boolean = false): JLabel = object : JLabel() {
+  init {
+    putClientProperty("html.disable", true)
+    text = value
+  }
+
+  override fun updateUI() {
+    super.updateUI()
+    val type = KitSwingType()
+    font = when {
+      mono -> type.body.deriveFont(mapOf(java.awt.font.TextAttribute.FAMILY to java.awt.Font.MONOSPACED))
+      muted -> type.secondary
+      else -> type.body
+    }
+    foreground = KitSwing.color(if (muted) KitColor.InkMuted else KitColor.Ink)
+  }
+}
+
 /** What the window of an update says under its terminal while the command runs. */
 const val UPDATE_STRIP: String = "This is the agent's own update command. j3 types nothing after it and passes no flag, no key and no account: if it asks something, answer it here."
 
@@ -41,14 +71,14 @@ const val CHECKING_VERSION: String = "Checking the version…"
 /** The strip once the update ended: [outcome] in its colour over the line under it, as HTML for a label. */
 internal fun outcomeHtml(outcome: j3.agents.Outcome, dark: Boolean): String {
   val shade = when (outcome.tone) {
-    j3.agents.OutcomeTone.GOOD -> j3.ui.J3Palette.green
-    j3.agents.OutcomeTone.BAD -> j3.ui.J3Palette.red
-    j3.agents.OutcomeTone.WARN -> j3.ui.J3Palette.amber
+    j3.agents.OutcomeTone.GOOD -> KitColor.Success
+    j3.agents.OutcomeTone.BAD -> KitColor.Danger
+    j3.agents.OutcomeTone.WARN -> KitColor.Warning
     j3.agents.OutcomeTone.PLAIN -> null
   }
   val line = com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(outcome.line)
   val more = com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(outcome.more)
-  val colour = shade?.let { String.format("#%06X", if (dark) it.dark else it.light) }
+  val colour = shade?.let { String.format("#%06X", it.of(dark)) }
   return "<html><b>" + (if (colour != null) "<font color='$colour'>$line</font>" else line) + "</b><br>$more</html>"
 }
 
@@ -169,11 +199,9 @@ internal class UpdateTerminal(
   private val strip = object : JLabel(UPDATE_STRIP) {
     override fun updateUI() {
       super.updateUI()
+      styleTerminalStrip(finished = result != null)
       result?.let { text = outcomeHtml(it, !com.intellij.ui.JBColor.isBright()) }
     }
-  }.apply {
-    foreground = NamedColorUtil.getInactiveTextColor()
-    border = JBUI.Borders.empty(8, 2, 0, 2)
   }
 
   /** The terminal's widget, made with the first window. */
@@ -210,7 +238,7 @@ internal class UpdateTerminal(
       val said = runCatching { outcome(code) }.getOrElse { j3.agents.updateOutcome(agentName, code, null, null, null) }
       ApplicationManager.getApplication().invokeLater({
         strip.text = outcomeHtml(said, !com.intellij.ui.JBColor.isBright())
-        strip.foreground = com.intellij.util.ui.UIUtil.getLabelForeground()
+        strip.styleTerminalStrip(finished = true)
         said.let { result = it }
       }, com.intellij.openapi.application.ModalityState.any())
     }
@@ -257,24 +285,35 @@ internal class UpdateWindow(
     if (facts.isNotEmpty()) add(factsPanel(facts), BorderLayout.NORTH)
     add(terminal, BorderLayout.CENTER)
     add(strip, BorderLayout.SOUTH)
-    preferredSize = Dimension(JBUI.scale(720), JBUI.scale(420))
+    preferredSize = agentTerminalSize()
   }
 
   override fun getPreferredFocusedComponent(): JComponent? = null
 
   /** The facts over the terminal, label and value, as the board `Updates` draws them: the label dim, the address a link. */
   private fun factsPanel(facts: List<Pair<String, String>>): JComponent = JPanel(java.awt.GridBagLayout()).apply {
-    border = JBUI.Borders.empty(0, 2, 8, 2)
+    val side = KitSwing.space(KitSpace.s0_5)
+    border = javax.swing.BorderFactory.createEmptyBorder(0, side, KitSwing.space(KitSpace.s2), side)
+    val stroke = KitSpace.stroke.value.toInt()
     facts.forEachIndexed { row, (label, value) ->
-      val at = java.awt.GridBagConstraints().apply { gridy = row; anchor = java.awt.GridBagConstraints.WEST; insets = JBUI.insets(1, 0, 1, 16) }
-      add(JLabel(label).apply { foreground = NamedColorUtil.getInactiveTextColor() }, at.apply { gridx = 0 })
+      val at = java.awt.GridBagConstraints().apply {
+        gridy = row
+        anchor = java.awt.GridBagConstraints.WEST
+        insets = JBUI.insets(stroke, 0, stroke, KitSpace.s4)
+      }
+      add(factLabel(label, muted = true), at.apply { gridx = 0 })
       val shown: JComponent = when {
         label == "Found at" -> com.intellij.ui.components.ActionLink(value.removePrefix("https://")) { com.intellij.ide.BrowserUtil.browse(value) }
           .apply { accessibleContext.accessibleDescription = "Open $value" }
-        label == "Command" || label == "Program" -> JLabel(value).apply { font = com.intellij.util.ui.JBFont.create(java.awt.Font(java.awt.Font.MONOSPACED, java.awt.Font.PLAIN, font.size)) }
-        else -> JLabel(value)
+        else -> factLabel(value, mono = label == "Command" || label == "Program")
       }
-      add(shown, java.awt.GridBagConstraints().apply { gridy = row; gridx = 1; weightx = 1.0; anchor = java.awt.GridBagConstraints.WEST; insets = JBUI.insets(1, 0) })
+      add(shown, java.awt.GridBagConstraints().apply {
+        gridy = row
+        gridx = 1
+        weightx = 1.0
+        anchor = java.awt.GridBagConstraints.WEST
+        insets = JBUI.insets(stroke, 0)
+      })
     }
   }
 }

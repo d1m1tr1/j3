@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -260,8 +262,11 @@ private fun MenuRow(item: MenuItem, selected: Boolean, onHover: () -> Unit, onRu
   val source = remember { MutableInteractionSource() }
   val hovered by source.collectIsHoveredAsState()
   LaunchedEffect(hovered) { if (hovered && item.enabled) onHover() }
+  // Long project and agent menus scroll. Keep the keyboard choice visible without moving a row under the pointer.
+  val sight = remember { BringIntoViewRequester() }
+  LaunchedEffect(selected) { if (selected && !hovered) sight.bringIntoView() }
   Row(
-    Modifier.fillMaxWidth().height(Kit.size.row1.dp).clip(shape).background(look.ground, shape).hoverable(source)
+    Modifier.fillMaxWidth().height(Kit.size.row1.dp).bringIntoViewRequester(sight).clip(shape).background(look.ground, shape).hoverable(source)
       .focusProperties { canFocus = false }
       .clickable(interactionSource = source, indication = null, enabled = item.enabled, onClick = onRun)
       .semantics(mergeDescendants = true) {

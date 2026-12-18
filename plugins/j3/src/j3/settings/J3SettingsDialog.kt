@@ -1,57 +1,59 @@
 package j3.settings
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.options.Configurable
-import kotlinx.coroutines.launch
 import com.intellij.openapi.options.ConfigurationException
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.DialogWrapper
 import com.intellij.openapi.wm.WindowManager
 import com.intellij.ui.components.JBLabel
 import com.intellij.util.ui.JBUI
-import j3.ui.J3Palette
-import j3.ui.Shade
-import j3.ui.shadeColor
-import org.jetbrains.jewel.ui.component.Text
+import j3.ui.ThreadListIcons
+import j3.ui.kit.ButtonKind
+import j3.ui.kit.Kit
+import j3.ui.kit.KitButton
+import j3.ui.kit.KitColor
+import j3.ui.kit.KitField
+import j3.ui.kit.KitList
+import j3.ui.kit.KitListState
+import j3.ui.kit.KitRadius
+import j3.ui.kit.KitRow
+import j3.ui.kit.KitSpace
+import j3.ui.kit.KitSwing
+import j3.ui.kit.KitSwing.space as px
+import j3.ui.kit.KitSwingType
+import j3.ui.kit.settingsCard
 import java.awt.BorderLayout
 import java.awt.CardLayout
 import java.awt.Dimension
 import java.awt.Point
 import javax.swing.JComponent
 import javax.swing.JPanel
+import kotlinx.coroutines.launch
 
 /** The dialog as the board `Settings` draws it. */
 const val SETTINGS_WIDTH: Int = 1080
@@ -62,10 +64,6 @@ const val SETTINGS_SEARCH: String = "Search settings"
 
 /** The footer's line, in three parts: the middle one is a file's name, in the monospace font. */
 val SETTINGS_FOOT: List<String> = listOf("Project settings live in ", "j3.json", ", checked in. These are yours.")
-
-/** The ground of the list (board: #191A1C), the line beside and under it (#2B2D30), the outline of the search field (#393B40). */
-private val LIST_GROUND = Shade(0xF2F3F5, 0x191A1C)
-private val SOFT_LINE = Shade(0xDFE1E5, 0x2B2D30)
 
 /**
  * The place of the dialog over a window [frame] wide and high (board: 1080 wide, 50 under the window's top and 40
@@ -139,12 +137,27 @@ internal class J3SettingsDialog(private val project: Project?, private val first
       val component = configurable.createComponent() ?: return
       configurable.reset()
       opened[page] = component
-      cards.add(component, page.name)
+      val view = when (page) {
+        SettingsPage.WORKTREES, SettingsPage.NOTIFICATIONS -> {
+          val column = JPanel(BorderLayout()).apply {
+            isOpaque = false
+            add(settingsCard(component), BorderLayout.NORTH)
+          }
+          com.intellij.ui.components.JBScrollPane(column).apply {
+            border = JBUI.Borders.empty()
+            isOpaque = false
+            viewport.isOpaque = false
+          }
+        }
+        else -> component
+      }
+      cards.add(view, page.name)
     }
     shown.value = page
     (cards.layout as CardLayout).show(cards, page.name)
     heading.text = page.title
     beside.text = sectionLine(page).orEmpty()
+    beside.toolTipText = beside.text.ifEmpty { null }
     cards.revalidate()
     cards.repaint()
   }
@@ -159,6 +172,7 @@ internal class J3SettingsDialog(private val project: Project?, private val first
         configurable.apply()
       }
       catch (e: ConfigurationException) {
+        if (page !in left()) query.value = ""
         select(page)
         problem.value = e.localizedMessage ?: "${page.title} could not be stored."
         return false
@@ -210,34 +224,34 @@ internal class J3SettingsDialog(private val project: Project?, private val first
   override fun createCenterPanel(): JComponent {
     org.jetbrains.jewel.foundation.enableNewSwingCompositing()
     val list = j3.ui.j3ComposePanel { SettingsList(sections = { left() }, shown = shown, query = query, search = { asked -> search(asked) }) { select(it) } }
-    list.preferredSize = Dimension(JBUI.scale(SETTINGS_LIST), 0)
-    // The head of a page as the board writes it: the title, and a dim line beside it.
-    heading.font = JBUI.Fonts.label(17f).asBold()
-    beside.foreground = j3.ui.J3Colors.dim
-    val head = JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, JBUI.scale(10), 0)).apply {
+    val frame = WindowManager.getInstance().getFrame(project)
+    val bounds = settingsBounds(frame?.width ?: 1440, frame?.height ?: 900)
+    list.preferredSize = Dimension(minOf(px(SETTINGS_LIST), bounds[2] / 3), 0)
+    val type = KitSwingType()
+    heading.font = type.title
+    heading.foreground = KitSwing.color(KitColor.Ink)
+    beside.font = type.secondary
+    beside.foreground = KitSwing.color(KitColor.InkMuted)
+    val head = JPanel(BorderLayout(px(KitSpace.s3), 0)).apply {
       isOpaque = false
-      border = JBUI.Borders.emptyBottom(18)
-      add(heading)
-      add(beside)
+      border = JBUI.Borders.emptyBottom(KitSpace.s4)
+      add(heading, BorderLayout.WEST)
+      add(beside, BorderLayout.CENTER)
     }
-    (head.layout as java.awt.FlowLayout).alignOnBaseline = true
     cards.isOpaque = false
     val page = JPanel(BorderLayout()).apply {
-      background = j3.ui.J3Colors.panel
-      border = JBUI.Borders.empty(16, 24)
-      // The first component of the flow stands a gap in: taken back, so the title begins where the page does.
-      add(JPanel(BorderLayout()).apply { isOpaque = false; border = JBUI.Borders.emptyLeft(-10); add(head, BorderLayout.CENTER) }, BorderLayout.NORTH)
+      background = KitSwing.color(KitColor.SurfaceIsland)
+      border = JBUI.Borders.empty(KitSpace.s4, KitSpace.s6)
+      add(head, BorderLayout.NORTH)
       add(cards, BorderLayout.CENTER)
     }
     val foot = j3.ui.j3ComposePanel { SettingsFoot(dirty, problem, notSaved, cancel = { doCancelAction() }, apply = { applyAll() }, ok = { doOKAction() }) }
-    foot.preferredSize = Dimension(0, JBUI.scale(47))
+    foot.preferredSize = Dimension(0, px(type.sizes.controlH + KitSpace.s2 * 2 + 1))
     return JPanel(BorderLayout()).apply {
-      border = com.intellij.ui.RoundedLineBorder(j3.ui.J3Colors.strongLine, JBUI.scale(12), 1)
+      border = com.intellij.ui.RoundedLineBorder(KitSwing.color(KitColor.Border), px(KitRadius.popup * 2), px(1))
       add(list, BorderLayout.WEST)
       add(page, BorderLayout.CENTER)
       add(foot, BorderLayout.SOUTH)
-      val frame = WindowManager.getInstance().getFrame(project)
-      val bounds = settingsBounds(frame?.width ?: 1440, frame?.height ?: 900)
       preferredSize = Dimension(bounds[2], bounds[3])
     }
   }
@@ -283,76 +297,57 @@ internal fun controlOf(page: JComponent, label: String): JComponent? {
 
 /** The list of sections with its search field, as the board draws it. */
 @Composable
-private fun SettingsList(sections: () -> List<SettingsPage>, shown: MutableState<SettingsPage>, query: MutableState<String>, search: (String) -> Unit, pick: (SettingsPage) -> Unit) {
-  // Read here, so that the list is drawn again when the search changes.
-  val asked = query.value
+internal fun SettingsList(
+  sections: () -> List<SettingsPage>, shown: MutableState<SettingsPage>, query: MutableState<String>,
+  search: (String) -> Unit, pick: (SettingsPage) -> Unit,
+) {
   val left = sections()
-  val dim = shadeColor(J3Palette.dim)
-  val text = shadeColor(J3Palette.text)
+  val state = remember { KitListState() }
   Row(Modifier.fillMaxSize()) {
-    Column(Modifier.weight(1f).fillMaxSize().background(shadeColor(LIST_GROUND)).padding(horizontal = 8.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-      Row(
-        Modifier.padding(start = 4.dp, end = 4.dp, bottom = 8.dp).fillMaxWidth().border(1.dp, shadeColor(J3Palette.line), RoundedCornerShape(6.dp)).padding(horizontal = 8.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
-      ) {
-        org.jetbrains.jewel.ui.component.Icon(org.jetbrains.jewel.ui.icons.AllIconsKeys.Actions.Search, null, Modifier.size(14.dp), tint = dim)
-        Box(Modifier.weight(1f)) {
-          if (asked.isEmpty()) Text(SETTINGS_SEARCH, color = dim, maxLines = 1, softWrap = false)
-          BasicTextField(
-            asked, search, singleLine = true, textStyle = TextStyle(color = text, fontSize = 13.sp), cursorBrush = SolidColor(text),
-            modifier = Modifier.fillMaxWidth().semantics { contentDescription = SETTINGS_SEARCH },
-          )
-        }
+    Column(
+      Modifier.weight(1f).fillMaxHeight().background(Kit.colors.surfaceSunken).padding(horizontal = KitSpace.dp.s2, vertical = KitSpace.dp.s3),
+      verticalArrangement = Arrangement.spacedBy(KitSpace.dp.s2),
+    ) {
+      KitField(query.value, search, Modifier.fillMaxWidth(), placeholder = SETTINGS_SEARCH, icon = ThreadListIcons.search)
+      if (left.isEmpty()) {
+        BasicText(SETTINGS_NO_MATCH, Modifier.padding(KitSpace.dp.s2), style = Kit.type.body.copy(color = Kit.colors.inkMuted))
       }
-      if (left.isEmpty()) Text(SETTINGS_NO_MATCH, color = dim, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp))
-      Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-        for (page in left) {
-          val on = page == shown.value
-          Text(
-            page.title, color = if (on) Color.White else text, maxLines = 1, softWrap = false,
-            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).background(if (on) shadeColor(J3Palette.selection) else Color.Transparent)
-              .clickable(role = Role.Tab) { pick(page) }.semantics { selected = on }.padding(horizontal = 10.dp, vertical = 5.dp),
-          )
-        }
+      KitList(
+        left.size, state, Modifier.weight(1f), label = { left[it].title }, key = { left[it].name },
+        gap = KitSpace.s1, onOpen = { pick(left[it]) },
+      ) { index, inList ->
+        val page = left[index]
+        KitRow(AnnotatedString(page.title), selected = page == shown.value, inList = inList, onClick = { pick(page) })
       }
     }
-    Box(Modifier.size(1.dp, 10_000.dp).background(shadeColor(SOFT_LINE)))
+    Box(Modifier.fillMaxHeight().width(KitSpace.stroke).background(Kit.colors.border))
   }
 }
 
-/** A button of the footer as the board draws it: a thin outline with corners of 6, or the accent for OK. */
 @Composable
-private fun FootButton(words: String, accent: Boolean = false, enabled: Boolean = true, press: () -> Unit) {
-  val shape = RoundedCornerShape(6.dp)
-  val ground = if (accent) Modifier.background(shadeColor(J3Palette.accent), shape).border(1.dp, shadeColor(J3Palette.accent), shape) else Modifier.border(1.dp, shadeColor(J3Palette.strongLine), shape)
-  val colour = when {
-    !enabled -> shadeColor(J3Palette.disabledText)
-    accent -> shadeColor(J3Palette.onAccent)
-    else -> shadeColor(J3Palette.text)
-  }
-  Text(
-    words, color = colour, fontWeight = if (accent) FontWeight.Medium else FontWeight.Normal, maxLines = 1, softWrap = false,
-    modifier = Modifier.clip(shape).then(ground).clickable(enabled = enabled, role = Role.Button, onClick = press).padding(horizontal = 14.dp, vertical = 4.dp),
-  )
-}
-
-/** The footer: whose settings these are, then Cancel, Apply and OK. Apply is off while nothing is changed. */
-@Composable
-private fun SettingsFoot(dirty: MutableState<Boolean>, problem: MutableState<String?>, notSaved: MutableState<String?>, cancel: () -> Unit, apply: () -> Unit, ok: () -> Unit) {
-  val dim = shadeColor(J3Palette.dim)
-  Column(Modifier.fillMaxSize().background(shadeColor(J3Palette.panel))) {
-    Box(Modifier.fillMaxWidth().size(10_000.dp, 1.dp).background(shadeColor(SOFT_LINE)))
-    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-      val said = problem.value ?: notSaved.value
-      if (said != null) Text(said, color = shadeColor(J3Palette.red), fontSize = 12.sp, maxLines = 1, modifier = Modifier.weight(1f))
-      else Row(Modifier.weight(1f)) {
-        Text(SETTINGS_FOOT[0], color = dim, fontSize = 12.sp, maxLines = 1, softWrap = false)
-        Text(SETTINGS_FOOT[1], color = dim, fontSize = 12.sp, fontFamily = FontFamily.Monospace, maxLines = 1, softWrap = false)
-        Text(SETTINGS_FOOT[2], color = dim, fontSize = 12.sp, maxLines = 1, softWrap = false)
+internal fun SettingsFoot(
+  dirty: MutableState<Boolean>, problem: MutableState<String?>, notSaved: MutableState<String?>,
+  cancel: () -> Unit, apply: () -> Unit, ok: () -> Unit,
+) {
+  Column(Modifier.fillMaxSize().background(Kit.colors.surfaceIsland)) {
+    Box(Modifier.fillMaxWidth().height(KitSpace.stroke).background(Kit.colors.border))
+    Row(
+      Modifier.fillMaxSize().padding(horizontal = KitSpace.dp.s4),
+      horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s2), verticalAlignment = Alignment.CenterVertically,
+    ) {
+      val error = problem.value ?: notSaved.value
+      val message = error?.let { AnnotatedString(it) } ?: buildAnnotatedString {
+        append(SETTINGS_FOOT[0])
+        withStyle(SpanStyle(fontFamily = FontFamily.Monospace)) { append(SETTINGS_FOOT[1]) }
+        append(SETTINGS_FOOT[2])
       }
-      FootButton("Cancel", press = cancel)
-      FootButton("Apply", enabled = dirty.value, press = apply)
-      FootButton("OK", accent = true, press = ok)
+      BasicText(
+        message, Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis,
+        style = Kit.type.secondary.copy(color = if (error == null) Kit.colors.inkMuted else Kit.colors.danger),
+      )
+      KitButton("Cancel", cancel)
+      KitButton("Apply", apply, enabled = dirty.value)
+      KitButton("OK", ok, kind = ButtonKind.Primary)
     }
   }
 }

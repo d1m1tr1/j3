@@ -2,39 +2,52 @@ package j3.settings
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import com.intellij.openapi.options.SearchableConfigurable
 import com.intellij.openapi.project.Project
 import j3.permissions.rules.AllowRead
 import j3.permissions.rules.ProjectRules
 import j3.permissions.rules.noAllowRulePattern
-import j3.ui.J3Palette
-import j3.ui.shadeColor
-import kotlinx.coroutines.flow.MutableStateFlow
-import org.jetbrains.jewel.ui.component.Text
+import j3.ui.kit.Kit
+import j3.ui.kit.KitMenu
+import j3.ui.kit.KitRadius
+import j3.ui.kit.KitSpace
+import j3.ui.kit.KitSpace.dp as S
+import j3.ui.kit.MenuItem
+import j3.ui.kit.MenuTrigger
+import j3.ui.kit.SEGMENTED_MAX
+import j3.ui.kit.Segmented
+import j3.ui.kit.SettingsCard
+import j3.ui.kit.SettingsDivider
 import javax.swing.JComponent
+import kotlinx.coroutines.flow.MutableStateFlow
 
 /** One rule as the page lists it: the words in front of the pattern (null for an allow rule), the pattern, how often it spoke, and a [note] when j3 no longer honours it. */
 data class RuleRow(val words: String?, val pattern: String, val count: String, val note: String? = null)
@@ -82,42 +95,68 @@ internal fun readPermissions(project: String): PermissionsShown =
   permissionsShown(j3.permissions.rules.readProjectRules(project), j3.permissions.rules.AllowRulesStore(j3.permissions.rules.allowRulesFile()).read(project),
                    j3.permissions.rules.ruleCounters.counts(project))
 
-/** A pattern as code, as the board draws it: mono, a thin line round it. */
-@Composable
-private fun CodeChip(text: String) {
-  val shape = RoundedCornerShape(4.dp)
-  Text(text, fontFamily = FontFamily.Monospace, fontSize = 12.sp, maxLines = 1,
-       modifier = Modifier.background(shadeColor(J3Palette.panel), shape).border(1.dp, shadeColor(J3Palette.line), shape).padding(horizontal = 4.dp))
-}
-
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun RuleRowView(row: RuleRow, remove: (() -> Unit)?) {
-  Column {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-      Column(Modifier.weight(1f)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-          row.words?.let { Text(it) }
-          CodeChip(row.pattern)
+  BoxWithConstraints(Modifier.fillMaxWidth()) {
+    val compact = maxWidth < (Kit.size.controlH * 16).dp
+    val note = Kit.type.secondary.copy(color = Kit.colors.inkMuted)
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(S.s3), verticalAlignment = Alignment.CenterVertically) {
+      Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(S.s1)) {
+        FlowRow(
+          horizontalArrangement = Arrangement.spacedBy(S.s1_5), verticalArrangement = Arrangement.spacedBy(S.s1),
+          itemVerticalAlignment = Alignment.CenterVertically,
+        ) {
+          row.words?.let { BasicText(it, style = Kit.type.body.copy(color = Kit.colors.ink)) }
+          val shape = RoundedCornerShape(KitRadius.dp.control)
+          BasicText(
+            row.pattern,
+            Modifier.background(Kit.colors.surfaceSunken, shape).border(KitSpace.stroke, Kit.colors.border, shape)
+              .padding(horizontal = S.s1),
+            style = Kit.type.code.copy(color = Kit.colors.ink),
+          )
         }
-        Text(row.count, color = shadeColor(J3Palette.dim), fontSize = 12.sp)
-        row.note?.let { Text(it, color = shadeColor(J3Palette.warnMark), fontSize = 12.sp) }
+        if (compact) BasicText(row.count, style = note)
+        row.note?.let { BasicText(it, style = note.copy(color = Kit.colors.warning)) }
       }
-      if (remove != null) PageButton("Remove", press = remove)
+      if (!compact) BasicText(row.count, style = note)
+      if (remove != null) PageButton(settingsPageWord("page.remove"), press = remove)
     }
-    Box(Modifier.fillMaxWidth().height(1.dp).background(shadeColor(J3Palette.panel)))
   }
 }
 
-/** The projects as a row of segments, the picked one filled. */
+/** Show one project as text. Use a menu when the project names do not fit on a single line. */
 @Composable
 private fun ProjectSegments(choices: List<Pair<String, String>>, picked: String?, pick: (String) -> Unit) {
-  val shape = RoundedCornerShape(6.dp)
-  Row(Modifier.clip(shape).border(1.dp, shadeColor(J3Palette.strongLine), shape)) {
-    choices.forEachIndexed { i, (path, name) ->
-      if (i > 0) Box(Modifier.width(1.dp).height(22.dp).background(shadeColor(J3Palette.strongLine)))
-      Text(name, maxLines = 1, softWrap = false,
-           modifier = Modifier.then(if (path == picked) Modifier.background(shadeColor(J3Palette.selection)) else Modifier)
-             .clickable(role = Role.RadioButton) { pick(path) }.padding(horizontal = 10.dp, vertical = 2.dp))
+  val names = choices.map { it.second }
+  val chosen = choices.indexOfFirst { it.first == picked }.coerceAtLeast(0)
+  val measurer = rememberTextMeasurer()
+  val style = Kit.type.body
+  BoxWithConstraints(Modifier.fillMaxWidth()) {
+    val fits = names.size <= SEGMENTED_MAX && with(LocalDensity.current) {
+      val padding = S.s3.roundToPx() * 2
+      val width = names.sumOf { measurer.measure(it, style, maxLines = 1).size.width + padding }
+      width + KitSpace.stroke.roundToPx() * (names.size + 1) <= constraints.maxWidth
+    }
+    when {
+      names.size == 1 -> BasicText(names.first(), style = style.copy(color = Kit.colors.ink))
+      fits -> Segmented(names, chosen, { pick(choices[it].first) })
+      else -> {
+        var open by remember { mutableStateOf(false) }
+        val trigger = remember { FocusRequester() }
+        MenuTrigger(names[chosen], open, { open = true }, Modifier.focusRequester(trigger))
+        if (open) {
+          val close: () -> Unit = {
+            open = false
+            trigger.requestFocus()
+          }
+          val top = with(LocalDensity.current) { Kit.size.controlH.dp.roundToPx() }
+          Popup(offset = IntOffset(0, top), onDismissRequest = close, properties = PopupProperties(focusable = true)) {
+            val items = choices.map { (path, name) -> MenuItem(name, run = { pick(path) }) }
+            KitMenu(listOf(items), onClose = close, modifier = Modifier.verticalScroll(rememberScrollState()))
+          }
+        }
+      }
     }
   }
 }
@@ -125,36 +164,55 @@ private fun ProjectSegments(choices: List<Pair<String, String>>, picked: String?
 /** What the page can do. */
 internal class PermissionsPageActions(val pick: (String) -> Unit, val open: (String) -> Unit, val remove: (String, String) -> Unit)
 
-/**
- * Settings › Permissions as the board `Rules` draws it: one frame with the head and `Open j3.json`, the projects,
- * the project's own rules read-only, j3's allow rules with `Remove`, and ruling 8's line at its foot.
- */
 @Composable
-internal fun PermissionsPageContent(choices: List<Pair<String, String>>, picked: String?, shown: PermissionsShown?, actions: PermissionsPageActions) {
-  val frameLine = shadeColor(J3Palette.line)
-  val frame = RoundedCornerShape(8.dp)
-  val dim = shadeColor(J3Palette.dim)
-  Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-    Column(Modifier.fillMaxWidth().clip(frame).border(1.dp, frameLine, frame)) {
-      Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text("Permissions", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-        if (picked != null) PageButton("Open j3.json") { actions.open(picked) }
+internal fun PermissionsPageContent(
+  choices: List<Pair<String, String>>, picked: String?, shown: PermissionsShown?, actions: PermissionsPageActions,
+) {
+  val note = Kit.type.secondary.copy(color = Kit.colors.inkMuted)
+  Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(S.s4)) {
+    SettingsCard {
+      val projects: @Composable () -> Unit = {
+        if (choices.isEmpty()) BasicText(settingsPageWord("permissions.empty"), style = note)
+        else ProjectSegments(choices, picked, actions.pick)
       }
-      Box(Modifier.fillMaxWidth().height(1.dp).background(frameLine))
-      if (choices.isEmpty()) Text("No project is open in j3.", color = dim, modifier = Modifier.padding(12.dp))
-      else Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) { ProjectSegments(choices, picked) { actions.pick(it) } }
+      val open: @Composable () -> Unit = {
+        if (picked != null) PageButton(settingsPageWord("permissions.open")) { actions.open(picked) }
+      }
+      BoxWithConstraints(Modifier.fillMaxWidth()) {
+        if (maxWidth < (Kit.size.controlH * 12).dp) {
+          Column(verticalArrangement = Arrangement.spacedBy(S.s2)) {
+            projects()
+            open()
+          }
+        }
+        else {
+          Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) { projects() }
+            open()
+          }
+        }
+      }
       if (shown != null && picked != null) {
-        for (problem in shown.problems) Text(problem, color = shadeColor(J3Palette.warnMark), fontSize = 12.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
-        Text(PROJECT_RULES_HEAD, color = dim, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 2.dp))
-        if (shown.projectRules.isEmpty()) Text(shown.projectEmpty, color = dim, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
-        for (row in shown.projectRules) RuleRowView(row, null)
-        Text(ALLOW_RULES_HEAD, color = dim, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 2.dp))
-        if (shown.allowed.isEmpty()) Text(shown.allowEmpty, color = dim, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
-        for (row in shown.allowed) RuleRowView(row) { actions.remove(picked, row.pattern) }
+        for (problem in shown.problems) {
+          BasicText(problem, Modifier.padding(top = S.s2), style = note.copy(color = Kit.colors.warning))
+        }
+        SettingsDivider()
+        Column(verticalArrangement = Arrangement.spacedBy(S.s3)) {
+          BasicText(PROJECT_RULES_HEAD, style = note)
+          if (shown.projectRules.isEmpty()) BasicText(shown.projectEmpty, style = note)
+          for (row in shown.projectRules) RuleRowView(row, null)
+        }
+        SettingsDivider()
+        Column(verticalArrangement = Arrangement.spacedBy(S.s3)) {
+          BasicText(ALLOW_RULES_HEAD, style = note)
+          if (shown.allowed.isEmpty()) BasicText(shown.allowEmpty, style = note)
+          for (row in shown.allowed) RuleRowView(row) { actions.remove(picked, row.pattern) }
+        }
       }
-      Text(RULES_WHERE_ASKED, color = dim, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+      SettingsDivider()
+      BasicText(RULES_WHERE_ASKED, style = note)
     }
-    Text("A request to edit j3.json is always asked. An allow list written into j3.json is ignored, and this page says so.", color = dim, fontSize = 12.sp)
+    BasicText(settingsPageWord("permissions.note"), style = note)
   }
 }
 

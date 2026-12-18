@@ -17,6 +17,7 @@ internal class KitSwingType(font: Font = UIUtil.getLabelFont()) {
   val sizes: KitSizes = kitSize(type)
   val body: Font = font.deriveFont(Font.PLAIN)
   val secondary: Font = body.deriveFont(type.secondary.size * scale)
+  val title: Font = body.deriveFont(Font.BOLD, type.title.size * scale)
   val bodyStrong: Font = body.deriveFont(mapOf(TextAttribute.WEIGHT to TextAttribute.WEIGHT_SEMIBOLD))
   val badge: Font = body.deriveFont(mapOf(TextAttribute.WEIGHT to TextAttribute.WEIGHT_MEDIUM, TextAttribute.SIZE to type.badge.size * scale))
 }

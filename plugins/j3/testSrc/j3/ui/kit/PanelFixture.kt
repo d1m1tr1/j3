@@ -42,13 +42,13 @@ internal fun testTheme(kit: KitValues): ThemeDefinition {
 }
 
 @OptIn(ExperimentalTestApi::class)
-internal fun ComposeUiTest.capturePanel(tag: String, name: String, width: Int, height: Int) {
+internal fun ComposeUiTest.capturePanel(tag: String, name: String, width: Int, height: Int, group: String = "chat") {
   waitForIdle()
   val panel = onNodeWithTag(tag)
   assertEquals(width.dp, panel.getBoundsInRoot().let { it.right - it.left })
   assertEquals(height.dp, panel.getBoundsInRoot().let { it.bottom - it.top })
-  if (System.getenv("J3_CHAT_SHOTS") != "1") return
-  val dir = Path.of(System.getenv("TEST_UNDECLARED_OUTPUTS_DIR") ?: "/tmp/j3-48-preview").resolve("chat")
+  if (System.getenv("J3_${group.uppercase()}_SHOTS") != "1") return
+  val dir = Path.of(System.getenv("TEST_UNDECLARED_OUTPUTS_DIR") ?: "/tmp/j3-48-preview").resolve(group)
   Files.createDirectories(dir)
   val image = panel.captureToImage()
   assertEquals(width, image.width)

@@ -1,9 +1,37 @@
 package j3.settings
 
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import com.intellij.openapi.options.Configurable
 import com.intellij.openapi.options.SearchableConfigurable
-import com.intellij.ui.dsl.builder.panel
+import j3.ui.chat.pictureGlyph
+import j3.ui.kit.Kit
+import j3.ui.kit.KitButton
+import j3.ui.kit.KitSpace
+import j3.ui.kit.KitSpace.dp as S
+import j3.ui.kit.KitSwing
+import j3.ui.kit.KitSwingType
+import j3.ui.kit.SettingsCard
 import java.awt.BorderLayout
+import java.awt.Dimension
 import javax.swing.JComponent
 import javax.swing.JPanel
 
@@ -25,48 +53,74 @@ const val NO_HOSTS = "No host is remembered. Always from <host> under a picture 
  */
 internal class J3AppearanceConfigurable(private val platform: Configurable) : SearchableConfigurable {
   private val hosts = j3.ui.chat.PictureHosts.shared
-  private val list = JPanel(BorderLayout())
 
   override fun getId(): String = SettingsPage.APPEARANCE.id
   override fun getDisplayName(): String = platform.displayName
 
   override fun createComponent(): JComponent {
     val page = JPanel(BorderLayout())
-    platform.createComponent()?.let { page.add(it, BorderLayout.CENTER) }
-    page.add(list, BorderLayout.SOUTH)
-    com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread {
-      val all = hosts.all()
-      com.intellij.openapi.application.ApplicationManager.getApplication().invokeLater({ fill(hostRows(all)) }, com.intellij.openapi.application.ModalityState.any())
+    // The platform supplies a form. Keep its last controls reachable above the independently scrolling hosts.
+    platform.createComponent()?.let { form ->
+      val scroll = com.intellij.ui.components.JBScrollPane(form).apply {
+        border = com.intellij.util.ui.JBUI.Borders.empty()
+        isOpaque = false
+        viewport.isOpaque = false
+      }
+      page.add(scroll, BorderLayout.CENTER)
     }
-    return page
-  }
-
-  /** Puts [rows] in the list, each with its icon, host, project and Remove. */
-  private fun fill(rows: List<HostRow>) {
-    list.removeAll()
-    list.add(panel {
-      group("Pictures from the web") {
-        row { comment(if (rows.isEmpty()) NO_HOSTS else HOSTS_HINT) }
-        for (row in rows) row {
-          icon(j3.ui.MenuIcons.of("picture"))
-          label(row.host)
-          comment(row.projectName)
-          link("Remove") {
-            com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread {
-              hosts.forget(row.project, row.host)
-              val all = hosts.all()
-              com.intellij.openapi.application.ApplicationManager.getApplication().invokeLater({ fill(hostRows(all)) }, com.intellij.openapi.application.ModalityState.any())
-            }
-          }
+    org.jetbrains.jewel.foundation.enableNewSwingCompositing()
+    val pictures = j3.ui.j3ComposePanel {
+      val all by hosts.changes.collectAsState()
+      val rows = remember(all) { hostRows(all.orEmpty()) }
+      PictureHostsContent(rows) { row ->
+        com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread {
+          hosts.forget(row.project, row.host)
         }
       }
-    }, BorderLayout.CENTER)
-    list.revalidate()
-    list.repaint()
+    }
+    // The Appearance page owns the rest of the window. A long list scrolls inside its own card.
+    val list = object : JPanel(BorderLayout()) {
+      override fun getPreferredSize(): Dimension {
+        val limit = KitSwing.space(KitSwingType().sizes.row2 * 5)
+        return Dimension(0, if (page.height > 0) minOf(limit, page.height * 2 / 5) else limit)
+      }
+    }
+    list.add(pictures, BorderLayout.CENTER)
+    page.add(list, BorderLayout.SOUTH)
+    com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread { hosts.all() }
+    return page
   }
 
   override fun isModified(): Boolean = platform.isModified
   override fun apply() = platform.apply()
   override fun reset() = platform.reset()
   override fun disposeUIResources() = platform.disposeUIResources()
+}
+
+@Composable
+internal fun PictureHostsContent(rows: List<HostRow>, remove: (HostRow) -> Unit) {
+  Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+    SettingsCard {
+      BasicText(settingsPageWord("pictures.title"), style = Kit.type.bodyStrong.copy(color = Kit.colors.ink))
+      BasicText(
+        if (rows.isEmpty()) NO_HOSTS else HOSTS_HINT, Modifier.padding(top = S.s1),
+        style = Kit.type.secondary.copy(color = Kit.colors.inkMuted),
+      )
+      for (row in rows) key(row.project, row.host) {
+        Box(Modifier.fillMaxWidth().padding(vertical = S.s2).height(KitSpace.stroke).background(Kit.colors.border))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically) {
+          val ink = Kit.colors.inkMuted
+          Canvas(Modifier.size(S.s4)) { pictureGlyph(ink) }
+          Column(Modifier.weight(1f)) {
+            BasicText(row.host, style = Kit.type.body.copy(color = Kit.colors.ink))
+            BasicText(row.projectName, style = Kit.type.secondary.copy(color = ink))
+          }
+          KitButton(
+            settingsPageWord("page.remove"), { remove(row) },
+            said = settingsPageWord("pictures.remove", row.host, row.projectName),
+          )
+        }
+      }
+    }
+  }
 }

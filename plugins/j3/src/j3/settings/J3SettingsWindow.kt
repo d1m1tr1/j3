@@ -21,6 +21,11 @@ import j3.J3Paths
 import j3.permissions.label
 import j3.agents.AgentDefinitions
 import j3.sessions.ThreadSessions
+import j3.ui.kit.KitColor
+import j3.ui.kit.KitSpace
+import j3.ui.kit.KitSwing
+import j3.ui.kit.KitSwingType
+import j3.ui.kit.settingsCard
 import j3.workspace.J3Workspace
 import javax.swing.JComponent
 import javax.swing.event.DocumentEvent
@@ -111,20 +116,20 @@ private fun <T> ComboBox<Choice<T>>.offer(choices: List<Choice<T>>, chosen: T) {
 @Suppress("UNCHECKED_CAST")
 private fun <T> ComboBox<Choice<T>>.chosen(): T = (selectedItem as Choice<T>).value
 
-/** A head over a group of settings as the design system writes a section label: sentence case, 12, dim. */
+/** A head over a group of settings as the design system writes a section label: sentence case, secondary, muted. */
 internal fun settingsHead(text: String): JBLabel = JBLabel(text).apply {
-  foreground = j3.ui.J3Colors.dim
-  font = com.intellij.util.ui.JBUI.Fonts.label(12f).asPlain()
+  foreground = KitSwing.color(KitColor.InkMuted)
+  font = KitSwingType().secondary
 }
 
 /** One cell of the board's grid: the label in the soft colour at the left, the select at the right, at least 12 apart. */
-private fun settingCell(label: String, control: JComponent): JComponent = javax.swing.JPanel(java.awt.BorderLayout(com.intellij.util.ui.JBUI.scale(12), 0)).apply {
+private fun settingCell(label: String, control: JComponent): JComponent = javax.swing.JPanel(java.awt.BorderLayout(KitSwing.space(KitSpace.s3), 0)).apply {
   isOpaque = false
   add(JBLabel(label).apply {
-    foreground = j3.ui.J3Colors.soft
+    foreground = KitSwing.color(KitColor.Ink)
     labelFor = control
   }, java.awt.BorderLayout.WEST)
-  add(control, java.awt.BorderLayout.EAST)
+  add(control, java.awt.BorderLayout.CENTER)
 }
 
 /**
@@ -181,29 +186,39 @@ internal class J3GeneralConfigurable : J3Page<NewThreadDefaults>(
   override fun build(): JComponent {
     // Once: the page can be built again, and its lists are the same ones.
     if (!wired) wire()
-    val gap = com.intellij.util.ui.JBUI.scale(10)
-    val grid = javax.swing.JPanel(java.awt.GridLayout(0, 2, com.intellij.util.ui.JBUI.scale(24), gap)).apply {
+    val gap = KitSwing.space(KitSpace.s3)
+    val columns = java.awt.GridLayout(0, 2, KitSwing.space(KitSpace.s6), gap)
+    val grid = object : javax.swing.JPanel(columns) {
+      override fun setBounds(x: Int, y: Int, width: Int, height: Int) {
+        super.setBounds(x, y, width, height)
+        val count = if (width < KitSwing.space(KitSwingType().sizes.controlH * 20)) 1 else 2
+        if (columns.columns != count) {
+          columns.columns = count
+          revalidate()
+        }
+      }
+    }.apply {
       isOpaque = false
       add(settingCell(AGENT_AND_MODEL, agentModel))
       add(settingCell("Effort", effort))
       add(settingCell(WORKS_IN, worktree))
     }
     // The board's row: the label and its line under it at the left, the switch at the right.
-    val startRow = javax.swing.JPanel(java.awt.BorderLayout(com.intellij.util.ui.JBUI.scale(10), 0)).apply {
+    val startRow = javax.swing.JPanel(java.awt.BorderLayout(KitSwing.space(KitSpace.s3), 0)).apply {
       isOpaque = false
       add(javax.swing.JPanel(com.intellij.ui.components.panels.VerticalLayout(0)).apply {
         isOpaque = false
         add(com.intellij.ui.components.JBLabel(START_IN_PLAN_SETTING).apply { labelFor = start })
-        add(com.intellij.ui.components.JBLabel(START_IN_PLAN_NOTE).apply { foreground = j3.ui.J3Colors.dim; font = com.intellij.util.ui.JBUI.Fonts.smallFont() })
+        add(settingsHead(START_IN_PLAN_NOTE))
       }, java.awt.BorderLayout.CENTER)
       add(javax.swing.JPanel(java.awt.GridBagLayout()).apply { isOpaque = false; add(start) }, java.awt.BorderLayout.EAST)
     }
     // Mode over the whole width: its four tabs, and the line under them.
-    val modeRow = javax.swing.JPanel(com.intellij.ui.components.panels.VerticalLayout(com.intellij.util.ui.JBUI.scale(4))).apply {
+    val modeRow = javax.swing.JPanel(com.intellij.ui.components.panels.VerticalLayout(KitSwing.space(KitSpace.s1))).apply {
       isOpaque = false
       add(com.intellij.ui.components.JBLabel(DEFAULT_MODE_SETTING))
       add(javax.swing.JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 0, 0)).apply { isOpaque = false; add(mode) })
-      add(com.intellij.ui.components.JBLabel(DEFAULT_MODE_NOTE).apply { foreground = j3.ui.J3Colors.dim; font = com.intellij.util.ui.JBUI.Fonts.smallFont() })
+      add(settingsHead(DEFAULT_MODE_NOTE))
     }
     return javax.swing.JPanel(com.intellij.ui.components.panels.VerticalLayout(gap)).apply {
       isOpaque = false
@@ -211,9 +226,8 @@ internal class J3GeneralConfigurable : J3Page<NewThreadDefaults>(
       add(modeRow)
       add(startRow)
       add(grid)
-      // The board's 18 between two blocks: 10 of the layout and 8 more above the head.
       add(settingsHead(LIMIT_SETTING).apply {
-        border = com.intellij.util.ui.JBUI.Borders.emptyTop(8)
+        border = com.intellij.util.ui.JBUI.Borders.emptyTop(KitSpace.s2)
         // The palette's entry puts the keyboard on the choice.
         labelFor = limitButtons.values.first()
       })
@@ -288,8 +302,8 @@ internal class J3WorktreesConfigurable(private val project: Project? = null) : J
 ) {
   private val root = com.intellij.ui.components.JBTextField().apply { emptyText.text = worktreeFolderShown(null, System.getProperty("user.home"), J3Paths.worktrees().toString()) }
   private val prefix = com.intellij.ui.components.JBTextField(10)
-  private val sample = JBLabel()
-  private val note = JBLabel()
+  private val sample = settingsHead("")
+  private val note = settingsHead("")
   private val settled = JBCheckBox(CLEAN_SETTLED_SETTING)
   private val deleted = JBCheckBox(CLEAN_DELETED_SETTING)
 
@@ -308,7 +322,7 @@ internal class J3WorktreesConfigurable(private val project: Project? = null) : J
 
   private fun wire() {
     wired = true
-    root.font = com.intellij.util.ui.JBFont.create(java.awt.Font(java.awt.Font.MONOSPACED, java.awt.Font.PLAIN, root.font.size - 1))
+    root.font = java.awt.Font(java.awt.Font.MONOSPACED, java.awt.Font.PLAIN, KitSwingType().secondary.size)
     prefix.font = root.font
     listen(root, ::typed)
     listen(prefix, ::typedPrefix)
@@ -324,8 +338,6 @@ internal class J3WorktreesConfigurable(private val project: Project? = null) : J
 
   override fun build(): JComponent {
     if (!wired) wire()
-    note.foreground = com.intellij.util.ui.NamedColorUtil.getInactiveTextColor()
-    sample.foreground = com.intellij.util.ui.NamedColorUtil.getInactiveTextColor()
     return panel {
       row("Worktree folder") {
         cell(root).align(AlignX.FILL).resizableColumn()
@@ -351,15 +363,22 @@ internal class J3WorktreesConfigurable(private val project: Project? = null) : J
     }
   }
 
+  private fun feedback(field: javax.swing.JTextField, label: JBLabel, problem: String?, hint: String) {
+    label.text = problem ?: hint
+    label.foreground = KitSwing.color(if (problem != null) KitColor.Danger else KitColor.InkMuted)
+    field.putClientProperty("JComponent.outline", if (problem != null) "error" else null)
+    field.accessibleContext.accessibleDescription = label.text
+  }
+
   private fun typed() {
-    note.text = folderProblem() ?: rootNote(root.text)
+    feedback(root, note, folderProblem(), rootNote(root.text))
     // A text that is no path is not kept: the page then cannot be applied.
     if (!showing && rootProblem(root.text) == null) model.edited = model.edited.copy(root = rootSetting(root.text))
   }
 
   private fun typedPrefix() {
     val problem = branchPrefixProblem(prefix.text.ifBlank { DEFAULT_BRANCH_PREFIX })
-    sample.text = problem ?: ("new thread branches: " + branchSample(prefix.text.ifBlank { DEFAULT_BRANCH_PREFIX }))
+    feedback(prefix, sample, problem, "new thread branches: " + branchSample(prefix.text.ifBlank { DEFAULT_BRANCH_PREFIX }))
     if (!showing && problem == null) model.edited = model.edited.copy(branchPrefix = branchPrefixSetting(prefix.text))
   }
 
@@ -418,11 +437,11 @@ internal class J3AgentsSection(
   override fun getDisplayName(): String = SettingsPage.AGENTS.title
 
   override fun createComponent(): JComponent {
-    // The agents as high as their rows, the defaults 18 under them, as the board draws it; the whole section scrolls.
-    val column = javax.swing.JPanel(com.intellij.ui.components.panels.VerticalLayout(com.intellij.util.ui.JBUI.scale(18))).apply {
+    // The agents as high as their rows, the defaults in their own card below, as the board draws it; the whole section scrolls.
+    val column = javax.swing.JPanel(com.intellij.ui.components.panels.VerticalLayout(KitSwing.space(KitSpace.s4))).apply {
       isOpaque = false
       agents.createComponent()?.let { add(it) }
-      add(defaults.createComponent())
+      add(settingsCard(defaults.createComponent()))
     }
     return com.intellij.ui.components.JBScrollPane(column).apply {
       border = com.intellij.util.ui.JBUI.Borders.empty()
@@ -504,7 +523,7 @@ internal class J3QuickActionsConfigurable(private val project: Project? = null, 
       isOpaque = false
       viewport.isOpaque = false
     }
-    val page = javax.swing.JPanel(java.awt.BorderLayout(0, com.intellij.util.ui.JBUI.scale(12))).apply {
+    val page = javax.swing.JPanel(java.awt.BorderLayout(0, KitSwing.space(KitSpace.s3))).apply {
       isOpaque = false
       add(scroll, java.awt.BorderLayout.CENTER)
       add(javax.swing.JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 0, 0)).apply { isOpaque = false; add(button) }, java.awt.BorderLayout.SOUTH)
@@ -518,14 +537,20 @@ internal class J3QuickActionsConfigurable(private val project: Project? = null, 
       val shown = quickActionsOf(front)
       application.invokeLater({
         lines.removeAll()
-        for (line in shown.lines) lines.add(JBLabel(line).apply { border = com.intellij.util.ui.JBUI.Borders.emptyBottom(6) })
+        for (line in shown.lines) lines.add(JBLabel().apply {
+          putClientProperty("html.disable", true)
+          text = line
+          foreground = KitSwing.color(KitColor.Ink)
+          font = KitSwingType().body
+          border = com.intellij.util.ui.JBUI.Borders.emptyBottom(KitSpace.s2)
+        })
         read = shown
         button.isVisible = shown.file != null && open != null
         page.revalidate()
         page.repaint()
       }, com.intellij.openapi.application.ModalityState.any())
     }
-    return page
+    return settingsCard(page)
   }
 
   override fun isModified(): Boolean = false

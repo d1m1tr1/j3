@@ -1,0 +1,145 @@
+package j3.settings
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.test.requestFocus
+import androidx.compose.ui.test.runComposeUiTest
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import j3.agents.Outcome
+import j3.agents.OutcomeTone
+import j3.agents.RowTone
+import j3.agents.SHOW_IN_PICKERS
+import j3.talk.Level
+import j3.ui.kit.KitColor
+import j3.ui.kit.KitMode
+import j3.ui.kit.LocalKit
+import j3.ui.kit.awaitSwingTimers
+import j3.ui.kit.capturePanel
+import j3.ui.kit.kitValues
+import j3.ui.kit.testTheme
+import org.jetbrains.jewel.foundation.theme.JewelTheme
+import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.BeforeAll
+import org.junit.jupiter.api.Test
+
+@OptIn(ExperimentalTestApi::class)
+class AgentsPageUiTest {
+  companion object {
+    @BeforeAll
+    @JvmStatic
+    fun startSkia() {
+      ImageBitmap(1, 1)
+    }
+  }
+
+  @AfterEach
+  fun settle() {
+    awaitSwingTimers()
+  }
+
+  @Test
+  fun light() = agents(KitMode.Light)
+
+  @Test
+  fun dark() = agents(KitMode.Dark)
+
+  private fun agents(mode: KitMode) = runComposeUiTest {
+    val rows = listOf(
+      AgentsPageRow(
+        "codex", "Codex", agentMark("codex", "Codex"), "Signed in · 0.94.0 → 0.95.0", RowTone.GOOD,
+        listOf(RowAction(AgentButton.RUN_UPDATE, "Update", false, primary = true), RowAction(AgentButton.CONFIGURE, "Configure", false)),
+        PickerSwitch(true, true), strong = "0.95.0", source = SourceLine("Found at ", "github.com", null, " · today"),
+      ),
+      AgentsPageRow(
+        "claude", "Claude", agentMark("claude", "Claude"), "Found · not signed in", RowTone.ATTENTION,
+        listOf(RowAction(AgentButton.SIGN_IN, "Sign in", false)), PickerSwitch(false, false),
+      ),
+      AgentsPageRow(
+        "antigravity", "Antigravity", agentMark("antigravity", "Antigravity"), "Not installed", RowTone.DIM,
+        listOf(RowAction(AgentButton.INSTALL, "How to install", true)), null,
+      ),
+    )
+    val calls = mutableListOf<String>()
+    val actions = AgentsPageActions(
+      press = { row, button -> calls += "${row.id} $button" }, add = { calls += "add" }, dismiss = { calls += "dismiss" },
+      flip = { calls += it.id }, checkAgain = { calls += "check" }, flipLook = { calls += "agents $it" }, flipJ3Look = { calls += "j3 $it" },
+    )
+    var narrow by mutableStateOf(false)
+    var editable by mutableStateOf(true)
+    setContent {
+      key(narrow) {
+        val kit = kitValues(mode, base = if (narrow) 18 else 13)
+        JewelTheme(testTheme(kit), swingCompatMode = false) {
+          CompositionLocalProvider(LocalKit provides kit, LocalDensity provides Density(1f)) {
+            val width = if (narrow) 300 else 620
+            Column(Modifier.size(width.dp, 720.dp).testTag("agents").background(kit.colors.surfaceIsland).padding(12.dp)) {
+              val reviewers = if (narrow) rows.map { it.id to it.name } + ("custom" to "Custom") else listOf("other" to "Other")
+              AgentsPageContent(
+                rows, 0, actions, editable, reviewer = Triple(reviewerChoices(reviewers), null, { calls += "review $it" }),
+                talk = listOf(TalkRow("j3", "j3", Level.ASK)), pickTalk = { _, setting, level -> calls += "$setting $level" },
+                look = true, j3Look = false,
+              )
+            }
+          }
+        }
+      }
+    }
+    val name = "agents-${mode.name.lowercase()}"
+    capturePanel("agents", name, 620, 720, "settings")
+    onNodeWithText(CHECK_AGAIN).performClick()
+    onNodeWithContentDescription("Update").performClick()
+    val picker = onNodeWithContentDescription("$SHOW_IN_PICKERS Codex")
+    picker.requestFocus()
+    picker.performKeyInput { pressKey(Key.Spacebar) }
+    onNodeWithContentDescription("$SHOW_IN_PICKERS Claude").assertIsNotEnabled()
+    onNodeWithContentDescription(LOOK_SETTING).performClick()
+    onNodeWithContentDescription(J3_VERSIONS_SETTING).performClick()
+    onNodeWithText("Other").performClick()
+    runOnIdle {
+      assertEquals(listOf("check", "codex RUN_UPDATE", "codex", "agents false", "j3 true", "review other"), calls)
+      narrow = true
+    }
+    capturePanel("agents", "$name-narrow", 300, 720, "settings")
+    val title = onNodeWithText("Codex").getBoundsInRoot()
+    val update = onNodeWithContentDescription("Update").getBoundsInRoot()
+    assertTrue(title.right > title.left && update.top >= title.bottom)
+    runOnIdle { editable = false }
+    picker.assertIsNotEnabled()
+    onNodeWithContentDescription("Update").assertIsNotEnabled()
+    onNodeWithText("How to install").performClick()
+    runOnIdle { assertEquals("antigravity INSTALL", calls.last()) }
+  }
+
+  @Test
+  fun updateStripEscapesProgramOutputAndFollowsTheme() {
+    val result = Outcome("<script>", "A & B", OutcomeTone.BAD)
+    for (dark in listOf(false, true)) {
+      val html = outcomeHtml(result, dark)
+      assertTrue(html.contains("&lt;script&gt;") && html.contains("A &amp; B"))
+      assertTrue(html.contains(String.format("#%06X", KitColor.Danger.of(dark))))
+    }
+  }
+}

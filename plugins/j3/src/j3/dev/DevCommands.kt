@@ -362,6 +362,10 @@ internal class DevCommands : ProjectActivity {
             delay(1500)
             LOG.info("j3 dev locate: front=${front?.take(4)} target=${j3.ui.locateTarget(controller.state.value, front)} asked=${controller.locate.value == null} filter=${controller.projectFilter.value}")
           }
+          "settings-shots" -> {
+            inBothThemes { theme -> settingsShots(project, theme) }
+            LOG.info("j3 dev settings-shots: checked both themes")
+          }
           "bars-shots" -> {
             val sizes = mutableListOf<String>()
             val window = withContext(Dispatchers.EDT) { WindowManager.getInstance().getFrame(project) } ?: return@watched
@@ -10397,6 +10401,71 @@ internal class DevCommands : ProjectActivity {
     }
   }
 
+  private suspend fun drawSettings(dialog: j3.settings.J3SettingsDialog, name: String): String = withContext(Dispatchers.EDT) {
+    val root = dialog.rootPane
+    com.intellij.util.ui.UIUtil.uiTraverser(root).forEach { it.doLayout() }
+    val image = BufferedImage(root.width.coerceAtLeast(1), root.height.coerceAtLeast(1), BufferedImage.TYPE_INT_RGB)
+    val graphics = image.createGraphics()
+    root.paint(graphics)
+    graphics.dispose()
+    ImageIO.write(image, "png", J3Paths.home().resolve(name).toFile())
+    "$name=${image.width}x${image.height}"
+  }
+
+  /** Exercise the native pages without opening Agents or saving changes. */
+  private suspend fun settingsShots(project: Project, theme: String) {
+    val dialog = withContext(Dispatchers.EDT) {
+      j3.settings.J3SettingsDialog(project, j3.settings.SettingsPage.WORKTREES).also { it.window.pack() }
+    }
+    try {
+      suspend fun capture(name: String) {
+        delay(500)
+        val file = "settings-$name-$theme.png"
+        drawSettings(dialog, file)
+        delay(500)
+        drawSettings(dialog, file)
+      }
+      capture("worktrees")
+      withContext(Dispatchers.EDT) {
+        val prefix = j3.settings.controlOf(dialog.rootPane, "Branch prefix") as javax.swing.JTextField
+        prefix.text = "invalid..prefix"
+        dialog.search("sound")
+        check(dialog.shownSection == j3.settings.SettingsPage.NOTIFICATIONS && dialog.modified())
+      }
+      capture("sound")
+      withContext(Dispatchers.EDT) {
+        check(!dialog.applyAll())
+        check(dialog.shownSection == j3.settings.SettingsPage.WORKTREES && dialog.left() == dialog.sections())
+      }
+      capture("invalid")
+      withContext(Dispatchers.EDT) { dialog.select(j3.settings.SettingsPage.QUICK_ACTIONS) }
+      capture("actions")
+      withContext(Dispatchers.EDT) {
+        dialog.window.setSize(dialog.window.width, 460)
+        dialog.select(j3.settings.SettingsPage.APPEARANCE)
+        check(dialog.shownSection == j3.settings.SettingsPage.APPEARANCE)
+      }
+      capture("appearance")
+      withContext(Dispatchers.EDT) {
+        val panes = com.intellij.util.ui.UIUtil.uiTraverser(dialog.rootPane).filter(javax.swing.JScrollPane::class.java)
+        val form = panes.first { it.isVisible && it.viewport.view is com.intellij.openapi.ui.DialogPanel }
+        val bar = form.verticalScrollBar
+        bar.value = bar.maximum
+        check(bar.value > 0)
+      }
+      capture("appearance-end")
+      withContext(Dispatchers.EDT) {
+        dialog.window.setSize(dialog.window.width, 760)
+        dialog.select(j3.settings.SettingsPage.KEYS)
+        check(dialog.shownSection == j3.settings.SettingsPage.KEYS)
+      }
+      capture("keys")
+    }
+    finally {
+      withContext(kotlinx.coroutines.NonCancellable + Dispatchers.EDT) { dialog.close(com.intellij.openapi.ui.DialogWrapper.CANCEL_EXIT_CODE) }
+    }
+  }
+
   /**
    * `p10 settings-frame <section>`: j3's settings window on a section, built without being opened (it is modal, and
    * `frame` cannot draw a modal window) and drawn to `dev-settings.png` and `p10a-settings-<section>.png`. The line
@@ -10411,16 +10480,7 @@ internal class DevCommands : ProjectActivity {
     try {
       // The pages draw themselves after they are made; an agent is asked and a file is read on the side.
       delay(3500)
-      suspend fun draw(name: String): String = withContext(Dispatchers.EDT) {
-        val root = dialog.rootPane
-        com.intellij.util.ui.UIUtil.uiTraverser(root).forEach { it.doLayout() }
-        val image = BufferedImage(root.width.coerceAtLeast(1), root.height.coerceAtLeast(1), BufferedImage.TYPE_INT_RGB)
-        val graphics = image.createGraphics()
-        root.paint(graphics)
-        graphics.dispose()
-        ImageIO.write(image, "png", J3Paths.home().resolve(name).toFile())
-        "$name=${image.width}x${image.height}"
-      }
+      suspend fun draw(name: String) = drawSettings(dialog, name)
       // The window is never shown: a Compose page measures itself only when it is first drawn, and is laid out at
       // that height after it. The first drawing is for that; the picture is the second.
       draw("dev-settings.png")

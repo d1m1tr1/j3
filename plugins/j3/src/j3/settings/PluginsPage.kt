@@ -1,19 +1,17 @@
 package j3.settings
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -22,16 +20,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.intellij.ide.plugins.IdeaPluginDescriptor
 import com.intellij.ide.plugins.PluginManagerCore
 import com.intellij.ide.plugins.moduleDependencies
@@ -40,18 +29,30 @@ import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.options.SearchableConfigurable
 import com.intellij.openapi.project.Project
-import j3.ui.J3Palette
-import j3.ui.Shade
-import j3.ui.shadeColor
-import kotlinx.coroutines.flow.MutableStateFlow
-import org.jetbrains.jewel.ui.component.Text
+import j3.ui.kit.ButtonKind
+import j3.ui.kit.Kit
+import j3.ui.kit.KitButton
+import j3.ui.kit.KitColor
+import j3.ui.kit.KitSpace
+import j3.ui.kit.KitSpace.dp as S
+import j3.ui.kit.KitSwing
+import j3.ui.kit.KitSwingType
+import j3.ui.kit.KitToggle
+import j3.ui.kit.SettingsCard
+import j3.ui.kit.SettingsDivider
+import j3.ui.kit.SettingsRow
 import java.nio.file.Path
 import javax.swing.JComponent
+import kotlinx.coroutines.flow.MutableStateFlow
 
 private val LOG = logger<J3PluginsConfigurable>()
 
-/** The ground of the strip that asks for a restart (board `Plugins`: `#26282B`). */
-private val STRIP_GROUND = Shade(0xF2F3F5, 0x26282B)
+private val pageWords by lazy { java.util.ResourceBundle.getBundle("messages.J3SettingsPages") }
+
+internal fun settingsPageWord(key: String, vararg args: String): String {
+  val pattern = pageWords.getString(key)
+  return if (args.isEmpty()) pattern else java.text.MessageFormat.format(pattern, *args)
+}
 
 /** The plugins the user installed or removed in this run: they change at the next start, and the page says so until then. */
 @Service(Service.Level.APP)
@@ -131,28 +132,14 @@ internal object PlatformPlugins {
   fun descriptor(id: String): IdeaPluginDescriptor? = PluginManagerCore.getPluginSet().allPlugins.firstOrNull { it.pluginId.idString == id }
 }
 
-/** A button of the page as the board draws it: a thin outline, corners of 6, 2 by 10 around its words; [accent] filled. */
 @Composable
 internal fun PageButton(words: String, accent: Boolean = false, enabled: Boolean = true, press: () -> Unit) {
-  val shape = RoundedCornerShape(6.dp)
-  val ground = if (accent) Modifier.background(shadeColor(J3Palette.accent), shape) else Modifier.border(1.dp, shadeColor(J3Palette.strongLine), shape)
-  Text(
-    words, color = shadeColor(if (!enabled) J3Palette.disabledText else if (accent) J3Palette.onAccent else J3Palette.text), maxLines = 1, softWrap = false,
-    modifier = Modifier.clip(shape).then(ground).clickable(enabled = enabled, role = Role.Button, onClick = press).padding(horizontal = 10.dp, vertical = 2.dp),
-  )
+  KitButton(words, press, kind = if (accent) ButtonKind.Primary else ButtonKind.Default, enabled = enabled)
 }
 
-/** The switch of the board: 28 by 16, the knob of 12 at the right and the ground in the accent when on. */
 @Composable
 internal fun PageSwitch(on: Boolean, label: String, enabled: Boolean = true, flip: () -> Unit) {
-  val shape = RoundedCornerShape(8.dp)
-  Box(
-    Modifier.size(28.dp, 16.dp).clip(shape).background(shadeColor(if (on) J3Palette.accent else J3Palette.strongLine), shape)
-      .clickable(enabled = enabled, role = Role.Switch, onClick = flip)
-      .semantics { contentDescription = label; stateDescription = if (on) "On" else "Off" },
-  ) {
-    Box(Modifier.offset(x = if (on) 14.dp else 2.dp, y = 2.dp).size(12.dp).background(shadeColor(if (on) J3Palette.onAccent else J3Palette.text), RoundedCornerShape(6.dp)))
-  }
+  KitToggle(on, { flip() }, label, enabled = enabled)
 }
 
 /** For the dev command that draws the page: shown scrolled to its end, where the marketplace switch is. */
@@ -166,84 +153,76 @@ internal class PluginsPageActions(
   val restart: () -> Unit, val marketplace: () -> Unit, val browse: () -> Unit,
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PluginRowView(row: PluginRow, editable: Boolean, actions: PluginsPageActions) {
-  val line = shadeColor(J3Palette.hover)
-  Column {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-      Column(Modifier.weight(1f)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-          Text(row.name, color = shadeColor(if (row.added) J3Palette.text else J3Palette.dim), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-          if (row.added && row.version.isNotEmpty()) Text(row.version, color = shadeColor(J3Palette.dim), maxLines = 1, softWrap = false)
-        }
-        // The vendor as the plugin names itself: the plugin's own words, not j3's.
-        val under = if (row.added) row.vendor else row.version
-        if (under.isNotEmpty()) Text(under, color = shadeColor(J3Palette.dim), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-      }
-      when {
-        !row.added -> row.note?.let { Text(it, color = shadeColor(J3Palette.disabledText), fontSize = 12.sp, maxLines = 1, softWrap = false) }
-        row.pending -> row.note?.let { Text(it, color = shadeColor(J3Palette.dim), fontSize = 12.sp, maxLines = 1, softWrap = false) }
-        row.why != null -> {
-          Text(row.note.orEmpty(), color = shadeColor(J3Palette.warnMark), fontSize = 12.sp, maxLines = 1, softWrap = false)
-          PageButton("Why?") { actions.why(row) }
-        }
-        row.note == "off: j3 has its own" -> Text(row.note, color = shadeColor(J3Palette.warnMark), fontSize = 12.sp, maxLines = 1, softWrap = false)
-        else -> PageSwitch(row.on, "${row.name} on", enabled = editable) { actions.flip(row) }
-      }
-      if (row.added && !row.pending) PageButton("Remove") { actions.remove(row) }
+  val warning = row.why != null || row.note == "off: j3 has its own"
+  val name = if (row.added && row.version.isNotEmpty()) "${row.name}  ${row.version}" else row.name
+  val secondary = if (row.added) row.vendor else row.version
+  SettingsRow(name, secondary) {
+    if (row.pending || !row.added) {
+      row.note?.let { BasicText(it, style = Kit.type.secondary.copy(color = Kit.colors.inkMuted)) }
     }
-    Box(Modifier.fillMaxWidth().height(1.dp).background(line))
+    else {
+      FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(S.s2), verticalArrangement = Arrangement.spacedBy(S.s2),
+        itemVerticalAlignment = Alignment.CenterVertically,
+      ) {
+        if (warning) {
+          BasicText(row.note.orEmpty(), style = Kit.type.secondary.copy(color = Kit.colors.warning))
+          if (row.why != null) PageButton(settingsPageWord("page.why")) { actions.why(row) }
+        }
+        else PageSwitch(row.on, settingsPageWord("plugins.switch", row.name), enabled = editable) { actions.flip(row) }
+        PageButton(settingsPageWord("page.remove")) { actions.remove(row) }
+      }
+    }
   }
 }
 
-/**
- * Settings › Plugins as the board `Plugins` draws it: in one frame the head with `Install from disk…`, the plugins
- * the user added, j3's own, and while a change waits for one, the strip that asks for a restart; under the frame the
- * marketplace switch with its sentence. The page's title is the window's.
- */
+/** Only the stored marketplace switch can make the browser available. */
 @Composable
 internal fun PluginsPageContent(
   rows: List<PluginRow>, pending: Boolean, marketplace: Boolean, marketplaceStored: Boolean, actions: PluginsPageActions,
-  editable: Boolean = true,
-  /** Told the height the content needs, in pixels of the Compose root, whenever it changes. */
-  measured: (Int) -> Unit = {},
+  editable: Boolean = true, measured: (Int) -> Unit = {},
 ) {
-  val frameLine = shadeColor(J3Palette.line)
   val scroll = rememberScrollState()
   if (PluginsPageDev.atEnd) androidx.compose.runtime.LaunchedEffect(scroll.maxValue) { scroll.scrollTo(scroll.maxValue) }
   Column(
-    Modifier.fillMaxWidth().verticalScroll(scroll).onSizeChanged { measured(it.height) }.padding(bottom = 4.dp),
-    verticalArrangement = Arrangement.spacedBy(14.dp),
+    Modifier.fillMaxWidth().verticalScroll(scroll).onSizeChanged { measured(it.height) }.padding(bottom = S.s1),
+    verticalArrangement = Arrangement.spacedBy(S.s4),
   ) {
-    val frame = RoundedCornerShape(8.dp)
-    Column(Modifier.fillMaxWidth().clip(frame).border(1.dp, frameLine, frame)) {
-      Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text("Plugins", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-        PageButton(PLUGINS_INSTALL, enabled = editable) { actions.install() }
+    SettingsCard {
+      SettingsRow(SettingsPage.PLUGINS.title, "") {
+        PageButton(PLUGINS_INSTALL, enabled = editable, press = actions.install)
       }
-      Box(Modifier.fillMaxWidth().height(1.dp).background(frameLine))
       for ((head, count) in pluginSections(rows)) {
-        Text(head, color = shadeColor(J3Palette.dim), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 2.dp))
+        SettingsDivider()
+        BasicText(head, style = Kit.type.secondary.copy(color = Kit.colors.inkMuted))
         val part = rows.filter { it.added == (head == PLUGINS_ADDED) }
-        for (row in part.take(count)) PluginRowView(row, editable, actions)
+        for ((index, row) in part.take(count).withIndex()) {
+          if (index > 0) Box(Modifier.fillMaxWidth().height(KitSpace.stroke).background(Kit.colors.border))
+          Box(Modifier.padding(vertical = S.s2)) { PluginRowView(row, editable, actions) }
+        }
       }
       if (pending) {
-        Row(Modifier.fillMaxWidth().background(shadeColor(STRIP_GROUND)).padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-          Text(PLUGINS_RESTART_NOTE, color = shadeColor(J3Palette.dim), modifier = Modifier.weight(1f))
-          PageButton(PLUGINS_RESTART, accent = true) { actions.restart() }
+        Box(Modifier.fillMaxWidth().background(Kit.colors.surfaceSunken).padding(S.s2)) {
+          SettingsRow(PLUGINS_RESTART_NOTE, "") {
+            PageButton(PLUGINS_RESTART, accent = true, press = actions.restart)
+          }
         }
       }
     }
-    Row(
-      Modifier.fillMaxWidth().clip(frame).border(1.dp, frameLine, frame).padding(horizontal = 12.dp, vertical = 10.dp),
-      horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Top,
-    ) {
-      PageSwitch(marketplace, MARKETPLACE_SWITCH, enabled = editable) { actions.marketplace() }
-      Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(MARKETPLACE_SWITCH)
-        Text(MARKETPLACE_NOTE, color = shadeColor(J3Palette.dim), fontSize = 12.sp)
-        // Only with the switch stored on: a switch that is only held asks nobody yet.
-        if (marketplaceStored) Row { PageButton(MARKETPLACE_BROWSE) { actions.browse() } }
+    SettingsCard {
+      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(S.s3), verticalAlignment = Alignment.Top) {
+        PageSwitch(marketplace, MARKETPLACE_SWITCH, enabled = editable, flip = actions.marketplace)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(S.s0_5)) {
+          BasicText(MARKETPLACE_SWITCH, style = Kit.type.body.copy(color = Kit.colors.ink))
+          BasicText(MARKETPLACE_NOTE, style = Kit.type.secondary.copy(color = Kit.colors.inkMuted))
+        }
+      }
+      if (marketplaceStored) {
+        SettingsDivider()
+        PageButton(MARKETPLACE_BROWSE, press = actions.browse)
       }
     }
   }
@@ -443,13 +422,13 @@ private class InstallPluginDialog(parent: JComponent?, private val facts: Plugin
     row { label(installTitle(facts)).bold() }
     row {
       label("From")
-      label(from).applyToComponent { font = com.intellij.util.ui.JBFont.create(java.awt.Font(java.awt.Font.MONOSPACED, java.awt.Font.PLAIN, font.size - 1)) }
-      if (facts.vendor.isNotBlank()) label(installVendor(facts.vendor)).applyToComponent { foreground = com.intellij.util.ui.NamedColorUtil.getInactiveTextColor() }
+      label(from).applyToComponent { font = java.awt.Font(java.awt.Font.MONOSPACED, java.awt.Font.PLAIN, KitSwingType().secondary.size) }
+      if (facts.vendor.isNotBlank()) label(installVendor(facts.vendor)).applyToComponent { foreground = KitSwing.color(KitColor.InkMuted) }
     }
     needs?.let { line ->
       row {
         label(line)
-        label("· $NEEDS_PRESENT").applyToComponent { foreground = com.intellij.ui.JBColor(0x2E7D32, 0x5FAD65) }
+        label("· $NEEDS_PRESENT").applyToComponent { foreground = KitSwing.color(KitColor.Success) }
       }
     }
     row { comment(INSTALL_WARNING) }
