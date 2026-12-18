@@ -21,7 +21,7 @@ const val METER_CORNER = 2
 
 /** A meter: a `surfaceControl` track 4 high and its [fraction] (0 to 1) in `accent`, corner 2. Said as [said] with its value. */
 @Composable
-fun Meter(fraction: Float, said: String, modifier: Modifier = Modifier) {
+fun Meter(fraction: Float, said: String, modifier: Modifier = Modifier, fill: androidx.compose.ui.graphics.Color = Kit.colors.accent) {
   val colors = Kit.colors
   val shape = RoundedCornerShape(METER_CORNER.dp)
   val part = fraction.coerceIn(0f, 1f)
@@ -30,5 +30,5 @@ fun Meter(fraction: Float, said: String, modifier: Modifier = Modifier) {
       contentDescription = said
       progressBarRangeInfo = ProgressBarRangeInfo(part, 0f..1f)
     },
-  ) { Box(Modifier.fillMaxWidth(part).fillMaxHeight().clip(shape).background(colors.accent, shape)) }
+  ) { Box(Modifier.fillMaxWidth(part).fillMaxHeight().clip(shape).background(fill, shape)) }
 }

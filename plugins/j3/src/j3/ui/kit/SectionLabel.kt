@@ -44,6 +44,7 @@ fun sectionLabelSaid(text: String, count: Int?, expanded: Boolean?): String = qu
 fun SectionLabel(
   text: String, modifier: Modifier = Modifier, tone: SectionTone = SectionTone.Quiet, count: Int? = null, expanded: Boolean? = null, onToggle: (() -> Unit)? = null,
   inList: RowShown? = null, chevron: Boolean = true,
+  summary: String = "", trailing: (@Composable androidx.compose.foundation.layout.RowScope.() -> Unit)? = null,
 ) {
   val colors = Kit.colors
   val state = rememberRowShown()
@@ -54,13 +55,14 @@ fun SectionLabel(
   val shape = androidx.compose.foundation.shape.RoundedCornerShape(KitRadius.dp.control)
   var line = modifier.fillMaxWidth()
   if (onToggle != null || inList != null) line = line.kitFocusRing(shown.ring, shape).partFrame(look, shape)
-  val said = sectionLabelSaid(text, count, expanded)
+  val said = sectionLabelSaid(text, count, expanded) + if (summary.isBlank()) "" else ", $summary"
   line = if (inList != null) line.kitListRowBehaviour(state, said, null, onToggle).padding(start = KitSpace.dp.s2, end = KitSpace.dp.s2)
   else line.kitRowBehaviour(state, said, null, onToggle)
   line = line.padding(top = SECTION_TOP.dp, bottom = SECTION_BOTTOM.dp)
   Row(line, horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s1), verticalAlignment = Alignment.CenterVertically) {
     if (onToggle != null && expanded != null && chevron) FoldChevron(expanded, ink)
-    BasicText(text, style = Kit.type.secondary.copy(color = ink), maxLines = 1)
+    BasicText(text, style = Kit.type.secondary.copy(color = ink), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
     if (count != null) BasicText(count.toString(), style = Kit.type.secondaryTnum.copy(color = colors.inkMuted), maxLines = 1)
+    trailing?.invoke(this)
   }
 }

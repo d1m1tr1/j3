@@ -93,7 +93,7 @@ fun KitRow(
   fact: String = "", factTone: RowFact = RowFact.QUIET, selected: Boolean = false, strong: Boolean = true, expanded: Boolean? = null,
   actions: (@Composable RowScope.() -> Unit)? = null, trailing: (@Composable RowScope.() -> Unit)? = null,
   customActions: List<CustomAccessibilityAction> = emptyList(), onMenu: (() -> Unit)? = null, onClick: (() -> Unit)? = null,
-  state: RowShownState = rememberRowShown(), inList: RowShown? = null,
+  state: RowShownState = rememberRowShown(), inList: RowShown? = null, keepName: Boolean = false,
 ) {
   val colors = Kit.colors
   val type = Kit.type
@@ -114,7 +114,7 @@ fun KitRow(
       else it.kitRowBehaviour(state, said, onMenu, onClick, customActions, selected = selected)
     }
     .padding(horizontal = KitSpace.dp.s2)
-  KitRowLine(row, lead) {
+  KitRowLine(row, lead, keepName && trailing == null && (actions == null || !(shown.over || shown.inside))) {
     BasicText(name, style = type.body.copy(color = look.name), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
     BasicText(tail, style = type.secondary.copy(color = look.tail), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
     // In a list, Tab from the list goes to the actions of the row the focus is on ([RowShown.actionsFocus]).
@@ -130,7 +130,7 @@ fun KitRow(
     }
     Row(end.clipToBounds(), horizontalArrangement = Arrangement.spacedBy(ROW_ACTION_GAP.dp), verticalAlignment = Alignment.CenterVertically) {
       if (actions != null && (shown.over || shown.inside)) actions()
-      else if (fact.isNotEmpty()) BasicText(fact, style = type.secondaryTnum.copy(color = look.fact), maxLines = 1, softWrap = false)
+      else if (fact.isNotEmpty()) BasicText(fact, style = type.secondaryTnum.copy(color = look.fact), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
       trailing?.invoke(this)
     }
   }
@@ -138,9 +138,9 @@ fun KitRow(
 
 /** The line of a [KitRow]: the lead, the name, the tail and the end, at the widths of [quietRowWidths]. */
 @Composable
-private fun KitRowLine(modifier: Modifier, lead: (@Composable () -> Unit)?, parts: @Composable () -> Unit) {
+private fun KitRowLine(modifier: Modifier, lead: (@Composable () -> Unit)?, keepName: Boolean, parts: @Composable () -> Unit) {
   val size = Kit.size
-  val policy = remember(size) { kitRowPolicy(size.row1) }
+  val policy = remember(size, keepName) { kitRowPolicy(size.row1, keepName) }
   Layout(content = {
     // The row says its own words: a mark in the lead is not said a second time.
     // The slot is 16 wide at least; a tree puts its fold chevron in it too.
@@ -150,10 +150,16 @@ private fun KitRowLine(modifier: Modifier, lead: (@Composable () -> Unit)?, part
   }, modifier = modifier, measurePolicy = policy)
 }
 
-private fun kitRowPolicy(rowHeight: Int): MeasurePolicy = object : MeasurePolicy {
+private fun kitRowPolicy(rowHeight: Int, keepName: Boolean): MeasurePolicy = object : MeasurePolicy {
   fun widths(room: Int?, measurables: List<IntrinsicMeasurable>, height: Int, gap: Int, tailMin: Int): QuietWidths {
     val (mark, name, tail, end) = measurables
-    return quietRowWidths(room, mark.maxIntrinsicWidth(height), gap, name.maxIntrinsicWidth(height), tail.maxIntrinsicWidth(height), end.maxIntrinsicWidth(height), tailMin)
+    val icon = mark.maxIntrinsicWidth(height)
+    val title = name.maxIntrinsicWidth(height)
+    val fact = end.maxIntrinsicWidth(height)
+    // Reserve up to half the text area for the name. Buttons always keep their full width.
+    val available = if (room != null && keepName) (room - icon - gap * 2).coerceAtLeast(0) else null
+    val limit = available?.let { it - minOf(title, it / 2) } ?: fact
+    return quietRowWidths(room, icon, gap, title, tail.maxIntrinsicWidth(height), minOf(fact, limit), tailMin)
   }
 
   override fun MeasureScope.measure(measurables: List<Measurable>, constraints: Constraints): MeasureResult {

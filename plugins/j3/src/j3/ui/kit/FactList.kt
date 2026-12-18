@@ -41,8 +41,7 @@ fun FactList(facts: List<Fact>, modifier: Modifier = Modifier) {
   val colors = Kit.colors
   Column(modifier, verticalArrangement = Arrangement.spacedBy(KitSpace.dp.s1)) {
     for (fact in facts) {
-      Row(verticalAlignment = Alignment.CenterVertically) {
-        BasicText(fact.name, Modifier.width(FACT_NAME_W.dp), style = Kit.type.secondary.copy(color = colors.inkMuted), maxLines = 1)
+      FactLine(fact.name) {
         val style = (if (fact.code) Kit.type.code else Kit.type.body).copy(color = colors.ink)
         if (fact.path) FittedPath(fact.value, style) else BasicText(fact.value, style = style)
       }
@@ -50,19 +49,37 @@ fun FactList(facts: List<Fact>, modifier: Modifier = Modifier) {
   }
 }
 
+/** A fact with a plain name and a value that can include an icon, note or action. */
+@Composable
+internal fun FactLine(name: String, stacked: Boolean = false, value: @Composable () -> Unit) {
+  val label = Kit.type.secondary.copy(color = Kit.colors.inkMuted)
+  if (stacked) Column {
+    BasicText(name, style = label)
+    value()
+  }
+  else Row(verticalAlignment = Alignment.CenterVertically) {
+    BasicText(name, Modifier.width(FACT_NAME_W.dp), style = label)
+    value()
+  }
+}
+
 /** [path] in [style], cut in the middle to the width it has; the whole in a tooltip when it is cut. */
 @Composable
-private fun FittedPath(path: String, style: TextStyle) {
+internal fun FittedPath(path: String, style: TextStyle, tip: String = path) {
   val measurer = rememberTextMeasurer()
   val density = LocalDensity.current
   BoxWithConstraints {
     val width = with(density) { maxWidth.roundToPx() }
     fun fits(text: String) = measurer.measure(text, style, maxLines = 1).size.width <= width
-    var room = path.length
-    while (room > 1 && !fits(middleCut(path, room))) room--
+    var room = 1
+    var high = path.length
+    while (room < high) {
+      val mid = (room + high + 1) / 2
+      if (fits(middleCut(path, mid))) room = mid else high = mid - 1
+    }
     val shown = middleCut(path, room)
-    if (shown == path) BasicText(path, style = style, maxLines = 1)
+    if (shown == path && tip == path) BasicText(path, style = style, maxLines = 1)
     // The whole path is said, and shown in the tooltip: only the eye gets the cut one.
-    else KitTooltip(path) { BasicText(shown, Modifier.clearAndSetSemantics { contentDescription = path }, style = style, maxLines = 1) }
+    else KitTooltip(tip) { BasicText(shown, Modifier.clearAndSetSemantics { contentDescription = tip }, style = style, maxLines = 1) }
   }
 }

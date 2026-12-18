@@ -69,7 +69,6 @@ src/j3/ui/chat/ThreadBar.kt	36	5	0	1	6	0
 src/j3/ui/chat/ThreadTabIcon.kt	0	0	0	0	0	1
 src/j3/ui/chat/ThreadTabLines.kt	0	0	0	1	0	1
 src/j3/ui/chat/WorkLogRows.kt	28	10	0	0	3	0
-src/j3/ui/details/DetailsView.kt	168	30	3	0	15	0
 src/j3/ui/diff/DiffTab.kt	0	0	0	0	0	24
 src/j3/ui/diff/DiffWidgets.kt	0	0	0	4	0	6
 src/j3/ui/files/FilePictures.kt	0	0	0	0	0	2

@@ -34,12 +34,17 @@ import j3.ui.panel.ThreadPanelState
 import j3.ui.panel.shortPath
 import j3.ui.panel.startedText
 import j3.ui.shortElapsed
+import java.util.ResourceBundle
+
+private val detailsWords by lazy { ResourceBundle.getBundle("messages.J3Details") }
+
+private fun detailsText(key: String): String = detailsWords.getString(key)
 
 /** The blocks of the Details window, in the order of the boards. The boards call the second `Workspace`: that word now names the sets of projects. */
-enum class BlockId(val title: String) {
-  NEEDS_YOU("Needs you"), WORKSPACE("Works in"), NOW("Now"), DOCUMENTS("Documents"), ARTIFACTS("Artifacts"), SETUP("Agent setup"), USAGE("Usage"),
-  SNAPSHOTS("Snapshots"), THREAD("Thread"), PROJECT("Project"), COMMANDS("Project commands"), PROJECTS("Projects"),
-  SPACE("Workspace"),
+enum class BlockId {
+  NEEDS_YOU, WORKSPACE, NOW, DOCUMENTS, ARTIFACTS, SETUP, USAGE, SNAPSHOTS, THREAD, PROJECT, COMMANDS, PROJECTS, SPACE;
+
+  val title: String get() = detailsText("section.$name")
 }
 
 /** A block that is drawn. [folded] shows its head alone, with [summary] at the right: one line of what it holds. */
@@ -118,6 +123,9 @@ data class Now(
   val waiting: j3.ui.WaitingLine? = null,
   /** The thread its agent last exchanged messages with through j3's tools, and how many went each way; null for none. */
   val talked: j3.threads.Talked? = null,
+  /** The kinds and counts of the ended rows below the cut, or an empty string if all rows fit. */
+  val earlier: String = "",
+  val skillsCaption: String = detailsText("skills.last"),
 )
 
 /** A document of the thread: its title, its path from the top of the folder, the turn that wrote it, and whether it can be opened. */
@@ -145,7 +153,9 @@ fun notesRow(text: String?, changedIn: Int?, told: Boolean): NotesRow {
 data class Setup(
   val agent: String, val groups: List<SetupGroupView>, val used: Set<String>, val missing: List<String>, val summary: String,
   val cli: String? = null, val folder: java.nio.file.Path? = null,
-)
+) {
+  val skillsCaption: String get() = detailsText("skills.thread")
+}
 
 /** The context as a bar of [percent] with `84k` and `of 200k`; null numbers before the agent has reported any. */
 data class UsageFacts(
@@ -534,6 +544,22 @@ fun agentRows(items: List<TranscriptItem>, nowMs: Long, live: Boolean): List<Age
   return rows.filter { it.first == 0 }.map { it.second } + rows.filter { it.first == 1 }.map { it.second }.asReversed()
 }
 
+/** A check is counted only as a check, even though a subagent did the work. */
+private fun agentCounts(rows: List<AgentRow>): List<String> {
+  fun count(number: Int, key: String): String? = when (number) {
+    0 -> null
+    1 -> detailsText("$key.one")
+    else -> detailsText("$key.many").format(number)
+  }
+  val checks = rows.count { it.check }
+  return listOfNotNull(count(checks, "now.check"), count(rows.size - checks, "now.subagent"))
+}
+
+private fun endedCounts(rows: List<AgentRow>): String? {
+  val counts = agentCounts(rows)
+  return if (counts.size == 2) detailsText("now.both").format(counts[0], counts[1]) else counts.singleOrNull()
+}
+
 /**
  * The block Now for [thread] with [items], its transcript as shown; null when there is nothing to say: no turn
  * runs, and the thread has no task list, no subagent, no skill of its last turn, and its project declares no
@@ -551,18 +577,22 @@ fun now(thread: J3Thread, items: List<TranscriptItem>, nowMs: Long, /** The resu
   val skills = skillsOfTurn(items).take(SKILL_CHIPS).map { name -> plain(pluginOf(name)?.role ?: name.trim(), 40, oneLine = true) }
   val talked = thread.talked.firstOrNull()
   if (!live && progress == null && all.isEmpty() && skills.isEmpty() && evidence.isEmpty() && talked == null) return null
-  val head = listOfNotNull("turn $turn", thread.turnStartedAt?.takeIf { live }?.let { shortElapsed(((nowMs - it) / 1000).coerceAtLeast(0)) }).joinToString(" · ")
-  val running = all.filter { it.tone == Tone.RUNNING || it.tone == Tone.ASK }
-  val checks = running.count { it.check }
-  val others = running.size - checks
-  val busy = listOfNotNull(
-    checks.takeIf { it > 0 }?.let { "$it ${if (it == 1) "check" else "checks"} running" },
-    others.takeIf { it > 0 }?.let { "$it ${if (it == 1) "subagent" else "subagents"} running" },
-  )
-  val summary = (listOfNotNull(progress?.short) + busy).joinToString(" · ").ifEmpty { head }
+  val time = thread.turnStartedAt?.takeIf { live }?.let { shortElapsed(((nowMs - it) / 1000).coerceAtLeast(0)) }
+  val head = listOfNotNull(detailsText("now.turn").format(turn), time).joinToString(" · ")
+  val (running, ended) = all.partition { it.tone == Tone.RUNNING || it.tone == Tone.ASK }
+  val hidden = ended.subList(minOf(ENDED_ROWS, ended.size), ended.size)
+  val earlier = endedCounts(hidden)?.let { detailsText("now.earlier").format(it) }.orEmpty()
+  val summary = buildList {
+    if (thread.state == ThreadState.WAITING && time != null) add(head)
+    progress?.let { add(it.short) }
+    for (count in agentCounts(running)) add(detailsText("now.running").format(count))
+    endedCounts(ended)?.let { add(detailsText("now.ended").format(it)) }
+  }.joinToString(" · ").ifEmpty { head }
   val doing = j3.ui.threadNow(thread, items)
-  val ended = all.filter { it.tone != Tone.RUNNING && it.tone != Tone.ASK }
-  return Now(head, progress, running + ended.take(ENDED_ROWS), (ended.size - ENDED_ROWS).coerceAtLeast(0), skills, summary, evidence, doing, j3.ui.waitingLine(doing, nowMs), talked)
+  return Now(
+    head, progress, running + ended.take(ENDED_ROWS), hidden.size, skills, summary, evidence, doing, j3.ui.waitingLine(doing, nowMs), talked,
+    earlier = earlier, skillsCaption = detailsText(if (live) "skills.current" else "skills.last"),
+  )
 }
 
 /** `3 instructions · 12 skills · 2 plugins · 2 MCP`: what the setup holds, for the head of the folded block. Kinds with nothing are left out. */

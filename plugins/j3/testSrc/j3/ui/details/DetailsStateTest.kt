@@ -458,7 +458,7 @@ class DetailsStateTest {
       // The time is from the start of the background work, not from the start of the call.
       assertEquals(AgentRow("t1-a", "Read the docs", "", "2m", Tone.RUNNING, null), rows[0])
     }
-    assertEquals("1 subagent running", now(thread(), items, 121_000)!!.summary)
+    assertEquals("1 subagent running · 1 subagent ended", now(thread(), items, 121_000)!!.summary)
   }
 
   @Test
@@ -538,7 +538,7 @@ class DetailsStateTest {
     val shown = now(thread(), listOf(TranscriptItem.UserMessage("t1-u", "go"), agent, behind(agent, j3.threads.BackgroundState.RUNNING)) + ended, 12_000)!!
     assertEquals(listOf("runs behind", "ended 5", "ended 4", "ended 3"), shown.rows.map { it.title })
     assertEquals(2, shown.more)
-    assertEquals("1 subagent running", shown.summary)
+    assertEquals("1 subagent running · 5 subagents ended", shown.summary)
   }
 
   @Test
@@ -553,6 +553,61 @@ class DetailsStateTest {
     assertEquals(Tone.ASK, row.tone)
     assertTrue(row.title.length <= 60, row.title)
     assertFalse('‮' in row.title + row.tail)
+  }
+
+  @Test
+  fun `Now counts every ended row when folded and names only the hidden rows below the list`() {
+    val items = listOf(
+      TranscriptItem.UserMessage("t1-u", "go"),
+      call("t1-c", "codex:codex-rescue", ToolStatus.DONE, 0, 1_000),
+      call("t1-s", "Explore", ToolStatus.DONE, 0, 1_000),
+    ) + (1..3).map { call("t1-e$it", "Explore", ToolStatus.DONE, 0, 1_000) }
+    val shown = now(thread(), items, 10_000)!!
+    assertEquals("1 check and 4 subagents ended", shown.summary)
+    assertEquals("1 check and 1 subagent earlier in the thread", shown.earlier)
+    assertEquals(2, shown.more)
+    assertEquals("1 check earlier in the thread", now(thread(), items.dropLast(1), 10_000)!!.earlier)
+    assertEquals("", now(thread(), items.dropLast(2), 10_000)!!.earlier)
+  }
+
+  @Test
+  fun `a waiting turn keeps its elapsed time beside the card and in the folded summary`() {
+    val items = listOf(
+      TranscriptItem.UserMessage("t1-u", "go"),
+      call("t1-c", "codex:codex-rescue", ToolStatus.RUNNING, 0),
+      TranscriptItem.Permission("t1-p", "t1-c", "May it?", choices),
+    )
+    val waiting = thread(ThreadState.WAITING).copy(turnStartedAt = 1_000)
+    val shown = nowBesideCard(now(waiting, items, 361_000), working.needsYou)!!
+    assertEquals("turn 1 · 6m", shown.head)
+    assertEquals("turn 1 · 6m · 1 check running", shown.summary)
+    assertEquals(Tone.ASK, shown.rows.single().tone)
+    assertEquals("turn 1 · 7m", now(waiting, items, 421_000)!!.head)
+  }
+
+  @Test
+  fun `the skill captions distinguish the latest turn from the whole thread`() {
+    val items = listOf(
+      TranscriptItem.UserMessage("t1-u", "go"),
+      call("t1-a", "first", ToolStatus.DONE).copy(toolName = "Skill"),
+      TranscriptItem.UserMessage("t2-u", "again"),
+      call("t2-a", "second", ToolStatus.DONE).copy(toolName = "Skill"),
+    )
+    val ended = now(thread(), items, 5_000)!!
+    assertEquals(listOf("second"), ended.skills)
+    assertEquals("Used last turn", ended.skillsCaption)
+    assertEquals("Used this turn", now(thread(ThreadState.WORKING), items, 5_000)!!.skillsCaption)
+    assertEquals(setOf("first", "second"), usedSkills(items))
+    assertEquals("Used in this thread", working.setup!!.skillsCaption)
+  }
+
+  @Test
+  fun `the section titles use sentence case`() {
+    assertEquals(
+      listOf("Needs you", "Works in", "Now", "Documents", "Artifacts", "Agent setup", "Usage", "Snapshots",
+             "Thread", "Project", "Project commands", "Projects", "Workspace"),
+      BlockId.entries.map { it.title },
+    )
   }
 
   @Test
@@ -804,7 +859,7 @@ class DetailsStateTest {
   fun `every word of the window is readable on its ground, in the dark and in the light`() {
     for (dark in listOf(true, false)) {
       val low = detailsInks(dark).filter { !it.readable }.map { it.name }
-      assertEquals(listOf("Allow once"), low, "dark=$dark " + detailsInks(dark).filter { !it.readable }.joinToString { it.line() })
+      assertEquals(listOf(j3.ui.kit.PRIMARY_BUTTON), low, "dark=$dark " + detailsInks(dark).filter { !it.readable }.joinToString { it.line() })
       assertTrue(detailsInks(dark).filter { !it.readable }.all { j3.ui.acceptedLow(it, dark) })
     }
   }

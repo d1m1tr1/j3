@@ -69,6 +69,8 @@ enum class KitColor(val light: Int, val dark: Int, val cssName: String) {
 
 /** The user's spacing scale (`space-*`), in px at 100 %. [dp] has the same values for Compose. */
 object KitSpace {
+  val stroke = 1.dp
+
   const val s0_5 = 2
   const val s1 = 4
   const val s1_5 = 6
