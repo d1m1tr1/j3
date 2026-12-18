@@ -66,6 +66,9 @@ interface TalkHost {
   /** A stop of [target] for [from]: the reply. */
   fun stop(from: ThreadFacts, target: String, generation: Long? = null): String = REFUSED_START_OFF
 
+  /** The server supplies both the caller and its socket generation. */
+  fun browser(self: ThreadFacts, name: String, args: JsonObject, generation: Long): JsonObject = toolResult(BROWSER_REFUSED, true)
+
   /** Why [self] may not use [tool] now; null when it may. */
   fun refusal(self: ThreadFacts, tool: String): String? = null
 }
@@ -140,7 +143,7 @@ private val TOOLS: List<JsonObject> = listOf(
   tool(TOOL_STOP, "Stop the running turn of a thread that this thread started.") {
     putJsonObject("id") { put("type", "string"); put("description", "The id of the thread, from start_thread's reply.") }
   },
-)
+) + browserSchemas
 
 private val TOOL_NAMES: List<String> = TOOLS.map { (it["name"] as JsonPrimitive).content }
 
@@ -166,7 +169,7 @@ private fun reply(id: JsonElement, result: JsonElement): String = buildJsonObjec
 private fun error(id: JsonElement, code: Int, message: String): String =
   buildJsonObject { put("jsonrpc", "2.0"); put("id", id); putJsonObject("error") { put("code", code); put("message", message) } }.toString()
 
-private fun toolResult(text: String, isError: Boolean): JsonObject = buildJsonObject {
+internal fun toolResult(text: String, isError: Boolean): JsonObject = buildJsonObject {
   putJsonArray("content") { add(buildJsonObject { put("type", "text"); put("text", text) }) }
   put("isError", isError)
 }
@@ -204,6 +207,9 @@ internal fun answerLine(line: String, threadId: String, host: TalkHost, gate: Ca
     }
     "tools/call" -> {
       val name = (params["name"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return error(id, -32602, "Invalid params")
+      if (name in browserToolNames && "arguments" in params && params["arguments"] !is JsonObject) {
+        return error(id, -32602, "Invalid params")
+      }
       val arguments = params["arguments"] as? JsonObject ?: JsonObject(emptyMap())
       reply(id, call(name, arguments, threadId, host, gate))
     }
@@ -243,6 +249,10 @@ private inline fun gated(gate: CallGate, block: () -> JsonObject): JsonObject {
 private fun call(name: String, arguments: JsonObject, threadId: String, host: TalkHost, gate: CallGate): JsonObject {
   return try {
     val self = host.facts(threadId) ?: return toolResult("This thread is no longer open in j3.", true)
+    if (name in browserToolNames) {
+      val generation = gate.generation ?: return toolResult(BROWSER_REFUSED, true)
+      return gated(gate) { host.browser(self, name, arguments, generation) }
+    }
     val allowed = host.tools(self)
     // Checked again at every call: a level turned Off refuses at once, whatever the list said before. A name that is
     // no tool of j3's is the host's to refuse too (messaging Off answers it with its own words).

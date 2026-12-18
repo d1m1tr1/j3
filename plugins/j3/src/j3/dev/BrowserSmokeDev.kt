@@ -1,0 +1,258 @@
+package j3.dev
+
+import com.intellij.diagnostic.rethrowControlFlowException
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.EDT
+import com.intellij.openapi.application.PathManager
+import com.intellij.openapi.fileEditor.FileEditorManager
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.util.registry.Registry
+import com.sun.net.httpserver.HttpExchange
+import com.sun.net.httpserver.HttpServer
+import j3.J3Paths
+import j3.browser.WebCommand
+import j3.browser.WebReply
+import j3.ui.web.BrowserTabFile
+import j3.ui.web.browserCall
+import j3.ui.web.openBrowserTab
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.net.InetSocketAddress
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.UUID
+
+private fun smokeHome(): Boolean {
+  if (!ApplicationManager.getApplication().isInternal) return false
+  val user = Path.of(System.getProperty("user.home"))
+  val root = user.resolve(".j3-dev-jcef")
+  val paths = listOf(J3Paths.home(), PathManager.getConfigDir(), PathManager.getSystemDir(), PathManager.getPluginsDir(), PathManager.getLogDir())
+  if (!trialFolders(user, paths) || paths != listOf("home", "config", "system", "plugins", "log").map(root::resolve)) return false
+  val default = paths[2].resolve("jcef_cache")
+  val cache = Path.of(System.getProperty("ide.browser.jcef.cache.path", default.toString()))
+  return (cache == default || cache == root.resolve("jcef")) && !Files.isSymbolicLink(cache) &&
+         !Files.isSymbolicLink(cache.resolveSibling("jcef_cache_temp")) &&
+         Registry.intValue("ide.browser.jcef.debug.port", -1) == -1 && !Registry.`is`("ide.browser.jcef.debug.port.random.enabled", false) &&
+         Registry.`is`("ide.browser.jcef.component.update.disable", false)
+}
+
+/** Make no outgoing connection. A random path and a fresh cookie name isolate each check on loopback. */
+private class LocalPages(private val run: String) : AutoCloseable {
+  private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+  private val host = "127.0.0.1:" + server.address.port
+  private val prefix = "/" + UUID.randomUUID().toString() + "/"
+  val base = "http://$host$prefix"
+
+  fun start() {
+    server.createContext("/") { request -> request.use { respond(it) } }
+    server.start()
+  }
+
+  override fun close() = server.stop(0)
+
+  private fun respond(request: HttpExchange) {
+    val path = request.requestURI.rawPath
+    if (request.requestMethod != "GET" || request.requestHeaders.getFirst("Host") != host || !path.startsWith(prefix)) {
+      request.sendResponseHeaders(404, -1)
+      return
+    }
+    val cookie = "j3smoke$run"
+    val marker = request.requestHeaders["Cookie"].orEmpty().flatMap { it.split(';') }.map { it.trim() }
+      .firstOrNull { it.startsWith("$cookie=") }?.substringAfter('=')
+    val step = path.removePrefix(prefix)
+    val title = when (step) {
+      "start" -> if (marker == null) "Controls" else "Unexpected"
+      "agent" -> if (marker == null) "Private" else "Unexpected"
+      "agent-check" -> if (marker == "private") "AgentReady" else "Unexpected"
+      "other" -> if (marker == null) "Separate" else "Unexpected"
+      "user" -> if (marker == "user") "SignedIn" else "Unexpected"
+      "restart" -> if (marker == "user") "Restored" else "Unexpected"
+      else -> {
+        request.sendResponseHeaders(404, -1)
+        return
+      }
+    }
+    val set = when (step) {
+      "start" -> "user"
+      "agent" -> "private"
+      else -> null
+    }
+    if (set != null) {
+      request.responseHeaders.set("Set-Cookie", "$cookie=$set; Max-Age=3600; Path=/; HttpOnly; SameSite=Lax")
+    }
+    request.responseHeaders.set("Content-Type", "text/html; charset=utf-8")
+    request.responseHeaders.set("Cache-Control", "no-store")
+    request.responseHeaders.set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'")
+    val body = """
+      <!doctype html><meta charset="utf-8"><title>$title</title>
+      <style>body{height:4000px}button,input{margin:12px;padding:12px;display:block}</style>
+      <button onclick="document.title='Clicked'">Activate</button>
+      <input aria-label="Trial field" oninput="if(this.value==='hello')document.title='Typed'"
+        onkeydown="if(event.key==='Enter')document.title='Pressed'">
+      <input type="password" value="j3-smoke-password" aria-label="Password">
+      <script>window.onscroll=()=>{if(scrollY>0)document.title='Scrolled'}</script>
+    """.trimIndent().toByteArray()
+    request.sendResponseHeaders(200, body.size.toLong())
+    request.responseBody.write(body)
+  }
+}
+
+private class SmokeRun(private val project: Project, private val fixture: LocalPages) {
+  private val tabs = mutableListOf<BrowserTabFile>()
+  private val first = UUID.randomUUID().toString()
+  private val second = UUID.randomUUID().toString()
+  var step = "start"
+    private set
+
+  private suspend fun open(path: String, expected: String, privateProfile: Boolean = false, owner: String = first): BrowserTabFile {
+    step = "open-$path"
+    val tab = withContext(Dispatchers.EDT) {
+      checkNotNull(openBrowserTab(project, owner, fixture.base + path, privateProfile)).also { tabs.add(it) }
+    }
+    waitTitle(tab, expected)
+    return tab
+  }
+
+  private suspend fun waitTitle(tab: BrowserTabFile, expected: String) {
+    check(withTimeoutOrNull(23_000) {
+      while (tab.caption != expected) {
+        check(tab.caption != "Unexpected")
+        delay(65)
+      }
+      true
+    } == true)
+  }
+
+  private suspend fun request(tab: BrowserTabFile, op: String, command: WebCommand): WebReply {
+    step = op
+    val result = browserCall(tab.threadId, op, tab.tabId, command) { true }
+    check(!result.error)
+    return result
+  }
+
+  private suspend fun read(tab: BrowserTabFile): String {
+    step = "read"
+    return checkNotNull(withTimeoutOrNull(5_000) {
+      var text: String? = null
+      while (text == null) {
+        val reply = browserCall(tab.threadId, "read", tab.tabId, WebCommand.Read) { true }
+        if (!reply.error && "button Activate" in reply.text) text = reply.text else delay(100)
+      }
+      text
+    })
+  }
+
+  private fun ref(text: String, label: String): String {
+    val line = text.lineSequence().first { it.endsWith("] $label") }
+    return line.substringAfter('[').substringBefore(']')
+  }
+
+  suspend fun run(restart: Boolean) {
+    if (restart) {
+      read(open("restart", "Restored"))
+      open("other", "Separate", true)
+      return
+    }
+    val user = open("start", "Controls")
+    val text = read(user)
+    delay(250)
+    val image = withContext(Dispatchers.EDT) {
+      val panel = FileEditorManager.getInstance(project).getEditors(user).first().component
+      val image = java.awt.image.BufferedImage(panel.width, panel.height, java.awt.image.BufferedImage.TYPE_INT_RGB)
+      val g = image.createGraphics()
+      try { panel.printAll(g) } finally { g.dispose() }
+      image
+    }
+    Files.newOutputStream(J3Paths.home().resolve("browser-${UUID.randomUUID()}.png"), java.nio.file.StandardOpenOption.CREATE_NEW).use {
+      javax.imageio.ImageIO.write(image, "png", it)
+    }
+    check("j3-smoke-password" !in text)
+    val button = ref(text, "button Activate")
+    val input = ref(text, "textbox Trial field")
+    step = "owner"
+    check(browserCall(second, "read", user.tabId, WebCommand.Read) { true }.error)
+    check(user.tabId !in browserCall(second, "list", null, null) { true }.text)
+    step = "revoked"
+    check(browserCall(first, "click", user.tabId, WebCommand.Click(button)) { false }.error)
+    check(user.caption == "Controls")
+    val picture = request(user, "screenshot", WebCommand.Screenshot)
+    check((picture.png?.size ?: 0) > 8)
+    request(user, "click", WebCommand.Click(button))
+    waitTitle(user, "Clicked")
+    request(user, "click", WebCommand.Click(input))
+    request(user, "type", WebCommand.Type("hello"))
+    waitTitle(user, "Typed")
+    request(user, "press", WebCommand.Press("Enter"))
+    waitTitle(user, "Pressed")
+    request(user, "scroll", WebCommand.Scroll(250))
+    waitTitle(user, "Scrolled")
+    request(user, "navigate", WebCommand.Navigate(fixture.base + "user"))
+    waitTitle(user, "SignedIn")
+    read(user)
+    step = "stale"
+    check(browserCall(first, "click", user.tabId, WebCommand.Click(button)) { true }.error)
+    step = "open-agent"
+    val opened = browserCall(first, "open", null, WebCommand.Navigate(fixture.base + "agent")) { true }
+    check(!opened.error)
+    val agent = withContext(Dispatchers.EDT) {
+      FileEditorManager.getInstance(project).openFiles.filterIsInstance<BrowserTabFile>()
+        .single { it.tabId == opened.text && it.threadId == first && it.agentCreated }.also { tabs.add(it) }
+    }
+    waitTitle(agent, "Private")
+    read(agent)
+    request(agent, "navigate", WebCommand.Navigate(fixture.base + "agent-check"))
+    waitTitle(agent, "AgentReady")
+    open("other", "Separate", true, second)
+    open("user", "SignedIn")
+    // Give Chromium's cookie store time to write before requesting an ordinary app quit.
+    delay(1_000)
+  }
+
+  suspend fun close() = withContext(NonCancellable + Dispatchers.EDT) {
+    if (!project.isDisposed) {
+      val manager = FileEditorManager.getInstance(project)
+      tabs.asReversed().forEach { manager.closeFile(it) }
+    }
+  }
+}
+
+/** browser-smoke, then browser-smoke-restart <run> in a new process. Report only fixed labels and a synthetic run id. */
+internal suspend fun browserSmoke(project: Project, prior: String? = null): String = withContext(Dispatchers.IO) {
+  var step = "folders"
+  try {
+    if (!smokeHome()) return@withContext "not run: isolated trial folders and disabled component updates required"
+    val pid = ProcessHandle.current().pid()
+    if (prior != null && (!prior.matches(Regex("[0-9]{1,15}-[0-9a-f]{16}")) || prior.substringBefore('-') == pid.toString())) {
+      return@withContext "not run: restart the trial first"
+    }
+    val run = prior ?: "$pid-" + UUID.randomUUID().toString().replace("-", "").take(16)
+    step = "fixture"
+    LocalPages(run).use { fixture ->
+      fixture.start()
+      val smoke = SmokeRun(project, fixture)
+      try {
+        val done = withTimeoutOrNull(51_000) {
+          smoke.run(prior != null)
+          true
+        }
+        if (done != true) return@withContext "failed=${smoke.step} timeout=true"
+      }
+      finally {
+        step = smoke.step
+        smoke.close()
+      }
+    }
+    if (prior == null) "controls=true ownership=true isolation=true stale=true run=$run"
+    else "restored=true private=true"
+  }
+  catch (e: Exception) {
+    rethrowControlFlowException(e)
+    "failed=$step"
+  }
+  catch (_: LinkageError) {
+    "failed=$step linkage=true"
+  }
+}

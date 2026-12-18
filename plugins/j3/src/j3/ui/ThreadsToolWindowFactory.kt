@@ -1047,7 +1047,8 @@ internal class ThreadsController(private val project: Project, private val scope
     val thread = sessions.store.get(threadId) ?: return null
     // By the path alone: no file system here.
     val scratch = java.nio.file.Path.of(thread.projectPath).startsWith(j3.J3Paths.scratch())
-    val entries = rowMenu(thread, isUnread(thread, inFront = visibleId() == threadId), scratch)
+    val browser = com.intellij.openapi.util.SystemInfo.isMac && j3.ui.web.browserEnabled()
+    val entries = rowMenu(thread, isUnread(thread, inFront = visibleId() == threadId), scratch, browser, com.intellij.openapi.util.SystemInfo.isMac)
     fun run(act: RowAct) {
       when (act) {
         RowAct.RENAME -> {
@@ -1069,6 +1070,8 @@ internal class ThreadsController(private val project: Project, private val scope
         RowAct.ARCHIVE -> archive(threadId)
         RowAct.NEW_ON_BRANCH -> newFrom(threadId, continues = false)
         RowAct.CONTINUE -> newFrom(threadId, continues = true)
+        RowAct.BROWSER -> if (sessions.store.get(threadId) != null) j3.ui.web.openBrowserTab(project, threadId)
+        RowAct.PREVIEW -> j3.ui.web.openPreviewPopup(project, threadId)
         RowAct.DELETE -> delete(threadId)
         RowAct.LABEL -> pickLabel(threadId)
         RowAct.COPY -> {}
@@ -1083,7 +1086,12 @@ internal class ThreadsController(private val project: Project, private val scope
         else if (entry.opens) group.add(object : DumbAwareAction(entry.text), OpensList {
           override fun actionPerformed(e: AnActionEvent) = run(entry.act)
         })
-        else group.add(object : DumbAwareAction(entry.text) {
+        else group.add(object : DumbAwareAction(entry.text), RowIcon {
+          override val rowIcon: javax.swing.Icon? = when (entry.act) {
+            RowAct.BROWSER -> com.intellij.icons.AllIcons.General.Web
+            RowAct.PREVIEW -> j3.ui.MenuIcons.of("terminal")
+            else -> null
+          }
           init {
             keys[entry.act]?.let { id -> com.intellij.openapi.actionSystem.ActionManager.getInstance().getAction(id)?.let { copyShortcutFrom(it) } }
           }

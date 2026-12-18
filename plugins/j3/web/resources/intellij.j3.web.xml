@@ -1,0 +1,23 @@
+<idea-plugin>
+  <dependencies>
+    <plugin id="com.intellij.modules.jcef"/>
+    <module name="intellij.libraries.jcef"/>
+    <module name="intellij.libraries.kotlinx.coroutines.core"/>
+    <module name="intellij.libraries.kotlinx.serialization.core"/>
+    <module name="intellij.libraries.kotlinx.serialization.json"/>
+    <module name="intellij.platform.core"/>
+    <module name="intellij.platform.core.impl"/>
+    <module name="intellij.platform.ide"/>
+    <module name="intellij.platform.ide.core"/>
+    <module name="intellij.platform.ide.impl"/>
+    <module name="intellij.platform.ui.jcef"/>
+    <module name="intellij.platform.util.coroutines"/>
+    <module name="intellij.platform.util.ui"/>
+  </dependencies>
+  <extensions defaultExtensionNs="com.intellij">
+    <applicationInitializedListener implementation="j3.web.BrowserDataStartup"/>
+  </extensions>
+  <extensions defaultExtensionNs="j3">
+    <webEngine implementation="j3.web.WebEngineImpl"/>
+  </extensions>
+</idea-plugin>

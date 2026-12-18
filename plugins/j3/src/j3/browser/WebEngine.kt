@@ -1,0 +1,49 @@
+package j3.browser
+
+import com.intellij.openapi.Disposable
+import javax.swing.JComponent
+
+/** The platform may load this interface without installing the optional Chromium plugin. */
+interface WebEngine {
+  /** Call on the event thread. A null page means the reason was reported to [events]. */
+  fun open(ownerThread: String, privateProfile: Boolean, events: WebEvents): WebPage?
+  fun closeThread(ownerThread: String)
+}
+
+interface WebEvents {
+  fun state(address: String, title: String, loading: Boolean, back: Boolean, forward: Boolean, document: Long)
+  fun popup(url: String)
+  fun blocked(reason: String)
+  fun loadFailed(url: String)
+  /** Answer on the event thread. Discard the callback to deny. */
+  fun download(address: String, name: String, answer: (Boolean) -> Unit) = answer(false)
+  fun permission(address: String, permission: String, answer: (Boolean) -> Unit) = answer(false)
+}
+
+interface WebPage : Disposable {
+  val component: JComponent
+  /** Wait for the engine and recheck access on the event thread before the first request. */
+  suspend fun startAgentVisit(url: String, allowed: () -> Boolean): Boolean
+  fun navigate(url: String)
+  fun back()
+  fun forward()
+  fun reload()
+  fun stop()
+  fun find(text: String, forward: Boolean)
+  fun zoom(delta: Int)
+  fun developerTools()
+  /** The caller must check the session, tab and control generation in [allowed], including after suspension. */
+  suspend fun perform(command: WebCommand, document: Long, allowed: () -> Boolean): WebReply
+}
+
+sealed interface WebCommand {
+  data object Read : WebCommand
+  data object Screenshot : WebCommand
+  data class Click(val ref: String) : WebCommand
+  data class Type(val text: String) : WebCommand
+  data class Press(val key: String) : WebCommand
+  data class Scroll(val down: Int) : WebCommand
+  data class Navigate(val url: String) : WebCommand
+}
+
+data class WebReply(val text: String, val png: ByteArray? = null, val error: Boolean = false)

@@ -1,0 +1,201 @@
+package j3.web
+
+import com.intellij.ui.jcef.JBCefClient
+import org.cef.browser.CefBrowser
+import org.cef.browser.CefFrame
+import org.cef.callback.CefBeforeDownloadCallback
+import org.cef.callback.CefCallback
+import org.cef.callback.CefContextMenuParams
+import org.cef.callback.CefDownloadItem
+import org.cef.callback.CefDownloadItemCallback
+import org.cef.callback.CefJSDialogCallback
+import org.cef.callback.CefMediaAccessCallback.MediaPermissionFlags
+import org.cef.callback.CefMenuModel
+import org.cef.handler.CefContextMenuHandlerAdapter
+import org.cef.handler.CefDisplayHandlerAdapter
+import org.cef.handler.CefDownloadHandlerAdapter
+import org.cef.handler.CefJSDialogHandler
+import org.cef.handler.CefJSDialogHandlerAdapter
+import org.cef.handler.CefLifeSpanHandlerAdapter
+import org.cef.handler.CefLoadHandler
+import org.cef.handler.CefLoadHandlerAdapter
+import org.cef.handler.CefRequestHandlerAdapter
+import org.cef.handler.CefResourceRequestHandler
+import org.cef.handler.CefResourceRequestHandlerAdapter
+import org.cef.misc.BoolRef
+import org.cef.network.CefRequest
+import org.cef.security.CefSSLInfo
+import java.util.concurrent.atomic.AtomicBoolean
+import javax.swing.SwingUtilities
+
+internal fun installHandlers(page: ChromiumPage, client: JBCefClient, cef: CefBrowser) {
+  client.addLifeSpanHandler(Popups(page), cef)
+  client.addRequestHandler(Navigation(page), cef)
+  client.addLoadHandler(Loading(page), cef)
+  client.addDisplayHandler(Display(page), cef)
+  client.addDownloadHandler(Downloads(page), cef)
+  client.addJSDialogHandler(ScriptDialogs(), cef)
+  client.addContextMenuHandler(RestrictedMenu(), cef)
+  client.addDragHandler({ _, data, _ -> data == null || data.isFile }, cef)
+  client.addDialogHandler({ _, _, _, _, _, _, _, callback ->
+    callback.Cancel()
+    page.blocked("File selection is disabled in this browser.")
+    true
+  }, cef)
+  client.addPermissionHandler({ _, frame, address, flags, callback ->
+    val permission = when (flags) {
+      MediaPermissionFlags.DEVICE_VIDEO_CAPTURE -> "Camera"
+      MediaPermissionFlags.DEVICE_AUDIO_CAPTURE -> "Microphone"
+      MediaPermissionFlags.DEVICE_AUDIO_CAPTURE or MediaPermissionFlags.DEVICE_VIDEO_CAPTURE -> "Camera and microphone"
+      else -> null
+    }
+    val document = page.document
+    val site = address?.let(::webUri)
+    val current = webUri(page.address)
+    if (permission == null || frame?.isMain != true || site?.scheme != "https" || current == null ||
+        site.rawAuthority != current.rawAuthority || current.scheme != "https" || !page.usable()) {
+      callback.Cancel()
+    }
+    else {
+      SwingUtilities.invokeLater {
+        if (!page.usable() || page.document != document) callback.Cancel()
+        else {
+          val answered = AtomicBoolean()
+          page.events.permission("https://" + site.rawAuthority, permission) { accepted ->
+            if (answered.compareAndSet(false, true)) {
+              if (accepted && page.usable() && page.document == document) callback.Continue(flags)
+              else callback.Cancel()
+            }
+          }
+        }
+      }
+    }
+    true
+  }, cef)
+}
+
+private fun ChromiumPage.popup(url: String?): Boolean {
+  if (url == null || webUri(url) == null) blocked("Only HTTP and HTTPS links can open a new tab.")
+  else onEdt { if (usable()) events.popup(url) }
+  return true
+}
+
+private class Popups(private val page: ChromiumPage) : CefLifeSpanHandlerAdapter() {
+  override fun onBeforePopup(browser: CefBrowser, frame: CefFrame?, url: String?, name: String?): Boolean = page.popup(url)
+}
+
+private class Navigation(private val page: ChromiumPage) : CefRequestHandlerAdapter() {
+  override fun onBeforeBrowse(browser: CefBrowser, frame: CefFrame, request: CefRequest, gesture: Boolean, redirect: Boolean): Boolean {
+    val url = request.url ?: return true
+    if (url == "about:blank" && !page.ready && page.address.isEmpty()) return false
+    if (!page.usable() || webUri(url) == null) {
+      if (frame.isMain) page.blocked("This address cannot open in the browser.")
+      return true
+    }
+    if (frame.isMain) page.newDocument()
+    return false
+  }
+
+  override fun onOpenURLFromTab(browser: CefBrowser, frame: CefFrame?, url: String?, gesture: Boolean): Boolean = page.popup(url)
+
+  override fun getResourceRequestHandler(
+    browser: CefBrowser?, frame: CefFrame?, request: CefRequest, navigation: Boolean, download: Boolean,
+    initiator: String?, disableDefaultHandling: BoolRef,
+  ): CefResourceRequestHandler = Resources
+
+  override fun onCertificateError(
+    browser: CefBrowser, error: CefLoadHandler.ErrorCode, url: String?, info: CefSSLInfo?, callback: CefCallback,
+  ): Boolean {
+    callback.cancel()
+    page.blocked("The site's certificate could not be verified.")
+    return true
+  }
+}
+
+private object Resources : CefResourceRequestHandlerAdapter() {
+  override fun onBeforeResourceLoad(browser: CefBrowser?, frame: CefFrame?, request: CefRequest): Boolean {
+    val url = request.url ?: return true
+    return url != "about:blank" && url.substringBefore(':').lowercase() !in setOf("http", "https", "ws", "wss", "blob", "data")
+  }
+
+  override fun onProtocolExecution(browser: CefBrowser?, frame: CefFrame?, request: CefRequest, allowOsExecution: BoolRef) {
+    allowOsExecution.set(false)
+  }
+}
+
+private class Loading(private val page: ChromiumPage) : CefLoadHandlerAdapter() {
+  override fun onLoadingStateChange(browser: CefBrowser, loading: Boolean, back: Boolean, forward: Boolean) {
+    page.loading = loading
+    page.canBack = back
+    page.canForward = forward
+    if (!loading) page.flushSignIns()
+    page.changed()
+  }
+
+  override fun onLoadStart(browser: CefBrowser, frame: CefFrame, type: CefRequest.TransitionType?) {
+    if (frame.isMain) page.newDocument()
+  }
+
+  override fun onLoadError(browser: CefBrowser, frame: CefFrame?, error: CefLoadHandler.ErrorCode, text: String?, url: String?) {
+    if (frame?.isMain == true && error != CefLoadHandler.ErrorCode.ERR_ABORTED) {
+      page.loading = false
+      if (url != null && webUri(url) != null) page.onEdt { page.events.loadFailed(url) }
+      else page.blocked("The page could not load. Check its address and try again.")
+    }
+  }
+}
+
+private class Display(private val page: ChromiumPage) : CefDisplayHandlerAdapter() {
+  override fun onAddressChange(browser: CefBrowser, frame: CefFrame?, url: String?) {
+    if (frame?.isMain != true || url == null || webUri(url) == null) return
+    page.addressChanged(url)
+  }
+
+  override fun onTitleChange(browser: CefBrowser, title: String?) {
+    page.title = title.orEmpty().take(256).filterNot(Char::isISOControl)
+    page.changed()
+  }
+}
+
+private class Downloads(private val page: ChromiumPage) : CefDownloadHandlerAdapter() {
+  override fun onBeforeDownload(browser: CefBrowser, item: CefDownloadItem, suggestedName: String?, callback: CefBeforeDownloadCallback): Boolean {
+    val url = item.url ?: return true
+    val name = suggestedName.orEmpty().take(140).filter { it.isLetterOrDigit() || it in " .-_" }.trim(' ', '.').ifEmpty { "download" }
+    val document = page.document
+    if (webUri(url) != null) page.onEdt {
+      if (page.usable() && document == page.document) {
+        val answered = AtomicBoolean()
+        page.events.download(url, name) { accepted ->
+          if (answered.compareAndSet(false, true) && accepted && page.usable() && document == page.document) callback.Continue(name, true)
+        }
+      }
+    }
+    // JCEF cancels if Continue is not called. Never delegate an unapproved download to Chromium.
+    return true
+  }
+
+  override fun onDownloadUpdated(browser: CefBrowser, item: CefDownloadItem, callback: CefDownloadItemCallback) {
+    if (page.closed && item.isInProgress) callback.cancel()
+  }
+}
+
+private class RestrictedMenu : CefContextMenuHandlerAdapter() {
+  override fun onBeforeContextMenu(browser: CefBrowser, frame: CefFrame?, params: CefContextMenuParams, model: CefMenuModel) {
+    model.clear()
+  }
+}
+
+private class ScriptDialogs : CefJSDialogHandlerAdapter() {
+  override fun onJSDialog(
+    browser: CefBrowser, origin: String?, type: CefJSDialogHandler.JSDialogType?, message: String?, defaultPrompt: String?,
+    callback: CefJSDialogCallback, suppress: BoolRef,
+  ): Boolean {
+    suppress.set(true)
+    return false
+  }
+
+  override fun onBeforeUnloadDialog(browser: CefBrowser, text: String?, reload: Boolean, callback: CefJSDialogCallback): Boolean {
+    callback.Continue(true, "")
+    return true
+  }
+}

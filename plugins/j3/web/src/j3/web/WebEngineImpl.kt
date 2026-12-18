@@ -1,0 +1,348 @@
+package j3.web
+
+import com.intellij.diagnostic.rethrowControlFlowException
+import com.intellij.ide.plugins.PluginManagerCore
+import com.intellij.ide.util.PropertiesComponent
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.EDT
+import com.intellij.openapi.application.PathManager
+import com.intellij.openapi.util.Disposer
+import com.intellij.openapi.util.SystemInfoRt
+import com.intellij.openapi.util.registry.Registry
+import com.intellij.ui.jcef.JBCefApp
+import com.intellij.ui.jcef.JBCefBrowser
+import com.intellij.ui.jcef.JBCefClient
+import com.intellij.ui.jcef.JBCefOSRHandlerFactory
+import com.intellij.util.system.CpuArch
+import com.jetbrains.cef.JCefAppConfig
+import j3.browser.WebCommand
+import j3.browser.WebEngine
+import j3.browser.WebEvents
+import j3.browser.WebPage
+import j3.browser.WebReply
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import org.cef.CefApp
+import org.cef.CefClient
+import org.cef.browser.CefBrowser
+import org.cef.browser.CefBrowserOsrWithHandler
+import org.cef.browser.CefRequestContext
+import org.cef.handler.CefRequestContextHandlerAdapter
+import org.cef.network.CefCookieManager
+import java.awt.BorderLayout
+import java.awt.event.WindowAdapter
+import java.awt.event.WindowEvent
+import java.net.URI
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.Path
+import java.util.concurrent.atomic.AtomicLong
+import javax.swing.JDialog
+import javax.swing.JPanel
+import javax.swing.SwingUtilities
+
+internal fun webUri(address: String): URI? {
+  if (address.length !in 1..8192 || address.any { it.isISOControl() || it == '\\' }) return null
+  val uri = try { URI(address) } catch (_: java.net.URISyntaxException) { return null }
+  return uri.takeIf { (it.scheme.equals("http", true) || it.scheme.equals("https", true)) &&
+                      !it.host.isNullOrBlank() && it.rawUserInfo == null && (it.port == -1 || it.port in 1..65535) }
+}
+
+private fun safeSettings(): Boolean =
+  Registry.intValue("ide.browser.jcef.debug.port", -1) == -1 &&
+  Registry.intValue("ide.browser.jcef.jsQueryPoolSize", 0) == 0 &&
+  Registry.`is`("ide.browser.jcef.osr.enabled", false) &&
+  !Registry.`is`("ide.browser.jcef.debug.port.random.enabled", false) &&
+  Registry.`is`("ide.browser.jcef.sandbox.enable", false) &&
+  !Registry.`is`("ide.browser.jcef.run-under-superuser.allowed", false) &&
+  !Registry.`is`("ide.browser.jcef.osr.siteIsolation.disable", true) &&
+  System.getProperty("jcef.remote.enabled") == "false" &&
+  System.getProperty("ide.browser.jcef.extra.args", "").isEmpty() &&
+  (java.lang.Boolean.getBoolean("jcef_skip_chromium_special_args") ||
+   PropertiesComponent.getInstance().getList("cef_chromium_special_args").isNullOrEmpty())
+
+private fun runtimeSafe(): Boolean {
+  if (!safeSettings() || CefApp.isRemoteEnabled()) return false
+  val settings = JBCefApp.getInstance().cefSettings ?: return false
+  return !settings.no_sandbox && settings.remote_debugging_port <= 0
+}
+
+/** Run on an IO worker. Never initialize Chromium from a user-installed replacement or a foreign cache. */
+private fun prepareProfile(): Path {
+  val plugin = PluginManagerCore.getPluginSet().enabledPlugins.single { it.pluginId.idString == "com.intellij.modules.jcef" }
+  check(plugin.isBundled && safeSettings())
+  check(j3.ui.web.prepareBrowserData { JBCefApp.isStarted() })
+  val root = PathManager.getHomeDir().toRealPath()
+  val bundle = Path.of(checkNotNull(System.getProperty("jcef.native.bundle.path"))).toRealPath()
+  val bundled = plugin.pluginPath.toRealPath()
+  check(bundled.startsWith(root.resolve("plugins")) && (bundle == bundled.resolve("jcef") || bundle == root))
+  val system = PathManager.getSystemDir()
+  val default = system.resolve("jcef_cache")
+  val profile = Path.of(System.getProperty("ide.browser.jcef.cache.path", default.toString()))
+  val trial = Path.of(System.getProperty("user.home"), ".j3-dev-jcef")
+  check(profile == default || (ApplicationManager.getApplication().isInternal && profile == trial.resolve("jcef") &&
+                                system == trial.resolve("system") && trial.toRealPath() == trial))
+  val temporary = profile.resolveSibling("jcef_cache_temp")
+  check(!Files.isSymbolicLink(profile) && !Files.isSymbolicLink(temporary))
+  val properties = PropertiesComponent.getInstance()
+  val cleanup = properties.getValue("cef_cleanup_temporary_cache_folder")
+  check(cleanup.isNullOrEmpty() || cleanup == temporary.toString())
+  // JBCefApp assumes a previous CEF 137 install when this key is absent. A fresh profile
+  // would therefore be redirected to a disposable directory for the entire first session.
+  val fresh = Files.notExists(profile, NOFOLLOW_LINKS) ||
+              Files.isDirectory(profile, NOFOLLOW_LINKS) && Files.newDirectoryStream(profile).use { !it.iterator().hasNext() }
+  val major = JCefAppConfig.getVersionDetails().cefVersion.major
+  check(major == 150)
+  if (fresh) properties.setValue("cef_version_last_used", major, 137)
+  check(properties.getInt("cef_version_last_used", -1) == major)
+  return profile
+}
+
+private fun sandboxedRenderer(): Boolean = ProcessHandle.current().descendants().use { children ->
+  var renderer = false
+  val processes = children.iterator()
+  while (processes.hasNext()) {
+    val process = processes.next()
+    val info = process.info()
+    if (!info.command().orElse("").contains("jcef Helper")) continue
+    val args = info.arguments().orElse(null) ?: return@use false
+    if (args.any { it == "--no-sandbox" || it.startsWith("--no-sandbox=") || it.startsWith("--remote-debugging-port") }) return@use false
+    if ("--type=renderer" in args) renderer = true
+  }
+  renderer
+}
+
+class WebEngineImpl : WebEngine {
+  private val pages = mutableSetOf<ChromiumPage>()
+
+  override fun open(ownerThread: String, privateProfile: Boolean, events: WebEvents): WebPage? {
+    check(SwingUtilities.isEventDispatchThread())
+    if (ownerThread.isBlank() || !SystemInfoRt.isMac || !CpuArch.isArm64() || !safeSettings()) {
+      events.blocked("The browser needs the bundled Apple silicon engine with its sandbox on and remote debugging off.")
+      return null
+    }
+    return ChromiumPage(ownerThread, privateProfile, events) { pages.remove(it) }.also {
+      pages.add(it)
+      it.start()
+    }
+  }
+
+  override fun closeThread(ownerThread: String) {
+    check(SwingUtilities.isEventDispatchThread())
+    pages.filter { it.owner == ownerThread }.forEach { Disposer.dispose(it) }
+  }
+}
+
+internal class ChromiumPage(
+  val owner: String,
+  private val isolated: Boolean,
+  val events: WebEvents,
+  private val remove: (ChromiumPage) -> Unit,
+) : WebPage {
+  override val component = JPanel(BorderLayout())
+  private val scope = CoroutineScope(SupervisorJob() + Dispatchers.EDT)
+  private var client: JBCefClient? = null
+  private var browser: JBCefBrowser? = null
+  private var tools: JDialog? = null
+  private var pending: String? = null
+  private var lastFind = ""
+  @Volatile private var controls: PageControls? = null
+  private val generation = AtomicLong()
+  val document: Long get() = generation.get()
+  @Volatile var closed = false
+    private set
+  @Volatile var ready = false
+    private set
+  @Volatile var loading = true
+  @Volatile var address = ""
+  @Volatile var title = ""
+  @Volatile var canBack = false
+  @Volatile var canForward = false
+
+  fun start() {
+    scope.launch {
+      try {
+        val profile = withContext(Dispatchers.IO) { prepareProfile() }
+        check(safeSettings() && JBCefApp.isSupported())
+        val engine = JBCefApp.getInstance()
+        check(runtimeSafe())
+        val cache = Path.of(checkNotNull(engine.cefSettings).cache_path)
+        check(cache == profile || (ApplicationManager.getApplication().isInternal &&
+            profile.fileName.toString() == "jcef" && cache == profile.resolveSibling("jcef_cache_temp")))
+        client = engine.createClient()
+        val started = withTimeoutOrNull(15_000) {
+          while (CefApp.getState() != CefApp.CefAppState.INITIALIZED) delay(50)
+          true
+        }
+        check(started == true && runtimeSafe())
+        show(checkNotNull(client))
+        val verified = withTimeoutOrNull(12_000) {
+          while (!CefClient.isNativeBrowserCreated(checkNotNull(browser).cefBrowser) ||
+                 !withContext(Dispatchers.IO) { sandboxedRenderer() }) delay(100)
+          true
+        }
+        check(verified == true && runtimeSafe())
+        ready = true
+        pending?.let { navigate(it) }
+        pending = null
+      }
+      catch (e: Exception) {
+        rethrowControlFlowException(e)
+        failed()
+      }
+      catch (_: LinkageError) {
+        failed()
+      }
+    }
+  }
+
+  private fun failed() {
+    events.blocked("The browser could not verify its engine, profile or sandbox. Open the address in your system browser.")
+    Disposer.dispose(this)
+  }
+
+  private fun show(session: JBCefClient) {
+    // CefBrowser_N releases its request context on every close. The public interface
+    // has no retain or clone operation, so give each agent tab its own private context.
+    val context = if (isolated) {
+      checkNotNull(CefRequestContext.createContext(object : CefRequestContextHandlerAdapter() {})).also {
+        check(!it.isGlobal && it.nativeRef != 0L && it.nativeRef != CefRequestContext.getGlobalContext().nativeRef)
+      }
+    }
+    else null
+    val view = view(session, context, null)
+    browser = view
+    val cef = view.cefBrowser
+    check(!isolated || cef.requestContext === context)
+    installHandlers(this, session, cef)
+    controls = PageControls(this, cef)
+    component.add(view.component, BorderLayout.CENTER)
+    component.revalidate()
+    component.repaint()
+    if (!CefClient.isNativeBrowserCreationStarted(cef)) view.createImmediately()
+  }
+
+  /** Supply a request context without installing the default IntelliJ URL and certificate handlers. */
+  private fun view(session: JBCefClient, context: CefRequestContext?, parent: CefBrowser?): JBCefBrowser {
+    val factory = JBCefOSRHandlerFactory.getInstance()
+    val panel = factory.createComponent(true)
+    val cef = CefBrowserOsrWithHandler(session.cefClient, "about:blank", context, factory.createCefRenderHandler(panel), panel, parent, null)
+    return JBCefBrowser.createBuilder().setClient(session).setOffScreenRendering(true).setCefBrowser(cef).build()
+  }
+
+  fun onEdt(action: () -> Unit) {
+    SwingUtilities.invokeLater { if (!closed) action() }
+  }
+
+  fun changed() {
+    onEdt { events.state(address, title, loading, canBack, canForward, document) }
+  }
+
+  fun addressChanged(url: String) {
+    if (url != address) generation.incrementAndGet()
+    address = url
+    changed()
+  }
+
+  fun newDocument() {
+    generation.incrementAndGet()
+    loading = true
+    title = ""
+    changed()
+  }
+
+  fun blocked(reason: String) = onEdt { events.blocked(reason) }
+
+  fun usable(): Boolean = ready && !closed && runtimeSafe()
+
+  fun flushSignIns() {
+    if (ready && !closed && !isolated) CefCookieManager.getGlobalManager()?.flushStore {}
+  }
+
+  override suspend fun startAgentVisit(url: String, allowed: () -> Boolean): Boolean = withContext(Dispatchers.EDT) {
+    while (!ready && !closed && allowed()) delay(50)
+    if (!usable() || !allowed() || pending != null || address.isNotEmpty()) return@withContext false
+    navigate(url)
+    true
+  }
+
+  override fun navigate(url: String) {
+    if (closed) return
+    if (webUri(url) == null) return blocked("Only HTTP and HTTPS addresses can open here.")
+    if (!ready) {
+      pending = url
+      return
+    }
+    if (!usable()) return blocked("The browser security settings changed. Restart j3.")
+    newDocument()
+    browser?.cefBrowser?.loadURL(url)
+  }
+
+  override fun back() { if (usable() && canBack) browser?.cefBrowser?.goBack() }
+  override fun forward() { if (usable() && canForward) browser?.cefBrowser?.goForward() }
+  override fun reload() { if (usable()) browser?.cefBrowser?.reload() }
+  override fun stop() {
+    pending = null
+    if (!closed) browser?.cefBrowser?.stopLoad()
+  }
+
+  override fun zoom(delta: Int) {
+    if (!usable()) return
+    val view = browser ?: return
+    view.zoomLevel = if (delta == 0) 1.0 else (view.zoomLevel * if (delta > 0) 1.2 else 1 / 1.2).coerceIn(0.25, 5.0)
+  }
+
+  override fun find(text: String, forward: Boolean) {
+    if (!usable()) return
+    val cef = browser?.cefBrowser ?: return
+    if (text.isEmpty()) cef.stopFinding(true) else cef.find(text.take(1024), forward, false, text == lastFind)
+    lastFind = text
+  }
+
+  override fun developerTools() {
+    if (!usable()) return
+    tools?.let {
+      it.toFront()
+      return
+    }
+    val parent = browser?.cefBrowser ?: return
+    val inspector = view(client ?: return, null, parent)
+    val dialog = JDialog(SwingUtilities.getWindowAncestor(component), "Developer Tools")
+    tools = dialog
+    dialog.defaultCloseOperation = JDialog.DISPOSE_ON_CLOSE
+    dialog.contentPane = inspector.component
+    dialog.addWindowListener(object : WindowAdapter() {
+      override fun windowClosed(e: WindowEvent) {
+        tools = null
+        if (!inspector.isDisposed) Disposer.dispose(inspector)
+      }
+    })
+    dialog.setSize(860, 600)
+    dialog.setLocationRelativeTo(component)
+    dialog.isVisible = true
+    if (!CefClient.isNativeBrowserCreationStarted(inspector.cefBrowser)) inspector.createImmediately()
+  }
+
+  override suspend fun perform(command: WebCommand, document: Long, allowed: () -> Boolean): WebReply =
+    controls?.perform(command, document, allowed) ?: WebReply("The browser is not ready.", error = true)
+
+  override fun dispose() {
+    if (closed) return
+    flushSignIns()
+    closed = true
+    ready = false
+    generation.incrementAndGet()
+    scope.cancel()
+    remove(this)
+    tools?.dispose()
+    controls = null
+    client?.let { if (!it.isDisposed) Disposer.dispose(it) }
+    component.removeAll()
+  }
+}

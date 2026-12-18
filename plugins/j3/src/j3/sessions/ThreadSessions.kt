@@ -84,6 +84,9 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
     ),
     // `stop_thread`: the running turn of a thread that the caller started, stopped without a question.
     stopper = { id -> getOrNull(id)?.stopRunningTurn() ?: false },
+    browserEnabled = { j3.ui.web.browserEnabled() },
+    browserTurn = ::currentBrowserTurn,
+    browserCall = { thread, operation, tab, command, valid -> j3.ui.web.browserCall(thread, operation, tab, command, valid) },
   )
 
   /** The folders in which agents are being started. A clean-up takes a folder from here before it removes it. */
@@ -129,6 +132,8 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
   /** The session of [threadId]; null for a thread that is gone or is being deleted, which takes no new work. */
   fun getOrNull(threadId: String): ThreadSession? = if (store.get(threadId) == null) null else try { sessions.get(threadId) } catch (_: IllegalStateException) { null }
 
+  private fun currentBrowserTurn(threadId: String): Long? = sessions.existing(threadId)?.browserTurn
+
   fun closeAll() {
     closeEvery(sessions)
   }
@@ -141,6 +146,8 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
 
   /** The folders in which agents run: those of the open sessions, and those that were let go and have not ended. */
   fun runningIn(): List<String> = sessions.all().mapNotNull { it.connectionFolder } + ending.folders()
+
+  internal fun hasPreviewWork(id: String) = sessions.all().any { it.hasPreviewWork(id) }
 
   /** The folders of the agents that follow a background command or a subagent. Makes no session. */
   fun followingIn(): Set<String> = sessions.all().filter { it.followedTasks.isNotEmpty() }.mapNotNullTo(HashSet()) { it.connectionFolder }

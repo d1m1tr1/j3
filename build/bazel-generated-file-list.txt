@@ -1165,6 +1165,7 @@ plugins/ide-features-trainer/onboarding
 plugins/ide-features-trainer/tips
 plugins/ide-startup/importSettings
 plugins/j3
+plugins/j3/web
 plugins/java-decompiler/engine
 plugins/java-decompiler/plugin
 plugins/java-i18n

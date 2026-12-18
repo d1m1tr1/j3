@@ -95,9 +95,20 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
    * folder went in the moment between the look and the start, is ended: the platform puts such a shell elsewhere.
    */
   private fun watchStart(owner: String, entry: TerminalEntry<RunningTerminal>, folder: String) {
+    if (j3.ui.windows.ownerProject(owner) == null && j3.ui.web.browserEnabled()) {
+      val target = j3.ui.web.PreviewTarget(project, owner, scope)
+      val terminal = org.jetbrains.plugins.terminal.ShellTerminalWidget.asShellJediTermWidget(entry.widget.widget)
+      terminal?.addMessageFilter(object : com.intellij.execution.filters.UrlFilter(project) {
+        override fun buildHyperlinkInfo(url: String): com.intellij.execution.filters.HyperlinkInfo {
+          if (j3.ui.web.browserUrl(url) == null) return super.buildHyperlinkInfo(url)
+          return com.intellij.execution.filters.HyperlinkInfo { if (alive(owner)) target.link(url) }
+        }
+      })
+    }
     entry.widget.widget.ttyConnectorAccessor.executeWithTtyConnector { connector ->
       scope.launch(Dispatchers.IO) {
         val process = org.jetbrains.plugins.terminal.ShellTerminalWidget.getProcessTtyConnector(connector)?.process ?: return@launch
+        if (j3.ui.windows.ownerProject(owner) == null) j3.ui.web.PreviewRoots.started(owner, process)
         val reported = runCatching { com.intellij.openapi.components.service<org.jetbrains.plugins.terminal.arrangement.ProcessInfoUtil>().getCurrentWorkingDirectory(process) }.getOrNull()
           ?.let { runCatching { Path.of(it).toRealPath().toString() }.getOrDefault(it) }
         // Still there only as the very folder that was looked at: a link put in its place is another folder.

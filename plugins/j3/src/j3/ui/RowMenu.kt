@@ -10,7 +10,8 @@ import j3.threads.ThreadState
 
 /** What an entry of the row's menu does. */
 enum class RowAct {
-  RENAME, PIN, UNPIN, MARK_UNREAD, MARK_READ, LABEL, COPY, COPY_LINK, COPY_FOLDER, COPY_BRANCH, COPY_SESSION, SETTLE, REOPEN, ARCHIVE, NEW_ON_BRANCH, CONTINUE, DELETE
+  RENAME, PIN, UNPIN, MARK_UNREAD, MARK_READ, LABEL, COPY, COPY_LINK, COPY_FOLDER, COPY_BRANCH, COPY_SESSION,
+  SETTLE, REOPEN, ARCHIVE, NEW_ON_BRANCH, CONTINUE, BROWSER, PREVIEW, DELETE
 }
 
 /** One entry: what it does, its [text], whether a line stands above it ([lineAbove]), and the entries it opens ([sub]). */
@@ -43,7 +44,9 @@ private const val LINK_ID_MAX = 100
  * The menu of the row of [thread], top to bottom as the board draws it. [unread] says the row is drawn unread;
  * [scratch] that the thread has no project. An entry that has nothing to act on is left out.
  */
-fun rowMenu(thread: J3Thread, unread: Boolean, scratch: Boolean): List<RowMenuEntry> {
+fun rowMenu(
+  thread: J3Thread, unread: Boolean, scratch: Boolean, browser: Boolean = false, preview: Boolean = false,
+): List<RowMenuEntry> {
   val out = ArrayList<RowMenuEntry>()
   out += RowMenuEntry(RowAct.RENAME, "Rename…")
   out += if (thread.pinned) RowMenuEntry(RowAct.UNPIN, "Unpin") else RowMenuEntry(RowAct.PIN, "Pin")
@@ -65,6 +68,8 @@ fun rowMenu(thread: J3Thread, unread: Boolean, scratch: Boolean): List<RowMenuEn
   if (!scratch && thread.branch != null) steps += RowMenuEntry(RowAct.NEW_ON_BRANCH, "New Thread on This Branch")
   // Not on the board: kept from the menu before it, so that nothing that could be reached is lost.
   if (!scratch && j3.projects.threadStarted(thread)) steps += RowMenuEntry(RowAct.CONTINUE, "Continue in New Thread")
+  if (browser) steps += RowMenuEntry(RowAct.BROWSER, "Open Browser…")
+  if (preview) steps += RowMenuEntry(RowAct.PREVIEW, "Open Preview…")
   steps.firstOrNull()?.let { steps[0] = it.copy(lineAbove = true) }
   out += steps
   out += RowMenuEntry(RowAct.DELETE, "Delete…", lineAbove = true)

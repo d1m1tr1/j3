@@ -1,0 +1,148 @@
+package j3.ui.web
+
+import com.intellij.diff.util.FileEditorBase
+import com.intellij.icons.AllIcons
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.EDT
+import com.intellij.openapi.fileEditor.FileEditor
+import com.intellij.openapi.fileEditor.FileEditorManager
+import com.intellij.openapi.fileEditor.FileEditorManagerKeys
+import com.intellij.openapi.fileEditor.FileEditorPolicy
+import com.intellij.openapi.fileEditor.FileEditorProvider
+import com.intellij.openapi.fileEditor.impl.EditorTabTitleProvider
+import com.intellij.openapi.fileTypes.FileType
+import com.intellij.openapi.project.DumbAware
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.ui.Messages
+import com.intellij.openapi.util.Disposer
+import com.intellij.openapi.util.SystemInfo
+import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.testFramework.LightVirtualFile
+import j3.workspace.J3Workspace
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
+import java.util.UUID
+import javax.swing.Icon
+import javax.swing.JComponent
+
+private object BrowserFileType : FileType {
+  override fun getName() = "J3Browser"
+  override fun getDescription() = "j3 browser"
+  override fun getDefaultExtension() = ""
+  override fun getIcon(): Icon = AllIcons.General.Web
+  override fun isBinary() = true
+  override fun isReadOnly() = true
+}
+
+/** The file name never contains a URL. Moving an editor keeps its identity and its last address. */
+internal class BrowserTabFile(
+  val threadId: String,
+  val agentCreated: Boolean,
+  address: String,
+  val tabId: String = UUID.randomUUID().toString(),
+) : LightVirtualFile("browser-$tabId", BrowserFileType, "") {
+  @Volatile var caption = browserTitle("", address)
+  var currentAddress = address
+
+  init {
+    isWritable = false
+    putUserData(FileEditorManagerKeys.FORBID_TAB_SPLIT, true)
+    putUserData(FileEditorManagerKeys.FORBID_PREVIEW_TAB, true)
+  }
+}
+
+internal class BrowserTabTitleProvider : EditorTabTitleProvider {
+  override fun getEditorTabTitle(project: Project, file: VirtualFile): String? =
+    (file as? BrowserTabFile)?.let { it.caption + "  BETA" }
+}
+
+internal class BrowserEditorProvider : FileEditorProvider, DumbAware {
+  override fun accept(project: Project, file: VirtualFile) = file is BrowserTabFile && SystemInfo.isMac && J3Workspace.isWorkspace(project)
+  override fun acceptRequiresReadAction() = false
+  override fun createEditor(project: Project, file: VirtualFile): FileEditor = BrowserEditor(project, file as BrowserTabFile)
+  override fun getEditorTypeId() = "J3BrowserEditor"
+  override fun getPolicy() = FileEditorPolicy.HIDE_OTHER_EDITORS
+}
+
+private class BrowserEditor(project: Project, private val tab: BrowserTabFile) : FileEditorBase() {
+  private val scope = CoroutineScope(Dispatchers.EDT)
+  private val view = createBrowserView(project, tab.threadId, tab.tabId, tab.currentAddress, tab.agentCreated)
+  private val agentId = j3.sessions.ThreadSessions.getInstance().store.get(tab.threadId)?.agentId
+  private val agent = agentId?.let(j3.agents.AgentDefinitions::byId)
+  private val panel = BrowserPanel(view, tab.agentCreated, scope, project, agent?.name ?: "Agent")
+
+  init {
+    if (!tab.agentCreated) scope.launch {
+      val sessions = j3.sessions.ThreadSessions.getInstance()
+      val scans = PreviewServers.get().found
+      val retry = PreviewRetry(tab.threadId, tab.agentCreated)
+      combine(view.state, scans) { state, scan -> state to scan }.collect { (state, scan) ->
+        if (isDisposed || project.isDisposed || state != view.state.value || scan != scans.value) return@collect
+        val reload = retry.observe(state, scan) { server ->
+          sessions.store.get(tab.threadId) != null && browserEnabled() &&
+          PreviewRoots.processes.values.any { it.threadId == tab.threadId && it.agent == server.agent } &&
+          (!server.agent || sessions.hasPreviewWork(tab.threadId))
+        }
+        panel.showRetry(retry.waiting)
+        if (reload && panel.canRetry()) view.reload()
+      }
+    }
+    scope.launch {
+      view.state.collect { state ->
+        if (project.isDisposed || isDisposed) return@collect
+        browserUrl(state.address)?.let { tab.currentAddress = it }
+        val title = browserTitle(state.title, tab.currentAddress)
+        if (tab.caption != title) {
+          tab.caption = title
+          FileEditorManager.getInstance(project).updateFilePresentation(tab)
+        }
+        panel.showState(if (state.address.isBlank() && tab.currentAddress.isNotBlank()) {
+          state.copy(address = tab.currentAddress, loading = !state.unavailable && state.notice == null)
+        }
+        else state)
+      }
+    }
+  }
+
+  override fun getComponent(): JComponent = panel
+  override fun getPreferredFocusedComponent(): JComponent = panel.focusTarget()
+  override fun getName() = "Browser"
+  override fun getFile(): VirtualFile = tab
+  override fun isValid() = tab.isValid
+  override fun dispose() {
+    scope.cancel()
+    Disposer.dispose(view)
+    super.dispose()
+  }
+}
+
+/** Every press creates a separate tab. Only the user can search from its address field. */
+internal fun openBrowserTab(
+  project: Project, threadId: String, address: String = "", agentCreated: Boolean = false,
+): BrowserTabFile? {
+  ApplicationManager.getApplication().assertIsDispatchThread()
+  if (!SystemInfo.isMac || project.isDisposed || !J3Workspace.isWorkspace(project) || !browserEnabled()) return null
+  val url = if (address.isEmpty()) "" else browserUrl(address) ?: return null
+  val file = BrowserTabFile(threadId, agentCreated, url)
+  val editors = FileEditorManager.getInstance(project).openFile(file, true)
+  return file.takeIf { editors.any { it is BrowserEditor } }
+}
+
+private fun plainPrompt(value: String) = browserTitle(value, "")
+
+internal fun confirmBrowserDownload(project: Project, address: String, name: String): Boolean {
+  val origin = browserSite(address) ?: return false
+  if (project.isDisposed || name.isBlank()) return false
+  val file = plainPrompt(name.substringAfterLast('/').substringAfterLast('\\'))
+  return Messages.showYesNoDialog(project, "Download “$file” from $origin?", "Download File", "Download", "Cancel", null) == Messages.YES
+}
+
+internal fun confirmBrowserPermission(project: Project, address: String, permission: String): Boolean {
+  val origin = browserSite(address) ?: return false
+  if (project.isDisposed || permission.isBlank()) return false
+  val request = plainPrompt(permission)
+  return Messages.showYesNoDialog(project, "Allow $origin to use $request?", "Page Permission", "Allow Once", "Deny", null) == Messages.YES
+}

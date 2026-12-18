@@ -310,6 +310,9 @@
       <module fileurl="file://$PROJECT_DIR$/build/launch/intellij.idea.tools.launch.iml" filepath="$PROJECT_DIR$/build/launch/intellij.idea.tools.launch.iml" />
       <module fileurl="file://$PROJECT_DIR$/build/launch/intellij.idea.tools.launch.tests.iml" filepath="$PROJECT_DIR$/build/launch/intellij.idea.tools.launch.tests.iml" />
       <module fileurl="file://$PROJECT_DIR$/platform/platform-impl/internal/jcef/intellij.internal.jcef.iml" filepath="$PROJECT_DIR$/platform/platform-impl/internal/jcef/intellij.internal.jcef.iml" />
+      <module fileurl="file://$PROJECT_DIR$/plugins/j3/intellij.j3.iml" filepath="$PROJECT_DIR$/plugins/j3/intellij.j3.iml" />
+      <module fileurl="file://$PROJECT_DIR$/plugins/j3/intellij.j3.tests.iml" filepath="$PROJECT_DIR$/plugins/j3/intellij.j3.tests.iml" />
+      <module fileurl="file://$PROJECT_DIR$/plugins/j3/web/intellij.j3.web.iml" filepath="$PROJECT_DIR$/plugins/j3/web/intellij.j3.web.iml" />
       <module fileurl="file://$PROJECT_DIR$/java/openapi/intellij.java.iml" filepath="$PROJECT_DIR$/java/openapi/intellij.java.iml" />
       <module fileurl="file://$PROJECT_DIR$/aether-dependency-resolver/intellij.java.aetherDependencyResolver.iml" filepath="$PROJECT_DIR$/aether-dependency-resolver/intellij.java.aetherDependencyResolver.iml" />
       <module fileurl="file://$PROJECT_DIR$/aether-dependency-resolver/plugin/intellij.java.aetherDependencyResolver.plugin.iml" filepath="$PROJECT_DIR$/aether-dependency-resolver/plugin/intellij.java.aetherDependencyResolver.plugin.iml" />
@@ -698,6 +701,7 @@
       <module fileurl="file://$PROJECT_DIR$/tools/intellij.lambda.testFramework/intellij.lambda.testFramework.iml" filepath="$PROJECT_DIR$/tools/intellij.lambda.testFramework/intellij.lambda.testFramework.iml" />
       <module fileurl="file://$PROJECT_DIR$/tools/intellij.lambda.testFramework/intellij.lambda.testFramework.tests.iml" filepath="$PROJECT_DIR$/tools/intellij.lambda.testFramework/intellij.lambda.testFramework.tests.iml" />
       <module fileurl="file://$PROJECT_DIR$/libraries/aalto-xml/intellij.libraries.aalto.xml.iml" filepath="$PROJECT_DIR$/libraries/aalto-xml/intellij.libraries.aalto.xml.iml" />
+      <module fileurl="file://$PROJECT_DIR$/libraries/acp-kotlin-sdk/intellij.libraries.acp.kotlin.sdk.iml" filepath="$PROJECT_DIR$/libraries/acp-kotlin-sdk/intellij.libraries.acp.kotlin.sdk.iml" />
       <module fileurl="file://$PROJECT_DIR$/libraries/ai-grazie-rule-engine/intellij.libraries.ai.grazie.rule.engine.iml" filepath="$PROJECT_DIR$/libraries/ai-grazie-rule-engine/intellij.libraries.ai.grazie.rule.engine.iml" />
       <module fileurl="file://$PROJECT_DIR$/libraries/ai-grazie-semantic-engine/intellij.libraries.ai.grazie.semantic.engine.iml" filepath="$PROJECT_DIR$/libraries/ai-grazie-semantic-engine/intellij.libraries.ai.grazie.semantic.engine.iml" />
       <module fileurl="file://$PROJECT_DIR$/libraries/ai.grazie.spell.gec.engine.local/intellij.libraries.ai.grazie.spell.gec.engine.local.iml" filepath="$PROJECT_DIR$/libraries/ai.grazie.spell.gec.engine.local/intellij.libraries.ai.grazie.spell.gec.engine.local.iml" />
@@ -916,7 +920,6 @@
       <module fileurl="file://$PROJECT_DIR$/libraries/markdown/intellij.libraries.markdown.iml" filepath="$PROJECT_DIR$/libraries/markdown/intellij.libraries.markdown.iml" />
       <module fileurl="file://$PROJECT_DIR$/libraries/maven-resolver-provider/intellij.libraries.maven.resolver.provider.iml" filepath="$PROJECT_DIR$/libraries/maven-resolver-provider/intellij.libraries.maven.resolver.provider.iml" />
       <module fileurl="file://$PROJECT_DIR$/libraries/maven-resolver-transport/intellij.libraries.maven.resolver.transport.iml" filepath="$PROJECT_DIR$/libraries/maven-resolver-transport/intellij.libraries.maven.resolver.transport.iml" />
-      <module fileurl="file://$PROJECT_DIR$/libraries/acp-kotlin-sdk/intellij.libraries.acp.kotlin.sdk.iml" filepath="$PROJECT_DIR$/libraries/acp-kotlin-sdk/intellij.libraries.acp.kotlin.sdk.iml" />
       <module fileurl="file://$PROJECT_DIR$/libraries/mcp-kotlin-sdk/intellij.libraries.mcp.kotlin.sdk.iml" filepath="$PROJECT_DIR$/libraries/mcp-kotlin-sdk/intellij.libraries.mcp.kotlin.sdk.iml" />
       <module fileurl="file://$PROJECT_DIR$/libraries/memoryfilesystem/intellij.libraries.memoryfilesystem.iml" filepath="$PROJECT_DIR$/libraries/memoryfilesystem/intellij.libraries.memoryfilesystem.iml" />
       <module fileurl="file://$PROJECT_DIR$/libraries/microba/intellij.libraries.microba.iml" filepath="$PROJECT_DIR$/libraries/microba/intellij.libraries.microba.iml" />
@@ -1994,8 +1997,6 @@
       <module fileurl="file://$PROJECT_DIR$/plugins/git4idea/backend/intellij.vcs.git.backend.iml" filepath="$PROJECT_DIR$/plugins/git4idea/backend/intellij.vcs.git.backend.iml" />
       <module fileurl="file://$PROJECT_DIR$/plugins/git4idea/intellij.vcs.git.backend.tests.iml" filepath="$PROJECT_DIR$/plugins/git4idea/intellij.vcs.git.backend.tests.iml" />
       <module fileurl="file://$PROJECT_DIR$/plugins/git-modal-commit/intellij.vcs.git.commit.modal.iml" filepath="$PROJECT_DIR$/plugins/git-modal-commit/intellij.vcs.git.commit.modal.iml" />
-      <module fileurl="file://$PROJECT_DIR$/plugins/j3/intellij.j3.iml" filepath="$PROJECT_DIR$/plugins/j3/intellij.j3.iml" />
-      <module fileurl="file://$PROJECT_DIR$/plugins/j3/intellij.j3.tests.iml" filepath="$PROJECT_DIR$/plugins/j3/intellij.j3.tests.iml" />
       <module fileurl="file://$PROJECT_DIR$/plugins/git4idea/intellij.vcs.git.coverage/intellij.vcs.git.coverage.iml" filepath="$PROJECT_DIR$/plugins/git4idea/intellij.vcs.git.coverage/intellij.vcs.git.coverage.iml" />
       <module fileurl="file://$PROJECT_DIR$/plugins/git4idea/intellij.vcs.git.coverage/intellij.vcs.git.coverage.tests.iml" filepath="$PROJECT_DIR$/plugins/git4idea/intellij.vcs.git.coverage/intellij.vcs.git.coverage.tests.iml" />
       <module fileurl="file://$PROJECT_DIR$/plugins/git-features-trainer/intellij.vcs.git.featuresTrainer.iml" filepath="$PROJECT_DIR$/plugins/git-features-trainer/intellij.vcs.git.featuresTrainer.iml" />

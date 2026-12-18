@@ -1,10 +1,15 @@
 package j3.talk
 
 import com.intellij.openapi.diagnostic.Logger
+import j3.browser.WebCommand
+import j3.browser.WebReply
 import j3.threads.J3Thread
 import j3.threads.ThreadState
 import j3.threads.ThreadStore
 import j3.threads.TranscriptItem
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonObject
 import java.nio.file.Path
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
@@ -199,6 +204,10 @@ class TalkService(
   private val isScratch: (String) -> Boolean = j3.threads.Scratch::isScratch,
   /** Stops the running turn of a thread that a thread started ([stop]). */
   private val stopper: Stopper = Stopper { false },
+  private val browserEnabled: () -> Boolean = { false },
+  private val browserTurn: (String) -> Long? = { null },
+  private val browserCall: suspend (String, String, String?, WebCommand?, () -> Boolean) -> WebReply =
+    { _, _, _, _, _ -> WebReply(BROWSER_REFUSED, error = true) },
 ) : TalkHost, TalkLink, AutoCloseable {
   private val server = ToolServer(home, this)
   private val lock = Any()
@@ -287,6 +296,7 @@ class TalkService(
   override fun tools(self: ThreadFacts): Set<String> = buildSet {
     if (levelOf(self.project) != Level.OFF) addAll(listOf(TOOL_LIST, TOOL_SEND, TOOL_READ))
     if (startsOn(self.project)) addAll(listOf(TOOL_START, TOOL_STOP))
+    if (browserOn(self)) addAll(browserToolNames)
   }
 
   // A level turned off after its sessions got their tools: its tools are refused from then on. Messaging's Off is
@@ -294,6 +304,7 @@ class TalkService(
   // answer, as before starting was there.
   override fun refusal(self: ThreadFacts, tool: String): String? = when (tool) {
     TOOL_START, TOOL_STOP -> if (startsOn(self.project)) null else REFUSED_START_OFF
+    in browserToolNames -> if (browserOn(self)) null else BROWSER_REFUSED
     else -> messagingRefusal(self)
   }
 
@@ -306,8 +317,36 @@ class TalkService(
     return REFUSED_OFF
   }
 
+  private fun browserOn(self: ThreadFacts): Boolean =
+    !self.archived && browserEnabled() && !j3.projects.hiddenByRemoval(self.project, removed())
+
+  override fun browser(self: ThreadFacts, name: String, args: JsonObject, generation: Long): JsonObject {
+    fun denied() = toolResult(BROWSER_REFUSED, true)
+    val turn = browserTurn(self.id) ?: return denied()
+    val seen = synchronized(lock) { stops[self.id] }
+    val started = store.get(self.id)?.turnStartedAt ?: return denied()
+    fun valid(): Boolean {
+      val now = store.get(self.id) ?: return false
+      if (now.archivedAt != null || now.projectPath != self.project || now.turnStartedAt != started ||
+          now.state != ThreadState.WORKING && now.state != ThreadState.WAITING) return false
+      if (browserTurn(self.id) != turn || !browserOn(self) || !server.isCurrent(self.id, generation)) return false
+      return synchronized(lock) { live(self.id, generation) && stops[self.id] == seen }
+    }
+    if (!valid() || j3.projects.hiddenByRemoval(self.project, removedNow())) return denied()
+    val request = browserRequest(name, args) ?: return toolResult("Invalid browser arguments.", true)
+    val reply = runBlocking {
+      withTimeoutOrNull(30_000L) {
+        if (!valid()) return@withTimeoutOrNull null
+        browserCall(self.id, request.operation, request.tab, request.command, ::valid)
+      }
+    } ?: return denied()
+    if (!valid()) return denied()
+    val result = browserResult(request, reply)
+    return if (!j3.projects.hiddenByRemoval(self.project, removedNow()) && valid()) result else denied()
+  }
+
   override fun toolsFor(thread: J3Thread): j3.agents.AgentTools? {
-    if (levelOf(thread.projectPath) == Level.OFF && !startsOn(thread.projectPath)) return null
+    if (levelOf(thread.projectPath) == Level.OFF && !startsOn(thread.projectPath) && !browserOn(factsOf(thread))) return null
     return Lease(thread.id).open()
   }
 

@@ -629,6 +629,12 @@ class ThreadSession(
   /** The last turn whose agent sent an end. The worker can still be saving its reply. Guarded by [gate]. */
   private var agentEndedTurn = 0L
 
+  /** Browser calls are valid only during a prompt. Setup and background turns have no access. */
+  private var browserPrompt: Long? = null
+  internal val browserTurn: Long? get() = synchronized(gate) {
+    browserPrompt?.takeIf { it == turnNumber && agentEndedTurn != it && !retired && !stopRequested && running.get() }
+  }
+
   /** The prompt whose connection we closed after Stop timed out. Guarded by [gate]. */
   private var forcedStopTurn = 0L
 
@@ -702,6 +708,8 @@ class ThreadSession(
 
   /** Whether a worker of the session runs: a turn, or the step between two turns. */
   internal val busy: Boolean get() = synchronized(gate) { workerActive }
+
+  internal fun hasPreviewWork(id: String) = id == threadId && (busy || followedTasks.isNotEmpty())
 
   /**
    * Takes the session out of use, for the deletion of its thread: from here on no message is taken, the running turn
@@ -1644,12 +1652,18 @@ class ThreadSession(
             delay(ownTakeOverMs)
           }
         }
-        connection.prompt(outgoing).collect { event ->
-          promptSpoke.set(true)
-          reading.withLock {
-            takeOver()
-            events.take(event)
+        synchronized(gate) { browserPrompt = number }
+        try {
+          connection.prompt(outgoing).collect { event ->
+            promptSpoke.set(true)
+            reading.withLock {
+              takeOver()
+              events.take(event)
+            }
           }
+        }
+        finally {
+          synchronized(gate) { browserPrompt = null }
         }
         promptSpoke.set(true)
         // A prompt that gave no event after it took an own turn over: the work of that turn is still kept.
@@ -3724,7 +3738,10 @@ class ThreadSession(
       val result = try {
         // In the folder that j3 made, by what it was noted as then, not in whatever has its name now: the guard of the process looks itself.
         withContext(Dispatchers.IO) {
-          setupRunner.run(command, worktree.real ?: worktree.path, worktree.real?.let { worktree.identity }, started = { process.set(it) }) { stopRequested || stopThis.get() }
+          setupRunner.run(command, worktree.real ?: worktree.path, worktree.real?.let { worktree.identity }, started = {
+            process.set(it)
+            j3.ui.web.PreviewRoots.started(threadId, it)
+          }) { stopRequested || stopThis.get() }
         }
       }
       catch (e: CancellationException) {
@@ -3930,6 +3947,9 @@ class ThreadSession(
       val codex = j3.threads.codexForms(agent.id, threadId)
       if (codex) fresh.enableCodexBackground()
       val info = if (tools == null) fresh.start(Path.of(thread.workDir), thread.sessionId, said) else fresh.start(Path.of(thread.workDir), thread.sessionId, said, tools)
+      if (fresh is j3.agents.acp.ProcessAgentConnection) {
+        fresh.started?.process?.let { j3.ui.web.PreviewRoots.started(threadId, it, agent = true) }
+      }
       if (ended()) return endedNotice()
       resumed = info.resumed
       // What a session cost and how full its context was belongs to that session. Account limits do not.

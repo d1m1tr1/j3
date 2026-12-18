@@ -251,6 +251,7 @@ private fun MarkdownBody(markdown: String, modifier: Modifier, onLink: ((String)
     parts = ParsedMessages.get(text) ?: withContext(Dispatchers.Default) { readMarkdown(text, processor) }.also { ParsedMessages.put(text, it) }
   }
   val place = LocalMarkdownPlace.current
+  val preview = j3.ui.web.LocalPreview.current
   val shown = parts
   if (shown == null) {
     Text(text, modifier)
@@ -264,7 +265,7 @@ private fun MarkdownBody(markdown: String, modifier: Modifier, onLink: ((String)
           // A caller with a rule of its own for links: the notes of a release open only https.
           if (onLink != null) onLink(url)
           else when (val act = j3.ui.linkAct(url)) {
-            is j3.ui.LinkAct.Browse -> BrowserUtil.browse(act.url)
+            is j3.ui.LinkAct.Browse -> if (preview == null) BrowserUtil.browse(act.url) else preview.link(act.url)
             is j3.ui.LinkAct.Thread -> j3.ui.ThreadLinks.open(act.id)
             // A file of the thread's folder opens in its tab, at its line; anything else, nothing.
             j3.ui.LinkAct.Nothing -> place?.let { here -> fileTarget(url, here.folder, here.base)?.let(here.open) }

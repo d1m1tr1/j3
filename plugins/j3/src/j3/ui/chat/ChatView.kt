@@ -174,11 +174,17 @@ fun chatPanel(model: ChatViewModel, project: Project, threadId: String): JCompon
       },
     )
   }
-  ChatView(model, chooseFiles = {
-    // The user picks; any file on the disk may be attached, also one outside the thread's folder.
-    val descriptor = FileChooserDescriptor(true, false, false, false, false, true).withTitle("Attach Files")
-    FileChooser.chooseFiles(descriptor, project, null).mapNotNull { runCatching { it.toNioPath() }.getOrNull() }
-  }, tab = tab) { openDiff(project, it, threadId) }
+  val scope = rememberCoroutineScope()
+  val target = remember(project, threadId) {
+    if (j3.ui.web.browserEnabled()) j3.ui.web.PreviewTarget(project, threadId, scope) else null
+  }
+  androidx.compose.runtime.CompositionLocalProvider(j3.ui.web.LocalPreview provides target) {
+    ChatView(model, chooseFiles = {
+      // The user picks; any file on the disk may be attached, also one outside the thread's folder.
+      val descriptor = FileChooserDescriptor(true, false, false, false, false, true).withTitle("Attach Files")
+      FileChooser.chooseFiles(descriptor, project, null).mapNotNull { runCatching { it.toNioPath() }.getOrNull() }
+    }, tab = tab) { openDiff(project, it, threadId) }
+  }
 }
 
 /** A thread's conversation with the composer under it. */
@@ -474,6 +480,7 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
         delay(100)
       }
     }
+    j3.ui.web.PreviewOffer()
     // Asked again at the press itself: the card may have left the window since the last look.
     box(BoxArgs(state, form = false, approvalSeenSince = { if (sight.seen() && windowInfo.isWindowFocused) seenSince else null }))
   }

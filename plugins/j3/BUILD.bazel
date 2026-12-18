@@ -7,6 +7,7 @@ load("//build:compiler-options.bzl", "create_kotlinc_options")
 dev_dist_plugin(
     content_modules = [
         # do not sort,
+        "intellij.j3.web",
         "intellij.libraries.kotlin.logging",
         "intellij.libraries.acp.kotlin.sdk",
     ],
@@ -24,6 +25,9 @@ dev_dist_plugin(
         "lib/pdfbox.jar": ["@lib//:j3-pdfbox"],
     },
     main_module = "intellij.j3",
+    mode_refused_content_modules = {
+        "frontend": ["intellij.j3.web"],
+    },
 )
 ### auto-generated section `dev intellij.j3` end
 
@@ -95,6 +99,7 @@ jvm_library(
         "//platform/vcs-log/impl",
         "//plugins/git4idea:vcs-git",
         "//plugins/terminal",
+        "//platform/consoleView",
         "//platform/execution-impl",
         "//libraries/jediterm-core",
         "//libraries/jediterm-ui",
@@ -161,6 +166,7 @@ jvm_library(
         "//platform/vcs-log/impl:impl_test_lib",
         "//plugins/git4idea:vcs-git_test_lib",
         "//plugins/terminal:terminal_test_lib",
+        "//platform/consoleView:consoleView_test_lib",
         "//platform/execution-impl:execution-impl_test_lib",
         "//libraries/jediterm-core:jediterm-core_test_lib",
         "//libraries/jediterm-ui:jediterm-ui_test_lib",

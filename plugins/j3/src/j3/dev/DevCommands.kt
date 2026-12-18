@@ -90,6 +90,10 @@ internal class DevCommands : ProjectActivity {
       Files.delete(file)
       // `net-watch` sits before it answers: it has its seconds and a minute more.
       watched(this, command, devLimitMs(command), { message, error -> LOG.warn(message, error) }) {
+        if (command == "browser-smoke" || command.startsWith("browser-smoke-restart ")) {
+          LOG.info("j3 dev browser-smoke: " + browserSmoke(project, command.substringAfter(' ', "").ifEmpty { null }))
+          return@watched
+        }
         // What makes threads and pictures of its own runs in the dev home only: asked here, before anything of it runs.
         devOnlyProblem(command, System.getProperty("j3.home"), System.getProperty("user.home"))?.let {
           val reason = if (command == "codex-background-real") "not a dev home" else it
@@ -272,6 +276,7 @@ internal class DevCommands : ProjectActivity {
           "background-shots" -> LOG.info("j3 dev background-shots: " + backgroundShots(project))
           "background-real" -> LOG.info("j3 dev background-real: " + backgroundReal(project))
           "codex-background-real" -> LOG.info("j3 dev codex-background-real: " + codexBackgroundReal())
+          "browser-shots" -> LOG.info("j3 dev browser-shots: " + browserShots())
           "jcef-trial" -> LOG.info("j3 dev jcef-trial: " + jcefTrial(project) { LOG.info("j3 trial ready: $it") })
           "codex-background" -> LOG.info("j3 dev codex-background: " + codexBackgroundDev(::rememberDevThread) { showThread(project, it) })
           "codex-background-shots" -> LOG.info("j3 dev codex-background-shots: " +

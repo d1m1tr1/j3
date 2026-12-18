@@ -1,0 +1,187 @@
+package j3.web
+
+import com.intellij.diagnostic.rethrowControlFlowException
+import com.intellij.openapi.application.EDT
+import j3.browser.WebCommand
+import j3.browser.WebReply
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.put
+import org.cef.browser.CefBrowser
+import java.util.Base64
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+
+private const val STALE = "The tab or page changed, or access stopped. Read the page again."
+private const val MAX_OUTLINE = 16_000
+private const val MAX_REPLY = 4_000_000
+private val keys = mapOf(
+  "Enter" to 13, "Backspace" to 8, "Tab" to 9, "Escape" to 27, "Space" to 32, "ArrowLeft" to 37, "ArrowUp" to 38,
+  "ArrowRight" to 39, "ArrowDown" to 40, "Home" to 36, "End" to 35, "Delete" to 46, "PageUp" to 33, "PageDown" to 34,
+)
+
+private fun JsonObject.axText(key: String): String? =
+  ((get(key) as? JsonObject)?.get("value") as? JsonPrimitive)?.content
+
+internal data class Outline(val text: String, val ids: Map<String, Int>)
+
+/** Accessible names and roles only. Never return input values, HTML, page storage, URLs of child frames or raw CDP data. */
+internal fun outline(tree: JsonObject, token: String): Outline {
+  val ids = mutableMapOf<String, Int>()
+  val result = StringBuilder()
+  for (value in (tree["nodes"] as? JsonArray).orEmpty()) {
+    val node = value as? JsonObject ?: continue
+    if (node["ignored"] == JsonPrimitive(true)) continue
+    val role = node.axText("role")?.takeIf { it.length in 1..48 && it.all(Char::isLetterOrDigit) } ?: continue
+    if (role in setOf("none", "generic", "InlineTextBox", "LineBreak")) continue
+    val name = node.axText("name").orEmpty().take(240).map { if (it.isISOControl()) ' ' else it }.joinToString("").trim()
+    val backend = (node["backendDOMNodeId"] as? JsonPrimitive)?.intOrNull?.takeIf { it > 0 }
+    if (name.isBlank() && backend == null) continue
+    val ref = if (backend != null) "$token-${ids.size + 1}" else ""
+    val line = (if (ref.isEmpty()) "" else "[$ref] ") + role + " " + name + "\n"
+    if (result.length + line.length > MAX_OUTLINE || ids.size >= 250) break
+    if (backend != null) ids[ref] = backend
+    result.append(line)
+  }
+  return Outline(result.toString().ifBlank { "No accessible elements were found." }, ids)
+}
+
+private class Revoked : Exception()
+
+/** One serialized command stream per page. No user-provided method, script or protocol argument is accepted. */
+internal class PageControls(private val page: ChromiumPage, private val browser: CefBrowser) {
+  private val lock = Mutex()
+  private var refs: Map<String, Int> = emptyMap()
+  private var refDocument = -1L
+
+  suspend fun perform(command: WebCommand, document: Long, allowed: () -> Boolean): WebReply = lock.withLock {
+    try {
+      withContext(Dispatchers.IO) {
+        val operation = Operation(document, allowed)
+        operation.execute(command)
+      }
+    }
+    catch (_: Revoked) {
+      WebReply(STALE, error = true)
+    }
+    catch (e: Exception) {
+      rethrowControlFlowException(e)
+      WebReply("The browser could not complete that request. Read the page again.", error = true)
+    }
+  }
+
+  private inner class Operation(private val document: Long, private val allowed: () -> Boolean) {
+    /** Check inside the event callback, after any wait in the queue. */
+    private suspend fun <T> guarded(action: () -> T): T = withContext(Dispatchers.EDT) {
+      currentCoroutineContext().ensureActive()
+      if (!allowed() || !page.usable() || document != page.document || page.loading ||
+          webUri(page.address) == null || page.address != browser.url) throw Revoked()
+      action()
+    }
+
+    private suspend fun send(name: String, params: JsonObject = JsonObject(emptyMap())): JsonObject {
+      val result = guarded { checkNotNull(browser.devToolsClient).executeDevToolsMethod(name, params.toString()) }
+      val data = result.get(3, TimeUnit.SECONDS)
+      guarded { Unit }
+      check(data.length <= MAX_REPLY)
+      return Json.parseToJsonElement(data) as JsonObject
+    }
+
+    suspend fun execute(command: WebCommand): WebReply {
+      guarded { Unit }
+      val answer = when (command) {
+        WebCommand.Read -> {
+          refs = emptyMap()
+          val outline = outline(send("Accessibility.getFullAXTree"), UUID.randomUUID().toString().take(12))
+          guarded {
+            refs = outline.ids
+            refDocument = document
+          }
+          WebReply(outline.text)
+        }
+        WebCommand.Screenshot -> {
+          val reply = send("Page.captureScreenshot", buildJsonObject { put("format", "png"); put("captureBeyondViewport", false) })
+          val data = Base64.getDecoder().decode((reply["data"] as JsonPrimitive).content)
+          check(data.size in 8..3_000_000 && data.take(8) == listOf<Byte>(-119, 80, 78, 71, 13, 10, 26, 10))
+          WebReply("Current page", data)
+        }
+        is WebCommand.Click -> click(command.ref)
+        is WebCommand.Type -> {
+          if (command.text.length !in 1..8_192) return WebReply("Type between 1 and 8192 characters.", error = true)
+          send("Input.insertText", buildJsonObject { put("text", command.text) })
+          WebReply("Typed.")
+        }
+        is WebCommand.Press -> {
+          val code = keys[command.key] ?: return WebReply("That key isn't supported.", error = true)
+          for (type in listOf("keyDown", "keyUp")) {
+            send("Input.dispatchKeyEvent", buildJsonObject {
+              put("type", type)
+              put("key", if (command.key == "Space") " " else command.key)
+              put("code", command.key)
+              put("windowsVirtualKeyCode", code)
+              if (type == "keyDown" && command.key == "Enter") put("text", "\r")
+              if (type == "keyDown" && command.key == "Space") put("text", " ")
+            })
+          }
+          WebReply("Pressed the key.")
+        }
+        is WebCommand.Scroll -> {
+          if (command.down !in -4096..4096) return WebReply("Scroll by at most 4096 pixels.", error = true)
+          send("Input.dispatchMouseEvent", buildJsonObject {
+            put("type", "mouseWheel")
+            put("x", 40)
+            put("y", 40)
+            put("deltaX", 0)
+            put("deltaY", command.down)
+          })
+          WebReply("Scrolled.")
+        }
+        is WebCommand.Navigate -> {
+          if (webUri(command.url) == null) return WebReply("Only HTTP and HTTPS addresses can open here.", error = true)
+          return guarded {
+            page.navigate(command.url)
+            WebReply("Navigation started.")
+          }
+        }
+      }
+      return guarded { answer }
+    }
+
+    private suspend fun click(ref: String): WebReply {
+      val node = refs[ref]?.takeIf { document == refDocument } ?: throw Revoked()
+      val target = buildJsonObject { put("backendNodeId", node) }
+      send("DOM.scrollIntoViewIfNeeded", target)
+      val quads = send("DOM.getContentQuads", target)["quads"] as? JsonArray ?: throw Revoked()
+      val quad = quads.firstOrNull() as? JsonArray ?: throw Revoked()
+      val values = quad.map { (it as? JsonPrimitive)?.doubleOrNull?.takeIf(Double::isFinite) ?: throw Revoked() }
+      if (values.size != 8) throw Revoked()
+      val x = values.filterIndexed { index, _ -> index % 2 == 0 }.average().toInt()
+      val y = values.filterIndexed { index, _ -> index % 2 == 1 }.average().toInt()
+      val hit = send("DOM.getNodeForLocation", buildJsonObject { put("x", x); put("y", y) })
+      if ((hit["backendNodeId"] as? JsonPrimitive)?.intOrNull != node) {
+        return WebReply("The element is covered or moved. Read the page again.", error = true)
+      }
+      for (type in listOf("mousePressed", "mouseReleased")) {
+        send("Input.dispatchMouseEvent", buildJsonObject {
+          put("type", type)
+          put("x", x)
+          put("y", y)
+          put("button", "left")
+          put("clickCount", 1)
+        })
+      }
+      return WebReply("Clicked.")
+    }
+  }
+}

@@ -1,0 +1,85 @@
+load("@rules_jvm//:jvm.bzl", "jvm_library")
+load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "content_module_jar")
+
+### auto-generated section `dev intellij.j3.web` start
+content_module_jar(module = ":web")
+### auto-generated section `dev intellij.j3.web` end
+
+### auto-generated section `build intellij.j3.web` start
+jvm_library(
+    name = "web",
+    srcs = glob(
+        [
+            "src/**/*.kt",
+            "src/**/*.java",
+            "src/**/*.form",
+        ],
+        allow_empty = True,
+    ),
+    module_name = "intellij.j3.web",
+    resource_strip_prefix = "resources",
+    resources = glob(
+        ["resources/**/*"],
+    ),
+    visibility = ["//visibility:public"],
+    deps = [
+        # do not sort,
+        "//plugins/j3",
+        "//plugins/jcef/plugin",
+        "//libraries/jcef",
+        "//libraries/kotlinx/coroutines/core",
+        "//libraries/kotlinx/serialization/core",
+        "//libraries/kotlinx/serialization/json",
+        "//platform/core-api:core",
+        "//platform/core-impl",
+        "//platform/platform-api:ide",
+        "//platform/ide-core",
+        "//platform/platform-impl:ide-impl",
+        "//platform/ui.jcef",
+        "//platform/util",
+        "//platform/util/coroutines",
+        "//platform/util:util-ui",
+        "@lib//:kotlin-stdlib",
+    ],
+)
+
+jvm_library(
+    name = "web_test_lib",
+    testonly = True,
+    srcs = glob(
+        [],
+        allow_empty = True,
+    ),
+    module_name = "intellij.j3.web",
+    visibility = ["//visibility:public"],
+    runtime_deps = [
+        # do not sort,
+        ":web",
+        "//plugins/j3:j3_test_lib",
+        "//plugins/jcef/plugin:plugin_test_lib",
+        "//libraries/jcef:jcef_test_lib",
+        "//libraries/kotlinx/coroutines/core:core_test_lib",
+        "//libraries/kotlinx/serialization/core:core_test_lib",
+        "//libraries/kotlinx/serialization/json:json_test_lib",
+        "//platform/core-api:core_test_lib",
+        "//platform/core-impl:core-impl_test_lib",
+        "//platform/platform-api:ide_test_lib",
+        "//platform/ide-core:ide-core_test_lib",
+        "//platform/platform-impl:ide-impl_test_lib",
+        "//platform/ui.jcef:ui.jcef_test_lib",
+        "//platform/util:util_test_lib",
+        "//platform/util/coroutines:coroutines_test_lib",
+        "//platform/util:util-ui_test_lib",
+    ],
+)
+### auto-generated section `build intellij.j3.web` end
+
+### auto-generated section `iml intellij.j3.web` start
+exports_files(
+    [
+        "intellij.j3.web.iml",
+        "resources/intellij.j3.web.xml",
+    ],
+    visibility = ["//visibility:public"],
+)
+### auto-generated section `iml intellij.j3.web` end
