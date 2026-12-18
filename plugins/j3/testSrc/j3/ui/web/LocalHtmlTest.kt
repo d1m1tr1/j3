@@ -13,6 +13,17 @@ class LocalHtmlTest {
   @TempDir lateinit var dir: Path
 
   @Test
+  fun projectRowUsesOnlyTheSelectedThreadInItsCheckout() {
+    val row = j3.ui.files.Owner(null, "/project", "/project")
+    val selected = j3.threads.J3Thread("active", "Task", "/project", "replay", null, sessionId = null, createdAt = 0, updatedAt = 0)
+    assertEquals("active", htmlThread(row, selected))
+    assertNull(htmlThread(row, null))
+    assertNull(htmlThread(row, selected.copy(worktreePath = "/other")))
+    assertNull(htmlThread(row, selected.copy(projectPath = "/another", worktreePath = row.folder)))
+    assertEquals("explicit", htmlThread(row.copy(threadId = "explicit"), selected))
+  }
+
+  @Test
   fun onlyOrdinaryThreadOpensUseTheBrowser() {
     for (name in listOf("demo.html", "path/to/Index.HTM", "design.dc.HTML")) {
       assertTrue(renderHtml(name, true, "thread", false, null, false))

@@ -2,7 +2,9 @@ package j3.ui.web
 
 import j3.browser.WebResource
 import j3.checkpoints.jdkFileSystem
+import j3.threads.J3Thread
 import j3.threads.isHtmlPath
+import j3.ui.files.Owner
 import java.io.IOException
 import java.net.URI
 import java.net.URISyntaxException
@@ -17,6 +19,10 @@ import java.util.UUID
 
 internal fun renderHtml(path: String, enabled: Boolean, thread: String?, source: Boolean, line: Int?, locating: Boolean): Boolean =
   enabled && !thread.isNullOrBlank() && !source && line == null && !locating && isHtmlPath(path)
+
+/** A project row can outlive the switch to a thread. Only use the selection for the same checkout. */
+internal fun htmlThread(owner: Owner, selected: J3Thread?): String? =
+  owner.threadId ?: selected?.takeIf { it.projectPath == owner.project && it.workDir == owner.folder }?.id
 
 internal fun localHtmlHost(host: String): Boolean = host.trimEnd('.').endsWith(".j3-local.invalid", ignoreCase = true)
 

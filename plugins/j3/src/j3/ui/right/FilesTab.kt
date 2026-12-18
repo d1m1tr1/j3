@@ -2,6 +2,7 @@ package j3.ui.right
 
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.EDT
+import com.intellij.openapi.components.service
 import com.intellij.openapi.fileEditor.ex.FileEditorManagerEx
 import com.intellij.openapi.fileEditor.impl.FileEditorOpenOptions
 import com.intellij.openapi.ide.CopyPasteManager
@@ -149,7 +150,14 @@ internal suspend fun openPlaced(
         }
       }, watch)
     }
-    val wantsPage = j3.ui.web.renderHtml(path, html, owner?.threadId, editable, line, place != null) &&
+    fun pageThread(): String? {
+      if (owner == null || !html || !j3.threads.isHtmlPath(path)) return null
+      if (owner.threadId != null) return owner.threadId
+      val selected = project.service<j3.ui.panel.ThreadPanelController>().selectedThreadId() ?: return null
+      return j3.ui.web.htmlThread(owner, j3.sessions.ThreadSessions.getInstance().store.get(selected))
+    }
+    val threadId = pageThread()
+    val wantsPage = j3.ui.web.renderHtml(path, html, threadId, editable, line, place != null) &&
       owner?.folder == folder && j3.ui.web.htmlBrowserEnabled()
     val (file, page) = withContext(Dispatchers.IO) {
       val inside = insideFolder(Path.of(folder), path)
@@ -160,19 +168,32 @@ internal suspend fun openPlaced(
     } ?: return Placed.REFUSED
     // The panel may have gone on to another thread while the disk was read: its file is not opened then.
     if (project.isDisposed || !stillWanted()) return Placed.NOT_WANTED
+    if (wantsPage && pageThread() != threadId) return Placed.NOT_WANTED
     if (owner != null) file.putUserData(j3.ui.files.OWNER, owner)
     if (editable) j3.ui.files.UnlockedFiles.of(project).unlock(file)
     val manager = FileEditorManagerEx.getInstanceEx(project)
     val beside = column?.invoke()
     val options = FileEditorOpenOptions(requestFocus = !preview, usePreviewTab = preview)
-    val threadId = owner?.threadId
     val target = if (page != null && threadId != null && j3.ui.web.htmlBrowserEnabled() &&
         j3.sessions.ThreadSessions.getInstance().store.get(threadId)?.workDir == folder) {
       manager.openFiles.filterIsInstance<j3.ui.web.BrowserTabFile>().firstOrNull {
         it.threadId == threadId && it.local?.file == page.file && it.currentAddress == it.local.url
       } ?: j3.ui.web.BrowserTabFile(threadId, false, page.url, local = page)
     }
-    else file
+    else {
+      if (html && !editable && line == null && place == null && j3.threads.isHtmlPath(path)) {
+        val reason = when {
+          threadId == null -> "no matching thread"
+          owner?.folder != folder -> "different folder"
+          !wantsPage -> "browser unavailable"
+          page == null -> "local page unavailable"
+          !j3.ui.web.htmlBrowserEnabled() -> "browser disabled during open"
+          else -> "thread folder changed"
+        }
+        LOG.info("j3 HTML opened as source: $reason")
+      }
+      file
+    }
     val opened = when {
       beside == null -> manager.openFile(target, null, options)
       beside.window != null -> manager.openFile(target, beside.window, options)

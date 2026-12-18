@@ -4,6 +4,7 @@ import com.intellij.diagnostic.rethrowControlFlowException
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.PathManager
+import com.intellij.openapi.components.service
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.registry.Registry
@@ -169,10 +170,41 @@ private class SmokeRun(private val project: Project, private val fixture: LocalP
       Files.writeString(file, """<!doctype html><link rel="stylesheet" href="style.css"><button>Activate</button><script src="check.js"></script>
         <script>window.open('${fixture.base}blocked'); location.href='${fixture.base}blocked';</script>""")
       val tab = withContext(Dispatchers.EDT) {
-        val owner = j3.ui.files.Owner(thread.id, thread.projectPath, thread.workDir)
-        check(j3.ui.right.openInEditor(project, thread.workDir, file.fileName.toString(), owner = owner, html = true))
-        FileEditorManager.getInstance(project).openFiles.filterIsInstance<BrowserTabFile>()
-          .single { it.threadId == thread.id }.also { tabs.add(it) }
+        val manager = FileEditorManager.getInstance(project)
+        val conversation = project.service<j3.ui.chat.ThreadFiles>().file(thread.id)
+        manager.openFile(conversation, true)
+        try {
+          val window = checkNotNull(com.intellij.openapi.wm.ToolWindowManager.getInstance(project).getToolWindow("Files"))
+          window.show()
+          step = "files-row"
+          val name = file.fileName.toString()
+          val panel = checkNotNull(withTimeoutOrNull(8000) {
+            var files: j3.ui.right.FilesTab? = null
+            while (files == null || !files.hasRowForDev(name)) {
+              delay(100)
+              files = com.intellij.util.ui.UIUtil.findComponentOfType(window.component, j3.ui.right.FilesTab::class.java)
+            }
+            files
+          })
+          step = "files-click"
+          check(panel.clickRightOfLabelForDev(name).startsWith("row="))
+          val opened = checkNotNull(withTimeoutOrNull(8000) {
+            while (manager.openFiles.none { it is BrowserTabFile && it.threadId == thread.id }) {
+              check(manager.openFiles.none { it.path == file.toString() })
+              delay(75)
+            }
+            manager.openFiles.filterIsInstance<BrowserTabFile>().single { it.threadId == thread.id }.also { tabs.add(it) }
+          })
+          step = "files-project-root"
+          manager.openFile(conversation, true)
+          val projectRoot = j3.ui.files.Owner(null, thread.projectPath, thread.workDir)
+          check(j3.ui.right.openInEditor(project, thread.workDir, name, owner = projectRoot, html = true))
+          check(manager.selectedFiles.firstOrNull() == opened)
+          opened
+        }
+        finally {
+          manager.closeFile(conversation)
+        }
       }
       step = "local-assets"
       waitTitle(tab, "Сторінка")
