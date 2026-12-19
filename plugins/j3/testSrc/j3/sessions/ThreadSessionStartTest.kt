@@ -243,7 +243,11 @@ class ThreadSessionStartTest {
   fun `under Off the session's tools have no start_thread, and a call of it is refused`() = run(Level.ALLOWED, Level.OFF) { f ->
     val a = f.thread("Alpha")
     f.session(a).send("talk: list_threads")
-    assertEquals(listOf("list_threads", "send_message", "read_thread"), listed(f.given[a]!!))
+    val messaging = listOf(
+      "list_threads", "send_message", "read_thread", "list_runs", "run_result", "turn_diff", "work_scope", "claim_work",
+      "thread_context", "search_history",
+    )
+    assertEquals(messaging + "task_updates", listed(f.given[a]!!))
     f.session(a).send(startLine("count", "Review the price feed"))
     assertEquals(listOf(j3.talk.REFUSED_START_OFF, ToolStatus.FAILED), f.tools(a).last().let { listOf(it.output, it.status) })
     f.session(a).send(stopLine(a))
@@ -254,7 +258,7 @@ class ThreadSessionStartTest {
     f.startLevel.set(Level.ALLOWED)
     f.session(a).close()
     f.session(a).send("talk: list_threads")
-    assertEquals(listOf("list_threads", "send_message", "read_thread", "start_thread", "stop_thread", "list_started_threads"), listed(f.given[a]!!))
+    assertEquals(messaging + listOf("start_thread", "stop_thread", "list_started_threads", "task_updates"), listed(f.given[a]!!))
   }
 
   @Test

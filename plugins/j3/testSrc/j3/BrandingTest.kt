@@ -77,6 +77,9 @@ class BrandingTest {
   private val namesClass = "j3/BrandingKt.class"
   private val aboutClass = "j3/settings/SettingsPagesKt.class"
 
+  // Kotlin includes the module name in a reference to an internal function.
+  private val internalReference = Regex("""\w+\x24intellij_j3\((?:\[*(?:[BCDFIJSZ]|L[\w$/]+;))*\)(?:V|\[*(?:[BCDFIJSZ]|L[\w$/]+;))""")
+
   /**
    * A text of the code that is a name of the platform's, not something said to a person: the name of a class, a
    * package, a module or a setting, written without a space, or one of the two ids listed here. The four names
@@ -89,6 +92,7 @@ class BrandingTest {
     text in setOf("JetBrainsHighContrastTheme", "Help.JetBrainsTV") ||
     // What the compiler writes for a piece of code handed on: its name and the kinds of what it takes.
     (text.none { it.isWhitespace() } && "Lcom/intellij/" in text) ||
+    internalReference.matches(text) ||
     // The platform's packages, each written whole with its dots: the Python and JSON plugins are in `com.jetbrains`, Markdown and others in `org.intellij`.
     Regex("(com\\.intellij|org\\.jetbrains|com\\.jetbrains|org\\.intellij)[.\\w$-]*|intellij\\.[.\\w$-]+").matches(text) ||
     text.startsWith("null cannot be cast to non-null type ")
@@ -96,6 +100,13 @@ class BrandingTest {
   /** The texts among [texts] of the class at [classFile] that name another product to a person. */
   private fun namedByClass(classFile: String, texts: List<String>): List<String> =
     texts.filter { !isPlatformName(it, classFile) && !(it == attribution && classFile == aboutClass) }.filter { foreignNames(it).isNotEmpty() }
+
+  @Test
+  fun onlyACompleteInternalFunctionReferenceIsMetadata() {
+    val signature = "answerDecision\$intellij_j3(Lj3/threads/ThreadDecision;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;"
+    val shown = listOf("Open $signature", "answerDecision\$intellij_j3", "answerDecision\$intellij_j3(IDEA)V")
+    assertEquals(shown, namedByClass("j3/ui/chat/ChatViewKt.class", shown + signature))
+  }
 
   @Test
   fun `the four names are let through in the class that looks for them, and reported in any other class`() {
