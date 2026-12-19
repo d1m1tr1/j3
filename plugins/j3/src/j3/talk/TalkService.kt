@@ -327,7 +327,7 @@ class TalkService(
       if (store.get(self.id)?.startedBy == null) remove(TOOL_REPORT)
     }
     if (startsOn(self.project)) addAll(listOf(TOOL_START, TOOL_STOP, TOOL_LIST_STARTED))
-    if (artifactsOn(self)) addAll(artifactToolNames)
+    if (artifactsOn(self)) addAll(fileToolNames)
     if (notesOn(self)) addAll(notesToolNames)
     if (browserOn(self)) addAll(browserToolNames)
   }
@@ -337,7 +337,7 @@ class TalkService(
   // answer, as before starting was there.
   override fun refusal(self: ThreadFacts, tool: String): String? = when (tool) {
     TOOL_START, TOOL_STOP, TOOL_LIST_STARTED -> if (startsOn(self.project)) null else REFUSED_START_OFF
-    in artifactToolNames -> if (artifactsOn(self)) null else ARTIFACT_UNAVAILABLE
+    in fileToolNames -> if (artifactsOn(self)) null else fileUnavailable(tool)
     in notesToolNames -> if (notesOn(self)) null else NOTES_UNAVAILABLE
     in browserToolNames -> if (browserOn(self)) null else BROWSER_REFUSED
     else -> messagingRefusal(self)
@@ -355,23 +355,30 @@ class TalkService(
   private fun artifactsOn(self: ThreadFacts): Boolean =
     artifactsEnabled && !self.archived && !j3.projects.hiddenByRemoval(self.project, removed())
 
+  private fun fileUnavailable(name: String): String =
+    if (name in editorToolNames) "The editor tools are unavailable for this thread." else ARTIFACT_UNAVAILABLE
+
   override fun artifacts(self: ThreadFacts, name: String, args: JsonObject, generation: Long): JsonObject {
-    fun denied() = toolResult(ARTIFACT_UNAVAILABLE, true)
+    fun denied() = toolResult(fileUnavailable(name), true)
     if (!artifactsOn(self)) return denied()
     val prompt = browserTurn(self.id) ?: return denied()
     val thread = store.get(self.id) ?: return denied()
     val stopped = synchronized(lock) { stops[self.id] }
     val hosts = artifactHosts()
+    val revision = if (name in editorToolNames) store.transcriptRevision(self.id) else null
     fun valid(): Boolean {
       if (!server.isCurrent(self.id, generation) || browserTurn(self.id) != prompt || Thread.currentThread().isInterrupted) return false
       val now = store.get(self.id) ?: return false
       if (now.projectPath != self.project || now.workDir != thread.workDir || now.archivedAt != null ||
           !now.hasRunningTurn() || now.turnStartedAt != thread.turnStartedAt) return false
       if (!artifactsOn(self) || j3.projects.hiddenByRemoval(self.project, removedNow()) || hosts != artifactHosts()) return false
+      if (revision != null && store.transcriptRevision(self.id) != revision) return false
       return synchronized(lock) { live(self.id, generation) && stops[self.id] == stopped }
     }
     if (!valid()) return denied()
-    return artifactCall(store, thread, name, args, hosts, server.maskActiveSecrets(setOf(self.id)), ::valid)
+    val mask = server.maskActiveSecrets(setOf(self.id))
+    if (name in editorToolNames) return editorCall(store, thread, name, args, mask, ::valid)
+    return artifactCall(store, thread, name, args, hosts, mask, ::valid)
   }
 
   private fun notesOn(self: ThreadFacts): Boolean =

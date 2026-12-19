@@ -660,8 +660,112 @@ class ToolServerTest {
   }
 
   @Test
+  fun editorContextStaysInTheCallingThreadAndFollowsRewinds() = withArtifactClients { store, id, _, here, other ->
+    fun Client.selections() = runData("editor_context").getValue("selections").jsonArray
+    assertTrue(here.selections().isEmpty())
+    val selection = j3.threads.SelectionRef("picker.md", 1, 2)
+    store.append(id, TranscriptItem.UserMessage("steer", "Review this", steer = true, selections = listOf(selection)))
+    val row = here.selections().single().jsonObject
+    assertEquals("picker.md", row.getValue("path").jsonPrimitive.content)
+    assertEquals(1, row.getValue("start_line").jsonPrimitive.int)
+    assertEquals(2, row.getValue("end_line").jsonPrimitive.int)
+    assertTrue(other.selections().isEmpty())
+    assertTrue(isError(other.ask(call(4, "editor_context", """{"thread":"$id"}"""))))
+    store.append(id, TranscriptItem.Cut("cut", "steer", 42))
+    assertTrue(here.selections().isEmpty())
+    store.update(id) { it.copy(state = ThreadState.IDLE, turnStartedAt = null) }
+    assertTrue(isError(here.ask(call(5, "editor_context", "{}"))))
+    assertTrue(isError(here.ask(call(6, "show_location", """{"path":"picker.md","start_line":1}"""))))
+  }
+
+  @Test
+  fun editorToolsHaveClosedSchemasAndOnlyOfferALocation() = withArtifactClients { store, id, _, here, _ ->
+    val tools = here.ask(LIST).getValue("result").jsonObject.getValue("tools").jsonArray
+    for (name in listOf("editor_context", "show_location")) {
+      val tool = tools.single { it.jsonObject.getValue("name").jsonPrimitive.content == name }.jsonObject
+      val schema = tool.getValue("inputSchema").jsonObject
+      assertFalse(schema.getValue("additionalProperties").jsonPrimitive.boolean)
+      if (name == "show_location") {
+        assertEquals("path", schema.getValue("required").jsonArray.single().jsonPrimitive.content)
+        val view = schema.getValue("properties").jsonObject.getValue("view").jsonObject
+        assertEquals("source", view.getValue("default").jsonPrimitive.content)
+        assertEquals(setOf("source", "diff", "diagram"), view.getValue("enum").jsonArray.map { it.jsonPrimitive.content }.toSet())
+      }
+      assertEquals(-32602, here.ask(call(3, name, "[]")).getValue("error").jsonObject.getValue("code").jsonPrimitive.int)
+    }
+    val before = store.transcript(id)
+    for (args in listOf(
+      "{}", """{"path":"picker.md"}""", """{"path":"picker.md","start_line":0}""", """{"path":"picker.md","start_line":"1"}""",
+      """{"path":"picker.md","start_line":2,"end_line":1}""", """{"path":"picker.md","start_line":1,"expected_revision":"stale"}""",
+      """{"path":"picker.md","start_line":1,"thread":"other"}""", """{"path":"../picker.md","start_line":1}""",
+      """{"path":"picker.md","view":"source"}""", """{"path":"picker.md","view":"external","start_line":1}""",
+      """{"path":"picker.md","view":"diff","start_line":1}""", """{"path":"picker.md","view":"diagram"}""",
+    )) {
+      assertTrue(isError(here.ask(call(4, "show_location", args))), args)
+    }
+    assertEquals(before, store.transcript(id))
+    val result = here.ask(call(5, "show_location", """{"path":"picker.md","start_line":1,"end_line":2}"""))
+    assertFalse(isError(result), text(result))
+    assertFalse("Review the menu" in text(result))
+    assertEquals(before.size + 1, store.transcript(id).size)
+    assertTrue(store.transcript(id).last() is TranscriptItem.Notice)
+  }
+
+  @Test
+  fun offerDiffAndDiagramOnlyForMatchingFiles() = withArtifactClients { store, id, file, here, other ->
+    Files.writeString(file.resolveSibling("flow.mmd"), "flowchart TD\nA --> B\n")
+    val before = store.transcript(id).size
+    fun offer(args: String) = here.ask(call(3, "show_location", args))
+    val diff = """{"path":"picker.md","view":"diff"}"""
+    assertFalse(isError(offer(diff)))
+    assertFalse(isError(offer("""{"path":"flow.mmd","view":"diagram"}""")))
+    assertTrue(isError(offer("""{"path":"flow.mmd","view":"diagram","end_line":1}""")))
+    assertTrue(isError(other.ask(call(4, "show_location", """{"path":"flow.mmd","view":"diff"}"""))))
+    Files.writeString(file, "edited outside the thread")
+    assertTrue(isError(offer(diff)))
+    val added = store.transcript(id).drop(before)
+    assertEquals(2, added.size)
+    assertTrue(added.all { it is TranscriptItem.Notice })
+  }
+
+  @Test
+  fun editorToolsRejectAnOldLeaseAndARemovedProject() = withHome(home.toString()) {
+    val store = ThreadStore()
+    val root = Files.createDirectory(home.resolve("project")).toRealPath()
+    Files.writeString(root.resolve("file.kt"), "private")
+    val id = store.create(root.toString(), "agent", null, "Current").id
+    store.append(id, TranscriptItem.UserMessage("u", "Review"))
+    val thread = store.update(id) { it.copy(state = ThreadState.WORKING, turnStartedAt = 10L) }
+    val removed = java.util.concurrent.atomic.AtomicReference(emptySet<String>())
+    TalkService(
+      store, home, { it }, { _, _, _, _, _ -> error("No delivery") },
+      levels = { Level.OFF }, artifactsEnabled = true, browserTurn = { 1L }, isScratch = { false }, removedNow = { removed.get() },
+    ).use { talk ->
+      checkNotNull(talk.toolsFor(thread))
+      val generation = checkNotNull(talk.generationOf(id))
+      val fresh = checkNotNull(talk.toolsFor(thread))
+      val self = checkNotNull(talk.facts(id))
+      val location = """{"path":"file.kt","start_line":1}"""
+      Client(talkSocket(home, id), fresh.env.getValue(TALK_SECRET_ENV)).use { client ->
+        client.initialize()
+        client.runData("editor_context")
+        removed.set(setOf(root.toString()))
+        for ((name, args) in mapOf("editor_context" to "{}", "show_location" to location)) {
+          assertTrue(isError(client.ask(call(4, name, args))))
+        }
+        removed.set(emptySet())
+        for ((name, args) in mapOf("editor_context" to "{}", "show_location" to location)) {
+          val result = talk.artifacts(self, name, Json.parseToJsonElement(args).jsonObject, generation)
+          assertTrue(result.getValue("isError").jsonPrimitive.boolean)
+        }
+        assertEquals(1, store.transcript(id).size)
+      }
+    }
+  }
+
+  @Test
   fun artifactIdsBelongToOneThreadEvenForTheSameFile() = withArtifactClients { store, thread, file, here, other ->
-    assertEquals(setOf("list_artifacts", "read_artifact", "show_artifact"), names(here.ask(LIST)).toSet())
+    assertEquals(setOf("list_artifacts", "read_artifact", "show_artifact", "editor_context", "show_location"), names(here.ask(LIST)).toSet())
     val doc = here.listedDocument()
     assertEquals("Picker", doc.getValue("title").jsonPrimitive.content)
     assertEquals(1, doc.getValue("turn").jsonPrimitive.int)

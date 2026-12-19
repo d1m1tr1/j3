@@ -69,6 +69,19 @@ import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
+/** Highlight the range briefly. Selecting the text could attach it to the next message. */
+private fun markLocation(editor: com.intellij.openapi.editor.Editor, first: Int, last: Int) {
+  val document = editor.document
+  val mark = editor.markupModel.addRangeHighlighter(
+    com.intellij.openapi.editor.colors.EditorColors.SEARCH_RESULT_ATTRIBUTES,
+    document.getLineStartOffset(first), document.getLineEndOffset(last),
+    com.intellij.openapi.editor.markup.HighlighterLayer.ADDITIONAL_SYNTAX, com.intellij.openapi.editor.markup.HighlighterTargetArea.LINES_IN_RANGE,
+  )
+  javax.swing.Timer(2_500) {
+    if (!editor.isDisposed && mark.isValid) editor.markupModel.removeHighlighter(mark)
+  }.apply { isRepeats = false }.start()
+}
+
 /**
  * Opens the file at [path] of a thread's [folder] as a tab of the editor area. False when there is no such file
  * inside the folder: it is gone, or the path leaves the folder, links followed. The file is opened only if
@@ -114,6 +127,9 @@ internal suspend fun openPlaced(
   stillWanted: () -> Boolean = { true },
   column: (() -> TabColumn)? = null,
   html: Boolean = false,
+  /** For a location offered in chat, show the saved source from [line] through this line. */
+  sourceEndLine: Int? = null,
+  diagram: Boolean = false,
   place: (suspend (String) -> Int?)? = null,
 ): Placed {
   // What the user does from here on in a tab of the file: a caret they moved and a text they typed in are theirs, and
@@ -170,6 +186,7 @@ internal suspend fun openPlaced(
     // The panel may have gone on to another thread while the disk was read: its file is not opened then.
     if (project.isDisposed || !stillWanted()) return Placed.NOT_WANTED
     if (wantsPage && pageThread() != threadId) return Placed.NOT_WANTED
+    if ((sourceEndLine != null || diagram) && com.intellij.openapi.fileEditor.FileDocumentManager.getInstance().isFileModified(file)) return Placed.REFUSED
     if (owner != null) file.putUserData(j3.ui.files.OWNER, owner)
     if (editable) j3.ui.files.UnlockedFiles.of(project).unlock(file)
     val manager = FileEditorManagerEx.getInstanceEx(project)
@@ -202,10 +219,23 @@ internal suspend fun openPlaced(
     }
     val textEditor = opened.allEditors.filterIsInstance<com.intellij.openapi.fileEditor.TextEditor>().firstOrNull()
     if (editable && textEditor is j3.ui.files.DiagramTextEditor) textEditor.revealSource()
+    if (diagram) {
+      if (textEditor !is j3.ui.files.DiagramTextEditor) return Placed.AT_TOP
+      textEditor.showAs(j3.ui.files.DiagramLayout.DIAGRAM)
+    }
     val editor = textEditor?.editor
     // A file that was in the tab of a click and is now opened to stay keeps its tab.
     if (!preview) (manager.getComposite(target) as? com.intellij.openapi.fileEditor.impl.EditorComposite)?.let { if (it.isPreview) it.isPreview = false }
-    if (editor == null) return Placed.OPENED
+    if (editor == null) return if (sourceEndLine == null) Placed.OPENED else Placed.AT_TOP
+    if (sourceEndLine != null) {
+      if (touched || line == null || line < 1 || sourceEndLine !in line..editor.document.lineCount ||
+          com.intellij.openapi.fileEditor.FileDocumentManager.getInstance().isDocumentUnsaved(editor.document)) return Placed.AT_TOP
+      if (textEditor is j3.ui.files.DiagramTextEditor) textEditor.revealSource()
+      if (textEditor is j3.ui.files.MarkdownFileEditor &&
+          textEditor.getLayout() == com.intellij.openapi.fileEditor.TextEditorWithPreview.Layout.SHOW_PREVIEW) {
+        textEditor.showAs(j3.ui.files.PreviewLayout.BOTH)
+      }
+    }
     watch(editor)
     val document = editor.document
     fun show(at: Int) {
@@ -213,6 +243,7 @@ internal suspend fun openPlaced(
       try {
         editor.caretModel.moveToLogicalPosition(com.intellij.openapi.editor.LogicalPosition(at, 0))
         editor.scrollingModel.scrollToCaret(com.intellij.openapi.editor.ScrollType.CENTER)
+        if (sourceEndLine != null) markLocation(editor, at, sourceEndLine - 1)
       }
       finally {
         ours = false

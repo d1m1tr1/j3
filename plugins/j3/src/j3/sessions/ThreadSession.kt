@@ -3721,7 +3721,9 @@ class ThreadSession(
     return if (here == thread.projectPath.trimEnd('/') || here == thread.worktreePath?.trimEnd('/')) selections else emptyList()
   }
 
-  private fun refs(selections: List<SelectionPayload>) = selections.map { j3.threads.SelectionRef(it.path, it.startLine, it.endLine) }
+  private fun refs(selections: List<SelectionPayload>) = selections.map {
+    j3.threads.SelectionRef(it.path, it.startLine, it.endLine, revision = it.revision, unsaved = it.unsaved)
+  }
 
   /** The thread whose conversation goes with a message: its [id] and [title], what it [shown] said and its [branch]; or that it is [gone]. */
   private class Continued(

@@ -205,7 +205,11 @@ fun talkedWith(talked: List<Talked>, other: String, title: String, sent: Boolean
 
 /** Lines of a file that went with a message:the [path] from the top of the thread's folder, the first and the last line, counted from 1. */
 @Serializable
-data class SelectionRef(val path: String, val startLine: Int, val endLine: Int)
+data class SelectionRef(
+  val path: String, val startLine: Int, val endLine: Int,
+  /** The disk revision and the editor state when the user shared these lines. */
+  val revision: String? = null, val unsaved: Boolean? = null,
+)
 
 /** The most characters of a first prompt that are kept with its thread. */
 const val FIRST_PROMPT_MAX_CHARS = 2_000
@@ -359,6 +363,11 @@ sealed interface TranscriptItem {
     val taskReport: kotlinx.serialization.json.JsonObject? = null,
     /** The ID of a file that the user can open from this thread. */
     val artifactId: String? = null,
+    /** A location the user can open after j3 checks the file again. */
+    val location: SelectionRef? = null,
+    val locationRevision: String? = null,
+    val locationView: String = "source",
+    val locationDiffKey: String? = null,
   ) : TranscriptItem
 
   /**

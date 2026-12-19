@@ -601,7 +601,7 @@ private fun ItemView(item: TranscriptItem, model: ChatViewModel, onOpenDiff: (Fi
     is TranscriptItem.Question -> QuestionView(item, model)
     // One quiet line, in its colour. What it says in bold or as code is drawn so; an error is shown as it came.
     is TranscriptItem.Notice -> if (item.signIn) SignInNotice(item.text, model)
-                                else if (item.artifactId != null) ArtifactNotice(item, model.threadId)
+                                else if (item.location != null || item.artifactId != null) FileNotice(item, model.threadId, onOpenDiff)
                                 else if (item.opens != null) RuleNotice(item.text)
                                 else if (item.link != null) LinkLine(item.text, item.link)
                                 else if (item.isError) Text(item.text, color = colors.danger)
@@ -713,30 +713,76 @@ internal object PullReviewDev {
 private val LocalArtifactProject = androidx.compose.runtime.staticCompositionLocalOf<Project?> { null }
 
 @Composable
-private fun ArtifactNotice(notice: TranscriptItem.Notice, threadId: String) {
+private fun FileNotice(notice: TranscriptItem.Notice, threadId: String, onOpenDiff: (FileDiff) -> Unit) {
   val project = LocalArtifactProject.current
   val scope = rememberCoroutineScope()
-  var available by remember(threadId, notice) { mutableStateOf<Boolean?>(null) }
+  var available by remember(project, threadId, notice) { mutableStateOf<Boolean?>(null) }
   LaunchedEffect(project, threadId, notice) {
     available = project != null && withContext(Dispatchers.IO) {
-      j3.talk.shownArtifact(j3.sessions.ThreadSessions.getInstance().store, threadId, notice) != null
+      val store = j3.sessions.ThreadSessions.getInstance().store
+      if (notice.location != null) j3.talk.shownLocation(store, threadId, notice) != null
+      else j3.talk.shownArtifact(store, threadId, notice) != null
     }
+  }
+  FileNoticeRow(notice, available) {
+    if (project != null && available == true) {
+      available = null
+      scope.launch(Dispatchers.EDT) {
+        available = if (notice.location != null) openLocation(project, threadId, notice, onOpenDiff) else openArtifact(project, threadId, notice)
+      }
+    }
+  }
+}
+
+@Composable
+internal fun FileNoticeRow(notice: TranscriptItem.Notice, available: Boolean?, onOpen: () -> Unit) {
+  val kind = when {
+    notice.location == null -> "artifact"
+    notice.locationView == "diff" -> "diff"
+    notice.locationView == "diagram" -> "diagram"
+    else -> "location"
   }
   Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically) {
     Text(notice.text, color = Kit.colors.ink, modifier = Modifier.weight(1f))
-    if (available == false) Text(chatWords.getString("artifact.unavailable"), color = Kit.colors.inkMuted, style = Kit.type.secondary)
-    else if (project != null) DisableSelection {
+    if (available == false) {
+      val unavailable = if (notice.location != null) "location.unavailable" else "artifact.unavailable"
+      Text(chatWords.getString(unavailable), color = Kit.colors.inkMuted, style = Kit.type.secondary)
+    }
+    else DisableSelection {
       KitButton(
-        chatWords.getString("artifact.open"),
-        said = java.text.MessageFormat.format(chatWords.getString("artifact.openNamed"), notice.text),
+        chatWords.getString("$kind.open"),
+        said = java.text.MessageFormat.format(chatWords.getString("$kind.openNamed"), notice.text),
         enabled = available == true,
-        onClick = {
-          available = null
-          scope.launch(Dispatchers.EDT) { available = openArtifact(project, threadId, notice) }
-        },
+        onClick = onOpen,
       )
     }
   }
+}
+
+private suspend fun openLocation(project: Project, threadId: String, notice: TranscriptItem.Notice, onOpenDiff: (FileDiff) -> Unit): Boolean {
+  val store = j3.sessions.ThreadSessions.getInstance().store
+  val thread = store.get(threadId) ?: return false
+  val owner = j3.ui.files.Owner(threadId, thread.projectPath, thread.workDir)
+  fun stillWanted(): Boolean {
+    val current = store.get(threadId)
+    return !project.isDisposed && current != null && current.archivedAt == null &&
+           current.projectPath == owner.project && current.workDir == owner.folder &&
+           project.service<j3.ui.panel.ThreadPanelController>().selectedThreadId() == threadId
+  }
+  if (notice.locationView == "diff") {
+    val diff = withContext(Dispatchers.IO) { j3.talk.shownDiff(store, threadId, notice) } ?: return false
+    if (!stillWanted()) return false
+    onOpenDiff(diff)
+    return true
+  }
+  val ref = withContext(Dispatchers.IO) { j3.talk.shownLocation(store, threadId, notice) } ?: return false
+  if (!stillWanted()) return false
+  val diagram = notice.locationView == "diagram"
+  return j3.ui.right.openPlaced(
+    project, thread.workDir, ref.path, owner = owner,
+    line = if (diagram) null else ref.startLine, sourceEndLine = if (diagram) null else ref.endLine, diagram = diagram,
+    inside = { j3.talk.shownLocation(store, threadId, notice) == ref }, stillWanted = ::stillWanted,
+  ) == j3.ui.right.Placed.OPENED
 }
 
 private suspend fun openArtifact(project: Project, threadId: String, notice: TranscriptItem.Notice): Boolean {

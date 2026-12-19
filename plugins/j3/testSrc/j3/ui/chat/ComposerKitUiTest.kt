@@ -111,6 +111,32 @@ class ComposerKitUiTest {
   }
 
   @Test
+  fun locationOffersWaitForAClickAndShowStaleTargets() = runComposeUiTest {
+    val ref = j3.threads.SelectionRef("src/App.kt", 12, 18)
+    val notice = TranscriptItem.Notice("where", "src/App.kt · 12–18", false, location = ref, locationRevision = "saved")
+    var available by mutableStateOf(true)
+    val opened = mutableListOf<String>()
+    setContent {
+      Panel(KitMode.Light, 13, 540, 240) {
+        for (view in listOf("source", "diff", "diagram")) {
+          FileNoticeRow(notice.copy(locationView = view), view != "source" || available) { opened += view }
+        }
+      }
+    }
+    runOnIdle { assertTrue(opened.isEmpty()) }
+    val source = "Open ${notice.text} in the editor"
+    onNodeWithContentDescription(source).performClick()
+    onNodeWithContentDescription("Open the diff for ${notice.text}").performClick()
+    onNodeWithContentDescription("Open the diagram for ${notice.text}").performClick()
+    runOnIdle {
+      assertEquals(listOf("source", "diff", "diagram"), opened)
+      available = false
+    }
+    onNodeWithContentDescription(source).assertDoesNotExist()
+    onNodeWithText("Location unavailable").assertExists()
+  }
+
+  @Test
   fun lightComposer() = composer(KitMode.Light)
 
   @Test

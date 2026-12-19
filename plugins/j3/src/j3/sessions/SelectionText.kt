@@ -9,7 +9,11 @@ fun selectionKey(path: String, startLine: Int, endLine: Int): String = "$path:$s
  * A selection as it goes with a message: the file, the lines, and their [text]. Of a selection that is too long
  * the text holds the first [textLines] lines only, none for 0; null means that it holds all of them.
  */
-data class SelectionPayload(val path: String, val startLine: Int, val endLine: Int, val text: String?, val textLines: Int? = null) {
+data class SelectionPayload(
+  val path: String, val startLine: Int, val endLine: Int, val text: String?, val textLines: Int? = null,
+  /** The disk revision and editor state at capture. A queued message keeps both. */
+  val revision: String? = null, val unsaved: Boolean? = null,
+) {
   val key: String get() = selectionKey(path, startLine, endLine)
 }
 

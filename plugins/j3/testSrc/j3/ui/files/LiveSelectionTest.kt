@@ -438,6 +438,29 @@ class LiveSelectionTest {
   }
 
   @Test
+  fun aPinKeepsItsRevisionAndTheLiveSelectionUsesItsOwnDocumentState() {
+    val dir = temp.toRealPath()
+    val file = Files.writeString(dir.resolve("a.kt"), "one")
+    val sel = LiveSelection("t1", "a.kt", 1, 1)
+    val found = FoundSelection(sel, Block(0, 3), dir.toString(), file.toString())
+    val before = checkNotNull(selectionRevision(found))
+    assertEquals(j3.talk.artifactStamp(dir, file)?.revision, before)
+    val held = LiveSelections()
+    val pinned = SelectionPayload("a.kt", 1, 1, "one", revision = before, unsaved = false)
+    held.pin("t1", pinned, dir.toString())
+    Files.writeString(file, "one\ntwo")
+    val after = checkNotNull(selectionRevision(found))
+    assertTrue(before != after)
+    held.setRead("editor", sel.copy(startLine = 2, endLine = 2), dir.toString()) {
+      SelectionNow(2, 2, "unsaved", revision = after, unsaved = true)
+    }
+    val taken = held.take("t1", dir.toString())
+    assertEquals(listOf(pinned, SelectionPayload("a.kt", 2, 2, "unsaved", revision = after, unsaved = true)), taken.payloads)
+    assertNull(selectionRevision(found.copy(file = dir.resolve("missing").toString())))
+    assertNull(selectionRevision(found.copy(folder = dir.resolve("another").toString())))
+  }
+
+  @Test
   fun `the lines and the text of a selection are taken together when the message goes`() {
     val held = LiveSelections()
     val a = LiveSelection("t1", "src/a.kt", 3, 5)

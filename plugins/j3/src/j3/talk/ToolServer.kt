@@ -143,8 +143,9 @@ internal const val TOOL_CONTEXT = "thread_context"
 internal const val TOOL_HISTORY = "search_history"
 private val recallTools = setOf(TOOL_CONTEXT, TOOL_HISTORY, TOOL_TURN_DIFF, TOOL_LIST_RUNS, TOOL_RUN_RESULT)
 internal val MESSAGING_TOOLS = setOf(TOOL_LIST, TOOL_SEND, TOOL_READ, TOOL_UPDATES, TOOL_REPORT) + recallTools + workTools
+internal val fileToolNames = artifactToolNames + editorToolNames
 private val strictArguments = setOf(TOOL_LIST_STARTED, TOOL_REPORT, TOOL_UPDATES) + recallTools + workTools +
-                              notesToolNames + artifactToolNames + browserToolNames
+                              notesToolNames + fileToolNames + browserToolNames
 
 /** Every tool as it is listed to the agent, in the order of the list. */
 private val TOOLS: List<JsonObject> = listOf(
@@ -156,6 +157,22 @@ private val TOOLS: List<JsonObject> = listOf(
   tool(TOOL_READ, "Read the last messages of another thread of this project in j3.") {
     putJsonObject("id") { put("type", "string"); put("description", "The id of the thread, from list_threads.") }
     putJsonObject("last") { put("type", "integer"); put("description", "How many of its last messages, 1 to 20.") }
+  },
+  tool(TOOL_EDITOR_CONTEXT, "List selections shared in this thread’s most recent user turn, including steering messages. " +
+                            "Returns file names, lines, disk revisions and unsaved flags when known. No live editor text.") {},
+  tool(TOOL_SHOW_LOCATION, "Offer a checkout-relative location in chat. The user chooses whether to open it. " +
+                           "Source requires a one-based start_line and accepts end_line. Omit lines for diff or diagram. " +
+                           "Diff opens this thread’s file changes when the latest edit matches disk. Diagram opens a .mmd file. " +
+                           "Pass expected_revision from editor_context to check for changes.") {
+    putJsonObject("path") { put("type", "string"); put("minLength", 1) }
+    putJsonObject("view") {
+      put("type", "string")
+      putJsonArray("enum") { add("source"); add("diff"); add("diagram") }
+      put("default", "source")
+    }
+    putJsonObject("start_line") { put("type", "integer"); put("minimum", 1) }
+    putJsonObject("end_line") { put("type", "integer"); put("minimum", 1) }
+    putJsonObject("expected_revision") { put("type", "string"); put("pattern", "^[0-9a-f]{64}$") }
   },
   tool(TOOL_LIST_ARTIFACTS, "List this thread’s visible documents, pictures and page links. Pass nextOffset as offset to continue.") {
     putJsonObject("offset") { put("type", "integer"); put("minimum", 0) }
@@ -258,7 +275,11 @@ private fun tool(name: String, description: String, properties: kotlinx.serializ
         put("additionalProperties", false)
       }
       TOOL_SCOPE, TOOL_CLAIM, TOOL_LIST_ARTIFACTS, TOOL_READ_NOTES, TOOL_CONTEXT, TOOL_LIST_STARTED -> put("additionalProperties", false)
-      TOOL_LIST_RUNS -> put("additionalProperties", false)
+      TOOL_EDITOR_CONTEXT, TOOL_LIST_RUNS -> put("additionalProperties", false)
+      TOOL_SHOW_LOCATION -> {
+        putJsonArray("required") { add("path") }
+        put("additionalProperties", false)
+      }
       TOOL_RUN_RESULT -> {
         putJsonArray("required") { add("run_id") }
         put("additionalProperties", false)
@@ -371,7 +392,7 @@ private inline fun gated(gate: CallGate, block: () -> JsonObject): JsonObject {
 private fun call(name: String, arguments: JsonObject, threadId: String, host: TalkHost, gate: CallGate): JsonObject {
   return try {
     val self = host.facts(threadId) ?: return toolResult("This thread is no longer open in j3.", true)
-    if (name in artifactToolNames) {
+    if (name in fileToolNames) {
       val generation = gate.generation ?: return toolResult(CLOSED, true)
       return gated(gate) { host.artifacts(self, name, arguments, generation) }
     }

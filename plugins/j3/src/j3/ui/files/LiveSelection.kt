@@ -405,7 +405,10 @@ fun admitted(sel: LiveSelection?, inside: Boolean?): LiveSelection? = sel?.takeI
  * A selection as its editor holds it at one moment: the lines, counted from 1, the start of their [text], and how
  * many characters it has as a [whole]. [stamp] says which state of the document the text is of.
  */
-class SelectionNow(val startLine: Int, val endLine: Int, val text: String?, val whole: Int = text?.length ?: 0, val stamp: Long = 0)
+class SelectionNow(
+  val startLine: Int, val endLine: Int, val text: String?, val whole: Int = text?.length ?: 0, val stamp: Long = 0,
+  val revision: String? = null, val unsaved: Boolean? = null,
+)
 
 /** A run of selected text in an editor, by its two offsets. */
 data class Block(val start: Int, val end: Int)
@@ -699,6 +702,7 @@ class LiveSelections {
   private fun payloadOf(live: Live, now: SelectionNow?): SelectionPayload {
     if (now == null || now.startLine < 1 || now.endLine < now.startLine) return selectionPayload(live.sel, null)
     return selectionPayload(live.sel.copy(startLine = now.startLine, endLine = now.endLine), now.text, now.whole)
+      .copy(revision = now.revision, unsaved = now.unsaved)
   }
 
   /**
@@ -814,6 +818,25 @@ internal val J3_DIFF_NOW: Key<Boolean> = Key.create("j3.diff.now")
  * its [file] as the tab says it. Whether that file really is in the folder is not known from this.
  */
 internal data class FoundSelection(val sel: LiveSelection, val block: Block, val folder: String, val file: String)
+
+/** Read only metadata for the selected file. A preview on the UI thread needs no disk revision. */
+internal fun selectionRevision(found: FoundSelection): String? {
+  if (javax.swing.SwingUtilities.isEventDispatchThread()) return null
+  val fs = j3.checkpoints.jdkFileSystem()
+  return try {
+    j3.talk.artifactStamp(fs.getPath(found.folder).normalize(), fs.getPath(found.file))?.revision
+  }
+  catch (_: java.nio.file.InvalidPathException) {
+    null
+  }
+}
+
+/** A diff can use a synthetic document without a file. */
+private fun selectedDocumentUnsaved(document: com.intellij.openapi.editor.Document): Boolean? {
+  val manager = FileDocumentManager.getInstance()
+  if (manager.getFile(document)?.isInLocalFileSystem != true) return null
+  return manager.isDocumentUnsaved(document)
+}
 
 /**
  * What is selected in [editor], as a selection of a thread; null for none that goes with a message. Only paths are
@@ -954,6 +977,7 @@ internal class LiveSelectionWatcher(private val project: Project, private val sc
     val marker = document.createRangeMarker(block.start, block.end)
     held.setRead(editor, found.sel, folder = found.folder, block = block, release = { marker.dispose() }, stamp = { document.modificationStamp },
                  goes = { whatGoes(fileIdentity(found.file, found.folder), LoadedFrom.shared.of(document)) }) {
+      val revision = selectionRevision(found)
       com.intellij.openapi.application.ReadAction.compute<SelectionNow?, RuntimeException> {
         val start = marker.startOffset
         val end = marker.endOffset
@@ -961,7 +985,8 @@ internal class LiveSelectionWatcher(private val project: Project, private val sc
         else {
           val endLine = document.getLineNumber(end)
           val (first, last) = blockLines(document.getLineNumber(start), endLine, end == document.getLineStartOffset(endLine))
-          SelectionNow(first, last, headOf(document, start, end), whole = end - start, stamp = document.modificationStamp)
+          SelectionNow(first, last, headOf(document, start, end), whole = end - start, stamp = document.modificationStamp,
+                       revision = revision, unsaved = selectedDocumentUnsaved(document))
         }
       }
     }
@@ -979,11 +1004,13 @@ internal class LiveSelectionWatcher(private val project: Project, private val sc
    * Asks the disk now what it knows the file of [found] by ([fileIdentity]), and runs [then] with it on the UI
    * thread when the file is in its folder. An older answer does not count.
    */
-  fun whenInside(editor: Editor, found: FoundSelection, then: (FileIdentity) -> Unit) {
+  fun whenInside(editor: Editor, found: FoundSelection, then: (FileIdentity, String?) -> Unit) {
     scope.launch(Dispatchers.IO) {
       val identity = fileIdentity(found.file, found.folder)
       gate.learn(editor, found.file, found.folder, identity != null)
-      if (identity != null) kotlinx.coroutines.withContext(Dispatchers.EDT + ModalityState.any().asContextElement()) { then(identity) }
+      if (identity == null) return@launch
+      val revision = selectionRevision(found)
+      kotlinx.coroutines.withContext(Dispatchers.EDT + ModalityState.any().asContextElement()) { then(identity, revision) }
     }
   }
 
@@ -1117,7 +1144,7 @@ internal class AddSelectionToMessageAction : DumbAwareAction() {
   private fun pinChecked(project: Project, editor: Editor, found: FoundSelection, tries: Int) {
     val (sel, block, folder) = found
     val before = editor.document.modificationStamp
-    LiveSelectionWatcher.of(project).whenInside(editor, found) { identity ->
+    LiveSelectionWatcher.of(project).whenInside(editor, found) { identity, revision ->
       // The disk was asked meanwhile: the thread may be gone, or work in another folder by now.
       if (project.isDisposed || editor.isDisposed || ThreadSessions.getInstance().store.get(sel.threadId)?.workDir?.trimEnd('/') != folder.trimEnd('/')) return@whenInside
       val same = editor.document.modificationStamp == before
@@ -1131,7 +1158,9 @@ internal class AddSelectionToMessageAction : DumbAwareAction() {
       // Only the text of the file that is there: a buffer that was loaded from another file gives the lines without text.
       val text = if (same && textAllowed(LoadedFrom.shared.of(editor.document), identity)) blockText(editor, block) else null
       val file = found.file
-      LiveSelections.shared.pin(sel.threadId, selectionPayload(sel, text, whole = block.end - block.start), folder) { fileIdentity(file, folder) == identity }
+      val payload = selectionPayload(sel, text, whole = block.end - block.start)
+        .copy(revision = revision, unsaved = if (text != null) selectedDocumentUnsaved(editor.document) else null)
+      LiveSelections.shared.pin(sel.threadId, payload, folder) { fileIdentity(file, folder) == identity }
       // The caret goes into the box, also of a tab that is only on its way to the front.
       ComposerRequests.focusWhenShown(sel.threadId)
       project.service<j3.ui.ThreadsController>().actions.open(sel.threadId)

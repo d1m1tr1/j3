@@ -36,6 +36,22 @@ class ThreadSessionSelectionTest {
   private val picked = listOf(SelectionPayload("src/Box.kt", 3, 5, "val a = 1\nval b = 2\nval c = 3"), SelectionPayload("src/Other.kt", 9, 9, null))
 
   @Test
+  fun onlyTheSharedReferenceAndCaptureStateSurviveRestart() = withTempHome {
+    agentTest { background ->
+      val store = ThreadStore()
+      val id = store.create("/tmp", "fake", null, "New thread").id
+      val selection = SelectionPayload("src/Box.kt", 3, 5, "private buffer", revision = "a".repeat(64), unsaved = true)
+      ThreadSession(id, store, fake, background).send(Message("explain", selections = listOf(selection)))
+      store.flush(id)
+      val saved = ThreadStore().transcript(id)
+      val ref = saved.filterIsInstance<TranscriptItem.UserMessage>().single().selections.single()
+      assertEquals(SelectionRef("src/Box.kt", 3, 5, revision = selection.revision, unsaved = true), ref)
+      assertTrue(saved.none { "private buffer" in it.toString() })
+      assertEquals(withSelections(listOf(selection), "explain"), heard.single())
+    }
+  }
+
+  @Test
   fun `the agent gets the selections in front of the words, the thread keeps the words as typed with the files and lines, and the next message carries none`() = withTempHome {
     agentTest { background ->
       val store = ThreadStore()
