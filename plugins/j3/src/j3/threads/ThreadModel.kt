@@ -12,6 +12,10 @@ import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
+/** Structured fields from background output. The transcript excludes the raw tail. */
+@Serializable
+data class RunEvidence(val counts: Map<String, Int>, val failures: List<String>, val outcome: String)
+
 enum class ThreadState {
   /** Nothing is running. */
   IDLE,
@@ -287,6 +291,9 @@ sealed interface TranscriptItem {
     val description: String? = null,
     /** For the call by which a subagent hands back its answer: that answer ([j3.agents.acp.handbackReport]). Null for any other call. */
     val report: String? = null,
+    /** The checkout HEAD when j3 first saw this build or test command. */
+    val runRevision: String? = null,
+    val runEvidence: RunEvidence? = null,
   ) : TranscriptItem
 
   @Serializable @SerialName("Permission")

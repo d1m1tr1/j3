@@ -441,7 +441,7 @@ class TalkService(
   override fun recall(self: ThreadFacts, name: String, args: JsonObject, generation: Long): JsonObject {
     fun denied() = toolResult("This conversation is unavailable. Check the thread and its sharing settings.", true)
     val search = when (name) {
-      TOOL_UPDATES, TOOL_TURN_DIFF -> null
+      TOOL_UPDATES, TOOL_TURN_DIFF, TOOL_LIST_RUNS, TOOL_RUN_RESULT -> null
       TOOL_CONTEXT -> if (args.isEmpty()) null else return toolResult("$TOOL_CONTEXT takes no arguments.", true)
       TOOL_HISTORY -> historyRequest(args, self.id) ?: return toolResult("Invalid history query, thread ID, limit or cursor.", true)
       else -> return denied()
@@ -464,9 +464,10 @@ class TalkService(
     val items = store.peekTranscriptOrNull(target) ?: return denied()
     val mask = server.maskActiveSecrets(setOf(self.id, target))
     fun redact(text: String) = withoutSecrets(mask(text), emptyList())
-    if (name == TOOL_TURN_DIFF) {
+    if (name == TOOL_TURN_DIFF || name == TOOL_LIST_RUNS || name == TOOL_RUN_RESULT) {
       val thread = store.get(self.id) ?: return denied()
-      val result = turnDiff(thread, items, args, mask)
+      val result = if (name == TOOL_TURN_DIFF) turnDiff(thread, items, args, mask)
+                   else runLookup(thread, items, name, args, ::redact)
       if (!allowed() || store.transcriptRevision(target) != revision || store.get(self.id)?.workDir != thread.workDir) return denied()
       return result
     }

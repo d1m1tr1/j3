@@ -214,7 +214,7 @@ class ThreadSession(
   private var codexExited = false
   private var codexJob: Job? = null
   /** The exit code can come before or after completion. Keep it with this command of this connection only. */
-  private class CodexCommand(val key: String, var exit: Int? = null)
+  private class CodexCommand(val key: String, val toolKey: String, var exit: Int? = null)
   private val codexCommands = LinkedHashMap<String, CodexCommand>()
 
   /**
@@ -1847,6 +1847,30 @@ class ThreadSession(
     /** Set for a turn that the agent started by itself. Its failure lets go only the connection that it came from. */
     var own = false
     private val liveChildren = mutableSetOf<String>()
+    private val observedRuns = mutableSetOf<String>()
+
+    private suspend fun observedHead(event: AgentEvent): String? {
+      val (id, command) = when (event) {
+        is AgentEvent.ToolCallStarted -> event.id to j3.talk.runCommand(event.command, event.kind, event.title)
+        is AgentEvent.ToolCallUpdated -> {
+          if (event.status == ToolStatus.DONE || event.status == ToolStatus.FAILED) return null
+          event.id to j3.talk.runCommand(event.command, event.kind, event.title)
+        }
+        else -> return null
+      }
+      if (command == null || id in observedRuns || !j3.talk.isRunCommand(command)) return null
+      observedRuns += id
+      val folder = snapshotFolder() ?: return null
+      return try {
+        withTimeoutOrNull(1_000) { kotlinx.coroutines.runInterruptible(Dispatchers.IO) { j3.talk.runHead(folder, command) } }
+      }
+      catch (e: CancellationException) {
+        throw e
+      }
+      catch (_: Exception) {
+        null
+      }
+    }
 
     /**
      * Takes [event]. With [ofPrompt] false, the event is of an own turn that the prompt of this turn took over.
@@ -1881,6 +1905,7 @@ class ThreadSession(
       }
       // One step with the writing of a steered message: an event is either wholly before that message, in the row
       // it was already growing, or wholly after it, in a new row under it.
+      val runRevision = observedHead(event)
       var agentStarted = false
       // The subagent that started here and whose report was read before.
       var reported: String? = null
@@ -1889,7 +1914,7 @@ class ThreadSession(
           steered = false
           reducer.split()
         }
-        reducer.apply(event, stopped = stopRequested).let { applied ->
+        reducer.apply(event, stopped = stopRequested, runRevision = runRevision).let { applied ->
           // A request of a step of a background subagent names the row of that step, which has the key head of its subagent.
           if (applied is TranscriptItem.Permission && event is AgentEvent.PermissionAsked) {
             agentStepOf[event.toolCallId]?.let { agentSteps[it] ?: agentStepsOver[it]?.steps }?.let { applied.copy(toolCallKey = it.keyOf(event.toolCallId)) } ?: applied
@@ -4250,7 +4275,7 @@ class ThreadSession(
         }
         if (start.task.kind == BackgroundKind.SUBAGENT) child = true
         else {
-          codexCommands[item.taskId] = CodexCommand(item.key)
+          codexCommands[item.taskId] = CodexCommand(item.key, item.toolKey)
           // Keep live commands and a bounded history for extra fields sent after the end.
           if (codexCommands.size > ENDED_AGENTS_MAX * 2) {
             codexCommands.keys.firstOrNull { it !in followedTasks }?.let { codexCommands.remove(it) }
@@ -4288,6 +4313,20 @@ class ThreadSession(
           }
         }
         codexTails.update(tracked.key, tail)
+        if (tail is TailRead.Text && id !in followedTasks) {
+          val call = store.transcript(threadId).firstOrNull { it.key == tracked.toolKey } as? TranscriptItem.ToolCall
+          if (call != null) {
+            val evidence = j3.talk.runEvidence(call, tail.text)
+            if (evidence != null && evidence != call.runEvidence) {
+              try {
+                store.appendFlushed(threadId, call.copy(runEvidence = evidence))
+              }
+              catch (e: java.io.IOException) {
+                LOG.warn("j3: could not save late test results (${e.javaClass.simpleName})")
+              }
+            }
+          }
+        }
       }
     }
     for (end in update.ends) {
@@ -4324,15 +4363,17 @@ class ThreadSession(
     store.flush(threadId)
   }
 
-  /** Only the final status goes back to the command row. Output stays in session memory. */
+  /** Save the status and structured test results. Raw output stays in session memory. */
   private fun endCodexCommand(item: TranscriptItem.Background, state: BackgroundState, exit: Int?, at: Long?) {
     val call = store.transcript(threadId).firstOrNull { it.key == item.toolKey } as? TranscriptItem.ToolCall ?: return
     if (call.status != ToolStatus.RUNNING && call.status != ToolStatus.PENDING) return
-    store.append(threadId, call.copy(
+    val ended = call.copy(
       status = if (state == BackgroundState.FINISHED) ToolStatus.DONE else ToolStatus.FAILED,
       interrupted = state == BackgroundState.GONE || state == BackgroundState.STOPPED,
       exitCode = exit, endedAt = at,
-    ))
+    )
+    val evidence = codexTails.available.value[item.key]?.let { j3.talk.runEvidence(ended, it.text) }
+    store.append(threadId, ended.copy(runEvidence = evidence))
   }
 
   /**

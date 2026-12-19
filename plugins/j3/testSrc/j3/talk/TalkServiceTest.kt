@@ -205,6 +205,10 @@ class TalkServiceTest {
     val store = ThreadStore()
     val messaging = AtomicReference(Level.OFF)
     val starts = AtomicReference(Level.OFF)
+    val messagingTools = setOf(
+      TOOL_LIST, TOOL_SEND, TOOL_READ, TOOL_CONTEXT, TOOL_HISTORY, TOOL_UPDATES, TOOL_SCOPE, TOOL_CLAIM, TOOL_TURN_DIFF,
+      TOOL_LIST_RUNS, TOOL_RUN_RESULT,
+    )
     fun service(starting: Boolean) = TalkService(store, home, agentName = { "Replay" }, deliverer = { _, _, _, _, _ -> false },
                                                 levels = { messaging.get() }, startLevels = { starts.get() }, starting = starting)
     val talk = service(starting = true)
@@ -219,21 +223,21 @@ class TalkServiceTest {
       assertTrue(tools != null, "starting on alone gives a tool server")
       tools!!.release()
       // read_thread is a tool of messaging (ruling R5): with messaging Off it is refused as the other two.
-      for (tool in listOf(TOOL_LIST, TOOL_SEND, TOOL_READ, TOOL_CONTEXT, TOOL_HISTORY, TOOL_UPDATES, TOOL_SCOPE, TOOL_CLAIM, TOOL_TURN_DIFF)) assertEquals(REFUSED_OFF, talk.refusal(a, tool))
+      for (tool in messagingTools) assertEquals(REFUSED_OFF, talk.refusal(a, tool))
       assertEquals(null, talk.refusal(a, TOOL_START))
       // Codex on a3cf1bd: a name that is no tool of j3's gets messaging's Off, as before starting was there.
       assertEquals(REFUSED_OFF, talk.refusal(a, "merge_pull_request"))
       assertEquals(1, store.transcript(a.id).count { it is TranscriptItem.Notice && it.text == REFUSED_OFF }, "the notice of messaging, once")
       messaging.set(Level.ALLOWED)
       starts.set(Level.OFF)
-      assertEquals(setOf(TOOL_LIST, TOOL_SEND, TOOL_READ, TOOL_CONTEXT, TOOL_HISTORY, TOOL_UPDATES, TOOL_SCOPE, TOOL_CLAIM, TOOL_TURN_DIFF), talk.tools(a))
+      assertEquals(messagingTools, talk.tools(a))
       assertEquals(REFUSED_START_OFF, talk.refusal(a, TOOL_START))
       assertEquals(REFUSED_START_OFF, talk.refusal(a, TOOL_STOP))
       assertEquals(REFUSED_START_OFF, talk.refusal(a, TOOL_LIST_STARTED))
       assertEquals(null, talk.refusal(a, TOOL_READ))
       assertEquals(0, store.transcript(a.id).count { it is TranscriptItem.Notice && it.text == REFUSED_START_OFF }, "no notice for starting")
       starts.set(Level.ALLOWED)
-      assertEquals(setOf(TOOL_LIST, TOOL_SEND, TOOL_READ, TOOL_CONTEXT, TOOL_HISTORY, TOOL_UPDATES, TOOL_SCOPE, TOOL_CLAIM, TOOL_TURN_DIFF, TOOL_START, TOOL_STOP, TOOL_LIST_STARTED), talk.tools(a))
+      assertEquals(messagingTools + setOf(TOOL_START, TOOL_STOP, TOOL_LIST_STARTED), talk.tools(a))
     }
     finally {
       talk.close()
@@ -249,7 +253,7 @@ class TalkServiceTest {
       assertEquals(null, before.toolsFor(thread))
       assertEquals(REFUSED_START_OFF, before.refusal(b, TOOL_START))
       messaging.set(Level.ASK)
-      assertEquals(setOf(TOOL_LIST, TOOL_SEND, TOOL_READ, TOOL_CONTEXT, TOOL_HISTORY, TOOL_UPDATES, TOOL_SCOPE, TOOL_CLAIM, TOOL_TURN_DIFF), before.tools(b))
+      assertEquals(messagingTools, before.tools(b))
     }
     finally {
       before.close()

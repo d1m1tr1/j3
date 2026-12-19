@@ -73,7 +73,7 @@ class TranscriptReducer(private val turn: Int, part: Int = 0, private val now: (
    * The new or replaced item, or null when the event leaves nothing to store. With [stopped] the user has asked for
    * the turn to stop: a call that ends as failed from then on is marked as interrupted. A plan review is not, as in [close].
    */
-  fun apply(event: AgentEvent, stopped: Boolean = false): TranscriptItem? = when (event) {
+  fun apply(event: AgentEvent, stopped: Boolean = false, runRevision: String? = null): TranscriptItem? = when (event) {
     is AgentEvent.MessageChunk -> {
       if (run != Run.MESSAGE) { run = Run.MESSAGE; messages++; text.setLength(0) }
       text.append(event.text)
@@ -95,7 +95,7 @@ class TranscriptReducer(private val turn: Int, part: Int = 0, private val now: (
         TranscriptItem.ToolCall(
           toolKey(event.id), event.title, event.kind, ToolStatus.PENDING, paths = event.paths,
           startedAt = now(), parent = parentKey(event.id, event.parent), toolName = event.toolName, subject = named(event.toolName, event.subject),
-          answered = false, command = event.command, description = event.description, report = event.report,
+          answered = false, runRevision = runRevision, command = event.command, description = event.description, report = event.report,
         )
       }
       else {
@@ -106,7 +106,7 @@ class TranscriptReducer(private val turn: Int, part: Int = 0, private val now: (
           parent = before.parent ?: parentKey(event.id, event.parent), toolName = before.toolName ?: event.toolName,
           subject = before.subject ?: named(before.toolName ?: event.toolName, event.subject),
           command = laterCommand(before.command, event.command), description = before.description ?: event.description,
-          report = event.report ?: before.report,
+          report = event.report ?: before.report, runRevision = before.runRevision ?: runRevision,
         )
       }
       call.also { toolCalls[event.id] = it }
@@ -147,7 +147,7 @@ class TranscriptReducer(private val turn: Int, part: Int = 0, private val now: (
         command = laterCommand(before.command, event.command),
         description = before.description ?: event.description,
         // The newest answer that a subagent handed back with this call.
-        report = event.report ?: before.report,
+        report = event.report ?: before.report, runRevision = before.runRevision ?: runRevision,
       ).also { toolCalls[event.id] = it }
     }
     is AgentEvent.PermissionAsked -> {

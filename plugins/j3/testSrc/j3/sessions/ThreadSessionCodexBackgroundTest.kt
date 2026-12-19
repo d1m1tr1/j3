@@ -50,6 +50,7 @@ class ThreadSessionCodexBackgroundTest {
     override suspend fun awaitCodexUpdates() {
       if (hold != null) delivered.await()
     }
+    var runCommand: String? = null
     var live = emptyList<AgentEvent>()
     var nextStarts: List<CodexStart>? = null
     var enabled = false
@@ -88,7 +89,7 @@ class ThreadSessionCodexBackgroundTest {
             add(AgentEvent.ToolCallUpdated("launch", ToolStatus.DONE, null, null, null))
           }
           if (starts.any { it.task.kind == BackgroundKind.COMMAND } || reason == "cancelled") {
-            add(AgentEvent.ToolCallStarted("same", "Terminal", "execute", command = command.words))
+            add(AgentEvent.ToolCallStarted("same", "Terminal", "execute", command = fake.runCommand ?: command.words))
             add(AgentEvent.ToolCallUpdated("same", ToolStatus.RUNNING, null, null, null))
           }
           addAll(fake.live)
@@ -115,6 +116,33 @@ class ThreadSessionCodexBackgroundTest {
         session.close()
       }
     }
+  }
+
+  @Test
+  fun countsAfterCommandCompletionUpdateTheSavedRun() = trial(listOf(command)) {
+    fake.runCommand = "./tests.cmd --module intellij.j3.tests"
+    session.send("go")
+    commandEnd(BackgroundState.FAILED, 1, "j3.Example#broken :: [FAILED]")
+    await { session.followedTasks.isEmpty() }
+    fake.update(CodexUpdate(emptyList(), "same", output = "Results: 4 tests, 3 passed, 1 failed, 0 skipped"))
+    await { call().runEvidence?.counts?.get("total") == 4 }
+    store.flush(id)
+    val saved = ThreadStore().transcript(id).filterIsInstance<TranscriptItem.ToolCall>().single()
+    assertEquals(listOf("j3.Example#broken"), saved.runEvidence?.failures)
+    assertEquals(1, saved.runEvidence?.counts?.get("failed"))
+    assertEquals(1, notices().size)
+  }
+
+  @Test
+  fun lateBackgroundResultsSurviveRestartWithoutSavingTheRawOutput() = trial(listOf(command)) {
+    fake.runCommand = "./tests.cmd --module intellij.j3.tests"
+    session.send("go")
+    commandEnd(BackgroundState.FAILED, 1, "private text\nResults: 4 tests, 3 passed, 1 failed, 0 skipped")
+    await { session.followedTasks.isEmpty() }
+    val saved = ThreadStore().transcript(id).filterIsInstance<TranscriptItem.ToolCall>().single()
+    assertEquals(1, saved.runEvidence?.counts?.get("failed"))
+    assertNull(saved.output)
+    assertFalse(saved.toString().contains("private text"))
   }
 
   @Test

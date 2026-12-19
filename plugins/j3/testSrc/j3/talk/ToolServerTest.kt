@@ -1,5 +1,6 @@
 package j3.talk
 
+import j3.agents.ToolStatus
 import j3.threads.ThreadState
 import j3.threads.ThreadStore
 import j3.threads.TranscriptItem
@@ -318,6 +319,84 @@ class ToolServerTest {
     store.append(thread, TranscriptItem.UserMessage("u", "Review the menu", checkpoint = snapshot.index))
     val file = Files.writeString(repo.resolve("README.md"), "new menu\n")
     connect(thread).use { block(it, thread, file, snapshot.commit) }
+  }
+
+  private fun Client.runData(tool: String, args: String = "{}"): JsonObject {
+    val reply = ask(call(3, tool, args))
+    assertFalse(isError(reply), text(reply))
+    return Json.parseToJsonElement(text(reply)).jsonObject
+  }
+
+  @Test
+  fun aNewConnectionReadsTheCompletedRunWithTheOriginalId() = withWorkers {
+    val id = worker("Tests")
+    val running = TranscriptItem.ToolCall(
+      "t1-tool-tests", "Terminal", "execute", ToolStatus.RUNNING, startedAt = 100,
+      command = "./tests.cmd --module intellij.j3.tests --test j3.ExampleTest",
+    )
+    val runId = connect(id).use { client ->
+      assertTrue(client.runData("list_runs").getValue("runs").jsonArray.isEmpty())
+      store.append(id, running)
+      val page = client.runData("list_runs", """{"limit":1,"offset":0}""")
+      val entry = page.getValue("runs").jsonArray.single().jsonObject
+      assertEquals("running", entry.getValue("outcome").jsonPrimitive.content)
+      entry.getValue("run_id").jsonPrimitive.content
+    }
+    val generation = checkNotNull(talk.generationOf(id))
+    store.append(id, running.copy(
+      status = ToolStatus.DONE, endedAt = 125, exitCode = 0, output = "Results: 3 tests, 3 passed, 0 failed, 0 skipped (25 ms)",
+    ))
+    val args = """{"run_id":"$runId"}"""
+    connect(id).use { client ->
+      val current = checkNotNull(talk.facts(id))
+      assertTrue(talk.recall(current, TOOL_LIST_RUNS, JsonObject(emptyMap()), generation).getValue("isError").jsonPrimitive.boolean)
+      val before = store.transcript(id)
+      val result = client.runData("run_result", args)
+      assertEquals(runId, result.getValue("run_id").jsonPrimitive.content)
+      assertEquals(3, result.getValue("counts").jsonObject.getValue("passed").jsonPrimitive.int)
+      assertTrue(result.getValue("failures").jsonArray.isEmpty())
+      assertEquals(before, store.transcript(id))
+      store.append(id, TranscriptItem.Cut("cut", "u", 150))
+      assertTrue(isError(client.ask(call(4, "run_result", args))))
+      assertTrue(client.runData("list_runs").getValue("runs").jsonArray.isEmpty())
+    }
+    val other = worker("Other")
+    store.append(other, running)
+    connect(other).use { client ->
+      assertTrue(isError(client.ask(call(4, "run_result", args))))
+    }
+  }
+
+  @Test
+  fun runToolsRejectExtraFieldsAndRecheckSharingOnEachCall() = withWorkers {
+    val id = worker("Tests")
+    level.set(Level.ASK)
+    connect(id).use { client ->
+      val tools = client.ask(LIST)["result"]!!.jsonObject.getValue("tools").jsonArray
+      for (name in listOf("list_runs", "run_result")) {
+        val tool = tools.single { it.jsonObject.getValue("name").jsonPrimitive.content == name }.jsonObject
+        val schema = tool.getValue("inputSchema").jsonObject
+        assertFalse(schema.getValue("additionalProperties").jsonPrimitive.boolean)
+        if (name == "run_result") assertEquals("run_id", schema.getValue("required").jsonArray.single().jsonPrimitive.content)
+        assertEquals(-32602, client.ask(call(4, name, "[]")).getValue("error").jsonObject.getValue("code").jsonPrimitive.int)
+      }
+      for (args in listOf("""{"id":"other"}""", """{"offset":-1}""", """{"limit":51}""", """{"limit":"2"}""")) {
+        assertTrue(isError(client.ask(call(4, "list_runs", args))), args)
+      }
+      for (args in listOf("{}", """{"run_id":123}""", """{"run_id":"../path"}""")) {
+        assertTrue(isError(client.ask(call(4, "run_result", args))), args)
+      }
+      store.append(id, TranscriptItem.ToolCall("t1-tool-build", "Terminal", "execute", ToolStatus.RUNNING, command = "bazel build //app:app"))
+      val runId = client.runData("list_runs").getValue("runs").jsonArray.single().jsonObject.getValue("run_id").jsonPrimitive.content
+      val args = """{"run_id":"$runId"}"""
+      client.runData("run_result", args)
+      assertTrue(isError(client.ask(call(4, "run_result", """{"run_id":"$runId","id":"other"}"""))))
+      level.set(Level.OFF)
+      val names = names(client.ask(LIST))
+      assertFalse("list_runs" in names || "run_result" in names)
+      assertTrue(isError(client.ask(call(4, "list_runs", "{}"))))
+      assertTrue(isError(client.ask(call(4, "run_result", args))))
+    }
   }
 
   private fun Client.turnDiff(args: String): JsonObject {
