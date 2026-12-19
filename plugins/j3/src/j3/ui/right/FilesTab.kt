@@ -63,6 +63,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.withLock
@@ -381,7 +382,9 @@ internal class FilesTab(
   }
 
   /** The folders that are shown, and the thread in front when the one folder is its. */
-  private var roots: List<FilesRoot> = emptyList()
+  private val displayedRoots = MutableStateFlow<List<FilesRoot>>(emptyList())
+  private val roots: List<FilesRoot> get() = displayedRoots.value
+  private var locating: kotlinx.coroutines.Job? = null
   private var thread: ThreadPanelState? = null
 
   /** Whether the one folder shown is in a repository, with a thread in front: as the tree was last built. */
@@ -540,10 +543,11 @@ internal class FilesTab(
     filter.registerKeyboardAction({ hideFilter() }, KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0), JComponent.WHEN_FOCUSED)
     tree.addTreeSelectionListener {
       if (filling) return@addTreeSelectionListener
-      val entry = selectedEntry() ?: return@addTreeSelectionListener reveals.ended()
+      locating?.cancel()
+      reveals.ended()
+      val entry = selectedEntry() ?: return@addTreeSelectionListener
       val root = rootOf(entry.place) ?: return@addTreeSelectionListener
-      // Another row is picked now: a file that is waited for is not.
-      if (entry.node.folder) reveals.ended() else choices.pickFile(root.key, entry.node.path)
+      if (!entry.node.folder) choices.pickFile(root.key, entry.node.path)
     }
     // On the release, along the whole row (a folder's handle aside): a click that moved a pixel still opens, and the
     // row is found again by its folder and path when the tree was built anew between press and release.
@@ -612,6 +616,7 @@ internal class FilesTab(
     addHierarchyListener { event ->
       if (event.changeFlags and java.awt.event.HierarchyEvent.SHOWING_CHANGED.toLong() != 0L) {
         onScreen.value = isShowing
+        if (!isShowing) locating?.cancel()
         render()
       }
     }
@@ -798,10 +803,16 @@ internal class FilesTab(
    * the UI thread. A file of another place is said in the line under the tree.
    */
   fun locate(absolutePath: String) {
-    val shown = roots
-    if (shown.isEmpty()) return
-    scope.launch {
-      val found = withContext(Dispatchers.IO) { shown.firstNotNullOfOrNull { root -> insideFolder(Path.of(root.folder), absolutePath)?.let { root to it } } }
+    locating?.cancel()
+    reveals.ended()
+    locating = scope.launch {
+      // On first activation the Files window can open before it knows which projects to display.
+      val shown = displayedRoots.first { it.isNotEmpty() }
+      val found = withContext(Dispatchers.IO) {
+        shown.sortedByDescending { it.place.length }.firstNotNullOfOrNull { root ->
+          insideFolder(Path.of(root.folder), absolutePath)?.let { root to it }
+        }
+      }
       // The window may have gone on to another place while the disk was read.
       if (roots != shown) return@launch
       if (found == null) say("${absolutePath.substringAfterLast('/')} is not inside ${if (shown.size == 1 && shown[0].threadId != null) "the thread's folder" else "a folder that is shown"}.")
@@ -921,7 +932,7 @@ internal class FilesTab(
     val wanted = filesRoots(place.value, known.value, about)
     if (wanted.map { it.place } == roots.map { it.place }) {
       // The same folders: the tree is theirs and stays, whatever thread is in front. Its colours, counts and switch follow below.
-      roots = wanted
+      displayedRoots.value = wanted
     }
     else {
       // Nothing of the place that was shown stays: its files, its filter and the entries of its switch go.
@@ -929,7 +940,8 @@ internal class FilesTab(
       // Each folder is followed anew, also one that was among several: it is listed because it is shown, with its own share of the cap.
       for (follower in followers) follower.stop()
       followers = emptyList()
-      roots = wanted
+      reveals.ended()
+      displayedRoots.value = wanted
       newPlace = true
       readingSince = System.currentTimeMillis()
       // A folder that was shown a while ago is there at once, and a new list is made behind it.
@@ -1382,14 +1394,13 @@ internal class FilesTab(
 
   /** Picks the file that was opened last and brings it in sight, once ([Reveal]): with the next pass the tree is the user's. */
   private fun reveal() {
-    val only = root ?: return
+    val target = reveals.target(roots) ?: return
     val first = newPlace
     newPlace = false
-    val wanted = reveals.wanted(only.key, choices.fileOf(only.key), first) ?: return
-    val node = hand.find(RowKey(only.place, wanted, false)) ?: return
+    val wanted = reveals.wanted(target.key, choices.fileOf(target.key), first) ?: return
+    val node = hand.find(RowKey(target.place, wanted, false)) ?: return
     reveals.done(wanted)
     val path = TreePath(node.path)
-    if (tree.selectionPath == path) return
     filling = true
     try {
       tree.selectionPath = path

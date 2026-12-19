@@ -57,6 +57,26 @@ class KeptFoldersTest {
   private fun Reveal.look(key: String, path: String?, folderChanged: Boolean = false): String? = wanted(key, path, folderChanged)?.also { done(it) }
 
   @Test
+  fun aRequestWaitsForItsProjectAndSelectsOnlyThatTree() {
+    val reveal = Reveal()
+    val one = root("a", "/one")
+    val two = root("b", "/two")
+    val roots = listOf(one, two)
+    assertEquals(one, reveal.target(listOf(one)))
+    assertNull(reveal.target(roots))
+    reveal.opened(two.key, "docs/board.html")
+    assertNull(reveal.target(emptyList()))
+    assertEquals(two, reveal.target(roots))
+    assertEquals("docs/board.html", reveal.wanted(two.key, "docs/board.html", folderChanged = true))
+    assertEquals(two, reveal.target(roots))
+    reveal.done("docs/board.html")
+    assertNull(reveal.target(roots))
+    reveal.opened(one.key, "docs/board.html")
+    reveal.ended()
+    assertNull(reveal.target(roots))
+  }
+
+  @Test
   fun `a file is picked once when it is opened, however often the tree is looked at`() {
     val reveal = Reveal()
     assertNull(reveal.look("t", null, folderChanged = true))

@@ -348,6 +348,9 @@
       <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="control BACK_QUOTE"/>
       <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta J"/>
     </action>
+    <action id="j3.GitLog.ShowInFiles" class="j3.ui.windows.GitLogShowInFilesAction">
+      <add-to-group group-id="Vcs.Log.ChangesBrowser.Popup" anchor="first"/>
+    </action>
     <action id="j3.GitLog.AllProjects" class="j3.ui.windows.GitLogAllProjectsAction" text="All projects" description="Show the commits of every project. The place stays as it is"/>
     <action id="j3.GitLog.Repositories" class="j3.ui.windows.GitLogRepositoriesAction" text="Repositories" description="Choose the repositories whose commits are shown"/>
     <action id="j3.GitLog.ThreadBranches" class="j3.ui.windows.GitLogThreadBranchesAction" text="Show thread branches" description="Show the branches of the threads that are open, each in its worktree"/>

@@ -80,6 +80,10 @@ class Reveal {
   private var last: Pair<String, String?>? = null
   private var wish: String? = null
 
+  /** A tree with several roots follows only an explicit request for one of them. */
+  internal fun target(roots: List<FilesRoot>): FilesRoot? =
+    roots.singleOrNull() ?: if (wish == null) null else roots.firstOrNull { it.key == last?.first }
+
   /**
    * The last opened file of the thread or project [key] is [path]. Returns the file to pick, or null. With
    * [folderChanged] the folder is new on screen, and its last opened file is picked. Another thread in the folder
