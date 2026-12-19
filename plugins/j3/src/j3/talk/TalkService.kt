@@ -222,9 +222,14 @@ class TalkService(
   /** The cards that wait for the user, by key: completed with true for `Send once` and `Start`, false for `Deny` and `Don't start`. */
   private val asks = ConcurrentHashMap<String, Pair<String, CompletableFuture<Boolean>>>()
 
+  private val permissionRevision = HashMap<String, Long>()
+
   /** Settings calls this after a successful write. Never create a bridge for an existing session. */
   internal fun toolsChanged(project: String) {
-    val sessions = synchronized(lock) { current.toMap() }
+    val sessions = synchronized(lock) {
+      permissionRevision[project] = (permissionRevision[project] ?: 0L) + 1
+      current.toMap()
+    }
     for ((id, generation) in sessions) {
       if (generation >= 0 && store.get(id)?.projectPath == project) server.toolsChanged(id, generation)
     }
@@ -305,7 +310,7 @@ class TalkService(
     starting && !j3.projects.hiddenByRemoval(project, removed()) && startLevels(project) != Level.OFF
 
   override fun tools(self: ThreadFacts): Set<String> = buildSet {
-    if (levelOf(self.project) != Level.OFF) addAll(listOf(TOOL_LIST, TOOL_SEND, TOOL_READ))
+    if (levelOf(self.project) != Level.OFF) addAll(MESSAGING_TOOLS)
     if (startsOn(self.project)) addAll(listOf(TOOL_START, TOOL_STOP, TOOL_LIST_STARTED))
     if (browserOn(self)) addAll(browserToolNames)
   }
@@ -326,6 +331,45 @@ class TalkService(
     }
     if (toldOff.add(self.id)) notice(self.id, REFUSED_OFF)
     return REFUSED_OFF
+  }
+
+  override fun recall(self: ThreadFacts, name: String, args: JsonObject, generation: Long): JsonObject {
+    fun denied() = toolResult("This conversation is unavailable. Check the thread and its sharing settings.", true)
+    val search = when (name) {
+      TOOL_CONTEXT -> if (args.isEmpty()) null else return toolResult("$TOOL_CONTEXT takes no arguments.", true)
+      TOOL_HISTORY -> historyRequest(args, self.id) ?: return toolResult("Invalid history query, thread ID, limit or cursor.", true)
+      else -> return denied()
+    }
+    val target = search?.id ?: self.id
+    val turn = browserTurn(self.id) ?: return denied()
+    val seen = synchronized(lock) { stops[self.id] to permissionRevision[self.project] }
+    fun allowed(): Boolean {
+      if (levelOf(self.project) == Level.OFF || j3.projects.hiddenByRemoval(self.project, removedNow())) return false
+      if (store.get(target)?.projectPath != self.project) return false
+      val now = store.get(self.id) ?: return false
+      if (now.projectPath != self.project || now.archivedAt != null || !now.hasRunningTurn()) return false
+      if (!server.isCurrent(self.id, generation) || browserTurn(self.id) != turn) return false
+      return synchronized(lock) {
+        live(self.id, generation) && stops[self.id] == seen.first && permissionRevision[self.project] == seen.second
+      }
+    }
+    if (!allowed() || self.project.isBlank() || isScratch(self.project)) return denied()
+    val revision = store.transcriptRevision(target)
+    val items = store.peekTranscriptOrNull(target) ?: return denied()
+    val mask = server.maskActiveSecrets(setOf(self.id, target))
+    fun redact(text: String) = withoutSecrets(mask(text), emptyList())
+    val result = if (search == null) {
+      val thread = store.get(self.id) ?: return denied()
+      val notes = j3.threads.readNotes(store.notesFile(self.id))?.let(::redact)
+      val related = store.list().filter { it.projectPath == self.project }
+      threadContext(thread, notes, related, j3.threads.visibleItems(items))
+    }
+    else {
+      searchHistory(target, items, search.query, search.limit, search.before, ::redact, includeReceived = target == self.id)
+    }
+    if (!allowed() || store.transcriptRevision(target) != revision) return denied()
+    if (result == null) return toolResult("The history cursor is no longer visible. Repeat the search without before.", true)
+    return toolResult(mask(result.toString()), false)
   }
 
   private fun browserOn(self: ThreadFacts): Boolean =

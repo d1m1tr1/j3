@@ -219,21 +219,21 @@ class TalkServiceTest {
       assertTrue(tools != null, "starting on alone gives a tool server")
       tools!!.release()
       // read_thread is a tool of messaging (ruling R5): with messaging Off it is refused as the other two.
-      for (tool in listOf(TOOL_LIST, TOOL_SEND, TOOL_READ)) assertEquals(REFUSED_OFF, talk.refusal(a, tool))
+      for (tool in listOf(TOOL_LIST, TOOL_SEND, TOOL_READ, TOOL_CONTEXT, TOOL_HISTORY)) assertEquals(REFUSED_OFF, talk.refusal(a, tool))
       assertEquals(null, talk.refusal(a, TOOL_START))
       // Codex on a3cf1bd: a name that is no tool of j3's gets messaging's Off, as before starting was there.
       assertEquals(REFUSED_OFF, talk.refusal(a, "merge_pull_request"))
       assertEquals(1, store.transcript(a.id).count { it is TranscriptItem.Notice && it.text == REFUSED_OFF }, "the notice of messaging, once")
       messaging.set(Level.ALLOWED)
       starts.set(Level.OFF)
-      assertEquals(setOf(TOOL_LIST, TOOL_SEND, TOOL_READ), talk.tools(a))
+      assertEquals(setOf(TOOL_LIST, TOOL_SEND, TOOL_READ, TOOL_CONTEXT, TOOL_HISTORY), talk.tools(a))
       assertEquals(REFUSED_START_OFF, talk.refusal(a, TOOL_START))
       assertEquals(REFUSED_START_OFF, talk.refusal(a, TOOL_STOP))
       assertEquals(REFUSED_START_OFF, talk.refusal(a, TOOL_LIST_STARTED))
       assertEquals(null, talk.refusal(a, TOOL_READ))
       assertEquals(0, store.transcript(a.id).count { it is TranscriptItem.Notice && it.text == REFUSED_START_OFF }, "no notice for starting")
       starts.set(Level.ALLOWED)
-      assertEquals(setOf(TOOL_LIST, TOOL_SEND, TOOL_READ, TOOL_START, TOOL_STOP, TOOL_LIST_STARTED), talk.tools(a))
+      assertEquals(setOf(TOOL_LIST, TOOL_SEND, TOOL_READ, TOOL_CONTEXT, TOOL_HISTORY, TOOL_START, TOOL_STOP, TOOL_LIST_STARTED), talk.tools(a))
     }
     finally {
       talk.close()
@@ -249,7 +249,7 @@ class TalkServiceTest {
       assertEquals(null, before.toolsFor(thread))
       assertEquals(REFUSED_START_OFF, before.refusal(b, TOOL_START))
       messaging.set(Level.ASK)
-      assertEquals(setOf(TOOL_LIST, TOOL_SEND, TOOL_READ), before.tools(b))
+      assertEquals(setOf(TOOL_LIST, TOOL_SEND, TOOL_READ, TOOL_CONTEXT, TOOL_HISTORY), before.tools(b))
     }
     finally {
       before.close()

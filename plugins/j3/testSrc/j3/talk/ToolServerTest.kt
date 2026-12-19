@@ -1,6 +1,9 @@
 package j3.talk
 
 import j3.threads.ThreadState
+import j3.threads.ThreadStore
+import j3.threads.TranscriptItem
+import j3.withHome
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
@@ -269,6 +272,89 @@ class ToolServerTest {
   private fun text(reply: JsonObject) = reply["result"]!!.jsonObject["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
 
   private fun isError(reply: JsonObject) = reply["result"]!!.jsonObject["isError"]!!.jsonPrimitive.boolean
+
+  @Test
+  fun discardTheResultIfPermissionChangesOrARewindArrivesDuringSearch() = withHome(home.toString()) {
+    val store = ThreadStore()
+    val id = store.create("/p", "agent", null, "Current").id
+    val current = store.update(id) { it.copy(state = ThreadState.WORKING, turnStartedAt = 10L) }
+    store.append(id, TranscriptItem.UserMessage("u", "obsolete"))
+    var onCheck: () -> Unit = {}
+    TalkService(
+      store, home, { it }, { _, _, _, _, _ -> error("No delivery") },
+      levels = { Level.ALLOWED }, browserTurn = { 1L }, isScratch = { false }, removedNow = { onCheck(); emptySet() },
+    ).use { talk ->
+      checkNotNull(talk.toolsFor(current))
+      val generation = talk.generationOf(id)!!
+      val self = talk.facts(id)!!
+      fun duringRead(change: () -> Unit) {
+        var checks = 0
+        onCheck = { if (++checks == 2) change() }
+        val result = talk.recall(self, TOOL_HISTORY, Json.parseToJsonElement("""{"query":"obsolete"}""").jsonObject, generation)
+        assertEquals(2, checks)
+        assertTrue(result["isError"]!!.jsonPrimitive.boolean)
+        assertFalse("obsolete" in result.toString())
+      }
+      duringRead { talk.toolsChanged("/p") }
+      duringRead { store.append(id, TranscriptItem.Cut("cut", "u", 42)) }
+    }
+  }
+
+  @Test
+  fun recallUsesTheAuthenticatedThreadAndRechecksAccess() = withHome(home.toString()) {
+    val store = ThreadStore()
+    val id = store.create("/p", "agent", null, "Current").id
+    val source = store.create("/p", "agent", null, "Source")
+    val other = store.create("/q", "agent", null, "Other")
+    val current = store.update(id) { it.copy(state = ThreadState.WORKING, turnStartedAt = 10L, continues = source.id) }
+    store.append(source.id, TranscriptItem.UserMessage("old", "Approved the blue design"))
+    store.append(other.id, TranscriptItem.UserMessage("other", "Approved private"))
+    val level = java.util.concurrent.atomic.AtomicReference(Level.ASK)
+    val removed = java.util.concurrent.atomic.AtomicReference(emptySet<String>())
+    val turn = java.util.concurrent.atomic.AtomicReference<Long?>(1L)
+    TalkService(
+      store, home, { it }, { _, _, _, _, _ -> error("No delivery") },
+      levels = { level.get() }, removedNow = { removed.get() }, browserTurn = { turn.get() }, isScratch = { false },
+    ).use { talk ->
+      val tools = checkNotNull(talk.toolsFor(current))
+      val secret = tools.env.getValue(TALK_SECRET_ENV)
+      store.append(id, TranscriptItem.UserMessage("here", "Approved a review $secret"))
+      val generation = talk.generationOf(id)!!
+      Client(talkSocket(home, id), secret).use { client ->
+        client.initialize()
+        assertTrue(names(client.ask(LIST)).containsAll(listOf(TOOL_HISTORY, TOOL_CONTEXT)))
+        fun context() = client.ask(call(3, TOOL_CONTEXT, "{}"))
+        fun search(args: String) = client.ask(call(4, TOOL_HISTORY, args))
+        assertTrue(source.id in text(context()))
+        assertTrue(isError(client.ask(call(5, TOOL_CONTEXT, """{"id":"${source.id}"}"""))))
+        val own = text(search("""{"query":"approved"}"""))
+        assertTrue("review" in own && "blue" !in own && secret !in own)
+        val request = """{"query":"approved","id":"${source.id}"}"""
+        assertTrue("blue" in text(search(request)))
+        val denied = search("""{"query":"approved","id":"${other.id}"}""")
+        assertTrue(isError(denied) && "private" !in text(denied))
+        for (invalid in listOf("{}", """{"query":" "}""", """{"query":"x","limit":"2"}""", """{"query":"x","limit":21}""",
+                               """{"query":"x","id":null}""", """{"query":"x","before":"missing"}""", """{"query":"x","extra":0}""")) {
+          assertTrue(isError(search(invalid)), invalid)
+        }
+        store.append(source.id, TranscriptItem.Cut("cut", "old", 42))
+        assertFalse("blue" in text(search(request)))
+        removed.set(setOf("/p"))
+        assertTrue(isError(context()))
+        removed.set(emptySet())
+        turn.set(null)
+        assertTrue(isError(search(request)))
+        turn.set(2L)
+        level.set(Level.OFF)
+        assertTrue(isError(context()))
+        assertTrue(isError(search(request)))
+        assertFalse(TOOL_HISTORY in names(client.ask(LIST)))
+      }
+      level.set(Level.ALLOWED)
+      checkNotNull(tools.renew?.invoke())
+      assertTrue(talk.recall(talk.facts(id)!!, TOOL_CONTEXT, JsonObject(emptyMap()), generation)["isError"]!!.jsonPrimitive.boolean)
+    }
+  }
 
   @Test
   fun `list, send and read go round over the thread's own socket`() {

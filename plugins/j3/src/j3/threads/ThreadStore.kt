@@ -272,6 +272,8 @@ open class ThreadStore(
   /** Per thread, how often its transcript was changed, in memory or on the disk. Under [lock]. [transcript] reads a file outside the lock and uses this to see that the read is old. */
   private val touched = HashMap<String, Int>()
 
+  internal fun transcriptRevision(id: String): Int = synchronized(lock) { touched[id] ?: 0 }
+
   private fun bump(id: String) {
     touched[id] = (touched[id] ?: 0) + 1
   }
