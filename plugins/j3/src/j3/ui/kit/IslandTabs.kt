@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isAltPressed
 import androidx.compose.ui.input.key.isCtrlPressed
@@ -27,7 +29,11 @@ import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -36,6 +42,8 @@ import androidx.compose.ui.semantics.selectableGroup
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+
+private val tabNavigation = setOf(Key.DirectionLeft, Key.DirectionRight, Key.DirectionUp, Key.DirectionDown, Key.MoveHome, Key.MoveEnd)
 
 /** The island tabs' own height. */
 const val ISLAND_TABS_H = 32
@@ -56,10 +64,26 @@ fun IslandTabs(tabs: List<IslandTab>, chosen: Int, onChoose: (Int) -> Unit, modi
   var focused by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
   val current by androidx.compose.runtime.rememberUpdatedState(chosen)
   val strip = androidx.compose.runtime.remember { androidx.compose.ui.focus.FocusRequester() }
+  var keyboard by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+  val ring = j3.ui.LocalShown.current?.focused ?: (focused && keyboard)
   Row(
-    // The strip is one Tab stop: its ring shows while it has the focus (the underline stays when it goes).
-    modifier.height(ISLAND_TABS_H.dp).kitFocusRing(j3.ui.LocalShown.current?.focused ?: focused, androidx.compose.foundation.shape.RoundedCornerShape(KitRadius.dp.control), FOCUS_OFFSET_BUTTON)
-      .focusRequester(strip).onFocusChanged { focused = it.isFocused }
+    // Observe navigation before the overflow handler consumes it. Tab can arrive on key release.
+    Modifier.onPreviewKeyEvent { event ->
+      if (event.key == Key.Tab || (event.type == KeyEventType.KeyDown && !event.isCtrlPressed && !event.isMetaPressed &&
+          !event.isAltPressed && !event.isShiftPressed && event.key in tabNavigation)) keyboard = true
+      false
+    }.then(modifier).height(ISLAND_TABS_H.dp)
+      .pointerInput(Unit) {
+        awaitPointerEventScope {
+          while (true) {
+            if (awaitPointerEvent(PointerEventPass.Initial).type == PointerEventType.Press) keyboard = false
+          }
+        }
+      }
+      .focusRequester(strip).onFocusChanged {
+        focused = it.isFocused
+        if (!focused) keyboard = false
+      }
       .onKeyEvent { event ->
         if (event.type != KeyEventType.KeyDown || event.isCtrlPressed || event.isMetaPressed ||
             event.isAltPressed || event.isShiftPressed) return@onKeyEvent false
@@ -81,9 +105,14 @@ fun IslandTabs(tabs: List<IslandTab>, chosen: Int, onChoose: (Int) -> Unit, modi
             role = Role.Tab
           },
       ) {
-        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s1), verticalAlignment = Alignment.CenterVertically) {
-          BasicText(tab.label, style = Kit.type.body.copy(color = look.ink), maxLines = 1)
-          if (tab.count != null) BasicText(tab.count.toString(), style = Kit.type.secondaryTnum.copy(color = colors.inkMuted), maxLines = 1)
+        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+          Row(
+            Modifier.kitFocusRing(ring && index == chosen, RoundedCornerShape(KitRadius.dp.control), FOCUS_OFFSET_BUTTON),
+            horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s1), verticalAlignment = Alignment.CenterVertically,
+          ) {
+            BasicText(tab.label, style = Kit.type.body.copy(color = look.ink), maxLines = 1)
+            if (tab.count != null) BasicText(tab.count.toString(), style = Kit.type.secondaryTnum.copy(color = colors.inkMuted), maxLines = 1)
+          }
         }
         Box(Modifier.fillMaxWidth().height(TAB_UNDERLINE.dp).background(look.underline ?: Color.Transparent))
       }

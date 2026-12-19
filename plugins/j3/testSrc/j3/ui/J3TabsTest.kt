@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.awt.event.ActionEvent
+import java.awt.event.FocusEvent
 import java.awt.event.KeyEvent
 import javax.accessibility.AccessibleRole
 import javax.accessibility.AccessibleState
@@ -12,6 +13,24 @@ import javax.swing.JComponent
 import javax.swing.KeyStroke
 
 class J3TabsTest {
+  private fun gain(tabs: J3Tabs, cause: FocusEvent.Cause) {
+    val event = FocusEvent(tabs, FocusEvent.FOCUS_GAINED, false, null, cause)
+    tabs.focusListeners.forEach { it.focusGained(event) }
+  }
+
+  @Test
+  fun `a panel that takes or restores focus shows only the selected underline until keyboard navigation`() {
+    val tabs = J3Tabs {}
+    tabs.show(listOf(TabWord("All"), TabWord("Changed", 3)), picked = 0)
+    for (cause in listOf(FocusEvent.Cause.UNKNOWN, FocusEvent.Cause.ACTIVATION, FocusEvent.Cause.MOUSE_EVENT, FocusEvent.Cause.ROLLBACK)) {
+      gain(tabs, cause)
+      assertFalse(tabs.ringWhenFocused(), cause.name)
+      press(tabs, KeyEvent.VK_HOME)
+      assertTrue(tabs.ringWhenFocused(), "Home shows the ring even on the first tab")
+      tabs.focusListeners.forEach { it.focusLost(FocusEvent(tabs, FocusEvent.FOCUS_LOST)) }
+    }
+  }
+
   private fun press(tabs: J3Tabs, code: Int) {
     val action = tabs.getActionForKeyStroke(KeyStroke.getKeyStroke(code, 0)) ?: error("no action for the key $code")
     action.actionPerformed(ActionEvent(tabs, ActionEvent.ACTION_PERFORMED, ""))
@@ -111,13 +130,19 @@ class J3TabsTest {
   fun `P15D - a click leaves no ring round the tab, the keyboard shows the focus ring`() {
     val tabs = J3Tabs {}
     tabs.show(listOf(TabWord("All"), TabWord("Changed", 3)), picked = 0)
-    // Reached with the Tab key: the ring.
+    gain(tabs, FocusEvent.Cause.TRAVERSAL_FORWARD)
     assertTrue(tabs.ringWhenFocused())
     // A press of the mouse: the underline alone says which is picked.
     tabs.pressedByPointer()
     assertFalse(tabs.ringWhenFocused())
     // A key moves it: the ring again.
     press(tabs, KeyEvent.VK_RIGHT)
+    assertTrue(tabs.ringWhenFocused())
+    tabs.pressedByPointer()
+    gain(tabs, FocusEvent.Cause.TRAVERSAL_BACKWARD)
+    assertTrue(tabs.ringWhenFocused())
+    tabs.pressedByPointer()
+    tabs.accessibleContext.getAccessibleChild(0).accessibleContext.accessibleComponent!!.requestFocus()
     assertTrue(tabs.ringWhenFocused())
   }
 }

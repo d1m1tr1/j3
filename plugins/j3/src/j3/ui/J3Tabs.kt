@@ -25,6 +25,11 @@ import javax.accessibility.AccessibleStateSet
 import javax.swing.JComponent
 import javax.swing.KeyStroke
 
+private val tabTraversal = setOf(
+  FocusEvent.Cause.TRAVERSAL, FocusEvent.Cause.TRAVERSAL_FORWARD, FocusEvent.Cause.TRAVERSAL_BACKWARD,
+  FocusEvent.Cause.TRAVERSAL_UP, FocusEvent.Cause.TRAVERSAL_DOWN,
+)
+
 /**
  * j3's row of tabs for Swing parts, drawn from [TABS_LOOK] and [tabLook] as [TabsRow] is for Compose parts: plain
  * words, a line under the picked one, a count dim beside its word; no ground and no outline. It is one stop of the
@@ -52,19 +57,14 @@ class J3Tabs(private val onPick: (Int) -> Unit) : JComponent(), Accessible {
     for (code in listOf(KeyEvent.VK_LEFT, KeyEvent.VK_RIGHT, KeyEvent.VK_UP, KeyEvent.VK_DOWN, KeyEvent.VK_HOME, KeyEvent.VK_END)) {
       val key = tabKey(code) ?: continue
       registerKeyboardAction({
-        // A key was used: the ring shows where the keyboard is.
-        byPointer = false
+        showKeyboardFocus(true)
         val next = tabMove(picked, words.map { it.enabled }, key)
         if (isEnabled && next >= 0 && next != picked) onPick(next)
       }, KeyStroke.getKeyStroke(code, 0), WHEN_FOCUSED)
     }
     addFocusListener(object : FocusAdapter() {
-      override fun focusGained(e: FocusEvent) = repaint()
-      override fun focusLost(e: FocusEvent) {
-        // Reached again with the Tab key, the row shows its ring.
-        byPointer = false
-        repaint()
-      }
+      override fun focusGained(e: FocusEvent) = showKeyboardFocus(e.cause in tabTraversal)
+      override fun focusLost(e: FocusEvent) = showKeyboardFocus(false)
     })
     addMouseListener(object : MouseAdapter() {
       override fun mousePressed(e: MouseEvent) {
@@ -91,16 +91,18 @@ class J3Tabs(private val onPick: (Int) -> Unit) : JComponent(), Accessible {
   /** For a dev picture: draws the ring as if the keyboard had reached the row. */
   internal var ringForDev: Boolean = false
 
-  /** A press of the mouse gave the row the keyboard: no ring is drawn until a key is used. */
-  private var byPointer = false
+  /** Only traversal and navigation show a ring. A dev picture can simulate traversal without a focus event. */
+  private var keyboardFocus = true
 
-  internal fun pressedByPointer() {
-    byPointer = true
+  private fun showKeyboardFocus(show: Boolean) {
+    keyboardFocus = show
     repaint()
   }
 
+  internal fun pressedByPointer() = showKeyboardFocus(false)
+
   /** Whether the ring is drawn while the row has the keyboard. */
-  internal fun ringWhenFocused(): Boolean = tabRing(focused = true, byPointer = byPointer)
+  internal fun ringWhenFocused(): Boolean = keyboardFocus
 
   /** Says the [words] of the row and which is [picked]. On the UI thread. */
   fun show(words: List<TabWord>, picked: Int) {
@@ -183,7 +185,7 @@ class J3Tabs(private val onPick: (Int) -> Unit) : JComponent(), Accessible {
           g2.fillRect(left, height - line, width, line)
         }
         // The keyboard reached the row: a thin ring a little away from the picked word. A click leaves none.
-        if (tabRing(isFocusOwner || ringForDev, byPointer) && index == picked.coerceAtLeast(0)) {
+        if ((isFocusOwner || ringForDev) && ringWhenFocused() && index == picked.coerceAtLeast(0)) {
           val away = KitSwing.space(TAB_RING.offset)
           g2.color = swingColor(KitColor.FocusRing, dark)
           g2.stroke = java.awt.BasicStroke(KitSwing.space(TAB_RING.width).toFloat())
@@ -298,7 +300,8 @@ class J3Tabs(private val onPick: (Int) -> Unit) : JComponent(), Accessible {
       override fun isFocusTraversable(): Boolean = false
       // The row is the one stop of the keyboard: a tab that is asked for the focus gives it to the row.
       override fun requestFocus() {
-        this@J3Tabs.requestFocusInWindow()
+        showKeyboardFocus(true)
+        this@J3Tabs.requestFocusInWindow(FocusEvent.Cause.TRAVERSAL)
       }
       override fun addFocusListener(l: java.awt.event.FocusListener?) {}
       override fun removeFocusListener(l: java.awt.event.FocusListener?) {}

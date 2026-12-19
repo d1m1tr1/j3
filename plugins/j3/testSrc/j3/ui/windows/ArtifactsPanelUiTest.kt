@@ -8,12 +8,16 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -152,6 +156,43 @@ class ArtifactsPanelUiTest {
     field.assertDoesNotExist()
     onNodeWithText("Nothing yet.").assertExists()
     capturePanel("artifacts", "$prefix-empty", 330, 420, "artifacts")
+  }
+
+  @Test
+  fun tabOutlineFollowsKeyboardNavigationOnly() = runComposeUiTest {
+    var kind by mutableStateOf<ArtifactKind?>(null)
+    setContent {
+      CompositionLocalProvider(LocalKit provides kitValues(KitMode.Dark), LocalDensity provides Density(1f)) {
+        Box(Modifier.size(400.dp, 320.dp).testTag("panel")) {
+          ArtifactsContent(ArtifactPlace.All, rows, kind, { kind = it }, {}, {})
+        }
+      }
+    }
+    val tabs = onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.SelectableGroup))
+    val ring = j3.ui.kit.kitColors(dark = true).focusRing
+    fun outline(): List<Int> {
+      waitForIdle()
+      val image = onNodeWithTag("panel").captureToImage().toPixelMap()
+      return (0 until image.width).filter { image[it, 15] == ring }
+    }
+    tabs.requestFocus()
+    assertTrue(outline().isEmpty(), "automatic panel focus")
+    fun clickTab(name: String) = onNodeWithContentDescription(name).performMouseInput { moveTo(center); press(); release() }
+    clickTab("Documents, 3")
+    onNodeWithContentDescription("Documents, 3, selected").assertExists()
+    assertTrue(outline().isEmpty(), "mouse selection")
+    tabs.performKeyInput { pressKey(Key.DirectionLeft) }
+    val all = onNodeWithContentDescription("All, 8, selected").getBoundsInRoot()
+    val edges = outline()
+    assertTrue(edges.isNotEmpty() && edges.last() <= all.right.value + 4, "ring around the active tab only: $edges")
+    clickTab("All, 8, selected")
+    assertTrue(outline().isEmpty(), "clicking the active tab")
+    tabs.performKeyInput { pressKey(Key.MoveHome) }
+    assertTrue(outline().isNotEmpty(), "keyboard at the first tab")
+    tabs.performKeyInput { pressKey(Key.Tab) }
+    assertTrue(outline().isEmpty(), "focus left the strip")
+    onNodeWithContentDescription("Filter artifacts").performKeyInput { withKeyDown(Key.ShiftLeft) { pressKey(Key.Tab) } }
+    assertTrue(outline().isNotEmpty(), "backward keyboard traversal")
   }
 
   @Test
