@@ -14,10 +14,12 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import j3.ui.chat.LineIcon
 
-/** The tool strip's own width. */
-const val TOOL_STRIP_W = 32
+/** Match the Settings button in the main toolbar. Keep the smaller icons in content rows. */
+const val TOOL_ICON_SIZE = 20
+const val TOOL_BUTTON_SIZE = 30
+const val TOOL_STRIP_W = TOOL_BUTTON_SIZE + 2 * KitSpace.s0_5
 
-/** One button of the tool strip: its 16 [icon], its [tip] and [shortcut], whether its window is [open]. */
+/** One button of the tool strip: its [icon], its [tip] and [shortcut], whether its window is [open]. */
 data class ToolButton(val icon: List<String>, val tip: String, val shortcut: String?, val open: Boolean, val onClick: () -> Unit)
 
 /** A tool button's look: `inkMuted`; under the pointer `ink` on `surfaceControl` (High Contrast: an outline); its window open, `ink` on `selection`. */
@@ -29,7 +31,7 @@ fun toolButtonLook(open: Boolean, hovered: Boolean, colors: KitColors): PartLook
 }
 
 /**
- * The tool strip beside an island: 32 wide; square buttons of `controlH`, corner `radius-card`, gap `s1_5`; each has
+ * The tool strip beside an island: square buttons of [TOOL_BUTTON_SIZE], corner `radius-card`, gap `s1_5`; each has
  * a tooltip with its shortcut and says its tip, a toggle of its window.
  */
 @Composable
@@ -42,10 +44,10 @@ fun ToolStrip(buttons: List<ToolButton>, modifier: Modifier = Modifier) {
       val shape = RoundedCornerShape(KitRadius.dp.card)
       KitTooltip(button.tip, button.shortcut) {
         Box(
-          Modifier.size(Kit.size.controlH.dp).kitFocusRing(shown.ring, shape, FOCUS_OFFSET_BUTTON).partFrame(look, shape)
+          Modifier.size(TOOL_BUTTON_SIZE.dp).kitFocusRing(shown.ring, shape, FOCUS_OFFSET_BUTTON).partFrame(look, shape)
             .kitPress(state, button.tip, Role.Switch, true, button.onClick, toggled = button.open),
           contentAlignment = Alignment.Center,
-        ) { LineIcon(button.icon, look.ink, size = Kit.size.icon.toFloat()) }
+        ) { LineIcon(button.icon, look.ink, size = TOOL_ICON_SIZE.toFloat()) }
       }
     }
   }

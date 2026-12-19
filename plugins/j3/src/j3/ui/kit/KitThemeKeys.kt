@@ -41,7 +41,7 @@ val KIT_THEME_KEYS: List<ThemeKey> = listOf(
   ThemeKey("StatusBar.Widget.hoverForeground", KitColor.Ink),
   ThemeKey("StatusBar.Widget.hoverBackground", KitColor.SurfaceControl),
   ThemeKey("StatusBar.Breadcrumbs.foreground", KitColor.InkMuted),
-  ThemeKey("StripeToolbar.Button.iconSize", number = KitSizes.ICON),
+  ThemeKey("StripeToolbar.Button.iconSize", number = TOOL_ICON_SIZE),
   ThemeKey("Button.ToolWindow.arc", number = KitRadius.card * 2),
   ThemeKey("ToolWindow.Button.foreground", KitColor.InkMuted),
   ThemeKey("ToolWindow.Button.hoverBackground", KitColor.SurfaceControl),

@@ -1,19 +1,32 @@
 package j3.ui.kit
 
+import com.intellij.util.ui.JBUI
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class KitThemeKeysTest {
-  private val side = (TOOL_STRIP_W - KitSizes.CONTROL_H) / 2
-  private val end = KitSpace.s1_5 / 2
   private val stripe = buildMap {
-    val size = "$TOOL_STRIP_W,${KitSizes.CONTROL_H + KitSpace.s1_5}"
-    put("StripeToolbar.Button.size", size)
-    put("StripeToolbar.Button.size.compact", size)
-    for (edge in listOf("left", "right")) {
-      for (suffix in listOf("", ".compact")) {
+    val side = KitSpace.s0_5
+    val end = KitSpace.s1_5 / 2
+    for ((suffix, target) in listOf("" to TOOL_BUTTON_SIZE, ".compact" to KitSizes.CONTROL_H)) {
+      put("StripeToolbar.Button.size$suffix", "${target + 2 * side},${target + 2 * end}")
+      for (edge in listOf("left", "right")) {
         put("StripeToolbar.Button.${edge}StripeIcon.padding$suffix", "$end,$side,$end,$side")
+      }
+    }
+  }
+
+  @Test
+  fun `stripe icons match Settings in both themes and both densities`() {
+    val normal = JBUI.CurrentTheme.Toolbar.defaultExperimentalToolbarButtonIconSize()
+    assertEquals(normal, TOOL_ICON_SIZE)
+    assertEquals(TOOL_BUTTON_SIZE + 2 * KitSpace.s0_5, TOOL_STRIP_W)
+    for (theme in listOf("j3Dark", "j3Light")) {
+      val chain = ThemeFiles.chain("/themes/$theme.theme.json")
+      for (suffix in listOf("", ".compact")) {
+        val settings = chain.value("MainToolbar.Button.iconSize$suffix") ?: normal
+        assertEquals(settings, chain.value("StripeToolbar.Button.iconSize$suffix") ?: normal, "$theme $suffix")
       }
     }
   }

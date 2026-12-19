@@ -34,9 +34,9 @@
     },
     "Popup.borderColor": "#4F5156",
     "StripeToolbar.Button": {
-      "size": "32,34",
+      "size": "34,36",
       "size.compact": "32,34",
-      "iconSize": 16,
+      "iconSize": 20,
       "leftStripeIcon.padding": "3,2,3,2",
       "rightStripeIcon.padding": "3,2,3,2",
       "leftStripeIcon.padding.compact": "3,2,3,2",
