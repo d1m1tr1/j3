@@ -53,6 +53,12 @@ internal class BrowserAccess(private val owner: String) {
   }
 }
 
+/** Keep observations tied to one document. An action can itself navigate the tab. */
+internal fun WebCommand.acceptsDocument(before: Long, after: Long): Boolean = when (this) {
+  WebCommand.Read, WebCommand.Diagnostics, WebCommand.Screenshot -> before == after
+  is WebCommand.Click, is WebCommand.Type, is WebCommand.Press, is WebCommand.Scroll, is WebCommand.Navigate -> true
+}
+
 private val tabs = ConcurrentHashMap<String, LiveTab>()
 
 internal fun createBrowserView(project: Project, threadId: String, tabId: String, address: String, agentCreated: Boolean, local: LocalHtml? = null): BrowserView {
@@ -137,9 +143,11 @@ private class LiveTab(
   override fun developerTools() { page?.developerTools() }
   override fun takeOver() {
     access.takeOver()
+    page?.diagnosticsEnabled(false)
     state.update { it.copy(control = BrowserControl.USER) }
   }
   override fun resume() {
+    page?.diagnosticsEnabled(true)
     access.resume()
     state.update { it.copy(control = BrowserControl.NONE) }
   }
@@ -171,7 +179,7 @@ private class LiveTab(
         page
       } ?: return@withLock refused()
       val result = target.perform(command, revision, ::allowed)
-      if (allowed() && (command !is WebCommand.Read && command !is WebCommand.Screenshot || revision == document)) result else refused()
+      if (allowed() && command.acceptsDocument(revision, document)) result else refused()
     }
   }
 

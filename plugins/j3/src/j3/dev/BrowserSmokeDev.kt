@@ -23,10 +23,21 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.net.InetSocketAddress
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.UUID
+
+private const val DIAGNOSTIC_FIXTURE = """
+  <link rel="stylesheet" href="shared/missing.css?token=j3-smoke-query#j3-smoke-fragment">
+  <script>console.error("TypeError: j3-smoke-console")</script>
+"""
 
 private fun smokeHome(): Boolean {
   if (!ApplicationManager.getApplication().isInternal) return false
@@ -91,9 +102,11 @@ private class LocalPages(private val run: String) : AutoCloseable {
     }
     request.responseHeaders.set("Content-Type", "text/html; charset=utf-8")
     request.responseHeaders.set("Cache-Control", "no-store")
-    request.responseHeaders.set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'")
+    request.responseHeaders.set("Content-Security-Policy",
+                                "default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'")
     val body = """
       <!doctype html><meta charset="utf-8"><title>$title</title>
+      ${if (step == "start") DIAGNOSTIC_FIXTURE else ""}
       <style>body{height:4000px}button,input{margin:12px;padding:12px;display:block}</style>
       <button onclick="document.title='Clicked'">Activate</button>
       <input aria-label="Trial field" oninput="if(this.value==='hello')document.title='Typed'"
@@ -156,6 +169,36 @@ private class SmokeRun(private val project: Project, private val fixture: LocalP
     return line.substringAfter('[').substringBefore(']')
   }
 
+  /** The fixture reports one missing stylesheet and a script error. A new document must clear both. */
+  private suspend fun diagnostics(tab: BrowserTabFile, broken: Boolean) {
+    val source = if (tab.threadId == first) "loopback" else "local"
+    step = "diagnostics-$source-read"
+    check(withTimeoutOrNull(4_000) {
+      while (true) {
+        val reply = browserCall(tab.threadId, "diagnostics", tab.tabId, WebCommand.Diagnostics) { true }
+        if (!reply.error) {
+          check(reply.png == null && "j3-smoke-" !in reply.text && "j3smoke" !in reply.text && "token=" !in reply.text)
+          val data = Json.parseToJsonElement(reply.text).jsonObject
+          val viewport = data.getValue("viewport").jsonObject
+          check(viewport.getValue("width").jsonPrimitive.int > 0 && viewport.getValue("height").jsonPrimitive.int > 0)
+          val missing = data.getValue("resources").jsonArray.any {
+            val row = it.jsonObject
+            row["path"]?.jsonPrimitive?.content?.endsWith("missing.css") == true && row["status"]?.jsonPrimitive?.intOrNull == 404
+          }
+          val error = data.getValue("console").jsonArray.any {
+            val row = it.jsonObject
+            row["category"]?.jsonPrimitive?.content == "type_error" && row.getValue("count").jsonPrimitive.int > 0
+          }
+          step = "diagnostics-$source-missing=$missing-error=$error"
+          if (!broken) check(!missing && !error)
+          if (!broken || missing && error) break
+        }
+        delay(100)
+      }
+      true
+    } == true)
+  }
+
   private suspend fun boardCheck() {
     val root = J3Paths.home().resolve("board-check")
     if (!Files.isDirectory(root, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return
@@ -193,6 +236,7 @@ private class SmokeRun(private val project: Project, private val fixture: LocalP
       Files.writeString(css, "body { color: rgb(1, 2, 3) }")
       Files.writeString(script, "document.title = getComputedStyle(document.body).color === 'rgb(1, 2, 3)' ? 'Сторінка' : 'Unexpected'")
       Files.writeString(file, """<!doctype html><link rel="stylesheet" href="style.css"><button>Activate</button><script src="check.js"></script>
+        $DIAGNOSTIC_FIXTURE
         <script>window.open('${fixture.base}blocked'); location.href='${fixture.base}blocked';</script>""")
       val tab = withContext(Dispatchers.EDT) {
         val manager = FileEditorManager.getInstance(project)
@@ -237,6 +281,7 @@ private class SmokeRun(private val project: Project, private val fixture: LocalP
       check(!fixture.escaped)
       check(browserCall(thread.id, "navigate", tab.tabId, WebCommand.Navigate(fixture.base + "blocked")) { true }.error)
       read(tab)
+      diagnostics(tab, broken = true)
       check(browserCall(second, "read", tab.tabId, WebCommand.Read) { true }.error)
     }
     finally {
@@ -264,15 +309,28 @@ private class SmokeRun(private val project: Project, private val fixture: LocalP
     return ids
   }
 
+  private suspend fun clickToolbar(tab: BrowserTabFile, name: String) = withContext(Dispatchers.EDT) {
+    fun find(c: java.awt.Component): javax.swing.AbstractButton? {
+      if (c is javax.swing.AbstractButton && c.toolTipText == name) return c
+      return (c as? java.awt.Container)?.components?.firstNotNullOfOrNull(::find)
+    }
+    val panel = FileEditorManager.getInstance(project).getEditors(tab).first().component
+    // The control label follows the tab state on the next UI update.
+    val button = withTimeoutOrNull(1_500) {
+      var found = find(panel)
+      while (found == null) {
+        delay(30)
+        found = find(panel)
+      }
+      found
+    }
+    checkNotNull(button).doClick()
+  }
+
   private suspend fun inspector(tab: BrowserTabFile) {
     step = "developer-tools"
     suspend fun click() = withContext(Dispatchers.EDT) {
-      fun find(c: java.awt.Component): javax.swing.AbstractButton? {
-        if (c is javax.swing.AbstractButton && c.toolTipText == "Developer Tools") return c
-        return (c as? java.awt.Container)?.components?.firstNotNullOfOrNull(::find)
-      }
-      val panel = FileEditorManager.getInstance(project).getEditors(tab).first().component
-      checkNotNull(find(panel)).doClick()
+      clickToolbar(tab, "Developer Tools")
       check(java.awt.Window.getWindows().none { it is javax.swing.JDialog && it.isShowing && it.title == "Developer Tools" })
     }
     click()
@@ -298,6 +356,14 @@ private class SmokeRun(private val project: Project, private val fixture: LocalP
     localHtml()
     boardCheck()
     val user = open("start", "Controls")
+    diagnostics(user, broken = true)
+    step = "diagnostics-owner"
+    check(browserCall(second, "diagnostics", user.tabId, WebCommand.Diagnostics) { true }.error)
+    step = "diagnostics-take-over"
+    clickToolbar(user, "Take over")
+    check(browserCall(first, "diagnostics", user.tabId, WebCommand.Diagnostics) { true }.error)
+    clickToolbar(user, "Resume")
+    diagnostics(user, broken = false)
     inspector(user)
     val text = read(user)
     delay(250)
@@ -334,6 +400,7 @@ private class SmokeRun(private val project: Project, private val fixture: LocalP
     request(user, "navigate", WebCommand.Navigate(fixture.base + "user"))
     waitTitle(user, "SignedIn")
     read(user)
+    diagnostics(user, broken = false)
     step = "stale"
     check(browserCall(first, "click", user.tabId, WebCommand.Click(button)) { true }.error)
     step = "open-agent"
@@ -388,7 +455,7 @@ internal suspend fun browserSmoke(project: Project, prior: String? = null): Stri
         smoke.close()
       }
     }
-    if (prior == null) "controls=true ownership=true isolation=true stale=true html=true inspector=true run=$run"
+    if (prior == null) "controls=true ownership=true isolation=true stale=true html=true inspector=true diagnostics=true run=$run"
     else "restored=true private=true"
   }
   catch (e: Exception) {

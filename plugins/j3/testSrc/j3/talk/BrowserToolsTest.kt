@@ -40,8 +40,8 @@ class BrowserToolsTest {
     browserRequest("browser_$operation", Json.parseToJsonElement(arguments).jsonObject)
 
   @Test
-  fun `all nine tools have closed schemas and produce typed commands`() {
-    assertEquals(9, browserSchemas.size)
+  fun `all ten tools have closed schemas and produce typed commands`() {
+    assertEquals(10, browserSchemas.size)
     for (schema in browserSchemas) {
       val input = schema.getValue("inputSchema").jsonObject
       assertFalse(input.getValue("additionalProperties").jsonPrimitive.boolean)
@@ -51,6 +51,7 @@ class BrowserToolsTest {
     assertEquals("list", request("list", "{}")?.operation)
     assertEquals(WebCommand.Navigate(url), request("open", """{"url":"$url"}""")?.command)
     assertEquals(WebCommand.Navigate(url), request("navigate", """{"tab":"$tab","url":"$url"}""")?.command)
+    assertEquals(WebCommand.Diagnostics, request("diagnostics", """{"tab":"$tab"}""")?.command)
     assertEquals(WebCommand.Read, request("read", """{"tab":"$tab"}""")?.command)
     assertEquals(WebCommand.Screenshot, request("screenshot", """{"tab":"$tab"}""")?.command)
     assertEquals(WebCommand.Click(ref), request("click", """{"tab":"$tab","ref":"$ref"}""")?.command)
@@ -61,6 +62,10 @@ class BrowserToolsTest {
 
   @Test
   fun `the agent cannot supply an owner a profile or code`() {
+    for (args in listOf("{}", """{"tab":null}""", """{"tab":"invalid"}""", """{"tab":"$tab","thread":"other"}""",
+                        """{"tab":"$tab","includeCookies":true}""", """{"tab":"$tab","script":"x"}""")) {
+      assertNull(request("diagnostics", args), args)
+    }
     assertNull(request("list", """{"thread":"other"}"""))
     assertNull(request("open", """{"url":"$url","private":false}"""))
     assertNull(request("read", """{"tab":"$tab","script":"x"}"""))
@@ -88,8 +93,10 @@ class BrowserToolsTest {
     for (data in listOf(ByteArray(12), png.copyOf(3_000_001))) {
       assertTrue(browserResult(capture, WebReply("Page", data)).getValue("isError").jsonPrimitive.boolean)
     }
-    val read = request("read", """{"tab":"$tab"}""")!!
-    assertTrue(browserResult(read, WebReply("Page", png)).getValue("isError").jsonPrimitive.boolean)
+    for (operation in listOf("read", "diagnostics")) {
+      val read = request(operation, """{"tab":"$tab"}""")!!
+      assertTrue(browserResult(read, WebReply("Page", png)).getValue("isError").jsonPrimitive.boolean)
+    }
   }
 
   private class Fixture(val store: ThreadStore) {
@@ -97,6 +104,7 @@ class BrowserToolsTest {
     var enabled = true
     var turn: Long? = 1L
     var removed = emptySet<String>()
+    var operation = "screenshot"
     var calls = 0
     var during: () -> Unit = {}
     var stale = false
@@ -110,14 +118,14 @@ class BrowserToolsTest {
                 browserEnabled = { f.enabled }, browserTurn = { f.turn }, removed = { f.removed },
                 browserCall = { caller, operation, tabId, command, valid ->
                   assertEquals(id, caller)
-                  assertEquals("screenshot", operation)
+                  assertEquals(f.operation, operation)
                   assertEquals(tab, tabId)
-                  assertEquals(WebCommand.Screenshot, command)
+                  assertEquals(if (operation == "diagnostics") WebCommand.Diagnostics else WebCommand.Screenshot, command)
                   assertTrue(valid())
                   f.calls++
                   f.during()
                   f.stale = !valid()
-                  WebReply("Private page", png)
+                  if (operation == "diagnostics") WebReply("Private diagnostics") else WebReply("Private page", png)
                 }).use { talk ->
       val tools = requireNotNull(talk.toolsFor(f.thread))
       val gate = object : CallGate {
@@ -131,7 +139,7 @@ class BrowserToolsTest {
   }
 
   private fun Fixture.call(talk: TalkService, gate: CallGate, args: String = """{"tab":"$tab"}"""): JsonObject {
-    val line = """{"id":1,"method":"tools/call","params":{"name":"browser_screenshot","arguments":$args}}"""
+    val line = """{"id":1,"method":"tools/call","params":{"name":"browser_$operation","arguments":$args}}"""
     return Json.parseToJsonElement(answerLine(line, thread.id, talk, gate)!!).jsonObject
   }
 
@@ -154,7 +162,17 @@ class BrowserToolsTest {
   }
 
   @Test
-  fun `revocation before output drops the screenshot and text`() {
+  fun diagnosticsUseTheAuthenticatedTabAndExpireWithTheSession() = scenario { talk, gate ->
+    operation = "diagnostics"
+    assertTrue("Private diagnostics" in call(talk, gate).toString())
+    assertTrue("Invalid browser arguments" in call(talk, gate, """{"tab":"$tab","owner":"other"}""").toString())
+    talk.toolsFor(thread)
+    assertTrue(BROWSER_REFUSED in call(talk, gate).toString())
+    assertEquals(1, calls)
+  }
+
+  @Test
+  fun `revocation before output drops screenshots and diagnostics`() {
     val changes = listOf<Fixture.(TalkService) -> Unit>(
       { it.stopped(thread.id) },
       { turn = 2L },
@@ -168,12 +186,15 @@ class BrowserToolsTest {
       { store.delete(thread.id) },
       { it.toolsFor(thread) },
     )
-    for ((index, change) in changes.withIndex()) scenario { talk, gate ->
-      during = { change(talk) }
-      val reply = call(talk, gate).toString()
-      assertTrue(stale, "Revocation case ${index + 1} did not invalidate the call")
-      assertTrue(BROWSER_REFUSED in reply)
-      assertFalse("Private page" in reply || "image/png" in reply)
+    for (op in listOf("screenshot", "diagnostics")) {
+      for ((index, change) in changes.withIndex()) scenario { talk, gate ->
+        operation = op
+        during = { change(talk) }
+        val reply = call(talk, gate).toString()
+        assertTrue(stale, "Revocation case ${index + 1} did not invalidate $op")
+        assertTrue(BROWSER_REFUSED in reply)
+        assertFalse("Private page" in reply || "image/png" in reply || "Private diagnostics" in reply)
+      }
     }
   }
 }

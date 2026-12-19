@@ -38,12 +38,15 @@ interface WebPage : Disposable {
   fun find(text: String, forward: Boolean)
   fun zoom(delta: Int)
   fun developerTools()
+  /** Clear the page history on both sides of manual control. */
+  fun diagnosticsEnabled(enabled: Boolean) {}
   /** The caller must check the session, tab and control generation in [allowed], including after suspension. */
   suspend fun perform(command: WebCommand, document: Long, allowed: () -> Boolean): WebReply
 }
 
 sealed interface WebCommand {
   data object Read : WebCommand
+  data object Diagnostics : WebCommand
   data object Screenshot : WebCommand
   data class Click(val ref: String) : WebCommand
   data class Type(val text: String) : WebCommand

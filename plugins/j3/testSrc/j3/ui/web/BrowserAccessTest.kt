@@ -1,10 +1,20 @@
 package j3.ui.web
 
+import j3.browser.WebCommand
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class BrowserAccessTest {
+  @Test fun navigationInvalidatesReadResultsButMayFollowAnAction() {
+    for (command in listOf(WebCommand.Diagnostics, WebCommand.Read, WebCommand.Screenshot)) {
+      assertTrue(command.acceptsDocument(7, 7))
+      assertFalse(command.acceptsDocument(7, 8))
+    }
+    assertTrue(WebCommand.Navigate("https://example.test/").acceptsDocument(7, 8))
+    assertTrue(WebCommand.Click("button").acceptsDocument(7, 8))
+  }
+
   @Test fun onlyTheOwningThreadHasAccess() {
     val tab = BrowserAccess("owner")
     assertTrue(tab.allows("owner", tab.version))

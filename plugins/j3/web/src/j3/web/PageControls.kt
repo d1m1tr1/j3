@@ -110,6 +110,15 @@ internal class PageControls(private val page: ChromiumPage, private val browser:
           }
           WebReply(outline.text)
         }
+        WebCommand.Diagnostics -> {
+          val generation = page.diagnostics.generation
+          val metrics = send("Page.getLayoutMetrics")
+          val viewport = metrics["cssLayoutViewport"] as? JsonObject ?: throw Revoked()
+          val width = (viewport["clientWidth"] as? JsonPrimitive)?.intOrNull ?: throw Revoked()
+          val height = (viewport["clientHeight"] as? JsonPrimitive)?.intOrNull ?: throw Revoked()
+          val report = page.diagnostics.snapshot(generation, width, height) ?: throw Revoked()
+          WebReply(report)
+        }
         WebCommand.Screenshot -> {
           val reply = send("Page.captureScreenshot", buildJsonObject { put("format", "png"); put("captureBeyondViewport", false) })
           val data = Base64.getDecoder().decode((reply["data"] as JsonPrimitive).content)

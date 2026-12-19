@@ -43,7 +43,7 @@ private const val LOCAL_POLICY =
   "worker-src 'none'; object-src 'none'; frame-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
 
 /** One request. Only the owning tab can resolve a resource, and no failure delegates to the network. */
-internal class LocalPreviewResource(private val page: ChromiumPage) : CefResourceHandlerAdapter() {
+internal class LocalPreviewResource(private val page: ChromiumPage, private val missing: (String?) -> Unit) : CefResourceHandlerAdapter() {
   private val scope = CoroutineScope(Dispatchers.IO)
   private val pending = AtomicBoolean(true)
   @Volatile private var resource: WebResource? = null
@@ -74,6 +74,7 @@ internal class LocalPreviewResource(private val page: ChromiumPage) : CefResourc
     if (!pending.compareAndSet(true, false)) return
     if (!scope.isActive || !page.usable()) callback.cancel()
     else {
+      if (file == null) missing(url)
       resource = file
       callback.Continue()
     }

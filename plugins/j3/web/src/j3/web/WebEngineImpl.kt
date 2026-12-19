@@ -15,6 +15,7 @@ import com.intellij.ui.jcef.JBCefClient
 import com.intellij.ui.jcef.JBCefOSRHandlerFactory
 import com.intellij.util.system.CpuArch
 import com.jetbrains.cef.JCefAppConfig
+import j3.browser.BrowserDiagnostics
 import j3.browser.WebCommand
 import j3.browser.WebEngine
 import j3.browser.WebEvents
@@ -150,6 +151,9 @@ internal class ChromiumPage(
   private var pending: String? = null
   private var lastFind = ""
   @Volatile private var controls: PageControls? = null
+  val diagnostics = BrowserDiagnostics()
+  @Volatile var consoleReady = false
+    private set
   private val generation = AtomicLong()
   val document: Long get() = generation.get()
   @Volatile var closed = false
@@ -242,13 +246,24 @@ internal class ChromiumPage(
   }
 
   fun addressChanged(url: String) {
-    if (url != address) generation.incrementAndGet()
+    if (url != address) {
+      generation.incrementAndGet()
+      // A history change can replace the address without starting a new load.
+      if (!loading) diagnostics.reset()
+    }
     address = url
     changed()
   }
 
-  fun newDocument() {
+  override fun diagnosticsEnabled(enabled: Boolean) {
+    diagnostics.setEnabled(enabled)
+  }
+
+  fun newDocument(committed: Boolean = false) {
     generation.incrementAndGet()
+    // The main request can return an HTTP error before Chromium commits the document.
+    consoleReady = committed
+    if (!committed) diagnostics.reset()
     loading = true
     title = ""
     changed()
@@ -318,6 +333,7 @@ internal class ChromiumPage(
     if (closed) return
     flushSignIns()
     closed = true
+    diagnostics.setEnabled(false)
     ready = false
     generation.incrementAndGet()
     scope.cancel()

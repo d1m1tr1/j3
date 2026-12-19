@@ -2,6 +2,7 @@ package j3.sessions
 
 import j3.agents.AgentDefinitions
 import j3.agents.agentTest
+import j3.browser.WebCommand
 import j3.browser.WebReply
 import j3.talk.Level
 import j3.talk.TalkService
@@ -30,17 +31,28 @@ class BrowserReplayTest {
     agentTest { scope ->
       val store = ThreadStore()
       val thread = store.create(Files.createDirectory(home.resolve("project")).toString(), "replay", null, "Browser")
+      val tabId = "0eeeaabb-1243-4556-8abc-0123456789ab"
+      val diagnostics = """{"failures":[{"path":"/shared.css","status":404}]}"""
       lateinit var session: ThreadSession
       val talk = TalkService(
         store, home, agentName = { "Replay" }, deliverer = { _, _, _, _, _ -> error("message") }, levels = { Level.OFF },
         browserEnabled = { true }, browserTurn = { session.browserTurn },
         browserCall = { id, operation, tab, command, valid ->
           assertEquals(thread.id, id)
-          assertEquals("list", operation)
-          assertNull(tab)
-          assertNull(command)
           assertTrue(valid())
-          WebReply("A private tab of this thread")
+          when (operation) {
+            "list" -> {
+              assertNull(tab)
+              assertNull(command)
+              WebReply(tabId)
+            }
+            "diagnostics" -> {
+              assertEquals(tabId, tab)
+              assertEquals(WebCommand.Diagnostics, command)
+              WebReply(diagnostics)
+            }
+            else -> error("Unexpected operation $operation")
+          }
         },
       )
       try {
@@ -50,7 +62,12 @@ class BrowserReplayTest {
         session.send("talk: browser_list {}")
         assertNull(session.browserTurn)
         val result = store.transcript(thread.id).filterIsInstance<TranscriptItem.ToolCall>().single()
-        assertEquals("A private tab of this thread", result.output)
+        assertEquals(tabId, result.output)
+        session.send("""talk: browser_diagnostics {"tab":"${result.output}"}""")
+        assertNull(session.browserTurn)
+        val calls = store.transcript(thread.id).filterIsInstance<TranscriptItem.ToolCall>()
+        assertEquals(2, calls.size)
+        assertEquals(diagnostics, calls.last().output)
       }
       finally {
         talk.close()

@@ -1,6 +1,7 @@
 package j3.web
 
 import com.intellij.ui.jcef.JBCefClient
+import org.cef.CefSettings
 import org.cef.browser.CefBrowser
 import org.cef.browser.CefFrame
 import org.cef.callback.CefBeforeDownloadCallback
@@ -25,6 +26,8 @@ import org.cef.handler.CefResourceRequestHandler
 import org.cef.handler.CefResourceRequestHandlerAdapter
 import org.cef.misc.BoolRef
 import org.cef.network.CefRequest
+import org.cef.network.CefResponse
+import org.cef.network.CefURLRequest
 import org.cef.security.CefSSLInfo
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.swing.SwingUtilities
@@ -92,8 +95,6 @@ private class Popups(private val page: ChromiumPage) : CefLifeSpanHandlerAdapter
 }
 
 private class Navigation(private val page: ChromiumPage) : CefRequestHandlerAdapter() {
-  private val resources = Resources(page)
-
   override fun onBeforeBrowse(browser: CefBrowser, frame: CefFrame, request: CefRequest, gesture: Boolean, redirect: Boolean): Boolean {
     val url = request.url ?: return true
     if (url == "about:blank" && !page.ready && page.address.isEmpty()) return false
@@ -112,7 +113,7 @@ private class Navigation(private val page: ChromiumPage) : CefRequestHandlerAdap
     initiator: String?, disableDefaultHandling: BoolRef,
   ): CefResourceRequestHandler {
     if (page.events.localHost != null || localPreviewHost(request.url)) disableDefaultHandling.set(true)
-    return resources
+    return Resources(page, page.diagnostics.generation)
   }
 
   override fun onCertificateError(
@@ -124,14 +125,42 @@ private class Navigation(private val page: ChromiumPage) : CefRequestHandlerAdap
   }
 }
 
-private class Resources(private val page: ChromiumPage) : CefResourceRequestHandlerAdapter() {
+/** A request keeps the generation it started in, even when the response arrives after navigation. */
+private class Resources(private val page: ChromiumPage, private val generation: Long) : CefResourceRequestHandlerAdapter() {
+  private val reported = AtomicBoolean()
+
+  private fun failure(url: String?, status: Int?, category: String) {
+    if (!page.closed && reported.compareAndSet(false, true)) page.diagnostics.resource(generation, url, status, category)
+  }
+
   override fun getResourceHandler(browser: CefBrowser?, frame: CefFrame?, request: CefRequest): CefResourceHandler? =
-    if (localPreviewHost(request.url)) LocalPreviewResource(page) else null
+    if (localPreviewHost(request.url)) LocalPreviewResource(page) { failure(it, 404, "http") } else null
 
   override fun onBeforeResourceLoad(browser: CefBrowser?, frame: CefFrame?, request: CefRequest): Boolean {
     val url = request.url ?: return true
-    if (page.events.localHost != null) return !page.accepts(url)
-    return url != "about:blank" && url.substringBefore(':').lowercase() !in setOf("http", "https", "ws", "wss", "blob", "data")
+    val blocked = if (page.events.localHost != null) !page.accepts(url)
+                  else url != "about:blank" && url.substringBefore(':').lowercase() !in setOf("http", "https", "ws", "wss", "blob", "data")
+    if (blocked) failure(url, null, "blocked")
+    return blocked
+  }
+
+  override fun onResourceResponse(browser: CefBrowser?, frame: CefFrame?, request: CefRequest, response: CefResponse): Boolean {
+    val code = response.status
+    if (code in 400..599) failure(request.url, code, "http")
+    return false
+  }
+
+  override fun onResourceLoadComplete(
+    browser: CefBrowser?, frame: CefFrame?, request: CefRequest, response: CefResponse?, status: CefURLRequest.Status?, receivedContentLength: Long,
+  ) {
+    if (page.closed || reported.get() || generation != page.diagnostics.generation) return
+    val code = response?.status
+    when {
+      code != null && code in 400..599 -> failure(request.url, code, "http")
+      response?.error?.name?.contains("CERT") == true -> failure(request.url, null, "certificate")
+      status == CefURLRequest.Status.UR_FAILED && response?.error != CefLoadHandler.ErrorCode.ERR_ABORTED ->
+        failure(request.url, null, "network")
+    }
   }
 
   override fun onProtocolExecution(browser: CefBrowser?, frame: CefFrame?, request: CefRequest, allowOsExecution: BoolRef) {
@@ -149,7 +178,7 @@ private class Loading(private val page: ChromiumPage) : CefLoadHandlerAdapter() 
   }
 
   override fun onLoadStart(browser: CefBrowser, frame: CefFrame, type: CefRequest.TransitionType?) {
-    if (frame.isMain) page.newDocument()
+    if (frame.isMain) page.newDocument(committed = true)
   }
 
   override fun onLoadError(browser: CefBrowser, frame: CefFrame?, error: CefLoadHandler.ErrorCode, text: String?, url: String?) {
@@ -162,6 +191,15 @@ private class Loading(private val page: ChromiumPage) : CefLoadHandlerAdapter() 
 }
 
 private class Display(private val page: ChromiumPage) : CefDisplayHandlerAdapter() {
+  override fun onConsoleMessage(browser: CefBrowser, level: CefSettings.LogSeverity?, message: String?, source: String?, line: Int): Boolean {
+    val generation = page.diagnostics.generation
+    if (!page.closed && page.consoleReady &&
+        (level == CefSettings.LogSeverity.LOGSEVERITY_ERROR || level == CefSettings.LogSeverity.LOGSEVERITY_FATAL)) {
+      page.diagnostics.console(generation, message)
+    }
+    return false
+  }
+
   override fun onAddressChange(browser: CefBrowser, frame: CefFrame?, url: String?) {
     if (frame?.isMain != true || url == null || webUri(url) == null) return
     page.addressChanged(url)
