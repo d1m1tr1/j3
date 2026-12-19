@@ -1,5 +1,8 @@
 package j3.settings
 
+import androidx.compose.foundation.LocalScrollbarStyle
+import androidx.compose.foundation.VerticalScrollbar
+import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -66,6 +69,7 @@ import j3.ui.kit.SEGMENTED_MAX
 import j3.ui.kit.Segmented
 import j3.ui.kit.SettingsCard
 import j3.ui.kit.SettingsRow
+import j3.ui.kit.SettingsDivider
 import org.jetbrains.jewel.ui.component.Text
 import javax.swing.JComponent
 import javax.swing.JTextArea
@@ -248,47 +252,82 @@ internal fun AgentsPageContent(
   look: Boolean? = null,
   /** `Look for new versions of j3` (issue #18): on or off. Null: no such row. */
   j3Look: Boolean? = null,
+  tab: AgentTab = AgentTab.SETUP,
 ) {
-  Column(
-    Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).onSizeChanged { measured(it.height) }.padding(bottom = S.s1),
-    verticalArrangement = Arrangement.spacedBy(S.s3),
-  ) {
-    if (dropped > 0) WarningRow(droppedAgentWarning(dropped)) { actions.dismiss() }
-    val frame = RoundedCornerShape(KitRadius.dp.card)
-    Column(Modifier.fillMaxWidth().clip(frame).background(Kit.colors.surfaceIsland).border(KitSpace.stroke, Kit.colors.borderStrong, frame)) {
-      Row(Modifier.fillMaxWidth().padding(horizontal = S.s4, vertical = S.s1_5), verticalAlignment = Alignment.CenterVertically) {
-        if (look != null) {
-          Text(
-            CHECK_AGAIN, color = Kit.colors.link, style = Kit.type.secondary,
-            modifier = Modifier.clickable(role = Role.Button, onClick = actions.checkAgain),
-          )
+  val setup = rememberScrollState()
+  val updates = rememberScrollState()
+  val access = rememberScrollState()
+  val scroll = when (tab) {
+    AgentTab.SETUP -> setup
+    AgentTab.ACCESS -> access
+    AgentTab.UPDATES -> updates
+    AgentTab.DEFAULTS -> return
+  }
+  androidx.compose.runtime.key(tab) {
+    Box(Modifier.fillMaxWidth()) {
+      Column(
+        Modifier.fillMaxWidth().padding(end = S.s3).verticalScroll(scroll).onSizeChanged { measured(it.height) }.padding(bottom = S.s1),
+        verticalArrangement = Arrangement.spacedBy(S.s3),
+      ) {
+        when (tab) {
+          AgentTab.SETUP -> AgentSetup(rows, dropped, actions, editable, look != null, pathSkip, reviewer)
+          AgentTab.UPDATES -> SettingsCard {
+            if (look != null) {
+              VersionSwitch(LOOK_SETTING, switchNote(j3.agents.NEWEST_HOSTS), look, editable) { actions.flipLook(!look) }
+            }
+            if (look != null && j3Look != null) SettingsDivider()
+            if (j3Look != null) {
+              VersionSwitch(J3_VERSIONS_SETTING, j3VersionsNote(j3.update.GITHUB_API_HOST), j3Look, editable) { actions.flipJ3Look(!j3Look) }
+            }
+          }
+          AgentTab.ACCESS -> TalkRows(talk, pickTalk)
+          AgentTab.DEFAULTS -> Unit
         }
-        Box(Modifier.weight(1f))
-        Text(j3.agents.SHOW_IN_PICKERS, color = Kit.colors.inkMuted, style = Kit.type.secondary)
       }
-      for (row in rows) {
-        Box(Modifier.fillMaxWidth().height(KitSpace.stroke).background(Kit.colors.border))
-        AgentRow(row, editable, press = { actions.press(row, it) }, flip = { actions.flip(row) })
-      }
-      if (look != null) {
-        VersionSwitch(LOOK_SETTING, switchNote(j3.agents.NEWEST_HOSTS), look, editable) { actions.flipLook(!look) }
-      }
-      if (j3Look != null) {
-        VersionSwitch(J3_VERSIONS_SETTING, j3VersionsNote(j3.update.GITHUB_API_HOST), j3Look, editable) { actions.flipJ3Look(!j3Look) }
+      if (scroll.maxValue > 0) {
+        VerticalScrollbar(
+          rememberScrollbarAdapter(scroll), Modifier.align(Alignment.CenterEnd),
+          style = LocalScrollbarStyle.current.copy(
+            thickness = S.s2, unhoverColor = Kit.colors.inkSubtle, hoverColor = Kit.colors.inkMuted,
+          ),
+        )
       }
     }
-    pathSkip?.let { PathSkipLine(it) }
-    PageButton("Add agent…", enabled = editable, press = actions.add)
-    reviewer?.let { (choices, picked, pick) -> ReviewerRow(choices, picked, editable, pick) }
-    if (talk.isNotEmpty()) TalkRows(talk, pickTalk)
   }
 }
 
 @Composable
+private fun AgentSetup(
+  rows: List<AgentsPageRow>, dropped: Int, actions: AgentsPageActions, editable: Boolean, canCheck: Boolean, pathSkip: String?,
+  reviewer: Triple<List<Pair<String?, String>>, String?, (String?) -> Unit>?,
+) {
+  if (dropped > 0) WarningRow(droppedAgentWarning(dropped)) { actions.dismiss() }
+  val frame = RoundedCornerShape(KitRadius.dp.card)
+  Column(Modifier.fillMaxWidth().clip(frame).background(Kit.colors.surfaceIsland).border(KitSpace.stroke, Kit.colors.borderStrong, frame)) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = S.s4, vertical = S.s1_5), verticalAlignment = Alignment.CenterVertically) {
+      if (canCheck) {
+        Text(
+          CHECK_AGAIN, color = Kit.colors.link, style = Kit.type.secondary,
+          modifier = Modifier.clickable(role = Role.Button, onClick = actions.checkAgain),
+        )
+      }
+      Box(Modifier.weight(1f))
+      Text(j3.agents.SHOW_IN_PICKERS, color = Kit.colors.inkMuted, style = Kit.type.secondary)
+    }
+    for (row in rows) {
+      Box(Modifier.fillMaxWidth().height(KitSpace.stroke).background(Kit.colors.border))
+      AgentRow(row, editable, press = { actions.press(row, it) }, flip = { actions.flip(row) })
+    }
+  }
+  pathSkip?.let { PathSkipLine(it) }
+  PageButton("Add agent…", enabled = editable, press = actions.add)
+  reviewer?.let { (choices, picked, pick) -> ReviewerRow(choices, picked, editable, pick) }
+}
+
+@Composable
 private fun VersionSwitch(title: String, note: String, on: Boolean, editable: Boolean, flip: () -> Unit) {
-  Box(Modifier.fillMaxWidth().height(KitSpace.stroke).background(Kit.colors.border))
   Row(
-    Modifier.fillMaxWidth().padding(horizontal = S.s4, vertical = S.s2),
+    Modifier.fillMaxWidth(),
     horizontalArrangement = Arrangement.spacedBy(S.s3), verticalAlignment = Alignment.CenterVertically,
   ) {
     Column(Modifier.weight(1f)) {
@@ -408,32 +447,35 @@ internal fun storeTalkPick(store: j3.talk.TalkStore, row: TalkRow, setting: Talk
 internal fun talkProjects(threads: List<j3.threads.J3Thread>, max: Int = 6): List<String> =
   threads.filter { !j3.threads.Scratch.isScratch(it.projectPath) }.sortedByDescending { it.updatedAt }.map { it.projectPath }.distinct().take(max)
 
-/**
- * `Threads may message each other` as the board `Talk` (5) draws it: per project, the project's name and that j3
- * keeps it on this Mac, when a level takes effect ([j3.talk.TALK_WHEN]), `Off | Ask each time | Allowed` as segments,
- * and the line of limits under the rows. Under it `Threads may start threads` (#25, frame 4) with its own line and the
- * same segments. Each press saves the setting. Off refuses every call at once.
- */
 @Composable
 private fun TalkRows(rows: List<TalkRow>, pick: (TalkRow, TalkSetting, j3.talk.Level) -> Unit) {
+  if (rows.isEmpty()) {
+    SectionHeading(settingsPageWord("agents.empty"))
+    return
+  }
+  SectionHeading(settingsPageWord("agents.access.note"))
   for (row in rows) {
-    TalkCard(j3.talk.TALK_SETTING, "${row.name} · ${j3.talk.TALK_KEPT}\n${j3.talk.TALK_WHEN}",
-             row.level, talkWarning(row, TalkSetting.MESSAGE)) { pick(row, TalkSetting.MESSAGE, it) }
-    TalkCard(j3.talk.START_SETTING, j3.talk.START_SETTING_LINE,
-             row.start, talkWarning(row, TalkSetting.START)) { pick(row, TalkSetting.START, it) }
+    SettingsCard {
+      Text(row.name, color = Kit.colors.ink, style = Kit.type.bodyStrong)
+      if (rows.count { it.name == row.name } > 1) SectionHeading(row.project)
+      SettingsDivider()
+      TalkControl(j3.talk.TALK_SETTING, "", row.level, talkWarning(row, TalkSetting.MESSAGE)) { pick(row, TalkSetting.MESSAGE, it) }
+      SettingsDivider()
+      TalkControl(j3.talk.START_SETTING, j3.talk.START_SETTING_LINE, row.start, talkWarning(row, TalkSetting.START)) {
+        pick(row, TalkSetting.START, it)
+      }
+    }
   }
   Text(j3.talk.TALK_LIMITS_LINE, color = Kit.colors.inkMuted, style = Kit.type.secondary)
 }
 
 @Composable
-private fun TalkCard(title: String, note: String, chosen: j3.talk.Level, warning: String?, pick: (j3.talk.Level) -> Unit) {
-  SettingsCard {
-    SettingsRow(title, note) {
-      val levels = j3.talk.Level.entries
-      AgentChoices(title, levels.map { it.label }, levels.indexOf(chosen), true) { pick(levels[it]) }
-    }
-    warning?.let { Text(it, color = Kit.colors.warning, style = Kit.type.secondary, modifier = Modifier.padding(top = S.s1)) }
+private fun TalkControl(title: String, note: String, chosen: j3.talk.Level, warning: String?, pick: (j3.talk.Level) -> Unit) {
+  SettingsRow(title, note) {
+    val levels = j3.talk.Level.entries
+    AgentChoices(title, levels.map { it.label }, levels.indexOf(chosen), true) { pick(levels[it]) }
   }
+  warning?.let { Text(it, color = Kit.colors.warning, style = Kit.type.secondary, modifier = Modifier.padding(top = S.s1)) }
 }
 
 const val REVIEWER_SETTING = "Reviewer"
@@ -630,6 +672,7 @@ internal class J3AgentsConfigurable(
   private val loaded = mutableStateOf(service.isLoaded)
   private var open = false
   private var component: JComponent? = null
+  var tab by mutableStateOf(AgentTab.SETUP)
 
   override fun getId(): String = SettingsPage.AGENTS.id
 
@@ -816,10 +859,12 @@ internal class J3AgentsConfigurable(
           j3.agents.pathSkipLine(j3.agents.skippedPathEntries(PathSkipDev.path ?: j3.agents.agentEnv()["PATH"], home), home)
         }
       }.value
-      AgentsPageContent(rows, warnings.value, actions, editable = loaded.value, measured = ::fit, reviewer = reviewer, talk = talkRows, pathSkip = pathSkip, look = lookOn, j3Look = stored.j3VersionLook, pickTalk = talk::pick)
+      AgentsPageContent(
+        rows, warnings.value, actions, editable = loaded.value, measured = { AgentsPageSeen.measured = it },
+        reviewer = reviewer, talk = talkRows, pathSkip = pathSkip, look = lookOn, j3Look = stored.j3VersionLook,
+        pickTalk = talk::pick, tab = tab,
+      )
     }.also {
-      // As high as its rows until they were measured; the section below follows 18 under them ([J3AgentsSection]).
-      it.preferredSize = java.awt.Dimension(560, 200)
       component = it
       AgentsPageSeen.panel = java.lang.ref.WeakReference(it)
     }
@@ -827,20 +872,6 @@ internal class J3AgentsConfigurable(
 
   /** How many threads of [agentId] are working now: in a turn, or waiting on the user in one. */
   private fun workingThreads(agentId: String): Int = workingByAgent()[agentId] ?: 0
-
-  /**
-   * The page is as high as its rows, so that what is under it stands right under it. [pixels] are of the Compose root.
-   * The Compose density also holds the zoom of the app, and the panel counts the screen scale only ([j3.ui.hostHeight]).
-   */
-  private fun fit(pixels: Int) {
-    val panel = component ?: return
-    val height = j3.ui.hostHeight(pixels, com.intellij.ui.scale.JBUIScale.sysScale(panel))
-    AgentsPageSeen.measured = height
-    if (height <= 0 || panel.preferredSize.height == height) return
-    panel.preferredSize = java.awt.Dimension(560, height)
-    panel.revalidate()
-    panel.parent?.revalidate()
-  }
 
   override fun isModified(): Boolean = model.isModified
 

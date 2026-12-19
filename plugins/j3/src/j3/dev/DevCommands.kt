@@ -763,6 +763,30 @@ internal class DevCommands : ProjectActivity {
       }
       return
     }
+    if (what == "agent-tabs") {
+      val dialog = withContext(Dispatchers.EDT) {
+        j3.settings.J3SettingsDialog(project, j3.settings.SettingsPage.AGENTS).also { it.window.pack() }
+      }
+      try {
+        for (tab in j3.settings.AgentTab.entries) {
+          withContext(Dispatchers.EDT) {
+            dialog.search(tab.title)
+            check(dialog.shownSection == j3.settings.SettingsPage.AGENTS)
+            dialog.search("")
+          }
+          val name = "dev-frame-settings-${tab.name.lowercase()}.png"
+          repeat(2) {
+            delay(650)
+            drawSettings(dialog, name)
+          }
+        }
+        LOG.info("j3 dev settings: captured agent tabs")
+      }
+      finally {
+        withContext(Dispatchers.EDT) { dialog.close(com.intellij.openapi.ui.DialogWrapper.CANCEL_EXIT_CODE) }
+      }
+      return
+    }
     // The window is modal: it is not opened here. Its content is built and drawn as `p10 settings-frame` draws it.
     LOG.info("j3 dev settings: ${p10SettingsFrame(project, what)}")
   }
@@ -8117,7 +8141,7 @@ internal class DevCommands : ProjectActivity {
       val marks = listOf(paste, tidy, ping, pong).count { store.get(it.id)?.talked?.isNotEmpty() == true }
       // 5: Settings › Agents, with the project's level.
       level(j3.talk.Level.ASK)
-      val settings = p10SettingsFrame(project, "agents").substringBefore(' ')
+      val settings = p10SettingsFrame(project, "agents", j3.settings.AgentTab.ACCESS).substringBefore(' ')
       val settingsPicture = withContext(Dispatchers.IO) {
         val drawn = J3Paths.home().resolve("p10a-settings-agents.png")
         if (Files.exists(drawn)) renamed("p10a-settings-agents.png", "p11-talk-settings.png") else "none"
@@ -10490,10 +10514,16 @@ internal class DevCommands : ProjectActivity {
    * says the sections of the list, the head of the page, what a search leaves (`sound`, `worktree`, `zzz`), that
    * nothing is held as changed, and where the window would stand.
    */
-  private suspend fun p10SettingsFrame(project: Project, what: String): String {
+  private suspend fun p10SettingsFrame(project: Project, what: String, tab: j3.settings.AgentTab? = null): String {
     val page = j3.settings.SettingsPage.named(what) ?: return "no section \"${what.take(40)}\"; sections=${j3.settings.SettingsPage.entries.map { it.title }}"
     val dialog = withContext(Dispatchers.EDT) {
-      j3.settings.J3SettingsDialog(project, page).also { it.window.pack() }
+      j3.settings.J3SettingsDialog(project, page).also {
+        it.window.pack()
+        if (tab != null) {
+          it.search(tab.title)
+          it.search("")
+        }
+      }
     }
     try {
       // The pages draw themselves after they are made; an agent is asked and a file is read on the side.

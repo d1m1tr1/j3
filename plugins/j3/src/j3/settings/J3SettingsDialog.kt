@@ -109,6 +109,9 @@ internal class J3SettingsDialog(private val project: Project?, private val first
     setUndecorated(true)
     init()
     select(sectionShown(first, sections()) ?: first)
+    if (shown.value == SettingsPage.AGENTS && settingId != null) {
+      (pages[SettingsPage.AGENTS] as? J3AgentsSection)?.select(agentTabFor(settingId))
+    }
     watch.start()
   }
 
@@ -127,7 +130,14 @@ internal class J3SettingsDialog(private val project: Project?, private val first
   /** Searches the sections for [text]: the first one left is shown; with none left the page stays as it is. A page keeps what it holds while it is not listed. */
   internal fun search(text: String) {
     query.value = text.take(200)
-    sectionShown(shown.value, left())?.let { if (it != shown.value) select(it) }
+    val page = sectionShown(shown.value, left()) ?: return
+    if (page != shown.value) select(page)
+    else if (page == SettingsPage.AGENTS) showAgentMatch()
+  }
+
+  private fun showAgentMatch() {
+    val tab = agentSearchTab(query.value) ?: return
+    (pages[SettingsPage.AGENTS] as? J3AgentsSection)?.select(tab)
   }
 
   /** Shows the section [page]: its page is made when it is first shown, and keeps what it holds while another is shown. */
@@ -153,6 +163,7 @@ internal class J3SettingsDialog(private val project: Project?, private val first
       }
       cards.add(view, page.name)
     }
+    if (page == SettingsPage.AGENTS) showAgentMatch()
     shown.value = page
     (cards.layout as CardLayout).show(cards, page.name)
     heading.text = page.title

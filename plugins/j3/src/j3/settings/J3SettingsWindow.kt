@@ -27,6 +27,9 @@ import j3.ui.kit.KitSwing
 import j3.ui.kit.KitSwingType
 import j3.ui.kit.settingsCard
 import j3.workspace.J3Workspace
+import java.awt.BorderLayout
+import java.awt.CardLayout
+import javax.swing.JPanel
 import javax.swing.JComponent
 import javax.swing.event.DocumentEvent
 import javax.swing.event.DocumentListener
@@ -133,7 +136,7 @@ private fun settingCell(label: String, control: JComponent): JComponent = javax.
 }
 
 /**
- * "Defaults for a new thread", the lower part of the section Agents ([J3AgentsSection]) as the board `Settings`
+ * "Defaults for a new thread", a tab in the section Agents ([J3AgentsSection]) as the board `Settings`
  * draws it: Mode and the switch "Start in Plan" (board `DefaultMode`), a grid of `Agent and model` | `Effort`, `Works in`; then "When a
  * limit is reached" with its two choices. Under them the composer's own setting, which the board does not draw and
  * which stays reachable here.
@@ -418,10 +421,7 @@ private fun folderWritable(folder: java.nio.file.Path): Boolean {
   return at != null && java.nio.file.Files.isDirectory(at) && java.nio.file.Files.isWritable(at)
 }
 
-/**
- * The section "Agents": the agents with their state above, and what a new thread starts with below. Two pages that
- * are applied, reset and asked for changes together.
- */
+/** The tabs share one set of edits. Each visible page owns its scroll position. */
 internal class J3AgentsSection(
   project: Project? = null,
   private val agents: J3AgentsConfigurable = J3AgentsConfigurable(
@@ -436,18 +436,40 @@ internal class J3AgentsSection(
 
   override fun getDisplayName(): String = SettingsPage.AGENTS.title
 
+  private var choose: ((AgentTab) -> Unit)? = null
+
+  fun select(tab: AgentTab) {
+    choose?.invoke(tab)
+  }
+
   override fun createComponent(): JComponent {
-    // The agents as high as their rows, the defaults in their own card below, as the board draws it; the whole section scrolls.
-    val column = javax.swing.JPanel(com.intellij.ui.components.panels.VerticalLayout(KitSwing.space(KitSpace.s4))).apply {
+    val form = JPanel(BorderLayout()).apply {
       isOpaque = false
-      agents.createComponent()?.let { add(it) }
-      add(settingsCard(defaults.createComponent()))
+      add(settingsCard(defaults.createComponent()), BorderLayout.NORTH)
     }
-    return com.intellij.ui.components.JBScrollPane(column).apply {
+    val scroll = com.intellij.ui.components.JBScrollPane(form).apply {
       border = com.intellij.util.ui.JBUI.Borders.empty()
       isOpaque = false
       viewport.isOpaque = false
-      horizontalScrollBarPolicy = javax.swing.ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER
+      verticalScrollBar.unitIncrement = KitSwing.space(KitSpace.s4)
+    }
+    val layout = CardLayout()
+    val pages = JPanel(layout).apply {
+      isOpaque = false
+      add(agents.createComponent(), AgentTab.SETUP.name)
+      add(scroll, AgentTab.DEFAULTS.name)
+    }
+    val navigation = AgentNavigation(::select)
+    choose = { tab ->
+      navigation.select(tab)
+      if (tab != AgentTab.DEFAULTS) agents.tab = tab
+      layout.show(pages, if (tab == AgentTab.DEFAULTS) AgentTab.DEFAULTS.name else AgentTab.SETUP.name)
+    }
+    select(AgentTab.SETUP)
+    return JPanel(BorderLayout(0, KitSwing.space(KitSpace.s3))).apply {
+      isOpaque = false
+      add(navigation, BorderLayout.NORTH)
+      add(pages, BorderLayout.CENTER)
     }
   }
 
@@ -465,6 +487,7 @@ internal class J3AgentsSection(
   }
 
   override fun disposeUIResources() {
+    choose = null
     agents.disposeUIResources()
     defaults.disposeUIResources()
   }

@@ -400,7 +400,12 @@ fun sectionLine(page: SettingsPage): String? = when (page) {
  * whose title, one of whose settings' names, or one of the words such a setting can be set to holds the query.
  */
 fun sectionsFor(query: String, entries: List<SettingEntry>): List<SettingsPage> =
-  sectionsFor(query, SettingsPage.entries.map { it to it.title }, entries.flatMap { entry -> (listOfNotNull(entry.label) + entry.words).map { entry.page to it } })
+  sectionsFor(
+    query, SettingsPage.entries.map { it to it.title },
+    entries.filter { it.page != SettingsPage.AGENTS }.flatMap { entry ->
+      (listOfNotNull(entry.label) + entry.words).map { entry.page to it }
+    } + agentSearchWords(entries).map { SettingsPage.AGENTS to it.second },
+  )
 
 /** The words of the setting that lets a selection in a file go with the next message by itself. */
 const val SELECTION_SETTING = "Selection in a file goes with the next message"

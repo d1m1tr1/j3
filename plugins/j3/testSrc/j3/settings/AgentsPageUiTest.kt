@@ -15,7 +15,10 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.performMouseInput
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -87,6 +90,7 @@ class AgentsPageUiTest {
       press = { row, button -> calls += "${row.id} $button" }, add = { calls += "add" }, dismiss = { calls += "dismiss" },
       flip = { calls += it.id }, checkAgain = { calls += "check" }, flipLook = { calls += "agents $it" }, flipJ3Look = { calls += "j3 $it" },
     )
+    var tab by mutableStateOf(AgentTab.SETUP)
     var narrow by mutableStateOf(false)
     var editable by mutableStateOf(true)
     setContent {
@@ -100,7 +104,7 @@ class AgentsPageUiTest {
               AgentsPageContent(
                 rows, 0, actions, editable, reviewer = Triple(reviewerChoices(reviewers), null, { calls += "review $it" }),
                 talk = listOf(TalkRow("j3", "j3", Level.ASK)), pickTalk = { _, setting, level -> calls += "$setting $level" },
-                look = true, j3Look = false,
+                look = true, j3Look = false, tab = tab,
               )
             }
           }
@@ -115,8 +119,14 @@ class AgentsPageUiTest {
     picker.requestFocus()
     picker.performKeyInput { pressKey(Key.Spacebar) }
     onNodeWithContentDescription("$SHOW_IN_PICKERS Claude").assertIsNotEnabled()
+    runOnIdle { tab = AgentTab.UPDATES }
+    capturePanel("agents", "$name-updates", 620, 720, "settings")
     onNodeWithContentDescription(LOOK_SETTING).performClick()
     onNodeWithContentDescription(J3_VERSIONS_SETTING).performClick()
+    runOnIdle { tab = AgentTab.ACCESS }
+    capturePanel("agents", "$name-access", 620, 720, "settings")
+    onNodeWithText("j3").assertExists()
+    runOnIdle { tab = AgentTab.SETUP }
     onNodeWithText("Other").performClick()
     runOnIdle {
       assertEquals(listOf("check", "codex RUN_UPDATE", "codex", "agents false", "j3 true", "review other"), calls)
@@ -131,6 +141,54 @@ class AgentsPageUiTest {
     onNodeWithContentDescription("Update").assertIsNotEnabled()
     onNodeWithText("How to install").performClick()
     runOnIdle { assertEquals("antigravity INSTALL", calls.last()) }
+  }
+
+  @Test
+  fun eachTabKeepsItsOwnScrollPosition() = runComposeUiTest {
+    val kit = kitValues(KitMode.Dark)
+    var tab by mutableStateOf(AgentTab.ACCESS)
+    val projects = (1..6).map { TalkRow("/projects/$it", "Project $it", Level.ASK) }
+    setContent {
+      JewelTheme(testTheme(kit), swingCompatMode = false) {
+        CompositionLocalProvider(LocalKit provides kit, LocalDensity provides Density(1f)) {
+          Column(Modifier.size(380.dp, 240.dp).testTag("viewport").background(kit.colors.surfaceIsland)) {
+            AgentsPageContent(
+              emptyList(), 0, AgentsPageActions(press = { _, _ -> }, add = {}, dismiss = {}),
+              talk = projects, look = true, j3Look = true, tab = tab,
+            )
+          }
+        }
+      }
+    }
+    val first = onNodeWithText("Project 1")
+    val top = first.getBoundsInRoot().top
+    first.performMouseInput { moveTo(center); scroll(1f) }
+    waitForIdle()
+    assertTrue(first.getBoundsInRoot().top < top)
+    val last = onNodeWithText("Project 6")
+    last.performScrollTo().assertIsDisplayed()
+    val offset = last.getBoundsInRoot().top
+    capturePanel("viewport", "access-small", 380, 240, "settings")
+    runOnIdle { tab = AgentTab.UPDATES }
+    onNodeWithText(LOOK_SETTING).assertIsDisplayed()
+    last.assertDoesNotExist()
+    runOnIdle { tab = AgentTab.ACCESS }
+    last.assertIsDisplayed()
+    assertEquals(offset, last.getBoundsInRoot().top)
+  }
+
+  @Test
+  fun searchRoutesToTheMatchingTab() {
+    for ((term, tab) in listOf(
+      "reviewer" to AgentTab.SETUP, "effort" to AgentTab.DEFAULTS, "message each other" to AgentTab.ACCESS,
+      "updates" to AgentTab.UPDATES, "new threads" to AgentTab.DEFAULTS, "check for updates" to AgentTab.UPDATES,
+    )) {
+      assertTrue(SettingsPage.AGENTS in sectionsFor(term, SETTING_ENTRIES))
+      assertEquals(tab, agentSearchTab(term))
+    }
+    assertEquals(null, agentSearchTab("  "))
+    assertEquals(AgentTab.UPDATES, agentTabFor("agents.j3versions"))
+    assertEquals(AgentTab.DEFAULTS, agentTabFor("agents.mode"))
   }
 
   @Test

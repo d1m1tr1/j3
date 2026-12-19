@@ -288,7 +288,10 @@ private suspend fun drawPreview(project: Project, state: UpdateState, os: Os, na
 private suspend fun drawSwitch(name: String): String {
   val panel = withContext(Dispatchers.EDT) {
     j3.ui.j3ComposePanel {
-      j3.settings.AgentsPageContent(emptyList(), 0, j3.settings.AgentsPageActions(press = { _, _ -> }, add = {}, dismiss = {}), look = true, j3Look = true)
+      j3.settings.AgentsPageContent(
+        emptyList(), 0, j3.settings.AgentsPageActions(press = { _, _ -> }, add = {}, dismiss = {}),
+        look = true, j3Look = true, tab = j3.settings.AgentTab.UPDATES,
+      )
     }.also { it.preferredSize = java.awt.Dimension(KitSwing.space(SWITCHES_WIDTH), KitSwing.space(SWITCHES_HEIGHT)) }
   }
   // Packed and never shown: a Compose panel draws only when it is in a window.
