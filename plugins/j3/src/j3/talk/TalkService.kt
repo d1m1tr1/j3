@@ -10,6 +10,9 @@ import j3.threads.TranscriptItem
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import java.nio.file.Path
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
@@ -310,7 +313,10 @@ class TalkService(
     starting && !j3.projects.hiddenByRemoval(project, removed()) && startLevels(project) != Level.OFF
 
   override fun tools(self: ThreadFacts): Set<String> = buildSet {
-    if (levelOf(self.project) != Level.OFF) addAll(MESSAGING_TOOLS)
+    if (levelOf(self.project) != Level.OFF) {
+      addAll(MESSAGING_TOOLS)
+      if (store.get(self.id)?.startedBy == null) remove(TOOL_REPORT)
+    }
     if (startsOn(self.project)) addAll(listOf(TOOL_START, TOOL_STOP, TOOL_LIST_STARTED))
     if (browserOn(self)) addAll(browserToolNames)
   }
@@ -336,6 +342,7 @@ class TalkService(
   override fun recall(self: ThreadFacts, name: String, args: JsonObject, generation: Long): JsonObject {
     fun denied() = toolResult("This conversation is unavailable. Check the thread and its sharing settings.", true)
     val search = when (name) {
+      TOOL_UPDATES -> null
       TOOL_CONTEXT -> if (args.isEmpty()) null else return toolResult("$TOOL_CONTEXT takes no arguments.", true)
       TOOL_HISTORY -> historyRequest(args, self.id) ?: return toolResult("Invalid history query, thread ID, limit or cursor.", true)
       else -> return denied()
@@ -358,7 +365,8 @@ class TalkService(
     val items = store.peekTranscriptOrNull(target) ?: return denied()
     val mask = server.maskActiveSecrets(setOf(self.id, target))
     fun redact(text: String) = withoutSecrets(mask(text), emptyList())
-    val result = if (search == null) {
+    val result = if (name == TOOL_UPDATES) taskUpdates(items, args)
+    else if (search == null) {
       val thread = store.get(self.id) ?: return denied()
       val notes = j3.threads.readNotes(store.notesFile(self.id))?.let(::redact)
       val related = store.list().filter { it.projectPath == self.project }
@@ -368,8 +376,68 @@ class TalkService(
       searchHistory(target, items, search.query, search.limit, search.before, ::redact, includeReceived = target == self.id)
     }
     if (!allowed() || store.transcriptRevision(target) != revision) return denied()
+    if (result == null && name == TOOL_UPDATES) return toolResult("Invalid report cursor. Retry without after.", true)
     if (result == null) return toolResult("The history cursor is no longer visible. Repeat the search without before.", true)
     return toolResult(mask(result.toString()), false)
+  }
+
+  private val pendingReports = ConcurrentHashMap.newKeySet<Pair<String, String>>()
+
+  override fun tasks(self: ThreadFacts, name: String, args: JsonObject, generation: Long): JsonObject {
+    if (name == TOOL_UPDATES) return recall(self, name, args, generation)
+    fun denied() = toolResult("This thread cannot report to its parent now.", true)
+    if (name != TOOL_REPORT) return denied()
+    val payload = taskPayload(args) ?: return toolResult("Check the report fields, size, paths and sensitive values.", true)
+    val child = store.get(self.id) ?: return denied()
+    val parent = child.startedBy?.threadId?.let(::facts) ?: return denied()
+    val prompt = browserTurn(self.id) ?: return denied()
+    val seen = synchronized(lock) { stops[self.id] to permissionRevision[self.project] }
+    fun valid(): Boolean {
+      if (!server.isCurrent(self.id, generation) || browserTurn(self.id) != prompt) return false
+      if (levelOf(self.project) == Level.OFF || j3.projects.hiddenByRemoval(self.project, removedNow())) return false
+      val sender = store.get(self.id) ?: return false
+      val receiver = store.get(parent.id) ?: return false
+      if (parent.project != self.project || receiver.projectPath != self.project || receiver.archivedAt != null ||
+          receiver.state == ThreadState.SETTLED || !sender.directChildOf(parent) || sender.archivedAt != null ||
+          !sender.hasRunningTurn() || sender.turnStartedAt != child.turnStartedAt) return false
+      return synchronized(lock) {
+        live(self.id, generation) && stops[self.id] == seen.first && permissionRevision[self.project] == seen.second
+      }
+    }
+    if (!valid() || self.project.isBlank() || isScratch(self.project)) return denied()
+    val mask = server.maskActiveSecrets(setOf(self.id, parent.id))
+    if (mask(payload.toString()) != payload.toString()) return denied()
+    val request = self.id to payload.getValue("requestId").jsonPrimitive.content
+    if (!pendingReports.add(request)) return toolResult("This report is pending. Retry the same requestId later.", true)
+    try {
+      val revision = store.transcriptRevision(parent.id)
+      val items = store.peekTranscriptOrNull(parent.id) ?: return denied()
+      val prior = items.asSequence().filterIsInstance<TranscriptItem.Notice>().firstOrNull {
+        it.link == self.id && (it.taskReport?.get("report") as? JsonObject)?.get("requestId") == payload["requestId"]
+      }
+      if (prior != null) {
+        if (prior !in j3.threads.visibleItems(items) || !valid() || store.transcriptRevision(parent.id) != revision) return denied()
+        val record = prior.taskReport ?: return denied()
+        if (record["report"] != payload) return toolResult("Use a new requestId for a changed report.", true)
+        return taskReceipt(record.getValue("id").jsonPrimitive.content, duplicate = true)
+      }
+      val turn = j3.ui.chat.turnOf(j3.threads.visibleItems(store.peekTranscriptOrNull(self.id) ?: return denied()))
+      val id = UUID.randomUUID().toString()
+      val text = taskMessage(id, payload)
+      var saved = false
+      var failed = false
+      val reply = sendMessage(self, parent, text, generation) {
+        if (!valid()) return@sendMessage false
+        saved = store.appendFlushed(parent.id, taskNotice(id, self, turn, clock(), payload))
+        failed = !saved
+        saved
+      }
+      if (failed) return toolResult("j3 could not save the report. Retry with the same requestId.", true)
+      return if (saved) taskReceipt(id, duplicate = false, reply) else toolResult(reply, true)
+    }
+    finally {
+      pendingReports.remove(request)
+    }
   }
 
   private fun browserOn(self: ThreadFacts): Boolean =
@@ -497,16 +565,21 @@ class TalkService(
     (if (goes) Delivery.Deliver else decision) to hop
   }
 
-  override fun send(from: ThreadFacts, to: ThreadFacts, text: String, generation: Long?): String {
+  override fun send(from: ThreadFacts, to: ThreadFacts, text: String, generation: Long?): String =
+    sendMessage(from, to, text, generation)
+
+  private fun sendMessage(
+    from: ThreadFacts, to: ThreadFacts, text: String, generation: Long?, save: (() -> Boolean)? = null,
+  ): String {
     if (from.archived || from.state == ThreadState.SETTLED) return REFUSED_SENDER_SETTLED.also { notice(from.id, it) }
     // Its project was taken out of j3 after the list was given.
     if (j3.projects.hiddenByRemoval(to.project, removedNow())) return GONE_FROM_J3
     val (decision, hop) = decide(from, to, asked = false, generation = generation)
     return when (decision) {
-      Delivery.Deliver -> handOver(from, to, text, hop!!, generation)
+      Delivery.Deliver -> handOver(from, to, text, hop!!, generation, save)
       is Delivery.Refuse -> decision.reason.also { if (it != TOOLS_CLOSED) notice(from.id, it) }
       Delivery.Paused -> paused(from, to)
-      Delivery.Ask -> ask(from, to, text, generation)
+      Delivery.Ask -> ask(from, to, text, generation, save)
     }
   }
 
@@ -976,11 +1049,17 @@ class TalkService(
   }
 
   /** Gives the message to the receiver's session, in one step with a last look that the sender's socket is still its own; the reply for the tool. */
-  private fun handOver(from: ThreadFacts, to: ThreadFacts, text: String, hop: Hop, generation: Long?): String {
+  private fun handOver(
+    from: ThreadFacts, to: ThreadFacts, text: String, hop: Hop, generation: Long?, save: (() -> Boolean)?,
+  ): String {
     val taken = AtomicBoolean(false)
     var closed = false
     val waits = synchronized(lock) {
       if (!live(from.id, generation)) {
+        closed = true
+        null
+      }
+      else if (save != null && !save()) {
         closed = true
         null
       }
@@ -989,6 +1068,7 @@ class TalkService(
         if (taken.get()) notice(from.id, goneNotice(to.title))
       }, note = false)
     }
+    if (waits == null && save != null && !closed) return "The report was saved. The notification could not be queued."
     if (waits == null) {
       synchronized(lock) {
         hops.remove(hop)
@@ -1024,7 +1104,7 @@ class TalkService(
   }
 
   /** `Ask each time`: the sender's card, and nothing leaves before the user's answer. Interrupted, it delivers nothing. */
-  private fun ask(from: ThreadFacts, to: ThreadFacts, text: String, generation: Long?): String {
+  private fun ask(from: ThreadFacts, to: ThreadFacts, text: String, generation: Long?, save: (() -> Boolean)?): String {
     val key = "talk-ask-${UUID.randomUUID()}"
     // The turn the agent asked in: a press after it ended (Stop, a failure) is answered by nobody.
     val answer = CompletableFuture<Boolean>()
@@ -1060,7 +1140,7 @@ class TalkService(
     val receiver = facts(to.id) ?: return goneNotice(to.title).also { notice(from.id, it) }
     val (decision, hop) = decide(now, receiver, asked = true, stopsSeen = stopsSeen, generation = generation)
     return when (decision) {
-      Delivery.Deliver -> handOver(now, receiver, text, hop!!, generation)
+      Delivery.Deliver -> handOver(now, receiver, text, hop!!, generation, save)
       is Delivery.Refuse -> decision.reason.also { if (it != NOT_ANSWERED && it != TOOLS_CLOSED) notice(from.id, it) }
       Delivery.Paused -> paused(now, receiver)
       Delivery.Ask -> NOT_ANSWERED

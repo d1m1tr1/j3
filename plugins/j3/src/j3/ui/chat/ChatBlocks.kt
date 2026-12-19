@@ -240,7 +240,10 @@ fun chatBlocks(items: List<TranscriptItem>, turnRunning: Boolean, planMode: Bool
   // The part of the last row of a turn that was read: 0 for a row of a prompt, else the number of the own turn.
   var part = 0
   // A late step of a background subagent is read at the row of its subagent. The turns, the documents and the plan read [items].
+  // The durable receipt stands in for a notification only until its message reaches the chat.
+  val delivered = items.asSequence().filterIsInstance<TranscriptItem.FromThread>().mapNotNull { j3.talk.deliveredReceipt(it) }.toSet()
   for (item in underTheirRows(items)) {
+    if (item is TranscriptItem.Notice && item.taskReport != null && (item.link to item.key) in delivered) continue
     // The state of a background command: the line over the message box shows it, and the conversation does not.
     if (item is TranscriptItem.Background) continue
     if (fromAnotherThread(item)) {

@@ -348,6 +348,8 @@ sealed interface TranscriptItem {
     val opens: String? = null,
     /** The agent asked for a sign-in: the line offers `Sign in in a terminal`. */
     val signIn: Boolean = false,
+    /** A report from a child thread. Only j3 sets the sender, turn and receipt ID. */
+    val taskReport: kotlinx.serialization.json.JsonObject? = null,
   ) : TranscriptItem
 
   /**

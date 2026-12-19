@@ -274,6 +274,51 @@ class ToolServerTest {
   private fun isError(reply: JsonObject) = reply["result"]!!.jsonObject["isError"]!!.jsonPrimitive.boolean
 
   @Test
+  fun childReportsAndParentReadsOverSeparateSockets() = withHome(home.toString()) {
+    val store = ThreadStore()
+    fun running(title: String, parent: String? = null): j3.threads.J3Thread {
+      val id = store.create("/p", "agent", null, title).id
+      store.append(id, TranscriptItem.UserMessage("t1-u", "Check the picker"))
+      return store.update(id) {
+        it.copy(state = ThreadState.WORKING, turnStartedAt = 10L, startedBy = parent?.let { key -> j3.threads.StartedBy(key, "Parent") })
+      }
+    }
+    val parent = running("Parent")
+    val child = running("Worker", parent.id)
+    val notifications = CopyOnWriteArrayList<String>()
+    TalkService(
+      store, home, { it }, { _, _, message, _, _ -> notifications.add(message); true },
+      levels = { Level.ALLOWED }, browserTurn = { 1L }, isScratch = { false },
+    ).use { talk ->
+      fun client(thread: j3.threads.J3Thread): Client {
+        val tools = checkNotNull(talk.toolsFor(thread))
+        return Client(talkSocket(home, thread.id), tools.env.getValue(TALK_SECRET_ENV)).also { it.initialize() }
+      }
+      client(parent).use { reader ->
+        client(child).use { worker ->
+          assertTrue(TOOL_UPDATES in names(reader.ask(LIST)))
+          assertFalse(TOOL_REPORT in names(reader.ask(LIST)))
+          assertTrue(TOOL_REPORT in names(worker.ask(LIST)))
+          val payload = """{"task":"Picker","requestId":"one","state":"blocked","summary":"Missing file"}"""
+          assertTrue(isError(reader.ask(call(3, TOOL_REPORT, payload))))
+          assertFalse(isError(worker.ask(call(4, TOOL_REPORT, payload))))
+          val reply = reader.ask(call(5, TOOL_UPDATES, "{}"))
+          assertFalse(isError(reply))
+          val reports = Json.parseToJsonElement(text(reply)).jsonObject.getValue("reports").jsonArray
+          val record = reports.single().jsonObject
+          assertEquals(child.id, record.getValue("senderId").jsonPrimitive.content)
+          val receipt = store.transcript(parent.id).filterIsInstance<TranscriptItem.Notice>().single()
+          val message = TranscriptItem.FromThread("t2-u", child.id, child.title, child.agentId, notifications.single())
+          assertEquals(1, j3.ui.chat.chatBlocks(listOf(receipt), true).size)
+          val shown = j3.ui.chat.chatBlocks(listOf(receipt, message), false)
+          assertEquals(message, (shown.single() as j3.ui.chat.ChatBlock.Single).item)
+          assertEquals(2, j3.ui.chat.chatBlocks(listOf(receipt, message.copy(fromThread = "other")), false).size)
+        }
+      }
+    }
+  }
+
+  @Test
   fun discardTheResultIfPermissionChangesOrARewindArrivesDuringSearch() = withHome(home.toString()) {
     val store = ThreadStore()
     val id = store.create("/p", "agent", null, "Current").id

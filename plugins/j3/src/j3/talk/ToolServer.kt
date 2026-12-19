@@ -72,6 +72,8 @@ interface TalkHost {
   /** Read the current context or search one conversation for the authenticated session. */
   fun recall(self: ThreadFacts, name: String, args: JsonObject, generation: Long): JsonObject = toolResult(REFUSED_OFF, true)
 
+  fun tasks(self: ThreadFacts, name: String, args: JsonObject, generation: Long): JsonObject = toolResult(REFUSED_OFF, true)
+
   /** Status only, scoped to the caller of this socket. */
   fun listStarted(self: ThreadFacts, generation: Long): JsonObject = toolResult(REFUSED_START_OFF, true)
 
@@ -133,8 +135,8 @@ private val JSON = Json { ignoreUnknownKeys = true }
 /** The tools of messaging: a project's `Threads may message each other` gives them. */
 internal const val TOOL_CONTEXT = "thread_context"
 internal const val TOOL_HISTORY = "search_history"
-internal val MESSAGING_TOOLS = setOf(TOOL_LIST, TOOL_SEND, TOOL_READ, TOOL_CONTEXT, TOOL_HISTORY)
-private val strictArguments = setOf(TOOL_CONTEXT, TOOL_HISTORY, TOOL_LIST_STARTED) + browserToolNames
+internal val MESSAGING_TOOLS = setOf(TOOL_LIST, TOOL_SEND, TOOL_READ, TOOL_CONTEXT, TOOL_HISTORY, TOOL_UPDATES, TOOL_REPORT)
+private val strictArguments = setOf(TOOL_CONTEXT, TOOL_HISTORY, TOOL_LIST_STARTED, TOOL_REPORT, TOOL_UPDATES) + browserToolNames
 
 /** Every tool as it is listed to the agent, in the order of the list. */
 private val TOOLS: List<JsonObject> = listOf(
@@ -169,7 +171,7 @@ private val TOOLS: List<JsonObject> = listOf(
   tool(TOOL_LIST_STARTED, "List up to $STARTED_LIST_MAX threads this thread started directly in this project, most recently updated first. " +
                           "Returns id, title, state, lastOutcome, agent, archived and stoppable, with a truncated flag. " +
                           "Also reports whether $TOOL_READ and $TOOL_SEND are enabled. No messages or notes.") {},
-) + browserSchemas
+) + taskSchemas + browserSchemas
 
 private val TOOL_NAMES: List<String> = TOOLS.map { (it["name"] as JsonPrimitive).content }
 
@@ -300,6 +302,12 @@ private fun call(name: String, arguments: JsonObject, threadId: String, host: Ta
     // no tool of j3's is the host's to refuse too (messaging Off answers it with its own words).
     val refused = host.refusal(self, name) ?: if (name !in TOOL_NAMES || name in allowed) null else offWords(name)
     if (refused != null) return toolResult(refused, true)
+    if (name == TOOL_REPORT || name == TOOL_UPDATES) {
+      return gated(gate) {
+        val generation = gate.generation ?: return@gated toolResult(CLOSED, true)
+        host.tasks(self, name, arguments, generation)
+      }
+    }
     if (name == TOOL_CONTEXT || name == TOOL_HISTORY) {
       return gated(gate) {
         val generation = gate.generation ?: return@gated toolResult(CLOSED, true)
