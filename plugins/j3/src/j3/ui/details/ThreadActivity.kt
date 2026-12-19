@@ -1,0 +1,109 @@
+package j3.ui.details
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
+import j3.git.shownLine
+import j3.threads.J3Thread
+import j3.threads.TurnOutcome
+import j3.ui.ThreadNow
+import j3.ui.ThreadStatus
+import j3.ui.chat.visible
+import j3.ui.kit.DotState
+import j3.ui.kit.Kit
+import j3.ui.kit.KitSpace.dp as S
+import j3.ui.kit.StatusDot
+import j3.ui.kit.sectionLabelSaid
+import j3.ui.line2OfNow
+import j3.ui.threadStatus
+import j3.ui.worksBehind
+import org.jetbrains.jewel.ui.component.Text
+
+/** The latest state and turn, including turns that have no task list, checks or tools. */
+data class ActivityHeader(val label: String, val dot: DotState, val turn: String, val detail: String? = null)
+
+internal fun activityHeader(thread: J3Thread, turns: Int, started: Boolean, nowMs: Long): ActivityHeader {
+  val turn = if (turns > 0) detailsText("now.turn").format(turns) else ""
+  fun idle(label: String, detail: String? = null) = ActivityHeader(label, DotState.Idle, turn, detail)
+  fun preview(text: String?): String? = text?.lineSequence()?.firstOrNull()?.let { visible(shownLine(it)) }?.takeIf { it.isNotBlank() }
+  return when (val status = threadStatus(thread, selected = true, nowMs = nowMs)) {
+    ThreadStatus.APPROVAL, ThreadStatus.QUESTION -> ActivityHeader(BlockId.NEEDS_YOU.title, DotState.Waiting, turn)
+    ThreadStatus.WORKING -> {
+      val label = if (worksBehind(thread, status)) detailsText("activity.background") else status.label
+      ActivityHeader(label, DotState.Working, turn)
+    }
+    ThreadStatus.FAILED -> ActivityHeader(status.label, DotState.Failed, turn, preview(thread.problem))
+    ThreadStatus.LIMITED -> ActivityHeader(status.label, DotState.Failed, turn)
+    ThreadStatus.SETTLED -> idle(status.label)
+    ThreadStatus.DONE_UNREAD -> idle(status.label, preview(thread.lastSaid))
+    ThreadStatus.IDLE -> when (thread.outcome) {
+      TurnOutcome.DONE -> idle(ThreadStatus.DONE_UNREAD.label, preview(thread.lastSaid))
+      TurnOutcome.STOPPED -> idle(detailsText("activity.stopped"))
+      TurnOutcome.LIMITED, TurnOutcome.FAILED, null -> idle(detailsText(if (started) "activity.idle" else "activity.draft"))
+    }
+  }
+}
+
+/** A pending request or a live wait takes precedence over the last turn's result. */
+internal fun activityShown(facts: DetailsFacts): ActivityHeader {
+  val now = facts.now
+  val turn = now?.head?.ifBlank { null } ?: facts.activity?.turn.orEmpty()
+  return when {
+    facts.needsYou != null || now?.waiting?.forUser == true -> ActivityHeader(BlockId.NEEDS_YOU.title, DotState.Waiting, turn)
+    now?.doing is ThreadNow.ForResource || now?.doing is ThreadNow.ForCheck ->
+      ActivityHeader(detailsText("activity.waiting"), DotState.Waiting, turn)
+    facts.activity != null -> facts.activity.copy(turn = turn)
+    now?.doing is ThreadNow.Running || now?.rows?.any { it.tone == Tone.RUNNING } == true ->
+      ActivityHeader(ThreadStatus.WORKING.label, DotState.Working, turn)
+    else -> ActivityHeader(BlockId.NOW.title, DotState.Idle, turn)
+  }
+}
+
+/** Use the thread list's masked command, including its handling of a secret that crosses the preview boundary. */
+internal fun activityBody(now: Now, card: NeedsYou?): Now {
+  val body = nowBesideCard(now, card) ?: return now
+  val running = body.doing as? ThreadNow.Running ?: return body
+  val line = body.waiting ?: return body
+  val masked = line2OfNow(running, 0) ?: return body
+  return body.copy(waiting = line.copy(lead = masked.lead, code = masked.code.orEmpty()))
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun ThreadActivity(facts: DetailsFacts, actions: DetailsActions, onFold: (() -> Unit)? = null) {
+  val header = activityShown(facts)
+  val card = facts.needsYou
+  Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(S.s1_5)) {
+    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalArrangement = Arrangement.spacedBy(S.s1)) {
+      Row(
+        Modifier.align(Alignment.CenterVertically),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(S.s2),
+      ) {
+        StatusDot(header.dot)
+        Text(header.label, color = Kit.colors.ink, style = Kit.type.bodyStrong)
+      }
+      Row(Modifier.align(Alignment.CenterVertically), verticalAlignment = Alignment.CenterVertically) {
+        if (header.turn.isNotBlank()) Text(header.turn, color = Kit.colors.inkMuted, style = Kit.type.secondaryTnum)
+        if (onFold != null && card == null) GlyphButton(sectionLabelSaid(BlockId.NOW.title, null, true), chevronDown, onClick = onFold)
+      }
+    }
+    if (card != null) {
+      if (card.age.isNotBlank()) {
+        Text(detailsText("activity.requestAge").format(card.age), color = Kit.colors.inkMuted, style = Kit.type.secondaryTnum)
+      }
+      NeedsYouCard(card, actions)
+    }
+    header.detail?.let {
+      Text(it, color = Kit.colors.ink, style = Kit.type.body, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+    facts.now?.let { NowBody(activityBody(it, card), actions) }
+  }
+}

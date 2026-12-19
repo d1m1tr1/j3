@@ -111,3 +111,33 @@ internal fun detailsSamples(): List<DetailsSample> {
   return listOf(DetailsSample("main", main, setOf("SETUP"), 1240), DetailsSample("setup", main.copy(needsYou = null, documents = emptyList(), thread = emptyList()), all, 1240),
                 DetailsSample("quiet", quiet, setOf("SETUP"), 560), DetailsSample("none", none, emptySet(), 560), DetailsSample("long words", long, setOf("SETUP"), 1500))
 }
+
+/** A thread with a shared document, a picture and a related conversation for the compact panel preview. */
+internal fun threadDetailsSample(): DetailsFacts {
+  val base = detailsSamples().first().facts
+  val docs = listOf(
+    DocumentRow("0.1.6.md", ".github/release-notes/0.1.6.md", 38, DocState.THERE),
+    DocumentRow("Tools for agents working in j3", "docs/tools.md", 34, DocState.THERE),
+    DocumentRow("PLATFORM_EDITS.md", "plugins/j3/PLATFORM_EDITS.md", 15, DocState.THERE),
+    DocumentRow("Packaged browser checks", "docs/browser.md", 14, DocState.THERE),
+  )
+  return base.copy(
+    needsYou = null,
+    activity = j3.ui.details.ActivityHeader("Working", j3.ui.kit.DotState.Working, "turn 39", "Checking the packaged browser in j3"),
+    now = Now("turn 39 · 8m", null, emptyList(), 0, emptyList(), "Checking the browser",
+              talked = j3.threads.Talked("other", "#48 · Coordinate Changes, tools and dialogs", received = 2)),
+    workspace = Workspace(
+      listOf(FactRow("Workspace", "Default"), FactRow("Project", "j3", dot = 1), FactRow("Place", "This checkout"),
+             FactRow("Folder", "~/XcodeProjects/j3", style = FactStyle.PATH)),
+      "/dev/null/j3", listOf(CommandRow("Test", "./bazel.cmd test //plugins/j3:j3-tests_test", null),
+                             CommandRow("Build", "./bazel.cmd build //plugins/j3:j3", null)), checkoutBranch = "main",
+    ),
+    setup = base.setup?.copy(agent = "Codex", missing = emptyList()),
+    notes = j3.ui.details.NotesRow("6 decisions · 1 open", "6 decisions · 1 open", true, listOf("Test the signed build before release.")),
+    documents = docs,
+    artifacts = j3.ui.details.detailsArtifacts(j3.artifacts.artifactsOf(listOf(j3.artifacts.ArtifactFacts(
+      "sample", "Details", documents = docs.take(2).map { j3.artifacts.FileFacts(it.path, it.title, it.turn) },
+      pictures = listOf(j3.artifacts.FileFacts("docs/design/Bars.png", "", 32)), folder = "/dev/null/j3",
+    )))),
+  )
+}

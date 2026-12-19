@@ -94,7 +94,7 @@ class DetailsViewUiTest {
       207, listOf("brainstorming"), "1 subagent running · 210 checks ended", earlier = "207 checks earlier in the thread", skillsCaption = "Used this turn", doing = ThreadNow.Running(running, null),
       waiting = WaitingLine("Running ", running),
     ),
-    notes = NotesRow("1 decision · 83 open", "Notes kept by the agent", true),
+    notes = NotesRow("1 decision · 83 open", "Notes kept by the agent", true, listOf("Test the signed build")),
     documents = List(42) { index ->
       val title = if (index == 0) "2026-12-14-design-system-references" else "Design review " + (42 - index)
       DocumentRow(title, "docs/review-$index.md", 65 - index, DocState.THERE)
@@ -174,9 +174,13 @@ class DetailsViewUiTest {
     onNodeWithContentDescription("Works in, collapsed, j3 · main").assertHasClickAction()
     onNodeWithContentDescription("Now, expanded").performClick()
     onNodeWithContentDescription("Now, collapsed, 1 subagent running · 210 checks ended").assertExists()
-    onNodeWithContentDescription("Documents, 43, expanded").assertExists()
+    onNodeWithContentDescription("Files in this thread, 42, expanded").assertExists()
     capture("$prefix-folded", 320)
-    onNodeWithContentDescription("Notes of this thread", substring = true).performScrollTo().performClick()
+    onNodeWithContentDescription("Show open items").performClick()
+    onNodeWithText("Test the signed build", substring = true).assertExists()
+    onNodeWithContentDescription("Hide open items").performClick()
+    onNodeWithText("Test the signed build", substring = true).assertDoesNotExist()
+    onNodeWithContentDescription("Thread notes", substring = true).performScrollTo().performClick()
     runOnIdle { assertEquals(1, notes) }
     runOnIdle {
       folded = emptySet()
@@ -184,8 +188,8 @@ class DetailsViewUiTest {
     }
     capture("$prefix-narrow", 240)
     onNodeWithContentDescription("Works in, expanded").assertExists()
-    onNodeWithContentDescription("Notes of this thread", substring = true).performScrollTo()
-    val notesTitle = onNodeWithText("Notes of this thread", useUnmergedTree = true).getBoundsInRoot()
+    onNodeWithContentDescription("Thread notes", substring = true).performScrollTo()
+    val notesTitle = onNodeWithText("Thread notes", useUnmergedTree = true).getBoundsInRoot()
     capture("$prefix-notes-narrow", 240)
     assertTrue(notesTitle.right - notesTitle.left >= 60.dp, notesTitle.toString())
     runOnIdle { facts = waiting }
@@ -227,7 +231,8 @@ class DetailsViewUiTest {
     }
     capture("$prefix-history", 320)
     onNodeWithContentDescription("Snapshots, 3, expanded").assertExists()
-    onNodeWithContentDescription("Artifacts, 2, expanded").assertExists()
+    onNodeWithContentDescription("Files in this thread,", substring = true).assertExists()
+    onNodeWithText("Details.png").assertExists()
     runOnIdle {
       facts = full.copy(workspace = null, needsYou = null)
       narrow = true
@@ -246,6 +251,16 @@ class DetailsViewUiTest {
       assertEquals(listOf("c"), jumps)
       narrow = false
     }
+    runOnIdle {
+      folded = DEFAULT_FOLDED
+      facts = j3.dev.threadDetailsSample()
+    }
+    capture("$prefix-redesign", 320)
+    onNodeWithContentDescription("Files in this thread, 5, expanded").assertExists()
+    onNodeWithContentDescription("Agent setup, collapsed, Codex").assertExists()
+    onNodeWithText("Bars.png").assertExists()
+    onNodeWithContentDescription("Show all").performClick()
+    onNodeWithText("Packaged browser checks").assertExists()
     for (sample in samples) {
       runOnIdle {
         folded = sample.folded

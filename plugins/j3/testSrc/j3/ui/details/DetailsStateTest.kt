@@ -41,10 +41,10 @@ class DetailsStateTest {
   @Test
   fun `a working thread has every block, in the order of the board`() {
     val blocks = detailsBlocks(working, DEFAULT_FOLDED)
-    assertEquals(listOf(BlockId.NEEDS_YOU, BlockId.WORKSPACE, BlockId.NOW, BlockId.DOCUMENTS, BlockId.SETUP, BlockId.USAGE, BlockId.SNAPSHOTS, BlockId.THREAD), ids(blocks))
+    assertEquals(listOf(BlockId.NEEDS_YOU, BlockId.WORKSPACE, BlockId.FILES, BlockId.SETUP, BlockId.USAGE, BlockId.SNAPSHOTS, BlockId.THREAD), ids(blocks))
     // Agent setup starts folded, and says what it holds at the right of its head.
-    assertEquals(listOf(BlockId.SETUP), blocks.filter { it.folded }.map { it.id })
-    assertEquals("3 instructions · 12 skills", blocks.first { it.id == BlockId.SETUP }.summary)
+    assertEquals(listOf(BlockId.SETUP, BlockId.USAGE, BlockId.SNAPSHOTS, BlockId.THREAD), blocks.filter { it.folded }.map { it.id })
+    assertEquals("Claude", blocks.first { it.id == BlockId.SETUP }.summary)
   }
 
   @Test
@@ -59,10 +59,10 @@ class DetailsStateTest {
     val blocks = detailsBlocks(working, setOf("NEEDS_YOU", "WORKSPACE", "NOW", "USAGE", "SNAPSHOTS", "DOCUMENTS"))
     fun of(id: BlockId) = blocks.first { it.id == id }
     assertFalse(of(BlockId.NEEDS_YOU).folded)
-    assertEquals("Task 3 of 7 · 1 check running", of(BlockId.NOW).summary)
+    assertEquals("Task 3 of 7 · 1 check running", detailsBlocks(working.copy(needsYou = null), setOf("NOW")).first().summary)
     assertEquals("context 84k of 200k", of(BlockId.USAGE).summary)
     assertEquals("1", of(BlockId.SNAPSHOTS).summary)
-    assertEquals("1", of(BlockId.DOCUMENTS).summary)
+    assertEquals("1", of(BlockId.FILES).summary)
     assertTrue(of(BlockId.WORKSPACE).folded)
     assertFalse(of(BlockId.SETUP).folded)
   }
@@ -604,8 +604,8 @@ class DetailsStateTest {
   @Test
   fun `the section titles use sentence case`() {
     assertEquals(
-      listOf("Needs you", "Works in", "Now", "Documents", "Artifacts", "Agent setup", "Usage", "Snapshots",
-             "Thread", "Project", "Project commands", "Projects", "Workspace"),
+      listOf("Needs you", "Now", "Works in", "Thread notes", "Files in this thread", "Agent setup", "Usage", "Snapshots",
+             "Thread info", "Project", "Project commands", "Projects", "Workspace"),
       BlockId.entries.map { it.title },
     )
   }
@@ -839,7 +839,9 @@ class DetailsStateTest {
 
   @Test
   fun `the fold of each block is remembered, and the setup starts folded`() {
-    assertEquals(setOf("SETUP"), foldedOf(null))
+    assertEquals(setOf("SETUP", "THREAD", "USAGE", "SNAPSHOTS"), foldedOf(null))
+    assertEquals(setOf("FILES"), foldedOf("DOCUMENTS,ARTIFACTS"))
+    assertEquals(emptySet<String>(), foldedOf("DOCUMENTS"))
     assertEquals(emptySet<String>(), foldedOf(""))
     // A name that is no block is not kept.
     assertEquals(setOf("NOW", "USAGE"), foldedOf("NOW, USAGE,WHATEVER"))

@@ -144,10 +144,11 @@ internal class DetailsModel(
     return quietFacts(DetailsFacts(
       title = state.title, threadId = shown.id,
       needsYou = card,
+      activity = activityHeader(shown, turns, started, nowMs),
       workspace = workspace(state, home, commandRows(state.scripts, emptyMap()), place),
       now = nowBesideCard(now(shown, items, nowMs, j3.ui.chat.evidenceRows(items, state.scripts, nowMs, live = shown.state == j3.threads.ThreadState.WORKING || shown.state == j3.threads.ThreadState.WAITING)), card),
       documents = documents,
-      // The notes of a thread that has started: read here, bounded, never through a link. Only counted, never shown from here.
+      // The notes of a thread that has started: read here, bounded, never through a link. Show a short preview of open items on request.
       notes = (if (started) notes(shown.id) else null)?.takeIf { Files.isRegularFile(it, LinkOption.NOFOLLOW_LINKS) }
         ?.let { file -> notesRow(j3.threads.readNotes(file), j3.threads.notesChangedIn(items, file.toString()), shown.notesTold) },
       setup = setup,

@@ -9359,12 +9359,15 @@ internal class DevCommands : ProjectActivity {
         }
         delay(3500)
         for ((file, facts, pointed) in listOf(
+          Triple("panels-details-thread", threadDetailsSample(), null),
           Triple("panels-details", quiet, null), Triple("panels-details-running", busyFacts, "t39-check"), Triple("panels-details-document", quiet, documents[1].path),
         )) {
-          val height = if (facts === busyFacts) 300 else 640
+          val preview = file == "panels-details-thread"
+          val folded = if (preview) j3.ui.details.DEFAULT_FOLDED else emptySet()
+          val height = if (preview) 680 else if (facts === busyFacts) 300 else 640
           val (narrow, wide) = withContext(Dispatchers.EDT) {
             fun window(width: Int) = StatesSheet.compose(width, height, whole = true) {
-              androidx.compose.runtime.CompositionLocalProvider(j3.ui.details.LocalPointedRow provides pointed) { j3.ui.details.DetailsView(facts, emptySet(), actions) }
+              androidx.compose.runtime.CompositionLocalProvider(j3.ui.details.LocalPointedRow provides pointed) { j3.ui.details.DetailsView(facts, folded, actions) }
             }
             window(320) to window(480)
           }

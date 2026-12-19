@@ -38,11 +38,11 @@ import java.util.ResourceBundle
 
 private val detailsWords by lazy { ResourceBundle.getBundle("messages.J3Details") }
 
-private fun detailsText(key: String): String = detailsWords.getString(key)
+internal fun detailsText(key: String): String = detailsWords.getString(key)
 
 /** The blocks of the Details window, in the order of the boards. The boards call the second `Workspace`: that word now names the sets of projects. */
 enum class BlockId {
-  NEEDS_YOU, WORKSPACE, NOW, DOCUMENTS, ARTIFACTS, SETUP, USAGE, SNAPSHOTS, THREAD, PROJECT, COMMANDS, PROJECTS, SPACE;
+  NEEDS_YOU, NOW, WORKSPACE, NOTES, FILES, SETUP, USAGE, SNAPSHOTS, THREAD, PROJECT, COMMANDS, PROJECTS, SPACE;
 
   val title: String get() = detailsText("section.$name")
 }
@@ -51,7 +51,7 @@ enum class BlockId {
 data class Block(val id: BlockId, val folded: Boolean, val summary: String = "")
 
 /** The blocks that are folded before the user has folded or opened any, by the names of their ids. */
-val DEFAULT_FOLDED: Set<String> = setOf(BlockId.SETUP.name)
+val DEFAULT_FOLDED: Set<String> = setOf(BlockId.SETUP.name, BlockId.USAGE.name, BlockId.SNAPSHOTS.name, BlockId.THREAD.name)
 
 /** How the value of a fact is drawn: plain, in the fixed-width letters of a name, as a path, or dim as a whole. */
 enum class FactStyle { PLAIN, MONO, PATH, DIM }
@@ -95,7 +95,7 @@ data class CommandRow(val name: String, val command: String, val terminal: Int?)
  */
 data class Workspace(
   val rows: List<FactRow>, val folder: String, val commands: List<CommandRow>, val commandsNote: String? = null, val canSetUp: Boolean = false,
-  val note: String? = null, val problem: String? = null, val summary: String = "",
+  val note: String? = null, val problem: String? = null, val summary: String = "", val checkoutBranch: String? = null,
 )
 
 /** The agent's task list as one [line] and a bar filled to [percent]; [short] is the line without the task's words. */
@@ -132,18 +132,19 @@ data class Now(
 data class DocumentRow(val title: String, val path: String, val turn: Int, val state: DocState)
 
 /**
- * The notes of the thread, the first row of Documents: the [fact] beside `Notes of this thread`, which is the
+ * The notes of the thread: the [fact] beside `Notes of this thread`, which is the
  * counts of notes with something in them and the whole line of any other notes. [tip] is the whole line, with
  * `kept by the agent` after it when the agent [kept] them, which it did once there is something in them.
  */
-data class NotesRow(val fact: String, val tip: String, val kept: Boolean)
+data class NotesRow(val fact: String, val tip: String, val kept: Boolean, val openItems: List<String> = emptyList())
 
 /** The row of the notes whose text is [text] (null when they could not be read): see [j3.threads.notesLine]. */
 fun notesRow(text: String?, changedIn: Int?, told: Boolean): NotesRow {
-  val summary = text?.let { j3.threads.notesSummary(it) }
+  val items = mutableListOf<String>()
+  val summary = text?.let { j3.threads.notesSummary(it) { item -> if (items.size < 3) items.add(plain(visible(j3.git.shownLine(item)), 180, oneLine = true)) } }
   val line = j3.threads.notesLine(summary, changedIn, told)
   val kept = summary != null && !summary.empty
-  return NotesRow(if (summary != null && kept) j3.threads.notesCounts(summary) else line, if (kept) "$line · kept by the agent" else line, kept)
+  return NotesRow(if (summary != null && kept) j3.threads.notesCounts(summary) else line, if (kept) "$line · kept by the agent" else line, kept, items)
 }
 
 /**
@@ -242,7 +243,7 @@ data class DetailsFacts(
   val workspace: Workspace? = null,
   val now: Now? = null,
   val documents: List<DocumentRow> = emptyList(),
-  /** The notes of the thread, before its documents; null for a thread that has none yet. */
+  /** The notes of the thread; null for a thread that has none yet. */
   val notes: NotesRow? = null,
   val setup: Setup? = null,
   val usage: UsageFacts? = null,
@@ -256,18 +257,19 @@ data class DetailsFacts(
   val space: SpaceFacts? = null,
   /** The thread's artifacts: how many, and the newest (board `ArtifactsMore`, 3); null for none. */
   val artifacts: DetailsArtifacts? = null,
+  val activity: ActivityHeader? = null,
 )
 
-/** Details › Artifacts: how many the thread has ([count]) and the [newest] three. */
+/** Details › Artifacts: how many the thread has ([count]) and all rows in [newest] order. */
 data class DetailsArtifacts(val count: Int, val newest: List<j3.artifacts.ArtifactRow>)
 
 /** The link under them: the Artifacts window, filtered to this thread. */
 const val ALL_ARTIFACTS = "All artifacts…"
 
 /** Details › Artifacts of the thread's [rows]; null for none. */
-fun detailsArtifacts(rows: List<j3.artifacts.ArtifactRow>): DetailsArtifacts? = if (rows.isEmpty()) null else DetailsArtifacts(rows.size, j3.artifacts.newestArtifacts(rows, 3))
+fun detailsArtifacts(rows: List<j3.artifacts.ArtifactRow>): DetailsArtifacts? = if (rows.isEmpty()) null else DetailsArtifacts(rows.size, j3.artifacts.newestArtifacts(rows, rows.size))
 
-const val QUIET_FOOTER = "Now, Documents, Usage and Snapshots appear once the thread has something to show in them."
+const val QUIET_FOOTER = "Files, usage and snapshots appear as the thread progresses."
 const val NONE_FOOTER = "Open a thread to see what its agent is doing, what it wrote and what it costs. With no project chosen this window lists the projects, one row each."
 const val NO_COMMANDS = "No project commands yet."
 const val SPACE_FOOTER = "Open a thread to see what its agent is doing, what it wrote and what it costs. With All projects chosen, the Workspace block lists the projects and the Project block is not drawn."
@@ -279,21 +281,21 @@ fun quietFacts(facts: DetailsFacts): DetailsFacts = facts.copy(footer = if (fact
  * The blocks of the window for [facts], top to bottom. A block with nothing to say is not drawn. [folded] holds the
  * names of the ids of the blocks the user has folded. The card of a request never folds.
  */
-fun detailsBlocks(facts: DetailsFacts, folded: Set<String>): List<Block> {
+fun detailsBlocks(facts: DetailsFacts, folded: Set<String>, files: Int = threadFileCount(facts)): List<Block> {
   val out = ArrayList<Block>()
   fun add(id: BlockId, summary: String = "") {
-    out += Block(id, folded = id != BlockId.NEEDS_YOU && id.name in folded, summary = summary)
+    out += Block(id, folded = id != BlockId.NEEDS_YOU && id != BlockId.NOTES && id.name in folded, summary = summary)
   }
   if (facts.threadId != null) {
     if (facts.needsYou != null) add(BlockId.NEEDS_YOU)
+    else if (facts.now != null || facts.activity != null) add(BlockId.NOW, facts.now?.summary ?: facts.activity?.label.orEmpty())
     facts.workspace?.let { add(BlockId.WORKSPACE, it.summary) }
-    facts.now?.let { add(BlockId.NOW, it.summary) }
-    if (facts.documents.isNotEmpty() || facts.notes != null) add(BlockId.DOCUMENTS, documentCount(facts).toString())
-    facts.artifacts?.let { add(BlockId.ARTIFACTS, it.count.toString()) }
-    facts.setup?.let { add(BlockId.SETUP, it.summary) }
+    facts.notes?.let { add(BlockId.NOTES, it.fact) }
+    if (files > 0) add(BlockId.FILES, files.toString())
+    facts.setup?.let { add(BlockId.SETUP, it.agent) }
     facts.usage?.let { add(BlockId.USAGE, it.summary) }
     facts.snapshots?.takeIf { it.rows.isNotEmpty() }?.let { add(BlockId.SNAPSHOTS, it.rows.size.toString()) }
-    if (facts.thread.isNotEmpty()) add(BlockId.THREAD)
+    if (facts.thread.isNotEmpty()) add(BlockId.THREAD, detailsText("thread.summary"))
     return out
   }
   facts.space?.let { add(BlockId.SPACE, it.name) }
@@ -304,11 +306,6 @@ fun detailsBlocks(facts: DetailsFacts, folded: Set<String>): List<Block> {
   }
   else if (facts.projects.isNotEmpty() && facts.space == null) add(BlockId.PROJECTS)
   return out
-}
-
-/** How many rows the block Documents has: the notes of the thread, and its documents. */
-fun documentCount(facts: DetailsFacts): Int {
-  return facts.documents.size + if (facts.notes != null) 1 else 0
 }
 
 private const val COMMAND_SHOWN = 120
@@ -427,7 +424,7 @@ fun workspace(state: ThreadPanelState, home: String, commands: List<CommandRow>,
     canSetUp = !state.scratch,
     // A worktree that is not there: said. What is uncommitted is not: Changes says it (board, version 9).
     note = state.worktreeNote?.takeIf { it == WORKTREE_GONE },
-    problem = state.problem, summary = summary,
+    problem = state.problem, summary = summary, checkoutBranch = state.headBranch?.takeUnless { state.scratch || state.worktree },
   )
 }
 
@@ -813,7 +810,10 @@ fun projectTitle(name: String, repositories: Int): String = if (repositories > 1
 fun foldedOf(saved: String?): Set<String> {
   if (saved == null) return DEFAULT_FOLDED
   val known = BlockId.entries.mapTo(HashSet()) { it.name }
-  return saved.split(',').map { it.trim() }.filterTo(LinkedHashSet()) { it in known }
+  val names = saved.split(',').map { it.trim() }.toSet()
+  val folded = names.filterTo(LinkedHashSet()) { it in known }
+  if ("DOCUMENTS" in names && "ARTIFACTS" in names) folded.add(BlockId.FILES.name)
+  return folded
 }
 
 /** [folded] after a click on the head of the block [id]: folded when it was open, open when it was folded. */

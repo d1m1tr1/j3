@@ -192,7 +192,7 @@ private fun Head(block: Block, beside: String?, onToggle: () -> Unit, right: @Co
 }
 
 @Composable
-private fun Facts(rows: List<FactRow>, onAction: (String) -> Unit = {}) {
+internal fun Facts(rows: List<FactRow>, onAction: (String) -> Unit = {}) {
   BoxWithConstraints {
     val measure = androidx.compose.ui.text.rememberTextMeasurer()
     val style = Kit.type.secondary
@@ -256,14 +256,10 @@ private fun Command(row: CommandRow, runTip: String, onRun: () -> Unit, onStop: 
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun NeedsYouCard(card: NeedsYou, actions: DetailsActions) {
-  Column(Modifier.padding(horizontal = S.s4, vertical = S.s1).fillMaxWidth()
+internal fun NeedsYouCard(card: NeedsYou, actions: DetailsActions) {
+  Column(Modifier.fillMaxWidth()
     .background(Kit.colors.surfaceSunken, RoundedCornerShape(KitRadius.dp.card)).padding(S.s3),
     verticalArrangement = Arrangement.spacedBy(S.s2)) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-      Text(BlockId.NEEDS_YOU.title, color = Kit.colors.warning, style = Kit.type.secondary, modifier = Modifier.weight(1f))
-      Text(card.age, color = Kit.colors.inkMuted, style = Kit.type.secondaryTnum)
-    }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(S.s1), verticalArrangement = Arrangement.spacedBy(S.s1)) {
       Text(card.lead, color = Kit.colors.ink, style = Kit.type.body, modifier = Modifier.align(Alignment.CenterVertically))
       card.code?.let {
@@ -284,36 +280,10 @@ private fun NeedsYouCard(card: NeedsYou, actions: DetailsActions) {
   }
 }
 
-@Composable
-private fun WorkspaceBody(space: Workspace, actions: DetailsActions) {
-  Facts(space.rows)
-  space.note?.let { Text(it, style = Kit.type.body, color = Kit.colors.inkMuted) }
-  space.problem?.let { Text(it, style = Kit.type.body, color = Kit.colors.danger) }
-  if (space.commands.isNotEmpty()) {
-    Column(Modifier.padding(top = S.s0_5), verticalArrangement = Arrangement.spacedBy(S.s0_5)) {
-      for (row in space.commands) Command(row, "Run", { actions.runCommand(row) }, { actions.stopCommand(row) })
-    }
-  }
-  else if (space.canSetUp && (space.commandsNote != null || space.problem != null)) {
-    Row(horizontalArrangement = Arrangement.spacedBy(S.s1), verticalAlignment = Alignment.CenterVertically) {
-      space.commandsNote?.let { Text(it, style = Kit.type.body, color = Kit.colors.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)) }
-      LinkText(if (space.problem == null) "Set up…" else "Project commands…", onClick = actions.setUpCommands)
-    }
-  }
-}
-
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun NowBody(now: Now, actions: DetailsActions) {
+internal fun NowBody(now: Now, actions: DetailsActions) {
   now.waiting?.let { WaitingLineText(it, Modifier.padding(horizontal = S.s2)) }
-  // Board `Talk` 4: `Talked to <title> · 2 sent, 1 received`, the title a link to that thread.
-  now.talked?.let { talked ->
-    Row(verticalAlignment = Alignment.CenterVertically) {
-      Text("Talked to ", style = Kit.type.body, color = Kit.colors.inkMuted, maxLines = 1, softWrap = false)
-      LinkText(talked.title, Modifier.weight(1f, fill = false)) { actions.openThread(talked.thread) }
-      Text(" · ${j3.talk.talkedCounts(talked.sent, talked.received)}", style = Kit.type.body, color = Kit.colors.inkMuted, maxLines = 1, softWrap = false)
-    }
-  }
   now.progress?.let { progress ->
     Column(verticalArrangement = Arrangement.spacedBy(S.s1_5)) {
       Text(progress.line, style = Kit.type.body, color = Kit.colors.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -336,6 +306,13 @@ private fun NowBody(now: Now, actions: DetailsActions) {
         Text(skill, color = Kit.colors.inkMuted, style = Kit.type.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis,
              modifier = Modifier.background(Kit.colors.surfaceControl, CircleShape).padding(horizontal = S.s2, vertical = S.s0_5))
       }
+    }
+  }
+  now.talked?.let { talked ->
+    Column(Modifier.fillMaxWidth().padding(horizontal = S.s2)) {
+      Text(detailsText("activity.related") + " · " + j3.talk.talkedCounts(talked.sent, talked.received),
+           style = Kit.type.secondary, color = Kit.colors.inkMuted)
+      KitTooltip(talked.title) { LinkText(talked.title) { actions.openThread(talked.thread) } }
     }
   }
 }
@@ -456,7 +433,7 @@ internal fun DocumentsBody(rows: List<DocumentRow>, notes: NotesRow?, actions: D
 }
 
 @Composable
-private fun DocumentRowView(row: DocumentRow, actions: DetailsActions) = Pointed(row.path) {
+internal fun DocumentRowView(row: DocumentRow, actions: DetailsActions) = Pointed(row.path) {
   val there = row.state == DocState.THERE
   val send = actions.sendDocument
   // The two actions of the chat's documents card, for the same document: where it is goes, never what is in it.
@@ -479,13 +456,53 @@ private fun DocumentRowView(row: DocumentRow, actions: DetailsActions) = Pointed
 @Composable
 internal fun ArtifactsBody(artifacts: DetailsArtifacts, actions: DetailsActions) {
   Column {
-    for (row in artifacts.newest) {
-      DetailRow(
-        j3.ui.windows.artifactIcon(row.kind), row.title, tail = row.detail, fact = row.turnFact(), strong = !row.quiet(), tip = row.path,
-        onClick = if (row.dim) null else ({ actions.openArtifact(row) }),
-      )
-    }
+    for (row in artifacts.newest.take(3)) ArtifactRowView(row, actions)
     UnderRows { LinkText(ALL_ARTIFACTS, small = true, onClick = actions.allArtifacts) }
+  }
+}
+
+@Composable
+internal fun ArtifactRowView(row: j3.artifacts.ArtifactRow, actions: DetailsActions) {
+  DetailRow(
+    j3.ui.windows.artifactIcon(row.kind), row.title, tail = row.detail, fact = row.turnFact(), strong = !row.quiet(), tip = row.path,
+    onClick = if (row.dim) null else ({ actions.openArtifact(row) }),
+  )
+}
+
+@Composable
+private fun ThreadNotes(notes: NotesRow, actions: DetailsActions) {
+  var open by remember { mutableStateOf(false) }
+  val title = BlockId.NOTES.title
+  val state = rememberRowShown()
+  Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    if (notes.openItems.isNotEmpty()) {
+      GlyphButton(detailsText(if (open) "notes.less" else "notes.more"), if (open) chevronDown else chevronRight,
+                  box = IconButtonSize.Row.px.dp) { open = !open }
+    }
+    KitTooltip(notes.tip) {
+      BoxWithConstraints(
+        Modifier.fillMaxWidth().kitFocusRing(state.partShown().ring, RoundedCornerShape(KitRadius.dp.control))
+          .kitPress(state, "$title, ${notes.fact}", Role.Button, true, actions.openNotes).padding(vertical = S.s1),
+      ) {
+        val measure = androidx.compose.ui.text.rememberTextMeasurer()
+        val width = measure.measure(title, Kit.type.bodyStrong).size.width + measure.measure(notes.fact, Kit.type.secondary).size.width
+        val stacked = width + with(androidx.compose.ui.platform.LocalDensity.current) { (S.s4 + S.s4).roundToPx() } > constraints.maxWidth
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(S.s1_5)) {
+          LineIcon(j3.ui.windows.artifactIcon(j3.artifacts.ArtifactKind.NOTES), Kit.colors.inkMuted)
+          Column(Modifier.weight(1f)) {
+            Text(title, style = Kit.type.bodyStrong, color = Kit.colors.ink)
+            if (stacked) Text(notes.fact, style = Kit.type.secondary, color = Kit.colors.inkMuted)
+          }
+          if (!stacked) Text(notes.fact, style = Kit.type.secondary, color = Kit.colors.inkMuted)
+        }
+      }
+    }
+  }
+  if (open && notes.openItems.isNotEmpty()) {
+    Column(Modifier.padding(start = S.s4), verticalArrangement = Arrangement.spacedBy(S.s1)) {
+      for (item in notes.openItems) Text("• $item", style = Kit.type.body, color = Kit.colors.ink)
+      LinkText(detailsText("notes.read"), onClick = actions.openNotes)
+    }
   }
 }
 
@@ -637,42 +654,45 @@ private fun BlockView(block: Block, first: Boolean, last: Boolean, gap: Dp, besi
   }
 }
 
-/**
- * The Details window: the blocks of [facts] that have something to say, top to bottom, each under its head. A click
- * on a head folds its block. The line at the foot stays at the bottom of the window, under what scrolls.
- */
+@Composable
+private fun ThreadSection(content: @Composable () -> Unit) {
+  Column(Modifier.fillMaxWidth().padding(horizontal = S.s3, vertical = S.s2), verticalArrangement = Arrangement.spacedBy(S.s1)) {
+    content()
+  }
+  Spacer(Modifier.fillMaxWidth().height(KitStroke).background(Kit.colors.border))
+}
+
+/** Keep the scroll position and the expanded rows with their own thread. */
 @Composable
 fun DetailsView(facts: DetailsFacts, folded: Set<String>, actions: DetailsActions = DetailsActions()) {
-  val blocks = detailsBlocks(facts, folded)
-  // `Show N more` of Documents holds while the window shows this thread, also while the block is folded.
-  var documentsExpanded by remember(facts.threadId) { mutableStateOf(false) }
+  androidx.compose.runtime.key(facts.threadId) { DetailsPanel(facts, folded, actions) }
+}
+
+@Composable
+private fun DetailsPanel(facts: DetailsFacts, folded: Set<String>, actions: DetailsActions) {
+  val files = remember(facts.documents, facts.artifacts, facts.workspace?.folder) { threadFiles(facts) }
+  val blocks = detailsBlocks(facts, folded, files.size)
   Column(Modifier.fillMaxSize().background(Kit.colors.surfaceIsland)) {
     Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
-      var drawn = 0
       for ((at, block) in blocks.withIndex()) {
         val last = at == blocks.lastIndex
-        if (block.id == BlockId.NEEDS_YOU) {
-          facts.needsYou?.let { NeedsYouCard(it, actions) }
-          continue
-        }
-        val first = drawn++ == 0
+        val first = at == 0
         val toggle = { actions.toggle(block.id) }
         when (block.id) {
+          BlockId.NEEDS_YOU, BlockId.NOW -> ThreadSection {
+            if (block.folded) Head(block, null, toggle)
+            else ThreadActivity(facts, actions, toggle.takeIf { facts.needsYou == null })
+          }
           BlockId.WORKSPACE -> facts.workspace?.let { space ->
-            BlockView(block, first, last, S.s2, null, toggle, right = {
-              Row(horizontalArrangement = Arrangement.spacedBy(S.s0_5)) {
-                GlyphButton("Open a terminal here", terminalGlyph, onClick = actions.openTerminal)
-                GlyphButton("Show in Finder", folderGlyph, onClick = actions.showFolder)
-                GlyphButton("Copy path", copyGlyph, onClick = actions.copyPath)
-              }
-            }) { WorkspaceBody(space, actions) }
+            ThreadSection {
+              if (block.folded) Head(block, null, toggle)
+              else ThreadProject(space, actions, toggle)
+            }
           }
-          BlockId.NOW -> facts.now?.let { now ->
-            BlockView(block, first, last, S.s1_5, null, toggle, right = { Text(now.head, color = Kit.colors.inkMuted, style = Kit.type.secondary, maxLines = 1, softWrap = false) }) { NowBody(now, actions) }
-          }
-          BlockId.DOCUMENTS -> BlockView(block, first, last, S.s1_5, documentCount(facts).toString(), toggle) { DocumentsBody(facts.documents, facts.notes, actions, documentsExpanded) { documentsExpanded = true } }
-          BlockId.ARTIFACTS -> facts.artifacts?.let { artifacts ->
-            BlockView(block, first, last, S.s1_5, artifacts.count.toString(), toggle) { ArtifactsBody(artifacts, actions) }
+          BlockId.NOTES -> facts.notes?.let { notes -> ThreadSection { ThreadNotes(notes, actions) } }
+          BlockId.FILES -> ThreadSection {
+            Head(block, block.summary, toggle)
+            if (!block.folded) ThreadFilesBody(facts, actions, files)
           }
           BlockId.SETUP -> facts.setup?.let { setup ->
             BlockView(block, first, last, S.s3, setup.agent, toggle, right = {
@@ -716,7 +736,6 @@ fun DetailsView(facts: DetailsFacts, folded: Set<String>, actions: DetailsAction
               for (row in space.rows) ProjectRowView(row, actions)
             }
           }
-          BlockId.NEEDS_YOU -> {}
         }
       }
       if (blocks.isEmpty() && facts.footer == null) Text("Open a thread to see where it works.", style = Kit.type.body, color = Kit.colors.inkMuted, modifier = Modifier.padding(S.s4))
