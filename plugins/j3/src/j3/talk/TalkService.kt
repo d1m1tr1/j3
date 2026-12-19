@@ -231,11 +231,14 @@ class TalkService(
   /** The cards that wait for the user, by key: completed with true for `Send once` and `Start`, false for `Deny` and `Don't start`. */
   private val asks = ConcurrentHashMap<String, Pair<String, CompletableFuture<Boolean>>>()
 
+  private val workClaims = WorkClaims()
   private val permissionRevision = HashMap<String, Long>()
 
   /** Settings calls this after a successful write. Never create a bridge for an existing session. */
   internal fun toolsChanged(project: String) {
+    val sharingOff = levelOf(project) == Level.OFF
     val sessions = synchronized(lock) {
+      if (sharingOff) workClaims.clearProject(project)
       permissionRevision[project] = (permissionRevision[project] ?: 0L) + 1
       current.toMap()
     }
@@ -404,6 +407,37 @@ class TalkService(
       })
   }
 
+  override fun work(self: ThreadFacts, name: String, args: JsonObject, generation: Long): JsonObject {
+    fun denied() = toolResult("Work information is unavailable. Check the active turn and project sharing.", true)
+    val prompt = browserTurn(self.id) ?: return denied()
+    val thread = store.get(self.id) ?: return denied()
+    val seen = synchronized(lock) { stops[self.id] to permissionRevision[self.project] }
+    fun current() = live(self.id, generation) && stops[self.id] == seen.first && permissionRevision[self.project] == seen.second
+    fun allowed(): Boolean {
+      if (Thread.currentThread().isInterrupted || !server.isCurrent(self.id, generation) || browserTurn(self.id) != prompt) return false
+      if (levelOf(self.project) == Level.OFF || j3.projects.hiddenByRemoval(self.project, removedNow())) return false
+      return synchronized(lock) { current() }
+    }
+    if (self.project.isBlank() || thread.projectPath != self.project || !allowed() || isScratch(self.project)) return denied()
+    val checkout = workCheckout(thread.workDir) ?: return denied()
+    val mask = server.maskActiveSecrets(setOf(self.id))
+    val request = workRequest(name, args, Path.of(checkout.root), mask)
+      ?: return toolResult("Use relative paths or listed resources. Supply at most 16 targets. Use work_scope without arguments.", true)
+    val owner = WorkOwner(self.project, checkout.root, self.id, thread.turnStartedAt, thread.workDir)
+    fun active(who: WorkOwner): Boolean {
+      val now = store.get(who.id) ?: return false
+      return now.projectPath == who.project && now.workDir == who.workDir && now.turnStartedAt == who.turn &&
+             now.archivedAt == null && now.hasRunningTurn()
+    }
+    if (!allowed()) return denied()
+    val result = synchronized(lock) {
+      if (!current() || !active(owner)) return denied()
+      workClaims.apply(owner, checkout, thread.baseCommit, request, clock(), ::active)
+    } ?: return toolResult("The claim limit is 16 per thread and 128 per project. Release unused claims.", true)
+    if (!allowed() || !active(owner)) return denied()
+    return toolResult(withoutSecrets(mask(result.toString()), emptyList()), false)
+  }
+
   override fun recall(self: ThreadFacts, name: String, args: JsonObject, generation: Long): JsonObject {
     fun denied() = toolResult("This conversation is unavailable. Check the thread and its sharing settings.", true)
     val search = when (name) {
@@ -559,7 +593,10 @@ class TalkService(
         val fresh = newSecret()
         given += fresh
         // Calls over the socket that is replaced deliver nothing from this moment on, before it is closed.
-        synchronized(lock) { current[threadId] = -1L }
+        synchronized(lock) {
+          workClaims.forget(threadId)
+          current[threadId] = -1L
+        }
         val opened = server.openGeneration(threadId, fresh)
         synchronized(lock) { current[threadId] = opened }
         generation = opened
@@ -576,7 +613,12 @@ class TalkService(
     fun release(): Unit = synchronized(leases) {
       released = true
       val was = generation
-      synchronized(lock) { if (current[threadId] == was) current.remove(threadId) }
+      synchronized(lock) {
+        if (current[threadId] == was) {
+          workClaims.forget(threadId)
+          current.remove(threadId)
+        }
+      }
       server.close(threadId, was)
     }
   }
@@ -589,6 +631,7 @@ class TalkService(
 
   override fun stopped(threadId: String) {
     val withdrawn = synchronized(lock) {
+      workClaims.forget(threadId)
       stops[threadId] = (stops[threadId] ?: 0L) + 1
       asks.entries.filter { it.value.first == threadId }.mapNotNull { (key, ask) -> ask.takeIf { asks.remove(key, it) } }
     }
@@ -1021,6 +1064,7 @@ class TalkService(
    * step with the look at it, so only the call that marks the thread sends; a later turn finds it marked.
    */
   override fun turnEnded(threadId: String, outcome: j3.threads.TurnOutcome) {
+    synchronized(lock) { workClaims.forget(threadId) }
     val now = store.get(threadId) ?: return
     if (now.startedBy == null || now.firstTurnNoted) return
     // The first turn's outcome is kept: a note that comes later, also after a restart, tells that one.

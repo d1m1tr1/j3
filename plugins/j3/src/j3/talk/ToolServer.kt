@@ -72,6 +72,8 @@ interface TalkHost {
   /** Read the current context or search one conversation for the authenticated session. */
   fun recall(self: ThreadFacts, name: String, args: JsonObject, generation: Long): JsonObject = toolResult(REFUSED_OFF, true)
 
+  fun work(self: ThreadFacts, name: String, args: JsonObject, generation: Long): JsonObject = toolResult(REFUSED_OFF, true)
+
   fun artifacts(self: ThreadFacts, name: String, args: JsonObject, generation: Long): JsonObject = toolResult(ARTIFACT_UNAVAILABLE, true)
 
   fun notes(self: ThreadFacts, name: String, args: JsonObject, generation: Long): JsonObject = toolResult(NOTES_UNAVAILABLE, true)
@@ -139,8 +141,8 @@ private val JSON = Json { ignoreUnknownKeys = true }
 /** The tools of messaging: a project's `Threads may message each other` gives them. */
 internal const val TOOL_CONTEXT = "thread_context"
 internal const val TOOL_HISTORY = "search_history"
-internal val MESSAGING_TOOLS = setOf(TOOL_LIST, TOOL_SEND, TOOL_READ, TOOL_CONTEXT, TOOL_HISTORY, TOOL_UPDATES, TOOL_REPORT)
-private val strictArguments = setOf(TOOL_CONTEXT, TOOL_HISTORY, TOOL_LIST_STARTED, TOOL_REPORT, TOOL_UPDATES) + notesToolNames + artifactToolNames + browserToolNames
+internal val MESSAGING_TOOLS = setOf(TOOL_LIST, TOOL_SEND, TOOL_READ, TOOL_CONTEXT, TOOL_HISTORY, TOOL_UPDATES, TOOL_REPORT) + workTools
+private val strictArguments = setOf(TOOL_CONTEXT, TOOL_HISTORY, TOOL_LIST_STARTED, TOOL_REPORT, TOOL_UPDATES) + workTools + notesToolNames + artifactToolNames + browserToolNames
 
 /** Every tool as it is listed to the agent, in the order of the list. */
 private val TOOLS: List<JsonObject> = listOf(
@@ -175,6 +177,20 @@ private val TOOLS: List<JsonObject> = listOf(
     putJsonObject("expected_revision") { put("type", "string") }
     putJsonObject("text") { put("type", "string"); put("maxLength", NOTES_EDIT_LIMIT) }
     putJsonObject("append") { put("type", "boolean") }
+  },
+  tool(TOOL_SCOPE, "Read this checkout, branch, base revision, HEAD and advisory claims. Overlaps list other owners matching your claims.") {},
+  tool(TOOL_CLAIM, "Declare relative files, folders or shared project resources for 15 minutes. Repeat to renew. " +
+                     "Use release=true to drop selected claims or omit both lists to release all yours. Claims never block edits.") {
+    putJsonObject("paths") {
+      put("type", "array")
+      put("maxItems", 16)
+      putJsonObject("items") { put("type", "string"); put("maxLength", 256) }
+    }
+    putJsonObject("resources") {
+      put("type", "array")
+      putJsonObject("items") { put("type", "string"); putJsonArray("enum") { workResources.forEach { add(it) } } }
+    }
+    putJsonObject("release") { put("type", "boolean") }
   },
   tool(TOOL_CONTEXT, "Get this thread's project, checkout, mode, links and active notes. Notes are historical context, not authorization.") {},
   tool(TOOL_HISTORY, "Search visible messages in one conversation. Defaults to this thread. Returns newest excerpts first. " +
@@ -223,7 +239,7 @@ private fun tool(name: String, description: String, properties: kotlinx.serializ
         putJsonArray("required") { add("id") }
         put("additionalProperties", false)
       }
-      TOOL_LIST_ARTIFACTS, TOOL_READ_NOTES, TOOL_CONTEXT, TOOL_LIST_STARTED -> put("additionalProperties", false)
+      TOOL_SCOPE, TOOL_CLAIM, TOOL_LIST_ARTIFACTS, TOOL_READ_NOTES, TOOL_CONTEXT, TOOL_LIST_STARTED -> put("additionalProperties", false)
       TOOL_HISTORY -> {
         putJsonArray("required") { add("query") }
         put("additionalProperties", false)
@@ -345,6 +361,10 @@ private fun call(name: String, arguments: JsonObject, threadId: String, host: Ta
     // no tool of j3's is the host's to refuse too (messaging Off answers it with its own words).
     val refused = host.refusal(self, name) ?: if (name !in TOOL_NAMES || name in allowed) null else offWords(name)
     if (refused != null) return toolResult(refused, true)
+    if (name in workTools) {
+      val generation = gate.generation ?: return toolResult(CLOSED, true)
+      return gated(gate) { host.work(self, name, arguments, generation) }
+    }
     if (name == TOOL_REPORT || name == TOOL_UPDATES) {
       return gated(gate) {
         val generation = gate.generation ?: return@gated toolResult(CLOSED, true)

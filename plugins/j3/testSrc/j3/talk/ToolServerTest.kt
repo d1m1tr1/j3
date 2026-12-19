@@ -11,6 +11,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.int
+import kotlinx.serialization.json.long
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -272,6 +273,167 @@ class ToolServerTest {
   private fun text(reply: JsonObject) = reply["result"]!!.jsonObject["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
 
   private fun isError(reply: JsonObject) = reply["result"]!!.jsonObject["isError"]!!.jsonPrimitive.boolean
+
+  private inner class Workers {
+    val store = ThreadStore()
+    val project = Files.createDirectory(home.resolve("project")).toRealPath().toString()
+    val level = java.util.concurrent.atomic.AtomicReference(Level.ALLOWED)
+    val time = java.util.concurrent.atomic.AtomicLong(100L)
+    val talk = TalkService(
+      store, home, { it }, { _, _, _, _, _ -> error("A claim must not deliver a message") },
+      levels = { level.get() }, clock = time::get, browserTurn = { 1L }, isScratch = { false },
+    )
+
+    fun worker(title: String, folder: String = project, worktree: String? = null): String {
+      val id = store.create(folder, "agent", null, title).id
+      store.append(id, TranscriptItem.UserMessage("u", "Review the menu"))
+      store.update(id) { it.copy(state = ThreadState.WORKING, turnStartedAt = 10L, worktreePath = worktree) }
+      return id
+    }
+
+    fun connect(id: String): Client {
+      val tools = checkNotNull(talk.toolsFor(checkNotNull(store.get(id))))
+      return Client(talkSocket(home, id), tools.env.getValue(TALK_SECRET_ENV)).also { it.initialize() }
+    }
+  }
+
+  private fun withWorkers(block: Workers.() -> Unit) = withHome(home.toString()) {
+    val workers = Workers()
+    workers.talk.use { workers.block() }
+  }
+
+  private fun Client.work(arguments: String? = null): JsonObject {
+    val reply = ask(call(3, if (arguments == null) "work_scope" else "claim_work", arguments ?: "{}"))
+    assertFalse(isError(reply), text(reply))
+    return Json.parseToJsonElement(text(reply)).jsonObject
+  }
+
+  private fun JsonObject.owners(field: String = "claims") =
+    getValue(field).jsonArray.map { it.jsonObject.getValue("owner").jsonPrimitive.content }
+
+  @Test
+  fun workersCanClaimTheSameFileAndReleaseOnlyTheirOwnWork() = withWorkers {
+    val first = worker("First")
+    val second = worker("Second")
+    val file = """{"paths":["menu.kt"]}"""
+    connect(first).use { a ->
+      connect(second).use { b ->
+        assertTrue(names(a.ask(LIST)).containsAll(listOf("work_scope", "claim_work")))
+        val initial = a.work(file)
+        assertTrue(initial.owners("overlaps").isEmpty())
+        val claim = initial.getValue("claims").jsonArray.single().jsonObject
+        assertEquals("menu.kt", claim.getValue("path").jsonPrimitive.content)
+        assertTrue(claim.getValue("expiresAt").jsonPrimitive.long > 0L)
+        assertEquals(listOf(first), b.work().owners())
+        val shared = b.work(file)
+        assertEquals(listOf(first), shared.owners("overlaps"))
+        assertEquals(setOf(first, second), a.work().owners().toSet())
+        b.work("""{"paths":["menu.kt"],"release":true}""")
+        assertEquals(listOf(first), a.work().owners())
+        connect(first).use { fresh ->
+          assertNull(a.answer(call(4, "claim_work", file)))
+          assertTrue(fresh.work().owners().isEmpty())
+          assertTrue(b.work().owners().isEmpty())
+        }
+      }
+    }
+  }
+
+  @Test
+  fun folderClaimsExpireRenewAndFollowTheOwningTurn() = withWorkers {
+    val first = worker("First")
+    val second = worker("Second")
+    val folder = """{"paths":["ui"]}"""
+    connect(first).use { a ->
+      connect(second).use { b ->
+        a.work(folder)
+        assertEquals(listOf(first), b.work("""{"paths":["ui/menu.kt","ui2"]}""").owners("overlaps"))
+        assertEquals(listOf(second), a.work().owners("overlaps"))
+        time.addAndGet(CLAIM_MS - 1)
+        a.work(folder)
+        time.incrementAndGet()
+        assertEquals(listOf(first), b.work().owners())
+        time.addAndGet(CLAIM_MS)
+        assertTrue(b.work().owners().isEmpty())
+        a.work(folder)
+        talk.stopped(first)
+        assertTrue(b.work().owners().isEmpty())
+        a.work(folder)
+        talk.turnEnded(first, j3.threads.TurnOutcome.DONE)
+        assertTrue(b.work().owners().isEmpty())
+        a.work(folder)
+        store.update(first) { it.copy(state = ThreadState.IDLE, turnStartedAt = null) }
+        assertTrue(b.work().owners().isEmpty())
+      }
+    }
+  }
+
+  @Test
+  fun claimsStayBoundedAndAnOffOnCycleDoesNotRestoreThem() = withWorkers {
+    val first = worker("First")
+    val second = worker("Second")
+    connect(first).use { a ->
+      connect(second).use { b ->
+        val paths = (1..16).joinToString(",") { "\"file$it\"" }
+        assertEquals(16, a.work("""{"paths":[$paths]}""").owners().size)
+        assertTrue(isError(a.ask(call(4, "claim_work", """{"paths":["extra"]}"""))))
+        assertEquals(16, b.work().owners().size)
+        assertTrue(a.work("""{"release":true}""").owners().isEmpty())
+        a.work("""{"resources":["build"]}""")
+        assertTrue(TOOL_SCOPE in names(b.ask(LIST)))
+        level.set(Level.OFF)
+        talk.toolsChanged(project)
+        assertChanged(b.next())
+        assertTrue(names(b.ask(LIST)).isEmpty())
+        level.set(Level.ALLOWED)
+        talk.toolsChanged(project)
+        assertChanged(b.next())
+        assertTrue(b.work().owners().isEmpty())
+      }
+    }
+  }
+
+  @Test
+  fun aProjectSharesItsRunnerAcrossWorktreesButEachCheckoutHasItsOwnPaths() = withWorkers {
+    val first = worker("First")
+    val tree = Files.createDirectory(home.resolve("tree")).toRealPath().toString()
+    val second = worker("Second", worktree = tree)
+    val other = worker("Outside", folder = Files.createDirectory(home.resolve("other")).toRealPath().toString())
+    val request = """{"paths":["menu.kt"],"resources":["test-runner"]}"""
+    connect(first).use { a ->
+      a.work(request)
+      connect(second).use { b ->
+        val visible = b.work().getValue("claims").jsonArray.single().jsonObject
+        assertEquals("test-runner", visible.getValue("resource").jsonPrimitive.content)
+        assertEquals(listOf(first), b.work(request).owners("overlaps"))
+      }
+      connect(other).use { outside ->
+        assertTrue(outside.work().owners().isEmpty())
+        assertTrue(outside.work(request).owners("overlaps").isEmpty())
+      }
+    }
+  }
+
+  @Test
+  fun claimsRejectTraversalAndCachedCallsAfterSharingStops() = withWorkers {
+    level.set(Level.ASK)
+    val worker = worker("Worker")
+    connect(worker).use { client ->
+      for (args in listOf(
+        """{"paths":["safe.kt","../outside"]}""", """{"paths":["/absolute"]}""", """{"paths":"file"}""",
+        """{"paths":["menu.kt"],"owner":"other"}""", """{"resources":["test-runner"],"release":"true"}""",
+      )) {
+        assertTrue(isError(client.ask(call(3, "claim_work", args))), args)
+      }
+      assertTrue(client.work().owners().isEmpty())
+      val request = """{"paths":["menu.kt"]}"""
+      assertEquals(listOf(worker), client.work(request).owners())
+      level.set(Level.OFF)
+      assertTrue(names(client.ask(LIST)).none { it == "claim_work" || it == "work_scope" })
+      assertTrue(isError(client.ask(call(4, "work_scope", "{}"))))
+      assertTrue(isError(client.ask(call(5, "claim_work", request))))
+    }
+  }
 
   private fun withArtifactClients(block: (ThreadStore, String, Path, Client, Client) -> Unit) = withHome(home.toString()) {
     val store = ThreadStore()
