@@ -33,10 +33,15 @@
       "borderWidth": 6
     },
     "Popup.borderColor": "#4F5156",
+    "MainToolbar.frameHeight": 44,
+    "MainToolbar.Button.size.compact": "30,30",
+    "MainToolbar.Button.iconSize.compact": 20,
+    "MainToolbar.fontSizeOffset.compact": 0,
     "StripeToolbar.Button": {
       "size": "34,36",
-      "size.compact": "32,34",
+      "size.compact": "34,36",
       "iconSize": 20,
+      "iconSize.compact": 20,
       "leftStripeIcon.padding": "3,2,3,2",
       "rightStripeIcon.padding": "3,2,3,2",
       "leftStripeIcon.padding.compact": "3,2,3,2",

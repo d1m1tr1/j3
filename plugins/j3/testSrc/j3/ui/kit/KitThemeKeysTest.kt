@@ -9,7 +9,9 @@ class KitThemeKeysTest {
   private val stripe = buildMap {
     val side = KitSpace.s0_5
     val end = KitSpace.s1_5 / 2
-    for ((suffix, target) in listOf("" to TOOL_BUTTON_SIZE, ".compact" to KitSizes.CONTROL_H)) {
+    val target = TOOL_BUTTON_SIZE
+    put("MainToolbar.Button.size.compact", "$target,$target")
+    for (suffix in listOf("", ".compact")) {
       put("StripeToolbar.Button.size$suffix", "${target + 2 * side},${target + 2 * end}")
       for (edge in listOf("left", "right")) {
         put("StripeToolbar.Button.${edge}StripeIcon.padding$suffix", "$end,$side,$end,$side")
@@ -26,6 +28,7 @@ class KitThemeKeysTest {
       val chain = ThemeFiles.chain("/themes/$theme.theme.json")
       for (suffix in listOf("", ".compact")) {
         val settings = chain.value("MainToolbar.Button.iconSize$suffix") ?: normal
+        assertEquals(TOOL_ICON_SIZE, settings)
         assertEquals(settings, chain.value("StripeToolbar.Button.iconSize$suffix") ?: normal, "$theme $suffix")
       }
     }

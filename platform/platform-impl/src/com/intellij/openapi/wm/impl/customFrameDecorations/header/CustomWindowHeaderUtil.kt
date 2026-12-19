@@ -141,8 +141,7 @@ object CustomWindowHeaderUtil {
 
   fun getPreferredWindowHeaderHeightUnscaled(isCompactHeader: Boolean): Int = when {
     isCompactHeader -> HEADER_HEIGHT_DFM
-    UISettings.shadowInstance.compactMode -> HEADER_HEIGHT_COMPACT
-    else -> HEADER_HEIGHT_NORMAL
+    else -> JBUI.getInt("MainToolbar.frameHeight", if (UISettings.shadowInstance.compactMode) HEADER_HEIGHT_COMPACT else HEADER_HEIGHT_NORMAL)
   }
 
   fun configureCustomTitleBar(isCompactHeader: Boolean, customTitleBar: CustomTitleBar, frame: JFrame) {

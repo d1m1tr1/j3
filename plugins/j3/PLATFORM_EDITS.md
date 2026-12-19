@@ -4,6 +4,7 @@ Every change j3 makes to files it does not own. Check this list when merging a n
 
 | File | What changed | Why |
 |---|---|---|
+| `platform/platform-impl/src/com/intellij/openapi/wm/impl/customFrameDecorations/header/CustomWindowHeaderUtil.kt` | Read the optional `MainToolbar.frameHeight` before scaling a header with a toolbar. | Both j3 themes keep room for the toolbar in compact mode. Other themes keep their defaults. |
 | `build/src/org/jetbrains/intellij/build/RebasedProperties.kt`, `build/tests/testSrc/org/jetbrains/intellij/build/J3BrowserPackagingTest.kt` | The separate Apple silicon build bundles `intellij.jcef.plugin`. It starts Chromium in the app with the sandbox and site isolation on and the debug port off. | The browser uses the platform plugin and its native files. Other targets keep their existing layouts. |
 | `platform/build-scripts/src/org/jetbrains/intellij/build/impl/plugins/bundledPluginBuilder.kt`, `J3MacJcef.kt` in the same folder | The installer restores `CefApp.handleBeforeTerminate()` in the staged JCEF jar for j3 on Apple silicon. It checks the hashes of both classes first. | Native JCEF 263-b16 calls this missing method when the user quits. Check the callback on each JCEF update. Remove the change when the library supplies it. |
 | `community-resources/resources/idea/RebasedApplicationInfo.xml` | Company, icons and product names set to j3 | Branding. File name and `platformPrefix = "Rebased"` are kept to limit merge conflicts |
