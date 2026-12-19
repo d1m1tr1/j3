@@ -214,6 +214,8 @@ class TalkService(
   private val browserTurn: (String) -> Long? = { null },
   private val browserCall: suspend (String, String, String?, WebCommand?, () -> Boolean) -> WebReply =
     { _, _, _, _, _ -> WebReply(BROWSER_REFUSED, error = true) },
+  private val artifactsEnabled: Boolean = false,
+  private val artifactHosts: () -> List<String> = { j3.artifacts.DEFAULT_PAGE_HOSTS },
   private val notesEnabled: Boolean = false,
   private val notesBusy: (Path) -> Boolean = { false },
   private val notesChanged: (Path) -> Unit = {},
@@ -322,6 +324,7 @@ class TalkService(
       if (store.get(self.id)?.startedBy == null) remove(TOOL_REPORT)
     }
     if (startsOn(self.project)) addAll(listOf(TOOL_START, TOOL_STOP, TOOL_LIST_STARTED))
+    if (artifactsOn(self)) addAll(artifactToolNames)
     if (notesOn(self)) addAll(notesToolNames)
     if (browserOn(self)) addAll(browserToolNames)
   }
@@ -331,6 +334,7 @@ class TalkService(
   // answer, as before starting was there.
   override fun refusal(self: ThreadFacts, tool: String): String? = when (tool) {
     TOOL_START, TOOL_STOP, TOOL_LIST_STARTED -> if (startsOn(self.project)) null else REFUSED_START_OFF
+    in artifactToolNames -> if (artifactsOn(self)) null else ARTIFACT_UNAVAILABLE
     in notesToolNames -> if (notesOn(self)) null else NOTES_UNAVAILABLE
     in browserToolNames -> if (browserOn(self)) null else BROWSER_REFUSED
     else -> messagingRefusal(self)
@@ -343,6 +347,28 @@ class TalkService(
     }
     if (toldOff.add(self.id)) notice(self.id, REFUSED_OFF)
     return REFUSED_OFF
+  }
+
+  private fun artifactsOn(self: ThreadFacts): Boolean =
+    artifactsEnabled && !self.archived && !j3.projects.hiddenByRemoval(self.project, removed())
+
+  override fun artifacts(self: ThreadFacts, name: String, args: JsonObject, generation: Long): JsonObject {
+    fun denied() = toolResult(ARTIFACT_UNAVAILABLE, true)
+    if (!artifactsOn(self)) return denied()
+    val prompt = browserTurn(self.id) ?: return denied()
+    val thread = store.get(self.id) ?: return denied()
+    val stopped = synchronized(lock) { stops[self.id] }
+    val hosts = artifactHosts()
+    fun valid(): Boolean {
+      if (!server.isCurrent(self.id, generation) || browserTurn(self.id) != prompt || Thread.currentThread().isInterrupted) return false
+      val now = store.get(self.id) ?: return false
+      if (now.projectPath != self.project || now.workDir != thread.workDir || now.archivedAt != null ||
+          !now.hasRunningTurn() || now.turnStartedAt != thread.turnStartedAt) return false
+      if (!artifactsOn(self) || j3.projects.hiddenByRemoval(self.project, removedNow()) || hosts != artifactHosts()) return false
+      return synchronized(lock) { live(self.id, generation) && stops[self.id] == stopped }
+    }
+    if (!valid()) return denied()
+    return artifactCall(store, thread, name, args, hosts, server.maskActiveSecrets(setOf(self.id)), ::valid)
   }
 
   private fun notesOn(self: ThreadFacts): Boolean =
@@ -508,7 +534,9 @@ class TalkService(
   }
 
   override fun toolsFor(thread: J3Thread): j3.agents.AgentTools? {
-    if (levelOf(thread.projectPath) == Level.OFF && !startsOn(thread.projectPath) && !browserOn(factsOf(thread)) && !notesOn(factsOf(thread))) return null
+    val self = factsOf(thread)
+    if (levelOf(thread.projectPath) == Level.OFF && !startsOn(thread.projectPath) &&
+        !browserOn(self) && !notesOn(self) && !artifactsOn(self)) return null
     return Lease(thread.id).open()
   }
 

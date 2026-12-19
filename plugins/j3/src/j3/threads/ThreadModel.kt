@@ -350,6 +350,8 @@ sealed interface TranscriptItem {
     val signIn: Boolean = false,
     /** A report from a child thread. Only j3 sets the sender, turn and receipt ID. */
     val taskReport: kotlinx.serialization.json.JsonObject? = null,
+    /** The ID of a file that the user can open from this thread. */
+    val artifactId: String? = null,
   ) : TranscriptItem
 
   /**

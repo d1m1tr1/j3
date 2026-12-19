@@ -85,6 +85,8 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
     // `stop_thread`: the running turn of a thread that the caller started, stopped without a question.
     stopper = { id -> getOrNull(id)?.stopRunningTurn() ?: false },
     canStop = ::canStopTurn,
+    artifactsEnabled = true,
+    artifactHosts = { j3.settings.J3SettingsService.getInstance().values.value.artifactHosts },
     notesEnabled = true,
     approveNotes = ::approveNotes,
     notesBusy = ::notesEditorBusy,

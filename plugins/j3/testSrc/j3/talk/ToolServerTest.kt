@@ -273,6 +273,105 @@ class ToolServerTest {
 
   private fun isError(reply: JsonObject) = reply["result"]!!.jsonObject["isError"]!!.jsonPrimitive.boolean
 
+  private fun withArtifactClients(block: (ThreadStore, String, Path, Client, Client) -> Unit) = withHome(home.toString()) {
+    val store = ThreadStore()
+    val root = Files.createDirectory(home.resolve("project")).toRealPath()
+    val body = "# Picker\nReview the menu"
+    val file = Files.writeString(root.resolve("picker.md"), body)
+    fun running(title: String): j3.threads.J3Thread {
+      val id = store.create(root.toString(), "agent", null, title).id
+      store.append(id, TranscriptItem.UserMessage("t1-u", "Write the board"))
+      val diff = j3.agents.FileDiff("picker.md", null, body)
+      store.append(id, TranscriptItem.ToolCall("t1-edit", "Write the board", "edit", j3.agents.ToolStatus.DONE,
+                                              diff = diff, paths = listOf(diff.path)))
+      return store.update(id) { it.copy(state = ThreadState.WORKING, turnStartedAt = 10L) }
+    }
+    TalkService(
+      store, home, { it }, { _, _, _, _, _ -> error("No delivery") },
+      levels = { Level.OFF }, browserTurn = { 1L }, artifactsEnabled = true, isScratch = { false },
+    ).use { talk ->
+      fun client(thread: j3.threads.J3Thread): Client {
+        val tools = checkNotNull(talk.toolsFor(thread))
+        return Client(talkSocket(home, thread.id), tools.env.getValue(TALK_SECRET_ENV)).also { it.initialize() }
+      }
+      val current = running("Current")
+      client(current).use { here ->
+        client(running("Other")).use { other -> block(store, current.id, file, here, other) }
+      }
+    }
+  }
+
+  private fun Client.listedDocument(): JsonObject {
+    val reply = ask(call(3, "list_artifacts", "{}"))
+    assertFalse(isError(reply), text(reply))
+    return Json.parseToJsonElement(text(reply)).jsonObject.getValue("artifacts").jsonArray.single().jsonObject
+  }
+
+  private fun Client.rejectArtifact(id: String) {
+    assertTrue(isError(ask(call(4, "read_artifact", """{"id":"$id"}"""))))
+    assertTrue(isError(ask(call(5, "show_artifact", """{"id":"$id"}"""))))
+  }
+
+  @Test
+  fun artifactIdsBelongToOneThreadEvenForTheSameFile() = withArtifactClients { store, thread, file, here, other ->
+    assertEquals(setOf("list_artifacts", "read_artifact", "show_artifact"), names(here.ask(LIST)).toSet())
+    val doc = here.listedDocument()
+    assertEquals("Picker", doc.getValue("title").jsonPrimitive.content)
+    assertEquals(1, doc.getValue("turn").jsonPrimitive.int)
+    assertEquals(Files.size(file).toString(), doc.getValue("size").jsonPrimitive.content)
+    assertTrue(doc.getValue("type").jsonPrimitive.content.isNotBlank())
+    val id = doc.getValue("id").jsonPrimitive.content
+    other.rejectArtifact(id)
+    here.rejectArtifact(file.toString())
+    assertTrue(isError(here.ask(call(6, "list_artifacts", """{"thread":"$thread"}"""))))
+    assertTrue(isError(here.ask(call(7, "read_artifact", """{"id":"$id","path":"picker.md"}"""))))
+    assertTrue(isError(here.ask(call(8, "read_artifact", """{"id":"$id","offset":-1}"""))))
+    val preview = here.ask(call(9, "read_artifact", """{"id":"$id"}"""))
+    assertTrue("Review the menu" in text(preview))
+    val page = text(here.ask(call(10, "read_artifact", """{"id":"$id","offset":9,"limit":6}""")))
+    assertTrue("Review" in page && "menu" !in page)
+    val before = store.transcript(thread).size
+    assertFalse(isError(here.ask(call(11, "show_artifact", """{"id":"$id"}"""))))
+    assertEquals(before + 1, store.transcript(thread).size)
+    val notice = store.transcript(thread).last() as TranscriptItem.Notice
+    assertEquals("picker.md", shownArtifact(store, thread, notice)?.relative)
+    store.append(thread, TranscriptItem.Cut("cut", "t1-u", 42))
+    assertEquals(null, shownArtifact(store, thread, notice))
+    here.rejectArtifact(id)
+    val after = here.ask(call(12, "list_artifacts", "{}"))
+    assertTrue(Json.parseToJsonElement(text(after)).jsonObject.getValue("artifacts").jsonArray.isEmpty())
+  }
+
+  @Test
+  fun listPagesWithoutFetchingThemAndRecheckTheFileOnClick() = withArtifactClients { store, thread, file, here, _ ->
+    val id = here.listedDocument().getValue("id").jsonPrimitive.content
+    assertFalse(isError(here.ask(call(4, "show_artifact", """{"id":"$id"}"""))))
+    val notice = store.transcript(thread).last() as TranscriptItem.Notice
+    Files.writeString(file, "Changed while the action was visible")
+    assertEquals(null, shownArtifact(store, thread, notice))
+    val links = (1..10).joinToString(" ") { "https://claude.ai/artifact/$it?secret=hidden" }
+    store.append(thread, TranscriptItem.AgentMessage("links", "$links https://other.invalid/artifact/no"))
+    fun list(offset: Int) = Json.parseToJsonElement(text(here.ask(call(5, "list_artifacts", """{"offset":$offset}""")))).jsonObject
+    val first = list(0)
+    assertEquals(10, first.getValue("artifacts").jsonArray.size)
+    val second = list(first.getValue("nextOffset").jsonPrimitive.int)
+    val last = second.getValue("artifacts").jsonArray.single().jsonObject
+    assertEquals("https://claude.ai/artifact/10", last.getValue("url").jsonPrimitive.content)
+    assertFalse("id" in last || "nextOffset" in second || "hidden" in first.toString())
+  }
+
+  @Test
+  fun replacingOrDeletingTheFileInvalidatesBothActions() = withArtifactClients { _, _, file, here, _ ->
+    val id = here.listedDocument().getValue("id").jsonPrimitive.content
+    val replacement = Files.writeString(file.resolveSibling("new.md"), "# Replaced\nNew content")
+    Files.move(replacement, file, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+    here.rejectArtifact(id)
+    val fresh = here.listedDocument().getValue("id").jsonPrimitive.content
+    assertTrue("New content" in text(here.ask(call(6, "read_artifact", """{"id":"$fresh"}"""))))
+    Files.delete(file)
+    here.rejectArtifact(fresh)
+  }
+
   @Test
   fun notesUseOnlyTheAuthenticatedThreadEvenWithMessagingOff() = withHome(home.toString()) {
     val store = ThreadStore(j3.checkpoints.jdkFileSystem().getPath(home.toString(), "threads"))

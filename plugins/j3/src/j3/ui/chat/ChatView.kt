@@ -208,7 +208,7 @@ fun chatPanel(model: ChatViewModel, project: Project, threadId: String): JCompon
   val target = remember(project, threadId) {
     if (j3.ui.web.browserEnabled()) j3.ui.web.PreviewTarget(project, threadId, scope) else null
   }
-  androidx.compose.runtime.CompositionLocalProvider(j3.ui.web.LocalPreview provides target) {
+  androidx.compose.runtime.CompositionLocalProvider(j3.ui.web.LocalPreview provides target, LocalArtifactProject provides project) {
     ChatView(model, chooseFiles = {
       // The user picks; any file on the disk may be attached, also one outside the thread's folder.
       val descriptor = FileChooserDescriptor(true, false, false, false, false, true).withTitle("Attach Files")
@@ -594,6 +594,7 @@ private fun ItemView(item: TranscriptItem, model: ChatViewModel, onOpenDiff: (Fi
     is TranscriptItem.Question -> QuestionView(item, model)
     // One quiet line, in its colour. What it says in bold or as code is drawn so; an error is shown as it came.
     is TranscriptItem.Notice -> if (item.signIn) SignInNotice(item.text, model)
+                                else if (item.artifactId != null) ArtifactNotice(item, model.threadId)
                                 else if (item.opens != null) RuleNotice(item.text)
                                 else if (item.link != null) LinkLine(item.text, item.link)
                                 else if (item.isError) Text(item.text, color = colors.danger)
@@ -700,6 +701,48 @@ private fun PullReviewHead(review: j3.pulls.PullReview, answer: String?, post: (
 /** For a dev run: the review whose confirmation is opened as a press of `Post comment to PR #N` opens it. */
 internal object PullReviewDev {
   val asking = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+}
+
+private val LocalArtifactProject = androidx.compose.runtime.staticCompositionLocalOf<Project?> { null }
+
+@Composable
+private fun ArtifactNotice(notice: TranscriptItem.Notice, threadId: String) {
+  val project = LocalArtifactProject.current
+  val scope = rememberCoroutineScope()
+  var available by remember(threadId, notice) { mutableStateOf<Boolean?>(null) }
+  LaunchedEffect(project, threadId, notice) {
+    available = project != null && withContext(Dispatchers.IO) {
+      j3.talk.shownArtifact(j3.sessions.ThreadSessions.getInstance().store, threadId, notice) != null
+    }
+  }
+  Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically) {
+    Text(notice.text, color = Kit.colors.ink, modifier = Modifier.weight(1f))
+    if (available == false) Text(chatWords.getString("artifact.unavailable"), color = Kit.colors.inkMuted, style = Kit.type.secondary)
+    else if (project != null) DisableSelection {
+      KitButton(
+        chatWords.getString("artifact.open"),
+        said = java.text.MessageFormat.format(chatWords.getString("artifact.openNamed"), notice.text),
+        enabled = available == true,
+        onClick = {
+          available = null
+          scope.launch(Dispatchers.EDT) { available = openArtifact(project, threadId, notice) }
+        },
+      )
+    }
+  }
+}
+
+private suspend fun openArtifact(project: Project, threadId: String, notice: TranscriptItem.Notice): Boolean {
+  val store = j3.sessions.ThreadSessions.getInstance().store
+  val target = withContext(Dispatchers.IO) { j3.talk.shownArtifact(store, threadId, notice) } ?: return false
+  if (project.isDisposed) return false
+  return when (j3.ui.right.openPlaced(
+    project, target.folder, target.relative, owner = j3.ui.files.Owner(threadId, target.project, target.folder), html = true,
+    inside = { j3.talk.shownArtifact(store, threadId, notice) == target },
+  )) {
+    j3.ui.right.Placed.OPENED, j3.ui.right.Placed.AT_TOP -> true
+    j3.ui.right.Placed.REFUSED, j3.ui.right.Placed.NOT_WANTED -> false
+  }
 }
 
 /** Opens the `j3.json` of the thread's project; null where there are no tabs. */
