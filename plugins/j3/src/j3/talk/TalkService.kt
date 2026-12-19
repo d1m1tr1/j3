@@ -213,6 +213,8 @@ class TalkService(
   private val browserEnabled: () -> Boolean = { false },
   /** The live prompt of the calling session, shared by the browser and started-thread status checks. */
   private val browserTurn: (String) -> Long? = { null },
+  /** The returned predicate must never take a session lock. */
+  private val decisionLease: (String, Long) -> (() -> Boolean) = { _, _ -> { true } },
   private val browserCall: suspend (String, String, String?, WebCommand?, () -> Boolean) -> WebReply =
     { _, _, _, _, _ -> WebReply(BROWSER_REFUSED, error = true) },
   private val artifactsEnabled: Boolean = false,
@@ -261,8 +263,8 @@ class TalkService(
   /** Per pair of threads, the messages in a row between them since the user's word in either: no eviction reaches it. */
   private val chains = HashMap<Set<String>, Int>()
 
-  /** Per thread, how often the user stopped it: a card asked before a Stop is answered by nobody. Guarded by [lock]. */
-  private val stops = HashMap<String, Long>()
+  /** Per thread, how often the user stopped it: writes hold [lock]. A decision can check this under the store lock. */
+  private val stops = ConcurrentHashMap<String, Long>()
 
   /** Per thread, the start of the turn its counts are of and the messages sent in it: no pruning of hops reaches it. */
   private val turnCounts = HashMap<String, Pair<Long, Int>>()
@@ -278,9 +280,9 @@ class TalkService(
 
   /**
    * Per thread, the generation of the socket that j3's tools of its session use now; -1 while a socket is being
-   * opened anew. A call that came over another one delivers nothing. Guarded by [lock].
+   * opened anew. Writes hold [lock]. A decision can check this under the store lock.
    */
-  private val current = HashMap<String, Long>()
+  private val current = ConcurrentHashMap<String, Long>()
 
   /** The generation of thread [id]'s socket now; null for none. */
   internal fun generationOf(id: String): Long? = synchronized(lock) { current[id]?.takeIf { it >= 0 } }
@@ -359,6 +361,7 @@ class TalkService(
 
   private fun fileUnavailable(name: String): String = when (name) {
     in artifactToolNames -> ARTIFACT_UNAVAILABLE
+    in decisionTools -> "Decisions are unavailable for this thread."
     in feedbackTools -> "Pull request feedback is unavailable for this thread."
     else -> "The editor tools are unavailable for this thread."
   }
@@ -371,17 +374,36 @@ class TalkService(
     val stopped = synchronized(lock) { stops[self.id] }
     val hosts = artifactHosts()
     val revision = if (name in artifactToolNames) null else store.transcriptRevision(self.id)
-    fun valid(): Boolean {
+    fun valid(checkRevision: Boolean = true): Boolean {
       if (!server.isCurrent(self.id, generation) || browserTurn(self.id) != prompt || Thread.currentThread().isInterrupted) return false
       val now = store.get(self.id) ?: return false
       if (now.projectPath != self.project || now.workDir != thread.workDir || now.archivedAt != null ||
           !now.hasRunningTurn() || now.turnStartedAt != thread.turnStartedAt) return false
       if (!artifactsOn(self) || j3.projects.hiddenByRemoval(self.project, removedNow()) || hosts != artifactHosts()) return false
-      if (revision != null && store.transcriptRevision(self.id) != revision) return false
+      if (checkRevision && revision != null && store.transcriptRevision(self.id) != revision) return false
       return synchronized(lock) { live(self.id, generation) && stops[self.id] == stopped }
     }
-    if (!valid()) return denied()
+    if (!valid(checkRevision = name != TOOL_ASK_DECISION)) return denied()
     val mask = server.maskActiveSecrets(setOf(self.id))
+    if (name in decisionTools) {
+      val items = store.peekTranscriptOrNull(self.id) ?: return denied()
+      if (name == TOOL_LIST_DECISIONS) {
+        val page = listDecisions(args, items, mask)
+                   ?: return toolResult("Supply one visible decision id or a valid before cursor, or omit both.", true)
+        return if (valid()) toolResult(page.toString(), false) else denied()
+      }
+      val request = decisionRequest(args, items, clock(), mask)
+                    ?: return toolResult("Supply a short question. Omit options or give two to four distinct, single-line choices.", true)
+      val active = decisionLease(self.id, prompt)
+      if (!valid(checkRevision = false) || revision == null || browserTurn(self.id) != prompt) return denied()
+      // The store holds its own lock here. Do not acquire a session or service lock from the predicate.
+      val entry = store.askDecision(self.id, request, revision) { now ->
+        now.projectPath == self.project && now.workDir == thread.workDir && now.turnStartedAt == thread.turnStartedAt &&
+        now.hasRunningTurn() && !Thread.currentThread().isInterrupted && server.isCurrent(self.id, generation) &&
+        current[self.id] == generation && stops[self.id] == stopped && active()
+      } ?: return toolResult("Could not save this decision. Check list_decisions. Up to three choices can stay open.", true)
+      return if (valid(checkRevision = false)) toolResult(decisionReceipt(entry, mask).toString(), false) else denied()
+    }
     if (name in feedbackTools) {
       if (self.project.isBlank() || isScratch(self.project)) return denied()
       val items = store.peekTranscriptOrNull(self.id) ?: return denied()
@@ -402,8 +424,8 @@ class TalkService(
       else navigationLookup(thread, name, args, mask)
       return if (j3.code.sameRoot(root, identity) && valid()) result else denied()
     }
-    if (name in editorToolNames) return editorCall(store, thread, name, args, mask, ::valid)
-    return artifactCall(store, thread, name, args, hosts, mask, ::valid)
+    if (name in editorToolNames) return editorCall(store, thread, name, args, mask) { valid() }
+    return artifactCall(store, thread, name, args, hosts, mask) { valid() }
   }
 
   private fun notesOn(self: ThreadFacts): Boolean =

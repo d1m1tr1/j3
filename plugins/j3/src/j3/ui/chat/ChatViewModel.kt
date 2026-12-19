@@ -20,6 +20,7 @@ import j3.review.ReviewComments
 import j3.review.formatReview
 import j3.sessions.QueuedMessage
 import j3.sessions.ThreadSession
+import j3.threads.ThreadDecision
 import j3.threads.ThreadState
 import j3.threads.ThreadStore
 import j3.threads.TranscriptItem
@@ -179,6 +180,9 @@ data class ChatState(
   val followed: Set<String> = emptySet(),
   /** Per background task, when `Stop` was pressed for it, in epoch milliseconds. Only tasks that still run, and presses of the last [STOP_WAIT_MS]. */
   val stopping: Map<String, Long> = emptyMap(),
+  /** Saved choices never hold a turn open. */
+  val pendingDecisions: List<ThreadDecision> = emptyList(),
+  val decisionQuestions: Map<String, String> = emptyMap(),
 ) {
   /**
    * Whether the queue, the approval card and the question are drawn with their buttons, and take a press: not while
@@ -861,6 +865,19 @@ class ChatViewModel(
     }
     afterwards.forEach { it() }
     return passed
+  }
+
+  /** Save the answer without sending a prompt or changing how the agent can act. */
+  internal suspend fun answerDecision(decision: ThreadDecision, answer: String?): Boolean = withContext(Dispatchers.IO) {
+    val state = _state.value
+    if (!state.takesAnswers || state.settled || decision !in state.pendingDecisions) return@withContext false
+    try {
+      store.answerDecision(threadId, decision, answer, System.currentTimeMillis())
+    }
+    catch (e: Exception) {
+      com.intellij.diagnostic.rethrowControlFlowException(e)
+      false
+    }
   }
 
   /** The folder of this thread's project, for a new thread beside it; null for a thread with no project. */
@@ -2098,6 +2115,7 @@ class ChatViewModel(
     val facts = rowFacts?.takeIf { it.path == thread?.projectPath }
     val scripts = quick?.takeIf { it.workDir == thread?.workDir }
     val scratch = facts?.scratch ?: scripts?.scratch
+    val decisions = j3.threads.decisions(all)
     val question = openQuestion(items, running)
     val requests = openRequests(items, running, question != null, thread?.permissionMode ?: PermissionMode.SUPERVISED)
     // Until the agent has started, what it listed the last time it ran. Never another agent's list.
@@ -2134,6 +2152,9 @@ class ChatViewModel(
       background = background,
       followed = followed,
       stopping = stopping,
+      pendingDecisions = if (thread == null || thread.archivedAt != null || thread.state == ThreadState.SETTLED) emptyList()
+                         else decisions.filter { it.reply == null }.map { it.decision },
+      decisionQuestions = decisions.associate { it.decision.id to it.decision.question },
       reviewOf = thread?.reviewOf,
       reviewedThere = thread?.reviewOf?.let { store.get(it.threadId) } != null,
       startedThreads = startedThreads(items, store::get) { id -> agents.firstOrNull { it.id == id }?.name },

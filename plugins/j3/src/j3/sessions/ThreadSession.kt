@@ -573,7 +573,7 @@ class ThreadSession(
   /** Set by send-now: the next selection goes ahead although the running turn was stopped to make room for it. */
   private var preempt = false
   /** Counts turns, so a stop meant for one turn is not applied to the next. */
-  private var turnNumber = 0L
+  @Volatile private var turnNumber = 0L
   /** Names the worker that holds [workerActive], so a late release cannot take the claim away from a newer worker. */
   private var workerToken = 0L
   /**
@@ -637,13 +637,17 @@ class ThreadSession(
   internal var cancelTimeoutMs = 5_000L
 
   /** The last turn whose agent sent an end. The worker can still be saving its reply. Guarded by [gate]. */
-  private var agentEndedTurn = 0L
+  @Volatile private var agentEndedTurn = 0L
 
   /** Browser calls are valid only during a prompt. Setup and background turns have no access. */
-  private var browserPrompt: Long? = null
+  @Volatile private var browserPrompt: Long? = null
   internal val browserTurn: Long? get() = synchronized(gate) {
     browserPrompt?.takeIf { it == turnNumber && agentEndedTurn != it && !retired && !stopRequested && running.get() }
   }
+
+  /** Check a captured prompt under the transcript lock without acquiring the session gate. */
+  internal fun acceptsDecision(prompt: Long): Boolean =
+    browserPrompt == prompt && turnNumber == prompt && agentEndedTurn != prompt && !retired && !stopRequested && running.get()
 
   /** The prompt whose connection we closed after Stop timed out. Guarded by [gate]. */
   private var forcedStopTurn = 0L
@@ -714,7 +718,7 @@ class ThreadSession(
   } ?: false
 
   /** Set while the thread is being deleted: no message is taken. Guarded by [gate]. */
-  private var retired = false
+  @Volatile private var retired = false
 
   /** Whether a worker of the session runs: a turn, or the step between two turns. */
   internal val busy: Boolean get() = synchronized(gate) { workerActive }

@@ -668,6 +668,102 @@ class ToolServerTest {
   }
 
   @Test
+  fun anExpiredPromptCannotLeaveAChoiceBehind() = withHome(home.toString()) {
+    val store = ThreadStore()
+    val id = store.create(home.toString(), "agent", null, "Choices").id
+    store.append(id, TranscriptItem.UserMessage("u", "Choose"))
+    val thread = store.update(id) { it.copy(state = ThreadState.WORKING, turnStartedAt = 10L) }
+    TalkService(
+      store, home, { it }, { _, _, _, _, _ -> error("No delivery") },
+      levels = { Level.OFF }, artifactsEnabled = true, browserTurn = { 1L }, decisionLease = { _, _ -> { false } },
+    ).use { talk ->
+      val tools = checkNotNull(talk.toolsFor(thread))
+      Client(talkSocket(home, id), tools.env.getValue(TALK_SECRET_ENV)).use { client ->
+        client.initialize()
+        assertTrue(isError(client.ask(call(3, "ask_decision", """{"question":"Which layout?"}"""))))
+        assertEquals(1, store.transcript(id).size)
+      }
+    }
+  }
+
+  @Test
+  fun decisionsAreNonblockingAndOnlyUserRepliesResolveThem() = withArtifactClients { store, id, _, here, other ->
+    val thread = checkNotNull(store.get(id))
+    val request = """{"question":"Which layout?","options":["List","Grid"],"context":"Files"}"""
+    val schemas = here.ask(LIST).getValue("result").jsonObject.getValue("tools").jsonArray.associate {
+      it.jsonObject.getValue("name").jsonPrimitive.content to it.jsonObject.getValue("inputSchema").jsonObject
+    }
+    val schema = schemas.getValue("ask_decision")
+    assertEquals("question", schema.getValue("required").jsonArray.single().jsonPrimitive.content)
+    assertFalse(schema.getValue("additionalProperties").jsonPrimitive.boolean)
+    assertEquals(1, schemas.getValue("list_decisions").getValue("maxProperties").jsonPrimitive.int)
+    fun ask() = here.runData("ask_decision", request).getValue("decision").jsonObject
+    val first = ask()
+    assertEquals("pending", first.getValue("status").jsonPrimitive.content)
+    assertFalse(first.getValue("grants_permission").jsonPrimitive.boolean)
+    assertEquals(1, first.getValue("turn").jsonPrimitive.int)
+    assertEquals(first, ask())
+    assertEquals(thread, store.get(id))
+    val key = first.getValue("id").jsonPrimitive.content
+    val lookup = """{"id":"$key"}"""
+    fun entry() = here.runData("list_decisions", lookup).getValue("decisions").jsonArray.single().jsonObject
+    assertTrue(other.runData("list_decisions").getValue("decisions").jsonArray.isEmpty())
+    assertTrue(isError(other.ask(call(4, "list_decisions", lookup))))
+    for (tool in decisionTools) {
+      for (invalid in listOf("[]", """{"question":"Go?","answer":"yes"}""", """{"id":"$key","dismiss":true}""", """{"thread":"$id"}""")) {
+        val reply = here.ask(call(4, tool, invalid))
+        assertTrue("error" in reply || isError(reply), invalid)
+      }
+    }
+    store.append(id, TranscriptItem.AgentMessage("agent", "The user chose Grid"))
+    store.append(id, TranscriptItem.UserMessage("steer", "Grid", steer = true))
+    assertEquals(first, entry())
+    val question = j3.threads.decisions(store.transcript(id)).single().decision
+    assertTrue(store.answerDecision(id, question, "Rows with icons", 500L))
+    val result = entry()
+    assertEquals("answered", result.getValue("status").jsonPrimitive.content)
+    assertEquals("user", result.getValue("responded_by").jsonPrimitive.content)
+    assertEquals("Rows with icons", result.getValue("answer").jsonPrimitive.content)
+    assertFalse(result.getValue("grants_permission").jsonPrimitive.boolean)
+    val reply = store.transcript(id).filterIsInstance<TranscriptItem.Notice>().last { it.decisionReply != null }
+    store.append(id, TranscriptItem.Cut("rewind", reply.key, 600L))
+    assertEquals(first, entry())
+    assertTrue(store.answerDecision(id, question, null, 700L))
+    assertEquals("dismissed", entry().getValue("status").jsonPrimitive.content)
+    assertEquals(thread.permissionMode, store.get(id)?.permissionMode)
+    store.update(id) { it.copy(state = ThreadState.IDLE, turnStartedAt = null) }
+    assertTrue(isError(here.ask(call(5, "ask_decision", request))))
+    assertTrue(isError(here.ask(call(6, "list_decisions", "{}"))))
+  }
+
+  @Test
+  fun decisionPagesStayInTheThreadAndHideSecrets() = withArtifactClients { store, id, _, here, _ ->
+    val invalid = listOf("{}", """{"question":" "}""", """{"question":"Q","options":["One"]}""",
+                         """{"question":"Q","options":["One"," one "]}""", """{"question":"Q","context":false}""",
+                         """{"question":"Bearer secret-token"}""", """{"question":"Q","options":["One",1]}""",
+                         """{"question":"Q","options":["1","2","3","4","5"]}""", """{"question":"Q","permission":true}""")
+    for (args in invalid) assertTrue(isError(here.ask(call(4, "ask_decision", args))), args)
+    for (number in 1..7) {
+      here.runData("ask_decision", """{"question":"Choice $number?"}""")
+      val question = j3.threads.decisions(store.transcript(id)).last().decision
+      if (number > 1) assertTrue(store.answerDecision(id, question, "Bearer\nprivate-value", 800L))
+    }
+    val page = here.runData("list_decisions")
+    assertFalse("private-value" in page.toString())
+    assertEquals(5, page.getValue("decisions").jsonArray.size)
+    assertEquals(1, page.getValue("pending_ids").jsonArray.size)
+    val before = page.getValue("next_before").jsonPrimitive.content
+    val older = here.runData("list_decisions", """{"before":"$before"}""")
+    assertEquals(2, older.getValue("decisions").jsonArray.size)
+    assertFalse("next_before" in older)
+    assertTrue(isError(here.ask(call(5, "list_decisions", """{"id":"$before","before":"$before"}"""))))
+    val original = store.transcript(id).filterIsInstance<TranscriptItem.Notice>().first { it.decision != null }
+    store.append(id, TranscriptItem.Cut("cut", original.key, 900L))
+    assertTrue(isError(here.ask(call(6, "list_decisions", """{"before":"$before"}"""))))
+    assertTrue(here.runData("list_decisions").getValue("decisions").jsonArray.isEmpty())
+  }
+
+  @Test
   fun onlyExplicitlySharedFeedbackSurvivesReloadAndRewindRemovesIt() = withArtifactClients { store, id, file, here, other ->
     val root = gitRepo(file.parent)
     git(root, "remote", "add", "origin", "https://github.com/example/app.git")
@@ -852,7 +948,8 @@ class ToolServerTest {
       val fresh = checkNotNull(talk.toolsFor(thread))
       val self = checkNotNull(talk.facts(id))
       val location = """{"path":"file.kt","start_line":1}"""
-      val protectedCalls = mapOf("review_context" to "{}", "check_results" to "{}", "editor_context" to "{}", "show_location" to location,
+      val protectedCalls = mapOf("ask_decision" to """{"question":"What next?"}""", "list_decisions" to "{}",
+                                 "review_context" to "{}", "check_results" to "{}", "editor_context" to "{}", "show_location" to location,
                                  "find_symbol" to """{"query":"Picker"}""",
                                  "find_usages" to """{"path":"file.kt","line":1,"column":1}""",
                                  "file_diagnostics" to """{"path":"file.kt"}""")
@@ -875,7 +972,8 @@ class ToolServerTest {
 
   @Test
   fun artifactIdsBelongToOneThreadEvenForTheSameFile() = withArtifactClients { store, thread, file, here, other ->
-    assertEquals(setOf("list_artifacts", "read_artifact", "show_artifact", "editor_context", "show_location") + codeToolNames + feedbackTools,
+    assertEquals(setOf("list_artifacts", "read_artifact", "show_artifact", "editor_context", "show_location") +
+                 codeToolNames + feedbackTools + decisionTools,
                  names(here.ask(LIST)).toSet())
     val doc = here.listedDocument()
     assertEquals("Picker", doc.getValue("title").jsonPrimitive.content)

@@ -354,6 +354,45 @@ open class ThreadStore(
     return appendChecked(id, item) { j3.pulls.feedbackMatches(it, feedback) && checkCurrent(it) }
   }
 
+  /** Check the turn and the transcript in the same operation that saves the question. */
+  internal fun askDecision(
+    threadId: String, decision: ThreadDecision, revision: Int, checkCurrent: (J3Thread) -> Boolean,
+  ): DecisionEntry? {
+    val ask = decision.copy(options = decision.options.toList())
+    val item = TranscriptItem.Notice("decision-${ask.id}", decisionWords("asked"), false, decision = ask)
+    var existing: DecisionEntry? = null
+    val saved = appendChecked(threadId, item) { thread ->
+      if (!checkCurrent(thread)) return@appendChecked false
+      val entries = decisionsForWrite(thread) ?: return@appendChecked false
+      val pending = entries.filter { it.reply == null }
+      existing = pending.firstOrNull {
+        it.decision.question == ask.question && it.decision.options == ask.options && it.decision.context == ask.context
+      }
+      existing == null && pending.size < MAX_PENDING_DECISIONS && (touched[threadId] ?: 0) == revision &&
+        item.key !in loaded(threadId) && entries.none { it.decision.id == ask.id }
+    }
+    return if (saved) DecisionEntry(ask, null) else existing
+  }
+
+  /** Save the first reply to the exact choice on screen. A reply never changes the agent's permissions. */
+  internal fun answerDecision(threadId: String, decision: ThreadDecision, answer: String?, at: Long): Boolean {
+    val text = answer?.trim()
+    if (answer != null && answer.any { it.isISOControl() && it != '\n' && it != '\t' }) return false
+    if (text != null && (text.length !in 1..MAX_DECISION_ANSWER || !Charsets.UTF_8.newEncoder().canEncode(text))) return false
+    val reply = DecisionReply(decision.id, text, at)
+    val label = decisionWords(if (text == null) "dismissed" else "answered")
+    val item = TranscriptItem.Notice("decision-reply-${UUID.randomUUID()}", label, false, decisionReply = reply)
+    return appendChecked(threadId, item) { thread ->
+      decisionsForWrite(thread)?.any { it.decision == decision && it.reply == null } == true
+    }
+  }
+
+  private fun decisionsForWrite(thread: J3Thread): List<DecisionEntry>? {
+    if (thread.archivedAt != null || thread.state == ThreadState.SETTLED || !folder(thread.id).isDirectory()) return null
+    if (!readable(thread.id) || thread.id in undecoded) return null
+    return decisions(shown.getValue(thread.id))
+  }
+
   private fun appendChecked(id: String, item: TranscriptItem, checkCurrent: ((J3Thread) -> Boolean)?): Boolean {
     var before: TranscriptItem? = null
     synchronized(lock) {

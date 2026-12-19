@@ -13,13 +13,13 @@ import kotlinx.coroutines.flow.SharedFlow
 data class FindMatch(val itemKey: String, val occurrences: Int)
 
 /** The text of an item that a person reads in the conversation; null for items that are controls, not text. */
-private fun searchable(item: TranscriptItem): String? = when (item) {
+private fun searchable(item: TranscriptItem, questions: Map<String, String>): String? = when (item) {
   is TranscriptItem.UserMessage -> item.text
   is TranscriptItem.AgentMessage -> item.text
   is TranscriptItem.Thought -> item.text
   // What a command is for is on the line of the opened command. The description of another call is not shown.
   is TranscriptItem.ToolCall -> listOfNotNull(item.title, item.description?.takeIf { stepKind(item.kind) == StepKind.COMMAND }).joinToString("\n")
-  is TranscriptItem.Notice -> item.text
+  is TranscriptItem.Notice -> decisionText(item, questions) ?: item.text
   is TranscriptItem.Question -> item.message
   // The words of the card, not the answer it holds: that is the other thread's, and is found there.
   is TranscriptItem.AnswerOffer -> j3.sessions.offerOutcome(item) ?: j3.sessions.offerWords(item).let { it.first + it.second }
@@ -34,8 +34,9 @@ private fun searchable(item: TranscriptItem): String? = when (item) {
 fun findInThread(items: List<TranscriptItem>, query: String): List<FindMatch> {
   val wanted = query.trim()
   if (wanted.isEmpty()) return emptyList()
+  val questions = j3.threads.decisions(items).associate { it.decision.id to it.decision.question }
   return underTheirRows(items).mapNotNull { item ->
-    val text = searchable(item) ?: return@mapNotNull null
+    val text = searchable(item, questions) ?: return@mapNotNull null
     var count = 0
     var from = text.indexOf(wanted, ignoreCase = true)
     while (from >= 0) {

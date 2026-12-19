@@ -370,6 +370,9 @@ sealed interface TranscriptItem {
     val locationDiffKey: String? = null,
     /** A snapshot the user shared from the Changes panel. */
     val feedback: j3.pulls.PullFeedback? = null,
+    /** An open choice and its later reply use separate transcript rows. */
+    val decision: ThreadDecision? = null,
+    val decisionReply: DecisionReply? = null,
   ) : TranscriptItem
 
   /**

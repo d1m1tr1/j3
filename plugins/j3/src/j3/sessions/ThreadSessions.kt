@@ -97,6 +97,7 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
     },
     browserEnabled = { j3.ui.web.browserEnabled() },
     browserTurn = ::currentBrowserTurn,
+    decisionLease = ::decisionLease,
     browserCall = { thread, operation, tab, command, valid -> j3.ui.web.browserCall(thread, operation, tab, command, valid) },
   )
 
@@ -158,6 +159,11 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
     return com.intellij.openapi.project.ProjectManager.getInstance().openProjects.any {
       it.getServiceIfCreated(j3.ui.files.NotesTabs::class.java)?.platformMaySave(file.path) == false
     }
+  }
+
+  private fun decisionLease(threadId: String, prompt: Long): () -> Boolean {
+    val session = sessions.existing(threadId)
+    return { session?.acceptsDecision(prompt) == true }
   }
 
   private fun currentBrowserTurn(threadId: String): Long? = sessions.existing(threadId)?.browserTurn

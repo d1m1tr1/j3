@@ -482,6 +482,11 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
     if (state.running) {
       ForegroundLine(state.items, chatWords.getString("process.show")) { revealAsked = it }
     }
+    androidx.compose.runtime.key(model.threadId) {
+      val blocked = state.question != null || state.gone != null ||
+                    state.pendingDecisions.isNotEmpty() && state.openRequests > 0 && liveApproval(state.items, state.running)
+      DecisionPanel(state.pendingDecisions, state.takesAnswers, blocked, model::answerDecision)
+    }
     state.question?.let { question ->
       QuestionPanel(question, state.agentName, state.takesAnswers, state.permissionMode, state.modeBeforePlan, onBuild = { answers -> model.answerAndBuild(question.key, answers) },
                     notAnswered = questionProblem(question.key, state.buildRefused)) { answers ->
@@ -600,7 +605,10 @@ private fun ItemView(item: TranscriptItem, model: ChatViewModel, onOpenDiff: (Fi
     is TranscriptItem.Permission -> PermissionView(item, model)
     is TranscriptItem.Question -> QuestionView(item, model)
     // One quiet line, in its colour. What it says in bold or as code is drawn so; an error is shown as it came.
-    is TranscriptItem.Notice -> if (item.signIn) SignInNotice(item.text, model)
+    is TranscriptItem.Notice -> if (item.decision != null || item.decisionReply != null) {
+                                  DecisionNotice(item, model.state.collectAsState().value.decisionQuestions)
+                                }
+                                else if (item.signIn) SignInNotice(item.text, model)
                                 else if (item.location != null || item.artifactId != null) FileNotice(item, model.threadId, onOpenDiff)
                                 else if (item.opens != null) RuleNotice(item.text)
                                 else if (item.link != null) LinkLine(item.text, item.link)

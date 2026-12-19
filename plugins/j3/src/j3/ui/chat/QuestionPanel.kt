@@ -208,7 +208,7 @@ fun questionLines(item: TranscriptItem.Question, turnRunning: Boolean, asCard: B
 }
 
 /** Where the newest turn starts: after the last message that started one. A steered message starts none. */
-private fun newestTurn(items: List<TranscriptItem>): List<TranscriptItem> =
+internal fun newestTurn(items: List<TranscriptItem>): List<TranscriptItem> =
   items.drop(items.indexOfLast { startsTurn(it) } + 1)
 
 /** True when the item with [key] belongs to the turn that runs now. Only such a question can still be answered. */
@@ -307,25 +307,11 @@ fun QuestionPanel(
       if (field.options.isNotEmpty()) Column(Modifier.heightIn(max = ChatPanelSize.choicesHeight).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(S.s1_5)) {
         for (option in field.options) {
           val on = option.value in chosen
-          val row = RoundedCornerShape(KitRadius.dp.control)
-          val choice = rememberRowShown()
-          Row(
-            Modifier.fillMaxWidth().kitFocusRing(choice.shown().ring, row).clip(row)
-              .background(if (on) colors.selection else Color.Transparent)
-              .kitPress(choice, null, if (field.multiple) Role.Checkbox else Role.RadioButton, answerable,
-                        onClick = { draft = draft.pick(field, option.value) }, toggled = on)
-              .padding(horizontal = S.s2, vertical = S.s1),
-            horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.Top,
-          ) {
-            Box(Modifier.size(Kit.size.icon.dp)) {
-              if (on) Canvas(Modifier.fillMaxSize()) { checkGlyph(colors.ink) }
-            }
-            Column(Modifier.weight(1f)) {
-              // One line: the label without its marks. Its second line is dim and smaller, also without marks.
-              // A label or a second line of several lines is shown whole, as markdown: nothing the agent wrote about a choice is cut.
-              if (oneLine(option.label)) Text(plainLine(option.label), style = Kit.type.body, color = colors.ink) else MarkdownMessage(option.label)
-              option.description?.takeIf { it.isNotBlank() }?.let { if (oneLine(it)) Text(plainLine(it), color = if (on) colors.inkOnSelectionMuted else dim, style = Kit.type.secondary) else MarkdownMessage(it) }
-            }
+          QuestionChoice(on, field.multiple, answerable, { draft = draft.pick(field, option.value) }) {
+            // One line: the label without its marks. Its second line is dim and smaller, also without marks.
+            // A label or a second line of several lines is shown whole, as markdown: nothing the agent wrote about a choice is cut.
+            if (oneLine(option.label)) Text(plainLine(option.label), style = Kit.type.body, color = colors.ink) else MarkdownMessage(option.label)
+            option.description?.takeIf { it.isNotBlank() }?.let { if (oneLine(it)) Text(plainLine(it), color = if (on) colors.inkOnSelectionMuted else dim, style = Kit.type.secondary) else MarkdownMessage(it) }
           }
         }
       }
@@ -356,5 +342,25 @@ fun QuestionPanel(
     }
     notAnswered?.let { Text(it, color = colors.warning, style = Kit.type.secondary) }
     if (last && !canSubmit(fields, draft)) Text("Every question marked as required needs an answer first.", style = Kit.type.secondary, color = dim)
+  }
+}
+
+/** Native questions and saved decisions use the same keyboard and pointer controls. */
+@Composable
+internal fun QuestionChoice(on: Boolean, multiple: Boolean, enabled: Boolean, pick: () -> Unit, label: @Composable () -> Unit) {
+  val colors = Kit.colors
+  val row = RoundedCornerShape(KitRadius.dp.control)
+  val choice = rememberRowShown()
+  Row(
+    Modifier.fillMaxWidth().kitFocusRing(choice.shown().ring, row).clip(row)
+      .background(if (on) colors.selection else Color.Transparent)
+      .kitPress(choice, null, if (multiple) Role.Checkbox else Role.RadioButton, enabled, onClick = pick, toggled = on)
+      .padding(horizontal = S.s2, vertical = S.s1),
+    horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.Top,
+  ) {
+    Box(Modifier.size(Kit.size.icon.dp)) {
+      if (on) Canvas(Modifier.fillMaxSize()) { checkGlyph(colors.ink) }
+    }
+    Column(Modifier.weight(1f)) { label() }
   }
 }
