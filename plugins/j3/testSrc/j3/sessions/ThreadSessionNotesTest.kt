@@ -1,17 +1,28 @@
 package j3.sessions
 
+import j3.agents.AgentConnection
 import j3.agents.AgentDefinition
 import j3.agents.AgentDefinitions
+import j3.agents.AgentEvent
+import j3.agents.SessionInfo
 import j3.agents.agentTest
+import j3.permissions.PermissionMode
 import j3.threads.NOTES_AFTER_RESUME
 import j3.threads.NOTES_AFTER_SUMMARY
+import j3.threads.ThreadState
 import j3.threads.ThreadStore
 import j3.threads.TranscriptItem
 import j3.threads.notesAgain
 import j3.threads.notesFirst
 import j3.threads.notesTemplate
 import j3.withTempHome
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.launch
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -30,6 +41,116 @@ class ThreadSessionNotesTest {
   }
 
   private fun notices(f: Fixture) = f.store.transcript(f.id).filterIsInstance<TranscriptItem.Notice>().map { it.text }
+
+  private fun withPrompt(test: suspend CoroutineScope.(Fixture, Long, CompletableDeferred<Unit>) -> Unit) = withTempHome {
+    agentTest { background ->
+      val started = CompletableDeferred<Unit>()
+      val end = CompletableDeferred<Unit>()
+      val replies = CopyOnWriteArrayList<String>()
+      val agent = AgentDefinition("fake", "Fake") {
+        object : AgentConnection {
+          override suspend fun start(cwd: java.nio.file.Path, resumeSessionId: String?, onStatus: (String) -> Unit) =
+            SessionInfo("s", emptyList(), null)
+          override fun prompt(text: String) = flow {
+            started.complete(Unit)
+            end.await()
+            emit(AgentEvent.TurnEnded("end_turn"))
+          }
+          override suspend fun answerPermission(requestId: String, choiceId: String?) { replies += requestId }
+          override suspend fun selectModel(modelId: String) {}
+          override suspend fun selectEffort(effortId: String) {}
+          override suspend fun selectMode(modeId: String) = true
+          override suspend fun cancel() { end.complete(Unit) }
+          override fun close() { end.complete(Unit) }
+        }
+      }
+      val store = ThreadStore()
+      val id = store.create("/tmp", "fake", null, "New thread").id
+      store.update(id) { it.copy(permissionMode = PermissionMode.SUPERVISED) }
+      val session = ThreadSession(id, store, agent, background, keepsNotes = true)
+      val turn = launch { session.send("Write notes") }
+      started.await()
+      try {
+        test(Fixture(store, id, session, replies), session.browserTurn!!, end)
+      }
+      finally {
+        end.complete(Unit)
+        turn.join()
+      }
+      assertTrue(replies.isEmpty())
+    }
+  }
+
+  private fun Fixture.lastCard() = store.transcript(id).filterIsInstance<TranscriptItem.Permission>().last()
+
+  @Test
+  fun `a notes approval belongs to one edit and one live prompt only`() = withPrompt { f, prompt, _ ->
+    assertFalse(f.session.approveNotesEdit(prompt + 1, "Open", "bad"))
+    val edit = async(start = CoroutineStart.UNDISPATCHED) { f.session.approveNotesEdit(prompt, "Open", "Check the build") }
+    val card = f.lastCard()
+    assertTrue("Open" in card.title && "Check the build" in card.title)
+    assertEquals(ThreadState.WAITING, f.store.get(f.id)!!.state)
+    assertEquals(card.key, f.store.get(f.id)!!.waitingOn)
+    assertFalse(f.session.approveNotesEdit(prompt, "Done", "Other"))
+    f.session.answer("wrong", "allow", 0)
+    f.session.answer(card.key, "allow", 1)
+    f.session.answer(card.key, "wrong", 0)
+    assertFalse(f.lastCard().resolved)
+    f.session.answer(card.key, "allow", 0)
+    assertTrue(edit.await())
+    assertEquals("allow", f.lastCard().chosenId)
+    assertEquals(ThreadState.WORKING, f.store.get(f.id)!!.state)
+    assertEquals(null, f.store.get(f.id)!!.waitingOn)
+    f.store.update(f.id) { it.copy(permissionMode = PermissionMode.AUTO) }
+    val next = async(start = CoroutineStart.UNDISPATCHED) { f.session.approveNotesEdit(prompt, "Open", "Check again", append = true) }
+    f.session.answer(card.key, "allow", 0)
+    assertFalse(f.lastCard().resolved)
+    assertTrue("Check again" in f.lastCard().title)
+    f.session.answer(f.lastCard().key, "deny", 0)
+    assertFalse(next.await())
+    assertEquals("deny", f.lastCard().chosenId)
+  }
+
+  @Test
+  fun `cancelling a notes edit or ending its prompt dismisses the card`() = withPrompt { f, prompt, end ->
+    val first = async(start = CoroutineStart.UNDISPATCHED) { f.session.approveNotesEdit(prompt, "Open", "") }
+    assertTrue("Clear" in f.lastCard().title)
+    first.cancelAndJoin()
+    assertTrue(f.lastCard().resolved)
+    assertEquals(ThreadState.WORKING, f.store.get(f.id)!!.state)
+    val second = async(start = CoroutineStart.UNDISPATCHED) { f.session.approveNotesEdit(prompt, "Done", "Finish") }
+    end.complete(Unit)
+    assertFalse(second.await())
+    assertTrue(f.lastCard().resolved)
+    assertEquals(null, f.lastCard().chosenId)
+  }
+
+  @Test
+  fun `a permission mode change invalidates an open notes approval`() = withPrompt { f, prompt, _ ->
+    val edit = async(start = CoroutineStart.UNDISPATCHED) { f.session.approveNotesEdit(prompt, "Open", "Check") }
+    f.store.update(f.id) { it.copy(permissionMode = PermissionMode.PLAN) }
+    f.session.answer(f.lastCard().key, "allow", 0)
+    assertFalse(edit.await())
+    assertTrue(f.lastCard().resolved)
+    assertEquals(null, f.lastCard().chosenId)
+    assertFalse(f.session.approveNotesEdit(prompt, "Open", "Check again"))
+  }
+
+  @Test
+  fun `stop dismisses a notes edit`() = withPrompt { f, prompt, _ ->
+    val edit = async(start = CoroutineStart.UNDISPATCHED) { f.session.approveNotesEdit(prompt, "Open", "Check") }
+    f.session.stop()
+    assertFalse(edit.await())
+    assertTrue(f.lastCard().resolved)
+  }
+
+  @Test
+  fun `close dismisses a notes edit`() = withPrompt { f, prompt, _ ->
+    val edit = async(start = CoroutineStart.UNDISPATCHED) { f.session.approveNotesEdit(prompt, "Open", "Check") }
+    f.session.close()
+    assertFalse(edit.await())
+    assertTrue(f.lastCard().resolved)
+  }
 
   @Test
   fun `the notes are made with the first message, and the agent is told their path once, in front of it`() = withTempHome {

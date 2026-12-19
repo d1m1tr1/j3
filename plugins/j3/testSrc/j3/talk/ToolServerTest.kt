@@ -274,6 +274,28 @@ class ToolServerTest {
   private fun isError(reply: JsonObject) = reply["result"]!!.jsonObject["isError"]!!.jsonPrimitive.boolean
 
   @Test
+  fun notesUseOnlyTheAuthenticatedThreadEvenWithMessagingOff() = withHome(home.toString()) {
+    val store = ThreadStore(j3.checkpoints.jdkFileSystem().getPath(home.toString(), "threads"))
+    val id = store.create("/p", "agent", null, "Current").id
+    val thread = store.update(id) { it.copy(state = ThreadState.WORKING, turnStartedAt = 10L) }
+    store.append(id, TranscriptItem.UserMessage("here", "Check the picker"))
+    check(store.makeNotes(id, "## Decisions\n## Rules given\n## Open\n- Picker\n## Done\n"))
+    TalkService(
+      store, home, { it }, { _, _, _, _, _ -> error("No delivery") },
+      levels = { Level.OFF }, browserTurn = { 1L }, notesEnabled = true, isScratch = { false },
+    ).use { talk ->
+      val tools = checkNotNull(talk.toolsFor(thread))
+      Client(talkSocket(home, id), tools.env.getValue(TALK_SECRET_ENV)).use { client ->
+        client.initialize()
+        assertEquals(notesToolNames, names(client.ask(LIST)).toSet())
+        assertTrue("Picker" in text(client.ask(call(3, TOOL_READ_NOTES, "{}"))))
+        assertTrue(isError(client.ask(call(4, TOOL_READ_NOTES, """{"id":"other"}"""))))
+        assertTrue(isError(client.ask(call(5, TOOL_UPDATE_NOTES, """{"section":"Open","text":"lost"}"""))))
+      }
+    }
+  }
+
+  @Test
   fun childReportsAndParentReadsOverSeparateSockets() = withHome(home.toString()) {
     val store = ThreadStore()
     fun running(title: String, parent: String? = null): j3.threads.J3Thread {

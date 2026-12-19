@@ -520,6 +520,13 @@ class ThreadSession(
   /** Follow-up messages waiting for the running turn to end. Kept in memory only. */
   val queued: StateFlow<List<QueuedMessage>> = _queued
 
+  private class NotesApproval(val prompt: Long, val mode: PermissionMode) {
+    val key = "notes-${UUID.randomUUID()}"
+    val answer = CompletableDeferred<String?>()
+  }
+
+  @Volatile private var pendingNotes: NotesApproval? = null
+
   /** The question "run this repository's setup scripts?" while it is waiting for an answer: its transcript key and the answer. */
   @Volatile private var pendingSetup: Pair<String, CompletableDeferred<String?>>? = null
 
@@ -1175,7 +1182,8 @@ class ThreadSession(
       if (quietSince != null) heldStep?.invoke(HeldStep.JUDGED)
       val given = if (quietSince == null) null else synchronized(gate) {
         // What was looked at must still be so: the agent wrote nothing since, and asks nothing.
-        if (turnNumber != number || !mayGive() || agentSpokeAt != quietSince || openPermissions.isNotEmpty() || openQuestions.isNotEmpty()) null
+        if (turnNumber != number || !mayGive() || agentSpokeAt != quietSince ||
+            openPermissions.isNotEmpty() || openQuestions.isNotEmpty() || pendingNotes != null) null
         else Given(pending.removeFirst(), stops, CompletableDeferred(), pressed = false).also {
           giving = it.over
           publishQueued()
@@ -1214,7 +1222,8 @@ class ThreadSession(
     val quiet = (System.nanoTime() - spoke) / 1_000_000
     if (quiet < heldQuietMs) return null
     val turn = subagentTurn ?: return null
-    val working = store.get(threadId)?.state == ThreadState.WORKING && openPermissions.isEmpty() && openQuestions.isEmpty() && pendingSetup == null
+    val working = store.get(threadId)?.state == ThreadState.WORKING && openPermissions.isEmpty() && openQuestions.isEmpty() &&
+      pendingSetup == null && pendingNotes == null
     return spoke.takeIf { heldBySubagents(store.transcript(threadId), turn, followedTasks, working, quiet, heldQuietMs) }
   }
 
@@ -1680,6 +1689,7 @@ class ThreadSession(
         }
         finally {
           synchronized(gate) { browserPrompt = null }
+          if (pendingNotes != null) withContext(NonCancellable) { answerGate.withLock { finishNotes(null) } }
         }
         promptSpoke.set(true)
         // A prompt that gave no event after it took an own turn over: the work of that turn is still kept.
@@ -2593,6 +2603,10 @@ class ThreadSession(
    * its acceptance was taken back.
    */
   private suspend fun answerUnderGate(permissionKey: String, choiceId: String?, seenRevision: Int, modeSeen: Long, tellMode: (AgentConnection) -> Unit) {
+    pendingNotes?.takeIf { it.key == permissionKey }?.let {
+      if (seenRevision == 0 && (choiceId == null || choiceId == "allow" || choiceId == "deny")) finishNotes(choiceId)
+      return
+    }
     pendingSetup?.takeIf { it.first == permissionKey }?.let { (key, answer) ->
       // j3's own question never changes: an answer that names another revision was given to something else.
       if (seenRevision != 0) return
@@ -2906,10 +2920,12 @@ class ThreadSession(
   /** After an answer: the thread counts as a question only while one is open, and works again when nothing is. */
   private fun workingIfNothingIsOpen() {
     if (openQuestions.isEmpty() && pendingSetup == null && store.get(threadId)?.question == true) store.update(threadId) { it.copy(question = false) }
-    if (openPermissions.isEmpty() && openQuestions.isEmpty() && running.get()) setState(ThreadState.WORKING)
+    if (openPermissions.isEmpty() && openQuestions.isEmpty() && pendingNotes == null && running.get()) setState(ThreadState.WORKING)
     // The newest request was answered and an older one is open still: the thread waits on nothing new.
     val on = store.get(threadId)?.waitingOn
-    if (on != null && !openPermissions.containsKey(on) && !openQuestions.containsKey(on) && pendingSetup?.first != on) store.update(threadId) { it.copy(waitingOn = null) }
+    if (on != null && !openPermissions.containsKey(on) && !openQuestions.containsKey(on) && pendingSetup?.first != on && pendingNotes?.key != on) {
+      store.update(threadId) { it.copy(waitingOn = null) }
+    }
   }
 
   /**
@@ -3418,6 +3434,57 @@ class ThreadSession(
   /** The project's rules file, for `Open j3.json`. */
   private fun rulesFileOf(projectPath: String): String? = try { Path.of(projectPath, "j3.json").toString() } catch (_: Exception) { null }
 
+  /** The notes tool checks the text for secrets before asking. This answer belongs to j3 alone, never to ACP. */
+  internal suspend fun approveNotesEdit(prompt: Long, section: String, text: String, append: Boolean = false): Boolean {
+    if (!keepsNotes || section !in j3.threads.NOTES_HEADINGS || browserTurn != prompt) return false
+    val thread = store.get(threadId) ?: return false
+    if (thread.isReview || thread.permissionMode !in setOf(PermissionMode.SUPERVISED, PermissionMode.AUTO)) return false
+    val request = NotesApproval(prompt, thread.permissionMode)
+    val words = java.util.ResourceBundle.getBundle("messages.J3Chat")
+    val action = when {
+      append -> "notes.append"
+      text.isBlank() -> "notes.clear"
+      else -> "notes.ask"
+    }
+    val title = java.text.MessageFormat.format(words.getString(action), section) + if (text.isBlank()) "" else "\n$text"
+    val choices = listOf(
+      PermissionChoice("allow", words.getString("notes.allow"), true),
+      PermissionChoice("deny", words.getString("notes.deny"), false),
+    )
+    try {
+      answerGate.withLock {
+        if (pendingNotes != null || !request.current()) return false
+        pendingNotes = request
+        store.append(threadId, TranscriptItem.Permission(request.key, "", title, choices, kind = "edit", paths = notesPaths()))
+        store.flush(threadId)
+        store.update(threadId) { it.copy(state = ThreadState.WAITING, waitingOn = request.key) }
+        if (!request.current()) finishNotes(null)
+      }
+      return request.answer.await() == "allow" && request.current()
+    }
+    finally {
+      if (pendingNotes === request) withContext(NonCancellable) {
+        answerGate.withLock { if (pendingNotes === request) finishNotes(null) }
+      }
+    }
+  }
+
+  private fun NotesApproval.current(): Boolean = browserTurn == prompt && store.get(threadId)?.permissionMode == mode
+
+  /** Under answerGate. A timeout, Stop or the end of the prompt dismisses the card. */
+  private fun finishNotes(choice: String?) {
+    val request = pendingNotes ?: return
+    pendingNotes = null
+    val given = choice.takeIf { request.current() }
+    try {
+      markResolved(request.key, given, automatic = false)
+      workingIfNothingIsOpen()
+    }
+    finally {
+      request.answer.complete(given)
+    }
+  }
+
   private fun notesPaths(): List<String> = if (!keepsNotes) emptyList() else try { listOf(store.notesFile(threadId).toString()) } catch (_: Exception) { emptyList() }
 
   /** [notesPaths], for a test. */
@@ -3521,6 +3588,7 @@ class ThreadSession(
       if (synchronized(gate) { turnNumber } != turn) return
       // Under the gate answers are given under: an answer is wholly before this, or refused.
       answerGate.withLock {
+        finishNotes(null)
         pendingSetup?.let { (key, answer) -> if (answer.complete(null)) markResolved(key, null, automatic = false) }
       }
       if (running.get()) {
@@ -3570,13 +3638,17 @@ class ThreadSession(
   fun close() {
     // Counted before the wait is ended: the turn that wakes up finds the number changed. Under the gate an agent is
     // published under: a start sees the close, or its agent is published and taken below.
-    synchronized(gate) { closes.incrementAndGet() }
+    synchronized(gate) {
+      closes.incrementAndGet()
+      browserPrompt = null
+    }
     folderWait?.complete(Unit)
     // Under the gate answers are given under: an answer is wholly before the close, and reaches the agent, or
     // after it, and is refused. Never recorded as given and then not delivered.
     // An answer stuck on its way is not waited for beyond a moment: whoever closes may be the UI.
     val held = answerGate.tryLock() || runBlocking { withTimeoutOrNull(CLOSE_WAIT_MS) { answerGate.lock() } != null }
     try {
+      if (held) finishNotes(null) else pendingNotes?.answer?.complete(null)
       closeOpenQuestions()
       workingIfNothingIsOpen()
       dropConnection()

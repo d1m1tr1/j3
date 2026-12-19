@@ -85,6 +85,14 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
     // `stop_thread`: the running turn of a thread that the caller started, stopped without a question.
     stopper = { id -> getOrNull(id)?.stopRunningTurn() ?: false },
     canStop = ::canStopTurn,
+    notesEnabled = true,
+    approveNotes = ::approveNotes,
+    notesBusy = ::notesEditorBusy,
+    notesChanged = { path ->
+      com.intellij.openapi.vfs.LocalFileSystem.getInstance().findFileByPath(path.toString())?.let {
+        com.intellij.openapi.vfs.VfsUtil.markDirtyAndRefresh(false, false, false, it)
+      }
+    },
     browserEnabled = { j3.ui.web.browserEnabled() },
     browserTurn = ::currentBrowserTurn,
     browserCall = { thread, operation, tab, command, valid -> j3.ui.web.browserCall(thread, operation, tab, command, valid) },
@@ -134,6 +142,18 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
   fun getOrNull(threadId: String): ThreadSession? = if (store.get(threadId) == null) null else try { sessions.get(threadId) } catch (_: IllegalStateException) { null }
 
   private fun canStopTurn(id: String): Boolean = !sessions.isDeleting(id) && sessions.existing(id)?.canStopRunningTurn == true
+
+  private suspend fun approveNotes(id: String, prompt: Long, section: String, text: String, append: Boolean): Boolean =
+    sessions.existing(id)?.approveNotesEdit(prompt, section, text, append) == true
+
+  private fun notesEditorBusy(path: java.nio.file.Path): Boolean {
+    val file = com.intellij.openapi.vfs.LocalFileSystem.getInstance().findFileByPath(path.toString()) ?: return false
+    val documents = com.intellij.openapi.fileEditor.FileDocumentManager.getInstance()
+    if (documents.getCachedDocument(file)?.let(documents::isDocumentUnsaved) == true) return true
+    return com.intellij.openapi.project.ProjectManager.getInstance().openProjects.any {
+      it.getServiceIfCreated(j3.ui.files.NotesTabs::class.java)?.platformMaySave(file.path) == false
+    }
+  }
 
   private fun currentBrowserTurn(threadId: String): Long? = sessions.existing(threadId)?.browserTurn
 

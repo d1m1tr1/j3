@@ -214,6 +214,10 @@ class TalkService(
   private val browserTurn: (String) -> Long? = { null },
   private val browserCall: suspend (String, String, String?, WebCommand?, () -> Boolean) -> WebReply =
     { _, _, _, _, _ -> WebReply(BROWSER_REFUSED, error = true) },
+  private val notesEnabled: Boolean = false,
+  private val notesBusy: (Path) -> Boolean = { false },
+  private val notesChanged: (Path) -> Unit = {},
+  private val approveNotes: suspend (String, Long, String, String, Boolean) -> Boolean = { _, _, _, _, _ -> false },
 ) : TalkHost, TalkLink, AutoCloseable {
   private val server = ToolServer(home, this)
   private val lock = Any()
@@ -318,6 +322,7 @@ class TalkService(
       if (store.get(self.id)?.startedBy == null) remove(TOOL_REPORT)
     }
     if (startsOn(self.project)) addAll(listOf(TOOL_START, TOOL_STOP, TOOL_LIST_STARTED))
+    if (notesOn(self)) addAll(notesToolNames)
     if (browserOn(self)) addAll(browserToolNames)
   }
 
@@ -326,6 +331,7 @@ class TalkService(
   // answer, as before starting was there.
   override fun refusal(self: ThreadFacts, tool: String): String? = when (tool) {
     TOOL_START, TOOL_STOP, TOOL_LIST_STARTED -> if (startsOn(self.project)) null else REFUSED_START_OFF
+    in notesToolNames -> if (notesOn(self)) null else NOTES_UNAVAILABLE
     in browserToolNames -> if (browserOn(self)) null else BROWSER_REFUSED
     else -> messagingRefusal(self)
   }
@@ -337,6 +343,39 @@ class TalkService(
     }
     if (toldOff.add(self.id)) notice(self.id, REFUSED_OFF)
     return REFUSED_OFF
+  }
+
+  private fun notesOn(self: ThreadFacts): Boolean =
+    notesEnabled && !self.archived && !j3.projects.hiddenByRemoval(self.project, removed())
+
+  override fun notes(self: ThreadFacts, name: String, args: JsonObject, generation: Long): JsonObject {
+    fun denied() = toolResult(NOTES_UNAVAILABLE, true)
+    if (name !in notesToolNames || !notesOn(self)) return denied()
+    val thread = store.get(self.id) ?: return denied()
+    val prompt = browserTurn(self.id) ?: return denied()
+    val stopped = synchronized(lock) { stops[self.id] }
+    val localFile = store.notesFile(self.id)
+    val file = j3.checkpoints.jdkFileSystem().getPath(localFile.toString())
+    fun valid(): Boolean {
+      if (!server.isCurrent(self.id, generation) || browserTurn(self.id) != prompt || Thread.currentThread().isInterrupted) return false
+      val now = store.get(self.id) ?: return false
+      if (now.projectPath != self.project || now.archivedAt != null || !now.hasRunningTurn() ||
+          now.turnStartedAt != thread.turnStartedAt || now.permissionMode != thread.permissionMode || now.isReview != thread.isReview) return false
+      if (j3.projects.hiddenByRemoval(self.project, removedNow()) || !notesOn(self)) return false
+      if (store.peekTranscriptOrNull(self.id)?.none { it is TranscriptItem.Cut } != true) return false
+      return synchronized(lock) { live(self.id, generation) && stops[self.id] == stopped }
+    }
+    return notesCall(thread, file, name, args, server.maskActiveSecrets(setOf(self.id)), ::valid,
+      busy = { notesBusy(localFile) },
+      approve = { section, text, append ->
+        valid() && runBlocking { withTimeoutOrNull(askLimitMs) { approveNotes(self.id, prompt, section, text, append) } == true }
+      },
+      changed = { section ->
+        val title = java.text.MessageFormat.format(java.util.ResourceBundle.getBundle("messages.J3Chat").getString("notes.edit"), section)
+        store.append(self.id, TranscriptItem.ToolCall("notes-edit-${UUID.randomUUID()}", title, "edit", j3.agents.ToolStatus.DONE,
+                                                     paths = listOf(localFile.toString()), toolName = TOOL_UPDATE_NOTES))
+        notesChanged(localFile)
+      })
   }
 
   override fun recall(self: ThreadFacts, name: String, args: JsonObject, generation: Long): JsonObject {
@@ -469,7 +508,7 @@ class TalkService(
   }
 
   override fun toolsFor(thread: J3Thread): j3.agents.AgentTools? {
-    if (levelOf(thread.projectPath) == Level.OFF && !startsOn(thread.projectPath) && !browserOn(factsOf(thread))) return null
+    if (levelOf(thread.projectPath) == Level.OFF && !startsOn(thread.projectPath) && !browserOn(factsOf(thread)) && !notesOn(factsOf(thread))) return null
     return Lease(thread.id).open()
   }
 

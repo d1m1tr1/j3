@@ -7,7 +7,7 @@ import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption
 
-/** The notes of a thread: a file in the thread's own folder in j3's home, not in the repository. The agent writes it, the user may edit it, j3 only makes it. */
+/** The notes of a thread: a file in the thread's own folder in j3's home, not in the repository. Only the user and the agent edit it. */
 const val NOTES_FILE = "notes.md"
 
 /** The four headings a notes file is made with. */
@@ -23,8 +23,7 @@ const val NOTES_MAX_BYTES = 1_048_576
  * Makes the notes file in [folder] with [initial], the template or a copy of the active sections. Never write
  * through a link at its name, never over one that is there, and not in a folder that is a link. A link put in
  * the folder's place in the moment between that look and the making is not seen: whoever can do that in j3's own
- * home can write there anyway. True when it was made now. j3 writes nothing into it
- * afterwards. Writes a file: not for the UI thread.
+ * home can write there anyway. True when it was made now. Writes a file: not for the UI thread.
  */
 fun makeNotes(folder: Path, initial: String = notesTemplate()): Boolean = try {
   // The thread's own folder, and no other that a link put in its place leads to.
@@ -132,6 +131,11 @@ const val NOTES_CHANGED = "The agent changed the notes while you were editing"
 const val NOTES_KEEP_MINE = "Keep mine"
 const val NOTES_TAKE_AGENTS = "Take the agent's"
 
+private val notesCommit = Any()
+
+internal fun saveAgentNotes(folder: Path, bytes: ByteArray, base: NotesSeen, valid: () -> Boolean): NotesSave =
+  writeNotes(folder, bytes, { it == base && valid() }, null)
+
 private fun writeNotes(folder: Path, bytes: ByteArray, check: ((NotesSeen?) -> Boolean)?, beforeMove: (() -> Unit)?): NotesSave {
   try {
     if (Files.isSymbolicLink(folder)) return NotesSave.Failed
@@ -168,17 +172,20 @@ private fun writeNotes(folder: Path, bytes: ByteArray, check: ((NotesSeen?) -> B
         catch (_: java.nio.file.NoSuchFileException) {}
         catch (_: UnsupportedOperationException) {}
         beforeMove?.invoke()
-        if (!stillThere() || !plainOrAbsent()) return NotesSave.Failed
-        if (check != null) {
-          // The notes as they are in the held folder at this moment: other notes than the editor's are not written over.
-          val now = try {
-            held.newByteChannel(notes, setOf(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)).use { seenIn(it) ?: return NotesSave.Changed }
+        // The editor and the agent must not both pass the comparison before either moves its file.
+        synchronized(notesCommit) {
+          if (!stillThere() || !plainOrAbsent()) return NotesSave.Failed
+          if (check != null) {
+            // The notes as they are in the held folder at this moment: other notes than the editor's are not written over.
+            val now = try {
+              held.newByteChannel(notes, setOf(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)).use { seenIn(it) ?: return NotesSave.Changed }
+            }
+            catch (_: java.nio.file.NoSuchFileException) { null }
+            if (!check(now)) return NotesSave.Changed
           }
-          catch (_: java.nio.file.NoSuchFileException) { null }
-          if (!check(now)) return NotesSave.Changed
+          held.move(temp, held, notes)
+          moved = true
         }
-        held.move(temp, held, notes)
-        moved = true
         return NotesSave.Saved(notesSeenOf(bytes))
       }
       finally {
@@ -313,13 +320,13 @@ const val NOTES_MARK = "[j3: notes]"
 fun notesFirst(path: String): String =
   "$NOTES_MARK This thread has a notes file that only you and the user write: $path\n" +
   "It has four headings: Decisions, Rules given, Open, Done. Keep it up to date as you work: it is what is still there " +
-  "when your context is summarised or your session starts anew. j3 never writes in it and does not read it to you. " +
+  "when your context is summarised or your session starts anew. Use read_notes and update_notes when available. " +
   "It is outside your working folder: writing it may need the user's approval."
 
 /** What the agent is told with the first message after its context was summarised or its session started anew: the path again, never the text. */
 fun notesAgain(path: String): String =
   "$NOTES_MARK Your context was summarised or your session started anew. The notes of this thread are in $path\n" +
-  "Read them before you go on: what was decided is there, not in a summary."
+  "Read them before you go on. Use read_notes when available. The notes record earlier decisions."
 
 /** [text] as it goes to the agent with [note] about the notes in front; [text] alone when there is nothing to say. */
 fun withNotes(note: String?, text: String): String = if (note == null) text else "$note\n\n$text"

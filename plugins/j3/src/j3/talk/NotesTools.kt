@@ -1,0 +1,131 @@
+package j3.talk
+
+import j3.agents.PermissionChoice
+import j3.permissions.PermissionDecision
+import j3.permissions.PermissionMode
+import j3.permissions.PermissionRequest
+import j3.permissions.decide
+import j3.projects.safeLine
+import j3.threads.J3Thread
+import j3.threads.NOTES_HEADINGS
+import j3.threads.NotesSave
+import j3.threads.notesSeen
+import j3.threads.notesSeenOf
+import j3.threads.readNotes
+import j3.threads.saveAgentNotes
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
+import java.nio.file.Path
+
+internal const val TOOL_READ_NOTES = "read_notes"
+internal const val TOOL_UPDATE_NOTES = "update_notes"
+internal val notesToolNames = setOf(TOOL_READ_NOTES, TOOL_UPDATE_NOTES)
+internal const val NOTES_UNAVAILABLE = "Notes are unavailable for this thread or turn."
+internal const val NOTES_EDIT_LIMIT = 16_384
+private const val PAGE_SIZE = 4_096
+private const val BUSY = "The notes editor has pending changes. Wait for the user to save them, then call read_notes."
+private val edits = setOf("section", "expected_revision", "text", "append")
+
+internal fun J3Thread.mayEditNotes(): Boolean = !isReview && permissionMode != PermissionMode.PLAN
+
+private fun JsonObject.string(key: String): String? = (get(key) as? JsonPrimitive)?.takeIf { it.isString }?.content
+
+private fun conflict(revision: String?) = toolResult(buildJsonObject {
+  put("error", "Notes changed. Call read_notes and reconcile the edit before retrying.")
+  put("revision", revision)
+}.toString(), true)
+
+private fun updated(revision: String, changed: Boolean) = toolResult(buildJsonObject {
+  put("revision", revision)
+  put("changed", changed)
+}.toString(), false)
+
+/** Never split a credential across pages before masking it. */
+private fun cleaned(body: String, mask: (String) -> String): String =
+  maskBearer(withoutSecrets(mask(body), emptyList())).lineSequence().joinToString("\n") { line ->
+    if (line.length > 1_024 && ('"' in line || '\'' in line) && (':' in line || '=' in line)) "…" else safeLine(line)
+  }
+
+private fun page(args: JsonObject, sections: Map<String, String>, revision: String, mask: (String) -> String): JsonObject {
+  val section = args.string("section")
+  val offset = if ("offset" in args) (args["offset"] as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull else 0
+  if (args.keys.any { it != "section" && it != "offset" } || "section" in args && section !in NOTES_HEADINGS ||
+      offset == null || offset < 0 || section == null && "offset" in args) return toolResult("Invalid notes section or offset.", true)
+  val values = sections.filterKeys { section == null || section == it }.mapValues { cleaned(it.value, mask) }
+  if (values.values.any { offset > it.length || it.getOrNull(offset)?.isLowSurrogate() == true }) {
+    return toolResult("Invalid notes offset. Read the section again.", true)
+  }
+  val next = mutableMapOf<String, Int>()
+  val result = buildJsonObject {
+    put("revision", revision)
+    put("authority", "context_only")
+    putJsonObject("sections") {
+      for ((key, value) in values) {
+        var end = minOf(value.length, offset + if (section == null) PAGE_SIZE else NOTES_EDIT_LIMIT)
+        if (value.getOrNull(end)?.isLowSurrogate() == true) end--
+        put(key, value.substring(offset, end))
+        if (end < value.length) next[key] = end
+      }
+    }
+    putJsonObject("nextOffset") { for ((key, end) in next) put(key, end) }
+    put("redacted", values.any { (key, value) -> sections[key] != value })
+  }
+  return toolResult(result.toString(), false)
+}
+
+internal fun notesCall(
+  thread: J3Thread, file: Path, name: String, args: JsonObject, mask: (String) -> String,
+  valid: () -> Boolean, busy: () -> Boolean, approve: (String, String, Boolean) -> Boolean, changed: (String) -> Unit,
+): JsonObject {
+  fun refused() = toolResult(NOTES_UNAVAILABLE, true)
+  if (!valid()) return refused()
+  if (busy()) return toolResult(BUSY, true)
+  val original = readNotes(file) ?: return refused()
+  val base = notesSeenOf(original.toByteArray())
+  if (notesSeen(file.parent) != base) return toolResult("The notes changed or are not valid UTF-8. Read them again.", true)
+  val sections = notesSections(original) ?: return toolResult("The notes need the four original headings. No edit was made.", true)
+  if (name == TOOL_READ_NOTES) {
+    val result = page(args, sections, base.hash, mask)
+    return if (valid() && !busy()) result else refused()
+  }
+  if (name != TOOL_UPDATE_NOTES || !thread.mayEditNotes()) return refused()
+  val section = args.string("section")
+  val text = args.string("text")
+  val expected = args.string("expected_revision")
+  val append = if ("append" in args) (args["append"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull else false
+  if (args.keys.any { it !in edits } || section == null || section !in sections || expected == null ||
+      text == null || text.length > NOTES_EDIT_LIMIT || append == null || append && text.isBlank()) {
+    return toolResult("Supply a section, expected_revision and text. Omit the heading.", true)
+  }
+  if (expected != base.hash) return conflict(base.hash)
+  val old = sections.getValue(section)
+  if (!append && (old.length > NOTES_EDIT_LIMIT || cleaned(old, mask) != old)) {
+    return toolResult("This section is too long or contains masked text. Use append to keep the existing text.", true)
+  }
+  val input = text.replace("\r\n", "\n")
+  if (cleaned(input, mask) != input) return toolResult("Remove sensitive values from the notes edit.", true)
+  val body = if (append && old.isNotEmpty()) "$old\n$input" else input
+  val next = replaceNotesSection(original, section, body)
+    ?: return toolResult("Invalid notes body. Check headings, code fences and file size.", true)
+  if (next == original) return updated(base.hash, false)
+  val paths = listOf(file.toString())
+  val request = PermissionRequest("edit", paths, listOf(PermissionChoice("once", "Allow once", allows = true)))
+  if (decide(thread.permissionMode, request, thread.workDir, paths) == PermissionDecision.Ask && !approve(section, input, append)) {
+    return toolResult("The notes edit was not approved.", true)
+  }
+  if (!valid()) return refused()
+  if (busy()) return toolResult(BUSY, true)
+  return when (val saved = saveAgentNotes(file.parent, next.toByteArray(), base) { valid() && !busy() }) {
+    NotesSave.Changed -> if (valid()) conflict(notesSeen(file.parent)?.hash) else refused()
+    NotesSave.Failed -> toolResult("j3 could not safely save the notes. No edit was made.", true)
+    is NotesSave.Saved -> {
+      changed(section)
+      updated(saved.now.hash, true)
+    }
+  }
+}
