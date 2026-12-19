@@ -357,8 +357,11 @@ class TalkService(
   private fun artifactsOn(self: ThreadFacts): Boolean =
     artifactsEnabled && !self.archived && !j3.projects.hiddenByRemoval(self.project, removed())
 
-  private fun fileUnavailable(name: String): String =
-    if (name in artifactToolNames) ARTIFACT_UNAVAILABLE else "The editor tools are unavailable for this thread."
+  private fun fileUnavailable(name: String): String = when (name) {
+    in artifactToolNames -> ARTIFACT_UNAVAILABLE
+    in feedbackTools -> "Pull request feedback is unavailable for this thread."
+    else -> "The editor tools are unavailable for this thread."
+  }
 
   override fun artifacts(self: ThreadFacts, name: String, args: JsonObject, generation: Long): JsonObject {
     fun denied() = toolResult(fileUnavailable(name), true)
@@ -379,6 +382,12 @@ class TalkService(
     }
     if (!valid()) return denied()
     val mask = server.maskActiveSecrets(setOf(self.id))
+    if (name in feedbackTools) {
+      if (self.project.isBlank() || isScratch(self.project)) return denied()
+      val items = store.peekTranscriptOrNull(self.id) ?: return denied()
+      val result = feedbackCall(thread, items, name, args, mask) { store.get(self.id) }
+      return if (valid()) result else denied()
+    }
     if (name in codeToolNames) {
       if (self.project.isBlank() || isScratch(self.project)) return denied()
       val root = j3.checkpoints.jdkFileSystem().getPath(thread.workDir)

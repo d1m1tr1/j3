@@ -346,10 +346,22 @@ open class ThreadStore(
    * is written first, then the item, and only then do readers of this store see it. False when the disk did not
    * take it: the transcript is as it was, in memory as on the disk, and nothing of [item] is written later.
    */
-  fun appendFlushed(id: String, item: TranscriptItem): Boolean {
+  fun appendFlushed(id: String, item: TranscriptItem): Boolean = appendChecked(id, item, null)
+
+  /** Commit the preview only if the thread still owns this pull request. */
+  internal fun appendFeedback(id: String, item: TranscriptItem.Notice, checkCurrent: (J3Thread) -> Boolean): Boolean {
+    val feedback = item.feedback ?: return false
+    return appendChecked(id, item) { j3.pulls.feedbackMatches(it, feedback) && checkCurrent(it) }
+  }
+
+  private fun appendChecked(id: String, item: TranscriptItem, checkCurrent: ((J3Thread) -> Boolean)?): Boolean {
     var before: TranscriptItem? = null
     synchronized(lock) {
-      check(id in threads) { "Thread $id does not exist." }
+      if (checkCurrent != null) {
+        val thread = threads[id] ?: return false
+        if (!checkCurrent(thread)) return false
+      }
+      else check(id in threads) { "Thread $id does not exist." }
       bump(id)
       // A thread whose folder is gone has nowhere to be written: nothing is said to be on the disk.
       if (!folder(id).isDirectory()) return false

@@ -368,6 +368,8 @@ sealed interface TranscriptItem {
     val locationRevision: String? = null,
     val locationView: String = "source",
     val locationDiffKey: String? = null,
+    /** A snapshot the user shared from the Changes panel. */
+    val feedback: j3.pulls.PullFeedback? = null,
   ) : TranscriptItem
 
   /**

@@ -787,6 +787,7 @@ internal class ChangesTab(
     font = KitSwingType().secondary
   }
   private val pullRead = JBLabel().apply { foreground = KitSwing.color(KitColor.InkMuted); font = KitSwingType().secondary }
+  private val feedbackRow = FeedbackRow(project, scope) { threadState.value?.threadId }
   private val pullArea = JPanel(VerticalLayout(KitSpace.s2)).apply {
     isOpaque = false
     add(JPanel(BorderLayout(KitSwing.space(KitSpace.s2), 0)).apply {
@@ -805,6 +806,7 @@ internal class ChangesTab(
   /** Draws the Pull request block of [now]'s thread, from what is known of its branch's pull request; nothing for a thread without a branch. In memory only. */
   private fun showPull(now: ThreadPanelState?) {
     val thread = now?.threadId?.let { j3.sessions.ThreadSessions.getInstance().store.get(it) }
+    feedbackRow.display(thread?.takeUnless { now.scratch })
     val branch = thread?.branch
     pullArea.isVisible = thread != null && branch != null && now.scratch != true
     if (!pullArea.isVisible || thread == null) return
@@ -873,6 +875,7 @@ internal class ChangesTab(
       add(commitArea)
       add(mergeArea)
       add(pullArea)
+      add(feedbackRow)
       add(status)
       add(pushText)
       add(pushButtons.apply {
