@@ -44,6 +44,8 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import j3.agents.ToolStatus
+import j3.threads.TranscriptItem
 import j3.ui.kit.ButtonKind
 import j3.ui.kit.Kit
 import j3.ui.kit.KitRadius
@@ -156,6 +158,61 @@ internal fun WordButton(text: String, name: String, onClick: () -> Unit, modifie
  */
 @Composable
 internal fun BackgroundLineRow(line: LineWords, stop: StopLook, stopName: String, onDetails: () -> Unit, onStop: () -> Unit, detailsFocus: FocusRequester) {
+  ProcessLine(line) {
+    WordButton("Details", DETAILS_NAME, onDetails, Modifier.focusRequester(detailsFocus))
+    WordButton(stop.text, stopName, onStop, enabled = stop.enabled, tip = stop.tip)
+  }
+}
+
+internal data class ForegroundProcess(val key: String, val line: LineWords)
+
+internal const val PIN_DELAY_MS = 2_000L
+
+/** Only the current turn can have a foreground process. A promoted command already has its own controls. */
+internal fun foregroundProcesses(items: List<TranscriptItem>): List<ForegroundProcess> {
+  val from = items.indexOfLast(::startsTurn)
+  if (from < 0) return emptyList()
+  val current = items.subList(from + 1, items.size)
+  val requests = current.filterIsInstance<TranscriptItem.Permission>().associateBy { it.toolCallKey }
+  val promoted = current.filterIsInstance<TranscriptItem.Background>().mapTo(hashSetOf()) { it.toolKey }
+  return current.asReversed().mapNotNull { call ->
+    if (call !is TranscriptItem.ToolCall || call.kind != "execute" || call.status != ToolStatus.RUNNING ||
+        call.interrupted || call.endedAt != null || call.key in promoted) return@mapNotNull null
+    val request = requests[call.key]
+    if (request != null && (!request.resolved || request.chosenId == null || j3.threads.callEnd(call, request) != j3.threads.CallEnd.OPEN)) {
+      return@mapNotNull null
+    }
+    val command = call.command ?: call.title.trim().removeSurrounding("`").removePrefix("Run ")
+    val target = j3.talk.runSummary(command, null, null, call.status, false) { it }?.target
+    val shown = target ?: j3.ui.line2OfNow(j3.ui.ThreadNow.Running(command, call.startedAt), 0)?.code
+    ForegroundProcess(call.key, LineWords("Running", shown, call.startedAt))
+  }
+}
+
+/** Keep the previous long command visible while a new one is still brief. */
+internal fun pinnedProcess(processes: List<ForegroundProcess>, now: Long): ForegroundProcess? =
+  processes.firstOrNull { it.line.since == null || now - it.line.since >= PIN_DELAY_MS }
+
+@Composable
+internal fun ForegroundLine(items: List<TranscriptItem>, action: String, onShow: (String) -> Unit) {
+  val processes = remember(items) { foregroundProcesses(items) }
+  if (processes.isEmpty()) return
+  var now by remember(processes) { mutableStateOf(System.currentTimeMillis()) }
+  LaunchedEffect(processes) {
+    for (since in processes.mapNotNull { it.line.since }.distinct().sorted()) {
+      val remaining = PIN_DELAY_MS - (System.currentTimeMillis() - since)
+      if (remaining > 0) delay(remaining)
+      now = System.currentTimeMillis()
+    }
+  }
+  val process = pinnedProcess(processes, now) ?: return
+  ProcessLine(process.line) {
+    WordButton(action, action, { onShow(process.key) })
+  }
+}
+
+@Composable
+private fun ProcessLine(line: LineWords, controls: @Composable () -> Unit) {
   val dim = Kit.colors.inkMuted
   var now by remember { mutableStateOf(System.currentTimeMillis()) }
   LaunchedEffect(line.since) {
@@ -189,12 +246,11 @@ internal fun BackgroundLineRow(line: LineWords, stop: StopLook, stopName: String
           line.since?.let { since ->
             Row(Modifier.clearAndSetSemantics {}, horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically) {
               Text("·", color = dim, style = Kit.type.body, maxLines = 1, softWrap = false)
-              Text(turnTime((now - since) / 1000), color = dim, style = Kit.type.body, maxLines = 1, softWrap = false)
+              Text(turnTime(((now - since) / 1000).coerceAtLeast(0)), color = dim, style = Kit.type.body, maxLines = 1, softWrap = false)
             }
           }
         }
-        WordButton("Details", DETAILS_NAME, onDetails, Modifier.focusRequester(detailsFocus))
-        WordButton(stop.text, stopName, onStop, enabled = stop.enabled, tip = stop.tip)
+        controls()
       }
     }
   }

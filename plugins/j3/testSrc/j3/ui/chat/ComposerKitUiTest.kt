@@ -33,6 +33,8 @@ import androidx.compose.ui.test.runComposeUiTest
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import j3.agents.ModelChoice
+import j3.agents.ToolStatus
+import j3.threads.TranscriptItem
 import j3.permissions.PermissionMode
 import j3.ui.kit.ComposerWell
 import j3.ui.kit.Kit
@@ -85,6 +87,27 @@ class ComposerKitUiTest {
         ) { content() }
       }
     }
+  }
+
+  @Test
+  fun theProcessButtonRevealsTheCallAndLeavesWhenItEnds() = runComposeUiTest {
+    val start = TranscriptItem.UserMessage("u", "test")
+    val call = TranscriptItem.ToolCall("tool", "Terminal", "execute", ToolStatus.RUNNING, startedAt = System.currentTimeMillis() - 5000,
+                                       command = "./tests.cmd --module intellij.j3.tests")
+    var status by mutableStateOf(ToolStatus.RUNNING)
+    var shown: String? = null
+    setContent {
+      Panel(KitMode.Dark, 13, 540, 100) {
+        ForegroundLine(listOf(start, call.copy(status = status)), "Show in chat") { shown = it }
+      }
+    }
+    onNodeWithContentDescription("Running, tests.cmd --module intellij.j3.tests").assertExists()
+    onNodeWithContentDescription("Show in chat").performClick()
+    runOnIdle {
+      assertEquals("tool", shown)
+      status = ToolStatus.DONE
+    }
+    onNodeWithContentDescription("Show in chat").assertDoesNotExist()
   }
 
   @Test

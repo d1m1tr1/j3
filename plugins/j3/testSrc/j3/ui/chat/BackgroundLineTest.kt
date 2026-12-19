@@ -1,6 +1,8 @@
 package j3.ui.chat
 
+import j3.agents.ToolStatus
 import j3.threads.BackgroundState
+import j3.threads.TranscriptItem
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
@@ -8,6 +10,41 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class BackgroundLineTest {
+  private val start = TranscriptItem.UserMessage("user", "test")
+  private val process = TranscriptItem.ToolCall("one", "Terminal", "execute", ToolStatus.RUNNING, command = "npm test", startedAt = 1000)
+
+  @Test
+  fun theNewestLongCommandStaysVisibleWhileShortOnesComeAndGo() {
+    val next = process.copy(key = "two", command = "go build", startedAt = 5000)
+    val both = foregroundProcesses(listOf(start, process, next))
+    assertNull(pinnedProcess(both, 2999))
+    assertEquals("one", pinnedProcess(both, 3000)?.key)
+    assertEquals("one", pinnedProcess(both, 6999)?.key)
+    assertEquals("two", pinnedProcess(both, 7000)?.key)
+    assertEquals("one", foregroundProcesses(listOf(start, process, next.copy(status = ToolStatus.DONE))).single().key)
+  }
+
+  @Test
+  fun thePinExcludesOldTurnsRequestsAndBackgroundWork() {
+    val request = TranscriptItem.Permission("ask", process.key, "Allow?", emptyList())
+    val promoted = TranscriptItem.Background("bg", "id", process.key, "npm test", "", 1000)
+    for (last in listOf(start.copy(key = "new"), request, request.copy(resolved = true), promoted)) {
+      assertTrue(foregroundProcesses(listOf(start, process, last)).isEmpty())
+    }
+    for (other in listOf(process.copy(status = ToolStatus.PENDING), process.copy(status = ToolStatus.FAILED), process.copy(kind = "read"))) {
+      assertTrue(foregroundProcesses(listOf(start, other)).isEmpty())
+    }
+  }
+
+  @Test
+  fun thePinMasksCommandsForBothTheScreenAndSpeech() {
+    for (command in listOf("curl -H 'Authorization: Bearer abc123secret' https://example.invalid", "npm test --token abc123secret")) {
+      val line = foregroundProcesses(listOf(start, process.copy(command = command))).single().line
+      assertFalse("abc123secret" in backgroundSpoken(line))
+      assertEquals(process.startedAt, line.since)
+    }
+  }
+
   private fun row(id: String, command: String, startedAt: Long = 5_000) =
     BackgroundRow(id, command, startedAt, BackgroundState.RUNNING, null, null, "/tmp/p/s/tasks/$id.output", "s")
 

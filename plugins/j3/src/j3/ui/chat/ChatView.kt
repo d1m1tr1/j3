@@ -479,6 +479,9 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
       val agents = backgroundNow.count { it.kind == j3.threads.BackgroundKind.SUBAGENT }
       BackgroundLineRow(line, stop, stopName(backgroundNow.size - agents, agents), onDetails = { detailsOpen = true }, onStop = { model.stopBackground(backgroundNow.map { it.taskId }) }, detailsFocus = detailsFocus)
     }
+    if (state.running) {
+      ForegroundLine(state.items, chatWords.getString("process.show")) { revealAsked = it }
+    }
     state.question?.let { question ->
       QuestionPanel(question, state.agentName, state.takesAnswers, state.permissionMode, state.modeBeforePlan, onBuild = { answers -> model.answerAndBuild(question.key, answers) },
                     notAnswered = questionProblem(question.key, state.buildRefused)) { answers ->
