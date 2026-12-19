@@ -311,6 +311,112 @@ class ToolServerTest {
   private fun JsonObject.owners(field: String = "claims") =
     getValue(field).jsonArray.map { it.jsonObject.getValue("owner").jsonPrimitive.content }
 
+  private fun Workers.withTurnFile(block: (Client, String, Path, String) -> Unit) {
+    val repo = j3.worktrees.gitRepo(Path.of(project))
+    val thread = worker("Review")
+    val snapshot = checkNotNull(j3.checkpoints.Checkpoints(thread, repo).snapshot("Before the review"))
+    store.append(thread, TranscriptItem.UserMessage("u", "Review the menu", checkpoint = snapshot.index))
+    val file = Files.writeString(repo.resolve("README.md"), "new menu\n")
+    connect(thread).use { block(it, thread, file, snapshot.commit) }
+  }
+
+  private fun Client.turnDiff(args: String): JsonObject {
+    val reply = ask(call(3, "turn_diff", args))
+    assertFalse(isError(reply), text(reply))
+    return Json.parseToJsonElement(text(reply)).jsonObject
+  }
+
+  @Test
+  fun turnDiffUsesTheCheckpointAndDetectsAnEditAfterTheRead() = withWorkers {
+    withTurnFile { client, _, file, base ->
+      assertTrue("turn_diff" in names(client.ask(LIST)))
+      val list = client.turnDiff("""{"turn":1}""")
+      assertEquals(base, list.getValue("baseRevision").jsonPrimitive.content)
+      assertEquals("README.md", list.getValue("files").jsonArray.single().jsonObject.getValue("path").jsonPrimitive.content)
+      val args = """{"turn":1,"path":"README.md"}"""
+      val diff = client.turnDiff(args)
+      assertEquals("shared", diff.getValue("attribution").jsonPrimitive.content)
+      val hunks = diff.getValue("hunks").jsonArray.toString()
+      assertTrue("hello" in hunks && "new menu" in hunks, hunks)
+      val revision = diff.getValue("revision").jsonPrimitive.content
+      val check = """{"turn":1,"path":"README.md","expected_revision":"$revision"}"""
+      assertEquals(revision, client.turnDiff(check).getValue("revision").jsonPrimitive.content)
+      Files.writeString(file, "new page\n")
+      assertTrue(isError(client.ask(call(4, "turn_diff", check))))
+      val fresh = client.turnDiff(args)
+      assertFalse(revision == fresh.getValue("revision").jsonPrimitive.content)
+      assertTrue("new page" in fresh.getValue("hunks").toString())
+    }
+  }
+
+  @Test
+  fun earlierTurnUsesTheNextCheckpointAndRejectsAnExpiredCursor() = withWorkers {
+    withTurnFile { client, thread, file, _ ->
+      val text = (1..90).joinToString("") { "menu $it\n" }
+      Files.writeString(file, text)
+      val second = checkNotNull(j3.checkpoints.Checkpoints(thread, file.parent).snapshot("Next turn"))
+      store.append(thread, TranscriptItem.UserMessage("u2", "Continue", checkpoint = second.index))
+      Files.writeString(file, "later edit")
+      val args = """{"turn":1,"path":"README.md"}"""
+      val first = client.turnDiff(args)
+      assertEquals(second.commit, first.getValue("currentRevision").jsonPrimitive.content)
+      assertTrue("menu 1" in first.toString())
+      assertFalse("later edit" in first.toString())
+      val cursor = first.getValue("nextCursor").jsonPrimitive.content
+      val page = """{"turn":1,"path":"README.md","cursor":"$cursor"}"""
+      assertTrue("menu 90" in client.turnDiff(page).toString())
+      Files.writeString(file, "another edit")
+      assertTrue(isError(client.ask(call(4, "turn_diff", page))))
+      val latest = client.turnDiff("""{"turn":2,"path":"README.md"}""")
+      val next = latest.getValue("nextCursor").jsonPrimitive.content
+      val continued = client.turnDiff("""{"turn":2,"path":"README.md","cursor":"$next"}""")
+      assertTrue("another edit" in continued.toString())
+      store.append(thread, TranscriptItem.UserMessage("u3", "No snapshot"))
+      assertTrue(isError(client.ask(call(5, "turn_diff", """{"turn":2}"""))))
+    }
+  }
+
+  @Test
+  fun turnDiffPagesFileNamesAndDistinguishesEmptyFilesFromDeletions() = withWorkers {
+    withTurnFile { client, _, file, _ ->
+      Files.delete(file)
+      for (n in 1..21) Files.createFile(file.resolveSibling("new-$n.txt"))
+      val first = client.turnDiff("""{"turn":1}""")
+      assertEquals(20, first.getValue("files").jsonArray.size)
+      val cursor = first.getValue("nextCursor").jsonPrimitive.content
+      val page = """{"turn":1,"cursor":"$cursor"}"""
+      assertEquals(2, client.turnDiff(page).getValue("files").jsonArray.size)
+      val deleted = client.turnDiff("""{"turn":1,"path":"README.md"}""")
+      assertEquals("deleted", deleted.getValue("kind").jsonPrimitive.content)
+      val empty = client.turnDiff("""{"turn":1,"path":"new-1.txt"}""")
+      assertEquals("added", empty.getValue("kind").jsonPrimitive.content)
+      assertTrue(empty.getValue("hunks").jsonArray.isEmpty())
+      Files.delete(file.resolveSibling("new-2.txt"))
+      assertTrue(isError(client.ask(call(6, "turn_diff", page))))
+    }
+  }
+
+  @Test
+  fun turnDiffRejectsForeignPathsHiddenTurnsAndCachedCallsAfterSharingStops() = withWorkers {
+    withTurnFile { client, thread, _, _ ->
+      fun denied(args: String) = assertTrue(isError(client.ask(call(4, "turn_diff", args))), args)
+      denied("""{"turn":1,"path":"../README.md"}""")
+      denied("""{"turn":1,"path":"$project/README.md"}""")
+      denied("""{"turn":1,"path":"README.md","id":"other"}""")
+      denied("""{"turn":2}""")
+      val args = """{"turn":1,"path":"README.md"}"""
+      client.turnDiff(args)
+      level.set(Level.OFF)
+      assertFalse("turn_diff" in names(client.ask(LIST)))
+      denied(args)
+      level.set(Level.ALLOWED)
+      client.turnDiff(args)
+      store.append(thread, TranscriptItem.Cut("cut", "u", 42))
+      denied(args)
+      denied("""{"turn":1}""")
+    }
+  }
+
   @Test
   fun workersCanClaimTheSameFileAndReleaseOnlyTheirOwnWork() = withWorkers {
     val first = worker("First")
