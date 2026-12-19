@@ -75,6 +75,7 @@ import j3.ui.kit.kitFocusRing
 import j3.ui.kit.kitListRowBehaviour
 import j3.ui.kit.rememberRowShown
 import j3.ui.panel.ThreadPanelController
+import j3.ui.panel.ThreadPanelState
 import j3.ui.quietRowSaid
 import j3.workspace.J3Workspace
 import kotlinx.coroutines.Dispatchers
@@ -88,11 +89,15 @@ import javax.swing.JComponent
 private const val ARTIFACTS_EVERY_MS = 1_000L
 private const val ARTIFACTS_AGAIN_MS = 20_000L
 
-/** Where the user is, as the Artifacts window names it. */
-internal fun artifactPlaceOf(place: j3.repos.Place?): ArtifactPlace = when (place) {
+private fun ThreadPanelState.artifactThread() = ArtifactPlace.Thread(threadId, projectPath.takeUnless { scratch })
+
+/** A file tab keeps its thread. A different thread or project takes precedence. */
+internal fun artifactPlaceOf(place: j3.repos.Place?, retained: ArtifactPlace.Thread? = null): ArtifactPlace = when (place) {
   is j3.repos.Place.Thread -> ArtifactPlace.Thread(place.threadId, place.project)
-  is j3.repos.Place.Project -> ArtifactPlace.Project(place.project)
-  is j3.repos.Place.All, null -> ArtifactPlace.All
+  is j3.repos.Place.Project -> retained?.takeIf {
+    (it.project?.let { path -> j3.repos.projectKeyOf(path, false) } ?: j3.repos.NO_PROJECT_FILTER) == place.project
+  } ?: ArtifactPlace.Project(place.project)
+  is j3.repos.Place.All, null -> retained ?: ArtifactPlace.All
 }
 
 /** What the window shows at this moment, for a dev run and for the header's choice. */
@@ -125,11 +130,12 @@ internal class ArtifactsWindowFactory : ToolWindowFactory, DumbAware {
   @OptIn(kotlinx.coroutines.FlowPreview::class)
   override fun createToolWindowContent(project: Project, toolWindow: ToolWindow) {
     val follow = project.service<GitLogFollow>().also { it.start() }
+    val panel = project.service<ThreadPanelController>().state
     val sessions = j3.sessions.ThreadSessions.getInstance()
     val reader = ArtifactsReader(sessions.store, deleting = { sessions.isDeleting(it) })
     // What the user picked in the header's choice, and where they were then: it holds while they stay there.
     val pick = MutableStateFlow<PlacePick?>(null)
-    fun here(): ArtifactPlace = artifactPlaceOf(follow.view.value?.place)
+    fun here(): ArtifactPlace = artifactPlaceOf(follow.view.value?.place, panel.value?.artifactThread())
     toolWindow.setTitleActions(listOf(PlaceAction(
       choices = { placeChoices(here()) { id -> sessions.store.get(id)?.title } }, shown = { placeShown(here(), pick.value) },
       pick = { picked -> pick.value = PlacePick(here(), picked).takeIf { picked != here() } },
@@ -146,9 +152,11 @@ internal class ArtifactsWindowFactory : ToolWindowFactory, DumbAware {
     val local = MutableStateFlow<j3.artifacts.RowsMade?>(null)
     toolWindow.addJ3ComposeTab("") {
       val view by follow.view.collectAsState()
+      val retained by remember { panel.map { it?.artifactThread() }.distinctUntilChanged() }.collectAsState(panel.value?.artifactThread())
       val picked by pick.collectAsState()
       val visible by showing.collectAsState()
-      val place = placeShown(artifactPlaceOf(view?.place), picked)
+      val at = artifactPlaceOf(view?.place, retained)
+      val place = placeShown(at, picked)
       // The conversation changes many times a second while an agent writes: looked at once a second at most.
       val revision by remember { sessions.store.revision.sample(ARTIFACTS_EVERY_MS) }.collectAsState(0L)
       // Made off the UI thread: it reads conversations and notes, and looks at files.
@@ -167,7 +175,6 @@ internal class ArtifactsWindowFactory : ToolWindowFactory, DumbAware {
         ArtifactsShown.askedThread.value = null
       }
       // A pick holds while the user stays where it was made: once they are elsewhere it is over, also when they come back.
-      val at = artifactPlaceOf(view?.place)
       androidx.compose.runtime.LaunchedEffect(at) { pick.value?.let { if (it.at != at) pick.value = null } }
       // The lines of threads whose page links were more than the window takes.
       var more by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }

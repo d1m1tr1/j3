@@ -3,6 +3,9 @@ package j3.ui.windows
 import j3.agents.FileDiff
 import j3.agents.ToolStatus
 import j3.artifacts.ArtifactPlace
+import j3.artifacts.PlacePick
+import j3.artifacts.placeShown
+import j3.repos.Place
 import j3.threads.ThreadStore
 import j3.threads.TranscriptItem
 import j3.withTempHome
@@ -12,6 +15,35 @@ import org.junit.jupiter.api.Test
 import java.nio.file.Files
 
 class ArtifactsReaderTest {
+  @Test
+  fun aPictureTabKeepsTheSameThreadRowsAndHeaderChoice() = withTempHome { home ->
+    val root = Files.createDirectory(home.resolve("site")).toRealPath()
+    val project = root.toString()
+    val store = ThreadStore()
+    fun picture(name: String): String {
+      val id = store.create(project, "replay", null, name).id
+      Files.createFile(root.resolve(name))
+      store.append(id, TranscriptItem.UserMessage("u", "Draw a picture"))
+      store.append(id, edit("draw", name, ""))
+      return id
+    }
+    val first = picture("first.png")
+    val second = picture("second.png")
+    val reader = ArtifactsReader(store)
+    val thread = ArtifactPlace.Thread(first, project)
+    val chat = artifactPlaceOf(Place.Thread(first, project, project, emptyList()))
+    val image = artifactPlaceOf(Place.All(emptyList()), thread)
+    assertEquals(chat, image)
+    assertEquals(listOf("first.png"), reader.rows(image)!!.map { it.path })
+    assertEquals(thread, artifactPlaceOf(Place.Project(project, emptyList()), thread))
+    val all = PlacePick(chat, ArtifactPlace.All)
+    assertEquals(setOf(first, second), reader.rows(placeShown(image, all))!!.map { it.threadId }.toSet())
+    val other = artifactPlaceOf(Place.Thread(second, project, project, emptyList()), thread)
+    assertEquals(ArtifactPlace.Thread(second, project), placeShown(other, all))
+    assertEquals(ArtifactPlace.Project("/other"), artifactPlaceOf(Place.Project("/other", emptyList()), thread))
+    assertEquals(ArtifactPlace.All, artifactPlaceOf(Place.All(emptyList()), null))
+  }
+
   private fun edit(key: String, path: String, after: String) = TranscriptItem.ToolCall(key, "Write $path", "edit", ToolStatus.DONE, diff = FileDiff(path, null, after), paths = listOf(path))
 
   @Test

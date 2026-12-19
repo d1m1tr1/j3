@@ -161,6 +161,28 @@ class ThreadsPanelUiTest {
   }
 
   @Test
+  fun `Tab after New Thread skips the empty results and reaches the next visible action`() = runComposeUiTest {
+    val bar = SettleBar("upd", "Settled", canUndo = true)
+    setContent {
+      CompositionLocalProvider(LocalKit provides kitValues(KitMode.Light)) {
+        Box(Modifier.size(316.dp, 664.dp)) {
+          ThreadsPanel(ThreadListSamples.frame3State(), pagesActions, bar = bar, typeQuery = "missing-thread-xyz")
+        }
+      }
+    }
+    waitForIdle()
+    assertTrue(onAllNodesWithText("No thread matches.", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty())
+    val plus = onNodeWithContentDescription("New Thread", substring = true)
+    plus.requestFocus()
+    plus.performKeyInput { pressKey(Key.Tab) }
+    waitForIdle()
+    onNodeWithContentDescription("Undo").assertIsFocused()
+    onRoot().performKeyInput { keyDown(Key.ShiftLeft); pressKey(Key.Tab); keyUp(Key.ShiftLeft) }
+    waitForIdle()
+    plus.assertIsFocused()
+  }
+
+  @Test
   fun `a search shows In messages with the snippet`() = runComposeUiTest {
     val hits = MessageHits("tax", listOf(j3.palette.PaletteItem.MessageItem("rel", "t2-a", "…the tax rules change in the release notes…", "Release 0.2.0")))
     panel(hits = hits, typeQuery = "tax")

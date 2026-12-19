@@ -159,7 +159,7 @@ class ComposerBarTest {
     assertEquals(
       listOf(ComposerNote("Full access: The agent will not ask before changing files or running commands.", warning = true),
              ComposerNote("Pastes over 20 lines become a text chip. Images and copied files become attachments.", warning = false),
-             ComposerNote("Queued messages are not saved if j3 is closed.", warning = false)),
+             ComposerNote("Quitting or restarting j3 discards queued messages.", warning = true)),
       composerNotes(PermissionMode.FULL_ACCESS, queued = 2, chips = 1),
     )
   }

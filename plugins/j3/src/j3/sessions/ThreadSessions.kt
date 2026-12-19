@@ -125,6 +125,9 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
   }
 
   init {
+    com.intellij.openapi.application.ApplicationManager.getApplication().addApplicationListener(
+      QueueExit(count = { sessions.all().sumOf { it.queued.value.size } }), this,
+    )
     // Below [sessions]: the notes that a quit or a crash lost are given once, off the UI thread.
     scope.launch(kotlinx.coroutines.Dispatchers.IO) {
       try {

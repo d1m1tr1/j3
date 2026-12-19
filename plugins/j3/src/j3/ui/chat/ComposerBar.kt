@@ -124,7 +124,7 @@ data class ComposerNote(val text: String, val warning: Boolean)
 fun composerNotes(mode: PermissionMode, queued: Int, chips: Int): List<ComposerNote> = listOfNotNull(
   mode.takeIf { it == PermissionMode.FULL_ACCESS }?.let { ComposerNote("${it.label}: ${it.warning}", warning = true) },
   ComposerNote(PASTE_HINT, warning = false).takeIf { chips > 0 },
-  ComposerNote("Queued messages are not saved if j3 is closed.", warning = false).takeIf { queued > 0 },
+  if (queued > 0) ComposerNote(j3.sessions.queueWarning, warning = true) else null,
 )
 
 /**

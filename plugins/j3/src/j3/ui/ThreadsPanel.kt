@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -255,7 +256,9 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
       else if (state.groups.isEmpty()) EmptyPage(state.archivedLink, actions, Modifier.weight(1f))
       else if (shown.groups.isEmpty()) PageLine("No thread matches.")
       if (state.groups.isNotEmpty()) {
-        KitList(
+        // Keep the notice at the foot of the panel without a keyboard stop for an empty list.
+        if (items.isEmpty()) Spacer(Modifier.weight(1f))
+        else KitList(
           items.size, list, Modifier.weight(1f).fillMaxWidth().padding(start = KitSpace.dp.s2, end = KitSpace.dp.s2, bottom = KitSpace.dp.s2).testTag(THREAD_LIST),
           label = { itemLabel(items[it], state.archivedLink) },
           onOpen = { index ->
