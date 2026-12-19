@@ -247,25 +247,44 @@ class TitleBarTest {
           size = preferredSize
         }
         val image = BufferedImage(button.width, button.height, BufferedImage.TYPE_INT_ARGB)
+        val ground = swingColor(KitColor.SurfaceControl, dark)
+        fun isInk(rgb: Int) = (rgb ushr 24) == 255 && kotlin.math.abs((rgb and 255) - ground.blue) > 12
+        val contentWidth: Int
+        val iconInset: Int
         val g = image.createGraphics()
         try {
           g.setRenderingHint(java.awt.RenderingHints.KEY_FRACTIONALMETRICS,
                              if (fractional) java.awt.RenderingHints.VALUE_FRACTIONALMETRICS_ON
                              else java.awt.RenderingHints.VALUE_FRACTIONALMETRICS_OFF)
+          g.setRenderingHint(java.awt.RenderingHints.KEY_TEXT_ANTIALIASING, java.awt.RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
+          // Compare layout padding. The SVG has transparent edges and the final N's
+          // side bearing varies with the installed font and the active look and feel.
+          val icon = com.intellij.openapi.util.IconLoader.getDarkIcon(button.icon, dark)
+          contentWidth = icon.iconWidth + 2 * px(KitSpace.s1_5) +
+            g.getFontMetrics(fonts.body).stringWidth(button.words) + g.getFontMetrics(fonts.secondary).stringWidth(button.note)
+          val sample = BufferedImage(icon.iconWidth, icon.iconHeight, BufferedImage.TYPE_INT_ARGB)
+          val sg = sample.createGraphics()
+          try {
+            sg.color = ground
+            sg.fillRect(0, 0, sample.width, sample.height)
+            icon.paintIcon(button, sg, 0, 0)
+          }
+          finally { sg.dispose() }
+          iconInset = (0 until sample.width).first { x -> (0 until sample.height).any { y -> isInk(sample.getRGB(x, y)) } }
           button.paint(g)
         }
         finally { g.dispose() }
-        val ground = swingColor(KitColor.SurfaceControl, dark).rgb
         val middle = image.height / 2
         val edges = (0 until image.width).filter { image.getRGB(it, middle) ushr 24 > 128 }
         val ink = edges.filter { x ->
           (px(KitSpace.s1) until image.height - px(KitSpace.s1)).any { y ->
-            val rgb = image.getRGB(x, y)
-            (rgb ushr 24) == 255 && kotlin.math.abs((rgb and 255) - (ground and 255)) > 12
+            isInk(image.getRGB(x, y))
           }
         }
-        val left = ink.first() - edges.first()
-        val right = edges.last() - ink.last()
+        assertEquals(image.width, edges.size)
+        val left = ink.first() - edges.first() - iconInset
+        val right = edges.size - left - contentWidth
+        assertTrue(ink.last() >= left + contentWidth - fonts.secondary.size, "Shortcut must be visible")
         val name = "new-thread-$base-$dark-$fractional"
         if (System.getenv("J3_TITLE_SHOTS") == "1") {
           val dir = Path.of(System.getenv("TEST_UNDECLARED_OUTPUTS_DIR") ?: "/tmp/j3-48-preview").resolve("title")
