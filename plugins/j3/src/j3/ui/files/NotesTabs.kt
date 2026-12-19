@@ -8,6 +8,7 @@ import com.intellij.openapi.fileEditor.FileEditorManagerListener
 import com.intellij.openapi.fileEditor.impl.EditorTabTitleProvider
 import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.util.text.HtmlChunk
 import com.intellij.openapi.vfs.VirtualFile
 import j3.threads.NOTES_FILE
 import j3.workspace.J3Workspace
@@ -27,7 +28,7 @@ fun notesThread(path: String, threads: String): String? {
 
 /** What the tab of the notes of the thread called [title] is called: `Notes · Fix paste into the composer`. */
 fun notesTabTitle(title: String): String {
-  return "Notes · ${title.lineSequence().firstOrNull().orEmpty().trim().ifEmpty { "thread" }}"
+  return "Notes · ${j3.threads.notesDisplayText(title.lineSequence().firstOrNull().orEmpty().trim()).ifEmpty { "thread" }}"
 }
 
 private fun threadsFolder(): String? = try { j3.J3Paths.threads().toString() } catch (_: Exception) { null }
@@ -37,8 +38,11 @@ internal class NotesTabTitleProvider : EditorTabTitleProvider, DumbAware {
   override fun getEditorTabTitle(project: Project, file: VirtualFile): String? {
     if (!file.isInLocalFileSystem || file.name != NOTES_FILE || !J3Workspace.isWorkspace(project)) return null
     val id = notesThread(file.path, threadsFolder() ?: return null) ?: return null
-    return j3.sessions.ThreadSessions.getInstance().store.get(id)?.let { notesTabTitle(it.title) }
+    return notesTabTitle(j3.sessions.ThreadSessions.getInstance().store.get(id)?.title.orEmpty())
   }
+
+  override fun getEditorTabTooltipHtml(project: Project, virtualFile: VirtualFile): HtmlChunk? =
+    getEditorTabTitle(project, virtualFile)?.let { HtmlChunk.text(it) }
 }
 
 /** How the last save of notes went, for a dev command: whether the notes hold the text, whether the file was written on the UI thread, whether the document still counts as unsaved, and whether other notes were found on the disk than the editor took its text from. */

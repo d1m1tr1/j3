@@ -68,6 +68,7 @@ class ThreadsPanelUiTest {
     openAt = { id, key -> openedAt += id to key },
     menu = { menus += it },
     listMenu = { _, _ -> asked += "list menu" },
+    filters = { _, _ -> asked += "filters" },
   )
 
   private fun androidx.compose.ui.test.ComposeUiTest.panel(state: ThreadsPanelState = ThreadListSamples.frame3State(), hits: MessageHits = MessageHits(), typeQuery: String? = null) {
@@ -80,10 +81,14 @@ class ThreadsPanelUiTest {
 
 
   @Test
-  fun `the header has the field, Group and sort and New Thread, in Tab order`() = runComposeUiTest {
+  fun `the header has search, direct filters, group and sort and new thread in Tab order`() = runComposeUiTest {
     panel()
     onNodeWithContentDescription("Filter threads").requestFocus()
     onNodeWithContentDescription("Filter threads").performKeyInput { pressKey(Key.Tab) }
+    waitForIdle()
+    val filters = onNodeWithContentDescription("Filter by project, label or unread")
+    filters.assertIsFocused()
+    filters.performKeyInput { pressKey(Key.Enter); pressKey(Key.Tab) }
     waitForIdle()
     onNodeWithContentDescription("Group and sort").assertIsFocused()
     onNodeWithContentDescription("Group and sort").performKeyInput { pressKey(Key.Tab) }
@@ -92,7 +97,7 @@ class ThreadsPanelUiTest {
     onNodeWithContentDescription("New Thread", substring = true).performClick()
     onNodeWithContentDescription("Group and sort").performClick()
     waitForIdle()
-    assertEquals(listOf("new", "list menu"), asked)
+    assertEquals(listOf("filters", "new", "list menu"), asked)
   }
 
   @Test
@@ -166,7 +171,7 @@ class ThreadsPanelUiTest {
     setContent {
       CompositionLocalProvider(LocalKit provides kitValues(KitMode.Light)) {
         Box(Modifier.size(316.dp, 664.dp)) {
-          ThreadsPanel(ThreadListSamples.frame3State(), pagesActions, bar = bar, typeQuery = "missing-thread-xyz")
+          ThreadsPanel(ThreadListSamples.frame3State(), pagesActions, bar = bar, hits = MessageHits("missing-thread-xyz"), typeQuery = "missing-thread-xyz")
         }
       }
     }
@@ -180,6 +185,57 @@ class ThreadsPanelUiTest {
     onRoot().performKeyInput { keyDown(Key.ShiftLeft); pressKey(Key.Tab); keyUp(Key.ShiftLeft) }
     waitForIdle()
     plus.assertIsFocused()
+  }
+
+  @Test
+  fun `keep title matches visible while the message index catches up`() = runComposeUiTest {
+    var hits by androidx.compose.runtime.mutableStateOf(MessageHits())
+    setContent {
+      CompositionLocalProvider(LocalKit provides kitValues(KitMode.Dark)) {
+        Box(Modifier.size(200.dp, 664.dp)) {
+          ThreadsPanel(ThreadListSamples.frame3State(), actions, hits = hits, typeQuery = "Improvements")
+        }
+      }
+    }
+    waitForIdle()
+    onNodeWithContentDescription("Improvements", substring = true).assertExists()
+    fun progress() = onAllNodesWithText("Searching messages…", useUnmergedTree = true).fetchSemanticsNodes().size
+    assertEquals(1, progress())
+    hits = MessageHits("Improvements", pending = true)
+    waitForIdle()
+    assertEquals(1, progress())
+    hits = MessageHits("Improvements")
+    waitForIdle()
+    assertEquals(0, progress())
+  }
+
+  @Test
+  fun `Done and Settled keep their folds when the list leaves and returns`() = runComposeUiTest {
+    val sections = androidx.compose.runtime.mutableStateOf(INITIALLY_COLLAPSED)
+    var visible by androidx.compose.runtime.mutableStateOf(true)
+    val state = ThreadsPanelState(listOf(
+      ThreadGroup("Done", listOf(ThreadRow("a", "Done thread", "", ThreadStatus.IDLE, "2h")), DONE_ID),
+      ThreadGroup("Settled", listOf(ThreadRow("b", "Settled thread", "", ThreadStatus.SETTLED, "3d")), SETTLED_ID),
+    ))
+    setContent {
+      CompositionLocalProvider(LocalKit provides kitValues(KitMode.Dark)) {
+        if (visible) Box(Modifier.size(240.dp, 664.dp)) { ThreadsPanel(state, actions, sections = sections) }
+      }
+    }
+    val done = onNodeWithContentDescription("Done, 1, expanded")
+    assertEquals("The agent finished its turn. Send a message to continue.", done.fetchSemanticsNode().config[SemanticsProperties.StateDescription])
+    done.performClick()
+    onNodeWithContentDescription("Settled, 1, collapsed").performClick()
+    waitForIdle()
+    visible = false
+    waitForIdle()
+    visible = true
+    waitForIdle()
+    onNodeWithContentDescription("Done, 1, collapsed").assertExists()
+    val settled = onNodeWithContentDescription("Settled, expanded")
+    assertEquals("You marked these threads as finished. Choose Reopen to continue.",
+                 settled.fetchSemanticsNode().config[SemanticsProperties.StateDescription])
+    assertEquals(setOf(DONE_ID), sections.value)
   }
 
   @Test

@@ -17,7 +17,7 @@ internal var devSetup: Pair<String, Path>? = null
  * the agent announced. Reads the disk, within the readers' budget: not for the UI thread. A folder that cannot be
  * read gives what could be read, and never fails.
  */
-fun readSetupView(agentId: String, folder: String, commands: List<String>): List<SetupGroupView> {
+fun readSetupView(agentId: String, folder: String, commands: List<j3.agents.AgentCommand>): List<SetupGroupView> {
   val j3Home = System.getProperty("j3.home")
   val dev = devSetup?.takeIf { !j3Home.isNullOrBlank() }
   val reader = setupReaderFor(dev?.first ?: agentId)
@@ -28,5 +28,5 @@ fun readSetupView(agentId: String, folder: String, commands: List<String>): List
     // Said by its kind alone elsewhere; nothing of a file is in a message.
     null
   }
-  return setupView(setup, commands)
+  return announcedSetup(setup, commands)
 }

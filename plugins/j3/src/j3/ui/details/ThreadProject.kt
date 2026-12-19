@@ -107,20 +107,32 @@ private fun ProjectLocation(space: Workspace) {
   if (branch != null && branch.dim.isNotEmpty()) BasicText(branch.dim, style = muted)
   if (folder != null || workspace != null) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-      val maxLabel = if (folder == null) maxWidth else maxWidth / 3
-      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically) {
-        if (folder != null) {
-          Box(Modifier.weight(1f)) { FittedPath(folder.value, Kit.type.code.copy(color = Kit.colors.inkMuted), folder.tip ?: folder.value) }
-        }
-        if (workspace != null) {
-          Row(Modifier.widthIn(max = maxLabel), verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(S.s1)) {
-            val ink = Kit.colors.inkMuted
-            Canvas(Modifier.size(Kit.size.icon.dp)) { stackGlyph(ink) }
-            KitTooltip("${workspace.name} · ${workspace.value}") {
-              BasicText(workspace.value, style = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
+      val stack = folder != null && workspace != null && maxWidth < (Kit.px.body.size * 20).dp
+      val maxLabel = if (folder == null || stack) maxWidth else maxWidth / 3
+      @Composable fun workspaceLabel() {
+        if (workspace == null) return
+        Row(Modifier.widthIn(max = maxLabel), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(S.s1)) {
+          val ink = Kit.colors.inkMuted
+          Canvas(Modifier.size(Kit.size.icon.dp)) { stackGlyph(ink) }
+          KitTooltip("${workspace.name} · ${workspace.value}") {
+            BasicText(workspace.value, style = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
           }
+        }
+      }
+      @Composable fun folderLabel() {
+        if (folder != null) FittedPath(folder.value, Kit.type.code.copy(color = Kit.colors.inkMuted), folder.tip ?: folder.value)
+      }
+      if (stack) {
+        Column(verticalArrangement = Arrangement.spacedBy(S.s1)) {
+          folderLabel()
+          workspaceLabel()
+        }
+      }
+      else {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically) {
+          if (folder != null) Box(Modifier.weight(1f)) { folderLabel() }
+          workspaceLabel()
         }
       }
     }

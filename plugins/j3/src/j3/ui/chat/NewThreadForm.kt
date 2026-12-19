@@ -35,6 +35,33 @@ import j3.ui.kit.KitSpace
 import j3.ui.kit.KitSpace.dp as S
 import j3.ui.kit.KitTooltip
 import org.jetbrains.jewel.ui.component.Text
+import java.text.MessageFormat
+import java.util.ResourceBundle
+
+private val formLabels by lazy { ResourceBundle.getBundle("messages.J3NewThreadForm") }
+private fun formLabel(key: String, vararg values: String) = MessageFormat.format(formLabels.getString(key), *values)
+
+internal fun placeHint(row: NewThreadChoices, cloning: Boolean): String? {
+  if (placeParts(row, cloning).kind != PlaceKind.CHOICE) return null
+  return formLabel(if (row.worktree) "worktree" else "checkout")
+}
+
+internal fun startSettings(state: ChatState): List<String> {
+  val default = formLabel("default")
+  val last = state.newThread?.lastReportedModel?.takeIf { it.isNotBlank() }
+  val model = when {
+    state.gonePick != null -> state.gonePick.instead
+    state.modelId != null -> chosen(state.models, state.modelId)?.label ?: formLabel("requested", state.modelId)
+    last != null -> formLabel("last", last)
+    else -> default
+  }
+  val effort = when {
+    state.effortId == null -> default
+    state.efforts.isEmpty() -> formLabel("requested", state.effortId)
+    else -> chosen(state.efforts, state.effortId)?.label ?: default
+  }
+  return listOf(formLabel("model", model), formLabel("effort", effort))
+}
 
 /** The question at the head of the form: `What should the agent do in j3?`; with no project `What should the agent do?`. */
 fun formHeading(projectName: String?): String = if (projectName.isNullOrBlank()) "What should the agent do?" else "What should the agent do in $projectName?"
@@ -263,6 +290,7 @@ internal fun WhereLine(
       }
     }
   }
+  placeHint(row, cloning)?.let { Text(it, style = Kit.type.secondary, color = Kit.colors.inkMuted) }
 }
 
 /** `This checkout`, `New worktree`: two fixed choices, as the tabs of every switch of j3 (board `Filters`). */
@@ -327,6 +355,7 @@ internal fun StartFromCards(cards: List<Pair<StartCard, () -> Unit>>) {
  * answers, and under it the ways to start from something. For a project that has had no thread yet the first steps
  * and what j3 found stand there; a clone that makes the folder has its line above the box.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun NewThreadForm(state: ChatState, model: ChatViewModel, tab: ThreadTabActions, box: @Composable () -> Unit) {
   val first = state.firstSteps
@@ -342,7 +371,14 @@ internal fun NewThreadForm(state: ChatState, model: ChatViewModel, tab: ThreadTa
       first?.clone?.let { clone -> CloneCard(clone, cancel = tab.cancelClone, retry = { tab.retryClone(clone.folder) }) }
       state.readProblem?.let { Text(it, color = Kit.colors.warning) }
       state.gone?.let { gone -> GoneFolderBar(gone, model, tab.settle) }
-      box()
+      Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(S.s1)) {
+        box()
+        if (state.newThread?.locked == false && state.missingAgent == null) {
+          FlowRow(horizontalArrangement = Arrangement.spacedBy(S.s4), verticalArrangement = Arrangement.spacedBy(S.s1)) {
+            for (setting in startSettings(state)) Text(setting, style = Kit.type.secondary, color = Kit.colors.inkMuted)
+          }
+        }
+      }
       if (first == null) StartFrom(state, model, tab.pullReviewCard)
       if (first != null) {
         FirstStepsBlock(first, { model.initGit() }, tab.firstSteps)

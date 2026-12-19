@@ -1,5 +1,6 @@
 package j3.setup
 
+import j3.agents.AgentCommand
 import j3.ui.chat.plainLine
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -51,7 +52,7 @@ data class SetupGroupView(val group: SetupGroup, val title: String, val count: I
 
 /** A name of the agent's or of a file's, as it is shown: one line, cut at [max]. Never used as a path. */
 fun clipName(name: String, max: Int = 60): String {
-  val line = name.replace(Regex("\\s+"), " ").trim()
+  val line = name.replace(Regex("""[\s\p{Cc}\p{Cf}\p{Z}]+"""), " ").trim()
   return if (line.length <= max) line else line.take(max - 1) + "…"
 }
 
@@ -60,8 +61,14 @@ fun clipName(name: String, max: Int = 60): String {
  * session, as the group Commands. An agent with no reader ([setup] null) has Commands alone. A group with nothing
  * in it is not drawn; one with more than five rows starts closed. The MCP group says what it cannot list.
  */
-fun setupView(setup: AgentSetup?, commands: List<String>): List<SetupGroupView> {
-  val announced = commands.map { SetupRow(clipName(it.removePrefix("/").let { name -> "/$name" })) }
+fun setupView(setup: AgentSetup?, commands: List<String>): List<SetupGroupView> =
+  announcedSetup(setup, commands.map { AgentCommand(it, "") })
+
+internal fun announcedSetup(setup: AgentSetup?, commands: List<AgentCommand>): List<SetupGroupView> {
+  val announced = commands.map { command ->
+    val detail = command.description.ifBlank { command.hint.orEmpty() }
+    SetupRow("/${command.name.removePrefix("/")}", detail)
+  }
   return SetupGroup.entries.mapNotNull { group ->
     val rows = when (group) {
       // What the agent announced is exact; the files of commands are named only while it has announced nothing.
@@ -582,7 +589,12 @@ private class TomlScan(private val text: String) {
  * each once. From the headers alone: no value is looked at. Empty for a text that cannot be followed.
  */
 internal fun tomlTables(text: String?, table: String): List<String> =
-  tomlHeaders(text).orEmpty().filter { it.path.size >= 2 && it.path[0] == table }.map { it.path[1] }.distinct().map(::shownName)
+  tomlHeaders(text).orEmpty().filter { it.path.size >= 2 && it.path[0] == table }.map { it.path[1] }.distinct().map { id ->
+    // A Codex plugin key can have the form name@marketplace. Validate both parts before showing its name.
+    val market = id.substringAfter('@', "")
+    if (table == "plugins" && '.' !in market && shownName(market) != UNNAMED) shownName(id.substringBefore('@'))
+    else shownName(id)
+  }
 
 /** Whether a TOML text has the table [table] or a table below it. False for a text that cannot be followed. */
 internal fun tomlHasTable(text: String?, table: String): Boolean = tomlHeaders(text).orEmpty().any { it.path.first() == table }

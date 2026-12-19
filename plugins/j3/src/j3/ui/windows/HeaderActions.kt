@@ -309,13 +309,29 @@ internal class DimTitleAction(private val words: () -> String?) : DumbAwareActio
 
   override fun actionPerformed(e: AnActionEvent) {}
 
+  private val labels = java.util.Collections.newSetFromMap(java.util.WeakHashMap<DimTitle, Boolean>())
+
+  /** Update mounted labels on the UI thread before the next toolbar poll. */
+  fun refresh() {
+    val title = words().orEmpty()
+    for (label in labels) {
+      label.say(title)
+      label.isVisible = title.isNotBlank()
+    }
+    com.intellij.ide.ActivityTracker.getInstance().inc()
+  }
+
   override fun createCustomComponent(presentation: Presentation, place: String): JComponent =
-    DimTitle().apply { say(presentation.text.orEmpty()) }
+    DimTitle().apply {
+      labels.add(this)
+      say(words().orEmpty())
+    }
 
   override fun updateCustomComponent(component: JComponent, presentation: Presentation) {
     (component as? DimTitle)?.let {
-      it.say(presentation.text.orEmpty())
-      it.isVisible = presentation.isVisible
+      val title = words().orEmpty()
+      it.say(title)
+      it.isVisible = title.isNotBlank()
     }
   }
 }

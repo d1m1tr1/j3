@@ -114,7 +114,9 @@ fun artifactsOf(threads: List<ArtifactFacts>): List<ArtifactRow> {
       if (out.size < ARTIFACT_ROWS_MAX) out += ArtifactRow("$id:$key", kind, mark, title, detail, tail, id, name, maxOf(turn, 0), path, dim, thread.folder, link, fact, findings, check)
     }
     thread.notes?.takeIf { it.decisions > 0 || it.open > 0 }?.let {
-      add("notes", ArtifactKind.NOTES, "Notes", "Notes of this thread", "", turn(it.turn), it.turn, null, false, fact = "${plural(maxOf(it.decisions, 0), "decision")} · ${grouped(it.open)} open")
+      val decisions = if (it.decisions > 0) "${plural(it.decisions, "decision")} · " else ""
+      add("notes", ArtifactKind.NOTES, "Notes", "Notes of this thread", "", turn(it.turn), it.turn, null, false,
+          fact = "$decisions${grouped(it.open)} open")
     }
     fun file(file: FileFacts, kind: ArtifactKind, key: String, mark: String) {
       // A file that was removed says so as its fact: the fact is never cut.

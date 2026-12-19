@@ -18,7 +18,7 @@ class DetailsArtifactsTest {
     assertEquals(4, artifacts.count)
     assertEquals(listOf("Paste flow diagram", "paste-after.png", "Release checklist", "A"), artifacts.newest.map { it.title })
     assertEquals(null, detailsArtifacts(emptyList()))
-    assertEquals("All artifacts…", ALL_ARTIFACTS)
+    assertEquals("Open Artifacts panel…", ALL_ARTIFACTS)
     val facts = DetailsFacts(title = "T", threadId = "t1", documents = listOf(DocumentRow("A", "docs/a.md", 1, j3.threads.DocState.THERE)), artifacts = artifacts)
     val blocks = detailsBlocks(facts, emptySet()).map { it.id to it.summary }
     assertEquals(listOf(BlockId.FILES to "4"), blocks)

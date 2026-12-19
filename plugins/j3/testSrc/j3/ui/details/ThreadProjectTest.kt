@@ -7,6 +7,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -52,6 +53,21 @@ class ThreadProjectTest {
            FactRow("Holds", "Simulator"), FactRow("Waits for", "Test account")),
     folder, commands, checkoutBranch = "main",
   )
+
+  @Test
+  fun narrowLocationKeepsTheWorkspaceBelowThePath() = runComposeUiTest {
+    setContent {
+      val kit = kitValues(KitMode.Dark, 18)
+      JewelTheme(testTheme(kit), swingCompatMode = false) {
+        CompositionLocalProvider(LocalKit provides kit) {
+          Box(Modifier.width(240.dp)) { ThreadProject(project, DetailsActions()) }
+        }
+      }
+    }
+    val path = onNodeWithText(folder, useUnmergedTree = true).getBoundsInRoot()
+    val workspace = onNodeWithText("Default", useUnmergedTree = true).getBoundsInRoot()
+    org.junit.jupiter.api.Assertions.assertTrue(workspace.top >= path.bottom)
+  }
 
   @Test
   fun commandsStayCompactAndRunningTerminalsRemainAccessible() = runComposeUiTest {

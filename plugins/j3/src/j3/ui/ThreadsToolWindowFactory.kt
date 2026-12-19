@@ -86,7 +86,7 @@ internal class ThreadsToolWindowFactory : ToolWindowFactory, DumbAware {
       val locate by controller.locate.collectAsState()
       val archived by controller.archived.collectAsState()
       val menuFor by controller.rowMenuFor.collectAsState()
-      ThreadsPanel(state, controller.actions, bar, hits, typeQuery, clone, locate, archived, menuFor)
+      ThreadsPanel(state, controller.actions, bar, hits, typeQuery, clone, locate, archived, menuFor, controller.collapsedSections)
     }
   }
 }
@@ -293,10 +293,14 @@ internal class ThreadsController(private val project: Project, private val scope
    * root. [host] is the panel that holds the root. Without it the window's component is the anchor.
    * `Filter…` opens [filterPopup] at the same place. On the UI thread.
    */
-  fun showListMenu(host: javax.swing.JComponent?, bounds: androidx.compose.ui.geometry.Rect?) {
+  fun showListMenu(host: javax.swing.JComponent?, bounds: androidx.compose.ui.geometry.Rect?, filtersOnly: Boolean = false) {
     // The panel of the tab; the tool window's own component when the panel is not given.
     val anchor = host?.takeIf { it.isShowing } ?: com.intellij.openapi.wm.ToolWindowManager.getInstance(project).getToolWindow("Threads")?.component?.takeIf { it.isShowing } ?: return
     val at = com.intellij.ui.awt.RelativePoint(anchor, pointUnder(bounds.takeIf { anchor === host }, com.intellij.ui.scale.JBUIScale.sysScale(anchor)))
+    if (filtersOnly) {
+      filterPopup().show(at)
+      return
+    }
     val group = DefaultActionGroup()
     for (entry in listMenu(byProject.value)) {
       val choose: () -> Unit = when (entry.text) {
@@ -377,6 +381,7 @@ internal class ThreadsController(private val project: Project, private val scope
 
   /** What the list's search field says, trimmed. Declared before `init`: the search started there reads it. */
   private val typed = MutableStateFlow("")
+  val collapsedSections = androidx.compose.runtime.mutableStateOf(INITIALLY_COLLAPSED)
   private val _messageHits = MutableStateFlow(MessageHits())
 
   /** What the message index found for the list's search, with the query it was found for. */
@@ -394,7 +399,7 @@ internal class ThreadsController(private val project: Project, private val scope
   private val shown = MutableStateFlow<List<String>?>(null)
 
   /** The threads the list shows, in its order. Before the list was drawn: as it is drawn first, with Settled closed. */
-  fun shownIds(): List<String> = shown.value ?: shownThreadIds(_state.value, collapsed = INITIALLY_COLLAPSED)
+  fun shownIds(): List<String> = shown.value ?: shownThreadIds(_state.value, collapsed = collapsedSections.value)
 
   /** Settles the thread if it is idle at this moment, as the thread's menu offers it. */
   fun settleIfIdle(threadId: String) {
@@ -1188,16 +1193,17 @@ internal class ThreadsController(private val project: Project, private val scope
           _messageHits.value = MessageHits()
           return@collectLatest
         }
+        _messageHits.value = MessageHits(query, pending = true)
         // The user is still typing: wait for a pause.
         delay(SEARCH_PAUSE_MS)
         val palette = project.service<j3.palette.PaletteService>()
         palette.ensureIndex()
         // Again when the messages that can be found change: the index is filled on the side, and threads go on.
-        palette.revision.collectLatest {
+        combine(palette.revision, palette.indexing) { _, indexing -> indexing }.collectLatest { indexing ->
           val job = currentCoroutineContext()[kotlinx.coroutines.Job]
           val found = palette.searchMessages(query, MESSAGE_HITS, ids) { job?.isActive != false }
           job?.ensureActive()
-          _messageHits.value = MessageHits(query, found)
+          _messageHits.value = MessageHits(query, found, pending = indexing)
         }
       }
     }
@@ -1233,7 +1239,8 @@ internal class ThreadsController(private val project: Project, private val scope
     archivedScope = { all -> showArchived(all) },
     closeArchived = { showArchived(null) },
     restore = ::restore,
-    listMenu = ::showListMenu,
+    listMenu = { host, bounds -> showListMenu(host, bounds) },
+    filters = { host, bounds -> showListMenu(host, bounds, filtersOnly = true) },
     shown = { ids -> shown.value = ids },
     search = ::searchMessages,
     located = { done -> locate.update { afterLocated(it, done) } },
@@ -1255,12 +1262,8 @@ internal class ThreadsController(private val project: Project, private val scope
   /** Shown for a few seconds after settling. */
   val bar: StateFlow<SettleBar?> = bars.bar
 
-  /**
-   * Makes a thread at once and opens it: in the project in front in the switcher, else where the last thread was,
-   * else with no project; with the agent used last. Where it works and who answers can be changed in the thread's
-   * composer until the first message.
-   */
-  private fun newThread() = newThreadIn(projectFilter.value)
+  /** In All projects, use the thread visible when the user pressed New. */
+  private fun newThread() = newThreadIn(projectFilter.value, visibleThreadId = visibleId())
 
   /** A turn of the thread is stopped as the Stop button stops it: with the question first while a subagent runs. */
   fun stop(threadId: String) {
@@ -1301,12 +1304,16 @@ internal class ThreadsController(private val project: Project, private val scope
   /** [newFrom] with the conversation: `Continue in New Thread`. */
   fun continueInNew(sourceId: String) = newFrom(sourceId, continues = true)
 
-  /** [newThread] in the project with this folder; null is "where the last thread was". [then] is told the new thread, on the UI thread. */
-  fun newThreadIn(inFront: String?, /** Told the new thread where it is made, off the UI thread, before [then] and before its tab is drawn. */ made: (String) -> Unit = {}, then: (String) -> Unit = {}) {
+  /** Call [made] off the UI thread before [then] and before the tab opens. */
+  fun newThreadIn(
+    inFront: String?, visibleThreadId: String? = null, made: (String) -> Unit = {}, then: (String) -> Unit = {},
+  ) {
     scope.launch(Dispatchers.IO) {
       // Once the settings file was read: a thread must not start on the defaults by accident.
       val chosen = j3.settings.J3SettingsService.getInstance().loadedValues().defaults
-      val defaults = newThreadDefaults(threads(), inFront, AgentDefinitions.all().map { it.id }.toSet(), chosen = chosen)
+      val available = threads()
+      val target = j3.ui.chat.newThreadProject(inFront, visibleThreadId, available)
+      val defaults = newThreadDefaults(available, target, AgentDefinitions.all().map { it.id }.toSet(), chosen = chosen)
       // A project whose folder is gone cannot hold a new thread; such a thread starts with no project.
       val folder = defaults.project?.takeIf { java.nio.file.Files.isDirectory(java.nio.file.Path.of(it)) && !Scratch.isScratch(it) }
       val created = if (folder == null) {

@@ -29,6 +29,8 @@ data class NewThreadChoices(
   val gitUnread: Boolean = false,
   /** The checkout of a repository is on no branch: no worktree is offered from it, and no branch is promised. */
   val detached: Boolean = false,
+  /** The model the agent last reported before a choice. This can change when the agent starts. */
+  val lastReportedModel: String? = null,
 )
 
 const val DETACHED_TIP = "Check out a branch first: this checkout is on no branch"
@@ -114,6 +116,15 @@ data class NewThreadStart(
   /** For a thread that starts in Plan mode: the mode it goes on with after the plan. */
   val modeBeforePlan: PermissionMode? = null,
 )
+
+/** A specific filter wins. In All projects, use the visible thread before the last created thread. */
+internal fun newThreadProject(
+  filter: String?, visibleThreadId: String?, threads: List<J3Thread>, isScratch: (String) -> Boolean = Scratch::isScratch,
+): String? {
+  if (filter != null || visibleThreadId == null) return filter
+  val project = threads.firstOrNull { it.id == visibleThreadId }?.projectPath ?: return null
+  return if (isScratch(project)) SCRATCH_PROJECT else project
+}
 
 /**
  * The project is the one in front in the switcher ([inFront]: a path, [SCRATCH_PROJECT], or null for "All projects"),

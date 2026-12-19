@@ -26,3 +26,9 @@ fun sourceShown(group: SetupGroup, source: String): String {
   // The table of the plugins is asked through a name of a plugin's skill: the role is not used.
   return pluginOf("$plugin:skill")?.takeIf { it.known }?.name ?: source
 }
+
+internal fun setupName(group: SetupGroup, name: String, index: Int): String =
+  if (group == SetupGroup.PLUGINS && name == j3.setup.UNNAMED) detailsText("setup.hiddenPlugin").format(index + 1) else name
+
+internal fun setupDetail(group: SetupGroup, detail: String): String =
+  if (group == SetupGroup.COMMANDS && detail.isBlank()) detailsText("setup.noDescription") else detail

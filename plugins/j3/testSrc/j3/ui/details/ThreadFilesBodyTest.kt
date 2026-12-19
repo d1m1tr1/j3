@@ -102,7 +102,7 @@ class ThreadFilesBodyTest {
     onNodeWithText("Artifacts").performClick()
     row("Shared").assertDoesNotExist()
     row("chart.png").performClick()
-    row("All artifacts").performClick()
+    row("Open Artifacts panel").performClick()
     row("Show all").performClick()
     runOnIdle { current = facts.copy(threadId = "next") }
     row("Shared").assertExists()

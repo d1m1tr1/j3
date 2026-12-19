@@ -210,4 +210,15 @@ class DetailsModelTest {
     }
     assertEquals(setOf(".claude/settings.local.json"), setupFilesIn(project.toString()))
   }
+
+  @Test
+  fun titleFollowsTheCurrentPanelWhileFactsLoad() {
+    assertNull(detailsHeader("b", "a", "A", "Project"))
+    assertNull(detailsHeader(null, "a", "A", "Project"))
+    assertNull(detailsHeader("b", null, null, "Project"))
+    assertEquals("Project", detailsHeader(null, null, null, "Project"))
+    assertEquals("B", detailsHeader("b", "b", "B", "Project"))
+    val before = DetailsFacts(title = "B", threadId = "b", thread = listOf(FactRow("Agent", "Codex")))
+    assertEquals(before.copy(title = "Renamed"), shownFacts(before, "b", "Renamed"))
+  }
 }

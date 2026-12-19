@@ -113,9 +113,9 @@ internal fun ThreadFilesBody(facts: DetailsFacts, actions: DetailsActions, files
         horizontalArrangement = Arrangement.spacedBy(S.s4), verticalArrangement = Arrangement.spacedBy(S.s2),
       ) {
         if (rows.size > RECENT_LIMIT) {
-          LinkText(detailsText(if (expanded) "files.showLess" else "files.showAll"), small = true) { expanded = !expanded }
+          LinkText(detailsText(if (expanded) "files.showLess" else "files.showAll")) { expanded = !expanded }
         }
-        if (facts.artifacts != null) LinkText(ALL_ARTIFACTS, small = true, onClick = actions.allArtifacts)
+        if (facts.artifacts != null) LinkText(ALL_ARTIFACTS, onClick = actions.allArtifacts)
       }
     }
   }

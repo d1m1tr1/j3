@@ -66,4 +66,17 @@ class NotesShownTest {
     assertEquals("Notes · Fix paste into the composer", notesTabTitle("Fix paste into the composer\nsecond line"))
     assertEquals("Notes · thread", notesTabTitle("  "))
   }
+
+  @Test
+  fun thePreviewCountsListItemsAndShortensThreadIds() {
+    val id = "018a1234-abcd-4040-80ab-123456789abc"
+    val text = "## Decisions\nKeep the project.\n## Open\n- Check thread $id"
+    val row = notesRow(text, null, true)
+    assertEquals("1 open", row.fact)
+    assertEquals("1 open · Counts include list items under Decisions and Open.", row.tip)
+    assertEquals(listOf("Check thread 018a1234…"), row.openItems)
+    assertEquals("No listed items", notesRow("## Decisions\nKeep the project.", null, true).fact)
+    assertEquals("Notes · From 018a1234…", notesTabTitle("From $id"))
+    assertEquals(id, notesThread("/threads/$id/notes.md", "/threads"))
+  }
 }

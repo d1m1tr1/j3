@@ -182,7 +182,7 @@ private fun Head(block: Block, beside: String?, onToggle: () -> Unit, right: @Co
                          val shown = remember(block.summary, room, style) {
                            summaryThatFits(block.summary, room) { measure.measure(it, style, maxLines = 1, softWrap = false).size.width }
                          }
-                         Text(shown, color = Kit.colors.inkSubtle, style = style, maxLines = 1, textAlign = TextAlign.End, modifier = Modifier.fillMaxWidth())
+                         Text(shown, color = Kit.colors.inkMuted, style = style, maxLines = 1, textAlign = TextAlign.End, modifier = Modifier.fillMaxWidth())
                        }
                      }))
       }
@@ -401,7 +401,7 @@ internal fun EvidenceRows(rows: List<j3.actions.EvidenceRow>, modifier: Modifier
           EvidenceState.STOPPED, null -> Kit.colors.inkMuted
         }
         Text(row.result, style = Kit.type.body, color = tint, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-        if (row.dim.isNotEmpty()) Text(" · ${row.dim}", color = Kit.colors.inkSubtle, style = Kit.type.secondary, maxLines = 1, softWrap = false)
+        if (row.dim.isNotEmpty()) Text(" · ${row.dim}", color = Kit.colors.inkMuted, style = Kit.type.secondary, maxLines = 1, softWrap = false)
       }
     }
   }
@@ -531,7 +531,7 @@ private fun SetupBody(threadId: String, setup: Setup, actions: DetailsActions) {
     Column(verticalArrangement = Arrangement.spacedBy(S.s0_5)) {
       val note = when (group.group) {
         SetupGroup.SKILLS -> group.rows.count { skillUsed(it, setup.used) }.takeIf { it > 0 }?.let { "${setup.skillsCaption} · $it" }
-        SetupGroup.COMMANDS -> "as the agent announced them"
+        SetupGroup.COMMANDS -> detailsText("setup.commands")
         else -> null
       }
       SectionLabel(group.title, count = group.count, expanded = !closed, summary = note.orEmpty(), onToggle = { toggled = toggled + (group.group to !closed) }) {
@@ -547,24 +547,34 @@ private fun SetupBody(threadId: String, setup: Setup, actions: DetailsActions) {
 private fun GroupRows(group: SetupGroupView, setup: Setup, expanded: Boolean, moved: Set<Path>, onMore: () -> Unit, onMoved: (Path) -> Unit, actions: DetailsActions) {
   // The skills the thread used stand first: their mark is in sight before `Show N more`.
   val (rows, more) = shownRows(if (group.group == SetupGroup.SKILLS) usedFirst(group.rows, setup.used) else group.rows, expanded)
-  for (row in rows) {
+  for ((index, row) in rows.withIndex()) {
     val gone = row.file != null && row.file in moved
     val file = row.file?.takeIf { !gone }
-    val twoLines = row.detail.isNotEmpty() && (group.group == SetupGroup.SKILLS || group.group == SetupGroup.SUBAGENTS || group.group == SetupGroup.COMMANDS)
-    val open = if (file != null) Modifier.clip(RoundedCornerShape(KitRadius.dp.control)).clickable { actions.openSetupFile(SetupFile(group.group, file, group.roots)) { onMoved(file) } } else Modifier
-    Column(Modifier.fillMaxWidth().padding(start = S.s4, top = S.s0_5, bottom = S.s0_5)) {
-      Row(horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically) {
-        // The name and what follows it have the room that the source at the right edge leaves.
-        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically) {
-          Text(row.name, style = Kit.type.body, color = if (file != null) Kit.colors.link else Kit.colors.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false).then(open))
-          if (group.group == SetupGroup.SKILLS && skillUsed(row, setup.used)) {
-            KitTooltip(setup.skillsCaption) { Box(Modifier.size(Kit.size.dot.dp).background(Kit.colors.success, CircleShape)) }
+    val source = if (gone) "moved" else sourceShown(group.group, row.source)
+    val name = setupName(group.group, row.name, index)
+    val detail = setupDetail(group.group, row.detail)
+    val open = if (file == null) Modifier else Modifier.clip(RoundedCornerShape(KitRadius.dp.control)).clickable {
+      actions.openSetupFile(SetupFile(group.group, file, group.roots)) { onMoved(file) }
+    }
+    KitTooltip(listOf(name, source, detail).filter { it.isNotBlank() }.joinToString("\n")) {
+      Column(Modifier.fillMaxWidth().padding(start = S.s3, top = S.s1, bottom = S.s1)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically) {
+          Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically) {
+            Text(name, style = Kit.type.body, color = if (file != null) Kit.colors.link else Kit.colors.ink,
+                 maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false).then(open))
+            if (group.group == SetupGroup.SKILLS && skillUsed(row, setup.used)) {
+              KitTooltip(setup.skillsCaption) { Box(Modifier.size(Kit.size.dot.dp).background(Kit.colors.success, CircleShape)) }
+            }
           }
-          if (!twoLines && row.detail.isNotEmpty()) Text(row.detail, style = Kit.type.body, color = Kit.colors.inkMuted, maxLines = 1, softWrap = false)
+          if (source.isNotEmpty()) {
+            Text(source, color = Kit.colors.inkMuted, style = Kit.type.secondary, maxLines = 2, textAlign = TextAlign.End,
+                 overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth(0.38f))
+          }
         }
-        Text(if (gone) "moved" else sourceShown(group.group, row.source), color = Kit.colors.inkMuted, style = Kit.type.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth(0.38f))
+        if (detail.isNotEmpty()) {
+          Text(detail, color = Kit.colors.inkMuted, style = Kit.type.body, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
       }
-      if (twoLines) Text(row.detail, color = Kit.colors.inkMuted, style = Kit.type.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
   }
   if (more > 0) ShowMore(more, onMore, Modifier.padding(start = S.s4))

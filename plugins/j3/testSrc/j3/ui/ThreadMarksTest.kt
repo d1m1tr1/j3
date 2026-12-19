@@ -118,18 +118,18 @@ class ThreadMarksTest {
   }
 
   @Test
-  fun `a click on the row of swatches picks the swatch under it, and nothing between two`() {
-    assertNull(swatchAt(0))
-    assertNull(swatchAt(9))
-    assertEquals("Red", swatchAt(10))
-    assertEquals("Red", swatchAt(25))
-    assertNull(swatchAt(26))
-    assertNull(swatchAt(33))
-    assertEquals("Orange", swatchAt(34))
-    assertEquals("Pink", swatchAt(10 + 7 * 24 + 15))
-    assertNull(swatchAt(10 + 7 * 24 + 16))
-    assertNull(swatchAt(-5))
-    assertNull(swatchAt(100_000))
+  fun `the name and circle in each grid cell select the same label`() {
+    for ((i, name) in LABELS.withIndex()) {
+      val left = i % 2 * 110
+      val top = i / 2 * 30
+      assertEquals(name, swatchAt(left + 12, top + 10, 220, 30))
+      assertEquals(name, swatchAt(left + 60, top + 10, 220, 30))
+    }
+    assertNull(swatchAt(-1, 0, 220, 30))
+    assertNull(swatchAt(220, 0, 220, 30))
+    assertNull(swatchAt(0, -1, 220, 30))
+    assertNull(swatchAt(0, 120, 220, 30))
+    assertNull(swatchAt(0, 0, 0, 30))
   }
 
   @Test

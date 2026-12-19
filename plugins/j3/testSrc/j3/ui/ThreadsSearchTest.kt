@@ -22,6 +22,16 @@ class ThreadsSearchTest {
   ))
 
   @Test
+  fun `search progress covers debounce, partial results and replacement queries`() {
+    assertEquals(false, MessageHits().searching(" a "))
+    assertEquals(true, MessageHits().searching("ab"))
+    assertEquals(true, MessageHits("ab", pending = true).searching(" ab "))
+    assertEquals(true, MessageHits("a").searching("ab"))
+    assertEquals(false, MessageHits("ab").searching(" ab "))
+    assertEquals(false, MessageHits("ab", pending = true).searching(" "))
+  }
+
+  @Test
   fun `threads found by title or project come first, then the threads found only by a message, with the snippet under the title`() {
     val found = state.search("share", listOf(hit("C", "t2-a", "…we share the token…"), hit("B", "t1-u", "share it")))
     assertEquals(listOf("Done", "In messages"), found.groups.map { it.title })

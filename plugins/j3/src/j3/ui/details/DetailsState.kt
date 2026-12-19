@@ -141,10 +141,15 @@ data class NotesRow(val fact: String, val tip: String, val kept: Boolean, val op
 /** The row of the notes whose text is [text] (null when they could not be read): see [j3.threads.notesLine]. */
 fun notesRow(text: String?, changedIn: Int?, told: Boolean): NotesRow {
   val items = mutableListOf<String>()
-  val summary = text?.let { j3.threads.notesSummary(it) { item -> if (items.size < 3) items.add(plain(visible(j3.git.shownLine(item)), 180, oneLine = true)) } }
+  val summary = text?.let {
+    j3.threads.notesSummary(it) { item ->
+      if (items.size < 3) items.add(plain(visible(j3.threads.notesDisplayText(j3.git.shownLine(item))), 180, oneLine = true))
+    }
+  }
   val line = j3.threads.notesLine(summary, changedIn, told)
-  val kept = summary != null && !summary.empty
-  return NotesRow(if (summary != null && kept) j3.threads.notesCounts(summary) else line, if (kept) "$line · kept by the agent" else line, kept, items)
+  if (summary == null || summary.empty) return NotesRow(line, line, kept = false)
+  val tip = if (summary.decisions == 0) "$line · ${detailsText("notes.countHint")}" else "$line · kept by the agent"
+  return NotesRow(j3.threads.notesCounts(summary), tip, kept = true, openItems = items)
 }
 
 /**
@@ -264,7 +269,7 @@ data class DetailsFacts(
 data class DetailsArtifacts(val count: Int, val newest: List<j3.artifacts.ArtifactRow>)
 
 /** The link under them: the Artifacts window, filtered to this thread. */
-const val ALL_ARTIFACTS = "All artifacts…"
+val ALL_ARTIFACTS: String get() = detailsText("files.openArtifacts")
 
 /** Details › Artifacts of the thread's [rows]; null for none. */
 fun detailsArtifacts(rows: List<j3.artifacts.ArtifactRow>): DetailsArtifacts? = if (rows.isEmpty()) null else DetailsArtifacts(rows.size, j3.artifacts.newestArtifacts(rows, rows.size))
@@ -870,8 +875,18 @@ fun withResources(facts: DetailsFacts, resources: j3.actions.ThreadResources?, t
  * until its own is made, the window shows its [title] and nothing else. With [folder], the folder the thread works
  * in now, what was made for the thread in another folder is not shown either: its commands are that folder's.
  */
-fun shownFacts(made: DetailsFacts?, threadId: String?, title: String, folder: String? = null): DetailsFacts =
-  made?.takeIf { it.threadId == threadId && (threadId == null || folder == null || it.workspace?.folder == folder) } ?: DetailsFacts(title = title, threadId = threadId)
+fun shownFacts(made: DetailsFacts?, threadId: String?, title: String, folder: String? = null): DetailsFacts {
+  if (made == null || made.threadId != threadId || threadId != null && folder != null && made.workspace?.folder != folder) {
+    return DetailsFacts(title = title, threadId = threadId)
+  }
+  return if (threadId != null && made.title != title) made.copy(title = title) else made
+}
+
+internal fun detailsHeader(selected: String?, panel: String?, title: String?, project: String?): String? = when {
+  selected != panel -> null
+  panel != null -> title
+  else -> project
+}
 
 /**
  * How many lines of the command of [card] are drawn. A request that is answered from the card is drawn whole: what

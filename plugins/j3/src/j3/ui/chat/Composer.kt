@@ -665,7 +665,10 @@ fun Composer(
     // A command of this thread that waits for something another thread holds, and what this thread was asked to release.
     ResourceLines(model.threadId) { id -> model.titleOf(id) }
     // What waits behind the running turn, over the box and not in it.
-    for (message in state.queued) QueuedRow(message, state.takesAnswers, { model.sendNow(message.id) }, { editQueued(message.id) }, { model.removeQueued(message.id) })
+    if (state.queued.isNotEmpty()) {
+      QueuePanel(state.queued, state.takesAnswers, state.running, state.canSteer,
+                 { model.sendNow(it) }, { editQueued(it) }, { model.removeQueued(it) })
+    }
     val planAvailable = planAvailable(state.shownModes, state.permissionMode)
     var boxFocused by remember { mutableStateOf(false) }
     // A pick that the newest list lacks, said before anything is sent (part 46).
@@ -874,8 +877,9 @@ fun Composer(
         val trailing: @Composable () -> Unit = {
           if (controls.stop) IconBox("Stop the turn (⌘.)", onClick = { model.stop() }, ink = Kit.colors.danger) { ink -> stopGlyph(ink) }
           controls.steer?.let { enabled ->
-            QuietButton("Send now and redirect the running turn (⌘⏎)", onClick = { send(steer = true) }, enabled = enabled) {
-              Text("Steer", maxLines = 1, softWrap = false, color = if (enabled) Kit.colors.ink else Kit.colors.inkSubtle)
+            val tip = queueWords.getString("steer.tip")
+            QuietButton(tip, onClick = { send(steer = true) }, enabled = enabled, modifier = Modifier.semantics { contentDescription = tip }) {
+              Text(queueWords.getString("steer.label"), maxLines = 1, softWrap = false, color = if (enabled) Kit.colors.ink else Kit.colors.inkSubtle)
             }
           }
           if (clone != null) {
@@ -1055,33 +1059,75 @@ private fun PermissionsButton(state: ChatState, model: ChatViewModel) {
 /** Milliseconds on a clock that only goes forward, whatever is done to the clock of the day. */
 internal fun monotonicMs(): Long = System.nanoTime() / 1_000_000
 
-/** A message that waits behind the running turn: one line in an outline of dashes, and at its right what can be done with it. */
+private val queueWords by lazy { java.util.ResourceBundle.getBundle("messages.J3Chat") }
+
+@Composable
+internal fun QueuePanel(
+  messages: List<QueuedMessage>, answerable: Boolean, running: Boolean, canSteer: Boolean,
+  sendNow: (String) -> Unit, edit: (String) -> Unit, remove: (String) -> Unit,
+) {
+  Column(Modifier.heightIn(max = (Kit.px.body.line * 7).dp).verticalScroll(rememberScrollState()),
+         verticalArrangement = Arrangement.spacedBy(S.s1)) {
+    for (message in messages) androidx.compose.runtime.key(message.id) {
+      QueuedRow(message, answerable, { sendNow(message.id) }, { edit(message.id) }, { remove(message.id) })
+    }
+  }
+  if (running && answerable) {
+    val key = if (canSteer) "queue.compare" else "queue.interrupt"
+    Text(queueWords.getString(key), style = Kit.type.secondary, color = Kit.colors.inkMuted)
+  }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun QueuedRow(message: QueuedMessage, answerable: Boolean, onSendNow: () -> Unit, onEdit: () -> Unit, onRemove: () -> Unit) {
-  val line = Kit.colors.borderStrong
-  val link = Kit.colors.link
-  val dim = Kit.colors.inkMuted
-  Row(
+  val label = message.from?.let { "From ${it.title}: ${queuedLabel(message)}" } ?: queuedLabel(message)
+  val send = queueWords.getString("queue.send")
+  val edit = queueWords.getString("queue.edit")
+  val remove = queueWords.getString("queue.remove")
+  val actions = if (message.from == null) listOf(send, edit, remove) else listOf(send, remove)
+  val measurer = androidx.compose.ui.text.rememberTextMeasurer()
+  val style = Kit.type.body
+  val border = Kit.colors.borderStrong
+  androidx.compose.foundation.layout.BoxWithConstraints(
     Modifier.fillMaxWidth().drawBehind {
       val stroke = KitSpace.stroke.toPx()
-      drawRoundRect(line, topLeft = androidx.compose.ui.geometry.Offset(stroke / 2, stroke / 2), size = androidx.compose.ui.geometry.Size(size.width - stroke, size.height - stroke),
+      drawRoundRect(border, topLeft = androidx.compose.ui.geometry.Offset(stroke / 2, stroke / 2),
+                    size = androidx.compose.ui.geometry.Size(size.width - stroke, size.height - stroke),
                     cornerRadius = androidx.compose.ui.geometry.CornerRadius(S.s2.toPx()),
-                    style = androidx.compose.ui.graphics.drawscope.Stroke(stroke, pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(S.s1.toPx(), S.s1.toPx()))))
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(stroke, pathEffect =
+                      androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(S.s1.toPx(), S.s1.toPx()))))
     }.padding(horizontal = S.s2, vertical = S.s1),
-    horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically,
   ) {
-    // A message of another thread's agent says whose it is: it waits here as that thread's, never as the user's.
-    val label = message.from?.let { "From ${it.title}: ${queuedLabel(message)}" } ?: queuedLabel(message)
-    Text(label, color = Kit.colors.ink, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-    @Composable fun action(label: String, tip: String, color: androidx.compose.ui.graphics.Color, onClick: () -> Unit) {
-      KitTooltip(tip) { Text(label, color = color, maxLines = 1, softWrap = false, modifier = Modifier.clickable(onClick = onClick)) }
+    @Composable fun summary(modifier: Modifier) {
+      KitTooltip(label) {
+        Text(label, color = Kit.colors.ink, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = modifier)
+      }
     }
-    // While the thread could not be read the row is only shown: what waits may not be what is drawn.
-    if (answerable) {
-      action("Send now", "Send this message now. It stops the turn, but not while a subagent runs", link, onSendNow)
-      // Edited, another thread's words would go out as the user's: they can be sent as they are, or removed.
-      if (message.from == null) action("Edit", "Edit the queued message (⌥↑)", link, onEdit)
-      action("Remove", "Remove from the queue", dim, onRemove)
+    @Composable fun action(name: String, key: String, onClick: () -> Unit) {
+      val tip = queueWords.getString(key)
+      KitTooltip(tip) {
+        Text(name, color = Kit.colors.link, style = style, maxLines = 1, softWrap = false,
+             modifier = Modifier.clickable(onClickLabel = tip, role = androidx.compose.ui.semantics.Role.Button, onClick = onClick)
+               .padding(vertical = S.s1))
+      }
+    }
+    @Composable fun buttons() {
+      FlowRow(horizontalArrangement = Arrangement.spacedBy(S.s3)) {
+        action(send, "queue.send.tip", onSendNow)
+        if (message.from == null) action(edit, "queue.edit.tip", onEdit)
+        action(remove, "queue.remove.tip", onRemove)
+      }
+    }
+    val gap = with(androidx.compose.ui.platform.LocalDensity.current) { S.s3.roundToPx() }
+    val needed = actions.sumOf { measurer.measure(it, style).size.width + gap } + measurer.measure("Queued: Message", style).size.width
+    when {
+      !answerable -> summary(Modifier.fillMaxWidth())
+      constraints.maxWidth < needed -> Column { summary(Modifier.fillMaxWidth()); buttons() }
+      else -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(S.s3), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.weight(1f)) { summary(Modifier.fillMaxWidth()) }
+        buttons()
+      }
     }
   }
 }

@@ -26,18 +26,12 @@ import javax.swing.JLabel
 import javax.swing.JPanel
 import javax.swing.KeyStroke
 
-/*
- * The swatches of the colour labels as the board `RowMenu` draws them: eight circles in a row, the ones that are
- * on with a ring; and the list a label is picked from, the swatches over `Default (no label)`. Used by the row's
- * menu, by the Details window and by the list's filter.
- */
-
 private fun Graphics.smooth(): Graphics2D = (create() as Graphics2D).apply {
   setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
   setRenderingHint(RenderingHints.KEY_STROKE_CONTROL, RenderingHints.VALUE_STROKE_PURE)
 }
 
-/** The row of swatches. [on] are the labels drawn with a ring; a click or Space on a swatch tells [onPick] its label. Left and Right go from swatch to swatch. */
+/** Named colour choices for the list filter and the label menu. */
 internal class SwatchRow(on: Set<String>, private val onPick: (String) -> Unit) : JComponent() {
   var on: Set<String> = on
     set(value) {
@@ -48,13 +42,21 @@ internal class SwatchRow(on: Set<String>, private val onPick: (String) -> Unit) 
   /** The swatch the keys are at, when the row has the focus. */
   private var at = LABELS.indexOfFirst { it in on }.coerceAtLeast(0)
 
+  private val rowHeight get() = maxOf(KitSwing.space(SWATCH + KitSpace.s3), getFontMetrics(font).height + KitSwing.space(KitSpace.s1))
+
+  override fun updateUI() {
+    super.updateUI()
+    font = KitSwingType().body
+  }
+
   init {
+    updateUI()
     isFocusable = true
     cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
     javax.swing.ToolTipManager.sharedInstance().registerComponent(this)
     addMouseListener(object : MouseAdapter() {
       override fun mousePressed(e: MouseEvent) {
-        val label = swatchAt((e.x / JBUIScale.scale(1f)).toInt()) ?: return
+        val label = swatchAt(e.x, e.y, width, rowHeight) ?: return
         at = LABELS.indexOf(label)
         onPick(label)
       }
@@ -64,8 +66,16 @@ internal class SwatchRow(on: Set<String>, private val onPick: (String) -> Unit) 
       override fun focusLost(e: java.awt.event.FocusEvent) = repaint()
     })
     fun key(code: Int, run: () -> Unit) = registerKeyboardAction({ run() }, KeyStroke.getKeyStroke(code, 0), WHEN_FOCUSED)
-    key(KeyEvent.VK_LEFT) { at = Math.floorMod(at - 1, LABELS.size); repaint() }
-    key(KeyEvent.VK_RIGHT) { at = Math.floorMod(at + 1, LABELS.size); repaint() }
+    fun move(by: Int) {
+      val old = at
+      at = Math.floorMod(at + by, LABELS.size)
+      getAccessibleContext().firePropertyChange(javax.accessibility.AccessibleContext.ACCESSIBLE_DESCRIPTION_PROPERTY, LABELS[old], LABELS[at])
+      repaint()
+    }
+    key(KeyEvent.VK_LEFT) { move(-1) }
+    key(KeyEvent.VK_RIGHT) { move(1) }
+    key(KeyEvent.VK_UP) { move(-SWATCH_COLUMNS) }
+    key(KeyEvent.VK_DOWN) { move(SWATCH_COLUMNS) }
     key(KeyEvent.VK_SPACE) { onPick(LABELS[at]) }
     key(KeyEvent.VK_ENTER) { onPick(LABELS[at]) }
   }
@@ -73,17 +83,22 @@ internal class SwatchRow(on: Set<String>, private val onPick: (String) -> Unit) 
   /** The row says what it is, and which labels are on. */
   override fun getAccessibleContext(): javax.accessibility.AccessibleContext {
     if (accessibleContext == null) accessibleContext = object : AccessibleJComponent() {
+      override fun getAccessibleDescription(): String = LABELS[at]
       override fun getAccessibleRole(): javax.accessibility.AccessibleRole = javax.accessibility.AccessibleRole.LIST
       override fun getAccessibleName(): String = "Colour label" + if (on.isEmpty()) "" else ": " + LABELS.filter { it in on }.joinToString(", ")
     }
     return accessibleContext
   }
 
-  override fun getToolTipText(event: MouseEvent): String? = swatchAt((event.x / JBUIScale.scale(1f)).toInt())
+  override fun getToolTipText(event: MouseEvent): String? = swatchAt(event.x, event.y, width, rowHeight)
 
-  override fun getPreferredSize(): Dimension =
-    Dimension(KitSwing.space(SWATCH_PAD * 2 + LABELS.size * SWATCH + (LABELS.size - 1) * SWATCH_GAP),
-              KitSwing.space(SWATCH + KitSpace.s3))
+  override fun getPreferredSize(): Dimension {
+    val metrics = getFontMetrics(font)
+    val cell = KitSwing.space(SWATCH + KitSpace.s3 * 3) + LABELS.maxOf { metrics.stringWidth(it) }
+    return Dimension(cell * SWATCH_COLUMNS, rowHeight * (LABELS.size / SWATCH_COLUMNS))
+  }
+
+  override fun getMaximumSize(): Dimension = Dimension(Int.MAX_VALUE, preferredSize.height)
 
   override fun paintComponent(g: Graphics) {
     val g2 = g.smooth()
@@ -91,9 +106,14 @@ internal class SwatchRow(on: Set<String>, private val onPick: (String) -> Unit) 
       val dark = darkTheme()
       val unit = JBUIScale.scale(1f)
       val size = SWATCH * unit
-      val top = (height - size) / 2f
+      val line = rowHeight
+      val metrics = g2.fontMetrics
       for ((k, label) in LABELS.withIndex()) {
-        val left = (SWATCH_PAD + k * (SWATCH + SWATCH_GAP)) * unit
+        val left = (k % SWATCH_COLUMNS) * (width / SWATCH_COLUMNS) + KitSpace.s3 * unit
+        val middle = (k / SWATCH_COLUMNS) * line + line / 2f
+        val top = middle - size / 2f
+        g2.color = KitSwing.color(KitColor.Ink)
+        g2.drawString(label, left + size + KitSpace.s2 * unit, middle + (metrics.ascent - metrics.descent) / 2f)
         g2.color = KitSwing.argb((labelArgb(label, dark) ?: continue).toInt())
         g2.fill(Ellipse2D.Float(left, top, size, size))
         // The ring of a swatch that is on: a gap of the ground, then a line of the words' colour.

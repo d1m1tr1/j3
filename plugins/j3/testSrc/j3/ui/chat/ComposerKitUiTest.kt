@@ -137,6 +137,34 @@ class ComposerKitUiTest {
   }
 
   @Test
+  fun queueActionsWrapAndStayUsableAtLargeText() = runComposeUiTest {
+    val events = mutableListOf<String>()
+    val message = j3.sessions.QueuedMessage("m", "Also check the list of files and the keyboard shortcuts.")
+    var compact by mutableStateOf(true)
+    setContent {
+      Panel(if (compact) KitMode.Dark else KitMode.Light, if (compact) 18 else 13, if (compact) 260 else 580, 240) {
+        QueuePanel(listOf(message), answerable = true, running = true, canSteer = compact,
+                   { events.add("send $it") }, { events.add("edit $it") }, { events.add("remove $it") })
+      }
+    }
+    val label = onNodeWithText(queuedLabel(message))
+    val send = onNodeWithText("Send now")
+    onNodeWithText("Steer guides the current turn. Send now can stop it.").assertExists()
+    capturePanel("sample", "queue-compact", 260, 240)
+    assertTrue(send.getBoundsInRoot().top >= label.getBoundsInRoot().bottom)
+    send.performClick()
+    onNodeWithText("Edit").performClick()
+    onNodeWithText("Remove").performClick()
+    runOnIdle {
+      assertEquals(listOf("send m", "edit m", "remove m"), events)
+      compact = false
+    }
+    onNodeWithText("Send now can stop the current turn.").assertExists()
+    capturePanel("sample", "queue-wide", 580, 240)
+    assertTrue(send.getBoundsInRoot().left >= label.getBoundsInRoot().right)
+  }
+
+  @Test
   fun lightComposer() = composer(KitMode.Light)
 
   @Test

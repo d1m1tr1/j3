@@ -118,13 +118,17 @@ class ThreadsPanelActions(
   val answer: (threadId: String, key: String, choiceId: String, seenRevision: Int) -> Unit = { _, _, _, _ -> },
   /** The shortcut of New Thread as the keymap has it, for the tooltip of `+`; empty for none. */
   val newThreadKey: () -> String = { "" },
+  val filters: (javax.swing.JComponent?, androidx.compose.ui.geometry.Rect?) -> Unit = { _, _ -> },
 )
+
+private val threadFilters by lazy { java.util.ResourceBundle.getBundle("messages.J3ThreadFilters") }
 
 /** The test tag of the thread list. */
 const val THREAD_LIST = "thread-list"
 
 /** The line icons of the panel (Kit.png frame 3 `I`, ThreadListA.png). */
 internal object ThreadListIcons {
+  val filter = listOf("M2 3h12L9 8.5V12l-2 1V8.5z")
   val search = listOf("M7 3a4 4 0 1 0 0 8a4 4 0 1 0 0-8", "M10 10l3.5 3.5")
   val sort = listOf("M3 4.5h10M5 8h6M7 11.5h2")
   val plus = listOf("M8 3.5v9M3.5 8h9")
@@ -179,6 +183,7 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
   archived: ArchivedList? = null,
   /** The thread whose row menu is open; null for none. Its row keeps its place while the menu is open. */
   menuFor: String? = null,
+  sections: androidx.compose.runtime.MutableState<Set<String>> = remember { mutableStateOf(INITIALLY_COLLAPSED) },
 ) {
   LaunchedEffect(Unit) { LOG.info("j3 threads panel composed") }
   var typed by remember { mutableStateOf("") }
@@ -196,7 +201,7 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
   val view = remember(state, held) { holdRows(drawn[0] ?: state, state, held).also { drawn[0] = it } }
   // Worked out once for what it depends on, not on every recomposition, and the ids below come from the same result.
   val shown = remember(view, typed, messageHits) { view.search(typed, messageHits) }
-  var collapsed by remember { mutableStateOf(INITIALLY_COLLAPSED) }
+  var collapsed by sections
   // The threads whose subagents the user closed with the row's chevron.
   var closedKids by remember { mutableStateOf(emptySet<String>()) }
   val items = remember(shown, typed, collapsed, closedKids) { threadListItems(shown, typed, collapsed, closedKids) }
@@ -254,6 +259,7 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
         // The first build of the list is not there yet: no page for a moment, not the page of a j3 without threads.
       }
       else if (state.groups.isEmpty()) EmptyPage(state.archivedLink, actions, Modifier.weight(1f))
+      else if (hits.searching(typed)) PageLine(threadFilters.getString("searching"))
       else if (shown.groups.isEmpty()) PageLine("No thread matches.")
       if (state.groups.isNotEmpty()) {
         // Keep the notice at the foot of the panel without a keyboard stop for an empty list.
@@ -397,13 +403,21 @@ private fun itemLabel(item: ThreadListItem, archivedLink: String?): String = whe
 @Composable
 private fun ThreadsHeader(query: String, onQuery: (String) -> Unit, actions: ThreadsPanelActions, filtering: Boolean) {
   var bounds by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+  var filterBounds by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
   val host = LocalHostPanel.current
   val key = remember { actions.newThreadKey() }
   Row(
     Modifier.fillMaxWidth().height(Kit.size.headerH.dp).padding(horizontal = KitSpace.dp.s2),
     horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s1), verticalAlignment = Alignment.CenterVertically,
   ) {
-    KitField(query, onQuery, Modifier.weight(1f), placeholder = "Filter threads", icon = ThreadListIcons.search)
+    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.weight(1f)) {
+      KitField(query, onQuery, placeholder = threadFilters.getString("search"), said = "Filter threads",
+               icon = ThreadListIcons.search.takeIf { maxWidth >= (Kit.px.body.size * 8).dp })
+    }
+    Box(Modifier.onGloballyPositioned { filterBounds = it.boundsInRoot() }) {
+      val label = threadFilters.getString(if (filtering) "filter.active" else "filter")
+      IconButton(ThreadListIcons.filter, label, onClick = { actions.filters(host(), filterBounds) })
+    }
     // Where the button is in its panel: the menu opens under it, for a press with the keyboard too.
     Box(Modifier.onGloballyPositioned { bounds = it.boundsInRoot() }) {
       // No dot while filtering: ThreadListA.png A8 draws none. The name says the filter is on.
@@ -425,10 +439,18 @@ private fun ThreadHead(item: ThreadListItem.Head, shown: RowShown, onToggle: () 
     SETTLED_ID -> group.count.takeIf { item.closed }
     else -> group.count
   }
-  SectionLabel(
-    group.title, tone = if (group.id == NEEDS_YOU_ID) SectionTone.Warning else SectionTone.Quiet, count = count,
-    expanded = !item.closed, onToggle = onToggle, inList = shown, chevron = group.id == SETTLED_ID || item.closed,
-  )
+  val hint = when (group.id) {
+    DONE_ID -> threadFilters.getString("done")
+    SETTLED_ID -> threadFilters.getString("settled")
+    else -> null
+  }
+  j3.ui.kit.KitTooltip(hint.orEmpty(), enabled = hint != null) {
+    SectionLabel(
+      group.title, tone = if (group.id == NEEDS_YOU_ID) SectionTone.Warning else SectionTone.Quiet, count = count,
+      expanded = !item.closed, onToggle = onToggle, inList = shown, chevron = group.id == SETTLED_ID || item.closed,
+      modifier = if (hint == null) Modifier else Modifier.semantics { stateDescription = hint },
+    )
+  }
 }
 
 /**

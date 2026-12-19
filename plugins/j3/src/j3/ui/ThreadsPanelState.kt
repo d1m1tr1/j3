@@ -759,7 +759,9 @@ fun locateTakesFiltersOff(state: ThreadsPanelState, threadId: String): Boolean =
 const val MESSAGES_ID = "j3:messages"
 
 /** What the message index found for [query]. Kept with its query: the field may say something else by now. */
-data class MessageHits(val query: String = "", val items: List<PaletteItem.MessageItem> = emptyList()) {
+data class MessageHits(val query: String = "", val items: List<PaletteItem.MessageItem> = emptyList(), val pending: Boolean = false) {
+  fun searching(typed: String): Boolean = typed.trim().let { it.length >= 2 && (it != query || pending) }
+
   /** The hits, if they were found for what the field says now. */
   fun forQuery(typed: String): List<PaletteItem.MessageItem> = if (query.isNotEmpty() && query == typed.trim()) items else emptyList()
 }

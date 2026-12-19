@@ -259,7 +259,7 @@ class DetailsViewUiTest {
     onNodeWithContentDescription("Files in this thread, 5, expanded").assertExists()
     onNodeWithContentDescription("Agent setup, collapsed, Codex").assertExists()
     onNodeWithText("Bars.png").assertExists()
-    onNodeWithContentDescription("Show all").performClick()
+    onNodeWithContentDescription("Show all here").performClick()
     onNodeWithText("Packaged browser checks").assertExists()
     for (sample in samples) {
       runOnIdle {

@@ -98,6 +98,21 @@ class NewThreadRowTest {
   }
 
   @Test
+  fun newUsesTheVisibleProjectBeforeTheMostRecentOne() {
+    val selected = thread("/code/j3", createdAt = 1).copy(id = "front", worktreePath = "/other/j3")
+    val recent = thread("/code/PaperSpace", createdAt = 9).copy(id = "recent")
+    val all = listOf(selected, recent)
+    fun target(filter: String?, visible: String?) = newThreadProject(filter, visible, all) { false }
+    val project = target(null, "front")
+    assertEquals("/code/j3", newThreadDefaults(all, project, setOf("claude"), isScratch = { false }).project)
+    assertEquals("/code/PaperSpace", target("/code/PaperSpace", "front"))
+    assertEquals(SCRATCH_PROJECT, target(SCRATCH_PROJECT, "front"))
+    assertEquals(SCRATCH_PROJECT, newThreadProject(null, "front", all) { it == selected.projectPath })
+    assertEquals(null, target(null, "removed"))
+    assertEquals(null, target(null, null))
+  }
+
+  @Test
   fun `New starts where the switcher is, else where the last thread was, else with no project`() {
     val last = thread(project = "/code/site", agent = "replay", worktree = true, base = "release", createdAt = 9)
     val older = thread(project = "/code/app", agent = "claude", createdAt = 3)

@@ -1,5 +1,6 @@
 package j3.ui.chat
 
+import j3.agents.ModelChoice
 import j3.threads.J3Thread
 import j3.threads.ThreadState
 import j3.ui.ProjectChoice
@@ -18,6 +19,32 @@ class NewThreadFormTest {
 
   private fun choices(thread: J3Thread, isRepository: Boolean = true, branches: List<String> = listOf("main", "release"), scratch: Boolean = false) =
     newThreadChoices(thread, false, switcher, isRepository, branches, scratch, listOf("claude" to "Claude Code"))
+
+  @Test
+  fun explainOnlyThePlaceThatCanBeChosen() {
+    val checkout = choices(thread())
+    assertTrue("work in progress" in placeHint(checkout, false).orEmpty())
+    assertTrue("new branch" in placeHint(checkout.copy(worktree = true), false).orEmpty())
+    assertNull(placeHint(checkout, true))
+    assertNull(placeHint(checkout.copy(gitUnread = true), false))
+    assertNull(placeHint(choices(thread(), isRepository = false), false))
+    assertNull(placeHint(choices(thread(), scratch = true), false))
+  }
+
+  @Test
+  fun separateAgentDefaultsFromRequestedAndUnavailableChoices() {
+    val row = choices(thread())
+    val empty = loadingChatState("Claude", emptyList()).copy(newThread = row)
+    assertEquals(listOf("Model · agent default", "Effort · agent default"), startSettings(empty))
+    val cached = empty.copy(newThread = row.copy(lastReportedModel = "Sonnet"))
+    assertEquals("Model · agent default (last seen Sonnet)", startSettings(cached).first())
+    val requested = cached.copy(modelId = "opus", effortId = "high")
+    assertEquals(listOf("Model · opus (requested)", "Effort · high (requested)"), startSettings(requested))
+    val listed = requested.copy(models = listOf(ModelChoice("opus", "Opus")), efforts = listOf(ModelChoice("high", "High")))
+    assertEquals(listOf("Model · Opus", "Effort · High"), startSettings(listed))
+    val gone = listed.copy(modelId = "old", gonePick = GonePick("old", "Old", "Opus"), effortId = "missing")
+    assertEquals(listOf("Model · Opus", "Effort · agent default"), startSettings(gone))
+  }
 
   @Test
   fun `the heading names the project, and none for a thread without a project`() {

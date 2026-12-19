@@ -27,18 +27,27 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
   override fun createToolWindowContent(project: Project, toolWindow: ToolWindow) {
     val controller = project.service<ThreadPanelController>()
     // What stands beside the title of the window: the thread, or the project.
-    val beside = java.util.concurrent.atomic.AtomicReference<String?>(null)
+    val projectTitle = java.util.concurrent.atomic.AtomicReference<String?>(null)
+    val header = DimTitleAction {
+      val state = controller.state.value
+      j3.ui.details.detailsHeader(controller.selectedThreadId(), state?.threadId, state?.title, projectTitle.get())
+    }
     // The window is already titled "Details": an untitled single tab avoids a second title.
     toolWindow.addJ3ComposeTab("") {
-      val state by controller.state.collectAsState()
+      val panel by controller.state.collectAsState()
+      val visible by controller.visible.collectAsState()
+      val state = panel?.takeIf { visible == null || it.threadId == visible }
       val threadId = state?.threadId
       val sessions = j3.sessions.ThreadSessions.getInstance()
       // What the agent announced for the session, when the thread has one: the group Commands.
       // The session is found off the UI thread: making one is not work for a composition.
-      val commands by produceState(emptyList<j3.agents.AgentCommand>(), threadId) {
-        value = emptyList()
-        val found = threadId?.let { id -> kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { sessions.getOrNull(id) } } ?: return@produceState
-        found.commands.collect { value = it }
+      val commands by androidx.compose.runtime.key(threadId) {
+        produceState(emptyList<j3.agents.AgentCommand>()) {
+          val found = threadId?.let { id ->
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { sessions.getOrNull(id) }
+          } ?: return@produceState
+          found.commands.collect { value = it }
+        }
       }
       // `Read again` reads the setup again.
       var again by remember { androidx.compose.runtime.mutableStateOf(0) }
@@ -47,7 +56,7 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
         val now = state
         value = if (now == null) null else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
           val agent = sessions.store.get(now.threadId)?.agentId.orEmpty()
-          j3.ui.details.SetupRead(now.threadId, now.folder, j3.setup.readSetupView(agent, now.folder, commands.map { it.name }))
+          j3.ui.details.SetupRead(now.threadId, now.folder, j3.setup.readSetupView(agent, now.folder, commands))
         }
       }
       // What was read for the thread before this one stays until this one's is read: it is not this one's.
@@ -95,9 +104,12 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
       val terminalsRevision by terminals.revision.collectAsState()
       val owner = threadId ?: facts.project?.path?.let { projectOwner(it) }
       val open = remember(owner, terminalsRevision) { owner?.let { terminals.of(it).associate { entry -> entry.name to entry.id } }.orEmpty() }
-      beside.set(facts.title)
-      DetailsDev.title.value = facts.title
-      DetailsDev.about.value = facts.threadId ?: facts.project?.path
+      androidx.compose.runtime.LaunchedEffect(visible, panel?.threadId, facts.threadId, facts.title, facts.project?.path) {
+        projectTitle.set(facts.title.takeIf { facts.threadId == null && panel == null })
+        header.refresh()
+        DetailsDev.title.value = facts.title
+        DetailsDev.about.value = facts.threadId ?: facts.project?.path
+      }
       val properties = remember { com.intellij.ide.util.PropertiesComponent.getInstance(project) }
       var folded by remember { androidx.compose.runtime.mutableStateOf(j3.ui.details.foldedOf(properties.getValue(FOLDED_KEY))) }
       val setupFiles = remember(controller) { withSetupFiles(project, controller.actions) }
@@ -185,7 +197,7 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
       j3.ui.details.DetailsView(j3.ui.details.withResources(j3.ui.details.withTerminals(facts, open), resources) { id -> sessions.store.get(id)?.title ?: id }, forced ?: folded, actions)
     }
     // Beside the title, dim: the thread the details are of, or the project.
-    (toolWindow as? ToolWindowEx)?.setTabActions(DimTitleAction { beside.get() ?: controller.state.value?.title })
+    (toolWindow as? ToolWindowEx)?.setTabActions(header)
   }
 }
 

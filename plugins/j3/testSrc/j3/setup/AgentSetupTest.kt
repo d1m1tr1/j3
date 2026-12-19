@@ -51,6 +51,7 @@ class AgentSetupTest {
   @Test
   fun `a name is shown as one clipped line`() {
     assertEquals("a b", clipName(" a\n\tb "))
+    assertEquals("show name", clipName("show\u202e\u0000name"))
     assertEquals(60, clipName("x".repeat(500)).length)
     assertTrue(clipName("x".repeat(500)).endsWith("…"))
     assertEquals("../../etc/passwd", clipName("../../etc/passwd"))
@@ -489,5 +490,31 @@ class AgentSetupTest {
     assertNull(readInScan(outside.resolve("skills/stolen/SKILL.md"), null, SetupBudget()))
     assertEquals(emptyList<Path>(), listInScan(outside.resolve("skills"), null, SetupBudget()))
     assertNull(pluginFolder(outside.resolve("cache/p").toString(), null))
+  }
+
+  @Test
+  fun qualifiedPluginNamesUseOnlySafeKeys() {
+    val text = """
+      [plugins."documents@openai-primary-runtime"]
+      enabled = true
+      [plugins."pages@openai-curated-remote"]
+      [plugins."$secret@market"]
+      [plugins."test@$secret"]
+      [plugins."odd@address@host"]
+      [plugins."person@example.org"]
+      [mcp_servers."documents@openai-primary-runtime"]
+    """.trimIndent()
+    assertEquals(listOf("documents", "pages", UNNAMED, UNNAMED, UNNAMED, UNNAMED), tomlTables(text, "plugins"))
+    assertEquals(listOf(UNNAMED), tomlTables(text, "mcp_servers"))
+  }
+
+  @Test
+  fun announcedCommandsKeepTheirDescriptionsOrHints() {
+    val rows = announcedSetup(null, listOf(
+      j3.agents.AgentCommand("plan", "Make a **plan**", "ignored"),
+      j3.agents.AgentCommand("/review", "", "Choose a change"),
+      j3.agents.AgentCommand("/help", ""),
+    )).single().rows
+    assertEquals(listOf(SetupRow("/plan", "Make a plan"), SetupRow("/review", "Choose a change"), SetupRow("/help")), rows)
   }
 }

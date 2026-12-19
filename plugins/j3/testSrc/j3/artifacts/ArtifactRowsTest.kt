@@ -186,4 +186,10 @@ class ArtifactRowsTest {
                                  checks = listOf(CheckFacts("Codex", 0, 1), CheckFacts("Codex", 2, 1), CheckFacts("Codex", null, 1))))
     assertEquals(listOf(true, false, true, false, false), rows.map { it.quiet() })
   }
+
+  @Test
+  fun omitZeroDecisionsForNotesWithOpenItems() {
+    val facts = ArtifactFacts("t", "Title", notes = NotesFacts(decisions = 0, open = 2, turn = 1))
+    assertEquals("2 open", artifactsOf(listOf(facts)).single().fact)
+  }
 }

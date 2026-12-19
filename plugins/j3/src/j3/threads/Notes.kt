@@ -294,8 +294,16 @@ fun notesLine(summary: NotesSummary?, changedIn: Int?, told: Boolean): String {
 }
 
 /** The counts of [summary], the notes of a thread that are not empty: `1 decision · 30 open`. */
-fun notesCounts(summary: NotesSummary): String =
-  "${if (summary.decisions == 1) "1 decision" else "${summary.decisions} decisions"} · ${summary.open} open"
+fun notesCounts(summary: NotesSummary): String = when {
+  summary.decisions > 0 -> "${if (summary.decisions == 1) "1 decision" else "${summary.decisions} decisions"} · ${summary.open} open"
+  summary.open > 0 -> "${summary.open} open"
+  else -> java.util.ResourceBundle.getBundle("messages.J3Details").getString("notes.noLists")
+}
+
+private val notesUuid = Regex("""\b[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}\b""")
+
+/** Shorten IDs in previews only. Keep the full IDs in the editable notes and in links. */
+internal fun notesDisplayText(text: String): String = notesUuid.replace(text) { it.value.take(8) + "…" }
 
 /**
  * The last turn of [items] in which a call of the agent wrote the file at [notes]: an edit that names it, by its

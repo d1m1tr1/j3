@@ -36,4 +36,13 @@ class SetupRowsTest {
     assertEquals("Plugin codex", sourceShown(SetupGroup.HOOKS, "Plugin codex"))
     assertEquals("Plugin codex", sourceShown(SetupGroup.SUBAGENTS, "Plugin codex"))
   }
+
+  @Test
+  fun missingNamesAndDescriptionsHaveExplicitLabels() {
+    assertEquals("Plugin 2 (name hidden)", setupName(SetupGroup.PLUGINS, j3.setup.UNNAMED, 1))
+    assertEquals("pages", setupName(SetupGroup.PLUGINS, "pages", 2))
+    assertEquals("No description provided", setupDetail(SetupGroup.COMMANDS, ""))
+    assertEquals("Make a plan", setupDetail(SetupGroup.COMMANDS, "Make a plan"))
+    assertEquals("", setupDetail(SetupGroup.SKILLS, ""))
+  }
 }

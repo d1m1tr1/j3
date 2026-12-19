@@ -2136,7 +2136,7 @@ class ChatViewModel(
       thread, hasMessages(thread, all), look.projects, facts.isRepository, facts.branches, facts.scratch,
       if (agents.isEmpty()) listOf(thread.agentId to agentName) else agents.map { it.id to it.name },
       detached = isDetached(facts.isRepository, facts.unread, facts.detached),
-    ).copy(checkoutBranch = facts.current, gitUnread = facts.unread)
+    ).copy(checkoutBranch = facts.current, gitUnread = facts.unread, lastReportedModel = chosen(models, kept?.current)?.label)
     val first = thread?.let { firstStepsOf(it, all) }
     // Under the box of a thread that has no message, once its project has a thread to start from.
     val source = if (thread == null || facts == null || row?.locked != false || first != null) null

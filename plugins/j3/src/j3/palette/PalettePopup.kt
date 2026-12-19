@@ -94,6 +94,8 @@ internal class PaletteService(private val scope: CoroutineScope) {
 
   /** Goes up when the messages that can be found changed. */
   val revision get() = index.revision
+  private val building = kotlinx.coroutines.flow.MutableStateFlow(true)
+  val indexing: kotlinx.coroutines.flow.StateFlow<Boolean> = building
 
   /** Threads that changed since the index last looked at them. */
   private val dirty: MutableSet<String> = ConcurrentHashMap.newKeySet()
@@ -111,6 +113,7 @@ internal class PaletteService(private val scope: CoroutineScope) {
     scope.launch(Dispatchers.IO) { sessions.store.changes.collect { dirty += it } }
     scope.launch(Dispatchers.IO) {
       attempt { feeder.build() }
+      building.value = false
       // An agent that writes changes its thread many times a second. The index looks once a second.
       while (true) {
         delay(FOLLOW_MS)
