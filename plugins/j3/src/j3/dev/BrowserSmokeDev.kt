@@ -156,6 +156,31 @@ private class SmokeRun(private val project: Project, private val fixture: LocalP
     return line.substringAfter('[').substringBefore(']')
   }
 
+  private suspend fun boardCheck() {
+    val root = J3Paths.home().resolve("board-check")
+    if (!Files.isDirectory(root, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return
+    step = "board-open"
+    val store = j3.sessions.ThreadSessions.getInstance().store
+    val thread = store.create(root.toString(), "replay", null, "Local board")
+    try {
+      val tab = withContext(Dispatchers.EDT) {
+        val manager = FileEditorManager.getInstance(project)
+        val owner = j3.ui.files.Owner(thread.id, thread.projectPath, thread.workDir)
+        val path = "pages/index.html"
+        check(j3.ui.right.openInEditor(project, thread.workDir, path, owner = owner, html = true))
+        manager.openFiles.filterIsInstance<BrowserTabFile>().single { it.threadId == thread.id }.also { tabs.add(it) }
+      }
+      step = "board-styles"
+      waitTitle(tab, "BoardStyled")
+      delay(500)
+      val png = checkNotNull(request(tab, "screenshot", WebCommand.Screenshot).png)
+      Files.write(J3Paths.home().resolve("board-${UUID.randomUUID()}.png"), png, java.nio.file.StandardOpenOption.CREATE_NEW)
+    }
+    finally {
+      store.delete(thread.id)
+    }
+  }
+
   private suspend fun localHtml() {
     step = "local-html"
     val root = Files.createTempDirectory(J3Paths.home(), "html-")
@@ -271,6 +296,7 @@ private class SmokeRun(private val project: Project, private val fixture: LocalP
       return
     }
     localHtml()
+    boardCheck()
     val user = open("start", "Controls")
     inspector(user)
     val text = read(user)

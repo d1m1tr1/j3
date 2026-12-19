@@ -15,6 +15,7 @@ import java.nio.file.Path
 import java.nio.file.SecureDirectoryStream
 import java.nio.file.StandardOpenOption.READ
 import java.nio.file.attribute.BasicFileAttributeView
+import java.nio.file.attribute.BasicFileAttributes
 import java.util.UUID
 
 internal fun renderHtml(path: String, enabled: Boolean, thread: String?, source: Boolean, line: Int?, locating: Boolean): Boolean =
@@ -34,10 +35,18 @@ private val assetTypes = mapOf(
 )
 private const val MAX_BYTES = 32 * 1024 * 1024
 
-/** One virtual origin per tab. The browser cannot resolve a file URL or browse the parent directory. */
-internal class LocalHtml private constructor(val file: Path, val folder: String, private val key: Any) {
+/** Each tab has a separate origin. Only stylesheets can come from elsewhere in the checkout. */
+internal class LocalHtml private constructor(
+  val file: Path,
+  val folder: String,
+  private val root: Path,
+  private val rootKey: Any,
+  private val parentKey: Any,
+  private val pagePath: List<String>,
+) {
   val host = UUID.randomUUID().toString() + ".j3-local.invalid"
-  val url: String = URI("https", host, "/" + file.fileName, null).toASCIIString()
+  val url: String = URI("https", host, pagePath.joinToString("/", prefix = "/"), null).toASCIIString()
+  private val directory = pagePath.dropLast(1)
 
   companion object {
     /** The caller has resolved the file under the thread folder. Check the page size before replacing the editor. */
@@ -45,10 +54,18 @@ internal class LocalHtml private constructor(val file: Path, val folder: String,
       val file = jdkFileSystem().getPath(path.toString())
       if (!file.isAbsolute || !isHtmlPath(file.toString()) || file.fileName.toString().any { it == '\\' || it.isISOControl() }) return null
       return try {
-        val parent = Files.readAttributes(file.parent, java.nio.file.attribute.BasicFileAttributes::class.java, NOFOLLOW_LINKS)
+        val parent = Files.readAttributes(file.parent, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
         if (!parent.isDirectory || !Files.isRegularFile(file, NOFOLLOW_LINKS) || Files.size(file) > MAX_BYTES) return null
-        if (!file.parent.toRealPath().startsWith(file.fileSystem.getPath(folder).toRealPath())) return null
-        LocalHtml(file, folder, parent.fileKey() ?: return null).takeIf { it.url.length <= 8192 }
+        val checkout = file.fileSystem.getPath(folder).toRealPath()
+        val directory = file.parent.toRealPath()
+        if (!directory.startsWith(checkout)) return null
+        val relative = checkout.relativize(directory.resolve(file.fileName)).map { it.toString() }
+        // Keep a private or deeply nested page accessible without exposing hidden directories.
+        val isolated = relative.size > 40 || relative.dropLast(1).any { it.startsWith('.') || '\\' in it || it.any(Char::isISOControl) }
+        val root = if (isolated) directory else checkout
+        val parts = if (isolated) listOf(file.fileName.toString()) else relative
+        val rootKey = Files.readAttributes(root, BasicFileAttributes::class.java, NOFOLLOW_LINKS).fileKey() ?: return null
+        LocalHtml(file, folder, root, rootKey, parent.fileKey() ?: return null, parts).takeIf { it.url.length <= 8192 }
       }
       catch (_: IOException) { null }
       catch (_: SecurityException) { null }
@@ -61,13 +78,15 @@ internal class LocalHtml private constructor(val file: Path, val folder: String,
     if (uri.scheme != "https" || uri.rawAuthority != host || !uri.rawPath.startsWith('/')) return null
     val parts = uri.path.drop(1).split('/')
     if (parts.size > 40 || parts.any { it.isEmpty() || it == "." || it == ".." || '\\' in it || it.any(Char::isISOControl) }) return null
-    if (parts.any { it.startsWith('.') } && parts.singleOrNull() != file.fileName.toString()) return null
+    if (parts.any { it.startsWith('.') } && parts != pagePath) return null
     val mime = assetTypes[parts.last().substringAfterLast('.', "").lowercase()] ?: return null
+    val inPageFolder = parts.size > directory.size && parts.take(directory.size) == directory
+    if (!inPageFolder && mime != "text/css") return null
     return try {
-      Files.newDirectoryStream(file.parent).use { dir ->
+      Files.newDirectoryStream(root).use { dir ->
         if (dir !is SecureDirectoryStream<Path>) return null
-        if (dir.getFileAttributeView(BasicFileAttributeView::class.java).readAttributes().fileKey() != key) return null
-        val bytes = load(dir, parts, 0) ?: return null
+        if (dir.getFileAttributeView(BasicFileAttributeView::class.java).readAttributes().fileKey() != rootKey) return null
+        val bytes = load(dir, parts, 0, inPageFolder) ?: return null
         WebResource(bytes, mime)
       }
     }
@@ -75,9 +94,11 @@ internal class LocalHtml private constructor(val file: Path, val folder: String,
     catch (_: SecurityException) { null }
   }
 
-  private fun load(dir: SecureDirectoryStream<Path>, parts: List<String>, index: Int): ByteArray? {
+  private fun load(dir: SecureDirectoryStream<Path>, parts: List<String>, index: Int, inPageFolder: Boolean): ByteArray? {
+    if (inPageFolder && index == directory.size &&
+        dir.getFileAttributeView(BasicFileAttributeView::class.java).readAttributes().fileKey() != parentKey) return null
     val name = file.fileSystem.getPath(parts[index])
-    if (index < parts.lastIndex) return dir.newDirectoryStream(name, NOFOLLOW_LINKS).use { load(it, parts, index + 1) }
+    if (index < parts.lastIndex) return dir.newDirectoryStream(name, NOFOLLOW_LINKS).use { load(it, parts, index + 1, inPageFolder) }
     val attr = dir.getFileAttributeView(name, BasicFileAttributeView::class.java, NOFOLLOW_LINKS).readAttributes()
     if (!attr.isRegularFile || attr.size() > MAX_BYTES) return null
     return dir.newByteChannel(name, setOf(READ, NOFOLLOW_LINKS)).use {

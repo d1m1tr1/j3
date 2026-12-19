@@ -55,6 +55,37 @@ class LocalHtmlTest {
   }
 
   @Test
+  fun nestedBoardLoadsSharedStylesOnlyInsideItsCheckout() {
+    val root = Files.createDirectory(dir.resolve("project"))
+    val board = Files.createDirectories(root.resolve("docs/board #1"))
+    val system = Files.createDirectories(root.resolve("docs/design/system"))
+    val file = Files.writeString(board.resolve("PullRequests.html"), "page")
+    val css = Files.writeString(system.resolve("tokens.css"), "body {}")
+    Files.writeString(system.resolve("private.js"), "secret")
+    Files.writeString(dir.resolve("outside.css"), "secret")
+    val page = checkNotNull(LocalHtml.from(file, root.toString()))
+    fun read(path: String) = page.read(java.net.URI(page.url).resolve(path).toASCIIString())
+    val link = "../design/system/tokens.css?v=1"
+    assertEquals("body {}", read(link)!!.bytes.decodeToString())
+    assertEquals("page", page.read(page.url)!!.bytes.decodeToString())
+    assertNull(read("../design/system/private.js"))
+    assertNull(read("../../../outside.css"))
+    Files.writeString(system.resolve(".private.css"), "secret")
+    assertNull(read("../design/system/.private.css"))
+    if (java.io.File.separatorChar == '/') {
+      Files.createSymbolicLink(root.resolve("link"), dir)
+      assertNull(read("../../link/outside.css"))
+      Files.delete(css)
+      Files.createSymbolicLink(css, dir.resolve("outside.css"))
+      assertNull(read(link))
+    }
+    Files.move(board, board.resolveSibling("old"))
+    Files.createDirectory(board)
+    Files.writeString(file, "replacement")
+    assertNull(page.read(page.url))
+  }
+
+  @Test
   fun refuseOtherOriginsEscapesLinksAndNonWebFiles() {
     val folder = Files.createDirectory(dir.resolve("site"))
     val file = Files.writeString(folder.resolve("demo.html"), "page")
