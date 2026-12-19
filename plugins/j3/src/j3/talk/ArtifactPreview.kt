@@ -75,8 +75,16 @@ internal fun artifactStamp(root: Path, file: Path): ArtifactStamp? {
 internal fun artifactPreview(
   root: Path, file: Path, stamp: ArtifactStamp, picture: Boolean, offset: Int, limit: Int, mask: (String) -> String,
 ): JsonObject {
-  fun stale() = toolResult(ARTIFACT_UNAVAILABLE, true)
   if (offset < 0 || limit !in 1..16_384 || picture && offset != 0) return toolResult("Invalid preview range.", true)
+  return withArtifactBytes(root, file, stamp, picture) { bytes ->
+    if (picture) picturePreview(bytes) else textPreview(bytes, offset, limit, mask)
+  }
+}
+
+internal fun withArtifactBytes(
+  root: Path, file: Path, stamp: ArtifactStamp, picture: Boolean, consume: (ByteArray) -> JsonObject,
+): JsonObject {
+  fun stale() = toolResult(ARTIFACT_UNAVAILABLE, true)
   val max = if (picture) MAX_PICTURE else MAX_TEXT
   if (stamp.size !in 0L..max.toLong()) return toolResult("This file is too large to preview.", true)
   try {
@@ -88,7 +96,7 @@ internal fun artifactPreview(
       firstBytes(channel, stamp.size.toInt() + 1)
     }
     if (bytes.size.toLong() != stamp.size) return stale()
-    val result = if (picture) picturePreview(bytes) else textPreview(bytes, offset, limit, mask)
+    val result = consume(bytes)
     return if (artifactStamp(top, relative) == stamp) result else stale()
   }
   catch (e: Exception) {

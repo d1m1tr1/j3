@@ -27,6 +27,7 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
+import java.awt.image.BufferedImage
 import java.io.BufferedReader
 import java.io.IOException
 import java.io.InputStreamReader
@@ -36,8 +37,11 @@ import java.nio.channels.Channels
 import java.nio.channels.SocketChannel
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.nio.file.attribute.PosixFilePermissions
+import java.util.Base64
 import java.util.concurrent.CopyOnWriteArrayList
+import javax.imageio.ImageIO
 import kotlin.io.path.ExperimentalPathApi
 import kotlin.io.path.deleteRecursively
 
@@ -970,9 +974,87 @@ class ToolServerTest {
     }
   }
 
+  private fun Client.previewIds(store: ThreadStore, thread: String, file: Path): Map<String, String> {
+    val image = BufferedImage(3, 2, BufferedImage.TYPE_INT_RGB)
+    for (name in listOf("before.png", "after.png")) {
+      Files.newOutputStream(file.resolveSibling(name)).use { assertTrue(ImageIO.write(image, "png", it)) }
+      image.setRGB(1, 0, 0xff0000)
+    }
+    store.append(thread, TranscriptItem.AgentMessage("captures", "Compare before.png with after.png"))
+    val reply = ask(call(3, "list_artifacts", "{}"))
+    assertFalse(isError(reply), text(reply))
+    return Json.parseToJsonElement(text(reply)).jsonObject.getValue("artifacts").jsonArray.associate {
+      it.jsonObject.getValue("file").jsonPrimitive.content to it.jsonObject.getValue("id").jsonPrimitive.content
+    }
+  }
+
+  @Test
+  fun comparePreviewsReturnsTheSummaryAndAnImage() = withArtifactClients { store, thread, file, here, _ ->
+    val tools = here.ask(LIST).getValue("result").jsonObject.getValue("tools").jsonArray
+    val tool = tools.single { it.jsonObject.getValue("name").jsonPrimitive.content == "compare_previews" }.jsonObject
+    val schema = tool.getValue("inputSchema").jsonObject
+    assertFalse(schema.getValue("additionalProperties").jsonPrimitive.boolean)
+    assertEquals(setOf("before_id", "after_id"), schema.getValue("required").jsonArray.map { it.jsonPrimitive.content }.toSet())
+    val ids = here.previewIds(store, thread, file)
+    val transcript = store.transcript(thread)
+    val pair = """"before_id":"${ids.getValue("before.png")}","after_id":"${ids.getValue("after.png")}""""
+    fun compare(extra: String): JsonObject {
+      val reply = here.ask(call(4, "compare_previews", "{$pair$extra}"))
+      assertFalse(isError(reply), text(reply))
+      val content = reply.getValue("result").jsonObject.getValue("content").jsonArray
+      assertEquals(2, content.size)
+      val image = content[1].jsonObject
+      assertEquals("image", image.getValue("type").jsonPrimitive.content)
+      assertEquals("image/png", image.getValue("mimeType").jsonPrimitive.content)
+      val png = Base64.getDecoder().decode(image.getValue("data").jsonPrimitive.content)
+      assertTrue(ImageIO.read(png.inputStream()).width >= 6)
+      return Json.parseToJsonElement(text(reply)).jsonObject
+    }
+    val changed = compare("")
+    assertEquals("changed", changed.getValue("status").jsonPrimitive.content)
+    assertEquals(1, changed.getValue("changed_pixels").jsonPrimitive.int)
+    assertEquals(setOf("theme", "scale"), changed.getValue("unverified").jsonArray.map { it.jsonPrimitive.content }.toSet())
+    val settings = ""","before_theme":"light","after_theme":"dark","before_scale":1,"after_scale":2"""
+    val mismatch = compare(settings)
+    assertEquals("incompatible", mismatch.getValue("status").jsonPrimitive.content)
+    assertEquals(setOf("theme", "scale"), mismatch.getValue("mismatches").jsonArray.map { it.jsonPrimitive.content }.toSet())
+    assertFalse("changed_pixels" in mismatch)
+    val match = compare(""","before_theme":"dark","after_theme":"dark","before_scale":1,"after_scale":1.0""")
+    assertEquals("changed", match.getValue("status").jsonPrimitive.content)
+    assertTrue(match.getValue("unverified").jsonArray.isEmpty())
+    assertEquals(transcript, store.transcript(thread))
+  }
+
+  @Test
+  fun comparePreviewsRejectsStaleOrForeignPicturesAndInvalidMetadata() = withArtifactClients { store, thread, file, here, other ->
+    val ids = here.previewIds(store, thread, file)
+    val before = ids.getValue("before.png")
+    val after = ids.getValue("after.png")
+    val pair = """"before_id":"$before","after_id":"$after""""
+    fun reject(fields: String, client: Client = here) {
+      val reply = client.ask(call(4, "compare_previews", "{$fields}"))
+      assertTrue(isError(reply), fields)
+      assertTrue(reply.getValue("result").jsonObject.getValue("content").jsonArray.all {
+        it.jsonObject.getValue("type").jsonPrimitive.content == "text"
+      })
+    }
+    reject(pair, other)
+    reject(""""before_id":"$before"""")
+    reject(""""before_id":"before.png","after_id":"$after"""")
+    reject(""""before_id":"$before","after_id":"${ids.getValue("picker.md")}"""")
+    for (extra in listOf(
+      """"thread":"$thread"""", """"path":"before.png"""", """"after_theme":"light"""", """"before_scale":1""",
+      """"before_theme":"blue","after_theme":"dark"""", """"before_scale":"1","after_scale":1""",
+      """"before_scale":0,"after_scale":1""", """"before_scale":1,"after_scale":11""",
+    )) reject("$pair,$extra")
+    Files.copy(file.resolveSibling("before.png"), file.resolveSibling("after.png"), REPLACE_EXISTING)
+    reject(pair)
+    reject(""""before_id":"$after","after_id":"$before"""")
+  }
+
   @Test
   fun artifactIdsBelongToOneThreadEvenForTheSameFile() = withArtifactClients { store, thread, file, here, other ->
-    assertEquals(setOf("list_artifacts", "read_artifact", "show_artifact", "editor_context", "show_location") +
+    assertEquals(setOf("list_artifacts", "read_artifact", "show_artifact", "compare_previews", "editor_context", "show_location") +
                  codeToolNames + feedbackTools + decisionTools,
                  names(here.ask(LIST)).toSet())
     val doc = here.listedDocument()

@@ -16,6 +16,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
@@ -23,11 +24,13 @@ import java.nio.file.InvalidPathException
 import java.nio.file.Path
 import java.security.MessageDigest
 import java.util.Base64
+import java.util.concurrent.Semaphore
 
 internal const val TOOL_LIST_ARTIFACTS = "list_artifacts"
 internal const val TOOL_READ_ARTIFACT = "read_artifact"
 internal const val TOOL_SHOW_ARTIFACT = "show_artifact"
-internal val artifactToolNames = setOf(TOOL_LIST_ARTIFACTS, TOOL_READ_ARTIFACT, TOOL_SHOW_ARTIFACT)
+internal const val TOOL_COMPARE_PREVIEWS = "compare_previews"
+internal val artifactToolNames = setOf(TOOL_LIST_ARTIFACTS, TOOL_READ_ARTIFACT, TOOL_SHOW_ARTIFACT, TOOL_COMPARE_PREVIEWS)
 internal const val ARTIFACT_UNAVAILABLE = "This artifact is unavailable or changed. Call list_artifacts again."
 private const val PAGE_COUNT = 10
 
@@ -112,6 +115,7 @@ internal fun artifactCall(
     }
     return if (current()) toolResult(result.toString(), false) else denied()
   }
+  if (name == TOOL_COMPARE_PREVIEWS) return catalog.compare(args, ::current)
   val id = (args["id"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return invalid()
   val local = catalog.find(id) ?: return denied()
   return when (name) {
@@ -127,5 +131,47 @@ internal fun artifactCall(
       toolResult("Offered the file in chat. The user can open it.", false)
     }
     else -> invalid()
+  }
+}
+
+private val comparisonSlot = Semaphore(1)
+private val comparisonFields = setOf("before_id", "after_id", "before_theme", "after_theme", "before_scale", "after_scale")
+
+private fun Catalog.compare(args: JsonObject, current: () -> Boolean): JsonObject {
+  fun invalid() = toolResult("Use two picture IDs. Supply themes (light or dark) and scales (0.1 to 10) in pairs.", true)
+  fun denied() = toolResult(ARTIFACT_UNAVAILABLE, true)
+  fun string(field: String) = (args[field] as? JsonPrimitive)?.takeIf { it.isString }?.content
+  fun scale(field: String) = (args[field] as? JsonPrimitive)?.takeUnless { it.isString }?.doubleOrNull?.takeIf { it in 0.1..10.0 }
+  if (args.keys.any { it !in comparisonFields }) return invalid()
+  val mismatches = mutableListOf<String>()
+  val unverified = mutableListOf<String>()
+  val themes = setOf("light", "dark")
+  if ("before_theme" in args || "after_theme" in args) {
+    val before = string("before_theme")?.takeIf { it in themes } ?: return invalid()
+    val after = string("after_theme")?.takeIf { it in themes } ?: return invalid()
+    if (before != after) mismatches.add("theme")
+  }
+  else unverified.add("theme")
+  if ("before_scale" in args || "after_scale" in args) {
+    val before = scale("before_scale") ?: return invalid()
+    val after = scale("after_scale") ?: return invalid()
+    if (before != after) mismatches.add("scale")
+  }
+  else unverified.add("scale")
+  val before = find(string("before_id") ?: return invalid())?.takeIf { it.row.kind == ArtifactKind.PICTURE } ?: return denied()
+  val after = find(string("after_id") ?: return invalid())?.takeIf { it.row.kind == ArtifactKind.PICTURE } ?: return denied()
+  if (!comparisonSlot.tryAcquire()) return toolResult("Another comparison is in progress. Try again shortly.", true)
+  try {
+    if (!current()) return denied()
+    val result = withArtifactBytes(root, before.file, before.stamp, picture = true) { left ->
+      if (!current()) denied()
+      else withArtifactBytes(root, after.file, after.stamp, picture = true) { right ->
+        comparePictures(left, right, mismatches, unverified, current)
+      }
+    }
+    return if (current()) result else denied()
+  }
+  finally {
+    comparisonSlot.release()
   }
 }
