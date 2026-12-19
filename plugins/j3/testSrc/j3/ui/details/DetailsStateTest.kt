@@ -449,6 +449,22 @@ class DetailsStateTest {
     j3.threads.backgroundItem(call, j3.threads.BackgroundStart("task-${call.key}", "", kind), "s-1", now = 1_000, callId = call.key).copy(state = state.word)
 
   @Test
+  fun `Codex children in Now use their own names and clocks even with an ordinary launch receipt or no receipt`() {
+    val launch = launched("t1-a", null, "Start subagent").copy(toolName = null)
+    val child = behind(launch, j3.threads.BackgroundState.RUNNING).copy(codex = true, command = "emptysearch")
+    val other = child.copy(key = "bg-other", taskId = "child:other", toolKey = "other", command = "artscope", startedAt = 10_000)
+    val sibling = child.copy(key = "bg-sibling", taskId = "child:sibling", command = "exitreview")
+    val items = listOf(TranscriptItem.UserMessage("t1-u", "go"), launch, child, sibling, other)
+    val active = now(thread(ThreadState.WORKING), items, 12_000)!!
+    assertEquals("3 subagents running", active.summary)
+    assertEquals(listOf(AgentRow(child.key, "emptysearch", "", "11s", Tone.RUNNING, null),
+                        AgentRow(sibling.key, "exitreview", "", "11s", Tone.RUNNING, null),
+                        AgentRow("bg-other", "artscope", "", "2s", Tone.RUNNING, null)), active.rows)
+    val ended = agentRows(listOf(launch.copy(toolName = "Agent"), child.copy(state = "failed")), 12_000, live = true)
+    assertEquals(AgentRow(child.key, "emptysearch", "", "failed", Tone.FAILED, null), ended.single())
+  }
+
+  @Test
   fun `P8 - a subagent that runs in the background runs in Now, also with no turn`() {
     val agent = launched("t1-a", "Explore", "Read the docs")
     val items = listOf(TranscriptItem.UserMessage("t1-u", "go"), agent, behind(agent, j3.threads.BackgroundState.RUNNING), call("t1-b", "Explore", ToolStatus.DONE, 0, 2_000, "ok", true))

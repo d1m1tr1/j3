@@ -20,7 +20,8 @@ internal data class SeenCall(
 
 data class CodexStart(val callId: String, val task: BackgroundStart, val words: String, val generation: Long = 0)
 data class CodexEnd(val taskId: String, val state: BackgroundState, val answer: String? = null, val kind: BackgroundKind = BackgroundKind.SUBAGENT)
-internal data class CodexRoute(val consume: Boolean = false, val ends: List<CodexEnd> = emptyList(), val commandId: String? = null, val generation: Long = 0)
+internal data class LiveChildren(val starts: List<CodexStart>, val ends: List<CodexEnd>)
+internal data class CodexRoute(val consume: Boolean = false, val ends: List<CodexEnd> = emptyList(), val commandId: String? = null, val generation: Long = 0, val live: LiveChildren? = null)
 
 private const val MAX_RUNNING = 200
 private const val MAX_RECENT = 4_096
@@ -45,6 +46,8 @@ internal class CodexBackground {
     var prompt: String? = null
     var model: String? = null
     var running = false
+    fun start(id: String) = CodexStart(callId, BackgroundStart(id, "", BackgroundKind.SUBAGENT, model),
+                                       childWords(name, prompt).ifEmpty { "Subagent" })
   }
 
   private val children = linkedMapOf<String, Child>()
@@ -85,6 +88,8 @@ internal class CodexBackground {
     if (id in consumedCalls) return CodexRoute(true)
     val ends = mutableListOf<CodexEnd>()
     if (lost != null) ends += CodexEnd(id, BackgroundState.GONE, kind = BackgroundKind.COMMAND)
+    val launched = mutableListOf<String>()
+    val finished = mutableListOf<CodexEnd>()
     fun child(key: String, start: Boolean, state: ChildState?, message: String? = null): Child? {
       if (key in endedChildren) return null
       val end = state?.end()
@@ -98,12 +103,17 @@ internal class CodexBackground {
       }
       if (!inPrompt || (!start && key !in children)) return null
       if (end != null) {
-        children.remove(key)
+        if (children.remove(key)?.running == true) finished += CodexEnd(key, end, childAnswer(message))
         endedChildren.remember(key)
         return null
       }
-      if (children.size >= MAX_RUNNING && key !in children) return null
-      return children.getOrPut(key) { Child(id) }.also { if (state != null) it.running = true }
+      if (children.size + runningChildren.size + runningCommands.size >= MAX_RUNNING && key !in children) return null
+      return children.getOrPut(key) { Child(id) }.also {
+        if (state != null && !it.running) {
+          it.running = true
+          launched += key
+        }
+      }
     }
     call.activity?.let { activity ->
       val matched = activity.id in runningChildren
@@ -133,7 +143,9 @@ internal class CodexBackground {
                                  command = call.command ?: before?.command)
       }
     }
-    return CodexRoute(ends = ends, generation = lost ?: 0)
+    val live = if (launched.isEmpty() && finished.isEmpty()) null
+               else LiveChildren(launched.map { children.getValue(it).start(it) }, finished)
+    return CodexRoute(ends = ends, generation = lost ?: 0, live = live)
   }
 
   /** Commit ownership at the prompt result. The reader of the transcript can still be behind. */
@@ -144,8 +156,7 @@ internal class CodexBackground {
       if (runningChildren.size + runningCommands.size >= limit) break
       if (!child.running) continue
       runningChildren += id
-      val task = BackgroundStart(id, "", BackgroundKind.SUBAGENT, child.model)
-      starts += CodexStart(child.callId, task, childWords(child.name, child.prompt).ifEmpty { "Subagent" })
+      starts += child.start(id)
     }
     if (commands && stopReason == "end_turn") {
       for ((id, call) in executing) {

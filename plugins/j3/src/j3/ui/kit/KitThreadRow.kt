@@ -775,10 +775,23 @@ fun KitThreadChild(child: SubagentRow, onOpen: () -> Unit, modifier: Modifier = 
     .padding(start = CHILD_INSET.dp, end = KitSpace.dp.s2)
   Row(frame, horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s2), verticalAlignment = Alignment.CenterVertically) {
     StatusDot(childDot(child.status))
-    BasicText(child.task, Modifier.weight(1f), style = Kit.type.secondary.copy(color = look.meta), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-    Row(horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s1), verticalAlignment = Alignment.CenterVertically) {
-      BasicText(child.word, style = Kit.type.secondary.copy(color = look.word), maxLines = 1, softWrap = false)
-      if (child.time.isNotEmpty()) BasicText(child.time, style = Kit.type.secondaryTnum.copy(color = look.meta), maxLines = 1, softWrap = false)
+    val measurer = androidx.compose.ui.text.rememberTextMeasurer()
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val text = Kit.type.secondary
+    val time = Kit.type.secondaryTnum.copy(color = look.meta)
+    val kept = with(density) { measurer.measure(TITLE_KEPT, text).size.width.toDp() }
+    val wordWidth = with(density) { measurer.measure(child.word, text).size.width.toDp() }
+    val timeWidth = if (child.time.isEmpty()) 0.dp else with(density) { measurer.measure(child.time, time).size.width.toDp() } + KitSpace.dp.s1
+    val clock: @Composable () -> Unit = {
+      if (child.time.isNotEmpty()) BasicText(child.time, style = time, maxLines = 1, softWrap = false)
+    }
+    TitleAndChip(Modifier.weight(1f), kept, KitSpace.dp.s2, chip = null, endShort = clock, endWidthFull = wordWidth + timeWidth, end = {
+      Row(horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s1), verticalAlignment = Alignment.CenterVertically) {
+        BasicText(child.word, style = text.copy(color = look.word), maxLines = 1, softWrap = false)
+        clock()
+      }
+    }) {
+      BasicText(child.task, style = text.copy(color = look.meta), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
     }
   }
 }

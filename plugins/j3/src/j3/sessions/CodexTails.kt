@@ -1,20 +1,30 @@
 package j3.sessions
 
+import j3.projects.safeLine
+import j3.talk.maskBearer
+import j3.talk.withoutSecrets
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
-/** A command has output only while a Details window watches its transcript item in this session. */
+// At most one MiB of UTF-8 output per session outside the currently open views.
+internal const val RECENT_CODEX_TAILS = 16
+
+/** Keep only cleaned, masked tails, keyed by transcript item so repeated command IDs never share output. */
 internal class CodexTails {
-  private class Entry {
+  private class Entry(initial: TailRead) {
     var views = 0
-    val tail = MutableStateFlow<TailRead>(TailRead.Empty)
+    val tail = MutableStateFlow(initial)
   }
 
   private val watched = mutableMapOf<String, Entry>()
 
+  private val recent = linkedMapOf<String, TailRead.Text>()
+  private val snapshots = MutableStateFlow<Map<String, TailRead.Text>>(emptyMap())
+  val available: StateFlow<Map<String, TailRead.Text>> get() = snapshots
+
   @Synchronized
   fun watch(key: String): StateFlow<TailRead> {
-    val entry = watched.getOrPut(key) { Entry() }
+    val entry = watched.getOrPut(key) { Entry(recent[key] ?: TailRead.Empty) }
     entry.views++
     return entry.tail
   }
@@ -29,14 +39,31 @@ internal class CodexTails {
   }
 
   /** ACP content replaces the previous text. An update without content only changes the status. */
-  fun update(key: String, output: String?) {
-    if (output == null) return
-    val entry = synchronized(this) { watched[key] } ?: return
-    val tail = commandTail(output)
-    synchronized(this) {
-      if (watched[key] === entry) entry.tail.value = tail
-    }
+  @Synchronized
+  fun update(key: String, tail: TailRead?) {
+    if (tail == null) return
+    recent.remove(key)
+    if (tail is TailRead.Text) recent[key] = tail
+    if (recent.size > RECENT_CODEX_TAILS) recent.remove(recent.keys.first())
+    snapshots.value = recent.toMap()
+    watched[key]?.tail?.value = tail
   }
+
+  @Synchronized
+  fun clear() {
+    recent.clear()
+    snapshots.value = emptyMap()
+    for (entry in watched.values) entry.tail.value = TailRead.Empty
+  }
+}
+
+/** Bound the work before matching credentials. A single huge line may start halfway through a secret. */
+internal fun maskedCommandTail(output: String, secrets: Collection<String>): TailRead {
+  val clean = (commandTail(output) as? TailRead.Text)?.text ?: return TailRead.Empty
+  val masked = maskBearer(withoutSecrets(clean, secrets)).lineSequence().joinToString("\n") {
+    if (it.length > 1_024) "…" else safeLine(it)
+  }
+  return commandTail(masked)
 }
 
 internal fun commandTail(output: String): TailRead {

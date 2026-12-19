@@ -29,6 +29,18 @@ class CodexBackgroundTest {
   )
 
   @Test
+  fun onlyTheFirstStartAndMatchingCompletionChangeTheLiveChild() {
+    val launch = work.note(activity("first", "a", true), true)
+    assertEquals("Worker", launch.live?.starts?.single()?.words)
+    assertEquals(null, work.note(activity("second", "a", true), true).live)
+    assertEquals(null, work.note(SeenCall("first", status = ToolStatus.DONE), true).live)
+    val done = work.note(state("a", ChildState.COMPLETED, "the answer"), true)
+    assertEquals(CodexEnd("a", BackgroundState.FINISHED, "the answer"), done.live?.ends?.single())
+    assertEquals(null, work.note(activity("third", "a", false), true).live)
+    assertTrue(work.finish("end_turn").isEmpty())
+  }
+
+  @Test
   fun theTrialEndsBothTasksWithoutAnotherTurn() {
     var prompt = true
     val ends = mutableListOf<CodexEnd>()

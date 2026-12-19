@@ -476,7 +476,7 @@ fun agentRows(items: List<TranscriptItem>, nowMs: Long, live: Boolean): List<Age
   val asking = HashSet<String>()
   val calls = HashMap<String, TranscriptItem.ToolCall>()
   val parents = HashSet<String>()
-  // The background subagents by the call that started each. A call has one item: a later state takes its place.
+  // Used for launch receipts. Codex can start multiple children in one call, so its rows come from the items below.
   val behind = HashMap<String, TranscriptItem.Background>()
   for (item in items) {
     when (item) {
@@ -501,7 +501,21 @@ fun agentRows(items: List<TranscriptItem>, nowMs: Long, live: Boolean): List<Age
   var turn = 0
   for (item in items) {
     if (j3.ui.chat.startsTurn(item)) turn++
-    if (item !is TranscriptItem.ToolCall || (item.toolName !in SUBAGENT_TOOLS && item.key !in parents)) continue
+    // Codex's launch receipt is an ordinary tool call. Only the child knows its name, lifetime and outcome.
+    if (item is TranscriptItem.Background && item.codex && backgroundKind(item.kind) == BackgroundKind.SUBAGENT) {
+      val (fact, tone, order) = when (backgroundState(item.state)) {
+        BackgroundState.RUNNING -> if (live && item.toolKey in waiting) Triple("needs you", Tone.ASK, 0)
+                                   else Triple(elapsed(item.startedAt), Tone.RUNNING, 0)
+        BackgroundState.FAILED -> Triple("failed", Tone.FAILED, 1)
+        BackgroundState.STOPPED, BackgroundState.GONE -> Triple("interrupted", Tone.QUIET, 1)
+        BackgroundState.FINISHED -> Triple(if (turn != turns) "turn $turn" else "", Tone.QUIET, 1)
+      }
+      val title = plain(plainLine(item.command), ROW_TITLE, oneLine = true).ifEmpty { "Subagent" }
+      rows += order to AgentRow(item.key, title, "", fact, tone, null)
+      continue
+    }
+    if (item !is TranscriptItem.ToolCall || behind[item.key]?.codex == true ||
+        (item.toolName !in SUBAGENT_TOOLS && item.key !in parents)) continue
     val kind = item.subject?.takeIf { item.toolName in SUBAGENT_TOOLS && it.isNotBlank() }
     val ref = kind?.let { pluginOf(it.trim()) }
     val check = kind != null && checkOf(j3.threads.SubagentInfo(item.key, "", kind)) != null

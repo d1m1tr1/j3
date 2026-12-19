@@ -53,6 +53,7 @@ class AcpCodexBackgroundTest {
       val events = connection.prompt("trial").toList()
       val end = events.last() as AgentEvent.TurnEnded
       val child = end.codexStarts.single { it.task.kind == BackgroundKind.SUBAGENT }
+      assertEquals(child, events.filterIsInstance<AgentEvent.ToolCallStarted>().single { it.id == "activity-1" }.liveChildren?.starts?.single())
       assertEquals("child-1", child.task.taskId)
       assertEquals("activity-1", child.callId)
       assertFalse(events.filterIsInstance<AgentEvent.ToolCallStarted>().any { it.id == "activity-2" })
@@ -186,6 +187,27 @@ class AcpCodexBackgroundTest {
       release.complete(Unit)
       reader.cancel()
     }
+  }
+
+  @Test
+  fun rawCommandFieldsFillMissingContentWithoutExposingMetadata() = agentTest {
+    val events = CodexEvents()
+    val id = ToolCallId("cmd")
+    events.note(SessionUpdate.ToolCall(id, "run", ToolKind.EXECUTE, ToolCallStatus.IN_PROGRESS), true)
+    events.result(JsonRpcSuccessResponse(RequestId.StringId("p"), buildJsonObject { put("stopReason", "end_turn") }))
+    events.takeStarts()
+    events.installed()
+    events.note(SessionUpdate.ToolCallUpdate(id, status = ToolCallStatus.COMPLETED, rawOutput = buildJsonObject {
+      put("output", "x".repeat(70_000) + "\nlast line")
+      put("metadata", "hidden")
+      put("exit_code", 0)
+    }), false)
+    events.note(SessionUpdate.ToolCallUpdate(id, content = listOf(ToolCallContent.Content(ContentBlock.Text("preferred"))),
+                                            rawOutput = buildJsonObject { put("output", "ignored") }), false)
+    events.close()
+    val updates = events.updates.toList()
+    assertEquals(listOf("last line", "preferred"), updates.map { it.output })
+    assertEquals(0, updates.first().exitCode)
   }
 
   @Test

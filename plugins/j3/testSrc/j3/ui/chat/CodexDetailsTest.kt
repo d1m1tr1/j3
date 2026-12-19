@@ -31,7 +31,7 @@ class CodexDetailsTest {
   @Test
   fun `Codex distinguishes missing data from work still in progress`() {
     val child = codexDetailsWords(BackgroundKind.SUBAGENT, true, false, false)
-    assertEquals("Codex does not send the steps of its subagents to j3.", child.body)
+    assertEquals("Codex hasn’t reported any steps for this subagent.", child.body)
     assertEquals("If Codex sends an answer, it appears here.", child.foot)
     assertNull(codexDetailsWords(BackgroundKind.SUBAGENT, false, false, false).foot)
     val command = codexDetailsWords(BackgroundKind.COMMAND, true, false, false)

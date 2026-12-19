@@ -34,6 +34,7 @@ sealed interface AgentEvent {
   ) : AgentEvent {
     /** The place of the event on the wire of its connection: a later event has a higher number. 0 when it is not known. It is no part of what the event says. */
     var wire: Long = 0
+    internal var liveChildren: j3.threads.LiveChildren? = null
   }
 
   /** A null [status] or [title] means "unchanged". */
@@ -61,6 +62,7 @@ sealed interface AgentEvent {
   ) : AgentEvent {
     /** As on [ToolCallStarted]. */
     var wire: Long = 0
+    internal var liveChildren: j3.threads.LiveChildren? = null
   }
 
   /**
@@ -112,7 +114,7 @@ data class PlanEntry(val text: String, val done: Boolean)
 
 enum class ToolStatus { PENDING, RUNNING, DONE, FAILED }
 
-/** Work reported after the turn. The command output is for the open window only. */
+/** Work reported after the turn. Command output stays in session memory only. */
 data class CodexUpdate(
   val ends: List<j3.threads.CodexEnd>,
   val commandId: String? = null,

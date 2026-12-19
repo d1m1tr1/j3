@@ -19,6 +19,7 @@ import j3.agents.ToolStatus
 import j3.threads.BackgroundKind
 import j3.threads.BackgroundState
 import j3.threads.codexTaskId
+import j3.threads.codexChild
 import j3.threads.codexItem
 import j3.agents.ModelChoice
 import j3.permissions.PermissionMode
@@ -1435,7 +1436,7 @@ class ThreadSession(
         it.copy(
           state = ThreadState.WORKING, title = if (first && !it.isReview && from == null) text.trim().lineSequence().first().ifBlank { message.attachments.firstOrNull()?.name ?: message.quotes.firstOrNull()?.let { quoteHead(it.title, it.turn, it.plain) } ?: "" }.take(TITLE_LENGTH) else it.title,
           turnStartedAt = System.currentTimeMillis(), outcome = null, problem = null, question = false,
-          subagents = emptyList(), subagentsRan = 0,
+          subagents = it.subagents.filter { child -> child.codexChild }, subagentsRan = 0,
           // A new turn is the user acting: what was noted about a limit that ended the last one is over.
           limitedUntil = null, continueAt = null, continueAskedAt = null, limitDismissed = false,
         )
@@ -1757,7 +1758,7 @@ class ThreadSession(
       store.update(threadId) {
         it.copy(
           state = if (it.state == ThreadState.SETTLED) ThreadState.SETTLED else ThreadState.WORKING,
-          turnStartedAt = own.startedAt, outcome = null, problem = null, question = false, subagents = emptyList(), subagentsRan = 0,
+          turnStartedAt = own.startedAt, outcome = null, problem = null, question = false, subagents = it.subagents.filter { child -> child.codexChild }, subagentsRan = 0,
         )
       }
       subagentTurn = "t$turn-o$part-"
@@ -1845,6 +1846,7 @@ class ThreadSession(
 
     /** Set for a turn that the agent started by itself. Its failure lets go only the connection that it came from. */
     var own = false
+    private val liveChildren = mutableSetOf<String>()
 
     /**
      * Takes [event]. With [ofPrompt] false, the event is of an own turn that the prompt of this turn took over.
@@ -1920,6 +1922,16 @@ class ThreadSession(
           }
         }
       }
+      val live = (event as? AgentEvent.ToolCallStarted)?.liveChildren ?: (event as? AgentEvent.ToolCallUpdated)?.liveChildren
+      if (ofPrompt && !own && live != null && synchronized(transcriptOrder) { codexOwner === connection }) {
+        val new = live.starts.filter { codexTaskId(it.task.kind, it.task.taskId) !in followedTasks }
+        if (new.isNotEmpty()) {
+          installCodexStarts(connection, reducer, new)
+          for (start in new) liveChildren += codexTaskId(start.task.kind, start.task.taskId)
+        }
+        val ends = live.ends.filter { liveChildren.remove(codexTaskId(it.kind, it.taskId)) }
+        if (ends.isNotEmpty()) codexUpdate(connection, j3.agents.CodexUpdate(ends))
+      }
       // One more background subagent runs: the thread keeps the count.
       if (agentStarted) agentsChanged(null)
       reported?.let { backgroundEnded(it, j3.threads.BackgroundState.FINISHED, null, System.currentTimeMillis()) }
@@ -1962,7 +1974,19 @@ class ThreadSession(
         }
         is AgentEvent.TurnEnded -> {
           sawEnd = true
-          if (ofPrompt && !own && synchronized(transcriptOrder) { codexOwner === connection }) codexStarts(connection, reducer, event)
+          if (ofPrompt && !own && synchronized(transcriptOrder) { codexOwner === connection }) {
+            // Only the wire tracker knows which children it can keep following after the reply.
+            for (start in event.codexStarts) liveChildren.remove(codexTaskId(start.task.kind, start.task.taskId))
+            for (id in liveChildren) endCodex(connection, id, BackgroundState.GONE)
+            if (event.codexStarts.isNotEmpty()) {
+              try {
+                installCodexStarts(connection, reducer, event.codexStarts, event.reason)
+              }
+              finally {
+                connection.codexStartsInstalled()
+              }
+            }
+          }
           if (stopRequested) store.append(threadId, reducer.notice("Stopped.", isError = false))
           else if (event.reason == "end_turn") endedNormally = true
           // Ended for a reason of the agent's own in a turn in which it reported a limit as reached: said in words.
@@ -2065,7 +2089,7 @@ class ThreadSession(
       val all = if (turnPrefix != null && hadSubagents) j3.threads.subagentsOf(store.transcript(threadId), turnPrefix) else emptyList()
       val (kept, ran) = j3.threads.subagentsAfterTurn(all)
       it.copy(
-        subagents = kept, subagentsRan = ran, checkedBy = if (turnPrefix != null && hadSubagents) j3.threads.checkedWith(it.checkedBy, store.transcript(threadId), turnPrefix) else it.checkedBy,
+        subagents = kept + it.subagents.filter { child -> child.codexChild }, subagentsRan = ran, checkedBy = if (turnPrefix != null && hadSubagents) j3.threads.checkedWith(it.checkedBy, store.transcript(threadId), turnPrefix) else it.checkedBy,
         // A thread the user settled stays settled.
         state = if (it.state == ThreadState.SETTLED) ThreadState.SETTLED else ThreadState.IDLE,
         turnStartedAt = null, finishedAt = System.currentTimeMillis(), outcome = outcome, lastSaid = j3.ui.lastSaidOf(items, turn, outcome),
@@ -3652,6 +3676,7 @@ class ThreadSession(
       closeOpenQuestions()
       workingIfNothingIsOpen()
       dropConnection()
+      codexTails.clear()
     }
     finally {
       if (held) answerGate.unlock()
@@ -4202,46 +4227,40 @@ class ThreadSession(
   }
 
   /** Install all the rows before the connection releases any end that already arrived. */
-  private fun codexStarts(owner: AgentConnection, reducer: TranscriptReducer, event: AgentEvent.TurnEnded) {
-    if (event.codexStarts.isEmpty()) return
+  private fun installCodexStarts(owner: AgentConnection, reducer: TranscriptReducer, starts: List<j3.threads.CodexStart>, reason: String? = null) {
     val lost = mutableListOf<String>()
     var child = false
-    try {
-      synchronized(transcriptOrder) {
-        if (codexOwner !== owner || connection !== owner) return
-        val sessionId = store.get(threadId)?.sessionId
-        val secrets = talkTools?.secrets?.invoke().orEmpty()
-        for (start in event.codexStarts) {
-          if (start.task.kind == BackgroundKind.COMMAND && (stopRequested || event.reason != "end_turn")) continue
-          val item = start.codexItem(reducer.keyOf(start.callId), sessionId, System.currentTimeMillis(), secrets)
-          if (item.taskId in followedTasks) continue
-          startedHere += startedKey(item.key)
-          followedTasks = followedTasks + item.taskId
-          try {
-            store.append(threadId, item)
-          }
-          catch (e: Exception) {
-            followedTasks = followedTasks - item.taskId
-            startedHere -= startedKey(item.key)
-            throw e
-          }
-          if (start.task.kind == BackgroundKind.SUBAGENT) child = true
-          else {
-            codexCommands[item.taskId] = CodexCommand(item.key)
-            // Keep live commands and a bounded history for extra fields sent after the end.
-            if (codexCommands.size > ENDED_AGENTS_MAX * 2) {
-              codexCommands.keys.firstOrNull { it !in followedTasks }?.let { codexCommands.remove(it) }
-            }
-          }
-          if (codexExited) lost += item.taskId
+    synchronized(transcriptOrder) {
+      if (codexOwner !== owner || connection !== owner) return
+      val sessionId = store.get(threadId)?.sessionId
+      val secrets = talkTools?.secrets?.invoke().orEmpty()
+      for (start in starts) {
+        if (start.task.kind == BackgroundKind.COMMAND && (stopRequested || reason != "end_turn")) continue
+        val item = start.codexItem(reducer.keyOf(start.callId), sessionId, System.currentTimeMillis(), secrets)
+        if (item.taskId in followedTasks) continue
+        startedHere += startedKey(item.key)
+        followedTasks = followedTasks + item.taskId
+        try {
+          store.append(threadId, item)
         }
+        catch (e: Exception) {
+          followedTasks = followedTasks - item.taskId
+          startedHere -= startedKey(item.key)
+          throw e
+        }
+        if (start.task.kind == BackgroundKind.SUBAGENT) child = true
+        else {
+          codexCommands[item.taskId] = CodexCommand(item.key)
+          // Keep live commands and a bounded history for extra fields sent after the end.
+          if (codexCommands.size > ENDED_AGENTS_MAX * 2) {
+            codexCommands.keys.firstOrNull { it !in followedTasks }?.let { codexCommands.remove(it) }
+          }
+        }
+        if (codexExited) lost += item.taskId
       }
-      if (child) agentsChanged(null)
-      for (id in lost) endCodex(owner, id, BackgroundState.GONE)
     }
-    finally {
-      owner.codexStartsInstalled()
-    }
+    if (child) agentsChanged(null)
+    for (id in lost) endCodex(owner, id, BackgroundState.GONE)
   }
 
   /** A late update belongs to its original connection and to a task that it still follows. */
@@ -4253,9 +4272,10 @@ class ThreadSession(
     val command = update.commandId
     if (command != null) {
       val id = codexTaskId(BackgroundKind.COMMAND, command, update.generation)
-      val key = synchronized(transcriptOrder) {
+      val tail = update.output?.let { maskedCommandTail(it, secrets) }
+      synchronized(transcriptOrder) {
         if (codexOwner !== owner || codexExited) return
-        val tracked = codexCommands[id] ?: return@synchronized null
+        val tracked = codexCommands[id] ?: return@synchronized
         if (id in followedTasks) {
           if (update.exitCode != null) tracked.exit = update.exitCode
         }
@@ -4267,9 +4287,8 @@ class ThreadSession(
             LOG.warn("j3: a command exit code was not written (${e.javaClass.simpleName})")
           }
         }
-        tracked.key
+        codexTails.update(tracked.key, tail)
       }
-      if (key != null && update.output != null) codexTails.update(key, j3.talk.withoutSecrets(update.output, secrets))
     }
     for (end in update.ends) {
       val id = codexTaskId(end.kind, end.taskId, update.generation)
@@ -4305,7 +4324,7 @@ class ThreadSession(
     store.flush(threadId)
   }
 
-  /** Only the final status goes back to the command row. Output stays in the open window. */
+  /** Only the final status goes back to the command row. Output stays in session memory. */
   private fun endCodexCommand(item: TranscriptItem.Background, state: BackgroundState, exit: Int?, at: Long?) {
     val call = store.transcript(threadId).firstOrNull { it.key == item.toolKey } as? TranscriptItem.ToolCall ?: return
     if (call.status != ToolStatus.RUNNING && call.status != ToolStatus.PENDING) return
@@ -4619,10 +4638,10 @@ class ThreadSession(
    * How many background subagents of the thread run now: the items of the kind subagent that are running and whose
    * task this session follows.
    */
-  private fun runningAgents(): Int {
+  private fun runningAgents(): List<TranscriptItem.Background> {
     val followed = followedTasks
-    return store.transcript(threadId).count {
-      it is TranscriptItem.Background && it.taskId in followed && j3.threads.backgroundKind(it.kind) == j3.threads.BackgroundKind.SUBAGENT &&
+    return store.transcript(threadId).filterIsInstance<TranscriptItem.Background>().filter {
+      it.taskId in followed && j3.threads.backgroundKind(it.kind) == j3.threads.BackgroundKind.SUBAGENT &&
       j3.threads.backgroundState(it.state) == j3.threads.BackgroundState.RUNNING
     }
   }
@@ -4640,8 +4659,14 @@ class ThreadSession(
     var wait = false
     // A subagent started: a wait of an earlier end says nothing about it.
     if (ended == null) agentsRound.incrementAndGet()
-    val written = agentsWrite { thread ->
-      val running = runningAgents()
+    val written = agentsWrite { before ->
+      val rows = runningAgents()
+      val running = rows.size
+      val children = rows.filter { it.codex }.map {
+        j3.threads.SubagentInfo(it.key, it.command, startedAt = it.startedAt)
+      }
+      val now = before.subagents.filter { !it.codexChild } + children
+      val thread = if (now == before.subagents) before else before.copy(subagents = now)
       when {
         running > 0 -> if (thread.backgroundAgents == running) thread else thread.copy(backgroundAgents = running)
         thread.backgroundAgents == 0 -> thread
@@ -4662,7 +4687,7 @@ class ThreadSession(
           // A later subagent started or ended: its own wait says done.
           agentsRound.get() != round -> thread
           // A turn took the count, or a subagent runs again.
-          thread.backgroundAgents == 0 || runningAgents() > 0 -> thread
+          thread.backgroundAgents == 0 || runningAgents().isNotEmpty() -> thread
           // No turn came: the thread is done now. A new time of the end makes it unread and is told once.
           thread.state == ThreadState.IDLE -> maxOf(System.currentTimeMillis(), (thread.finishedAt ?: 0) + 1).let {
             thread.copy(backgroundAgents = 0, finishedAt = it, backgroundFinishedAt = it, turnFinishedAt = thread.turnEnd)
@@ -4832,7 +4857,7 @@ class ThreadSession(
     if (!subagentsSeen || store.get(threadId) == null) return
     // Worked out in one step with the writing: two callers cannot write an older list over a newer one.
     store.update(threadId) {
-      val now = j3.threads.subagentsOf(store.transcript(threadId), prefix)
+      val now = j3.threads.subagentsOf(store.transcript(threadId), prefix) + it.subagents.filter { child -> child.codexChild }
       if (it.subagents == now) it else it.copy(subagents = now, checkedBy = j3.threads.checkedWith(it.checkedBy, store.transcript(threadId), prefix))
     }
   }

@@ -448,13 +448,17 @@ fun backgroundRunning(rows: List<BackgroundRow>, followed: Set<String>): List<Ba
   rows.filter { it.state == j3.threads.BackgroundState.RUNNING && it.taskId in followed }
 
 /**
- * The subagent rows of [rows] by the key of the tool call that started each, for the cards of the work log. A row
- * that is running and that the live session does not follow ([followed]) is given as gone: nothing can tell its end.
+ * The subagent rows by the key of their launch call. Additional children from one Codex call use their own keys.
+ * A running row that the live session does not follow is given as gone: nothing can tell its end.
  */
-fun subagentsBehind(rows: List<BackgroundRow>, followed: Set<String>): Map<String, BackgroundRow> =
-  rows.filter { it.kind == j3.threads.BackgroundKind.SUBAGENT }.associate { row ->
-    row.toolKey to if (row.state == j3.threads.BackgroundState.RUNNING && row.taskId !in followed) row.copy(state = j3.threads.BackgroundState.GONE) else row
+fun subagentsBehind(rows: List<BackgroundRow>, followed: Set<String>): Map<String, BackgroundRow> = buildMap {
+  for (row in rows) {
+    if (row.kind != j3.threads.BackgroundKind.SUBAGENT) continue
+    val key = if (row.codex && row.toolKey in this) row.itemKey else row.toolKey
+    val lost = row.state == j3.threads.BackgroundState.RUNNING && row.taskId !in followed
+    put(key, if (lost) row.copy(state = j3.threads.BackgroundState.GONE) else row)
   }
+}
 
 /**
  * What the card of a subagent says of the background work [row] that its call started: `running in the background`,

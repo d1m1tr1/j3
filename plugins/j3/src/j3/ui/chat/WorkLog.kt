@@ -336,6 +336,9 @@ fun workLog(
     if (parent in tools && (at == null || at !in tools)) parents[tool.key] = parent
   }
   val agents = parents.values.toHashSet()
+  // Codex can report the child without sending its steps or setting the launch call's tool name.
+  val codexChildren = behind.values.filter { it.codex && it.toolKey in tools }.groupBy { it.toolKey }
+  agents += codexChildren.keys
   val under = HashMap<String?, MutableList<TranscriptItem>>()
   for (item in items) {
     val container = when (item) {
@@ -481,8 +484,24 @@ fun workLog(
             val shown = if (failed > 0 && line.note == null && line.end != StepEnd.FAILED && line.end != StepEnd.REJECTED) line.copy(note = "$failed failed") else line
             // The kind is what the agent's own tool for subagents was given.
             val agentKind = item.subject?.takeIf { item.toolName in AGENT_TOOLS && it.isNotBlank() }
-            out += WorkRow.Agent(shown, agentKind, children.sumOf { stepsIn(it) }, children, forcedOpen = children.any { needsOpen(it) }, card = agentKind?.let { agentCard(item, it, shown.end) },
-                                 state = agentState(item, shown.end, behind[item.key]), time = agentTime(item, shown.end, now, item.key in asked, behind[item.key]))
+            val launched = codexChildren[item.key]
+            if (launched != null) {
+              for (child in launched) {
+                val agentLine = shown.copy(key = child.itemKey.ifEmpty { item.key }, target = plain(child.command, TARGET_LIMIT, oneLine = true))
+                val steps = if (launched.size == 1) children else emptyList()
+                out += WorkRow.Agent(agentLine, null, steps.sumOf { stepsIn(it) }, steps, forcedOpen = steps.any { needsOpen(it) },
+                                     card = AgentCard("Subagent", null, null, child.answer), state = agentState(item, shown.end, child),
+                                     time = agentTime(item, shown.end, now, item.key in asked, child))
+              }
+              // Shared steps cannot be attributed to an individual child.
+              if (launched.size > 1) out += children
+            }
+            else {
+              val work = behind[item.key]
+              out += WorkRow.Agent(shown, agentKind, children.sumOf { stepsIn(it) }, children, forcedOpen = children.any { needsOpen(it) },
+                                   card = agentKind?.let { agentCard(item, it, shown.end) }, state = agentState(item, shown.end, work),
+                                   time = agentTime(item, shown.end, now, item.key in asked, work))
+            }
           }
           else out += WorkRow.Step(line)
         }

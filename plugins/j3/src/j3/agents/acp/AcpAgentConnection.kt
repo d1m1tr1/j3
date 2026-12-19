@@ -1320,9 +1320,13 @@ class AcpAgentConnection(
     }
     try {
       commandsOrder.withLock { commandsOutsideTurn.getAndSet(null)?.let { send(it) } }
+      val children = if (codex != null) PromptChildren() else null
       session.prompt(content).collect { event ->
         when (event) {
-          is Event.SessionUpdateEvent -> for (mapped in map(event.update).also { modelsAnnounced(event.update)?.let { news -> listed.trySend(news) } }) {
+          is Event.SessionUpdateEvent -> for (mapped in map(event.update).also {
+            children?.attach(event.update, it)
+            modelsAnnounced(event.update)?.let { news -> listed.trySend(news) }
+          }) {
             send(mapped)
             noteToolCall(mapped)
           }

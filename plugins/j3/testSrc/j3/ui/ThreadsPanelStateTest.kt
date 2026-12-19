@@ -1258,6 +1258,20 @@ class ThreadsPanelStateTest {
   }
 
   @Test
+  fun `Codex children keep their clocks across turns only while followed`() {
+    val child = sub("launch", j3.threads.SubagentState.RUNNING, task = "emptysearch", startedAt = now - 42_000)
+    val parent = behind().copy(agentId = "codex", subagents = listOf(child))
+    fun panel(thread: J3Thread) = threadsPanelState(listOf(thread), nowMs = now)
+    fun children(thread: J3Thread) = panel(thread).groups.single().rows.single().children
+    val expected = listOf(SubagentRow("launch", "emptysearch", ThreadStatus.WORKING, "Working", "42s"))
+    assertEquals(expected, children(parent.copy(state = ThreadState.WORKING)))
+    assertEquals(expected, children(parent))
+    assertTrue(panel(parent).ticking)
+    assertTrue(children(parent.copy(backgroundAgents = 0)).isEmpty())
+    assertTrue(children(parent.copy(agentId = "claude")).isEmpty())
+  }
+
+  @Test
   fun `subagents left running or waiting by a turn that is over are not shown as if they still were`() {
     // As j3 leaves a thread when it was closed in the middle of a turn.
     val left = thread("A", "/x/alpha", ThreadState.IDLE).copy(outcome = TurnOutcome.FAILED, problem = "j3 was closed.", subagents = listOf(

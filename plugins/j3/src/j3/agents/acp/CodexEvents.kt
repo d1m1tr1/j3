@@ -71,49 +71,25 @@ internal class CodexEvents {
     catch (_: IllegalArgumentException) { null }
   }
 
-  private data class Header(val title: String?, val kind: ToolKind?)
-  private val headers = LinkedHashMap<String, Header>()
+  private val reader = CodexCallReader()
 
-  /** An update can give the call's input without repeating its title or kind. */
   fun note(update: SessionUpdate, inPrompt: Boolean): Boolean {
-    fun read(id: String, title: String?, kind: ToolKind?, status: ToolCallStatus?, input: JsonElement?, first: Boolean): Boolean {
-      val before = if (first) null else headers[id]
-      val name = title ?: before?.title
-      val type = kind ?: before?.kind
-      if (id.length <= 256) {
-        headers[id] = Header(name?.take(160), type)
-        if (headers.size > 200) headers.remove(headers.keys.first())
+    val call = reader.readCall(update) ?: return false
+    val route = tracker.note(call, inPrompt)
+    if (route.commandId != null) {
+      val (raw, content) = when (update) {
+        is SessionUpdate.ToolCall -> update.rawOutput to update.content
+        is SessionUpdate.ToolCallUpdate -> update.rawOutput to update.content
+        else -> return route.consume
       }
-      val state = when (status) {
-        ToolCallStatus.IN_PROGRESS -> ToolStatus.RUNNING
-        ToolCallStatus.COMPLETED -> ToolStatus.DONE
-        ToolCallStatus.FAILED -> ToolStatus.FAILED
-        ToolCallStatus.PENDING -> ToolStatus.PENDING
-        null -> null
+      val code = exitCode(raw)
+      val output = lateOutput(content) ?: rawCommandTail(raw)
+      if (route.ends.isNotEmpty() || code != null || output != null) {
+        deliver(CodexUpdate(route.ends, route.commandId, code, output, route.generation))
       }
-      // The cached header identifies sparse collaboration calls. It is too short for a command title.
-      val call = codexCall(id, if (type == ToolKind.EXECUTE) title else name, type?.name?.lowercase(), state, input, fresh = first)
-      val route = tracker.note(call, inPrompt)
-      if (route.commandId != null) {
-        val (raw, content) = when (update) {
-          is SessionUpdate.ToolCall -> update.rawOutput to update.content
-          is SessionUpdate.ToolCallUpdate -> update.rawOutput to update.content
-          else -> return route.consume
-        }
-        val code = exitCode(raw)
-        val output = lateOutput(content)
-        if (route.ends.isNotEmpty() || code != null || output != null) {
-          deliver(CodexUpdate(route.ends, route.commandId, code, output, route.generation))
-        }
-      }
-      else if (route.ends.isNotEmpty()) deliver(CodexUpdate(route.ends, generation = route.generation))
-      return route.consume
     }
-    return when (update) {
-      is SessionUpdate.ToolCall -> read(update.toolCallId.value, update.title, update.kind, update.status, update.rawInput, true)
-      is SessionUpdate.ToolCallUpdate -> read(update.toolCallId.value, update.title, update.kind, update.status, update.rawInput, false)
-      else -> false
-    }
+    else if (route.ends.isNotEmpty()) deliver(CodexUpdate(route.ends, generation = route.generation))
+    return route.consume
   }
 
   /** The wire result can precede the SDK reader by several updates. Set ownership here. */
@@ -183,4 +159,66 @@ private fun lateOutput(content: List<ToolCallContent>?): String? {
   }
   if (parts.isEmpty()) return null
   return (commandTail(parts.joinToString("\n")) as? TailRead.Text)?.text.orEmpty()
+}
+
+/** Some execution updates carry only raw output. Never display the whole payload or arbitrary metadata. */
+private fun rawCommandTail(raw: JsonElement?): String? {
+  val fields = raw as? JsonObject ?: return null
+  fun text(name: String) = (fields[name] as? JsonPrimitive)?.takeIf { it.isString }?.content
+  val limit = TAIL_MAX_BYTES + 1
+  val combined = text("aggregatedOutput") ?: text("aggregated_output") ?: text("output")
+  val output = combined ?: listOfNotNull(text("stdout"), text("stderr")).takeIf { it.isNotEmpty() }
+    ?.joinToString("\n") { it.takeLast(limit) } ?: return null
+  return (commandTail(output) as? TailRead.Text)?.text.orEmpty()
+}
+
+
+private class CodexCallReader {
+  private data class Header(val title: String?, val kind: ToolKind?)
+  private val headers = LinkedHashMap<String, Header>()
+
+  /** An update can give the call's input without repeating its title or kind. */
+  fun readCall(update: SessionUpdate): j3.threads.SeenCall? {
+    fun read(id: String, title: String?, kind: ToolKind?, status: ToolCallStatus?, input: JsonElement?, first: Boolean): j3.threads.SeenCall {
+      val before = if (first) null else headers[id]
+      val name = title ?: before?.title
+      val type = kind ?: before?.kind
+      if (id.length <= 256) {
+        headers[id] = Header(name?.take(160), type)
+        if (headers.size > 200) headers.remove(headers.keys.first())
+      }
+      val state = when (status) {
+        ToolCallStatus.IN_PROGRESS -> ToolStatus.RUNNING
+        ToolCallStatus.COMPLETED -> ToolStatus.DONE
+        ToolCallStatus.FAILED -> ToolStatus.FAILED
+        ToolCallStatus.PENDING -> ToolStatus.PENDING
+        null -> null
+      }
+      // The cached header identifies sparse collaboration calls. It is too short for a command title.
+      return codexCall(id, if (type == ToolKind.EXECUTE) title else name, type?.name?.lowercase(), state, input, fresh = first)
+    }
+    return when (update) {
+      is SessionUpdate.ToolCall -> read(update.toolCallId.value, update.title, update.kind, update.status, update.rawInput, true)
+      is SessionUpdate.ToolCallUpdate -> read(update.toolCallId.value, update.title, update.kind, update.status, update.rawInput, false)
+      else -> null
+    }
+  }
+}
+
+/** The SDK reader may lag behind the wire result. Follow children in transcript order, without
+ * promoting commands or holding up the connection's separate post-turn delivery queue. */
+internal class PromptChildren {
+  private val reader = CodexCallReader()
+  private val tracker = CodexBackground()
+
+  fun attach(update: SessionUpdate, events: List<j3.agents.AgentEvent>) {
+    val call = reader.readCall(update) ?: return
+    if (call.activity == null && call.collab == null) return
+    val live = tracker.note(call, true).live ?: return
+    when (val event = events.lastOrNull()) {
+      is j3.agents.AgentEvent.ToolCallStarted -> event.liveChildren = live
+      is j3.agents.AgentEvent.ToolCallUpdated -> event.liveChildren = live
+      else -> Unit
+    }
+  }
 }

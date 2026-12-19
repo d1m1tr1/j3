@@ -532,6 +532,39 @@ class WorkLogTest {
   )
 
   @Test
+  fun `a Codex launch with no reported steps shows the child clock and eventual answer instead of the receipt`() {
+    val launcher = tool("a", "Start subagent emptysearch", "other", ms = 0)
+    val child = behindRow(j3.threads.BackgroundState.RUNNING).values.single().copy(command = "emptysearch", codex = true)
+    fun row(work: BackgroundRow) = workLog(listOf(launcher), dir, home, 43_000, running = true,
+                                           behind = mapOf(launcher.key to work)).second.single() as WorkRow.Agent
+    val active = row(child)
+    assertTrue(runs(active))
+    assertEquals("emptysearch", agentWords(active).rest)
+    assertEquals("42s", active.time)
+    assertNull(openedAgent(active, false).answer)
+    val done = row(child.copy(state = j3.threads.BackgroundState.FINISHED, endedAt = 16_000, answer = "No matches"))
+    assertFalse(runs(done))
+    assertEquals("15s", done.time)
+    assertEquals("No matches", openedAgent(done, false).answer)
+  }
+
+  @Test
+  fun `one Codex call launching two children keeps both names, clocks and navigation keys`() {
+    val launcher = tool("a", "Start subagents", "other", ms = 0)
+    val child = behindRow(j3.threads.BackgroundState.RUNNING).values.single().copy(command = "first", codex = true, itemKey = "bg-1")
+    val sibling = child.copy(taskId = "child-2", command = "second", itemKey = "bg-2", startedAt = 22_000)
+    val behind = subagentsBehind(listOf(child, sibling), setOf(child.taskId, sibling.taskId))
+    val rows = workLog(listOf(launcher), dir, home, 43_000, running = true, behind = behind).second
+    val group = rows.single() as WorkRow.Agents
+    assertEquals("2 subagents · 2 running", group.title)
+    assertEquals(listOf("first" to "42s", "second" to "21s"), group.agents.map { it.line.target to it.time })
+    assertEquals(listOf(group.key, "bg-1"), keysToOpen(rows, "bg-1"))
+    assertEquals(listOf(group.key, "bg-2"), keysToOpen(rows, "bg-2"))
+    val selected = subagentOf(listOf(launcher), launcher.key, dir, home, 43_000, behind, childKey = sibling.itemKey)
+    assertEquals("second", selected?.line?.target)
+  }
+
+  @Test
   fun `an open step under a background subagent that runs reads as running when no turn runs, and its subagent is open`() {
     val launcher = tool("a", "Wait and say ok", "think", toolName = "Agent")
     val step = tool("c1", "sleep 12", "execute", status = ToolStatus.PENDING, parent = "a")

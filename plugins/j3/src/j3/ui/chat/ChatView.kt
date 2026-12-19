@@ -338,14 +338,18 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
     }
     /** Shows the line of the item [key]; false when the conversation does not have it (yet). */
     fun reveal(key: String): Boolean {
-      val index = blockOf(key)
+      // Codex may launch several children on one line. Find that line, then unfold the requested child by its own key.
+      val child = state.background.firstOrNull { it.codex && it.itemKey == key && it.kind == j3.threads.BackgroundKind.SUBAGENT }
+      val index = blockOf(child?.toolKey ?: key)
       if (index < 0) return false
       // A match inside a folded run of steps is no use hidden: its fold is opened, and in it the group, the subagent
       // and the step that hold the match.
       (state.blocks[index] as? ChatBlock.Activity)?.let { activity ->
         toggled[activity.key] = true
-        val rows = workLog(activity.steps, state.workDir, "", 0, activity.running, counts = { null }).second
-        for (opened in keysToOpen(rows, key)) toggled[opened] = true
+        val behind = subagentsBehind(state.background, state.followed)
+        val rows = workLog(activity.steps, state.workDir, "", 0, activity.running, counts = { null }, behind = behind).second
+        val target = behind[key]?.takeIf { it.codex }?.itemKey ?: key
+        for (opened in keysToOpen(rows, target)) toggled[opened] = true
       }
       follow = false
       scope.launch { list.animateScrollToItem(index) }
@@ -614,7 +618,7 @@ private fun ItemView(item: TranscriptItem, model: ChatViewModel, onOpenDiff: (Fi
     is TranscriptItem.StoppedBy -> StoppedByLine(item, item.byThread in model.state.collectAsState().value.startedThreads, LocalOpenThread.current)
     // The state of a background command is no row of the conversation.
     is TranscriptItem.Background -> {}
-    is TranscriptItem.CommandEnded -> CommandEndedLine(item)
+    is TranscriptItem.CommandEnded -> CommandEndedLine(item, model.codexTails)
   }
 }
 

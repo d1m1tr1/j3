@@ -188,6 +188,21 @@ class KitThreadRowUiTest {
   }
 
   @Test
+  fun `a narrow child keeps its name and clock and still announces its state`() = runComposeUiTest {
+    setContent {
+      CompositionLocalProvider(LocalKit provides kitValues(KitMode.Dark, base = 18)) {
+        Column(Modifier.width((200 - 2 * KitSpace.s2).dp)) {
+          KitThreadChild(kid, onOpen = {}, modifier = Modifier.testTag("kid"))
+        }
+      }
+    }
+    onNodeWithTag("kid").assert(SemanticsMatcher.expectValue(SemanticsProperties.ContentDescription,
+                                                          listOf("Read the product templates, Working, 3m")))
+    assertTrue(drawn(kid.task) > 0)
+    assertEquals(kid.time.length, drawn(kid.time))
+  }
+
+  @Test
   fun `a subagent row says its task, its word and its time, and opens its line`() = runComposeUiTest {
     var opened = 0
     setContent {

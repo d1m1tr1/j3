@@ -72,7 +72,7 @@ internal data class CodexDetailsWords(val body: String?, val foot: String?)
 internal fun codexDetailsWords(kind: j3.threads.BackgroundKind, running: Boolean, hasAnswer: Boolean, hasOutput: Boolean): CodexDetailsWords =
   when (kind) {
     j3.threads.BackgroundKind.SUBAGENT -> CodexDetailsWords(
-      "Codex does not send the steps of its subagents to j3.",
+      "Codex hasn’t reported any steps for this subagent.",
       if (running && !hasAnswer) "If Codex sends an answer, it appears here." else null,
     )
     j3.threads.BackgroundKind.COMMAND -> when {
@@ -333,7 +333,10 @@ private fun SubagentListRow(block: BackgroundBlock, row: BackgroundRow, state: C
                             behind: Map<String, BackgroundRow>, onOpen: () -> Unit) {
   // Its own work is taken out of the thread once per change of the thread, not on each tick of the clock.
   val own = remember(work, row.toolKey) { subagentWork(work, row.toolKey) }
-  val newest = remember(own, row, subagentClock(block.running, now)) { subagentOf(own, row.toolKey, state.workDir, home, now, behind, counts = { null })?.let { newestStep(it.children) } }
+  val newest = remember(own, row, behind, subagentClock(block.running, now)) {
+    subagentOf(own, row.toolKey, state.workDir, home, now, behind, counts = { null }, childKey = row.itemKey.ifEmpty { row.toolKey })
+      ?.let { newestStep(it.children) }
+  }
   val read = if (row.state == BackgroundState.RUNNING && !block.running) row.copy(state = BackgroundState.GONE) else row
   KitRow(
     name = AnnotatedString(block.command), fact = subagentListState(read, now, newest),
@@ -358,7 +361,9 @@ private fun SubagentPanel(
   // Its own work is taken out of the thread once per change of the thread; the clock moves it only while it runs.
   val steps = remember(work, row.toolKey) { subagentWork(work, row.toolKey) }
   val counts = remember { LineCounts() }
-  val agent = remember(steps, row, state.workDir, behind, subagentClock(block.running, now)) { subagentOf(steps, row.toolKey, state.workDir, home, now, behind, counts = counts::of) }
+  val agent = remember(steps, row, state.workDir, behind, subagentClock(block.running, now)) {
+    subagentOf(steps, row.toolKey, state.workDir, home, now, behind, counts = counts::of, childKey = row.itemKey.ifEmpty { row.toolKey })
+  }
   val answer = if (block.running) null else if (row.codex) row.answer else remember(work, row.toolKey) { subagentAnswer(work, row.toolKey) }
   val words = if (row.codex) codexDetailsWords(block.kind, block.running, answer != null, false) else null
   val toggled = remember { mutableStateMapOf<String, Boolean>() }

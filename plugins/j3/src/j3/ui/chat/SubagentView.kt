@@ -54,19 +54,19 @@ internal fun subagentWork(items: kotlin.collections.List<TranscriptItem>, toolKe
 /**
  * The subagent that the call [toolKey] started, as the work log has it: its row, whose rows are its steps. Only its
  * own work is looked at, so the rows are those of the work log under its row. Null when [items] do not hold the call.
- * [behind] are the background subagents of the thread ([subagentsBehind]).
+ * [behind] are the background subagents of the thread ([subagentsBehind]). [childKey] identifies one child of a shared launch.
  */
 fun subagentOf(
   items: kotlin.collections.List<TranscriptItem>, toolKey: String, workDir: String?, home: String, now: Long, behind: Map<String, BackgroundRow> = emptyMap(),
-  counts: (j3.agents.FileDiff) -> Pair<Int, Int>? = ::lineCounts,
+  counts: (j3.agents.FileDiff) -> Pair<Int, Int>? = ::lineCounts, childKey: String = toolKey,
 ): WorkRow.Agent? {
   val work = subagentWork(items, toolKey)
   if (work.none { it.key == toolKey }) return null
   val rows = workLog(work, workDir, home, now, running = false, counts = counts, behind = behind).second
   return rows.firstNotNullOfOrNull { row ->
     when (row) {
-      is WorkRow.Agent -> row.takeIf { it.line.key == toolKey }
-      is WorkRow.Agents -> row.agents.firstOrNull { it.line.key == toolKey }
+      is WorkRow.Agent -> row.takeIf { it.line.key == childKey }
+      is WorkRow.Agents -> row.agents.firstOrNull { it.line.key == childKey }
       else -> null
     }
   }

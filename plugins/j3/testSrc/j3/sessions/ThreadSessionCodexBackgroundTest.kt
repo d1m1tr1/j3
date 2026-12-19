@@ -50,6 +50,7 @@ class ThreadSessionCodexBackgroundTest {
     override suspend fun awaitCodexUpdates() {
       if (hold != null) delivered.await()
     }
+    var live = emptyList<AgentEvent>()
     var nextStarts: List<CodexStart>? = null
     var enabled = false
     var installed = 0
@@ -90,6 +91,7 @@ class ThreadSessionCodexBackgroundTest {
             add(AgentEvent.ToolCallStarted("same", "Terminal", "execute", command = command.words))
             add(AgentEvent.ToolCallUpdated("same", ToolStatus.RUNNING, null, null, null))
           }
+          addAll(fake.live)
           add(AgentEvent.TurnEnded(reason, fake.nextStarts ?: starts))
         }
       })
@@ -113,6 +115,41 @@ class ThreadSessionCodexBackgroundTest {
         session.close()
       }
     }
+  }
+
+  @Test
+  fun childrenCanStartAndFinishBeforeTheReply() = trial(emptyList()) {
+    fake.live = listOf(
+      AgentEvent.ToolCallStarted("launch", "Start subagent Worker", "other").also {
+        it.liveChildren = j3.threads.LiveChildren(listOf(child("one"), child("two")), emptyList())
+      },
+      AgentEvent.ToolCallUpdated("launch", ToolStatus.DONE, null, null, null),
+      AgentEvent.ToolCallStarted("end", "Complete subagent Worker", "other").also {
+        it.liveChildren = j3.threads.LiveChildren(emptyList(), listOf(CodexEnd("one", BackgroundState.FINISHED, "answer")))
+      },
+    )
+    fake.beforeResult = {
+      assertEquals(listOf("Worker two"), store.get(id)?.subagents?.map { it.task })
+      assertEquals("answer", rows().first().answer)
+      assertEquals(0, fake.installed)
+    }
+    session.send("go")
+    assertTrue(store.get(id)!!.subagents.isEmpty())
+    assertEquals(listOf("finished", "gone"), rows().map { it.state })
+    assertEquals(2, notices().size)
+  }
+
+  @Test
+  fun aLiveChildSurvivesTheReplyWithoutADuplicate() = trial(listOf(child("one"))) {
+    fake.live = listOf(AgentEvent.ToolCallUpdated("launch", ToolStatus.DONE, null, null, null).also {
+      it.liveChildren = j3.threads.LiveChildren(listOf(child("one")), emptyList())
+    })
+    fake.beforeResult = { assertEquals("Worker one", store.get(id)?.subagents?.single()?.task) }
+    session.send("go")
+    assertEquals(rows().single().key, store.get(id)?.subagents?.single()?.key)
+    assertEquals(1, fake.installed)
+    end(CodexEnd("one", BackgroundState.FINISHED))
+    await { store.get(id)!!.subagents.isEmpty() }
   }
 
   @Test
@@ -175,10 +212,11 @@ class ThreadSessionCodexBackgroundTest {
     assertEquals(ToolStatus.RUNNING, call().status)
     assertFalse(call().interrupted)
     val item = rows().single { it.taskId == "command:same" }
+    commandEnd(BackgroundState.FINISHED, 0, "PRIVATE-LATE-OUTPUT")
+    await { session.followedTasks == setOf("child:same") }
     val tail = session.codexTails.watch(item.key)
     try {
-      commandEnd(BackgroundState.FINISHED, 0, "PRIVATE-LATE-OUTPUT")
-      await { session.followedTasks == setOf("child:same") }
+      assertEquals(tail.value, session.codexTails.available.value[notices().single().key.removePrefix("bg-end-")])
       assertEquals(TailRead.Text("PRIVATE-LATE-OUTPUT"), tail.value)
       assertEquals(0, rows().single { it.key == item.key }.exit)
       assertEquals(0, notices().single().exit)

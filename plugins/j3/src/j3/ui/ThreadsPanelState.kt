@@ -608,9 +608,11 @@ private fun kept(thread: J3Thread): Boolean =
 private fun subagentRows(thread: J3Thread, nowMs: Long): List<SubagentRow> {
   if (thread.state == ThreadState.SETTLED) return emptyList()
   val live = thread.state == ThreadState.WORKING || thread.state == ThreadState.WAITING
+  // Codex keeps the children it still follows across turns. Other agents may leave stale launch rows at rest.
+  val behind = thread.state == ThreadState.IDLE && thread.backgroundAgents > 0 && j3.threads.codexForms(thread.agentId, thread.id)
   return thread.subagents.mapNotNull { sub ->
     val (status, word) = when (sub.state) {
-      SubagentState.RUNNING -> if (live) ThreadStatus.WORKING to "Working" else return@mapNotNull null
+      SubagentState.RUNNING -> if (live || behind) ThreadStatus.WORKING to "Working" else return@mapNotNull null
       SubagentState.WAITING -> if (live) ThreadStatus.APPROVAL to "Needs you" else return@mapNotNull null
       SubagentState.FAILED -> ThreadStatus.FAILED to "Failed"
       SubagentState.DONE -> return@mapNotNull null

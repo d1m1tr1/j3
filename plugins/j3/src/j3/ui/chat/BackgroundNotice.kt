@@ -1,14 +1,27 @@
 package j3.ui.chat
 
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
+import j3.sessions.CodexTails
 import j3.threads.BackgroundKind
 import j3.threads.BackgroundState
 import j3.threads.TranscriptItem
 import j3.threads.backgroundKind
 import j3.threads.backgroundState
 import j3.threads.shownCommand
+import j3.ui.kit.ChatPanelSize
 import j3.ui.kit.Kit
 import org.jetbrains.jewel.ui.component.Text
 
@@ -58,12 +71,31 @@ fun commandEndedWords(item: TranscriptItem.CommandEnded): NoticeWords {
  * palette. The text wraps in a narrow column. The description of a subagent is drawn in the font of the notice.
  */
 @Composable
-internal fun CommandEndedLine(item: TranscriptItem.CommandEnded) {
+internal fun CommandEndedLine(item: TranscriptItem.CommandEnded, tails: CodexTails) {
   val words = commandEndedWords(item)
   val text = buildAnnotatedString {
     append(words.before)
     if (words.code) withStyle(Kit.type.code.toSpanStyle()) { append(words.command) } else append(words.command)
     append(words.after)
   }
-  Text(text, color = if (words.failed) Kit.colors.danger else Kit.colors.inkMuted, style = Kit.type.body)
+  Column {
+    Text(text, color = if (words.failed) Kit.colors.danger else Kit.colors.inkMuted, style = Kit.type.body)
+    if (words.code && item.key.startsWith("bg-end-bg-codex-")) {
+      CommandOutput(tails, item.key.removePrefix("bg-end-"), words.command)
+    }
+  }
+}
+
+@Composable
+private fun CommandOutput(tails: CodexTails, itemKey: String, command: String) {
+  val available by tails.available.collectAsState()
+  val tail = available[itemKey] ?: return
+  var expanded by remember(tails, itemKey) { mutableStateOf(false) }
+  val action = if (expanded) "Hide output" else "Show output"
+  WordButton(action, "$action for $command", { expanded = !expanded })
+  if (expanded) {
+    SelectionContainer {
+      Text(tail.text, modifier = Modifier.heightIn(max = ChatPanelSize.outputHeight).verticalScroll(rememberScrollState()), style = Kit.type.code)
+    }
+  }
 }

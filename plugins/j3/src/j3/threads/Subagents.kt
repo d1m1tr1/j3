@@ -15,6 +15,9 @@ data class SubagentInfo(
   val startedAt: Long? = null, val endedAt: Long? = null,
 )
 
+/** A Codex launcher may own several children, each with a distinct background key. */
+internal val SubagentInfo.codexChild: Boolean get() = key.startsWith("bg-codex-child:")
+
 /** The agent's names for the tool that launches a subagent. */
 val SUBAGENT_TOOLS: Set<String> = setOf("Task", "Agent")
 
