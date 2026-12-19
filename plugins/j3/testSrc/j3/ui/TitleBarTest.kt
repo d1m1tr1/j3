@@ -234,6 +234,51 @@ class TitleBarTest {
   }
 
   @Test
+  fun newThreadHoverHasEvenInsets() {
+    SwingUtilities.invokeAndWait {
+      val errors = mutableListOf<String>()
+      for (base in listOf(13, 18)) for (dark in listOf(false, true)) for (fractional in listOf(false, true)) {
+        val fonts = KitSwingType(Font(Font.DIALOG, Font.PLAIN, px(base)))
+        val button = BarButton(false, { dark }, { fonts }) {}.apply {
+          icon = j3.ui.windows.J3Icons.NewThread
+          words = "New thread"
+          note = "⌘N"
+          model.isRollover = true
+          size = preferredSize
+        }
+        val image = BufferedImage(button.width, button.height, BufferedImage.TYPE_INT_ARGB)
+        val g = image.createGraphics()
+        try {
+          g.setRenderingHint(java.awt.RenderingHints.KEY_FRACTIONALMETRICS,
+                             if (fractional) java.awt.RenderingHints.VALUE_FRACTIONALMETRICS_ON
+                             else java.awt.RenderingHints.VALUE_FRACTIONALMETRICS_OFF)
+          button.paint(g)
+        }
+        finally { g.dispose() }
+        val ground = swingColor(KitColor.SurfaceControl, dark).rgb
+        val middle = image.height / 2
+        val edges = (0 until image.width).filter { image.getRGB(it, middle) ushr 24 > 128 }
+        val ink = edges.filter { x ->
+          (px(KitSpace.s1) until image.height - px(KitSpace.s1)).any { y ->
+            val rgb = image.getRGB(x, y)
+            (rgb ushr 24) == 255 && kotlin.math.abs((rgb and 255) - (ground and 255)) > 12
+          }
+        }
+        val left = ink.first() - edges.first()
+        val right = edges.last() - ink.last()
+        val name = "new-thread-$base-$dark-$fractional"
+        if (System.getenv("J3_TITLE_SHOTS") == "1") {
+          val dir = Path.of(System.getenv("TEST_UNDECLARED_OUTPUTS_DIR") ?: "/tmp/j3-48-preview").resolve("title")
+          Files.createDirectories(dir)
+          ImageIO.write(image, "png", dir.resolve("$name.png").toFile())
+        }
+        if (left < px(KitSpace.s1) || kotlin.math.abs(left - right) > 1) errors += "$name left=$left right=$right"
+      }
+      assertTrue(errors.isEmpty(), errors.joinToString())
+    }
+  }
+
+  @Test
   fun `the narrow live pill retains its status and repaints when the header changes theme`() {
     SwingUtilities.invokeAndWait {
       for (base in listOf(13, 18)) {

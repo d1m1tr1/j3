@@ -214,14 +214,22 @@ internal class BarButton(
       val active = model.isRollover || model.isPressed
       if (outlined || active) {
         g2.color = swingColor(if (active) KitColor.SurfaceControl else KitColor.SurfaceIsland, dark)
-        g2.fillRoundRect(0, y, width - 1, h - 1, arc, arc)
+        val inset = if (outlined || isFocusOwner) 1 else 0
+        g2.fillRoundRect(0, y, width - inset, h - inset, arc, arc)
       }
       if (outlined || isFocusOwner) {
         g2.color = swingColor(if (isFocusOwner) KitColor.FocusRing else KitColor.Border, dark)
         g2.drawRoundRect(0, y, width - 1, h - 1, arc, arc)
       }
       val shown = shownText(width, fonts)
-      var x = pad
+      // The toolbar can paint with fractional metrics even when Swing measured the button with whole pixels.
+      var x = if (!outlined && shown.title.isNotEmpty()) {
+        val label = g2.getFontMetrics(fonts.body).stringWidth(shown.title)
+        val key = if (shown.note.isEmpty()) 0 else gap + g2.getFontMetrics(fonts.secondary).stringWidth(shown.note)
+        val content = fixedWidth() - 2 * pad + label + key
+        ((width - content) / 2).coerceAtLeast(0)
+      }
+      else pad
       icon?.let {
         if (shown.title.isEmpty()) {
           val half = space(KitSpace.s1_5)
