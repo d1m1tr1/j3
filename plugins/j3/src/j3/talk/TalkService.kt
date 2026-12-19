@@ -10,6 +10,7 @@ import j3.threads.TranscriptItem
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -215,6 +216,7 @@ class TalkService(
   private val browserCall: suspend (String, String, String?, WebCommand?, () -> Boolean) -> WebReply =
     { _, _, _, _, _ -> WebReply(BROWSER_REFUSED, error = true) },
   private val artifactsEnabled: Boolean = false,
+  private val codeRoot: (J3Thread, String) -> String? = ::attachedCodeRoot,
   private val artifactHosts: () -> List<String> = { j3.artifacts.DEFAULT_PAGE_HOSTS },
   private val notesEnabled: Boolean = false,
   private val notesBusy: (Path) -> Boolean = { false },
@@ -356,7 +358,7 @@ class TalkService(
     artifactsEnabled && !self.archived && !j3.projects.hiddenByRemoval(self.project, removed())
 
   private fun fileUnavailable(name: String): String =
-    if (name in editorToolNames) "The editor tools are unavailable for this thread." else ARTIFACT_UNAVAILABLE
+    if (name in artifactToolNames) ARTIFACT_UNAVAILABLE else "The editor tools are unavailable for this thread."
 
   override fun artifacts(self: ThreadFacts, name: String, args: JsonObject, generation: Long): JsonObject {
     fun denied() = toolResult(fileUnavailable(name), true)
@@ -365,7 +367,7 @@ class TalkService(
     val thread = store.get(self.id) ?: return denied()
     val stopped = synchronized(lock) { stops[self.id] }
     val hosts = artifactHosts()
-    val revision = if (name in editorToolNames) store.transcriptRevision(self.id) else null
+    val revision = if (name in artifactToolNames) null else store.transcriptRevision(self.id)
     fun valid(): Boolean {
       if (!server.isCurrent(self.id, generation) || browserTurn(self.id) != prompt || Thread.currentThread().isInterrupted) return false
       val now = store.get(self.id) ?: return false
@@ -377,6 +379,20 @@ class TalkService(
     }
     if (!valid()) return denied()
     val mask = server.maskActiveSecrets(setOf(self.id))
+    if (name in codeToolNames) {
+      if (self.project.isBlank() || isScratch(self.project)) return denied()
+      val root = j3.checkpoints.jdkFileSystem().getPath(thread.workDir)
+      if (!root.isAbsolute) return denied()
+      val identity = j3.code.rootIdentity(root) ?: return denied()
+      val result = if (name == TOOL_FILE_DIAGNOSTICS) {
+        val path = (args["path"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return denied()
+        if (!validCodePath(path) || mask(path) != path) return denied()
+        val repository = codeRoot(thread, path) ?: return denied()
+        fileDiagnostics(thread.workDir, args, mask, repository) { codeRoot(thread, path) == it }
+      }
+      else navigationLookup(thread, name, args, mask)
+      return if (j3.code.sameRoot(root, identity) && valid()) result else denied()
+    }
     if (name in editorToolNames) return editorCall(store, thread, name, args, mask, ::valid)
     return artifactCall(store, thread, name, args, hosts, mask, ::valid)
   }

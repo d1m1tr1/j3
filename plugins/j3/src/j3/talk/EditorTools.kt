@@ -35,7 +35,7 @@ private const val MAX_SELECTIONS = 16
 private const val MAX_FILE_BYTES = 1_048_576
 private val locationArgs = setOf("path", "view", "start_line", "end_line", "expected_revision")
 
-private fun validPath(path: String): Boolean =
+internal fun validCodePath(path: String): Boolean =
   path.length in 1..1024 && path.none { it.isISOControl() || it == '\\' || it == ':' } &&
   namesOf(path)?.none { it.equals(".git", true) } == true &&
   safeLine(maskBearer(withoutSecrets(path, emptyList()))) == path
@@ -52,7 +52,7 @@ private fun editorContext(thread: J3Thread, items: List<TranscriptItem>, mask: (
     put("authority", "context_only")
     putJsonArray("selections") {
       for (ref in shared.take(MAX_SELECTIONS)) {
-        if (!validPath(ref.path) || mask(ref.path) != ref.path || ref.startLine < 1 || ref.endLine < ref.startLine) continue
+        if (!validCodePath(ref.path) || mask(ref.path) != ref.path || ref.startLine < 1 || ref.endLine < ref.startLine) continue
         val revision = ref.revision?.takeIf(revisionPattern::matches)
         val disk = revision?.let { artifactStamp(root, root.fileSystem.getPath(ref.path))?.revision }
         addJsonObject {
@@ -76,7 +76,7 @@ private data class Destination(val revision: String, val edit: TranscriptItem.To
 private fun destination(
   thread: J3Thread, items: List<TranscriptItem>, ref: SelectionRef, view: String, expected: String?,
 ): Destination? {
-  if (!validPath(ref.path) || ref.startLine < 1 || ref.endLine < ref.startLine) return null
+  if (!validCodePath(ref.path) || ref.startLine < 1 || ref.endLine < ref.startLine) return null
   if (view == "diagram" && !ref.path.endsWith(".mmd", ignoreCase = true)) return null
   if (view !in setOf("source", "diff", "diagram")) return null
   try {
@@ -122,7 +122,7 @@ internal fun editorCall(
   }
   if (name != TOOL_SHOW_LOCATION || args.keys.any { it !in locationArgs }) return invalid()
   val path = string("path") ?: return invalid()
-  if (!validPath(path) || mask(path) != path) return invalid()
+  if (!validCodePath(path) || mask(path) != path) return invalid()
   val view = if ("view" in args) string("view") ?: return invalid() else "source"
   if (view != "source" && ("start_line" in args || "end_line" in args)) return invalid()
   val start = if (view == "source") line("start_line") ?: return invalid() else 1

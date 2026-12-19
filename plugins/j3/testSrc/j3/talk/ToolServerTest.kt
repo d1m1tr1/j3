@@ -636,6 +636,7 @@ class ToolServerTest {
     TalkService(
       store, home, { it }, { _, _, _, _, _ -> error("No delivery") },
       levels = { Level.OFF }, browserTurn = { 1L }, artifactsEnabled = true, isScratch = { false },
+      codeRoot = { thread, _ -> thread.workDir },
     ).use { talk ->
       fun client(thread: j3.threads.J3Thread): Client {
         val tools = checkNotNull(talk.toolsFor(thread))
@@ -657,6 +658,44 @@ class ToolServerTest {
   private fun Client.rejectArtifact(id: String) {
     assertTrue(isError(ask(call(4, "read_artifact", """{"id":"$id"}"""))))
     assertTrue(isError(ask(call(5, "show_artifact", """{"id":"$id"}"""))))
+  }
+
+  @Test
+  fun codeToolsUseOnlyTheActiveCheckoutAndReportCoverage() = withArtifactClients { store, id, file, here, _ ->
+    val schemas = here.ask(LIST).getValue("result").jsonObject.getValue("tools").jsonArray.associate {
+      it.jsonObject.getValue("name").jsonPrimitive.content to it.jsonObject.getValue("inputSchema").jsonObject
+    }
+    val required = mapOf("find_symbol" to setOf("query"), "find_usages" to setOf("path", "line", "column"),
+                         "file_diagnostics" to setOf("path"))
+    val calls = mapOf("find_symbol" to """{"query":"Picker"}""",
+                      "find_usages" to """{"path":"picker.ts","line":1,"column":10}""",
+                      "file_diagnostics" to """{"path":"picker.ts"}""")
+    val saved = Files.writeString(file.resolveSibling("picker.ts"), "function Picker() { // private source")
+    for ((name, keys) in required) {
+      val schema = schemas.getValue(name)
+      assertFalse(schema.getValue("additionalProperties").jsonPrimitive.boolean)
+      assertEquals(keys, schema.getValue("required").jsonArray.map { it.jsonPrimitive.content }.toSet())
+      val args = calls.getValue(name)
+      assertTrue(isError(here.ask(call(4, name, args.dropLast(1) + ""","root":"other"}"""))))
+      assertEquals(-32602, here.ask(call(5, name, "[]")).getValue("error").jsonObject.getValue("code").jsonPrimitive.int)
+      val result = here.runData(name, args)
+      assertEquals("context_only", result.getValue("authority").jsonPrimitive.content)
+      assertFalse(result.toString().contains("private source"))
+      assertFalse(result.toString().contains(saved.toString()))
+      if (name == "file_diagnostics") {
+        assertTrue(result.getValue("diagnostics").jsonArray.isNotEmpty())
+        val revision = result.getValue("revision").jsonPrimitive.content
+        Files.writeString(saved, "function Picker() {}")
+        val stale = """{"path":"picker.ts","expected_revision":"$revision"}"""
+        assertTrue(isError(here.ask(call(6, name, stale))))
+      }
+      else {
+        assertEquals("unavailable", result.getValue("status").jsonPrimitive.content)
+        assertTrue(result.getValue("partial").jsonPrimitive.boolean)
+      }
+    }
+    store.update(id) { it.copy(state = ThreadState.IDLE, turnStartedAt = null) }
+    for ((name, args) in calls) assertTrue(isError(here.ask(call(7, name, args))))
   }
 
   @Test
@@ -746,15 +785,19 @@ class ToolServerTest {
       val fresh = checkNotNull(talk.toolsFor(thread))
       val self = checkNotNull(talk.facts(id))
       val location = """{"path":"file.kt","start_line":1}"""
+      val protectedCalls = mapOf("editor_context" to "{}", "show_location" to location,
+                                 "find_symbol" to """{"query":"Picker"}""",
+                                 "find_usages" to """{"path":"file.kt","line":1,"column":1}""",
+                                 "file_diagnostics" to """{"path":"file.kt"}""")
       Client(talkSocket(home, id), fresh.env.getValue(TALK_SECRET_ENV)).use { client ->
         client.initialize()
         client.runData("editor_context")
         removed.set(setOf(root.toString()))
-        for ((name, args) in mapOf("editor_context" to "{}", "show_location" to location)) {
+        for ((name, args) in protectedCalls) {
           assertTrue(isError(client.ask(call(4, name, args))))
         }
         removed.set(emptySet())
-        for ((name, args) in mapOf("editor_context" to "{}", "show_location" to location)) {
+        for ((name, args) in protectedCalls) {
           val result = talk.artifacts(self, name, Json.parseToJsonElement(args).jsonObject, generation)
           assertTrue(result.getValue("isError").jsonPrimitive.boolean)
         }
@@ -765,7 +808,8 @@ class ToolServerTest {
 
   @Test
   fun artifactIdsBelongToOneThreadEvenForTheSameFile() = withArtifactClients { store, thread, file, here, other ->
-    assertEquals(setOf("list_artifacts", "read_artifact", "show_artifact", "editor_context", "show_location"), names(here.ask(LIST)).toSet())
+    assertEquals(setOf("list_artifacts", "read_artifact", "show_artifact", "editor_context", "show_location") + codeToolNames,
+                 names(here.ask(LIST)).toSet())
     val doc = here.listedDocument()
     assertEquals("Picker", doc.getValue("title").jsonPrimitive.content)
     assertEquals(1, doc.getValue("turn").jsonPrimitive.int)
