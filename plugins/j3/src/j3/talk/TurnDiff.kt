@@ -100,7 +100,7 @@ internal fun turnDiff(
   val cursor = string("cursor")
   val expected = string("expected_revision")
   fun safe(path: String) = path.length in 1..1024 && path.none { it.isISOControl() || it == '\\' || it == ':' } &&
-    namesOf(path)?.none { it.equals(".git", true) } == true && safeLine(maskBearer(withoutSecrets(mask(path), emptyList()))) == path
+    namesOf(path)?.none { it.equals(".git", true) } == true && safeLine(maskSecrets(withoutSecrets(mask(path), emptyList()))) == path
   if (path != null && !safe(path)) return invalid()
   val root = jdkFileSystem().getPath(thread.workDir)
   if (!root.isAbsolute || root != root.normalize() || !Files.isDirectory(root, NOFOLLOW_LINKS)) return unavailable()

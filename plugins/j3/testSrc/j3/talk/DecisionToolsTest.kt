@@ -19,7 +19,8 @@ class DecisionToolsTest {
   @Test
   fun `options that read as an approval are refused`() {
     for (option in listOf("Allow once", "Allow", "allow always", "Always allow", "Deny", "Don't allow", "Do not allow", "Approve",
-                          "Approve and run", "Reject", "Grant access", "Yes, allow", "Permit", "Authorize", "Send once")) {
+                          "Approve and run", "Reject", "Grant access", "Yes, allow", "Permit", "Authorize", "Send once", "Don’t allow",
+                          "Always deny", "Never allow", "Okay, approve", "Run", "Skip.")) {
       assertNull(ask(option, "Something else"), option)
       assertNull(ask("Something else", option), option)
     }

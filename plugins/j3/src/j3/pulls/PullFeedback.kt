@@ -81,7 +81,8 @@ private fun JsonObject.sha() = text("oid").also { require(oid.matches(it)) }
 private fun JsonObject.commit(key: String) = if (this[key] == JsonNull) null else obj(key).sha()
 
 private val webAddress = Regex("""(?i)https?://[^\s]+""")
-private val login = Regex("""[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\[bot])?""")
+/** A login, a bot login, or a managed login with an underscore and a short code. */
+private val login = Regex("""[A-Za-z0-9](?:[A-Za-z0-9_-]{0,63})(?:\[bot])?""")
 
 /** A login that GitHub can give, else null. The value is never shown as more than a name. */
 private fun JsonObject.author(): String? =

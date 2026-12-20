@@ -118,11 +118,12 @@ class PullFeedbackTest {
 
   @Test fun theQueryAsksForTheAuthorAndAnUnsafeAuthorIsDropped() {
     assertTrue("author { login }" in feedbackQuery && "authorAssociation" in feedbackQuery)
-    for (login in listOf("bad login", "a".repeat(40), "-x", "x<y")) {
+    for (login in listOf("bad login", "a".repeat(70), "-x", "x<y")) {
       val feedback = checkNotNull(read(response(reviews = review.replace("octo-cat", login))))
       assertNull(feedback.comments.last().author, login)
       assertEquals("MEMBER", feedback.comments.last().authorAssociation)
     }
+    assertEquals("mona-cat_octo", checkNotNull(read(response(reviews = review.replace("octo-cat", "mona-cat_octo")))).comments.last().author)
     val bot = checkNotNull(read(response(reviews = review.replace("octo-cat", "dependabot[bot]").replace("MEMBER", "lower case"))))
     assertEquals("dependabot[bot]", bot.comments.last().author)
     assertNull(bot.comments.last().authorAssociation)

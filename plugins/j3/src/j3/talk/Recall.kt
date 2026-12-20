@@ -27,13 +27,17 @@ private val bearer = Regex("""(?i)\bbearer\s+\S+""")
 internal fun maskBearer(text: String): String = bearer.replace(text, "Bearer …")
 
 /** The starts of tokens that known services give out. [RunSummary] refuses a name with one of them. */
-internal const val TOKEN_STARTS = "gh[pousr]_|github_pat_|sk-|AKIA[A-Z0-9]{16}|xox[baprs]-"
+internal const val TOKEN_STARTS = "gh[pousr]_|github_pat_|sk-|AKIA[A-Z0-9]{16}|xox[a-z]-"
 
-private val tokenShape = Regex("""(?<![A-Za-z0-9_-])(?:(?:gh[pousr]_|github_pat_|sk-|xox[baprs]-)[A-Za-z0-9_-]{8,}|AKIA[A-Z0-9]{16})""")
+/** A token can follow `_` or `-` in a longer name. Eight characters after the start keep words such as `sk-1` out. */
+private val tokenShape = Regex("""(?<![A-Za-z0-9])(?:(?:gh[pousr]_|github_pat_|sk-|xox[a-z]-)[A-Za-z0-9_-]{8,}|AKIA[A-Z0-9]{16})""")
+
+/** An `Authorization:` header whose value starts on the next line. */
+private val authorizationNextLine = Regex("""(?i)\b(authorization\b\s*[:=]?)[ \t]*\r?\n[ \t]*\S[^\n]*""")
 
 /**
  * [text] with the secret patterns of the thread list on each line ([j3.git.maskedProse]), bearer tokens, and the token
  * shapes of [TOKEN_STARTS]. A bearer token on the next line also goes, so the number of lines can drop.
  */
 internal fun maskSecrets(text: String): String =
-  maskBearer(text).split('\n').joinToString("\n") { line -> tokenShape.replace(j3.git.maskedProse(line), "…") }
+  maskBearer(authorizationNextLine.replace(text) { "${it.groupValues[1]} …" }).split('\n').joinToString("\n") { line -> tokenShape.replace(j3.git.maskedProse(line), "…") }

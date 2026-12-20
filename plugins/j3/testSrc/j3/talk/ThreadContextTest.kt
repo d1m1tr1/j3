@@ -119,7 +119,8 @@ class ThreadContextTest {
 
   @Test
   fun notesHideKeysAuthorizationAndTokenShapes() {
-    val notes = "## Decisions\n" + leaks.joinToString("\n") { "- $it" } + "\n## Rules given\n## Open\n## Done\n"
+    val notes = "## Decisions\n" + leaks.joinToString("\n") { "- $it" } + "\n- Bearer\nleak-seven\n- Authorization:\n  Basic leak-eight" +
+                "\n- xoxc-leaknine0123456789\n## Rules given\n## Open\n## Done\n"
     val result = threadContext(thread("self"), notes, emptyList())
     assertFalse("leak" in result.toString() || "LEAK" in result.toString(), result.toString())
   }

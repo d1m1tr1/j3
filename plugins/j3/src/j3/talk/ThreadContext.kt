@@ -88,7 +88,8 @@ internal fun threadContext(
       val half = NOTES_PREVIEW / 2
       it.take(half).substringBeforeLast('\n', "") + "\n…\n" + it.takeLast(half).substringAfter('\n', "")
     }
-    excerpt.lineSequence().joinToString("\n") { line -> preview(line, 1_024) }
+    // Mask the whole excerpt first: a bearer token can stand on the line after its word.
+    maskSecrets(excerpt).lineSequence().joinToString("\n") { line -> preview(line, 1_024) }
   })
   put("truncated", clipped || children.size > CHILDREN_MAX)
 }

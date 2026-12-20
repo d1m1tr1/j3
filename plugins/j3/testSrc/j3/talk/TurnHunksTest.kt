@@ -91,7 +91,7 @@ class TurnHunksTest {
   @Test
   fun keysAuthorizationAndTokenShapesAreMaskedLineByLine() {
     val before = "a\nb\n"
-    val after = "a\nAPI_KEY=leak-one\nAuthorization: Basic leak-two\nx = \"ghp_leakthree0123456789abcdefghij\"\nAKIALEAKFIVE01234567\nb\n"
+    val after = "a\nAPI_KEY=leak-one\nAuthorization: Basic leak-two\nx = \"backup_ghp_leakthree0123456789abcdefghij\"\nAKIALEAKFIVE01234567\nb\n"
     val result = page(before, after)
     assertFalse("leak" in result.toString() || "LEAK" in result.toString(), result.toString())
     assertTrue(result.getValue("redacted").jsonPrimitive.content.toBoolean())
