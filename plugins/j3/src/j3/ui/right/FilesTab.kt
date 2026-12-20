@@ -415,6 +415,21 @@ internal class FilesTab(
   /** The folders that are shown, and the thread in front when the one folder is its. */
   private val displayedRoots = MutableStateFlow<List<FilesRoot>>(emptyList())
   private val roots: List<FilesRoot> get() = displayedRoots.value
+  private class Located(val place: String, val path: String) {
+    private var original: FolderList? = null
+    private var visible: FolderList? = null
+
+    fun rows(lists: Map<String, FolderList>): Map<String, FolderList> {
+      val list = lists[place] ?: return lists
+      if (list !== original) {
+        original = list
+        visible = list.withLocatedFile(path)
+      }
+      return if (visible === list) lists else lists + (place to requireNotNull(visible))
+    }
+  }
+
+  private var located: Located? = null
   private var locating: kotlinx.coroutines.Job? = null
   private var thread: ThreadPanelState? = null
 
@@ -772,6 +787,16 @@ internal class FilesTab(
       listed = listed.orEmpty() + (place to read.list)
       kept.keep(place, read.list, roots.mapTo(HashSet()) { it.place }, readAt = System.currentTimeMillis())
       lookAtMade(place)
+      val requested = located
+      if (requested != null && requested.place == place && requested.path !in read.list.paths) {
+        scope.launch {
+          val file = withContext(Dispatchers.IO) { locateFile(Path.of(read.list.folder), requested.path) }
+          if (located === requested && file?.relative != requested.path) {
+            located = null
+            showRows()
+          }
+        }
+      }
     }
     else if (listed == null) listed = emptyMap()
     // The same list as before is the tree that is there.
@@ -841,7 +866,7 @@ internal class FilesTab(
       val shown = displayedRoots.first { it.isNotEmpty() }
       val found = withContext(Dispatchers.IO) {
         shown.sortedByDescending { it.place.length }.firstNotNullOfOrNull { root ->
-          insideFolder(Path.of(root.folder), absolutePath)?.let { root to it }
+          locateFile(Path.of(root.folder), absolutePath)?.let { root to it }
         }
       }
       // The window may have gone on to another place while the disk was read.
@@ -855,8 +880,9 @@ internal class FilesTab(
         if (key != null && found.second.relative !in shownOf(found.first)) choices.show(key, FilesShow.ALL)
         choices.pickFile(found.first.key, found.second.relative)
         // Asked for by the user, so also a file that was the last one before.
+        located = Located(found.first.place, found.second.relative)
         reveals.opened(found.first.key, found.second.relative)
-        reveal()
+        showRows()
       }
     }
   }
@@ -972,6 +998,7 @@ internal class FilesTab(
       for (follower in followers) follower.stop()
       followers = emptyList()
       reveals.ended()
+      located = null
       displayedRoots.value = wanted
       newPlace = true
       readingSince = System.currentTimeMillis()
@@ -1026,9 +1053,10 @@ internal class FilesTab(
 
   /** Puts the switch and the files on screen, as a tree or as what the filter finds. The tree is left alone when its rows are the same. */
   private fun showRows() {
-    val read = listed ?: return
+    val lists = listed ?: return
     val key = showKey() ?: return
     val show = choices.showOf(key)
+    val read = located?.rows(lists) ?: lists
     val home = System.getProperty("user.home")
     val query = filter.text.trim()
     val keys = roots.mapNotNull { root ->

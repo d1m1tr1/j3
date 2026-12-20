@@ -155,3 +155,16 @@ fun filesLine(said: String, failed: String?, cutAt: Int?, of: String? = null): S
   cutAt != null -> "Showing the first ${"%,d".format(java.util.Locale.ENGLISH, cutAt)} files${of?.let { " of $it" }.orEmpty()}."
   else -> ""
 }
+
+/** Keep the one file the user requested visible even when another repository fills the list. */
+internal fun FolderList.withLocatedFile(path: String): FolderList {
+  if (path in paths || path in ignored || path in gone || touchesGit(path)) return this
+  if (notes.any { (prefix, note) -> note == LEADS_ELSEWHERE && path.startsWith("$prefix/") }) return this
+  val files = paths.filterNot { path.startsWith(it.trimEnd('/') + "/") }
+  return copy(paths = files + path)
+}
+
+internal fun locateFile(root: Path, path: String): FolderFile? {
+  if (j3.projects.broadFolder(root.toString(), System.getProperty("user.home")) != null) return null
+  return insideFolder(root, path)?.takeIf { !touchesGit(it.relative) && Files.isRegularFile(it.file) }
+}

@@ -31,6 +31,31 @@ class FolderListTest {
   private fun listed(read: FolderRead): FolderList = (read as FolderRead.Listed).list
 
   @Test
+  fun showFileInSecondRepositoryBeyondListingLimit(@TempDir dir: Path) {
+    val top = repo(dir.toRealPath().resolve("shop"), "a.txt", "b.txt", "src/item.kt")
+    val inner = repo(top.resolve("web"), "src/item.kt")
+    val repos = listOf(
+      Repo(top.toString(), top.toString(), "shop", RepoKind.SELF),
+      Repo(inner.toString(), top.toString(), "web", RepoKind.SIBLING),
+    )
+    val list = listed(readFolderList(top.toString(), repos, limit = 3))
+    val file = requireNotNull(locateFile(top, inner.resolve("src/item.kt").toString()))
+    assertEquals("web/src/item.kt", file.relative)
+    assertFalse(file.relative in list.paths)
+    val shown = list.withLocatedFile(file.relative)
+    val rows = fileTree(shown.paths, emptyList(), shown.ignored, shown.notes)
+    val files = generateSequence(rows) { nodes -> nodes.flatMap { it.children }.takeIf { it.isNotEmpty() } }
+      .flatten().filterNot { it.folder }.map { it.path }.toList()
+    assertEquals(1, files.count { it == file.relative })
+    assertEquals(shown, shown.withLocatedFile(file.relative))
+    assertEquals(Known.UNKNOWN, trackedOf(list, file.relative, folder = false))
+    assertNull(locateFile(top, inner.resolve(".git/HEAD").toString()))
+    assertNull(locateFile(top, inner.resolve("gone").toString()))
+    val outside = Files.writeString(dir.resolve("outside"), "outside")
+    assertNull(locateFile(top, Files.createSymbolicLink(inner.resolve("escape"), outside).toString()))
+  }
+
+  @Test
   fun `a tracked file that is gone from the disk has no path`(@TempDir dir: Path) {
     val repo = repo(dir.toRealPath().resolve("repo"), "src/a.kt", "src/b.kt", "docs/c.md")
     Files.delete(repo.resolve("src/b.kt"))
