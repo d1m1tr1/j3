@@ -21,8 +21,11 @@ interface WebEvents {
   fun popup(url: String)
   fun blocked(reason: String)
   fun loadFailed(url: String)
-  /** Called before each frame navigation, a redirect included, on an engine thread. False blocks the navigation. */
-  fun allowsAddress(url: String): Boolean = true
+  /**
+   * Called on an engine thread before each request and each redirect. [navigation] is true for a frame navigation and
+   * false for a resource of the page. False blocks the request.
+   */
+  fun allowsAddress(url: String, navigation: Boolean): Boolean = true
   /** Answer on the event thread. Discard the callback to deny. */
   fun download(address: String, name: String, answer: (Boolean) -> Unit) = answer(false)
   fun permission(address: String, permission: String, answer: (Boolean) -> Unit) = answer(false)

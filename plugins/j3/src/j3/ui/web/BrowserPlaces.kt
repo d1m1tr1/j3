@@ -42,9 +42,14 @@ internal fun browserAddress(text: String): String? {
 
 internal fun browserSite(address: String): String? = browserUrl(address)?.let { URI(it).rawAuthority }
 
-/** The scheme, the host and the port of [address] in lower case. An agent gets access per origin. */
-internal fun browserOrigin(address: String): String? =
-  browserUrl(address)?.let { URI(it) }?.let { it.scheme.lowercase() + "://" + it.rawAuthority.lowercase() }
+/** The scheme, the host and the port of [address] in lower case, without a default port. An agent gets access per origin. */
+internal fun browserOrigin(address: String): String? {
+  val uri = URI(browserUrl(address) ?: return null)
+  val scheme = uri.scheme.lowercase()
+  val host = uri.host?.lowercase()?.removeSuffix(".") ?: return null
+  val port = uri.port.takeUnless { it == -1 || scheme == "http" && it == 80 || scheme == "https" && it == 443 }
+  return "$scheme://$host" + (port?.let { ":$it" } ?: "")
+}
 
 private fun browserHost(address: String): String? {
   val host = browserUrl(address)?.let { URI(it).host } ?: return null

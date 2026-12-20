@@ -77,6 +77,9 @@ private class LiveTab(
   private val access = BrowserAccess(owner)
   private val serial = Mutex()
   @Volatile private var document = 0L
+  /** The document and its address as the engine gave them, in one value. */
+  @Volatile var shown: Pair<Long, String> = 0L to ""
+    private set
   @Volatile private var closed = false
   override val component: JComponent get() = page?.component ?: JLabel(state.value.notice ?: "Browser unavailable", JLabel.CENTER)
 
@@ -100,6 +103,7 @@ private class LiveTab(
   override fun state(address: String, title: String, loading: Boolean, back: Boolean, forward: Boolean, document: Long) {
     if (closed) return
     this.document = document
+    shown = document to address
     state.update {
       if (it.unavailable && !loading) it.copy(back = back, forward = forward)
       else it.copy(address = address, title = title, loading = loading, back = back, forward = forward, unavailable = false)
@@ -110,9 +114,18 @@ private class LiveTab(
     if (!closed && webAddress(url)) state.update { it.copy(address = url, loading = false, unavailable = true) }
   }
 
-  /** A user tab or a local page loads anything that [accepts] passes. An agent tab needs the user's permission for a private address. */
-  override fun allowsAddress(url: String): Boolean = !agentCreated || local != null ||
-    j3.sessions.ThreadSessions.getInstance().talk.browserMayLoad(owner, url, userPreview(owner, url))
+  /**
+   * A user tab or a local page loads anything that [accepts] passes. An agent tab needs the user's permission for a
+   * private address. A page on a private address that the user allowed can load resources from other private addresses.
+   */
+  override fun allowsAddress(url: String, navigation: Boolean): Boolean {
+    if (!agentCreated || local != null) return true
+    val talk = j3.sessions.ThreadSessions.getInstance().talk
+    if (talk.browserMayLoad(owner, url, userPreview(owner, url))) return true
+    if (navigation) return false
+    val page = shown.second
+    return privateAddress(page) && talk.browserMayLoad(owner, page, userPreview(owner, page))
+  }
 
   override fun popup(url: String) {
     if (closed || project.isDisposed || !webAddress(url)) return
@@ -175,15 +188,12 @@ private class LiveTab(
   suspend fun act(thread: String, command: WebCommand, gate: BrowserGate, valid: () -> Boolean): WebReply {
     val stamp = access.version
     if (local != null && command is WebCommand.Navigate && !command.url.startsWith("https://${local.host}/")) return refused()
-    // Read the address on both sides of the document. A navigation between the two reads changes one of them.
-    val address = state.value.address
-    val revision = document
-    if (state.value.address != address) return refused()
-    if (local == null && command.acts()) {
-      val target = (command as? WebCommand.Navigate)?.url ?: address
-      if (!gate.allows(target, userPreview(thread, target))) return siteRefused()
-    }
-    fun allowed() = access.allows(thread, stamp) && available(thread) && valid()
+    val (revision, address) = shown
+    val target = (command as? WebCommand.Navigate)?.url ?: address
+    val preview = local == null && command.acts() && userPreview(thread, target)
+    if (local == null && command.acts() && !gate.allows(target, preview)) return siteRefused()
+    // A question can take seconds. The preview that saved it must still be there.
+    fun allowed() = access.allows(thread, stamp) && available(thread) && valid() && (!preview || userPreview(thread, target))
     return serial.withLock {
       if (!allowed() || revision != document) return@withLock refused()
       val target = withContext(Dispatchers.EDT) {
@@ -215,8 +225,9 @@ private fun WebCommand.acts() = this !is WebCommand.Read && this !is WebCommand.
 /** True when a tab that the user opened in [thread] shows the loopback origin of [address]. */
 private fun userPreview(thread: String, address: String): Boolean {
   val origin = browserOrigin(address) ?: return false
-  return loopbackAddress(address) &&
-         tabs.values.any { it.owner == thread && !it.agentCreated && it.isWebTab && browserOrigin(it.state.value.address) == origin }
+  return loopbackAddress(address) && tabs.values.any {
+    it.owner == thread && !it.agentCreated && it.isWebTab && !it.state.value.unavailable && browserOrigin(it.shown.second) == origin
+  }
 }
 
 /** The open project that shows [thread] or one of its tabs. Call on the event thread. */
@@ -228,7 +239,8 @@ private fun threadProject(thread: String): Project? =
 /** Asks the user in the project of [thread]. A cancel of the caller closes the question, and the answer is then no. */
 internal suspend fun confirmAgentSite(thread: String, origin: String, private: Boolean): Boolean = withContext(Dispatchers.EDT) {
   val project = threadProject(thread) ?: return@withContext false
-  confirmAgentAccess(project, origin, private)
+  val title = j3.sessions.ThreadSessions.getInstance().store.get(thread)?.title.orEmpty()
+  confirmAgentAccess(project, origin, private, title)
 }
 
 internal suspend fun browserCall(

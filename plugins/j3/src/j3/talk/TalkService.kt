@@ -8,7 +8,12 @@ import j3.threads.J3Thread
 import j3.threads.ThreadState
 import j3.threads.ThreadStore
 import j3.threads.TranscriptItem
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -671,10 +676,29 @@ class TalkService(
     val private = j3.ui.web.privateAddress(address) && !(userPreview && j3.ui.web.loopbackAddress(address))
     if (!private && mode != PermissionMode.SUPERVISED) return true
     if (browserSites[thread]?.contains(origin) == true) return true
-    if (!browserConfirm(thread, origin, private) || !valid()) return false
-    allowBrowserSite(thread, address)
-    return true
+    // One question at a time per thread. A second call for the same origin then uses the first answer.
+    return browserAsks.computeIfAbsent(thread) { Mutex() }.withLock {
+      if (browserSites[thread]?.contains(origin) == true) return@withLock valid()
+      if (!valid()) return@withLock false
+      val yes = coroutineScope {
+        val ask = async { browserConfirm(thread, origin, private) }
+        // A stop, a mode change or a new turn closes the question at once.
+        while (!ask.isCompleted) {
+          if (!valid()) {
+            ask.cancel()
+            return@coroutineScope false
+          }
+          delay(100)
+        }
+        ask.await()
+      }
+      if (!yes || !valid()) return@withLock false
+      allowBrowserSite(thread, address)
+      true
+    }
   }
+
+  private val browserAsks = ConcurrentHashMap<String, Mutex>()
 
   override fun toolsFor(thread: J3Thread): j3.agents.AgentTools? {
     val self = factsOf(thread)

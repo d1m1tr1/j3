@@ -45,16 +45,20 @@ class PrivateAddressTest {
     assertEquals("https://example.com", browserOrigin("https://Example.COM/a?b#c"))
     assertEquals("http://localhost:3000", browserOrigin("http://localhost:3000/x"))
     assertEquals("http://[::1]:3000", browserOrigin("http://[::1]:3000/"))
+    assertEquals("https://example.com", browserOrigin("https://example.com:443/a"))
+    assertEquals("http://example.com", browserOrigin("http://example.com.:80/a"))
     assertNull(browserOrigin("javascript:alert(1)"))
   }
 
   @Test
   fun `the ask names only the site and gives the reason for a private address`() {
-    val public = agentAccessText("https://example.com", private = false)!!
-    assertTrue("example.com" in public && "click" in public)
-    val local = agentAccessText("http://192.168.1.1:8080", private = true)!!
-    assertTrue("192.168.1.1:8080" in local && "local network" in local)
+    val public = agentAccessText("https://example.com", private = false, thread = "Fix <login>")!!
+    assertTrue("https://example.com" in public && "click" in public && "Fix &lt;login&gt;" in public)
+    val local = agentAccessText("http://192.168.1.1:8080", private = true, thread = "T")!!
+    assertTrue("http://192.168.1.1:8080" in local && "local network" in local)
+    val long = "https://" + "a".repeat(70) + ".example.com:8443"
+    assertTrue(long in agentAccessText(long, private = false, thread = "T")!!)
     for (text in listOf(public, local)) assertFalse(Regex("IntelliJ|IDEA|JetBrains").containsMatchIn(text))
-    assertNull(agentAccessText("javascript:alert(1)", private = true))
+    assertNull(agentAccessText("javascript:alert(1)", private = true, thread = "T"))
   }
 }

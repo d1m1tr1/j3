@@ -335,4 +335,19 @@ class BrowserToolsTest {
     assertTrue(talk.browserMayLoad(thread.id, "http://192.168.1.1/b", userPreview = false))
     assertFalse(talk.browserMayLoad("other", "http://192.168.1.1/b", userPreview = false))
   }
+
+  @Test
+  fun `a mode change closes an open ask`() = acts { talk, gate ->
+    var cancelled = false
+    answer = {
+      store.update(thread.id) { it.copy(permissionMode = PermissionMode.PLAN) }
+      try { kotlinx.coroutines.awaitCancellation() }
+      finally { cancelled = true }
+    }
+    val started = System.nanoTime()
+    assertTrue(BROWSER_REFUSED in call(talk, gate, "click", actions[2].second))
+    assertTrue(cancelled)
+    assertTrue(System.nanoTime() - started < 10_000_000_000L)
+    assertEquals(0, calls)
+  }
 }

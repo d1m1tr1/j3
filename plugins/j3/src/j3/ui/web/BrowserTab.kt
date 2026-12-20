@@ -166,19 +166,21 @@ private class AgentSiteDialog(project: Project, private val text: String) : Dial
 }
 
 /**
- * The wording of the ask before an agent acts on [origin]. A private address gets its reason. The words never repeat
- * page text, only the host and the port.
+ * The wording of the ask before an agent acts on [origin]. It names the thread and the whole origin, and a private
+ * address gets its reason. The words never repeat page text.
  */
-internal fun agentAccessText(origin: String, private: Boolean): String? {
-  val site = plainPrompt(browserSite(origin) ?: return null)
+internal fun agentAccessText(origin: String, private: Boolean, thread: String): String? {
+  val site = browserOrigin(origin) ?: return null
+  fun escaped(text: String) = com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(j3.threads.plainLine(text))
   val reason = if (private) "This address is on your computer or local network."
                else "The agent can open pages, click, type and press keys there."
-  return "<html>Allow the agent to use <b>${com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(site)}</b> in this thread?<br>$reason</html>"
+  val name = escaped(thread.take(200)).ifBlank { "this thread" }
+  return "<html><body style='width: 360px'>Allow the agent in <b>$name</b> to use <b>${escaped(site)}</b>?<br>$reason</body></html>"
 }
 
 /** Call on the event thread. A cancel of the caller closes the dialog, and the answer is then no. */
-internal suspend fun confirmAgentAccess(project: Project, origin: String, private: Boolean): Boolean {
-  val text = agentAccessText(origin, private) ?: return false
+internal suspend fun confirmAgentAccess(project: Project, origin: String, private: Boolean, thread: String): Boolean {
+  val text = agentAccessText(origin, private, thread) ?: return false
   if (project.isDisposed) return false
   val application = ApplicationManager.getApplication()
   return suspendCancellableCoroutine { result ->
@@ -187,8 +189,9 @@ internal suspend fun confirmAgentAccess(project: Project, origin: String, privat
       application.invokeLater({ dialog.close(DialogWrapper.CANCEL_EXIT_CODE) }, ModalityState.any())
     }
     application.invokeLater({
-      if (result.isActive && !project.isDisposed) result.resume(dialog.showAndGet())
-      else dialog.close(DialogWrapper.CANCEL_EXIT_CODE)
+      val answer = result.isActive && !project.isDisposed && dialog.showAndGet()
+      if (!dialog.isDisposed) dialog.close(DialogWrapper.CANCEL_EXIT_CODE)
+      if (result.isActive) result.resume(answer)
     }, ModalityState.any())
   }
 }
