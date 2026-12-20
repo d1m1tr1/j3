@@ -85,10 +85,15 @@ private fun ChromiumPage.accepts(url: String): Boolean {
   return uri.scheme == "https" && uri.rawAuthority == host
 }
 
-/** JCEF gives no gesture for window.open. The tab then decides by who drives the page. */
+/** JCEF gives no gesture for window.open. The tab then decides by who drives the page, at the time of the request. */
 private fun ChromiumPage.popup(url: String?, gesture: Boolean?): Boolean {
-  if (url == null || !accepts(url)) blocked("Only HTTP and HTTPS links can open a new tab.")
-  else onEdt { if (usable()) events.popup(url, gesture) }
+  if (url == null || !accepts(url)) {
+    blocked("Only HTTP and HTTPS links can open a new tab.")
+    return true
+  }
+  val ticket = events.popupTicket(gesture)
+  if (ticket == null) blocked("Only your own click can open a new tab here.")
+  else onEdt { if (usable()) events.popup(url, ticket) }
   return true
 }
 

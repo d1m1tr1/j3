@@ -49,8 +49,8 @@ internal class BrowserTabFile(
   address: String,
   val tabId: String = UUID.randomUUID().toString(),
   val local: LocalHtml? = null,
-  /** A popup of a tab that the user took over starts taken over. */
-  val takenOver: Boolean = false,
+  /** True while the user controls the tab. A popup of such a tab, and a new editor of this tab, start taken over. */
+  @Volatile var takenOver: Boolean = false,
 ) : LightVirtualFile("browser-$tabId", BrowserFileType, "") {
   @Volatile var caption = browserTitle(local?.file?.fileName?.toString().orEmpty(), address)
   var currentAddress = address
@@ -77,7 +77,7 @@ internal class BrowserEditorProvider : FileEditorProvider, DumbAware {
 
 private class BrowserEditor(project: Project, private val tab: BrowserTabFile) : FileEditorBase() {
   private val scope = CoroutineScope(Dispatchers.EDT)
-  private val view = createBrowserView(project, tab.threadId, tab.tabId, tab.currentAddress, tab.agentCreated, tab.local, tab.takenOver)
+  private val view = createBrowserView(project, tab.threadId, tab.tabId, tab.currentAddress, tab.agentCreated, tab.local, tab.takenOver) { tab.takenOver = it }
   private val agentId = j3.sessions.ThreadSessions.getInstance().store.get(tab.threadId)?.agentId
   private val agent = agentId?.let(j3.agents.AgentDefinitions::byId)
   private val panel = BrowserPanel(view, tab.agentCreated || tab.local != null, scope, project, agent?.name ?: "Agent")

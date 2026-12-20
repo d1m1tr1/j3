@@ -62,6 +62,9 @@ internal fun WebCommand.acceptsDocument(before: Long, after: Long): Boolean = wh
 
 private val tabs = ConcurrentHashMap<String, LiveTab>()
 
+/** The ids of the tabs that browser_open made. Only live ones count against [AGENT_TABS_PER_THREAD]. A new editor keeps the id. */
+private val toolTabs = ConcurrentHashMap.newKeySet<String>()
+
 /** The most tabs that an agent can open with browser_open in one thread. */
 internal const val AGENT_TABS_PER_THREAD = 8
 
@@ -83,17 +86,17 @@ internal fun popupAllowed(agentCreated: Boolean, control: BrowserControl, gestur
 
 internal fun createBrowserView(
   project: Project, threadId: String, tabId: String, address: String, agentCreated: Boolean, local: LocalHtml? = null,
-  takenOver: Boolean = false,
+  takenOver: Boolean = false, controlChanged: (takenOver: Boolean) -> Unit = {},
 ): BrowserView {
   val engine = engines.extensionList.firstOrNull()
-  val tab = LiveTab(project, threadId, tabId, agentCreated, engine, local, takenOver)
+  val tab = LiveTab(project, threadId, tabId, agentCreated, engine, local, takenOver, controlChanged)
   tab.start(address)
   return tab
 }
 
 private class LiveTab(
   val project: Project, val owner: String, val id: String, val agentCreated: Boolean, val engine: WebEngine?, private val local: LocalHtml?,
-  takenOver: Boolean,
+  takenOver: Boolean, private val controlChanged: (Boolean) -> Unit,
 ) : BrowserView, WebEvents {
   override val state = MutableStateFlow(BrowserState(control = if (takenOver) BrowserControl.USER else BrowserControl.NONE))
   private var page: WebPage? = null
@@ -151,14 +154,17 @@ private class LiveTab(
     return privateAddress(page) && talk.browserMayLoad(owner, page, userPreview(owner, page))
   }
 
-  override fun popup(url: String, gesture: Boolean?) {
+  override fun popupTicket(gesture: Boolean?): Long? =
+    access.version.takeIf { !closed && popupAllowed(agentCreated, state.value.control, gesture) }
+
+  override fun popup(url: String, ticket: Long) {
     if (closed || project.isDisposed || !webAddress(url)) return
+    if (ticket != access.version) return blocked("The tab changed control. Open the link again.")
+    val control = state.value.control
     if (local != null) {
       if (url.startsWith("https://${local.host}/")) navigate(url)
       return
     }
-    val control = state.value.control
-    if (!popupAllowed(agentCreated, control, gesture)) return blocked("Only your own click can open a new tab here.")
     if (!popupRoom(tabs.values.count { it.owner == owner })) return blocked("This thread has too many tabs. Close one first.")
     openBrowserTab(project, owner, url, agentCreated, takenOver = control == BrowserControl.USER)
   }
@@ -192,12 +198,14 @@ private class LiveTab(
   override fun developerTools() { page?.developerTools() }
   override fun takeOver() {
     access.takeOver()
+    controlChanged(true)
     page?.diagnosticsEnabled(false)
     state.update { it.copy(control = BrowserControl.USER) }
   }
   override fun resume() {
     page?.diagnosticsEnabled(true)
     access.resume()
+    controlChanged(false)
     state.update { it.copy(control = BrowserControl.NONE) }
   }
 
@@ -291,10 +299,16 @@ internal suspend fun browserCall(
         !project.isDisposed && FileEditorManager.getInstance(project).openFiles.any { it is ThreadVirtualFile && it.threadId == thread }
       } ?: tabs.values.firstOrNull { it.available(thread) }?.project ?: return@withContext WebReply("Open this thread in j3 first.", error = true)
       if (!valid()) return@withContext refused()
-      if (!agentTabRoom(tabs.values.count { it.owner == thread && it.agentCreated })) {
+      if (!agentTabRoom(tabs.values.count { it.owner == thread && it.id in toolTabs })) {
         return@withContext WebReply("This thread has $AGENT_TABS_PER_THREAD agent tabs. Use browser_navigate in one of them.", error = true)
       }
       val file = openBrowserTab(project, thread, "", true) ?: return@withContext refused()
+      // An engine that gives no page leaves no live tab. Close its editor, so a refused call leaves nothing behind.
+      if (tabs[file.tabId] == null) {
+        FileEditorManager.getInstance(project).closeFile(file)
+        return@withContext refused()
+      }
+      toolTabs += file.tabId
       tabs[file.tabId]?.firstVisit(thread, command.url, valid) ?: refused()
     }
   }

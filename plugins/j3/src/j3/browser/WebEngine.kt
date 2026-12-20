@@ -18,8 +18,13 @@ interface WebEvents {
   /** Only the local page of this tab can answer. Call on a worker thread. */
   fun localResource(url: String): WebResource? = null
   fun state(address: String, title: String, loading: Boolean, back: Boolean, forward: Boolean, document: Long)
-  /** [gesture] is null when the engine does not report it. */
-  fun popup(url: String, gesture: Boolean?)
+  /**
+   * Called on an engine thread when the page asks for a new tab. [gesture] is null when the engine does not report it.
+   * Null refuses the popup. Otherwise give the result to [popup].
+   */
+  fun popupTicket(gesture: Boolean?): Long? = null
+  /** Call on the event thread with the ticket of [popupTicket]. A change of control since then refuses the popup. */
+  fun popup(url: String, ticket: Long)
   fun blocked(reason: String)
   fun loadFailed(url: String)
   /**
