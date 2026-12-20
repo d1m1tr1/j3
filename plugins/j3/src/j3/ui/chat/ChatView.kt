@@ -286,6 +286,16 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
     verticalArrangement = Arrangement.spacedBy(S.s4),
   ) {
     val list = rememberLazyListState()
+    val foreground = liveProcesses(state.items, state.running)
+    val backgroundNow = remember(state.background, state.followed) { backgroundRunning(state.background, state.followed) }
+    val liveKeys = remember(foreground, backgroundNow) {
+      buildSet {
+        foreground.forEach { add(it.key) }
+        backgroundNow.filter { it.kind == j3.threads.BackgroundKind.COMMAND }.forEach { add(it.toolKey) }
+      }
+    }
+    var revealed by remember(model.threadId) { mutableStateOf<String?>(null) }
+    var stepRequest by remember(model.threadId) { mutableStateOf<StepRequest?>(null) }
     // For a dev run: where the list stands, by its thread.
     LaunchedEffect(list) {
       androidx.compose.runtime.snapshotFlow { list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset }.collect { j3.ui.ChatScrollSeen.at[model.threadId] = it }
@@ -342,6 +352,7 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
       val child = state.background.firstOrNull { it.codex && it.itemKey == key && it.kind == j3.threads.BackgroundKind.SUBAGENT }
       val index = blockOf(child?.toolKey ?: key)
       if (index < 0) return false
+      revealed = key
       // A match inside a folded run of steps is no use hidden: its fold is opened, and in it the group, the subagent
       // and the step that hold the match.
       (state.blocks[index] as? ChatBlock.Activity)?.let { activity ->
@@ -352,7 +363,10 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
         for (opened in keysToOpen(rows, target)) toggled[opened] = true
       }
       follow = false
-      scope.launch { list.animateScrollToItem(index) }
+      scope.launch {
+        list.animateScrollToItem(index)
+        if (revealed == key) stepRequest = StepRequest(key)
+      }
       return true
     }
     fun go(forward: Boolean) {
@@ -408,7 +422,7 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
     LaunchedEffect(list.isScrollInProgress) {
       if (!list.isScrollInProgress) follow = !list.canScrollForward
     }
-    LaunchedEffect(growth) {
+    LaunchedEffect(growth, liveKeys) {
       if (follow && state.blocks.isNotEmpty()) list.scrollToItem(state.blocks.lastIndex, Int.MAX_VALUE / 2)
     }
     Box(Modifier.weight(1f).fillMaxWidth().onGloballyPositioned { sight.view = it.boundsInWindow().let { bounds -> bounds.top.toInt() to bounds.bottom.toInt() } }) {
@@ -436,11 +450,14 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
                 is ChatBlock.Single -> ItemView(block.item, model, onOpenDiff)
                 is ChatBlock.Activity -> {
                   val open = toggled[block.key] ?: block.running
-                  WorkLogView(block, open, { toggled[block.key] = !open }, if (block.running) elapsed else null, state.workDir, toggled, onOpenDiff, tab.openFile, state.quick.scripts,
+                  val history = remember(block, liveKeys, revealed) { historyActivity(block, liveKeys, revealed) }
+                  if (history.steps.isNotEmpty()) androidx.compose.runtime.CompositionLocalProvider(LocalStepRequest provides stepRequest) {
+                    WorkLogView(history, open, { toggled[block.key] = !open }, if (block.running) elapsed else null, state.workDir, toggled, onOpenDiff, tab.openFile, state.quick.scripts,
                               turnEndTime(block, block === state.blocks.lastOrNull { it is ChatBlock.Activity }, state.turn, state.finishedAt,
                                           state.items.filterIsInstance<TranscriptItem.Cut>().map { it.at }, java.time.ZoneId.systemDefault()),
                               behind = subagentsBehind(state.background, state.followed)) {
-                    ItemView(it, model, onOpenDiff)
+                      ItemView(it, model, onOpenDiff)
+                    }
                   }
                 }
                 is ChatBlock.Documents -> DocumentsCardView(block, state.workDir, tab)
@@ -459,6 +476,7 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
             .background(Kit.colors.surfaceIsland, CircleShape)
             .border(KitSpace.stroke, Kit.colors.border, CircleShape)
             .clickable {
+              revealed = null
               follow = true
               scope.launch { if (state.blocks.isNotEmpty()) list.scrollToItem(state.blocks.lastIndex, Int.MAX_VALUE / 2) }
             }
@@ -469,18 +487,14 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
     // The agent's question sits above the composer while the turn waits. The composer stays usable under it.
     // Read once and not again: what was read last is shown, said to be out of date, and takes no answer.
     if (state.readProblem != null && state.items.isNotEmpty()) Text(state.readProblem!!, color = Kit.colors.warning)
-    // The background commands that run now: one line, always in the composition while one runs. A row of the list
-    // leaves the composition when the user scrolls up, and its live region and its place in the Tab order go with it.
-    val backgroundNow = backgroundRunning(state.background, state.followed)
-    backgroundLine(backgroundNow)?.let { line ->
-      // The line's `Stop` is for all the commands that run. It says `Stopping…` when each of them was asked to stop.
-      val pressed = backgroundNow.map { state.stopping[it.taskId] }.takeIf { all -> all.none { it == null } }?.minOfOrNull { it!! }
-      val stop = stopLook(state.running, state.queued.isNotEmpty(), pressed, System.currentTimeMillis())
-      val agents = backgroundNow.count { it.kind == j3.threads.BackgroundKind.SUBAGENT }
-      BackgroundLineRow(line, stop, stopName(backgroundNow.size - agents, agents), onDetails = { detailsOpen = true }, onStop = { model.stopBackground(backgroundNow.map { it.taskId }) }, detailsFocus = detailsFocus)
-    }
-    if (state.running) {
-      ForegroundLine(state.items, chatWords.getString("process.show")) { revealAsked = it }
+    RunningPanel(foreground, backgroundNow.size, onShow = { revealAsked = it }) {
+      backgroundLine(backgroundNow, chatWords.getString("process.background"), " · ")?.let { line ->
+        val pressed = backgroundNow.map { state.stopping[it.taskId] }.takeIf { all -> all.none { it == null } }?.minOfOrNull { it!! }
+        val stop = stopLook(state.running, state.queued.isNotEmpty(), pressed, System.currentTimeMillis())
+        val agents = backgroundNow.count { it.kind == j3.threads.BackgroundKind.SUBAGENT }
+        BackgroundLineRow(line, stop, stopName(backgroundNow.size - agents, agents), onDetails = { detailsOpen = true },
+                          onStop = { model.stopBackground(backgroundNow.map { it.taskId }) }, detailsFocus = detailsFocus)
+      }
     }
     androidx.compose.runtime.key(model.threadId) {
       val blocked = state.question != null || state.gone != null ||

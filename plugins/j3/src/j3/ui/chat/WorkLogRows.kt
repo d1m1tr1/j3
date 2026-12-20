@@ -1,6 +1,8 @@
 package j3.ui.chat
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
@@ -280,6 +282,25 @@ internal object WorkLogDev {
   val shown = kotlinx.coroutines.flow.MutableStateFlow(emptySet<String>())
 }
 
+internal class StepRequest(val key: String) {
+  var shown = false
+}
+
+internal val LocalStepRequest = androidx.compose.runtime.compositionLocalOf<StepRequest?> { null }
+
+@Composable
+private fun Modifier.showStep(key: String?): Modifier {
+  val request = LocalStepRequest.current?.takeIf { it.key == key } ?: return this
+  val requester = remember { BringIntoViewRequester() }
+  androidx.compose.runtime.LaunchedEffect(request) {
+    if (!request.shown) {
+      request.shown = true
+      requester.bringIntoView()
+    }
+  }
+  return bringIntoViewRequester(requester)
+}
+
 private class LogContext(
   val block: ChatBlock.Activity, val toggled: MutableMap<String, Boolean>, val onOpenDiff: (FileDiff) -> Unit,
   val item: @Composable (TranscriptItem) -> Unit,
@@ -496,12 +517,12 @@ private fun StepRow(tip: String?, content: @Composable () -> Unit) {
  * what its action `Diff` does.
  */
 @Composable
-private fun WorkLine(words: RowWords, open: Boolean?, context: LogContext, link: Boolean = false, onOpenDiff: (() -> Unit)? = null, onClick: (() -> Unit)?) {
+private fun WorkLine(words: RowWords, open: Boolean?, context: LogContext, link: Boolean = false, stepKey: String? = null, onOpenDiff: (() -> Unit)? = null, onClick: (() -> Unit)?) {
   val quiet = Kit.colors.inkMuted
   val (name, tail) = fittedWords(words, context, link, hasDiff = onOpenDiff != null)
   StepRow(words.tip) {
     KitRow(
-      name = name, modifier = Modifier.pastColumn(), tail = tail, fact = words.fact, factTone = words.tone, strong = words.strong,
+      name = name, modifier = Modifier.pastColumn().showStep(stepKey), tail = tail, fact = words.fact, factTone = words.tone, strong = words.strong,
       actions = onOpenDiff?.let { { DiffLink(it) } },
       trailing = {
         if (open == null) Spacer(Modifier.size(MARK.dp))
@@ -663,7 +684,7 @@ private fun GroupLine(line: OpenedLine, step: StepLine, context: LogContext) {
   val diff = diffOf(step, context)
   StepRow(line.tip) {
     KitRow(
-      modifier = Modifier.pastColumn(),
+      modifier = Modifier.pastColumn().showStep(step.key),
       name = if (line.said.isNotEmpty()) AnnotatedString(line.said) else if (line.mono.isNotEmpty()) AnnotatedString(line.mono, mono) else AnnotatedString(line.rest),
       tail = if (line.said.isNotEmpty()) AnnotatedString(line.mono, mono.copy(color = dim)) else if (line.mono.isNotEmpty()) AnnotatedString(line.rest, SpanStyle(color = dim)) else AnnotatedString(""),
       fact = words.fact, factTone = words.tone, strong = line.said.isNotEmpty(),
@@ -699,7 +720,7 @@ private fun StepView(line: StepLine, context: LogContext) {
   val found = looked?.takeIf { it.first == asked }?.second
   // A skill whose file was found opens that file, and nothing under the row.
   WorkLine(
-    stepWords(line, context.narrow), open = rowExpanded(line.opens, elsewhere = found != null, open), context, link = found != null,
+    stepWords(line, context.narrow), open = rowExpanded(line.opens, elsewhere = found != null, open), context, link = found != null, stepKey = line.key,
     onOpenDiff = diff?.let { { context.onOpenDiff(it) } },
     onClick = if (found != null) ({ context.onOpenFile?.invoke(found) }) else if (line.opens) ({ context.toggled[line.key] = !open }) else null,
   )

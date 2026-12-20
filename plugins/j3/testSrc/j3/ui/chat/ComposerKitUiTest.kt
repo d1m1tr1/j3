@@ -3,6 +3,7 @@ package j3.ui.chat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.BasicText
@@ -26,6 +27,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.requestFocus
@@ -97,17 +99,56 @@ class ComposerKitUiTest {
     var status by mutableStateOf(ToolStatus.RUNNING)
     var shown: String? = null
     setContent {
-      Panel(KitMode.Dark, 13, 540, 100) {
-        ForegroundLine(listOf(start, call.copy(status = status)), "Show in chat") { shown = it }
+      Panel(KitMode.Dark, 13, 540, 160) {
+        RunningPanel(liveProcesses(listOf(start, call.copy(status = status)), true), 0, { shown = it }) {}
       }
     }
-    onNodeWithContentDescription("Running, tests.cmd --module intellij.j3.tests").assertExists()
+    onNodeWithText("Running now · 1").assertExists()
+    onNodeWithContentDescription("Collapse").performClick()
+    onNodeWithContentDescription("Show in chat").assertDoesNotExist()
+    onNodeWithContentDescription("Expand").performClick()
+    onNodeWithContentDescription("Current turn, tests.cmd --module intellij.j3.tests").assertExists()
     onNodeWithContentDescription("Show in chat").performClick()
     runOnIdle {
       assertEquals("tool", shown)
       status = ToolStatus.DONE
     }
     onNodeWithContentDescription("Show in chat").assertDoesNotExist()
+    onNodeWithText("Running now · 1").assertDoesNotExist()
+  }
+
+  @Test
+  fun currentWorkScrollsIndependentlyOfHistoryAndQueue() = runComposeUiTest {
+    val commands = (1..9).map { ForegroundProcess("task$it", LineWords("Running", "build --target module-$it", null)) }
+    val queued = j3.sessions.QueuedMessage("m", "Check the screenshots next.")
+    var details = false
+    var stopped = false
+    setContent {
+      Panel(KitMode.Dark, 13, 660, 420) {
+        androidx.compose.foundation.lazy.LazyColumn(Modifier.height(140.dp).testTag("history")) {
+          items(40) { BasicText("Completed step $it", modifier = Modifier.padding(S.s1), style = j3.ui.kit.Kit.type.body.copy(color = j3.ui.kit.Kit.colors.inkMuted)) }
+        }
+        RunningPanel(commands, 2, {}) {
+          BackgroundLineRow(LineWords("Background · 2 commands", null, null), StopLook("Stop", true, null), stopName(2, 0),
+                            { details = true }, { stopped = true }, androidx.compose.runtime.remember { androidx.compose.ui.focus.FocusRequester() })
+        }
+        QueuePanel(listOf(queued), answerable = true, running = true, canSteer = true, {}, {}, {})
+      }
+    }
+    val header = onNodeWithText("Running now · 11")
+    val queue = onNodeWithText(queuedLabel(queued))
+    val before = header.getBoundsInRoot()
+    val bottom = queue.getBoundsInRoot()
+    onNodeWithTag("history").performScrollToIndex(24)
+    assertEquals(before, header.getBoundsInRoot())
+    val history = onNodeWithText("Completed step 24").getBoundsInRoot()
+    onNodeWithTag("running-processes").performScrollToIndex(8)
+    assertEquals(history, onNodeWithText("Completed step 24").getBoundsInRoot())
+    assertEquals(bottom, queue.getBoundsInRoot())
+    capturePanel("sample", "running-history", 660, 420)
+    onNodeWithContentDescription(DETAILS_NAME).performClick()
+    onNodeWithContentDescription(stopName(2, 0)).performClick()
+    runOnIdle { assertTrue(details && stopped) }
   }
 
   @Test

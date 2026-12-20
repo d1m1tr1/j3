@@ -14,13 +14,28 @@ class BackgroundLineTest {
   private val process = TranscriptItem.ToolCall("one", "Terminal", "execute", ToolStatus.RUNNING, command = "npm test", startedAt = 1000)
 
   @Test
+  fun historyKeepsFinishedCallsAndRestoresTheRequestedCommand() {
+    val done = process.copy(key = "done", status = ToolStatus.DONE)
+    val steps = listOf(done, process, process.copy(key = "other"))
+    val activity = ChatBlock.Activity("activity", steps, running = true)
+    val live = setOf("one", "other")
+    assertEquals(listOf(done), historyActivity(activity, live, null).steps)
+    assertEquals(listOf(done, process), historyActivity(activity, live, "one").steps)
+    assertEquals(steps, historyActivity(activity, emptySet(), null).steps)
+    assertEquals(steps, activity.steps)
+    val ask = TranscriptItem.Permission("ask", process.key, "Allow?", emptyList())
+    val pending = activity.copy(steps = listOf(process, ask))
+    assertEquals(pending, historyActivity(pending, live, null))
+  }
+
+  @Test
   fun theNewestLongCommandStaysVisibleWhileShortOnesComeAndGo() {
     val next = process.copy(key = "two", command = "go build", startedAt = 5000)
     val both = foregroundProcesses(listOf(start, process, next))
-    assertNull(pinnedProcess(both, 2999))
-    assertEquals("one", pinnedProcess(both, 3000)?.key)
-    assertEquals("one", pinnedProcess(both, 6999)?.key)
-    assertEquals("two", pinnedProcess(both, 7000)?.key)
+    assertTrue(pinnedProcesses(both, 2999).isEmpty())
+    assertEquals("one", pinnedProcesses(both, 3000).single().key)
+    assertEquals("one", pinnedProcesses(both, 6999).single().key)
+    assertEquals(listOf("two", "one"), pinnedProcesses(both, 7000).map { it.key })
     assertEquals("one", foregroundProcesses(listOf(start, process, next.copy(status = ToolStatus.DONE))).single().key)
   }
 

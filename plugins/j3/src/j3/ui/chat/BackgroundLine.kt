@@ -1,6 +1,9 @@
 package j3.ui.chat
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.VerticalScrollbar
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.hoverable
@@ -8,11 +11,19 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.runtime.Composable
@@ -34,21 +45,26 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import j3.agents.ToolStatus
 import j3.threads.TranscriptItem
 import j3.ui.kit.ButtonKind
+import j3.ui.kit.ChatLooks
 import j3.ui.kit.Kit
 import j3.ui.kit.KitRadius
+import j3.ui.kit.KitSpace
 import j3.ui.kit.KitSpace.dp as S
 import j3.ui.kit.KitTooltip
 import j3.ui.kit.buttonLook
@@ -73,15 +89,17 @@ private fun counted(count: Int, one: String, many: String): String = "$count ${i
  * `Running`, the command and its start. One subagent: `Running`, its description and its start. More: the count of
  * each kind, as `Running 2 commands`, `Running 2 subagents`, `Running 1 command and 1 subagent`.
  */
-fun backgroundLine(running: List<BackgroundRow>): LineWords? {
+fun backgroundLine(running: List<BackgroundRow>): LineWords? = backgroundLine(running, "Running", " ")
+
+internal fun backgroundLine(running: List<BackgroundRow>, label: String, separator: String): LineWords? {
   val agents = running.count { it.kind == j3.threads.BackgroundKind.SUBAGENT }
   val commands = running.size - agents
   return when {
     running.isEmpty() -> null
-    running.size == 1 -> LineWords("Running", running[0].command, running[0].startedAt, dashed = agents == 1, code = agents == 0)
-    agents == 0 -> LineWords("Running ${counted(commands, "command", "commands")}", null, null)
-    commands == 0 -> LineWords("Running ${counted(agents, "subagent", "subagents")}", null, null, dashed = true)
-    else -> LineWords("Running ${counted(commands, "command", "commands")} and ${counted(agents, "subagent", "subagents")}", null, null, dashed = true)
+    running.size == 1 -> LineWords(label, running[0].command, running[0].startedAt, dashed = agents == 1, code = agents == 0)
+    agents == 0 -> LineWords("$label$separator${counted(commands, "command", "commands")}", null, null)
+    commands == 0 -> LineWords("$label$separator${counted(agents, "subagent", "subagents")}", null, null, dashed = true)
+    else -> LineWords("$label$separator${counted(commands, "command", "commands")} and ${counted(agents, "subagent", "subagents")}", null, null, dashed = true)
   }
 }
 
@@ -189,14 +207,14 @@ internal fun foregroundProcesses(items: List<TranscriptItem>): List<ForegroundPr
   }
 }
 
-/** Keep the previous long command visible while a new one is still brief. */
-internal fun pinnedProcess(processes: List<ForegroundProcess>, now: Long): ForegroundProcess? =
-  processes.firstOrNull { it.line.since == null || now - it.line.since >= PIN_DELAY_MS }
+internal fun pinnedProcesses(processes: List<ForegroundProcess>, now: Long): List<ForegroundProcess> =
+  processes.filter { it.line.since == null || now - it.line.since >= PIN_DELAY_MS }
 
 @Composable
-internal fun ForegroundLine(items: List<TranscriptItem>, action: String, onShow: (String) -> Unit) {
+internal fun liveProcesses(items: List<TranscriptItem>, running: Boolean): List<ForegroundProcess> {
+  if (!running) return emptyList()
   val processes = remember(items) { foregroundProcesses(items) }
-  if (processes.isEmpty()) return
+  if (processes.isEmpty()) return emptyList()
   var now by remember(processes) { mutableStateOf(System.currentTimeMillis()) }
   LaunchedEffect(processes) {
     for (since in processes.mapNotNull { it.line.since }.distinct().sorted()) {
@@ -205,9 +223,70 @@ internal fun ForegroundLine(items: List<TranscriptItem>, action: String, onShow:
       now = System.currentTimeMillis()
     }
   }
-  val process = pinnedProcess(processes, now) ?: return
-  ProcessLine(process.line) {
-    WordButton(action, action, { onShow(process.key) })
+  return remember(processes, now) { pinnedProcesses(processes, now) }
+}
+
+/** Keep the original transcript for search, permissions and replay. Only the visible work log changes. */
+internal fun historyActivity(block: ChatBlock.Activity, live: Set<String>, revealed: String?): ChatBlock.Activity {
+  if (live.isEmpty()) return block
+  val hidden = block.steps.filterIsInstance<TranscriptItem.ToolCall>().filter {
+    it.key in live && it.key != revealed && it.kind == "execute" && it.status == ToolStatus.RUNNING
+  }.mapTo(hashSetOf()) { it.key }
+  if (hidden.isEmpty()) return block
+  for (item in block.steps) {
+    if (item is TranscriptItem.ToolCall) hidden.remove(item.parent)
+    if (item is TranscriptItem.Permission && !item.resolved) hidden.remove(item.toolCallKey)
+  }
+  return block.copy(steps = block.steps.filterNot {
+    it.key in hidden || (it is TranscriptItem.Permission && it.toolCallKey in hidden)
+  })
+}
+
+private val processWords by lazy { java.util.ResourceBundle.getBundle("messages.J3Chat") }
+
+/** Keep the heading fixed when several active processes need their own scroll area. */
+@Composable
+internal fun RunningPanel(
+  foreground: List<ForegroundProcess>, backgroundCount: Int, onShow: (String) -> Unit,
+  background: @Composable () -> Unit,
+) {
+  val count = foreground.size + backgroundCount
+  if (count == 0) return
+  var expanded by remember { mutableStateOf(true) }
+  val shape = RoundedCornerShape(KitRadius.dp.card)
+  val title = java.text.MessageFormat.format(processWords.getString("process.now"), count)
+  val toggle = processWords.getString(if (expanded) "process.hide" else "process.expand")
+  val show = processWords.getString("process.show")
+  Column(
+    Modifier.fillMaxWidth().background(Kit.colors.surfaceSunken, shape).border(KitSpace.stroke, Kit.colors.border, shape)
+      .padding(horizontal = S.s3, vertical = S.s1),
+  ) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(S.s2)) {
+      val accent = Kit.colors.accentText
+      Canvas(Modifier.size(ChatLooks.runningDot)) { drawCircle(accent) }
+      Text(title, style = Kit.type.bodyStrong, maxLines = 1, modifier = Modifier.weight(1f).semantics { heading() })
+      WordButton(toggle, toggle, { expanded = !expanded })
+    }
+    if (expanded) {
+      if (backgroundCount > 0) background()
+      if (foreground.isNotEmpty()) {
+        val scroll = rememberLazyListState()
+        val overflow = scroll.canScrollBackward || scroll.canScrollForward
+        Box(Modifier.fillMaxWidth()) {
+          val inset = if (overflow) S.s3 else 0.dp
+          LazyColumn(Modifier.fillMaxWidth().heightIn(max = ChatLooks.runningListMax).padding(end = inset).testTag("running-processes"), state = scroll) {
+            items(foreground, key = { it.key }) { process ->
+              ProcessLine(process.line.copy(words = processWords.getString("process.current"))) {
+                WordButton(show, show, { onShow(process.key) })
+              }
+            }
+          }
+          if (overflow) Box(Modifier.matchParentSize(), contentAlignment = Alignment.CenterEnd) {
+            VerticalScrollbar(rememberScrollbarAdapter(scroll), Modifier.fillMaxHeight())
+          }
+        }
+      }
+    }
   }
 }
 
