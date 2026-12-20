@@ -20,6 +20,21 @@ class ComposerPasteTest {
   private val picture = BufferedImage(2, 2, BufferedImage.TYPE_INT_RGB)
 
   @Test
+  fun `a pasted picture over 40 megapixels is refused, also one that is already buffered`() {
+    assertTrue(buffered(picture) === picture)
+    val large = BufferedImage(7_000, 6_000, BufferedImage.TYPE_BYTE_BINARY)
+    assertNull(buffered(large))
+    val drawn = object : java.awt.Image() {
+      override fun getWidth(observer: java.awt.image.ImageObserver?) = 8_000
+      override fun getHeight(observer: java.awt.image.ImageObserver?) = 5_001
+      override fun getSource(): java.awt.image.ImageProducer = throw UnsupportedOperationException()
+      override fun getGraphics(): java.awt.Graphics = throw UnsupportedOperationException()
+      override fun getProperty(name: String?, observer: java.awt.image.ImageObserver?): Any? = null
+    }
+    assertNull(buffered(drawn))
+  }
+
+  @Test
   fun `a picture alone on the clipboard is a picture for the box`() {
     assertTrue(pastedFrom(clipboard(DataFlavor.imageFlavor to picture)) is Pasted.Picture)
   }

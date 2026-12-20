@@ -196,18 +196,21 @@ private class BoxPasteProvider(private val text: PasteProvider, private val take
   override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.EDT
 }
 
-/** A clipboard picture as one that can be written to a file. */
-private fun buffered(image: Image): BufferedImage? {
-  if (image is BufferedImage) return image
+/** A clipboard picture as one that can be written to a file; null for one over 40 megapixels. */
+internal fun buffered(image: Image): BufferedImage? {
   val width = image.getWidth(null)
   val height = image.getHeight(null)
-  if (width <= 0 || height <= 0) return null
+  if (width <= 0 || height <= 0 || width.toLong() * height > PASTED_PICTURE_MAX_PIXELS) return null
+  if (image is BufferedImage) return image
   val copy = BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB)
   val graphics = copy.createGraphics()
   graphics.drawImage(image, 0, 0, null)
   graphics.dispose()
   return copy
 }
+
+/** The most pixels of a pasted picture: 40 megapixels. */
+internal const val PASTED_PICTURE_MAX_PIXELS = 40_000_000L
 
 /** What the box says when a message is typed for a settled thread: the session takes none ([j3.sessions.ThreadSession.submit]). */
 internal const val SETTLED_REFUSAL = "Not sent: this thread is settled. Reopen it in Threads, then send again."
