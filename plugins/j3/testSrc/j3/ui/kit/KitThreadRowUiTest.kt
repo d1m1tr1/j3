@@ -1,6 +1,9 @@
 package j3.ui.kit
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -86,6 +89,35 @@ class KitThreadRowUiTest {
         }
       }
     }
+  }
+
+  @Test
+  fun workingRowsHaveMoreSpaceThanDoneRows() = runComposeUiTest {
+    val working = rows[0].copy(title = "0.1.7 · Running now card", time = "3m", children = emptyList(), label = null,
+                              agentId = "codex", agentName = "Codex", now = ThreadNow.Running("mcp.cua_repl.js", 0))
+    val next = working.copy(threadId = "next", title = "Continue working to 0.2.0", time = "3h 29m", pinMark = true,
+                            now = ThreadNow.Running("for n in 4 5 6 8 11 29 44", 0))
+    val done = rows[3].copy(title = "Working to 0.2.0", projectLabel = "j3", projectMark = 0, prTone = null, prNumber = null, pull = null,
+                            lastSaid = "The board has 10 issues in 0.1.6.")
+    setContent {
+      CompositionLocalProvider(LocalKit provides kitValues(KitMode.Dark, base = 13)) {
+        Column(Modifier.width(334.dp).height(230.dp).background(Kit.colors.surfaceIsland).testTag("working-list").padding(horizontal = 8.dp),
+               verticalArrangement = Arrangement.spacedBy(2.dp)) {
+          val shown = RowShown(over = false, ring = false, inside = false)
+          SectionLabel("Working", count = 2, chevron = false, inList = shown)
+          KitThreadRow(working.copy(selected = true), Modifier.testTag("selected"))
+          KitThreadRow(next, Modifier.testTag("running"))
+          SectionLabel("Done", count = 1, chevron = false, inList = shown)
+          KitThreadRow(done, Modifier.testTag("done"))
+          SectionLabel("Settled", count = 10, expanded = false, onToggle = {}, inList = shown)
+        }
+      }
+    }
+    fun height(tag: String) = onNodeWithTag(tag).getUnclippedBoundsInRoot().let { it.bottom - it.top }
+    assertEquals(48.dp, height("selected"))
+    assertEquals(48.dp, height("running"))
+    assertEquals(40.dp, height("done"))
+    capturePanel("working-list", "working-threads", 334, 230, "chat")
   }
 
   @Test

@@ -698,10 +698,12 @@ class ThreadsPanelUiTest {
   @Test
   fun `a settled row shows Reopen and More`() = runComposeUiTest {
     panel(ThreadListSamples.moreState())
+    val list = onNode(androidx.compose.ui.test.hasScrollToIndexAction())
+    list.performScrollToNode(androidx.compose.ui.test.hasContentDescription("Settled", substring = true))
     onNodeWithContentDescription("Settled", substring = true).performClick()
     waitForIdle()
     val title = "Move the docs to the new site"
-    onNode(androidx.compose.ui.test.hasScrollToIndexAction()).performScrollToNode(saidFirst(title))
+    list.performScrollToNode(saidFirst(title))
     hover(title)
     assertEquals(1, buttons("Reopen thread").size)
     assertTrue(buttons("More actions").isNotEmpty())

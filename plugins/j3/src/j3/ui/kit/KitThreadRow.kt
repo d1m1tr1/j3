@@ -383,6 +383,11 @@ fun KitThreadRow(
   }
   val place = hoverPlace(row)
   val asked = onAnswer != null && answerAsked(row)
+  val verticalInset = when {
+    one -> 0.dp
+    row.kind == RowKind.WORKING -> KitSpace.dp.s1_5
+    else -> KitSpace.dp.s0_5
+  }
   BoxWithConstraints(frame) {
     val room = maxWidth.value
     // Under a panel of 220 the gaps of line 1 are `s1`: the title keeps its start beside the word and the time. Line 2
@@ -404,7 +409,7 @@ fun KitThreadRow(
         .then(if (groupAll) actionsGroup(inList!!, reachable = showButtons, requested = !enterButtons) else Modifier)
         .padding(horizontal = KitSpace.dp.s2)
         // A row that answers in place has more room over and under it (Kit.png frame 3, "Selected approval").
-        .padding(top = if (one) 0.dp else if (asked) KitSpace.dp.s1_5 else KitSpace.dp.s0_5, bottom = if (one) 0.dp else if (asked) KitSpace.dp.s1 else KitSpace.dp.s0_5)
+        .padding(top = if (asked) KitSpace.dp.s1_5 else verticalInset, bottom = if (asked) KitSpace.dp.s1 else verticalInset)
         .heightIn(min = (if (one) Kit.size.row1 else 0).dp),
       verticalArrangement = if (one) Arrangement.Center else Arrangement.spacedBy(KitSpace.dp.s0_5),
     ) {
