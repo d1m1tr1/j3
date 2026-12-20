@@ -12,9 +12,14 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performTextInput
@@ -60,6 +65,33 @@ class QuestionPanelUiTest {
 
   @Test
   fun darkQuestion() = checkQuestion(KitMode.Dark)
+
+  @Test
+  fun multipleAnswersToggleIndependently() = runComposeUiTest {
+    val field = QuestionField(
+      "media", "Which files should I include?", multiple = true,
+      options = listOf(QuestionOption("video", "Video"), QuestionOption("audio", "Audio")),
+    )
+    val question = TranscriptItem.Question("q", "", listOf(field))
+    val kit = kitValues(KitMode.Dark)
+    setContent {
+      JewelTheme(testTheme(kit), swingCompatMode = false) {
+        CompositionLocalProvider(LocalKit provides kit, LocalDensity provides Density(1f)) {
+          Box(Modifier.size(420.dp, 240.dp).testTag("choices").background(kit.colors.surfaceIsland).padding(16.dp)) {
+            QuestionPanel(question, "Codex", answerable = true) {}
+          }
+        }
+      }
+    }
+    val video = onNodeWithText("Video")
+    val audio = onNodeWithText("Audio")
+    video.assertIsOff().performClick()
+    audio.assertIsOff().performClick()
+    video.assertIsOn().performClick()
+    video.assertIsOff()
+    audio.assertIsOn()
+    capturePanel("choices", "dark-checkboxes", 420, 240)
+  }
 
   @Test
   fun narrowActions() = runComposeUiTest {
@@ -108,7 +140,12 @@ class QuestionPanelUiTest {
         }
       }
     }
+    capturePanel("question", "${mode.name.lowercase()}-unanswered", 520, 300)
+    val all = onNodeWithText("All shortcuts")
+    all.performClick().assertIsSelected()
     onNodeWithTag("question").performKeyInput { pressKey(Key.One) }
+    all.assertIsNotSelected()
+    onNodeWithText("Only the shortcuts available now").assertIsSelected()
     capturePanel("question", "${mode.name.lowercase()}-question", 520, 300)
     onNodeWithContentDescription("Or answer in your own words").performTextInput("Keep 2 shortcuts")
     onNodeWithContentDescription("Next question").performClick()

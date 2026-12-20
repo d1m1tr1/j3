@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -41,11 +42,14 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import j3.agents.QuestionField
 import j3.permissions.label
 import j3.threads.TranscriptItem
 import j3.ui.kit.ButtonKind
+import j3.ui.kit.ChatLooks
 import j3.ui.kit.ChatPanelSize
 import j3.ui.kit.Kit
 import j3.ui.kit.KitButton
@@ -56,8 +60,8 @@ import j3.ui.kit.KitSpace.dp as S
 import j3.ui.kit.KitTooltip
 import j3.ui.kit.kitFocusRing
 import j3.ui.kit.kitPress
+import j3.ui.kit.partShown
 import j3.ui.kit.rememberRowShown
-import j3.ui.kit.shown
 import kotlinx.coroutines.delay
 import org.jetbrains.jewel.ui.component.Text
 
@@ -287,6 +291,7 @@ fun QuestionPanel(
         if (!answerable || typing || field == null || event.type != KeyEventType.KeyDown || event.isCtrlPressed || event.isMetaPressed || event.isAltPressed) return@onKeyEvent false
         val value = optionForKey(field, DIGITS.indexOf(event.key) + 1) ?: return@onKeyEvent false
         draft = draft.pick(field, value)
+        focus.requestFocus()
         true
       }
       .focusRequester(focus).focusable()
@@ -351,15 +356,32 @@ internal fun QuestionChoice(on: Boolean, multiple: Boolean, enabled: Boolean, pi
   val colors = Kit.colors
   val row = RoundedCornerShape(KitRadius.dp.control)
   val choice = rememberRowShown()
+  val shown = choice.partShown()
+  val hovered = enabled && (shown.hovered || shown.pressed)
+  val background = when {
+    on -> colors.selection
+    hovered -> colors.surfaceControl
+    else -> Color.Transparent
+  }
+  val marker = if (multiple) RoundedCornerShape(KitRadius.dp.control) else CircleShape
+  val outline = if (hovered || shown.ring) colors.accentText else colors.inkMuted
   Row(
-    Modifier.fillMaxWidth().kitFocusRing(choice.shown().ring, row).clip(row)
-      .background(if (on) colors.selection else Color.Transparent)
-      .kitPress(choice, null, if (multiple) Role.Checkbox else Role.RadioButton, enabled, onClick = pick, toggled = on)
+    Modifier.fillMaxWidth().kitFocusRing(shown.ring, row).clip(row)
+      .background(background)
+      .semantics { if (!multiple) selected = on }
+      .kitPress(choice, null, if (multiple) Role.Checkbox else Role.RadioButton, enabled, onClick = pick, toggled = on.takeIf { multiple })
       .padding(horizontal = S.s2, vertical = S.s1),
     horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.Top,
   ) {
-    Box(Modifier.size(Kit.size.icon.dp)) {
-      if (on) Canvas(Modifier.fillMaxSize()) { checkGlyph(colors.ink) }
+    Box(
+      Modifier.size(Kit.size.icon.dp)
+        .then(if (on) Modifier.background(colors.accent, marker) else Modifier.border(ChatLooks.choiceStroke, outline, marker)),
+      contentAlignment = Alignment.Center,
+    ) {
+      if (on) Canvas(Modifier.fillMaxSize()) {
+        if (multiple) checkGlyph(colors.inkOnAccent)
+        else drawCircle(colors.inkOnAccent, radius = size.minDimension * 0.22f)
+      }
     }
     Column(Modifier.weight(1f)) { label() }
   }
