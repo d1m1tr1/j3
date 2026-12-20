@@ -87,4 +87,14 @@ class TurnHunksTest {
     assertNull(turnHunks("", "a\u0000b", 0) { it })
     assertNull(turnHunks("", "\n".repeat(50_001), 0) { it })
   }
+
+  @Test
+  fun keysAuthorizationAndTokenShapesAreMaskedLineByLine() {
+    val before = "a\nb\n"
+    val after = "a\nAPI_KEY=leak-one\nAuthorization: Basic leak-two\nx = \"ghp_leakthree0123456789abcdefghij\"\nAKIALEAKFIVE01234567\nb\n"
+    val result = page(before, after)
+    assertFalse("leak" in result.toString() || "LEAK" in result.toString(), result.toString())
+    assertTrue(result.getValue("redacted").jsonPrimitive.content.toBoolean())
+    assertEquals(4, result.parts().single().getValue("added").jsonArray.size)
+  }
 }

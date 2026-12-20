@@ -163,7 +163,8 @@ private val TOOLS: List<JsonObject> = listOf(
     putJsonObject("last") { put("type", "integer"); put("description", "How many of its last messages, 1 to 20.") }
   },
   tool(TOOL_ASK_DECISION, "Ask the user one nonblocking design question in this thread. Supply two to four distinct options or omit " +
-                          "them for free text. Continue independent work. Never use for permissions, credentials or approval.") {
+                          "them for free text. Continue independent work. Never use for permissions, credentials or approval. " +
+                          "Options cannot read as approvals, such as Allow or Deny.") {
     putJsonObject("question") { put("type", "string"); put("minLength", 1); put("maxLength", DECISION_QUESTION) }
     putJsonObject("context") { put("type", "string"); put("minLength", 1); put("maxLength", DECISION_CONTEXT) }
     putJsonObject("options") {

@@ -41,8 +41,12 @@ import java.util.ResourceBundle
 private val labels by lazy { ResourceBundle.getBundle("messages.J3DecisionPanel") }
 private fun label(key: String, vararg args: String) = MessageFormat.format(labels.getString(key), *args)
 
+/** The title of a decision card. It always says that the card is not a permission. */
+internal fun decisionTitle(open: Int): String =
+  (if (open > 1) label("open", open.toString()) else label("heading")) + " · " + label("notPermission")
+
 internal fun decisionText(item: TranscriptItem.Notice, questions: Map<String, String>): String? {
-  item.decision?.let { return listOfNotNull(label("heading"), it.question, it.context).joinToString("\n") }
+  item.decision?.let { return listOfNotNull(decisionTitle(1), it.question, it.context).joinToString("\n") }
   val reply = item.decisionReply ?: return null
   val title = label(if (reply.answer == null) "dismissed" else "answered")
   return listOfNotNull(title, questions[reply.id], reply.answer).joinToString("\n")
@@ -102,7 +106,7 @@ internal fun DecisionPanel(
     verticalArrangement = Arrangement.spacedBy(S.s1),
   ) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(S.s1)) {
-      val title = if (pending.size > 1) label("open", pending.size.toString()) else label("heading")
+      val title = decisionTitle(pending.size)
       Text(title, style = Kit.type.bodyStrong, modifier = Modifier.weight(1f))
       if (pending.size > 1) KitButton(label("next"), { selected = pending[(index + 1) % pending.size].id }, kind = ButtonKind.Ghost)
       KitButton(label(if (expanded) "collapse" else "expand"), { expanded = !expanded }, kind = ButtonKind.Ghost)

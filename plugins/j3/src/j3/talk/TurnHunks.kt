@@ -30,7 +30,7 @@ private fun diffLines(text: String): Array<String>? {
 
 /** Mask the entire side first. Hide it if a multiline credential changes the line numbers. */
 private fun maskedLines(text: String, raw: Array<String>, mask: (String) -> String): Array<String> {
-  val masked = maskBearer(withoutSecrets(mask(text), emptyList()))
+  val masked = maskSecrets(withoutSecrets(mask(text), emptyList()))
   if (masked == text) return raw
   return diffLines(masked)?.takeIf { it.size == raw.size } ?: Array(raw.size) { "…" }
 }

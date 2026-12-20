@@ -61,7 +61,7 @@ internal fun searchHistory(
       continue
     }
     remaining -= text.length
-    val clean = maskBearer(redact(text))
+    val clean = maskSecrets(redact(text))
     if (!clean.contains(query, ignoreCase = true)) continue
     val safe = clean.lineSequence().joinToString("\n") { line ->
       if (line.length > 1_024 && ('"' in line || '\'' in line) && (':' in line || '=' in line)) {

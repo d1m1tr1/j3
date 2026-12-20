@@ -111,4 +111,16 @@ class ThreadContextTest {
     assertTrue("First" in words && "Last" in words && words.length < 4_100)
     assertFalse("private" in result.toString())
   }
+
+  private val leaks = listOf(
+    "API_KEY=leak-one", "Authorization: Basic leak-two", "token ghp_leakthree0123456789abcdefghij",
+    "key sk-proj-leakfour0123456789", "id AKIALEAKFIVE01234567", "url https://user:leak-six@example.org/x",
+  )
+
+  @Test
+  fun notesHideKeysAuthorizationAndTokenShapes() {
+    val notes = "## Decisions\n" + leaks.joinToString("\n") { "- $it" } + "\n## Rules given\n## Open\n## Done\n"
+    val result = threadContext(thread("self"), notes, emptyList())
+    assertFalse("leak" in result.toString() || "LEAK" in result.toString(), result.toString())
+  }
 }

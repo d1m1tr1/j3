@@ -205,4 +205,15 @@ class NotesToolsTest {
     assertEquals(initial, Files.readString(file))
     assertNull(lastEdit())
   }
+
+  @Test
+  fun readNotesMasksKeysAuthorizationAndTokenShapes() = scenario {
+    val leaks = listOf("- API_KEY=leak-one", "- Authorization: Basic leak-two", "- ghp_leakthree0123456789abcdefghij",
+                       "- sk-proj-leakfour0123456789", "- AKIALEAKFIVE01234567")
+    Files.writeString(file, initial.replace("- Check", leaks.joinToString("\n")))
+    val masked = success(read())
+    assertEquals(JsonPrimitive(true), masked["redacted"])
+    assertFalse("leak" in masked.toString() || "LEAK" in masked.toString(), masked.toString())
+    denied(update(revision(), "- ghp_newleak0123456789abcdefghij", append = true))
+  }
 }

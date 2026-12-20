@@ -403,7 +403,7 @@ class TalkService(
         return if (valid()) toolResult(page.toString(), false) else denied()
       }
       val request = decisionRequest(args, items, clock(), mask)
-                    ?: return toolResult("Supply a short question. Omit options or give two to four distinct, single-line choices.", true)
+                    ?: return toolResult("Supply a short question. Omit options or give two to four distinct, single-line choices. Choices cannot read as approvals, such as Allow or Deny.", true)
       val active = decisionLease(self.id, prompt)
       if (!valid(checkRevision = false) || revision == null || browserTurn(self.id) != prompt) return denied()
       // The store holds its own lock here. Do not acquire a session or service lock from the predicate.

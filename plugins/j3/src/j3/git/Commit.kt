@@ -131,8 +131,18 @@ internal fun shownLine(line: String): String {
  * credentials, nothing after `Authorization:` or a bearer token, and no value of anything named like a token, a
  * secret, a password or a key. For text that is kept whole, as a generated commit message.
  */
-internal fun maskedLine(line: String): String {
-  val plain = BEARER.replace(AUTHORIZATION.replace(withoutSecrets(line)) { "${it.groupValues[1].trimEnd()} …" }) { "${it.groupValues[1]} …" }
+internal fun maskedLine(line: String): String = maskedWords(withoutSecrets(line))
+
+/**
+ * [maskedLine] for prose and code: the same secrets go, and an address loses only its credentials. A `?` or a `#`
+ * stays, so a question, an issue number or a query keeps its words. A named secret in a query still goes.
+ */
+internal fun maskedProse(line: String): String = maskedWords(line.replace(ADDRESS_CREDENTIALS, "://…@"))
+
+private val ADDRESS_CREDENTIALS = Regex("://[^@/\\s']*@")
+
+private fun maskedWords(line: String): String {
+  val plain = BEARER.replace(AUTHORIZATION.replace(line) { "${it.groupValues[1].trimEnd()} …" }) { "${it.groupValues[1]} …" }
   return LABELLED_SECRET.replace(ASSIGNED_SECRET.replace(plain) { "${it.groupValues[1]}=…" }) { "${it.groupValues[1].trimEnd()}: …" }
 }
 

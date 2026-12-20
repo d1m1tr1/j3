@@ -74,4 +74,11 @@ class DecisionPanelTest {
       withTimeout(5000) { model.state.first { it.pendingDecisions.isEmpty() } }
     }
   }
+
+  @Test
+  fun everyDecisionCardSaysItIsNotAPermission() {
+    assertEquals("Decision · Not a permission", decisionTitle(1))
+    assertEquals("Decision · 3 open · Not a permission", decisionTitle(3))
+    assertTrue(decisionText(ask, emptyMap())!!.startsWith("Decision · Not a permission\n"))
+  }
 }

@@ -19,7 +19,7 @@ private val tailAndExit = Regex(
   """>\s*([\w./-]+)\s+2>&1;\s*(\w+)=\$\?;\s*tail\s+-(?:n\s+)?\d+\s+\1;\s*exit\s+"?\$\2"?$""",
 )
 private val selector = Regex("""[A-Za-z0-9_.:*#/-]+(?:;[A-Za-z0-9_.:*#/-]+)*""")
-private val credential = Regex("""(?i)[a-f0-9]{32}|gh[pousr]_|github_pat_|sk-|AKIA[A-Z0-9]{16}|xox[baprs]-|://""")
+private val credential = Regex("""(?i)[a-f0-9]{32}|$TOKEN_STARTS|://""")
 
 private fun safeName(value: String, mask: (String) -> String): Boolean {
   if (value.length > 160 || credential.containsMatchIn(value) || mask(value) != value) return false

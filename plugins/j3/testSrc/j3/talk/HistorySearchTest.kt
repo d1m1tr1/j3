@@ -93,4 +93,17 @@ class HistorySearchTest {
     assertEquals("first", next.matches().single().field("key"))
     assertEquals("false", next.field("truncated"))
   }
+
+  private val leaks = listOf(
+    "API_KEY=leak-one", "Authorization: Basic leak-two", "token ghp_leakthree0123456789abcdefghij",
+    "key sk-proj-leakfour0123456789", "id AKIALEAKFIVE01234567", "url https://user:leak-six@example.org/x",
+  )
+
+  @Test
+  fun keysAuthorizationAndTokenShapesAreMasked() {
+    val items = leaks.mapIndexed { index, line -> TranscriptItem.UserMessage("k$index", "find $line") }
+    val page = searchHistory("id", items, "find", 20, null)!!
+    assertEquals(leaks.size, page.matches().size)
+    assertFalse("leak" in page.toString() || "LEAK" in page.toString(), page.toString())
+  }
 }

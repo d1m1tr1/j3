@@ -27,6 +27,19 @@ private const val PAGE = 5
 private val askKeys = setOf("question", "options", "context")
 private val decisionId = Regex("[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}")
 
+/** An option that starts as an approval does, after an optional yes or no. */
+private val approvalStart = Regex(
+  """(?i)^\W*(?:(?:yes|no|ok)\W+)?(?:allow|always\s+allow|deny|don'?t\s+allow|do\s+not\s+allow|disallow|approve|reject|grant|permit|""" +
+  """authori[sz]e|accept|send\s+once)\b""",
+)
+
+/** The whole words of other j3 cards. On a decision they could look like the answer to a request. */
+private val cardWords = setOf("run", "skip", "start", "don't start", "keep planning", "send once")
+
+/** A decision grants nothing, so its choices must not look like the buttons of a permission card. */
+internal fun approvalOption(option: String): Boolean =
+  approvalStart.containsMatchIn(option) || option.trim().trimEnd('.', '!').lowercase().replace('’', '\'') in cardWords
+
 private fun clean(value: String, mask: (String) -> String): String =
   maskBearer(withoutSecrets(mask(value), emptyList())).lineSequence().joinToString("\n", transform = ::safeLine)
 
@@ -49,6 +62,7 @@ internal fun decisionRequest(
   }
   else emptyList()
   if (options.distinctBy { it.lowercase() }.size != options.size) return null
+  if (options.any(::approvalOption)) return null
   val turn = turnOf(visibleItems(items)).takeIf { it > 0 } ?: return null
   return ThreadDecision(UUID.randomUUID().toString(), question, options, context, at, turn)
 }

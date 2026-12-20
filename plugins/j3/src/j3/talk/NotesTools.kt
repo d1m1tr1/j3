@@ -47,7 +47,7 @@ private fun updated(revision: String, changed: Boolean) = toolResult(buildJsonOb
 
 /** Never split a credential across pages before masking it. */
 private fun cleaned(body: String, mask: (String) -> String): String =
-  maskBearer(withoutSecrets(mask(body), emptyList())).lineSequence().joinToString("\n") { line ->
+  maskSecrets(withoutSecrets(mask(body), emptyList())).lineSequence().joinToString("\n") { line ->
     if (line.length > 1_024 && ('"' in line || '\'' in line) && (':' in line || '=' in line)) "…" else safeLine(line)
   }
 

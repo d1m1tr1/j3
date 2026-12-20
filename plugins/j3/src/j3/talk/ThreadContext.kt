@@ -25,7 +25,7 @@ internal fun threadContext(
       clipped = true
       return "…"
     }
-    return safeLine(maskBearer(withoutSecrets(value, emptyList())))
+    return safeLine(maskSecrets(withoutSecrets(value, emptyList())))
   }
 
   fun exact(value: String, max: Int): String? {

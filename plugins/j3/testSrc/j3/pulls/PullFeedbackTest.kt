@@ -13,12 +13,12 @@ import java.nio.file.attribute.PosixFilePermissions
 class PullFeedbackTest {
   private val head = "a".repeat(40)
   private val old = "b".repeat(40)
-  private val review = """{"state":"COMMENTED","bodyText":"Summary","commit":{"oid":"$head"}}"""
+  private val review = """{"state":"COMMENTED","bodyText":"Summary","commit":{"oid":"$head"},"author":{"login":"octo-cat"},"authorAssociation":"MEMBER"}"""
   private val thread = """
     {"path":"src/a.kt","line":null,"originalLine":14,"diffSide":"LEFT","isOutdated":true,"isResolved":true,
      "comments":{"pageInfo":{"hasPreviousPage":false},"nodes":[
-       {"state":"PENDING","bodyText":"draft"},
-       {"state":"SUBMITTED","bodyText":"Check this","originalCommit":{"oid":"$old"}}]}}
+       {"state":"PENDING","bodyText":"draft","author":null,"authorAssociation":"NONE"},
+       {"state":"SUBMITTED","bodyText":"Check this","originalCommit":{"oid":"$old"},"author":null,"authorAssociation":"NONE"}]}}
   """.trimIndent()
   private val success = """{"__typename":"CheckRun","name":"Lint","status":"COMPLETED","conclusion":"SUCCESS"}"""
   private val failure = """{"__typename":"StatusContext","context":"test","state":"FAILURE"}"""
@@ -41,8 +41,9 @@ class PullFeedbackTest {
     assertEquals("feature/a", feedback.branch)
     assertEquals(head, feedback.head)
     assertEquals(100L, feedback.readAt)
-    assertEquals(listOf(PullFeedbackComment("Check this", "src/a.kt", 14, old, outdated = true, resolved = true, side = "LEFT"),
-                        PullFeedbackComment("Summary", commit = head)), feedback.comments)
+    assertEquals(listOf(PullFeedbackComment("Check this", "src/a.kt", 14, old, outdated = true, resolved = true, side = "LEFT",
+                                            authorAssociation = "NONE"),
+                        PullFeedbackComment("Summary", commit = head, author = "octo-cat", authorAssociation = "MEMBER")), feedback.comments)
     assertEquals(listOf(PullFeedbackCheck("test", "COMPLETED", "FAILURE"), PullFeedbackCheck("macOS", "IN_PROGRESS"),
                         PullFeedbackCheck("Lint", "COMPLETED", "SUCCESS")), feedback.checks)
     assertFalse(feedback.commentsPartial || feedback.checksPartial)
@@ -109,9 +110,21 @@ class PullFeedbackTest {
     val args = Files.readAllLines(root.resolve("args"))
     assertEquals(listOf("api", "graphql", "--hostname", "github.com", "-f"), args.take(5))
     assertEquals(listOf("-f", "owner=org", "-f", "name=app", "-F", "number=7"), args.takeLast(6))
-    assertTrue(args.none { "mutation" in it || "author" in it || "bodyHTML" in it })
+    assertTrue(args.none { "mutation" in it || "email" in it || "avatar" in it || "bodyHTML" in it })
     Files.writeString(gh, "#!/bin/sh\necho private-value >&2\nexit 1\n")
     assertNull(runner.pullFeedback(root.toString(), "org/app", 7))
     assertTrue(logs.none { "private-value" in it || "Check this" in it })
+  }
+
+  @Test fun theQueryAsksForTheAuthorAndAnUnsafeAuthorIsDropped() {
+    assertTrue("author { login }" in feedbackQuery && "authorAssociation" in feedbackQuery)
+    for (login in listOf("bad login", "a".repeat(40), "-x", "x<y")) {
+      val feedback = checkNotNull(read(response(reviews = review.replace("octo-cat", login))))
+      assertNull(feedback.comments.last().author, login)
+      assertEquals("MEMBER", feedback.comments.last().authorAssociation)
+    }
+    val bot = checkNotNull(read(response(reviews = review.replace("octo-cat", "dependabot[bot]").replace("MEMBER", "lower case"))))
+    assertEquals("dependabot[bot]", bot.comments.last().author)
+    assertNull(bot.comments.last().authorAssociation)
   }
 }

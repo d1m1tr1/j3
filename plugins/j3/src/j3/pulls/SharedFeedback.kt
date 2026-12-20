@@ -29,6 +29,10 @@ data class PullFeedbackComment(
   val outdated: Boolean = false,
   val resolved: Boolean = false,
   val side: String? = null,
+  /** The GitHub login of the author. Null for a deleted account, a login that is not safe, or an older share. */
+  val author: String? = null,
+  /** GitHub's relation of the author to the repository, as OWNER, MEMBER or NONE. */
+  val authorAssociation: String? = null,
 )
 
 @Serializable

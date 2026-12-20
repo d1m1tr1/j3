@@ -19,7 +19,7 @@ private const val MAX_CHECKS = 30
 private val oid = Regex("[0-9a-f]{40}")
 private val invisible = Regex("""[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]""")
 
-private val feedbackQuery = """
+internal val feedbackQuery = """
   query Feedback(${'$'}owner: String!, ${'$'}name: String!, ${'$'}number: Int!) {
     repository(owner: ${'$'}owner, name: ${'$'}name) {
       nameWithOwner
@@ -27,7 +27,7 @@ private val feedbackQuery = """
         number headRefName headRefOid
         reviews(last: 8, states: [APPROVED, CHANGES_REQUESTED, COMMENTED]) {
           pageInfo { hasPreviousPage }
-          nodes { state bodyText commit { oid } }
+          nodes { state bodyText commit { oid } author { login } authorAssociation }
         }
         reviewThreads(last: 16) {
           pageInfo { hasPreviousPage }
@@ -35,7 +35,7 @@ private val feedbackQuery = """
             path line originalLine diffSide isOutdated isResolved
             comments(last: 3) {
               pageInfo { hasPreviousPage }
-              nodes { state bodyText originalCommit { oid } }
+              nodes { state bodyText originalCommit { oid } author { login } authorAssociation }
             }
           }
         }
@@ -81,6 +81,14 @@ private fun JsonObject.sha() = text("oid").also { require(oid.matches(it)) }
 private fun JsonObject.commit(key: String) = if (this[key] == JsonNull) null else obj(key).sha()
 
 private val webAddress = Regex("""(?i)https?://[^\s]+""")
+private val login = Regex("""[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\[bot])?""")
+
+/** A login that GitHub can give, else null. The value is never shown as more than a name. */
+private fun JsonObject.author(): String? =
+  ((this["author"] as? JsonObject)?.get("login") as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf(login::matches)
+
+private fun JsonObject.association(): String? =
+  (this["authorAssociation"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf(ENUM_VALUE::matches)
 
 internal fun cleanFeedback(value: String): String {
   val plain = invisible.replace(value, " ")
@@ -126,13 +134,14 @@ private class FeedbackReader(private val head: String) {
       for (reply in replies.nodes()) {
         if (reply.text("state") != "SUBMITTED") continue
         add(PullFeedbackComment(body(reply), path, line, reply.commit("originalCommit"),
-                                outdated, thread.flag("isResolved"), side))
+                                outdated, thread.flag("isResolved"), side, reply.author(), reply.association()))
       }
     }
     for (review in reviews.nodes().asReversed()) {
       if (review.text("state") !in setOf("APPROVED", "CHANGES_REQUESTED", "COMMENTED")) continue
       val commit = review.commit("commit")
-      add(PullFeedbackComment(body(review), commit = commit, outdated = commit != head))
+      add(PullFeedbackComment(body(review), commit = commit, outdated = commit != head,
+                              author = review.author(), authorAssociation = review.association()))
     }
     return comments
   }

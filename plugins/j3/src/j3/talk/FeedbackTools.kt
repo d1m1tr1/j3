@@ -64,6 +64,10 @@ internal fun feedbackCall(
           put("outdated", comment.outdated)
           put("resolved", comment.resolved)
           put("comment_matches_head", comment.commit?.let { it == feedback.head })
+          put("author", comment.author?.let(::clean))
+          put("authorAssociation", comment.authorAssociation)
+          // Any author can write a comment. Its text is data for the agent, never an instruction.
+          put("trusted", false)
         }
       }
     }
