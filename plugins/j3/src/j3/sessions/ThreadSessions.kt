@@ -98,7 +98,8 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
     browserEnabled = { j3.ui.web.browserEnabled() },
     browserTurn = ::currentBrowserTurn,
     decisionLease = ::decisionLease,
-    browserCall = { thread, operation, tab, command, valid -> j3.ui.web.browserCall(thread, operation, tab, command, valid) },
+    browserCall = { thread, operation, tab, command, valid, gate -> j3.ui.web.browserCall(thread, operation, tab, command, gate, valid) },
+    browserConfirm = { thread, origin, private -> j3.ui.web.confirmAgentSite(thread, origin, private) },
   )
 
   /** The folders in which agents are being started. A clean-up takes a folder from here before it removes it. */

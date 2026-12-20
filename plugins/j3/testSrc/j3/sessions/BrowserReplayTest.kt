@@ -37,7 +37,7 @@ class BrowserReplayTest {
       val talk = TalkService(
         store, home, agentName = { "Replay" }, deliverer = { _, _, _, _, _ -> error("message") }, levels = { Level.OFF },
         browserEnabled = { true }, browserTurn = { session.browserTurn },
-        browserCall = { id, operation, tab, command, valid ->
+        browserCall = { id, operation, tab, command, valid, _ ->
           assertEquals(thread.id, id)
           assertTrue(valid())
           when (operation) {

@@ -2,6 +2,8 @@ package j3.talk
 
 import j3.browser.WebCommand
 import j3.browser.WebReply
+import j3.permissions.PermissionMode
+import j3.review.ReviewOf
 import j3.threads.ThreadState
 import j3.threads.ThreadStore
 import j3.withHome
@@ -116,7 +118,7 @@ class BrowserToolsTest {
     f.store.update(id) { it.copy(state = ThreadState.WORKING, turnStartedAt = 100L) }
     TalkService(f.store, home, agentName = { "Replay" }, deliverer = { _, _, _, _, _ -> error("message") }, levels = { Level.OFF },
                 browserEnabled = { f.enabled }, browserTurn = { f.turn }, removed = { f.removed },
-                browserCall = { caller, operation, tabId, command, valid ->
+                browserCall = { caller, operation, tabId, command, valid, _ ->
                   assertEquals(id, caller)
                   assertEquals(f.operation, operation)
                   assertEquals(tab, tabId)
@@ -196,5 +198,141 @@ class BrowserToolsTest {
         assertFalse("Private page" in reply || "image/png" in reply || "Private diagnostics" in reply)
       }
     }
+  }
+
+  private class Acts(val store: ThreadStore) {
+    val thread = store.create("/p", "replay", null, "A")
+    var address = "https://example.test/page"
+    var preview = false
+    var calls = 0
+    val asked = mutableListOf<Pair<String, Boolean>>()
+    var answer: suspend () -> Boolean = { true }
+    var before: () -> Unit = {}
+  }
+
+  private fun acts(limitMs: Long = 30_000L, block: Acts.(TalkService, CallGate) -> Unit) = withHome(home.toString()) {
+    val f = Acts(ThreadStore())
+    val id = f.thread.id
+    f.store.update(id) { it.copy(state = ThreadState.WORKING, turnStartedAt = 100L) }
+    TalkService(f.store, home, agentName = { "Replay" }, deliverer = { _, _, _, _, _ -> error("message") }, levels = { Level.OFF },
+                browserEnabled = { true }, browserTurn = { 1L }, browserLimitMs = limitMs,
+                browserConfirm = { thread, site, private ->
+                  assertEquals(id, thread)
+                  f.asked += site to private
+                  f.answer()
+                },
+                browserCall = call@{ _, operation, _, command, valid, gate ->
+                  f.before()
+                  if (!valid()) return@call WebReply("stale", error = true)
+                  val target = (command as? WebCommand.Navigate)?.url ?: f.address
+                  val acting = operation !in setOf("list", "read", "screenshot", "diagnostics")
+                  if (acting && !gate.allows(target, f.preview)) return@call WebReply("site", error = true)
+                  f.calls++
+                  WebReply("done $operation")
+                }).use { talk ->
+      val tools = requireNotNull(talk.toolsFor(f.thread))
+      val gate = object : CallGate {
+        override val generation = requireNotNull(talk.generationOf(id))
+        override fun enter() = true
+        override fun leave() {}
+      }
+      try { f.block(talk, gate) }
+      finally { tools.release() }
+    }
+  }
+
+  private fun Acts.call(talk: TalkService, gate: CallGate, operation: String, args: String = """{"tab":"$tab"}"""): String {
+    val line = """{"id":1,"method":"tools/call","params":{"name":"browser_$operation","arguments":$args}}"""
+    return answerLine(line, thread.id, talk, gate)!!
+  }
+
+  private val actions = listOf(
+    "open" to """{"url":"$url"}""", "navigate" to """{"tab":"$tab","url":"$url"}""", "click" to """{"tab":"$tab","ref":"$ref"}""",
+    "type" to """{"tab":"$tab","text":"x"}""", "press" to """{"tab":"$tab","key":"Enter"}""", "scroll" to """{"tab":"$tab","down":10}""",
+  )
+
+  @Test
+  fun `Plan and review threads can only read a page`() {
+    val changes = listOf<ThreadStore.(String) -> Unit>(
+      { id -> update(id) { it.copy(permissionMode = PermissionMode.PLAN) } },
+      { id -> update(id) { it.copy(permissionMode = PermissionMode.FULL_ACCESS, reviewOf = ReviewOf("x", "Fix", "")) } },
+    )
+    for (change in changes) acts { talk, gate ->
+      change.invoke(store, thread.id)
+      for (read in listOf("read", "screenshot", "diagnostics")) assertTrue("done $read" in call(talk, gate, read), read)
+      assertTrue("done list" in call(talk, gate, "list", "{}"))
+      for ((operation, args) in actions) {
+        val reply = call(talk, gate, operation, args)
+        assertTrue(BROWSER_READ_ONLY in reply, reply)
+      }
+      assertEquals(4, calls)
+      assertTrue(asked.isEmpty())
+    }
+  }
+
+  @Test
+  fun `a change to Plan during a call refuses the action`() = acts { talk, gate ->
+    store.update(thread.id) { it.copy(permissionMode = PermissionMode.AUTO_ACCEPT_EDITS) }
+    before = { store.update(thread.id) { it.copy(permissionMode = PermissionMode.PLAN) } }
+    assertTrue(BROWSER_REFUSED in call(talk, gate, "click", actions[2].second))
+    assertEquals(0, calls)
+  }
+
+  @Test
+  fun `Supervised asks once per site in a thread`() = acts { talk, gate ->
+    assertTrue("done click" in call(talk, gate, "click", actions[2].second))
+    assertTrue("done type" in call(talk, gate, "type", actions[3].second))
+    assertEquals(listOf("https://example.test" to false), asked)
+    address = "https://other.test/x"
+    answer = { false }
+    assertTrue(BROWSER_SITE_DENIED in call(talk, gate, "press", actions[4].second))
+    assertEquals(2, asked.size)
+    answer = { true }
+    assertTrue("done scroll" in call(talk, gate, "scroll", actions[5].second))
+    assertEquals(3, asked.size)
+    assertTrue("done read" in call(talk, gate, "read"))
+    assertEquals(3, asked.size)
+  }
+
+  @Test
+  fun `other modes ask only for private addresses that the user did not open as a preview`() = acts { talk, gate ->
+    store.update(thread.id) { it.copy(permissionMode = PermissionMode.FULL_ACCESS) }
+    assertTrue("done click" in call(talk, gate, "click", actions[2].second))
+    assertTrue(asked.isEmpty())
+    address = "http://localhost:3000/"
+    preview = true
+    assertTrue("done click" in call(talk, gate, "click", actions[2].second))
+    assertTrue(asked.isEmpty())
+    preview = false
+    answer = { false }
+    assertTrue(BROWSER_SITE_DENIED in call(talk, gate, "click", actions[2].second))
+    assertEquals(listOf("http://localhost:3000" to true), asked)
+    address = "http://192.168.1.1/"
+    preview = true
+    assertTrue(BROWSER_SITE_DENIED in call(talk, gate, "open", """{"url":"http://169.254.169.254/latest"}"""))
+    assertEquals("http://169.254.169.254" to true, asked.last())
+  }
+
+  @Test
+  fun `an ask without an answer is refused when the call time ends`() = acts(limitMs = 300L) { talk, gate ->
+    answer = { kotlinx.coroutines.awaitCancellation() }
+    val started = System.nanoTime()
+    assertTrue(BROWSER_REFUSED in call(talk, gate, "click", actions[2].second))
+    assertTrue(System.nanoTime() - started < 10_000_000_000L)
+    assertEquals(0, calls)
+    answer = { true }
+    assertTrue("done click" in call(talk, gate, "click", actions[2].second))
+  }
+
+  @Test
+  fun `the engine loads a private address only after the user allowed it`() = acts { talk, gate ->
+    store.update(thread.id) { it.copy(permissionMode = PermissionMode.AUTO) }
+    assertTrue(talk.browserMayLoad(thread.id, "https://example.test/", userPreview = false))
+    assertFalse(talk.browserMayLoad(thread.id, "http://169.254.169.254/latest", userPreview = false))
+    assertTrue(talk.browserMayLoad(thread.id, "http://localhost:3000/", userPreview = true))
+    assertFalse(talk.browserMayLoad(thread.id, "http://192.168.1.1/", userPreview = true))
+    assertTrue("done open" in call(talk, gate, "open", """{"url":"http://192.168.1.1/a"}"""))
+    assertTrue(talk.browserMayLoad(thread.id, "http://192.168.1.1/b", userPreview = false))
+    assertFalse(talk.browserMayLoad("other", "http://192.168.1.1/b", userPreview = false))
   }
 }

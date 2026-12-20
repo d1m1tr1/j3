@@ -14,6 +14,20 @@ import kotlinx.serialization.json.putJsonObject
 import java.util.Base64
 
 internal const val BROWSER_REFUSED = "Browser access is unavailable for this thread."
+internal const val BROWSER_READ_ONLY =
+  "This thread can only read browser pages. Plan and review threads cannot open, navigate, click, type, press keys or scroll."
+internal const val BROWSER_SITE_DENIED = "The user did not allow agent actions on this site. Ask the user before you try again."
+
+/** The tools that only read a tab. Plan and review threads can use them. */
+internal val browserReadToolNames = setOf("browser_list", "browser_read", "browser_screenshot", "browser_diagnostics")
+
+/**
+ * The check before an agent action on a page. [address] is the page that the action changes or opens. [userPreview] is
+ * true when a tab that the user opened in the same thread shows the same loopback origin.
+ */
+fun interface BrowserGate {
+  suspend fun allows(address: String, userPreview: Boolean): Boolean
+}
 private val keys = listOf(
   "Enter", "Backspace", "Tab", "Escape", "Space", "ArrowLeft", "ArrowUp", "ArrowRight", "ArrowDown",
   "Home", "End", "Delete", "PageUp", "PageDown",

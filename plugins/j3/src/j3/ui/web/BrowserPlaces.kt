@@ -42,6 +42,78 @@ internal fun browserAddress(text: String): String? {
 
 internal fun browserSite(address: String): String? = browserUrl(address)?.let { URI(it).rawAuthority }
 
+/** The scheme, the host and the port of [address] in lower case. An agent gets access per origin. */
+internal fun browserOrigin(address: String): String? =
+  browserUrl(address)?.let { URI(it) }?.let { it.scheme.lowercase() + "://" + it.rawAuthority.lowercase() }
+
+private fun browserHost(address: String): String? {
+  val host = browserUrl(address)?.let { URI(it).host } ?: return null
+  if (host.startsWith('[')) return host.lowercase()
+  val ascii = try { java.net.IDN.toASCII(host, java.net.IDN.ALLOW_UNASSIGNED) } catch (_: IllegalArgumentException) { return null }
+  return ascii.lowercase().removeSuffix(".").takeIf { it.isNotEmpty() && ascii.all { c -> c.code < 128 } }
+}
+
+/** A loopback host. Only the user can open a preview server on one of them. */
+internal fun loopbackAddress(address: String): Boolean = browserHost(address)?.let(::loopbackName) == true
+
+private val localSuffixes = listOf(".localhost", ".local", ".internal", ".lan", ".home.arpa", ".localdomain", ".intranet", ".corp")
+
+/**
+ * True for a loopback, private, link-local, shared or reserved address, and for a name that only a local network can know.
+ * An address that this function cannot read is also private. A public name that resolves to a private address is not found.
+ */
+internal fun privateAddress(address: String): Boolean {
+  val host = browserHost(address) ?: return true
+  if (host.startsWith('[')) return privateIp(host) != false
+  if (host == "localhost" || localSuffixes.any(host::endsWith) || '.' !in host) return true
+  val last = host.substringAfterLast('.')
+  if (last.all(Char::isDigit) || last.startsWith("0x")) return ipv4(host)?.let(::privateV4) ?: true
+  return false
+}
+
+/** The WHATWG IPv4 parser: each part is decimal, octal with a leading 0, or hexadecimal with 0x. */
+private fun ipv4(host: String): Long? {
+  val parts = host.split('.')
+  if (parts.size > 4) return null
+  val numbers = parts.map { part ->
+    val (digits, radix) = when {
+      part.startsWith("0x") -> part.drop(2) to 16
+      part.length > 1 && part.startsWith('0') -> part.drop(1) to 8
+      else -> part to 10
+    }
+    if (part.isEmpty() || digits.length > 12) return null
+    if (digits.isEmpty()) 0L else digits.toLongOrNull(radix) ?: return null
+  }
+  if (numbers.dropLast(1).any { it > 255 } || numbers.last() >= 1L shl (8 * (5 - numbers.size))) return null
+  var value = numbers.last()
+  for ((index, number) in numbers.dropLast(1).withIndex()) value += number shl (8 * (3 - index))
+  return value
+}
+
+private fun privateV4(value: Long): Boolean {
+  fun within(base: String, bits: Int): Boolean {
+    val start = ipv4(base) ?: return false
+    return value shr (32 - bits) == start shr (32 - bits)
+  }
+  return within("0.0.0.0", 8) || within("10.0.0.0", 8) || within("100.64.0.0", 10) || within("127.0.0.0", 8) ||
+         within("169.254.0.0", 16) || within("172.16.0.0", 12) || within("192.0.0.0", 24) || within("192.168.0.0", 16) ||
+         within("198.18.0.0", 15) || within("224.0.0.0", 3)
+}
+
+/** Null if [bracketed] is no IPv6 literal. A literal never goes to DNS. */
+private fun privateIp(bracketed: String): Boolean? {
+  if ('%' in bracketed) return true
+  val ip = try { java.net.InetAddress.getByName(bracketed) } catch (_: java.net.UnknownHostException) { return null }
+  val bytes = ip.address
+  fun v4(from: Int) = privateV4(bytes.copyOfRange(from, from + 4).fold(0L) { sum, b -> (sum shl 8) or (b.toLong() and 0xff) })
+  if (bytes.size == 4) return v4(0)
+  val nat64 = bytes[0] == 0.toByte() && bytes[1] == 0x64.toByte() && bytes[2] == 0xff.toByte() && bytes[3] == 0x9b.toByte() &&
+              (4..11).all { bytes[it] == 0.toByte() }
+  val compatible = (0..11).all { bytes[it] == 0.toByte() }
+  return ip.isAnyLocalAddress || ip.isLoopbackAddress || ip.isLinkLocalAddress || ip.isSiteLocalAddress || ip.isMulticastAddress ||
+         (bytes[0].toInt() and 0xfe) == 0xfc || nat64 && v4(12) || compatible && v4(12)
+}
+
 internal fun browserTitle(title: String, address: String): String {
   val label = j3.threads.plainLine(title).replace('<', '‹').replace('>', '›').trim().ifEmpty { browserSite(address) ?: "New Tab" }
   return if (label.length <= 64) label else label.take(63).dropLastWhile(Char::isHighSurrogate) + "…"

@@ -11,6 +11,7 @@ import j3.browser.WebEngine
 import j3.browser.WebEvents
 import j3.browser.WebPage
 import j3.browser.WebReply
+import j3.talk.BrowserGate
 import j3.ui.chat.ThreadVirtualFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -80,6 +81,7 @@ private class LiveTab(
   override val component: JComponent get() = page?.component ?: JLabel(state.value.notice ?: "Browser unavailable", JLabel.CENTER)
 
   override val localHost = local?.host
+  val isWebTab: Boolean get() = local == null
   private fun currentFolder() = local == null || (!project.isDisposed &&
     j3.sessions.ThreadSessions.getInstance().store.get(owner)?.workDir == local.folder)
 
@@ -107,6 +109,10 @@ private class LiveTab(
   override fun loadFailed(url: String) {
     if (!closed && webAddress(url)) state.update { it.copy(address = url, loading = false, unavailable = true) }
   }
+
+  /** A user tab or a local page loads anything that [accepts] passes. An agent tab needs the user's permission for a private address. */
+  override fun allowsAddress(url: String): Boolean = !agentCreated || local != null ||
+    j3.sessions.ThreadSessions.getInstance().talk.browserMayLoad(owner, url, userPreview(owner, url))
 
   override fun popup(url: String) {
     if (closed || project.isDisposed || !webAddress(url)) return
@@ -166,10 +172,17 @@ private class LiveTab(
     }
   }
 
-  suspend fun act(thread: String, command: WebCommand, valid: () -> Boolean): WebReply {
+  suspend fun act(thread: String, command: WebCommand, gate: BrowserGate, valid: () -> Boolean): WebReply {
     val stamp = access.version
     if (local != null && command is WebCommand.Navigate && !command.url.startsWith("https://${local.host}/")) return refused()
+    // Read the address on both sides of the document. A navigation between the two reads changes one of them.
+    val address = state.value.address
     val revision = document
+    if (state.value.address != address) return refused()
+    if (local == null && command.acts()) {
+      val target = (command as? WebCommand.Navigate)?.url ?: address
+      if (!gate.allows(target, userPreview(thread, target))) return siteRefused()
+    }
     fun allowed() = access.allows(thread, stamp) && available(thread) && valid()
     return serial.withLock {
       if (!allowed() || revision != document) return@withLock refused()
@@ -194,8 +207,33 @@ private class LiveTab(
 }
 
 private fun refused() = WebReply("This browser tab is no longer available to the agent.", error = true)
+private fun siteRefused() = WebReply("The user did not allow agent actions on this site.", error = true)
 
-internal suspend fun browserCall(thread: String, operation: String, tabId: String?, command: WebCommand?, valid: () -> Boolean): WebReply {
+/** An action changes the page or opens one. A read only looks at it. */
+private fun WebCommand.acts() = this !is WebCommand.Read && this !is WebCommand.Diagnostics && this !is WebCommand.Screenshot
+
+/** True when a tab that the user opened in [thread] shows the loopback origin of [address]. */
+private fun userPreview(thread: String, address: String): Boolean {
+  val origin = browserOrigin(address) ?: return false
+  return loopbackAddress(address) &&
+         tabs.values.any { it.owner == thread && !it.agentCreated && it.isWebTab && browserOrigin(it.state.value.address) == origin }
+}
+
+/** The open project that shows [thread] or one of its tabs. Call on the event thread. */
+private fun threadProject(thread: String): Project? =
+  ProjectManager.getInstance().openProjects.firstOrNull { project ->
+    !project.isDisposed && FileEditorManager.getInstance(project).openFiles.any { it is ThreadVirtualFile && it.threadId == thread }
+  } ?: tabs.values.firstOrNull { it.owner == thread && !it.project.isDisposed }?.project
+
+/** Asks the user in the project of [thread]. A cancel of the caller closes the question, and the answer is then no. */
+internal suspend fun confirmAgentSite(thread: String, origin: String, private: Boolean): Boolean = withContext(Dispatchers.EDT) {
+  val project = threadProject(thread) ?: return@withContext false
+  confirmAgentAccess(project, origin, private)
+}
+
+internal suspend fun browserCall(
+  thread: String, operation: String, tabId: String?, command: WebCommand?, gate: BrowserGate, valid: () -> Boolean,
+): WebReply {
   if (!valid() || !browserEnabled()) return refused()
   if (operation == "list") {
     val visible = tabs.values.filter { it.available(thread) }
@@ -204,14 +242,17 @@ internal suspend fun browserCall(thread: String, operation: String, tabId: Strin
     return WebReply(lines.joinToString("\n").ifEmpty { "No browser tabs." })
   }
   if (command is WebCommand.Navigate && !webAddress(command.url)) return WebReply("Invalid web address.", error = true)
-  if (operation == "open" && command is WebCommand.Navigate) return withContext(Dispatchers.EDT) {
-    val project = ProjectManager.getInstance().openProjects.firstOrNull { project ->
-      !project.isDisposed && FileEditorManager.getInstance(project).openFiles.any { it is ThreadVirtualFile && it.threadId == thread }
-    } ?: tabs.values.firstOrNull { it.available(thread) }?.project ?: return@withContext WebReply("Open this thread in j3 first.", error = true)
-    if (!valid()) return@withContext refused()
-    val file = openBrowserTab(project, thread, "", true) ?: return@withContext refused()
-    tabs[file.tabId]?.firstVisit(thread, command.url, valid) ?: refused()
+  if (operation == "open" && command is WebCommand.Navigate) {
+    if (!gate.allows(command.url, userPreview(thread, command.url))) return siteRefused()
+    return withContext(Dispatchers.EDT) {
+      val project = ProjectManager.getInstance().openProjects.firstOrNull { project ->
+        !project.isDisposed && FileEditorManager.getInstance(project).openFiles.any { it is ThreadVirtualFile && it.threadId == thread }
+      } ?: tabs.values.firstOrNull { it.available(thread) }?.project ?: return@withContext WebReply("Open this thread in j3 first.", error = true)
+      if (!valid()) return@withContext refused()
+      val file = openBrowserTab(project, thread, "", true) ?: return@withContext refused()
+      tabs[file.tabId]?.firstVisit(thread, command.url, valid) ?: refused()
+    }
   }
   val tab = tabId?.let { tabs[it] }?.takeIf { it.available(thread) } ?: return refused()
-  return tab.act(thread, command ?: return refused(), valid)
+  return tab.act(thread, command ?: return refused(), gate, valid)
 }

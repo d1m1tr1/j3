@@ -102,6 +102,10 @@ private class Navigation(private val page: ChromiumPage) : CefRequestHandlerAdap
       if (frame.isMain) page.blocked("This address cannot open in the browser.")
       return true
     }
+    if (!page.events.allowsAddress(url)) {
+      if (frame.isMain) page.blocked("This address is on your computer or local network. Allow the agent to use it first.")
+      return true
+    }
     if (frame.isMain) page.newDocument()
     return false
   }

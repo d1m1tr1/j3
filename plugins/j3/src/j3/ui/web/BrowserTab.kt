@@ -4,6 +4,7 @@ import com.intellij.diff.util.FileEditorBase
 import com.intellij.icons.AllIcons
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.EDT
+import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.fileEditor.FileEditor
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileEditor.FileEditorManagerKeys
@@ -13,18 +14,22 @@ import com.intellij.openapi.fileEditor.impl.EditorTabTitleProvider
 import com.intellij.openapi.fileTypes.FileType
 import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.ui.DialogWrapper
 import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.SystemInfo
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.testFramework.LightVirtualFile
+import com.intellij.ui.components.JBLabel
 import j3.workspace.J3Workspace
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import java.util.UUID
+import kotlin.coroutines.resume
 import javax.swing.Icon
 import javax.swing.JComponent
 
@@ -147,4 +152,43 @@ internal fun confirmBrowserPermission(project: Project, address: String, permiss
   if (project.isDisposed || permission.isBlank()) return false
   val request = plainPrompt(permission)
   return Messages.showYesNoDialog(project, "Allow $origin to use $request?", "Page Permission", "Allow Once", "Deny", null) == Messages.YES
+}
+
+private class AgentSiteDialog(project: Project, private val text: String) : DialogWrapper(project, false) {
+  init {
+    title = "Browser Access"
+    setOKButtonText("Allow")
+    setCancelButtonText("Deny")
+    init()
+  }
+
+  override fun createCenterPanel(): JComponent = JBLabel(text)
+}
+
+/**
+ * The wording of the ask before an agent acts on [origin]. A private address gets its reason. The words never repeat
+ * page text, only the host and the port.
+ */
+internal fun agentAccessText(origin: String, private: Boolean): String? {
+  val site = plainPrompt(browserSite(origin) ?: return null)
+  val reason = if (private) "This address is on your computer or local network."
+               else "The agent can open pages, click, type and press keys there."
+  return "<html>Allow the agent to use <b>${com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(site)}</b> in this thread?<br>$reason</html>"
+}
+
+/** Call on the event thread. A cancel of the caller closes the dialog, and the answer is then no. */
+internal suspend fun confirmAgentAccess(project: Project, origin: String, private: Boolean): Boolean {
+  val text = agentAccessText(origin, private) ?: return false
+  if (project.isDisposed) return false
+  val application = ApplicationManager.getApplication()
+  return suspendCancellableCoroutine { result ->
+    val dialog = AgentSiteDialog(project, text)
+    result.invokeOnCancellation {
+      application.invokeLater({ dialog.close(DialogWrapper.CANCEL_EXIT_CODE) }, ModalityState.any())
+    }
+    application.invokeLater({
+      if (result.isActive && !project.isDisposed) result.resume(dialog.showAndGet())
+      else dialog.close(DialogWrapper.CANCEL_EXIT_CODE)
+    }, ModalityState.any())
+  }
 }

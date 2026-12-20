@@ -15,6 +15,7 @@ import com.sun.net.httpserver.HttpServer
 import j3.J3Paths
 import j3.browser.WebCommand
 import j3.browser.WebReply
+import j3.talk.BrowserGate
 import j3.ui.web.BrowserTabFile
 import j3.ui.web.browserCall
 import j3.ui.web.openBrowserTab
@@ -33,6 +34,12 @@ import java.net.InetSocketAddress
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.UUID
+
+/** The trial acts as the user: it allows each site before the agent acts on it. */
+private fun trial(thread: String) = BrowserGate { address, _ ->
+  j3.sessions.ThreadSessions.getInstance().talk.allowBrowserSite(thread, address)
+  true
+}
 
 private const val DIAGNOSTIC_FIXTURE = """
   <link rel="stylesheet" href="shared/missing.css?token=j3-smoke-query#j3-smoke-fragment">
@@ -128,6 +135,7 @@ private class SmokeRun(private val project: Project, private val fixture: LocalP
 
   private suspend fun open(path: String, expected: String, privateProfile: Boolean = false, owner: String = first): BrowserTabFile {
     step = "open-$path"
+    if (privateProfile) j3.sessions.ThreadSessions.getInstance().talk.allowBrowserSite(owner, fixture.base + path)
     val tab = withContext(Dispatchers.EDT) {
       checkNotNull(openBrowserTab(project, owner, fixture.base + path, privateProfile)).also { tabs.add(it) }
     }
@@ -147,7 +155,7 @@ private class SmokeRun(private val project: Project, private val fixture: LocalP
 
   private suspend fun request(tab: BrowserTabFile, op: String, command: WebCommand): WebReply {
     step = op
-    val result = browserCall(tab.threadId, op, tab.tabId, command) { true }
+    val result = browserCall(tab.threadId, op, tab.tabId, command, trial(tab.threadId)) { true }
     check(!result.error)
     return result
   }
@@ -157,7 +165,7 @@ private class SmokeRun(private val project: Project, private val fixture: LocalP
     return checkNotNull(withTimeoutOrNull(5_000) {
       var text: String? = null
       while (text == null) {
-        val reply = browserCall(tab.threadId, "read", tab.tabId, WebCommand.Read) { true }
+        val reply = browserCall(tab.threadId, "read", tab.tabId, WebCommand.Read, trial(tab.threadId)) { true }
         if (!reply.error && "button Activate" in reply.text) text = reply.text else delay(100)
       }
       text
@@ -175,7 +183,7 @@ private class SmokeRun(private val project: Project, private val fixture: LocalP
     step = "diagnostics-$source-read"
     check(withTimeoutOrNull(4_000) {
       while (true) {
-        val reply = browserCall(tab.threadId, "diagnostics", tab.tabId, WebCommand.Diagnostics) { true }
+        val reply = browserCall(tab.threadId, "diagnostics", tab.tabId, WebCommand.Diagnostics, trial(tab.threadId)) { true }
         if (!reply.error) {
           check(reply.png == null && "j3-smoke-" !in reply.text && "j3smoke" !in reply.text && "token=" !in reply.text)
           val data = Json.parseToJsonElement(reply.text).jsonObject
@@ -279,14 +287,14 @@ private class SmokeRun(private val project: Project, private val fixture: LocalP
       waitTitle(tab, "Сторінка")
       delay(350)
       check(!fixture.escaped)
-      check(browserCall(thread.id, "navigate", tab.tabId, WebCommand.Navigate(fixture.base + "blocked")) { true }.error)
+      check(browserCall(thread.id, "navigate", tab.tabId, WebCommand.Navigate(fixture.base + "blocked"), trial(thread.id)) { true }.error)
       read(tab)
       diagnostics(tab, broken = true)
-      check(browserCall(second, "read", tab.tabId, WebCommand.Read) { true }.error)
+      check(browserCall(second, "read", tab.tabId, WebCommand.Read, trial(second)) { true }.error)
     }
     finally {
       store.delete(thread.id)
-      check(browserCall(thread.id, "read", tabs.firstOrNull { it.threadId == thread.id }?.tabId, WebCommand.Read) { true }.error)
+      check(browserCall(thread.id, "read", tabs.firstOrNull { it.threadId == thread.id }?.tabId, WebCommand.Read, trial(thread.id)) { true }.error)
       for (path in listOf(file, css, script, root)) Files.deleteIfExists(path)
     }
   }
@@ -358,10 +366,10 @@ private class SmokeRun(private val project: Project, private val fixture: LocalP
     val user = open("start", "Controls")
     diagnostics(user, broken = true)
     step = "diagnostics-owner"
-    check(browserCall(second, "diagnostics", user.tabId, WebCommand.Diagnostics) { true }.error)
+    check(browserCall(second, "diagnostics", user.tabId, WebCommand.Diagnostics, trial(second)) { true }.error)
     step = "diagnostics-take-over"
     clickToolbar(user, "Take over")
-    check(browserCall(first, "diagnostics", user.tabId, WebCommand.Diagnostics) { true }.error)
+    check(browserCall(first, "diagnostics", user.tabId, WebCommand.Diagnostics, trial(first)) { true }.error)
     clickToolbar(user, "Resume")
     diagnostics(user, broken = false)
     inspector(user)
@@ -381,10 +389,10 @@ private class SmokeRun(private val project: Project, private val fixture: LocalP
     val button = ref(text, "button Activate")
     val input = ref(text, "textbox Trial field")
     step = "owner"
-    check(browserCall(second, "read", user.tabId, WebCommand.Read) { true }.error)
-    check(user.tabId !in browserCall(second, "list", null, null) { true }.text)
+    check(browserCall(second, "read", user.tabId, WebCommand.Read, trial(second)) { true }.error)
+    check(user.tabId !in browserCall(second, "list", null, null, trial(second)) { true }.text)
     step = "revoked"
-    check(browserCall(first, "click", user.tabId, WebCommand.Click(button)) { false }.error)
+    check(browserCall(first, "click", user.tabId, WebCommand.Click(button), trial(first)) { false }.error)
     check(user.caption == "Controls")
     val picture = request(user, "screenshot", WebCommand.Screenshot)
     check((picture.png?.size ?: 0) > 8)
@@ -402,9 +410,9 @@ private class SmokeRun(private val project: Project, private val fixture: LocalP
     read(user)
     diagnostics(user, broken = false)
     step = "stale"
-    check(browserCall(first, "click", user.tabId, WebCommand.Click(button)) { true }.error)
+    check(browserCall(first, "click", user.tabId, WebCommand.Click(button), trial(first)) { true }.error)
     step = "open-agent"
-    val opened = browserCall(first, "open", null, WebCommand.Navigate(fixture.base + "agent")) { true }
+    val opened = browserCall(first, "open", null, WebCommand.Navigate(fixture.base + "agent"), trial(first)) { true }
     check(!opened.error)
     val agent = withContext(Dispatchers.EDT) {
       FileEditorManager.getInstance(project).openFiles.filterIsInstance<BrowserTabFile>()

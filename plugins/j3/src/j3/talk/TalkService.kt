@@ -3,6 +3,7 @@ package j3.talk
 import com.intellij.openapi.diagnostic.Logger
 import j3.browser.WebCommand
 import j3.browser.WebReply
+import j3.permissions.PermissionMode
 import j3.threads.J3Thread
 import j3.threads.ThreadState
 import j3.threads.ThreadStore
@@ -215,8 +216,12 @@ class TalkService(
   private val browserTurn: (String) -> Long? = { null },
   /** The returned predicate must never take a session lock. */
   private val decisionLease: (String, Long) -> (() -> Boolean) = { _, _ -> { true } },
-  private val browserCall: suspend (String, String, String?, WebCommand?, () -> Boolean) -> WebReply =
-    { _, _, _, _, _ -> WebReply(BROWSER_REFUSED, error = true) },
+  private val browserCall: suspend (String, String, String?, WebCommand?, () -> Boolean, BrowserGate) -> WebReply =
+    { _, _, _, _, _, _ -> WebReply(BROWSER_REFUSED, error = true) },
+  /** Asks the user if the agent of a thread can act on an origin. The second value is the origin, the third is true for a private address. */
+  private val browserConfirm: suspend (String, String, Boolean) -> Boolean = { _, _, _ -> false },
+  /** How long one browser call can take, an ask included. A call that is not done then is refused. */
+  private val browserLimitMs: Long = 30_000L,
   private val artifactsEnabled: Boolean = false,
   private val codeRoot: (J3Thread, String) -> String? = ::attachedCodeRoot,
   private val artifactHosts: () -> List<String> = { j3.artifacts.DEFAULT_PAGE_HOSTS },
@@ -603,29 +608,72 @@ class TalkService(
   private fun browserOn(self: ThreadFacts): Boolean =
     !self.archived && browserEnabled() && !j3.projects.hiddenByRemoval(self.project, removed())
 
+  /** Per thread, the origins on which the user allowed agent actions. Kept in memory only. */
+  private val browserSites = ConcurrentHashMap<String, MutableSet<String>>()
+
+  /** Records the user's permission for [address] in [thread]. For the browser trial only. */
+  internal fun allowBrowserSite(thread: String, address: String) {
+    val origin = j3.ui.web.browserOrigin(address) ?: return
+    browserSites.computeIfAbsent(thread) { ConcurrentHashMap.newKeySet() }.add(origin)
+  }
+
+  /** Whether an agent tab of [thread] can load [address]. A private address needs the user's permission first. */
+  internal fun browserMayLoad(thread: String, address: String, userPreview: Boolean): Boolean {
+    if (!j3.ui.web.privateAddress(address)) return true
+    if (userPreview && j3.ui.web.loopbackAddress(address)) return true
+    val origin = j3.ui.web.browserOrigin(address) ?: return false
+    return browserSites[thread]?.contains(origin) == true
+  }
+
   override fun browser(self: ThreadFacts, name: String, args: JsonObject, generation: Long): JsonObject {
     fun denied() = toolResult(BROWSER_REFUSED, true)
     val turn = browserTurn(self.id) ?: return denied()
     val seen = synchronized(lock) { stops[self.id] }
-    val started = store.get(self.id)?.turnStartedAt ?: return denied()
+    val thread = store.get(self.id) ?: return denied()
+    val started = thread.turnStartedAt ?: return denied()
+    val mode = thread.permissionMode
+    val review = thread.isReview
     fun valid(): Boolean {
       val now = store.get(self.id) ?: return false
       if (now.archivedAt != null || now.projectPath != self.project || now.turnStartedAt != started ||
           now.state != ThreadState.WORKING && now.state != ThreadState.WAITING) return false
+      if (now.permissionMode != mode || now.isReview != review) return false
       if (browserTurn(self.id) != turn || !browserOn(self) || !server.isCurrent(self.id, generation)) return false
       return synchronized(lock) { live(self.id, generation) && stops[self.id] == seen }
     }
     if (!valid() || j3.projects.hiddenByRemoval(self.project, removedNow())) return denied()
     val request = browserRequest(name, args) ?: return toolResult("Invalid browser arguments.", true)
+    if ((review || mode == PermissionMode.PLAN) && name !in browserReadToolNames) return toolResult(BROWSER_READ_ONLY, true)
+    var refusedSite = false
+    val gate = BrowserGate { address, userPreview ->
+      val allowed = name !in browserReadToolNames && valid() && siteAllowed(self.id, address, userPreview, mode, ::valid)
+      if (!allowed) refusedSite = true
+      allowed
+    }
     val reply = runBlocking {
-      withTimeoutOrNull(30_000L) {
+      withTimeoutOrNull(browserLimitMs) {
         if (!valid()) return@withTimeoutOrNull null
-        browserCall(self.id, request.operation, request.tab, request.command, ::valid)
+        browserCall(self.id, request.operation, request.tab, request.command, ::valid, gate)
       }
     } ?: return denied()
     if (!valid()) return denied()
+    if (refusedSite) return toolResult(BROWSER_SITE_DENIED, true)
     val result = browserResult(request, reply)
     return if (!j3.projects.hiddenByRemoval(self.project, removedNow()) && valid()) result else denied()
+  }
+
+  /**
+   * Supervised asks before the first action on each origin in a thread. Every mode asks before the first action on a
+   * private address, except a loopback preview that the user opened.
+   */
+  private suspend fun siteAllowed(thread: String, address: String, userPreview: Boolean, mode: PermissionMode, valid: () -> Boolean): Boolean {
+    val origin = j3.ui.web.browserOrigin(address) ?: return false
+    val private = j3.ui.web.privateAddress(address) && !(userPreview && j3.ui.web.loopbackAddress(address))
+    if (!private && mode != PermissionMode.SUPERVISED) return true
+    if (browserSites[thread]?.contains(origin) == true) return true
+    if (!browserConfirm(thread, origin, private) || !valid()) return false
+    allowBrowserSite(thread, address)
+    return true
   }
 
   override fun toolsFor(thread: J3Thread): j3.agents.AgentTools? {
