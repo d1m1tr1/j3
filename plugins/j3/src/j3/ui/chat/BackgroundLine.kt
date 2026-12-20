@@ -229,8 +229,9 @@ internal fun liveProcesses(items: List<TranscriptItem>, running: Boolean): List<
 /** Keep the original transcript for search, permissions and replay. Only the visible work log changes. */
 internal fun historyActivity(block: ChatBlock.Activity, live: Set<String>, revealed: String?): ChatBlock.Activity {
   if (live.isEmpty()) return block
+  // A command moved to the background is DONE as a call while its task still runs: [live] says what runs.
   val hidden = block.steps.filterIsInstance<TranscriptItem.ToolCall>().filter {
-    it.key in live && it.key != revealed && it.kind == "execute" && it.status == ToolStatus.RUNNING
+    it.key in live && it.key != revealed && it.kind == "execute"
   }.mapTo(hashSetOf()) { it.key }
   if (hidden.isEmpty()) return block
   for (item in block.steps) {

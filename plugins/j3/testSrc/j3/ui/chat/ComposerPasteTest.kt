@@ -32,6 +32,8 @@ class ComposerPasteTest {
       override fun getProperty(name: String?, observer: java.awt.image.ImageObserver?): Any? = null
     }
     assertNull(buffered(drawn))
+    val limit = BufferedImage(8_000, 5_000, BufferedImage.TYPE_BYTE_BINARY)
+    assertTrue(buffered(limit) === limit)
   }
 
   @Test

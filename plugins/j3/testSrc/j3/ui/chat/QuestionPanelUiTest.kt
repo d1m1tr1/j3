@@ -12,6 +12,7 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
@@ -146,6 +147,8 @@ class QuestionPanelUiTest {
     onNodeWithTag("question").performKeyInput { pressKey(Key.One) }
     all.assertIsNotSelected()
     onNodeWithText("Only the shortcuts available now").assertIsSelected()
+    // The key leaves the focus on the question, not on the row clicked before, so the next key works too.
+    onNode(androidx.compose.ui.test.isFocused()).assert(androidx.compose.ui.test.hasAnyDescendant(androidx.compose.ui.test.hasText("Only the shortcuts available now")))
     capturePanel("question", "${mode.name.lowercase()}-question", 520, 300)
     onNodeWithContentDescription("Or answer in your own words").performTextInput("Keep 2 shortcuts")
     onNodeWithContentDescription("Next question").performClick()

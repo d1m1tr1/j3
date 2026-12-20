@@ -120,9 +120,10 @@ private fun ExternalPicture(block: PictureBlock, path: java.nio.file.Path, place
   var loading by remember { mutableStateOf(false) }
   var failed by remember { mutableStateOf(false) }
   var picture by remember { mutableStateOf<Picture?>(null) }
-  Column(modifier, verticalArrangement = Arrangement.spacedBy(S.s1)) {
+  // The size an `<img>` asks is for the picture alone: the path and the buttons always have their room.
+  Column(verticalArrangement = Arrangement.spacedBy(S.s1)) {
     val shown = picture
-    if (shown != null) Drawn(shown, block.alt, Modifier.clickable { place.follow(block.address) })
+    if (shown != null) Drawn(shown, block.alt, modifier.clickable { place.follow(block.address) })
     else Text(pictureWords(block.alt, block.address), style = Kit.type.bodyStrong)
     Text(path.toString(), style = Kit.type.secondary, color = Kit.colors.inkMuted)
     if (failed) Text(chatWords.getString("picture.failed"), color = Kit.colors.warning)

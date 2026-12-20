@@ -26,6 +26,9 @@ class BackgroundLineTest {
     val ask = TranscriptItem.Permission("ask", process.key, "Allow?", emptyList())
     val pending = activity.copy(steps = listOf(process, ask))
     assertEquals(pending, historyActivity(pending, live, null))
+    // A command moved to the background ends as a call while its task still runs.
+    val moved = process.copy(key = "moved", status = ToolStatus.DONE)
+    assertEquals(listOf(done), historyActivity(activity.copy(steps = listOf(done, moved)), setOf("moved"), null).steps)
   }
 
   @Test

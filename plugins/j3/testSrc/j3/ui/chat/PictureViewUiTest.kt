@@ -3,7 +3,11 @@ package j3.ui.chat
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runComposeUiTest
 import j3.ui.kit.KitMode
@@ -84,5 +88,26 @@ class PictureViewUiTest {
     waitUntil(timeoutMillis = 5_000) { onAllNodes(androidx.compose.ui.test.hasText("Reload image")).fetchSemanticsNodes().isNotEmpty() }
     onNodeWithText("Could not preview this image. Check the file and its size (10 MB maximum).").assertDoesNotExist()
     assertTrue(revealed.size == 1)
+  }
+
+  @Test
+  fun theSizeAnImageAsksDoesNotHideItsPathAndButtons() = runComposeUiTest {
+    val folder = Files.createDirectories(dir.toRealPath().resolve("project"))
+    val file = Files.write(dir.toRealPath().resolve("small.png"), png)
+    val place = MarkdownPlace(folder, reveal = {}) {}
+    val kit = kitValues(KitMode.Dark)
+    setContent {
+      JewelTheme(testTheme(kit), swingCompatMode = false) {
+        CompositionLocalProvider(LocalKit provides kit, LocalMarkdownPlace provides place) {
+          androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.testTag("frame")) {
+            PictureView(PictureBlock(file.toString(), "Small", height = 16))
+          }
+        }
+      }
+    }
+    val frame = onNodeWithTag("frame").getBoundsInRoot()
+    val button = onNodeWithText("Show location").getBoundsInRoot()
+    assertTrue(button.bottom <= frame.bottom, "the buttons stand inside the picture's place: $button in $frame")
+    assertTrue(frame.bottom - frame.top > 16.dp)
   }
 }
