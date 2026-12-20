@@ -33,10 +33,10 @@ internal fun htmlBrowserEnabled(): Boolean = browserEnabled() && engines.extensi
 private fun webAddress(url: String) = url.length <= 8192 && browserUrl(url) != null
 
 /** One version per change of control. A queued action must keep its original version. */
-internal class BrowserAccess(private val owner: String) {
+internal class BrowserAccess(private val owner: String, takenOver: Boolean = false) {
   @Volatile var version = 0L
     private set
-  @Volatile private var paused = false
+  @Volatile private var paused = takenOver
   @Volatile private var closed = false
 
   fun allows(thread: String, stamp: Long) = thread == owner && !closed && !paused && stamp == version
@@ -62,19 +62,42 @@ internal fun WebCommand.acceptsDocument(before: Long, after: Long): Boolean = wh
 
 private val tabs = ConcurrentHashMap<String, LiveTab>()
 
-internal fun createBrowserView(project: Project, threadId: String, tabId: String, address: String, agentCreated: Boolean, local: LocalHtml? = null): BrowserView {
+/** The most tabs that an agent can open with browser_open in one thread. */
+internal const val AGENT_TABS_PER_THREAD = 8
+
+/** The most tabs of one thread that a page can add with popups. */
+internal const val TABS_PER_THREAD = 16
+
+internal fun agentTabRoom(agentTabs: Int) = agentTabs < AGENT_TABS_PER_THREAD
+internal fun popupRoom(threadTabs: Int) = threadTabs < TABS_PER_THREAD
+
+/**
+ * A popup needs a page that the user drives: a user tab that the agent does not control, or a tab that the user took
+ * over. An agent click is a real gesture in Chromium, so a gesture proves nothing on a page that the agent drives.
+ * When the engine reports the gesture, the popup also needs one.
+ */
+internal fun popupAllowed(agentCreated: Boolean, control: BrowserControl, gesture: Boolean?): Boolean {
+  val userDriven = control == BrowserControl.USER || !agentCreated && control == BrowserControl.NONE
+  return userDriven && gesture != false
+}
+
+internal fun createBrowserView(
+  project: Project, threadId: String, tabId: String, address: String, agentCreated: Boolean, local: LocalHtml? = null,
+  takenOver: Boolean = false,
+): BrowserView {
   val engine = engines.extensionList.firstOrNull()
-  val tab = LiveTab(project, threadId, tabId, agentCreated, engine, local)
+  val tab = LiveTab(project, threadId, tabId, agentCreated, engine, local, takenOver)
   tab.start(address)
   return tab
 }
 
 private class LiveTab(
   val project: Project, val owner: String, val id: String, val agentCreated: Boolean, val engine: WebEngine?, private val local: LocalHtml?,
+  takenOver: Boolean,
 ) : BrowserView, WebEvents {
-  override val state = MutableStateFlow(BrowserState())
+  override val state = MutableStateFlow(BrowserState(control = if (takenOver) BrowserControl.USER else BrowserControl.NONE))
   private var page: WebPage? = null
-  private val access = BrowserAccess(owner)
+  private val access = BrowserAccess(owner, takenOver)
   private val serial = Mutex()
   @Volatile private var document = 0L
   /** The document and its address as the engine gave them, in one value. */
@@ -97,6 +120,7 @@ private class LiveTab(
       return
     }
     check(tabs.putIfAbsent(id, this) == null)
+    if (state.value.control == BrowserControl.USER) page?.diagnosticsEnabled(false)
     if (address.isNotBlank()) navigate(address)
   }
 
@@ -127,10 +151,16 @@ private class LiveTab(
     return privateAddress(page) && talk.browserMayLoad(owner, page, userPreview(owner, page))
   }
 
-  override fun popup(url: String) {
+  override fun popup(url: String, gesture: Boolean?) {
     if (closed || project.isDisposed || !webAddress(url)) return
-    if (local == null) openBrowserTab(project, owner, url, agentCreated)
-    else if (url.startsWith("https://${local.host}/")) navigate(url)
+    if (local != null) {
+      if (url.startsWith("https://${local.host}/")) navigate(url)
+      return
+    }
+    val control = state.value.control
+    if (!popupAllowed(agentCreated, control, gesture)) return blocked("Only your own click can open a new tab here.")
+    if (!popupRoom(tabs.values.count { it.owner == owner })) return blocked("This thread has too many tabs. Close one first.")
+    openBrowserTab(project, owner, url, agentCreated, takenOver = control == BrowserControl.USER)
   }
 
   override fun blocked(reason: String) {
@@ -261,6 +291,9 @@ internal suspend fun browserCall(
         !project.isDisposed && FileEditorManager.getInstance(project).openFiles.any { it is ThreadVirtualFile && it.threadId == thread }
       } ?: tabs.values.firstOrNull { it.available(thread) }?.project ?: return@withContext WebReply("Open this thread in j3 first.", error = true)
       if (!valid()) return@withContext refused()
+      if (!agentTabRoom(tabs.values.count { it.owner == thread && it.agentCreated })) {
+        return@withContext WebReply("This thread has $AGENT_TABS_PER_THREAD agent tabs. Use browser_navigate in one of them.", error = true)
+      }
       val file = openBrowserTab(project, thread, "", true) ?: return@withContext refused()
       tabs[file.tabId]?.firstVisit(thread, command.url, valid) ?: refused()
     }

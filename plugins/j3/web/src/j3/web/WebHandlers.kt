@@ -85,14 +85,15 @@ private fun ChromiumPage.accepts(url: String): Boolean {
   return uri.scheme == "https" && uri.rawAuthority == host
 }
 
-private fun ChromiumPage.popup(url: String?): Boolean {
+/** JCEF gives no gesture for window.open. The tab then decides by who drives the page. */
+private fun ChromiumPage.popup(url: String?, gesture: Boolean?): Boolean {
   if (url == null || !accepts(url)) blocked("Only HTTP and HTTPS links can open a new tab.")
-  else onEdt { if (usable()) events.popup(url) }
+  else onEdt { if (usable()) events.popup(url, gesture) }
   return true
 }
 
 private class Popups(private val page: ChromiumPage) : CefLifeSpanHandlerAdapter() {
-  override fun onBeforePopup(browser: CefBrowser, frame: CefFrame?, url: String?, name: String?): Boolean = page.popup(url)
+  override fun onBeforePopup(browser: CefBrowser, frame: CefFrame?, url: String?, name: String?): Boolean = page.popup(url, null)
 }
 
 private class Navigation(private val page: ChromiumPage) : CefRequestHandlerAdapter() {
@@ -111,7 +112,7 @@ private class Navigation(private val page: ChromiumPage) : CefRequestHandlerAdap
     return false
   }
 
-  override fun onOpenURLFromTab(browser: CefBrowser, frame: CefFrame?, url: String?, gesture: Boolean): Boolean = page.popup(url)
+  override fun onOpenURLFromTab(browser: CefBrowser, frame: CefFrame?, url: String?, gesture: Boolean): Boolean = page.popup(url, gesture)
 
   override fun getResourceRequestHandler(
     browser: CefBrowser?, frame: CefFrame?, request: CefRequest, navigation: Boolean, download: Boolean,

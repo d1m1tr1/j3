@@ -1,6 +1,7 @@
 package j3.ui.web
 
 import j3.browser.WebCommand
+import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -40,5 +41,37 @@ class BrowserAccessTest {
     tab.resume()
     assertFalse(tab.allows("owner", queued))
     assertFalse(tab.allows("owner", tab.version))
+  }
+
+  @Test fun aTabThatStartsTakenOverWaitsForResume() {
+    val tab = BrowserAccess("owner", takenOver = true)
+    assertFalse(tab.allows("owner", tab.version))
+    tab.resume()
+    assertTrue(tab.allows("owner", tab.version))
+  }
+
+  @Test fun onlyAUserDrivenPageWithAGestureOpensAPopup() {
+    // The user browses or took over: a known gesture is required, an unknown one is accepted.
+    for (control in listOf(BrowserControl.NONE, BrowserControl.USER)) {
+      assertTrue(popupAllowed(agentCreated = false, control = control, gesture = true))
+      assertTrue(popupAllowed(agentCreated = false, control = control, gesture = null))
+      assertFalse(popupAllowed(agentCreated = false, control = control, gesture = false))
+    }
+    // An agent click is a real gesture in Chromium, so a gesture proves nothing on a page the agent drives.
+    for (gesture in listOf(true, false, null)) {
+      assertFalse(popupAllowed(agentCreated = false, control = BrowserControl.AGENT, gesture = gesture))
+      assertFalse(popupAllowed(agentCreated = true, control = BrowserControl.NONE, gesture = gesture))
+      assertFalse(popupAllowed(agentCreated = true, control = BrowserControl.AGENT, gesture = gesture))
+    }
+    assertTrue(popupAllowed(agentCreated = true, control = BrowserControl.USER, gesture = null))
+  }
+
+  @Test fun eachThreadHasATabLimit() {
+    assertTrue(agentTabRoom(AGENT_TABS_PER_THREAD - 1))
+    assertFalse(agentTabRoom(AGENT_TABS_PER_THREAD))
+    assertTrue(popupRoom(TABS_PER_THREAD - 1))
+    assertFalse(popupRoom(TABS_PER_THREAD))
+    assertEquals(8, AGENT_TABS_PER_THREAD)
+    assertEquals(16, TABS_PER_THREAD)
   }
 }
