@@ -55,6 +55,22 @@ class PicturesTest {
   }.toByteArray()
 
   @Test
+  fun externalPreviewNeedsChatAndReadsOnlyAnImage() {
+    val folder = dir.resolve("project")
+    val file = Files.write(dir.toRealPath().resolve("preview image.png"), png)
+    val link = file.toUri().toString()
+    assertNull(MarkdownPlace(folder) {}.externalPath(link))
+    val chat = MarkdownPlace(folder, reveal = {}) {}
+    assertEquals(file, chat.externalPath(link))
+    assertNull(chat.externalPath("../preview.png"))
+    assertNull(chat.externalPath("file://remote/share.png"))
+    assertTrue(png.contentEquals(readExternalPicture(file)))
+    assertNull(readExternalPicture(Files.createSymbolicLink(file.resolveSibling("alias.png"), file)))
+    Files.writeString(file, "not an image")
+    assertNull(readExternalPicture(file))
+  }
+
+  @Test
   fun `a picture of the folder is drawn, one of the web asks first, anything else is its words`() {
     val folder = Path.of("/w/proj")
     assertEquals(PictureSource.Web("https://img.shields.io/badge/x.svg", "img.shields.io"), pictureSource("https://IMG.shields.io/badge/x.svg", folder))

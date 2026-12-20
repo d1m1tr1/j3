@@ -32,6 +32,26 @@ class MarkdownGfmTest {
   }
 
   @Test
+  fun installerLinksRevealOnlyOnAnExplicitChatClick() {
+    val folder = Path.of("/project")
+    val opened = mutableListOf<FileTarget>()
+    val revealed = mutableListOf<Path>()
+    val chat = MarkdownPlace(folder, reveal = { revealed.add(it) }) { opened.add(it) }
+    val link = all(inlines("[Updated Mac installer](file:///private/tmp/j3%20build/j3-aarch64.dmg)"))
+      .filterIsInstance<InlineMarkdown.Link>().single().destination
+    MarkdownPlace(folder) { opened.add(it) }.follow(link)
+    for (bad in listOf("../outside", "//host/share", "file://host/share", "file:////host/share", "file:/%2Fhost/share",
+                       "file:///bad%00name", "file:///tmp/a?x=1", "javascript:x", "https://example.org")) chat.follow(bad)
+    assertTrue(opened.isEmpty())
+    assertTrue(revealed.isEmpty())
+    chat.follow(link)
+    chat.follow("/private/tmp/j3%20build/preview.png")
+    chat.follow("file:///project/src/Main.kt#L12")
+    assertEquals(listOf(Path.of("/private/tmp/j3 build/j3-aarch64.dmg"), Path.of("/private/tmp/j3 build/preview.png")), revealed)
+    assertEquals(listOf(FileTarget("src/Main.kt", 12)), opened)
+  }
+
+  @Test
   fun `the five alerts of GitHub are read, also inside a list, and an ordinary quote stays a quote`() {
     val kinds = listOf("NOTE", "TIP", "IMPORTANT", "WARNING", "CAUTION").map { alertOf(blocks("> [!$it]\n> words").single())?.kind }
     assertEquals(AlertKind.entries.toList(), kinds)

@@ -170,6 +170,20 @@ fun fileTarget(url: String, folder: Path, base: Path = folder): FileTarget? {
   return FileTarget(top.relativize(path).joinToString("/"), line)
 }
 
+/** Only an absolute local path or file URI can ask to show a file outside the project. */
+internal fun localRevealPath(url: String): Path? {
+  val address = when {
+    url.startsWith("file:/", ignoreCase = true) -> url
+    url.startsWith("/") && !url.startsWith("//") -> "file:$url"
+    else -> return null
+  }
+  val uri = runCatching { URI(address.substringBefore('#')) }.getOrNull() ?: return null
+  if (uri.rawAuthority != null || uri.rawQuery != null) return null
+  val decoded = uri.path ?: return null
+  if (decoded.startsWith("//") || '\\' in decoded || decoded.any { it.isISOControl() }) return null
+  return runCatching { Path.of(uri).normalize() }.getOrNull()?.takeIf { it.isAbsolute && it.parent != null }
+}
+
 private const val CODE_LINK_MAX = 300
 private val CODE_LINK_LINE = Regex(":(\\d{1,7})(?::\\d{1,7})?$")
 private val CODE_LINK_HOST = Regex("(?i)[a-z0-9-]+(\\.[a-z0-9-]+)*\\.(com|org|net|io|dev|ai|app|co|edu|gov)")

@@ -105,7 +105,44 @@ private fun PictureOf(block: PictureBlock, modifier: Modifier) {
   when (source) {
     is PictureSource.Local -> LocalPicture(block, source, place!!, modifier)
     is PictureSource.Web -> WebPicture(block, source, place, modifier)
-    PictureSource.None -> PictureWords(block, modifier)
+    PictureSource.None -> {
+      val path = place?.externalPath(block.address)
+      if (path == null) PictureWords(block, modifier)
+      else androidx.compose.runtime.key(path) { ExternalPicture(block, path, place, modifier) }
+    }
+  }
+}
+
+/** A chat image outside the project is read only when the user asks to preview this path. */
+@Composable
+private fun ExternalPicture(block: PictureBlock, path: java.nio.file.Path, place: MarkdownPlace, modifier: Modifier) {
+  val scope = rememberCoroutineScope()
+  var loading by remember { mutableStateOf(false) }
+  var failed by remember { mutableStateOf(false) }
+  var picture by remember { mutableStateOf<Picture?>(null) }
+  Column(modifier, verticalArrangement = Arrangement.spacedBy(S.s1)) {
+    val shown = picture
+    if (shown != null) Drawn(shown, block.alt, Modifier.clickable { place.follow(block.address) })
+    else Text(pictureWords(block.alt, block.address), style = Kit.type.bodyStrong)
+    Text(path.toString(), style = Kit.type.secondary, color = Kit.colors.inkMuted)
+    if (failed) Text(chatWords.getString("picture.failed"), color = Kit.colors.warning)
+    Row(horizontalArrangement = Arrangement.spacedBy(S.s2)) {
+      if (loading) Text(chatWords.getString("picture.loading"))
+      else CardButton(chatWords.getString(if (shown == null) "picture.preview" else "picture.reload")) {
+        loading = true
+        failed = false
+        scope.launch {
+          try {
+            picture = withContext(Dispatchers.IO) { readExternalPicture(path)?.let(::decodePicture) }
+            failed = picture == null
+          }
+          finally {
+            loading = false
+          }
+        }
+      }
+      CardButton(chatWords.getString("picture.show")) { place.follow(block.address) }
+    }
   }
 }
 
@@ -138,7 +175,7 @@ private fun LocalPicture(block: PictureBlock, source: PictureSource.Local, place
       }
     }
     val shown = picture
-    if (shown == null) PictureWords(block, modifier)
+    if (shown == null) PictureWords(block, modifier.clickable { place.open(source.target) })
     else Drawn(shown, block.alt, modifier.clickable { place.open(source.target) })
   }
 }

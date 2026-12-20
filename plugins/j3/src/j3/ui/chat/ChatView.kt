@@ -98,7 +98,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jetbrains.jewel.ui.component.Text
 
-private val chatWords by lazy { java.util.ResourceBundle.getBundle("messages.J3Chat") }
+internal val chatWords by lazy { java.util.ResourceBundle.getBundle("messages.J3Chat") }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -251,9 +251,13 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
   }
   val sight = remember { ApprovalSight() }
   // A link in a message to a file of the thread's folder opens it at its line ([fileTarget]); its pictures are drawn ([PictureView]).
-  val place = remember(state.workDir, tab.openLines, tab.openDocument) {
+  val linkScope = rememberCoroutineScope()
+  val linkProject = LocalArtifactProject.current
+  val place = remember(state.workDir, tab.openLines, tab.openDocument, linkProject) {
     state.workDir?.let { dir -> runCatching { java.nio.file.Path.of(dir) }.getOrNull() }?.let { folder ->
-      MarkdownPlace(folder, project = model.projectOfThread() ?: folder.toString()) { target ->
+      MarkdownPlace(folder, project = model.projectOfThread() ?: folder.toString(), reveal = { path ->
+        linkScope.launch(Dispatchers.EDT) { revealChatFile(linkProject, path) }
+      }) { target ->
         if (target.line == null && j3.threads.isHtmlPath(target.path)) tab.openDocument(target.path, folder.toString(), false) {}
         else tab.openLines(j3.threads.SelectionRef(target.path, target.line ?: 1, target.line ?: 1))
       }
@@ -730,6 +734,25 @@ private fun PullReviewHead(review: j3.pulls.PullReview, answer: String?, post: (
 /** For a dev run: the review whose confirmation is opened as a press of `Post comment to PR #N` opens it. */
 internal object PullReviewDev {
   val asking = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+}
+
+private suspend fun revealChatFile(project: Project?, path: java.nio.file.Path) {
+  val title = withContext(Dispatchers.IO) { com.intellij.ide.actions.RevealFileAction.getActionName() }
+  val question = java.text.MessageFormat.format(chatWords.getString("file.outside"), path.toString())
+  if (com.intellij.openapi.ui.Messages.showOkCancelDialog(project, question, title, title,
+      com.intellij.openapi.ui.Messages.getCancelButton(), null) != com.intellij.openapi.ui.Messages.OK) return
+  val shown = withContext(Dispatchers.IO) {
+    if (!java.nio.file.Files.exists(path, java.nio.file.LinkOption.NOFOLLOW_LINKS) ||
+        !com.intellij.ide.actions.RevealFileAction.isSupported()) return@withContext false
+    try {
+      com.intellij.ide.actions.RevealFileAction.openFile(path)
+      true
+    }
+    catch (_: java.io.IOException) { false }
+    catch (_: SecurityException) { false }
+  }
+  if (!shown) com.intellij.openapi.ui.Messages.showErrorDialog(project,
+    java.text.MessageFormat.format(chatWords.getString("file.unavailable"), path.toString()), title)
 }
 
 private val LocalArtifactProject = androidx.compose.runtime.staticCompositionLocalOf<Project?> { null }

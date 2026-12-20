@@ -53,6 +53,12 @@ fun pictureSource(address: String, folder: Path?, base: Path? = folder): Picture
 fun pictureHost(host: String): Boolean =
   host.length in 1..253 && host.all { it in 'a'..'z' || it in '0'..'9' || it == '.' || it == '-' } && !host.startsWith(".") && !host.contains("..")
 
+internal fun readExternalPicture(path: Path): ByteArray? {
+  val root = path.root ?: return null
+  if (path.parent == null || path != path.normalize()) return null
+  return readLocalPicture(root, root.relativize(path).joinToString("/"))
+}
+
 /**
  * A picture that stands on its own in the text: its [address] and the words that stand for it; from an `<img>`, the
  * [width] and [height] it asks and the side it stands to ([align]); from a `<picture>`, the address for the dark theme.

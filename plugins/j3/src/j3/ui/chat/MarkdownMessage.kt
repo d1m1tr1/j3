@@ -74,7 +74,22 @@ import org.jetbrains.jewel.ui.component.Text
  * must be in, the folder [base] a relative address is read from, the [project] whose remembered picture hosts
  * apply (null: none can be remembered), and how a file of the folder is opened.
  */
-class MarkdownPlace(val folder: java.nio.file.Path, val base: java.nio.file.Path = folder, val project: String? = null, val open: (FileTarget) -> Unit)
+class MarkdownPlace(
+  val folder: java.nio.file.Path,
+  val base: java.nio.file.Path = folder,
+  val project: String? = null,
+  private val reveal: ((java.nio.file.Path) -> Unit)? = null,
+  val open: (FileTarget) -> Unit,
+) {
+  internal fun externalPath(url: String): java.nio.file.Path? =
+    if (reveal == null) null else localRevealPath(url)?.takeUnless { it.startsWith(folder.normalize()) }
+
+  fun follow(url: String) {
+    val target = fileTarget(url, folder, base)
+    if (target != null) open(target)
+    else if (reveal != null) externalPath(url)?.let(reveal)
+  }
+}
 
 /** The place of the Markdown drawn inside; null where there is none, and then no file link opens. */
 val LocalMarkdownPlace = androidx.compose.runtime.compositionLocalOf<MarkdownPlace?> { null }
@@ -243,15 +258,14 @@ private fun MarkdownBody(markdown: String, modifier: Modifier, fallback: TextSty
   Column(modifier, verticalArrangement = Arrangement.spacedBy(KitSpace.dp.s2 + KitSpace.dp.s0_5)) {
     for (part in shown) {
       when (part) {
-        // A link is followed only when it is clicked: a web link in the browser, a thread link to its thread in this j3, nothing else.
+        // Follow a link only when the user clicks it.
         is MarkdownPart.Blocks -> Markdown(part.blocks, text, onUrlClick = { url ->
           // A caller with a rule of its own for links: the notes of a release open only https.
           if (onLink != null) onLink(url)
           else when (val act = j3.ui.linkAct(url)) {
             is j3.ui.LinkAct.Browse -> if (preview == null) BrowserUtil.browse(act.url) else preview.link(act.url)
             is j3.ui.LinkAct.Thread -> j3.ui.ThreadLinks.open(act.id)
-            // A file of the thread's folder opens in its tab, at its line; anything else, nothing.
-            j3.ui.LinkAct.Nothing -> place?.let { here -> fileTarget(url, here.folder, here.base)?.let(here.open) }
+            j3.ui.LinkAct.Nothing -> place?.follow(url)
           }
         })
         is MarkdownPart.Code -> CodeBlock(part)
