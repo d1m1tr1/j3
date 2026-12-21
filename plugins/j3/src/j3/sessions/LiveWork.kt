@@ -39,7 +39,13 @@ enum class StopFailure { OUTLIVED, NO_AUTHORITY, AGENT_DID_NOT_END }
  * One Stop of the user: its [id], the last step that was done, the processes it may signal, and why it failed.
  * [sent] is the strongest signal that j3 sent ([StopStep.TERM] or [StopStep.KILL]); null while it sent none.
  */
-data class StopAttempt(val id: Long, val step: StopStep, val members: Set<ProcIdentity> = emptySet(), val failure: StopFailure? = null, val sent: StopStep? = null)
+data class StopAttempt(
+  val id: Long, val step: StopStep, val members: Set<ProcIdentity> = emptySet(), val failure: StopFailure? = null, val sent: StopStep? = null,
+  /** Whether the agent was asked first; false for a direct Stop with no agent (no "Asked the agent" notice). */
+  val asked: Boolean = true,
+  /** The pid of a process that outlived the attempt's SIGKILL: the notice names it. */
+  val outlived: Long? = null,
+)
 
 /**
  * One background command or subagent of a thread.
@@ -144,8 +150,8 @@ sealed interface LiveSignal {
   /** A step of the stop [attemptId] was done. */
   data class StopStepDone(val key: String, val owner: Owner, val attemptId: Long, val step: StopStep, val at: Long) : LiveSignal
 
-  /** The stop [attemptId] did not end the entry. */
-  data class StopFailed(val key: String, val owner: Owner, val attemptId: Long, val failure: StopFailure, val at: Long) : LiveSignal
+  /** The stop [attemptId] did not end the entry; [pid] is a process that outlived it. */
+  data class StopFailed(val key: String, val owner: Owner, val attemptId: Long, val failure: StopFailure, val at: Long, val pid: Long? = null) : LiveSignal
 
   /** The process of [owner]'s agent exited. Entries whose identity is in [alive] still live; the others end GONE. */
   data class AgentExited(val owner: Owner, val at: Long, val alive: Set<ProcIdentity> = emptySet()) : LiveSignal
@@ -275,7 +281,7 @@ private fun entryAfter(entry: LiveEntry, signal: LiveSignal): LiveEntry? = when 
     }
     else null
   is LiveSignal.StopFailed ->
-    if (entry.state == LiveState.STOPPING && entry.stop?.id == signal.attemptId) entry.copy(state = LiveState.RUNNING, stop = entry.stop.copy(failure = signal.failure), lastSignalAt = signal.at)
+    if (entry.state == LiveState.STOPPING && entry.stop?.id == signal.attemptId) entry.copy(state = LiveState.RUNNING, stop = entry.stop.copy(failure = signal.failure, outlived = signal.pid), lastSignalAt = signal.at)
     else null
   else -> null
 }

@@ -10,19 +10,19 @@ import j3.threads.plainLine
 import j3.ui.chat.StopLook
 
 /** The state mark of an item: the ring of a command that runs, the dashed circle of a subagent that runs, the closed ring, the failed one. */
-internal enum class ItemMark { Ring, Dashed, Closed, Failed }
+enum class ItemMark { Ring, Dashed, Closed, Failed }
 
 /** The tone of a part of an item's end: `inkMuted`, `ink` (Stopped), `danger` (Failed). */
-internal enum class EndTone { Muted, Ink, Danger }
+enum class EndTone { Muted, Ink, Danger }
 
 /** One part of an item's end at rest, joined to the next with ` · `. */
-internal data class EndPart(val text: String, val tone: EndTone = EndTone.Muted)
+data class EndPart(val text: String, val tone: EndTone = EndTone.Muted)
 
 /** A line under an item that says what a Stop did: in `inkMuted`, or in `warning`. */
-internal data class Notice(val text: String, val warning: Boolean)
+data class Notice(val text: String, val warning: Boolean)
 
 /** The groups of Details › Now (#79 Call 10). */
-internal enum class LiveGroup { Reply, Background, Ended }
+enum class LiveGroup { Reply, Background, Ended }
 
 /** The words of a group head. */
 internal fun groupHead(group: LiveGroup): String = detailsText(
@@ -41,14 +41,14 @@ internal val LIVE_EMPTY_LINE: String get() = detailsText("live.empty")
  * for a command), the [end] at rest, the [said] name, its Stop ([stop] null when it does not live) with its tooltip
  * [stopTip], the [note] of its fold and the [notice] under it.
  */
-internal data class LiveItem(
+data class LiveItem(
   val key: String, val kind: LiveKind, val mark: ItemMark, val what: String, val code: Boolean, val ended: Boolean,
   val end: List<EndPart>, val said: String, val stop: StopLook?, val stopTip: String, val note: String?, val notice: Notice?,
   val showSaid: String, val stopSaid: String, val toolKey: String, val parentKey: String?, val entry: LiveEntry,
 )
 
 /** What the groups of Details › Now hold now. A null group is not drawn. */
-internal data class LiveGroups(
+data class LiveGroups(
   val reply: Boolean, val background: List<LiveItem>?, val ended: List<LiveItem>?, val emptyLine: Boolean, val header: String?, val headerLine: String?,
 )
 
@@ -115,7 +115,12 @@ internal fun liveItem(entry: LiveEntry, state: LiveWorkState, turnRuns: Boolean,
       else -> "live.state.ended"
     },
   )
-  val saidTime = if (live) liveDurationSaid(ran) else if (entry.state == LiveState.GONE) null else time
+  // A stopping item says no time: the board draws none (L3, L4).
+  val saidTime = when (entry.state) {
+    LiveState.RUNNING -> liveDurationSaid(ran)
+    LiveState.STOPPING, LiveState.GONE -> null
+    else -> time
+  }
   val said = listOfNotNull(detailsText(if (code) "live.kind.command" else "live.kind.subagent"), what, stateWord, result, saidTime).joinToString(", ")
   val reply = state.reply
   val note = when {
@@ -123,7 +128,7 @@ internal fun liveItem(entry: LiveEntry, state: LiveWorkState, turnRuns: Boolean,
     entry.state == LiveState.STOPPED && entry.endedBy == EndedBy.STOP_KILL -> detailsText("live.note.stopKill")
     entry.state == LiveState.STOPPED && entry.endedBy == EndedBy.STOP_AGENT -> detailsText("live.note.stopAgent")
     killed -> entry.exit?.let { detailsText("live.note.killedExit").format(it) } ?: detailsText("live.note.killed")
-    entry.state == LiveState.ENDED && reply?.endedAt != null && (entry.endedAt ?: 0) > reply.endedAt -> detailsText("live.note.afterReply")
+    entry.state == LiveState.ENDED && entry.exit != null && reply?.endedAt != null && (entry.endedAt ?: 0) > reply.endedAt -> detailsText("live.note.afterReply")
     else -> null
   }
   val authority = entry.identity != null
@@ -142,8 +147,8 @@ internal fun liveItem(entry: LiveEntry, state: LiveWorkState, turnRuns: Boolean,
   )
   val failure = entry.stop?.failure.takeIf { entry.state == LiveState.RUNNING }
   val notice = when {
-    entry.state == LiveState.STOPPING && entry.stop?.sent != null -> Notice(detailsText("live.notice.term"), warning = false)
-    failure == StopFailure.OUTLIVED -> Notice(detailsText("live.notice.outlived").format(entry.identity?.pid ?: 0L), warning = true)
+    entry.state == LiveState.STOPPING && entry.stop?.sent != null && entry.stop.asked -> Notice(detailsText("live.notice.term"), warning = false)
+    failure == StopFailure.OUTLIVED -> Notice(detailsText("live.notice.outlived").format(entry.stop?.outlived ?: entry.identity?.pid ?: 0L), warning = true)
     failure != null -> Notice(detailsText("live.notice.notStopped"), warning = true)
     else -> null
   }
@@ -165,7 +170,8 @@ internal fun liveGroups(state: LiveWorkState, turnRuns: Boolean, queued: Boolean
   if (turnRuns) return LiveGroups(false, live.ifEmpty { null }, null, false, null, null)
   val ended = items(state.endedOfReply())
   val reply = state.reply != null
-  val emptyLine = live.isEmpty() && openedOnto && ended.isNotEmpty()
+  // Opened onto the group, and what was there ended meanwhile (also after a restart, with no reply).
+  val emptyLine = live.isEmpty() && openedOnto && state.entries.isNotEmpty()
   val background = if (live.isNotEmpty()) live else if (emptyLine) emptyList() else null
   val headerLine = state.reply?.endedAt?.takeIf { live.isNotEmpty() }?.let { detailsText("live.replyEnded").format(j3.ui.shortElapsed((now - it) / 1000)) }
   return LiveGroups(reply, background, ended.ifEmpty { null }, emptyLine, if (live.isNotEmpty()) detailsText("live.header") else null, headerLine)

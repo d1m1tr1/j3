@@ -567,6 +567,9 @@ class ThreadSession(
    */
   fun stopLive(keys: Collection<String>): Boolean = liveStop.press(keys) != null
 
+  /** Whether the agent of the session can be asked now: Details says what Stop does by it (Rulings 13, 16). */
+  fun agentConnected(): Boolean = agentAlive()
+
   /** Whether the agent of the session is connected and its process (when it has one) runs. */
   private fun agentAlive(): Boolean = synchronized(gate) { connection }?.let { it.exited?.isCompleted != true } == true
 
@@ -578,7 +581,7 @@ class ThreadSession(
     return synchronized(transcriptOrder) {
       val now = System.currentTimeMillis()
       _liveWork.value.entries.filter { it.key in keys && it.state == LiveState.RUNNING && (agent || it.identity != null) }.onEach {
-        live(LiveSignal.StopAsked(it.key, it.owner, StopAttempt(id, StopStep.ASKED), now))
+        live(LiveSignal.StopAsked(it.key, it.owner, StopAttempt(id, StopStep.ASKED, asked = agent), now))
       }
     }
   }

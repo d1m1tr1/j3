@@ -226,4 +226,31 @@ class LiveItemsTest {
     assertEquals("Show in chat: $dev", it.showSaid)
     assertEquals("Stop: $dev", it.stopSaid)
   }
+
+  @Test
+  fun `a direct Stop with no agent says no ask, and an outlived Stop names the process that lives`() {
+    // Codex on cce4ff44e135.
+    val direct = state(entry()).with(
+      LiveSignal.StopAsked("bg-a", owner, StopAttempt(1, StopStep.ASKED, asked = false), 2 * min), LiveSignal.StopStepDone("bg-a", owner, 1, StopStep.TERM, 2 * min),
+    )
+    assertNull(item(direct).notice)
+    val outlived = direct.with(LiveSignal.StopFailed("bg-a", owner, 1, StopFailure.OUTLIVED, 2 * min + 9_000, pid = 48300))
+    assertEquals("Could not stop it: the process (pid 48300) still runs. Stop tries again.", item(outlived).notice?.text)
+  }
+
+  @Test
+  fun `a stopping item says no time, and an end with no result has no note`() {
+    val stopping = item(state(entry()).with(LiveSignal.StopAsked("bg-a", owner, StopAttempt(1, StopStep.ASKED), 2 * min)))
+    assertEquals("Command, $dev, Stopping…", stopping.said)
+    val noResult = state(entry()).with(LiveSignal.ProcessGone("bg-a", owner, pid, 3 * min, 0, 1))
+    assertNull(item(noResult).note)
+  }
+
+  @Test
+  fun `Background 0 shows when opened onto it also after a restart, with no reply`() {
+    val restored = apply(LiveWorkState(), LiveSignal.Started(entry())).with(LiveSignal.ProcessGone("bg-a", owner, pid, 3 * min, 0, 1))
+    val g = liveGroups(restored, turnRuns = false, queued = false, agentAlive = false, openedOnto = true, now = 4 * min)
+    assertEquals(emptyList<LiveItem>(), g.background)
+    assertTrue(g.emptyLine)
+  }
 }

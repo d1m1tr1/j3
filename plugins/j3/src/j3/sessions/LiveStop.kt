@@ -141,7 +141,8 @@ class LiveStop(
           return@synchronized
         }
         when {
-          (t.members + t.root).any { mayLive(it) } -> apply(LiveSignal.StopFailed(e.key, e.owner, id, StopFailure.OUTLIVED, now()))
+          (t.members + t.root).any { mayLive(it) } ->
+            apply(LiveSignal.StopFailed(e.key, e.owner, id, StopFailure.OUTLIVED, now(), pid = (listOf(t.root) + t.members).first { mayLive(it) }.pid))
           // Gone after j3's own signals: that is the proof of its end.
           t.sent -> gone(e)
           // Gone with no signal of j3: the liveness check ends it, after a read of the record.
