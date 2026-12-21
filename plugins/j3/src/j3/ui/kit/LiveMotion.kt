@@ -38,6 +38,8 @@ class LiveMotion(
   private val scope: CoroutineScope,
   private val clock: MotionClock = SystemMotionClock,
   private val checkThread: () -> Unit = {},
+  /** Told of a Swing listener that failed; the ticker and the other listeners go on. */
+  private val report: (Throwable) -> Unit = {},
 ) {
   private val phase = mutableLongStateOf(0L)
 
@@ -53,11 +55,17 @@ class LiveMotion(
   internal var ticks = 0L
     private set
 
-  /** A ticker coroutine is alive. */
-  val running: Boolean get() = job?.isActive == true
+  /** A ticker coroutine is alive. Read on the ticker's thread. */
+  val running: Boolean get() {
+    checkThread()
+    return job?.isActive == true
+  }
 
-  /** How many marks and Swing listeners hold the ticker now. */
-  val subscribers: Int get() = holds
+  /** How many marks and Swing listeners hold the ticker now. Read on the ticker's thread. */
+  val subscribers: Int get() {
+    checkThread()
+    return holds
+  }
 
   /** Holds the ticker until the returned subscription is closed. */
   fun subscribe(): Subscription {
@@ -73,7 +81,8 @@ class LiveMotion(
 
   private fun hold(listener: Listener?): Subscription {
     holds++
-    if (job == null) start()
+    // A ticker that ended by itself (its scope was cancelled) is started again.
+    if (job?.isActive != true) start()
     var open = true
     return Subscription {
       checkThread()
@@ -95,7 +104,16 @@ class LiveMotion(
       while (true) {
         phase.longValue = Math.floorMod(clock.nowMs() - origin, CYCLE_MS)
         ticks++
-        for (listener in listeners.toTypedArray()) if (listener.open) listener.call()
+        for (listener in listeners.toTypedArray()) {
+          if (!listener.open) continue
+          try {
+            listener.call()
+          }
+          catch (e: Throwable) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            report(e)
+          }
+        }
         delay(KitMotion.TICK_MS.toLong())
       }
     }

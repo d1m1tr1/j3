@@ -69,13 +69,16 @@ class LiveMotionTest {
   @Test
   fun `a listener closed during a tick is not called again`() {
     val rig = Rig()
+    var first = 0
     var second = 0
     lateinit var secondHold: Subscription
-    rig.motion.onTick { secondHold.close() }
+    rig.motion.onTick { first++; secondHold.close() }
     secondHold = rig.motion.onTick { second++ }
     rig.scope.runCurrent()
     rig.scope.advanceTimeBy(200)
+    assertTrue(first >= 6, "the first listener ran each tick: $first")
     assertEquals(0, second)
+    assertEquals(1, rig.motion.subscribers, "the second hold was closed")
   }
 
   @Test
@@ -117,13 +120,19 @@ class LiveMotionTest {
   @Test
   fun `two readers see one phase`() {
     val rig = Rig()
+    val one = rig.motion.phaseMs
     rig.motion.subscribe()
     rig.motion.subscribe()
+    val two = rig.motion.phaseMs
     rig.scope.runCurrent()
-    rig.scope.advanceTimeBy(500)
-    val phase = rig.motion.phaseMs
-    assertEquals(phase.value, rig.motion.phaseMs.value)
-    assertTrue(phase.value in 462L..500L, "${phase.value}")
+    val seen = ArrayList<Long>()
+    repeat(5) {
+      rig.scope.advanceTimeBy(100)
+      assertEquals(one.value, two.value)
+      seen += one.value
+    }
+    assertEquals(seen.sorted(), seen, "the phase moves on: $seen")
+    assertTrue(seen.last() in 462L..500L, "$seen")
   }
 
   @Test
@@ -160,11 +169,47 @@ class LiveMotionTest {
   }
 
   @Test
-  fun `subscribing off the owner's thread is refused`() {
+  fun `subscribing, listening, closing and reading off the owner's thread are refused, and the count holds`() {
     val scope = TestScope()
-    val motion = LiveMotion(scope.backgroundScope, { 0 }, checkThread = { error("not the UI thread") })
-    val refused = runCatching { motion.subscribe() }
-    assertTrue(refused.isFailure)
+    var owner = true
+    val motion = LiveMotion(scope.backgroundScope, { 0 }, checkThread = { check(owner) { "not the UI thread" } })
+    val held = motion.subscribe()
+    owner = false
+    assertTrue(runCatching { motion.subscribe() }.isFailure)
+    assertTrue(runCatching { motion.onTick {} }.isFailure)
+    assertTrue(runCatching { held.close() }.isFailure)
+    assertTrue(runCatching { motion.subscribers }.isFailure)
+    assertTrue(runCatching { motion.running }.isFailure)
+    owner = true
+    assertEquals(1, motion.subscribers)
+    held.close()
     assertEquals(0, motion.subscribers)
+  }
+
+  @Test
+  fun `Codex on dbfd1736771d - a listener that fails is told and the ticker and the other listeners go on`() {
+    val scope = TestScope(StandardTestDispatcher())
+    val failures = ArrayList<Throwable>()
+    val motion = LiveMotion(scope.backgroundScope, { scope.testScheduler.currentTime }, report = { failures += it })
+    var calls = 0
+    motion.onTick { error("broken") }
+    motion.onTick { calls++ }
+    scope.runCurrent()
+    scope.advanceTimeBy(330)
+    assertTrue(motion.running)
+    assertTrue(calls in 10..11, "$calls")
+    assertTrue(failures.size in 10..11, "${failures.size}")
+  }
+
+  @Test
+  fun `Codex on dbfd1736771d - a ticker whose scope ended starts again in a new one only through a new subscription, never by itself`() {
+    val rig = Rig()
+    val held = rig.motion.subscribe()
+    rig.scope.runCurrent()
+    rig.scope.backgroundScope.cancel()
+    rig.scope.runCurrent()
+    assertFalse(rig.motion.running)
+    held.close()
+    assertEquals(0, rig.motion.subscribers)
   }
 }

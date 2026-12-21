@@ -319,7 +319,11 @@ class MotionService(scope: CoroutineScope) : Disposable {
 
   /** The one shared ticker of the app's live marks, on the UI thread in any modality: a modal dialog does not stop it. */
   val motion: LiveMotion =
-    LiveMotion(scope + Dispatchers.EDT + ModalityState.any().asContextElement(), checkThread = ThreadingAssertions::assertEventDispatchThread)
+    LiveMotion(
+      scope + Dispatchers.EDT + ModalityState.any().asContextElement(),
+      checkThread = ThreadingAssertions::assertEventDispatchThread,
+      report = { LOG.warn("j3 motion: a listener of the ticker failed", it) },
+    )
 
   /** The user's choice, kept in Settings. */
   fun choose(value: MotionSetting) {
