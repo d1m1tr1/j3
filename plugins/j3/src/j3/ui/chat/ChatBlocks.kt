@@ -441,6 +441,9 @@ fun backgroundRows(items: List<TranscriptItem>): List<BackgroundRow> = items.fil
   )
 }
 
+/** The ids of the tasks of [live] that still run: the ones that Running now and the rows show as running. */
+fun liveFollowed(live: j3.sessions.LiveWorkState): Set<String> = live.live.mapTo(HashSet()) { it.taskId }
+
 /**
  * The commands of [rows] that run now: in the state running, and among the tasks that the live session follows
  * ([followed]). A running row that no session follows has nothing that can tell its end: it is not shown as running.

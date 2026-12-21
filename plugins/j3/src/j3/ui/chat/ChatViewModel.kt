@@ -174,9 +174,11 @@ data class ChatState(
   /** For a review thread of a pull request: which one, and the reviewer's last answer, which `Post comment` shows before it posts it. */
   val reviewOfPull: j3.pulls.PullReview? = null,
   val lastAnswer: String? = null,
+  /** The thread's live work as its session holds it: the one source of what runs in the background (#79). */
+  val live: j3.sessions.LiveWorkState = j3.sessions.LiveWorkState(),
   /** The background commands of the whole thread, also those that a cut hides, in order. */
   val background: List<BackgroundRow> = emptyList(),
-  /** The ids of the background tasks that the live session follows. Only these are shown as running: see [backgroundRunning]. */
+  /** The ids of the background tasks that live now, from [live]. Only these are shown as running: see [backgroundRunning]. */
   val followed: Set<String> = emptySet(),
   /** Per background task, when `Stop` was pressed for it, in epoch milliseconds. Only tasks that still run, and presses of the last [STOP_WAIT_MS]. */
   val stopping: Map<String, Long> = emptyMap(),
@@ -2142,13 +2144,15 @@ class ChatViewModel(
     val source = if (thread == null || facts == null || row?.locked != false || first != null) null
                  else if (thread.continues != null) store.get(thread.continues)
                  else continueCandidate(look.threads, thread, ::hasBegun, scratch = facts.scratch)
+    val live = session.liveWork.value
     val background = backgroundRows(all)
-    val followed = session.followedTasks
+    val followed = liveFollowed(live)
     // A task that left the running ones is not stopping any more, and a press is forgotten after its time.
     val runs = backgroundRunning(background, followed).map { it.taskId }.toSet()
     val stopping = session.stopsAsked(System.currentTimeMillis(), stopWaitMs).filterKeys { it in runs }
     return ChatState(
       // Of the whole transcript: a command that a cut hides still runs.
+      live = live,
       background = background,
       followed = followed,
       stopping = stopping,

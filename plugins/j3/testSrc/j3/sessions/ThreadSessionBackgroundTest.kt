@@ -512,7 +512,7 @@ class ThreadSessionBackgroundTest {
       session.swept.join()
       session.sweepBackground()
       val items = store.transcript(id)
-      assertEquals(agent.copy(state = "gone"), items[1])
+      assertEquals(agent.copy(state = "gone", endedBy = "SESSION"), items[1])
       assertEquals(TranscriptItem.CommandEnded("bg-end-t1-tool-$AGENT_CALL", "Wait and say ok", "gone", null, null, kind = "subagent"), items.last())
       assertEquals(emptySet<String>(), session.followedTasks)
     }
@@ -698,6 +698,8 @@ class ThreadSessionBackgroundTest {
       add(record, agentEnd() + "\n")
       f.awaitState("finished")
       f.awaitCount(0)
+      // The count follows the end at once (#79); the end time of the thread is written after the wait.
+      withTimeout(10_000) { while (f.thread().finishedAt == turnEnd) delay(5) }
       val after = f.thread()
       assertTrue(after.finishedAt!! > turnEnd, "${after.finishedAt} is after $turnEnd")
       assertEquals(j3.threads.ThreadState.IDLE, after.state)
@@ -775,7 +777,8 @@ class ThreadSessionBackgroundTest {
       delay(5)
       add(record, agentEnd() + "\n")
       f.awaitCount(0)
-      assertEquals(true, j3.ui.isUnread(f.thread(), inFront = false))
+      // The count follows the end at once (#79); the end time that makes it unread is written after the wait.
+      withTimeout(10_000) { while (!j3.ui.isUnread(f.thread(), inFront = false)) delay(5) }
       assertEquals(1, told.finished())
     }
   }
@@ -904,7 +907,7 @@ class ThreadSessionBackgroundTest {
       withTimeout(10_000) { job.join() }
       assertTrue(job.isCancelled)
       val gone = f.background().single()
-      assertEquals(item.copy(state = "gone", endedAt = gone.endedAt), gone)
+      assertEquals(item.copy(state = "gone", endedAt = gone.endedAt, endedBy = "SESSION"), gone)
       assertTrue(gone.endedAt!! >= item.startedAt)
       assertEquals(listOf(TranscriptItem.CommandEnded("bg-end-${item.toolKey}", COMMAND, "gone", null, (gone.endedAt!! - item.startedAt) / 1000)), f.notices())
       assertEquals(emptySet<String>(), f.session.followedTasks)
@@ -1101,7 +1104,7 @@ class ThreadSessionBackgroundTest {
       session.sweepBackground()
       val items = store.transcript(id)
       assertEquals(listOf("UserMessage", "Background", "AgentMessage", "CommandEnded"), items.map { it::class.simpleName })
-      assertEquals(left.copy(state = "gone"), items[1])
+      assertEquals(left.copy(state = "gone", endedBy = "SESSION"), items[1])
       assertEquals(TranscriptItem.CommandEnded("bg-end-t1-tool-1", COMMAND, "gone", null, null), items.last())
       assertEquals(emptySet<String>(), session.followedTasks)
       // The end is on the disk: the next start of the app finds no running task.

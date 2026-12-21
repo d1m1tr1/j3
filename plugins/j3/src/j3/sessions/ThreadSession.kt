@@ -208,6 +208,57 @@ class ThreadSession(
   /** Held while a row of the running turn, or a steered message, is written: the two never interleave. */
   private val transcriptOrder = Any()
 
+  private val _liveWork = MutableStateFlow(LiveWorkState())
+
+  /**
+   * The thread's live work: its background commands and subagents, each with its true state (#79). [live] is its
+   * only writer, under [transcriptOrder]; in the same step it writes the thread's counts ([j3.threads.J3Thread.live]).
+   */
+  val liveWork: StateFlow<LiveWorkState> = _liveWork
+
+  /** The owner of each connection that started work here: a new number per connection. Guarded by [transcriptOrder]. */
+  private val owners = java.util.WeakHashMap<AgentConnection, Owner>()
+  private var ownersMade = 0L
+
+  /** The owner of [agent]. To be called under [transcriptOrder]. */
+  private fun ownerOf(agent: AgentConnection): Owner = owners.getOrPut(agent) { Owner(++ownersMade, store.get(threadId)?.sessionId) }
+
+  /**
+   * Applies [signal] to the live work. When the counts change, the new state and the thread's counts are set in one
+   * write of the store, so each write of the thread has the counts of the state of that moment. To be called under
+   * [transcriptOrder]; it takes no other lock but the store's and does no IO but the store's write.
+   */
+  private fun live(signal: LiveSignal): LiveWorkState {
+    val before = _liveWork.value
+    val after = apply(before, signal)
+    if (after === before) return after
+    if (after.counts == before.counts || store.get(threadId) == null) {
+      _liveWork.value = after
+      return after
+    }
+    try {
+      store.update(threadId) {
+        _liveWork.value = after
+        if (it.live == after.counts) it else it.copy(live = after.counts)
+      }
+    }
+    catch (e: Exception) {
+      rethrowControlFlowException(e)
+      // Deleted in this moment, or the disk refused: the state holds, and the next write puts the counts on the disk.
+      _liveWork.value = after
+      LOG.warn("j3: the counts of live work were not written (${e.javaClass.simpleName})")
+    }
+    return after
+  }
+
+  /** The entry of the live work for [item], started by [owner]. */
+  private fun liveEntry(item: TranscriptItem.Background, owner: Owner, provider: LiveProvider, parentKey: String? = null): LiveEntry = LiveEntry(
+    key = item.key, taskId = item.taskId,
+    kind = if (j3.threads.backgroundKind(item.kind) == BackgroundKind.SUBAGENT) LiveKind.SUBAGENT else LiveKind.COMMAND,
+    provider = provider, owner = owner, label = item.command, command = item.command, startedAt = item.startedAt,
+    outputPath = item.outputPath, toolKey = item.toolKey, parentKey = parentKey,
+  )
+
   internal val codexTails = CodexTails()
   /** The connection whose late updates we take. Guarded by [transcriptOrder]. */
   private var codexOwner: AgentConnection? = null
@@ -1481,6 +1532,8 @@ class ThreadSession(
         return false
       }
       subagentTurn = "t$turn-"
+      // From here the turn ends by [finishTurn]: the live work knows the reply.
+      synchronized(transcriptOrder) { live(LiveSignal.TurnStarted(turn.toLong(), System.currentTimeMillis())) }
       // What was selected in files goes with the words; the thread keeps the files and the lines, not the text.
       val selections = selectionsOf(text, message.selections, message.selectionsFolder)
       val quotes = quotesOf(text, message.quotes)
@@ -1766,6 +1819,8 @@ class ThreadSession(
         )
       }
       subagentTurn = "t$turn-o$part-"
+      // A turn of the agent's own: it runs, and it is no reply of the user.
+      synchronized(transcriptOrder) { live(LiveSignal.TurnStarted(ownGeneration(turn, part), own.startedAt, control = true)) }
       val number = synchronized(gate) { turnNumber }
       val events = TurnEvents(connection, reducer, number) {}
       events.own = true
@@ -1941,7 +1996,17 @@ class ThreadSession(
               // in this run of the app also: the sweep of no session ends it.
               followedTasks = followedTasks + start.taskId
               startedHere += startedKey(background.key)
-              store.append(threadId, background)
+              // The entry first: a reader of the item finds it live, and the thread's counts have it.
+              val owner = ownerOf(connection)
+              live(LiveSignal.Started(liveEntry(background, owner, LiveProvider.CLAUDE)))
+              try {
+                store.append(threadId, background)
+              }
+              catch (e: Exception) {
+                // No item: the entry has no work that j3 can show. It ends with no time told.
+                live(LiveSignal.RecordEnded(background.key, owner, LiveState.GONE, null, System.currentTimeMillis(), EndedBy.SESSION))
+                throw e
+              }
               followBackground(connection)
               agentStarted = start.kind == j3.threads.BackgroundKind.SUBAGENT
               // The steps of this subagent get the turn and the part of this call, whenever they come.
@@ -1963,7 +2028,7 @@ class ThreadSession(
       }
       // One more background subagent runs: the thread keeps the count.
       if (agentStarted) agentsChanged(null)
-      reported?.let { backgroundEnded(it, j3.threads.BackgroundState.FINISHED, null, System.currentTimeMillis()) }
+      reported?.let { backgroundEnded(it, j3.threads.BackgroundState.FINISHED, null, System.currentTimeMillis(), by = EndedBy.SUBAGENT_RECORD, from = connection) }
       if (item is TranscriptItem.Permission && event is AgentEvent.PermissionAsked) {
         asked(connection, item, event, number)
         noteSubagents()
@@ -1994,7 +2059,7 @@ class ThreadSession(
         // The agent took the report of a subagent: the subagent is over. The record tells the same end, and it
         // alone knows a failure and a stop. The first of the two counts. A command ends by the record only.
         is AgentEvent.BackgroundReported -> if (event.taskId in followedTasks && followsSubagent(event.taskId) && synchronized(transcriptOrder) { codexOwner !== connection }) {
-          backgroundEnded(event.taskId, j3.threads.BackgroundState.FINISHED, null, System.currentTimeMillis())
+          backgroundEnded(event.taskId, j3.threads.BackgroundState.FINISHED, null, System.currentTimeMillis(), by = EndedBy.SUBAGENT_RECORD, from = connection)
         }
         is AgentEvent.Failed -> {
           sawEnd = true
@@ -2076,6 +2141,9 @@ class ThreadSession(
    * the agent started by itself. Then only the notices of that part say whether it failed. Its time is added to the
    * time of the turn [turn]. The snapshot after the turn [turn] is taken again.
    */
+  /** The generation of the own turn [part] of the turn [turn] in the live work: never that of a turn of the user. */
+  private fun ownGeneration(turn: Int, part: Int): Long = -(turn.toLong() * 100_000 + part)
+
   private fun finishTurn(turn: Int, endedNormally: Boolean, broken: String?, reached: List<j3.usage.UsageLimit>, snapshot: Boolean, part: Int = 0, handed: Boolean = true) {
     val items = store.transcript(threadId)
     val error = (if (part > 0) items.filter { it.key.startsWith("t$turn-o$part-") } else items.drop(items.indexOfLast { it.key == "t$turn-u" } + 1))
@@ -2128,6 +2196,7 @@ class ThreadSession(
         continueAt = null, continueAskedAt = null, limitDismissed = false,
       )
     }
+    synchronized(transcriptOrder) { live(LiveSignal.TurnEnded(if (part > 0) ownGeneration(turn, part) else turn.toLong(), System.currentTimeMillis())) }
     // "Resume at reset" stored: the wish is noted on the thread as a press of "Continue at reset" notes it, against
     // the thread as this step wrote it. Anything that changed the thread since (Dismiss, a new name) came first.
     j3.usage.noteOnLimit(store, written, choice)
@@ -4194,7 +4263,7 @@ class ThreadSession(
         agentStepOf.values.retainAll(agentSteps.keys)
       }
       if (codex) watchCodex(fresh)
-      else agentStepsJob = scope.launch { fresh.backgroundSteps.collect { lateStep(it) } }
+      else agentStepsJob = scope.launch { fresh.backgroundSteps.collect { lateStep(fresh, it) } }
       handedOver = true
       return fresh
     }
@@ -4271,12 +4340,15 @@ class ThreadSession(
         if (item.taskId in followedTasks) continue
         startedHere += startedKey(item.key)
         followedTasks = followedTasks + item.taskId
+        val ownerOfStart = ownerOf(owner)
+        live(LiveSignal.Started(liveEntry(item, ownerOfStart, LiveProvider.CODEX)))
         try {
           store.append(threadId, item)
         }
         catch (e: Exception) {
           followedTasks = followedTasks - item.taskId
           startedHere -= startedKey(item.key)
+          live(LiveSignal.RecordEnded(item.key, ownerOfStart, LiveState.GONE, null, System.currentTimeMillis(), EndedBy.SESSION))
           throw e
         }
         if (start.task.kind == BackgroundKind.SUBAGENT) child = true
@@ -4348,7 +4420,7 @@ class ThreadSession(
 
   private fun endCodex(owner: AgentConnection, id: String, state: BackgroundState, exit: Int? = null, answer: String? = null) {
     try {
-      backgroundEnded(id, state, exit, System.currentTimeMillis(), owner = owner, answer = answer)
+      backgroundEnded(id, state, exit, System.currentTimeMillis(), owner = owner, answer = answer, by = EndedBy.CODEX, from = owner)
     }
     catch (e: java.io.IOException) {
       LOG.warn("j3: a background task end was not written (${e.javaClass.simpleName})")
@@ -4438,8 +4510,9 @@ class ThreadSession(
           scope, recordPollMs, { recordOfSession() }, size,
           running = { followedTasks },
           exited = agent.exited,
-          onEnd = { backgroundEnded(it.taskId, it.state, it.exit, System.currentTimeMillis()) },
-          // The process of the agent ended between turns. The connection stays: the next turn finds it broken, as before.
+          onEnd = { backgroundEnded(it.taskId, it.state, it.exit, System.currentTimeMillis(), from = agent) },
+          // The process of the agent ended between turns, and the record was read once more. The connection stays:
+          // the next turn finds it broken, as before.
           onExit = { backgroundGone() },
           ownTurn = { ownOpen },
           onTurnEnd = { it.end("record") },
@@ -4462,7 +4535,7 @@ class ThreadSession(
     val now = System.currentTimeMillis()
     for (taskId in followedTasks) {
       try {
-        backgroundEnded(taskId, j3.threads.BackgroundState.GONE, null, now)
+        backgroundEnded(taskId, j3.threads.BackgroundState.GONE, null, now, by = EndedBy.SESSION)
       }
       catch (e: java.io.IOException) {
         // The end could not be written. The session ends all the same, and the other tasks get their end. The task
@@ -4481,7 +4554,11 @@ class ThreadSession(
    */
   internal fun sweepBackground() {
     for (item in j3.threads.runningBackground(store.peekTranscript(threadId))) {
-      backgroundEnded(item.taskId, j3.threads.BackgroundState.GONE, null, at = null, sweptKey = item.key)
+      backgroundEnded(item.taskId, j3.threads.BackgroundState.GONE, null, at = null, sweptKey = item.key, by = EndedBy.SESSION)
+    }
+    // A count that no entry of this session has is not true: the thread's counts are the live work's.
+    if (store.get(threadId)?.let { it.live != _liveWork.value.counts } == true) synchronized(transcriptOrder) {
+      store.update(threadId) { if (it.live == _liveWork.value.counts) it else it.copy(live = _liveWork.value.counts) }
     }
   }
 
@@ -4498,12 +4575,12 @@ class ThreadSession(
    * task can have the same task id as the item.
    */
   internal fun backgroundEnded(taskId: String, state: j3.threads.BackgroundState, exit: Int?, at: Long?, sweptKey: String? = null,
-                               owner: AgentConnection? = null, answer: String? = null) {
+                               owner: AgentConnection? = null, answer: String? = null, by: EndedBy = EndedBy.RECORD, from: AgentConnection? = null) {
     // How the count of the thread is told after this end. Null when the end changes no count.
     var agents: j3.threads.BackgroundState? = null
     var call: String? = null
     try {
-      backgroundEndedOf(taskId, state, exit, at, sweptKey, owner, answer, { call = it }) { agents = it }
+      backgroundEndedOf(taskId, state, exit, at, sweptKey, owner, answer, by, from, { call = it }) { agents = it }
     }
     finally {
       // After the task is not followed any more, and not under [transcriptOrder]. Also after a write that failed:
@@ -4579,7 +4656,7 @@ class ThreadSession(
    * written under the row of its subagent. A step of a subagent that has its end is dropped. The report of a
    * subagent that the agent took ends that subagent, as in a turn.
    */
-  private fun lateStep(event: AgentEvent) {
+  private fun lateStep(from: AgentConnection, event: AgentEvent) {
     try {
       if (event is AgentEvent.BackgroundReported) {
         val ends = synchronized(transcriptOrder) {
@@ -4591,7 +4668,7 @@ class ThreadSession(
           }
           event.taskId in followedTasks && followsSubagent(event.taskId)
         }
-        if (ends) backgroundEnded(event.taskId, j3.threads.BackgroundState.FINISHED, null, System.currentTimeMillis())
+        if (ends) backgroundEnded(event.taskId, j3.threads.BackgroundState.FINISHED, null, System.currentTimeMillis(), by = EndedBy.SUBAGENT_RECORD, from = from)
         return
       }
       val step = synchronized(transcriptOrder) {
@@ -4622,7 +4699,8 @@ class ThreadSession(
    * a subagent that got its end here.
    */
   private fun backgroundEndedOf(
-    taskId: String, state: j3.threads.BackgroundState, exit: Int?, at: Long?, sweptKey: String?, owner: AgentConnection?, answer: String?, ofCall: (String) -> Unit,
+    taskId: String, state: j3.threads.BackgroundState, exit: Int?, at: Long?, sweptKey: String?, owner: AgentConnection?, answer: String?,
+    by: EndedBy, from: AgentConnection?, ofCall: (String) -> Unit,
     counted: (j3.threads.BackgroundState) -> Unit,
   ) {
     synchronized(transcriptOrder) {
@@ -4637,6 +4715,10 @@ class ThreadSession(
           // Another reader told this end a moment ago. That end tells the count, and this one is nothing new.
           if (taskId !in followedTasks) return
           followedTasks = followedTasks - taskId
+          // Its entry ends with it: j3 does not know that the work finished.
+          for (gone in _liveWork.value.live.filter { it.taskId == taskId }) {
+            live(LiveSignal.RecordEnded(gone.key, from?.let(::ownerOf) ?: gone.owner, LiveState.GONE, null, at ?: System.currentTimeMillis(), EndedBy.SESSION))
+          }
           // The item was taken out of the conversation, or has its end. j3 does not know that the work finished.
           counted(j3.threads.BackgroundState.GONE)
           return
@@ -4644,8 +4726,23 @@ class ThreadSession(
         found
       }
       if (j3.threads.backgroundState(item.state) != j3.threads.BackgroundState.RUNNING) return
-      if (j3.threads.backgroundKind(item.kind) == j3.threads.BackgroundKind.SUBAGENT) counted(state)
-      val (ended, notice) = j3.threads.backgroundEnd(if (answer == null) item else item.copy(answer = answer), state, exit, at)
+      // The live work decides the end, by its rules: the item gets the state, exit and cause that it gives. An
+      // item of an earlier run of the app (the sweep) has no entry: it ends as it is told.
+      var endState = state
+      var endExit = exit
+      var endedBy: EndedBy? = by
+      val entry = if (sweptKey == null) _liveWork.value.entries.firstOrNull { it.key == item.key } else null
+      if (entry != null) {
+        val signal = LiveSignal.RecordEnded(item.key, from?.let(::ownerOf) ?: entry.owner, liveStateOf(state), exit, at ?: System.currentTimeMillis(), by)
+        val now = live(signal).entries.first { it.key == item.key }
+        // An end of another owner, or one that the rules refuse: nothing ends.
+        if (now.state.live) return
+        endState = backgroundStateOf(now.state)
+        endExit = now.exit
+        endedBy = now.endedBy
+      }
+      if (j3.threads.backgroundKind(item.kind) == j3.threads.BackgroundKind.SUBAGENT) counted(endState)
+      val (ended, notice) = j3.threads.backgroundEnd((if (answer == null) item else item.copy(answer = answer)).copy(endedBy = endedBy?.name), endState, endExit, at)
       // The subagent has its end: no step of it stays running. The reducer of its steps is let go.
       // The sweep ends an item of a session that is over. It has no reducer here.
       if (sweptKey == null) item.callId?.let { callId ->
@@ -4666,7 +4763,7 @@ class ThreadSession(
         // The notice first, and on the disk before the item has its end: an ended item never stands with no notice,
         // in memory or in the file. A notice with a running item is put right by the next end of that item.
         if (!store.appendFlushed(threadId, notice)) throw java.io.IOException("the notice of an end was not written")
-        if (item.codex && item.kind == BackgroundKind.COMMAND.word) endCodexCommand(item, state, exit, at)
+        if (item.codex && item.kind == BackgroundKind.COMMAND.word) endCodexCommand(item, endState, endExit, at)
         store.append(threadId, ended)
         // What the agent says next stands after the notice, in a row of its own.
         steered = true
@@ -4686,44 +4783,40 @@ class ThreadSession(
    * task this session follows.
    */
   private fun runningAgents(): List<TranscriptItem.Background> {
-    val followed = followedTasks
-    return store.transcript(threadId).filterIsInstance<TranscriptItem.Background>().filter {
-      it.taskId in followed && j3.threads.backgroundKind(it.kind) == j3.threads.BackgroundKind.SUBAGENT &&
-      j3.threads.backgroundState(it.state) == j3.threads.BackgroundState.RUNNING
-    }
+    val live = _liveWork.value.live.filter { it.kind == LiveKind.SUBAGENT }.mapTo(HashSet()) { it.key }
+    if (live.isEmpty()) return emptyList()
+    return store.transcript(threadId).filterIsInstance<TranscriptItem.Background>().filter { it.key in live }
   }
 
   /**
-   * Writes the count of the running background subagents to the thread ([j3.threads.J3Thread.backgroundAgents]).
-   * Called after the item of a subagent was written ([ended] is null) and after a subagent got its end. Never
-   * called under [gate]. The count is read in the step that writes it, so the last call writes what is true.
+   * Writes the child rows of the running Codex subagents to the thread. The counts are written by [live], in the
+   * step of the start or the end. Called after the item of a subagent was written ([ended] is null) and after a
+   * subagent got its end. Never called under [gate].
    *
-   * The last subagent ended and no turn is open: the thread is done only after [agentsDoneWaitMs]. The end of a
-   * subagent wakes the agent in most cases, and the end of that turn says done. A subagent that ended with its
-   * session clears the count at once and writes no time: j3 does not know that the work finished.
+   * The last subagent ended and no turn is open: the end time of the thread is written only after
+   * [agentsDoneWaitMs]. The end of a subagent wakes the agent in most cases, and the end of that turn says done. A
+   * subagent that ended with its session writes no time: j3 does not know that the work finished.
    */
   private fun agentsChanged(ended: j3.threads.BackgroundState?) {
     var wait = false
     // A subagent started: a wait of an earlier end says nothing about it.
     if (ended == null) agentsRound.incrementAndGet()
+    // The end of the turn that the wait finds, to tell a turn that came meanwhile.
+    var mark: Long? = null
     val written = agentsWrite { before ->
       val rows = runningAgents()
-      val running = rows.size
       val children = rows.filter { it.codex }.map {
         j3.threads.SubagentInfo(it.key, it.command, startedAt = it.startedAt)
       }
       val now = before.subagents.filter { !it.codexChild } + children
       val thread = if (now == before.subagents) before else before.copy(subagents = now)
-      when {
-        running > 0 -> if (thread.backgroundAgents == running) thread else thread.copy(live = j3.threads.LiveCounts(subagents = running))
-        thread.backgroundAgents == 0 -> thread
-        // A turn is open, or the thread waits or is settled: the end of the turn says done, or nothing does.
-        ended == null || ended == j3.threads.BackgroundState.GONE || thread.state != ThreadState.IDLE -> thread.copy(live = j3.threads.LiveCounts())
-        else -> {
-          wait = true
-          thread
-        }
+      // The last subagent ended, and no turn is open: the thread is done after the wait. A subagent that ended with
+      // its session writes no time: j3 does not know that the work finished.
+      if (rows.isEmpty() && ended != null && ended != j3.threads.BackgroundState.GONE && thread.state == ThreadState.IDLE && thread.turnStartedAt == null) {
+        wait = true
+        mark = thread.finishedAt
       }
+      thread
     }
     if (!written || !wait) return
     val round = agentsRound.incrementAndGet()
@@ -4733,13 +4826,13 @@ class ThreadSession(
         when {
           // A later subagent started or ended: its own wait says done.
           agentsRound.get() != round -> thread
-          // A turn took the count, or a subagent runs again.
-          thread.backgroundAgents == 0 || runningAgents().isNotEmpty() -> thread
+          // A subagent runs again, or a turn came and wrote its own end.
+          runningAgents().isNotEmpty() || thread.finishedAt != mark || thread.turnStartedAt != null -> thread
           // No turn came: the thread is done now. A new time of the end makes it unread and is told once.
           thread.state == ThreadState.IDLE -> maxOf(System.currentTimeMillis(), (thread.finishedAt ?: 0) + 1).let {
-            thread.copy(live = j3.threads.LiveCounts(), finishedAt = it, backgroundFinishedAt = it, turnFinishedAt = thread.turnEnd)
+            thread.copy(finishedAt = it, backgroundFinishedAt = it, turnFinishedAt = thread.turnEnd)
           }
-          else -> thread.copy(live = j3.threads.LiveCounts())
+          else -> thread
         }
       }
     }

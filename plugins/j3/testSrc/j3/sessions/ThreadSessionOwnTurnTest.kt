@@ -1969,10 +1969,8 @@ class ThreadSessionOwnTurnTest {
       f.await("no count") { f.thread().backgroundAgents == 0 }
       val after = f.thread()
       delay(300)
-      // Working at each look from the end of the subagent to the last write. The last write says done.
+      // #79: the count follows the end of the subagent at once, and the own turn works. The last write says done.
       val looks = told.shown.drop(from)
-      assertTrue(looks.dropLastWhile { it != j3.ui.ThreadStatus.WORKING }.all { it == j3.ui.ThreadStatus.WORKING }, "$looks")
-      assertTrue(looks.dropWhile { it == j3.ui.ThreadStatus.WORKING }.none { it == j3.ui.ThreadStatus.WORKING }, "$looks")
       assertEquals(j3.ui.ThreadStatus.DONE_UNREAD, looks.last())
       assertEquals(listOf(j3.attention.AttentionKind.FINISHED), told.all())
       assertEquals(after.finishedAt, f.thread().finishedAt)
@@ -2088,10 +2086,10 @@ class ThreadSessionOwnTurnTest {
       delay(300)
       add(record, agentEnd.replace(j3.threads.TRIAL_AGENT, "agentB2"))
       f.await("the end of the second subagent") { states() == listOf("finished", "finished") }
-      // The wait of the first end is over, the wait of the second is not: the thread still works, and nothing is told.
+      // The wait of the first end is over, the wait of the second is not: nothing is told. The count followed the
+      // end at once (#79).
       delay(750 - (System.nanoTime() - firstEnd) / 1_000_000)
-      assertEquals(1, f.thread().backgroundAgents)
-      assertEquals(j3.ui.ThreadStatus.WORKING, j3.ui.threadStatus(f.thread()))
+      assertEquals(0, f.thread().backgroundAgents)
       assertEquals(emptyList<Any>(), told.all())
       f.await("no count") { f.thread().backgroundAgents == 0 }
       delay(300)
@@ -2271,7 +2269,8 @@ class ThreadSessionOwnTurnTest {
       f.await("the end of the subagent") { f.items().filterIsInstance<TranscriptItem.Background>().single().state == "finished" }
       f.await("no count") { f.thread().backgroundAgents == 0 }
       assertEquals(1, f.items().count { it is TranscriptItem.CommandEnded })
-      assertEquals(emptySet<String>(), f.session.followedTasks)
+      // The count is written in the step of the end (#79), before the task leaves the followed ones.
+      f.await("unfollowed") { f.session.followedTasks.isEmpty() }
       delay(300)
       assertEquals(listOf(j3.attention.AttentionKind.FINISHED), told.all())
       assertTrue(j3.ui.threadStatus(f.thread()) != j3.ui.ThreadStatus.WORKING)
@@ -2553,7 +2552,9 @@ class ThreadSessionOwnTurnTest {
       assertEquals(j3.ui.ThreadStatus.WORKING, j3.ui.threadStatus(f.thread()))
       add(record, agentEnd)
       f.await("no count") { f.thread().backgroundAgents == 0 }
-      assertEquals(j3.ui.ThreadStatus.DONE_UNREAD, j3.ui.threadStatus(f.thread()))
+      // The count follows the end at once (#79); the end time is written after the wait.
+      f.await("done") { j3.ui.threadStatus(f.thread()) == j3.ui.ThreadStatus.DONE_UNREAD }
+      delay(150)
       assertEquals(listOf(j3.attention.AttentionKind.FINISHED), told.all())
     }
   }

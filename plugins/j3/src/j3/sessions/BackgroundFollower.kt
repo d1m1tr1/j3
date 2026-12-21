@@ -83,10 +83,9 @@ class BackgroundFollower(
     val asked = ArrayList<CompletableDeferred<Unit>>()
     while (true) {
       while (true) asked += asks.tryReceive().getOrNull() ?: break
-      if (exited != null && exited.isCompleted) {
-        onExit()
-        return@launch
-      }
+      // The agent's process ended: the record is read once more, so an end that it wrote before its exit is told
+      // as that end, and only then is the rest ended by [onExit].
+      val exitedNow = exited != null && exited.isCompleted
       // The session can take an own turn after the line of its end was read.
       try {
         tell(ownTurn())
@@ -94,7 +93,7 @@ class BackgroundFollower(
       catch (e: Exception) {
         rethrowControlFlowException(e)
       }
-      if (running().isEmpty() && ownTurn() == null && over()) return@launch
+      if (!exitedNow && running().isEmpty() && ownTurn() == null && over()) return@launch
       val lines = try {
         file()?.let(reader::read).orEmpty()
       }
@@ -107,7 +106,7 @@ class BackgroundFollower(
         val own = ownTurn()
         turnEndAt(line)?.let { lastEnd = maxOf(it, lastEnd ?: it) }
         if (now.isEmpty() && own == null) {
-          if (over()) return@launch
+          if (!exitedNow && over()) return@launch
           continue
         }
         try {
@@ -121,9 +120,14 @@ class BackgroundFollower(
       }
       for (ask in asked) ask.complete(Unit)
       asked.clear()
-      // The next read is after [pollMs], or at once when a caller of [round] asks for it.
+      if (exitedNow) {
+        onExit()
+        return@launch
+      }
+      // The next read is after [pollMs], at once when a caller of [round] asks for it, or when the agent's process ends.
       select {
         asks.onReceive { asked += it }
+        if (exited != null && !exited.isCompleted) exited.onAwait {}
         onTimeout(pollMs) {}
       }
     }

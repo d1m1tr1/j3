@@ -298,3 +298,21 @@ private fun stoppingOr(entry: LiveEntry, state: LiveState, exit: Int?, at: Long,
 /** [entry], ended by the check, corrected by a later end: state, exit and cause; its end time and notice key are kept. */
 private fun corrected(entry: LiveEntry, state: LiveState, exit: Int?, by: EndedBy): LiveEntry =
   entry.copy(state = state, exit = exit, endedBy = by, correctable = false)
+
+/** The live state of an end that the transcript names: finished is [LiveState.ENDED]; running has no end and gives [LiveState.RUNNING]. */
+fun liveStateOf(state: j3.threads.BackgroundState): LiveState = when (state) {
+  j3.threads.BackgroundState.RUNNING -> LiveState.RUNNING
+  j3.threads.BackgroundState.FINISHED -> LiveState.ENDED
+  j3.threads.BackgroundState.FAILED -> LiveState.FAILED
+  j3.threads.BackgroundState.STOPPED -> LiveState.STOPPED
+  j3.threads.BackgroundState.GONE -> LiveState.GONE
+}
+
+/** The state of [state] as the transcript keeps it. STOPPING is in memory only: the transcript keeps it as running. */
+fun backgroundStateOf(state: LiveState): j3.threads.BackgroundState = when (state) {
+  LiveState.RUNNING, LiveState.STOPPING -> j3.threads.BackgroundState.RUNNING
+  LiveState.ENDED -> j3.threads.BackgroundState.FINISHED
+  LiveState.FAILED -> j3.threads.BackgroundState.FAILED
+  LiveState.STOPPED -> j3.threads.BackgroundState.STOPPED
+  LiveState.GONE -> j3.threads.BackgroundState.GONE
+}
