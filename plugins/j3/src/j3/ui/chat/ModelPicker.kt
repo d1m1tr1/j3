@@ -296,9 +296,11 @@ internal fun PickerSections(
       // Never an empty, silent section (part 46): while it is looked for, when the agent lists none, and why it comes later.
       val note = state.modelsNote ?: ModelsNote.LATER
       val words = modelsNoteText(note, state.agentName, state.modelsLeaveHistory)
-      Row(Modifier.padding(horizontal = S.s2, vertical = S.s1), verticalAlignment = Alignment.CenterVertically) {
+      val pointer = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+      val over by pointer.collectIsHoveredAsState()
+      Row(Modifier.hoverable(pointer).padding(horizontal = S.s2, vertical = S.s1), verticalAlignment = Alignment.CenterVertically) {
         if (note == ModelsNote.LOOKING) {
-          LookingRing()
+          LookingRing(frozen = over, of = state.agentName)
           Box(Modifier.width(S.s2))
         }
         Text(words, color = dim, style = Kit.type.secondary)
@@ -378,12 +380,12 @@ private fun composerAgentId(name: String) =
 /** The words after a pick that the newest list lacks. */
 const val NO_LONGER_OFFERED = "no longer offered"
 
-/** The ring beside `Looking for the models of …`: a quiet line with an arc of the accent that turns on the shared ticker. */
+/** The ring beside `Looking for the models of …`: a quiet line with an arc of the accent that turns on the shared ticker, for the models [of] one agent. It is still while [frozen]. */
 @Composable
-internal fun LookingRing() {
+internal fun LookingRing(frozen: Boolean, of: String) {
   val line = Kit.colors.borderStrong
   val accent = Kit.colors.accent
-  androidx.compose.foundation.Canvas(Modifier.liveSpin(live = true, frozen = false).size(S.s2)) {
+  androidx.compose.foundation.Canvas(Modifier.liveSpin(live = true, frozen = frozen, identity = of).size(S.s2)) {
     val stroke = androidx.compose.ui.graphics.drawscope.Stroke(width = ComposerLimits.progressStroke.toPx())
     drawCircle(line, style = stroke)
     drawArc(accent, -90f, 90f, useCenter = false, style = stroke)

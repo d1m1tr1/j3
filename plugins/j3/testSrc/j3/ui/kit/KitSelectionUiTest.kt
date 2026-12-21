@@ -18,7 +18,6 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
-import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
 
@@ -36,14 +35,22 @@ class KitSelectionUiTest {
   @AfterEach
   fun timers() = awaitSwingTimers()
 
+  /** Reads what is selected outside of the rows: a row that is scrolled away cannot leave its last answer here. */
+  @androidx.compose.runtime.Composable
+  private fun Known(known: MutableMap<Int, Boolean>) {
+    for (index in 0..3) known[index] = rowSelected("r$index")
+  }
+
   @Test
   fun `only the rows whose own text is selected say so, also with the same words, across rows and after a scroll`() = runComposeUiTest {
     lateinit var list: LazyListState
     val selected = java.util.TreeSet<Int>()
+    val known = HashMap<Int, Boolean>()
     var composed = 0
     setContent {
       list = rememberLazyListState()
       KitSelectionContainer {
+        Known(known)
         LazyColumn(Modifier.height(100.dp).testTag("list"), state = list) {
           items(30) { index ->
             composed++
@@ -62,9 +69,10 @@ class KitSelectionUiTest {
     assertEquals(listOf(1), now())
     assertEquals(before + 1, composed, "only the row whose answer changed recomposes")
     runBlocking { list.scrollToItem(20) }
-    assertTrue(1 in now(), "a selected row that scrolled away is still selected")
-    runBlocking { list.scrollToItem(0) }
     waitForIdle()
+    assertEquals(listOf(1), known.filterValues { it }.keys.toList(), "a selected row that scrolled away is still selected")
+    runBlocking { list.scrollToItem(0) }
+    assertEquals(listOf(1), now())
     onNodeWithTag("list").performMouseInput { moveTo(Offset(5f, 5f)); press(); moveTo(Offset(20f, 40f)); release() }
     assertEquals(listOf(0, 1, 2), now())
     onNodeWithTag("r3").performMouseInput { click(centerLeft) }

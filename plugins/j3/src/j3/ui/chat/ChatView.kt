@@ -1109,10 +1109,11 @@ internal fun ToolCallView(item: TranscriptItem.ToolCall, onOpenDiff: (FileDiff) 
   var focused by remember { mutableStateOf(false) }
   val frozen = over || focused || rowSelected(item.key)
   fun words(text: String) = rowText(item.key, text)
-  Column {
+  // The pointer over the opened output is over the call too.
+  Column(Modifier.hoverable(pointer)) {
     val runs = item.status == ToolStatus.RUNNING
     Row(
-      Modifier.onFocusChanged { focused = it.hasFocus }.hoverable(pointer)
+      Modifier.onFocusChanged { focused = it.hasFocus }
         .semantics(mergeDescendants = true) { if (runs) contentDescription = "${item.title}, running" }
         .clickable(enabled = detail != null) { open = !open },
       verticalAlignment = Alignment.CenterVertically,

@@ -6,7 +6,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -61,7 +65,10 @@ class ToolCallRingUiTest {
   private fun ComposeUiTest.calls(rig: MotionRig, vararg calls: () -> TranscriptItem.ToolCall) = motionSurface(rig) {
     JewelTheme(testTheme(kitValues(KitMode.Dark)), swingCompatMode = false) {
       KitSelectionContainer {
-        Column(Modifier.width(360.dp)) { for (call in calls) Tagged(call()) }
+        Column(Modifier.width(360.dp)) {
+          for (call in calls) Tagged(call())
+          Box(Modifier.size(10.dp).testTag("elsewhere").focusable())
+        }
       }
     }
   }
@@ -118,6 +125,8 @@ class ToolCallRingUiTest {
     assertEquals(0, rig.motion.subscribers)
   }
 
+  private fun ComposeUiTest.gap(tag: String): String = pixelsOf(tag).let { it.gapAt(kitColors(dark = true).inkMuted, 12, 2, (it.height - 12) / 2) }
+
   @Test
   fun `it holds still while its own text is selected, and another row's selection leaves it turning`() = runComposeUiTest {
     val rig = MotionRig()
@@ -126,20 +135,41 @@ class ToolCallRingUiTest {
     passMs(rig, 400)
     motionFrames()
     assertEquals(2, rig.motion.subscribers)
-    onNodeWithTag("a").performMouseInput { moveTo(androidx.compose.ui.geometry.Offset(30f, centerY)); press(); moveTo(androidx.compose.ui.geometry.Offset(60f, centerY)); moveTo(androidx.compose.ui.geometry.Offset(70f, centerY)); release(); exit() }
+    onNodeWithTag("a").performMouseInput { moveTo(Offset(30f, centerY)); press(); moveTo(Offset(60f, centerY)); moveTo(Offset(70f, centerY)); release(); exit() }
     motionFrames()
-    assertEquals(1, rig.motion.subscribers, "the row whose words are selected holds still, the other turns")
-    onNodeWithTag("b").performMouseInput { moveTo(androidx.compose.ui.geometry.Offset(30f, centerY)); press(); release(); exit() }
+    phaseTo(rig, 500)
+    assertEquals(1, rig.motion.subscribers)
+    assertEquals("top" to "bottom", gap("a") to gap("b"), "the row whose words are selected holds still, the other turns")
+    onNodeWithTag("b").performMouseInput { moveTo(Offset(30f, centerY)); press(); release(); exit() }
     motionFrames()
+    phaseTo(rig, 250)
     assertEquals(2, rig.motion.subscribers, "the selection went")
+    assertEquals("right" to "right", gap("a") to gap("b"))
   }
 
   @Test
-  fun `the ring of the model picker turns on the shared ticker, and is still under Off`() = runComposeUiTest {
+  fun `Codex on 059b47a7fd05 - the pointer over the opened output holds the ring still`() = runComposeUiTest {
     val rig = MotionRig()
-    motionSurface(rig) {
-      JewelTheme(testTheme(kitValues(KitMode.Dark)), swingCompatMode = false) { Column(Modifier.testTag("ring")) { LookingRing() } }
-    }
+    calls(rig, { call("a", output = "one\ntwo\nthree") })
+    onNodeWithContentDescription("Run npm test, running").performMouseInput { moveTo(center); press(); release(); exit() }
+    motionFrames()
+    onNodeWithText("one\ntwo\nthree").assertExists()
+    // The press gave the row the focus, which holds the ring too: take it away.
+    onNodeWithTag("elsewhere").requestFocus()
+    passMs(rig, 400)
+    motionFrames()
+    assertEquals(1, rig.motion.subscribers)
+    onNodeWithText("one\ntwo\nthree").performMouseInput { moveTo(center) }
+    motionFrames()
+    assertEquals(0, rig.motion.subscribers)
+  }
+
+  @Test
+  fun `the ring of the model picker turns on the shared ticker, waits again for another agent, and is still under the pointer and Off`() = runComposeUiTest {
+    val rig = MotionRig()
+    var frozen by mutableStateOf(false)
+    var agent by mutableStateOf("Codex")
+    motionSurface(rig) { Column(Modifier.testTag("ring")) { LookingRing(frozen, agent) } }
     passMs(rig, 400)
     motionFrames()
     assertEquals(1, rig.motion.subscribers)
@@ -147,9 +177,21 @@ class ToolCallRingUiTest {
     fun arc(): List<Boolean> = pixelsOf("ring").let { map -> listOf(map.width - 2 to 1, map.width - 2 to map.height - 2, 1 to map.height - 2, 1 to 1).map { (x, y) -> map[x, y].blue - map[x, y].red > (accent.blue - accent.red) / 2 } }
     val seen = (0..3).map { phaseTo(rig, it * 250L); arc().indexOf(true) }
     assertEquals(listOf(0, 1, 2, 3), seen, "a quarter of accent that turns once a second")
-    rig.allowed.value = false
+    agent = "Claude Code"
+    motionFrames(2)
+    assertEquals(0, rig.motion.subscribers, "another agent's look: it waits 300 ms again")
+    passMs(rig, 400)
     motionFrames()
-    assertEquals(0, rig.motion.subscribers)
-    assertEquals(0, arc().indexOf(true))
+    assertEquals(1, rig.motion.subscribers)
+    for ((stop, back) in listOf<Pair<() -> Unit, () -> Unit>>({ frozen = true } to { frozen = false }, { rig.allowed.value = false } to { rig.allowed.value = true })) {
+      phaseTo(rig, 500)
+      stop()
+      motionFrames()
+      assertEquals(0, rig.motion.subscribers)
+      assertEquals(0, arc().indexOf(true))
+      back()
+      motionFrames()
+      assertEquals(1, rig.motion.subscribers)
+    }
   }
 }
