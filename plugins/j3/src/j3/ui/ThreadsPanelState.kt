@@ -631,13 +631,16 @@ fun subagentsText(thread: J3Thread): String? {
 
 private const val TASK_SHOWN = 120
 
-/** The keys of the launch rows of [thread] that run: a live child row of one of them is the same subagent. */
-private fun launching(thread: J3Thread): Set<String> = thread.subagents.filter { it.state == SubagentState.RUNNING && !it.liveChild }.mapTo(HashSet()) { it.key }
+/** The keys of the launch rows of [thread]: a live child row of one of them is the same subagent. */
+private fun launches(thread: J3Thread): Set<String> = thread.subagents.filter { !it.liveChild }.mapTo(HashSet()) { it.key }
 
-/** The subagents of [thread] once each: a live child row whose launch row runs is not counted again. */
+/** Whether [sub] is the live child row of a launch row that [thread] has. */
+private fun childOfLaunch(sub: j3.threads.SubagentInfo, launches: Set<String>): Boolean = sub.liveChild && !sub.codexChild && sub.key.removePrefix("bg-") in launches
+
+/** The subagents of [thread] once each: a live child row of a launch row is the same subagent. */
 private fun subagentsOnce(thread: J3Thread): Int {
-  val launching = launching(thread)
-  return thread.subagents.count { !(it.liveChild && !it.codexChild && it.key.removePrefix("bg-") in launching) }
+  val launches = launches(thread)
+  return thread.subagents.count { !childOfLaunch(it, launches) }
 }
 
 /**
@@ -654,10 +657,11 @@ private fun subagentRows(thread: J3Thread, nowMs: Long): List<SubagentRow> {
   // child rows of their live background subagents (#79 L1) stay while those run.
   val running = thread.state == ThreadState.IDLE && thread.backgroundAgents > 0
   val codex = running && j3.threads.codexForms(thread.agentId, thread.id)
-  val launching = launching(thread)
+  // The launch rows that show: one that runs, waits or failed. Its live child row would say the subagent twice; once
+  // the launch row is done (the subagent went to the background), the child row stands for it.
+  val shownLaunches = thread.subagents.filter { !it.liveChild && it.state != SubagentState.DONE }.mapTo(HashSet()) { it.key }
   return thread.subagents.mapNotNull { sub ->
-    // While its turn runs the subagent has its launch row: its live child row would say it twice.
-    if (live && sub.liveChild && !sub.codexChild && sub.key.removePrefix("bg-") in launching) return@mapNotNull null
+    if (live && childOfLaunch(sub, shownLaunches)) return@mapNotNull null
     val behind = codex || (running && sub.liveChild)
     val (status, word) = when (sub.state) {
       SubagentState.RUNNING -> if (live || behind) ThreadStatus.WORKING to "Working" else return@mapNotNull null

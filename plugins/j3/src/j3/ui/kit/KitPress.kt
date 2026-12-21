@@ -60,8 +60,9 @@ fun Modifier.kitPress(
     if (!enabled) disabled()
   }
   if (!enabled && !focusableWhenDisabled) return described
-  // Whether the Enter or Space that is down was pressed while the part was on.
-  val keyDownOn = androidx.compose.runtime.remember { booleanArrayOf(false) }
+  // Each Enter or Space that is down, and whether its first press came while the part was on: a key held down, whose
+  // repeats come after the part turned on, still does not act. Let go of with the focus.
+  val keysDown = androidx.compose.runtime.remember { HashMap<androidx.compose.ui.input.key.Key, Boolean>() }
   // The same chain on and off: the focus stays when the part turns off (a Stop that turns Stopping…).
   if (focusableWhenDisabled) return semantics(mergeDescendants = true) {
     said?.let { contentDescription = it }
@@ -72,6 +73,7 @@ fun Modifier.kitPress(
       state.focused = it.isFocused
       state.inside = it.hasFocus
       if (!it.hasFocus) state.byPointer = false
+      if (!it.isFocused) keysDown.clear()
     }
     // A press ends here: it reaches the part only while it is on, and never the part it stands on. Only the primary
     // button presses, and only a press and a release that both happened while the part is on, inside it.
@@ -97,9 +99,9 @@ fun Modifier.kitPress(
       if (!state.focused) return@onPreviewKeyEvent false
       // While off, Enter and Space are taken and do nothing. A key pressed while off does not act when it is let go
       // after the part turned on.
-      if (isRowPress(event.key) && event.type == androidx.compose.ui.input.key.KeyEventType.KeyDown) keyDownOn[0] = enabled
-      if (enabled && keyDownOn[0] && rowActs(event.key, event.type, state.focused)) act()
-      if (event.type == androidx.compose.ui.input.key.KeyEventType.KeyUp && isRowPress(event.key)) keyDownOn[0] = false
+      if (isRowPress(event.key) && event.type == androidx.compose.ui.input.key.KeyEventType.KeyDown && event.key !in keysDown) keysDown[event.key] = enabled
+      if (enabled && keysDown[event.key] == true && rowActs(event.key, event.type, state.focused)) act()
+      if (event.type == androidx.compose.ui.input.key.KeyEventType.KeyUp && isRowPress(event.key)) keysDown.remove(event.key)
       isRowPress(event.key)
     }
     .focusable(interactionSource = state.source)

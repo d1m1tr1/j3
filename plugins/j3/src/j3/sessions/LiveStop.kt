@@ -90,10 +90,13 @@ class LiveStop(
   private fun mayLive(id: ProcIdentity): Boolean = table.of(id.pid)?.takeIf { it.alive() }?.let { it.start == null || it.start == id.start } == true
 
   private suspend fun run(id: Long, reserved: List<LiveEntry>) {
-    if (agentAlive()) {
-      // A message that is dropped before the agent has it rolls the reservation back too.
+    // As the reservation decided, which the notice says: an attempt that said it asks the agent asks it, or stops.
+    val asked = synchronized(stepLock) { reserved.any { r -> heldNow(r.key, id)?.stop?.asked == true } }
+    if (asked) {
+      // A message that is dropped before the agent has it rolls the reservation back too; so does an agent that
+      // exited since the press (the next press stops directly).
       val withdraw = { for (e in reserved) apply(LiveSignal.StopWithdrawn(e.key, e.owner, id)) }
-      if (!ask(reserved, withdraw)) {
+      if (!agentAlive() || !ask(reserved, withdraw)) {
         withdraw()
         return
       }
@@ -140,9 +143,10 @@ class LiveStop(
           apply(LiveSignal.StopFailed(e.key, e.owner, id, failure, now()))
           return@synchronized
         }
+        // Read once: a process that ends between two reads is not looked for again.
+        val lives = (listOf(t.root) + t.members).firstOrNull { mayLive(it) }
         when {
-          (t.members + t.root).any { mayLive(it) } ->
-            apply(LiveSignal.StopFailed(e.key, e.owner, id, StopFailure.OUTLIVED, now(), pid = (listOf(t.root) + t.members).first { mayLive(it) }.pid))
+          lives != null -> apply(LiveSignal.StopFailed(e.key, e.owner, id, StopFailure.OUTLIVED, now(), pid = lives.pid))
           // Gone after j3's own signals: that is the proof of its end.
           t.sent -> gone(e)
           // Gone with no signal of j3: the liveness check ends it, after a read of the record.

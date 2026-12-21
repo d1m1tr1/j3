@@ -107,7 +107,8 @@ class SnapshotComparison(val from: Checkpoint, val now: Checkpoint, val paths: L
  * happens into the [ThreadStore]. The UI never talks to an agent directly; it reads the store and calls this.
  */
 class ThreadSession(
-  private val threadId: String,
+  /** The thread of the session: what a view of its live work is checked against. */
+  val threadId: String,
   private val store: ThreadStore,
   agent: AgentDefinition,
   private val scope: CoroutineScope,
@@ -475,8 +476,10 @@ class ThreadSession(
   private fun liveEntry(item: TranscriptItem.Background, owner: Owner, provider: LiveProvider, parentKey: String? = null, call: TranscriptItem.ToolCall? = null): LiveEntry = LiveEntry(
     key = item.key, taskId = item.taskId,
     kind = if (j3.threads.backgroundKind(item.kind) == BackgroundKind.SUBAGENT) LiveKind.SUBAGENT else LiveKind.COMMAND,
-    // The whole command, every line, from the call (Call 11); the item's one line when there is no call.
-    provider = provider, owner = owner, label = item.command, command = j3.threads.wholeCommand(call?.command) ?: item.command, startedAt = item.startedAt,
+    // The whole command, every line, from the call (Call 11); the item's one line when there is no call. Both masked,
+    // the row's label too: it is its first line.
+    provider = provider, owner = owner, label = j3.threads.wholeCommand(item.command)?.lineSequence()?.first() ?: item.command,
+    command = j3.threads.wholeCommand(call?.command) ?: j3.threads.wholeCommand(item.command) ?: item.command, startedAt = item.startedAt,
     outputPath = item.outputPath, toolKey = item.toolKey, parentKey = parentKey,
   )
 

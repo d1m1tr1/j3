@@ -193,4 +193,26 @@ class KitIconButtonUiTest {
     waitForIdle()
     assertEquals(1, pressed)
   }
+
+  @Test
+  fun `Enter and Space are each their own press - one held from off does not act by the other`() = runComposeUiTest {
+    var pressed = 0
+    var enabled by mutableStateOf(false)
+    setContent {
+      CompositionLocalProvider(LocalKit provides dark) {
+        IconButton(rowStopGlyph, "Stop", { pressed++ }, Modifier.testTag("b"), size = IconButtonSize.Row, enabled = enabled, focusableWhenDisabled = true)
+      }
+    }
+    onNodeWithTag("b").requestFocus()
+    onNodeWithTag("b").performKeyInput { keyDown(Key.Enter) }
+    enabled = true
+    waitForIdle()
+    onNodeWithTag("b").performKeyInput { keyDown(Key.Spacebar) }
+    onNodeWithTag("b").performKeyInput { keyUp(Key.Enter) }
+    waitForIdle()
+    assertEquals(0, pressed)
+    onNodeWithTag("b").performKeyInput { keyUp(Key.Spacebar) }
+    waitForIdle()
+    assertEquals(1, pressed)
+  }
 }

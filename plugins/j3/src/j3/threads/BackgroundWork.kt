@@ -197,7 +197,13 @@ private const val WHOLE_LINES_MAX = 200
  */
 fun wholeCommand(command: String?): String? {
   val lines = command?.lineSequence()?.take(WHOLE_LINES_MAX + 1)?.toList() ?: return null
-  val shown = lines.take(WHOLE_LINES_MAX).map { j3.git.maskedLine(j3.ui.chat.visible(j3.ui.chat.plain(it, WHOLE_LINE_MAX, oneLine = true))).trimEnd() }
+  val shown = lines.take(WHOLE_LINES_MAX).map { line ->
+    // A line that is cut, or was cut before (`…`), loses the word the cut goes through: it can be the start of a
+    // secret that the patterns no longer know (as a running command's line 2 does).
+    val cut = line.length > WHOLE_LINE_MAX || line.endsWith("…")
+    val kept = line.take(WHOLE_LINE_MAX).let { if (cut) it.take(maxOf(it.indexOfLast { c -> c.isWhitespace() }, 0)) + "…" else it }
+    j3.git.maskedLine(j3.ui.chat.visible(j3.ui.chat.plain(kept, WHOLE_LINE_MAX + 1, oneLine = true))).trimEnd()
+  }
     .dropLastWhile { it.isBlank() }.dropWhile { it.isBlank() }
   if (shown.isEmpty()) return null
   return shown.joinToString("\n") + if (lines.size > WHOLE_LINES_MAX) "\n…" else ""

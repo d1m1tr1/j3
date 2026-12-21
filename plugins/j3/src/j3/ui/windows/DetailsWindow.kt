@@ -131,8 +131,13 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
       }
       val liveSession = foundSession?.takeIf { it.first == threadId }?.second
       val liveThread = foundSession?.first?.takeIf { it == threadId }
-      val liveState by remember(liveSession) { liveSession?.liveWork ?: kotlinx.coroutines.flow.MutableStateFlow(j3.sessions.LiveWorkState()) }.collectAsState()
-      val queuedNow by remember(liveSession) { liveSession?.queued ?: kotlinx.coroutines.flow.MutableStateFlow(emptyList()) }.collectAsState()
+      // Keyed by the session: what was collected of the last one is not kept for the next.
+      val liveState = androidx.compose.runtime.key(liveSession) {
+        remember { liveSession?.liveWork ?: kotlinx.coroutines.flow.MutableStateFlow(j3.sessions.LiveWorkState()) }.collectAsState().value
+      }
+      val queuedNow = androidx.compose.runtime.key(liveSession) {
+        remember { liveSession?.queued ?: kotlinx.coroutines.flow.MutableStateFlow(emptyList()) }.collectAsState().value
+      }
       // While something lives its time says seconds: a clock of a second, only then.
       val liveClock by produceState(0L, liveState.live.isNotEmpty()) {
         if (liveState.live.isEmpty()) return@produceState
@@ -142,7 +147,7 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
         }
       }
       val liveSteps by produceState(emptyMap<String, j3.ui.details.StepsView>(), liveThread, revision, liveState, liveClock) {
-        val id = liveThread ?: return@produceState
+        val id = liveThread ?: run { value = emptyMap(); return@produceState }
         val keys = liveState.entries.filter { it.kind == j3.sessions.LiveKind.SUBAGENT }.map { it.toolKey }.toSet()
         if (keys.isEmpty()) { value = emptyMap(); return@produceState }
         value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { j3.ui.details.subagentSteps(sessions.store.peekTranscript(id), keys, System.currentTimeMillis()) }
@@ -159,8 +164,8 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
         // To the thread whose session drew the item, and only while it is the one shown.
         showInChat = { item -> liveThread?.takeIf { ownsItem(liveSession, item) }?.let { showInThread(project, it, item.toolKey) } },
         stop = { item -> liveSession?.takeIf { ownsItem(it, item) }?.stopLive(listOf(item.key)) },
-        output = { item -> j3.ui.details.rememberOutput(item, liveSession) },
-        showAll = { item -> liveSession?.let { j3.ui.files.OutputTabs.getInstance(project).show(item.entry, it) } },
+        output = { item -> j3.ui.details.rememberOutput(item, liveSession?.takeIf { ownsItem(it, item) }) },
+        showAll = { item -> liveSession?.takeIf { ownsItem(it, item) }?.let { j3.ui.files.OutputTabs.getInstance(project).show(item.entry, it) } },
         steps = { item -> liveSteps[item.toolKey] },
       )
       val actions = j3.ui.details.DetailsActions(

@@ -23,7 +23,11 @@ enum class FollowRead { Read, Unreadable, Restarted }
  * from its start and says [FollowRead.Restarted]. The text is cleaned for the screen ([cleanOutput]); it is not logged.
  * Reads the file system: not for the UI thread. Not thread-safe: one reader per open fold or tab.
  */
-class OutputFollow(private val outputPath: String, private val taskId: String, private val sessionId: String?, private val keep: Int = 6) {
+class OutputFollow(
+  private val outputPath: String, private val taskId: String, private val sessionId: String?, private val keep: Int = 6,
+  /** The most bytes of one line that are kept; the rest of a longer line is not read into memory. */
+  private val lineMax: Int = PART_LINE_MAX,
+) {
   /** The whole lines read so far. */
   var lines: Long = 0
     private set
@@ -85,7 +89,7 @@ class OutputFollow(private val outputPath: String, private val taskId: String, p
 
   /**
    * Takes the whole lines of [read], after the [carry]; the part after the last line break is carried to the next
-   * step. A line keeps at most [PART_LINE_MAX] bytes, cut where a character of UTF-8 starts: the carry never grows past
+   * step. A line keeps at most [lineMax] bytes, cut where a character of UTF-8 starts: the carry never grows past
    * it, so a line with no end costs no more at each step.
    */
   private fun take(read: ByteArray) {
@@ -100,13 +104,13 @@ class OutputFollow(private val outputPath: String, private val taskId: String, p
     carry = kept(carry, read, start, read.size)
   }
 
-  /** [carry] and [from] to [to] of [read], cut at [PART_LINE_MAX] bytes before a character's start. */
+  /** [carry] and [from] to [to] of [read], cut at [lineMax] bytes before a character's start. */
   private fun kept(carry: ByteArray, read: ByteArray, from: Int, to: Int): ByteArray {
-    val room = PART_LINE_MAX - carry.size
+    val room = lineMax - carry.size
     if (room <= 0) return carry
     var end = from + minOf(room, to - from)
     // A cut inside a character of UTF-8 goes back to its start; a cut at the end of what was read is no cut.
-    if (end < to || carry.size + (to - from) > PART_LINE_MAX) while (end > from && (read[end].toInt() and 0xC0) == 0x80) end--
+    if (end < to || carry.size + (to - from) > lineMax) while (end > from && (read[end].toInt() and 0xC0) == 0x80) end--
     return carry + read.copyOfRange(from, end)
   }
 

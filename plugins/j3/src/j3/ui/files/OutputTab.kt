@@ -28,8 +28,8 @@ private const val TAB_COMMAND_MAX = 40
 /** How often an open output tab reads on, in milliseconds. */
 internal const val OUTPUT_TAB_READ_MS = 1_000L
 
-/** The most bounded reads of one tick after the command's end: a large file is caught up with over a few ticks. */
-private const val OUTPUT_TAB_STEPS = 16
+/** The most bytes of one line that a tab keeps: far more than a fold's, still bounded. */
+private const val TAB_LINE_MAX = 1024 * 1024
 
 /** The line above what is kept of a Codex command's output: j3 keeps only its last part. */
 internal val CODEX_KEPT_HEAD: String get() = j3.ui.details.detailsText("live.tab.codexKept")
@@ -50,36 +50,32 @@ internal fun followsEnd(caret: Int, length: Int): Boolean = caret >= length
  * command ended and the file was read to its end: the tab reads no more.
  */
 internal class OutputFeed(private val follow: OutputFollow) {
-  private var given = 0
   var done: Boolean = false
     private set
 
   /**
-   * One tick: the text added, or null for none. [ended]: the command had its end before this tick. While it lives,
-   * one bounded read (64 KB); after its end, a few a tick, until the end of the file, then its last line with no line
-   * break. A file that cannot be read after the end is not read again. Reads files: not for the UI thread.
+   * One tick: the text added, or null for none. [ended]: the command had its end before this tick. One bounded read
+   * (64 KB) a tick, also after the end, until the end of the file; then its last line with no line break. A file that cannot be read after the end is not read again. Reads files: not for the UI thread.
    */
   fun next(ended: Boolean): Pair<String, Boolean>? {
     if (done) return null
     var restarted = false
     var unreadable = false
-    for (i in 0 until if (ended) OUTPUT_TAB_STEPS else 1) {
-      when (follow.step()) {
-        FollowRead.Restarted -> { restarted = true; given = 0 }
-        FollowRead.Unreadable -> { unreadable = true }
-        FollowRead.Read -> {}
-      }
-      if (unreadable || follow.atEnd) break
+    when (follow.step()) {
+      FollowRead.Restarted -> restarted = true
+      FollowRead.Unreadable -> unreadable = true
+      FollowRead.Read -> {}
     }
-    val all = follow.all
-    var added = if (all.length == given && !restarted) "" else all.substring(given)
-    given = all.length
+    // What was read goes to the tab and is not kept here as well.
+    var added = follow.all.toString()
+    follow.all.setLength(0)
     if (ended && (unreadable || follow.atEnd)) {
       done = true
       if (!unreadable) added += follow.partLine()
     }
     return if (added.isEmpty() && !restarted) null else added to restarted
   }
+
 }
 
 /**
@@ -90,17 +86,21 @@ internal class OutputFeed(private val follow: OutputFollow) {
  */
 @Service(Service.Level.PROJECT)
 internal class OutputTabs(private val project: Project, private val scope: CoroutineScope) {
-  private val open = HashMap<String, LightVirtualFile>()
+  /** The tab of each entry, by its thread and its key: two threads can have entries of the same key. */
+  private val open = HashMap<Pair<String, String>, LightVirtualFile>()
 
   /** Shows the output of [entry] of [session]: its tab, made once. */
   fun show(entry: LiveEntry, session: ThreadSession) {
     val manager = FileEditorManager.getInstance(project)
-    open[entry.key]?.takeIf { manager.isFileOpen(it) }?.let {
+    // The tabs that were closed are forgotten.
+    open.values.removeIf { !manager.isFileOpen(it) }
+    val tab = session.threadId to entry.key
+    open[tab]?.let {
       manager.openFile(it, true)
       return
     }
     val file = LightVirtualFile(outputTabName(entry.command), "").apply { isWritable = false }
-    open[entry.key] = file
+    open[tab] = file
     manager.openFile(file, true)
     val document = FileDocumentManager.getInstance().getDocument(file) ?: return
     document.setReadOnly(true)
@@ -126,7 +126,7 @@ internal class OutputTabs(private val project: Project, private val scope: Corou
       }
       return
     }
-    val feed = OutputFeed(OutputFollow(entry.outputPath, entry.taskId, entry.owner.sessionId, keep = -1))
+    val feed = OutputFeed(OutputFollow(entry.outputPath, entry.taskId, entry.owner.sessionId, keep = -1, lineMax = TAB_LINE_MAX))
     scope.launch {
       while (manager.isFileOpenAsync(file)) {
         // Read only while the tab is shown, in front in some split.

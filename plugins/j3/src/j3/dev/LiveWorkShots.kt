@@ -81,9 +81,9 @@ internal suspend fun liveWorkShots(): String {
   // The three that ended in L3: the watcher killed by the agent after 57m 22s (exit 137), cargo failed, pytest passed.
   fun endedThree(s: LiveWorkState) = s.with(
     LiveSignal.RecordEnded("wa", owner, LiveState.STOPPED, 137, now - 58 * MIN + 57 * MIN + 22 * sec),
-    LiveSignal.RecordEnded("ca", owner, LiveState.FAILED, 101, now - 5 * MIN + 2 * MIN + 3 * sec),
+    LiveSignal.RecordEnded("ca", owner, LiveState.FAILED, 101, now - 4 * MIN - 10 * sec + 2 * MIN + 3 * sec),
     LiveSignal.RecordEnded("py", owner, LiveState.ENDED, 0, now - 4 * MIN + 72 * sec))
-  val three = arrayOf(cmd("wa", Board.WATCH, 58 * MIN), cmd("ca", Board.CARGO, 5 * MIN), cmd("py", Board.PYTEST, 4 * MIN))
+  val three = arrayOf(cmd("wa", Board.WATCH, 58 * MIN), cmd("ca", Board.CARGO, 4 * MIN + 10 * sec), cmd("py", Board.PYTEST, 4 * MIN))
   // L3, 440 wide: two folds open; three ended, folded.
   val l3 = endedThree(reply(cmd("dev", Board.DEV, 14 * MIN + 2 * sec), agent("ag", Board.AGENT, 6 * MIN + 11 * sec), cmd("gr", Board.GRADLE, 3 * MIN + 10 * sec), *three))
   // L3, nothing runs any more: Background · 0 with its line, Ended · 3 open.

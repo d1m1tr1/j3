@@ -279,4 +279,11 @@ class LiveItemsTest {
     assertEquals("npm run dev now", whole.lines()[1])
     assertNull(j3.threads.wholeCommand(null))
   }
+
+  @Test
+  fun `a command line that was cut loses the word the cut goes through`() {
+    val whole = j3.threads.wholeCommand("curl -H 'Authorization: Bearer abcdefgh…")!!
+    assertFalse(whole.contains("abcdefgh"), whole)
+    assertTrue(whole.endsWith("…"), whole)
+  }
 }

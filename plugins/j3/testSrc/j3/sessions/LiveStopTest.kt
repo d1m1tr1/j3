@@ -31,7 +31,7 @@ class LiveStopTest {
       scope, table, entries = { state.entries },
       reserve = { keys, id ->
         state.entries.filter { it.key in keys && it.state == LiveState.RUNNING && (agent || it.identity != null) }.onEach {
-          state = apply(state, LiveSignal.StopAsked(it.key, it.owner, StopAttempt(id, StopStep.ASKED), scope.testScheduler.currentTime))
+          state = apply(state, LiveSignal.StopAsked(it.key, it.owner, StopAttempt(id, StopStep.ASKED, asked = agent), scope.testScheduler.currentTime))
         }
       },
       ask = { entries, dropped -> messages += stopMessageOf(entries); this.dropped = dropped; taken },
@@ -65,6 +65,17 @@ class LiveStopTest {
     assertEquals(listOf("Stop the background command task-bg-a: sleep 60"), h.messages)
     assertNull(h.stop.press(listOf("bg-a")))
     assertEquals(1, h.messages.size)
+  }
+
+  @Test
+  fun `an agent that exits between the press and the ask is not said to be asked - the stop is let go`() = runTest {
+    val t = table()
+    val h = harness(entry(identity = t.id(30)), t = t)
+    h.stop.press(listOf("bg-a"))
+    h.agent = false
+    runCurrent()
+    assertEquals(emptyList<String>(), h.messages)
+    assertEquals(LiveState.RUNNING, h.of().state)
   }
 
   @Test

@@ -220,6 +220,7 @@ class ThreadsPanelStateTest {
     // The launch row ended (the subagent went to the background): its child row stands.
     val launched = rowOf(threadsPanelState(listOf(turn.copy(subagents = listOf(launch.copy(state = j3.threads.SubagentState.DONE), child))), now), "A")
     assertEquals(listOf("bg-t3-agent"), launched.children.map { it.key })
+    assertEquals("1 subagent", launched.subagentsWords)
   }
 
   @Test
