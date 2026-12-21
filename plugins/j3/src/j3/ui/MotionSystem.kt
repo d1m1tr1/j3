@@ -3,7 +3,9 @@ package j3.ui
 import com.intellij.diagnostic.LoadingState
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.ModalityState
+import com.intellij.openapi.application.asContextElement
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.logger
@@ -14,16 +16,20 @@ import com.intellij.ui.mac.foundation.Foundation
 import com.intellij.ui.mac.foundation.ID
 import com.intellij.ui.mac.foundation.NSWorkspace
 import com.intellij.ui.mac.foundation.Selector
+import com.intellij.util.concurrency.ThreadingAssertions
+import j3.ui.kit.LiveMotion
 import j3.ui.kit.MotionSetting
 import j3.ui.kit.SystemSignals
 import j3.ui.kit.motionAllowed
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.plus
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -301,8 +307,8 @@ internal class NativeWatch(
 }
 
 /**
- * The app's one owner of motion: the system's signals ([MacMotionSignals]) and the policy ([system]) with the user's
- * setting from Settings. Until the settings file is read, the setting is System.
+ * The app's one owner of motion: the system's signals ([MacMotionSignals]), the policy ([system]) with the user's
+ * setting from Settings, and the one shared ticker ([motion]). Until the settings file is read, the setting is System.
  */
 @Service(Service.Level.APP)
 class MotionService(scope: CoroutineScope) : Disposable {
@@ -310,6 +316,10 @@ class MotionService(scope: CoroutineScope) : Disposable {
     j3.settings.J3SettingsService.getInstance().values.map { it.motion }.stateIn(scope, SharingStarted.Eagerly, j3.settings.J3SettingsService.getInstance().values.value.motion)
 
   val system: MotionSystem = MotionSystem(MacMotionSignals(), setting, scope)
+
+  /** The one shared ticker of the app's live marks, on the UI thread in any modality: a modal dialog does not stop it. */
+  val motion: LiveMotion =
+    LiveMotion(scope + Dispatchers.EDT + ModalityState.any().asContextElement(), checkThread = ThreadingAssertions::assertEventDispatchThread)
 
   /** The user's choice, kept in Settings. */
   fun choose(value: MotionSetting) {
