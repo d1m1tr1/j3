@@ -778,20 +778,21 @@ class ThreadStoreTest {
   }
 
   @Test
-  fun `a count of background subagents is not loaded, and the times of the thread stay`() = withTempHome { home ->
+  fun `the counts of live work load as stored, and the times of the thread stay`() = withTempHome { home ->
     val store = ThreadStore()
     val id = store.create("/repo", "replay", null, "Counted").id
     store.update(id) { it.copy(live = j3.threads.LiveCounts(subagents = 2), state = ThreadState.IDLE, outcome = TurnOutcome.DONE, finishedAt = 100, readAt = 50) }
     val dir = home.resolve("threads").resolve(id)
     assertEquals(parsed("""{"subagents":2}"""), fileOf(dir)["live"])
+    // #79 Call 8: kept as stored; the sessions find out, item by item, what still runs.
     val loaded = ThreadStore().get(id)!!
-    assertEquals(0, loaded.backgroundAgents)
+    assertEquals(2, loaded.backgroundAgents)
     assertEquals(100L, loaded.finishedAt)
     assertEquals(50L, loaded.readAt)
     assertEquals(ThreadState.IDLE, loaded.state)
     assertEquals(TurnOutcome.DONE, loaded.outcome)
-    assertEquals(null, fileOf(dir)["live"])
-    assertEquals(0, ThreadStore().get(id)!!.backgroundAgents)
+    assertEquals(parsed("""{"subagents":2}"""), fileOf(dir)["live"])
+    assertEquals(2, ThreadStore().get(id)!!.backgroundAgents)
   }
 
   @Test
@@ -807,7 +808,7 @@ class ThreadStoreTest {
   }
 
   @Test
-  fun `a thread found working with a count of background subagents loads as interrupted, with no count`() = withTempHome {
+  fun `a thread found working with a count of background subagents loads as interrupted, with its count`() = withTempHome {
     val store = ThreadStore()
     val id = store.create("/x", "replay", null, "New thread").id
     store.update(id) { it.copy(state = ThreadState.WORKING, turnStartedAt = 5, outcome = null, live = j3.threads.LiveCounts(subagents = 1)) }
@@ -815,7 +816,7 @@ class ThreadStoreTest {
     assertEquals(ThreadState.IDLE, loaded.state)
     assertEquals(TurnOutcome.FAILED, loaded.outcome)
     assertEquals("j3 was closed while this turn was running.", loaded.problem)
-    assertEquals(0, loaded.backgroundAgents)
+    assertEquals(1, loaded.backgroundAgents)
   }
 
   @Test

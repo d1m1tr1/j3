@@ -4821,11 +4821,33 @@ class ThreadSession(
    */
   internal fun sweepBackground() {
     for (item in j3.threads.runningBackground(store.peekTranscript(threadId))) {
+      // A command whose kept identity still lives is found again (#79 Ruling 6): it reads Running, with no agent.
+      if (restore(item)) continue
       backgroundEnded(item.taskId, j3.threads.BackgroundState.GONE, null, at = null, sweptKey = item.key, by = EndedBy.SESSION)
     }
     // A count that no entry of this session has is not true: the thread's counts are the live work's.
     if (store.get(threadId)?.let { it.live != _liveWork.value.counts } == true) synchronized(transcriptOrder) {
       store.update(threadId) { if (it.live == _liveWork.value.counts) it else it.copy(live = _liveWork.value.counts) }
+    }
+  }
+
+  /**
+   * Takes [item], a running command of an earlier run of the app, into the live work when the identity that its item
+   * kept ([TranscriptItem.Background.pid], `pidStart`) is a living process of the same start and user now: the only
+   * authority after a restart. A process that only writes the file gives none. True when it was taken.
+   */
+  private fun restore(item: TranscriptItem.Background): Boolean {
+    if (j3.threads.backgroundKind(item.kind) != BackgroundKind.COMMAND || item.codex) return false
+    val pid = item.pid ?: return false
+    val start = item.pidStart?.let { runCatching { java.time.Instant.parse(it) }.getOrNull() } ?: return false
+    val identity = ProcIdentity(pid, start)
+    val handle = freshHandle(processes, identity)?.takeIf { it.sameUser() } ?: return false
+    if (handle.pid in forbiddenPids(processes, null)) return false
+    return synchronized(transcriptOrder) {
+      if (startedKey(item.key) in startedHere || _liveWork.value.entries.any { it.key == item.key }) return@synchronized true
+      startedHere += startedKey(item.key)
+      live(LiveSignal.Started(liveEntry(item, RESTORED_OWNER.copy(sessionId = item.sessionId), LiveProvider.RESTORED).copy(identity = identity, agentAlive = false)))
+      true
     }
   }
 
@@ -5311,6 +5333,9 @@ class ThreadSession(
   }
 
   private companion object {
+    /** The owner of the commands found again after a restart: no connection of this run has the number 0. */
+    val RESTORED_OWNER = Owner(0, null)
+
     /** The tools of the agent that stop a background task. */
     val STOP_TOOL_NAMES = setOf("TaskStop", "KillShell", "KillBash")
 

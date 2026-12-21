@@ -139,10 +139,9 @@ open class ThreadStore(
         // Marked unread while it was in front, and the app closed before its tab was left: no thread is in front
         // when a store starts, so it is unread now.
         val read = if (settled.unreadWhenLeft) settled.copy(readAt = 0, unreadWhenLeft = false) else settled
-        // No session lives when a store starts, so no background subagent is followed. The count says nothing else.
-        val loaded = if (read.live != LiveCounts() || read.subagents.any { it.codexChild }) {
-          read.copy(live = LiveCounts(), subagents = read.subagents.filterNot { it.codexChild })
-        } else read
+        // The counts of live work stay as stored: the sessions find out, item by item, what still runs (#79 Call 8).
+        // A Codex child has no session to come back to.
+        val loaded = if (read.subagents.any { it.codexChild }) read.copy(subagents = read.subagents.filterNot { it.codexChild }) else read
         if (loaded !== thread) {
           // The thread is shown as settled whatever the disk does: one folder that cannot be written must not stop the store.
           try {

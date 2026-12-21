@@ -140,6 +140,17 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
         com.intellij.openapi.diagnostic.Logger.getInstance(ThreadSessions::class.java).warn("j3 talk: the notes left from before were not given: ${e.javaClass.simpleName}")
       }
     }
+    // Phase 2 of the restart (#79 Call 8), off the UI thread: the counts of live work are rebuilt from the
+    // transcripts, and each thread with running work gets its session, which finds out what still runs.
+    scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+      try {
+        for (id in restoreLiveCounts(store)) getOrNull(id)
+      }
+      catch (e: Exception) {
+        if (e is kotlinx.coroutines.CancellationException) throw e
+        com.intellij.openapi.diagnostic.Logger.getInstance(ThreadSessions::class.java).warn("j3: the live work of the threads was not looked at again: ${e.javaClass.simpleName}")
+      }
+    }
   }
 
   /** The session of [threadId]. Fails for a thread that does not exist or is being deleted: see [getOrNull]. */

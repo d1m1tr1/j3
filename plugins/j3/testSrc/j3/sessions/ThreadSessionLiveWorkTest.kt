@@ -744,4 +744,127 @@ class ThreadSessionLiveWorkTest {
       assertEquals(emptyList<String>(), table.signals)
     }
   }
+
+  /** A store left by an earlier run of the app: the thread [id] with [items], its counts [live], read by a new store. */
+  private fun leftStore(live: LiveCounts, vararg items: TranscriptItem, working: Boolean = false): Pair<ThreadStore, String> {
+    val first = ThreadStore()
+    val id = first.create("/tmp", "scripted", null, "Left").id
+    for (item in items) first.append(id, item)
+    first.flush(id)
+    first.update(id) { it.copy(live = live, outcome = j3.threads.TurnOutcome.DONE, finishedAt = 7, state = if (working) j3.threads.ThreadState.WORKING else j3.threads.ThreadState.IDLE, turnStartedAt = if (working) 5 else null) }
+    return ThreadStore() to id
+  }
+
+  private fun leftCommand(pid: Long? = null, start: String? = null, task: String = TASK) = TranscriptItem.Background(
+    "bg-t1-tool-$task", task, "t1-tool-$task", "sleep 600", followed.outputPath.replace(TASK, task), startedAt = 5_000, sessionId = "s-1", pid = pid, pidStart = start,
+  )
+
+  private fun leftSession(store: ThreadStore, id: String, scope: CoroutineScope, table: ProcessTable): ThreadSession =
+    ThreadSession(id, store, AgentDefinition("scripted", "Scripted") { ScriptedAgent { commandTurn() } }, scope, claudeConfig = { Path.of("/nonexistent-j3-test-config") }, processes = table)
+
+  @Test
+  fun `the store loads every thread as stored, and phase 2 rebuilds the counts from the transcript, also for an old file with no counts`() = withTempHome {
+    val (store, id) = leftStore(LiveCounts(subagents = 2), leftCommand(), leftCommand(task = "b2").copy(state = "finished"))
+    // Phase 1: as stored.
+    assertEquals(LiveCounts(subagents = 2), store.get(id)!!.live)
+    assertEquals(listOf(id), restoreLiveCounts(store))
+    assertEquals(LiveCounts(commands = 1, subagents = 0, since = 5_000), store.get(id)!!.live)
+    // An old file with no counts and a running command.
+    val (old, oldId) = leftStore(LiveCounts(), leftCommand())
+    assertTrue(oldId in restoreLiveCounts(old))
+    assertEquals(1, old.get(oldId)!!.liveWork)
+  }
+
+  @Test
+  fun `an unreadable transcript keeps the stored counts and says nothing`() = withTempHome { home ->
+    val (store, id) = leftStore(LiveCounts(commands = 1))
+    val file = home.resolve("threads").resolve(id).resolve("transcript.jsonl")
+    Files.deleteIfExists(file)
+    Files.createDirectories(file.resolve("not-a-file"))
+    val fresh = ThreadStore()
+    assertEquals(emptyList<String>(), restoreLiveCounts(fresh))
+    assertEquals(LiveCounts(commands = 1), fresh.get(id)!!.live)
+  }
+
+  @Test
+  fun `at start a command whose process still runs reads Running, with no agent`() = withTempHome {
+    agentTest { background ->
+      val table = processTable()
+      val (store, id) = leftStore(LiveCounts(commands = 1), leftCommand(30, table.id(30).start.toString()))
+      val session = leftSession(store, id, background, table)
+      session.swept.join()
+      val entry = session.liveWork.value.entries.single()
+      assertEquals(LiveState.RUNNING, entry.state)
+      assertEquals(LiveProvider.RESTORED, entry.provider)
+      assertEquals(table.id(30), entry.identity)
+      assertEquals("running", store.transcript(id).filterIsInstance<TranscriptItem.Background>().single().state)
+      assertEquals(LiveCounts(commands = 1, since = 5_000), store.get(id)!!.live)
+      assertEquals(emptyList<String>(), table.signals)
+    }
+  }
+
+  @Test
+  fun `at start every other running item ends GONE, says ended with session, writes no finishedAt and tells nothing`() = withTempHome {
+    agentTest { background ->
+      val table = processTable()
+      // No kept identity; a kept pid whose start is another now; a kept identity whose process is gone.
+      val (store, id) = leftStore(LiveCounts(commands = 3), leftCommand(), leftCommand(31, "2026-01-01T00:00:00Z", "b2"), leftCommand(77, table.id(30).start.toString(), "b3"))
+      val heard = CopyOnWriteArrayList<j3.attention.AttentionKind>()
+      store.onThread = { before, now -> heard += j3.attention.attentionEvents(before, now).map { it.kind } }
+      val session = leftSession(store, id, background, table)
+      session.swept.join()
+      assertEquals(listOf("gone", "gone", "gone"), store.transcript(id).filterIsInstance<TranscriptItem.Background>().map { it.state })
+      assertEquals(LiveCounts(), store.get(id)!!.live)
+      assertEquals(7L, store.get(id)!!.finishedAt)
+      assertEquals(emptyList<j3.attention.AttentionKind>(), heard)
+    }
+  }
+
+  @Test
+  fun `after a restart a process that only writes the file, with no kept identity, gives no Stop`() = withTempHome {
+    agentTest { background ->
+      // The shell writes the file, but the item kept no identity: no authority, and the item ends with its session.
+      val table = processTable()
+      val (store, id) = leftStore(LiveCounts(commands = 1), leftCommand())
+      val session = leftSession(store, id, background, table)
+      session.swept.join()
+      assertTrue(session.liveWork.value.entries.none { it.state.live })
+      assertEquals(emptyList<String>(), table.signals)
+    }
+  }
+
+  @Test
+  fun `until the check is done the row shows the kept counts`() = withTempHome {
+    val (store, id) = leftStore(LiveCounts(commands = 1, since = 5_000), leftCommand())
+    assertEquals(j3.ui.ThreadStatus.WORKING, j3.ui.threadStatus(store.get(id)!!))
+  }
+
+  @Test
+  fun `a thread that was Working when the app closed still reads failed as today, and its live command still reads Running`() = withTempHome {
+    agentTest { background ->
+      val table = processTable()
+      val (store, id) = leftStore(LiveCounts(commands = 1), leftCommand(30, table.id(30).start.toString()), working = true)
+      assertEquals(j3.threads.TurnOutcome.FAILED, store.get(id)!!.outcome)
+      val session = leftSession(store, id, background, table)
+      session.swept.join()
+      assertEquals(LiveState.RUNNING, session.liveWork.value.entries.single().state)
+      assertEquals(j3.ui.ThreadStatus.WORKING, j3.ui.threadStatus(store.get(id)!!))
+    }
+  }
+
+  @Test
+  fun `a restored command whose process then ends reads ended, with no new end time`() = withTempHome {
+    agentTest { background ->
+      val table = processTable()
+      val (store, id) = leftStore(LiveCounts(commands = 1), leftCommand(30, table.id(30).start.toString()))
+      val session = leftSession(store, id, background, table)
+      session.liveCheckMs = 20
+      session.swept.join()
+      table.procs.getValue(30).living = false
+      table.procs.getValue(31).living = false
+      withTimeout(10_000) { while (store.transcript(id).filterIsInstance<TranscriptItem.Background>().single().state == "running") delay(10) }
+      assertEquals("CHECK", store.transcript(id).filterIsInstance<TranscriptItem.Background>().single().endedBy)
+      assertEquals(7L, store.get(id)!!.finishedAt)
+    }
+  }
 }
