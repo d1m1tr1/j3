@@ -233,11 +233,18 @@ class ThreadSession(
   /** The liveness check of this session (#79 Ruling 3, Call 6). */
   private val liveCheck = LiveCheck(
     processes, entries = { _liveWork.value.entries }, agentOf = { livingAgentOf(it) }, sessionId = { store.get(threadId)?.sessionId },
-    reads = { synchronized(followLock) { follower }?.reads ?: 0L }, readRound = { followerRound() },
+    reads = { owner -> followerOf(owner)?.reads ?: 0L }, readRound = { owner -> followerOf(owner)?.round() },
     retained = { synchronized(transcriptOrder) { liveMembers[it].orEmpty() } },
     retain = { key, members -> synchronized(transcriptOrder) { if (_liveWork.value.entries.any { it.key == key }) liveMembers[key] = members } },
     apply = { checked(it) },
   )
+
+  /** The follower of the record of the connection [owner]; null when the one that runs is another's, or none runs. */
+  private fun followerOf(owner: Owner): BackgroundFollower? {
+    val (f, agent) = synchronized(followLock) { follower to followerAgent }
+    if (f == null || agent == null) return null
+    return f.takeIf { synchronized(transcriptOrder) { ownerOf(agent) } == owner }
+  }
 
   /** The coroutine of the liveness check, for tests. */
   internal fun liveCheckJob(): Job? = synchronized(transcriptOrder) { checkJob }
@@ -4782,9 +4789,11 @@ class ThreadSession(
     }
     val now = System.currentTimeMillis()
     // A command whose own process j3 established and that still lives outlives its agent: it stays Running, and
-    // the liveness check follows it (#79 Call 3). Not looked at on the UI thread: then it ends as gone.
+    // the liveness check follows it (#79 Call 3).
+    // On the UI thread no process is looked at: a command with an identity is kept, and the check (on IO) finds
+    // whether it still lives.
     val onUi = com.intellij.openapi.application.ApplicationManager.getApplication()?.isDispatchThread == true
-    val outliving = if (onUi) emptyList() else _liveWork.value.live.filter { e -> e.identity?.let { freshHandle(processes, it) } != null }
+    val outliving = _liveWork.value.live.filter { e -> e.identity?.let { onUi || freshHandle(processes, it) != null } == true }
     if (outliving.isNotEmpty()) synchronized(transcriptOrder) {
       for ((owner, entries) in outliving.groupBy { it.owner }) {
         if (from == null || ownerOf(from) == owner) live(LiveSignal.AgentExited(owner, now, entries.mapNotNullTo(HashSet()) { it.identity }))

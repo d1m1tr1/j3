@@ -47,7 +47,7 @@ class BackgroundFollower(
   over: () -> Boolean = { true },
 ) {
   /** The callers of [round] that wait for a read. */
-  private val asks = Channel<CompletableDeferred<Unit>>(Channel.UNLIMITED)
+  private val asks = Channel<CompletableDeferred<Boolean>>(Channel.UNLIMITED)
 
   /**
    * Asks for one read of the record now, and returns when a read that started after this call is done. It returns
@@ -56,14 +56,14 @@ class BackgroundFollower(
    */
   suspend fun round(): ReadOutcome {
     if (!job.isActive) return ReadOutcome(false, reads)
-    val before = reads
-    val done = CompletableDeferred<Unit>()
+    val done = CompletableDeferred<Boolean>()
     asks.trySend(done)
-    select {
-      done.onAwait {}
-      job.onJoin {}
+    // The answer is of the read that started after this ask: an earlier read that ended meanwhile does not count.
+    val ok = select {
+      done.onAwait { it }
+      job.onJoin { false }
     }
-    return ReadOutcome(reads > before, reads)
+    return ReadOutcome(ok, reads)
   }
 
   /** The number of reads of the record that succeeded: the file was there and was read. */
@@ -112,13 +112,16 @@ class BackgroundFollower(
   }
 
   /** What was added to the record since the last read. A read that fails gives nothing; the next one tries again. */
-  private fun readLines(): List<String> = synchronized(readLock) {
+  private fun readLines(): List<String> = readOnce() ?: emptyList()
+
+  /** What was added to the record; null when there is no record or the read failed. */
+  private fun readOnce(): List<String>? = synchronized(readLock) {
     try {
-      val path = file() ?: return emptyList()
+      val path = file() ?: return null
       reader.read(path).also { reads++ }
     }
     catch (_: IOException) {
-      emptyList()
+      null
     }
   }
 
@@ -153,7 +156,7 @@ class BackgroundFollower(
       onTurnEnd(own)
     }
     // The callers of [round] that the read of this round answers.
-    val asked = ArrayList<CompletableDeferred<Unit>>()
+    val asked = ArrayList<CompletableDeferred<Boolean>>()
     while (true) {
       while (true) asked += asks.tryReceive().getOrNull() ?: break
       // The agent's process ended: the record is read once more, so an end that it wrote before its exit is told
@@ -169,8 +172,8 @@ class BackgroundFollower(
         rethrowControlFlowException(e)
       }
       if (!exitedNow && running().isEmpty() && ownTurn() == null && over()) return@launch
-      val lines = readLines()
-      for (line in lines) {
+      val read = readOnce()
+      for (line in read.orEmpty()) {
         // Asked again for each line: a task that one line ended is not ended by a second line.
         val now = running()
         val own = ownTurn()
@@ -188,7 +191,8 @@ class BackgroundFollower(
           rethrowControlFlowException(e)
         }
       }
-      for (ask in asked) ask.complete(Unit)
+      // Each ask is answered by this read: whether it read the record.
+      for (ask in asked) ask.complete(read != null)
       asked.clear()
       if (exitedNow) {
         onExit()

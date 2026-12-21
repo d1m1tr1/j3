@@ -76,6 +76,14 @@ class LiveProcessesTest {
   }
 
   @Test
+  fun `a writer that began after the listing started is no root - its pid can be another process's now`() {
+    // Codex on 97d50c4ff202: the writer ended after lsof named it, and its pid went to a new process.
+    val t = table().apply { add(40, 21, 5_000); writersOf = { Observed.Complete(setOf(40L)) } }
+    assertEquals(Observed.Ambiguous, findRoot(t, t.id(20), output, listedAt = 4_000))
+    assertEquals(Observed.Complete(t.id(40)), findRoot(t, t.id(20), output, listedAt = 6_000))
+  }
+
+  @Test
   fun `an output path that is not this task's file under Claude's tasks folder finds nothing`() {
     val t = table().apply { writersOf = { error("not listed") } }
     for (path in listOf("relative/tasks/b1.output", "/x/s-1/tasks/b2.output", "/x/s-2/tasks/b1.output", "/x/s-1/other/b1.output", "/x/s-1/tasks/../tasks/b1.output")) {

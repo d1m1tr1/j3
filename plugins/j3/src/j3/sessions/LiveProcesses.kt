@@ -95,9 +95,10 @@ fun forbiddenPids(table: ProcessTable, agent: ProcIdentity?): Set<Long> {
  * The root of a task's output file [output] (#79 Call 5, with Gate 0b): of the writers that `lsof` names, the one
  * whose parent is no writer; every other writer must descend from it. Each writer must be a descendant of the agent
  * [agent], of the same user, not the agent, and must not have begun before it. Complete with null when nothing
- * writes; Ambiguous when the writers prove no single root; Failed when the look failed.
+ * writes; Ambiguous when the writers prove no single root; Failed when the look failed. [listedAt] is the time, in
+ * epoch milliseconds, taken before the listing: a writer that began at it or later is refused.
  */
-fun findRoot(table: ProcessTable, agent: ProcIdentity, output: Path): Observed<ProcIdentity?> {
+fun findRoot(table: ProcessTable, agent: ProcIdentity, output: Path, listedAt: Long = System.currentTimeMillis()): Observed<ProcIdentity?> {
   val pids = when (val listed = table.writers(output)) {
     is Observed.Complete -> listed.value
     Observed.Failed -> return Observed.Failed
@@ -108,6 +109,9 @@ fun findRoot(table: ProcessTable, agent: ProcIdentity, output: Path): Observed<P
   val handles = pids.map { table.of(it) ?: return Observed.Failed }
   for (h in handles) {
     val start = h.start ?: return Observed.Ambiguous
+    // A process that began after the listing started cannot be the writer that it named: the writer ended, and
+    // its pid went to this one.
+    if (start.toEpochMilli() >= listedAt) return Observed.Ambiguous
     if (!h.sameUser() || start.isBefore(agent.start) || !descends(h, agent)) return Observed.Ambiguous
   }
   val roots = handles.filter { h -> h.parent()?.pid !in pids }
@@ -120,7 +124,7 @@ fun findRoot(table: ProcessTable, agent: ProcIdentity, output: Path): Observed<P
 /** [findRoot] for the output file of the task [taskId] of the agent session [sessionId] only; any other path finds nothing. */
 fun rootOfTask(table: ProcessTable, agent: ProcIdentity, outputPath: String, taskId: String, sessionId: String?): Observed<ProcIdentity?> {
   taskPlace(outputPath, taskId, sessionId) ?: return Observed.Complete(null)
-  return findRoot(table, agent, Path.of(outputPath))
+  return findRoot(table, agent, Path.of(outputPath), System.currentTimeMillis())
 }
 
 /**
@@ -187,7 +191,7 @@ object RealProcesses : ProcessTable {
   /** `lsof -nP -Fpa -- <path>`, at most [LSOF_LIMIT_MS]; a process counts that has a descriptor open for writing. */
   override fun writers(path: Path): Observed<Set<Long>> {
     val lister = try {
-      ProcessBuilder("/usr/sbin/lsof", "-nP", "-Fpa", "--", path.toString()).redirectError(ProcessBuilder.Redirect.DISCARD).start()
+      ProcessBuilder("/usr/sbin/lsof", "-nP", "-Fpa", "--", path.toString()).redirectErrorStream(true).start()
     }
     catch (_: IOException) {
       return Observed.Failed
@@ -198,11 +202,13 @@ object RealProcesses : ProcessTable {
       val reader = Thread({ try { text.set(lister.inputStream.bufferedReader().readText()) } catch (_: IOException) {} }, "j3-lsof-output")
       reader.isDaemon = true
       reader.start()
+      val deadline = System.nanoTime() + LSOF_LIMIT_MS * 1_000_000
       if (!lister.waitFor(LSOF_LIMIT_MS, TimeUnit.MILLISECONDS)) return Observed.Failed
-      reader.join(LSOF_LIMIT_MS)
+      reader.join(((deadline - System.nanoTime()) / 1_000_000).coerceAtLeast(1))
       val out = text.get() ?: return Observed.Failed
-      // lsof says 1 when no process has the file open.
+      // lsof says 1, with no word, when no process has the file open; any word with a failure is an error.
       if (lister.exitValue() != 0 && out.isNotBlank()) return Observed.Failed
+      if (lister.exitValue() !in setOf(0, 1)) return Observed.Failed
       return Observed.Complete(lsofWriters(out))
     }
     finally {

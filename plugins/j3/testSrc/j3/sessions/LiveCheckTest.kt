@@ -21,12 +21,13 @@ class LiveCheckTest {
     var reads = 4L
     var readOk = true
     var onRead: () -> Unit = {}
+    var noRecord = false
     var now = 1_000L
     val retained = HashMap<String, Set<ProcIdentity>>()
     val check = LiveCheck(
       table, entries = { state.entries }, agentOf = { if (agentLives) table.id(20) else null }, sessionId = { "s-1" },
-      reads = { reads },
-      readRound = { onRead(); if (readOk) { reads++; ReadOutcome(true, reads) } else ReadOutcome(false, reads) },
+      reads = { _ -> reads },
+      readRound = { _ -> if (noRecord) null else { onRead(); if (readOk) { reads++; ReadOutcome(true, reads) } else ReadOutcome(false, reads) } },
       retained = { retained[it].orEmpty() }, retain = { key, set -> retained[key] = set },
       apply = { state = apply(state, it) }, now = { now },
     )
@@ -114,6 +115,29 @@ class LiveCheckTest {
     h.agentLives = false
     h.check.once()
     assertNull(h.entry().identity)
+  }
+
+  @Test
+  fun `a process whose start the system does not give now is not taken for gone`() = runBlocking {
+    // Codex on 97d50c4ff202: an unknown start is no proof of an end.
+    val h = harness()
+    h.check.once()
+    h.table.procs[30] = h.table.Proc(30, null, 21)
+    h.check.once()
+    assertEquals(LiveState.RUNNING, h.entry().state)
+  }
+
+  @Test
+  fun `a command whose agent is gone ends by its process alone, with no record to read`() = runBlocking {
+    // Codex on 97d50c4ff202: the follower went with the agent; the process gone is all that can be known.
+    val h = harness(identity = null)
+    h.check.once()
+    h.state = apply(h.state, LiveSignal.AgentExited(owner, 2_000, setOf(h.table.id(30))))
+    h.agentLives = false
+    h.noRecord = true
+    h.table.procs.getValue(30).living = false
+    h.check.once()
+    assertEquals(LiveState.ENDED, h.entry().state)
   }
 
   @Test

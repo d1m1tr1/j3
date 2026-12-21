@@ -22,10 +22,10 @@ class LiveCheck(
   /** The identity of the living agent of the connection [Owner]; null when it is gone, or has no process j3 knows. */
   private val agentOf: (Owner) -> ProcIdentity?,
   private val sessionId: () -> String?,
-  /** The number of successful reads of the record so far. */
-  private val reads: () -> Long,
-  /** One more read of the record, done when it returns; null when there is no record to read. */
-  private val readRound: suspend () -> ReadOutcome?,
+  /** The number of successful reads of the record of the connection [Owner] so far. */
+  private val reads: (Owner) -> Long,
+  /** One more read of the record of the connection [Owner], done when it returns; null when no reader of that record runs. */
+  private val readRound: suspend (Owner) -> ReadOutcome?,
   private val retained: (String) -> Set<ProcIdentity>,
   private val retain: (String, Set<ProcIdentity>) -> Unit,
   private val apply: (LiveSignal) -> Unit,
@@ -45,15 +45,19 @@ class LiveCheck(
         retain(entry.key, retainedMembers(table, root, setOf(root), forbiddenPids(table, agent)))
         continue
       }
-      if (freshHandle(table, identity) != null) {
+      val handle = table.of(identity.pid)
+      // A living process whose start the system does not give now proves nothing either way.
+      if (handle != null && handle.alive() && handle.start == null) continue
+      if (handle != null && handle.alive() && handle.start == identity.start) {
         retain(entry.key, retainedMembers(table, identity, retained(entry.key) + identity, forbiddenPids(table, agentOf(entry.owner))))
         continue
       }
-      // Gone: the record is read once more, so an end that it tells wins over the check.
-      val seen = reads()
-      val read = readRound()
-      // A restored command has no record to read: its process gone is all that can be known.
-      val after = if (read == null) (if (entry.provider == LiveProvider.RESTORED) seen + 1 else null) else read.reads.takeIf { read.ok }
+      // Gone: the record of its connection is read once more, so an end that it tells wins over the check.
+      val seen = reads(entry.owner)
+      val read = readRound(entry.owner)
+      // A restored command, or one whose agent went, has no reader of its record: its process gone is all that can be known.
+      val noRecord = entry.provider == LiveProvider.RESTORED || !entry.agentAlive
+      val after = if (read == null) (if (noRecord) seen + 1 else null) else read.reads.takeIf { read.ok }
       apply(LiveSignal.ProcessGone(entry.key, entry.owner, identity, now(), seen, after))
       // Members that outlive the root stay retained for a stop that runs (#79 Call 7).
       retain(entry.key, retainedMembers(table, identity, retained(entry.key), forbiddenPids(table, agentOf(entry.owner))))
