@@ -114,10 +114,14 @@ fun KitRing(
     drawn.turned = live && kind == RingKind.Live
     drawn.color = color
   }
-  // The window, the panel, the policy or the screen ends a settle at once, for good.
-  val settles = gate.settles
+  // The window, the panel, the policy, the screen and a freeze end a settle at once, for good.
+  val settles = gate.settles && !frozen
   if (settle != null) LaunchedEffect(settle, settles) {
-    if (settles) settle.progress.animateTo(1f, tween(KitMotion.SETTLE_MS, easing = settleEasing)) else settle.progress.snapTo(1f)
+    when {
+      !settles -> settle.progress.snapTo(1f)
+      // A settle that is over asks for no frame when the window comes back.
+      settle.progress.value < 1f -> settle.progress.animateTo(1f, tween(KitMotion.SETTLE_MS, easing = settleEasing))
+    }
   }
   val phase = env.motion.phaseMs
   val open = gate.open

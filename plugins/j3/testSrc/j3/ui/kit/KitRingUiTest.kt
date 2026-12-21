@@ -48,21 +48,19 @@ class KitRingUiTest {
   @Test
   fun `a running step's ring turns and its row does not recompose`() = runComposeUiTest {
     val rig = MotionRig()
-    var rows = 0
-    @Composable
-    fun Row() {
-      rows++
-      Step(RowFact.LIVE)
-    }
-    motionSurface(rig) { Row() }
+    motionSurface(rig) { Step(RowFact.LIVE) }
     passMs(rig, 200)
     assertEquals(0, rig.motion.subscribers, "still for 300 ms")
     passMs(rig, 200)
     assertEquals(1, rig.motion.subscribers)
-    val before = rows
+    val before = compositionChanges()
     val seen = (0..3).map { phaseTo(rig, it * 250L); stepGap() }
     assertEquals(listOf("top", "right", "bottom", "left"), seen)
-    assertEquals(before, rows)
+    assertEquals(before, compositionChanges(), "no part of the row recomposed")
+    // The count does see a recomposition: the freeze is one.
+    onNodeWithTag("step").performMouseInput { moveTo(center) }
+    motionFrames()
+    assertTrue(compositionChanges() > before)
   }
 
   @Test
@@ -111,9 +109,67 @@ class KitRingUiTest {
     tone = RowFact.QUIET
     motionFrames(2)
     assertEquals(0, rig.motion.subscribers)
-    assertTrue(stepGap(colors.inkMuted).contains("top"), "the gap closes, it does not snap")
     mainClock.advanceTimeBy(KitMotion.SETTLE_MS + 32L)
     assertEquals("closed", stepGap(colors.inkMuted))
+  }
+
+  /** The ring alone at 16: how much ink it has, in px, and the ink of its bottom. */
+  private fun ComposeUiTest.ink(): Pair<Float, androidx.compose.ui.graphics.Color> = pixelsOf("ring").let { map ->
+    var sum = 0f
+    for (y in 0 until map.height) for (x in 0 until map.width) sum += map[x, y].alpha
+    sum to map[8, 15]
+  }
+
+  @Test
+  fun `while it settles the gap narrows and the ink is between the two`() = runComposeUiTest {
+    val rig = MotionRig()
+    var live by mutableStateOf(true)
+    motionSurface(rig) {
+      Box(Modifier.testTag("ring")) { KitRing(if (live) RingKind.Live else RingKind.Closed, if (live) colors.success else colors.inkMuted, 16, turning = live) }
+    }
+    passMs(rig, 400)
+    phaseTo(rig, 0)
+    val (open, green) = ink()
+    live = false
+    motionFrames(4)
+    val (mid, blend) = ink()
+    mainClock.advanceTimeBy(KitMotion.SETTLE_MS + 32L)
+    val (closed, muted) = ink()
+    assertTrue(open + 1 < mid && mid + 1 < closed, "$open $mid $closed")
+    assertTrue(green.apart(colors.success) < 0.02f && muted.apart(colors.inkMuted) < 0.02f)
+    assertTrue(blend.apart(green) > 0.02f && blend.apart(muted) > 0.02f, "$green $blend $muted")
+  }
+
+  @Test
+  fun `Codex on eee8fec946f8 - a settled ring asks for no frame when its window comes back, and the pointer or the focus ends a settle`() = runComposeUiTest {
+    val rig = MotionRig()
+    var live by mutableStateOf(true)
+    var frozen by mutableStateOf(false)
+    motionSurface(rig) {
+      Box(Modifier.testTag("ring")) { KitRing(if (live) RingKind.Live else RingKind.Closed, colors.success, 16, turning = live, frozen = frozen) }
+    }
+    passMs(rig, 400)
+    phaseTo(rig, 500)
+    live = false
+    motionFrames(2)
+    assertTrue(pixelsOf("ring").gapAt(colors.success) != "closed", "it settles")
+    frozen = true
+    mainClock.advanceTimeByFrame()
+    assertEquals("closed", pixelsOf("ring").gapAt(colors.success), "the pointer stands it at its end")
+    frozen = false
+    motionFrames()
+    assertEquals("closed", pixelsOf("ring").gapAt(colors.success))
+    rig.window.focusedState = false
+    motionFrames()
+    rig.window.focusedState = true
+    motionFrames(2)
+    assertFalse(framesAsked(), "nothing moves, nothing asks for a frame")
+    // The question does see a settle.
+    live = true
+    motionFrames(2)
+    live = false
+    motionFrames(2)
+    assertTrue(framesAsked())
   }
 
   @Test
@@ -222,7 +278,7 @@ class KitRingUiTest {
   fun `the dashed circle turns, and a closed or failed ring never subscribes`() = runComposeUiTest {
     val rig = MotionRig()
     var kind by mutableStateOf(RingKind.Closed)
-    motionSurface(rig) { KitRing(kind, colors.inkMuted, 16, turning = true) }
+    motionSurface(rig) { Box(Modifier.testTag("ring")) { KitRing(kind, colors.inkMuted, 16, turning = true) } }
     passMs(rig, 1000)
     assertEquals(0, rig.motion.subscribers)
     kind = RingKind.Failed
@@ -233,6 +289,12 @@ class KitRingUiTest {
     passMs(rig, 400)
     motionFrames()
     assertEquals(1, rig.motion.subscribers)
+    fun drawn() = pixelsOf("ring").let { map -> (0 until map.height).flatMap { y -> (0 until map.width).map { x -> map[x, y] } } }
+    val still = phaseTo(rig, 0).let { drawn() }
+    phaseTo(rig, 40)
+    assertTrue(drawn() != still, "its dashes move")
+    phaseTo(rig, 0)
+    assertEquals(still, drawn())
   }
 
   @Test

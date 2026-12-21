@@ -51,6 +51,15 @@ internal fun ComposeUiTest.motionSurface(rig: MotionRig, mode: KitMode = KitMode
   mainClock.advanceTimeByFrame()
 }
 
+/**
+ * How many times Compose has changed a composition, of all that run now: the same number after some ticks says that
+ * no part of the surface recomposed, not the row, not the ring, not a part between them.
+ */
+internal fun compositionChanges(): Long = androidx.compose.runtime.Recomposer.runningRecomposers.value.sumOf { it.changeCount }
+
+/** Whether a composition that runs now waits for a frame: an animation, or a change still to be composed. */
+internal fun framesAsked(): Boolean = androidx.compose.runtime.Recomposer.runningRecomposers.value.any { it.hasPendingWork }
+
 /** Moves the test's clock and the composition's by [ms]. */
 @OptIn(ExperimentalTestApi::class)
 internal fun ComposeUiTest.passMs(rig: MotionRig, ms: Long) {
