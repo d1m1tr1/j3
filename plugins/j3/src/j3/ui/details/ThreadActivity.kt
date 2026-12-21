@@ -101,9 +101,18 @@ internal fun ThreadActivity(facts: DetailsFacts, actions: DetailsActions, onFold
       }
       NeedsYouCard(card, actions)
     }
-    header.detail?.let {
+    val live = facts.live
+    // While work lives after the reply: `The reply ended 3m ago.` under the header (Ruling 15: no second sentence).
+    live?.headerLine?.let { Text(it, color = Kit.colors.inkMuted, style = Kit.type.secondary) }
+    if (live?.headerLine == null) header.detail?.let {
       Text(it, color = Kit.colors.ink, style = Kit.type.body, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
-    facts.now?.let { NowBody(activityBody(it, card), actions) }
+    val steps: @Composable () -> Unit = {
+      facts.now?.let { NowBody(activityBody(it, card), actions) }
+        // A reply with nothing to list folds its last words (Ruling 14).
+        ?: facts.activity?.detail?.let { Text(it, color = Kit.colors.ink, style = Kit.type.body, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+    }
+    if (live == null || (!live.reply && live.background == null && live.ended == null)) steps()
+    else LiveGroupsView(live, actions.live, steps)
   }
 }

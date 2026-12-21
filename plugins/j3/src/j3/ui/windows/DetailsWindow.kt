@@ -122,6 +122,32 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
         // Details shows a thread also behind the tab of one of its files: the list opens while Details still shows this thread and this document.
         j3.ui.chat.showSendPopup(project, j3.ui.chat.SendFrom(id), j3.sessions.documentPiece(row.title, row.path), null, ask) { stillShown(id, row) }
       } }
+      // The thread's live work (#79): its session's state, the clock, and what the user folded.
+      val liveSession by produceState<j3.sessions.ThreadSession?>(null, threadId) {
+        value = threadId?.let { id -> kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { sessions.getOrNull(id) } }
+      }
+      val liveState by (liveSession?.liveWork ?: kotlinx.coroutines.flow.MutableStateFlow(j3.sessions.LiveWorkState())).collectAsState()
+      val queuedNow by (liveSession?.queued ?: kotlinx.coroutines.flow.MutableStateFlow(emptyList())).collectAsState()
+      val liveSteps by produceState(emptyMap<String, j3.ui.details.StepsView>(), threadId, revision, liveState) {
+        val id = threadId ?: return@produceState
+        val keys = liveState.entries.filter { it.kind == j3.sessions.LiveKind.SUBAGENT }.map { it.toolKey }.toSet()
+        if (keys.isEmpty()) { value = emptyMap(); return@produceState }
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { j3.ui.details.subagentSteps(sessions.store.peekTranscript(id), keys, System.currentTimeMillis()) }
+      }
+      val liveFolds = remember { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
+      val shownLive = liveSession?.let { session ->
+        j3.ui.details.liveGroups(liveState, liveState.turnRuns, queuedNow.isNotEmpty(), session.agentConnected(), false, remember(tick, liveState) { System.currentTimeMillis() })
+      }
+      val liveActions = j3.ui.details.LiveActions(
+        groupFolded = { group -> liveFolds["$threadId|${group.name}"] ?: (group != j3.ui.details.LiveGroup.Background) },
+        toggleGroup = { group -> liveFolds["$threadId|${group.name}"] = !(liveFolds["$threadId|${group.name}"] ?: (group != j3.ui.details.LiveGroup.Background)) },
+        itemOpen = { key -> liveFolds["$threadId|item|$key"] == true },
+        toggleItem = { key -> liveFolds["$threadId|item|$key"] = liveFolds["$threadId|item|$key"] != true },
+        showInChat = { item -> threadId?.let { showInThread(project, it, item.toolKey) } },
+        stop = { item -> liveSession?.stopLive(listOf(item.key)) },
+        output = { item -> j3.ui.details.rememberOutput(item, liveSession) },
+        steps = { item -> liveSteps[item.toolKey] },
+      )
       val actions = j3.ui.details.DetailsActions(
         toggle = { id ->
           folded = j3.ui.details.foldedAfter(folded, id)
@@ -188,13 +214,14 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
           facts.project?.path?.let { j3.repos.RepoService.getInstance().rescan(it) }
           again++
         },
+        live = liveActions,
       )
       // A dev run can fold the blocks as a board has them.
       val forced by DetailsDev.folded.collectAsState()
       // What the thread holds and waits for, of the things only one thread may hold.
       val held by j3.actions.ResourceHolders.shared.revision.collectAsState()
       val resources = remember(held, facts.threadId) { facts.threadId?.let { j3.actions.ResourceHolders.shared.view(it) } }
-      j3.ui.details.DetailsView(j3.ui.details.withResources(j3.ui.details.withTerminals(facts, open), resources) { id -> sessions.store.get(id)?.title ?: id }, forced ?: folded, actions)
+      j3.ui.details.DetailsView(j3.ui.details.withResources(j3.ui.details.withTerminals(facts.copy(live = shownLive), open), resources) { id -> sessions.store.get(id)?.title ?: id }, forced ?: folded, actions)
     }
     // Beside the title, dim: the thread the details are of, or the project.
     (toolWindow as? ToolWindowEx)?.setTabActions(header)

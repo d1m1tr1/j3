@@ -130,6 +130,8 @@ class DetailsActions(
   val allWorkspaces: () -> Unit = {},
   val projectTerminal: () -> Unit = {},
   val rescan: () -> Unit = {},
+  /** What the groups of live work in Now do (#79). */
+  val live: LiveActions = LiveActions(),
 )
 
 @Composable

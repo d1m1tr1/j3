@@ -263,6 +263,8 @@ data class DetailsFacts(
   /** The thread's artifacts: how many, and the newest (board `ArtifactsMore`, 3); null for none. */
   val artifacts: DetailsArtifacts? = null,
   val activity: ActivityHeader? = null,
+  /** The groups of the thread's live work in Now (#79); null when its session has none to show. */
+  val live: LiveGroups? = null,
 )
 
 /** Details › Artifacts: how many the thread has ([count]) and all rows in [newest] order. */
