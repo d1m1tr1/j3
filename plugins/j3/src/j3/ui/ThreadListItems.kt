@@ -48,6 +48,18 @@ fun threadListItems(state: ThreadsPanelState, query: String, collapsed: Set<Stri
   if (query.isBlank() && state.archivedLink != null) add(ThreadListItem.Archived)
 }
 
+/**
+ * Whether [now] is a re-sort of [before]: a thread drawn in both stands in another section, or two of them have
+ * changed their order. A fold, a filter, a new row and a new time are none. Under motion the list settles then (#74).
+ */
+fun resorted(before: List<ThreadListItem>, now: List<ThreadListItem>): Boolean {
+  val was = before.filterIsInstance<ThreadListItem.Row>().associateBy { it.row.threadId }
+  val rows = now.filterIsInstance<ThreadListItem.Row>()
+  val here = rows.mapTo(HashSet()) { it.row.threadId }
+  val kept = rows.filter { it.row.threadId in was }
+  return kept.any { was.getValue(it.row.threadId).groupId != it.groupId } || kept.map { it.row.threadId } != was.keys.filter { it in here }
+}
+
 /** The threads of [items], in the order they are drawn: what Next and Previous go through. */
 fun idsOfShown(items: List<ThreadListItem>): List<String> = items.mapNotNull { (it as? ThreadListItem.Row)?.row?.threadId }
 

@@ -35,6 +35,7 @@ import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.runComposeUiTest
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -593,5 +594,25 @@ class LiveMarksUiTest {
     frames()
     assertEquals(0, panel.hierarchyBoundsListeners.size)
     assertEquals(0, panel.componentListeners.size)
+  }
+
+  @Test
+  fun `a list glides where motion may run and stands at once where it may not`() {
+    for (glides in listOf(true, false)) runComposeUiTest {
+      lateinit var list: LazyListState
+      lateinit var scope: kotlinx.coroutines.CoroutineScope
+      mainClock.autoAdvance = false
+      setContent {
+        list = rememberLazyListState()
+        scope = rememberCoroutineScope()
+        LazyColumn(Modifier.height(100.dp), state = list) { items(200) { Box(Modifier.height(20.dp)) } }
+      }
+      motionFrames()
+      scope.launch { list.glideToItem(100, glides) }
+      motionFrames(3)
+      if (glides) assertTrue(list.firstVisibleItemIndex != 100, "on its way: ${list.firstVisibleItemIndex}") else assertEquals(100, list.firstVisibleItemIndex)
+      mainClock.advanceTimeBy(5_000)
+      assertEquals(100, list.firstVisibleItemIndex)
+    }
   }
 }

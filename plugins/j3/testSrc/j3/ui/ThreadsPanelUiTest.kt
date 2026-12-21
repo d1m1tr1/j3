@@ -33,6 +33,9 @@ import j3.ui.kit.KitMode
 import j3.ui.kit.LocalKit
 import j3.ui.kit.awaitSwingTimers
 import j3.ui.kit.kitValues
+import j3.ui.kit.motionFrames
+import j3.ui.kit.motionSurface
+import j3.ui.kit.passMs
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -1123,5 +1126,55 @@ class ThreadsPanelUiTest {
       .map { line -> line.children.flatMap { it.config.getOrElse(SemanticsProperties.Text) { emptyList() } }.joinToString("") { it.text } }
     assertEquals("Working · 13h 21m", lines.first())
     assertTrue(rowOf("Release 0.2.0").fetchSemanticsNode().config.getOrElse(SemanticsProperties.ContentDescription) { emptyList() }.joinToString().contains("Working"))
+  }
+
+  // --- #74: motion ----------------------------------------------------------------------------------------------------
+
+  /** Where the row [title] is drawn, or null while the list has not composed it. */
+  private fun androidx.compose.ui.test.ComposeUiTest.topOf(title: String): Float? =
+    onAllNodes(androidx.compose.ui.test.hasContentDescription(title, substring = true)).fetchSemanticsNodes().firstOrNull()?.boundsInRoot?.top
+
+  @Test
+  fun `locate scrolls at once under Off, and glides when motion may run`() {
+    for (allowed in listOf(false, true)) runComposeUiTest {
+      val rig = j3.ui.kit.MotionRig()
+      rig.allowed.value = allowed
+      val threads = (0 until 60).map { holdThread("t$it", "Work number $it.", j3.threads.ThreadState.IDLE).copy(finishedAt = ThreadListSamples.NOW_MS - 1_000L * it, outcome = j3.threads.TurnOutcome.DONE, readAt = ThreadListSamples.NOW_MS) }
+      var locate by androidx.compose.runtime.mutableStateOf<LocateRequest?>(null)
+      val state = holdState(threads)
+      motionSurface(rig, KitMode.Light) { Box(Modifier.size(316.dp, 900.dp)) { ThreadsPanel(state, holdActions, locate = locate) } }
+      motionFrames()
+      assertEquals(null, topOf("Work number 40."))
+      locate = LocateRequest("t40", 1)
+      motionFrames(6)
+      val early = topOf("Work number 40.")
+      passMs(rig, 3_000)
+      val end = topOf("Work number 40.")
+      assertTrue(end != null, "it is in sight at the end")
+      if (allowed) assertTrue(early != end, "it glides: $early $end") else assertEquals(end, early)
+    }
+  }
+
+  @Test
+  fun `a row that goes to Done settles the rows under it in 150 ms, and at once under Off or in a window behind`() {
+    fun ended(thread: j3.threads.J3Thread) = thread.copy(state = j3.threads.ThreadState.IDLE, finishedAt = ThreadListSamples.NOW_MS - 1_000, outcome = j3.threads.TurnOutcome.DONE)
+    for (still in listOf<((j3.ui.kit.MotionRig) -> Unit)?>(null, { it.allowed.value = false }, { it.window.focusedState = false }, { it.panel.value = false })) runComposeUiTest {
+      val rig = j3.ui.kit.MotionRig()
+      still?.invoke(rig)
+      var threads by androidx.compose.runtime.mutableStateOf(listOf(alpha, beta, gamma))
+      motionSurface(rig, KitMode.Light) { Box(Modifier.size(316.dp, 900.dp)) { ThreadsPanel(androidx.compose.runtime.remember(threads) { holdState(threads) }, holdActions) } }
+      passMs(rig, 400)
+      motionFrames()
+      val order = listOf("Alpha work", "Beta work", "Gamma work").associateWith { topOf(it)!! }
+      val first = order.minBy { it.value }.key
+      val last = order.maxBy { it.value }.key
+      threads = threads.map { if (it.title == first) ended(it) else it }
+      motionFrames(3)
+      val early = topOf(last)!!
+      passMs(rig, 400)
+      val end = topOf(last)!!
+      assertTrue(end < order.getValue(last), "it moved up")
+      if (still == null) assertTrue(early > end, "on its way: $early $end") else assertEquals(end, early)
+    }
   }
 }

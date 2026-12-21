@@ -2,6 +2,7 @@ package j3.ui.kit
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -100,9 +101,7 @@ internal class MarkGate(val open: Boolean, val settles: Boolean, val track: Modi
 @Composable
 internal fun motionGate(live: Boolean, frozen: Boolean, liveSinceMs: Long?, identity: Any? = null): MarkGate {
   val env = LocalMotion.current
-  val allowed = env.allowed.value
-  val focused = LocalWindowInfo.current.isWindowFocused
-  val panel = (LocalPanelShowing.current ?: Showing).value
+  val runs = motionRuns()
   val screen = remember { OnScreen() }
   val start = remember(identity) { Start() }
   // A mark that stops being live starts again when it is live again.
@@ -112,7 +111,7 @@ internal fun motionGate(live: Boolean, frozen: Boolean, liveSinceMs: Long?, iden
   val viewport = LocalHostViewport.current
   @Suppress("UNUSED_EXPRESSION") screen.inView // a move of the mark across the viewport's edge looks again
   val inView = viewport == null || screen.inside(viewport.value)
-  val place = allowed && focused && panel && screen.placed && screen.unclipped && inView
+  val place = runs && screen.placed && screen.unclipped && inView
   val eligible = place && live && !frozen
   LaunchedEffect(start, live) {
     if (!live) start.started = false
@@ -133,6 +132,19 @@ internal fun motionGate(live: Boolean, frozen: Boolean, liveSinceMs: Long?, iden
       }
   }
   return MarkGate(open = eligible && start.started, settles = place, track = track)
+}
+
+/**
+ * Whether a one-shot motion may run here: the policy allows it, the window is focused and the panel is showing
+ * (Rulings 3 and 4). When it is false, a scroll or a re-sort stands at its end at once.
+ */
+@Composable
+fun motionRuns(): Boolean =
+  LocalMotion.current.allowed.value && LocalWindowInfo.current.isWindowFocused && (LocalPanelShowing.current ?: Showing).value
+
+/** Scrolls to [index]: it glides where motion may run ([motionRuns]), and stands there at once where it may not. */
+suspend fun LazyListState.glideToItem(index: Int, glides: Boolean) {
+  if (glides) animateScrollToItem(index) else scrollToItem(index)
 }
 
 /** Holds the shared ticker while [open]; lets it go when the gate closes or the mark leaves. */

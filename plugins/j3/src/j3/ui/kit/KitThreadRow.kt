@@ -362,6 +362,8 @@ fun KitThreadRow(
   val mode = Kit.mode
   val own = state.shown()
   val shown = inList?.copy(over = own.over) ?: own
+  // The dot of a working row holds still while the row is under the pointer or has the focus (#74, M4).
+  val still = shown.over || shown.ring || shown.inside
   val one = oneLine(row)
   val quiet = one || (row.kind == RowKind.DONE && !row.unread)
   val word = stateWord(row)
@@ -444,8 +446,8 @@ fun KitThreadRow(
           Modifier.weight(1f), titleKept, gap,
           // A row of two lines has its chip on line 2, after the project (ThreadListA.png A4).
           chip = if (one && !onLine1 && room >= CHIP_GOES && row.prTone != null) ({ RowChip(row, look) }) else null,
-          end = if (onLine1) null else ({ RowEnd(row, look, word?.word, word?.dot) }),
-          endShort = if (onLine1 || word == null) null else ({ RowEnd(row, look, word.word, word.dot, wordShown = false) }),
+          end = if (onLine1) null else ({ RowEnd(row, look, word?.word, word?.dot, frozen = still) }),
+          endShort = if (onLine1 || word == null) null else ({ RowEnd(row, look, word.word, word.dot, wordShown = false, frozen = still) }),
           dropped = dropped, wordKept = wordKept, endWidthFull = endWidth(row, word?.word, measurer),
         ) {
           Row(horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s1), verticalAlignment = Alignment.CenterVertically) {
@@ -581,12 +583,12 @@ private fun RowChip(row: ThreadRow, look: ThreadRowLook) {
   Chip(row.prNumber.orEmpty(), icon = if (tone == PrTone.Merged) MERGED_ICON else PULL_ICON, iconColor = look.prGlyph)
 }
 
-/** The end of line 1: the state word with its dot and the time; else the time, or `draft`. */
+/** The end of line 1: the state word with its dot (a Working one pulses until it is [frozen]) and the time; else the time, or `draft`. */
 @Composable
-private fun RowEnd(row: ThreadRow, look: ThreadRowLook, word: String?, dot: DotState?, wordShown: Boolean = true) {
+private fun RowEnd(row: ThreadRow, look: ThreadRowLook, word: String?, dot: DotState?, wordShown: Boolean = true, frozen: Boolean = false) {
   Row(horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s1_5), verticalAlignment = Alignment.CenterVertically) {
     if (word != null && dot != null) {
-      Box(Modifier.size(Kit.size.dot.dp).clip(CircleShape).background(look.dot, CircleShape).clearAndSetSemantics {})
+      Box(Modifier.livePulse(live = dot == DotState.Working, frozen = frozen).size(Kit.size.dot.dp).clip(CircleShape).background(look.dot, CircleShape).clearAndSetSemantics {})
       if (wordShown) BasicText(word, style = Kit.type.secondary.copy(color = look.word), maxLines = 1, softWrap = false)
     }
     val time = if (row.kind == RowKind.DRAFT) row.chip else row.time
@@ -781,7 +783,7 @@ internal fun childTone(status: ThreadStatus): RowTone = when (childDot(status)) 
 /**
  * A subagent under its thread's row (frame 3 `.kid`): `row1`, its words [CHILD_INSET] in, a [StatusDot], the task in
  * `secondary` `inkMuted`, the word in its state's tone and the time in `inkMuted`. A press opens its line ([onOpen]).
- * It says its task, word and time.
+ * It says its task, word and time. The dot of a working subagent pulses with its thread's.
  */
 @Composable
 fun KitThreadChild(child: SubagentRow, onOpen: () -> Unit, modifier: Modifier = Modifier, inList: RowShown? = null, state: RowShownState = rememberRowShown()) {
@@ -798,7 +800,7 @@ fun KitThreadChild(child: SubagentRow, onOpen: () -> Unit, modifier: Modifier = 
     .let { if (inList != null) it.kitListRowBehaviour(state, said, null, onOpen) else it.kitRowBehaviour(state, said, null, onOpen) }
     .padding(start = CHILD_INSET.dp, end = KitSpace.dp.s2)
   Row(frame, horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s2), verticalAlignment = Alignment.CenterVertically) {
-    StatusDot(childDot(child.status))
+    StatusDot(childDot(child.status), pulse = true, frozen = shown.over || shown.ring || shown.inside)
     val measurer = androidx.compose.ui.text.rememberTextMeasurer()
     val density = androidx.compose.ui.platform.LocalDensity.current
     val text = Kit.type.secondary

@@ -67,6 +67,7 @@ import j3.ui.kit.ListKey
 import j3.ui.kit.RowShown
 import j3.ui.kit.SectionLabel
 import j3.ui.kit.SectionTone
+import j3.ui.kit.glideToItem
 import j3.ui.kit.kitFocusRing
 import j3.ui.kit.kitListRowBehaviour
 import j3.ui.kit.kitRowBehaviour
@@ -212,6 +213,8 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
   // The list as it is when the row is looked for, not as it was when the request came.
   // The list as it is drawn, held rows where they are drawn.
   val latest by androidx.compose.runtime.rememberUpdatedState(view)
+  // Off, a System stop and a window behind: the list jumps to the row (#74, Ruling 3).
+  val glides by androidx.compose.runtime.rememberUpdatedState(j3.ui.kit.motionRuns())
   val latestKids by androidx.compose.runtime.rememberUpdatedState(closedKids)
   LaunchedEffect(locate) {
     val request = locate ?: return@LaunchedEffect
@@ -225,7 +228,7 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
       androidx.compose.runtime.withFrameNanos { }
       val now = locateTarget(latest, request.threadId) ?: return@LaunchedEffect
       collapsed = collapsed - now.first
-      listIndex(threadListItems(latest, "", collapsed, latestKids), request.threadId)?.let { list.scroll.animateScrollToItem(it) }
+      listIndex(threadListItems(latest, "", collapsed, latestKids), request.threadId)?.let { list.scroll.glideToItem(it, glides) }
     }
     finally {
       // Also when the user scrolled meanwhile, which ends the scrolling here: the request is over.
@@ -289,6 +292,7 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
           },
           key = { items[it].key },
           gap = KitSpace.s0_5,
+          settle = resorting(items),
         ) { index, rowShown ->
           when (val item = items[index]) {
             is ThreadListItem.Head -> ThreadHead(item, rowShown) { fold(item.group.id, !item.closed) }
@@ -314,6 +318,36 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
     }
   }
 }
+
+/** The last items a list drew, and how many re-sorts it has seen. Kept outside the snapshot. */
+private class Resorts(var drawn: List<ThreadListItem>) {
+  var seen = 0
+}
+
+/**
+ * Whether the list of [items] settles now: from a re-sort ([resorted]) until its [j3.ui.kit.KitMotion.SETTLE_MS] are
+ * over, and only where motion may run (board #79 L1). At all other times a change of the list stands at once.
+ */
+@Composable
+private fun resorting(items: List<ThreadListItem>): Boolean {
+  val runs = j3.ui.kit.motionRuns()
+  val sorts = remember { Resorts(items) }
+  if (sorts.drawn !== items) {
+    if (resorted(sorts.drawn, items)) sorts.seen++
+    sorts.drawn = items
+  }
+  var ended by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+  val seen = sorts.seen
+  LaunchedEffect(seen) {
+    if (seen == ended) return@LaunchedEffect
+    kotlinx.coroutines.delay(j3.ui.kit.KitMotion.SETTLE_MS + SETTLE_SPARE_MS)
+    ended = seen
+  }
+  return runs && seen != ended
+}
+
+/** The room after a settle for its first frames, in ms. */
+private const val SETTLE_SPARE_MS = 100L
 
 /** The lines of the clone notice. */
 private const val CLONE_LINES = 3

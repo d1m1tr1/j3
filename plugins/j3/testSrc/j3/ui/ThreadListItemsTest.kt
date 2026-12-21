@@ -59,6 +59,22 @@ class ThreadListItemsTest {
     assertNull(listIndex(items, "S"))
   }
 
+  @Test
+  fun `a row in another section or in another order is a re-sort, a fold, a filter, a new row and a new time are not`() {
+    val items = threadListItems(state, "", emptySet(), emptySet())
+    fun of(vararg groups: ThreadGroup) = threadListItems(ThreadsPanelState(groups.toList()), "", emptySet(), emptySet())
+    val working = state.groups[1]
+    val done = state.groups[2]
+    assertTrue(resorted(of(working, done), of(done.copy(rows = listOf(row("W")) + done.rows))), "W ended: Working to Done")
+    assertTrue(resorted(items, items.reversed()), "another order")
+    assertEquals(false, resorted(items, items))
+    assertEquals(false, resorted(items, threadListItems(state, "", setOf(DONE_ID), setOf("W"))), "folds")
+    assertEquals(false, resorted(items, threadListItems(state.search("S"), "S", emptySet(), emptySet())), "a filter")
+    assertEquals(false, resorted(of(done), of(done.copy(rows = listOf(row("N")) + done.rows))), "a new row")
+    assertEquals(false, resorted(of(done), of(done.copy(rows = done.rows.map { it.copy(time = "2m") }))), "new times")
+    assertEquals(false, resorted(emptyList(), items), "the first list")
+  }
+
   // --- the hold ---------------------------------------------------------------------------------------------------------
 
   private fun thread(id: String, state: ThreadState, finishedAt: Long? = 10, readAt: Long = 100) =

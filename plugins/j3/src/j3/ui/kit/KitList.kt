@@ -1,5 +1,6 @@
 package j3.ui.kit
 
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.lazy.LazyColumn
@@ -133,6 +134,12 @@ fun KitList(
   key: ((Int) -> Any)? = null,
   /** The room between two rows, in px. */
   gap: Int = 0,
+  /**
+   * In a list with keys: while true, a change of the order slides the rows it moves to their places in
+   * [KitMotion.SETTLE_MS], and a row that is new to its place fades in. False: they stand there at once. Null: the
+   * list never settles.
+   */
+  settle: Boolean? = null,
   row: @Composable (index: Int, shown: RowShown) -> Unit,
 ) {
   if (key != null) followKeys(state, List(count) { key(it) }, selectable, enabled)
@@ -276,8 +283,14 @@ fun KitList(
           // Shift+Tab from past the list lands on the last row's actions: the list is one stop, and takes it.
           else if (inside && !where.moving) requester.requestFocus()
         })
+      // The modifier stays while a list can settle, so it knows where each row was; without a spec it moves nothing.
+      val moved = when (settle) {
+        null -> Modifier
+        true -> Modifier.animateItem(tween(KitMotion.SETTLE_MS, easing = settleEasing), tween(KitMotion.SETTLE_MS, easing = settleEasing), null)
+        false -> Modifier.animateItem(null, null, null)
+      }
       Box(
-        Modifier
+        moved
           .pointerInput(index) {
             awaitPointerEventScope {
               while (true) {

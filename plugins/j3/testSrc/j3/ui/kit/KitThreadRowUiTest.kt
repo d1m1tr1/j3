@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.requestFocus
 import j3.ui.ThreadNow
@@ -603,6 +604,144 @@ class KitThreadRowUiTest {
         val node = onAllNodesWithText("Release 0.2.0", useUnmergedTree = true).fetchSemanticsNodes().single()
         assertTrue(drawn("Release 0.2.0") >= 1, "at $width: title ${node.size}")
       }
+    }
+  }
+
+  /** The dots of a list of rows on the test's ticker: a working row, and the still ones. */
+  @Test
+  fun `a working row's dot pulses, and a waiting, failed or done row's dot does not`() = runComposeUiTest {
+    val rig = MotionRig()
+    var row by mutableStateOf(rows[0].copy(children = emptyList()))
+    motionSurface(rig) { Column(Modifier.width(300.dp)) { KitThreadRow(row, Modifier.testTag("row")) } }
+    passMs(rig, 400)
+    motionFrames()
+    assertEquals(1, rig.motion.subscribers)
+    for (still in listOf(rows[1], rows[1].copy(status = ThreadStatus.FAILED, chip = "Failed", wait = null), rows[2], rows[3], rows[4])) {
+      row = still
+      motionFrames()
+      passMs(rig, 1000)
+      assertEquals(0, rig.motion.subscribers, still.title)
+    }
+  }
+
+  @Test
+  fun `a working subagent row's dot pulses in the same phase as its parent, and no tick recomposes a row`() = runComposeUiTest {
+    val rig = MotionRig()
+    motionSurface(rig, KitMode.Light) {
+      Column(Modifier.width(300.dp).background(Kit.colors.surfaceIsland)) {
+        KitThreadRow(rows[0], Modifier.testTag("row"))
+        KitThreadChild(kid, {}, Modifier.testTag("kid"))
+        KitThreadChild(kid.copy(key = "k2", status = ThreadStatus.IDLE), {}, Modifier.testTag("ended"))
+      }
+    }
+    passMs(rig, 400)
+    motionFrames()
+    assertEquals(2, rig.motion.subscribers, "the row and its working subagent")
+    val before = compositionChanges()
+    val success = kitColors(dark = false).success
+    // The middle of the subagent's dot, and every px of its thread's first line in the green of the dot at its low.
+    fun kidDot() = pixelsOf("kid").let { it[CHILD_INSET + 4, it.height / 2] }
+    fun lowInRow(): Int {
+      val low = kidDot()
+      val map = pixelsOf("row")
+      return (0 until map.height).sumOf { y -> (0 until map.width).count { x -> map[x, y].apart(low) < 0.01f } }
+    }
+    phaseTo(rig, 400, KitMotion.PULSE_MS)
+    assertTrue(kidDot().apart(success) < 0.02f, "full on the hold")
+    phaseTo(rig, 1400, KitMotion.PULSE_MS)
+    assertTrue(kidDot().apart(success) > 0.1f, "it dims: ${kidDot()}")
+    assertTrue(lowInRow() > 20, "the thread's dot is at the same low at the same moment")
+    assertEquals(before, compositionChanges())
+  }
+
+  @Test
+  fun `the row under the pointer or with the list's focus ring keeps its dot full`() = runComposeUiTest {
+    val rig = MotionRig()
+    var ring by mutableStateOf(false)
+    motionSurface(rig) {
+      val shown = RowShown(over = false, ring = ring, inside = ring)
+      Column(Modifier.width(300.dp)) {
+        KitThreadRow(rows[0].copy(children = emptyList()), Modifier.testTag("row"), inList = shown)
+        KitThreadChild(kid, {}, Modifier.testTag("kid"), inList = shown)
+      }
+    }
+    passMs(rig, 400)
+    motionFrames()
+    assertEquals(2, rig.motion.subscribers)
+    onNodeWithTag("row").performMouseInput { moveTo(center) }
+    motionFrames()
+    assertEquals(1, rig.motion.subscribers, "only the row under the pointer")
+    onNodeWithTag("kid").performMouseInput { moveTo(center) }
+    motionFrames()
+    assertEquals(1, rig.motion.subscribers, "now only its subagent")
+    onNodeWithTag("kid").performMouseInput { exit() }
+    ring = true
+    motionFrames()
+    assertEquals(0, rig.motion.subscribers)
+  }
+
+  @Test
+  fun `twenty working rows make one subscription each and one ticker, and rows scrolled away unsubscribe`() = runComposeUiTest {
+    val rig = MotionRig()
+    val lists = List(2) { androidx.compose.foundation.lazy.LazyListState() }
+    motionSurface(rig) {
+      // Two lists of ten beside each other: the test's window is 768 high.
+      androidx.compose.foundation.layout.Row {
+        for (list in lists) androidx.compose.foundation.lazy.LazyColumn(Modifier.width(300.dp).height(700.dp), state = list) {
+          items(10) { KitThreadRow(rows[0].copy(threadId = "t$it", children = emptyList())) }
+          items(60) { KitThreadRow(rows[3].copy(threadId = "d$it")) }
+        }
+      }
+    }
+    passMs(rig, 400)
+    motionFrames()
+    assertEquals(20, rig.motion.subscribers)
+    val ticks = rig.motion.ticks
+    passMs(rig, 990)
+    assertTrue(rig.motion.ticks - ticks in 29..31, "one ticker of 30 a second for all: ${rig.motion.ticks - ticks}")
+    kotlinx.coroutines.runBlocking { for (list in lists) list.scrollToItem(30) }
+    motionFrames()
+    assertEquals(0, rig.motion.subscribers)
+    assertEquals(false, rig.motion.running)
+  }
+
+  @Test
+  fun `a selected working row's dot pulses in its selection colour`() = runComposeUiTest {
+    val rig = MotionRig()
+    motionSurface(rig, KitMode.HighContrast) {
+      Column(Modifier.width(300.dp)) { KitThreadRow(rows[0].copy(selected = true, label = null, children = emptyList()), Modifier.testTag("row")) }
+    }
+    passMs(rig, 400)
+    motionFrames()
+    assertEquals(1, rig.motion.subscribers)
+    // High Contrast: every mark on the selection is white, none of the state's green.
+    val hc = kitValues(KitMode.HighContrast).colors
+    val map = pixelsOf("row")
+    var green = 0
+    for (y in 0 until map.height) for (x in 0 until map.width) if (map[x, y].apart(hc.success) < 0.05f) green++
+    assertEquals(0, green)
+  }
+
+  @Test
+  fun `a list that settles slides the rows a new order moves in 150 ms, and moves them at once when it may not`() {
+    for (settle in listOf(true, false)) runComposeUiTest {
+      var order by mutableStateOf(listOf("a", "b", "c"))
+      mainClock.autoAdvance = false
+      setContent {
+        CompositionLocalProvider(LocalKit provides kitValues(KitMode.Light)) {
+          KitList(order.size, androidx.compose.runtime.remember { KitListState() }, Modifier.width(200.dp).height(300.dp), label = { order[it] }, key = { order[it] }, settle = settle) { index, _ ->
+            androidx.compose.foundation.layout.Box(Modifier.width(200.dp).height(40.dp).testTag(order[index]))
+          }
+        }
+      }
+      motionFrames()
+      fun top(tag: String) = onNodeWithTag(tag).getUnclippedBoundsInRoot().top.value
+      assertEquals(80f, top("c"))
+      order = listOf("b", "c", "a")
+      motionFrames(3)
+      if (settle) assertTrue(top("c") > 40f && top("c") <= 80f, "on its way: ${top("c")}") else assertEquals(40f, top("c"))
+      mainClock.advanceTimeBy(KitMotion.SETTLE_MS + 64L)
+      assertEquals(listOf(80f, 0f, 40f), listOf("a", "b", "c").map(::top))
     }
   }
 }
