@@ -47,9 +47,10 @@ internal class ReadingView(
 
   /**
    * Shows [shown] under the folder's row [root] (its name and where it is; null for none, as Changes has).
-   * [ListShown.Rows] and [ListShown.Waiting] show nothing here.
+   * [ListShown.Rows] and [ListShown.Waiting] show nothing here. [since] is when the read began, in ms of the system's
+   * clock: its ring waits what is left of its start delay, and another read gets a ring of its own.
    */
-  fun show(shown: ListShown, root: RootRow? = null) {
+  fun show(shown: ListShown, root: RootRow? = null, since: Long? = null) {
     top.parent.isVisible = root != null
     if (root != null) {
       top.icon = j3.ui.files.FilePictures.folder
@@ -57,7 +58,7 @@ internal class ReadingView(
                  "${com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(root.path)}</font></html>"
     }
     val reading = shown as? ListShown.Reading
-    words.icon = j3.ui.kit.liveRing(words, reading != null, motion())
+    words.icon = j3.ui.kit.liveRing(words, reading != null, motion(), work = since, ranMs = since?.let { System.currentTimeMillis() - it } ?: 0)
     words.accessibleContext.accessibleDescription = j3.ui.kit.LOADING_SAID.takeIf { reading != null }
     words.text = when (shown) {
       is ListShown.Reading -> shown.words

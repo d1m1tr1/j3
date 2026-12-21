@@ -650,7 +650,7 @@ internal class ChangesTab(
     if (shown == ListShown.Waiting && !readingTimer.isRunning) readingTimer.restart()
     setTurning(headerTurns(ended, busy))
     if (shown is ListShown.Reading || shown is ListShown.Failed) {
-      reading.show(shown)
+      reading.show(shown, since = readingSince)
       cards.show(center, READING)
     }
   }

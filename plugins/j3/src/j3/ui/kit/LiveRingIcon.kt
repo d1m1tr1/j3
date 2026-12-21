@@ -10,8 +10,12 @@ import java.awt.BasicStroke
 import java.awt.Component
 import java.awt.Graphics
 import java.awt.Graphics2D
+import java.awt.Rectangle
 import java.awt.RenderingHints
 import java.awt.Window
+import java.awt.event.ComponentAdapter
+import java.awt.event.ComponentEvent
+import java.awt.event.HierarchyBoundsListener
 import java.awt.event.HierarchyEvent
 import java.awt.event.HierarchyListener
 import java.awt.event.MouseAdapter
@@ -27,15 +31,20 @@ import javax.swing.SwingUtilities
 /** What a label's accessible description adds while its ring shows (board #74 M1). */
 const val LOADING_SAID = "loading"
 
-/** Whether the window of a component is in front, and a way to hear that change. A seam for tests. */
-interface WindowFocus {
+/** Where a component is: whether its window is in front, a way to hear that change, and whether the pointer is over it now. A seam for tests. */
+interface SwingPlace {
   fun focused(component: Component): Boolean
+
+  /** Whether the pointer rests over [component]: it may have come there before anybody listened. */
+  fun pointerOver(component: Component): Boolean
 
   /** Calls [onChange] when the focus of the window that holds [component] now changes, until it is closed. */
   fun watch(component: Component, onChange: () -> Unit): AutoCloseable
 
-  object Swing : WindowFocus {
+  object Real : SwingPlace {
     override fun focused(component: Component): Boolean = SwingUtilities.getWindowAncestor(component)?.isFocused == true
+
+    override fun pointerOver(component: Component): Boolean = component.mousePosition != null
 
     override fun watch(component: Component, onChange: () -> Unit): AutoCloseable {
       val window: Window = SwingUtilities.getWindowAncestor(component) ?: return AutoCloseable {}
@@ -52,7 +61,7 @@ interface WindowFocus {
 /** What a Swing mark moves by: the app's one ticker, its policy, and a [scope] on the UI thread for the start delay. */
 class SwingMotion(
   val motion: LiveMotion, val allowed: StateFlow<Boolean>, val scope: CoroutineScope,
-  val clock: MotionClock = SystemMotionClock, val focus: WindowFocus = WindowFocus.Swing,
+  val clock: MotionClock = SystemMotionClock, val place: SwingPlace = SwingPlace.Real,
 )
 
 /**
@@ -96,31 +105,32 @@ private val RING_KEY = Any()
 
 /**
  * The ring for [label] while it is [on], to be set as the label's icon; null when it is off. The label has one ring and
- * one attachment, however often this is asked: an asked again ring goes on as it was, and off ends it. With no [motion]
- * (tests, pictures) the ring is still. Called on the UI thread.
+ * one attachment, however often this is asked: an asked again ring goes on as it was, and off ends it. [work] is what
+ * the ring is for: other work gets a new ring, which waits its start delay again. [ranMs] is how long the work ran
+ * before the ring came. With no [motion] (tests, pictures) the ring is still. Called on the UI thread.
  */
-fun liveRing(label: JComponent, on: Boolean, motion: SwingMotion?): Icon? {
+fun liveRing(label: JComponent, on: Boolean, motion: SwingMotion?, work: Any? = null, ranMs: Long = 0): Icon? {
   val now = label.getClientProperty(RING_KEY) as? RingAttachment
-  if (!on) {
-    now?.close()
-    label.putClientProperty(RING_KEY, null)
-    return null
-  }
-  if (now != null) return now.icon
-  val made = RingAttachment(label, LiveRingIcon(), motion)
+  if (on && now != null && now.work == work) return now.icon
+  now?.close()
+  label.putClientProperty(RING_KEY, null)
+  if (!on) return null
+  val made = RingAttachment(label, LiveRingIcon(), motion, work, ranMs)
   label.putClientProperty(RING_KEY, made)
   return made.icon
 }
 
 /**
  * Turns the [icon] of one label on the shared ticker while every gate is open: motion is allowed, the label is showing
- * in a window in front, the pointer is not over it, and it has been on for [KitMotion.START_DELAY_MS]. When a gate
+ * in a window in front, no parent cuts the icon away, the pointer is not over the label, and it has been on for [KitMotion.START_DELAY_MS]. When a gate
  * closes it lets the ticker go and the ring is drawn still. Out of the screen it holds nothing but its listeners on the
  * label itself, and it knows the label weakly, so a label that is dropped can go.
  */
-private class RingAttachment(label: JComponent, val icon: LiveRingIcon, private val env: SwingMotion?) : AutoCloseable {
+private class RingAttachment(
+  label: JComponent, val icon: LiveRingIcon, private val env: SwingMotion?, val work: Any?, ranMs: Long,
+) : AutoCloseable {
   private val label = WeakReference(label)
-  private val since = env?.clock?.nowMs() ?: 0L
+  private val since = (env?.clock?.nowMs() ?: 0L) - ranMs
   private var over = false
   private var closed = false
   private var held: Subscription? = null
@@ -139,10 +149,22 @@ private class RingAttachment(label: JComponent, val icon: LiveRingIcon, private 
     override fun mouseExited(e: MouseEvent) { over = false; check() }
   }
 
+  // A parent that scrolls, shrinks or grows, and the label itself: the icon may come into sight or leave it.
+  private val parents = object : HierarchyBoundsListener {
+    override fun ancestorMoved(e: HierarchyEvent) = check()
+    override fun ancestorResized(e: HierarchyEvent) = check()
+  }
+  private val bounds = object : ComponentAdapter() {
+    override fun componentResized(e: ComponentEvent) = check()
+    override fun componentMoved(e: ComponentEvent) = check()
+  }
+
   init {
     if (env != null) {
       label.addHierarchyListener(hierarchy)
       label.addMouseListener(pointer)
+      label.addHierarchyBoundsListener(parents)
+      label.addComponentListener(bounds)
       shownChanged()
     }
   }
@@ -152,7 +174,8 @@ private class RingAttachment(label: JComponent, val icon: LiveRingIcon, private 
     leave()
     val label = label.get()
     if (env != null && !closed && label != null && label.isShowing) {
-      focus = env.focus.watch(label, ::check)
+      over = env.place.pointerOver(label)
+      focus = env.place.watch(label, ::check)
       policy = env.scope.launch { env.allowed.collect { check() } }
     }
     else over = false
@@ -169,7 +192,7 @@ private class RingAttachment(label: JComponent, val icon: LiveRingIcon, private 
   private fun check() {
     val env = env ?: return
     val label = label.get()
-    val eligible = !closed && !over && label != null && label.isShowing && env.allowed.value && env.focus.focused(label)
+    val eligible = !closed && !over && label != null && label.isShowing && inSight(label) && env.allowed.value && env.place.focused(label)
     if (!eligible) {
       start?.cancel()
       start = null
@@ -185,6 +208,9 @@ private class RingAttachment(label: JComponent, val icon: LiveRingIcon, private 
       check()
     }
   }
+
+  /** Whether the parents of [label] leave some of the icon in sight. */
+  private fun inSight(label: JComponent): Boolean = label.visibleRect.intersects(Rectangle(icon.x, icon.y, icon.iconWidth, icon.iconHeight))
 
   private fun turn(env: SwingMotion) {
     held = env.motion.onTick {
@@ -213,6 +239,8 @@ private class RingAttachment(label: JComponent, val icon: LiveRingIcon, private 
     label.get()?.let {
       it.removeHierarchyListener(hierarchy)
       it.removeMouseListener(pointer)
+      it.removeHierarchyBoundsListener(parents)
+      it.removeComponentListener(bounds)
     }
   }
 }

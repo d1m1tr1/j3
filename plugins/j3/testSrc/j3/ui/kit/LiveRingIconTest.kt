@@ -30,13 +30,17 @@ class LiveRingIconTest {
   /** A label that is on the screen when the test says so, and tells what it was asked to paint again. */
   private class Label : JLabel() {
     var onScreen = true
+    var seen: Rectangle = Rectangle(0, 0, 100, 40)
+    override fun getVisibleRect(): Rectangle = seen
     val painted = ArrayList<Rectangle>()
     override fun isShowing(): Boolean = onScreen
     override fun repaint(x: Int, y: Int, width: Int, height: Int) { painted += Rectangle(x, y, width, height) }
   }
 
-  private class Focus : WindowFocus {
+  private class Focus : SwingPlace {
     var inFront = true
+    var over = false
+    override fun pointerOver(component: Component) = over
     val heard = ArrayList<() -> Unit>()
     override fun focused(component: Component) = inFront
     override fun watch(component: Component, onChange: () -> Unit): AutoCloseable {
@@ -102,12 +106,18 @@ class LiveRingIconTest {
     assertEquals(0, rig.motion.subscribers)
     rig.pass(2)
     assertEquals(1, rig.motion.subscribers)
-    val seen = LinkedHashSet<String>()
     label.painted.clear()
     val image = BufferedImage(100, 40, BufferedImage.TYPE_INT_ARGB)
     image.createGraphics().let { g -> icon.paintIcon(label, g, 7, 5); g.dispose() }
-    repeat(33) { rig.pass(33); seen += gap(LiveRingIcon().also { it.angle = (icon as LiveRingIcon).angle }) }
-    assertTrue(seen.containsAll(listOf("top", "right", "bottom", "left")), "$seen")
+    // The first tick was at 300 ms. Each quarter of a second is a quarter turn with the clock, at most one tick behind.
+    val quarters = listOf("right", "bottom", "left", "top")
+    for (quarter in 1..8) {
+      val due = 300 + quarter * 250L
+      rig.pass(due + KitMotion.TICK_MS - 1 - rig.clock.nowMs())
+      val past = ((icon as LiveRingIcon).angle - quarter * 90 + 1080) % 360
+      assertTrue(past < 360f * KitMotion.TICK_MS / KitMotion.SPIN_MS, "quarter $quarter: ${icon.angle}")
+      assertEquals(quarters[(quarter - 1) % 4], gap(LiveRingIcon().also { it.angle = icon.angle }), "quarter $quarter")
+    }
     assertEquals(setOf(Rectangle(7, 5, icon.iconWidth, icon.iconHeight)), label.painted.toSet())
     liveRing(label, false, rig.env)
   }
@@ -123,6 +133,10 @@ class LiveRingIconTest {
       "window" to { on -> rig.focus.set(on) },
       "pointer" to { on -> mouse(label, if (on) MouseEvent.MOUSE_EXITED else MouseEvent.MOUSE_ENTERED) },
       "policy" to { on -> rig.allowed.value = on; rig.scope.runCurrent() },
+      "sight" to { on ->
+        label.seen = if (on) Rectangle(0, 0, 100, 40) else Rectangle(40, 0, 60, 40)
+        label.dispatchEvent(HierarchyEvent(label, HierarchyEvent.ANCESTOR_MOVED, label, null))
+      },
     )
     for ((name, gate) in gates) {
       rig.pass(250)
@@ -163,20 +177,61 @@ class LiveRingIconTest {
     assertEquals(1, rig.focus.heard.size)
     shown(label, false)
     assertEquals(0, rig.focus.heard.size, "off the screen nothing outside the label knows it")
+    rig.scope.runCurrent()
+    assertEquals(0, rig.allowed.subscriptionCount.value, "nor does it listen to the policy")
     shown(label, true)
     rig.scope.runCurrent()
     assertEquals(1, rig.motion.subscribers)
     assertNull(liveRing(label, false, rig.env))
     assertEquals(0, rig.motion.subscribers)
     assertEquals(0, rig.focus.heard.size)
-    assertEquals(0, label.hierarchyListeners.size)
+    assertEquals(0, label.hierarchyListeners.size + label.hierarchyBoundsListeners.size + label.componentListeners.size)
     assertEquals(mice, label.mouseListeners.size)
+    rig.scope.runCurrent()
+    assertEquals(0, rig.allowed.subscriptionCount.value)
     // It is off while it waits for its start: the start is cancelled.
     liveRing(label, true, rig.env)
     rig.pass(100)
     liveRing(label, false, rig.env)
     rig.pass(1_000)
     assertEquals(0, rig.motion.subscribers)
+  }
+
+  @Test
+  fun `Codex on 40ed94cb461d - the start delay counts from the start of the work, and other work gets a ring of its own`() {
+    val rig = Rig()
+    val label = Label()
+    // The reading line comes 150 ms after its read began.
+    val first = liveRing(label, true, rig.env, work = 1L, ranMs = 150)
+    rig.pass(149)
+    assertEquals(0, rig.motion.subscribers)
+    rig.pass(2)
+    assertEquals(1, rig.motion.subscribers)
+    // The rows came and the label was hidden, not told; then another read.
+    shown(label, false)
+    rig.pass(5_000)
+    val second = liveRing(label, true, rig.env, work = 2L, ranMs = 150)
+    shown(label, true)
+    rig.scope.runCurrent()
+    assertTrue(first !== second)
+    assertEquals(0, rig.motion.subscribers, "the new read waits its own delay")
+    rig.pass(151)
+    assertEquals(1, rig.motion.subscribers)
+    assertEquals(1, label.hierarchyListeners.size, "the first attachment is gone")
+    liveRing(label, false, rig.env)
+  }
+
+  @Test
+  fun `Codex on 40ed94cb461d - a pointer that rests over the label before its ring came holds the ring still`() {
+    val rig = Rig()
+    rig.focus.over = true
+    val label = Label()
+    liveRing(label, true, rig.env)
+    rig.pass(1_000)
+    assertEquals(0, rig.motion.subscribers)
+    mouse(label, MouseEvent.MOUSE_EXITED)
+    assertEquals(1, rig.motion.subscribers)
+    liveRing(label, false, rig.env)
   }
 
   @Test

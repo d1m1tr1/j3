@@ -511,7 +511,7 @@ internal class FilesTab(
     if (state == ListShown.Waiting && !readingTimer.isRunning) readingTimer.restart()
     val shown = state != ListShown.Rows && state != ListShown.Waiting
     reading.isVisible = shown
-    if (shown) reading.show(state, only?.let { rootRow(it.name, it.folder, System.getProperty("user.home")) })
+    if (shown) reading.show(state, only?.let { rootRow(it.name, it.folder, System.getProperty("user.home")) }, readingSince)
     treeScroll.isVisible = !shown
   }
 
