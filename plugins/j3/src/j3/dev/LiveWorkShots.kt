@@ -29,6 +29,8 @@ import j3.ui.kit.swingColor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.unit.dp
 import java.awt.image.BufferedImage
 import java.time.Instant
 import javax.imageio.ImageIO
@@ -51,7 +53,7 @@ private object Board {
 private const val MIN = 60_000L
 
 /**
- * `live-work-shots` (#79 Tasks 12, 13 and 15): the frames of board #79 L1 drawn by the thread list, and L2, L3 and L4 drawn by Details from made-up live
+ * `live-work-shots` (#79 Tasks 12, 13 and 15): the frames of board #79 L1 drawn by the thread list, L2 to L5 drawn by Details, and L5's Running now from made-up live
  * work, in j3 Light and j3 Dark: `dev-frame-livework-<frame>-<light|dark>.png`. No thread, no process, no signal.
  */
 internal suspend fun liveWorkShots(): String {
@@ -107,6 +109,9 @@ internal suspend fun liveWorkShots(): String {
     LiveSignal.StopAsked("wa", owner, StopAttempt(1, StopStep.ASKED), now - 9 * sec), LiveSignal.StopStepDone("wa", owner, 1, StopStep.KILL, now - 1 * sec),
     LiveSignal.StopFailed("wa", owner, 1, StopFailure.OUTLIVED, now, pid = 48211))
 
+  // L5: the dev server and the subagent live; pytest ended 1m ago, after the reply.
+  val l5 = reply(cmd("dev", Board.DEV, 14 * MIN + 2 * sec), agent("ag", Board.AGENT, 6 * MIN + 11 * sec), cmd("py", Board.PYTEST, 2 * MIN + 12 * sec))
+    .with(LiveSignal.RecordEnded("py", owner, LiveState.ENDED, 0, now - 1 * MIN))
   fun facts(state: LiveWorkState, head: ActivityHeader, opened: Boolean = false, turnRuns: Boolean = false) = DetailsFacts(
     title = "Release 0.1.7", threadId = "lw", activity = head, started = true, lastSaid = "Released 0.1.7 to the beta channel.",
     live = liveGroups(state, turnRuns, false, true, opened, now),
@@ -119,6 +124,7 @@ internal suspend fun liveWorkShots(): String {
     output = { item -> when (item.key) {
       "dev" -> OutputView(Board.DEV_OUT, 1204)
       "gr" -> OutputView(Board.GR_OUT, 388)
+      "py" -> OutputView(listOf("....................", "48 passed in 71.2s"), 0)
       "wa" -> OutputView(listOf("rebuilt 14 assets in 212 ms", "watching build/assets", if (item.entry.state == LiveState.STOPPED && item.entry.exit == 137) "[killed]" else "Terminated: 15"), 0)
       else -> null
     } },
@@ -135,6 +141,9 @@ internal suspend fun liveWorkShots(): String {
     Triple("l4-term", 420, facts(l4Term, working) to act(emptySet())),
     Triple("l4-stopped", 420, facts(l4Stopped, done, opened = true) to act(setOf("wa"), endedOpen)),
     Triple("l4-outlived", 420, facts(l4Outlived, working) to act(emptySet())),
+    // L5: one moment, four views. Details Now; then the group as Running now's Details opens it.
+    Triple("l5-now", 328, facts(l5, working) to act(emptySet())),
+    Triple("l5-window", 328, facts(l5, working, opened = true) to act(setOf("dev", "py"), endedOpen)),
   )
   // L1, the thread list: a turn runs; the reply ended with 2 items live; the last ended; 232 wide.
   val clock = System.currentTimeMillis()
@@ -166,6 +175,22 @@ internal suspend fun liveWorkShots(): String {
       for ((frame, width, state) in lists) {
         val image = withContext(Dispatchers.EDT) { StatesSheet.compose(width, 900, whole = true) { DevList(state, width) } }
         val saved = "dev-frame-livework-$frame-$name.png"
+        withContext(Dispatchers.IO) { ImageIO.write(image, "png", J3Paths.home().resolve(saved).toFile()) }
+        pictures += saved
+      }
+      // L5's Running now: the background line of the dev server and the subagent, as the chat draws it.
+      run {
+        val image = withContext(Dispatchers.EDT) {
+          StatesSheet.compose(356, 300, whole = true) {
+            androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.width(356.dp)) {
+              j3.ui.chat.RunningPanel(emptyList(), 2, {}) {
+                j3.ui.chat.BackgroundLineRow(j3.ui.chat.LineWords("Background · 1 command and 1 subagent", null, null, dashed = true),
+                                             j3.ui.chat.StopLook("Stop", true, null), j3.ui.chat.stopName(1, 1), {}, {})
+              }
+            }
+          }
+        }
+        val saved = "dev-frame-livework-l5-running-$name.png"
         withContext(Dispatchers.IO) { ImageIO.write(image, "png", J3Paths.home().resolve(saved).toFile()) }
         pictures += saved
       }
