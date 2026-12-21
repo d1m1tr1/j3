@@ -4650,7 +4650,7 @@ class ThreadSession(
         }
         else if (update.exitCode != null) {
           try {
-            codexExitCode(tracked.key, update.exitCode)
+            codexExitCode(tracked.key, update.exitCode, ownerOf(owner))
           }
           catch (e: java.io.IOException) {
             LOG.warn("j3: a command exit code was not written (${e.javaClass.simpleName})")
@@ -4694,11 +4694,17 @@ class ThreadSession(
   }
 
   /** A later packet can fill a missing exit code. The end time, state and notice key stay as they were. */
-  private fun codexExitCode(key: String, exit: Int) {
+  private fun codexExitCode(key: String, exit: Int, owner: Owner) {
     val items = store.transcript(threadId)
     val row = items.firstOrNull { it.key == key } as? TranscriptItem.Background ?: return
     val state = j3.threads.backgroundState(row.state)
     if (row.exit != null || state != BackgroundState.FINISHED && state != BackgroundState.FAILED) return
+    // The live work decides (#79 Call 3, CodexExit): the exit only, of this owner's ended command. An entry that a
+    // new reply let go is the transcript's alone.
+    _liveWork.value.entries.firstOrNull { it.key == key }?.let { entry ->
+      if (live(LiveSignal.CodexExit(key, owner, exit)).entries.firstOrNull { it.key == key }?.exit != exit) return
+      if (entry.owner != owner) return
+    }
     val (ended, notice) = j3.threads.backgroundEnd(row, state, exit, row.endedAt)
     val call = items.firstOrNull { it.key == row.toolKey } as? TranscriptItem.ToolCall
     if (call != null && call.exitCode == null) store.append(threadId, call.copy(exitCode = exit))

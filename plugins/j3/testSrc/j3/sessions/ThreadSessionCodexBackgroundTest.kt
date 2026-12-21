@@ -14,6 +14,7 @@ import j3.threads.CodexFormsDev
 import j3.threads.CodexStart
 import j3.threads.codexAnswer
 import j3.threads.codexItem
+import j3.threads.codexChild
 import j3.threads.ThreadStore
 import j3.threads.TranscriptItem
 import j3.withTempHome
@@ -455,5 +456,67 @@ class ThreadSessionCodexBackgroundTest {
     assertEquals(listOf(0, 3), rows().map { it.exit })
     assertEquals(listOf(0, 3), notices().map { it.exit })
     assertEquals(listOf(0, 3), items().filterIsInstance<TranscriptItem.ToolCall>().map { it.exitCode })
+  }
+
+  @Test
+  fun `a Codex command's start and end go through LiveWork and keep the thread Working until it ends`() = trial(listOf(command)) {
+    session.send("go")
+    val entry = session.liveWork.value.live.single()
+    assertEquals(j3.sessions.LiveProvider.CODEX, entry.provider)
+    assertEquals(j3.ui.ThreadStatus.WORKING, j3.ui.threadStatus(store.get(id)!!))
+    commandEnd(BackgroundState.FINISHED, 0)
+    await { session.liveWork.value.live.isEmpty() && rows().single().state == "finished" }
+    assertEquals(j3.sessions.EndedBy.CODEX, session.liveWork.value.entries.single().endedBy)
+    assertEquals(0, session.liveWork.value.entries.single().exit)
+    await { j3.ui.threadStatus(store.get(id)!!) != j3.ui.ThreadStatus.WORKING }
+  }
+
+  @Test
+  fun `a Codex exit ends its commands GONE`() = trial(listOf(child("one"), command)) {
+    session.send("go")
+    fake.agent.exit.complete(1)
+    await { session.liveWork.value.live.isEmpty() }
+    assertEquals(listOf(j3.sessions.LiveState.GONE, j3.sessions.LiveState.GONE), session.liveWork.value.entries.map { it.state })
+    await { rows().all { it.state == "gone" } }
+  }
+
+  @Test
+  fun `a late exit code of an ended Codex command fills its exit only`() = trial(listOf(command)) {
+    session.send("go")
+    fake.update(CodexUpdate(listOf(CodexEnd("same", BackgroundState.FAILED, kind = BackgroundKind.COMMAND)), "same"))
+    await { rows().single().state == "failed" }
+    val ended = session.liveWork.value.entries.single()
+    assertNull(ended.exit)
+    fake.update(CodexUpdate(emptyList(), "same", 9, null))
+    await { rows().single().exit == 9 }
+    assertEquals(ended.copy(exit = 9), session.liveWork.value.entries.single())
+    assertEquals(9, notices().single().exit)
+    assertEquals("failed", rows().single().state)
+  }
+
+  @Test
+  fun `Stop on a Codex command asks the agent and sends no signal`() = trial(listOf(command)) {
+    session.send("go")
+    session.liveStop.termMs = 100
+    session.liveStop.killMs = 50
+    session.liveStop.lookMs = 20
+    val key = session.liveWork.value.live.single().key
+    assertTrue(session.stopLive(listOf(key)))
+    await { items().filterIsInstance<TranscriptItem.UserMessage>().any { it.text.startsWith("Stop the background command same:") } }
+    // No identity: nothing is signalled, and after the steps the command reads Running with the agent's failure.
+    await { session.liveWork.value.live.single().stop?.failure == j3.sessions.StopFailure.AGENT_DID_NOT_END }
+    assertEquals(j3.sessions.LiveState.RUNNING, session.liveWork.value.live.single().state)
+    assertNull(session.liveWork.value.live.single().identity)
+  }
+
+  @Test
+  fun `Codex children keep their child rows after the reply`() = trial(listOf(child("one"))) {
+    session.send("go")
+    val thread = store.get(id)!!
+    assertEquals(1, thread.live.subagents)
+    assertEquals(listOf("Worker one"), thread.subagents.filter { it.codexChild }.map { it.task })
+    assertEquals(j3.ui.ThreadStatus.WORKING, j3.ui.threadStatus(thread))
+    end(CodexEnd("one", BackgroundState.FINISHED, "done"))
+    await { store.get(id)!!.subagents.none { it.codexChild } && store.get(id)!!.live.subagents == 0 }
   }
 }
