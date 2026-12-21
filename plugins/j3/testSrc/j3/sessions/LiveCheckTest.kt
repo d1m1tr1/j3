@@ -24,18 +24,20 @@ class LiveCheckTest {
     var noRecord = false
     var now = 1_000L
     val retained = HashMap<String, Set<ProcIdentity>>()
+    var calls = emptyList<Pair<String, CallWindow>>()
     val check = LiveCheck(
       table, entries = { state.entries }, agentOf = { if (agentLives) table.id(20) else null }, sessionId = { "s-1" },
       reads = { _ -> reads },
       readRound = { _ -> if (noRecord) null else { onRead(); if (readOk) { reads++; ReadOutcome(true, reads) } else ReadOutcome(false, reads) } },
       retained = { retained[it].orEmpty() }, retain = { key, set -> retained[key] = set },
-      apply = { state = apply(state, it) }, now = { now },
-    )
+      apply = { state = apply(state, it) }, now = { now }, calls = { calls },
+    ).apply { slackBeforeMs = 0; slackAfterMs = 0 }
     fun entry() = state.entries.single()
   }
 
   private fun harness(identity: ProcIdentity? = null) = table().let { t ->
-    val e = LiveEntry("bg-a", "b1", LiveKind.COMMAND, LiveProvider.CLAUDE, owner, "sleep 60", "sleep 60", 500, outputPath = path, identity = identity)
+    // Its call was seen at 250; its shell began at 300.
+    val e = LiveEntry("bg-a", "b1", LiveKind.COMMAND, LiveProvider.CLAUDE, owner, "sleep 60", "sleep 60", 500, outputPath = path, toolKey = "t-a", identity = identity, callSeenAt = 250)
     Harness(t, LiveWorkState().let { apply(it, LiveSignal.Started(e)) })
   }
 
@@ -147,5 +149,35 @@ class LiveCheckTest {
     h.now += 24 * 3_600_000L
     repeat(3) { h.check.once() }
     assertEquals(LiveState.RUNNING, h.entry().state)
+  }
+
+  @Test
+  fun `a command with no time of its call gets no identity`() = runBlocking {
+    val h = harness()
+    h.state = LiveWorkState().let { apply(it, LiveSignal.Started(h.entry().copy(callSeenAt = null))) }
+    repeat(2) { h.check.once() }
+    assertNull(h.entry().identity)
+  }
+
+  @Test
+  fun `a process that began in the time of another command's call is not this command's root`() = runBlocking {
+    // Codex on cdf589a2bac5: two calls at once; the file of this one names the other's process, or its own.
+    val h = harness()
+    val other = LiveEntry("bg-b", "b2", LiveKind.COMMAND, LiveProvider.CLAUDE, owner, "sleep 9", "sleep 9", 480, outputPath = path.replace("b1", "b2"), callSeenAt = 280)
+    h.state = apply(h.state, LiveSignal.Started(other))
+    h.check.once()
+    assertNull(h.state.entries.single { it.key == "bg-a" }.identity)
+    assertNull(h.state.entries.single { it.key == "bg-b" }.identity)
+  }
+
+  @Test
+  fun `a process that began in the time of another tool call is not the root - its own call does not count`() = runBlocking {
+    val h = harness()
+    h.calls = listOf("t-a" to CallWindow(250, 500), "t-other" to CallWindow(290, 310))
+    h.check.once()
+    assertNull(h.entry().identity)
+    h.calls = listOf("t-a" to CallWindow(250, 500), "t-other" to CallWindow(400, 450))
+    h.check.once()
+    assertEquals(h.table.id(30), h.entry().identity)
   }
 }

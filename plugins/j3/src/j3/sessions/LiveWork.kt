@@ -76,7 +76,12 @@ data class LiveEntry(
   val correctable: Boolean = false,
   /** False after the agent's process exited while this entry's own process still lived. */
   val agentAlive: Boolean = true,
-)
+  /** When j3 first saw the call that started it, in epoch milliseconds; null when not known. Its root began after it. */
+  val callSeenAt: Long? = null,
+) {
+  /** The time in which the command's own process began: from the first sight of its call to its start ([startedAt]). */
+  val callWindow: CallWindow? get() = callSeenAt?.takeIf { it <= startedAt }?.let { CallWindow(it, startedAt) }
+}
 
 /** The last turn that the user started: its [generation], its start and its end. */
 data class Reply(val generation: Long, val startedAt: Long, val endedAt: Long? = null)

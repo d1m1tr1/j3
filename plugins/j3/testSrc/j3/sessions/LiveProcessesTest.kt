@@ -203,4 +203,55 @@ class LiveProcessesTest {
     t.realOf = { Observed.Complete(it) }
     assertEquals(Observed.Complete(t.id(30)), rootOfTask(t, t.id(20), path, "b1", "s-1"))
   }
+
+  /** The output path of command A, and the time of its call: A's shell (30) began at 300. */
+  private val pathA = "/x/-p/s-1/tasks/b1.output"
+  private val windowA = CallWindow(250, 350)
+
+  private fun rootOfA(t: FakeTable, others: List<CallWindow> = emptyList(), now: Long = 1_000) =
+    rootOfCommand(t, t.id(20), pathA, "b1", "s-1", windowA, others, now, before = 0, after = 0)
+
+  @Test
+  fun `the root is the one process that began under the agent in its call's time, and the file only confirms it`() {
+    val t = table().apply { writersOf = { Observed.Complete(setOf(30L, 31L)) } }
+    assertEquals(Observed.Complete(t.id(30)), rootOfA(t))
+    // Until the time is over a process can still begin in it.
+    assertEquals(Observed.Ambiguous, rootOfA(t, now = 350))
+    // No writer: nothing yet.
+    t.writersOf = { Observed.Complete(emptySet()) }
+    assertEquals(Observed.Complete(null), rootOfA(t))
+  }
+
+  @Test
+  fun `a writer that began outside the call's time is no root, whatever A's path names`() {
+    // Codex on cdf589a2bac5: A's path names B's file (a link put there after the checks, or a second name of it).
+    // B's shell (40) and its sleep (41) began in the time of B's call.
+    val t = table().apply { add(40, 21, 600); add(41, 40, 601); writersOf = { Observed.Complete(setOf(40L, 41L)) } }
+    assertEquals(Observed.Ambiguous, rootOfA(t, others = listOf(CallWindow(550, 650))))
+    assertEquals(Observed.Ambiguous, rootOfA(t))
+  }
+
+  @Test
+  fun `a second process that began in the call's time gives no root`() {
+    val t = table().apply { add(35, 21, 320); writersOf = { Observed.Complete(setOf(30L, 31L)) } }
+    assertEquals(Observed.Ambiguous, rootOfA(t))
+    // Its own children do not count: they began under it.
+    val own = table().apply { add(32, 31, 330); writersOf = { Observed.Complete(setOf(30L, 31L)) } }
+    assertEquals(Observed.Complete(own.id(30)), rootOfA(own))
+  }
+
+  @Test
+  fun `a process that began in another call's time is no root, also when the command's own process has ended`() {
+    // B (40) began at the same time as A, and A's own shell has ended: only the time of B's call tells them apart.
+    val t = table().apply { add(40, 21, 320); writersOf = { Observed.Complete(setOf(40L)) } }
+    t.procs.getValue(30).living = false
+    t.procs.getValue(31).living = false
+    assertEquals(Observed.Ambiguous, rootOfA(t, others = listOf(CallWindow(300, 360))))
+  }
+
+  @Test
+  fun `a process under the agent with no start gives no root`() {
+    val t = table().apply { procs[36] = Proc(36, null, 21); writersOf = { Observed.Complete(setOf(30L, 31L)) } }
+    assertEquals(Observed.Ambiguous, rootOfA(t))
+  }
 }

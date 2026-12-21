@@ -140,7 +140,11 @@ fun findRoot(table: ProcessTable, agent: ProcIdentity, output: Path, listedAt: L
   return Observed.Complete(root)
 }
 
-/** [findRoot] for the output file of the task [taskId] of the agent session [sessionId] only; any other path finds nothing. */
+/**
+ * [findRoot] for the output file of the task [taskId] of the agent session [sessionId] only; any other path finds
+ * nothing. Evidence only: a command under the same agent can make the path name another command's file between
+ * these looks, or give the file a name of its own. [rootOfCommand] gives authority.
+ */
 fun rootOfTask(table: ProcessTable, agent: ProcIdentity, outputPath: String, taskId: String, sessionId: String?): Observed<ProcIdentity?> {
   taskPlace(outputPath, taskId, sessionId) ?: return Observed.Complete(null)
   // The file itself, by its real folder, with no link followed in its own name: a substituted path names nothing.
@@ -152,6 +156,77 @@ fun rootOfTask(table: ProcessTable, agent: ProcIdentity, outputPath: String, tas
   }
   taskPlace(real.toString(), taskId, sessionId) ?: return Observed.Complete(null)
   return findRoot(table, agent, real, System.currentTimeMillis())
+}
+
+/** A time from [from] to [to], both in epoch milliseconds and both in it. */
+data class CallWindow(val from: Long, val to: Long) {
+  /** Whether [at] is in this time made wider by [before] at its start and [after] at its end. */
+  fun holds(at: java.time.Instant, before: Long, after: Long): Boolean = at.toEpochMilli() in (from - before)..(to + after)
+}
+
+/**
+ * How much earlier than the first sight of its call a command's process may begin (j3 can read the call late), and
+ * how much later than its start (the clocks of the system and of j3 can differ a little). In milliseconds.
+ */
+const val ROOT_SLACK_BEFORE_MS = 2_000L
+const val ROOT_SLACK_AFTER_MS = 250L
+
+/** The most processes under the agent that one look for a command's process reads. */
+private const val SUBTREE_MAX = 1_024
+
+/**
+ * The processes under the agent [agent] that began in [window] (made wider by [before] and [after]) and whose parent
+ * did not begin in it: the tops of what began then. Failed when the agent is gone; Ambiguous when a process under it
+ * gives no start, or there are more than [SUBTREE_MAX].
+ */
+fun newTops(table: ProcessTable, agent: ProcIdentity, window: CallWindow, before: Long, after: Long): Observed<List<ProcIdentity>> {
+  val top = freshHandle(table, agent) ?: return Observed.Failed
+  val out = ArrayList<ProcIdentity>()
+  val queue = ArrayDeque<Pair<ProcHandle, Boolean>>()
+  queue.addLast(top to false)
+  var seen = 0
+  while (queue.isNotEmpty()) {
+    val (parent, parentIn) = queue.removeFirst()
+    for (child in parent.children()) {
+      if (++seen > SUBTREE_MAX) return Observed.Ambiguous
+      val start = child.start ?: return Observed.Ambiguous
+      val inside = window.holds(start, before, after)
+      if (inside && !parentIn) out += ProcIdentity(child.pid, start)
+      queue.addLast(child to inside)
+    }
+  }
+  return Observed.Complete(out)
+}
+
+/**
+ * The root of the background command of the call whose time is [window] (#79 Call 5; Codex on cdf589a2bac5). The
+ * authority is the start of the command, not a file:
+ * - Under the agent [agent], exactly one process began in [window] (made wider by [before] and [after]) with a parent
+ *   that did not: that is the command's own process. A second one (a call at the same time, a hook) gives no root.
+ * - That process began in none of [others], the times of the agent's other calls that started background work. So a
+ *   process of another command is never the root, also when the command's own process has ended.
+ * - The output file is evidence only: [rootOfTask] must name the same process. A file that a command replaced, or a
+ *   second name of another command's file, names another process, and so gives no root.
+ * Ambiguous until [now] is past the end of the wider [window]: a process can still begin in it.
+ */
+fun rootOfCommand(
+  table: ProcessTable, agent: ProcIdentity, outputPath: String, taskId: String, sessionId: String?,
+  window: CallWindow, others: List<CallWindow>, now: Long,
+  before: Long = ROOT_SLACK_BEFORE_MS, after: Long = ROOT_SLACK_AFTER_MS,
+): Observed<ProcIdentity?> {
+  if (now <= window.to + after) return Observed.Ambiguous
+  val evidence = when (val found = rootOfTask(table, agent, outputPath, taskId, sessionId)) {
+    is Observed.Complete -> found.value ?: return found
+    else -> return found
+  }
+  val tops = when (val found = newTops(table, agent, window, before, after)) {
+    is Observed.Complete -> found.value
+    Observed.Failed -> return Observed.Failed
+    Observed.Ambiguous -> return Observed.Ambiguous
+  }
+  if (tops != listOf(evidence)) return Observed.Ambiguous
+  if (others.any { it.holds(evidence.start, before, after) }) return Observed.Ambiguous
+  return Observed.Complete(evidence)
 }
 
 /**

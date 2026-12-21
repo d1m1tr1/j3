@@ -9,7 +9,8 @@ const val LIVE_CHECK_MS = 5_000L
 /**
  * The liveness check of a session (#79 Ruling 3, Call 6). One round ([once]) looks at each live command that j3
  * can see a process of, and gives what it found as signals to [apply]; it holds no lock while it looks:
- * - a command with no identity yet, while its agent lives: its root, when the writers of its output file prove one;
+ * - a command with no identity yet, while its agent lives: its root, the one process that began under the agent in
+ *   the time of its call and that the writers of its output file confirm ([rootOfCommand]);
  * - a command with an identity that lives: the members retained under it ([retain]);
  * - a command whose identity is gone: one more read of the record ([readRound]), then [LiveSignal.ProcessGone] with
  *   the number of that read, which ends the entry only when the read succeeded (the record's own end wins).
@@ -30,17 +31,34 @@ class LiveCheck(
   private val retain: (String, Set<ProcIdentity>) -> Unit,
   private val apply: (LiveSignal) -> Unit,
   private val now: () -> Long = System::currentTimeMillis,
+  /**
+   * The agent's tool calls that can start a process, each by its key with its time (to now while it runs): a
+   * process that began in the time of another call is not a command's root.
+   */
+  private val calls: () -> List<Pair<String, CallWindow>> = { emptyList() },
 ) {
+  /** How much the time of a call is made wider when its process is looked for ([rootOfCommand]). */
+  @Volatile var slackBeforeMs = ROOT_SLACK_BEFORE_MS
+  @Volatile var slackAfterMs = ROOT_SLACK_AFTER_MS
+
   /** The entries that the check looks at. */
   fun watched(): List<LiveEntry> = entries().filter { it.state.live && it.kind == LiveKind.COMMAND && it.provider != LiveProvider.CODEX }
 
   suspend fun once() {
+    val callWindows by lazy(LazyThreadSafetyMode.NONE) { calls() }
     for (entry in watched()) {
       val identity = entry.identity
       if (identity == null) {
         val agent = agentOf(entry.owner) ?: continue
-        val found = rootOfTask(table, agent, entry.outputPath, entry.taskId, sessionId())
+        // With no time of its call, j3 cannot tell its process from another command's: no authority.
+        val window = entry.callWindow ?: continue
+        val all = entries()
+        val others = all.filter { it.key != entry.key && it.kind == LiveKind.COMMAND && it.provider == LiveProvider.CLAUDE }
+        val otherTimes = others.mapNotNull { it.callWindow } + callWindows.filter { it.first != entry.toolKey }.map { it.second }
+        val found = rootOfCommand(table, agent, entry.outputPath, entry.taskId, sessionId(), window, otherTimes, now(), slackBeforeMs, slackAfterMs)
         val root = (found as? Observed.Complete)?.value ?: continue
+        // A process that is another entry's root is never a second one's.
+        if (others.any { it.identity == root }) continue
         apply(LiveSignal.ProcessSeen(entry.key, entry.owner, root, now()))
         retain(entry.key, retainedMembers(table, root, setOf(root), forbiddenPids(table, agent)))
         continue

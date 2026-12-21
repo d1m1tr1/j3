@@ -625,9 +625,14 @@ class ThreadSessionLiveWorkTest {
     }
   }
 
-  /** The table of [LiveCheckTest] for the task of [followed]: j3 10, the agent 20, claude 21, the shell 30 and its sleep 31. */
+  /**
+   * The table of [LiveCheckTest] for the task of [followed]: j3 10, the agent 20, claude 21, the shell 30 and its sleep
+   * 31. The shell and its sleep begin now, before the call of the test is seen: [processFixture] makes the time of a
+   * call wider by a minute at its start.
+   */
   private fun processTable() = FakeTable().apply {
-    add(1, null, 0); add(10, 1, 100); add(20, 10, 200); add(21, 20, 210); add(30, 21, 300); add(31, 30, 301)
+    val now = System.currentTimeMillis()
+    add(1, null, 0); add(10, 1, 100); add(20, 10, 200); add(21, 20, 210); add(30, 21, now); add(31, 30, now + 1)
     writersOf = { p -> if (p.toString() == followed.outputPath) Observed.Complete(setOf(30L, 31L)) else Observed.Complete(emptySet()) }
   }
 
@@ -644,6 +649,7 @@ class ThreadSessionLiveWorkTest {
     session.recordPollMs = 20
     session.liveCheckMs = 20
     session.agentsDoneWaitMs = 50
+    session.rootSlackBeforeMs = 60_000
     return Fixture(store, id, session, emptyList())
   }
 

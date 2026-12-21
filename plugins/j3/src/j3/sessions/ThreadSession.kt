@@ -225,6 +225,11 @@ class ThreadSession(
   /** How often the liveness check looks, in milliseconds. */
   @Volatile internal var liveCheckMs = LIVE_CHECK_MS
 
+  /** How much the time of a call is made wider when the check looks for its process, for tests. */
+  internal var rootSlackBeforeMs: Long
+    get() = liveCheck.slackBeforeMs
+    set(value) { liveCheck.slackBeforeMs = value }
+
   /** Wakes the liveness check at once. */
   private val checkWake = Channel<Unit>(Channel.CONFLATED)
 
@@ -239,6 +244,13 @@ class ThreadSession(
     retain = { key, members -> synchronized(transcriptOrder) { if (_liveWork.value.entries.any { it.key == key }) liveMembers[key] = members } },
     // A process gone is applied after a step of Stop has recorded its signals ([stopSteps], taken by [backgroundEnded]).
     apply = { checked(it) },
+    // Every call of the thread but a subagent's own (a subagent runs inside the agent and starts no process itself).
+    calls = {
+      val now = System.currentTimeMillis()
+      store.transcript(threadId).mapNotNull { item ->
+        (item as? TranscriptItem.ToolCall)?.takeIf { it.kind != "think" }?.let { call -> call.startedAt?.let { call.key to CallWindow(it, call.endedAt ?: now) } }
+      }
+    },
   )
 
   /** Held by a step of Stop while it signals and records, and by the check while it applies a process gone. Taken before [transcriptOrder]. */
@@ -493,7 +505,7 @@ class ThreadSession(
     // the row's label too: it is its first line.
     provider = provider, owner = owner, label = j3.threads.wholeCommand(item.command)?.lineSequence()?.first() ?: item.command,
     command = j3.threads.wholeCommand(call?.command) ?: j3.threads.wholeCommand(item.command) ?: item.command, startedAt = item.startedAt,
-    outputPath = item.outputPath, toolKey = item.toolKey, parentKey = parentKey,
+    outputPath = item.outputPath, toolKey = item.toolKey, parentKey = parentKey, callSeenAt = call?.startedAt,
   )
 
   internal val codexTails = CodexTails()
