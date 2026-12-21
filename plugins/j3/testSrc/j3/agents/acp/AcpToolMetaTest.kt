@@ -35,6 +35,15 @@ class AcpToolMetaTest {
   }
 
   @Test
+  fun `an update that brings only the input still names the task, and the session asks the tool's name of the start`() {
+    // Codex on eb6755601837: the name and the input can come in different updates.
+    assertEquals("b1", stopInputId(json("""{"task_id":"b1"}""")))
+    assertEquals("b1", stopInputId(json("""{"shell_id":"b1"}""")))
+    assertNull(stopInputId(json("""{"task_id":"a/b"}""")))
+    assertNull(stopInputId(json("""{"command":"x"}""")))
+  }
+
+  @Test
   fun `another tool or a failed call gives none`() {
     assertNull(stopTarget("Bash", json("""{"task_id":"b1"}""")))
     assertNull(stopTarget(null, json("""{"task_id":"b1"}""")))

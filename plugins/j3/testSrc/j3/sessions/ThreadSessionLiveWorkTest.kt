@@ -584,4 +584,44 @@ class ThreadSessionLiveWorkTest {
       assertEquals(1, f.live().entries.count { it.taskId == "b1vhqoqdy" })
     }
   }
+
+  @Test
+  fun `a stop of a subagent's command that comes before its start is applied when the command starts`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, _) = config(home, AGENT_SESSION)
+      val made = CopyOnWriteArrayList<StepsAgent>()
+      lateinit var f: Fixture
+      // Codex on eb6755601837: the subagent starts and stops its command before the session read the subagent's start.
+      f = stepsFixture(background, config, made, beforeLast = { text ->
+        if (text == "go") {
+          for (event in subagentCommand() + taskStop("toolu_kill", "b1vhqoqdy", parent = AGENT_CALL)) made.last().steps.trySend(event)
+          withTimeout(10_000) { while (!made.last().steps.isEmpty) delay(2) }
+          delay(50)
+        }
+      }) { subagentStartLast() }
+      f.session.send("go")
+      f.await { f.live().entries.any { it.taskId == "b1vhqoqdy" && !it.state.live } }
+      val command = f.live().entries.single { it.taskId == "b1vhqoqdy" }
+      assertEquals(LiveState.STOPPED, command.state)
+      assertEquals(EndedBy.TOOL, command.endedBy)
+    }
+  }
+
+  @Test
+  fun `an end that the record told before the command was followed still ends it`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, record) = config(home, AGENT_SESSION)
+      val made = CopyOnWriteArrayList<StepsAgent>()
+      val f = stepsFixture(background, config, made) { subagentEvents() + ended }
+      f.session.send("go")
+      f.await { f.session.followerJob() != null }
+      // Codex on eb6755601837: a fast command of the subagent ended, and the record told it, before j3 read its start.
+      add(record, commandEndLine("b1vhqoqdy") + "\n")
+      f.session.followerRound()
+      for (event in subagentCommand()) made.last().steps.trySend(event)
+      f.await { f.live().entries.any { it.taskId == "b1vhqoqdy" && !it.state.live } }
+      assertEquals(LiveState.ENDED, f.live().entries.single { it.taskId == "b1vhqoqdy" }.state)
+      assertEquals(EndedBy.RECORD, f.live().entries.single { it.taskId == "b1vhqoqdy" }.endedBy)
+    }
+  }
 }

@@ -305,7 +305,36 @@ class ThreadSession(
    * The calls of the agent's subagents that it was asked to run in the background, as [BackgroundStarts] of a turn
    * keeps them for the calls of the turn. Guarded by [transcriptOrder].
    */
-  private val stepStarts = j3.threads.BackgroundStarts()
+  private var stepStarts = j3.threads.BackgroundStarts()
+
+  /**
+   * The stops that a call of the stop tool told for a task that had no live entry yet, by the owner of the
+   * connection and the task id, the oldest first; at most [STOP_CALLS_MAX]. A step of a subagent can start and stop
+   * its command before the session read the subagent's start; the command's start takes its stop. Guarded by
+   * [transcriptOrder].
+   */
+  private val stopsEarly = LinkedHashMap<Pair<Long, String>, Long>()
+
+  /**
+   * A stop that a call of the stop tool of [connection] told for [task]: it ends the task now, or, when the task has
+   * no live entry of that connection yet, it waits for its start ([stopsEarly]).
+   */
+  private fun toolStopped(connection: AgentConnection, task: String) {
+    val now = System.currentTimeMillis()
+    val waits = synchronized(transcriptOrder) {
+      val owner = ownerOf(connection)
+      if (_liveWork.value.entries.any { it.taskId == task && it.owner == owner }) false
+      else {
+        stopsEarly[owner.connection to task] = now
+        while (stopsEarly.size > STOP_CALLS_MAX) stopsEarly.remove(stopsEarly.keys.first())
+        true
+      }
+    }
+    if (!waits) backgroundEnded(task, BackgroundState.STOPPED, null, now, by = EndedBy.TOOL, from = connection)
+  }
+
+  /** The stop that waited for the start of [task] of [owner], taken out; null when none did. To be called under [transcriptOrder]. */
+  private fun stopEarly(owner: Owner, task: String): Long? = stopsEarly.remove(owner.connection to task)
 
   /** The ids of the tasks that live now, by the live work. */
   private fun liveTaskIds(): Set<String> = _liveWork.value.live.mapTo(HashSet()) { it.taskId }
@@ -2031,9 +2060,12 @@ class ThreadSession(
         }
       }
       // A call of the agent's stop tool, of the turn or of a subagent, that stopped a task: its command reads stopped.
-      synchronized(transcriptOrder) { stopOf(connection, event) }?.let { task ->
-        backgroundEnded(task, BackgroundState.STOPPED, null, System.currentTimeMillis(), by = EndedBy.TOOL, from = connection)
-      }
+      synchronized(transcriptOrder) {
+        // A step of a subagent whose start is not read yet asks for the background: its receipt can come later by the
+        // subagent's path ([agentStep]), which then knows the ask.
+        if (event is AgentEvent.ToolCallUpdated && event.parent != null && event.backgroundAsked) stepStarts.note(stepCall(connection, event.id), true, null)
+        stopOf(connection, event)
+      }?.let { task -> toolStopped(connection, task) }
       // A step of a running background subagent is no work of this turn. Its own reducer writes it, under the row
       // of its subagent. It does not show that the agent has the message, and it repeats no Stop.
       if (synchronized(transcriptOrder) { agentStep(event, connection) } != null) {
@@ -2059,6 +2091,8 @@ class ThreadSession(
       var agentStarted = false
       // The subagent that started here and whose report was read before.
       var reported: String? = null
+      // The command that started here and whose stop by the agent's tool was read before, with the time of the stop.
+      var stoppedEarly: Pair<String, Long>? = null
       val item = synchronized(transcriptOrder) {
         if (steered) {
           steered = false
@@ -2089,7 +2123,7 @@ class ThreadSession(
               startedHere += startedKey(background.key)
               // The entry first: a reader of the item finds it live, and the thread's counts have it.
               val owner = ownerOf(connection)
-              live(LiveSignal.Started(liveEntry(background, owner, LiveProvider.CLAUDE)))
+              live(LiveSignal.Started(liveEntry(background, owner, LiveProvider.CLAUDE, parentKey = made.parent)))
               try {
                 store.append(threadId, background)
               }
@@ -2101,6 +2135,7 @@ class ThreadSession(
                 throw e
               }
               followBackground(connection)
+              stopEarly(owner, start.taskId)?.let { stoppedEarly = start.taskId to it }
               agentStarted = start.kind == j3.threads.BackgroundKind.SUBAGENT
               // The steps of this subagent get the turn and the part of this call, whenever they come.
               if (agentStarted) j3.threads.headOf(background.toolKey)?.let { (turn, part) -> followSteps(event.id, background.toolKey, TranscriptReducer(turn, part), connection) }
@@ -2123,6 +2158,7 @@ class ThreadSession(
       // One more background subagent runs: the thread keeps the count.
       if (agentStarted) agentsChanged()
       reported?.let { backgroundEnded(it, j3.threads.BackgroundState.FINISHED, null, System.currentTimeMillis(), by = EndedBy.SUBAGENT_RECORD, from = connection) }
+      stoppedEarly?.let { (task, at) -> backgroundEnded(task, BackgroundState.STOPPED, null, at, by = EndedBy.TOOL, from = connection) }
       if (item is TranscriptItem.Permission && event is AgentEvent.PermissionAsked) {
         asked(connection, item, event, number)
         noteSubagents()
@@ -4364,6 +4400,8 @@ class ThreadSession(
       synchronized(transcriptOrder) {
         agentStepsOver.clear()
         agentStepOf.values.retainAll(agentSteps.keys)
+        // The calls of the connection before are over: their asks and receipts are let go.
+        stepStarts = j3.threads.BackgroundStarts()
       }
       if (codex) watchCodex(fresh)
       else agentStepsJob = scope.launch { fresh.backgroundSteps.collect { lateStep(fresh, it) } }
@@ -4771,7 +4809,7 @@ class ThreadSession(
     store.append(threadId, step)
     requestChanged(step.key)
     // A command that the subagent runs in the background gets an item of its own, under its subagent (#79 Ruling 8).
-    if (event is AgentEvent.ToolCallUpdated) stepStarts.note(event.id, event.backgroundAsked, event.background)?.let { start ->
+    if (event is AgentEvent.ToolCallUpdated) stepStarts.note(stepCall(connection, event.id), event.backgroundAsked, event.background)?.let { start ->
       if (start.kind == BackgroundKind.COMMAND) startStepCommand(step, start, connection)
     }
     return step
@@ -4783,8 +4821,9 @@ class ThreadSession(
    */
   private fun startStepCommand(step: TranscriptItem.ToolCall, start: j3.threads.BackgroundStart, connection: AgentConnection) {
     val background = j3.threads.backgroundItem(step, start, store.get(threadId)?.sessionId, System.currentTimeMillis())
-    if (store.transcript(threadId).any { it.key == background.key }) return
     val owner = ownerOf(connection)
+    // Once: the turn's path can have given it its item already, when its step came before its subagent was known.
+    if (store.transcript(threadId).any { it.key == background.key } || _liveWork.value.entries.any { it.taskId == start.taskId && it.owner == owner }) return
     followedTasks = followedTasks + start.taskId
     startedHere += startedKey(background.key)
     live(LiveSignal.Started(liveEntry(background, owner, LiveProvider.CLAUDE, parentKey = step.parent)))
@@ -4798,7 +4837,12 @@ class ThreadSession(
       throw e
     }
     followBackground(connection)
+    // Its stop came before it: applied now, outside this step.
+    stopEarly(owner, start.taskId)?.let { at -> scope.launch { backgroundEnded(start.taskId, BackgroundState.STOPPED, null, at, by = EndedBy.TOOL, from = connection) } }
   }
+
+  /** The id under which [stepStarts] keeps the call [id] of [connection]: a reused id of another connection is another call. */
+  private fun stepCall(connection: AgentConnection, id: String): String = "${ownerOf(connection).connection}:$id"
 
   /**
    * An event of [AgentConnection.backgroundSteps]: it came with no prompt open, and it opens no own turn. A step is
@@ -4820,9 +4864,7 @@ class ThreadSession(
         if (ends) backgroundEnded(event.taskId, j3.threads.BackgroundState.FINISHED, null, System.currentTimeMillis(), by = EndedBy.SUBAGENT_RECORD, from = from)
         return
       }
-      synchronized(transcriptOrder) { stopOf(from, event) }?.let { task ->
-        backgroundEnded(task, BackgroundState.STOPPED, null, System.currentTimeMillis(), by = EndedBy.TOOL, from = from)
-      }
+      synchronized(transcriptOrder) { stopOf(from, event) }?.let { task -> toolStopped(from, task) }
       val step = synchronized(transcriptOrder) {
         agentStep(event, from) ?: run {
           // The session has not read the start of the subagent of this step yet: the step is kept until then. A

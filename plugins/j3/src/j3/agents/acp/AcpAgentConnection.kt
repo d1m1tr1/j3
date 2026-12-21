@@ -128,6 +128,17 @@ internal fun stopTarget(toolName: String?, rawInput: JsonElement?): String? {
   return id.takeIf { TASK_ID.matches(it) }
 }
 
+/**
+ * The task that the input [rawInput] of a call names as the stop tools name it (`task_id`, else `shell_id`), with
+ * no tool name: the name and the input can come in different updates. The session takes it only for a call whose
+ * tool is a stop tool. Null for an id that is not one name of at most 64 letters, digits, `_` and `-`.
+ */
+internal fun stopInputId(rawInput: JsonElement?): String? {
+  val input = rawInput as? JsonObject ?: return null
+  val id = ((input["task_id"] ?: input["shell_id"]) as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return null
+  return id.takeIf { TASK_ID.matches(it) }
+}
+
 /** The exit code in a tool call's raw output: a whole number named `exitCode` or `exit_code`. Null when there is none. */
 internal fun exitCode(rawOutput: JsonElement?): Int? {
   val output = rawOutput as? JsonObject ?: return null
@@ -1671,7 +1682,7 @@ class AcpAgentConnection(
         toolName = claudeMeta(update._meta, "toolName"), parent = claudeMeta(update._meta, "parentToolUseId"),
         subject = toolSubject(update.rawInput), command = toolCommand(update.rawInput),
         description = toolDescription(update.rawInput), report = handbackReport(claudeMeta(update._meta, "toolName"), update.rawInput),
-        stopsTask = stopTarget(claudeMeta(update._meta, "toolName"), update.rawInput),
+        stopsTask = stopInputId(update.rawInput),
       )
       val code = exitCode(update.rawOutput)
       val asked = backgroundAsked(update.rawInput, update._meta)
@@ -1692,7 +1703,7 @@ class AcpAgentConnection(
                                  description = toolDescription(update.rawInput), report = handbackReport(claudeMeta(update._meta, "toolName"), update.rawInput),
                                  backgroundAsked = backgroundAsked(update.rawInput, update._meta),
                                  background = backgroundStart(update.rawOutput, output(update.content)) ?: subagentStart(update._meta, output(update.content)),
-                                 stopsTask = stopTarget(claudeMeta(update._meta, "toolName"), update.rawInput))
+                                 stopsTask = stopInputId(update.rawInput))
     )
     is SessionUpdate.AvailableCommandsUpdate -> listOf(commands(update))
     // In either form the agent reports it: as a mode update, or as a change of its mode option.

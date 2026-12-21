@@ -143,14 +143,17 @@ private fun text(line: JsonObject, name: String): String? = (line[name] as? Json
  * notification. Only the first notification of the content is read. Null for each other line. The status `completed` and each unknown word give
  * [BackgroundState.FINISHED].
  */
-fun taskEnd(line: String, running: Set<String>): TaskEnd? {
+fun taskEnd(line: String, running: Set<String>): TaskEnd? = if (running.isEmpty()) null else taskEnd(line) { it in running }
+
+/** As [taskEnd], for the tasks that [counts] takes: the follower also keeps an end of a task that it does not follow yet. */
+fun taskEnd(line: String, counts: (String) -> Boolean): TaskEnd? {
   // Most lines of the record are not notifications: they are not parsed. A line can write `<` as a JSON escape.
-  if (running.isEmpty() || NOTIFICATION !in line) return null
+  if (NOTIFICATION !in line) return null
   val json = try { Json.parseToJsonElement(line) as? JsonObject } catch (_: SerializationException) { null } ?: return null
   if (text(json, "type") != "queue-operation" || text(json, "operation") != "enqueue") return null
   // Only the first notification is read, and only what is inside it: one task never gets the end of another.
   val notification = text(json, "content")?.let { tagText(it, NOTIFICATION) } ?: return null
-  val taskId = tagText(notification, "task-id")?.trim()?.takeIf { it in running } ?: return null
+  val taskId = tagText(notification, "task-id")?.trim()?.takeIf { singleName(it) && counts(it) } ?: return null
   val state = when (tagText(notification, "status")?.trim()) {
     "failed" -> BackgroundState.FAILED
     "killed", "stopped" -> BackgroundState.STOPPED

@@ -293,5 +293,12 @@ class BackgroundWorkTest {
     assertEquals(false, stopConfirmed("Task bwe79mgqk is not running", "bwe79mgqk"))
     assertEquals(false, stopConfirmed(null, "bwe79mgqk"))
     assertEquals(false, stopConfirmed("Successfully stopped task: bwe79mgqkz", "bwe79mgqk"))
+    // Codex on eb6755601837: the words inside the echoed command of another task are no stop of this one.
+    val other = "{\"message\":\"Successfully stopped task: b2 (echo 'Successfully stopped task: b1 (x)')\",\"task_id\":\"b2\"}"
+    assertEquals(false, stopConfirmed(other, "b1"))
+    assertEquals(true, stopConfirmed(other, "b2"))
+    assertEquals(false, stopConfirmed("{\"message\":\"Successfully stopped task: b1 (x)\",\"task_id\":\"b2\"}", "b1"))
+    assertEquals(true, stopConfirmed("Successfully stopped task: b1 (x)", "b1"))
+    assertEquals(false, stopConfirmed("Done. Successfully stopped task: b1 (x)", "b1"))
   }
 }

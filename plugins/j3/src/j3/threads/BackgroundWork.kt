@@ -142,22 +142,32 @@ class BackgroundStarts {
 /** The words with which the agent's stop tool says that it stopped a task (#79 Gate 0b). */
 private const val STOPPED_TASK = "Successfully stopped task: "
 
+/** Whether [message] begins with the stop words and [taskId], with no more of an id after it. */
+private fun saysStopped(message: String, taskId: String): Boolean {
+  val words = STOPPED_TASK + taskId
+  if (!message.startsWith(words)) return false
+  val next = message.getOrNull(words.length)
+  return next == null || !(next.isLetterOrDigit() || next == '_' || next == '-')
+}
+
 /**
- * Whether [result], the output of a call of the agent's stop tool, says that it stopped the task [taskId]: the words
- * `Successfully stopped task: <taskId>` with no more of an id after it, in the first 4 000 characters. Any other
- * result, also one that says the task had ended already, stops nothing.
+ * Whether [result], the output of a call of the agent's stop tool, says that it stopped the task [taskId]. The
+ * tool's answer is JSON (#79 Gate 0b): its `message` begins with `Successfully stopped task: <taskId>`, and its
+ * `task_id`, when it has one, is [taskId]. An answer that is not JSON counts when its text begins so. The words
+ * anywhere else (in an echoed command, after other words) stop nothing; so does every other result, also one that
+ * says the task had ended already. At most the first 4 000 characters are read.
  */
 fun stopConfirmed(result: String?, taskId: String): Boolean {
-  if (result.isNullOrEmpty() || taskId.isEmpty()) return false
-  val read = result.take(RECEIPT_READ_MAX)
-  val words = STOPPED_TASK + taskId
-  var at = read.indexOf(words)
-  while (at >= 0) {
-    val next = read.getOrNull(at + words.length)
-    if (next == null || !(next.isLetterOrDigit() || next == '_' || next == '-')) return true
-    at = read.indexOf(words, at + 1)
-  }
-  return false
+  if (result.isNullOrEmpty() || taskId.isEmpty() || result.length > RECEIPT_READ_MAX) return false
+  var text = result.trim()
+  // The output can stand in a code fence.
+  if (text.startsWith("```")) text = text.substringAfter('\n', "").substringBeforeLast("```").trim()
+  val json = try { kotlinx.serialization.json.Json.parseToJsonElement(text) as? kotlinx.serialization.json.JsonObject } catch (_: kotlinx.serialization.SerializationException) { null }
+  if (json == null) return !text.startsWith("{") && saysStopped(text, taskId)
+  fun field(name: String) = (json[name] as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { it.isString }?.content
+  val message = field("message") ?: return false
+  val id = field("task_id")
+  return (id == null || id == taskId) && saysStopped(message, taskId)
 }
 
 /** The key of the item of the background command that the tool call [toolKey] started. */

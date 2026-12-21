@@ -68,6 +68,43 @@ class BackgroundFollower(
   private val reader = RecordReader(sizeAtStart)
   private val readLock = Any()
 
+  /**
+   * The ends that the record told of tasks that were not followed then, by task, the oldest first; at most
+   * [UNCLAIMED_MAX]. A fast command can end, and its end be read, before the session read its start: the task
+   * takes its end when it is followed. Guarded by [readLock].
+   */
+  private val unclaimed = LinkedHashMap<String, TaskEnd>()
+
+  /** Tells the end of [line] when its task is followed now, and keeps it for later when it is not. Under [readLock]. */
+  private fun take(line: String, now: Set<String>) {
+    val end = taskEnd(line) { true } ?: return
+    if (end.taskId in now) {
+      unclaimed.remove(end.taskId)
+      onEnd(end)
+    }
+    else {
+      unclaimed[end.taskId] = end
+      while (unclaimed.size > UNCLAIMED_MAX) unclaimed.remove(unclaimed.keys.first())
+    }
+  }
+
+  /** Tells the kept ends of the tasks that are followed now. */
+  private fun claim() {
+    val ends = synchronized(readLock) {
+      if (unclaimed.isEmpty()) return
+      val now = running()
+      now.mapNotNull { unclaimed.remove(it) }
+    }
+    for (end in ends) {
+      try {
+        onEnd(end)
+      }
+      catch (e: Exception) {
+        rethrowControlFlowException(e)
+      }
+    }
+  }
+
   /** What was added to the record since the last read. A read that fails gives nothing; the next one tries again. */
   private fun readLines(): List<String> = synchronized(readLock) {
     try {
@@ -83,11 +120,10 @@ class BackgroundFollower(
    * gone, an end that the agent wrote before it went is told as that end. Reads a file: not for the UI thread.
    */
   fun drainNow() {
+    claim()
     for (line in readLines()) {
-      val now = running()
-      if (now.isEmpty()) return
       try {
-        taskEnd(line, now)?.let(onEnd)
+        synchronized(readLock) { take(line, running()) }
       }
       catch (e: Exception) {
         rethrowControlFlowException(e)
@@ -116,6 +152,8 @@ class BackgroundFollower(
       // The agent's process ended: the record is read once more, so an end that it wrote before its exit is told
       // as that end, and only then is the rest ended by [onExit].
       val exitedNow = exited != null && exited.isCompleted
+      // A task that is followed now takes an end that was read before.
+      claim()
       // The session can take an own turn after the line of its end was read.
       try {
         tell(ownTurn())
@@ -135,7 +173,7 @@ class BackgroundFollower(
           continue
         }
         try {
-          taskEnd(line, now)?.let(onEnd)
+          synchronized(readLock) { take(line, now) }
           tell(own)
         }
         catch (e: Exception) {
@@ -159,3 +197,6 @@ class BackgroundFollower(
     }
   }
 }
+
+/** The most ends of tasks that were not followed when they were read, that a follower keeps. */
+private const val UNCLAIMED_MAX = 64
