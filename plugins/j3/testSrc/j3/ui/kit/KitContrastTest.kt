@@ -75,7 +75,10 @@ class KitContrastTest {
     for (agent in listOf("claude", "codex", "opencode", "gemini", "copilot", "grok", "antigravity")) pairs["agent $agent inkOnAgent"] = text
     pairs["agent replay ink"] = text
     pairs["chip ink on surfaceControl"] = text
+    pairs["mark danger stop on surfaceControl"] = QUIET_CONTRAST
     if (mode != KitMode.HighContrast) {
+      // A row's Stop under the pointer on a row under the pointer (#79); High Contrast draws an outline there, no ground.
+      pairs["mark danger stop on border"] = QUIET_CONTRAST
       pairs["live success on successSurface"] = text
       pairs["live ink on successSurface"] = text
       for (ground in listOf("diffAdded", "diffRemoved")) {

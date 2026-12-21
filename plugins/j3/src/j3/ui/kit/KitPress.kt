@@ -1,6 +1,7 @@
 package j3.ui.kit
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -18,6 +19,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.toggleableState
@@ -40,11 +42,14 @@ fun RowShownState.partShown(): PartShown {
  * The behaviour of every pressable part of the kit (buttons, toggle, menu trigger): a Tab stop whose ring shows only
  * after a key, Enter and Space act on key up (as the row does: [rowActs]), the pointer is followed, and the part is
  * said as [said] with its [role] (and [toggled] for a switch). A part that is not [enabled] takes no focus and no
- * click, and is said as disabled.
+ * click, and is said as disabled. With [focusableWhenDisabled] such a part keeps its Tab stop and the pointer is
+ * followed (its tooltip says why it is off), it has no click action, and no press, Enter or Space reaches it or the
+ * part it stands on (#79, from #74 Task 10).
  */
 @Composable
 fun Modifier.kitPress(
   state: RowShownState, said: String?, role: Role, enabled: Boolean, onClick: () -> Unit, toggled: Boolean? = null,
+  focusableWhenDisabled: Boolean = false,
 ): Modifier {
   val act by rememberUpdatedState(onClick)
   val described = semantics(mergeDescendants = true) {
@@ -53,7 +58,40 @@ fun Modifier.kitPress(
     toggled?.let { toggleableState = ToggleableState(it) }
     if (!enabled) disabled()
   }
-  if (!enabled) return described
+  if (!enabled && !focusableWhenDisabled) return described
+  // The same chain on and off: the focus stays when the part turns off (a Stop that turns Stopping…).
+  if (focusableWhenDisabled) return semantics(mergeDescendants = true) {
+    said?.let { contentDescription = it }
+    this.role = role
+    if (enabled) onClick { act(); true } else disabled()
+  }
+    .onFocusChanged {
+      state.focused = it.isFocused
+      state.inside = it.hasFocus
+      if (!it.hasFocus) state.byPointer = false
+    }
+    // A press ends here: it reaches the part only while it is on, and never the part it stands on.
+    .pointerInput(enabled) {
+      awaitPointerEventScope {
+        var down = false
+        while (true) {
+          val event = awaitPointerEvent()
+          if (event.type == PointerEventType.Press) { state.byPointer = true; down = true }
+          if (event.type == PointerEventType.Release && down && enabled && event.changes.all { it.position.x in 0f..size.width.toFloat() && it.position.y in 0f..size.height.toFloat() }) act()
+          if (event.type == PointerEventType.Release) down = false
+          if (event.type == PointerEventType.Press || event.type == PointerEventType.Release) event.changes.forEach { it.consume() }
+        }
+      }
+    }
+    .hoverable(state.source)
+    .onPreviewKeyEvent { event ->
+      state.byPointer = false
+      if (!state.focused) return@onPreviewKeyEvent false
+      // While off, Enter and Space are taken and do nothing.
+      if (enabled && rowActs(event.key, event.type, state.focused)) act()
+      isRowPress(event.key)
+    }
+    .focusable(interactionSource = state.source)
   return described
     .onFocusChanged {
       state.focused = it.isFocused

@@ -1,5 +1,7 @@
 package j3.ui.kit
 
+import androidx.compose.ui.graphics.drawscope.DrawScope
+
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -210,13 +212,15 @@ enum class IconButtonSize(val px: Int) { Header(24), Row(20) }
  * an outline); on a row whose own ground is `surfaceControl` under the pointer ([onHoverGround]) `ink` on `border`, so
  * the button stands out from the row (Kit.png frame 3); on a selected row ([onSelection]) `ink`; disabled `inkSubtle`.
  */
-fun iconButtonLook(hovered: Boolean, pressed: Boolean, enabled: Boolean, onSelection: Boolean, colors: KitColors, onHoverGround: Boolean = false): PartLook {
+fun iconButtonLook(hovered: Boolean, pressed: Boolean, enabled: Boolean, onSelection: Boolean, colors: KitColors, onHoverGround: Boolean = false, danger: Boolean = false): PartLook {
   if (!enabled) return PartLook(Color.Transparent, null, colors.inkSubtle)
   val active = hovered || pressed
+  // A danger button (a row's Stop) turns `danger` under the pointer, on the ground it would have.
+  val activeInk = if (danger) colors.danger else colors.ink
   return when {
-    active && colors.hoverOutline != null -> PartLook(Color.Transparent, colors.hoverOutline, colors.ink)
-    active && onHoverGround -> PartLook(colors.border, null, colors.ink)
-    active -> PartLook(colors.surfaceControl, null, colors.ink)
+    active && colors.hoverOutline != null -> PartLook(Color.Transparent, colors.hoverOutline, activeInk)
+    active && onHoverGround -> PartLook(colors.border, null, activeInk)
+    active -> PartLook(colors.surfaceControl, null, activeInk)
     onSelection -> PartLook(Color.Transparent, null, colors.ink)
     else -> PartLook(Color.Transparent, null, colors.inkMuted)
   }
@@ -231,17 +235,56 @@ fun iconButtonLook(hovered: Boolean, pressed: Boolean, enabled: Boolean, onSelec
 fun IconButton(
   icon: List<String>, tip: String, onClick: () -> Unit, modifier: Modifier = Modifier, size: IconButtonSize = IconButtonSize.Header,
   enabled: Boolean = true, onSelection: Boolean = false, state: RowShownState = rememberRowShown(), onHoverGround: Boolean = false,
+  said: String = tip, focusableWhenDisabled: Boolean = false, danger: Boolean = false, tipOnFocus: Boolean = focusableWhenDisabled,
+) {
+  IconButtonFrame(tip, onClick, modifier, size, enabled, onSelection, state, onHoverGround, said, focusableWhenDisabled, danger, tipOnFocus) { ink ->
+    LineIcon(icon, ink, size = Kit.size.icon.toFloat())
+  }
+}
+
+/**
+ * An icon button that draws a filled [glyph] (a row's Stop, [rowStopGlyph]) in its ink, 16 square; otherwise as the
+ * icon button of a line icon. [said] is its name for a screen reader (`Stop: npm run dev`), apart from the [tip];
+ * [focusableWhenDisabled] keeps its Tab stop while it is off, so its tooltip can say why; [tipOnFocus] shows the
+ * tooltip under it while it has keyboard focus; [danger] turns it `danger` under the pointer (#79, from #74 Task 10).
+ */
+@Composable
+fun IconButton(
+  glyph: DrawScope.(Color) -> Unit, tip: String, onClick: () -> Unit, modifier: Modifier = Modifier, size: IconButtonSize = IconButtonSize.Header,
+  enabled: Boolean = true, onSelection: Boolean = false, state: RowShownState = rememberRowShown(), onHoverGround: Boolean = false,
+  said: String = tip, focusableWhenDisabled: Boolean = false, danger: Boolean = false, tipOnFocus: Boolean = focusableWhenDisabled,
+) {
+  IconButtonFrame(tip, onClick, modifier, size, enabled, onSelection, state, onHoverGround, said, focusableWhenDisabled, danger, tipOnFocus) { ink ->
+    androidx.compose.foundation.Canvas(Modifier.size(Kit.size.icon.dp)) { glyph(ink) }
+  }
+}
+
+/** The frame, the behaviour and the tooltips of an icon button; [content] draws its icon in the ink it is given. */
+@Composable
+private fun IconButtonFrame(
+  tip: String, onClick: () -> Unit, modifier: Modifier, size: IconButtonSize, enabled: Boolean, onSelection: Boolean, state: RowShownState,
+  onHoverGround: Boolean, said: String, focusableWhenDisabled: Boolean, danger: Boolean, tipOnFocus: Boolean, content: @Composable (Color) -> Unit,
 ) {
   val colors = Kit.colors
   val shown = state.partShown()
-  val look = iconButtonLook(shown.hovered, shown.pressed, enabled, onSelection, colors, onHoverGround)
+  val look = iconButtonLook(shown.hovered, shown.pressed, enabled, onSelection, colors, onHoverGround, danger)
   val shape = RoundedCornerShape(KitRadius.dp.control)
+  // A button that is off says why with its name: the reason is its tooltip.
+  val name = if (!enabled && focusableWhenDisabled && said != tip) "$said, $tip" else said
   KitTooltip(tip) {
     Box(
       modifier.size(size.px.dp).kitFocusRing(shown.ring, shape, FOCUS_OFFSET_BUTTON).partFrame(look, shape)
-        .kitPress(state, tip, Role.Button, enabled, onClick),
+        .kitPress(state, name, Role.Button, enabled, onClick, focusableWhenDisabled = focusableWhenDisabled),
       contentAlignment = Alignment.Center,
-    ) { LineIcon(icon, look.ink, size = Kit.size.icon.toFloat()) }
+    ) {
+      content(look.ink)
+      // With the keyboard on it, the tooltip shows under the button: a pointer is not needed to read it. Opt-in: a
+      // popup of its own is another window, which a button of a row of today does not open.
+      if (tipOnFocus && shown.ring) {
+        val below = with(androidx.compose.ui.platform.LocalDensity.current) { (size.px + TOOLTIP_OFFSET).dp.roundToPx() }
+        androidx.compose.ui.window.Popup(alignment = Alignment.TopStart, offset = androidx.compose.ui.unit.IntOffset(0, below)) { KitTooltipBody(tip) }
+      }
+    }
   }
 }
 

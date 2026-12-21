@@ -18,6 +18,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
 import j3.ui.kit.ButtonKind
+import j3.ui.kit.drawDashedRing
 import j3.ui.kit.FOCUS_OFFSET_BUTTON
 import j3.ui.kit.Kit
 import j3.ui.kit.KitButton
@@ -224,15 +225,7 @@ internal fun DrawScope.checkGlyph(ink: Color) {
 }
 
 /** A dashed circle: a subagent that runs in the background, as the board `Background` draws it in frame 2. */
-internal fun DrawScope.dashedCircleGlyph(ink: Color) {
-  val unit = size.width / 24f
-  drawCircle(
-    ink, radius = 9 * unit, center = Offset(12 * unit, 12 * unit),
-    style = androidx.compose.ui.graphics.drawscope.Stroke(
-      1.7f * unit, cap = StrokeCap.Round, pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(3f * unit, 3.5f * unit)),
-    ),
-  )
-}
+internal fun DrawScope.dashedCircleGlyph(ink: Color) = drawDashedRing(ink)
 
 /**
  * The icons of the rows of the work log and the two arrows of a row that opens, from board `WorkLog`. They are paths on a

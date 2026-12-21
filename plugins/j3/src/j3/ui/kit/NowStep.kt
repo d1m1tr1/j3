@@ -36,11 +36,7 @@ import j3.ui.RowFact
 /** A NOW step's own sizes: its height, the ring, its stroke, the indent of the collapsed line. */
 const val NOW_STEP_H = 32
 const val NOW_RING = 16
-private const val NOW_RING_STROKE = 1.5f
 const val NOW_COLLAPSED_INDENT = 32
-
-/** The gap left open in the ring of a live step, in degrees. */
-private const val LIVE_GAP = 70f
 
 /** The colours of a NOW step: its ground and outline (High Contrast's live step), its ring, its time. */
 data class NowLook(val ground: Color, val outline: Color?, val ring: Color, val time: Color, val text: Color)
@@ -109,13 +105,7 @@ fun NowStep(
   if (action != null && onClick == null && inList == null) row = row.focusable()
   row = row.padding(horizontal = KitSpace.dp.s2)
   Row(row, horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s2), verticalAlignment = Alignment.CenterVertically) {
-    Canvas(Modifier.size(NOW_RING.dp)) {
-      val stroke = NOW_RING_STROKE.dp.toPx()
-      val inset = stroke / 2
-      val ringSize = Size(size.width - stroke, size.height - stroke)
-      val gap = if (tone == RowFact.LIVE || tone == RowFact.ASK) LIVE_GAP else 0f
-      drawArc(look.ring, -90f + gap / 2, 360f - gap, false, Offset(inset, inset), ringSize, style = Stroke(stroke))
-    }
+    KitRing(if (tone == RowFact.LIVE || tone == RowFact.ASK) RingKind.Live else RingKind.Closed, look.ring, NOW_RING)
     val style = (if (command) Kit.type.code else Kit.type.body).copy(color = look.text)
     Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s2)) {
       BasicText(text, style = style, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)

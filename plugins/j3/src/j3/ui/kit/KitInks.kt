@@ -87,6 +87,9 @@ fun kitInks(mode: KitMode, colors: KitColors): List<Ink> {
   for ((agent, ground) in agents) add("agent $agent inkOnAgent", c.inkOnAgent, ground)
   add("agent replay ink", c.ink, c.agentReplay)
   add("chip ink on surfaceControl", c.ink, c.surfaceControl)
+  // A row's Stop under the pointer (#79): danger on the button's ground, on a row and on a row under the pointer.
+  add("mark danger stop on surfaceControl", c.danger, c.surfaceControl, QUIET_CONTRAST)
+  if (c.hoverOutline == null) add("mark danger stop on border", c.danger, c.border, QUIET_CONTRAST)
   add("live success on successSurface", c.success, c.successSurface)
   add("live ink on successSurface", c.ink, c.successSurface)
   for ((name, ground) in listOf("diffAdded" to c.diffAdded, "diffRemoved" to c.diffRemoved)) {

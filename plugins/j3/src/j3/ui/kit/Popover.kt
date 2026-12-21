@@ -22,7 +22,7 @@ import androidx.compose.ui.unit.dp
 const val TOOLTIP_DELAY_MS = 600
 
 /** How far under the pointer a tooltip stands. */
-private const val TOOLTIP_OFFSET = 16
+internal const val TOOLTIP_OFFSET = 16
 
 /** The popup frame of the kit: `surfaceIsland`, a 1 px `border`, corner `radius-popup`, the popup shadow (High Contrast: none, its edge is `border`). */
 @Composable
