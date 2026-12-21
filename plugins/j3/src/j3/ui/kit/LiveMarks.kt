@@ -13,7 +13,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -47,10 +49,26 @@ val LocalPanelShowing: ProvidableCompositionLocal<State<Boolean>?> = staticCompo
 /** A panel that is always showing: a surface with no j3 host (tests, pictures). */
 internal val Showing: State<Boolean> = mutableStateOf(true)
 
-/** A mark's own state of being on screen: placed in the window ([placed]), and not cut away by a parent ([unclipped]). */
+/**
+ * The part of this Compose surface that its Swing host shows, in the surface's px: what the host's parents (a
+ * scroll pane, a split) leave of it. Null when no host provides it, or the value is null: the whole surface.
+ */
+val LocalHostViewport: ProvidableCompositionLocal<State<Rect?>?> = staticCompositionLocalOf { null }
+
+/**
+ * A mark's own state of being on screen: placed in the window ([placed]), and not cut away by a parent or the
+ * host's viewport ([unclipped]). [bounds] are its last bounds in the window, kept outside the snapshot: a scroll
+ * writes no state unless the answer changes.
+ */
 private class OnScreen {
   var placed by mutableStateOf(false)
   var unclipped by mutableStateOf(false)
+  var bounds: Rect = Rect.Zero
+
+  fun check(viewport: Rect?) {
+    val shown = bounds.width > 0f && bounds.height > 0f && (viewport == null || bounds.overlaps(viewport))
+    if (shown != unclipped) unclipped = shown
+  }
 }
 
 /** When a mark was first seen live: [liveSinceMs] when known, else the first composition while live. */
@@ -94,10 +112,17 @@ internal fun motionGate(live: Boolean, frozen: Boolean, liveSinceMs: Long?, iden
     if (wait > 0) delay(wait)
     start.started = true
   }
-  val track = remember(screen) {
+  val viewport = LocalHostViewport.current
+  LaunchedEffect(screen, viewport) {
+    if (viewport != null) snapshotFlow { viewport.value }.collect { screen.check(it) }
+  }
+  val track = remember(screen, viewport) {
     Modifier
       .onVisibilityChanged(minFractionVisible = 0f) { screen.placed = it }
-      .onGloballyPositioned { c -> screen.unclipped = c.boundsInWindow().let { it.width > 0f && it.height > 0f } }
+      .onGloballyPositioned { c ->
+        screen.bounds = c.boundsInWindow()
+        screen.check(viewport?.let { Snapshot.withoutReadObservation { it.value } })
+      }
   }
   return MarkGate(open = eligible && start.started, settles = place, track = track)
 }
@@ -138,17 +163,17 @@ fun Modifier.livePulse(live: Boolean, frozen: Boolean, liveSinceMs: Long? = null
   Subscribe(env.motion, gate.open)
   val phase = env.motion.phaseMs
   val open = gate.open
-  val hold = remember { PulseHold() }
-  val progress = remember { Animatable(1f) }
-  // The opacity a settle starts from is taken when the gate closes, outside the composition's reads: a tick does
-  // not recompose the mark.
+  // A new live item is a new dot: it does not take the last one's opacity or settle.
+  val hold = remember(identity) { PulseHold() }
+  val progress = remember(identity) { Animatable(1f) }
+  // A settle starts from the opacity the layer last drew; the phase is not read here, so a tick does not recompose.
   if (open) hold.wasOpen = true
   else {
-    if (hold.wasOpen) hold.from = pulseAlpha(Snapshot.withoutReadObservation { phase.value })
+    if (hold.wasOpen) hold.from = hold.drawn
     hold.wasOpen = false
     if (!gate.settles) hold.from = 1f
   }
-  LaunchedEffect(open, gate.settles) {
+  LaunchedEffect(hold, open, gate.settles) {
     when {
       open -> progress.snapTo(0f)
       gate.settles && hold.from < 1f -> progress.animateTo(1f, tween(KitMotion.SETTLE_MS, easing = settleEasing))
@@ -156,9 +181,9 @@ fun Modifier.livePulse(live: Boolean, frozen: Boolean, liveSinceMs: Long? = null
     }
   }
   return this.then(gate.track).graphicsLayer {
-    alpha = if (open) pulseAlpha(phase.value) else hold.from + (1f - hold.from) * progress.value
+    alpha = (if (open) pulseAlpha(phase.value) else hold.from + (1f - hold.from) * progress.value).also { hold.drawn = it }
   }
 }
 
-/** Where a pulsing dot's settle starts: the opacity it had when its gate closed. */
-private class PulseHold(var from: Float = 1f, var wasOpen: Boolean = false)
+/** Where a pulsing dot's settle starts: the opacity it last drew ([drawn]) when its gate closed ([from]). */
+private class PulseHold(var from: Float = 1f, var wasOpen: Boolean = false, var drawn: Float = 1f)

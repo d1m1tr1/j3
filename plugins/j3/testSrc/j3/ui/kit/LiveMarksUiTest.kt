@@ -95,8 +95,8 @@ class LiveMarksUiTest {
   }
 
   /** Moves the test's clock so that the next tick writes a phase of [ms] past a whole turn, and lets that tick come. */
-  private fun ComposeUiTest.turnTo(rig: Rig, ms: Long) {
-    rig.now += Math.floorMod(ms - rig.motion.phaseMs.value, KitMotion.SPIN_MS.toLong())
+  private fun ComposeUiTest.turnTo(rig: Rig, ms: Long, cycle: Int = KitMotion.SPIN_MS) {
+    rig.now += Math.floorMod(ms - rig.motion.phaseMs.value, cycle.toLong())
     mainClock.advanceTimeBy(KitMotion.TICK_MS.toLong())
   }
 
@@ -199,6 +199,7 @@ class LiveMarksUiTest {
     most = maxOf(most, rig.motion.subscribers)
     assertEquals(0, most)
     assertFalse(rig.motion.running)
+    assertEquals(0L, rig.motion.ticks, "the ticker never ran")
   }
 
   @Test
@@ -211,7 +212,7 @@ class LiveMarksUiTest {
   }
 
   @Test
-  fun `pointer, focus and frozen each unsubscribe at once, and the ring shows angle 0`() = runComposeUiTest {
+  fun `a frozen mark unsubscribes at once and the ring shows angle 0`() = runComposeUiTest {
     val rig = Rig()
     var frozen by mutableStateOf(false)
     surface(rig) { Tab(Modifier.testTag("mark").liveSpin(live = true, frozen = frozen, liveSinceMs = -10_000)) }
@@ -451,6 +452,7 @@ class LiveMarksUiTest {
       var shown = true
       override fun isShowing(): Boolean = shown
     }
+    panel.setSize(400, 400)
     fun showingChanged() = javax.swing.SwingUtilities.invokeAndWait {
       panel.dispatchEvent(java.awt.event.HierarchyEvent(panel, java.awt.event.HierarchyEvent.HIERARCHY_CHANGED, panel, null, java.awt.event.HierarchyEvent.SHOWING_CHANGED.toLong()))
     }
@@ -472,4 +474,111 @@ class LiveMarksUiTest {
   }
 
   private fun Modifier.fillRed(): Modifier = this.drawBehind { drawRect(Color.Red) }
+
+  /** A dot of 20 dp, red, that pulses with [identity] as its live item. */
+  @Composable
+  private fun RedDot(live: Boolean, frozen: Boolean, identity: Any? = null) {
+    Box(Modifier.size(20.dp).testTag("dot").livePulse(live = live, frozen = frozen, liveSinceMs = if (identity == "b") null else -10_000, identity = identity).fillRed())
+  }
+
+  private fun ComposeUiTest.alpha(): Float = onNodeWithTag("dot").captureToImage().toPixelMap().let { it[it.width / 2, it.height / 2].alpha }
+
+  @Test
+  fun `Codex on 6392f87e40d8 - a settle stops at once and the dot is full when the window, the panel or the policy closes the gate`() = runComposeUiTest {
+    val rig = Rig()
+    var frozen by mutableStateOf(false)
+    surface(rig) { RedDot(live = true, frozen = frozen) }
+    frames()
+    for (close in listOf<(Boolean) -> Unit>({ rig.window.focusedState = !it }, { rig.panel.value = !it }, { rig.allowed.value = !it })) {
+      frozen = false
+      frames()
+      turnTo(rig, 1400, KitMotion.PULSE_MS)
+      assertEquals(0.8f, alpha(), 0.02f)
+      frozen = true
+      mainClock.advanceTimeByFrame()
+      assertTrue(alpha() < 0.97f, "the settle runs")
+      close(true)
+      mainClock.advanceTimeByFrame()
+      assertEquals(1f, alpha(), 0.01f, "full at once")
+      close(false)
+      frames()
+    }
+  }
+
+  @Test
+  fun `Codex on 6392f87e40d8 - a new item in a dot's place does not take its opacity or settle`() = runComposeUiTest {
+    val rig = Rig()
+    var item by mutableStateOf("a")
+    surface(rig) { RedDot(live = true, frozen = false, identity = item) }
+    frames()
+    turnTo(rig, 1400, KitMotion.PULSE_MS)
+    assertEquals(0.8f, alpha(), 0.02f)
+    item = "b"
+    mainClock.advanceTimeByFrame()
+    assertEquals(1f, alpha(), 0.01f, "the new dot is full while it waits")
+    assertEquals(0, rig.motion.subscribers)
+  }
+
+  @Test
+  fun `Codex on 6392f87e40d8 - a mark the host's viewport cuts away does not subscribe`() = runComposeUiTest {
+    val rig = Rig()
+    val viewport = mutableStateOf<androidx.compose.ui.geometry.Rect?>(androidx.compose.ui.geometry.Rect(0f, 500f, 400f, 900f))
+    mainClock.autoAdvance = false
+    setContent {
+      val scope = rememberCoroutineScope()
+      val motion = remember { LiveMotion(scope, { rig.now }).also { rig.motion = it } }
+      CompositionLocalProvider(
+        LocalKit provides kitValues(KitMode.Dark),
+        LocalMotion provides remember { MotionEnv(motion, rig.allowed, { rig.now }) },
+        LocalWindowInfo provides rig.window,
+        LocalPanelShowing provides rig.panel,
+        LocalHostViewport provides viewport,
+      ) { Tab(Modifier.liveSpin(live = true, frozen = false, liveSinceMs = -10_000)) }
+    }
+    frames()
+    assertEquals(0, rig.motion.subscribers, "the panel shows, but not this part of it")
+    viewport.value = androidx.compose.ui.geometry.Rect(0f, 0f, 400f, 400f)
+    frames()
+    assertEquals(1, rig.motion.subscribers)
+    viewport.value = null
+    frames()
+    assertEquals(1, rig.motion.subscribers, "no viewport: the whole surface")
+  }
+
+  @Test
+  fun `Codex on 6392f87e40d8 - the host's visible part follows its parents, and its listeners go with it`() = runComposeUiTest {
+    val rig = Rig()
+    val host = mutableStateOf<javax.swing.JComponent?>(null)
+    val panel = object : javax.swing.JPanel() {
+      var seen = java.awt.Rectangle(0, 0, 400, 400)
+      override fun isShowing(): Boolean = true
+      override fun getVisibleRect(): java.awt.Rectangle = java.awt.Rectangle(seen)
+    }
+    mainClock.autoAdvance = false
+    setContent {
+      val scope = rememberCoroutineScope()
+      val motion = remember { LiveMotion(scope, { rig.now }).also { rig.motion = it } }
+      CompositionLocalProvider(
+        LocalKit provides kitValues(KitMode.Dark),
+        LocalMotion provides remember { MotionEnv(motion, rig.allowed, { rig.now }) },
+        LocalWindowInfo provides rig.window,
+      ) {
+        j3.ui.ProvideHostShowing(host) { Tab(Modifier.liveSpin(live = true, frozen = false, liveSinceMs = -10_000)) }
+      }
+    }
+    host.value = panel
+    frames()
+    assertEquals(1, rig.motion.subscribers)
+    // A scroll pane above moves the panel so that its top is out of sight.
+    panel.seen = java.awt.Rectangle(0, 300, 400, 100)
+    javax.swing.SwingUtilities.invokeAndWait {
+      panel.dispatchEvent(java.awt.event.HierarchyEvent(panel, java.awt.event.HierarchyEvent.ANCESTOR_MOVED, panel, panel))
+    }
+    frames()
+    assertEquals(0, rig.motion.subscribers)
+    host.value = null
+    frames()
+    assertEquals(0, panel.hierarchyBoundsListeners.size)
+    assertEquals(0, panel.componentListeners.size)
+  }
 }

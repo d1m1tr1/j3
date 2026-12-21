@@ -103,27 +103,51 @@ internal object ChatScrollSeen {
 }
 
 /**
- * Provides [j3.ui.kit.LocalPanelShowing] from [host]: whether the Swing panel that holds the content is showing,
- * heard with a [java.awt.event.HierarchyListener] that goes when the host changes or the content leaves. False while
- * the host is not known yet (fail closed): no live mark moves in a panel that may not be on screen.
+ * Provides [j3.ui.kit.LocalPanelShowing] and [j3.ui.kit.LocalHostViewport] from [host]: whether the Swing panel
+ * that holds the content is showing, and the part of it its parents leave in sight ([JComponent.getVisibleRect], in
+ * the content's px). They are heard with a hierarchy listener and a hierarchy bounds listener, which go when the host
+ * changes or the content leaves. While the host is not known the panel is not showing (fail closed): no live mark
+ * moves in a panel that may not be on screen.
  */
 @Composable
 internal fun ProvideHostShowing(host: androidx.compose.runtime.State<JComponent?>, content: @Composable () -> Unit) {
   val showing = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+  val viewport = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+  val scale = androidx.compose.ui.platform.LocalDensity.current.density
   val component = host.value
-  androidx.compose.runtime.DisposableEffect(component) {
+  androidx.compose.runtime.DisposableEffect(component, scale) {
     if (component == null) {
       showing.value = false
+      viewport.value = null
       onDispose {}
     }
     else {
+      fun read() {
+        showing.value = component.isShowing
+        val seen = component.visibleRect
+        viewport.value = androidx.compose.ui.geometry.Rect(seen.x * scale, seen.y * scale, (seen.x + seen.width) * scale, (seen.y + seen.height) * scale)
+      }
       val listener = java.awt.event.HierarchyListener { event ->
-        if (event.changeFlags and java.awt.event.HierarchyEvent.SHOWING_CHANGED.toLong() != 0L) showing.value = component.isShowing
+        if (event.changeFlags and java.awt.event.HierarchyEvent.SHOWING_CHANGED.toLong() != 0L) read()
+      }
+      val bounds = object : java.awt.event.HierarchyBoundsListener {
+        override fun ancestorMoved(e: java.awt.event.HierarchyEvent) = read()
+        override fun ancestorResized(e: java.awt.event.HierarchyEvent) = read()
+      }
+      val size = object : java.awt.event.ComponentAdapter() {
+        override fun componentResized(e: java.awt.event.ComponentEvent) = read()
+        override fun componentMoved(e: java.awt.event.ComponentEvent) = read()
       }
       component.addHierarchyListener(listener)
-      showing.value = component.isShowing
-      onDispose { component.removeHierarchyListener(listener) }
+      component.addHierarchyBoundsListener(bounds)
+      component.addComponentListener(size)
+      read()
+      onDispose {
+        component.removeHierarchyListener(listener)
+        component.removeHierarchyBoundsListener(bounds)
+        component.removeComponentListener(size)
+      }
     }
   }
-  androidx.compose.runtime.CompositionLocalProvider(j3.ui.kit.LocalPanelShowing provides showing) { content() }
+  androidx.compose.runtime.CompositionLocalProvider(j3.ui.kit.LocalPanelShowing provides showing, j3.ui.kit.LocalHostViewport provides viewport) { content() }
 }
