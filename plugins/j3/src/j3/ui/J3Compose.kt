@@ -35,6 +35,18 @@ val LocalHostPanel = androidx.compose.runtime.staticCompositionLocalOf<() -> JCo
 fun j3ComposePanel(content: @Composable () -> Unit): JComponent {
   var panel: JComponent? = null
   panel = JewelComposePanel(content = { androidx.compose.runtime.CompositionLocalProvider(LocalHostPanel provides { panel }) { j3.ui.kit.ProvideKit { content() } } })
+  return j3Surface(panel)
+}
+
+/**
+ * What [j3ComposePanel] makes of the panel that holds the Compose content: its wheel turns stay in it ([keepWheel]),
+ * and it asks for no room of its own. A Compose panel has no layout, so out of its window (a tab that is not shown)
+ * it would give the size it last had as its least size. The tabs of an editor window take the largest least size of
+ * their tabs, and a split gives its halves by those sizes: the new half would get a sliver and its divider would not
+ * move. On screen the least size of such a panel is one pixel anyway; this keeps it so off screen too.
+ */
+internal fun <C : JComponent> j3Surface(panel: C): C {
+  panel.minimumSize = java.awt.Dimension(0, 0)
   return keepWheel(panel)
 }
 

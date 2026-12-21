@@ -32,4 +32,26 @@ class J3ComposeTest {
     }
     assertTrue(heard == 0)
   }
+
+  /**
+   * A Compose panel has no layout of its own, so once it is out of its window (a tab that is not shown) it gives
+   * the size it last had as its least size. The tabs of an editor window take the largest least size of all their
+   * tabs, and a split then gives the halves by those sizes: the new half gets what is left.
+   */
+  @Test
+  fun `a Compose surface of j3 that had the whole window asks for no room when it is out of it`() {
+    javax.swing.SwingUtilities.invokeAndWait {
+      fun held(surface: javax.swing.JComponent): javax.swing.JComponent {
+        surface.setBounds(0, 0, 1200, 800)
+        surface.doLayout()
+        return surface
+      }
+      fun compose() = JPanel(java.awt.BorderLayout()).apply { add(androidx.compose.ui.awt.ComposePanel(), java.awt.BorderLayout.CENTER) }
+      val bare = held(compose())
+      assertTrue(bare.minimumSize.width >= 1200, "the fault this guards against: ${bare.minimumSize}")
+      val surface = held(j3Surface(compose()))
+      assertTrue(surface.minimumSize.width <= 4 && surface.minimumSize.height <= 4, "least size ${surface.minimumSize}")
+      assertTrue(surface.preferredSize == bare.preferredSize, "the size it wants is its own: ${surface.preferredSize} against ${bare.preferredSize}")
+    }
+  }
 }

@@ -327,6 +327,7 @@ internal class DevCommands : ProjectActivity {
           "held-turn" -> LOG.info("j3 dev held-turn: " + heldTurnDev(project, ::rememberDevThread) { showThread(project, it) })
           "own-turn" -> LOG.info("j3 dev own-turn: " + ownTurn(project))
           "tab-line" -> for (line in tabLineThread(project)) LOG.info(line)
+          "split-halves" -> for (line in splitHalves(project, ::rememberDevThread)) LOG.info(line)
           "pictures" -> LOG.info("j3 dev pictures: " + pictures(project))
           "attachment-outside" -> LOG.info("j3 dev attachment-outside: " + attachmentOutside(project))
           "own-turn-shots" -> LOG.info("j3 dev own-turn-shots: " + ownTurnShots(project))
