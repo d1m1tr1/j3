@@ -216,6 +216,9 @@ class ThreadSession(
    */
   val liveWork: StateFlow<LiveWorkState> = _liveWork
 
+  /** One more at each start of a quiet wait ([awaitDone]). Guarded by [transcriptOrder]. */
+  private var doneWaits = 0L
+
   /** The owner of each connection that started work here: a new number per connection. Guarded by [transcriptOrder]. */
   private val owners = java.util.WeakHashMap<AgentConnection, Owner>()
   private var ownersMade = 0L
@@ -232,7 +235,8 @@ class ThreadSession(
     val before = _liveWork.value
     val after = apply(before, signal)
     if (after === before) return after
-    after.pendingDone?.takeIf { it != before.pendingDone }?.let(::awaitDone)
+    // Each new wait has its own number: an older timer of the same reply does nothing.
+    if (after.pendingDone != null && after.pendingDone != before.pendingDone) awaitDone(after.pendingDone, ++doneWaits)
     if (after.counts == before.counts || store.get(threadId) == null) {
       _liveWork.value = after
       return after
@@ -260,11 +264,11 @@ class ThreadSession(
    * [agentsDoneWaitMs] (the end usually wakes the agent, and the end of that turn says done) the end time is written
    * once, only if the reply still waits for it: a turn or a new start meanwhile took it.
    */
-  private fun awaitDone(generation: Long) {
+  private fun awaitDone(generation: Long, wait: Long) {
     scope.launch {
       delay(agentsDoneWaitMs)
       synchronized(transcriptOrder) {
-        if (_liveWork.value.pendingDone != generation) return@launch
+        if (_liveWork.value.pendingDone != generation || doneWaits != wait) return@launch
         try {
           if (store.get(threadId) != null) store.update(threadId) { thread ->
             if (thread.state != ThreadState.IDLE || thread.turnStartedAt != null) thread
@@ -2216,27 +2220,30 @@ class ThreadSession(
     subagentsSeen = false
     // The user's choice for a limit as it stands before this turn's limit is written: one stored after it is not for this limit.
     val choice = if (outcome == TurnOutcome.LIMITED) runCatching { onLimit() }.getOrDefault(j3.settings.OnLimit.PAUSE) else j3.settings.OnLimit.PAUSE
-    // The turn ends in the live work first: an end of the last work after this step finds no turn open, and
-    // writes the end time itself after the quiet wait.
-    synchronized(transcriptOrder) { live(LiveSignal.TurnEnded(if (part > 0) ownGeneration(turn, part) else turn.toLong(), System.currentTimeMillis())) }
+    // The turn ends in the live work and the thread is written in one step under [transcriptOrder]: an end of the
+    // last work before it finds the turn open (this write tells done), one after it finds the turn closed and the
+    // work counted (the quiet wait tells done). Never both.
     val endedAt = System.currentTimeMillis()
-    val written = store.update(threadId) {
-      // Read under the store's lock, where the counts change too. A failure and a limit are told at once (#79).
-      val holds = _liveWork.value.live.isNotEmpty() && outcome != TurnOutcome.FAILED && outcome != TurnOutcome.LIMITED
-      // Every call and request of the turn is closed by now: what stays is a subagent that failed, or the number that ran.
-      val all = if (turnPrefix != null && hadSubagents) j3.threads.subagentsOf(store.transcript(threadId), turnPrefix) else emptyList()
-      val (kept, ran) = j3.threads.subagentsAfterTurn(all)
-      it.copy(
-        subagents = kept + it.subagents.filter { child -> child.codexChild }, subagentsRan = ran, checkedBy = if (turnPrefix != null && hadSubagents) j3.threads.checkedWith(it.checkedBy, store.transcript(threadId), turnPrefix) else it.checkedBy,
-        // A thread the user settled stays settled.
-        state = if (it.state == ThreadState.SETTLED) ThreadState.SETTLED else ThreadState.IDLE,
-        turnStartedAt = null, finishedAt = if (holds) it.finishedAt else endedAt, turnFinishedAt = endedAt,
-        outcome = outcome, lastSaid = j3.ui.lastSaidOf(items, turn, outcome),
-        problem = if (outcome == TurnOutcome.FAILED) (broken ?: error?.text)?.lineSequence()?.firstOrNull()?.take(200) else null, question = false,
-        // With several windows reached the thread can go on when the last of them has reset; one without a time makes that unknown.
-        limitedUntil = if (outcome == TurnOutcome.LIMITED && reached.none { l -> l.resetsAt == null }) reached.maxOf { l -> l.resetsAt!! } else null,
-        continueAt = null, continueAskedAt = null, limitDismissed = false,
-      )
+    val written = synchronized(transcriptOrder) {
+      live(LiveSignal.TurnEnded(if (part > 0) ownGeneration(turn, part) else turn.toLong(), endedAt))
+      store.update(threadId) {
+        // Read under the store's lock, where the counts change too. A failure and a limit are told at once (#79).
+        val holds = _liveWork.value.live.isNotEmpty() && outcome != TurnOutcome.FAILED && outcome != TurnOutcome.LIMITED
+        // Every call and request of the turn is closed by now: what stays is a subagent that failed, or the number that ran.
+        val all = if (turnPrefix != null && hadSubagents) j3.threads.subagentsOf(store.transcript(threadId), turnPrefix) else emptyList()
+        val (kept, ran) = j3.threads.subagentsAfterTurn(all)
+        it.copy(
+          subagents = kept + it.subagents.filter { child -> child.codexChild }, subagentsRan = ran, checkedBy = if (turnPrefix != null && hadSubagents) j3.threads.checkedWith(it.checkedBy, store.transcript(threadId), turnPrefix) else it.checkedBy,
+          // A thread the user settled stays settled.
+          state = if (it.state == ThreadState.SETTLED) ThreadState.SETTLED else ThreadState.IDLE,
+          turnStartedAt = null, finishedAt = if (holds) it.finishedAt else endedAt, turnFinishedAt = endedAt,
+          outcome = outcome, lastSaid = j3.ui.lastSaidOf(items, turn, outcome),
+          problem = if (outcome == TurnOutcome.FAILED) (broken ?: error?.text)?.lineSequence()?.firstOrNull()?.take(200) else null, question = false,
+          // With several windows reached the thread can go on when the last of them has reset; one without a time makes that unknown.
+          limitedUntil = if (outcome == TurnOutcome.LIMITED && reached.none { l -> l.resetsAt == null }) reached.maxOf { l -> l.resetsAt!! } else null,
+          continueAt = null, continueAskedAt = null, limitDismissed = false,
+        )
+      }
     }
     // "Resume at reset" stored: the wish is noted on the thread as a press of "Continue at reset" notes it, against
     // the thread as this step wrote it. Anything that changed the thread since (Dismiss, a new name) came first.

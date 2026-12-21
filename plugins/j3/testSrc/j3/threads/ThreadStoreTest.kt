@@ -1149,6 +1149,15 @@ class ThreadStoreTest {
   }
 
   @Test
+  fun `a reply whose work ended with its session can be marked unread`() = withTempHome {
+    val store = ThreadStore()
+    val id = store.create("/x", "replay", null, "T").id
+    store.update(id) { it.copy(finishedAt = null, turnFinishedAt = 50, outcome = TurnOutcome.DONE, readAt = 60) }
+    store.markUnread(id) { false }
+    assertEquals(0L, store.get(id)!!.readAt)
+  }
+
+  @Test
   fun `whether the thread is in front is asked in the step that writes - a tab left a moment before makes it unread at once`() = withTempHome {
     val store = ThreadStore()
     val id = store.create("/x", "replay", null, "T").id

@@ -1207,7 +1207,7 @@ fun threadsPanelState(
         worksBehind(thread, status) -> ""
         // Line 2 says when the limit resets.
         status == ThreadStatus.LIMITED -> ""
-        else -> since(thread.finishedAt)
+        else -> since(thread.lastEndAt)
       },
     )
   }

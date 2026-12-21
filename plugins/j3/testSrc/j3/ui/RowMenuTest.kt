@@ -5,6 +5,7 @@ import j3.threads.ThreadState
 import j3.threads.TurnOutcome
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class RowMenuTest {
@@ -12,6 +13,14 @@ class RowMenuTest {
     "t-1", "Fix paste", "/x/shop", "claude", null, state, session, 0, 0, branch = branch, worktreePath = branch?.let { "/x/wt/fix-paste" }, pinned = pinned,
     finishedAt = if (started) 10 else null, outcome = if (started) TurnOutcome.DONE else null,
   )
+
+  @Test
+  fun `a first reply whose work ended with its session offers Mark Read and Mark Unread`() {
+    // #79: such a reply wrote turnFinishedAt and no finishedAt.
+    val gone = thread(started = false).copy(outcome = TurnOutcome.DONE, turnFinishedAt = 10)
+    assertTrue(rowMenu(gone, unread = true, scratch = false).any { it.act == RowAct.MARK_READ })
+    assertTrue(rowMenu(gone, unread = false, scratch = false).any { it.act == RowAct.MARK_UNREAD })
+  }
 
   private fun texts(entries: List<RowMenuEntry>): List<String> = entries.map { (if (it.lineAbove) "| " else "") + it.text + if (it.sub.isEmpty() && !it.opens) "" else " ›" }
 

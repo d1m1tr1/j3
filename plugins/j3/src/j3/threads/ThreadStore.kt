@@ -830,7 +830,7 @@ open class ThreadStore(
     settled(id) {
       val current = threads[id] ?: return
       // Unread means "a finished turn not looked at". A thread that has finished none has nothing to be unread.
-      if (current.finishedAt == null) return
+      if (current.lastEndAt == null) return
       // A thread that is not in front keeps no wish for later: one left over is used up here.
       val unread = if (visible()) current.copy(unreadWhenLeft = true) else current.copy(readAt = 0, unreadWhenLeft = false)
       if (unread == current) return

@@ -1633,6 +1633,13 @@ class ThreadsPanelStateTest {
   }
 
   @Test
+  fun `a reply whose work ended with its session says the time of the reply's end`() {
+    // #79: such a reply wrote turnFinishedAt and no finishedAt.
+    val row = rowOf(thread("A", "/x/alpha", ThreadState.IDLE).copy(outcome = TurnOutcome.DONE, finishedAt = null, turnFinishedAt = now - 60_000, readAt = 1))
+    assertEquals("1m", row.time)
+  }
+
+  @Test
   fun `a limited row has no time`() {
     val row = rowOf(limited())
     assertEquals(StateWord("Limited", RowTone.Danger, j3.ui.kit.DotState.Failed), stateWord(row))
