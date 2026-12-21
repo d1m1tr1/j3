@@ -298,6 +298,9 @@ internal class PictureTabPanel(content: PaneContent?, missing: String, line: Str
   private val zoom = JLabel("100 %").apply { foreground = KitSwing.color(KitColor.InkMuted); font = KitSwingType().secondary }
 
   init {
+    // A tab that is not shown still counts toward the least width of its editor window: its bar and its line of
+    // words would keep a split from giving this window less (#78).
+    minimumSize = java.awt.Dimension(0, 0)
     background = KitSwing.color(KitColor.SurfaceIsland)
     val bar = JPanel(FlowLayout(FlowLayout.RIGHT, JBUI.scale(KitSpace.s3), JBUI.scale(KitSpace.s1))).apply {
       isOpaque = false

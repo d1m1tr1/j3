@@ -963,6 +963,9 @@ internal class PdfTabPanel(reader: PdfReader, layout: PdfLayout) : JPanel(Border
 internal class PdfFileEditor(private val file: VirtualFile) : UserDataHolderBase(), FileEditor {
   private val panel = JPanel(BorderLayout()).apply {
     background = KitSwing.color(KitColor.SurfaceIsland)
+    // A tab that is not shown still counts toward the least width of its editor window: a long sentence of a PDF it
+    // cannot show would keep a split from giving this window less (#78).
+    minimumSize = java.awt.Dimension(0, 0)
     add(words("Reading…"), BorderLayout.CENTER)
   }
   private val executor = AppExecutorUtil.createBoundedApplicationPoolExecutor("j3 PDF", 1)
