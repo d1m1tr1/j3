@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -36,7 +37,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -109,8 +115,18 @@ fun withOwnModel(models: List<ModelChoice>, modelId: String?, gone: Boolean): Li
 /** The line under a list of models that was kept. */
 fun keptLine(agentName: String): String = "As $agentName listed them last time."
 
-/** The models are searched in a list of more than eight. */
-fun modelsSearched(count: Int): Boolean = count > 8
+private val pickerWords by lazy { java.util.ResourceBundle.getBundle("messages.J3ModelPicker") }
+private fun pickerWord(key: String, vararg values: String) = java.text.MessageFormat.format(pickerWords.getString(key), *values)
+
+/** How long a model ID can be: as long as one that [j3.agents.KnownModels] keeps. */
+private const val MODEL_ID_MAX = 200
+
+/**
+ * [text] as a model ID, or null when it cannot be one. An ID is 2 to 200 characters of plain ASCII with no space, and it
+ * starts with a letter or a digit (`claude-opus-5-6[1m]`, `openai/gpt-6.2`). Whether the model exists, only the agent knows.
+ */
+fun possibleModelId(text: String): String? =
+  text.trim().takeIf { id -> id.length in 2..MODEL_ID_MAX && id.all { it in '!'..'~' } && id[0].isLetterOrDigit() }
 
 private const val PICKER_GAP = 4
 
@@ -223,6 +239,8 @@ internal fun PickerSections(
   hidden: Set<String> = emptySet(),
   /** The thread the sections are noted for, for a dev run; null for none. */
   seenAs: String? = null,
+  /** What the search field holds at first, for a picture. */
+  typed: String = "",
 ) {
   val dim = Kit.colors.inkMuted
   val shape = RoundedCornerShape(KitRadius.dp.popup)
@@ -289,18 +307,29 @@ internal fun PickerSections(
     }
     else {
       // The search is of this agent's list: another agent starts with none.
-      var search by remember(state.agentName) { mutableStateOf("") }
-      val searched = modelsSearched(state.models.size)
-      if (searched) {
-        val focus = remember { FocusRequester() }
-        LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
-        j3.ui.kit.KitField(
-          search, { search = it }, Modifier.fillMaxWidth().padding(horizontal = S.s1, vertical = S.s0_5).focusRequester(focus),
-          placeholder = "Search models", icon = listOf("M11 7A4 4 0 1 1 3 7A4 4 0 1 1 11 7M10 10L14 14"),
-        )
+      var search by remember(state.agentName) { mutableStateOf(typed) }
+      val found = filterModels(state.models, search)
+      val typedId = if (found.isEmpty()) possibleModelId(search) else null
+      fun use(id: String) {
+        // The whole list comes back, with a row for the ID once it is the thread's model.
+        search = ""
+        onModel(id)
       }
-      val found = if (searched) filterModels(state.models, search) else state.models
-      if (found.isEmpty()) Text("No model matches.", color = dim, style = Kit.type.secondary, modifier = Modifier.padding(horizontal = S.s2, vertical = S.s1))
+      val focus = remember { FocusRequester() }
+      LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+      j3.ui.kit.KitField(
+        search, { search = it },
+        Modifier.fillMaxWidth().padding(horizontal = S.s1, vertical = S.s0_5).focusRequester(focus).onPreviewKeyEvent { event ->
+          if (typedId == null || event.type != KeyEventType.KeyDown || (event.key != Key.Enter && event.key != Key.NumPadEnter)) false
+          else {
+            use(typedId)
+            true
+          }
+        },
+        placeholder = pickerWord("search"), icon = listOf("M11 7A4 4 0 1 1 3 7A4 4 0 1 1 11 7M10 10L14 14"),
+      )
+      if (typedId != null) ModelIdRow(typedId) { use(typedId) }
+      else if (found.isEmpty()) Text("No model matches.", color = dim, style = Kit.type.secondary, modifier = Modifier.padding(horizontal = S.s2, vertical = S.s1))
       Column(Modifier.heightIn(max = ComposerLimits.choices).verticalScroll(rememberScrollState())) {
         // The pick that the newest list lacks stays at the top, dim and marked, and chosen.
         if (gone != null) PickerRow(gone.label, true, quiet = true, dimChosen = true, enabled = false, after = NO_LONGER_OFFERED, onPick = {}) {}
@@ -386,6 +415,35 @@ private fun PickerLabel(title: String, first: Boolean = false) {
     if (!first) Box(Modifier.fillMaxWidth().height(KitSpace.stroke).background(Kit.colors.border))
     Text(title, color = Kit.colors.inkMuted, style = Kit.type.secondary,
          modifier = Modifier.padding(horizontal = S.s2, vertical = S.s1))
+  }
+}
+
+/**
+ * The row for the typed model [id] that nothing in the list matches (board `SwitchAgent`, S1). It is filled: Enter in
+ * the search field uses it too.
+ */
+@Composable
+private fun ModelIdRow(id: String, onUse: () -> Unit) {
+  val shape = RoundedCornerShape(KitRadius.dp.control)
+  val source = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+  val focused by source.collectIsFocusedAsState()
+  val use = pickerWord("use", id)
+  val unlisted = pickerWord("unlisted")
+  Row(
+    Modifier.fillMaxWidth().clip(shape).background(Kit.colors.surfaceControl)
+      .then(if (focused) Modifier.border(S.s0_5, Kit.colors.focusRing, shape) else Modifier)
+      .semantics {
+        contentDescription = "$use. $unlisted"
+        liveRegion = LiveRegionMode.Polite
+      }
+      .clickable(interactionSource = source, indication = null, role = Role.Button, onClick = onUse).padding(horizontal = S.s2, vertical = S.s1),
+    horizontalArrangement = Arrangement.spacedBy(S.s2),
+  ) {
+    Box(Modifier.size(S.s4))
+    Column(Modifier.weight(1f)) {
+      Text(use, color = Kit.colors.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+      Text(unlisted, color = Kit.colors.inkMuted, style = Kit.type.secondary)
+    }
   }
 }
 

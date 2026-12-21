@@ -102,10 +102,15 @@ class ModelPickerTest {
   }
 
   @Test
-  fun `a kept list says whose it is and that it is from last time, and a list of more than eight is searched`() {
+  fun `a kept list says whose it is and that it is from last time`() {
     assertEquals("As Claude Code listed them last time.", keptLine("Claude Code"))
-    assertEquals(false, modelsSearched(8))
-    assertEquals(true, modelsSearched(9))
+  }
+
+  @Test
+  fun `a model ID has no space, a sensible length and a letter or a digit first`() {
+    for (id in listOf("claude-opus-5-6", "claude-opus-5-6[1m]", "openai/gpt-6.2:beta", "o3", "x".repeat(200))) assertEquals(id, possibleModelId(id))
+    assertEquals("claude-opus-5-6", possibleModelId(" claude-opus-5-6 "))
+    for (text in listOf("", " ", "x", "opus 5", "/model", "-m", "opus\t5", "m\u202Eodel", "модель", "x".repeat(201))) assertEquals(null, possibleModelId(text), text)
   }
 
   private val sol = ModelChoice("gpt-6.2-sol", "GPT-6.2 Sol")

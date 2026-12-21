@@ -198,4 +198,54 @@ class ThreadSessionModelReportTest {
       assertEquals(false, f.store.get(f.id)!!.modelUnlisted)
     }
   }
+
+  @Test
+  fun `an ID that the agent refuses leaves the thread on its model, and the thread says why`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background) { scope -> ReplayAgent.connect(scope, modelsAsConfigOption = true) }
+      f.session.send("count")
+      f.session.selectModel("claude-x")
+      assertEquals(ReplayAgent.FAST, f.model)
+      assertEquals(listOf("Fake did not take the model claude-x. It runs Replay Fast. It said: Invalid value for config option model: claude-x. Model 'claude-x' not found"), f.notices)
+      // One that it takes runs from the next message on.
+      f.session.selectModel("replay-next")
+      f.session.send("model")
+      assertEquals("replay-next", f.model)
+      assertEquals("replay-next", (f.store.transcript(f.id).last { it is TranscriptItem.AgentMessage } as TranscriptItem.AgentMessage).text)
+    }
+  }
+
+  @Test
+  fun `an ID picked before the start goes to the agent at the start, and a refusal is said`() = withTempHome { home ->
+    agentTest { background ->
+      val known = KnownModels(home.resolve("agent-models.json"))
+      known.put("fake", null, listOf(one, two), levels, "m1")
+      for (refused in listOf(false, true)) {
+        val agent = Reporting(refuses = if (refused) setOf("m9") else emptySet())
+        val f = fixture(background, known = known) { agent }
+        f.session.selectModel("m9")
+        assertEquals("m9" to true, f.store.get(f.id)!!.let { it.modelId to it.modelUnlisted })
+        f.session.send("go")
+        assertEquals(listOf("m9"), agent.told.toList())
+        assertEquals(if (refused) "m1" else "m9", f.model)
+        assertEquals(!refused, f.store.get(f.id)!!.modelUnlisted)
+        assertEquals(if (refused) listOf("Fake did not take the model m9. It runs One. It said: Model 'm9' not found") else emptyList(), f.notices)
+        assertEquals(listOf(one, two), known.of("fake", null)?.models)
+      }
+    }
+  }
+
+  @Test
+  fun `the agent's own id for a typed one is the thread's`() = withTempHome {
+    agentTest { background ->
+      val agent = Reporting()
+      val f = fixture(background) { agent }
+      f.session.send("go")
+      f.session.selectModel("two-long-id")
+      assertEquals("two-long-id" to true, f.store.get(f.id)!!.let { it.modelId to it.modelUnlisted })
+      agent.report("m2")
+      f.until { f.model == "m2" }
+      assertEquals(false, f.store.get(f.id)!!.modelUnlisted)
+    }
+  }
 }
