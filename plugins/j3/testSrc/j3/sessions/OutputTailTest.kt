@@ -108,8 +108,8 @@ class OutputTailTest {
     output("through a link\n", tasks(real))
     val alias = Files.createSymbolicLink(temp.resolve("alias"), real)
     assertEquals(TailRead.Text("through a link"), read(alias.resolve("p").resolve(SESSION).resolve("tasks").resolve("$TASK.output")))
-    // The folder `tasks` as a link to a folder that is named `tasks` too.
-    val other = output("of another tasks folder\n", Files.createDirectories(temp.resolve("x").resolve("tasks")))
+    // The folder `tasks` as a link to a folder that is named `tasks` too, of the same session.
+    val other = output("of another tasks folder\n", tasks(temp.resolve("x")))
     val session = Files.createDirectories(temp.resolve("linked").resolve(SESSION))
     Files.createSymbolicLink(session.resolve("tasks"), other.parent)
     assertEquals(TailRead.Text("of another tasks folder"), read(session.resolve("tasks").resolve("$TASK.output")))

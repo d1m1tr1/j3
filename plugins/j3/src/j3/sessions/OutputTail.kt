@@ -35,7 +35,8 @@ private const val LINE_BREAK = '\n'.code.toByte()
  *
  * - The path has the shape that [taskPlace] asks for.
  * - The name of the file is no link, and is a regular file.
- * - The real folder of the file is named `tasks`. A link above that folder is permitted.
+ * - The real folder of the file is named `tasks`, and the real path has the shape of [taskPlace] too, with the same
+ *   session. A link above that folder is permitted.
  * - The file is opened from that real folder, and no link is followed ([openRecord]).
  *
  * The read takes the last [TAIL_MAX_BYTES] bytes. A part line at the start of them is dropped. The last
@@ -49,6 +50,8 @@ fun readTail(outputPath: String, taskId: String, sessionId: String?): TailRead {
     if (!Files.readAttributes(named, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).isRegularFile) return TailRead.Unreadable
     val folder = named.parent?.toRealPath() ?: return TailRead.Unreadable
     if (folder.fileName?.toString() != TASKS) return TailRead.Unreadable
+    // The real folder too is the task's: a link to another session's tasks folder gives nothing.
+    if (taskPlace(folder.resolve(named.fileName).toString(), taskId, sessionId) == null) return TailRead.Unreadable
     val bytes = openRecord(folder.resolve(named.fileName)).use { channel ->
       val size = channel.size()
       val start = maxOf(0L, size - TAIL_MAX_BYTES)

@@ -112,6 +112,7 @@ class OutputFollowTest {
     Files.createSymbolicLink(mine.resolve("tasks"), other.parent)
     val f = OutputFollow(mine.resolve("tasks").resolve("b1.output").toString(), "b1", "s-1")
     assertEquals(FollowRead.Unreadable, f.step())
+    assertEquals(TailRead.Unreadable, readTail(mine.resolve("tasks").resolve("b1.output").toString(), "b1", "s-1"))
   }
 
   @Test
