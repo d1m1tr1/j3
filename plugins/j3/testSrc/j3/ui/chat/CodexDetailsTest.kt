@@ -1,7 +1,6 @@
 package j3.ui.chat
 
 import j3.threads.BackgroundKind
-import j3.threads.BackgroundState
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
 
@@ -9,10 +8,10 @@ import org.junit.jupiter.api.Test
 class CodexDetailsTest {
   @Test
   fun `Stop sends the original id instead of the internal Codex task key`() {
-    val row = BackgroundRow("child:abc", "Check", 0, BackgroundState.RUNNING, null, null, "", "s",
-                            BackgroundKind.SUBAGENT, codex = true)
-    assertEquals("Stop the background agent abc: Check", stopMessage(listOf(row)))
-    assertEquals("Stop the background agent child:abc: Check", stopMessage(listOf(row.copy(codex = false))))
+    val entry = j3.sessions.LiveEntry("bg-codex-child:abc", "child:abc", j3.sessions.LiveKind.SUBAGENT, j3.sessions.LiveProvider.CODEX,
+                                      j3.sessions.Owner(1, "s"), "Check", "Check", 0)
+    assertEquals("Stop the background agent abc: Check", j3.sessions.stopMessageOf(listOf(entry)))
+    assertEquals("Stop the background agent child:abc: Check", j3.sessions.stopMessageOf(listOf(entry.copy(provider = j3.sessions.LiveProvider.CLAUDE))))
   }
 
   @Test

@@ -1,11 +1,13 @@
 package j3.ui.chat
 
-import j3.threads.BackgroundState
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
 
 class BackgroundStopTest {
-  private fun row(id: String, command: String) = BackgroundRow(id, command, 0, BackgroundState.RUNNING, null, null, "/tmp/p/s/tasks/$id.output", "s")
+  private fun row(id: String, command: String, kind: j3.sessions.LiveKind = j3.sessions.LiveKind.COMMAND) =
+    j3.sessions.LiveEntry("bg-$id", id, kind, j3.sessions.LiveProvider.CLAUDE, j3.sessions.Owner(1, "s"), command, command, 0)
+
+  private fun stopMessage(entries: List<j3.sessions.LiveEntry>) = j3.sessions.stopMessageOf(entries)
 
   @Test
   fun `the message for one task is one line with its id and its command`() {
@@ -31,7 +33,7 @@ class BackgroundStopTest {
     assertEquals("Stop the background command a: " + "y".repeat(200), stopMessage(listOf(row("a", "y".repeat(200)))))
   }
 
-  private fun agent(id: String, description: String) = row(id, description).copy(kind = j3.threads.BackgroundKind.SUBAGENT, toolKey = "t1-tool-$id")
+  private fun agent(id: String, description: String) = row(id, description, j3.sessions.LiveKind.SUBAGENT)
 
   @Test
   fun `the message for a subagent names the background agent, with its id and its description`() {

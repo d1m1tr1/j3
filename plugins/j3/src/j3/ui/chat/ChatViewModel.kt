@@ -292,8 +292,6 @@ class ChatViewModel(
   private val uncommitted: ((workDir: String) -> Boolean?)? = null,
   /** Asks the user the question of a Stop that also stops subagents ([j3.sessions.stopQuestion]). True stops. */
   private val confirmStop: suspend (question: String) -> Boolean = { true },
-  /** Reads the end of the output file of a background task ([j3.sessions.readTail]). Reads the disk: called on [Dispatchers.IO] only. */
-  private val readOutput: (outputPath: String, taskId: String, sessionId: String?) -> j3.sessions.TailRead = { path, task, session -> j3.sessions.readTail(path, task, session) },
 ) {
   /** What [uncommitted] said for the turn that ended at the moment and in the folder of its key; null before it said anything. */
   @Volatile private var uncommittedSaid: Pair<String, Boolean?>? = null
@@ -1748,19 +1746,6 @@ class ChatViewModel(
     refresh()
   }
 
-  /**
-   * The end of the output of the background task [taskId] of this thread, read on [Dispatchers.IO] with the path
-   * and the agent session of the task's item. A task that the thread does not have is not read. The text is for the
-   * screen: it is not logged and not kept. The output file of a subagent is never opened: it is the whole record of
-   * the subagent, not a text for the user.
-   */
-  suspend fun outputTail(taskId: String): j3.sessions.TailRead {
-    val row = _state.value.background.lastOrNull { it.taskId == taskId } ?: return j3.sessions.TailRead.Unreadable
-    if (row.codex) return j3.sessions.TailRead.Empty
-    if (row.kind != j3.threads.BackgroundKind.COMMAND) return j3.sessions.TailRead.Unreadable
-    return withContext(Dispatchers.IO) { readOutput(row.outputPath, row.taskId, row.sessionId) }
-  }
-
   internal val codexTails get() = session.codexTails
 
   /**
@@ -1768,9 +1753,10 @@ class ChatViewModel(
    * (#79 Call 7): it asks the agent with one message, as if the user typed it, and only when no turn runs and no
    * message waits; then it ends the commands' own processes. True when something is being stopped.
    */
-  fun stopBackground(taskIds: List<String>): Boolean {
+  fun stopBackground(entryKeys: List<String>): Boolean {
+    // By the entries' own keys, as Details stops: a task id used again since the line was drawn names another entry.
     val seen = _state.value
-    val keys = seen.live.live.filter { it.taskId in taskIds && it.state == j3.sessions.LiveState.RUNNING }.map { it.key }
+    val keys = seen.live.live.filter { it.key in entryKeys && it.state == j3.sessions.LiveState.RUNNING }.map { it.key }
     if (keys.isEmpty() || !session.stopLive(keys)) return false
     scope.launch(Dispatchers.IO) { refresh() }
     return true

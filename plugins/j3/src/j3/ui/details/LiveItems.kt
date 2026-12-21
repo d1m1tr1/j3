@@ -167,12 +167,12 @@ internal fun liveItem(entry: LiveEntry, state: LiveWorkState, turnRuns: Boolean,
 internal fun liveGroups(state: LiveWorkState, turnRuns: Boolean, queued: Boolean, agentAlive: Boolean, openedOnto: Boolean, now: Long): LiveGroups {
   fun items(entries: List<LiveEntry>) = entries.map { liveItem(it, state, turnRuns, queued, agentAlive, now) }
   val live = items(state.live)
-  if (turnRuns) return LiveGroups(false, live.ifEmpty { null }, null, false, null, null)
+  // Opened onto the group, and what was there ended meanwhile (also after a restart, with no reply).
+  val emptyLine = live.isEmpty() && openedOnto && state.entries.isNotEmpty()
+  if (turnRuns) return LiveGroups(false, if (live.isNotEmpty()) live else if (emptyLine) emptyList() else null, null, emptyLine, null, null)
   val ended = items(state.endedOfReply())
   // After every reply (Ruling 14), also one restored after a restart, which has entries and no reply.
   val reply = state.reply != null || state.entries.isNotEmpty()
-  // Opened onto the group, and what was there ended meanwhile (also after a restart, with no reply).
-  val emptyLine = live.isEmpty() && openedOnto && state.entries.isNotEmpty()
   val background = if (live.isNotEmpty()) live else if (emptyLine) emptyList() else null
   val headerLine = state.reply?.endedAt?.takeIf { live.isNotEmpty() }?.let { detailsText("live.replyEnded").format(j3.ui.shortElapsed((now - it) / 1000)) }
   return LiveGroups(reply, background, ended.ifEmpty { null }, emptyLine, if (live.isNotEmpty()) detailsText("live.header") else null, headerLine)

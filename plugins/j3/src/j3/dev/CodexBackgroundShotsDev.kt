@@ -110,7 +110,6 @@ internal suspend fun codexBackgroundShots(
           }
           if (!child) check(hasOutput())
           if (child) shot("notice")
-          else withTimeout(3_000) { while (hasOutput()) delay(100) }
         }
       }
     }

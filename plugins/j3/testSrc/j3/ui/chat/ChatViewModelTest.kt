@@ -1992,11 +1992,9 @@ class ChatViewModelTest {
 
   /**
    * A thread whose agent starts the trial's background command in each turn, with the output file [outputPath]. Its
-   * session is `s-1`. [readOutput] reads the output for the view; null for the reader of the app.
+   * session is `s-1`.
    */
-  private fun backgroundFixture(
-    background: CoroutineScope, outputPath: String = j3.threads.TRIAL_PATH, readOutput: ((String, String, String?) -> j3.sessions.TailRead)? = null,
-  ): Fixture {
+  private fun backgroundFixture(background: CoroutineScope, outputPath: String = j3.threads.TRIAL_PATH): Fixture {
     val store = ThreadStore()
     val id = store.create("/tmp", "scripted", null, "New thread").id
     val start = j3.threads.BackgroundStart("bii5195wh", outputPath)
@@ -2004,66 +2002,8 @@ class ChatViewModelTest {
       j3.sessions.ScriptedAgent { j3.sessions.trialEvents(start = start) + j3.agents.AgentEvent.MessageChunk("Started.") + j3.agents.AgentEvent.TurnEnded("end_turn") }
     }
     val session = ThreadSession(id, store, agent, background, claudeConfig = { java.nio.file.Path.of("/nonexistent-j3-test-config") })
-    val model = if (readOutput == null) ChatViewModel(id, store, session, "Scripted", emptyList(), background)
-                else ChatViewModel(id, store, session, "Scripted", emptyList(), background, readOutput = readOutput)
+    val model = ChatViewModel(id, store, session, "Scripted", emptyList(), background)
     return Fixture(store, id, model.loaded(), session)
-  }
-
-  @Test
-  fun `the output file of a background subagent is never read`() = withTempHome { home ->
-    agentTest { background ->
-      // The file is there, and its path is good by the rules: `<project>/<session>/tasks/<id>.output`.
-      val file = java.nio.file.Files.createDirectories(home.resolve("claude-tmp").resolve("p").resolve("s-1").resolve("tasks")).resolve("${j3.threads.TRIAL_AGENT}.output")
-      java.nio.file.Files.writeString(file, "{\"the\":\"whole record of the subagent\"}\n")
-      val asked = java.util.concurrent.CopyOnWriteArrayList<String>()
-      val store = ThreadStore()
-      val id = store.create("/tmp", "scripted", null, "New thread").id
-      val start = j3.threads.BackgroundStart(j3.threads.TRIAL_AGENT, file.toString(), j3.threads.BackgroundKind.SUBAGENT)
-      val agent = AgentDefinition("scripted", "Scripted") {
-        j3.sessions.ScriptedAgent { j3.sessions.subagentEvents(start = start) + j3.agents.AgentEvent.MessageChunk("started") + j3.agents.AgentEvent.TurnEnded("end_turn") }
-      }
-      val session = ThreadSession(id, store, agent, background, claudeConfig = { java.nio.file.Path.of("/nonexistent-j3-test-config") })
-      val model = ChatViewModel(id, store, session, "Scripted", emptyList(), background, readOutput = { path, task, sessionId ->
-        asked += path
-        j3.sessions.readTail(path, task, sessionId)
-      }).loaded()
-      model.send("go")
-      val state = model.await { s -> !s.running && s.background.isNotEmpty() }
-      assertEquals(j3.threads.BackgroundKind.SUBAGENT, state.background.single().kind)
-      assertEquals(1, backgroundRunning(state.background, state.followed).size)
-      assertEquals(j3.sessions.TailRead.Unreadable, model.outputTail(j3.threads.TRIAL_AGENT))
-      assertEquals(emptyList<String>(), asked.toList())
-    }
-  }
-
-  @Test
-  fun `the end of the output of a background command is read for its task, off the caller's thread`() = withTempHome { home ->
-    agentTest { background ->
-      val file = java.nio.file.Files.createDirectories(home.resolve("claude-tmp").resolve("p").resolve("s-1").resolve("tasks")).resolve("bii5195wh.output")
-      java.nio.file.Files.writeString(file, "one\n\u001B[32mdone\u001B[0m\n")
-      val f = backgroundFixture(background, file.toString())
-      f.model.send("go")
-      f.model.await { s -> !s.running && s.background.isNotEmpty() }
-      assertEquals(j3.sessions.TailRead.Text("one\ndone"), f.model.outputTail("bii5195wh"))
-      // A task that the thread does not have is not read.
-      assertEquals(j3.sessions.TailRead.Unreadable, f.model.outputTail("zzz"))
-      // The read is given the path and the session of the task's item, and runs on another thread.
-      val asked = java.util.concurrent.CopyOnWriteArrayList<List<String?>>()
-      val readers = java.util.concurrent.CopyOnWriteArrayList<Thread>()
-      val g = backgroundFixture(background, file.toString()) { path, task, session ->
-        asked += listOf(path, task, session)
-        readers += Thread.currentThread()
-        j3.sessions.TailRead.Empty
-      }
-      g.model.send("go")
-      g.model.await { s -> !s.running && s.background.isNotEmpty() }
-      val caller = Thread.currentThread()
-      assertEquals(j3.sessions.TailRead.Empty, g.model.outputTail("bii5195wh"))
-      assertEquals(listOf(listOf<String?>(file.toString(), "bii5195wh", "s-1")), asked.toList())
-      assertTrue(readers.single() !== caller, readers.single().name)
-      assertEquals(j3.sessions.TailRead.Unreadable, g.model.outputTail("zzz"))
-      assertEquals(1, asked.size)
-    }
   }
 
   @Test
@@ -2141,7 +2081,10 @@ class ChatViewModelTest {
   }
 
   /** Presses `Stop` for the task until the press is taken: the session lets go of a turn a moment after the thread is idle. */
-  private suspend fun StopFixture.pressStop() = withTimeout(10_000) { while (!model.stopBackground(listOf("bii5195wh"))) delay(10) }
+  /** The keys of the live entries of the tasks [ids]: what Running now's Stop sends. */
+  private fun ChatViewModel.keysOf(vararg ids: String): List<String> = state.value.live.entries.filter { it.taskId in ids }.map { it.key }
+
+  private suspend fun StopFixture.pressStop() = withTimeout(10_000) { while (!model.stopBackground(model.keysOf("bii5195wh"))) delay(10) }
 
   private fun StopFixture.userMessages() = store.transcript(id).filterIsInstance<TranscriptItem.UserMessage>().map { it.text }
 
@@ -2156,17 +2099,17 @@ class ChatViewModelTest {
       f.model.await { it.comments.isNotEmpty() }
       f.pressStop()
       // A second press at once sends nothing.
-      assertFalse(f.model.stopBackground(listOf("bii5195wh")))
+      assertFalse(f.model.stopBackground(f.model.keysOf("bii5195wh")))
       val state = f.model.await { s -> s.stopping.isNotEmpty() && !s.running && s.items.count { it is TranscriptItem.UserMessage } == 2 }
       assertEquals(setOf("bii5195wh"), state.stopping.keys)
       assertEquals(listOf("go", stopLine), f.userMessages())
       assertEquals(emptyList<j3.sessions.QueuedMessage>(), state.queued)
-      assertFalse(f.model.stopBackground(listOf("bii5195wh")))
+      assertFalse(f.model.stopBackground(f.model.keysOf("bii5195wh")))
       assertEquals(listOf("go", stopLine), f.userMessages())
       assertEquals("my words", f.model.draftNow().second?.text)
       assertEquals(1, f.comments.pending(f.id).size)
       // A task that the thread does not have, and no task, send nothing.
-      assertFalse(f.model.stopBackground(listOf("zzz")))
+      assertFalse(f.model.stopBackground(f.model.keysOf("zzz")))
       assertFalse(f.model.stopBackground(emptyList()))
     }
   }
@@ -2180,12 +2123,12 @@ class ChatViewModelTest {
       // While a turn runs the press is refused, and nothing waits in the queue.
       f.model.send("slow")
       f.model.await { s -> s.running && s.items.count { it is TranscriptItem.AgentMessage } == 2 }
-      assertFalse(f.model.stopBackground(listOf(id)))
+      assertFalse(f.model.stopBackground(f.model.keysOf(id)))
       assertEquals(emptyList<j3.sessions.QueuedMessage>(), f.model.state.value.queued)
       f.gate.complete(Unit)
       f.model.await { !it.running }
       // In the idle thread the press is taken, and the next message of the user is the stop line.
-      withTimeout(10_000) { while (!f.model.stopBackground(listOf(id))) delay(10) }
+      withTimeout(10_000) { while (!f.model.stopBackground(f.model.keysOf(id))) delay(10) }
       f.model.await { s -> s.stopping.isNotEmpty() && !s.running && s.items.count { it is TranscriptItem.UserMessage } == 3 }
       assertEquals(listOf("go", "slow", "Stop the background agent $id: Wait and say ok"), f.userMessages())
     }
@@ -2198,7 +2141,7 @@ class ChatViewModelTest {
       f.started()
       f.model.send("slow")
       f.model.await { s -> s.running && s.items.count { it is TranscriptItem.AgentMessage } == 2 }
-      assertFalse(f.model.stopBackground(listOf("bii5195wh")))
+      assertFalse(f.model.stopBackground(f.model.keysOf("bii5195wh")))
       assertEquals(emptyList<j3.sessions.QueuedMessage>(), f.model.state.value.queued)
       assertEquals(emptyMap<String, Long>(), f.model.state.value.stopping)
       // A message waits, and the turn is stopped: no turn runs, and the message still waits.
@@ -2208,7 +2151,7 @@ class ChatViewModelTest {
       val idle = f.model.await { !it.running }
       assertEquals(listOf("later"), idle.queued.map { it.text })
       assertEquals(1, backgroundRunning(idle.background, idle.followed).size)
-      assertFalse(f.model.stopBackground(listOf("bii5195wh")))
+      assertFalse(f.model.stopBackground(f.model.keysOf("bii5195wh")))
       assertEquals(listOf("later"), f.model.state.value.queued.map { it.text })
       assertEquals(emptyMap<String, Long>(), f.model.state.value.stopping)
       assertEquals(listOf("go", "slow"), f.userMessages())
@@ -2243,7 +2186,7 @@ class ChatViewModelTest {
       // The turn of the stop message is over, and the task still runs.
       second.await { s -> !s.running && s.items.count { it is TranscriptItem.UserMessage } == 2 }
       delay(100)
-      assertFalse(second.stopBackground(listOf("bii5195wh")))
+      assertFalse(second.stopBackground(second.keysOf("bii5195wh")))
       assertEquals(setOf("bii5195wh"), second.await { it.stopping.isNotEmpty() }.stopping.keys)
       assertEquals(listOf("go", stopLine), f.userMessages())
     }
@@ -2266,7 +2209,7 @@ class ChatViewModelTest {
       assertEquals(1, backgroundRunning(later.background, later.followed).size)
       f.model.await { it.stopping.isEmpty() }
       // After the time a press sends the message again.
-      withTimeout(10_000) { while (!second.stopBackground(listOf("bii5195wh"))) delay(10) }
+      withTimeout(10_000) { while (!second.stopBackground(second.keysOf("bii5195wh"))) delay(10) }
       second.await { s -> s.items.count { it is TranscriptItem.UserMessage } == 3 }
       assertEquals(listOf("go", stopLine, stopLine), f.userMessages())
     }

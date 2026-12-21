@@ -9,7 +9,13 @@ import kotlinx.coroutines.flow.StateFlow
 import java.util.concurrent.atomic.AtomicLong
 
 /** One ask of Running now's Details (#79 Call 14): show the Background group of [threadId] and focus its first item. */
-data class RevealRequest(val threadId: String, val id: Long)
+data class RevealRequest(val threadId: String, val id: Long, val at: Long = 0)
+
+/**
+ * How long a request waits for the window to show its thread, in milliseconds: a request that the window could not
+ * take then (the user went to another thread) is let go, and never reveals the group later.
+ */
+const val REVEAL_WAIT_MS = 5_000L
 
 /**
  * Keeps the requests of Running now's Details until the Details window takes them (#79 Call 14, Ruling 7). The newest
@@ -22,13 +28,18 @@ class RevealRequests {
   /** The request that waits for the window; null for none. */
   val pending: StateFlow<RevealRequest?> = _pending
 
-  fun ask(threadId: String): RevealRequest = RevealRequest(threadId, made.incrementAndGet()).also { _pending.value = it }
+  fun ask(threadId: String, at: Long = System.currentTimeMillis()): RevealRequest =
+    RevealRequest(threadId, made.incrementAndGet(), at).also { _pending.value = it }
 
-  /** The window that shows [threadId] takes the waiting request for it, once; null when there is none for it. */
-  fun take(threadId: String?): RevealRequest? {
-    val now = _pending.value ?: return null
-    if (now.threadId != threadId) return null
-    return now.takeIf { _pending.compareAndSet(it, null) }
+  /** The window that shows [threadId] takes the waiting request for it, once, at [now]; null when there is none for it. */
+  fun take(threadId: String?, now: Long): RevealRequest? {
+    val asked = _pending.value ?: return null
+    if (now - asked.at > REVEAL_WAIT_MS) {
+      _pending.compareAndSet(asked, null)
+      return null
+    }
+    if (asked.threadId != threadId) return null
+    return asked.takeIf { _pending.compareAndSet(it, null) }
   }
 }
 

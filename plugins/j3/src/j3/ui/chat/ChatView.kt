@@ -492,7 +492,7 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
         val agents = backgroundNow.count { it.kind == j3.threads.BackgroundKind.SUBAGENT }
         // Details opens the Background group of the Details window (#79 Ruling 7): no dialog.
         BackgroundLineRow(line, stop, stopName(backgroundNow.size - agents, agents), onDetails = tab.showBackground,
-                          onStop = { model.stopBackground(backgroundNow.map { it.taskId }) })
+                          onStop = { model.stopBackground(backgroundNow.map(::liveKeyOf)) })
       }
     }
     androidx.compose.runtime.key(model.threadId) {

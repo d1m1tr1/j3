@@ -441,6 +441,9 @@ fun backgroundRows(items: List<TranscriptItem>): List<BackgroundRow> = items.fil
   )
 }
 
+/** The key of the live entry of [row]: its item's key, which no later task of the same id has (#79). */
+fun liveKeyOf(row: BackgroundRow): String = row.itemKey.ifEmpty { j3.threads.backgroundKey(row.toolKey) }
+
 /** The ids of the tasks of [live] that still run: the ones that Running now and the rows show as running. */
 fun liveFollowed(live: j3.sessions.LiveWorkState): Set<String> = live.live.mapTo(HashSet()) { it.taskId }
 

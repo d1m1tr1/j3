@@ -56,18 +56,36 @@ class DetailsRevealUiTest {
   @Test
   fun `the request is taken once, also after a thread switch, by the window that shows its thread`() {
     val requests = RevealRequests()
-    val asked = requests.ask("A")
+    val asked = requests.ask("A", at = 0)
     // Another thread is shown: the request waits.
-    assertNull(requests.take("B"))
-    assertNull(requests.take(null))
-    assertEquals(asked, requests.take("A"))
+    assertNull(requests.take("B", 100))
+    assertNull(requests.take(null, 100))
+    assertEquals(asked, requests.take("A", 200))
     // Taken once.
-    assertNull(requests.take("A"))
+    assertNull(requests.take("A", 300))
     // The newest request wins.
-    requests.ask("A")
-    val newer = requests.ask("B")
-    assertNull(requests.take("A"))
-    assertEquals(newer, requests.take("B"))
+    requests.ask("A", at = 1_000)
+    val newer = requests.ask("B", at = 1_000)
+    assertNull(requests.take("A", 1_100))
+    assertEquals(newer, requests.take("B", 1_100))
+  }
+
+  @Test
+  fun `a request that the window could not take soon is let go, and reveals nothing later`() {
+    val requests = RevealRequests()
+    requests.ask("A", at = 0)
+    // The user went to B: the request waits, then goes.
+    assertNull(requests.take("B", 1_000))
+    assertNull(requests.take("A", j3.ui.windows.REVEAL_WAIT_MS + 1))
+    assertNull(requests.pending.value)
+  }
+
+  @Test
+  fun `while a turn runs, a group opened onto keeps its head and says that nothing runs`() {
+    val ended = apply(apply(state("bg-a"), LiveSignal.TurnStarted(2, 70_000)), LiveSignal.RecordEnded("bg-a", owner, LiveState.ENDED, 0, 90_000))
+    val g = liveGroups(ended, true, false, true, true, 120_000)
+    assertEquals(emptyList<LiveItem>(), g.background)
+    assertEquals(true, g.emptyLine)
   }
 
   private fun androidx.compose.ui.test.ComposeUiTest.reveal(s: LiveWorkState, openedOnto: Boolean) {

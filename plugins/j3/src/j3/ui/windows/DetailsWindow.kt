@@ -160,19 +160,24 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
       val focusFirst = remember { androidx.compose.ui.focus.FocusRequester() }
       // Opened onto the group: when the last item ends meanwhile, `Nothing runs in the background now.` says so.
       var openedOnto by remember(threadId) { androidx.compose.runtime.mutableStateOf(false) }
+      // The request taken: its id, which the focus waits on. Taken and unfolded with no wait, so that the
+      // recomposition that the taking causes cancels nothing.
+      var revealTaken by remember { androidx.compose.runtime.mutableStateOf<Long?>(null) }
       androidx.compose.runtime.LaunchedEffect(revealAsked, liveThread) {
         val id = liveThread ?: return@LaunchedEffect
-        reveal.requests.take(id) ?: return@LaunchedEffect
+        val taken = reveal.requests.take(id, System.currentTimeMillis()) ?: return@LaunchedEffect
         if (j3.ui.details.BlockId.NOW.name in folded) {
           folded = folded - j3.ui.details.BlockId.NOW.name
           properties.setValue(FOLDED_KEY, j3.ui.details.foldedSaved(folded))
         }
         liveFolds["$id|${j3.ui.details.LiveGroup.Background.name}"] = false
         openedOnto = true
-        // Two frames: the unfolded blocks are laid out, then the focus brings the item into view.
-        androidx.compose.runtime.withFrameNanos {}
-        androidx.compose.runtime.withFrameNanos {}
-        try { focusFirst.requestFocus() } catch (_: IllegalStateException) {}
+        revealTaken = taken.id
+      }
+      androidx.compose.runtime.LaunchedEffect(revealTaken) {
+        if (revealTaken == null) return@LaunchedEffect
+        // Once the unfolded blocks are laid out the item takes the focus, which brings it into view.
+        focusWhenLaidOut(focusFirst)
       }
       val shownLive = liveSession?.let { session ->
         j3.ui.details.liveGroups(liveState, liveState.turnRuns, queuedNow.isNotEmpty(), session.agentConnected(), openedOnto, remember(tick, liveClock, liveState) { System.currentTimeMillis() })
@@ -284,6 +289,25 @@ internal object DetailsDev {
 private const val DETAILS_EVERY_MS = 1_000L
 private const val DETAILS_CLOCK_MS = 20_000L
 private const val LIVE_CLOCK_MS = 1_000L
+
+/** How long the focus of Running now's Details waits for the unfolded group to be laid out, in milliseconds. */
+private const val REVEAL_LAYOUT_MS = 2_000L
+private const val REVEAL_STEP_MS = 16L
+
+/** Focuses [focus] once its part is laid out: tried each step until [REVEAL_LAYOUT_MS]; with no part, nothing. */
+private suspend fun focusWhenLaidOut(focus: androidx.compose.ui.focus.FocusRequester) {
+  var waited = 0L
+  while (waited <= REVEAL_LAYOUT_MS) {
+    try {
+      focus.requestFocus()
+      return
+    }
+    catch (_: IllegalStateException) {
+      kotlinx.coroutines.delay(REVEAL_STEP_MS)
+      waited += REVEAL_STEP_MS
+    }
+  }
+}
 
 /** Whether [item] is one of [session]'s entries, with the same owner: what an item's button acts on. */
 internal fun ownsItem(session: j3.sessions.ThreadSession?, item: j3.ui.details.LiveItem): Boolean =
