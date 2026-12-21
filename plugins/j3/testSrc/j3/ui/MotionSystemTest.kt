@@ -264,4 +264,36 @@ class MotionSystemTest {
     assertEquals(1, rig.warnings.size)
     assertEquals(0, heard)
   }
+
+  @Test
+  fun `Codex on 36fa3b6e85b2 - a second read that fails leaves no watch behind`() {
+    val scope = TestScope()
+    var reads = 0
+    var closed = 0
+    val source = object : MotionSignalsSource {
+      override fun read(): SystemSignals = if (reads++ == 0) SystemSignals(false, false) else throw kotlinx.coroutines.CancellationException("cancelled")
+      override fun watch(onChange: () -> Unit): AutoCloseable = AutoCloseable { closed++ }
+    }
+    assertTrue(runCatching { MotionSystem(source, MutableStateFlow(MotionSetting.SYSTEM), scope.backgroundScope) }.isFailure)
+    assertEquals(1, closed)
+  }
+
+  @Test
+  fun `Codex on 36fa3b6e85b2 - an observer whose listening is cancelled is still let go`() {
+    val main = ArrayList<Runnable>()
+    val callbacks = HashMap<Long, () -> Unit>()
+    val dropped = ArrayList<Long>()
+    val watch = NativeWatch(
+      onMain = { main += it },
+      make = { 7L },
+      listen = { throw kotlinx.coroutines.CancellationException("cancelled") },
+      drop = { dropped += it },
+      callbacks = callbacks,
+      warn = { _, _ -> error("a cancellation is no warning") },
+    )
+    watch.observe {}
+    assertTrue(runCatching { main.removeAt(0).run() }.exceptionOrNull() is kotlinx.coroutines.CancellationException)
+    assertEquals(listOf(7L), dropped)
+    assertTrue(callbacks.isEmpty())
+  }
 }

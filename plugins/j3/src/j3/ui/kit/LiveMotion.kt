@@ -38,7 +38,7 @@ class LiveMotion(
   private val scope: CoroutineScope,
   private val clock: MotionClock = SystemMotionClock,
   private val checkThread: () -> Unit = {},
-  /** Told of a Swing listener that failed; the ticker and the other listeners go on. */
+  /** Told of a Swing listener that failed, once for each; the ticker and the other listeners go on. */
   private val report: (Throwable) -> Unit = {},
 ) {
   private val phase = mutableLongStateOf(0L)
@@ -110,8 +110,12 @@ class LiveMotion(
             listener.call()
           }
           catch (e: Throwable) {
-            if (e is kotlinx.coroutines.CancellationException) throw e
-            report(e)
+            if (e is kotlinx.coroutines.CancellationException || e is com.intellij.openapi.diagnostic.ControlFlowException) throw e
+            // Told once per listener, not 30 times a second.
+            if (!listener.reported) {
+              listener.reported = true
+              report(e)
+            }
           }
         }
         delay(KitMotion.TICK_MS.toLong())
@@ -126,6 +130,7 @@ class LiveMotion(
 
   private class Listener(val call: () -> Unit) {
     var open = true
+    var reported = false
   }
 
   private companion object {

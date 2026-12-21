@@ -57,8 +57,15 @@ class MotionSystem(private val source: MotionSignalsSource, setting: StateFlow<M
   private val watching = source.watch { signals.value = source.read() }
 
   init {
-    // Read again once the watch stands: a change between the first read and the watch is not lost.
-    signals.value = source.read()
+    // Read again once the watch stands: a change between the first read and the watch is not lost. A read that
+    // fails here leaves no watch behind.
+    try {
+      signals.value = source.read()
+    }
+    catch (e: Throwable) {
+      watching.close()
+      throw e
+    }
   }
 
   val allowed: StateFlow<Boolean> =
@@ -277,7 +284,7 @@ internal class NativeWatch(
           made
         }
         catch (e: Throwable) {
-          rethrowControl(e)
+          // Nothing half made is kept, whatever ended the registration.
           if (made != null) {
             callbacks.remove(made)
             try {
@@ -287,6 +294,7 @@ internal class NativeWatch(
               rethrowControl(dropped)
             }
           }
+          rethrowControl(e)
           warn("j3 motion: macOS Reduce motion is not heard; motion follows the platform only", e)
           null
         }

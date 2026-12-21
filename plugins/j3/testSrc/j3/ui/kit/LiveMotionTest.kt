@@ -198,18 +198,23 @@ class LiveMotionTest {
     scope.advanceTimeBy(330)
     assertTrue(motion.running)
     assertTrue(calls in 10..11, "$calls")
-    assertTrue(failures.size in 10..11, "${failures.size}")
+    assertEquals(1, failures.size, "told once, not each tick")
   }
 
   @Test
-  fun `Codex on dbfd1736771d - a ticker whose scope ended starts again in a new one only through a new subscription, never by itself`() {
+  fun `Codex on 6392f87e40d8 - a ticker whose job ended is started again by the next hold, as one job`() {
     val rig = Rig()
-    val held = rig.motion.subscribe()
-    rig.scope.runCurrent()
-    rig.scope.backgroundScope.cancel()
+    // A listener's cancellation ends the ticker's job, not its scope.
+    val ending = rig.motion.onTick { throw kotlinx.coroutines.CancellationException("ended") }
     rig.scope.runCurrent()
     assertFalse(rig.motion.running)
-    held.close()
-    assertEquals(0, rig.motion.subscribers)
+    ending.close()
+    rig.motion.subscribe()
+    rig.scope.runCurrent()
+    assertTrue(rig.motion.running)
+    assertEquals(1, rig.jobs.size)
+    val before = rig.motion.phaseMs.value
+    rig.scope.advanceTimeBy(100)
+    assertTrue(rig.motion.phaseMs.value > before)
   }
 }

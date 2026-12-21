@@ -13,7 +13,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.snapshots.Snapshot
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.graphicsLayer
@@ -56,18 +55,26 @@ internal val Showing: State<Boolean> = mutableStateOf(true)
 val LocalHostViewport: ProvidableCompositionLocal<State<Rect?>?> = staticCompositionLocalOf { null }
 
 /**
- * A mark's own state of being on screen: placed in the window ([placed]), and not cut away by a parent or the
- * host's viewport ([unclipped]). [bounds] are its last bounds in the window, kept outside the snapshot: a scroll
- * writes no state unless the answer changes.
+ * A mark's own state of being on screen: placed in the window ([placed]), not cut away by a parent ([unclipped]),
+ * and whether it was in the host's viewport when it was last placed ([inView], which only makes the gate look
+ * again). [bounds] are its last bounds in the window, kept outside the snapshot: a scroll writes no state unless an
+ * answer changes.
  */
 private class OnScreen {
   var placed by mutableStateOf(false)
   var unclipped by mutableStateOf(false)
+  var inView by mutableStateOf(false)
   var bounds: Rect = Rect.Zero
 
+  /** Whether the last bounds are in [viewport] (null: the whole surface). */
+  fun inside(viewport: Rect?): Boolean = bounds.width > 0f && bounds.height > 0f &&
+    (viewport == null || viewport.width > 0f && viewport.height > 0f && bounds.overlaps(viewport))
+
   fun check(viewport: Rect?) {
-    val shown = bounds.width > 0f && bounds.height > 0f && (viewport == null || bounds.overlaps(viewport))
+    val shown = inside(null)
     if (shown != unclipped) unclipped = shown
+    val seen = inside(viewport)
+    if (seen != inView) inView = seen
   }
 }
 
@@ -100,7 +107,12 @@ internal fun motionGate(live: Boolean, frozen: Boolean, liveSinceMs: Long?, iden
   val start = remember(identity) { Start() }
   // A mark that stops being live starts again when it is live again.
   start.since = if (live) liveSinceMs ?: start.since ?: env.clock.nowMs() else null
-  val place = allowed && focused && panel && screen.placed && screen.unclipped
+  // The host's viewport is read here: it changes only when the Swing parents move, and then the gate closes in the
+  // same frame. A move of the mark itself is checked where it is placed.
+  val viewport = LocalHostViewport.current
+  @Suppress("UNUSED_EXPRESSION") screen.inView // a move of the mark across the viewport's edge looks again
+  val inView = viewport == null || screen.inside(viewport.value)
+  val place = allowed && focused && panel && screen.placed && screen.unclipped && inView
   val eligible = place && live && !frozen
   LaunchedEffect(start, live) {
     if (!live) start.started = false
@@ -111,10 +123,6 @@ internal fun motionGate(live: Boolean, frozen: Boolean, liveSinceMs: Long?, iden
     val wait = KitMotion.START_DELAY_MS - (env.clock.nowMs() - since)
     if (wait > 0) delay(wait)
     start.started = true
-  }
-  val viewport = LocalHostViewport.current
-  LaunchedEffect(screen, viewport) {
-    if (viewport != null) snapshotFlow { viewport.value }.collect { screen.check(it) }
   }
   val track = remember(screen, viewport) {
     Modifier

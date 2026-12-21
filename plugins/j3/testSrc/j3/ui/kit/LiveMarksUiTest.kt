@@ -543,6 +543,19 @@ class LiveMarksUiTest {
     viewport.value = null
     frames()
     assertEquals(1, rig.motion.subscribers, "no viewport: the whole surface")
+    // Cut away again: the hold ends in the next frame and the ticker writes no more.
+    viewport.value = androidx.compose.ui.geometry.Rect(0f, 500f, 400f, 900f)
+    mainClock.advanceTimeByFrame()
+    assertEquals(0, rig.motion.subscribers)
+    val ticks = rig.motion.ticks
+    pass(rig, 500)
+    assertEquals(ticks, rig.motion.ticks)
+    // A viewport of no width or no height shows nothing, even where it lies on the mark.
+    for (empty in listOf(androidx.compose.ui.geometry.Rect(10f, 0f, 10f, 400f), androidx.compose.ui.geometry.Rect(0f, 10f, 400f, 10f))) {
+      viewport.value = empty
+      frames()
+      assertEquals(0, rig.motion.subscribers, "$empty")
+    }
   }
 
   @Test
