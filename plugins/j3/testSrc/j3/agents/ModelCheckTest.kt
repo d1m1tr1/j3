@@ -290,6 +290,34 @@ class ModelCheckTest {
   }
 
   @Test
+  fun `a check is due when the adapter's version changed, also when the agent's own did not`() = withTempHome { home ->
+    agentTest { background ->
+      val file = home.resolve("agent-models.json")
+      val runs = AtomicInteger()
+      fun checks(adapter: String?) = ModelChecks(background, KnownModels(file), version = { "2.1" }, adapter = { adapter }, now = { 2_000L }, folder = { home.resolve("model-check") },
+                                                 check = { _, _ -> runs.incrementAndGet(); Known(listOf(ModelChoice("new", "New")), emptyList()) })
+      // A mark of an earlier j3 names no adapter: the list can be of an older one.
+      KnownModels(file).checked("claude", 1_000L, "2.1", listedNone = false)
+      checks("0.112.0").request("claude")?.join()
+      assertEquals(1, runs.get())
+      checks("0.112.0").request("claude")?.join()
+      assertEquals(1, runs.get())
+      checks("0.120.0").request("claude")?.join()
+      assertEquals(2, runs.get())
+      // An agent with no adapter: the agent's own version alone counts.
+      checks(null).request("claude")?.join()
+      assertEquals(2, runs.get())
+    }
+  }
+
+  @Test
+  fun `the adapters that j3 pins have a version`() {
+    assertEquals(AgentDefinitions.claudePackage.version, adapterVersion("claude"))
+    assertEquals(CODEX_ADAPTER.substringAfterLast('@'), adapterVersion("codex"))
+    assertNull(adapterVersion("antigravity"))
+  }
+
+  @Test
   fun `a short list asks again after five minutes`() {
     val t = 1_000_000L
     val mark = j3.agents.ModelCheckMark(t - 1_000, "1", listedNone = false)

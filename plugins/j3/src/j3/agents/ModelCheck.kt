@@ -59,13 +59,15 @@ fun checkLeavesHistory(agentId: String): Boolean = agentId in LEAVES_HISTORY
 
 /**
  * Whether a check of an agent's models is due: never checked, a day after the [last] check, at once on a new
- * [version] of the agent, and [again] when the user asked for it. A version that cannot be read says nothing new.
+ * [version] of the agent or of the [adapter] that j3 starts it through, and [again] when the user asked for it. The
+ * adapter can hold a program of its own, and that one lists the models. A version that is not known says nothing new.
  * A check is also due from [relistAt] on: the time set after a short list.
  */
-fun modelCheckDue(last: ModelCheckMark?, version: String?, now: Long, again: Boolean, relistAt: Long? = null): Boolean = when {
+fun modelCheckDue(last: ModelCheckMark?, version: String?, now: Long, again: Boolean, relistAt: Long? = null, adapter: String? = null): Boolean = when {
   again || last == null -> true
   now - last.at >= MODEL_CHECK_EVERY_MS -> true
   relistAt != null && now >= relistAt -> true
+  adapter != null && adapter != last.adapter -> true
   else -> version != null && version != last.version
 }
 
@@ -185,6 +187,8 @@ class ModelChecks(
   private val folder: () -> Path, private val check: suspend (String, Path) -> Known?,
   /** The rows of the agent's list command; null when it did not answer. It may run the program, off the UI thread. */
   private val list: suspend (String) -> List<ModelChoice>? = { null },
+  /** The version of the adapter that j3 starts the agent through; null when there is none. */
+  private val adapter: (String) -> String? = { null },
 ) {
   /** Per agent: the time from which a check is due again, after a short list. In memory only, for this run. */
   private val relistAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
@@ -208,7 +212,8 @@ class ModelChecks(
         val at = now()
         val agentVersion = try { version(agentId) } catch (_: Exception) { null }
         val last = try { known.lastCheck(agentId) } catch (_: Exception) { null }
-        if (!modelCheckDue(last, agentVersion, at, again, relistAt[agentId])) return@launch
+        val adapterVersion = adapter(agentId)
+        if (!modelCheckDue(last, agentVersion, at, again, relistAt[agentId], adapterVersion)) return@launch
         if (listsModelsByCommand(agentId)) {
           listed(agentId, at, agentVersion)
           return@launch
@@ -219,7 +224,7 @@ class ModelChecks(
         if (found.models.isNotEmpty() && known.keepable(found.models).isEmpty()) return@launch
         // What the agent answered is its list now, also none: a list kept before is not offered any more.
         known.put(agentId, null, found.models, found.efforts, found.current)
-        known.checked(agentId, at, agentVersion, listedNone = found.models.isEmpty())
+        known.checked(agentId, at, agentVersion, listedNone = found.models.isEmpty(), adapter = adapterVersion)
       }
       finally {
         _running.update { it - agentId }

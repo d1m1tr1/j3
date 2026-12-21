@@ -14,8 +14,8 @@ import java.nio.file.StandardCopyOption
  */
 data class Known(val models: List<ModelChoice>, val efforts: List<ModelChoice>, val current: String? = null, val dropped: List<ModelChoice> = emptyList())
 
-/** The last check of an agent's models ([j3.agents.ModelCheck]): when, with which version of the agent, and whether it listed no model. */
-data class ModelCheckMark(val at: Long, val version: String?, val listedNone: Boolean)
+/** The last check of an agent's models ([j3.agents.ModelCheck]): when, with which version of the agent and of its [adapter], and whether it listed no model. */
+data class ModelCheckMark(val at: Long, val version: String?, val listedNone: Boolean, val adapter: String? = null)
 
 /**
  * What each agent listed the last time it ran, for the picker of a thread whose agent has not started. One entry
@@ -30,12 +30,12 @@ class KnownModels(private val file: Path = J3Paths.home().resolve("agent-models.
 
   /**
    * Of a built-in agent: its lists, its own model ([current]), the models that left its list ([dropped], newest first),
-   * and its last check ([checkedAt], [checkedVersion], [checkedNone]).
+   * and its last check ([checkedAt], [checkedVersion], [checkedAdapter], [checkedNone]).
    */
   @Serializable
   private data class Entry(
     val models: List<Choice> = emptyList(), val efforts: List<Choice> = emptyList(), val current: String? = null, val dropped: List<Choice> = emptyList(),
-    val checkedAt: Long? = null, val checkedVersion: String? = null, val checkedNone: Boolean = false,
+    val checkedAt: Long? = null, val checkedVersion: String? = null, val checkedNone: Boolean = false, val checkedAdapter: String? = null,
   )
 
   /** Of an agent the user added: which command it listed this with ([command], a fingerprint and no word of the command), and the list. */
@@ -121,18 +121,18 @@ class KnownModels(private val file: Path = J3Paths.home().resolve("agent-models.
     return shorter
   }
 
-  /** Notes a check of the models of the built-in agent [agentId] at [at], with its [version], and whether it [listedNone]. */
-  fun checked(agentId: String, at: Long, version: String?, listedNone: Boolean) {
+  /** Notes a check of the models of the built-in agent [agentId] at [at], with its [version] and the one of its [adapter], and whether it [listedNone]. */
+  fun checked(agentId: String, at: Long, version: String?, listedNone: Boolean, adapter: String? = null) {
     synchronized(lock) {
       val kept = readForWrite() ?: return
-      val entry = (kept.agents[agentId] ?: Entry()).copy(checkedAt = at, checkedVersion = version?.take(MAX_CHARS), checkedNone = listedNone)
+      val entry = (kept.agents[agentId] ?: Entry()).copy(checkedAt = at, checkedVersion = version?.take(MAX_CHARS), checkedAdapter = adapter, checkedNone = listedNone)
       write(kept.copy(agents = kept.agents + (agentId to entry)))
     }
   }
 
   /** The last check of the models of [agentId]; null when there was none or the file cannot be read. */
   fun lastCheck(agentId: String): ModelCheckMark? = synchronized(lock) {
-    read()?.agents?.get(agentId)?.let { entry -> entry.checkedAt?.let { ModelCheckMark(it, entry.checkedVersion, entry.checkedNone) } }
+    read()?.agents?.get(agentId)?.let { entry -> entry.checkedAt?.let { ModelCheckMark(it, entry.checkedVersion, entry.checkedNone, entry.checkedAdapter) } }
   }
 
   /** What [agentId] listed last; null when nothing is kept, the file cannot be read, or [command] is not the one it was listed with. */

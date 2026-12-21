@@ -113,6 +113,13 @@ const val CODEX_ADAPTER = "@agentclientprotocol/codex-acp@2.12.1"
 private const val CODEX_ADAPTER_NAME = "@agentclientprotocol/codex-acp"
 private const val CODEX_ADAPTER_VERSION = "2.12.1"
 
+/** The version of the adapter that j3 pins for the agent [agentId]; null for an agent that j3 starts with no adapter. */
+fun adapterVersion(agentId: String): String? = when (agentId) {
+  "claude" -> AgentDefinitions.claudePackage.version
+  "codex" -> CODEX_ADAPTER_VERSION
+  else -> null
+}
+
 /** What a thread says while npx fetches the Codex adapter the first time. */
 const val CODEX_FETCHING = "Getting the Codex adapter…"
 

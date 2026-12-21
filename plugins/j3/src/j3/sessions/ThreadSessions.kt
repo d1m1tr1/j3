@@ -48,6 +48,7 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
     // Asked of the stored program now, with `--version` alone: the program that a check starts. A version that a
     // page found can be of a program that the page holds and did not store.
     version = { id -> j3.agents.AgentProbe().version(id, j3.agents.agentEnv(), j3.settings.programOf(j3.settings.J3SettingsService.getInstance().values.value.agentPrograms, id)) },
+    adapter = { id -> j3.agents.adapterVersion(id) },
     folder = { j3.J3Paths.home().resolve("model-check") },
     check = { id, folder ->
       AgentDefinitions.byId(id)?.let { definition ->
