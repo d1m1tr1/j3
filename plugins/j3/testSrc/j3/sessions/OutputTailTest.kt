@@ -138,4 +138,14 @@ class OutputTailTest {
     assertEquals("red", cleanOutput("\u001B[38:2::255:0:0mred\u001B[0m"))
     assertEquals(TailRead.Text("ok\tdone"), read(output("\u001B[32mok\u001B[0m\tdone\r\n")))
   }
+
+  @Test
+  fun `a second name of another session's file is not read`() {
+    // Codex on 811c6b68800d: a hard link at this session's place. A file with two names is not read.
+    val other = Files.createDirectories(temp.resolve("p").resolve("s-2").resolve("tasks")).resolve("$TASK.output")
+    Files.writeString(other, "secret of s-2\n")
+    val mine = tasks().resolve("$TASK.output")
+    Files.createLink(mine, other)
+    assertEquals(TailRead.Unreadable, read(mine))
+  }
 }

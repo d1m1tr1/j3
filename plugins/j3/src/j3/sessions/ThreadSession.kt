@@ -245,10 +245,11 @@ class ThreadSession(
     // A process gone is applied after a step of Stop has recorded its signals ([stopSteps], taken by [backgroundEnded]).
     apply = { checked(it) },
     // Every call of the thread but a subagent's own (a subagent runs inside the agent and starts no process itself).
+    // A call with no known start is taken to have run since ever.
     calls = {
       val now = System.currentTimeMillis()
       store.transcript(threadId).mapNotNull { item ->
-        (item as? TranscriptItem.ToolCall)?.takeIf { it.kind != "think" }?.let { call -> call.startedAt?.let { call.key to CallWindow(it, call.endedAt ?: now) } }
+        (item as? TranscriptItem.ToolCall)?.takeIf { it.kind != "think" }?.let { call -> call.key to CallWindow(call.startedAt ?: 0L, call.endedAt ?: now) }
       }
     },
   )

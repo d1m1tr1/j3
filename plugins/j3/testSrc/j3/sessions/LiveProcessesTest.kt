@@ -38,6 +38,9 @@ internal class FakeTable : ProcessTable {
   /** The file of a path: as given, unless a test says what the file system finds there. */
   var realOf: (Path) -> Observed<Path?> = { Observed.Complete(it) }
   override fun realFile(path: Path) = realOf(path)
+  /** The processes whose standard output is a path: the writers, unless a test says otherwise. */
+  var stdoutOf: ((Path) -> Observed<Set<Long>>)? = null
+  override fun stdoutWriters(path: Path) = stdoutOf?.invoke(path) ?: writers(path)
 }
 
 class LiveProcessesTest {
@@ -253,5 +256,36 @@ class LiveProcessesTest {
   fun `a process under the agent with no start gives no root`() {
     val t = table().apply { procs[36] = Proc(36, null, 21); writersOf = { Observed.Complete(setOf(30L, 31L)) } }
     assertEquals(Observed.Ambiguous, rootOfA(t))
+  }
+
+  @Test
+  fun `a child that an older command started in the call's time is no root, also when the command's own process has ended`() {
+    // Codex on 811c6b68800d: B's shell (40) began before A's call; its child (41) began in A's time and writes B's
+    // file, which A's path now names. A's own shell has ended.
+    val t = table().apply { add(40, 21, 220); add(41, 40, 320); writersOf = { Observed.Complete(setOf(41L)) } }
+    t.procs.getValue(30).living = false
+    t.procs.getValue(31).living = false
+    assertEquals(Observed.Ambiguous, rootOfA(t))
+  }
+
+  @Test
+  fun `a process whose standard output is not the file is no root`() {
+    // A hook or a server of the agent: it writes to the agent, and the file only on another descriptor.
+    val t = table().apply { writersOf = { Observed.Complete(setOf(30L, 31L)) }; stdoutOf = { Observed.Complete(setOf(31L)) } }
+    assertEquals(Observed.Ambiguous, rootOfA(t))
+  }
+
+  @Test
+  fun `a listing of children that may be cut gives no root`() {
+    val t = table().apply { writersOf = { Observed.Complete(setOf(30L, 31L)) } }
+    for (pid in 1_000L until 1_000L + 256) t.add(pid, 21, 215)
+    assertEquals(Observed.Ambiguous, rootOfA(t))
+  }
+
+  @Test
+  fun `the standard output of the recorded session is the shell's and the sleep's`() {
+    val text = "p96336\nf1\naw\nf2\naw\np96337\nf1\naw\nf2\naw\np5\nf3\naw\n"
+    assertEquals(setOf(96336L, 96337L), lsofStdoutWriters(text))
+    assertEquals(setOf(96336L, 96337L, 5L), lsofWriters(text))
   }
 }

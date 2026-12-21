@@ -39,6 +39,8 @@ interface ProcessTable {
   fun of(pid: Long): ProcHandle?
   /** The processes that hold [path] open for writing: `lsof`, with a time limit. */
   fun writers(path: Path): Observed<Set<Long>>
+  /** The processes whose standard output (descriptor 1) is [path], open for writing. */
+  fun stdoutWriters(path: Path): Observed<Set<Long>> = writers(path)
   /** j3's own process. */
   fun self(): ProcHandle?
   /**
@@ -166,33 +168,40 @@ data class CallWindow(val from: Long, val to: Long) {
 
 /**
  * How much earlier than the first sight of its call a command's process may begin (j3 can read the call late), and
- * how much later than its start (the clocks of the system and of j3 can differ a little). In milliseconds.
+ * how much later than its start, in milliseconds. None later: the agent starts the process before it tells j3 of it.
  */
 const val ROOT_SLACK_BEFORE_MS = 2_000L
-const val ROOT_SLACK_AFTER_MS = 250L
+const val ROOT_SLACK_AFTER_MS = 0L
+
+/** How far under the agent a command's own process is: the agent, `claude`, the command's shell (#79 Gate 0b). */
+private const val ROOT_DEPTH_MAX = 2
 
 /** The most processes under the agent that one look for a command's process reads. */
 private const val SUBTREE_MAX = 1_024
 
 /**
- * The processes under the agent [agent] that began in [window] (made wider by [before] and [after]) and whose parent
- * did not begin in it: the tops of what began then. Failed when the agent is gone; Ambiguous when a process under it
- * gives no start, or there are more than [SUBTREE_MAX].
+ * The processes at most [ROOT_DEPTH_MAX] steps under the agent [agent] that began in [window] (made wider by [before]
+ * and [after]) and whose parent did not begin in it: the tops of what began then. A process further down is what a
+ * command started, never a command's own process. Failed when the agent is gone; Ambiguous when a process there
+ * gives no start, a listing of children may be cut, or there are more than [SUBTREE_MAX].
  */
 fun newTops(table: ProcessTable, agent: ProcIdentity, window: CallWindow, before: Long, after: Long): Observed<List<ProcIdentity>> {
   val top = freshHandle(table, agent) ?: return Observed.Failed
   val out = ArrayList<ProcIdentity>()
-  val queue = ArrayDeque<Pair<ProcHandle, Boolean>>()
-  queue.addLast(top to false)
+  val queue = ArrayDeque<Triple<ProcHandle, Boolean, Int>>()
+  queue.addLast(Triple(top, false, 0))
   var seen = 0
   while (queue.isNotEmpty()) {
-    val (parent, parentIn) = queue.removeFirst()
-    for (child in parent.children()) {
+    val (parent, parentIn, depth) = queue.removeFirst()
+    val children = parent.children()
+    // The real table lists at most [MEMBERS_MAX] children: a full list may miss the command's own process.
+    if (children.size >= MEMBERS_MAX) return Observed.Ambiguous
+    for (child in children) {
       if (++seen > SUBTREE_MAX) return Observed.Ambiguous
       val start = child.start ?: return Observed.Ambiguous
       val inside = window.holds(start, before, after)
       if (inside && !parentIn) out += ProcIdentity(child.pid, start)
-      queue.addLast(child to inside)
+      if (depth + 1 < ROOT_DEPTH_MAX) queue.addLast(Triple(child, inside, depth + 1))
     }
   }
   return Observed.Complete(out)
@@ -205,6 +214,7 @@ fun newTops(table: ProcessTable, agent: ProcIdentity, window: CallWindow, before
  *   that did not: that is the command's own process. A second one (a call at the same time, a hook) gives no root.
  * - That process began in none of [others], the times of the agent's other calls that started background work. So a
  *   process of another command is never the root, also when the command's own process has ended.
+ * - Its standard output is the output file: a hook or a server of the agent writes to the agent, not to a file.
  * - The output file is evidence only: [rootOfTask] must name the same process. A file that a command replaced, or a
  *   second name of another command's file, names another process, and so gives no root.
  * Ambiguous until [now] is past the end of the wider [window]: a process can still begin in it.
@@ -226,6 +236,14 @@ fun rootOfCommand(
   }
   if (tops != listOf(evidence)) return Observed.Ambiguous
   if (others.any { it.holds(evidence.start, before, after) }) return Observed.Ambiguous
+  val named = try { Path.of(outputPath) } catch (_: java.nio.file.InvalidPathException) { return Observed.Ambiguous }
+  when (val out = table.stdoutWriters(named)) {
+    is Observed.Complete -> if (evidence.pid !in out.value) return Observed.Ambiguous
+    Observed.Failed -> return Observed.Failed
+    Observed.Ambiguous -> return Observed.Ambiguous
+  }
+  // Still the same process after every look.
+  if (freshHandle(table, evidence) == null) return Observed.Ambiguous
   return Observed.Complete(evidence)
 }
 
@@ -307,7 +325,11 @@ object RealProcesses : ProcessTable {
   override fun self(): ProcHandle = Real(ProcessHandle.current())
 
   /** `lsof -nP -Fpa -- <path>`, at most [LSOF_LIMIT_MS]; a process counts that has a descriptor open for writing. */
-  override fun writers(path: Path): Observed<Set<Long>> {
+  override fun writers(path: Path): Observed<Set<Long>> = listWriters(path, ::lsofWriters)
+
+  override fun stdoutWriters(path: Path): Observed<Set<Long>> = listWriters(path, ::lsofStdoutWriters)
+
+  private fun listWriters(path: Path, parse: (String) -> Set<Long>): Observed<Set<Long>> {
     val lister = try {
       ProcessBuilder("/usr/sbin/lsof", "-nP", "-Fpa", "--", path.toString()).redirectErrorStream(true).start()
     }
@@ -334,7 +356,7 @@ object RealProcesses : ProcessTable {
       // lsof says 1, with no word, when no process has the file open; any word with a failure is an error.
       if (lister.exitValue() != 0 && out.isNotBlank()) return Observed.Failed
       if (lister.exitValue() !in setOf(0, 1)) return Observed.Failed
-      return Observed.Complete(lsofWriters(out))
+      return Observed.Complete(parse(out))
     }
     finally {
       if (lister.isAlive) lister.destroyForcibly()
@@ -353,6 +375,21 @@ fun lsofWriters(text: String): Set<Long> {
     when {
       line.startsWith("p") -> pid = line.substring(1).toLongOrNull()
       line == "aw" || line == "au" -> pid?.let { out += it }
+    }
+  }
+  return out
+}
+
+/** The pids of `lsof -Fpa` output whose descriptor 1 is open for writing (`aw` or `au`). */
+fun lsofStdoutWriters(text: String): Set<Long> {
+  val out = HashSet<Long>()
+  var pid: Long? = null
+  var fd: String? = null
+  for (line in text.lineSequence()) {
+    when {
+      line.startsWith("p") -> { pid = line.substring(1).toLongOrNull(); fd = null }
+      line.startsWith("f") -> fd = line.substring(1)
+      (line == "aw" || line == "au") && fd == "1" -> pid?.let { out += it }
     }
   }
   return out

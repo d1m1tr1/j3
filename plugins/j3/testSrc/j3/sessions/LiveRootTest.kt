@@ -100,6 +100,9 @@ class LiveRootTest {
       assertNotEquals(Observed.Complete(agent.b), found)
       assertEquals(Observed.Ambiguous, found)
       assertTrue(RealProcesses.of(agent.b.pid)?.start == agent.b.start)
+      // Also when A's own sleep has ended: nothing else began in A's time.
+      ProcessHandle.of(agent.a.pid).filter { it.info().startInstant().orElse(null) == agent.a.start }.ifPresent { it.destroyForcibly(); it.onExit().get(5, TimeUnit.SECONDS) }
+      assertEquals(Observed.Ambiguous, rootOfA(RealProcesses, agent))
     }
     finally {
       end(agent.process)
