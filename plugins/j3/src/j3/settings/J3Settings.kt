@@ -118,6 +118,8 @@ data class SettingsValues(
   val agentVersionLook: Boolean = true,
   /** Settings › Agents › Look for new versions of j3: Check for Updates asks GitHub for j3's newest release. On by default; off: nothing is asked. */
   val j3VersionLook: Boolean = true,
+  /** Settings › Appearance › Motion: System follows macOS Reduce motion, power save and remote sessions; On always moves; Off never does. */
+  val motion: j3.ui.kit.MotionSetting = j3.ui.kit.MotionSetting.SYSTEM,
 )
 
 /** The version of the file this j3 writes. A file with a higher one is not read. A file without one is of version 1. */

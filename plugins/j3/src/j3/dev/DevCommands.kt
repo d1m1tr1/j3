@@ -304,6 +304,7 @@ internal class DevCommands : ProjectActivity {
           "subagents-real" -> LOG.info("j3 dev subagents-real: " + subagentsReal(project))
           "about-shots" -> LOG.info("j3 dev about-shots: " + aboutShots(project))
           "kit-gallery" -> LOG.info("j3 dev kit-gallery: " + kitGallery(project))
+          "motion-state" -> LOG.info("j3 dev motion-state: " + motionState())
           "thread-list-a" -> LOG.info("j3 dev thread-list-a: " + threadListA(project))
           "home-project-shots" -> LOG.info("j3 dev home-project-shots: " + homeProjectShots(project))
           "path-skip-shots" -> {

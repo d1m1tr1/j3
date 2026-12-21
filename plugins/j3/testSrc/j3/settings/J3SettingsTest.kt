@@ -864,4 +864,16 @@ class J3SettingsTest {
     Files.writeString(home.resolve("settings.json"), """{"j3VersionLook":false}""")
     assertFalse(J3Settings().also { it.load() }.values.value.j3VersionLook)
   }
+
+  @Test
+  fun `the Motion setting is saved and read back, and a settings file from before reads System`() = withTempHome { home ->
+    Files.writeString(home.resolve("settings.json"), """{"welcomed":true}""")
+    val settings = J3Settings().also { it.load() }
+    assertEquals(j3.ui.kit.MotionSetting.SYSTEM, settings.values.value.motion)
+    settings.updateAll { it.copy(motion = j3.ui.kit.MotionSetting.OFF) }
+    assertEquals(j3.ui.kit.MotionSetting.OFF, J3Settings().also { it.load() }.values.value.motion)
+    // A value this version does not know reads System.
+    Files.writeString(home.resolve("settings.json"), """{"motion":"SOMETIMES"}""")
+    assertEquals(j3.ui.kit.MotionSetting.SYSTEM, J3Settings().also { it.load() }.values.value.motion)
+  }
 }
