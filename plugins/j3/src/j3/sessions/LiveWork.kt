@@ -35,8 +35,11 @@ enum class StopStep { ASKED, TERM, KILL, DONE }
 /** Why a Stop did not end the entry. */
 enum class StopFailure { OUTLIVED, NO_AUTHORITY, AGENT_DID_NOT_END }
 
-/** One Stop of the user: its [id], the last step that was done, the processes it may signal, and why it failed. */
-data class StopAttempt(val id: Long, val step: StopStep, val members: Set<ProcIdentity> = emptySet(), val failure: StopFailure? = null)
+/**
+ * One Stop of the user: its [id], the last step that was done, the processes it may signal, and why it failed.
+ * [sent] is the strongest signal that j3 sent ([StopStep.TERM] or [StopStep.KILL]); null while it sent none.
+ */
+data class StopAttempt(val id: Long, val step: StopStep, val members: Set<ProcIdentity> = emptySet(), val failure: StopFailure? = null, val sent: StopStep? = null)
 
 /**
  * One background command or subagent of a thread.
@@ -78,10 +81,14 @@ data class Reply(val generation: Long, val startedAt: Long, val endedAt: Long? =
  */
 data class LiveWorkState(
   val entries: List<LiveEntry> = emptyList(),
-  val turnRuns: Boolean = false,
+  /** The generation of the turn that is open; null when none is. */
+  val openTurn: Long? = null,
   val reply: Reply? = null,
   val pendingDone: Long? = null,
 ) {
+  /** Whether a turn is open. */
+  val turnRuns: Boolean get() = openTurn != null
+
   /** The entries that still run, in their order. */
   val live: List<LiveEntry> get() = entries.filter { it.state.live }
 
@@ -108,37 +115,37 @@ sealed interface LiveSignal {
   data class Started(val entry: LiveEntry) : LiveSignal
 
   /** The record (or a subagent's report, [by]) told the end: [state] is ENDED, FAILED or STOPPED. */
-  data class RecordEnded(val key: String, val owner: Owner?, val state: LiveState, val exit: Int?, val at: Long, val by: EndedBy = EndedBy.RECORD) : LiveSignal
+  data class RecordEnded(val key: String, val owner: Owner, val state: LiveState, val exit: Int?, val at: Long, val by: EndedBy = EndedBy.RECORD) : LiveSignal
 
   /** The agent's own tool (KillShell, TaskStop) stopped the task, by a result that names the stop. */
-  data class ToolStopped(val key: String, val owner: Owner?, val at: Long) : LiveSignal
+  data class ToolStopped(val key: String, val owner: Owner, val at: Long) : LiveSignal
 
   /** Codex told the end. */
-  data class CodexEnded(val key: String, val owner: Owner?, val state: LiveState, val exit: Int?, val at: Long) : LiveSignal
+  data class CodexEnded(val key: String, val owner: Owner, val state: LiveState, val exit: Int?, val at: Long) : LiveSignal
 
   /** Codex told an exit code after the end. */
-  data class CodexExit(val key: String, val owner: Owner?, val exit: Int) : LiveSignal
+  data class CodexExit(val key: String, val owner: Owner, val exit: Int) : LiveSignal
 
   /** The liveness check saw the entry's process alive. Sets the identity once. */
-  data class ProcessSeen(val key: String, val owner: Owner?, val identity: ProcIdentity, val at: Long) : LiveSignal
+  data class ProcessSeen(val key: String, val owner: Owner, val identity: ProcIdentity, val at: Long) : LiveSignal
 
   /**
    * The liveness check found [identity] gone, after the record round [seenAtRound]. [afterRound] is a successful
    * record read that started after the observation; null when there was none.
    */
-  data class ProcessGone(val key: String, val owner: Owner?, val identity: ProcIdentity?, val at: Long, val seenAtRound: Long, val afterRound: Long?) : LiveSignal
+  data class ProcessGone(val key: String, val owner: Owner, val identity: ProcIdentity?, val at: Long, val seenAtRound: Long, val afterRound: Long?) : LiveSignal
 
   /** The user pressed Stop: the entry is reserved for [attempt]. */
-  data class StopAsked(val key: String, val owner: Owner?, val attempt: StopAttempt, val at: Long) : LiveSignal
+  data class StopAsked(val key: String, val owner: Owner, val attempt: StopAttempt, val at: Long) : LiveSignal
 
   /** The stop message was not taken: the reservation of [attemptId] goes, with no notice. */
-  data class StopWithdrawn(val key: String, val owner: Owner?, val attemptId: Long) : LiveSignal
+  data class StopWithdrawn(val key: String, val owner: Owner, val attemptId: Long) : LiveSignal
 
   /** A step of the stop [attemptId] was done. */
-  data class StopStepDone(val key: String, val owner: Owner?, val attemptId: Long, val step: StopStep, val at: Long) : LiveSignal
+  data class StopStepDone(val key: String, val owner: Owner, val attemptId: Long, val step: StopStep, val at: Long) : LiveSignal
 
   /** The stop [attemptId] did not end the entry. */
-  data class StopFailed(val key: String, val owner: Owner?, val attemptId: Long, val failure: StopFailure, val at: Long) : LiveSignal
+  data class StopFailed(val key: String, val owner: Owner, val attemptId: Long, val failure: StopFailure, val at: Long) : LiveSignal
 
   /** The process of [owner]'s agent exited. Entries whose identity is in [alive] still live; the others end GONE. */
   data class AgentExited(val owner: Owner, val at: Long, val alive: Set<ProcIdentity> = emptySet()) : LiveSignal
@@ -168,10 +175,11 @@ fun apply(state: LiveWorkState, signal: LiveSignal): LiveWorkState = when (signa
     // A new reply: the ends of earlier replies leave the model, and no end is corrected any more.
     val entries = if (signal.control) state.entries
                   else state.entries.filter { it.state.live }.map { if (it.correctable) it.copy(correctable = false) else it }
-    state.copy(entries = entries, turnRuns = true, reply = reply, pendingDone = null)
+    state.copy(entries = entries, openTurn = signal.generation, reply = reply, pendingDone = null)
   }
-  is LiveSignal.TurnEnded -> state.copy(
-    turnRuns = false,
+  // A late end of an old turn ends neither the turn that runs nor the reply.
+  is LiveSignal.TurnEnded -> if (state.openTurn != signal.generation) state else state.copy(
+    openTurn = null,
     reply = state.reply?.let { if (it.generation == signal.generation) it.copy(endedAt = signal.at) else it },
   )
   is LiveSignal.DoneWritten -> if (state.pendingDone == signal.generation) state.copy(pendingDone = null) else state
@@ -185,7 +193,7 @@ fun apply(state: LiveWorkState, signal: LiveSignal): LiveWorkState = when (signa
   is LiveSignal.StopStepDone, is LiveSignal.StopFailed -> keyed(state, signal)
 }
 
-private fun keyOf(signal: LiveSignal): Pair<String, Owner?> = when (signal) {
+private fun keyOf(signal: LiveSignal): Pair<String, Owner> = when (signal) {
   is LiveSignal.RecordEnded -> signal.key to signal.owner
   is LiveSignal.ToolStopped -> signal.key to signal.owner
   is LiveSignal.CodexEnded -> signal.key to signal.owner
@@ -204,7 +212,7 @@ private fun keyed(state: LiveWorkState, signal: LiveSignal): LiveWorkState {
   val index = state.entries.indexOfFirst { it.key == key }
   if (index < 0) return state
   val entry = state.entries[index]
-  if (owner != null && owner != entry.owner) return state
+  if (owner != entry.owner) return state
   val next = entryAfter(entry, signal) ?: return state
   if (next == entry) return state
   val entries = state.entries.toMutableList().also { it[index] = next }
@@ -216,9 +224,11 @@ private fun afterEnds(state: LiveWorkState, entries: List<LiveEntry>): LiveWorkS
   if (entries == state.entries) return state
   val wasLive = state.entries.any { it.state.live }
   val nowLive = entries.any { it.state.live }
-  // A GONE end writes no time: j3 does not know that the work finished.
-  val lastEndTold = entries.filter { !it.state.live && it.endedAt != null }.maxByOrNull { it.endedAt!! }?.state != LiveState.GONE
-  val pending = if (wasLive && !nowLive && !state.turnRuns && lastEndTold) state.reply?.generation else state.pendingDone
+  // The ends of this step. A GONE end writes no time: j3 does not know that the work finished.
+  val liveBefore = state.entries.filter { it.state.live }.mapTo(HashSet()) { it.key }
+  val endedNow = entries.filter { it.key in liveBefore && !it.state.live }
+  val told = endedNow.any { it.state != LiveState.GONE }
+  val pending = if (wasLive && !nowLive && !state.turnRuns && told) state.reply?.generation else state.pendingDone
   return state.copy(entries = entries, pendingDone = if (nowLive) null else pending)
 }
 
@@ -246,7 +256,8 @@ private fun entryAfter(entry: LiveEntry, signal: LiveSignal): LiveEntry? = when 
   }
   is LiveSignal.ProcessGone -> when {
     !entry.state.live -> null
-    signal.identity != null && entry.identity != null && signal.identity != entry.identity -> null
+    // Only the established process, seen gone, is proof: no identity on either side proves nothing.
+    signal.identity == null || entry.identity == null || signal.identity != entry.identity -> null
     // No successful record read after the observation: no proof of an end yet.
     signal.afterRound == null || signal.afterRound <= signal.seenAtRound -> null
     else -> stoppingOr(entry, LiveState.ENDED, null, signal.at, EndedBy.CHECK).let { ended ->
@@ -256,8 +267,13 @@ private fun entryAfter(entry: LiveEntry, signal: LiveSignal): LiveEntry? = when 
   is LiveSignal.StopAsked -> if (entry.state == LiveState.RUNNING) entry.copy(state = LiveState.STOPPING, stop = signal.attempt, lastSignalAt = signal.at) else null
   is LiveSignal.StopWithdrawn ->
     if (entry.state == LiveState.STOPPING && entry.stop?.id == signal.attemptId) entry.copy(state = LiveState.RUNNING, stop = null) else null
+  // Steps never go back. A signal step keeps the strongest signal sent.
   is LiveSignal.StopStepDone ->
-    if (entry.state == LiveState.STOPPING && entry.stop?.id == signal.attemptId) entry.copy(stop = entry.stop.copy(step = signal.step), lastSignalAt = signal.at) else null
+    if (entry.state == LiveState.STOPPING && entry.stop?.id == signal.attemptId && signal.step > entry.stop.step) {
+      val sent = if (signal.step == StopStep.TERM || signal.step == StopStep.KILL) maxOf(signal.step, entry.stop.sent ?: signal.step) else entry.stop.sent
+      entry.copy(stop = entry.stop.copy(step = signal.step, sent = sent), lastSignalAt = signal.at)
+    }
+    else null
   is LiveSignal.StopFailed ->
     if (entry.state == LiveState.STOPPING && entry.stop?.id == signal.attemptId) entry.copy(state = LiveState.RUNNING, stop = entry.stop.copy(failure = signal.failure), lastSignalAt = signal.at)
     else null
@@ -271,8 +287,8 @@ private fun entryAfter(entry: LiveEntry, signal: LiveSignal): LiveEntry? = when 
  */
 private fun stoppingOr(entry: LiveEntry, state: LiveState, exit: Int?, at: Long, by: EndedBy): LiveEntry {
   val (end, endedBy) = if (entry.state == LiveState.STOPPING) when {
-    entry.stop?.step == StopStep.KILL -> LiveState.STOPPED to EndedBy.STOP_KILL
-    entry.stop?.step == StopStep.TERM -> LiveState.STOPPED to EndedBy.STOP_TERM
+    entry.stop?.sent == StopStep.KILL -> LiveState.STOPPED to EndedBy.STOP_KILL
+    entry.stop?.sent == StopStep.TERM -> LiveState.STOPPED to EndedBy.STOP_TERM
     state == LiveState.STOPPED -> LiveState.STOPPED to EndedBy.STOP_AGENT
     else -> state to by
   } else state to by

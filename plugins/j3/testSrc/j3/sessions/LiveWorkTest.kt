@@ -14,7 +14,7 @@ class LiveWorkTest {
   private val other = Owner(2, "s1")
   private val pid = ProcIdentity(4242, Instant.parse("2026-12-21T10:00:00.123456789Z"))
 
-  private fun entry(key: String = "bg-a", kind: LiveKind = LiveKind.COMMAND, at: Long = 100, provider: LiveProvider = LiveProvider.CLAUDE, identity: ProcIdentity? = null) =
+  private fun entry(key: String = "bg-a", kind: LiveKind = LiveKind.COMMAND, at: Long = 100, provider: LiveProvider = LiveProvider.CLAUDE, identity: ProcIdentity? = pid) =
     LiveEntry(key, "task-$key", kind, provider, owner, "sleep 60", "sleep 60", at, identity = identity)
 
   private fun LiveWorkState.with(vararg signals: LiveSignal): LiveWorkState = signals.fold(this) { s, signal -> apply(s, signal) }
@@ -67,11 +67,11 @@ class LiveWorkTest {
 
   @Test
   fun `a check end waits - it is applied only with a record round after it`() {
-    val none = afterReply().with(LiveSignal.ProcessGone("bg-a", owner, null, 300, seenAtRound = 4, afterRound = null))
+    val none = afterReply().with(LiveSignal.ProcessGone("bg-a", owner, pid, 300, seenAtRound = 4, afterRound = null))
     assertEquals(LiveState.RUNNING, none.of().state)
-    val same = afterReply().with(LiveSignal.ProcessGone("bg-a", owner, null, 300, seenAtRound = 4, afterRound = 4))
+    val same = afterReply().with(LiveSignal.ProcessGone("bg-a", owner, pid, 300, seenAtRound = 4, afterRound = 4))
     assertEquals(LiveState.RUNNING, same.of().state)
-    val later = afterReply().with(LiveSignal.ProcessGone("bg-a", owner, null, 300, seenAtRound = 4, afterRound = 5))
+    val later = afterReply().with(LiveSignal.ProcessGone("bg-a", owner, pid, 300, seenAtRound = 4, afterRound = 5))
     assertEquals(LiveState.ENDED, later.of().state)
     assertEquals(EndedBy.CHECK, later.of().endedBy)
     assertNull(later.of().exit)
@@ -80,7 +80,7 @@ class LiveWorkTest {
 
   @Test
   fun `a record end after a check end fills state and exit, and nothing else`() {
-    val checked = afterReply().with(LiveSignal.ProcessGone("bg-a", owner, null, 300, 4, 5))
+    val checked = afterReply().with(LiveSignal.ProcessGone("bg-a", owner, pid, 300, 4, 5))
     val s = checked.with(LiveSignal.RecordEnded("bg-a", owner, LiveState.FAILED, 2, 900))
     assertEquals(checked.of().copy(state = LiveState.FAILED, exit = 2, endedBy = EndedBy.RECORD, correctable = false), s.of())
     assertEquals(300L, s.of().endedAt)
@@ -88,7 +88,7 @@ class LiveWorkTest {
 
   @Test
   fun `a tool stop after a check end corrects it to stopped and keeps endedAt and the notice key`() {
-    val checked = afterReply().with(LiveSignal.ProcessGone("bg-a", owner, null, 300, 4, 5))
+    val checked = afterReply().with(LiveSignal.ProcessGone("bg-a", owner, pid, 300, 4, 5))
     val s = checked.with(LiveSignal.ToolStopped("bg-a", owner, 900))
     assertEquals(LiveState.STOPPED, s.of().state)
     assertEquals(EndedBy.TOOL, s.of().endedBy)
@@ -98,7 +98,7 @@ class LiveWorkTest {
 
   @Test
   fun `a check end is corrected once, and not after the next turn starts`() {
-    val checked = afterReply().with(LiveSignal.ProcessGone("bg-a", owner, null, 300, 4, 5))
+    val checked = afterReply().with(LiveSignal.ProcessGone("bg-a", owner, pid, 300, 4, 5))
     val twice = checked.with(LiveSignal.RecordEnded("bg-a", owner, LiveState.ENDED, 0, 900), LiveSignal.ToolStopped("bg-a", owner, 950))
     assertEquals(LiveState.ENDED, twice.of().state)
     val control = checked.with(LiveSignal.TurnStarted(2, 800, control = true))
@@ -109,7 +109,7 @@ class LiveWorkTest {
 
   @Test
   fun `a Codex end does not correct a check end`() {
-    val checked = afterReply().with(LiveSignal.ProcessGone("bg-a", owner, null, 300, 4, 5))
+    val checked = afterReply().with(LiveSignal.ProcessGone("bg-a", owner, pid, 300, 4, 5))
     assertSame(checked, checked.with(LiveSignal.CodexEnded("bg-a", owner, LiveState.FAILED, 1, 900)))
   }
 
@@ -150,7 +150,7 @@ class LiveWorkTest {
       LiveSignal.RecordEnded("bg-a", other, LiveState.ENDED, 0, 300),
       LiveSignal.ToolStopped("bg-a", other, 300),
       LiveSignal.CodexEnded("bg-a", other, LiveState.ENDED, 0, 300),
-      LiveSignal.ProcessGone("bg-a", other, null, 300, 1, 2),
+      LiveSignal.ProcessGone("bg-a", other, pid, 300, 1, 2),
       LiveSignal.AgentExited(other, 300),
     )) assertSame(s, s.with(signal), "$signal")
   }
@@ -180,8 +180,8 @@ class LiveWorkTest {
 
   @Test
   fun `a stopping entry ends STOPPED by the last signal that j3 sent`() {
-    assertEquals(EndedBy.STOP_KILL, stopping(step = StopStep.KILL).with(LiveSignal.ProcessGone("bg-a", owner, null, 300, 1, 2)).of().endedBy)
-    val term = stopping(step = StopStep.TERM).with(LiveSignal.ProcessGone("bg-a", owner, null, 300, 1, 2)).of()
+    assertEquals(EndedBy.STOP_KILL, stopping(step = StopStep.KILL).with(LiveSignal.ProcessGone("bg-a", owner, pid, 300, 1, 2)).of().endedBy)
+    val term = stopping(step = StopStep.TERM).with(LiveSignal.ProcessGone("bg-a", owner, pid, 300, 1, 2)).of()
     assertEquals(LiveState.STOPPED, term.state)
     assertEquals(EndedBy.STOP_TERM, term.endedBy)
     assertFalse(term.correctable)
@@ -198,7 +198,7 @@ class LiveWorkTest {
 
   @Test
   fun `the agent's exit ends a live entry GONE, but one whose own process lives stays`() {
-    val gone = afterReply().with(LiveSignal.AgentExited(owner, 300))
+    val gone = afterReply(entry(identity = null)).with(LiveSignal.AgentExited(owner, 300))
     assertEquals(LiveState.GONE, gone.of().state)
     assertEquals(EndedBy.SESSION, gone.of().endedBy)
     val lives = afterReply(entry(identity = pid)).with(LiveSignal.AgentExited(owner, 300, alive = setOf(pid)))
@@ -211,7 +211,7 @@ class LiveWorkTest {
 
   @Test
   fun `the identity is set once, and another identity is not this entry's`() {
-    val seen = afterReply().with(LiveSignal.ProcessSeen("bg-a", owner, pid, 300))
+    val seen = afterReply(entry(identity = null)).with(LiveSignal.ProcessSeen("bg-a", owner, pid, 300))
     assertEquals(pid, seen.of().identity)
     val otherPid = ProcIdentity(4242, Instant.parse("2026-12-21T10:00:00.123456788Z"))
     assertSame(seen, seen.with(LiveSignal.ProcessSeen("bg-a", owner, otherPid, 400)))
@@ -288,8 +288,52 @@ class LiveWorkTest {
   fun `a turn's end writes the reply's end only for its own generation`() {
     val s = LiveWorkState().with(LiveSignal.TurnStarted(2, 10), LiveSignal.TurnEnded(1, 20))
     assertNull(s.reply?.endedAt)
-    assertFalse(s.turnRuns)
-    assertEquals(30L, s.with(LiveSignal.TurnEnded(2, 30)).reply?.endedAt)
+    assertTrue(s.turnRuns)
+    val ended = s.with(LiveSignal.TurnEnded(2, 30))
+    assertEquals(30L, ended.reply?.endedAt)
+    assertFalse(ended.turnRuns)
+  }
+
+  @Test
+  fun `a late end of an old turn does not end the turn that runs`() {
+    val s = afterReply().with(LiveSignal.TurnStarted(2, 60), LiveSignal.TurnEnded(1, 70))
+    assertTrue(s.turnRuns)
+    assertFalse(s.done)
+    val own = afterReply().with(LiveSignal.TurnStarted(-5, 60, control = true), LiveSignal.TurnEnded(1, 70))
+    assertTrue(own.turnRuns)
+    assertFalse(own.with(LiveSignal.TurnEnded(-5, 80)).turnRuns)
+  }
+
+  @Test
+  fun `a check end needs the established identity on both sides`() {
+    val noIdentity = afterReply(entry(identity = null)).with(LiveSignal.ProcessGone("bg-a", owner, pid, 300, 1, 2))
+    assertEquals(LiveState.RUNNING, noIdentity.of().state)
+    val established = afterReply(entry(identity = pid))
+    assertEquals(LiveState.RUNNING, established.with(LiveSignal.ProcessGone("bg-a", owner, null, 300, 1, 2)).of().state)
+    assertEquals(LiveState.ENDED, established.with(LiveSignal.ProcessGone("bg-a", owner, pid, 300, 1, 2)).of().state)
+  }
+
+  @Test
+  fun `the last ends of one step decide pendingDone whatever their order or time`() {
+    val two = LiveWorkState().with(LiveSignal.TurnStarted(1, 10), LiveSignal.Started(entry("bg-a")), LiveSignal.Started(entry("bg-b")), LiveSignal.TurnEnded(1, 50))
+    // An earlier end at the same time as the last one, which is GONE: the last step decides.
+    val s = two.with(LiveSignal.RecordEnded("bg-b", owner, LiveState.ENDED, 0, 300), LiveSignal.RecordEnded("bg-a", owner, LiveState.GONE, null, 300, EndedBy.SESSION))
+    assertNull(s.pendingDone)
+    val t = two.with(LiveSignal.RecordEnded("bg-a", owner, LiveState.GONE, null, 300, EndedBy.SESSION), LiveSignal.RecordEnded("bg-b", owner, LiveState.ENDED, 0, 300))
+    assertEquals(1L, t.pendingDone)
+  }
+
+  @Test
+  fun `stop steps never go back, and the strongest signal sent names the end`() {
+    val killed = stopping(step = StopStep.KILL)
+    assertSame(killed, killed.with(LiveSignal.StopStepDone("bg-a", owner, 7, StopStep.TERM, 300)))
+    val done = killed.with(LiveSignal.StopStepDone("bg-a", owner, 7, StopStep.DONE, 300))
+    assertEquals(StopStep.DONE, done.of().stop?.step)
+    val end = done.with(LiveSignal.RecordEnded("bg-a", owner, LiveState.ENDED, 0, 400)).of()
+    assertEquals(LiveState.STOPPED, end.state)
+    assertEquals(EndedBy.STOP_KILL, end.endedBy)
+    val asked = stopping().with(LiveSignal.StopStepDone("bg-a", owner, 7, StopStep.DONE, 300), LiveSignal.RecordEnded("bg-a", owner, LiveState.ENDED, 0, 400)).of()
+    assertEquals(LiveState.ENDED, asked.state)
   }
 
   @Test
@@ -297,7 +341,7 @@ class LiveWorkTest {
     val states = listOf(
       afterReply(), stopping(), stopping(step = StopStep.TERM),
       afterReply().with(LiveSignal.RecordEnded("bg-a", owner, LiveState.ENDED, 0, 300)),
-      afterReply().with(LiveSignal.ProcessGone("bg-a", owner, null, 300, 1, 2)),
+      afterReply().with(LiveSignal.ProcessGone("bg-a", owner, pid, 300, 1, 2)),
       afterReply().with(LiveSignal.AgentExited(owner, 300)), LiveWorkState(),
     )
     val signals = listOf(
