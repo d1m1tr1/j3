@@ -80,9 +80,27 @@ internal data class TabLook(val title: String?, val mark: TabMark?)
 /** Records [look] for [id] and says whether it differs from the one recorded before. The first look of a tab is a change. */
 internal fun MutableMap<String, TabLook>.changed(id: String, look: TabLook): Boolean = put(id, look) != look
 
+/** The most characters a thread's tab shows of its title. */
+internal const val TAB_TITLE_MOST = 40
+
+/**
+ * What a thread's tab says of [title]: all of it up to [TAB_TITLE_MOST] characters, else its start and "…". The width
+ * of the first tab counts toward the least width of its editor window, so a long title would keep a split from
+ * giving that window less than the whole title.
+ */
+internal fun threadTabTitle(title: String): String {
+  val whole = title.ifBlank { "Thread" }
+  if (whole.codePointCount(0, whole.length) <= TAB_TITLE_MOST) return whole
+  return whole.substring(0, whole.offsetByCodePoints(0, TAB_TITLE_MOST - 1)).trimEnd() + "…"
+}
+
 internal class ThreadTabTitleProvider : EditorTabTitleProvider {
-  override fun getEditorTabTitle(project: Project, file: VirtualFile): String? {
-    val thread = (file as? ThreadVirtualFile)?.let { ThreadSessions.getInstance().store.get(it.threadId) } ?: return null
-    return thread.title.ifBlank { "Thread" }
-  }
+  private fun titleOf(file: VirtualFile): String? =
+    (file as? ThreadVirtualFile)?.let { ThreadSessions.getInstance().store.get(it.threadId) }?.title?.ifBlank { "Thread" }
+
+  override fun getEditorTabTitle(project: Project, file: VirtualFile): String? = titleOf(file)?.let(::threadTabTitle)
+
+  /** The whole title, which the tab may cut. */
+  override fun getEditorTabTooltipHtml(project: Project, virtualFile: VirtualFile): com.intellij.openapi.util.text.HtmlChunk? =
+    titleOf(virtualFile)?.let { com.intellij.openapi.util.text.HtmlChunk.text(it) }
 }
