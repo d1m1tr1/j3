@@ -30,7 +30,8 @@ import javax.swing.SwingUtilities
 /*
  * The dev command `split-halves` (#78): Split Right and Split Down of a thread tab and Split Right of a text file
  * tab, through the platform's own split of an editor window. Each step says the proportion, the sizes and the least
- * sizes of both halves and of each tab in them, then sets the proportion to 0.3 and says the sizes again. The frame is
+ * sizes of both halves and of each tab in them, then sets the proportion to 0.3 and to 0.7 and says the sizes again.
+ * It runs only on editors that are not split: each case ends with the editors as one window again. The frame is
  * painted in-process, never captured from the screen: `dev-split-<case>.png` in the dev home.
  */
 
@@ -38,6 +39,7 @@ private const val LONG_TITLE = "Look into why the split halves of the editor com
 
 internal suspend fun splitHalves(project: Project, remember: (String) -> Unit): List<String> {
   val said = ArrayList<String>()
+  if (withContext(Dispatchers.EDT) { FileEditorManagerEx.getInstanceEx(project).windows.size } > 1) return listOf("j3 dev split-halves: refused, the editors are split already")
   val store = ThreadSessions.getInstance().store
   val files = project.service<ThreadFiles>()
   val long = store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, null, LONG_TITLE).also { remember(it.id) }
@@ -115,7 +117,11 @@ private suspend fun case(project: Project, name: String, orientation: Int, file:
     splitter.validate()
     val moved = halves(splitter)
     paint(frame, "dev-split-$name-03.png")
-    "j3 dev split-halves $name: $before | after split: $split | new $inHalf | first $left | second $right | at 0.3: $moved"
+    splitter.proportion = 0.7f
+    splitter.revalidate()
+    splitter.validate()
+    val other = halves(splitter)
+    "j3 dev split-halves $name: $before | after split: $split | new $inHalf | first $left | second $right | at 0.3: $moved | at 0.7: $other"
   }.also {
     withContext(Dispatchers.EDT) { manager.currentWindow?.unsplitAll() }
     delay(800)

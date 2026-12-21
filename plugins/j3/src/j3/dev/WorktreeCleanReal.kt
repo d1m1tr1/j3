@@ -49,7 +49,7 @@ internal fun devHomeProblem(homeProperty: String?, userHome: String, real: (Stri
 internal val DEV_HOME_ONLY: Set<String> = setOf("kit-gallery", "bars-shots", "settings-shots", "thread-list-a", "attachment-outside", "p7k", "p7l", "p7m", "p8a", "p8b", "p8c", "p8d", "p9", "palette", "p11-archive", "p11-gone", "p11-pulls", "p11-ship", "p11-review", "m5-html", "m6-copy", "p11-artifacts", "readme-shot", "pulls-rows", "pulls-none", "changes-turn", "changes-empty", "changes-more", "changes-grouped", "changes-amend", "changes-long", "threads-filter-on", "threads-scroll", "tab-icons", "background", "background-shots", "background-real",
                                                "own-turn", "own-turn-shots", "own-turn-real", "own-turn-real-supervised", "tab-line", "pictures", "subagents", "subagents-shots", "subagents-real", "worklog-shots",
                                                "panels-artifacts", "panels-details", "files-calm", "files-calm-own", "files-keep", "files-terminal", "files-shots", "model-start", "model-check-real",
-                                               "mermaid-shots", "codex-background-real", "codex-background", "codex-background-shots")
+                                               "mermaid-shots", "codex-background-real", "codex-background", "codex-background-shots", "split-halves")
 
 /** Why the dev [command] does not run in this app ([devHomeProblem]); null when it can, and for a command that is not of [DEV_HOME_ONLY]. */
 internal fun devOnlyProblem(command: String, homeProperty: String?, userHome: String, real: (String) -> String = ::realFolder): String? =

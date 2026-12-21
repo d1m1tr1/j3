@@ -479,6 +479,9 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
   private var beforeKept: Pair<List<String>, String?>? = null
 
   init {
+    // A tab that is not shown still counts toward the least width of its editor window: a long label of a card that
+    // is not shown would keep a split from giving this window less (#78).
+    minimumSize = java.awt.Dimension(0, 0)
     makePanel()
     center.add(message, MESSAGE)
     center.add(diffHolder, DIFF)

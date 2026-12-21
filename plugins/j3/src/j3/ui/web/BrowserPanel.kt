@@ -247,6 +247,9 @@ internal class BrowserPanel(
   private val places by lazy { BrowserPlaces(J3Paths.home()) }
 
   init {
+    // A tab that is not shown still counts toward the least width of its editor window: a long label of a card that
+    // is not shown would keep a split from giving this window less (#78).
+    minimumSize = java.awt.Dimension(0, 0)
     val bar = strip().apply {
       background = KitColor.SurfaceIsland.swing()
       border = BorderFactory.createCompoundBorder(
