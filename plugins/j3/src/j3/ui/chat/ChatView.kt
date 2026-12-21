@@ -86,9 +86,17 @@ import j3.ui.kit.Kit
 import j3.ui.kit.KitButton
 import j3.ui.kit.KitField
 import j3.ui.kit.KitRadius
+import j3.ui.kit.KitRing
+import j3.ui.kit.KitSelectionContainer
 import j3.ui.kit.KitSpace
 import j3.ui.kit.KitSpace.dp as S
 import j3.ui.kit.KitTooltip
+import j3.ui.kit.RING_STEP
+import j3.ui.kit.RingKind
+import j3.ui.kit.glideToItem
+import j3.ui.kit.motionRuns
+import j3.ui.kit.rowSelected
+import j3.ui.kit.rowText
 import javax.swing.JComponent
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -345,6 +353,8 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
         is ChatBlock.PlanSteps -> false
       }
     }
+    // Off, a System stop and a window behind: the list jumps to the line (#74, Ruling 3).
+    val glides by androidx.compose.runtime.rememberUpdatedState(motionRuns())
     /** Shows the line of the item [key]; false when the conversation does not have it (yet). */
     fun reveal(key: String): Boolean {
       // Codex may launch several children on one line. Find that line, then unfold the requested child by its own key.
@@ -363,7 +373,7 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
       }
       follow = false
       scope.launch {
-        list.animateScrollToItem(index)
+        list.glideToItem(index, glides)
         if (revealed == key) stepRequest = StepRequest(key)
       }
       return true
@@ -432,7 +442,7 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
         Text("Say what you want done. ${state.agentName} will work in this thread's project folder.",
              color = Kit.colors.inkMuted, modifier = Modifier.align(Alignment.Center))
       }
-      SelectionContainer {
+      KitSelectionContainer {
         LazyColumn(Modifier.fillMaxSize(), state = list, verticalArrangement = Arrangement.spacedBy(S.s4)) {
           items(state.blocks, key = { it.key }) { block ->
             // The block holding the match in front is outlined; marking the words inside it is not done.
@@ -1084,28 +1094,45 @@ private fun CopyLink(text: String) {
   }
 }
 
+/**
+ * A tool call as one line: its sign, its title, and its output or change when it is opened. The sign of a call that runs
+ * is the kit's ring of 12 in a slot of 16 (board #74 M1). It turns, and holds still under the pointer, with the focus
+ * in the row and while the row's own words are selected.
+ */
 @Composable
-private fun ToolCallView(item: TranscriptItem.ToolCall, onOpenDiff: (FileDiff) -> Unit) {
+internal fun ToolCallView(item: TranscriptItem.ToolCall, onOpenDiff: (FileDiff) -> Unit) {
   val colors = Kit.colors
   var open by remember(item.key) { mutableStateOf(false) }
   val detail = item.diff?.let { if (it.tooLarge) "${it.path}\n$TOO_LARGE_TEXT" else "${it.path}\n- ${it.before ?: ""}\n+ ${it.after ?: ""}" } ?: item.output
+  val pointer = remember { MutableInteractionSource() }
+  val over by pointer.collectIsHoveredAsState()
+  var focused by remember { mutableStateOf(false) }
+  val frozen = over || focused || rowSelected(item.key)
+  fun words(text: String) = rowText(item.key, text)
   Column {
-    Row(Modifier.clickable(enabled = detail != null) { open = !open }, verticalAlignment = Alignment.CenterVertically) {
-      val mark = when (item.status) {
-        ToolStatus.PENDING -> "○"
-        ToolStatus.RUNNING -> "◐"
-        ToolStatus.DONE -> "✓"
-        ToolStatus.FAILED -> "✕"
+    val runs = item.status == ToolStatus.RUNNING
+    Row(
+      Modifier.onFocusChanged { focused = it.hasFocus }.hoverable(pointer)
+        .semantics(mergeDescendants = true) { if (runs) contentDescription = "${item.title}, running" }
+        .clickable(enabled = detail != null) { open = !open },
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Box(Modifier.width(Kit.size.icon.dp), contentAlignment = Alignment.Center) {
+        when (item.status) {
+          ToolStatus.PENDING -> Text(words("○"), color = colors.inkMuted)
+          ToolStatus.RUNNING -> KitRing(RingKind.Live, colors.inkMuted, RING_STEP, turning = true, frozen = frozen, identity = item.key)
+          ToolStatus.DONE -> Text(words("✓"), color = colors.inkMuted)
+          ToolStatus.FAILED -> Text(words("✕"), color = colors.danger)
+        }
       }
-      Text("$mark ", color = if (item.status == ToolStatus.FAILED) colors.danger else colors.inkMuted)
-      Text(item.title, color = colors.inkMuted)
-      if (detail != null) Text(if (open) "  ▾" else "  ▸", color = colors.inkMuted)
+      Text(words(item.title), color = colors.inkMuted, modifier = Modifier.padding(start = S.s1_5))
+      if (detail != null) Text(words(if (open) "  ▾" else "  ▸"), color = colors.inkMuted)
       item.diff?.let { diff ->
-        Text("   Open diff", color = colors.focusRing, modifier = Modifier.clickable { onOpenDiff(diff) })
+        Text(words("   Open diff"), color = colors.focusRing, modifier = Modifier.clickable { onOpenDiff(diff) })
       }
     }
     if (open && detail != null) {
-      Text(detail, fontFamily = FontFamily.Monospace, color = colors.inkMuted,
+      Text(words(detail), fontFamily = FontFamily.Monospace, color = colors.inkMuted,
            modifier = Modifier.padding(start = S.s4, top = S.s1).border(KitSpace.stroke, colors.border, RoundedCornerShape(KitRadius.dp.control)).padding(S.s2))
     }
   }

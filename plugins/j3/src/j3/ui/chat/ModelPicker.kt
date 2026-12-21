@@ -59,6 +59,7 @@ import j3.ui.kit.Kit
 import j3.ui.kit.KitRadius
 import j3.ui.kit.KitSpace
 import j3.ui.kit.KitSpace.dp as S
+import j3.ui.kit.liveSpin
 import org.jetbrains.jewel.ui.component.Text
 
 /** `Claude Code · Opus · High`; parts that are unknown are left out; the agent's name is never left out. */
@@ -377,18 +378,15 @@ private fun composerAgentId(name: String) =
 /** The words after a pick that the newest list lacks. */
 const val NO_LONGER_OFFERED = "no longer offered"
 
-/** The ring beside `Looking for the models of …`: a quiet line with an arc of the accent that turns. */
+/** The ring beside `Looking for the models of …`: a quiet line with an arc of the accent that turns on the shared ticker. */
 @Composable
-private fun LookingRing() {
-  val turn by androidx.compose.animation.core.rememberInfiniteTransition(label = "looking").animateFloat(
-    0f, 360f, androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.tween(900, easing = androidx.compose.animation.core.LinearEasing)), label = "turn",
-  )
+internal fun LookingRing() {
   val line = Kit.colors.borderStrong
   val accent = Kit.colors.accent
-  androidx.compose.foundation.Canvas(Modifier.size(S.s2)) {
+  androidx.compose.foundation.Canvas(Modifier.liveSpin(live = true, frozen = false).size(S.s2)) {
     val stroke = androidx.compose.ui.graphics.drawscope.Stroke(width = ComposerLimits.progressStroke.toPx())
     drawCircle(line, style = stroke)
-    drawArc(accent, turn - 90f, 90f, useCenter = false, style = stroke)
+    drawArc(accent, -90f, 90f, useCenter = false, style = stroke)
   }
 }
 
