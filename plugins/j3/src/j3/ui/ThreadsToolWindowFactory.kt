@@ -624,7 +624,7 @@ internal class ThreadsController(private val project: Project, private val scope
         // Looked at again just before: no turn can begin in a hidden thread (no tab, no message of another agent, no
         // continue at a reset), so one that is idle now stays so.
         val thread = sessions.store.get(listed.id) ?: continue
-        if (thread.state == ThreadState.WORKING || thread.state == ThreadState.WAITING || thread.backgroundAgents > 0 || thread.turnStartedAt != null) continue
+        if (thread.state == ThreadState.WORKING || thread.state == ThreadState.WAITING || thread.liveWork > 0 || thread.turnStartedAt != null) continue
         runCatching { sessions.close(thread.id) }
       }
     }

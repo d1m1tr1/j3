@@ -166,9 +166,11 @@ internal fun pageOf(state: UpdateState): String {
 }
 
 /** The threads at work in every workspace: in a turn, waiting on the user in one, or with agents in the background. */
-internal fun workingThreads(): Int = j3.sessions.ThreadSessions.getInstance().store.list().count {
-  it.state == j3.threads.ThreadState.WORKING || it.state == j3.threads.ThreadState.WAITING || it.backgroundAgents > 0
-}
+internal fun workingThreads(): Int = j3.sessions.ThreadSessions.getInstance().store.list().count(::worksNow)
+
+/** Whether [thread] is at work: in a turn, waiting on the user in one, or with work in the background. */
+internal fun worksNow(thread: j3.threads.J3Thread): Boolean =
+  thread.state == j3.threads.ThreadState.WORKING || thread.state == j3.threads.ThreadState.WAITING || thread.liveWork > 0
 
 /** Calls made 13: opens the image the user pressed for, off the UI thread. j3 does not quit, mount or copy anything. */
 internal fun openInstaller(file: Path) {

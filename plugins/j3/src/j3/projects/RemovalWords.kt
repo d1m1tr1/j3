@@ -22,7 +22,7 @@ fun projectBusy(folder: String, threads: List<J3Thread>, commands: Set<String>, 
   val own = place(folder)
   val folders = listOf(own) + threads.filter { place(it.projectPath) == own }.mapNotNull { it.worktreePath?.let(::place) }
   fun held(path: String) = folders.any { inside(place(path), it) }
-  val working = threads.filter { (it.state == ThreadState.WORKING || it.state == ThreadState.WAITING || it.backgroundAgents > 0) && held(it.workDir) }
+  val working = threads.filter { (it.state == ThreadState.WORKING || it.state == ThreadState.WAITING || it.liveWork > 0) && held(it.workDir) }
   val command = (commands + terminals).any(::held)
   if (working.isEmpty() && !command) return null
   return ProjectBusy(working.map { it.title }, working.firstOrNull()?.id, command)

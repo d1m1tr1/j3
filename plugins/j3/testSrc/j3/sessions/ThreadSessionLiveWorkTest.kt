@@ -99,7 +99,8 @@ class ThreadSessionLiveWorkTest {
         }
       }
       add(record, "$RECORDED_END\n")
-      f.await { f.background().single().state != "running" }
+      // The store keeps the item before it tells its listener.
+      f.await { seen.isNotEmpty() }
       assertEquals(listOf("finished:RECORD:ENDED:${LiveCounts()}:1"), seen)
       assertEquals(0, f.live().entries.single().exit)
       f.await { f.session.followedTasks.isEmpty() }
@@ -217,5 +218,158 @@ class ThreadSessionLiveWorkTest {
       assertEquals(EndedBy.RECORD, f.live().entries.single().endedBy)
       assertEquals("finished", f.background().single().state)
     }
+  }
+
+  /** The kinds of attention events of the thread [id], as each write of it tells them. */
+  private class Heard(val f: Fixture) {
+    val kinds = CopyOnWriteArrayList<j3.attention.AttentionKind>()
+    init { f.store.onThread = { before, now -> if (now.id == f.id) kinds += j3.attention.attentionEvents(before, now).map { it.kind } } }
+  }
+
+  @Test
+  fun `a turn that ends while a background command runs leaves the thread Working, writes turnFinishedAt and no finishedAt`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, _) = config(home)
+      val f = fixture(background, config) { commandTurn() }
+      val heard = Heard(f)
+      f.session.send("go")
+      val thread = f.thread()
+      assertEquals(j3.threads.ThreadState.IDLE, thread.state)
+      assertEquals(null, thread.finishedAt)
+      assertTrue(thread.turnFinishedAt != null)
+      assertEquals(thread.turnFinishedAt, thread.turnEnd)
+      assertEquals(j3.ui.ThreadStatus.WORKING, j3.ui.threadStatus(thread))
+      assertEquals(emptyList<j3.attention.AttentionKind>(), heard.kinds)
+    }
+  }
+
+  @Test
+  fun `the last command's end after the reply writes finishedAt once and the thread reads Done`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, record) = config(home)
+      val f = fixture(background, config) { commandTurn() }
+      val writes = CopyOnWriteArrayList<Long?>()
+      f.session.send("go")
+      f.store.onThread = { before, now -> if (now.finishedAt != before.finishedAt) writes += now.finishedAt }
+      add(record, "$RECORDED_END\n")
+      // The state is set in the write of the counts, a moment before the store keeps the thread.
+      f.await { f.live().live.isEmpty() && f.thread().live == LiveCounts() }
+      // Done at once: not Working any more, before the end time is written.
+      assertTrue(j3.ui.threadStatus(f.thread()) != j3.ui.ThreadStatus.WORKING)
+      f.await { f.thread().finishedAt != null }
+      delay(200)
+      assertEquals(1, writes.size)
+      assertEquals(j3.ui.ThreadStatus.DONE_UNREAD, j3.ui.threadStatus(f.thread()))
+      assertEquals(null, f.live().pendingDone)
+    }
+  }
+
+  @Test
+  fun `a turn that ends with nothing live writes finishedAt at once, as today`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, _) = config(home)
+      val f = fixture(background, config) { ended }
+      f.session.send("go")
+      assertTrue(f.thread().finishedAt != null)
+      assertEquals(f.thread().finishedAt, f.thread().turnEnd)
+    }
+  }
+
+  @Test
+  fun `an end after the reply sends nothing to the agent and starts no turn`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, record) = config(home)
+      val prompts = java.util.concurrent.atomic.AtomicInteger()
+      val f = fixture(background, config) { prompts.incrementAndGet(); commandTurn() }
+      f.session.send("go")
+      add(record, "$RECORDED_END\n")
+      f.await { f.thread().finishedAt != null }
+      delay(200)
+      assertEquals(1, prompts.get())
+      assertEquals(1, f.items().count { it is TranscriptItem.UserMessage })
+      assertEquals(null, f.thread().turnStartedAt)
+      assertEquals(false, f.live().turnRuns)
+    }
+  }
+
+  @Test
+  fun `Attention tells Finished once, at the last end, and not at the reply's end while work lives`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, record) = config(home)
+      val f = fixture(background, config) { commandTurn() }
+      val heard = Heard(f)
+      f.session.send("go")
+      assertEquals(emptyList<j3.attention.AttentionKind>(), heard.kinds)
+      add(record, "$RECORDED_END\n")
+      f.await { f.thread().finishedAt != null }
+      delay(200)
+      assertEquals(listOf(j3.attention.AttentionKind.FINISHED), heard.kinds)
+    }
+  }
+
+  @Test
+  fun `a GONE end writes no finishedAt and tells nothing`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, _) = config(home)
+      val f = fixture(background, config) { commandTurn() }
+      val heard = Heard(f)
+      f.session.send("go")
+      f.agent().exit.complete(1)
+      f.await { f.live().live.isEmpty() }
+      delay(200)
+      assertEquals(null, f.thread().finishedAt)
+      assertEquals(emptyList<j3.attention.AttentionKind>(), heard.kinds)
+      assertTrue(j3.ui.threadStatus(f.thread()) != j3.ui.ThreadStatus.WORKING)
+    }
+  }
+
+  @Test
+  fun `the last end reads Done at once and writes finishedAt after the quiet wait, once`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, record) = config(home)
+      val f = fixture(background, config) { commandTurn() }
+      f.session.agentsDoneWaitMs = 400
+      f.session.send("go")
+      add(record, "$RECORDED_END\n")
+      f.await { f.live().live.isEmpty() && f.thread().live == LiveCounts() }
+      val at = System.nanoTime()
+      assertTrue(j3.ui.threadStatus(f.thread()) != j3.ui.ThreadStatus.WORKING)
+      assertEquals(null, f.thread().finishedAt)
+      assertTrue(f.live().pendingDone != null)
+      f.await { f.thread().finishedAt != null }
+      assertTrue((System.nanoTime() - at) / 1_000_000 >= 300, "written after the wait")
+      val first = f.thread().finishedAt
+      delay(500)
+      assertEquals(first, f.thread().finishedAt)
+    }
+  }
+
+  @Test
+  fun `a new turn that starts and ends during the quiet wait keeps its own finishedAt`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, record) = config(home)
+      val f = fixture(background, config) { text -> if (text == "go") commandTurn() else ended }
+      f.session.agentsDoneWaitMs = 500
+      f.session.send("go")
+      add(record, "$RECORDED_END\n")
+      f.await { f.live().live.isEmpty() }
+      f.session.send("again")
+      val own = f.thread().finishedAt
+      assertTrue(own != null)
+      delay(800)
+      assertEquals(own, f.thread().finishedAt)
+    }
+  }
+
+  @Test
+  fun `turnEnd reads the reply's end while finishedAt is older`() {
+    val t = j3.threads.J3Thread("id", "t", "/p", "replay", null, j3.threads.ThreadState.IDLE, null, 0, 0)
+    assertEquals(50L, t.copy(finishedAt = 10, turnFinishedAt = 50).turnEnd)
+    assertEquals(50L, t.copy(finishedAt = 50, turnFinishedAt = 50).turnEnd)
+    assertEquals(null, t.copy(finishedAt = null, turnFinishedAt = null).turnEnd)
+    assertEquals(50L, t.copy(finishedAt = null, turnFinishedAt = 50).turnEnd)
+    // The last end wrote its own time: the turn ended at the reply's end.
+    assertEquals(50L, t.copy(finishedAt = 90, backgroundFinishedAt = 90, turnFinishedAt = 50).turnEnd)
+    assertEquals(90L, t.copy(finishedAt = 90, turnFinishedAt = 50).turnEnd)
   }
 }

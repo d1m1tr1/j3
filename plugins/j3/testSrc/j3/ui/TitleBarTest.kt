@@ -170,9 +170,10 @@ class TitleBarTest {
     assertEquals(RunWidget("Build the parser", "working", Tone.GREEN, stoppable = false), runWidget(behind, now))
     // In the popup once, as a thread that works.
     assertEquals(listOf(RunRow("A", "Build the parser", "working", Tone.GREEN)), runMenu(listOf(behind, thread("I", ThreadState.IDLE, "Idle")), now))
-    // A failure needs the user, also with a subagent that runs: once, in amber.
+    // #79: a failure was told at the reply's end; while its work runs the thread is working, and then failed, in amber.
     val failed = behind.copy(outcome = TurnOutcome.FAILED)
-    assertEquals(listOf(RunRow("A", "Build the parser", "failed", Tone.AMBER)), runMenu(listOf(failed), now))
+    assertEquals(listOf(RunRow("A", "Build the parser", "working", Tone.GREEN)), runMenu(listOf(failed), now))
+    assertEquals(listOf(RunRow("A", "Build the parser", "failed", Tone.AMBER)), runMenu(listOf(failed.copy(live = j3.threads.LiveCounts())), now))
     assertEquals(emptyList<RunRow>(), runMenu(listOf(behind.copy(live = j3.threads.LiveCounts(subagents = 0))), now))
   }
 

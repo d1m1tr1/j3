@@ -50,7 +50,7 @@ fun concerns(asked: String, shown: String): Boolean {
  * terminals on screen. What the user types into a terminal tells j3 nothing. Reads what is given and nothing else.
  */
 internal fun worksIn(folder: String, threads: List<J3Thread>, commands: Set<String>, terminals: Set<String>): Boolean =
-  threads.any { (works(it.state) || it.backgroundAgents > 0) && concerns(it.workDir, folder) } || (commands + terminals).any { concerns(it, folder) }
+  threads.any { (works(it.state) || it.liveWork > 0) && concerns(it.workDir, folder) } || (commands + terminals).any { concerns(it, folder) }
 
 /**
  * The one place that knows that the files of a folder can have changed. Agents' calls and turns ask through

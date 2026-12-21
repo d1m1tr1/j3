@@ -124,6 +124,13 @@ class RowMenuTest {
   }
 
   @Test
+  fun `a thread with live work is not offered Mark Read until it is done`() {
+    val done = thread().copy(finishedAt = 50, readAt = 10)
+    assertEquals(false, isUnread(done.copy(live = j3.threads.LiveCounts(commands = 1)), inFront = false))
+    assertEquals(true, isUnread(done.copy(live = j3.threads.LiveCounts(commands = 1), unreadWhenLeft = true), inFront = false))
+  }
+
+  @Test
   fun `Codex on 5b8a36be6f7c - the unread mark of the user holds through the store while a background subagent runs`() = j3.withTempHome {
     val store = j3.threads.ThreadStore()
     val id = store.create("/x/shop", "replay", null, "Fix paste").id

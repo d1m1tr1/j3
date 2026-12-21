@@ -189,8 +189,21 @@ data class J3Thread(
   /** How many background commands and subagents of the thread run now. */
   val liveWork: Int get() = live.commands + live.subagents
 
-  /** When the last turn of the thread ended, also when a background subagent of it ended later. */
-  val turnEnd: Long? get() = if (finishedAt != null && finishedAt == backgroundFinishedAt) turnFinishedAt else finishedAt
+  /**
+   * When the last turn of the thread ended. A reply that ended while work lived wrote [turnFinishedAt] and no
+   * [finishedAt]; the end of its last work wrote [finishedAt] later ([backgroundFinishedAt]).
+   */
+  val turnEnd: Long? get() = when {
+    turnFinishedAt != null && (finishedAt == null || finishedAt < turnFinishedAt) -> turnFinishedAt
+    finishedAt != null && finishedAt == backgroundFinishedAt -> turnFinishedAt ?: finishedAt
+    else -> finishedAt
+  }
+
+  /**
+   * The last end that the user can have missed: [finishedAt], or [turnFinishedAt] when it is later (a reply that
+   * ended while work lived, and whose work then ended with its session, wrote no [finishedAt]).
+   */
+  val lastEndAt: Long? get() = if (turnFinishedAt != null && (finishedAt == null || finishedAt < turnFinishedAt)) turnFinishedAt else finishedAt
 
   /** A read-only review thread: of a thread's changes ([reviewOf]) or of a pull request ([reviewOfPull]). Held to the same rules either way. */
   val isReview: Boolean get() = reviewOf != null || reviewOfPull != null

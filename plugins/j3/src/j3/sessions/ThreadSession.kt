@@ -232,6 +232,7 @@ class ThreadSession(
     val before = _liveWork.value
     val after = apply(before, signal)
     if (after === before) return after
+    after.pendingDone?.takeIf { it != before.pendingDone }?.let(::awaitDone)
     if (after.counts == before.counts || store.get(threadId) == null) {
       _liveWork.value = after
       return after
@@ -253,6 +254,34 @@ class ThreadSession(
 
   /** The ids of the tasks that live now, by the live work. */
   private fun liveTaskIds(): Set<String> = _liveWork.value.live.mapTo(HashSet()) { it.taskId }
+
+  /**
+   * The last work of the reply [generation] ended with no turn open: the thread reads Done at once. After
+   * [agentsDoneWaitMs] (the end usually wakes the agent, and the end of that turn says done) the end time is written
+   * once, only if the reply still waits for it: a turn or a new start meanwhile took it.
+   */
+  private fun awaitDone(generation: Long) {
+    scope.launch {
+      delay(agentsDoneWaitMs)
+      synchronized(transcriptOrder) {
+        if (_liveWork.value.pendingDone != generation) return@launch
+        try {
+          if (store.get(threadId) != null) store.update(threadId) { thread ->
+            if (thread.state != ThreadState.IDLE || thread.turnStartedAt != null) thread
+            // A new time of the end makes the thread unread and is told once.
+            else maxOf(System.currentTimeMillis(), (thread.finishedAt ?: 0) + 1).let {
+              thread.copy(finishedAt = it, backgroundFinishedAt = it, turnFinishedAt = thread.turnEnd)
+            }
+          }
+        }
+        catch (e: Exception) {
+          rethrowControlFlowException(e)
+          LOG.warn("j3: the end time of a thread was not written (${e.javaClass.simpleName})")
+        }
+        live(LiveSignal.DoneWritten(generation))
+      }
+    }
+  }
 
   /** The entry of the live work for [item], started by [owner]. */
   private fun liveEntry(item: TranscriptItem.Background, owner: Owner, provider: LiveProvider, parentKey: String? = null): LiveEntry = LiveEntry(
@@ -356,16 +385,11 @@ class ThreadSession(
   internal var recordPollMs = 2_000L
 
   /**
-   * How long the session waits for a turn after the last background subagent of the thread ended with no turn open,
-   * in milliseconds. The end of a subagent wakes the agent in most cases. Then the end of that turn says done.
+   * How long the session waits for a turn after the last background work of the thread ended with no turn open,
+   * in milliseconds, before it writes the end time ([awaitDone]). The end wakes the agent in most cases. Then the end
+   * of that turn says done.
    */
   @Volatile internal var agentsDoneWaitMs = 5_000L
-
-  /**
-   * One more at each start of a background subagent and at each start of the wait of [agentsChanged]. A wait that
-   * finds another number is old: a later subagent has a wait of its own, or still runs.
-   */
-  private val agentsRound = java.util.concurrent.atomic.AtomicInteger()
 
   /**
    * How long the start of an own turn waits for one more read of Claude's record, in milliseconds. The read finds
@@ -2038,7 +2062,7 @@ class ThreadSession(
         if (ends.isNotEmpty()) codexUpdate(connection, j3.agents.CodexUpdate(ends))
       }
       // One more background subagent runs: the thread keeps the count.
-      if (agentStarted) agentsChanged(null)
+      if (agentStarted) agentsChanged()
       reported?.let { backgroundEnded(it, j3.threads.BackgroundState.FINISHED, null, System.currentTimeMillis(), by = EndedBy.SUBAGENT_RECORD, from = connection) }
       if (item is TranscriptItem.Permission && event is AgentEvent.PermissionAsked) {
         asked(connection, item, event, number)
@@ -2192,7 +2216,13 @@ class ThreadSession(
     subagentsSeen = false
     // The user's choice for a limit as it stands before this turn's limit is written: one stored after it is not for this limit.
     val choice = if (outcome == TurnOutcome.LIMITED) runCatching { onLimit() }.getOrDefault(j3.settings.OnLimit.PAUSE) else j3.settings.OnLimit.PAUSE
+    // The turn ends in the live work first: an end of the last work after this step finds no turn open, and
+    // writes the end time itself after the quiet wait.
+    synchronized(transcriptOrder) { live(LiveSignal.TurnEnded(if (part > 0) ownGeneration(turn, part) else turn.toLong(), System.currentTimeMillis())) }
+    val endedAt = System.currentTimeMillis()
     val written = store.update(threadId) {
+      // Read under the store's lock, where the counts change too. A failure and a limit are told at once (#79).
+      val holds = _liveWork.value.live.isNotEmpty() && outcome != TurnOutcome.FAILED && outcome != TurnOutcome.LIMITED
       // Every call and request of the turn is closed by now: what stays is a subagent that failed, or the number that ran.
       val all = if (turnPrefix != null && hadSubagents) j3.threads.subagentsOf(store.transcript(threadId), turnPrefix) else emptyList()
       val (kept, ran) = j3.threads.subagentsAfterTurn(all)
@@ -2200,14 +2230,14 @@ class ThreadSession(
         subagents = kept + it.subagents.filter { child -> child.codexChild }, subagentsRan = ran, checkedBy = if (turnPrefix != null && hadSubagents) j3.threads.checkedWith(it.checkedBy, store.transcript(threadId), turnPrefix) else it.checkedBy,
         // A thread the user settled stays settled.
         state = if (it.state == ThreadState.SETTLED) ThreadState.SETTLED else ThreadState.IDLE,
-        turnStartedAt = null, finishedAt = System.currentTimeMillis(), outcome = outcome, lastSaid = j3.ui.lastSaidOf(items, turn, outcome),
+        turnStartedAt = null, finishedAt = if (holds) it.finishedAt else endedAt, turnFinishedAt = endedAt,
+        outcome = outcome, lastSaid = j3.ui.lastSaidOf(items, turn, outcome),
         problem = if (outcome == TurnOutcome.FAILED) (broken ?: error?.text)?.lineSequence()?.firstOrNull()?.take(200) else null, question = false,
         // With several windows reached the thread can go on when the last of them has reset; one without a time makes that unknown.
         limitedUntil = if (outcome == TurnOutcome.LIMITED && reached.none { l -> l.resetsAt == null }) reached.maxOf { l -> l.resetsAt!! } else null,
         continueAt = null, continueAskedAt = null, limitDismissed = false,
       )
     }
-    synchronized(transcriptOrder) { live(LiveSignal.TurnEnded(if (part > 0) ownGeneration(turn, part) else turn.toLong(), System.currentTimeMillis())) }
     // "Resume at reset" stored: the wish is noted on the thread as a press of "Continue at reset" notes it, against
     // the thread as this step wrote it. Anything that changed the thread since (Dismiss, a new name) came first.
     j3.usage.noteOnLimit(store, written, choice)
@@ -4373,7 +4403,7 @@ class ThreadSession(
         if (codexExited) lost += item.taskId
       }
     }
-    if (child) agentsChanged(null)
+    if (child) agentsChanged()
     for (id in lost) endCodex(owner, id, BackgroundState.GONE)
   }
 
@@ -4623,7 +4653,7 @@ class ThreadSession(
         }
       }
       finally {
-        agents?.let { agentsChanged(it) }
+        if (agents != null) agentsChanged()
       }
     }
   }
@@ -4821,51 +4851,16 @@ class ThreadSession(
 
   /**
    * Writes the child rows of the running Codex subagents to the thread. The counts are written by [live], in the
-   * step of the start or the end. Called after the item of a subagent was written ([ended] is null) and after a
-   * subagent got its end. Never called under [gate].
-   *
-   * The last subagent ended and no turn is open: the end time of the thread is written only after
-   * [agentsDoneWaitMs]. The end of a subagent wakes the agent in most cases, and the end of that turn says done. A
-   * subagent that ended with its session writes no time: j3 does not know that the work finished.
+   * step of the start or the end, and the end time after the last end by [awaitDone]. Called after the item of a
+   * subagent was written and after a subagent got its end. Never called under [gate].
    */
-  private fun agentsChanged(ended: j3.threads.BackgroundState?) {
-    var wait = false
-    // A subagent started: a wait of an earlier end says nothing about it.
-    if (ended == null) agentsRound.incrementAndGet()
-    // The end of the turn that the wait finds, to tell a turn that came meanwhile.
-    var mark: Long? = null
-    val written = agentsWrite { before ->
-      val rows = runningAgents()
-      val children = rows.filter { it.codex }.map {
+  private fun agentsChanged() {
+    agentsWrite { before ->
+      val children = runningAgents().filter { it.codex }.map {
         j3.threads.SubagentInfo(it.key, it.command, startedAt = it.startedAt)
       }
       val now = before.subagents.filter { !it.codexChild } + children
-      val thread = if (now == before.subagents) before else before.copy(subagents = now)
-      // The last subagent ended, and no turn is open: the thread is done after the wait. A subagent that ended with
-      // its session writes no time: j3 does not know that the work finished.
-      if (rows.isEmpty() && ended != null && ended != j3.threads.BackgroundState.GONE && thread.state == ThreadState.IDLE && thread.turnStartedAt == null) {
-        wait = true
-        mark = thread.finishedAt
-      }
-      thread
-    }
-    if (!written || !wait) return
-    val round = agentsRound.incrementAndGet()
-    scope.launch {
-      delay(agentsDoneWaitMs)
-      agentsWrite { thread ->
-        when {
-          // A later subagent started or ended: its own wait says done.
-          agentsRound.get() != round -> thread
-          // A subagent runs again, or a turn came and wrote its own end.
-          runningAgents().isNotEmpty() || thread.finishedAt != mark || thread.turnStartedAt != null -> thread
-          // No turn came: the thread is done now. A new time of the end makes it unread and is told once.
-          thread.state == ThreadState.IDLE -> maxOf(System.currentTimeMillis(), (thread.finishedAt ?: 0) + 1).let {
-            thread.copy(finishedAt = it, backgroundFinishedAt = it, turnFinishedAt = thread.turnEnd)
-          }
-          else -> thread
-        }
-      }
+      if (now == before.subagents) before else before.copy(subagents = now)
     }
   }
 

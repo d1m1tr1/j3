@@ -22,6 +22,13 @@ class RemovalWordsTest {
   }
 
   @Test
+  fun `removal and update warnings and the folder ask count a thread with a live command`() {
+    val live = thread("d", "/w/shop").copy(live = j3.threads.LiveCounts(commands = 1))
+    assertEquals(listOf("Title d"), projectBusy("/w/shop", listOf(live), emptySet(), emptySet())?.threads)
+    assertEquals(true, j3.update.worksNow(live))
+  }
+
+  @Test
   fun `a settled thread with a subagent in the background makes it busy`() {
     assertEquals(listOf("Title c"), projectBusy("/w/shop", listOf(thread("c", "/w/shop", ThreadState.SETTLED, background = 1)), emptySet(), emptySet())?.threads)
   }

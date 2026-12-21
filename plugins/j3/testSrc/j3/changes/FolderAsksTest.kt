@@ -99,6 +99,8 @@ class FolderAsksTest {
     assertTrue(works(at(ThreadState.IDLE), at(ThreadState.WORKING)))
     assertTrue(works(at(ThreadState.WAITING)))
     assertTrue(works(at(ThreadState.IDLE, agents = 1)))
+    // A live background command counts too (#79).
+    assertTrue(works(at(ThreadState.IDLE).copy(live = j3.threads.LiveCounts(commands = 1))))
     assertTrue(works(at(ThreadState.IDLE), commands = setOf("/w/shop")))
     assertTrue(works(terminals = setOf("/w/shop/backend")))
     assertFalse(works())

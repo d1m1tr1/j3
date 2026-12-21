@@ -608,7 +608,11 @@ class ThreadSessionBackgroundTest {
 
   private fun Fixture.thread() = store.get(id)!!
   private fun Fixture.shown() = j3.ui.threadStatus(thread())
-  private suspend fun Fixture.awaitCount(count: Int) = withTimeout(10_000) { while (thread().backgroundAgents != count) delay(5) }
+  private suspend fun Fixture.awaitCount(count: Int) = withTimeout(10_000) {
+    while (thread().backgroundAgents != count) delay(5)
+    // The count is written in the step of an end, a moment before the item (#79): the items of ended entries too.
+    while (background().any { item -> item.state == "running" && session.liveWork.value.entries.any { it.key == item.key && !it.state.live } }) delay(5)
+  }
 
   /** A start of a second subagent of the trial's session, with the task id [task]. */
   private fun otherStart(task: String) = BackgroundStart(task, TRIAL_AGENT_PATH.replace(TRIAL_AGENT, task), BackgroundKind.SUBAGENT)
@@ -635,14 +639,16 @@ class ThreadSessionBackgroundTest {
   }
 
   @Test
-  fun `a background command gives no count, and its thread is done and unread as before`() = withTempHome { home ->
+  fun `a background command keeps its thread Working after the reply, and the reply's end tells nothing`() = withTempHome { home ->
     agentTest { background ->
+      // #79: a command counts as live work, as a subagent does.
       val (f, _, told) = counted(background, home) { trialEvents() + ended }
       f.session.send("go")
       assertEquals(0, f.thread().backgroundAgents)
-      assertEquals(j3.ui.ThreadStatus.DONE_UNREAD, f.shown())
-      assertEquals(true, j3.ui.isUnread(f.thread(), inFront = false))
-      assertEquals(1, told.finished())
+      assertEquals(1, f.thread().liveWork)
+      assertEquals(j3.ui.ThreadStatus.WORKING, f.shown())
+      assertEquals(false, j3.ui.isUnread(f.thread(), inFront = false))
+      assertEquals(0, told.finished())
     }
   }
 
@@ -693,13 +699,15 @@ class ThreadSessionBackgroundTest {
     agentTest { background ->
       val (f, record, told) = counted(background, home) { subagentEvents() + started }
       f.session.send("go")
-      val turnEnd = f.thread().finishedAt!!
+      // #79: the reply's end is turnFinishedAt while the subagent lives; finishedAt is not written.
+      assertEquals(null, f.thread().finishedAt)
+      val turnEnd = f.thread().turnFinishedAt!!
       delay(5)
       add(record, agentEnd() + "\n")
       f.awaitState("finished")
       f.awaitCount(0)
       // The count follows the end at once (#79); the end time of the thread is written after the wait.
-      withTimeout(10_000) { while (f.thread().finishedAt == turnEnd) delay(5) }
+      withTimeout(10_000) { while (f.thread().finishedAt == null) delay(5) }
       val after = f.thread()
       assertTrue(after.finishedAt!! > turnEnd, "${after.finishedAt} is after $turnEnd")
       assertEquals(j3.threads.ThreadState.IDLE, after.state)
@@ -759,6 +767,8 @@ class ThreadSessionBackgroundTest {
       val before = f.thread()
       f.agent().exit.complete(1)
       f.awaitCount(0)
+      // The count is written in the step of the end, before the item (#79).
+      withTimeout(10_000) { while (f.background().single().state == "running") delay(5) }
       assertEquals("gone", f.background().single().state)
       delay(300)
       assertEquals(before.finishedAt, f.thread().finishedAt)

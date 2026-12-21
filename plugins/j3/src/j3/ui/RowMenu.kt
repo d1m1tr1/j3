@@ -93,8 +93,8 @@ fun copyValue(thread: J3Thread, act: RowAct): String? = when (act) {
  * the mark for later, or as a last look at the time 0.
  */
 fun isUnread(thread: J3Thread, inFront: Boolean): Boolean {
-  val finished = thread.finishedAt ?: return false
-  return thread.state == ThreadState.IDLE && (thread.unreadWhenLeft || ((thread.backgroundAgents == 0 || thread.readAt == 0L) && !inFront && finished > thread.readAt))
+  val finished = thread.lastEndAt ?: return false
+  return thread.state == ThreadState.IDLE && (thread.unreadWhenLeft || ((thread.liveWork == 0 || thread.readAt == 0L) && !inFront && finished > thread.readAt))
 }
 
 /** What a click on a link in a message does. */

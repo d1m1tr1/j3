@@ -129,19 +129,31 @@ class ThreadsPanelStateTest {
   }
 
   @Test
+  fun `a failed reply with live work tells Failed at the reply's end and stays Working`() {
+    // #79 Call 4: a failure and a limit are told at the reply's end; live work keeps the row under Working.
+    val failed = failed().copy(live = j3.threads.LiveCounts(commands = 1))
+    assertEquals(ThreadStatus.WORKING, threadStatus(failed, nowMs = now))
+    assertEquals(listOf("Working"), threadsPanelState(listOf(failed), now).groups.map { it.title })
+    val limited = limited().copy(live = j3.threads.LiveCounts(subagents = 1))
+    assertEquals(ThreadStatus.WORKING, threadStatus(limited, nowMs = now))
+    val before = thread("A", "/x/alpha", ThreadState.WORKING)
+    assertEquals(listOf(j3.attention.AttentionKind.FAILED), j3.attention.attentionEvents(before, failed.copy(finishedAt = now)).map { it.kind })
+    assertEquals(ThreadStatus.FAILED, threadStatus(failed.copy(live = j3.threads.LiveCounts()), nowMs = now))
+  }
+
+  @Test
+  fun `a thread with a live command and no subagent is Working`() {
+    assertEquals(ThreadStatus.WORKING, threadStatus(behind(0).copy(live = j3.threads.LiveCounts(commands = 1)), nowMs = now))
+  }
+
+  @Test
   fun `a pinned thread with a running background subagent is in Working, not in Pinned`() {
     val state = threadsPanelState(listOf(behind().copy(pinned = true), thread("B", "/x/alpha", ThreadState.IDLE)), now)
     assertEquals(listOf("Working" to listOf("A"), "Done" to listOf("B")), state.groups.map { group -> group.title to group.rows.map { it.threadId } })
   }
 
   @Test
-  fun `a failure, a limit, a wait and a settled thread win over a running background subagent`() {
-    val failed = failed().copy(live = j3.threads.LiveCounts(subagents = 1))
-    assertEquals(ThreadStatus.FAILED, threadStatus(failed, nowMs = now))
-    assertEquals(listOf("Needs you"), threadsPanelState(listOf(failed), now).groups.map { it.title })
-    val limited = limited().copy(live = j3.threads.LiveCounts(subagents = 1))
-    assertEquals(ThreadStatus.LIMITED, threadStatus(limited, nowMs = now))
-    assertEquals(listOf("Needs you"), threadsPanelState(listOf(limited), now).groups.map { it.title })
+  fun `a wait and a settled thread win over a running background subagent`() {
     val waiting = thread("A", "/x/alpha", ThreadState.WAITING).copy(live = j3.threads.LiveCounts(subagents = 1))
     assertEquals(ThreadStatus.APPROVAL, threadStatus(waiting, nowMs = now))
     assertEquals(listOf("Needs you"), threadsPanelState(listOf(waiting), now).groups.map { it.title })

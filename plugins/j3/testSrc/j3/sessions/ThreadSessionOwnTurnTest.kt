@@ -2049,7 +2049,8 @@ class ThreadSessionOwnTurnTest {
       val (f, record, told) = withAgent(background, home, waitMs = 300) { text ->
         if (text == "go") startedTurn else listOf(AgentEvent.MessageChunk("ok"), AgentEvent.TurnEnded("end_turn"))
       }
-      val turnEnd = f.thread().finishedAt
+      // #79: the reply's end is turnFinishedAt while the subagent lives; finishedAt is not written.
+      val turnEnd = f.thread().turnFinishedAt
       var inside: j3.threads.J3Thread? = null
       f.agent().beforeLast = {
         // The wait is over while the turn of the user runs.
@@ -2061,7 +2062,7 @@ class ThreadSessionOwnTurnTest {
       f.await("the end of the subagent") { f.items().filterIsInstance<TranscriptItem.Background>().single().state == "finished" }
       f.session.send("more")
       assertEquals(ThreadState.WORKING, inside!!.state)
-      assertEquals(turnEnd, inside!!.finishedAt)
+      assertEquals(null, inside!!.finishedAt)
       assertTrue(f.thread().finishedAt!! > turnEnd!!)
       delay(400)
       assertEquals(listOf(j3.attention.AttentionKind.FINISHED), told.all())

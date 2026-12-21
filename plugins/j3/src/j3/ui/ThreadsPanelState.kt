@@ -225,12 +225,13 @@ fun threadStatus(thread: J3Thread, selected: Boolean = false, nowMs: Long = Syst
   ThreadState.WAITING -> if (thread.question) ThreadStatus.QUESTION else ThreadStatus.APPROVAL
   ThreadState.SETTLED -> ThreadStatus.SETTLED
   ThreadState.IDLE -> when {
+    // A background command or subagent of the thread runs: the thread works, with no turn open (#79). A failure
+    // and a limit were told at the reply's end, and show again when the last work ends.
+    thread.liveWork > 0 -> ThreadStatus.WORKING
     thread.outcome == TurnOutcome.FAILED -> ThreadStatus.FAILED
     // Like a failure, shown whether or not it was seen; unlike one, over by itself when the limit resets.
     isLimited(thread, nowMs / 1000) -> ThreadStatus.LIMITED
-    // A background subagent of the thread runs: the thread works, with no turn open. A failure and a limit win.
-    thread.backgroundAgents > 0 -> ThreadStatus.WORKING
-    thread.outcome == TurnOutcome.DONE && !selected && (thread.finishedAt ?: 0) > thread.readAt -> ThreadStatus.DONE_UNREAD
+    thread.outcome == TurnOutcome.DONE && !selected && (thread.lastEndAt ?: 0) > thread.readAt -> ThreadStatus.DONE_UNREAD
     else -> ThreadStatus.IDLE
   }
 }
