@@ -146,6 +146,7 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
         showInChat = { item -> threadId?.let { showInThread(project, it, item.toolKey) } },
         stop = { item -> liveSession?.stopLive(listOf(item.key)) },
         output = { item -> j3.ui.details.rememberOutput(item, liveSession) },
+        showAll = { item -> liveSession?.let { j3.ui.files.OutputTabs.getInstance(project).show(item.entry, it) } },
         steps = { item -> liveSteps[item.toolKey] },
       )
       val actions = j3.ui.details.DetailsActions(

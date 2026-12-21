@@ -343,6 +343,7 @@ internal class DevCommands : ProjectActivity {
           "p11-artifacts" -> LOG.info("j3 dev p11-artifacts: " + p11Artifacts(project))
           "panels-artifacts" -> LOG.info("j3 dev panels-artifacts: " + panelsArtifacts())
           "panels-details" -> LOG.info("j3 dev panels-details: " + panelsDetails())
+          "live-work-shots" -> LOG.info("j3 dev live-work-shots: " + liveWorkShots())
           "readme-shot" -> LOG.info("j3 dev readme-shot: " + readmeShot(project))
           "comment" -> comment(project)
           "queue" -> queue(project)
