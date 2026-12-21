@@ -1676,7 +1676,7 @@ class ChatViewModel(
     else RowChange({
       // The session changes hands in the same hold in which the thread says so.
       if (!session.useAgent(definition)) null
-      else it.copy(agentId = agentId, modelId = null, effortId = null,
+      else it.copy(agentId = agentId, modelId = null, modelUnlisted = false, effortId = null,
                    permissionMode = if (it.permissionMode in definition.modes) it.permissionMode else PermissionMode.SUPERVISED)
     })
   }
@@ -2116,7 +2116,7 @@ class ChatViewModel(
     val note = if (thread == null) null else modelsNote(models, started, checking, j3.agents.checksModels(thread.agentId) && checks != null, listedNone = listedNone)
     // No efforts while the models are looked for: the board draws none until the list is there.
     val efforts = if (note == ModelsNote.LOOKING) emptyList() else shownEfforts
-    val gonePicked = if (thread == null) null else gonePick(thread.modelId, models, started || thread.sessionId != null, ofThread?.known?.dropped.orEmpty(), ofThread?.known?.current, agent?.name ?: agentName, listedNone = listedNone && models.isEmpty())
+    val gonePicked = if (thread == null) null else gonePick(thread.modelId, models, started || thread.sessionId != null || thread.modelUnlisted, ofThread?.known?.dropped.orEmpty(), ofThread?.known?.current, agent?.name ?: agentName, listedNone = listedNone && models.isEmpty())
     val row = if (thread == null || facts == null) null else newThreadChoices(
       thread, hasMessages(thread, all), look.projects, facts.isRepository, facts.branches, facts.scratch,
       if (agents.isEmpty()) listOf(thread.agentId to agentName) else agents.map { it.id to it.name },

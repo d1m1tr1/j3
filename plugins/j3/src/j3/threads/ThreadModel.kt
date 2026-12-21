@@ -60,6 +60,11 @@ data class J3Thread(
   val permissionMode: PermissionMode = PermissionMode.SUPERVISED,
   /** The agent's reasoning-effort level picked for this thread, in the agent's own ids. */
   val effortId: String? = null,
+  /**
+   * [modelId] is a model of this thread alone: the user typed its id, or set it in the agent, and the agent does not
+   * list it for a new session. It is sent to the agent at the start, and it is not offered for new threads.
+   */
+  val modelUnlisted: Boolean = false,
   /** The user asked for this thread to work in its own git worktree. It is made with the first message. */
   val wantsWorktree: Boolean = false,
   val worktreePath: String? = null,

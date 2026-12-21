@@ -3,6 +3,7 @@ package j3.sessions
 import j3.agents.AgentConnection
 import j3.agents.AgentDefinition
 import j3.agents.AgentEvent
+import j3.agents.KnownModels
 import j3.agents.ModelChoice
 import j3.agents.ModelsListed
 import j3.agents.SessionInfo
@@ -71,9 +72,11 @@ class ThreadSessionModelReportTest {
     suspend fun until(what: () -> Boolean) = withTimeout(10_000) { while (!what()) delay(5) }
   }
 
+  private val nine = ModelChoice("m9", "m9")
+
   private fun fixture(background: CoroutineScope, store: ThreadStore = ThreadStore(), id: String = store.create("/tmp", "fake", null, "New thread").id,
-                      connect: (CoroutineScope) -> AgentConnection) =
-    Fixture(store, id, ThreadSession(id, store, AgentDefinition("fake", "Fake", connect = connect), background))
+                      known: KnownModels? = null, connect: (CoroutineScope) -> AgentConnection) =
+    Fixture(store, id, ThreadSession(id, store, AgentDefinition("fake", "Fake", connect = connect), background, knownModels = known))
 
   @Test
   fun `a model and an effort that the agent reports are the thread's, in a turn and between turns`() = withTempHome {
@@ -161,6 +164,38 @@ class ThreadSessionModelReportTest {
       f.session.send("and again")
       assertEquals("m1", f.model)
       assertEquals(listOf("Fake did not take the model m9. It runs One. It said: Model 'm9' not found"), f.notices)
+    }
+  }
+
+  @Test
+  fun `a model set in the agent stays with its thread and does not join the list that is kept for new threads`() = withTempHome { home ->
+    agentTest { background ->
+      val known = KnownModels(home.resolve("agent-models.json"))
+      val agents = ArrayDeque(listOf(Reporting(), Reporting(current = "m9", resumed = true, models = listOf(one, two, nine))))
+      val made = CopyOnWriteArrayList<Reporting>()
+      val f = fixture(background, known = known) { agents.removeFirst().also { made += it } }
+      f.session.send("go")
+      made[0].reports.trySend(ModelsListed(listOf(one, two, nine), "m9", emptyList(), null))
+      f.until { f.model == "m9" }
+      assertEquals(listOf(one, two, nine), f.session.models.value)
+      assertEquals(true, f.store.get(f.id)!!.modelUnlisted)
+      // A new list of the agent joins, the thread's own model does not.
+      val three = ModelChoice("m3", "Three")
+      made[0].report("m9", models = listOf(one, two, three, nine))
+      f.until { known.of("fake", null)?.models?.contains(three) == true }
+      // The efforts and the agent's own choice are of the model that the agent takes by itself.
+      assertEquals(j3.agents.Known(listOf(one, two, three), levels, "m1"), known.of("fake", null))
+      // A resumed session lists the model that it runs.
+      f.session.close()
+      f.session.send("again")
+      assertEquals("m9", f.model)
+      assertEquals(emptyList<String>(), made[1].told.toList())
+      assertEquals(listOf(one, two), known.of("fake", null)?.models)
+      assertEquals("m1", known.of("fake", null)?.current)
+      // Back on a listed model, nothing of it is left.
+      made[1].report("m2")
+      f.until { f.model == "m2" }
+      assertEquals(false, f.store.get(f.id)!!.modelUnlisted)
     }
   }
 }

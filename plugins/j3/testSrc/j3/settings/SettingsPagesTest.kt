@@ -146,6 +146,9 @@ class SettingsPagesTest {
       ),
       agentModelChoices(agents, threads, null to null) { agent, model -> names[model].takeIf { agent == "claude" } }.map { it.value to it.label },
     )
+    // A model of one thread alone is not offered for new threads.
+    val own = thread("claude", "claude-opus-5-6", null, 5).copy(modelUnlisted = true)
+    assertEquals(agentModelChoices(agents, threads, null to null), agentModelChoices(agents, threads + own, null to null))
     // What is stored stays in the list, also for an agent that is gone.
     assertEquals(("custom:gone" to "m1") to "custom:gone · m1 (not set up)", agentModelChoices(agents, threads, "custom:gone" to "m1").last().let { it.value to it.label })
     assertEquals(("custom:gone" to null) to "custom:gone (not set up)", agentModelChoices(agents, emptyList(), "custom:gone" to null).last().let { it.value to it.label })

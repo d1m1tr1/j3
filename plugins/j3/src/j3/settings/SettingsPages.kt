@@ -114,8 +114,8 @@ fun migrated(defaults: NewThreadDefaults): NewThreadDefaults = when {
 /**
  * The agent and model a new thread starts with, as one list: no choice first; then per agent the agent with its
  * own model (`Name`) and each model j3 saw a thread of that agent use, newest first (`Name · model`, the model as
- * the model picker names it: [modelLabel], else its id). The [chosen] pair stays in the list, and says so for an
- * agent that is no longer set up.
+ * the model picker names it: [modelLabel], else its id). A model of one thread alone is left out. The [chosen] pair
+ * stays in the list, and says so for an agent that is no longer set up.
  */
 fun agentModelChoices(
   agents: List<Pair<String, String>>, threads: List<J3Thread>, chosen: Pair<String?, String?>,
@@ -125,7 +125,7 @@ fun agentModelChoices(
   out += Choice(null to null, AS_LAST_THREAD)
   for ((id, name) in agents) {
     out += Choice(id to null, name)
-    val used = threads.filter { it.agentId == id }.sortedByDescending { it.createdAt }.mapNotNull { it.modelId }
+    val used = threads.filter { it.agentId == id && !it.modelUnlisted }.sortedByDescending { it.createdAt }.mapNotNull { it.modelId }
     val models = (used + listOfNotNull(chosen.second.takeIf { chosen.first == id })).distinct()
     for (model in models) out += Choice(id to model, "$name · ${modelLabel(id, model) ?: model}")
   }

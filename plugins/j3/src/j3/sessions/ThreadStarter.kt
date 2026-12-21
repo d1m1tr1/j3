@@ -165,7 +165,8 @@ class ThreadStarter(
       // Marked before its first message: a start of its own asks the user from its first turn on. A failure here
       // leaves the thread made: it is a first message not taken.
       val marked = try {
-        store.update(made.id) { it.copy(startedBy = StartedBy(from.id, from.title)) }
+        // A model that only the starter had is sent as it was there: the agent decides.
+        store.update(made.id) { it.copy(startedBy = StartedBy(from.id, from.title), modelUnlisted = sameAgent && starter.modelUnlisted) }
         true
       }
       catch (_: Exception) {

@@ -3761,6 +3761,9 @@ class ThreadSession(
       val taken = synchronized(gate) {
         if (connection !== from) return
         val changed = (listed.models != null && listed.models != _models.value) || (listed.efforts != null && listed.efforts != _efforts.value)
+        // One more row, and it is the model that runs: the agent added it for this session (`/model` with an id).
+        val added = listed.models?.filter { row -> _models.value.none { it.id == row.id } }?.singleOrNull()
+        if (added != null && _models.value.isNotEmpty() && added.id == listed.currentModelId) ownModels += added.id
         listed.models?.let { _models.value = it }
         listed.efforts?.let { _efforts.value = it }
         Triple(agent.id, agent.custom?.command, (_models.value to _efforts.value).takeIf { changed })
@@ -3770,13 +3773,42 @@ class ThreadSession(
         val model = listed.currentModelId ?: it.modelId
         // A list of no levels is of a model that has none. A list that was not named says nothing.
         val effort = if (listed.efforts == null) it.effortId else listed.currentEffortId
-        if (connection !== from || (it.modelId == model && it.effortId == effort)) it else it.copy(modelId = model, effortId = effort)
+        val unlisted = unlisted(model, _models.value)
+        if (connection !== from || (it.modelId == model && it.effortId == effort && it.modelUnlisted == unlisted)) it
+        else it.copy(modelId = model, effortId = effort, modelUnlisted = unlisted)
       }
       taken
     }
-    if (lists == null) return
-    knownModels?.let { known ->
-      withContext(Dispatchers.IO) { try { known.put(agentId, command, lists.first, lists.second, listed.currentModelId) } catch (_: Exception) {} }
+    if (lists != null) keepListed(agentId, command, lists.first, lists.second, listed.currentModelId, chosenByAgent = !resumed && (agentsModel == null || agentsModel == listed.currentModelId))
+  }
+
+  /**
+   * The models of this connection that are the thread's alone: the agent lists them because this session runs them,
+   * or the user typed them. They are not offered for new threads.
+   */
+  private val ownModels: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+  /** The model that the agent took by itself in a new session; null for a session that was resumed. */
+  @Volatile private var agentsModel: String? = null
+
+  /** Whether [id] is a model that the agent does not list for a new session ([j3.threads.J3Thread.modelUnlisted]). */
+  private fun unlisted(id: String?, models: List<ModelChoice>): Boolean =
+    id != null && (id in ownModels || (models.isNotEmpty() && models.none { it.id == id }))
+
+  /**
+   * Keeps the lists of the agent [agentId] for its threads that have not started, without [ownModels]. The efforts
+   * and the [current] model are kept only when the agent took that model by itself ([chosenByAgent]).
+   */
+  private suspend fun keepListed(agentId: String, command: List<String>?, models: List<ModelChoice>, efforts: List<ModelChoice>, current: String?, chosenByAgent: Boolean) {
+    val known = knownModels ?: return
+    withContext(Dispatchers.IO) {
+      try {
+        val before = known.of(agentId, command)
+        known.put(agentId, command, models.filter { it.id !in ownModels }, if (chosenByAgent || before == null) efforts else before.efforts, current.takeIf { chosenByAgent })
+      }
+      catch (e: Exception) {
+        rethrowControlFlowException(e)
+      }
     }
   }
 
@@ -3792,7 +3824,11 @@ class ThreadSession(
       // Stored only after the agent took it: the thread shows the model that runs.
       val live = connection
       if (live != null && !takes("model", modelId, _models.value, store.get(threadId)?.modelId) { live.selectModel(modelId) }) return
-      store.update(threadId) { if (forAgent != null && it.agentId != forAgent) it else it.copy(modelId = modelId) }
+      // Before the start: what the agent listed last time. No list known says nothing of the model.
+      val listed = if (live != null) _models.value
+                   else withContext(Dispatchers.IO) { try { knownModels?.of(agent.id, agent.custom?.command)?.models } catch (_: Exception) { null } }.orEmpty()
+      if (live != null && unlisted(modelId, listed)) ownModels += modelId
+      store.update(threadId) { if (forAgent != null && it.agentId != forAgent) it else it.copy(modelId = modelId, modelUnlisted = unlisted(modelId, listed)) }
     }
   }
 
@@ -4518,8 +4554,16 @@ class ThreadSession(
       // What a session cost and how full its context was belongs to that session. Account limits do not.
       if (!info.resumed) store.update(threadId) { it.copy(usage = it.usage?.let { old -> if (old.limits.isEmpty()) null else j3.usage.ThreadUsage(0, 0, limits = old.limits) }) }
       _models.value = info.models
+      // What was offered before this start: a pick was made from it.
+      val keptBefore = withContext(Dispatchers.IO) { try { knownModels?.of(agent.id, agent.custom?.command) } catch (_: Exception) { null } }
+      ownModels.clear()
+      agentsModel = info.currentModelId.takeUnless { info.resumed }
+      // A resumed session lists the model that it runs, also when a new session would not.
+      info.currentModelId?.takeIf { id ->
+        keptBefore?.models?.none { it.id == id } != false && ((thread.modelUnlisted && id == thread.modelId) || (info.resumed && !keptBefore?.models.isNullOrEmpty()))
+      }?.let { ownModels += it }
       // Kept for the picker of a thread of this agent that has not started. Ids and names only.
-      knownModels?.let { known -> try { known.put(agent.id, agent.custom?.command, info.models, info.efforts, info.currentModelId) } catch (_: Exception) {} }
+      keepListed(agent.id, agent.custom?.command, info.models, info.efforts, info.currentModelId, chosenByAgent = !info.resumed)
       _promptCapabilities.value = info.prompt
       _canSteer.value = info.canSteer
       // An agent the user added is known by the modes this session offers. They are kept with the session.
@@ -4527,11 +4571,14 @@ class ThreadSession(
         j3.agents.customModeIds(info.modeIds), info.modeNames, info.currentModeId?.takeIf { info.modeIds.isNotEmpty() },
       )
       val wanted = thread.modelId
-      // A thread that ran on a model stays on it, also when the agent does not list it: the agent decides.
-      fun offered(id: String) = info.models.any { it.id == id } || (thread.sessionId != null && info.models.isNotEmpty())
+      // A thread that ran on a model stays on it, also when the agent does not list it: the agent decides. A model of
+      // the thread alone, and one that was on offer until this start, go to the agent too. Any other is one that
+      // the picker named as gone, with what runs instead.
+      fun offered(id: String, own: Boolean) = info.models.any { it.id == id } ||
+        (info.models.isNotEmpty() && (own || thread.sessionId != null || keptBefore == null || keptBefore.models.any { it.id == id }))
       // A model the agent refuses is not a failed start: the agent runs the model it started with, and the thread says so.
       val model =
-        if (wanted == null || (wanted != info.currentModelId && !offered(wanted))) info.currentModelId
+        if (wanted == null || (wanted != info.currentModelId && !offered(wanted, thread.modelUnlisted))) info.currentModelId
         else if (wanted == info.currentModelId || takes("model", wanted, info.models, info.currentModelId) { fresh.selectModel(wanted) }) wanted
         else info.currentModelId
       _efforts.value = info.efforts
@@ -4542,7 +4589,9 @@ class ThreadSession(
         else info.currentEffortId
       // A model or an effort picked while the agent started is kept: it is newer than what the start read.
       store.update(threadId) {
-        it.copy(sessionId = info.sessionId, modelId = if (it.modelId == thread.modelId) model else it.modelId, effortId = if (it.effortId == thread.effortId) effort else it.effortId)
+        val picked = it.modelId != thread.modelId
+        it.copy(sessionId = info.sessionId, modelId = if (picked) it.modelId else model, modelUnlisted = if (picked) it.modelUnlisted else unlisted(model, info.models),
+                effortId = if (it.effortId == thread.effortId) effort else it.effortId)
       }
       // Published before the mode is applied, so a mode picked from now on reaches this connection too.
       // What was picked before the connection was there to tell is told now, in one step with publishing it: a pick
@@ -4563,8 +4612,8 @@ class ThreadSession(
       store.get(threadId)?.let { now ->
         val pickedModel = now.modelId
         if (pickedModel != model) {
-          if (pickedModel == null || !offered(pickedModel) || !takes("model", pickedModel, info.models, model) { fresh.selectModel(pickedModel) }) {
-            store.update(threadId) { if (it.modelId == pickedModel) it.copy(modelId = model) else it }
+          if (pickedModel == null || !offered(pickedModel, now.modelUnlisted) || !takes("model", pickedModel, info.models, model) { fresh.selectModel(pickedModel) }) {
+            store.update(threadId) { if (it.modelId == pickedModel) it.copy(modelId = model, modelUnlisted = unlisted(model, info.models)) else it }
           }
         }
         val pickedEffort = now.effortId
