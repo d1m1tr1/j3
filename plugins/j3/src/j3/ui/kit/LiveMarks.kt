@@ -1,0 +1,164 @@
+package j3.ui.kit
+
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.ProvidableCompositionLocal
+import androidx.compose.runtime.State
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onVisibilityChanged
+import androidx.compose.ui.platform.LocalWindowInfo
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
+import kotlin.coroutines.EmptyCoroutineContext
+
+/**
+ * What live marks move by: the shared ticker [motion], whether the policy lets them move ([allowed]), and the
+ * [clock] their start delay counts on (the ticker's own).
+ */
+class MotionEnv(val motion: LiveMotion, val allowed: State<Boolean>, val clock: MotionClock = SystemMotionClock) {
+  companion object {
+    /** No motion: what a surface with no app gets (tests, pictures without one). Nothing subscribes to its ticker. */
+    val Still: MotionEnv = MotionEnv(LiveMotion(CoroutineScope(EmptyCoroutineContext)), mutableStateOf(false))
+  }
+}
+
+/** The motion of the surface. [ProvideKit] provides the app's when no other is above it. */
+val LocalMotion: ProvidableCompositionLocal<MotionEnv> = staticCompositionLocalOf { MotionEnv.Still }
+
+/**
+ * Whether the Swing panel that holds this Compose surface is showing. The j3 hosts provide it from the panel
+ * (`j3.ui.j3ComposePanel`, `addJ3ComposeTab`): false until the panel is known. Null when no host provided it;
+ * [ProvideKit] then provides [Showing].
+ */
+val LocalPanelShowing: ProvidableCompositionLocal<State<Boolean>?> = staticCompositionLocalOf { null }
+
+/** A panel that is always showing: a surface with no j3 host (tests, pictures). */
+internal val Showing: State<Boolean> = mutableStateOf(true)
+
+/** A mark's own state of being on screen: placed in the window ([placed]), and not cut away by a parent ([unclipped]). */
+private class OnScreen {
+  var placed by mutableStateOf(false)
+  var unclipped by mutableStateOf(false)
+}
+
+/** When a mark was first seen live: [liveSinceMs] when known, else the first composition while live. */
+private class Start(var since: Long? = null) {
+  var started by mutableStateOf(false)
+}
+
+/**
+ * The gates of one mark. [open] is true while every gate is open: the policy allows motion, the window is focused,
+ * the panel is showing, the mark is on screen, it is live and not frozen, and it has been live for
+ * [KitMotion.START_DELAY_MS]. [settles] is true while a closed gate is the mark's own (frozen or ended) and the
+ * place still moves: then a dot eases back to full instead of snapping. [track] goes on the mark.
+ */
+internal class MarkGate(val open: Boolean, val settles: Boolean, val track: Modifier)
+
+/**
+ * The gates a mark uses to decide to move: open while the policy allows it, its window is focused, its panel and
+ * the mark are showing, it is [live] and not [frozen], and it has been live for [KitMotion.START_DELAY_MS] since
+ * [liveSinceMs] (else since it was first composed live). [identity] is the live item: a new one waits again.
+ * [MarkGate.track] must go on the mark itself.
+ */
+@Composable
+internal fun motionGate(live: Boolean, frozen: Boolean, liveSinceMs: Long?, identity: Any? = null): MarkGate {
+  val env = LocalMotion.current
+  val allowed = env.allowed.value
+  val focused = LocalWindowInfo.current.isWindowFocused
+  val panel = (LocalPanelShowing.current ?: Showing).value
+  val screen = remember { OnScreen() }
+  val start = remember(identity) { Start() }
+  // A mark that stops being live starts again when it is live again.
+  start.since = if (live) liveSinceMs ?: start.since ?: env.clock.nowMs() else null
+  val place = allowed && focused && panel && screen.placed && screen.unclipped
+  val eligible = place && live && !frozen
+  LaunchedEffect(start, live) {
+    if (!live) start.started = false
+  }
+  LaunchedEffect(start, eligible) {
+    val since = start.since
+    if (!eligible || start.started || since == null) return@LaunchedEffect
+    val wait = KitMotion.START_DELAY_MS - (env.clock.nowMs() - since)
+    if (wait > 0) delay(wait)
+    start.started = true
+  }
+  val track = remember(screen) {
+    Modifier
+      .onVisibilityChanged(minFractionVisible = 0f) { screen.placed = it }
+      .onGloballyPositioned { c -> screen.unclipped = c.boundsInWindow().let { it.width > 0f && it.height > 0f } }
+  }
+  return MarkGate(open = eligible && start.started, settles = place, track = track)
+}
+
+/** Holds the shared ticker while [open]; lets it go when the gate closes or the mark leaves. */
+@Composable
+private fun Subscribe(motion: LiveMotion, open: Boolean) {
+  DisposableEffect(motion, open) {
+    val held = if (open) motion.subscribe() else null
+    onDispose { held?.close() }
+  }
+}
+
+/**
+ * Turns the content with the shared phase ([spinAngle]) while every gate is open ([motionGate]); else it stands at
+ * angle 0, at once (board M1: a frozen ring snaps upright). The phase is read only in the layer, so a tick
+ * recomposes nothing.
+ */
+@Composable
+fun Modifier.liveSpin(live: Boolean, frozen: Boolean, liveSinceMs: Long? = null, identity: Any? = null): Modifier {
+  val env = LocalMotion.current
+  val gate = motionGate(live, frozen, liveSinceMs, identity)
+  Subscribe(env.motion, gate.open)
+  val phase = env.motion.phaseMs
+  val open = gate.open
+  return this.then(gate.track).graphicsLayer { rotationZ = if (open) spinAngle(phase.value) else 0f }
+}
+
+/**
+ * Dims the content with the shared pulse ([pulseAlpha]) under the same gates as [liveSpin]. A dot that freezes or
+ * ends eases back to full in [KitMotion.SETTLE_MS]; when the policy, the window, the panel or the screen stops it,
+ * it is full at once.
+ */
+@Composable
+fun Modifier.livePulse(live: Boolean, frozen: Boolean, liveSinceMs: Long? = null, identity: Any? = null): Modifier {
+  val env = LocalMotion.current
+  val gate = motionGate(live, frozen, liveSinceMs, identity)
+  Subscribe(env.motion, gate.open)
+  val phase = env.motion.phaseMs
+  val open = gate.open
+  val hold = remember { PulseHold() }
+  val progress = remember { Animatable(1f) }
+  // The opacity a settle starts from is taken when the gate closes, outside the composition's reads: a tick does
+  // not recompose the mark.
+  if (open) hold.wasOpen = true
+  else {
+    if (hold.wasOpen) hold.from = pulseAlpha(Snapshot.withoutReadObservation { phase.value })
+    hold.wasOpen = false
+    if (!gate.settles) hold.from = 1f
+  }
+  LaunchedEffect(open, gate.settles) {
+    when {
+      open -> progress.snapTo(0f)
+      gate.settles && hold.from < 1f -> progress.animateTo(1f, tween(KitMotion.SETTLE_MS, easing = settleEasing))
+      else -> progress.snapTo(1f)
+    }
+  }
+  return this.then(gate.track).graphicsLayer {
+    alpha = if (open) pulseAlpha(phase.value) else hold.from + (1f - hold.from) * progress.value
+  }
+}
+
+/** Where a pulsing dot's settle starts: the opacity it had when its gate closed. */
+private class PulseHold(var from: Float = 1f, var wasOpen: Boolean = false)

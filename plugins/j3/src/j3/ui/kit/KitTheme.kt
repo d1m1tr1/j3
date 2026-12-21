@@ -288,7 +288,7 @@ private fun appKey(key: String): Int? {
 }
 
 /**
- * Provides [LocalKit] for the theme that is on and the Appearance font. [base] overrides the Appearance size and
+ * Provides [LocalKit] for the theme that is on and the Appearance font, and [LocalPanelShowing] where no host did. [base] overrides the Appearance size and
  * [mode] the theme (pictures and tests). The theme's id is read once and again on each change of theme; the kit is
  * made again when the theme, the font or its size change.
  */
@@ -312,5 +312,7 @@ fun ProvideKit(base: Int? = null, mode: KitMode? = null, content: @Composable ()
   val values = remember(kitMode, kitBase, terminal, themeId, dark, defaultStyle.fontFamily, editorStyle.fontFamily) {
     kitValues(kitMode, kitBase, terminal, defaultStyle.fontFamily, editorStyle.fontFamily, ::appKey)
   }
-  CompositionLocalProvider(LocalKit provides values) { content() }
+  // A surface with no j3 host above it (tests, pictures) is showing; a host's own value is never shadowed.
+  val panel = LocalPanelShowing.current ?: Showing
+  CompositionLocalProvider(LocalKit provides values, LocalPanelShowing provides panel) { content() }
 }
