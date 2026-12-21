@@ -24,6 +24,9 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performMouseInput
+import androidx.compose.ui.test.rightClick
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.requestFocus
@@ -151,5 +154,43 @@ class KitIconButtonUiTest {
     enabled = false
     waitForIdle()
     onNodeWithTag("b").assertIsFocused()
+  }
+
+  @Test
+  fun `a secondary click does not press a Stop that keeps its focus while off`() = runComposeUiTest {
+    // Codex on 1b684aded987: only the primary button presses.
+    var pressed = 0
+    setContent {
+      CompositionLocalProvider(LocalKit provides dark) {
+        IconButton(rowStopGlyph, "Stop", { pressed++ }, Modifier.testTag("b"), size = IconButtonSize.Row, focusableWhenDisabled = true)
+      }
+    }
+    onNodeWithTag("b").performMouseInput { rightClick() }
+    waitForIdle()
+    assertEquals(0, pressed)
+    onNodeWithTag("b").performMouseInput { click() }
+    waitForIdle()
+    assertEquals(1, pressed)
+  }
+
+  @Test
+  fun `a key pressed while off does not act when it is let go after the button turned on`() = runComposeUiTest {
+    var pressed = 0
+    var enabled by mutableStateOf(false)
+    setContent {
+      CompositionLocalProvider(LocalKit provides dark) {
+        IconButton(rowStopGlyph, "Stop", { pressed++ }, Modifier.testTag("b"), size = IconButtonSize.Row, enabled = enabled, focusableWhenDisabled = true)
+      }
+    }
+    onNodeWithTag("b").requestFocus()
+    onNodeWithTag("b").performKeyInput { keyDown(Key.Enter) }
+    enabled = true
+    waitForIdle()
+    onNodeWithTag("b").performKeyInput { keyUp(Key.Enter) }
+    waitForIdle()
+    assertEquals(0, pressed)
+    onNodeWithTag("b").performKeyInput { pressKey(Key.Enter) }
+    waitForIdle()
+    assertEquals(1, pressed)
   }
 }

@@ -271,7 +271,8 @@ private fun IconButtonFrame(
   val shape = RoundedCornerShape(KitRadius.dp.control)
   // A button that is off says why with its name: the reason is its tooltip.
   val name = if (!enabled && focusableWhenDisabled && said != tip) "$said, $tip" else said
-  KitTooltip(tip) {
+  // The tooltip of the pointer stays quiet while the keyboard's shows: one tooltip at a time.
+  KitTooltip(tip, enabled = !(tipOnFocus && shown.ring)) {
     Box(
       modifier.size(size.px.dp).kitFocusRing(shown.ring, shape, FOCUS_OFFSET_BUTTON).partFrame(look, shape)
         .kitPress(state, name, Role.Button, enabled, onClick, focusableWhenDisabled = focusableWhenDisabled),
@@ -281,11 +282,21 @@ private fun IconButtonFrame(
       // With the keyboard on it, the tooltip shows under the button: a pointer is not needed to read it. Opt-in: a
       // popup of its own is another window, which a button of a row of today does not open.
       if (tipOnFocus && shown.ring) {
-        val below = with(androidx.compose.ui.platform.LocalDensity.current) { (size.px + TOOLTIP_OFFSET).dp.roundToPx() }
-        androidx.compose.ui.window.Popup(alignment = Alignment.TopStart, offset = androidx.compose.ui.unit.IntOffset(0, below)) { KitTooltipBody(tip) }
+        // As the board draws it (M6 `.tip`): above the button, its right edge 4 past the button's.
+        val gap = with(androidx.compose.ui.platform.LocalDensity.current) { KitSpace.s1_5.dp.roundToPx() }
+        val past = with(androidx.compose.ui.platform.LocalDensity.current) { KitSpace.s1.dp.roundToPx() }
+        androidx.compose.ui.window.Popup(popupPositionProvider = androidx.compose.runtime.remember(gap, past) { aboveRight(gap, past) }) { KitTooltipBody(tip) }
       }
     }
   }
+}
+
+/** Places a popup above its anchor, [gap] over it, its right edge [past] beyond the anchor's right edge. */
+private fun aboveRight(gap: Int, past: Int) = object : androidx.compose.ui.window.PopupPositionProvider {
+  override fun calculatePosition(
+    anchorBounds: androidx.compose.ui.unit.IntRect, windowSize: androidx.compose.ui.unit.IntSize, layoutDirection: androidx.compose.ui.unit.LayoutDirection,
+    popupContentSize: androidx.compose.ui.unit.IntSize,
+  ) = androidx.compose.ui.unit.IntOffset(anchorBounds.right + past - popupContentSize.width, anchorBounds.top - gap - popupContentSize.height)
 }
 
 /** The chevron of a menu trigger. */

@@ -16,6 +16,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.isPrimaryPressed
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
@@ -59,6 +60,8 @@ fun Modifier.kitPress(
     if (!enabled) disabled()
   }
   if (!enabled && !focusableWhenDisabled) return described
+  // Whether the Enter or Space that is down was pressed while the part was on.
+  val keyDownOn = androidx.compose.runtime.remember { booleanArrayOf(false) }
   // The same chain on and off: the focus stays when the part turns off (a Stop that turns Stopping…).
   if (focusableWhenDisabled) return semantics(mergeDescendants = true) {
     said?.let { contentDescription = it }
@@ -70,15 +73,20 @@ fun Modifier.kitPress(
       state.inside = it.hasFocus
       if (!it.hasFocus) state.byPointer = false
     }
-    // A press ends here: it reaches the part only while it is on, and never the part it stands on.
+    // A press ends here: it reaches the part only while it is on, and never the part it stands on. Only the primary
+    // button presses, and only a press and a release that both happened while the part is on, inside it.
     .pointerInput(enabled) {
       awaitPointerEventScope {
         var down = false
         while (true) {
           val event = awaitPointerEvent()
-          if (event.type == PointerEventType.Press) { state.byPointer = true; down = true }
-          if (event.type == PointerEventType.Release && down && enabled && event.changes.all { it.position.x in 0f..size.width.toFloat() && it.position.y in 0f..size.height.toFloat() }) act()
-          if (event.type == PointerEventType.Release) down = false
+          if (event.type == PointerEventType.Press) {
+            state.byPointer = true
+            down = enabled && event.buttons.isPrimaryPressed && event.changes.none { it.isConsumed }
+          }
+          val inside = event.changes.all { it.position.x in 0f..size.width.toFloat() && it.position.y in 0f..size.height.toFloat() }
+          if (event.type == PointerEventType.Release && down && enabled && inside && event.changes.none { it.isConsumed }) act()
+          if (event.type == PointerEventType.Release || event.type == PointerEventType.Exit) down = false
           if (event.type == PointerEventType.Press || event.type == PointerEventType.Release) event.changes.forEach { it.consume() }
         }
       }
@@ -87,8 +95,11 @@ fun Modifier.kitPress(
     .onPreviewKeyEvent { event ->
       state.byPointer = false
       if (!state.focused) return@onPreviewKeyEvent false
-      // While off, Enter and Space are taken and do nothing.
-      if (enabled && rowActs(event.key, event.type, state.focused)) act()
+      // While off, Enter and Space are taken and do nothing. A key pressed while off does not act when it is let go
+      // after the part turned on.
+      if (isRowPress(event.key) && event.type == androidx.compose.ui.input.key.KeyEventType.KeyDown) keyDownOn[0] = enabled
+      if (enabled && keyDownOn[0] && rowActs(event.key, event.type, state.focused)) act()
+      if (event.type == androidx.compose.ui.input.key.KeyEventType.KeyUp && isRowPress(event.key)) keyDownOn[0] = false
       isRowPress(event.key)
     }
     .focusable(interactionSource = state.source)

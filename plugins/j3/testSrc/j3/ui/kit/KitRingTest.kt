@@ -89,7 +89,14 @@ class KitRingTest {
     assertEquals(old, new)
     val (failedOld, failedNew) = compare(16, KitMode.Light, { todaysRing(16, color, live = false) }, { KitRing(RingKind.Failed, color, 16) })
     assertEquals(failedOld, failedNew)
-    val (_, dashed) = compare(16, KitMode.Light, { todaysRing(16, Color.Transparent, live = false) }, { KitRing(RingKind.Dashed, color, 16) })
-    assertTrue(dashed.toSet().size > 1, "the dashed circle draws")
+    // The dashed circle of a running subagent as Controls.kt drew it before (bed85bc5d59b): radius 9, stroke 1.7, dash 3 / 3.5 on 24.
+    val (dashedOld, dashedNew) = compare(16, KitMode.Light, {
+      Canvas(Modifier.size(16.dp)) {
+        val unit = size.width / 24f
+        drawCircle(color, radius = 9 * unit, center = Offset(12 * unit, 12 * unit),
+                   style = Stroke(1.7f * unit, cap = androidx.compose.ui.graphics.StrokeCap.Round, pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(3f * unit, 3.5f * unit))))
+      }
+    }, { KitRing(RingKind.Dashed, color, 16) })
+    assertEquals(dashedOld, dashedNew)
   }
 }
