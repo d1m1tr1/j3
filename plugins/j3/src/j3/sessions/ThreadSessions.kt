@@ -144,7 +144,7 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
     // transcripts, and each thread with running work gets its session, which finds out what still runs.
     scope.launch(kotlinx.coroutines.Dispatchers.IO) {
       try {
-        for (id in restoreLiveCounts(store)) getOrNull(id)
+        for (id in restoreLiveCounts(store) { sessions.existing(it) != null }) getOrNull(id)
       }
       catch (e: Exception) {
         if (e is kotlinx.coroutines.CancellationException) throw e

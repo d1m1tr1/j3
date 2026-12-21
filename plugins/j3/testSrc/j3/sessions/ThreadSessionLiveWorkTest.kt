@@ -867,4 +867,44 @@ class ThreadSessionLiveWorkTest {
       assertEquals(7L, store.get(id)!!.finishedAt)
     }
   }
+
+  @Test
+  fun `a living process whose start the system does not give now is kept for the check, not ended`() = withTempHome {
+    agentTest { background ->
+      // Codex on b5fbdf78be64: an unknown start is no proof of an end; the check tries again.
+      val table = processTable()
+      val (store, id) = leftStore(LiveCounts(commands = 1), leftCommand(30, table.id(30).start.toString()))
+      table.procs[30] = table.Proc(30, null, 21)
+      val session = leftSession(store, id, background, table)
+      session.swept.join()
+      assertEquals(LiveState.RUNNING, session.liveWork.value.entries.single().state)
+      assertEquals("running", store.transcript(id).filterIsInstance<TranscriptItem.Background>().single().state)
+    }
+  }
+
+  @Test
+  fun `phase 2 leaves the counts of a thread whose session is open to that session`() = withTempHome {
+    // Codex on b5fbdf78be64: the session swept its items meanwhile; a write of phase 2 would bring back a stale count.
+    val (store, id) = leftStore(LiveCounts(), leftCommand())
+    assertEquals(listOf(id), restoreLiveCounts(store) { it == id })
+    assertEquals(LiveCounts(), store.get(id)!!.live)
+  }
+
+  @Test
+  fun `a restored command ends by its own item, also when a new command took its task id`() = withTempHome {
+    agentTest { background ->
+      // Codex on b5fbdf78be64: the newest item of the task id is another command.
+      val table = processTable()
+      val newer = leftCommand(task = TASK).copy(key = "bg-t2-tool-x", toolKey = "t2-tool-x", startedAt = 9_000)
+      val (store, id) = leftStore(LiveCounts(commands = 1), leftCommand(30, table.id(30).start.toString()))
+      val session = leftSession(store, id, background, table)
+      session.liveCheckMs = 20
+      session.swept.join()
+      store.append(id, newer)
+      table.procs.getValue(30).living = false
+      table.procs.getValue(31).living = false
+      withTimeout(10_000) { while (store.transcript(id).filterIsInstance<TranscriptItem.Background>().first().state == "running") delay(10) }
+      assertEquals(listOf("finished", "running"), store.transcript(id).filterIsInstance<TranscriptItem.Background>().map { it.state })
+    }
+  }
 }

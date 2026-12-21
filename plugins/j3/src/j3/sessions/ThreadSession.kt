@@ -1651,6 +1651,9 @@ class ThreadSession(
   private suspend fun runTurn(
     message: QueuedMessage, onHeld: () -> Unit, onlyIf: ((j3.threads.J3Thread) -> Boolean)? = null, onNotStarted: (String) -> Unit = {}, onAccepted: () -> Unit,
   ): Boolean {
+    // The sweep of the session's start decides first what of an earlier run still lives: a reply that ends before
+    // it would write its end time with work that is restored after it (#79 Call 4).
+    swept.join()
     val text = message.text
     // A message of another thread's agent: written as that thread's, and handed over as its quote.
     val from = message.from
@@ -4841,7 +4844,10 @@ class ThreadSession(
     val pid = item.pid ?: return false
     val start = item.pidStart?.let { runCatching { java.time.Instant.parse(it) }.getOrNull() } ?: return false
     val identity = ProcIdentity(pid, start)
-    val handle = freshHandle(processes, identity)?.takeIf { it.sameUser() } ?: return false
+    val handle = processes.of(pid)?.takeIf { it.alive() } ?: return false
+    // A start that the system does not give now proves nothing: the entry is kept, and the check looks again. It
+    // gives no authority until the start is the kept one (a signal compares it first).
+    if (handle.start != null && (handle.start != start || !handle.sameUser())) return false
     if (handle.pid in forbiddenPids(processes, null)) return false
     return synchronized(transcriptOrder) {
       if (startedKey(item.key) in startedHere || _liveWork.value.entries.any { it.key == item.key }) return@synchronized true
@@ -5034,7 +5040,9 @@ class ThreadSession(
         store.transcript(threadId).firstOrNull { it.key == sweptKey } as? TranscriptItem.Background ?: return
       }
       else {
-        val found = store.transcript(threadId).lastOrNull { it is TranscriptItem.Background && it.taskId == taskId } as? TranscriptItem.Background
+        // An end by the check names its entry, whose item is the one of its key: a newer command can have the task id.
+        val found = (check?.let { c -> store.transcript(threadId).lastOrNull { it.key == c.key } }
+                     ?: store.transcript(threadId).lastOrNull { it is TranscriptItem.Background && it.taskId == taskId }) as? TranscriptItem.Background
         if (found == null || j3.threads.backgroundState(found.state) != j3.threads.BackgroundState.RUNNING) {
           // Another reader told this end a moment ago. That end tells the count, and this one is nothing new.
           if (taskId !in followedTasks) return
