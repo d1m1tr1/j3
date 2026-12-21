@@ -47,6 +47,8 @@ interface ProcessTable {
    */
   fun realFile(path: Path): Observed<Path?> = try {
     if (!java.nio.file.Files.readAttributes(path, java.nio.file.attribute.BasicFileAttributes::class.java, java.nio.file.LinkOption.NOFOLLOW_LINKS).isRegularFile) Observed.Complete(null)
+    // A link in a folder of the path, or a second name of the file, names some other task's file: nothing.
+    else if (!taskFileUnlinked(path)) Observed.Complete(null)
     else Observed.Complete(path.parent?.toRealPath()?.resolve(path.fileName))
   }
   catch (_: java.nio.file.NoSuchFileException) {

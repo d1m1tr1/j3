@@ -5,6 +5,7 @@ import j3.sessions.LiveEntry
 import j3.sessions.LiveKind
 import j3.sessions.LiveState
 import j3.sessions.LiveWorkState
+import j3.sessions.Owner
 import j3.sessions.StopFailure
 import j3.threads.plainLine
 import j3.ui.chat.StopLook
@@ -166,8 +167,12 @@ internal fun liveItem(entry: LiveEntry, state: LiveWorkState, turnRuns: Boolean,
  * then Ended (this reply's ends, newest first). With no entry there is no group; `Background · 0` with its empty line
  * shows only when Details was [openedOnto] the group and the last item ended meanwhile.
  */
-internal fun liveGroups(state: LiveWorkState, turnRuns: Boolean, queued: Boolean, agentAlive: Boolean, openedOnto: Boolean, now: Long): LiveGroups {
-  fun items(entries: List<LiveEntry>) = entries.map { liveItem(it, state, turnRuns, queued, agentAlive, now) }
+internal fun liveGroups(
+  state: LiveWorkState, turnRuns: Boolean, queued: Boolean, agentAlive: Boolean, openedOnto: Boolean, now: Long,
+  /** The owner whose agent Stop asks; null: every entry's agent is the one that lives. Another owner's entry is stopped directly. */
+  askedOwner: Owner? = null,
+): LiveGroups {
+  fun items(entries: List<LiveEntry>) = entries.map { liveItem(it, state, turnRuns, queued, agentAlive && (askedOwner == null || it.owner == askedOwner), now) }
   val live = items(state.live)
   // Opened onto the group, and what was there ended meanwhile (also after a restart, with no reply).
   val emptyLine = live.isEmpty() && openedOnto && state.entries.isNotEmpty()

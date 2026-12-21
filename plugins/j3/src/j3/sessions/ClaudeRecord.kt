@@ -43,6 +43,34 @@ fun taskPlace(outputPath: String, taskId: String, sessionId: String?): TaskPlace
   return TaskPlace(project, session, taskId)
 }
 
+/**
+ * Whether the task file [path] is named with no link: none of its folders below the top level is a link (`/tmp` and
+ * `/var` of macOS are links at the top level), the file is no link, and it has one name only (no hard link of
+ * another task's file). A file whose names cannot be read is not. Reads the file system: not for the UI thread.
+ */
+fun taskFileUnlinked(path: Path): Boolean = try {
+  val absolute = path.toAbsolutePath()
+  var at: Path? = absolute
+  var ok = true
+  while (at != null && at.nameCount > 1) {
+    if (Files.isSymbolicLink(at)) { ok = false; break }
+    at = at.parent
+  }
+  ok && (Files.getAttribute(absolute, "unix:nlink", LinkOption.NOFOLLOW_LINKS) as? Int) == 1
+}
+catch (_: java.io.IOException) {
+  false
+}
+catch (_: UnsupportedOperationException) {
+  false
+}
+catch (_: IllegalArgumentException) {
+  false
+}
+catch (_: SecurityException) {
+  false
+}
+
 /** The folder of Claude's own files: `CLAUDE_CONFIG_DIR` of [env] when it is an absolute path, else `.claude` in [home]. */
 fun claudeConfigDir(env: Map<String, String>, home: Path): Path {
   val given = env["CLAUDE_CONFIG_DIR"]?.takeIf { it.isNotEmpty() }?.let {

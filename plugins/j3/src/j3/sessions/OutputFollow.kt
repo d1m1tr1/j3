@@ -55,6 +55,8 @@ class OutputFollow(
       if (!attributes.isRegularFile) return FollowRead.Unreadable
       val folder = named.parent?.toRealPath() ?: return FollowRead.Unreadable
       if (folder.fileName?.toString() != "tasks") return FollowRead.Unreadable
+      // No link in its folders and no second name: a substituted folder or file gives nothing.
+      if (!taskFileUnlinked(named)) return FollowRead.Unreadable
       // The real folder too is the task's: a link to another session's tasks folder gives nothing.
       if (taskPlace(folder.resolve(named.fileName).toString(), taskId, sessionId) == null) return FollowRead.Unreadable
       var restarted = false

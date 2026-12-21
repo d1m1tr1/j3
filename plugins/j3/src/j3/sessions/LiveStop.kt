@@ -93,20 +93,22 @@ class LiveStop(
     // As the reservation decided, which the notice says: the entries of the agent that is asked are asked; the others
     // (a restored command, one of an earlier connection) are stopped directly.
     val toAsk = synchronized(stepLock) { reserved.filter { r -> heldNow(r.key, id)?.stop?.asked == true } }
+    var reserved = reserved
     if (toAsk.isNotEmpty()) {
-      val withdraw = { for (e in reserved) apply(LiveSignal.StopWithdrawn(e.key, e.owner, id)) }
+      val withdraw = { for (e in toAsk) apply(LiveSignal.StopWithdrawn(e.key, e.owner, id)) }
       // The agent exited since the press: nobody to ask. The attempt is let go and made again, now direct (Call 7).
       if (!agentAlive()) {
-        withdraw()
+        for (e in reserved) apply(LiveSignal.StopWithdrawn(e.key, e.owner, id))
         press(reserved.map { it.key })
         return
       }
-      // A message that is dropped before the agent has it rolls the reservation back too.
+      // A message that is dropped before the agent has it rolls the asked entries back; the direct ones go on.
       if (!ask(toAsk, withdraw)) {
         withdraw()
-        return
+        reserved = reserved.filter { r -> toAsk.none { it.key == r.key } }
+        if (reserved.isEmpty()) return
       }
-      delay(termMs)
+      else delay(termMs)
     }
     val targets = ArrayList<Target>()
     for (r in reserved) {

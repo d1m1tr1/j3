@@ -24,6 +24,8 @@ class LiveStopTest {
   private class Harness(val scope: TestScope, val table: FakeTable, var state: LiveWorkState) {
     var agent = true
     var taken = true
+    /** The owner whose agent is asked, as the session's reservation says. */
+    var askedOwner: Owner = Owner(1, "s-1")
     val messages = ArrayList<String>()
     var extra: Set<ProcIdentity> = emptySet()
     var dropped: () -> Unit = {}
@@ -31,7 +33,7 @@ class LiveStopTest {
       scope, table, entries = { state.entries },
       reserve = { keys, id ->
         state.entries.filter { it.key in keys && it.state == LiveState.RUNNING && (agent || it.identity != null) }.onEach {
-          state = apply(state, LiveSignal.StopAsked(it.key, it.owner, StopAttempt(id, StopStep.ASKED, asked = agent), scope.testScheduler.currentTime))
+          state = apply(state, LiveSignal.StopAsked(it.key, it.owner, StopAttempt(id, StopStep.ASKED, asked = agent && it.owner == askedOwner), scope.testScheduler.currentTime))
         }
       },
       ask = { entries, dropped -> messages += stopMessageOf(entries); this.dropped = dropped; taken },
@@ -77,6 +79,18 @@ class LiveStopTest {
     assertEquals(emptyList<String>(), h.messages)
     assertEquals(LiveState.STOPPING, h.of().state)
     assertEquals(false, h.of().stop?.asked)
+  }
+
+  @Test
+  fun `an entry of another owner is stopped directly, also when the ask of the others is dropped`() = runTest {
+    val t = table()
+    val other = Owner(9, "s-0")
+    val h = harness(entry(identity = t.id(30)).copy(owner = other), entry("bg-b", identity = null), t = t)
+    h.taken = false
+    h.stop.press(listOf("bg-a", "bg-b"))
+    runCurrent()
+    assertEquals(LiveState.RUNNING, h.of("bg-b").state)
+    assertEquals(listOf("TERM 30", "TERM 31"), t.signals.take(2))
   }
 
   @Test

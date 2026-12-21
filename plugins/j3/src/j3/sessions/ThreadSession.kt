@@ -470,8 +470,6 @@ class ThreadSession(
         try {
           if (store.get(threadId) != null) store.update(threadId) { thread ->
             if (thread.state != ThreadState.IDLE || thread.turnStartedAt != null) thread
-            // A failed or limited reply wrote its end at once (Ruling 18): its work ending does not write it again.
-            else if (thread.outcome == j3.threads.TurnOutcome.FAILED || thread.outcome == j3.threads.TurnOutcome.LIMITED) thread
             // A new time of the end makes the thread unread and is told once.
             else maxOf(System.currentTimeMillis(), (thread.finishedAt ?: 0) + 1).let {
               thread.copy(finishedAt = it, backgroundFinishedAt = it, turnFinishedAt = thread.turnEnd)
@@ -588,6 +586,9 @@ class ThreadSession(
    * With no agent only commands with a kept identity can be stopped. True when something is being stopped.
    */
   fun stopLive(keys: Collection<String>): Boolean = liveStop.press(keys) != null
+
+  /** The owner whose agent a Stop asks now: the living connection's; null with none. Another owner's entry is stopped directly. */
+  fun askableOwner(): Owner? = synchronized(gate) { connection }?.takeIf { agentAlive() }?.let { c -> synchronized(transcriptOrder) { ownerOf(c) } }
 
   /** Whether the agent of the session can be asked now: Details says what Stop does by it (Rulings 13, 16). */
   fun agentConnected(): Boolean = agentAlive()

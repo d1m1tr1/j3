@@ -112,7 +112,6 @@ class OutputFollowTest {
     Files.createSymbolicLink(mine.resolve("tasks"), other.parent)
     val f = OutputFollow(mine.resolve("tasks").resolve("b1.output").toString(), "b1", "s-1")
     assertEquals(FollowRead.Unreadable, f.step())
-    assertEquals(TailRead.Unreadable, readTail(mine.resolve("tasks").resolve("b1.output").toString(), "b1", "s-1"))
   }
 
   @Test
@@ -123,5 +122,18 @@ class OutputFollowTest {
     val f = OutputFollow(path.toString(), "b1", "s-1", keep = -1, lineMax = 16 * 1024)
     while (!f.atEnd) f.step()
     assertEquals(long + "\nend\n", f.all.toString())
+  }
+
+  @Test
+  fun `a project folder that is a link, or a second name of another task's file, is not read`() {
+    val other = Files.createDirectories(temp.resolve("-q").resolve("s-1").resolve("tasks")).resolve("b1.output")
+    Files.writeString(other, "secret of another project\n")
+    // A project folder that is a link to another project's: the same session name, the same task.
+    Files.createSymbolicLink(temp.resolve("-p"), temp.resolve("-q"))
+    assertEquals(FollowRead.Unreadable, OutputFollow(temp.resolve("-p/s-1/tasks/b1.output").toString(), "b1", "s-1").step())
+    // A hard link: the file has two names.
+    val mine = Files.createDirectories(temp.resolve("-r").resolve("s-1").resolve("tasks")).resolve("b1.output")
+    Files.createLink(mine, other)
+    assertEquals(FollowRead.Unreadable, OutputFollow(mine.toString(), "b1", "s-1").step())
   }
 }

@@ -28,6 +28,9 @@ private const val TAB_COMMAND_MAX = 40
 /** How often an open output tab reads on, in milliseconds. */
 internal const val OUTPUT_TAB_READ_MS = 1_000L
 
+/** How often a Codex tab looks after its command's end: what is kept can still change, seldom. */
+private const val OUTPUT_TAB_ENDED_MS = 5_000L
+
 /** The most bytes of one line that a tab keeps: far more than a fold's, still bounded. */
 private const val TAB_LINE_MAX = 1024 * 1024
 
@@ -119,9 +122,8 @@ internal class OutputTabs(private val project: Project, private val scope: Corou
               val text = CODEX_KEPT_HEAD + "\n\n" + ((now as? TailRead.Text)?.text.orEmpty())
               withContext(Dispatchers.EDT) { replace(file, document, text) }
             }
-            // Ended and shown once since: the tab reads no more.
-            if (ended && last == now) break
-            delay(OUTPUT_TAB_READ_MS)
+            // After the end the agent may still send the last of the output: read on, but seldom.
+            delay(if (ended) OUTPUT_TAB_ENDED_MS else OUTPUT_TAB_READ_MS)
           }
         }
         finally {

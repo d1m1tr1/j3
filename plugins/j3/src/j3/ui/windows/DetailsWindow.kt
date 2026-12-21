@@ -164,7 +164,7 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
       var openedOnto by remember(threadId) { androidx.compose.runtime.mutableStateOf(false) }
       // The request taken: its id, which the focus waits on. Taken and unfolded with no wait, so that the
       // recomposition that the taking causes cancels nothing.
-      var revealTaken by remember { androidx.compose.runtime.mutableStateOf<Long?>(null) }
+      var revealTaken by remember(threadId) { androidx.compose.runtime.mutableStateOf<Long?>(null) }
       androidx.compose.runtime.LaunchedEffect(revealAsked, liveThread) {
         val id = liveThread ?: return@LaunchedEffect
         val taken = reveal.requests.take(id, System.currentTimeMillis()) ?: return@LaunchedEffect
@@ -176,13 +176,14 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
         openedOnto = true
         revealTaken = taken.id
       }
-      androidx.compose.runtime.LaunchedEffect(revealTaken) {
+      // Keyed by the thread too: a switch meanwhile ends the wait, and focuses nothing of the other thread.
+      androidx.compose.runtime.LaunchedEffect(revealTaken, threadId) {
         if (revealTaken == null) return@LaunchedEffect
         // Once the unfolded blocks are laid out the item takes the focus, which brings it into view.
         focusWhenLaidOut(focusFirst)
       }
       val shownLive = liveSession?.let { session ->
-        j3.ui.details.liveGroups(liveState, liveState.turnRuns, queuedNow.isNotEmpty(), session.agentConnected(), openedOnto, remember(tick, liveClock, liveState) { System.currentTimeMillis() })
+        j3.ui.details.liveGroups(liveState, liveState.turnRuns, queuedNow.isNotEmpty(), session.agentConnected(), openedOnto, remember(tick, liveClock, liveState) { System.currentTimeMillis() }, session.askableOwner())
       }
       val liveActions = j3.ui.details.LiveActions(
         groupFolded = { group -> liveFolds["$threadId|${group.name}"] ?: (group != j3.ui.details.LiveGroup.Background) },
