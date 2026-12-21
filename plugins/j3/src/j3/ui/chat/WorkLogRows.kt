@@ -402,23 +402,6 @@ internal fun WorkLogView(
   }
 }
 
-/**
- * [rows] of the work log drawn as the work log draws them, with no line over them: the steps of one subagent in the
- * window `Background work`. [steps] are the items that the rows come from. [toggled] holds which rows are open.
- */
-@Composable
-internal fun StepRows(
-  rows: List<WorkRow>, steps: List<TranscriptItem>, toggled: MutableMap<String, Boolean>, workDir: String?, onOpenDiff: (FileDiff) -> Unit,
-  onOpenFile: ((java.nio.file.Path) -> Unit)?, item: @Composable (TranscriptItem) -> Unit,
-) {
-  val counts = remember { LineCounts() }
-  val measurer = rememberTextMeasurer()
-  val block = remember(steps) { ChatBlock.Activity("subagent-steps", steps, running = false) }
-  BoxWithConstraints(Modifier.fillMaxWidth()) {
-    Rows(rows, LogContext(block, toggled, onOpenDiff, item, workDir, onOpenFile, counts::of, maxWidth.value.toInt(), measurer))
-  }
-}
-
 /** The [rows], one under the other. Each has its key, so it keeps its state when a running turn adds rows. */
 @Composable
 private fun Rows(rows: List<WorkRow>, context: LogContext, modifier: Modifier = Modifier) {

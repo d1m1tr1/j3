@@ -36,6 +36,7 @@ import j3.ui.kit.STEP_ROW_H
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -96,6 +97,8 @@ class LiveActions(
   /** The output of an open command's fold; read off the UI thread by the caller. Null while it is not read. */
   val output: @Composable (LiveItem) -> OutputView? = { null },
   val steps: (LiveItem) -> StepsView? = { null },
+  /** Running now's Details focuses through this: the first Background item, else the Background head (#79 Call 14). */
+  val focusFirst: androidx.compose.ui.focus.FocusRequester? = null,
 )
 
 /** The lines of output an open fold shows: always six (Ruling 17). */
@@ -138,7 +141,7 @@ private val CHEVRON_DOWN_ICON = listOf("M4 6l4 4 4-4")
  * → opens its fold, ← shuts it, Enter toggles, a click on the row toggles; Tab goes to its buttons.
  */
 @Composable
-internal fun LiveItemRow(item: LiveItem, open: Boolean, act: LiveActions) {
+internal fun LiveItemRow(item: LiveItem, open: Boolean, act: LiveActions, focus: androidx.compose.ui.focus.FocusRequester? = null) {
   val state = rememberRowShown()
   val shown = state.shown()
   val colors = Kit.colors
@@ -160,6 +163,7 @@ internal fun LiveItemRow(item: LiveItem, open: Boolean, act: LiveActions) {
             else -> false
           }
         }
+        .then(if (focus != null) Modifier.focusRequester(focus) else Modifier)
         .kitRowBehaviour(state, item.said, null, toggle)
         .semantics { stateDescription = if (open) "expanded" else "collapsed" }
         .testTag("live-${item.key}")
@@ -323,14 +327,17 @@ internal fun LiveGroupsView(groups: LiveGroups, act: LiveActions, reply: @Compos
     else reply()
     groups.background?.let { items ->
       val folded = act.groupFolded(LiveGroup.Background)
-      LiveGroupHead(groupHead(LiveGroup.Background), items.size.toString(), folded, { act.toggleGroup(LiveGroup.Background) })
+      // Running now's Details focuses the first item, or the head when the items ended meanwhile.
+      val headFocus = act.focusFirst?.takeIf { items.isEmpty() || folded }
+      LiveGroupHead(groupHead(LiveGroup.Background), items.size.toString(), folded, { act.toggleGroup(LiveGroup.Background) },
+                    if (headFocus != null) Modifier.focusRequester(headFocus) else Modifier)
       if (!folded) Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(KitSpace.dp.s0_5)) {
         if (items.isEmpty() && groups.emptyLine) BasicText(
           LIVE_EMPTY_LINE,
           Modifier.padding(start = (KitSpace.s1 + TRIGGER_CHEVRON + KitSpace.s2 + KitSpace.s0_5).dp, top = KitSpace.dp.s1_5, bottom = KitSpace.dp.s2, end = KitSpace.dp.s2),
           style = Kit.type.secondary.copy(color = Kit.colors.inkSubtle),
         )
-        for (item in items) androidx.compose.runtime.key(item.key) { LiveItemRow(item, act.itemOpen(item.key), act) }
+        items.forEachIndexed { i, item -> androidx.compose.runtime.key(item.key) { LiveItemRow(item, act.itemOpen(item.key), act, act.focusFirst.takeIf { i == 0 }) } }
       }
     }
     groups.ended?.let { items ->

@@ -130,7 +130,7 @@ class ComposerKitUiTest {
         }
         RunningPanel(commands, 2, {}) {
           BackgroundLineRow(LineWords("Background · 2 commands", null, null), StopLook("Stop", true, null), stopName(2, 0),
-                            { details = true }, { stopped = true }, androidx.compose.runtime.remember { androidx.compose.ui.focus.FocusRequester() })
+                            { details = true }, { stopped = true })
         }
         QueuePanel(listOf(queued), answerable = true, running = true, canSteer = true, {}, {}, {})
       }

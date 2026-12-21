@@ -155,4 +155,16 @@ class BackgroundLineTest {
     assertFalse(commandShown(0))
     assertTrue(commandShown(720))
   }
+
+  @Test
+  fun `its background line says 1 command and 1 subagent, from what the live work follows`() {
+    val owner = j3.sessions.Owner(1, "s")
+    fun entry(id: String, kind: j3.sessions.LiveKind) = j3.sessions.LiveEntry("bg-$id", id, kind, j3.sessions.LiveProvider.CLAUDE, owner, id, id, 0)
+    var live = j3.sessions.apply(j3.sessions.LiveWorkState(), j3.sessions.LiveSignal.Started(entry(server.taskId, j3.sessions.LiveKind.COMMAND)))
+    live = j3.sessions.apply(live, j3.sessions.LiveSignal.Started(entry(waiter.taskId, j3.sessions.LiveKind.SUBAGENT)))
+    // pytest's row still reads running in the transcript, but the live work does not follow it: it is not counted.
+    val running = backgroundRunning(listOf(server, waiter, suite), liveFollowed(live))
+    assertEquals(2, running.size)
+    assertEquals("Background · 1 command and 1 subagent", backgroundLine(running, "Background", " · ")!!.words)
+  }
 }

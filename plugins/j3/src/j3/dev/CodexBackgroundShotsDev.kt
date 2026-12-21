@@ -16,7 +16,6 @@ import j3.threads.nextOwnPart
 import j3.threads.runningBackground
 import j3.ui.J3_DARK
 import j3.ui.J3_LIGHT
-import j3.ui.chat.BackgroundDev
 import j3.ui.chat.backgroundLine
 import j3.ui.chat.backgroundRows
 import j3.ui.chat.backgroundRunning
@@ -43,7 +42,6 @@ private suspend fun <T> codexReplay(
   }
   finally {
     CodexFormsDev.replay -= id
-    BackgroundDev.open.compareAndSet(id, null)
     sessions.close(id)
   }
 }
@@ -93,7 +91,8 @@ internal suspend fun codexBackgroundShots(
           fun items() = store.transcript(id)
           val running = runningBackground(items()).single()
           if (child) shot("line")
-          BackgroundDev.open.value = id
+          // Running now's Details: the Background group of the Details window (#79 Ruling 7).
+          withContext(Dispatchers.EDT) { j3.ui.windows.DetailsReveal.getInstance(project).request(id) }
           shot(if (child) "child" else "command")
           check(runningBackground(items()).size == 1)
           withTimeout(15_000) { while (runningBackground(items()).isNotEmpty()) delay(50) }
@@ -110,7 +109,6 @@ internal suspend fun codexBackgroundShots(
             }
           }
           if (!child) check(hasOutput())
-          BackgroundDev.open.value = null
           if (child) shot("notice")
           else withTimeout(3_000) { while (hasOutput()) delay(100) }
         }

@@ -153,8 +153,29 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
         value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { j3.ui.details.subagentSteps(sessions.store.peekTranscript(id), keys, System.currentTimeMillis()) }
       }
       val liveFolds = remember { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
+      // Running now's Details (#79 Call 14): its request is taken once, by this window showing its thread. Now and
+      // the Background group unfold, and after the layout the focus goes to the first item (or the group's head).
+      val reveal = remember { DetailsReveal.getInstance(project) }
+      val revealAsked by reveal.requests.pending.collectAsState()
+      val focusFirst = remember { androidx.compose.ui.focus.FocusRequester() }
+      // Opened onto the group: when the last item ends meanwhile, `Nothing runs in the background now.` says so.
+      var openedOnto by remember(threadId) { androidx.compose.runtime.mutableStateOf(false) }
+      androidx.compose.runtime.LaunchedEffect(revealAsked, liveThread) {
+        val id = liveThread ?: return@LaunchedEffect
+        reveal.requests.take(id) ?: return@LaunchedEffect
+        if (j3.ui.details.BlockId.NOW.name in folded) {
+          folded = folded - j3.ui.details.BlockId.NOW.name
+          properties.setValue(FOLDED_KEY, j3.ui.details.foldedSaved(folded))
+        }
+        liveFolds["$id|${j3.ui.details.LiveGroup.Background.name}"] = false
+        openedOnto = true
+        // Two frames: the unfolded blocks are laid out, then the focus brings the item into view.
+        androidx.compose.runtime.withFrameNanos {}
+        androidx.compose.runtime.withFrameNanos {}
+        try { focusFirst.requestFocus() } catch (_: IllegalStateException) {}
+      }
       val shownLive = liveSession?.let { session ->
-        j3.ui.details.liveGroups(liveState, liveState.turnRuns, queuedNow.isNotEmpty(), session.agentConnected(), false, remember(tick, liveClock, liveState) { System.currentTimeMillis() })
+        j3.ui.details.liveGroups(liveState, liveState.turnRuns, queuedNow.isNotEmpty(), session.agentConnected(), openedOnto, remember(tick, liveClock, liveState) { System.currentTimeMillis() })
       }
       val liveActions = j3.ui.details.LiveActions(
         groupFolded = { group -> liveFolds["$threadId|${group.name}"] ?: (group != j3.ui.details.LiveGroup.Background) },
@@ -167,6 +188,7 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
         output = { item -> j3.ui.details.rememberOutput(item, liveSession?.takeIf { ownsItem(it, item) }) },
         showAll = { item -> liveSession?.takeIf { ownsItem(it, item) }?.let { j3.ui.files.OutputTabs.getInstance(project).show(item.entry, it) } },
         steps = { item -> liveSteps[item.toolKey] },
+        focusFirst = focusFirst,
       )
       val actions = j3.ui.details.DetailsActions(
         toggle = { id ->

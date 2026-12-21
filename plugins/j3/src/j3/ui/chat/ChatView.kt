@@ -134,6 +134,7 @@ fun chatPanel(model: ChatViewModel, project: Project, threadId: String): JCompon
   val tab = remember {
     ThreadTabActions(
       ship = { project.service<j3.ui.right.ShipController>().openFromBar(threadId) },
+      showBackground = { j3.ui.windows.DetailsReveal.getInstance(project).request(threadId) },
       pullReviewCard = { project.service<PullReviews>().card(threadId) },
       postComment = { text, confirmation -> project.service<PullReviews>().post(threadId, text, confirmation) },
       // A script runs in a new terminal of the thread, named after it.
@@ -273,16 +274,10 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
   state.reviewOf?.let { ReviewHead(it, state.reviewedThere, state.agentName, model, tab.openThread) }
   state.reviewOfPull?.let { PullReviewHead(it, state.lastAnswer, tab.postComment) }
   // One readable column in the middle, however wide the window is.
-  // The chat pane: the dialog of the background work lies over all of it.
-  var paneSize by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
-  Box(Modifier.weight(1f).fillMaxWidth().onGloballyPositioned { paneSize = it.size }, contentAlignment = Alignment.TopCenter) {
+  Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
   var closeFind by remember { mutableStateOf(0) }
-  // The dialog of the background work: opened by `Details`, and by a dev run for its thread.
-  var detailsOpen by remember { mutableStateOf(false) }
-  // The row that the window of the background work asked the conversation to show ([wanted] takes it).
+  // The row that Running now asked the conversation to show ([wanted] takes it).
   var revealAsked by remember { mutableStateOf<String?>(null) }
-  val detailsFocus = remember { FocusRequester() }
-  val detailsDev by BackgroundDev.open.collectAsState()
   Column(
     Modifier.widthIn(max = ChatLook.COLUMN.dp).fillMaxSize().padding(start = S.s6, end = S.s6, top = S.s4, bottom = S.s3)
       // Escape closes the find bar from anywhere in the chat, not only from its own box.
@@ -495,8 +490,9 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
       backgroundLine(backgroundNow, chatWords.getString("process.background"), " · ")?.let { line ->
         val stop = stopLook(state.running, state.queued.isNotEmpty(), stopping = backgroundNow.isNotEmpty() && backgroundNow.all { it.taskId in state.stopping })
         val agents = backgroundNow.count { it.kind == j3.threads.BackgroundKind.SUBAGENT }
-        BackgroundLineRow(line, stop, stopName(backgroundNow.size - agents, agents), onDetails = { detailsOpen = true },
-                          onStop = { model.stopBackground(backgroundNow.map { it.taskId }) }, detailsFocus = detailsFocus)
+        // Details opens the Background group of the Details window (#79 Ruling 7): no dialog.
+        BackgroundLineRow(line, stop, stopName(backgroundNow.size - agents, agents), onDetails = tab.showBackground,
+                          onStop = { model.stopBackground(backgroundNow.map { it.taskId }) })
       }
     }
     androidx.compose.runtime.key(model.threadId) {
@@ -528,17 +524,6 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
     j3.ui.web.PreviewOffer()
     // Asked again at the press itself: the card may have left the window since the last look.
     box(BoxArgs(state, form = false, approvalSeenSince = { if (sight.seen() && windowInfo.isWindowFocused) seenSince else null }))
-  }
-  if (detailsOpen || detailsDev == model.threadId) {
-    val scope = rememberCoroutineScope()
-    val stopOf = { taskId: String -> stopLook(state.running, state.queued.isNotEmpty(), stopping = taskId in state.stopping) }
-    BackgroundDetails(state, model, paneSize, stopOf, onStop = { model.stopBackground(listOf(it)) }, onReveal = { revealAsked = it },
-                      look = StepsLook(onOpenDiff, tab.openFile) { ItemView(it, model, onOpenDiff) }) {
-      detailsOpen = false
-      BackgroundDev.open.compareAndSet(model.threadId, null)
-      // The focus goes back to `Details`. The line can be gone by now: then there is no button to take it.
-      scope.launch { try { detailsFocus.requestFocus() } catch (_: IllegalStateException) {} }
-    }
   }
   }
   }

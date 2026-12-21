@@ -41,7 +41,7 @@ internal fun outputTabName(command: String): String {
   return j3.ui.details.detailsText("live.tab.name").format(cut)
 }
 
-/** Whether the tab keeps the view at the end when text is added: the caret is at the end (the rule of FOLLOWS_NEWEST). */
+/** Whether the tab keeps the view at the end when text is added: the caret is at the end; a user who moved up is not followed. */
 internal fun followsEnd(caret: Int, length: Int): Boolean = caret >= length
 
 /**

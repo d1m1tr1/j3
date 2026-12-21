@@ -560,8 +560,6 @@ class WorkLogTest {
     assertEquals(listOf("first" to "42s", "second" to "21s"), group.agents.map { it.line.target to it.time })
     assertEquals(listOf(group.key, "bg-1"), keysToOpen(rows, "bg-1"))
     assertEquals(listOf(group.key, "bg-2"), keysToOpen(rows, "bg-2"))
-    val selected = subagentOf(listOf(launcher), launcher.key, dir, home, 43_000, behind, childKey = sibling.itemKey)
-    assertEquals("second", selected?.line?.target)
   }
 
   @Test

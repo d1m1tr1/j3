@@ -123,7 +123,7 @@ const val COMMAND_MIN_DP = 360
 fun commandShown(rowDp: Int): Boolean = rowDp >= COMMAND_MIN_DP
 
 /**
- * A button that is a word, as the line and the dialog of the background work have them: 13 sp, a ground under the
+ * A button that is a word, as the line of the background work has it: 13 sp, a ground under the
  * pointer, a ring with the keyboard focus. The Tab key reaches it. Enter and Space press it. [name] is what a screen
  * reader says. A button that is not [enabled] keeps the focus and its [tip], and a press does nothing.
  */
@@ -172,12 +172,12 @@ internal fun WordButton(text: String, name: String, onClick: () -> Unit, modifie
  * name of `Stop` for a screen reader. The time counts each second
  * while the row is drawn. The picture, the word and the command are one live region: a screen reader says
  * [backgroundSpoken] when the line appears, and says nothing for the time. In a row narrower than [COMMAND_MIN_DP]
- * the command is left out. [detailsFocus] is the focus of `Details`: the dialog gives the focus back to it.
+ * the command is left out. `Details` opens the Background group of the Details window.
  */
 @Composable
-internal fun BackgroundLineRow(line: LineWords, stop: StopLook, stopName: String, onDetails: () -> Unit, onStop: () -> Unit, detailsFocus: FocusRequester) {
+internal fun BackgroundLineRow(line: LineWords, stop: StopLook, stopName: String, onDetails: () -> Unit, onStop: () -> Unit) {
   ProcessLine(line) {
-    WordButton("Details", DETAILS_NAME, onDetails, Modifier.focusRequester(detailsFocus))
+    WordButton("Details", DETAILS_NAME, onDetails)
     WordButton(stop.text, stopName, onStop, enabled = stop.enabled, tip = stop.tip)
   }
 }

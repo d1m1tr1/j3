@@ -122,6 +122,8 @@ class ThreadTabActions(
   val addQuickAction: (() -> Unit)? = null,
   /** Shows where the thread works: the popup of the branch in the title bar. Null where there is none. */
   val showPlace: (() -> Unit)? = null,
+  /** Running now's Details: the Background group of the Details window, for this thread (#79 Call 14). */
+  val showBackground: () -> Unit = {},
   /** Settles the thread, as its row in the list does. Null where there is no list. */
   val settle: (() -> Unit)? = null,
   /** Opens a file of the disk as a tab: the file of a skill. Null where there are no tabs. */

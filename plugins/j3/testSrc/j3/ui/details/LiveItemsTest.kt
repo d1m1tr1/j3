@@ -286,4 +286,18 @@ class LiveItemsTest {
     assertFalse(whole.contains("abcdefgh"), whole)
     assertTrue(whole.endsWith("…"), whole)
   }
+
+  @Test
+  fun `a reused Codex id keeps both items while only the new one offers Stop`() {
+    val first = entry("bg-first").copy(taskId = "command:one", provider = LiveProvider.CODEX)
+    val second = entry("bg-second", startedAt = 2_000).copy(taskId = "command:one", provider = LiveProvider.CODEX)
+    val ended = state(first).with(LiveSignal.CodexEnded("bg-first", owner, LiveState.ENDED, 0, 1_500))
+    assertNull(liveItem(ended.entries.single { it.key == "bg-first" }, ended, false, false, true, 1_600).stop)
+    // In the same reply the id is used again: both items, only the new one with Stop.
+    val s = apply(ended, LiveSignal.Started(second))
+    val g = liveGroups(s, false, false, true, false, 4_000)
+    assertEquals(listOf("bg-second"), g.background!!.map { it.key })
+    assertTrue(g.background!!.single().stop != null)
+    assertEquals(listOf("bg-first"), g.ended!!.map { it.key })
+  }
 }

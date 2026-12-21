@@ -302,7 +302,6 @@ internal class DevCommands : ProjectActivity {
           "subagents" -> LOG.info("j3 dev subagents: " + subagentsBehindDev(project))
           "subagents-shots" -> LOG.info("j3 dev subagents-shots: " + subagentsShots(project))
           "subagents-real" -> LOG.info("j3 dev subagents-real: " + subagentsReal(project))
-          "subagent-view" -> LOG.info("j3 dev subagent-view: " + subagentViewShots(project))
           "about-shots" -> LOG.info("j3 dev about-shots: " + aboutShots(project))
           "kit-gallery" -> LOG.info("j3 dev kit-gallery: " + kitGallery(project))
           "thread-list-a" -> LOG.info("j3 dev thread-list-a: " + threadListA(project))
@@ -7094,7 +7093,6 @@ internal class DevCommands : ProjectActivity {
     val threads = ToolWindowManager.getInstance(project).getToolWindow("Threads") as? com.intellij.openapi.wm.ex.ToolWindowEx
     var widthBefore: Int? = null
     val pictures = ArrayList<String>()
-    var keys = "keys[not pressed]"
     suspend fun shot(name: String, theme: String) {
       frame(project, "background-$name-$theme", quiet = true, logs = false)
       pictures += "dev-frame-background-$name-$theme.png"
@@ -7110,25 +7108,9 @@ internal class DevCommands : ProjectActivity {
         showThread(project, two)
         shot("two", name)
         showThread(project, first)
-        j3.ui.chat.BackgroundDev.open.value = first
+        withContext(Dispatchers.EDT) { j3.ui.windows.DetailsReveal.getInstance(project).request(first) }
         delay(2000)
         shot("details", name)
-        if (name == "light") {
-          // The keys of the dialog, once: Tab, a picture, three more Tabs, a picture, then Escape, and a picture of
-          // where the focus is then.
-          val tab = java.awt.event.KeyEvent.VK_TAB to '\t'
-          val owner = pressKeys(tab)
-          delay(600)
-          shot("details-tab", name)
-          pressKeys(tab, tab, tab)
-          delay(600)
-          shot("details-tab4", name)
-          pressKeys(java.awt.event.KeyEvent.VK_ESCAPE to '\u001B')
-          delay(800)
-          keys = "keys[focusInWindow=$owner escapeClosed=${j3.ui.chat.BackgroundDev.open.value == null}]"
-          shot("details-closed", name)
-        }
-        j3.ui.chat.BackgroundDev.open.value = null
         showThread(project, ended.id)
         shot("ended", name)
         showThread(project, first)
@@ -7145,7 +7127,6 @@ internal class DevCommands : ProjectActivity {
       }
     }
     finally {
-      j3.ui.chat.BackgroundDev.open.value = null
       withContext(Dispatchers.EDT) {
         frontTab(project)?.let { tab -> widthBefore?.let { threads?.stretchWidth(tab.width - it) } }
         if (before != null) { laf.setCurrentLookAndFeel(before, false); laf.updateUI() }
@@ -7156,7 +7137,7 @@ internal class DevCommands : ProjectActivity {
     delay(1000)
     val state = store.transcript(first).filterIsInstance<TranscriptItem.Background>().map { it.state }
     val notices = store.transcript(first).filterIsInstance<TranscriptItem.CommandEnded>().map { it.state }
-    return "pictures=$pictures $keys afterClose[state=$state notices=$notices line=${backgroundLineOf(first).first != null}] theme=${before?.id}"
+    return "pictures=$pictures afterClose[state=$state notices=$notices line=${backgroundLineOf(first).first != null}] theme=${before?.id}"
   }
 
   /**
@@ -7189,7 +7170,7 @@ internal class DevCommands : ProjectActivity {
     delay(1500)
     val line = backgroundLineOf(thread.id).first != null
     frame(project, "background-real-line", quiet = true, logs = false)
-    j3.ui.chat.BackgroundDev.open.value = thread.id
+    withContext(Dispatchers.EDT) { j3.ui.windows.DetailsReveal.getInstance(project).request(thread.id) }
     withTimeoutOrNull(60_000) { while (item()?.state == "running") delay(200) }
     // The dialog reads the output of an ended command once more.
     delay(2500)
@@ -7197,7 +7178,6 @@ internal class DevCommands : ProjectActivity {
     // Claude writes a line of its own after the output of the command (`[exited with code 0]`): `done` is the last line before it.
     val done = (tail as? j3.sessions.TailRead.Text)?.text?.lines()?.map { it.trim() }?.filter { it.isNotEmpty() && !it.startsWith("[exited") }?.lastOrNull() == "done"
     frame(project, "background-real-details", quiet = true, logs = false)
-    j3.ui.chat.BackgroundDev.open.value = null
     // What the thread shows after the notice: the agent is woken by the end of its command.
     delay(8000)
     frame(project, "background-real-ended", quiet = true, logs = false)
@@ -7305,10 +7285,9 @@ internal class DevCommands : ProjectActivity {
         shot("line", name)
         showThread(project, mix)
         shot("mix", name)
-        j3.ui.chat.BackgroundDev.open.value = mix
+        withContext(Dispatchers.EDT) { j3.ui.windows.DetailsReveal.getInstance(project).request(mix) }
         delay(2000)
         shot("details", name)
-        j3.ui.chat.BackgroundDev.open.value = null
         showThread(project, ended.id)
         shot("ended", name)
         showThread(project, card)
@@ -7317,7 +7296,6 @@ internal class DevCommands : ProjectActivity {
       }
     }
     finally {
-      j3.ui.chat.BackgroundDev.open.value = null
       // Also for a command that was cancelled: the theme of the user of the dev home is put back.
       withContext(kotlinx.coroutines.NonCancellable + Dispatchers.EDT) {
         if (before != null) { laf.setCurrentLookAndFeel(before, false); laf.updateUI() }
@@ -7329,51 +7307,6 @@ internal class DevCommands : ProjectActivity {
     delay(1000)
     val state = store.transcript(first).filterIsInstance<TranscriptItem.Background>().map { it.state }
     return "pictures=$pictures afterClose[state=$state count=${store.get(first)?.backgroundAgents} status=${shownStatus(first)} line=${lineWordsOf(first) != null}] theme=${before?.id}"
-  }
-
-  /**
-   * `subagent-view` (#28): the window `Background work` of board `SubagentView`, in J3 Light and J3 Dark, as
-   * `dev-frame-subagent-view-<running|ended|three>-<light|dark>.png`. Three Replay threads: one subagent at work, one
-   * that ended with its answer, and three subagents. The theme is put back. The line says what each window holds.
-   */
-  private suspend fun subagentViewShots(project: Project): String {
-    val store = ThreadSessions.getInstance().store
-    fun steps(id: String) = store.transcript(id).count { it is TranscriptItem.ToolCall && it.parent != null }
-    fun states(id: String) = store.transcript(id).filterIsInstance<TranscriptItem.Background>().map { it.state }
-    val laf = com.intellij.ide.ui.LafManager.getInstance()
-    val before = withContext(Dispatchers.EDT) { laf.currentUIThemeLookAndFeel }
-    val pictures = ArrayList<String>()
-    val said = ArrayList<String>()
-    try {
-      for ((theme, name) in listOf(j3.ui.J3_LIGHT to "light", j3.ui.J3_DARK to "dark")) {
-        withContext(Dispatchers.EDT) {
-          laf.installedThemes.firstOrNull { it.id == theme }?.let { laf.setCurrentLookAndFeel(it, false); laf.updateUI() }
-        }
-        delay(3500)
-        // Fresh threads for each theme: a subagent that ended before the window showed it has no place in it.
-        for ((shot, scenario, count) in listOf(Triple("running", "subagent-steps", 1), Triple("ended", "subagent-done", 1), Triple("three", "subagent-three", 3))) {
-          val id = backgroundReplay(project, scenario, count, scenario)
-          // As the user in j3: a window that opens while j3 is left closes at once.
-          withContext(Dispatchers.EDT) { j3.ui.LeaveApp.getInstance().cameBack() }
-          j3.ui.chat.BackgroundDev.open.value = id
-          if (shot == "running") withTimeoutOrNull(10_000) { while (steps(id) < 5) delay(50) }
-          else withTimeoutOrNull(20_000) { while ("finished" !in states(id)) delay(50) }
-          delay(2000)
-          frame(project, "subagent-view-$shot-$name", quiet = true, logs = false)
-          pictures += "dev-frame-subagent-view-$shot-$name.png"
-          said += "$shot-$name[steps=${steps(id)} states=${states(id)}]"
-          j3.ui.chat.BackgroundDev.open.value = null
-          delay(300)
-        }
-      }
-    }
-    finally {
-      j3.ui.chat.BackgroundDev.open.value = null
-      withContext(kotlinx.coroutines.NonCancellable + Dispatchers.EDT) {
-        if (before != null) { laf.setCurrentLookAndFeel(before, false); laf.updateUI() }
-      }
-    }
-    return "pictures=${pictures.size} $said"
   }
 
   /**
