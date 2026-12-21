@@ -20,17 +20,13 @@ fun stopMessage(tasks: List<BackgroundRow>): String = tasks.joinToString("\n") {
 /** How the button `Stop` is drawn: its [text], whether a press does something, and the [tip] that says why not. */
 data class StopLook(val text: String, val enabled: Boolean, val tip: String?)
 
-/** How long `Stop` reads `Stopping…` after a press, when the task does not end before, in milliseconds. */
-const val STOP_WAIT_MS = 30_000L
-
 /**
- * The look of `Stop` at the time [now]. [pressedAt] is when it was pressed for its task, null when it was not.
- * For [STOP_WAIT_MS] after a press it reads `Stopping…` and takes no press. Else it takes a press only in a thread
- * with no turn that runs ([turnRuns]) and no message in the queue ([queued]): the stop is a message of the user,
- * and it must not wait behind another one.
+ * The look of `Stop`. While its entries are stopping ([stopping]; at most 5 + 3 s, #79) it reads `Stopping…` and
+ * takes no press. Else it takes a press only in a thread with no turn that runs ([turnRuns]) and no message in the
+ * queue ([queued]): the stop asks the agent by a message of the user, and it must not wait behind another one.
  */
-fun stopLook(turnRuns: Boolean, queued: Boolean, pressedAt: Long?, now: Long): StopLook = when {
-  pressedAt != null && now - pressedAt < STOP_WAIT_MS -> StopLook("Stopping…", false, null)
+fun stopLook(turnRuns: Boolean, queued: Boolean, stopping: Boolean): StopLook = when {
+  stopping -> StopLook("Stopping…", false, null)
   turnRuns -> StopLook("Stop", false, "Stop the turn first")
   queued -> StopLook("Stop", false, "Send or remove the queued messages first")
   else -> StopLook("Stop", true, null)

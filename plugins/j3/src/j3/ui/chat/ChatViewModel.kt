@@ -180,7 +180,7 @@ data class ChatState(
   val background: List<BackgroundRow> = emptyList(),
   /** The ids of the background tasks that live now, from [live]. Only these are shown as running: see [backgroundRunning]. */
   val followed: Set<String> = emptySet(),
-  /** Per background task, when `Stop` was pressed for it, in epoch milliseconds. Only tasks that still run, and presses of the last [STOP_WAIT_MS]. */
+  /** Per background task that is stopping now (#79: an entry of [live] that is STOPPING), the time of its last step. */
   val stopping: Map<String, Long> = emptyMap(),
   /** Saved choices never hold a turn open. */
   val pendingDecisions: List<ThreadDecision> = emptyList(),
@@ -499,7 +499,6 @@ class ChatViewModel(
   private val refreshLock = Any()
 
   /** How long a press of `Stop` holds, in milliseconds. A test makes it short. */
-  internal var stopWaitMs = STOP_WAIT_MS
 
   /** How often the view looks whether the time of a press of `Stop` is over, in milliseconds. */
   internal var stopTickMs = 1_000L
@@ -1765,16 +1764,14 @@ class ChatViewModel(
   internal val codexTails get() = session.codexTails
 
   /**
-   * `Stop` was pressed for the background tasks [taskIds]. Sends the stop message ([stopMessage]) for those of them
-   * that run and that were not asked to stop in the last [STOP_WAIT_MS]. The message goes as if the user typed it,
-   * and only when no turn runs and no message waits: nothing of the message box goes with it. True when it was sent.
+   * `Stop` was pressed for the background tasks [taskIds]: the session stops the live entries of those that run
+   * (#79 Call 7): it asks the agent with one message, as if the user typed it, and only when no turn runs and no
+   * message waits; then it ends the commands' own processes. True when something is being stopped.
    */
   fun stopBackground(taskIds: List<String>): Boolean {
     val seen = _state.value
-    val tasks = backgroundRunning(seen.background, seen.followed).filter { it.taskId in taskIds }
-    // The session keeps who was asked: another view of the thread sends no second message.
-    val sent = session.askStop(tasks.map { it.taskId }, System.currentTimeMillis(), stopWaitMs) { ids -> stopMessage(tasks.filter { it.taskId in ids }) }
-    if (!sent) return false
+    val keys = seen.live.live.filter { it.taskId in taskIds && it.state == j3.sessions.LiveState.RUNNING }.map { it.key }
+    if (keys.isEmpty() || !session.stopLive(keys)) return false
     scope.launch(Dispatchers.IO) { refresh() }
     return true
   }
@@ -2149,7 +2146,7 @@ class ChatViewModel(
     val followed = liveFollowed(live)
     // A task that left the running ones is not stopping any more, and a press is forgotten after its time.
     val runs = backgroundRunning(background, followed).map { it.taskId }.toSet()
-    val stopping = session.stopsAsked(System.currentTimeMillis(), stopWaitMs).filterKeys { it in runs }
+    val stopping = live.live.filter { it.state == j3.sessions.LiveState.STOPPING && it.taskId in runs }.associate { it.taskId to it.lastSignalAt }
     return ChatState(
       // Of the whole transcript: a command that a cut hides still runs.
       live = live,

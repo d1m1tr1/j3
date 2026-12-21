@@ -39,11 +39,11 @@ class ThreadSessionLiveWorkTest {
     suspend fun await(test: () -> Boolean) = withTimeout(10_000) { while (!test()) delay(5) }
   }
 
-  private fun fixture(scope: CoroutineScope, config: Path?, agentSession: String = "s-1", turn: (String) -> List<AgentEvent>): Fixture {
+  private fun fixture(scope: CoroutineScope, config: Path?, agentSession: String = "s-1", beforeLast: (suspend (String) -> Unit)? = null, turn: (String) -> List<AgentEvent>): Fixture {
     val store = ThreadStore()
     val id = store.create("/tmp", "scripted", null, "New thread").id
     val made = CopyOnWriteArrayList<ScriptedAgent>()
-    val agent = AgentDefinition("scripted", "Scripted") { ScriptedAgent(agentSession, null, turn).also { made += it } }
+    val agent = AgentDefinition("scripted", "Scripted") { ScriptedAgent(agentSession, beforeLast, turn).also { made += it } }
     val session = ThreadSession(id, store, agent, scope, claudeConfig = { config ?: Path.of("/nonexistent-j3-test-config") })
     session.recordPollMs = 20
     session.agentsDoneWaitMs = 50
@@ -905,6 +905,92 @@ class ThreadSessionLiveWorkTest {
       table.procs.getValue(31).living = false
       withTimeout(10_000) { while (store.transcript(id).filterIsInstance<TranscriptItem.Background>().first().state == "running") delay(10) }
       assertEquals(listOf("finished", "running"), store.transcript(id).filterIsInstance<TranscriptItem.Background>().map { it.state })
+    }
+  }
+
+  @Test
+  fun `Stop asks the agent with one message for all its entries, and the stop's turn keeps Ended and the reply's last words`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, record) = config(home, AGENT_SESSION)
+      val prompts = CopyOnWriteArrayList<String>()
+      val f = fixture(background, config, AGENT_SESSION) { text ->
+        prompts += text
+        if (text == "go") subagentEvents() + trialEvents(start = BackgroundStart(TASK, "/private/tmp/claude-501/$PROJECT/$AGENT_SESSION/tasks/$TASK.output")) +
+                          trialEvents("bg-2", start = BackgroundStart("b2", "/private/tmp/claude-501/$PROJECT/$AGENT_SESSION/tasks/b2.output")) + ended
+        else listOf(AgentEvent.MessageChunk("Asked."), AgentEvent.TurnEnded("end_turn"))
+      }
+      f.session.liveStop.termMs = 60_000
+      f.session.send("go")
+      val said = f.thread().lastSaid
+      // One command ended in this reply: it is under Ended.
+      f.session.backgroundEnded("b2", j3.threads.BackgroundState.FINISHED, 0, System.currentTimeMillis())
+      assertEquals(1, f.live().endedOfReply().size)
+      val keys = f.live().live.map { it.key }
+      assertTrue(f.session.stopLive(keys))
+      f.await { prompts.size == 2 }
+      assertEquals(2, prompts.last().lines().size)
+      assertTrue(prompts.last().lines().all { it.startsWith("Stop the background ") })
+      f.await { !f.live().turnRuns && f.thread().turnStartedAt == null }
+      assertEquals(1, f.live().endedOfReply().size)
+      assertEquals(said, f.thread().lastSaid)
+      assertTrue(f.live().live.all { it.state == LiveState.STOPPING })
+    }
+  }
+
+  @Test
+  fun `a stop message that is not taken rolls the entries back to Running, and Stop is off while a turn runs`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, _) = config(home)
+      val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+      val f = fixture(background, config, beforeLast = { if (it == "slow") gate.await() }) { text -> if (text == "go") commandTurn() else listOf(AgentEvent.MessageChunk("…")) + ended }
+      f.session.send("go")
+      // A turn runs: the stop's message is not taken.
+      val turn = f.session.start("slow")
+      f.await { f.live().turnRuns }
+      val key = f.live().live.single().key
+      f.session.stopLive(listOf(key))
+      f.await { f.live().live.single().state == LiveState.RUNNING && f.live().live.single().stop == null }
+      gate.complete(Unit)
+      turn.join()
+    }
+  }
+
+  @Test
+  fun `with no agent Stop ends a restored command's own process at once, and never the agent or j3`() = withTempHome {
+    agentTest { background ->
+      val table = processTable()
+      val (store, id) = leftStore(LiveCounts(commands = 1), leftCommand(30, table.id(30).start.toString()))
+      val session = leftSession(store, id, background, table)
+      session.swept.join()
+      session.liveStop.killMs = 100
+      session.liveStop.lookMs = 50
+      assertTrue(session.stopLive(listOf(session.liveWork.value.entries.single().key)))
+      withTimeout(10_000) { while (session.liveWork.value.entries.single().state.live) delay(10) }
+      assertEquals(LiveState.STOPPED, session.liveWork.value.entries.single().state)
+      assertEquals(EndedBy.STOP_TERM, session.liveWork.value.entries.single().endedBy)
+      assertEquals(listOf("TERM 30", "TERM 31"), table.signals)
+      // The entry ends in the step before its item is written.
+      withTimeout(10_000) { while (store.transcript(id).filterIsInstance<TranscriptItem.Background>().single().state == "running") delay(10) }
+      assertEquals("stopped", store.transcript(id).filterIsInstance<TranscriptItem.Background>().single().state)
+    }
+  }
+
+  @Test
+  fun `with no agent and no kept identity Stop is off`() = withTempHome {
+    agentTest { background ->
+      val table = processTable()
+      // A process that the check cannot confirm keeps the entry, with no authority (an unknown start).
+      val (store, id) = leftStore(LiveCounts(commands = 1), leftCommand(30, table.id(30).start.toString()))
+      table.procs[30] = table.Proc(30, null, 21)
+      val session = leftSession(store, id, background, table)
+      session.swept.join()
+      // The kept identity is the item's; its start is unknown now: the signal compares it and refuses.
+      session.liveStop.termMs = 0
+      session.liveStop.killMs = 50
+      session.liveStop.lookMs = 50
+      session.stopLive(listOf(session.liveWork.value.entries.single().key))
+      delay(400)
+      assertEquals(emptyList<String>(), table.signals)
     }
   }
 }

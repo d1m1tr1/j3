@@ -236,8 +236,12 @@ class ThreadSession(
     reads = { owner -> followerOf(owner)?.reads ?: 0L }, readRound = { owner -> followerOf(owner)?.round() },
     retained = { synchronized(transcriptOrder) { liveMembers[it].orEmpty() } },
     retain = { key, members -> synchronized(transcriptOrder) { if (_liveWork.value.entries.any { it.key == key }) liveMembers[key] = members } },
-    apply = { checked(it) },
+    // A process gone is applied after a step of Stop has recorded its signals ([stopSteps]).
+    apply = { signal -> if (signal is LiveSignal.ProcessGone) synchronized(stopSteps) { checked(signal) } else checked(signal) },
   )
+
+  /** Held by a step of Stop while it signals and records, and by the check while it applies a process gone. Taken before [transcriptOrder]. */
+  private val stopSteps = Any()
 
   /** The follower of the record of the connection [owner]; null when the one that runs is another's, or none runs. */
   private fun followerOf(owner: Owner): BackgroundFollower? {
@@ -537,29 +541,46 @@ class ThreadSession(
    */
   private val agentStepsEnded = LinkedHashSet<String>()
 
-  /** Per followed background task, when the user asked the agent to stop it, in epoch milliseconds. Guarded by itself. */
-  private val stopAsked = HashMap<String, Long>()
+  /** The ids of the messages that a Stop sent: their turns are control turns, which keep the reply and its Ended. */
+  private val controlIds: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+  /** The turn that a Stop's message started; null when none runs. */
+  @Volatile private var controlTurn: Int? = null
+
+  /** Stop of live work (#79 Ruling 4, Call 7). */
+  internal val liveStop = LiveStop(
+    scope, processes, entries = { _liveWork.value.entries },
+    reserve = { keys, id -> reserveStop(keys, id) },
+    stepLock = stopSteps,
+    ask = { entries -> submitIfIdle(stopMessageOf(entries), control = true) },
+    agentAlive = { agentAlive() },
+    agentOf = { livingAgentOf(it) },
+    retained = { key -> synchronized(transcriptOrder) { liveMembers[key].orEmpty() } },
+    apply = { checked(it) },
+    gone = { e -> e.identity?.let { checked(LiveSignal.ProcessGone(e.key, e.owner, it, System.currentTimeMillis(), 0, 1)) } },
+  )
 
   /**
-   * The user asked to stop the background tasks [taskIds] at the time [at]. Sends [message] of the tasks that this
-   * session follows and that were not asked to stop in the last [waitMs], as a message of the user, and only when no
-   * turn runs and no message waits ([submitIfIdle]). True when it was sent. The session keeps the times, so each
-   * view of the thread sees them, and a second view sends no second message.
+   * The user pressed Stop on the live entries [keys]: one attempt for those that run and do not stop already. With an
+   * agent it asks the agent first (one message); after 5 s it ends the commands' own processes, SIGKILL 3 s later.
+   * With no agent only commands with a kept identity can be stopped. True when something is being stopped.
    */
-  fun askStop(taskIds: Collection<String>, at: Long, waitMs: Long, message: (Set<String>) -> String): Boolean = synchronized(stopAsked) {
-    // What lives now, by the live work: a task whose end is being written is not asked to stop.
-    val followed = liveTaskIds()
-    val ids = taskIds.filterTo(LinkedHashSet()) { id -> id in followed && stopAsked[id].let { it == null || at - it >= waitMs } }
-    if (ids.isEmpty() || !submitIfIdle(message(ids))) return false
-    for (id in ids) stopAsked[id] = at
-    true
-  }
+  fun stopLive(keys: Collection<String>): Boolean = liveStop.press(keys) != null
 
-  /** Per background task that this session follows, when it was asked to stop, for the asks of the last [waitMs] before [at]. */
-  fun stopsAsked(at: Long, waitMs: Long): Map<String, Long> = synchronized(stopAsked) {
-    val followed = liveTaskIds()
-    stopAsked.entries.removeIf { it.key !in followed || at - it.value >= waitMs }
-    stopAsked.toMap()
+  /** Whether the agent of the session is connected and its process (when it has one) runs. */
+  private fun agentAlive(): Boolean = synchronized(gate) { connection }?.let { it.exited?.isCompleted != true } == true
+
+  /** Reserves the entries [keys] for the stop [id]: STOPPING, under [transcriptOrder]. With no agent, only those with a kept identity. */
+  private fun reserveStop(keys: Collection<String>, id: Long): List<LiveEntry> {
+    val agent = agentAlive()
+    // The ask is a message of the user: while a turn runs or a message waits, Stop takes no press (the view says why).
+    if (agent && synchronized(gate) { retired || workerActive || pending.isNotEmpty() }) return emptyList()
+    return synchronized(transcriptOrder) {
+      val now = System.currentTimeMillis()
+      _liveWork.value.entries.filter { it.key in keys && it.state == LiveState.RUNNING && (agent || it.identity != null) }.onEach {
+        live(LiveSignal.StopAsked(it.key, it.owner, StopAttempt(id, StopStep.ASKED), now))
+      }
+    }
   }
 
   /** How often Claude's record is read for the end of a background task, in milliseconds. */
@@ -1156,11 +1177,14 @@ class ThreadSession(
    * nothing is sent, nothing is written, and the thread stays as it is. [onDropped] is called once if the message is
    * taken out of the queue unsent, or its turn ends before the agent got it.
    */
-  fun submitIfIdle(text: String, onlyIf: (j3.threads.J3Thread) -> Boolean = { true }, onDropped: () -> Unit = {}): Boolean {
+  fun submitIfIdle(text: String, onlyIf: (j3.threads.J3Thread) -> Boolean = { true }, onDropped: () -> Unit = {}, control: Boolean = false): Boolean {
     if (text.isBlank()) return false
     val token = synchronized(gate) {
       if (retired || workerActive || pending.isNotEmpty()) return false
-      pending.addFirst(Pending(QueuedMessage(UUID.randomUUID().toString(), text), onAccepted = {}, onDropped = onDropped, immediate = true, onlyIf = onlyIf))
+      val queued = QueuedMessage(UUID.randomUUID().toString(), text)
+      // A Stop's message: its turn is a control turn (#79 Call 7).
+      if (control) controlIds += queued.id
+      pending.addFirst(Pending(queued, onAccepted = {}, onDropped = onDropped, immediate = true, onlyIf = onlyIf))
       publishQueued()
       claim()
     }
@@ -1747,7 +1771,10 @@ class ThreadSession(
       }
       subagentTurn = "t$turn-"
       // From here the turn ends by [finishTurn]: the live work knows the reply.
-      synchronized(transcriptOrder) { live(LiveSignal.TurnStarted(turn.toLong(), System.currentTimeMillis())) }
+      // The turn of a Stop's message is a control turn: it keeps the reply, its Ended and its last words.
+      val control = controlIds.remove(message.id)
+      controlTurn = if (control) turn else null
+      synchronized(transcriptOrder) { live(LiveSignal.TurnStarted(turn.toLong(), System.currentTimeMillis(), control)) }
       // What was selected in files goes with the words; the thread keeps the files and the lines, not the text.
       val selections = selectionsOf(text, message.selections, message.selectionsFolder)
       val quotes = quotesOf(text, message.quotes)
@@ -2426,7 +2453,7 @@ class ThreadSession(
           // A thread the user settled stays settled.
           state = if (it.state == ThreadState.SETTLED) ThreadState.SETTLED else ThreadState.IDLE,
           turnStartedAt = null, finishedAt = if (holds) it.finishedAt else endedAt, turnFinishedAt = endedAt,
-          outcome = outcome, lastSaid = j3.ui.lastSaidOf(items, turn, outcome),
+          outcome = outcome, lastSaid = if (part == 0 && controlTurn == turn) it.lastSaid else j3.ui.lastSaidOf(items, turn, outcome),
           problem = if (outcome == TurnOutcome.FAILED) (broken ?: error?.text)?.lineSequence()?.firstOrNull()?.take(200) else null, question = false,
           // With several windows reached the thread can go on when the last of them has reset; one without a time makes that unknown.
           limitedUntil = if (outcome == TurnOutcome.LIMITED && reached.none { l -> l.resetsAt == null }) reached.maxOf { l -> l.resetsAt!! } else null,

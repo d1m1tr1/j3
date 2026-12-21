@@ -9,12 +9,14 @@ import java.time.Instant
 /** A process table of the test: no real process is read or signalled. Every signal is recorded. */
 internal class FakeTable : ProcessTable {
   inner class Proc(override val pid: Long, override val start: Instant?, var parentPid: Long?, var user: Boolean = true, var living: Boolean = true) : ProcHandle {
+    /** A process that does not end on a signal. */
+    var immune = false
     override fun alive() = living
     override fun parent(): ProcHandle? = parentPid?.let { procs[it] }?.takeIf { it.living }
     override fun children(): List<ProcHandle> = procs.values.filter { it.living && it.parentPid == pid }
     override fun sameUser() = user
-    override fun term(): Boolean { signals += "TERM $pid"; if (dieOn) living = false; return true }
-    override fun kill(): Boolean { signals += "KILL $pid"; if (dieOn) living = false; return true }
+    override fun term(): Boolean { signals += "TERM $pid"; if (dieOn && !immune) living = false; return true }
+    override fun kill(): Boolean { signals += "KILL $pid"; if (dieOn && !immune) living = false; return true }
   }
   val procs = LinkedHashMap<Long, Proc>()
   val signals = ArrayList<String>()

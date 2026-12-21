@@ -493,8 +493,7 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
     if (state.readProblem != null && state.items.isNotEmpty()) Text(state.readProblem!!, color = Kit.colors.warning)
     RunningPanel(foreground, backgroundNow.size, onShow = { revealAsked = it }) {
       backgroundLine(backgroundNow, chatWords.getString("process.background"), " · ")?.let { line ->
-        val pressed = backgroundNow.map { state.stopping[it.taskId] }.takeIf { all -> all.none { it == null } }?.minOfOrNull { it!! }
-        val stop = stopLook(state.running, state.queued.isNotEmpty(), pressed, System.currentTimeMillis())
+        val stop = stopLook(state.running, state.queued.isNotEmpty(), stopping = backgroundNow.isNotEmpty() && backgroundNow.all { it.taskId in state.stopping })
         val agents = backgroundNow.count { it.kind == j3.threads.BackgroundKind.SUBAGENT }
         BackgroundLineRow(line, stop, stopName(backgroundNow.size - agents, agents), onDetails = { detailsOpen = true },
                           onStop = { model.stopBackground(backgroundNow.map { it.taskId }) }, detailsFocus = detailsFocus)
@@ -532,7 +531,7 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
   }
   if (detailsOpen || detailsDev == model.threadId) {
     val scope = rememberCoroutineScope()
-    val stopOf = { taskId: String -> stopLook(state.running, state.queued.isNotEmpty(), state.stopping[taskId], System.currentTimeMillis()) }
+    val stopOf = { taskId: String -> stopLook(state.running, state.queued.isNotEmpty(), stopping = taskId in state.stopping) }
     BackgroundDetails(state, model, paneSize, stopOf, onStop = { model.stopBackground(listOf(it)) }, onReveal = { revealAsked = it },
                       look = StepsLook(onOpenDiff, tab.openFile) { ItemView(it, model, onOpenDiff) }) {
       detailsOpen = false

@@ -51,22 +51,17 @@ class BackgroundStopTest {
 
   @Test
   fun `Stop can be pressed only in an idle thread with no message in the queue`() {
-    assertEquals(StopLook("Stop", true, null), stopLook(turnRuns = false, queued = false, pressedAt = null, now = 100_000))
-    assertEquals(StopLook("Stop", false, "Stop the turn first"), stopLook(turnRuns = true, queued = false, pressedAt = null, now = 100_000))
-    assertEquals(StopLook("Stop", false, "Send or remove the queued messages first"), stopLook(turnRuns = false, queued = true, pressedAt = null, now = 100_000))
+    assertEquals(StopLook("Stop", true, null), stopLook(turnRuns = false, queued = false, stopping = false))
+    assertEquals(StopLook("Stop", false, "Stop the turn first"), stopLook(turnRuns = true, queued = false, stopping = false))
+    assertEquals(StopLook("Stop", false, "Send or remove the queued messages first"), stopLook(turnRuns = false, queued = true, stopping = false))
     // A turn that runs says more than the queue.
-    assertEquals(StopLook("Stop", false, "Stop the turn first"), stopLook(turnRuns = true, queued = true, pressedAt = null, now = 100_000))
+    assertEquals(StopLook("Stop", false, "Stop the turn first"), stopLook(turnRuns = true, queued = true, stopping = false))
   }
 
   @Test
-  fun `after a press Stop reads Stopping for 30 seconds, and can be pressed again after them`() {
-    assertEquals(30_000L, STOP_WAIT_MS)
-    assertEquals(StopLook("Stopping…", false, null), stopLook(turnRuns = false, queued = false, pressedAt = 100_000, now = 100_000))
-    assertEquals(StopLook("Stopping…", false, null), stopLook(turnRuns = false, queued = false, pressedAt = 100_000, now = 129_999))
-    // The stop message itself starts a turn: the button still says that the stop is under way.
-    assertEquals(StopLook("Stopping…", false, null), stopLook(turnRuns = true, queued = false, pressedAt = 100_000, now = 101_000))
-    assertEquals(StopLook("Stop", true, null), stopLook(turnRuns = false, queued = false, pressedAt = 100_000, now = 130_001))
-    assertEquals(StopLook("Stop", true, null), stopLook(turnRuns = false, queued = false, pressedAt = 100_000, now = 130_000))
-    assertEquals(StopLook("Stop", false, "Stop the turn first"), stopLook(turnRuns = true, queued = false, pressedAt = 100_000, now = 130_001))
+  fun `while its entries are stopping Stop reads Stopping and takes no press`() {
+    // #79: Stopping… follows the entries' state (at most 5 + 3 s), not a time of 30 s.
+    assertEquals(StopLook("Stopping…", false, null), stopLook(turnRuns = false, queued = false, stopping = true))
+    assertEquals(StopLook("Stopping…", false, null), stopLook(turnRuns = true, queued = true, stopping = true))
   }
 }

@@ -2250,15 +2250,15 @@ class ChatViewModelTest {
   }
 
   @Test
-  fun `Codex on e69e6e3d4455 - each view of the thread lets Stop be pressed again when the time of a press is over`() = withTempHome { home ->
+  fun `Codex on e69e6e3d4455 - each view of the thread lets Stop be pressed again when a stop that could not end the task is over`() = withTempHome { home ->
     agentTest { background ->
       val f = stopFixture(background, home)
       f.started()
       val second = ChatViewModel(f.id, f.store, f.session, "Scripted", emptyList(), background).loaded()
-      for (model in listOf(f.model, second)) {
-        model.stopWaitMs = 600
-        model.stopTickMs = 50
-      }
+      // #79: the steps of the stop are the session's; a command with no kept identity reads Running again after them.
+      f.session.liveStop.termMs = 300
+      f.session.liveStop.killMs = 200
+      f.session.liveStop.lookMs = 50
       f.pressStop()
       second.await { s -> !s.running && s.stopping.isNotEmpty() }
       // Nothing changes in the thread any more. The second view forgets the press by itself, and the task still runs.
