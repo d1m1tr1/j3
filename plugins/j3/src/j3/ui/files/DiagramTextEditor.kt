@@ -173,6 +173,8 @@ internal class DiagramFilePanel(private val file: VirtualFile, document: Documen
       font = this@DiagramFilePanel.font.deriveFont(kitType(this@DiagramFilePanel.font.size).secondary.size.toFloat())
       // An empty JLabel collapses. Reserve one line so a mistake never moves the drawing or changes Fit.
       preferredSize = java.awt.Dimension(0, getFontMetrics(font).height + insets.top + insets.bottom)
+      // A long mistake must not hold the divider between text and preview (#78): the line is cut, not widened.
+      minimumSize = java.awt.Dimension(0, preferredSize.height)
     }
     sizeWarning.font = picture.statusLine.font
     val texts = MutableStateFlow(document.immutableCharSequence)
