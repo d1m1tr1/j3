@@ -51,8 +51,8 @@ class LiveStop(
   private val entries: () -> List<LiveEntry>,
   /** Reserves the entries [keys] for the attempt [id] under the session's lock; gives those it reserved. */
   private val reserve: (keys: Collection<String>, id: Long) -> List<LiveEntry>,
-  /** Sends one stop message for [entries]; true when the session took it. */
-  private val ask: (entries: List<LiveEntry>) -> Boolean,
+  /** Sends one stop message for [entries]; true when the session took it. [dropped] runs when it is dropped before the agent has it. */
+  private val ask: (entries: List<LiveEntry>, dropped: () -> Unit) -> Boolean,
   private val agentAlive: () -> Boolean,
   private val agentOf: (Owner) -> ProcIdentity?,
   private val retained: (String) -> Set<ProcIdentity>,
@@ -86,49 +86,73 @@ class LiveStop(
     return entries().filter { it.key in keys && it.state == LiveState.STOPPING && it.stop?.id == id }
   }
 
+  /** The entry [key] now, when this attempt [id] still holds it: STOPPING with its id. To be read under [stepLock]. */
+  private fun heldNow(key: String, id: Long): LiveEntry? = entries().firstOrNull { it.key == key && it.state == LiveState.STOPPING && it.stop?.id == id }
+
+  /** What a step of this attempt knows of one entry: its owner, its root, and the members it found under the root. */
+  private class Target(val key: String, val owner: Owner, val root: ProcIdentity, var members: Set<ProcIdentity>, var sent: Boolean = false)
+
+  /** Whether [id] may still live: the same start, or a start that the system does not give now. */
+  private fun mayLive(id: ProcIdentity): Boolean = table.of(id.pid)?.takeIf { it.alive() }?.let { it.start == null || it.start == id.start } == true
+
   private suspend fun run(id: Long, reserved: List<LiveEntry>) {
     if (agentAlive()) {
-      if (!ask(reserved)) {
-        for (e in reserved) apply(LiveSignal.StopWithdrawn(e.key, e.owner, id))
+      // A message that is dropped before the agent has it rolls the reservation back too.
+      val withdraw = { for (e in reserved) apply(LiveSignal.StopWithdrawn(e.key, e.owner, id)) }
+      if (!ask(reserved, withdraw)) {
+        withdraw()
         return
       }
       delay(termMs)
     }
-    val members = HashMap<String, Set<ProcIdentity>>()
-    for (e in held(id, reserved)) {
-      val root = e.identity ?: continue
-      val forbidden = forbiddenPids(table, agentOf(e.owner))
-      val set = retainedMembers(table, root, retained(e.key) + root, forbidden)
-      members[e.key] = set
+    val targets = ArrayList<Target>()
+    for (r in reserved) {
+      val forbidden = forbiddenPids(table, agentOf(r.owner))
       synchronized(stepLock) {
-        var sent = false
-        for (member in set) if (signalMember(table, member, root, set, forbidden, force = false) == SignalResult.SENT) sent = true
-        if (sent) apply(LiveSignal.StopStepDone(e.key, e.owner, id, StopStep.TERM, now()))
+        // Read again under the lock: an end that came meanwhile, or a newer attempt, sends nothing.
+        val e = heldNow(r.key, id) ?: return@synchronized
+        val root = e.identity ?: return@synchronized
+        val set = retainedMembers(table, root, retained(e.key) + root, forbidden)
+        val t = Target(e.key, e.owner, root, set)
+        targets += t
+        for (member in set) if (signalMember(table, member, root, set, forbidden, force = false) == SignalResult.SENT) t.sent = true
+        if (t.sent) apply(LiveSignal.StopStepDone(e.key, e.owner, id, StopStep.TERM, now()))
       }
     }
     delay(killMs)
-    for ((key, set) in members) {
-      val e = entries().firstOrNull { it.key == key } ?: continue
-      // A newer attempt took a running entry: its own steps go on. An entry that ended keeps this attempt's members.
-      if (e.state.live && e.stop?.id != id) continue
-      val root = e.identity ?: continue
-      val forbidden = forbiddenPids(table, agentOf(e.owner))
+    for (t in targets) {
+      val forbidden = forbiddenPids(table, agentOf(t.owner))
       synchronized(stepLock) {
+        val e = entries().firstOrNull { it.key == t.key }
+        // A newer attempt took a running entry: its own steps go on. An entry that ended, or that a new reply let go,
+        // keeps this attempt's members: what the root started still gets its SIGKILL.
+        if (e != null && e.state.live && e.stop?.id != id) return@synchronized
+        // What the members started since SIGTERM is a member too: found under them now. Nothing else is added.
+        t.members = retainedMembers(table, t.root, t.members, forbidden)
         var sent = false
-        for (member in set) if (freshHandle(table, member) != null && signalMember(table, member, root, set, forbidden, force = true) == SignalResult.SENT) sent = true
-        if (sent && e.state == LiveState.STOPPING) apply(LiveSignal.StopStepDone(e.key, e.owner, id, StopStep.KILL, now()))
+        for (member in t.members) if (freshHandle(table, member) != null && signalMember(table, member, t.root, t.members, forbidden, force = true) == SignalResult.SENT) sent = true
+        if (sent) t.sent = true
+        if (sent && e?.state == LiveState.STOPPING && e.stop?.id == id) apply(LiveSignal.StopStepDone(e.key, e.owner, id, StopStep.KILL, now()))
       }
     }
     delay(lookMs)
-    for (e in held(id, reserved)) {
-      val set = members[e.key]
-      if (e.identity != null && set != null) {
-        val living = (set + e.identity).any { freshHandle(table, it) != null }
-        if (living) apply(LiveSignal.StopFailed(e.key, e.owner, id, StopFailure.OUTLIVED, now())) else gone(e)
-      }
-      else {
-        val failure = if (e.kind == LiveKind.SUBAGENT || e.provider == LiveProvider.CODEX) StopFailure.AGENT_DID_NOT_END else StopFailure.NO_AUTHORITY
-        apply(LiveSignal.StopFailed(e.key, e.owner, id, failure, now()))
+    val byKey = targets.associateBy { it.key }
+    for (r in reserved) {
+      synchronized(stepLock) {
+        val e = heldNow(r.key, id) ?: return@synchronized
+        val t = byKey[e.key]
+        if (t == null) {
+          val failure = if (e.kind == LiveKind.SUBAGENT || e.provider == LiveProvider.CODEX) StopFailure.AGENT_DID_NOT_END else StopFailure.NO_AUTHORITY
+          apply(LiveSignal.StopFailed(e.key, e.owner, id, failure, now()))
+          return@synchronized
+        }
+        when {
+          (t.members + t.root).any { mayLive(it) } -> apply(LiveSignal.StopFailed(e.key, e.owner, id, StopFailure.OUTLIVED, now()))
+          // Gone after j3's own signals: that is the proof of its end.
+          t.sent -> gone(e)
+          // Gone with no signal of j3: the liveness check ends it, after a read of the record.
+          else -> {}
+        }
       }
     }
   }

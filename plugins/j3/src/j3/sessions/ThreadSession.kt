@@ -236,8 +236,8 @@ class ThreadSession(
     reads = { owner -> followerOf(owner)?.reads ?: 0L }, readRound = { owner -> followerOf(owner)?.round() },
     retained = { synchronized(transcriptOrder) { liveMembers[it].orEmpty() } },
     retain = { key, members -> synchronized(transcriptOrder) { if (_liveWork.value.entries.any { it.key == key }) liveMembers[key] = members } },
-    // A process gone is applied after a step of Stop has recorded its signals ([stopSteps]).
-    apply = { signal -> if (signal is LiveSignal.ProcessGone) synchronized(stopSteps) { checked(signal) } else checked(signal) },
+    // A process gone is applied after a step of Stop has recorded its signals ([stopSteps], taken by [backgroundEnded]).
+    apply = { checked(it) },
   )
 
   /** Held by a step of Stop while it signals and records, and by the check while it applies a process gone. Taken before [transcriptOrder]. */
@@ -552,7 +552,7 @@ class ThreadSession(
     scope, processes, entries = { _liveWork.value.entries },
     reserve = { keys, id -> reserveStop(keys, id) },
     stepLock = stopSteps,
-    ask = { entries -> submitIfIdle(stopMessageOf(entries), control = true) },
+    ask = { entries, dropped -> submitIfIdle(stopMessageOf(entries), onDropped = dropped, control = true) },
     agentAlive = { agentAlive() },
     agentOf = { livingAgentOf(it) },
     retained = { key -> synchronized(transcriptOrder) { liveMembers[key].orEmpty() } },
@@ -4903,7 +4903,8 @@ class ThreadSession(
     var agents: j3.threads.BackgroundState? = null
     var call: String? = null
     try {
-      backgroundEndedOf(taskId, state, exit, at, sweptKey, owner, answer, by, from, check, { call = it }) { agents = it }
+      // After a step of Stop has recorded its signals: a record end that its SIGTERM caused reads Stopped.
+      synchronized(stopSteps) { backgroundEndedOf(taskId, state, exit, at, sweptKey, owner, answer, by, from, check, { call = it }) { agents = it } }
     }
     finally {
       // After the task is not followed any more, and not under [transcriptOrder]. Also after a write that failed:

@@ -135,10 +135,14 @@ fun rootOfTask(table: ProcessTable, agent: ProcIdentity, outputPath: String, tas
 fun retainedMembers(table: ProcessTable, root: ProcIdentity, retained: Set<ProcIdentity>, forbidden: Set<Long>): Set<ProcIdentity> {
   val out = LinkedHashSet<ProcIdentity>()
   val queue = ArrayDeque<ProcHandle>()
+  // While the root lives, a retained member must still descend from it: a set that holds anything else (a bug, a
+  // stale member) gives nothing more. With the root gone, the members it had stay: they were found under it.
+  val rootLives = freshHandle(table, root) != null
   for (member in retained + root) {
     if (member.pid in forbidden) continue
     val h = freshHandle(table, member) ?: continue
     if (!h.sameUser()) continue
+    if (rootLives && member != root && !descends(h, root)) continue
     if (out.add(member)) queue.addLast(h)
   }
   while (queue.isNotEmpty() && out.size < MEMBERS_MAX) {

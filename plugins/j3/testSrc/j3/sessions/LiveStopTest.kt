@@ -26,6 +26,7 @@ class LiveStopTest {
     var taken = true
     val messages = ArrayList<String>()
     var extra: Set<ProcIdentity> = emptySet()
+    var dropped: () -> Unit = {}
     val stop = LiveStop(
       scope, table, entries = { state.entries },
       reserve = { keys, id ->
@@ -33,7 +34,7 @@ class LiveStopTest {
           state = apply(state, LiveSignal.StopAsked(it.key, it.owner, StopAttempt(id, StopStep.ASKED), scope.testScheduler.currentTime))
         }
       },
-      ask = { messages += stopMessageOf(it); taken },
+      ask = { entries, dropped -> messages += stopMessageOf(entries); this.dropped = dropped; taken },
       agentAlive = { agent }, agentOf = { if (agent) table.id(20) else null },
       retained = { extra }, apply = { state = apply(state, it) },
       gone = { e -> state = apply(state, LiveSignal.ProcessGone(e.key, e.owner, e.identity, scope.testScheduler.currentTime, 0, 1)) },
@@ -249,5 +250,81 @@ class LiveStopTest {
     at(9_000)
     assertEquals(LiveState.STOPPED, h.of().state)
     assertEquals(EndedBy.STOP_TERM, h.of().endedBy)
+  }
+
+  @Test
+  fun `a process refused at SIGTERM gets no SIGKILL when the root ends`() = runTest {
+    // Codex on ed35cac1d517: another command of the agent among the retained, by a bug; the root then ends.
+    val t = table()
+    val h = harness(entry(identity = t.id(30)), t = t)
+    h.extra = setOf(t.id(60))
+    h.stop.press(listOf("bg-a"))
+    at(5_000)
+    t.procs.getValue(30).living = false
+    at(9_000)
+    assertTrue(t.signals.none { it.endsWith(" 60") }, "${t.signals}")
+  }
+
+  @Test
+  fun `a new reply after SIGTERM does not cancel the SIGKILL of the children that live`() = runTest {
+    val t = table()
+    val h = harness(entry(identity = t.id(30)), t = t)
+    h.stop.press(listOf("bg-a"))
+    at(5_000)
+    t.procs.getValue(30).living = false
+    h.state = apply(h.state, LiveSignal.ProcessGone("bg-a", owner, t.id(30), 6_000, 0, 1))
+    h.state = apply(h.state, LiveSignal.TurnStarted(2, 6_500))
+    assertTrue(h.state.entries.isEmpty())
+    at(8_000)
+    assertEquals(listOf("KILL 31", "KILL 32"), t.signals.drop(3))
+  }
+
+  @Test
+  fun `a stop message dropped before the agent had it rolls back and sends no signal`() = runTest {
+    val t = table()
+    val h = harness(entry(identity = t.id(30)), t = t)
+    h.stop.press(listOf("bg-a"))
+    at(1_000)
+    h.dropped()
+    at(10_000)
+    assertEquals(LiveState.RUNNING, h.of().state)
+    assertEquals(emptyList<String>(), t.signals)
+  }
+
+  @Test
+  fun `a process whose start the system does not give after SIGKILL is not taken for gone`() = runTest {
+    val t = table()
+    val h = harness(entry(identity = t.id(30)), t = t)
+    h.stop.press(listOf("bg-a"))
+    at(8_100)
+    for (pid in listOf(31L, 32L)) t.procs.getValue(pid).living = false
+    t.procs[30] = t.Proc(30, null, 21)
+    at(9_000)
+    assertEquals(LiveState.RUNNING, h.of().state)
+    assertEquals(StopFailure.OUTLIVED, h.of().stop?.failure)
+  }
+
+  @Test
+  fun `a child that a member started after SIGTERM gets SIGKILL`() = runTest {
+    val t = table()
+    val h = harness(entry(identity = t.id(30)), t = t)
+    h.stop.press(listOf("bg-a"))
+    at(5_000)
+    t.add(33, 31, 5_500)
+    at(8_000)
+    assertTrue("KILL 33" in t.signals, "${t.signals}")
+  }
+
+  @Test
+  fun `a root gone with no signal of j3 is left to the check`() = runTest {
+    val t = table()
+    val h = harness(entry(identity = t.id(30)), t = t)
+    h.stop.press(listOf("bg-a"))
+    at(4_000)
+    for (pid in listOf(30L, 31L, 32L)) t.procs.getValue(pid).living = false
+    at(9_000)
+    assertEquals(emptyList<String>(), t.signals)
+    // No proof from a signal of j3: still stopping, until the check reads the record.
+    assertEquals(LiveState.STOPPING, h.of().state)
   }
 }

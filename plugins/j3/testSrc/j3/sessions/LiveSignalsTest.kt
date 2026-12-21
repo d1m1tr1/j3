@@ -59,16 +59,23 @@ class LiveSignalsTest {
   fun `the agent's process and j3's own process are refused, also when they are put among the members`() {
     val (p, root) = sleep()
     try {
-      // j3: this test's own process. The agent: its parent stands in for it here (the test runner), as an ancestor
-      // of j3 is never a target either.
+      // j3: this test's own process (the JDK refuses to destroy it too). The agent: a second sleep of this test
+      // stands in for it, so no pid from outside the test is ever handed to the signal code.
       val j3 = identityOf(RealProcesses.self()!!)!!
-      val agent = RealProcesses.self()!!.parent()?.let(::identityOf)
+      val (agentProcess, agent) = sleep()
       val forbidden = forbiddenPids(RealProcesses, agent)
-      for (target in listOfNotNull(j3, agent)) {
+      try {
+      for (target in listOf(j3, agent)) {
         assertEquals(SignalResult.REFUSED, signalMember(RealProcesses, target, root, setOf(root, target), forbidden, force = false), "$target")
         assertEquals(SignalResult.REFUSED, signalMember(RealProcesses, target, root, setOf(root, target), forbidden, force = true), "$target")
         // Also as the root itself.
         assertEquals(SignalResult.REFUSED, signalMember(RealProcesses, target, target, setOf(target), forbidden, force = true), "$target")
+      }
+      assertTrue(agentProcess.isAlive)
+      }
+      finally {
+        agentProcess.destroyForcibly()
+        agentProcess.waitFor(5, TimeUnit.SECONDS)
       }
       // A process that is no descendant of the kept root is refused while the root lives: a second sleep of this test.
       val (q, other) = sleep()
