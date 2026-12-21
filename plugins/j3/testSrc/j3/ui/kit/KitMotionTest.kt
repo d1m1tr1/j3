@@ -28,6 +28,15 @@ class KitMotionTest {
   }
 
   @Test
+  fun `the pulse eases quadratically in and out between its knots, as the board's pulse_at`() {
+    // A quarter and three quarters of the way down and back: 2x² and 1 - (2 - 2x)² / 2 at x = 0.25 and 0.75.
+    assertEquals(0.975f, pulseAlpha(900), 0.0001f)
+    assertEquals(0.825f, pulseAlpha(1100), 0.0001f)
+    assertEquals(0.825f, pulseAlpha(1700), 0.0001f)
+    assertEquals(0.975f, pulseAlpha(1900), 0.0001f)
+  }
+
+  @Test
   fun `the pulse never goes under 0_8 nor over 1`() {
     for (ms in 0L..4000L) {
       val a = pulseAlpha(ms)
@@ -62,6 +71,10 @@ class KitMotionTest {
     assertEquals(0f, settleEasing.transform(0f), 0.001f)
     assertEquals(1f, settleEasing.transform(1f), 0.001f)
     assertTrue(settleEasing.transform(0.5f) > 0.5f, "ease-out is past half at half time")
+    // The points of the cubic Bézier (0, 0, 0.58, 1) at a quarter and three quarters of its time.
+    assertEquals(0.3781f, settleEasing.transform(0.25f), 0.001f)
+    assertEquals(0.9065f, settleEasing.transform(0.75f), 0.001f)
+    assertTrue(settleEasing.transform(0.25f) > androidx.compose.animation.core.FastOutSlowInEasing.transform(0.25f), "it starts fast: no ease in")
   }
 
   private fun blend(fg: Int, bg: Int, alpha: Float): Int {
