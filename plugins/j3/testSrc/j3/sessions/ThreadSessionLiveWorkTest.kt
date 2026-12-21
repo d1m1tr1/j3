@@ -202,4 +202,20 @@ class ThreadSessionLiveWorkTest {
       f.await { f.background().single().state == "finished" }
     }
   }
+
+  @Test
+  fun `an end already in the record when j3 lets the agent go ends its task by the record, not GONE`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, record) = config(home)
+      val f = fixture(background, config) { commandTurn() }
+      f.session.recordPollMs = 60_000
+      f.session.send("go")
+      f.await { f.session.followerJob() != null }
+      add(record, "$RECORDED_END\n")
+      f.session.close()
+      assertEquals(LiveState.ENDED, f.live().entries.single().state)
+      assertEquals(EndedBy.RECORD, f.live().entries.single().endedBy)
+      assertEquals("finished", f.background().single().state)
+    }
+  }
 }

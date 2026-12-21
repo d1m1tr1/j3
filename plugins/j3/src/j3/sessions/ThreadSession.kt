@@ -251,6 +251,9 @@ class ThreadSession(
     return after
   }
 
+  /** The ids of the tasks that live now, by the live work. */
+  private fun liveTaskIds(): Set<String> = _liveWork.value.live.mapTo(HashSet()) { it.taskId }
+
   /** The entry of the live work for [item], started by [owner]. */
   private fun liveEntry(item: TranscriptItem.Background, owner: Owner, provider: LiveProvider, parentKey: String? = null): LiveEntry = LiveEntry(
     key = item.key, taskId = item.taskId,
@@ -312,10 +315,11 @@ class ThreadSession(
   private val agentStepsEarly = ArrayDeque<AgentEvent>()
 
   /**
-   * The tasks whose report came before the session read the start of their subagent, the oldest first. Such a
-   * subagent gets its end when its start is read. At most [ENDED_AGENTS_MAX]. Read and written under [transcriptOrder] only.
+   * The tasks whose report came before the session read the start of their subagent, the oldest first, with the
+   * owner of the connection that told it. Such a subagent gets its end when its start is read from the same
+   * connection. At most [ENDED_AGENTS_MAX]. Read and written under [transcriptOrder] only.
    */
-  private val agentReportsEarly = LinkedHashSet<String>()
+  private val agentReportsEarly = LinkedHashMap<String, Owner>()
 
   /**
    * The calls whose background subagent got its end here, the oldest first. A step of such a subagent that still
@@ -333,7 +337,8 @@ class ThreadSession(
    * view of the thread sees them, and a second view sends no second message.
    */
   fun askStop(taskIds: Collection<String>, at: Long, waitMs: Long, message: (Set<String>) -> String): Boolean = synchronized(stopAsked) {
-    val followed = followedTasks
+    // What lives now, by the live work: a task whose end is being written is not asked to stop.
+    val followed = liveTaskIds()
     val ids = taskIds.filterTo(LinkedHashSet()) { id -> id in followed && stopAsked[id].let { it == null || at - it >= waitMs } }
     if (ids.isEmpty() || !submitIfIdle(message(ids))) return false
     for (id in ids) stopAsked[id] = at
@@ -342,7 +347,7 @@ class ThreadSession(
 
   /** Per background task that this session follows, when it was asked to stop, for the asks of the last [waitMs] before [at]. */
   fun stopsAsked(at: Long, waitMs: Long): Map<String, Long> = synchronized(stopAsked) {
-    val followed = followedTasks
+    val followed = liveTaskIds()
     stopAsked.entries.removeIf { it.key !in followed || at - it.value >= waitMs }
     stopAsked.toMap()
   }
@@ -385,6 +390,9 @@ class ThreadSession(
 
   /** The reader of Claude's record for the tasks of [followedTasks]; null when none runs. */
   private var follower: BackgroundFollower? = null
+
+  /** The connection whose agent [follower] follows. Guarded by [followLock]. */
+  private var followerAgent: AgentConnection? = null
 
   /** One more each time the followed tasks ended with their session ([backgroundGone]). Guarded by [followLock]. */
   private var followRound = 0
@@ -2003,7 +2011,9 @@ class ThreadSession(
                 store.append(threadId, background)
               }
               catch (e: Exception) {
-                // No item: the entry has no work that j3 can show. It ends with no time told.
+                // No item: the entry has no work that j3 can show. It ends with no time told, and is not followed.
+                followedTasks = followedTasks - start.taskId
+                startedHere -= startedKey(background.key)
                 live(LiveSignal.RecordEnded(background.key, owner, LiveState.GONE, null, System.currentTimeMillis(), EndedBy.SESSION))
                 throw e
               }
@@ -2011,7 +2021,8 @@ class ThreadSession(
               agentStarted = start.kind == j3.threads.BackgroundKind.SUBAGENT
               // The steps of this subagent get the turn and the part of this call, whenever they come.
               if (agentStarted) j3.threads.headOf(background.toolKey)?.let { (turn, part) -> followSteps(event.id, background.toolKey, TranscriptReducer(turn, part)) }
-              if (agentStarted && agentReportsEarly.remove(start.taskId)) reported = start.taskId
+              // A report that another connection told is no end of this start.
+              if (agentStarted && agentReportsEarly[start.taskId] == owner && agentReportsEarly.remove(start.taskId) != null) reported = start.taskId
             }
           }
         }
@@ -4506,18 +4517,22 @@ class ThreadSession(
       synchronized(followLock) {
         // The session ended while the record was looked for: its follower is not put in for a later session.
         if (round != followRound || follower?.job?.isActive == true) return@launch
-        follower = BackgroundFollower(
+        lateinit var made: BackgroundFollower
+        made = BackgroundFollower(
           scope, recordPollMs, { recordOfSession() }, size,
           running = { followedTasks },
           exited = agent.exited,
           onEnd = { backgroundEnded(it.taskId, it.state, it.exit, System.currentTimeMillis(), from = agent) },
           // The process of the agent ended between turns, and the record was read once more. The connection stays:
           // the next turn finds it broken, as before.
-          onExit = { backgroundGone() },
+          onExit = { backgroundGone(agent) },
           ownTurn = { ownOpen },
           onTurnEnd = { it.end("record") },
-          over = { synchronized(followLock) { (followedTasks.isEmpty() && ownOpen == null).also { if (it) follower = null } } },
+          // Only this follower is let go: a newer one stays.
+          over = { synchronized(followLock) { (followedTasks.isEmpty() && ownOpen == null).also { if (it && follower === made) { follower = null; followerAgent = null } } } },
         )
+        follower = made
+        followerAgent = agent
       }
     }
   }
@@ -4526,16 +4541,31 @@ class ThreadSession(
    * The agent session ended, or the process of its agent did: nothing can tell the end of its background tasks any
    * more. The follower is cancelled, and each task that was followed ends as gone. Never called under [gate].
    */
-  private fun backgroundGone() {
+  private fun backgroundGone(from: AgentConnection? = null) {
+    // The exit of an old connection's agent ends only that connection's work, and leaves a newer follower.
+    val current = synchronized(followLock) { if (from == null || followerAgent === from) follower else null }
+    // j3 let the agent go: its record is read once more, so an end that it wrote before is told as that end. Not on
+    // the UI thread: then the rest ends as gone. The exit of the agent itself had that read in its follower.
+    if (current != null && from == null && com.intellij.openapi.application.ApplicationManager.getApplication()?.isDispatchThread != true) {
+      try {
+        current.drainNow()
+      }
+      catch (e: Exception) {
+        rethrowControlFlowException(e)
+      }
+    }
     synchronized(followLock) {
-      follower?.job?.cancel()
-      follower = null
-      followRound++
+      if (from == null || followerAgent === from) {
+        follower?.job?.cancel()
+        follower = null
+        followerAgent = null
+        followRound++
+      }
     }
     val now = System.currentTimeMillis()
     for (taskId in followedTasks) {
       try {
-        backgroundEnded(taskId, j3.threads.BackgroundState.GONE, null, now, by = EndedBy.SESSION)
+        backgroundEnded(taskId, j3.threads.BackgroundState.GONE, null, now, by = EndedBy.SESSION, from = from)
       }
       catch (e: java.io.IOException) {
         // The end could not be written. The session ends all the same, and the other tasks get their end. The task
@@ -4663,8 +4693,8 @@ class ThreadSession(
           // The start of this subagent was not read yet: its report is kept until then. A task with an item has its
           // start, so the report of a subagent that has its end is dropped.
           if (store.transcript(threadId).none { it is TranscriptItem.Background && it.taskId == event.taskId }) {
-            agentReportsEarly += event.taskId
-            while (agentReportsEarly.size > ENDED_AGENTS_MAX) agentReportsEarly.iterator().let { ids -> ids.next(); ids.remove() }
+            agentReportsEarly[event.taskId] = ownerOf(from)
+            while (agentReportsEarly.size > ENDED_AGENTS_MAX) agentReportsEarly.keys.iterator().let { ids -> ids.next(); ids.remove() }
           }
           event.taskId in followedTasks && followsSubagent(event.taskId)
         }
@@ -4714,11 +4744,12 @@ class ThreadSession(
         if (found == null || j3.threads.backgroundState(found.state) != j3.threads.BackgroundState.RUNNING) {
           // Another reader told this end a moment ago. That end tells the count, and this one is nothing new.
           if (taskId !in followedTasks) return
+          // An end of another owner ends nothing here: the task may be a newer connection's with the same id.
+          val mine = _liveWork.value.live.filter { it.taskId == taskId }
+          if (from != null && mine.any { it.owner != ownerOf(from) }) return
           followedTasks = followedTasks - taskId
           // Its entry ends with it: j3 does not know that the work finished.
-          for (gone in _liveWork.value.live.filter { it.taskId == taskId }) {
-            live(LiveSignal.RecordEnded(gone.key, from?.let(::ownerOf) ?: gone.owner, LiveState.GONE, null, at ?: System.currentTimeMillis(), EndedBy.SESSION))
-          }
+          for (gone in mine) live(LiveSignal.RecordEnded(gone.key, gone.owner, LiveState.GONE, null, at ?: System.currentTimeMillis(), EndedBy.SESSION))
           // The item was taken out of the conversation, or has its end. j3 does not know that the work finished.
           counted(j3.threads.BackgroundState.GONE)
           return

@@ -36,11 +36,11 @@ import java.nio.file.Path
 class BackgroundFollower(
   scope: CoroutineScope,
   pollMs: Long,
-  file: () -> Path?,
+  private val file: () -> Path?,
   sizeAtStart: Long,
-  running: () -> Set<String>,
+  private val running: () -> Set<String>,
   exited: Deferred<Int>?,
-  onEnd: (TaskEnd) -> Unit,
+  private val onEnd: (TaskEnd) -> Unit,
   onExit: () -> Unit,
   ownTurn: () -> OwnTurn? = { null },
   onTurnEnd: (OwnTurn) -> Unit = {},
@@ -64,8 +64,38 @@ class BackgroundFollower(
     }
   }
 
+  /** The reader of the record, read under [readLock] only: by the coroutine and by [drainNow]. */
+  private val reader = RecordReader(sizeAtStart)
+  private val readLock = Any()
+
+  /** What was added to the record since the last read. A read that fails gives nothing; the next one tries again. */
+  private fun readLines(): List<String> = synchronized(readLock) {
+    try {
+      file()?.let(reader::read).orEmpty()
+    }
+    catch (_: IOException) {
+      emptyList()
+    }
+  }
+
+  /**
+   * One read of the record now, on the caller's thread, for the ends of tasks: before the session ends the rest as
+   * gone, an end that the agent wrote before it went is told as that end. Reads a file: not for the UI thread.
+   */
+  fun drainNow() {
+    for (line in readLines()) {
+      val now = running()
+      if (now.isEmpty()) return
+      try {
+        taskEnd(line, now)?.let(onEnd)
+      }
+      catch (e: Exception) {
+        rethrowControlFlowException(e)
+      }
+    }
+  }
+
   val job: Job = scope.launch(Dispatchers.IO) {
-    val reader = RecordReader(sizeAtStart)
     // The own turn whose end was told.
     var told: OwnTurn? = null
     // The time of the last end of a turn that the record told, and that ended no own turn yet.
@@ -94,12 +124,7 @@ class BackgroundFollower(
         rethrowControlFlowException(e)
       }
       if (!exitedNow && running().isEmpty() && ownTurn() == null && over()) return@launch
-      val lines = try {
-        file()?.let(reader::read).orEmpty()
-      }
-      catch (_: IOException) {
-        emptyList()
-      }
+      val lines = readLines()
       for (line in lines) {
         // Asked again for each line: a task that one line ended is not ended by a second line.
         val now = running()
@@ -127,7 +152,8 @@ class BackgroundFollower(
       // The next read is after [pollMs], at once when a caller of [round] asks for it, or when the agent's process ends.
       select {
         asks.onReceive { asked += it }
-        if (exited != null && !exited.isCompleted) exited.onAwait {}
+        // Registered also when it completed meanwhile: the select then returns at once, and the next round reads.
+        if (exited != null) exited.onAwait {}
         onTimeout(pollMs) {}
       }
     }

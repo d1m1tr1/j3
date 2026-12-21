@@ -2269,6 +2269,8 @@ class ChatViewModel(
     scope.launch { session.reportedModes.collect { refresh() } }
     scope.launch { comments.revision.collect { refresh() } }
     scope.launch { session.queued.collect { refresh() } }
+    // The live work can change with no write of the store (a turn's end): the view reads it again.
+    scope.launch { session.liveWork.collect { refresh() } }
     scope.launch { session.commands.collect { refresh() } }
     scope.launch { session.promptCapabilities.collect { refresh() } }
     scope.launch { session.canSteer.collect { refresh() } }

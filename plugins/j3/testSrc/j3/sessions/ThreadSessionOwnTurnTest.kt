@@ -2091,7 +2091,8 @@ class ThreadSessionOwnTurnTest {
       delay(750 - (System.nanoTime() - firstEnd) / 1_000_000)
       assertEquals(0, f.thread().backgroundAgents)
       assertEquals(emptyList<Any>(), told.all())
-      f.await("no count") { f.thread().backgroundAgents == 0 }
+      // The wait of the second end says done, once.
+      f.await("done is told") { told.all().isNotEmpty() }
       delay(300)
       assertEquals(listOf(j3.attention.AttentionKind.FINISHED), told.all())
     }
