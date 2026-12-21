@@ -51,7 +51,12 @@ internal class DiagramTabFile(
 internal class DiagramFileEditor(private val file: DiagramTabFile) : UserDataHolderBase(), FileEditor {
   val picturePanel = PictureTabPanel(
     DiagramContent(file.drawing, file.family, UIUtil.getLabelFont().size2D.toDouble() / BODY_SIZE), "", file.description,
-  )
+  ).apply {
+    // Only as a tab of its own: as a preview beside the text it keeps its least size, which the divider stops at.
+    // A tab that is not shown still counts toward the least width of its editor window: the bar and the line of
+    // words of the picture would keep a split from giving this window less (#78).
+    minimumSize = java.awt.Dimension(0, 0)
+  }
 
   override fun getComponent(): JComponent = picturePanel
   override fun getPreferredFocusedComponent(): JComponent = picturePanel

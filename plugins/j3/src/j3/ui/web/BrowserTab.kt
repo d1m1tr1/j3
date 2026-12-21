@@ -64,7 +64,10 @@ internal class BrowserTabFile(
 
 internal class BrowserTabTitleProvider : EditorTabTitleProvider {
   override fun getEditorTabTitle(project: Project, file: VirtualFile): String? =
-    (file as? BrowserTabFile)?.let { it.caption + "  BETA" }
+    (file as? BrowserTabFile)?.let { j3.ui.chat.cutTabTitle(it.caption) + "  BETA" }
+
+  override fun getEditorTabTooltipHtml(project: Project, virtualFile: VirtualFile): com.intellij.openapi.util.text.HtmlChunk? =
+    (virtualFile as? BrowserTabFile)?.let { com.intellij.openapi.util.text.HtmlChunk.text(it.caption) }
 }
 
 internal class BrowserEditorProvider : FileEditorProvider, DumbAware {

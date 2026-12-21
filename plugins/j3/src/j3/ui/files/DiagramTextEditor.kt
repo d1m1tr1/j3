@@ -92,6 +92,9 @@ internal class DiagramTextEditor(
   // The preview is hidden in Text mode. Keep the size warning outside both halves of the splitter.
   private val container by lazy {
     JPanel(BorderLayout()).apply {
+      // A tab that is not shown still counts toward the least width of its editor window (#78). The preview inside
+      // keeps its own least size, which the divider between text and preview stops at.
+      minimumSize = java.awt.Dimension(0, 0)
       add(super@DiagramTextEditor.getComponent(), BorderLayout.CENTER)
       add(panel.sizeWarning, BorderLayout.SOUTH)
     }

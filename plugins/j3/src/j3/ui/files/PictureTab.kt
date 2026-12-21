@@ -298,9 +298,6 @@ internal class PictureTabPanel(content: PaneContent?, missing: String, line: Str
   private val zoom = JLabel("100 %").apply { foreground = KitSwing.color(KitColor.InkMuted); font = KitSwingType().secondary }
 
   init {
-    // A tab that is not shown still counts toward the least width of its editor window: its bar and its line of
-    // words would keep a split from giving this window less (#78).
-    minimumSize = java.awt.Dimension(0, 0)
     background = KitSwing.color(KitColor.SurfaceIsland)
     val bar = JPanel(FlowLayout(FlowLayout.RIGHT, JBUI.scale(KitSpace.s3), JBUI.scale(KitSpace.s1))).apply {
       isOpaque = false
@@ -357,6 +354,9 @@ internal fun pictureMissing(name: String, read: Boolean): String = if (!read) "$
 internal class PictureFileEditor(private val file: VirtualFile) : UserDataHolderBase(), FileEditor {
   private val panel = JPanel(BorderLayout()).apply {
     background = KitSwing.color(KitColor.SurfaceIsland)
+    // A tab that is not shown still counts toward the least width of its editor window: the bar and the line of
+    // words of the picture would keep a split from giving this window less (#78).
+    minimumSize = java.awt.Dimension(0, 0)
     add(JLabel("Reading…", SwingConstants.CENTER).apply { foreground = KitSwing.color(KitColor.InkMuted) }, BorderLayout.CENTER)
   }
 
