@@ -80,12 +80,6 @@ class LiveStop(
     return id
   }
 
-  /** The entries of [reserved] that this attempt still holds: STOPPING, with its id. */
-  private fun held(id: Long, reserved: List<LiveEntry>): List<LiveEntry> {
-    val keys = reserved.mapTo(HashSet()) { it.key }
-    return entries().filter { it.key in keys && it.state == LiveState.STOPPING && it.stop?.id == id }
-  }
-
   /** The entry [key] now, when this attempt [id] still holds it: STOPPING with its id. To be read under [stepLock]. */
   private fun heldNow(key: String, id: Long): LiveEntry? = entries().firstOrNull { it.key == key && it.state == LiveState.STOPPING && it.stop?.id == id }
 

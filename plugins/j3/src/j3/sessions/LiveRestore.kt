@@ -24,7 +24,8 @@ internal fun restoreLiveCounts(store: ThreadStore, hasSession: (String) -> Boole
                  else LiveCounts(running.size - subagents, subagents, thread.live.since ?: running.minOf { it.startedAt })
     if (counts != thread.live && !hasSession(thread.id)) {
       try {
-        store.update(thread.id) { if (it.live == thread.live) it.copy(live = counts) else it }
+        // In the step of the write: a session that opened meanwhile has its counts from its sweep.
+        store.update(thread.id) { if (it.live == thread.live && !hasSession(thread.id)) it.copy(live = counts) else it }
       }
       catch (e: Exception) {
         com.intellij.diagnostic.rethrowControlFlowException(e)

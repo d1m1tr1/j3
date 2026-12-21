@@ -284,7 +284,7 @@ class ThreadSession(
   }
 
   /** A signal of the liveness check: a found process is kept on the entry and its item; a gone one ends the entry by [backgroundEnded]. */
-  private fun checked(signal: LiveSignal) {
+  private fun checked(signal: LiveSignal): Unit = synchronized(stopSteps) {
     when (signal) {
       is LiveSignal.ProcessGone -> {
         val entry = _liveWork.value.entries.firstOrNull { it.key == signal.key } ?: return
@@ -4708,10 +4708,15 @@ class ThreadSession(
     val (ended, notice) = j3.threads.backgroundEnd(row, state, exit, row.endedAt)
     val call = items.firstOrNull { it.key == row.toolKey } as? TranscriptItem.ToolCall
     if (call != null && call.exitCode == null) store.append(threadId, call.copy(exitCode = exit))
-    store.append(threadId, ended)
-    store.append(threadId, notice)
-    store.flush(threadId)
-    if (inModel) live(signal)
+    try {
+      store.append(threadId, ended)
+      store.append(threadId, notice)
+      store.flush(threadId)
+    }
+    finally {
+      // The live work follows what the transcript holds now, also after a write that failed half way.
+      if (inModel && (store.transcript(threadId).firstOrNull { it.key == key } as? TranscriptItem.Background)?.exit == exit) live(signal)
+    }
   }
 
   /** Save the status and structured test results. Raw output stays in session memory. */
@@ -4830,10 +4835,15 @@ class ThreadSession(
     // On the UI thread no process is looked at: a command with an identity is kept, and the check (on IO) finds
     // whether it still lives.
     val onUi = com.intellij.openapi.application.ApplicationManager.getApplication()?.isDispatchThread == true
-    val outliving = _liveWork.value.live.filter { e -> e.identity?.let { onUi || freshHandle(processes, it) != null } == true }
-    if (outliving.isNotEmpty()) synchronized(transcriptOrder) {
-      for ((owner, entries) in outliving.groupBy { it.owner }) {
-        if (from == null || ownerOf(from) == owner) live(LiveSignal.AgentExited(owner, now, entries.mapNotNullTo(HashSet()) { it.identity }))
+    // A start that the system does not give now proves no end either: such a command is kept for the check.
+    fun mayLive(id: ProcIdentity) = processes.of(id.pid)?.takeIf { it.alive() }?.let { it.start == null || it.start == id.start } == true
+    val outliving = _liveWork.value.live.filter { e -> e.identity?.let { onUi || mayLive(it) } == true }
+    // After a step of Stop has recorded its signals ([stopSteps]), as every end of an entry.
+    if (outliving.isNotEmpty()) synchronized(stopSteps) {
+      synchronized(transcriptOrder) {
+        for ((owner, entries) in outliving.groupBy { it.owner }) {
+          if (from == null || ownerOf(from) == owner) live(LiveSignal.AgentExited(owner, now, entries.mapNotNullTo(HashSet()) { it.identity }))
+        }
       }
     }
     val kept = _liveWork.value.live.filter { !it.agentAlive }.mapTo(HashSet()) { it.taskId }
@@ -4857,7 +4867,9 @@ class ThreadSession(
    * UI thread.
    */
   internal fun sweepBackground() {
-    for (item in j3.threads.runningBackground(store.peekTranscript(threadId))) {
+    // A transcript that cannot be read is not one with nothing in it: the stored counts stay, and nothing is swept.
+    val items = store.peekTranscriptOrNull(threadId) ?: return
+    for (item in j3.threads.runningBackground(items)) {
       // A command whose kept identity still lives is found again (#79 Ruling 6): it reads Running, with no agent.
       if (restore(item)) continue
       backgroundEnded(item.taskId, j3.threads.BackgroundState.GONE, null, at = null, sweptKey = item.key, by = EndedBy.SESSION)
@@ -5081,6 +5093,8 @@ class ThreadSession(
         if (found == null || j3.threads.backgroundState(found.state) != j3.threads.BackgroundState.RUNNING) {
           // Another reader told this end a moment ago. That end tells the count, and this one is nothing new.
           if (taskId !in followedTasks) return
+          // A late check of an item that has its end changes nothing else: a newer entry can have the task id.
+          if (check != null) return
           // An end by the liveness check that the record or the agent's tool corrects (#79 Call 3).
           if (found != null && correctEnd(found, taskId, state, exit, at, by, from)) return
           // An end of another owner ends nothing here: the task may be a newer connection's with the same id.

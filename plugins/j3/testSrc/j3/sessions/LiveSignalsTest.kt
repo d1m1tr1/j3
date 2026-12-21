@@ -27,14 +27,18 @@ class LiveSignalsTest {
   fun `SIGTERM ends a sleep that this test started in its own group`() {
     val (p, id) = sleep()
     try {
-      // perl execs the sleep: wait until the process is the sleep itself.
+      // perl execs the sleep: wait until the process is the sleep itself. Its pid and start stay those that were kept.
       val until = System.currentTimeMillis() + 5_000
-      while (!p.toHandle().info().command().orElse("").endsWith("/sleep") && System.currentTimeMillis() < until) Thread.sleep(20)
-      val fresh = identityOf(RealProcesses.of(p.pid())!!)!!
-      assertEquals(SignalResult.SENT, signalMember(RealProcesses, fresh, fresh, setOf(fresh), forbiddenPids(RealProcesses, null), force = false))
+      while (!p.toHandle().info().command().orElse("").endsWith("/sleep")) {
+        check(System.currentTimeMillis() < until) { "the sleep did not start" }
+        Thread.sleep(20)
+      }
+      // The identity kept at the start, compared with the process now: never a pid looked up again on its own.
+      check(p.isAlive && RealProcesses.of(id.pid)?.start == id.start)
+      assertEquals(SignalResult.SENT, signalMember(RealProcesses, id, id, setOf(id), forbiddenPids(RealProcesses, null), force = false))
       assertTrue(p.waitFor(5, TimeUnit.SECONDS))
       assertEquals(143, p.exitValue())
-      assertEquals(SignalResult.GONE, signalMember(RealProcesses, fresh, fresh, setOf(fresh), forbiddenPids(RealProcesses, null), force = true))
+      assertEquals(SignalResult.GONE, signalMember(RealProcesses, id, id, setOf(id), forbiddenPids(RealProcesses, null), force = true))
     }
     finally {
       if (p.isAlive) p.destroyForcibly()

@@ -105,7 +105,11 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
   /** The folders in which agents are being started. A clean-up takes a folder from here before it removes it. */
   val folders = j3.worktrees.AgentFolders()
 
+  /** The threads whose session was made: read with no lock, as phase 2 of a restart writes under the store's. */
+  private val opened: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
   private val sessions = SessionRegistry { id ->
+    opened += id
     val thread = store.get(id) ?: error("Thread $id does not exist.")
     val agent = AgentDefinitions.orMissing(thread.agentId)
     ThreadSession(
@@ -144,7 +148,7 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
     // transcripts, and each thread with running work gets its session, which finds out what still runs.
     scope.launch(kotlinx.coroutines.Dispatchers.IO) {
       try {
-        for (id in restoreLiveCounts(store) { sessions.existing(it) != null }) getOrNull(id)
+        for (id in restoreLiveCounts(store) { it in opened }) getOrNull(id)
       }
       catch (e: Exception) {
         if (e is kotlinx.coroutines.CancellationException) throw e

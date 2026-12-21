@@ -995,4 +995,35 @@ class ThreadSessionLiveWorkTest {
       assertEquals(emptyList<String>(), table.signals)
     }
   }
+
+  @Test
+  fun `the agent's exit keeps a command whose process start the system does not give now`() = withTempHome { home ->
+    agentTest { background ->
+      // Codex on the fixes of Run 2: an unknown start proves no end, also at the agent's exit.
+      val (config, _) = config(home)
+      val table = processTable()
+      val made = CopyOnWriteArrayList<ProcessAgent>()
+      val f = processFixture(background, config, table, made) { commandTurn() }
+      f.session.send("go")
+      f.await { f.live().entries.single().identity != null }
+      table.procs[30] = table.Proc(30, null, 21)
+      made.last().agent.exit.complete(1)
+      f.await { !f.live().entries.single().agentAlive }
+      assertEquals(LiveState.RUNNING, f.live().entries.single().state)
+    }
+  }
+
+  @Test
+  fun `a session whose transcript cannot be read keeps the stored counts`() = withTempHome { home ->
+    agentTest { background ->
+      val (store, id) = leftStore(LiveCounts(commands = 1), leftCommand())
+      val file = home.resolve("threads").resolve(id).resolve("transcript.jsonl")
+      Files.deleteIfExists(file)
+      Files.createDirectories(file.resolve("not-a-file"))
+      val fresh = ThreadStore()
+      val session = leftSession(fresh, id, background, processTable())
+      session.swept.join()
+      assertEquals(LiveCounts(commands = 1), fresh.get(id)!!.live)
+    }
+  }
 }
