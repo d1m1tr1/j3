@@ -281,6 +281,7 @@ internal class J3SettingsDialog(private val project: Project?, private val first
   internal fun focusSetting(): Boolean {
     val id = settingId ?: return false
     val entry = SETTING_ENTRIES.firstOrNull { it.id == id && it.page == shown.value } ?: return false
+    if (entry.label == MOTION_SETTING) return (pages[SettingsPage.APPEARANCE] as? J3AppearanceConfigurable)?.focusMotion() ?: false
     val control = controlOf(opened[shown.value] ?: return false, entry.label ?: return false) ?: return false
     control.scrollRectToVisible(java.awt.Rectangle(0, 0, control.width, control.height))
     return control.requestFocusInWindow()

@@ -48,14 +48,19 @@ private object InFront : androidx.compose.ui.platform.WindowInfo {
   override val isWindowFocused: Boolean get() = true
 }
 
+/** The window of a picture that stands behind another one: its marks are still. */
+private object Behind : androidx.compose.ui.platform.WindowInfo {
+  override val isWindowFocused: Boolean get() = false
+}
+
 /** Draws [content] with every mark that may move at [phaseMs] of the shared phase, and not a frame on. */
 @Composable
-private fun AtPhase(phaseMs: Long, allowed: Boolean = true, content: @Composable () -> Unit) {
+private fun AtPhase(phaseMs: Long, allowed: Boolean = true, window: androidx.compose.ui.platform.WindowInfo = InFront, content: @Composable () -> Unit) {
   val scope = androidx.compose.runtime.rememberCoroutineScope()
   val env = remember(phaseMs, allowed) {
     MotionEnv(LiveMotion(scope, { 0L }, startAt = phaseMs), androidx.compose.runtime.mutableStateOf(allowed), { 0L }, startDelayMs = 0)
   }
-  CompositionLocalProvider(LocalMotion provides env, androidx.compose.ui.platform.LocalWindowInfo provides InFront, content = content)
+  CompositionLocalProvider(LocalMotion provides env, androidx.compose.ui.platform.LocalWindowInfo provides window, content = content)
 }
 
 @Composable
@@ -157,12 +162,13 @@ private fun Pulses() = Sheet {
 @Composable
 private fun Stops() = Sheet {
   @Composable
-  fun marks(allowed: Boolean) = AtPhase(MID, allowed) {
+  fun marks(allowed: Boolean, window: androidx.compose.ui.platform.WindowInfo = InFront) = AtPhase(MID, allowed, window) {
     KitRing(RingKind.Live, Kit.colors.success, 16, turning = true)
     KitRing(RingKind.Ask, Kit.colors.warning, 16)
     StatusDot(DotState.Working, pulse = true)
   }
-  Line { marks(false); Words("Reduce motion, Power Save, a remote session, Off, a window behind") }
+  Line { marks(false); Words("Reduce motion, Power Save, a remote session, Off") }
+  Line { marks(true, Behind); Words("A window behind") }
   Line { marks(true); Words("On") }
   for (shown in listOf(j3.ui.Shown(hovered = true), j3.ui.Shown(focused = true))) CompositionLocalProvider(j3.ui.LocalShown provides shown) {
     AtPhase(MID) { NowStep("Build #10", "12s", live = true) }
@@ -221,29 +227,33 @@ private fun readingShot(): java.awt.image.BufferedImage {
 }
 
 /** One moment of [motionLoad]: how many marks its window has, and what holds them. */
-private data class Load(val name: String, val rings: Int, val dots: Int, val allowed: Boolean = true, val inFront: Boolean = true)
+private data class Load(val name: String, val rings: Int, val dots: Int, val allowed: Boolean = true, val inFront: Boolean = true, val height: Int = LOAD_H)
+
+private const val LOAD_H = 1060
 
 /**
  * For the dev command `motion-load` (dev home only): what live marks cost. A window of twenty rows stands on top, without
  * the keyboard, and the marks in it turn on the app's own ticker. For each moment it waits 5 s and then says, three
  * times over 8 s, the CPU time of the whole process in percent of one core, with what the ticker did. `none` is the
- * same window with no live mark, and `off` is the window of `twenty` with motion stopped.
+ * same window with no live mark, and `twenty-off` is the window of `twenty` with motion stopped. `one-ring-small` is one ring
+ * in a window of a fifth of the height: it says whether the cost is the mark's or the drawn surface's. `changes` counts every
+ * change of every composition of the app, and `threads` names the three Java threads that worked most.
  */
 internal suspend fun motionLoad(said: (String) -> Unit): String {
   val loads = listOf(
     Load("none", 0, 0), Load("one-ring", 1, 0), Load("none-again", 0, 0), Load("twenty", 0, 20), Load("twenty-off", 0, 20, allowed = false),
     Load("twenty-rings", 20, 0), Load("twenty-behind", 0, 20, inFront = false),
+    Load("none-small", 0, 0, height = LOAD_H / 5), Load("one-ring-small", 1, 0, height = LOAD_H / 5),
   )
   val service = MotionService.getInstance()
   val now = androidx.compose.runtime.mutableStateOf(loads.first())
-  val composed = java.util.concurrent.atomic.AtomicInteger()
   val window = withContext(Dispatchers.EDT) {
     org.jetbrains.jewel.foundation.enableNewSwingCompositing()
     javax.swing.JFrame("j3 motion load").apply {
       focusableWindowState = false
       isAlwaysOnTop = true
-      contentPane.add(j3.ui.j3ComposePanel { LoadPage(now.value, service, composed) })
-      setSize(420, 1060)
+      contentPane.add(j3.ui.j3ComposePanel { LoadPage(now.value, service) })
+      setSize(420, LOAD_H)
       setLocation(40, 40)
       isVisible = true
     }
@@ -252,19 +262,27 @@ internal suspend fun motionLoad(said: (String) -> Unit): String {
   val results = ArrayList<String>()
   try {
     for (load in loads) {
-      withContext(Dispatchers.EDT) { now.value = load }
+      withContext(Dispatchers.EDT) { now.value = load; window.setSize(420, load.height); window.validate() }
       kotlinx.coroutines.delay(5_000)
       val samples = ArrayList<String>()
       val ticksBefore = withContext(Dispatchers.EDT) { service.motion.ticks }
-      val composedBefore = composed.get()
+      fun changes() = androidx.compose.runtime.Recomposer.runningRecomposers.value.sumOf { it.changeCount }
+      val changesBefore = changes()
+      val threads = java.lang.management.ManagementFactory.getThreadMXBean()
+      fun times() = threads.allThreadIds.associateWith { threads.getThreadCpuTime(it) }.filterValues { it >= 0 }
+      val timesBefore = times()
+      val started = System.nanoTime()
       repeat(3) {
         val cpu = system.processCpuTime
         val wall = System.nanoTime()
         kotlinx.coroutines.delay(8_000)
         samples += "%.2f".format(java.util.Locale.US, (system.processCpuTime - cpu) * 100.0 / (System.nanoTime() - wall))
       }
+      val wall = System.nanoTime() - started
+      val top = times().mapValues { (id, time) -> time - (timesBefore[id] ?: 0) }.entries.sortedByDescending { it.value }.take(3)
+        .joinToString { (id, time) -> "${threads.getThreadInfo(id)?.threadName?.take(24)} ${"%.1f".format(java.util.Locale.US, time * 100.0 / wall)}%" }
       val line = withContext(Dispatchers.EDT) {
-        "${load.name}: cpu=${samples.joinToString("/")}% ticker=${service.motion.running} subscribers=${service.motion.subscribers} ticks=${service.motion.ticks - ticksBefore} rowsComposed=${composed.get() - composedBefore}"
+        "${load.name}: cpu=${samples.joinToString("/")}% ticker=${service.motion.running} subscribers=${service.motion.subscribers} ticks=${service.motion.ticks - ticksBefore} changes=${changes() - changesBefore} threads=[$top]"
       }
       said(line)
       results += line
@@ -278,13 +296,12 @@ internal suspend fun motionLoad(said: (String) -> Unit): String {
 
 /** Twenty rows for [motionLoad]: the first [Load.rings] are running steps, the first [Load.dots] working threads, the others ended steps. */
 @Composable
-private fun LoadPage(load: Load, service: MotionService, composed: java.util.concurrent.atomic.AtomicInteger) {
+private fun LoadPage(load: Load, service: MotionService) {
   val focus = remember(load) { object : androidx.compose.ui.platform.WindowInfo { override val isWindowFocused: Boolean = load.inFront } }
   val env = remember(load) { MotionEnv(service.motion, androidx.compose.runtime.mutableStateOf(load.allowed)) }
   CompositionLocalProvider(LocalMotion provides env, androidx.compose.ui.platform.LocalWindowInfo provides focus) {
     Column(Modifier.fillMaxWidth().background(Kit.colors.surfaceIsland).padding(KitSpace.dp.s2), verticalArrangement = Arrangement.spacedBy(KitSpace.dp.s0_5)) {
       for (index in 0 until 20) androidx.compose.runtime.key(index) {
-        composed.incrementAndGet()
         when {
           index < load.rings -> NowStep("Step $index", "12s", live = true)
           index < load.dots -> j3.ui.kit.KitThreadRow(j3.ui.ThreadRow("t$index", "Thread $index", "", j3.ui.ThreadStatus.WORKING, "3m", kind = j3.ui.RowKind.WORKING, projectLabel = "j3", agentId = "claude", agentName = "Claude Code"))

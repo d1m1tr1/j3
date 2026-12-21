@@ -15,12 +15,15 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -67,6 +70,12 @@ internal class J3AppearanceConfigurable(private val platform: Configurable) : Se
   override fun getId(): String = SettingsPage.APPEARANCE.id
   override fun getDisplayName(): String = platform.displayName
 
+  /** Asks the Motion control for the keyboard; set while the page is made. */
+  private var askMotion: (() -> Boolean)? = null
+
+  /** Puts the keyboard on the Motion control. False while the page is not made. On the UI thread. */
+  internal fun focusMotion(): Boolean = askMotion?.invoke() ?: false
+
   override fun createComponent(): JComponent {
     val page = JPanel(BorderLayout())
     // The platform supplies a form. Keep its last controls reachable above the independently scrolling hosts.
@@ -79,7 +88,8 @@ internal class J3AppearanceConfigurable(private val platform: Configurable) : Se
       page.add(scroll, BorderLayout.CENTER)
     }
     org.jetbrains.jewel.foundation.enableNewSwingCompositing()
-    page.add(motionCard(), BorderLayout.NORTH)
+    val motion = motionCard()
+    page.add(motion, BorderLayout.NORTH)
     val pictures = j3.ui.j3ComposePanel {
       val all by hosts.changes.collectAsState()
       val rows = remember(all) { hostRows(all.orEmpty()) }
@@ -89,11 +99,12 @@ internal class J3AppearanceConfigurable(private val platform: Configurable) : Se
         }
       }
     }
-    // The Appearance page owns the rest of the window. A long list scrolls inside its own card.
+    // The Appearance page owns the rest of the window. A long list scrolls inside its own card, and gives way so that
+    // the platform's form keeps the room of three rows to scroll in.
     val list = object : JPanel(BorderLayout()) {
       override fun getPreferredSize(): Dimension {
-        val limit = KitSwing.space(KitSwingType().sizes.row2 * 5)
-        return Dimension(0, if (page.height > 0) minOf(limit, page.height * 2 / 5) else limit)
+        val row = KitSwing.space(KitSwingType().sizes.row2)
+        return Dimension(0, hostsHeight(page.height, motion.preferredSize.height, row))
       }
     }
     list.add(pictures, BorderLayout.CENTER)
@@ -111,7 +122,8 @@ internal class J3AppearanceConfigurable(private val platform: Configurable) : Se
     holder.isOpaque = false
     // A first guess, until the content is measured: a panel of no height would never draw it.
     high = KitSwing.space(KitSwingType().sizes.row2 * 2)
-    holder.add(j3.ui.j3ComposePanel {
+    val asked = androidx.compose.runtime.mutableIntStateOf(0)
+    val panel = j3.ui.j3ComposePanel {
       val settings = J3SettingsService.getInstance()
       val values by settings.values.collectAsState()
       val scale = androidx.compose.ui.platform.LocalDensity.current.density
@@ -122,26 +134,46 @@ internal class J3AppearanceConfigurable(private val platform: Configurable) : Se
           holder.revalidate()
         }
       }.padding(bottom = S.s4)) {
-        MotionContent(values.motion) { choice -> settings.change { it.copy(motion = choice) } }
+        MotionContent(values.motion, asked.intValue) { choice -> settings.change { it.copy(motion = choice) } }
       }
-    }, BorderLayout.CENTER)
+    }
+    holder.add(panel, BorderLayout.CENTER)
+    askMotion = {
+      asked.intValue++
+      panel.requestFocusInWindow()
+    }
     return holder
   }
 
   override fun isModified(): Boolean = platform.isModified
   override fun apply() = platform.apply()
   override fun reset() = platform.reset()
-  override fun disposeUIResources() = platform.disposeUIResources()
+  override fun disposeUIResources() {
+    askMotion = null
+    platform.disposeUIResources()
+  }
 }
 
-/** The Motion card (board #74 M5): its words, and System, On and Off as one control. A choice takes effect at once. */
+/**
+ * How high the list of hosts is on a page of [page], under a Motion card of [motion]: five rows of [row], two fifths of the
+ * page at most, and less where the form between them would keep under three rows. A page not laid out yet has height 0.
+ */
+internal fun hostsHeight(page: Int, motion: Int, row: Int): Int =
+  if (page <= 0) row * 5 else minOf(row * 5, page * 2 / 5, page - motion - row * 3).coerceAtLeast(row)
+
+/**
+ * The Motion card (board #74 M5): its words, and System, On and Off as one control. A choice takes effect at once. The
+ * control takes the keyboard each time [asked] goes up.
+ */
 @Composable
-internal fun MotionContent(setting: MotionSetting, choose: (MotionSetting) -> Unit) {
+internal fun MotionContent(setting: MotionSetting, asked: Int = 0, choose: (MotionSetting) -> Unit) {
+  val focus = remember { FocusRequester() }
+  LaunchedEffect(asked) { if (asked > 0) focus.requestFocus() }
   SettingsCard {
     SettingsRow(MOTION_SETTING, settingsPageWord("motion.note")) {
       Segmented(
         listOf(settingsPageWord("motion.system"), settingsPageWord("motion.on"), settingsPageWord("motion.off")), setting.ordinal,
-        { choose(MotionSetting.entries[it]) }, Modifier.semantics { contentDescription = MOTION_SETTING },
+        { choose(MotionSetting.entries[it]) }, Modifier.focusRequester(focus).semantics { contentDescription = MOTION_SETTING },
       )
     }
   }
