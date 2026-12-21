@@ -318,6 +318,7 @@ fun GalleryComponents() {
     }
     GalleryIsland("NOW and changes", "steps · change rows") {
       NowStep("Build #10 remove project", "1h 12m", live = true)
+      NowStep("git push origin j3/main", "2m", live = false, command = true, tone = j3.ui.RowFact.ASK)
       NowStep("Codex check", "4m", live = false)
       Cell(hovered = true) { NowStep("Running grep -q \"exit\" /private/tmp/j3-dev-app/build.log", "12s", live = false, command = true) }
       Cell(focused = true) { NowStep("Research design system references", "9m", live = false) }

@@ -35,7 +35,7 @@ internal fun subagentSteps(items: List<TranscriptItem>, keys: Set<String>, now: 
     StepsView(steps.takeLast(FOLD_STEPS).map { call ->
       val start = call.startedAt
       val time = if (start == null) "" else stepDuration((call.endedAt ?: now) - start)
-      StepView(call.endedAt == null, j3.threads.plainLine(call.title), time)
+      StepView(call.endedAt == null, j3.threads.plainLine(call.title), time, call.key)
     }, steps.size)
   }
 }

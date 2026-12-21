@@ -137,7 +137,7 @@ internal fun motionGate(live: Boolean, frozen: Boolean, liveSinceMs: Long?, iden
 
 /** Holds the shared ticker while [open]; lets it go when the gate closes or the mark leaves. */
 @Composable
-private fun Subscribe(motion: LiveMotion, open: Boolean) {
+internal fun Subscribe(motion: LiveMotion, open: Boolean) {
   DisposableEffect(motion, open) {
     val held = if (open) motion.subscribe() else null
     onDispose { held?.close() }

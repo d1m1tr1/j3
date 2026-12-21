@@ -76,6 +76,8 @@ class KitContrastTest {
     pairs["agent replay ink"] = text
     pairs["chip ink on surfaceControl"] = text
     pairs["mark danger stop on surfaceControl"] = QUIET_CONTRAST
+    // The ring and the centre dot of a waiting NOW step, on the island and under the pointer (#74).
+    for (ground in listOf("surfaceIsland", "surfaceControl")) pairs["mark waiting ring on $ground"] = quiet
     if (mode != KitMode.HighContrast) {
       // A row's Stop under the pointer on a row under the pointer (#79); High Contrast draws an outline there, no ground.
       pairs["mark danger stop on border"] = QUIET_CONTRAST

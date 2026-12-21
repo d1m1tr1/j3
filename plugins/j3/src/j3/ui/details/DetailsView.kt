@@ -296,7 +296,8 @@ internal fun NowBody(now: Now, actions: DetailsActions) {
   if (now.rows.isNotEmpty() || evidence.isNotEmpty()) {
     // Board `Panels`, 2 and 3: the rows one under another, then the count and the results at the left edge of the names.
     Column {
-      for (row in now.rows) AgentRowView(row, actions)
+      // By its key: a step keeps its ring and its settle when another one comes before it.
+      for (row in now.rows) androidx.compose.runtime.key(row.key) { AgentRowView(row, actions) }
       if (now.earlier.isNotEmpty()) NowCollapsedLine(now.earlier)
       if (evidence.isNotEmpty()) EvidenceRows(evidence, Modifier.padding(start = NAMES_EDGE, top = S.s1_5, end = S.s2))
     }

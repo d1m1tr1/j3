@@ -15,6 +15,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.test.runComposeUiTest
@@ -32,8 +33,12 @@ import j3.sessions.StopStep
 import j3.sessions.apply
 import j3.ui.kit.KitMode
 import j3.ui.kit.LocalKit
+import j3.ui.kit.MotionRig
 import j3.ui.kit.awaitSwingTimers
 import j3.ui.kit.kitValues
+import j3.ui.kit.motionFrames
+import j3.ui.kit.motionSurface
+import j3.ui.kit.passMs
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.BeforeAll
@@ -250,5 +255,44 @@ class LiveGroupsUiTest {
   fun `a step under a second says tenths`() {
     assertEquals("0.4s", stepDuration(400))
     assertEquals("1s", stepDuration(1_000))
+  }
+
+  @Test
+  fun `a background command and a subagent turn, and hold still under the pointer and with the focus`() = runComposeUiTest {
+    val rig = MotionRig()
+    val c = Calls()
+    motionSurface(rig) {
+      androidx.compose.foundation.layout.Box(Modifier.width(440.dp)) { LiveGroupsView(liveGroups(state(), false, false, true, false, 14 * min), act(c)) {} }
+    }
+    passMs(rig, 400)
+    motionFrames()
+    assertEquals(2, rig.motion.subscribers, "the command's ring and the subagent's dashed circle")
+    onNodeWithTag("live-bg-a").performMouseInput { moveTo(center) }
+    motionFrames()
+    assertEquals(1, rig.motion.subscribers, "only the row under the pointer holds still")
+    onNodeWithTag("live-bg-b").requestFocus()
+    motionFrames()
+    assertEquals(0, rig.motion.subscribers)
+  }
+
+  @Test
+  fun `the running step of a subagent's fold turns, its ended steps do not, and a folded one lets go`() = runComposeUiTest {
+    val rig = MotionRig()
+    val c = Calls()
+    motionSurface(rig) {
+      androidx.compose.foundation.layout.Box(Modifier.width(440.dp)) { LiveGroupsView(liveGroups(state(), false, false, true, false, 14 * min), act(c)) {} }
+    }
+    c.open["bg-b"] = true
+    motionFrames()
+    passMs(rig, 400)
+    motionFrames()
+    assertEquals(3, rig.motion.subscribers)
+    c.open["bg-b"] = false
+    motionFrames()
+    assertEquals(2, rig.motion.subscribers)
+    c.groups[LiveGroup.Background] = true
+    motionFrames()
+    assertEquals(0, rig.motion.subscribers)
+    org.junit.jupiter.api.Assertions.assertFalse(rig.motion.running)
   }
 }

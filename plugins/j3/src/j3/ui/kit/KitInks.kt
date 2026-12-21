@@ -90,6 +90,9 @@ fun kitInks(mode: KitMode, colors: KitColors): List<Ink> {
   // A row's Stop under the pointer (#79): danger on the button's ground, on a row and on a row under the pointer.
   add("mark danger stop on surfaceControl", c.danger, c.surfaceControl, QUIET_CONTRAST)
   if (c.hoverOutline == null) add("mark danger stop on border", c.danger, c.border, QUIET_CONTRAST)
+  // The ring of a waiting NOW step with its centre dot (#74), at rest and under the pointer.
+  add("mark waiting ring on surfaceIsland", c.warning, c.surfaceIsland, QUIET_CONTRAST)
+  add("mark waiting ring on surfaceControl", c.warning, c.surfaceControl, QUIET_CONTRAST)
   add("live success on successSurface", c.success, c.successSurface)
   add("live ink on successSurface", c.ink, c.successSurface)
   for ((name, ground) in listOf("diffAdded" to c.diffAdded, "diffRemoved" to c.diffRemoved)) {

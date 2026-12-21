@@ -79,8 +79,8 @@ data class OutputView(val lines: List<String>, val total: Long?, val restarted: 
 /** Whether the fold that reads an output is on screen: a fold scrolled out of sight reads nothing. */
 internal val LocalFoldShown = androidx.compose.runtime.compositionLocalOf { true }
 
-/** One step of a subagent's fold: still running, what it does, its time. */
-data class StepView(val live: Boolean, val text: String, val time: String)
+/** One step of a subagent's fold: still running, what it does, its time. [key] is its call. */
+data class StepView(val live: Boolean, val text: String, val time: String, val key: String = text)
 
 /** The last steps of a subagent, and how many it has. */
 data class StepsView(val steps: List<StepView>, val total: Int)
@@ -177,7 +177,7 @@ internal fun LiveItemRow(item: LiveItem, open: Boolean, act: LiveActions, focus:
         ItemMark.Closed -> RingKind.Closed to colors.inkMuted
         ItemMark.Failed -> RingKind.Failed to colors.danger
       }
-      KitRing(kind, ink, Kit.size.icon)
+      KitRing(kind, ink, Kit.size.icon, turning = !item.ended, frozen = shown.over || shown.ring || shown.inside)
       LineIcon(if (item.kind == LiveKind.COMMAND) TERMINAL_ICON else SUBAGENT_ICON, colors.inkMuted, size = Kit.size.icon.toFloat())
       val style = (if (item.code) Kit.type.code else Kit.type.body).copy(color = if (item.ended) colors.inkMuted else colors.ink)
       Box(Modifier.weight(1f).hoverable(words)) {
@@ -285,18 +285,28 @@ internal fun StepsFold(item: LiveItem, act: LiveActions) {
   val colors = Kit.colors
   val steps = act.steps(item)
   Column(verticalArrangement = Arrangement.spacedBy(KitSpace.dp.s0_5)) {
-    steps?.steps.orEmpty().takeLast(FOLD_STEPS).forEach { step ->
-      Row(Modifier.fillMaxWidth().height(STEP_ROW_H.dp), horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s1_5), verticalAlignment = Alignment.CenterVertically) {
-        KitRing(if (step.live) RingKind.Live else RingKind.Closed, colors.inkMuted, RING_STEP)
-        BasicText(step.text, Modifier.weight(1f), style = Kit.type.secondary.copy(color = colors.ink), maxLines = 1, overflow = TextOverflow.Ellipsis)
-        BasicText(step.time, style = Kit.type.secondaryTnum.copy(color = colors.inkMuted), maxLines = 1)
-      }
-    }
+    steps?.steps.orEmpty().takeLast(FOLD_STEPS).forEach { step -> androidx.compose.runtime.key(step.key) { StepRow(step) } }
   }
   Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s2), verticalAlignment = Alignment.CenterVertically) {
     steps?.let { BasicText(detailsText("live.steps").format(minOf(FOLD_STEPS, it.steps.size), it.total), style = Kit.type.secondaryTnum.copy(color = colors.inkMuted)) }
     Spacer(Modifier.weight(1f))
     FoldLink(detailsText("live.showInChat")) { act.showInChat(item) }
+  }
+}
+
+/** A step of a subagent's fold: a 12 ring that turns while the step runs and holds still under the pointer, its words, its time. */
+@Composable
+private fun StepRow(step: StepView) {
+  val colors = Kit.colors
+  val pointer = remember { MutableInteractionSource() }
+  val over by pointer.collectIsHoveredAsState()
+  Row(
+    Modifier.fillMaxWidth().height(STEP_ROW_H.dp).hoverable(pointer),
+    horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s1_5), verticalAlignment = Alignment.CenterVertically,
+  ) {
+    KitRing(if (step.live) RingKind.Live else RingKind.Closed, colors.inkMuted, RING_STEP, turning = step.live, frozen = over)
+    BasicText(step.text, Modifier.weight(1f), style = Kit.type.secondary.copy(color = colors.ink), maxLines = 1, overflow = TextOverflow.Ellipsis)
+    BasicText(step.time, style = Kit.type.secondaryTnum.copy(color = colors.inkMuted), maxLines = 1)
   }
 }
 

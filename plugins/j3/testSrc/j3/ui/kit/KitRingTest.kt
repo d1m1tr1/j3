@@ -83,7 +83,7 @@ class KitRingTest {
     // generate.py ring(12): r = (12 - 1.5) / 2, the gap of 70 centred on the top; the dashed circle of dashedCircleGlyph.
     assertEquals(70f, RING_GAP)
     assertEquals(1.5f, RING_STROKE)
-    for (kind in RingKind.entries) assertEquals(kind != RingKind.Live, ringClosed(kind) || kind == RingKind.Dashed)
+    for (kind in RingKind.entries) assertEquals(kind == RingKind.Closed || kind == RingKind.Failed, ringClosed(kind), "$kind")
     val color = Color.Red
     val (old, new) = compare(12, KitMode.Light, { todaysRing(12, color, live = true) }, { KitRing(RingKind.Live, color, 12) })
     assertEquals(old, new)
@@ -98,5 +98,22 @@ class KitRingTest {
       }
     }, { KitRing(RingKind.Dashed, color, 16) })
     assertEquals(dashedOld, dashedNew)
+  }
+
+  @Test
+  fun `the Ask ring is the live ring with a centre dot of 4 at 16, scaled with the ring`() {
+    // generate.py ring(ask=True): a filled circle of radius size * 2 / 16.
+    assertEquals(4, ASK_DOT)
+    val color = kitValues(KitMode.Dark).colors.warning
+    for (size in listOf(16, 12)) {
+      val (old, new) = compare(size, KitMode.Dark, {
+        Canvas(Modifier.size(size.dp)) {
+          val stroke = 1.5f.dp.toPx()
+          drawArc(color, -55f, 290f, false, Offset(stroke / 2, stroke / 2), Size(this.size.width - stroke, this.size.height - stroke), style = Stroke(stroke))
+          drawCircle(color, this.size.width * 2 / 16)
+        }
+      }, { KitRing(RingKind.Ask, color, size) })
+      assertEquals(old, new, "$size")
+    }
   }
 }

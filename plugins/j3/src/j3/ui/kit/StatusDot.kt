@@ -36,11 +36,15 @@ fun dotColor(state: DotState, onSelection: Boolean, mode: KitMode, colors: KitCo
   return if (onSelection) markOnSelection(state.mark, color, mode, colors) else color
 }
 
-/** A status dot of `dot` (8). It is not said: the word beside it is. */
+/**
+ * A status dot of `dot` (8). It is not said: the word beside it is. With [pulse] a Working dot dims with the shared
+ * pulse ([livePulse]) until it is [frozen] (the pointer or the focus in its row); the other states stay still.
+ */
 @Composable
-fun StatusDot(state: DotState, modifier: Modifier = Modifier, onSelection: Boolean = false) {
+fun StatusDot(state: DotState, modifier: Modifier = Modifier, onSelection: Boolean = false, pulse: Boolean = false, frozen: Boolean = false) {
   val color = dotColor(state, onSelection, Kit.mode, Kit.colors)
-  Box(modifier.size(Kit.size.dot.dp).clip(CircleShape).background(color, CircleShape).clearAndSetSemantics {})
+  val moving = if (pulse) modifier.livePulse(live = state == DotState.Working, frozen = frozen) else modifier
+  Box(moving.size(Kit.size.dot.dp).clip(CircleShape).background(color, CircleShape).clearAndSetSemantics {})
 }
 
 /** A chip's own height (bundle.css). */

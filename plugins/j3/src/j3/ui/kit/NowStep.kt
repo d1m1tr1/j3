@@ -55,7 +55,7 @@ fun nowLook(live: Boolean, hovered: Boolean, colors: KitColors): NowLook = when 
   else -> NowLook(Color.Transparent, null, colors.inkMuted, colors.inkMuted, colors.ink)
 }
 
-/** A wait has an open ring like work in progress, but no green ground. A failure has a closed ring. */
+/** A wait has an open ring like work in progress, with a dot in it and no green ground. A failure has a closed ring. */
 fun nowLook(tone: RowFact, hovered: Boolean, colors: KitColors): NowLook {
   val look = nowLook(tone == RowFact.LIVE, hovered, colors)
   return when (tone) {
@@ -81,6 +81,7 @@ fun nowStepSaid(
 /**
  * A NOW step (a row of a [KitList]): 32 high, padding 0 × `s2`, gap `s2`, corner `radius-control`; its ring, its
  * [text] (or a [command] in `code`, cut with an ellipsis), its [time] at the end in `secondary` with tabular figures.
+ * The ring of a live step turns ([KitRing]), and stands still under the pointer and while the focus is in the row.
  */
 @Composable
 fun NowStep(
@@ -105,7 +106,13 @@ fun NowStep(
   if (action != null && onClick == null && inList == null) row = row.focusable()
   row = row.padding(horizontal = KitSpace.dp.s2)
   Row(row, horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s2), verticalAlignment = Alignment.CenterVertically) {
-    KitRing(if (tone == RowFact.LIVE || tone == RowFact.ASK) RingKind.Live else RingKind.Closed, look.ring, NOW_RING)
+    val ring = when (tone) {
+      RowFact.LIVE -> RingKind.Live
+      RowFact.ASK -> RingKind.Ask
+      RowFact.FAILED -> RingKind.Failed
+      RowFact.QUIET -> RingKind.Closed
+    }
+    KitRing(ring, look.ring, NOW_RING, turning = tone == RowFact.LIVE, frozen = shown.over || shown.ring || shown.inside || actionFocused)
     val style = (if (command) Kit.type.code else Kit.type.body).copy(color = look.text)
     Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s2)) {
       BasicText(text, style = style, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)

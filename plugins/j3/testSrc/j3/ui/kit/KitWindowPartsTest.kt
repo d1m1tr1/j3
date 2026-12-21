@@ -44,6 +44,9 @@ class KitWindowPartsTest {
   fun `a NOW step says its text, its time and whether it runs`() {
     assertEquals("Codex check, 4 minutes, done", nowStepSaid("Codex check", "4 minutes", live = false))
     assertEquals("Build, 12 seconds, running", nowStepSaid("Build", "12 seconds", live = true))
+    // The ring has a dot while it waits; the words are as before (#74, Ruling 6).
+    assertEquals("git push, needs you", nowStepSaid("git push", "", live = false, tone = j3.ui.RowFact.ASK))
+    assertEquals("Build, 12 seconds, failed", nowStepSaid("Build", "12 seconds", live = false, tone = j3.ui.RowFact.FAILED))
   }
 
   @Test
