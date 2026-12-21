@@ -18,6 +18,12 @@ data class SubagentInfo(
 /** A Codex launcher may own several children, each with a distinct background key. */
 internal val SubagentInfo.codexChild: Boolean get() = key.startsWith("bg-codex-child:")
 
+/**
+ * A child row of a live background subagent, of any agent (#79 L1): written by its session from the live work, with
+ * the key of its background item. It has no session to come back to after a restart: the store drops it at load.
+ */
+val SubagentInfo.liveChild: Boolean get() = key.startsWith("bg-")
+
 /** The agent's names for the tool that launches a subagent. */
 val SUBAGENT_TOOLS: Set<String> = setOf("Task", "Agent")
 

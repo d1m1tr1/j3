@@ -155,6 +155,60 @@ class ThreadsPanelStateTest {
     assertEquals(1, rowOf(threadsPanelState(listOf(done), now), "A").liveWork)
   }
 
+  // --- the row after the reply, while its work lives (#79 L1) -------------------------------------------------------------
+
+  /** Release 0.1.7: the reply started 22 minutes ago and ended; a command and a subagent of it still run. */
+  private fun released() = behind(agents = 1).copy(title = "Release 0.1.7", lastSaid = "Released 0.1.7 to the beta channel.",
+    live = j3.threads.LiveCounts(commands = 1, subagents = 1, since = now - 22 * 60_000))
+
+  @Test
+  fun `after the reply with live work the row says Reply done · Background · 2 and stays under Working`() {
+    val state = threadsPanelState(listOf(released()), now)
+    assertEquals(listOf("Working"), state.groups.map { it.title })
+    val line = line2(rowOf(state, "A"))!!
+    assertEquals("Reply done · Background · 2", line.text)
+    assertEquals(2, line.background)
+    assertTrue(line.replyDone)
+  }
+
+  @Test
+  fun `its time counts from the reply's turn start`() {
+    assertEquals("22m", rowOf(threadsPanelState(listOf(released()), now), "A").time)
+  }
+
+  @Test
+  fun `it says Release 0-1-7, Working, 22 minutes, reply done, 2 in the background`() {
+    val said = rowSaid(rowOf(threadsPanelState(listOf(released()), now), "A"))
+    assertTrue(said.startsWith("Release 0.1.7, Working, 22 minutes, reply done, 2 in the background, "), said)
+    assertFalse("22m" in said, said)
+  }
+
+  @Test
+  fun `a live subagent of Claude keeps its child row after the reply`() {
+    val kid = sub("bg-t3-agent", j3.threads.SubagentState.RUNNING, task = "Check the changelog against the tags", startedAt = now - 6 * 60_000)
+    val rows = rowOf(threadsPanelState(listOf(released().copy(agentId = "claude", subagents = listOf(kid))), now), "A").children
+    assertEquals(listOf(SubagentRow("bg-t3-agent", "Check the changelog against the tags", ThreadStatus.WORKING, "Working", "6m")), rows)
+    // A launch row the turn left behind, of an agent that is not Codex, still goes.
+    assertTrue(rowOf(threadsPanelState(listOf(released().copy(agentId = "claude", subagents = listOf(sub("t3-agent", j3.threads.SubagentState.RUNNING)))), now), "A").children.isEmpty())
+  }
+
+  @Test
+  fun `when the last entry ends the row is Done with the reply's last words`() {
+    val ended = released().copy(live = j3.threads.LiveCounts())
+    val state = threadsPanelState(listOf(ended), now)
+    assertEquals(listOf("Done"), state.groups.map { it.title })
+    assertEquals("Released 0.1.7 to the beta channel.", line2(rowOf(state, "A"))?.text)
+  }
+
+  @Test
+  fun `a failed reply's row says its problem and Background · N`() {
+    val failed = failed().copy(live = j3.threads.LiveCounts(commands = 1, subagents = 1))
+    val line = line2(rowOf(threadsPanelState(listOf(failed), now), "A"))!!
+    assertEquals(2, line.background)
+    assertFalse(line.replyDone)
+    assertEquals(RowTone.Danger, line.tone)
+  }
+
   @Test
   fun `a thread with a live command and no subagent is Working`() {
     assertEquals(ThreadStatus.WORKING, threadStatus(behind(0).copy(live = j3.threads.LiveCounts(commands = 1)), nowMs = now))

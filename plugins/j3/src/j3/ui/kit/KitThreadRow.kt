@@ -179,6 +179,9 @@ private const val HOVER_OUTLINE = 1
  */
 private const val CHIP_GOES = MARK_GOES
 
+/** Under this width of a row `Reply done · ` goes first from line 2; `Background · 2` stays (#79 L1: about 280). */
+const val ROW_REPLY_WORDS_MIN = 280 - 2 * KitSpace.s2
+
 /** The test tags of a row's two lines. */
 const val THREAD_ROW_LINE1 = "thread-row-line1"
 const val THREAD_ROW_LINE2 = "thread-row-line2"
@@ -464,7 +467,7 @@ fun KitThreadRow(
           Modifier.fillMaxWidth().heightIn(min = slots.line2.dp).testTag(THREAD_ROW_LINE2).padding(start = inset),
           horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s2), verticalAlignment = Alignment.CenterVertically,
         ) {
-          Box(Modifier.weight(1f)) { if (second != null) Line2Words(second, look, row.selected, inList != null, onStarter) }
+          Box(Modifier.weight(1f)) { if (second != null) Line2Words(second, look, row.selected, inList != null, onStarter, wide = room >= ROW_REPLY_WORDS_MIN) }
           if (showButtons && place == HoverPlace.Line2) {
             Box(Modifier.height(slots.line2.dp), contentAlignment = Alignment.Center) {
               RowButtons(if (groupAll) null else inList, buttons!!)
@@ -642,17 +645,25 @@ private fun ProjectMark(index: Int?, look: ThreadRowLook) {
 
 /** The words of line 2: the lead, the code in the code style, the tail; the worktree icon before a branch; the starter as a link. */
 @Composable
-private fun Line2Words(line: Line2, look: ThreadRowLook, selected: Boolean, inList: Boolean, onStarter: (String) -> Unit) {
+private fun Line2Words(line: Line2, look: ThreadRowLook, selected: Boolean, inList: Boolean, onStarter: (String) -> Unit, wide: Boolean = true) {
   val secondary = Kit.type.secondary
   val code = Kit.type.code
   Row(horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s1), verticalAlignment = Alignment.CenterVertically) {
     if (line.branchIcon) LineIcon(WORKTREE_ICON, look.line2, size = ROW_GLYPH.toFloat())
     val starter = line.starter
     if (starter == null) {
+      // The live work after the words: its parts in the line's ink, the dots between them in the meta ink (#79 L1); a
+      // failure's words keep their tone, and the work after them is in the meta ink.
+      val work = line.backgroundWords(wide)
+      val workInk = if (line.tone == RowTone.Quiet) look.line2 else look.meta
       val words = buildAnnotatedString {
         append(line.lead)
         line.code?.let { withStyle(SpanStyle(fontFamily = code.fontFamily, fontSize = code.fontSize)) { append(it) } }
         append(line.tail)
+        work.forEachIndexed { i, part ->
+          if (i > 0 || line.words.isNotEmpty()) withStyle(SpanStyle(color = look.meta)) { append(j3.ui.LIVE_DOT) }
+          withStyle(SpanStyle(color = workInk)) { append(part) }
+        }
       }
       BasicText(words, style = secondary.copy(color = look.line2), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
     }

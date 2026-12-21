@@ -6,6 +6,8 @@ import j3.permissions.isPlanReview
 import j3.threads.J3Thread
 import j3.threads.SubagentState
 import j3.threads.ThreadState
+import j3.threads.codexChild
+import j3.threads.liveChild
 import j3.threads.TranscriptItem
 import j3.threads.TurnOutcome
 import j3.usage.duration
@@ -251,6 +253,10 @@ data class ThreadRow(
   val selected: Boolean = false,
   /** The background commands and subagents of the thread that live now: the row shows them, also under Failed (#79 Ruling 18). */
   val liveWork: Int = 0,
+  /** The reply ended and its work lives: the row stays under Working and says `Reply done · Background · N` (#79 L1). */
+  val replyDone: Boolean = false,
+  /** How [time] is said, when it is said in words of its own (`22 minutes`); null: as it is drawn. */
+  val timeSaid: String? = null,
   /** The project's name, for searching. */
   val project: String = "",
   /** Something short about the status, at the row's right: `resets in 1h 12m`. */
@@ -345,10 +351,27 @@ data class StateWord(val word: String, val tone: RowTone, val dot: j3.ui.kit.Dot
 data class Line2(
   val lead: String, val code: String? = null, val tail: String = "", val tone: RowTone = RowTone.Quiet, val starter: StarterLink? = null,
   val branchIcon: Boolean = false,
+  /** The live work after the words (#79 L1): `Background · 2`, after `Reply done` when [replyDone]; null for none. */
+  val background: Int? = null,
+  val replyDone: Boolean = false,
 ) {
+  /** The words before the live work. */
+  val words: String get() = lead + code.orEmpty() + tail + starter?.title.orEmpty()
+
   /** The words of the line as one text. */
-  val text: String get() = lead + code.orEmpty() + tail + starter?.title.orEmpty()
+  val text: String get() = listOf(words, backgroundWords(true).joinToString(LIVE_DOT)).filter { it.isNotEmpty() }.joinToString(LIVE_DOT)
+
+  /** The parts of the live work, joined by muted dots: `Reply done` (when [wide]), `Background`, the count. */
+  fun backgroundWords(wide: Boolean): List<String> = background?.let { n -> listOfNotNull(REPLY_DONE.takeIf { replyDone && wide }, BACKGROUND, "$n") }.orEmpty()
+
+  /** The live work as it is said: `reply done, 2 in the background`. */
+  val backgroundSaid: String? get() = background?.let { n -> listOfNotNull(REPLY_DONE.lowercase().takeIf { replyDone }, "$n in the background").joinToString(", ") }
 }
+
+/** The words of a row whose reply ended while its work lives, and of that work (#79 L1). */
+const val REPLY_DONE = "Reply done"
+const val BACKGROUND = "Background"
+const val LIVE_DOT = " · "
 
 /** The state of a pull request, as the colour of its glyph on the chip. */
 enum class PrTone { Merged, Open, Closed, Draft }
@@ -441,7 +464,8 @@ fun line2(row: ThreadRow): Line2? {
   if (row.kind == RowKind.DRAFT) return row.startedBy?.let { Line2("$STARTED_BY ", starter = it) } ?: Line2("not started")
   if (oneLine(row)) return null
   return when (row.status) {
-    ThreadStatus.WORKING -> {
+    // After the reply, while its work lives: what is left (#79 L1).
+    ThreadStatus.WORKING -> if (row.replyDone) Line2("", background = row.liveWork, replyDone = true) else {
       val first = listOfNotNull(row.checking, row.subagentsWords).joinToString(" · ")
       val does = line2OfNow(row.now, 0)
       when {
@@ -452,7 +476,11 @@ fun line2(row: ThreadRow): Line2? {
       }
     }
     ThreadStatus.APPROVAL, ThreadStatus.QUESTION -> needsLine(row)
-    ThreadStatus.FAILED -> row.problem?.takeIf { it.isNotBlank() }?.let { Line2(it, tone = RowTone.Danger) }
+    // A failed reply's row also shows its live work (Ruling 18).
+    ThreadStatus.FAILED -> {
+      val work = row.liveWork.takeIf { it > 0 }
+      row.problem?.takeIf { it.isNotBlank() }?.let { Line2(it, tone = RowTone.Danger, background = work) } ?: work?.let { Line2("", background = it) }
+    }
     ThreadStatus.LIMITED -> Line2(listOf("Usage limit", row.note).filter { it.isNotEmpty() }.joinToString(" · "), tone = RowTone.Danger)
     ThreadStatus.DONE_UNREAD, ThreadStatus.IDLE, ThreadStatus.SETTLED -> when {
       row.startedBy != null -> Line2("$STARTED_BY ", starter = row.startedBy)
@@ -558,8 +586,10 @@ fun rowSaid(row: ThreadRow): String {
     row.status == ThreadStatus.SETTLED -> "Settled"
     else -> "Done"
   }
+  val second = line2(row)
+  val secondSaid = if (second?.background != null) listOf(second.words, second.backgroundSaid.orEmpty()).filter { it.isNotEmpty() }.joinToString(", ") else second?.text
   return listOfNotNull(
-    row.title, word, row.time.ifEmpty { null }, line2(row)?.text?.ifEmpty { null }, row.projectLabel.ifEmpty { null },
+    row.title, word, (row.timeSaid ?: row.time).ifEmpty { null }, secondSaid?.ifEmpty { null }, row.projectLabel.ifEmpty { null },
     if (row.unread) "unread" else "read", "pinned".takeIf { row.pinned }, row.label?.let { "label $it" },
     "reviews the thread above".takeIf { row.reviews },
   ).plus(tipLines(row).map { line -> listOf(line.text, line.muted).filter { it.isNotEmpty() }.joinToString(" · ") }.filter { it.isNotEmpty() })
@@ -611,9 +641,15 @@ private fun kept(thread: J3Thread): Boolean =
 private fun subagentRows(thread: J3Thread, nowMs: Long): List<SubagentRow> {
   if (thread.state == ThreadState.SETTLED) return emptyList()
   val live = thread.state == ThreadState.WORKING || thread.state == ThreadState.WAITING
-  // Codex keeps the children it still follows across turns. Other agents may leave stale launch rows at rest.
-  val behind = thread.state == ThreadState.IDLE && thread.backgroundAgents > 0 && j3.threads.codexForms(thread.agentId, thread.id)
+  // Codex keeps the children it still follows across turns. Other agents may leave stale launch rows at rest; the
+  // child rows of their live background subagents (#79 L1) stay while those run.
+  val running = thread.state == ThreadState.IDLE && thread.backgroundAgents > 0
+  val codex = running && j3.threads.codexForms(thread.agentId, thread.id)
+  val keys = thread.subagents.mapTo(HashSet()) { it.key }
   return thread.subagents.mapNotNull { sub ->
+    // While its turn runs the subagent has its launch row: its live child row would say it twice.
+    if (live && sub.liveChild && !sub.codexChild && sub.key.removePrefix("bg-") in keys) return@mapNotNull null
+    val behind = codex || (running && sub.liveChild)
     val (status, word) = when (sub.state) {
       SubagentState.RUNNING -> if (live || behind) ThreadStatus.WORKING to "Working" else return@mapNotNull null
       SubagentState.WAITING -> if (live) ThreadStatus.APPROVAL to "Needs you" else return@mapNotNull null
@@ -1202,12 +1238,14 @@ fun threadsPanelState(
       subtitle = listOfNotNull(j3.threads.checkingText(thread.subagents).takeIf { kept(thread) && live }, subagentsText(thread), detail, "read-only".takeIf { thread.isReview }).joinToString(" · "),
       unread = isUnread(thread, inFront = thread.id == selectedId),
       liveWork = thread.liveWork,
+      replyDone = worksBehind(thread, status),
+      timeSaid = if (worksBehind(thread, status)) thread.live.since?.let { j3.ui.details.liveDurationSaid(nowMs - it) } else null,
       time = when {
         thread.state == ThreadState.WORKING -> thread.turnStartedAt?.let { shortElapsed((nowMs - it) / 1000) } ?: ""
         // How long the request has waited: from its tool call, else from the start of the turn.
         thread.state == ThreadState.WAITING -> (waits?.since ?: thread.turnStartedAt)?.let { shortElapsed((nowMs - it) / 1000) } ?: ""
-        // The thread does not know when its background work started: no time is said.
-        worksBehind(thread, status) -> ""
+        // After the reply the time counts from the start of the reply whose work lives (#79 L1); none when not known.
+        worksBehind(thread, status) -> thread.live.since?.let { shortElapsed((nowMs - it) / 1000) } ?: ""
         // Line 2 says when the limit resets.
         status == ThreadStatus.LIMITED -> ""
         else -> since(thread.lastEndAt)

@@ -51,7 +51,7 @@ private object Board {
 private const val MIN = 60_000L
 
 /**
- * `live-work-shots` (#79 Tasks 12 and 15): the frames of board #79 L2, L3 and L4 drawn by Details from made-up live
+ * `live-work-shots` (#79 Tasks 12, 13 and 15): the frames of board #79 L1 drawn by the thread list, and L2, L3 and L4 drawn by Details from made-up live
  * work, in j3 Light and j3 Dark: `dev-frame-livework-<frame>-<light|dark>.png`. No thread, no process, no signal.
  */
 internal suspend fun liveWorkShots(): String {
@@ -136,6 +136,26 @@ internal suspend fun liveWorkShots(): String {
     Triple("l4-stopped", 420, facts(l4Stopped, done, opened = true) to act(setOf("wa"), endedOpen)),
     Triple("l4-outlived", 420, facts(l4Outlived, working) to act(emptySet())),
   )
+  // L1, the thread list: a turn runs; the reply ended with 2 items live; the last ended; 232 wide.
+  val clock = System.currentTimeMillis()
+  fun thread(id: String, title: String, project: String, agent: String) =
+    j3.threads.J3Thread(id, title, project, agent, null, j3.threads.ThreadState.IDLE, "s-$id", 0, 0)
+  val other = thread("img", "Audit image sizes on product pages", "/dev/null/shop", "codex")
+    .copy(state = j3.threads.ThreadState.WORKING, turnStartedAt = clock - 2 * MIN)
+  val old = thread("flk", "Fix the flaky cart test", "/dev/null/shop", "codex")
+    .copy(outcome = j3.threads.TurnOutcome.DONE, finishedAt = clock - 60 * MIN, readAt = clock, lastSaid = "The test waits for the totals now.")
+  val release = thread("rel", "Release 0.1.7", "/dev/null/j3", "claude")
+  val turnRuns = release.copy(state = j3.threads.ThreadState.WORKING, turnStartedAt = clock - 14 * MIN)
+  val kid = j3.threads.SubagentInfo("bg-t39-agent", Board.AGENT, startedAt = clock - 6 * MIN)
+  val behind = release.copy(outcome = j3.threads.TurnOutcome.DONE, finishedAt = clock - 3 * MIN, readAt = clock,
+    lastSaid = "Released 0.1.7 to the beta channel.", subagents = listOf(kid), live = j3.threads.LiveCounts(1, 1, clock - 22 * MIN))
+  val doneNow = behind.copy(live = j3.threads.LiveCounts(), subagents = emptyList(), finishedAt = clock, readAt = 0)
+  val doing = mapOf("rel" to j3.ui.ThreadNow.Running("./gradlew buildPlugin", clock - 60_000), "img" to j3.ui.ThreadNow.Running("Reading 14 files", null))
+  fun list(vararg threads: j3.threads.J3Thread) = j3.ui.threadsPanelState(threads.toList(), clock, doing = doing)
+  val lists = listOf(
+    Triple("l1-turn", 320, list(turnRuns, other, old)), Triple("l1-behind", 320, list(behind, other, old)),
+    Triple("l1-done", 320, list(doneNow, other, old)), Triple("l1-narrow", 232, list(behind, other)),
+  )
   val laf = com.intellij.ide.ui.LafManager.getInstance()
   val before = withContext(Dispatchers.EDT) { laf.currentUIThemeLookAndFeel }
   val pictures = ArrayList<String>()
@@ -143,6 +163,12 @@ internal suspend fun liveWorkShots(): String {
     for ((theme, name) in listOf(j3.ui.J3_LIGHT to "light", j3.ui.J3_DARK to "dark")) {
       withContext(Dispatchers.EDT) { laf.installedThemes.firstOrNull { it.id == theme }?.let { laf.setCurrentLookAndFeel(it, false); laf.updateUI() } }
       delay(3500)
+      for ((frame, width, state) in lists) {
+        val image = withContext(Dispatchers.EDT) { StatesSheet.compose(width, 900, whole = true) { DevList(state, width) } }
+        val saved = "dev-frame-livework-$frame-$name.png"
+        withContext(Dispatchers.IO) { ImageIO.write(image, "png", J3Paths.home().resolve(saved).toFile()) }
+        pictures += saved
+      }
       for ((frame, width, made) in frames) {
         val (f, a) = made
         val image: BufferedImage = withContext(Dispatchers.EDT) {

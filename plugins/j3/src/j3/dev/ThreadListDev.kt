@@ -186,7 +186,7 @@ private fun DevButtons(row: j3.ui.ThreadRow, onHover: Boolean, pointed: Int = -1
 
 /** A list of [state] as the kit draws its rows, [width] wide: heads, rows and subagent rows. Until Task 11 it is not the panel. */
 @Composable
-private fun DevList(state: ThreadsPanelState, width: Int) {
+internal fun DevList(state: ThreadsPanelState, width: Int) {
   Column(
     Modifier.width(width.dp).background(Kit.colors.surfaceIsland).padding(horizontal = KitSpace.dp.s2, vertical = KitSpace.dp.s2),
     verticalArrangement = Arrangement.spacedBy(KitSpace.dp.s0_5),

@@ -22,6 +22,8 @@ import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -257,6 +259,21 @@ class KitThreadRowUiTest {
     }
     onNodeWithTag("pin").assertDoesNotExist()
     onAllNodesWithText("13h 21m", useUnmergedTree = true).fetchSemanticsNodes().let { assertEquals(1, it.size) }
+  }
+
+  @Test
+  fun `under 280 wide Reply done goes and Background · 2 stays`() {
+    val live = ThreadRow("rel", "Release 0.1.7", "", ThreadStatus.WORKING, "22m", kind = RowKind.WORKING, projectLabel = "j3", projectMark = 0,
+      agentId = "claude", agentName = "Claude Code", liveWork = 2, replyDone = true)
+    for ((panel, words) in listOf(320 to "Reply done · Background · 2", 232 to "Background · 2")) runComposeUiTest {
+      setContent {
+        CompositionLocalProvider(LocalKit provides kitValues(KitMode.Light)) {
+          Column(Modifier.width((panel - 2 * KitSpace.s2).dp)) { KitThreadRow(live) }
+        }
+      }
+      onNodeWithText(words, useUnmergedTree = true).assertExists()
+      if (panel < ROW_REPLY_WORDS_MIN) onAllNodesWithText("Reply done", substring = true, useUnmergedTree = true).assertCountEquals(0)
+    }
   }
 
   @Test

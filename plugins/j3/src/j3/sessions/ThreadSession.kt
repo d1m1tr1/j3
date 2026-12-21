@@ -19,7 +19,7 @@ import j3.agents.ToolStatus
 import j3.threads.BackgroundKind
 import j3.threads.BackgroundState
 import j3.threads.codexTaskId
-import j3.threads.codexChild
+import j3.threads.liveChild
 import j3.threads.codexItem
 import j3.agents.ModelChoice
 import j3.permissions.PermissionMode
@@ -1733,7 +1733,7 @@ class ThreadSession(
         it.copy(
           state = ThreadState.WORKING, title = if (first && !it.isReview && from == null) text.trim().lineSequence().first().ifBlank { message.attachments.firstOrNull()?.name ?: message.quotes.firstOrNull()?.let { quoteHead(it.title, it.turn, it.plain) } ?: "" }.take(TITLE_LENGTH) else it.title,
           turnStartedAt = System.currentTimeMillis(), outcome = null, problem = null, question = false,
-          subagents = it.subagents.filter { child -> child.codexChild }, subagentsRan = 0,
+          subagents = it.subagents.filter { child -> child.liveChild }, subagentsRan = 0,
           // A new turn is the user acting: what was noted about a limit that ended the last one is over.
           limitedUntil = null, continueAt = null, continueAskedAt = null, limitDismissed = false,
         )
@@ -2060,7 +2060,7 @@ class ThreadSession(
       store.update(threadId) {
         it.copy(
           state = if (it.state == ThreadState.SETTLED) ThreadState.SETTLED else ThreadState.WORKING,
-          turnStartedAt = own.startedAt, outcome = null, problem = null, question = false, subagents = it.subagents.filter { child -> child.codexChild }, subagentsRan = 0,
+          turnStartedAt = own.startedAt, outcome = null, problem = null, question = false, subagents = it.subagents.filter { child -> child.liveChild }, subagentsRan = 0,
         )
       }
       subagentTurn = "t$turn-o$part-"
@@ -2453,7 +2453,7 @@ class ThreadSession(
         val all = if (turnPrefix != null && hadSubagents) j3.threads.subagentsOf(store.transcript(threadId), turnPrefix) else emptyList()
         val (kept, ran) = j3.threads.subagentsAfterTurn(all)
         it.copy(
-          subagents = kept + it.subagents.filter { child -> child.codexChild }, subagentsRan = ran, checkedBy = if (turnPrefix != null && hadSubagents) j3.threads.checkedWith(it.checkedBy, store.transcript(threadId), turnPrefix) else it.checkedBy,
+          subagents = kept + it.subagents.filter { child -> child.liveChild }, subagentsRan = ran, checkedBy = if (turnPrefix != null && hadSubagents) j3.threads.checkedWith(it.checkedBy, store.transcript(threadId), turnPrefix) else it.checkedBy,
           // A thread the user settled stays settled.
           state = if (it.state == ThreadState.SETTLED) ThreadState.SETTLED else ThreadState.IDLE,
           turnStartedAt = null, finishedAt = if (holds) it.finishedAt else endedAt, turnFinishedAt = endedAt,
@@ -5208,16 +5208,17 @@ class ThreadSession(
   }
 
   /**
-   * Writes the child rows of the running Codex subagents to the thread. The counts are written by [live], in the
+   * Writes the child rows of the running background subagents, of every agent, to the thread. The counts are written by [live], in the
    * step of the start or the end, and the end time after the last end by [awaitDone]. Called after the item of a
    * subagent was written and after a subagent got its end. Never called under [gate].
    */
   private fun agentsChanged() {
     agentsWrite { before ->
-      val children = runningAgents().filter { it.codex }.map {
+      // Every agent's: a live subagent keeps its child row after the reply (#79 L1).
+      val children = runningAgents().map {
         j3.threads.SubagentInfo(it.key, it.command, startedAt = it.startedAt)
       }
-      val now = before.subagents.filter { !it.codexChild } + children
+      val now = before.subagents.filter { !it.liveChild } + children
       if (now == before.subagents) before else before.copy(subagents = now)
     }
   }
@@ -5381,7 +5382,7 @@ class ThreadSession(
     if (!subagentsSeen || store.get(threadId) == null) return
     // Worked out in one step with the writing: two callers cannot write an older list over a newer one.
     store.update(threadId) {
-      val now = j3.threads.subagentsOf(store.transcript(threadId), prefix) + it.subagents.filter { child -> child.codexChild }
+      val now = j3.threads.subagentsOf(store.transcript(threadId), prefix) + it.subagents.filter { child -> child.liveChild }
       if (it.subagents == now) it else it.copy(subagents = now, checkedBy = j3.threads.checkedWith(it.checkedBy, store.transcript(threadId), prefix))
     }
   }
