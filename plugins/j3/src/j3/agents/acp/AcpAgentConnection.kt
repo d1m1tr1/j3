@@ -111,6 +111,23 @@ internal fun claudeMeta(meta: JsonElement?, name: String): String? =
   (((meta as? JsonObject)?.get("claudeCode") as? JsonObject)?.get(name) as? JsonPrimitive)
     ?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() && it.length <= 200 }
 
+/** The tools of the agent that stop a background task, and the field of their input that names it. */
+private val STOP_TOOLS = mapOf("TaskStop" to "task_id", "KillShell" to "shell_id", "KillBash" to "shell_id")
+
+/** An id of a background task: the same form as the start text gives ([j3.threads.parseBackgroundStart]). */
+private val TASK_ID = Regex("[A-Za-z0-9_-]{1,64}")
+
+/**
+ * The background task that a call of the agent's stop tool [toolName] asks to stop: `task_id` of `TaskStop`, or
+ * `shell_id` of `KillShell` and `KillBash` (#79 Gate 0b). Null for every other tool, and for an id that is not one
+ * name of at most 64 letters, digits, `_` and `-`.
+ */
+internal fun stopTarget(toolName: String?, rawInput: JsonElement?): String? {
+  val field = STOP_TOOLS[toolName] ?: return null
+  val id = ((rawInput as? JsonObject)?.get(field) as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return null
+  return id.takeIf { TASK_ID.matches(it) }
+}
+
 /** The exit code in a tool call's raw output: a whole number named `exitCode` or `exit_code`. Null when there is none. */
 internal fun exitCode(rawOutput: JsonElement?): Int? {
   val output = rawOutput as? JsonObject ?: return null
@@ -1654,14 +1671,17 @@ class AcpAgentConnection(
         toolName = claudeMeta(update._meta, "toolName"), parent = claudeMeta(update._meta, "parentToolUseId"),
         subject = toolSubject(update.rawInput), command = toolCommand(update.rawInput),
         description = toolDescription(update.rawInput), report = handbackReport(claudeMeta(update._meta, "toolName"), update.rawInput),
+        stopsTask = stopTarget(claudeMeta(update._meta, "toolName"), update.rawInput),
       )
       val code = exitCode(update.rawOutput)
       val asked = backgroundAsked(update.rawInput, update._meta)
       val background = backgroundStart(update.rawOutput, output(update.content)) ?: subagentStart(update._meta, output(update.content))
       val hasDetail = update.content.isNotEmpty() || (update.status != null && update.status != ToolCallStatus.PENDING) || code != null ||
                       asked || background != null
+      // The update that the start carries says the tool and the parent of its start: a reader of updates alone finds them.
       if (hasDetail) listOf(started, AgentEvent.ToolCallUpdated(id, status(update.status), null, output(update.content), diff(update.content), exitCode = code,
-                                                                backgroundAsked = asked, background = background))
+                                                                toolName = started.toolName, parent = started.parent,
+                                                                backgroundAsked = asked, background = background, stopsTask = started.stopsTask))
       else listOf(started)
     }
     is SessionUpdate.ToolCallUpdate -> listOf(
@@ -1671,7 +1691,8 @@ class AcpAgentConnection(
                                  exitCode = exitCode(update.rawOutput), subject = toolSubject(update.rawInput), command = toolCommand(update.rawInput),
                                  description = toolDescription(update.rawInput), report = handbackReport(claudeMeta(update._meta, "toolName"), update.rawInput),
                                  backgroundAsked = backgroundAsked(update.rawInput, update._meta),
-                                 background = backgroundStart(update.rawOutput, output(update.content)) ?: subagentStart(update._meta, output(update.content)))
+                                 background = backgroundStart(update.rawOutput, output(update.content)) ?: subagentStart(update._meta, output(update.content)),
+                                 stopsTask = stopTarget(claudeMeta(update._meta, "toolName"), update.rawInput))
     )
     is SessionUpdate.AvailableCommandsUpdate -> listOf(commands(update))
     // In either form the agent reports it: as a mode update, or as a change of its mode option.

@@ -31,6 +31,8 @@ sealed interface AgentEvent {
     val description: String? = null,
     /** The answer that a subagent hands back with this call ([j3.agents.acp.handbackReport]). Null when it is no such call. */
     val report: String? = null,
+    /** The background task that this call of the agent's stop tool asks to stop ([j3.agents.acp.stopTarget]). Null for every other call. */
+    val stopsTask: String? = null,
   ) : AgentEvent {
     /** The place of the event on the wire of its connection: a later event has a higher number. 0 when it is not known. It is no part of what the event says. */
     var wire: Long = 0
@@ -59,6 +61,8 @@ sealed interface AgentEvent {
     val description: String? = null,
     /** As on [ToolCallStarted]; null means "not said here". */
     val report: String? = null,
+    /** As on [ToolCallStarted]; null means "not said here". */
+    val stopsTask: String? = null,
   ) : AgentEvent {
     /** As on [ToolCallStarted]. */
     var wire: Long = 0

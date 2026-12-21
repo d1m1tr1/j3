@@ -8,6 +8,8 @@ import j3.threads.LiveCounts
 import j3.threads.TRIAL_AGENT
 import j3.threads.TRIAL_OUTPUT
 import j3.threads.TRIAL_PATH
+import j3.threads.TRIAL_RECEIPT
+import kotlinx.coroutines.flow.receiveAsFlow
 import j3.threads.ThreadStore
 import j3.threads.TranscriptItem
 import j3.withTempHome
@@ -371,5 +373,215 @@ class ThreadSessionLiveWorkTest {
     // The last end wrote its own time: the turn ended at the reply's end.
     assertEquals(50L, t.copy(finishedAt = 90, backgroundFinishedAt = 90, turnFinishedAt = 50).turnEnd)
     assertEquals(90L, t.copy(finishedAt = 90, turnFinishedAt = 50).turnEnd)
+  }
+
+  /** The calls of the agent's stop tool, as the recorded session gave them: the name on the start, the id on an update, the result at the end. */
+  private fun taskStop(id: String, task: String, result: String = "{\"message\":\"Successfully stopped task: $task (sleep 60; echo done)\",\"task_id\":\"$task\"}",
+                       parent: String? = null, status: j3.agents.ToolStatus = j3.agents.ToolStatus.DONE): List<AgentEvent> = listOf(
+    AgentEvent.ToolCallStarted(id, "TaskStop", "other", toolName = "TaskStop", parent = parent),
+    AgentEvent.ToolCallUpdated(id, null, null, null, null, toolName = "TaskStop", parent = parent, stopsTask = task),
+    AgentEvent.ToolCallUpdated(id, status, null, result, null, parent = parent),
+  )
+
+  /** A step of the subagent of [AGENT_CALL] that runs [task] in the background, as the recorded session gave it. */
+  private fun subagentCommand(id: String = "toolu_step1", task: String = "b1vhqoqdy"): List<AgentEvent> {
+    val path = "/private/tmp/claude-501/$PROJECT/$AGENT_SESSION/tasks/$task.output"
+    return listOf(
+      AgentEvent.ToolCallStarted(id, "sleep 60; echo sub", "execute", toolName = "Bash", parent = AGENT_CALL, command = "sleep 60; echo sub"),
+      AgentEvent.ToolCallUpdated(id, null, null, null, null, toolName = "Bash", parent = AGENT_CALL, backgroundAsked = true),
+      AgentEvent.ToolCallUpdated(id, j3.agents.ToolStatus.DONE, null, "```console\nCommand running in background with ID: $task. Output is being written to: $path. You will be notified when it completes.\n```",
+                                 null, parent = AGENT_CALL, background = BackgroundStart(task, path)),
+    )
+  }
+
+  private fun subagentEndLine(task: String = TRIAL_AGENT) =
+    """{"type":"queue-operation","operation":"enqueue","content":"<task-notification>\n<task-id>$task</task-id>\n<status>completed</status>\n<summary>Agent \"Wait and say ok\" is waiting on its own background work</summary>\n</task-notification>"}"""
+
+  private fun commandEndLine(task: String) =
+    """{"type":"queue-operation","operation":"enqueue","content":"<task-notification>\n<task-id>$task</task-id>\n<status>completed</status>\n<summary>Background command \"Sleep\" completed (exit code 0)</summary>\n</task-notification>"}"""
+
+  @Test
+  fun `a KillShell that succeeds ends its command STOPPED with source TOOL`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, _) = config(home)
+      val f = fixture(background, config) { text -> if (text == "go") commandTurn() else taskStop("k1", TASK) + ended }
+      f.session.send("go")
+      f.session.send("stop it")
+      f.await { f.live().live.isEmpty() }
+      val entry = f.live().entries.single()
+      assertEquals(LiveState.STOPPED, entry.state)
+      assertEquals(EndedBy.TOOL, entry.endedBy)
+      f.await { f.background().single().state == "stopped" }
+      assertEquals("TOOL", f.background().single().endedBy)
+      assertEquals(listOf("stopped"), f.notices().map { it.state })
+    }
+  }
+
+  @Test
+  fun `one for a task that ended already changes nothing`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, record) = config(home)
+      val f = fixture(background, config) { text -> if (text == "go") commandTurn() else taskStop("k1", TASK) + ended }
+      f.session.send("go")
+      add(record, "$RECORDED_END\n")
+      f.await { f.background().single().state == "finished" }
+      f.session.send("stop it")
+      delay(100)
+      // The new reply let the ended entry go: the stop finds nothing that lives.
+      assertTrue(f.live().live.isEmpty())
+      assertEquals("finished", f.background().single().state)
+      assertEquals(listOf("finished"), f.notices().map { it.state })
+    }
+  }
+
+  @Test
+  fun `a stop result that says the task had already ended stops nothing`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, _) = config(home)
+      val f = fixture(background, config) { text -> if (text == "go") commandTurn() else taskStop("k1", TASK, result = "Task $TASK is not running") + ended }
+      f.session.send("go")
+      f.session.send("stop it")
+      delay(100)
+      assertEquals(LiveState.RUNNING, f.live().entries.single().state)
+      assertEquals("running", f.background().single().state)
+    }
+  }
+
+  @Test
+  fun `the tool name and raw input on the start and the status on a later update still give the stop`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, _) = config(home)
+      val events = listOf(
+        AgentEvent.ToolCallStarted("k1", "TaskStop", "other", toolName = "TaskStop", stopsTask = TASK),
+        AgentEvent.ToolCallUpdated("k1", null, null, "Successfully stopped task: $TASK", null),
+        AgentEvent.ToolCallUpdated("k1", j3.agents.ToolStatus.DONE, null, null, null),
+      )
+      val f = fixture(background, config) { text -> if (text == "go") commandTurn() else events + ended }
+      f.session.send("go")
+      f.session.send("stop it")
+      f.await { f.live().live.isEmpty() }
+      assertEquals(LiveState.STOPPED, f.live().entries.single().state)
+    }
+  }
+
+  @Test
+  fun `a failed stop call stops nothing`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, _) = config(home)
+      val f = fixture(background, config) { text -> if (text == "go") commandTurn() else taskStop("k1", TASK, status = j3.agents.ToolStatus.FAILED) + ended }
+      f.session.send("go")
+      f.session.send("stop it")
+      delay(100)
+      assertEquals(LiveState.RUNNING, f.live().entries.single().state)
+    }
+  }
+
+  @Test
+  fun `a background command that a background subagent starts gets its own entry under that subagent`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, _) = config(home, AGENT_SESSION)
+      val f = fixture(background, config, AGENT_SESSION) { subagentEvents() + subagentCommand() + ended }
+      f.session.send("go")
+      f.await { f.live().live.size == 2 }
+      val command = f.live().entries.single { it.kind == LiveKind.COMMAND }
+      val subagent = f.live().entries.single { it.kind == LiveKind.SUBAGENT }
+      assertEquals("b1vhqoqdy", command.taskId)
+      assertEquals(subagent.toolKey, command.parentKey)
+      val item = f.background().single { it.taskId == "b1vhqoqdy" }
+      assertEquals(command.key, item.key)
+      assertEquals(command.toolKey, item.toolKey)
+      assertEquals(LiveCounts(1, 1, f.live().reply?.startedAt), f.thread().live)
+    }
+  }
+
+  @Test
+  fun `its end from the record ends it, and the end of its subagent does not end it`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, record) = config(home, AGENT_SESSION)
+      val f = fixture(background, config, AGENT_SESSION) { subagentEvents() + subagentCommand() + ended }
+      f.session.send("go")
+      f.await { f.live().live.size == 2 }
+      add(record, subagentEndLine() + "\n")
+      f.await { f.live().entries.single { it.kind == LiveKind.SUBAGENT }.state == LiveState.ENDED }
+      delay(100)
+      assertEquals(LiveState.RUNNING, f.live().entries.single { it.kind == LiveKind.COMMAND }.state)
+      assertEquals(j3.ui.ThreadStatus.WORKING, j3.ui.threadStatus(f.thread()))
+      add(record, commandEndLine("b1vhqoqdy") + "\n")
+      f.await { f.live().live.isEmpty() }
+      assertEquals(LiveState.ENDED, f.live().entries.single { it.kind == LiveKind.COMMAND }.state)
+      assertEquals(0, f.live().entries.single { it.kind == LiveKind.COMMAND }.exit)
+    }
+  }
+
+  @Test
+  fun `a kill of a subagent's command by the subagent's tool ends it STOPPED`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, _) = config(home, AGENT_SESSION)
+      val f = fixture(background, config, AGENT_SESSION) { subagentEvents() + subagentCommand() + taskStop("toolu_kill", "b1vhqoqdy", parent = AGENT_CALL) + ended }
+      f.session.send("go")
+      f.await { f.live().entries.any { it.kind == LiveKind.COMMAND && it.state == LiveState.STOPPED } }
+      assertEquals(EndedBy.TOOL, f.live().entries.single { it.kind == LiveKind.COMMAND }.endedBy)
+    }
+  }
+
+  /** A scripted agent that also sends steps of its subagents with no prompt open, as a test puts them in [steps]. */
+  private class StepsAgent(val agent: ScriptedAgent) : j3.agents.AgentConnection by agent {
+    val steps = kotlinx.coroutines.channels.Channel<AgentEvent>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+    override val backgroundSteps: kotlinx.coroutines.flow.Flow<AgentEvent> = steps.receiveAsFlow()
+  }
+
+  /** A session whose agent is a [StepsAgent]; [beforeLast] runs in each prompt before its last event. */
+  private fun stepsFixture(scope: CoroutineScope, config: Path, made: MutableList<StepsAgent>, beforeLast: (suspend (String) -> Unit)? = null, turn: (String) -> List<AgentEvent>): Fixture {
+    val store = ThreadStore()
+    val id = store.create("/tmp", "scripted", null, "New thread").id
+    val agent = AgentDefinition("scripted", "Scripted") { StepsAgent(ScriptedAgent(AGENT_SESSION, beforeLast, turn)).also { made += it } }
+    val session = ThreadSession(id, store, agent, scope, claudeConfig = { config })
+    session.recordPollMs = 20
+    return Fixture(store, id, session, emptyList())
+  }
+
+  /** The start of the subagent of [AGENT_CALL], with its start text only on the last event. */
+  private fun subagentStartLast(): List<AgentEvent> = listOf(
+    AgentEvent.ToolCallStarted(AGENT_CALL, "Task", "think", toolName = "Agent"),
+    AgentEvent.ToolCallUpdated(AGENT_CALL, null, "Wait and say ok", null, null, toolName = "Agent", backgroundAsked = true),
+    AgentEvent.ToolCallUpdated(AGENT_CALL, j3.agents.ToolStatus.DONE, null, TRIAL_RECEIPT, null, toolName = "Agent", background = AGENT_START),
+  )
+
+  @Test
+  fun `a subagent's step that comes after the reply, with no prompt open, still gives its command an item`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, _) = config(home, AGENT_SESSION)
+      val made = CopyOnWriteArrayList<StepsAgent>()
+      val f = stepsFixture(background, config, made) { subagentEvents() + ended }
+      f.session.send("go")
+      for (event in subagentCommand()) made.last().steps.trySend(event)
+      // The entry comes in the step before its item.
+      f.await { f.background().any { it.taskId == "b1vhqoqdy" } }
+      assertEquals(1, f.background().count { it.taskId == "b1vhqoqdy" })
+      assertEquals(f.live().entries.single { it.kind == LiveKind.SUBAGENT }.toolKey, f.live().entries.single { it.kind == LiveKind.COMMAND }.parentKey)
+    }
+  }
+
+  @Test
+  fun `an early step replayed by followSteps gives its command an item once`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, _) = config(home, AGENT_SESSION)
+      val made = CopyOnWriteArrayList<StepsAgent>()
+      lateinit var f: Fixture
+      // The steps come with no prompt open before the session read the start of their subagent.
+      f = stepsFixture(background, config, made, beforeLast = { text ->
+        if (text == "go") {
+          for (event in subagentCommand()) made.last().steps.trySend(event)
+          withTimeout(10_000) { while (!made.last().steps.isEmpty) delay(2) }
+          delay(50)
+        }
+      }) { subagentStartLast() }
+      f.session.send("go")
+      delay(500)
+      f.await { f.background().any { it.taskId == "b1vhqoqdy" } }
+      delay(100)
+      assertEquals(1, f.background().count { it.taskId == "b1vhqoqdy" })
+      assertEquals(1, f.live().entries.count { it.taskId == "b1vhqoqdy" })
+    }
   }
 }

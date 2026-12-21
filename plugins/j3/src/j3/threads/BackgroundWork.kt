@@ -139,6 +139,27 @@ class BackgroundStarts {
   }
 }
 
+/** The words with which the agent's stop tool says that it stopped a task (#79 Gate 0b). */
+private const val STOPPED_TASK = "Successfully stopped task: "
+
+/**
+ * Whether [result], the output of a call of the agent's stop tool, says that it stopped the task [taskId]: the words
+ * `Successfully stopped task: <taskId>` with no more of an id after it, in the first 4 000 characters. Any other
+ * result, also one that says the task had ended already, stops nothing.
+ */
+fun stopConfirmed(result: String?, taskId: String): Boolean {
+  if (result.isNullOrEmpty() || taskId.isEmpty()) return false
+  val read = result.take(RECEIPT_READ_MAX)
+  val words = STOPPED_TASK + taskId
+  var at = read.indexOf(words)
+  while (at >= 0) {
+    val next = read.getOrNull(at + words.length)
+    if (next == null || !(next.isLetterOrDigit() || next == '_' || next == '-')) return true
+    at = read.indexOf(words, at + 1)
+  }
+  return false
+}
+
 /** The key of the item of the background command that the tool call [toolKey] started. */
 fun backgroundKey(toolKey: String): String = "bg-$toolKey"
 

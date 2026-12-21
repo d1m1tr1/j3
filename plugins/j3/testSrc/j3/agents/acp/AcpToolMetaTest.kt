@@ -15,8 +15,43 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
+/** The ACP updates of the one real session of #79 Gate 0b (2026-12-21), cleaned: a background `sleep`, a subagent's background `sleep`, and a TaskStop. */
+internal fun liveWorkTrial(): List<kotlinx.serialization.json.JsonObject> =
+  checkNotNull(AcpToolMetaTest::class.java.getResourceAsStream("live-work-wire.jsonl")).bufferedReader().useLines { lines ->
+    lines.map { Json.parseToJsonElement(it) as kotlinx.serialization.json.JsonObject }.toList()
+  }
+
 class AcpToolMetaTest {
   private fun json(text: String) = Json.parseToJsonElement(text)
+
+  @Test
+  fun `KillShell and TaskStop give the task id they stop, from shell_id or task_id`() {
+    assertEquals("bwe79mgqk", stopTarget("TaskStop", json("""{"task_id":"bwe79mgqk"}""")))
+    assertEquals("b1", stopTarget("KillShell", json("""{"shell_id":"b1"}""")))
+    assertEquals("b1", stopTarget("KillBash", json("""{"shell_id":"b1"}""")))
+    // The recorded session: the start has no input, a later update of the call has it.
+    val stops = liveWorkTrial().filter { claudeMeta(it["_meta"], "toolName") == "TaskStop" }
+    assertEquals(listOf(null, "bwe79mgqk", null, null), stops.map { stopTarget(claudeMeta(it["_meta"], "toolName"), it["rawInput"]) })
+  }
+
+  @Test
+  fun `another tool or a failed call gives none`() {
+    assertNull(stopTarget("Bash", json("""{"task_id":"b1"}""")))
+    assertNull(stopTarget(null, json("""{"task_id":"b1"}""")))
+    assertNull(stopTarget("TaskStop", json("""{"shell_id":"b1"}""")))
+    assertNull(stopTarget("KillShell", json("""{"task_id":"b1"}""")))
+    for (bad in listOf("\"\"", "7", "\"a/b\"", "\"${"x".repeat(65)}\"", "\"a b\"", "null")) assertNull(stopTarget("TaskStop", json("""{"task_id":$bad}""")), bad)
+    assertNull(stopTarget("TaskStop", json("[]")))
+  }
+
+  @Test
+  fun `a subagent's background command in the recorded session names its parent, the ask and its start`() {
+    val steps = liveWorkTrial().filter { claudeMeta(it["_meta"], "parentToolUseId") != null }
+    assertEquals(setOf("toolu_01GkoW3ZryWkfoXeUPJ3hToy"), steps.mapTo(HashSet()) { claudeMeta(it["_meta"], "parentToolUseId") })
+    assertTrue(steps.any { backgroundAsked(it["rawInput"], it["_meta"]) })
+    val output = steps.last()["rawOutput"]
+    assertEquals("b1vhqoqdy", j3.threads.parseBackgroundStart((output as JsonPrimitive).content)?.taskId)
+  }
 
   @Test
   fun `the tool name and the parent are read from the Claude part of the meta`() {

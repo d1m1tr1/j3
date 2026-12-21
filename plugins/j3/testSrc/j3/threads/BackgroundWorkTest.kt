@@ -284,4 +284,14 @@ class BackgroundWorkTest {
     assertEquals(listOf(first, second), runningBackground(items))
     assertEquals(emptyList<TranscriptItem.Background>(), runningBackground(emptyList()))
   }
+
+  @Test
+  fun `a stop result names the stop of its own task only`() {
+    val recorded = "{\"message\":\"Successfully stopped task: bwe79mgqk (sleep 60; echo done)\",\"task_id\":\"bwe79mgqk\"}"
+    assertEquals(true, stopConfirmed(recorded, "bwe79mgqk"))
+    assertEquals(false, stopConfirmed(recorded, "bwe79"))
+    assertEquals(false, stopConfirmed("Task bwe79mgqk is not running", "bwe79mgqk"))
+    assertEquals(false, stopConfirmed(null, "bwe79mgqk"))
+    assertEquals(false, stopConfirmed("Successfully stopped task: bwe79mgqkz", "bwe79mgqk"))
+  }
 }
