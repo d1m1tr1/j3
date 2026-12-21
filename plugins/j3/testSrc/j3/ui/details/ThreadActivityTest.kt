@@ -77,4 +77,12 @@ class ThreadActivityTest {
     assertTrue(line.text.startsWith("Running build"))
     assertEquals(now.waiting?.dim, line.dim)
   }
+
+  @Test
+  fun `a Done thread's last words are the small muted line under the header, as The reply ended 3m ago is`() {
+    assertEquals(DetailLook.Line, detailLook(header(done.copy(readAt = 200))))
+    assertEquals(DetailLook.Line, detailLook(header(done)))
+    // A failure's problem stays in the body's words.
+    assertEquals(DetailLook.Body, detailLook(header(thread.copy(outcome = TurnOutcome.FAILED, problem = "Agent process exited (code 1)"))))
+  }
 }

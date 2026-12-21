@@ -76,6 +76,12 @@ internal fun activityBody(now: Now, card: NeedsYou?): Now {
   return body.copy(waiting = line.copy(lead = masked.lead, code = masked.code.orEmpty()))
 }
 
+/** How the words under the header are drawn: the small muted line of the board, or the body's words. */
+internal enum class DetailLook { Line, Body }
+
+/** A Done thread's last words are the board's small muted line, as `The reply ended 3m ago.` is (Ruling 22); a failure's problem keeps the body's words. */
+internal fun detailLook(header: ActivityHeader): DetailLook = if (header.dot == DotState.Idle) DetailLook.Line else DetailLook.Body
+
 /**
  * The header as the live work says it, after the reply: `Working in background` while something lives; once nothing
  * does, no more `Working in background` from facts that were read before the last end. A request or a failure keeps
@@ -117,7 +123,10 @@ internal fun ThreadActivity(facts: DetailsFacts, actions: DetailsActions, onFold
     // While work lives after the reply: `The reply ended 3m ago.` under the header (Ruling 15: no second sentence).
     live?.headerLine?.let { Text(it, Modifier.padding(start = S.s4), color = Kit.colors.inkMuted, style = Kit.type.secondary) }
     if (live?.headerLine == null) header.detail?.let {
-      Text(it, color = Kit.colors.ink, style = Kit.type.body, maxLines = 2, overflow = TextOverflow.Ellipsis)
+      when (detailLook(header)) {
+        DetailLook.Line -> Text(it, Modifier.padding(start = S.s4), color = Kit.colors.inkMuted, style = Kit.type.secondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        DetailLook.Body -> Text(it, color = Kit.colors.ink, style = Kit.type.body, maxLines = 2, overflow = TextOverflow.Ellipsis)
+      }
     }
     val steps: @Composable () -> Unit = {
       facts.now?.let { NowBody(activityBody(it, card), actions) }
