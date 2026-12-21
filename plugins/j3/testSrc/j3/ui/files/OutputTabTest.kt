@@ -67,6 +67,8 @@ class OutputTabTest {
     Files.writeString(path, "a\nb\n")
     val f = feed(path)
     f.next(ended = false)
+    // Another file in its place: another identity.
+    Files.delete(path)
     Files.writeString(path, "x\n")
     val again = f.next(ended = false)!!
     assertTrue(again.second)
@@ -76,5 +78,34 @@ class OutputTabTest {
   @Test
   fun `a Codex command's tab shows what is kept, under its head`() {
     assertEquals("Only the last part of the output is kept.", CODEX_KEPT_HEAD)
+  }
+
+  @Test
+  fun `the last line with no line break comes once the command ended`() {
+    val path = file()
+    Files.writeString(path, "one\ndone")
+    val f = feed(path)
+    assertEquals("one\n", f.next(ended = false)?.first)
+    assertEquals("done", f.next(ended = true)?.first)
+    assertTrue(f.done)
+  }
+
+  @Test
+  fun `a file that cannot be read after the end is not read again`() {
+    val path = file()
+    Files.writeString(path, "one\n")
+    val f = feed(path)
+    f.next(ended = false)
+    Files.delete(path)
+    f.next(ended = true)
+    assertTrue(f.done)
+  }
+
+  @Test
+  fun `while the command lives one tick reads at most 64 KB`() {
+    val path = file()
+    Files.writeString(path, (1..20_000).joinToString("") { "line $it\n" })
+    val f = feed(path)
+    assertTrue(f.next(ended = false)!!.first.length <= j3.sessions.TAIL_MAX_BYTES)
   }
 }

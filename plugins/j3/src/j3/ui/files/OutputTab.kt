@@ -32,13 +32,13 @@ internal const val OUTPUT_TAB_READ_MS = 1_000L
 private const val OUTPUT_TAB_STEPS = 16
 
 /** The line above what is kept of a Codex command's output: j3 keeps only its last part. */
-internal const val CODEX_KEPT_HEAD = "Only the last part of the output is kept."
+internal val CODEX_KEPT_HEAD: String get() = j3.ui.details.detailsText("live.tab.codexKept")
 
 /** The name of the output tab of [command]: its first line cut at 40 characters, then ` · output`. */
 internal fun outputTabName(command: String): String {
   val line = j3.threads.plainLine(command.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }.orEmpty())
   val cut = if (line.length > TAB_COMMAND_MAX) line.take(TAB_COMMAND_MAX - 1) + "…" else line
-  return "$cut · output"
+  return j3.ui.details.detailsText("live.tab.name").format(cut)
 }
 
 /** Whether the tab keeps the view at the end when text is added: the caret is at the end (the rule of FOLLOWS_NEWEST). */
@@ -54,22 +54,31 @@ internal class OutputFeed(private val follow: OutputFollow) {
   var done: Boolean = false
     private set
 
-  /** One tick: the text added, or null for none. [ended]: the command has its end. Reads files: not for the UI thread. */
+  /**
+   * One tick: the text added, or null for none. [ended]: the command had its end before this tick. While it lives,
+   * one bounded read (64 KB); after its end, a few a tick, until the end of the file, then its last line with no line
+   * break. A file that cannot be read after the end is not read again. Reads files: not for the UI thread.
+   */
   fun next(ended: Boolean): Pair<String, Boolean>? {
     if (done) return null
     var restarted = false
-    // While the command lives one bounded read a tick; after its end, a few, until the end of the file.
+    var unreadable = false
     for (i in 0 until if (ended) OUTPUT_TAB_STEPS else 1) {
-      val read = follow.step()
-      if (read == FollowRead.Restarted) { restarted = true; given = 0 }
-      if (read == FollowRead.Unreadable || follow.atEnd) break
+      when (follow.step()) {
+        FollowRead.Restarted -> { restarted = true; given = 0 }
+        FollowRead.Unreadable -> { unreadable = true }
+        FollowRead.Read -> {}
+      }
+      if (unreadable || follow.atEnd) break
     }
-    if (ended && follow.atEnd) done = true
     val all = follow.all
-    if (all.length == given && !restarted) return null
-    val added = all.substring(given)
+    var added = if (all.length == given && !restarted) "" else all.substring(given)
     given = all.length
-    return added to restarted
+    if (ended && (unreadable || follow.atEnd)) {
+      done = true
+      if (!unreadable) added += follow.partLine()
+    }
+    return if (added.isEmpty() && !restarted) null else added to restarted
   }
 }
 
@@ -96,11 +105,23 @@ internal class OutputTabs(private val project: Project, private val scope: Corou
     val document = FileDocumentManager.getInstance().getDocument(file) ?: return
     document.setReadOnly(true)
     if (entry.provider == LiveProvider.CODEX) {
+      val kept = session.codexTails.watch(entry.key)
       scope.launch {
-        session.codexTails.watch(entry.key).collect { kept ->
-          if (!manager.isFileOpen(file)) return@collect
-          val text = CODEX_KEPT_HEAD + "\n\n" + ((kept as? TailRead.Text)?.text.orEmpty())
-          withContext(Dispatchers.EDT) { replace(document, text) }
+        // Held while the tab is open, let go when it shuts; read while it is shown.
+        try {
+          var last: TailRead? = null
+          while (manager.isFileOpenAsync(file)) {
+            val now = kept.value
+            if (now != last && manager.isFileShownAsync(file)) {
+              last = now
+              val text = CODEX_KEPT_HEAD + "\n\n" + ((now as? TailRead.Text)?.text.orEmpty())
+              withContext(Dispatchers.EDT) { replace(file, document, text) }
+            }
+            delay(OUTPUT_TAB_READ_MS)
+          }
+        }
+        finally {
+          session.codexTails.release(entry.key)
         }
       }
       return
@@ -108,13 +129,16 @@ internal class OutputTabs(private val project: Project, private val scope: Corou
     val feed = OutputFeed(OutputFollow(entry.outputPath, entry.taskId, entry.owner.sessionId, keep = -1))
     scope.launch {
       while (manager.isFileOpenAsync(file)) {
-        val ended = session.liveWork.value.entries.firstOrNull { it.key == entry.key }?.state?.live != true
-        val added = withContext(Dispatchers.IO) { feed.next(ended) }
-        if (added != null) withContext(Dispatchers.EDT) {
-          if (added.second) replace(document, "")
-          append(file, document, added.first)
+        // Read only while the tab is shown, in front in some split.
+        if (manager.isFileShownAsync(file)) {
+          val ended = session.liveWork.value.entries.firstOrNull { it.key == entry.key }?.state?.live != true
+          val added = withContext(Dispatchers.IO) { feed.next(ended) }
+          if (added != null) withContext(Dispatchers.EDT) {
+            if (added.second) replace(file, document, j3.ui.details.detailsText("live.restarted") + "\n")
+            append(file, document, added.first)
+          }
+          if (feed.done) break
         }
-        if (feed.done) break
         delay(OUTPUT_TAB_READ_MS)
       }
     }
@@ -122,23 +146,41 @@ internal class OutputTabs(private val project: Project, private val scope: Corou
 
   private suspend fun FileEditorManager.isFileOpenAsync(file: LightVirtualFile): Boolean = withContext(Dispatchers.EDT) { isFileOpen(file) }
 
+  private suspend fun FileEditorManager.isFileShownAsync(file: LightVirtualFile): Boolean = withContext(Dispatchers.EDT) { file in selectedFiles }
+
+  private fun editors(file: LightVirtualFile) = FileEditorManager.getInstance(project).getEditors(file).filterIsInstance<TextEditor>().map { it.editor }
+
   /** Adds [text] at the end of [document]; the editors whose caret was at the end keep the view at the end. On the UI thread. */
   private fun append(file: LightVirtualFile, document: Document, text: String) {
-    val editors = FileEditorManager.getInstance(project).getEditors(file).filterIsInstance<TextEditor>().map { it.editor }
-    val following = editors.filter { followsEnd(it.caretModel.offset, document.textLength) }
+    val following = editors(file).filter { followsEnd(it.caretModel.offset, document.textLength) }
     runWriteAction {
       document.setReadOnly(false)
       try { document.insertString(document.textLength, text) } finally { document.setReadOnly(true) }
     }
-    for (editor in following) {
+    toEnd(following, document)
+  }
+
+  /** Puts [text] in place of [document]'s; an editor at the end stays at the end, the others keep their place. On the UI thread. */
+  private fun replace(file: LightVirtualFile, document: Document, text: String) {
+    val editors = editors(file)
+    val following = editors.filter { followsEnd(it.caretModel.offset, document.textLength) }
+    val kept = editors.filter { it !in following }.associateWith { it.caretModel.offset to it.scrollingModel.verticalScrollOffset }
+    runWriteAction {
+      document.setReadOnly(false)
+      try { document.setText(text) } finally { document.setReadOnly(true) }
+    }
+    for ((editor, place) in kept) {
+      editor.caretModel.moveToOffset(minOf(place.first, document.textLength))
+      editor.scrollingModel.scrollVertically(place.second)
+    }
+    toEnd(following, document)
+  }
+
+  private fun toEnd(editors: List<com.intellij.openapi.editor.Editor>, document: Document) {
+    for (editor in editors) {
       editor.caretModel.moveToOffset(document.textLength)
       editor.scrollingModel.scrollToCaret(com.intellij.openapi.editor.ScrollType.MAKE_VISIBLE)
     }
-  }
-
-  private fun replace(document: Document, text: String) = runWriteAction {
-    document.setReadOnly(false)
-    try { document.setText(text) } finally { document.setReadOnly(true) }
   }
 
   companion object {
