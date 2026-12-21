@@ -608,11 +608,41 @@ class LiveMarksUiTest {
         LazyColumn(Modifier.height(100.dp), state = list) { items(200) { Box(Modifier.height(20.dp)) } }
       }
       motionFrames()
-      scope.launch { list.glideToItem(100, glides) }
+      scope.launch { list.glideToItem(100) { glides } }
       motionFrames(3)
       if (glides) assertTrue(list.firstVisibleItemIndex != 100, "on its way: ${list.firstVisibleItemIndex}") else assertEquals(100, list.firstVisibleItemIndex)
       mainClock.advanceTimeBy(5_000)
       assertEquals(100, list.firstVisibleItemIndex)
     }
+  }
+
+  @Test
+  fun `Codex on 1bf47b3b73e7 - a list that glides stands at its place at once when motion stops, and lets the user scroll`() = runComposeUiTest {
+    val runs = mutableStateOf(true)
+    lateinit var list: LazyListState
+    lateinit var scope: kotlinx.coroutines.CoroutineScope
+    mainClock.autoAdvance = false
+    setContent {
+      list = rememberLazyListState()
+      scope = rememberCoroutineScope()
+      LazyColumn(Modifier.height(100.dp), state = list) { items(200) { Box(Modifier.height(20.dp)) } }
+    }
+    frames()
+    val glide = scope.launch { list.glideToItem(100) { runs.value } }
+    frames(3)
+    assertTrue(list.firstVisibleItemIndex != 100)
+    runs.value = false
+    frames(2)
+    assertEquals(100, list.firstVisibleItemIndex)
+    assertTrue(glide.isCompleted && !glide.isCancelled)
+    // Another scroll takes the list on the way: the glide ends and does not pull it back.
+    runs.value = true
+    val second = scope.launch { list.glideToItem(0) { runs.value } }
+    frames(3)
+    scope.launch { list.scrollToItem(150) }
+    frames(3)
+    assertTrue(second.isCancelled)
+    mainClock.advanceTimeBy(2_000)
+    assertEquals(150, list.firstVisibleItemIndex)
   }
 }

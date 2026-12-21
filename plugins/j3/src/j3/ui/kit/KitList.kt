@@ -1,5 +1,6 @@
 package j3.ui.kit
 
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -10,16 +11,19 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
@@ -34,6 +38,8 @@ import androidx.compose.ui.input.key.utf16CodePoint
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.semantics.CollectionInfo
 import androidx.compose.ui.semantics.CollectionItemInfo
 import androidx.compose.ui.semantics.collectionInfo
@@ -42,6 +48,8 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
 /**
  * The state of a kit list across focus: the row that has the list's focus ([focused], -1 before the first), the
@@ -283,14 +291,8 @@ fun KitList(
           // Shift+Tab from past the list lands on the last row's actions: the list is one stop, and takes it.
           else if (inside && !where.moving) requester.requestFocus()
         })
-      // The modifier stays while a list can settle, so it knows where each row was; without a spec it moves nothing.
-      val moved = when (settle) {
-        null -> Modifier
-        true -> Modifier.animateItem(tween(KitMotion.SETTLE_MS, easing = settleEasing), tween(KitMotion.SETTLE_MS, easing = settleEasing), null)
-        false -> Modifier.animateItem(null, null, null)
-      }
       Box(
-        moved
+        (if (settle == null) Modifier else Modifier.settledPlace(settle, state.scroll))
           .pointerInput(index) {
             awaitPointerEventScope {
               while (true) {
@@ -309,6 +311,58 @@ fun KitList(
       ) { row(index, shown) }
     }
   }
+}
+
+/** Where a row of a list that settles was last placed ([y]), how far from its place it began to move ([from]), and how far it has come ([progress], 1 at its place). */
+private class RowPlace(new: Boolean) {
+  var y = Float.NaN
+  var from by mutableFloatStateOf(0f)
+  var progress by mutableFloatStateOf(if (new) 0f else 1f)
+  /** The row came with the re-sort: it fades in. */
+  val fades = new
+  var job: Job? = null
+}
+
+/**
+ * Slides a row from its last place to its new one in [KitMotion.SETTLE_MS] while its list [settle]s, and fades in a row
+ * that comes meanwhile. At all other times the row stands at its place at once, and nothing runs. The place is followed
+ * always, so the first change has a place to start from (the library's own `animateItem` forgets it without a spec, and
+ * then slides rows in from the edge). A place that a [scroll] changes is no settle.
+ */
+@Composable
+private fun Modifier.settledPlace(settle: Boolean, scroll: LazyListState): Modifier {
+  val place = remember { RowPlace(new = settle) }
+  val scope = rememberCoroutineScope()
+  val settles by rememberUpdatedState(settle)
+  fun move() {
+    place.job?.cancel()
+    place.job = scope.launch {
+      animate(place.progress, 1f, animationSpec = tween(KitMotion.SETTLE_MS, easing = settleEasing)) { value, _ -> place.progress = value }
+    }
+  }
+  LaunchedEffect(settle) {
+    if (settle) { if (place.fades && place.progress < 1f) move() }
+    else {
+      place.job?.cancel()
+      place.progress = 1f
+    }
+  }
+  return this
+    .onPlaced { at ->
+      val y = at.positionInParent().y
+      val old = place.y
+      place.y = y
+      if (!settles || old.isNaN() || old == y || scroll.isScrollInProgress) return@onPlaced
+      // On from where it is drawn now, also when it is on its way.
+      place.from = old - y + place.from * (1 - place.progress)
+      place.progress = 0f
+      move()
+    }
+    .graphicsLayer {
+      val left = if (settle) 1 - place.progress else 0f
+      translationY = place.from * left
+      alpha = if (place.fades && place.from == 0f) 1 - left else 1f
+    }
 }
 
 /**

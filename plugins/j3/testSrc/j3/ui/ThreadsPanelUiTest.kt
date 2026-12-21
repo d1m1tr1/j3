@@ -1174,7 +1174,45 @@ class ThreadsPanelUiTest {
       passMs(rig, 400)
       val end = topOf(last)!!
       assertTrue(end < order.getValue(last), "it moved up")
-      if (still == null) assertTrue(early > end, "on its way: $early $end") else assertEquals(end, early)
+      if (still == null) assertTrue(early > end && early < order.getValue(last), "on its way: $early $end") else assertEquals(end, early)
     }
+  }
+
+  /** A list of three working threads and one that is done, on the test's clock; [test] gets what ends the first and the tops of rows. */
+  private fun sorting(folded: Set<String> = emptySet(), test: androidx.compose.ui.test.ComposeUiTest.(rig: j3.ui.kit.MotionRig, end: () -> Unit, sections: androidx.compose.runtime.MutableState<Set<String>>) -> Unit) = runComposeUiTest {
+    val rig = j3.ui.kit.MotionRig()
+    fun ended(thread: j3.threads.J3Thread, ago: Long) = thread.copy(state = j3.threads.ThreadState.IDLE, finishedAt = ThreadListSamples.NOW_MS - ago, outcome = j3.threads.TurnOutcome.DONE)
+    val old = ended(holdThread("d", "Delta work", j3.threads.ThreadState.IDLE), 60_000)
+    var threads by androidx.compose.runtime.mutableStateOf(listOf(alpha, beta, gamma, old))
+    val sections = androidx.compose.runtime.mutableStateOf(folded)
+    motionSurface(rig, KitMode.Light) { Box(Modifier.size(316.dp, 700.dp)) { ThreadsPanel(androidx.compose.runtime.remember(threads) { holdState(threads) }, holdActions, sections = sections) } }
+    passMs(rig, 400)
+    motionFrames()
+    val first = listOf("Alpha work", "Beta work", "Gamma work").minBy { topOf(it)!! }
+    test(rig, { threads = threads.map { if (it.title == first) ended(it, 1_000) else it } }, sections)
+  }
+
+  /** The working rows that are on show, by their tops. */
+  private fun androidx.compose.ui.test.ComposeUiTest.lastWorking(): Float = listOf("Alpha work", "Beta work", "Gamma work").mapNotNull { topOf(it) }.max()
+
+  @Test
+  fun `Codex on 1bf47b3b73e7 - a thread that ends into a folded Done settles the rows under it too`() = sorting(folded = setOf(DONE_ID)) { rig, end, _ ->
+    val before = lastWorking()
+    end()
+    motionFrames(3)
+    val early = lastWorking()
+    passMs(rig, 400)
+    assertTrue(lastWorking() < early && early < before, "$before $early ${lastWorking()}")
+  }
+
+  @Test
+  fun `Codex on 1bf47b3b73e7 - a fold right after a re-sort stands at once`() = sorting { rig, end, sections ->
+    end()
+    motionFrames(2)
+    sections.value = setOf(WORKING_ID)
+    motionFrames(2)
+    val early = topOf("Delta work")
+    passMs(rig, 400)
+    assertEquals(topOf("Delta work"), early)
   }
 }

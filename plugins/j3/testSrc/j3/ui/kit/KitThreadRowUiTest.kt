@@ -654,30 +654,48 @@ class KitThreadRowUiTest {
     assertEquals(before, compositionChanges())
   }
 
+  /** The state's dot in the pixels of [tag]: of the squares of 4 in one colour on the right half, the one nearest to [color]. No letter has such a square. */
+  private fun androidx.compose.ui.test.ComposeUiTest.dotNear(tag: String, color: androidx.compose.ui.graphics.Color): androidx.compose.ui.graphics.Color {
+    val map = pixelsOf(tag)
+    var best = map[0, 0]
+    for (y in 0 until map.height - 4) for (x in map.width / 2 until map.width - 4) {
+      val at = map[x, y]
+      if (at.apart(color) < best.apart(color) && (0..3).all { dy -> (0..3).all { dx -> map[x + dx, y + dy].apart(at) < 0.01f } }) best = at
+    }
+    return best
+  }
+
   @Test
-  fun `the row under the pointer or with the list's focus ring keeps its dot full`() = runComposeUiTest {
-    val rig = MotionRig()
-    var ring by mutableStateOf(false)
-    motionSurface(rig) {
-      val shown = RowShown(over = false, ring = ring, inside = ring)
-      Column(Modifier.width(300.dp)) {
-        KitThreadRow(rows[0].copy(children = emptyList()), Modifier.testTag("row"), inList = shown)
-        KitThreadChild(kid, {}, Modifier.testTag("kid"), inList = shown)
+  fun `the row under the pointer, with the list's ring or with the focus inside keeps its dot full`() {
+    val still = listOf("over", "ring", "inside")
+    for (what in still) runComposeUiTest {
+      val rig = MotionRig()
+      var frozen by mutableStateOf(false)
+      motionSurface(rig) {
+        val shown = RowShown(over = false, ring = frozen && what == "ring", inside = frozen && what == "inside")
+        Column(Modifier.width(300.dp).background(Kit.colors.surfaceIsland)) {
+          KitThreadRow(rows[0].copy(children = emptyList(), label = null), Modifier.testTag("row"), inList = shown)
+          KitThreadChild(kid, {}, Modifier.testTag("kid"), inList = shown)
+        }
+      }
+      passMs(rig, 400)
+      motionFrames()
+      assertEquals(2, rig.motion.subscribers)
+      phaseTo(rig, 1400, KitMotion.PULSE_MS)
+      val success = kitColors(dark = true).success
+      assertTrue(dotNear("row", success).apart(success) > 0.1f, "$what: at its low")
+      if (what == "over") onNodeWithTag("row").performMouseInput { moveTo(center) } else frozen = true
+      motionFrames()
+      // Under the pointer only that row holds still; the ring and the focus are given to both rows here.
+      assertEquals(if (what == "over") 1 else 0, rig.motion.subscribers, what)
+      mainClock.advanceTimeBy(KitMotion.SETTLE_MS + 32L)
+      assertTrue(dotNear("row", success).apart(success) < 0.02f, "$what: full again")
+      if (what == "over") {
+        onNodeWithTag("kid").performMouseInput { moveTo(center) }
+        motionFrames()
+        assertEquals(1, rig.motion.subscribers, "now its subagent holds still, and the row pulses")
       }
     }
-    passMs(rig, 400)
-    motionFrames()
-    assertEquals(2, rig.motion.subscribers)
-    onNodeWithTag("row").performMouseInput { moveTo(center) }
-    motionFrames()
-    assertEquals(1, rig.motion.subscribers, "only the row under the pointer")
-    onNodeWithTag("kid").performMouseInput { moveTo(center) }
-    motionFrames()
-    assertEquals(1, rig.motion.subscribers, "now only its subagent")
-    onNodeWithTag("kid").performMouseInput { exit() }
-    ring = true
-    motionFrames()
-    assertEquals(0, rig.motion.subscribers)
   }
 
   @Test
@@ -706,20 +724,25 @@ class KitThreadRowUiTest {
   }
 
   @Test
-  fun `a selected working row's dot pulses in its selection colour`() = runComposeUiTest {
-    val rig = MotionRig()
-    motionSurface(rig, KitMode.HighContrast) {
-      Column(Modifier.width(300.dp)) { KitThreadRow(rows[0].copy(selected = true, label = null, children = emptyList()), Modifier.testTag("row")) }
+  fun `a selected working row's dot pulses in its selection colour`() {
+    for (mode in listOf(KitMode.Light, KitMode.Dark, KitMode.HighContrast)) runComposeUiTest {
+      val rig = MotionRig()
+      motionSurface(rig, mode) {
+        Column(Modifier.width(300.dp).background(Kit.colors.surfaceIsland)) { KitThreadRow(rows[0].copy(selected = true, label = null, children = emptyList()), Modifier.testTag("row")) }
+      }
+      passMs(rig, 400)
+      motionFrames()
+      assertEquals(1, rig.motion.subscribers)
+      val colors = kitValues(mode).colors
+      val ink = markOnSelection(KitMark.Working, colors.success, mode, colors)
+      phaseTo(rig, 400, KitMotion.PULSE_MS)
+      assertTrue(dotNear("row", ink).apart(ink) < 0.05f, "$mode: the selection's colour, full")
+      phaseTo(rig, 1400, KitMotion.PULSE_MS)
+      fun blend(a: Float, b: Float) = a * KitMotion.PULSE_LOW + b * (1 - KitMotion.PULSE_LOW)
+      val low = androidx.compose.ui.graphics.Color(blend(ink.red, colors.selection.red), blend(ink.green, colors.selection.green), blend(ink.blue, colors.selection.blue))
+      assertTrue(dotNear("row", low).apart(low) < 0.05f, "$mode: at its low over the selection")
+      if (mode != KitMode.HighContrast) assertTrue(dotNear("row", ink).apart(ink) > 0.05f, "$mode: and not full any more")
     }
-    passMs(rig, 400)
-    motionFrames()
-    assertEquals(1, rig.motion.subscribers)
-    // High Contrast: every mark on the selection is white, none of the state's green.
-    val hc = kitValues(KitMode.HighContrast).colors
-    val map = pixelsOf("row")
-    var green = 0
-    for (y in 0 until map.height) for (x in 0 until map.width) if (map[x, y].apart(hc.success) < 0.05f) green++
-    assertEquals(0, green)
   }
 
   @Test
@@ -738,10 +761,21 @@ class KitThreadRowUiTest {
       fun top(tag: String) = onNodeWithTag(tag).getUnclippedBoundsInRoot().top.value
       assertEquals(80f, top("c"))
       order = listOf("b", "c", "a")
-      motionFrames(3)
-      if (settle) assertTrue(top("c") > 40f && top("c") <= 80f, "on its way: ${top("c")}") else assertEquals(40f, top("c"))
-      mainClock.advanceTimeBy(KitMotion.SETTLE_MS + 64L)
-      assertEquals(listOf(80f, 0f, 40f), listOf("a", "b", "c").map(::top))
+      val on = ArrayList<List<Float>>()
+      repeat(12) { mainClock.advanceTimeByFrame(); on += listOf("a", "b", "c").map(::top) }
+      assertEquals(listOf(80f, 0f, 40f), on.last())
+      if (!settle) assertEquals(listOf(80f, 0f, 40f), on[1], "at once")
+      else {
+        // Each row goes from its own old place to its new one, and never past either.
+        assertTrue(on[1][0] < 40f && on[1][2] > 60f, "$on")
+        for ((row, way) in listOf(0 to (0f to 80f), 1 to (40f to 0f), 2 to (80f to 40f))) {
+          val tops = on.map { it[row] }
+          val sorted = if (way.first < way.second) tops.sorted() else tops.sortedDescending()
+          assertEquals(sorted, tops, "one way: $tops")
+          assertTrue(tops.all { it in minOf(way.first, way.second)..maxOf(way.first, way.second) }, "$tops")
+        }
+      }
+      assertEquals(false, framesAsked(), "at rest nothing runs")
     }
   }
 }

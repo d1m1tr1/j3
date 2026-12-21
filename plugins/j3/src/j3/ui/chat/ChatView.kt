@@ -373,7 +373,7 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
       }
       follow = false
       scope.launch {
-        list.glideToItem(index, glides)
+        list.glideToItem(index) { glides }
         if (revealed == key) stepRequest = StepRequest(key)
       }
       return true

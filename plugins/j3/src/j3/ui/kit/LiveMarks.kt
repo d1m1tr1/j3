@@ -13,6 +13,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
@@ -21,8 +22,12 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onVisibilityChanged
 import androidx.compose.ui.platform.LocalWindowInfo
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlin.coroutines.EmptyCoroutineContext
 
 /**
@@ -145,9 +150,24 @@ internal fun motionGate(live: Boolean, frozen: Boolean, liveSinceMs: Long?, iden
 fun motionRuns(): Boolean =
   LocalMotion.current.allowed.value && LocalWindowInfo.current.isWindowFocused && (LocalPanelShowing.current ?: Showing).value
 
-/** Scrolls to [index]: it glides where motion may run ([motionRuns]), and stands there at once where it may not. */
-suspend fun LazyListState.glideToItem(index: Int, glides: Boolean) {
-  if (glides) animateScrollToItem(index) else scrollToItem(index)
+/**
+ * Scrolls to [index]. It glides while motion may run ([runs] reads [motionRuns] as a state), and stands there at once
+ * where it may not, also when that changes on the way. A scroll of the user ends it, as it ends the list's own.
+ */
+suspend fun LazyListState.glideToItem(index: Int, runs: () -> Boolean) {
+  var stopped = !runs()
+  if (!stopped) coroutineScope {
+    val glide = launch { animateScrollToItem(index) }
+    val watch = launch {
+      snapshotFlow(runs).first { !it }
+      stopped = true
+      glide.cancel()
+    }
+    glide.join()
+    watch.cancel()
+    if (glide.isCancelled && !stopped) throw CancellationException("the user scrolled")
+  }
+  if (stopped) scrollToItem(index)
 }
 
 /** Holds the shared ticker while [open]; lets it go when the gate closes or the mark leaves. */

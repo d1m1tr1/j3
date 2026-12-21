@@ -49,15 +49,17 @@ fun threadListItems(state: ThreadsPanelState, query: String, collapsed: Set<Stri
 }
 
 /**
- * Whether [now] is a re-sort of [before]: a thread drawn in both stands in another section, or two of them have
- * changed their order. A fold, a filter, a new row and a new time are none. Under motion the list settles then (#74).
+ * Whether [now] is a re-sort of [before]: a thread in both stands in another section, also a folded one, or two of them
+ * have changed their order. A fold is no part of the state; a filter, a new row and a new time are no re-sort. Under
+ * motion the list settles then (#74).
  */
-fun resorted(before: List<ThreadListItem>, now: List<ThreadListItem>): Boolean {
-  val was = before.filterIsInstance<ThreadListItem.Row>().associateBy { it.row.threadId }
-  val rows = now.filterIsInstance<ThreadListItem.Row>()
-  val here = rows.mapTo(HashSet()) { it.row.threadId }
-  val kept = rows.filter { it.row.threadId in was }
-  return kept.any { was.getValue(it.row.threadId).groupId != it.groupId } || kept.map { it.row.threadId } != was.keys.filter { it in here }
+fun resorted(before: ThreadsPanelState, now: ThreadsPanelState): Boolean {
+  fun places(state: ThreadsPanelState) = state.groups.flatMap { group -> group.rows.map { it.threadId to group.id } }
+  val was = places(before)
+  val here = places(now)
+  val old = was.mapTo(HashSet()) { it.first }
+  val new = here.mapTo(HashSet()) { it.first }
+  return was.filter { it.first in new } != here.filter { it.first in old }
 }
 
 /** The threads of [items], in the order they are drawn: what Next and Previous go through. */

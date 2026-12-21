@@ -228,7 +228,7 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
       androidx.compose.runtime.withFrameNanos { }
       val now = locateTarget(latest, request.threadId) ?: return@LaunchedEffect
       collapsed = collapsed - now.first
-      listIndex(threadListItems(latest, "", collapsed, latestKids), request.threadId)?.let { list.scroll.glideToItem(it, glides) }
+      listIndex(threadListItems(latest, "", collapsed, latestKids), request.threadId)?.let { list.scroll.glideToItem(it) { glides } }
     }
     finally {
       // Also when the user scrolled meanwhile, which ends the scrolling here: the request is over.
@@ -292,7 +292,7 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
           },
           key = { items[it].key },
           gap = KitSpace.s0_5,
-          settle = resorting(items),
+          settle = resorting(shown, items),
         ) { index, rowShown ->
           when (val item = items[index]) {
             is ThreadListItem.Head -> ThreadHead(item, rowShown) { fold(item.group.id, !item.closed) }
@@ -319,22 +319,28 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
   }
 }
 
-/** The last items a list drew, and how many re-sorts it has seen. Kept outside the snapshot. */
-private class Resorts(var drawn: List<ThreadListItem>) {
+/** The last list that was drawn, how many re-sorts it has seen, and the keys of the items that the last one made. Kept outside the snapshot. */
+private class Resorts(var drawn: ThreadsPanelState) {
   var seen = 0
+  var keys: List<String> = emptyList()
 }
 
 /**
- * Whether the list of [items] settles now: from a re-sort ([resorted]) until its [j3.ui.kit.KitMotion.SETTLE_MS] are
- * over, and only where motion may run (board #79 L1). At all other times a change of the list stands at once.
+ * Whether the list of [items], drawn from [shown], settles now: from a re-sort ([resorted]) until its
+ * [j3.ui.kit.KitMotion.SETTLE_MS] are over, and only where motion may run (board #79 L1). Another change of the items on
+ * the way ends it: a fold, a filter and a new row stand at once.
  */
 @Composable
-private fun resorting(items: List<ThreadListItem>): Boolean {
+private fun resorting(shown: ThreadsPanelState, items: List<ThreadListItem>): Boolean {
   val runs = j3.ui.kit.motionRuns()
-  val sorts = remember { Resorts(items) }
-  if (sorts.drawn !== items) {
-    if (resorted(sorts.drawn, items)) sorts.seen++
-    sorts.drawn = items
+  val sorts = remember { Resorts(shown) }
+  val keys = remember(items) { items.map { it.key } }
+  if (sorts.drawn !== shown) {
+    if (resorted(sorts.drawn, shown)) {
+      sorts.seen++
+      sorts.keys = keys
+    }
+    sorts.drawn = shown
   }
   var ended by remember { androidx.compose.runtime.mutableIntStateOf(0) }
   val seen = sorts.seen
@@ -343,7 +349,7 @@ private fun resorting(items: List<ThreadListItem>): Boolean {
     kotlinx.coroutines.delay(j3.ui.kit.KitMotion.SETTLE_MS + SETTLE_SPARE_MS)
     ended = seen
   }
-  return runs && seen != ended
+  return runs && seen != ended && keys == sorts.keys
 }
 
 /** The room after a settle for its first frames, in ms. */
