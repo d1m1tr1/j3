@@ -394,10 +394,10 @@ class AttentionTest {
   @Test
   fun `a turn that ends while a background subagent runs tells nothing, and the end of the last subagent tells finished once`() {
     val look = looks(working())
-    val turnEnd = ended(TurnOutcome.DONE).copy(finishedAt = now - 60_000, backgroundAgents = 1)
+    val turnEnd = ended(TurnOutcome.DONE).copy(finishedAt = now - 60_000, live = j3.threads.LiveCounts(subagents = 1))
     assertEquals(emptyList<Any>(), look(turnEnd))
     // The last subagent ended: no count, and a new time of the end. The title, and no time of a turn.
-    val over = turnEnd.copy(backgroundAgents = 0, finishedAt = now)
+    val over = turnEnd.copy(live = j3.threads.LiveCounts(subagents = 0), finishedAt = now)
     assertEquals(listOf(AttentionKind.FINISHED to "Title A"), look(over))
     // The same thread again, as an equal thread and as a thread that was read: no second event.
     assertEquals(emptyList<Any>(), look(over.copy()))
@@ -407,53 +407,53 @@ class AttentionTest {
   @Test
   fun `a subagent that ended with its session tells nothing - the time of the end is the old one`() {
     val look = looks(working())
-    val turnEnd = ended(TurnOutcome.DONE).copy(finishedAt = now - 60_000, backgroundAgents = 2)
+    val turnEnd = ended(TurnOutcome.DONE).copy(finishedAt = now - 60_000, live = j3.threads.LiveCounts(subagents = 2))
     assertEquals(emptyList<Any>(), look(turnEnd))
-    assertEquals(emptyList<Any>(), look(turnEnd.copy(backgroundAgents = 1)))
-    assertEquals(emptyList<Any>(), look(turnEnd.copy(backgroundAgents = 0)))
+    assertEquals(emptyList<Any>(), look(turnEnd.copy(live = j3.threads.LiveCounts(subagents = 1))))
+    assertEquals(emptyList<Any>(), look(turnEnd.copy(live = j3.threads.LiveCounts(subagents = 0))))
   }
 
   @Test
   fun `the last subagent ends while an own turn runs, and the end of that turn tells finished once`() {
     val look = looks(working())
-    val turnEnd = ended(TurnOutcome.DONE).copy(finishedAt = now - 60_000, backgroundAgents = 1)
+    val turnEnd = ended(TurnOutcome.DONE).copy(finishedAt = now - 60_000, live = j3.threads.LiveCounts(subagents = 1))
     assertEquals(emptyList<Any>(), look(turnEnd))
-    val own = working().copy(backgroundAgents = 1, finishedAt = now - 60_000)
+    val own = working().copy(live = j3.threads.LiveCounts(subagents = 1), finishedAt = now - 60_000)
     assertEquals(emptyList<Any>(), look(own))
-    assertEquals(emptyList<Any>(), look(own.copy(backgroundAgents = 0)))
+    assertEquals(emptyList<Any>(), look(own.copy(live = j3.threads.LiveCounts(subagents = 0))))
     assertEquals(listOf(AttentionKind.FINISHED), look(ended(TurnOutcome.DONE)).map { it.first })
     assertEquals(emptyList<Any>(), look(ended(TurnOutcome.DONE).copy(updatedAt = 9)))
   }
 
   @Test
   fun `a turn that fails or meets a limit while a background subagent runs is told as before`() {
-    assertEquals(listOf(AttentionKind.FAILED), kinds(working(), ended(TurnOutcome.FAILED).copy(backgroundAgents = 1)))
-    assertEquals(listOf(AttentionKind.LIMITED), kinds(working(), ended(TurnOutcome.LIMITED).copy(backgroundAgents = 1)))
-    assertEquals(emptyList<AttentionKind>(), kinds(working(), ended(TurnOutcome.DONE).copy(backgroundAgents = 1)))
+    assertEquals(listOf(AttentionKind.FAILED), kinds(working(), ended(TurnOutcome.FAILED).copy(live = j3.threads.LiveCounts(subagents = 1))))
+    assertEquals(listOf(AttentionKind.LIMITED), kinds(working(), ended(TurnOutcome.LIMITED).copy(live = j3.threads.LiveCounts(subagents = 1))))
+    assertEquals(emptyList<AttentionKind>(), kinds(working(), ended(TurnOutcome.DONE).copy(live = j3.threads.LiveCounts(subagents = 1))))
     assertEquals(listOf(AttentionKind.FINISHED), kinds(working(), ended(TurnOutcome.DONE)))
     // A thread that waits for the user is told, also with a subagent that runs.
-    assertEquals(listOf(AttentionKind.APPROVAL), kinds(working(), waiting().copy(backgroundAgents = 1)))
+    assertEquals(listOf(AttentionKind.APPROVAL), kinds(working(), waiting().copy(live = j3.threads.LiveCounts(subagents = 1))))
   }
 
   @Test
   fun `Codex on be214972d6f8 - the end of the last subagent does not tell a limit again, and a new limit is told also when the changes between were missed`() {
     for (outcome in listOf(TurnOutcome.LIMITED, TurnOutcome.FAILED)) {
       val kind = if (outcome == TurnOutcome.LIMITED) AttentionKind.LIMITED else AttentionKind.FAILED
-      val first = ended(outcome).copy(finishedAt = now - 60_000, backgroundAgents = 1)
+      val first = ended(outcome).copy(finishedAt = now - 60_000, live = j3.threads.LiveCounts(subagents = 1))
       val look = looks(working())
       assertEquals(listOf(kind), look(first).map { it.first })
-      val over = first.copy(backgroundAgents = 0, finishedAt = now - 30_000, backgroundFinishedAt = now - 30_000, turnFinishedAt = now - 60_000)
+      val over = first.copy(live = j3.threads.LiveCounts(subagents = 0), finishedAt = now - 30_000, backgroundFinishedAt = now - 30_000, turnFinishedAt = now - 60_000)
       assertEquals(emptyList<Any>(), look(over))
       // The next turn ends the same way.
       assertEquals(listOf(kind), look(over.copy(finishedAt = now)).map { it.first })
       // One look from the first limit to the next one: the turn wrote the time of the end.
       val late = looks(first)
-      assertEquals(listOf(kind), late(first.copy(backgroundAgents = 0, finishedAt = now)).map { it.first })
+      assertEquals(listOf(kind), late(first.copy(live = j3.threads.LiveCounts(subagents = 0), finishedAt = now)).map { it.first })
       // One look from the first limit to the end of a subagent that a later failed turn started: that turn is told.
-      val missed = looks(first.copy(backgroundAgents = 0))
+      val missed = looks(first.copy(live = j3.threads.LiveCounts(subagents = 0)))
       assertEquals(listOf(kind), missed(over.copy(finishedAt = now, backgroundFinishedAt = now, turnFinishedAt = now - 10_000)).map { it.first })
       // The failure and the end of the subagent in one look: told once.
-      val both = looks(working().copy(backgroundAgents = 1))
+      val both = looks(working().copy(live = j3.threads.LiveCounts(subagents = 1)))
       assertEquals(listOf(kind), both(over).map { it.first })
     }
   }

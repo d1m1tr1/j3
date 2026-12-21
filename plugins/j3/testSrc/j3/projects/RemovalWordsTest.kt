@@ -11,7 +11,7 @@ import org.junit.jupiter.api.Test
 /** Issue #10, Task 5: what a removal takes, what it leaves, and when it must wait (drawing frames 2 and 3). */
 class RemovalWordsTest {
   private fun thread(id: String, project: String, state: ThreadState = ThreadState.IDLE, worktree: String? = null, background: Int = 0, title: String = "Title $id") =
-    J3Thread(id, title, project, "replay", null, state, null, 0, 0, worktreePath = worktree, backgroundAgents = background)
+    J3Thread(id, title, project, "replay", null, state, null, 0, 0, worktreePath = worktree, live = j3.threads.LiveCounts(subagents = background))
 
   @Test
   fun `a thread of the project that works or waits makes it busy`() {

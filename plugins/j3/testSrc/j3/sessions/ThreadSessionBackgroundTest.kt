@@ -771,7 +771,7 @@ class ThreadSessionBackgroundTest {
       f.session.send("go")
       delay(5)
       f.store.markRead(f.id)
-      assertEquals(false, j3.ui.isUnread(f.thread().copy(backgroundAgents = 0), inFront = false))
+      assertEquals(false, j3.ui.isUnread(f.thread().copy(live = j3.threads.LiveCounts(subagents = 0)), inFront = false))
       delay(5)
       add(record, agentEnd() + "\n")
       f.awaitCount(0)
@@ -857,7 +857,7 @@ class ThreadSessionBackgroundTest {
         kind = "subagent", callId = AGENT_CALL,
       )
       val (store, id) = leftStore(TranscriptItem.UserMessage("u1", "go"), agent, TranscriptItem.AgentMessage("a1", "started"))
-      store.update(id) { it.copy(backgroundAgents = 1, finishedAt = 7, outcome = j3.threads.TurnOutcome.DONE) }
+      store.update(id) { it.copy(live = j3.threads.LiveCounts(subagents = 1), finishedAt = 7, outcome = j3.threads.TurnOutcome.DONE) }
       val session = sessionOf(store, id, background)
       session.swept.join()
       assertEquals("gone", (store.transcript(id)[1] as TranscriptItem.Background).state)

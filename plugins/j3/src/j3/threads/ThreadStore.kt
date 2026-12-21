@@ -140,8 +140,8 @@ open class ThreadStore(
         // when a store starts, so it is unread now.
         val read = if (settled.unreadWhenLeft) settled.copy(readAt = 0, unreadWhenLeft = false) else settled
         // No session lives when a store starts, so no background subagent is followed. The count says nothing else.
-        val loaded = if (read.backgroundAgents != 0 || read.subagents.any { it.codexChild }) {
-          read.copy(backgroundAgents = 0, subagents = read.subagents.filterNot { it.codexChild })
+        val loaded = if (read.live != LiveCounts() || read.subagents.any { it.codexChild }) {
+          read.copy(live = LiveCounts(), subagents = read.subagents.filterNot { it.codexChild })
         } else read
         if (loaded !== thread) {
           // The thread is shown as settled whatever the disk does: one folder that cannot be written must not stop the store.

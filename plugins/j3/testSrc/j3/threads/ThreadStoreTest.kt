@@ -677,6 +677,33 @@ class ThreadStoreTest {
   }
 
   @Test
+  fun `a thread file with backgroundAgents reads with live zero, and live and endedBy round-trip`() = withTempHome { home ->
+    val old = "00000000-0000-4000-8000-0000000000b9"
+    val dir = home.resolve("threads").resolve(old)
+    Files.createDirectories(dir)
+    Files.writeString(dir.resolve("thread.json"),
+      """{"id":"$old","title":"Old","projectPath":"/repo","agentId":"replay","modelId":null,"state":"IDLE","sessionId":null,"createdAt":1,"updatedAt":2,"backgroundAgents":2}""")
+    val store = ThreadStore()
+    assertEquals(LiveCounts(), store.get(old)!!.live)
+    assertEquals(0, store.get(old)!!.backgroundAgents)
+    val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+    val thread = store.get(old)!!.copy(live = LiveCounts(commands = 2, subagents = 1, since = 77))
+    val back = json.decodeFromString(J3Thread.serializer(), json.encodeToString(J3Thread.serializer(), thread))
+    assertEquals(LiveCounts(2, 1, 77), back.live)
+    assertEquals(1, back.backgroundAgents)
+    assertEquals(3, back.liveWork)
+    val item = TranscriptItem.Background("bg-t1-tool-1", "b1", "t1-tool-1", "sleep 60", "/tmp/x/tasks/b1.output", 5, state = "stopped",
+                                         endedBy = "TOOL", pid = 96336, pidStart = "2026-12-21T02:09:01.199Z")
+    store.append(old, item)
+    store.flush(old)
+    assertEquals(item, ThreadStore().transcript(old).single())
+    val plain = json.decodeFromString(TranscriptItem.serializer(), """{"type":"Background","key":"k","taskId":"t","toolKey":"c","command":"x","outputPath":"","startedAt":1}""")
+    assertEquals(null, (plain as TranscriptItem.Background).endedBy)
+    assertEquals(null, plain.pid)
+    assertEquals(null, plain.pidStart)
+  }
+
+  @Test
   fun `a background subagent and the notice of its end are kept`() = withTempHome {
     val store = ThreadStore()
     val id = store.create("/repo", "replay", null, "T").id
@@ -754,16 +781,16 @@ class ThreadStoreTest {
   fun `a count of background subagents is not loaded, and the times of the thread stay`() = withTempHome { home ->
     val store = ThreadStore()
     val id = store.create("/repo", "replay", null, "Counted").id
-    store.update(id) { it.copy(backgroundAgents = 2, state = ThreadState.IDLE, outcome = TurnOutcome.DONE, finishedAt = 100, readAt = 50) }
+    store.update(id) { it.copy(live = j3.threads.LiveCounts(subagents = 2), state = ThreadState.IDLE, outcome = TurnOutcome.DONE, finishedAt = 100, readAt = 50) }
     val dir = home.resolve("threads").resolve(id)
-    assertEquals(parsed("2"), fileOf(dir)["backgroundAgents"])
+    assertEquals(parsed("""{"subagents":2}"""), fileOf(dir)["live"])
     val loaded = ThreadStore().get(id)!!
     assertEquals(0, loaded.backgroundAgents)
     assertEquals(100L, loaded.finishedAt)
     assertEquals(50L, loaded.readAt)
     assertEquals(ThreadState.IDLE, loaded.state)
     assertEquals(TurnOutcome.DONE, loaded.outcome)
-    assertEquals(parsed("0"), fileOf(dir)["backgroundAgents"] ?: parsed("0"))
+    assertEquals(null, fileOf(dir)["live"])
     assertEquals(0, ThreadStore().get(id)!!.backgroundAgents)
   }
 
@@ -783,7 +810,7 @@ class ThreadStoreTest {
   fun `a thread found working with a count of background subagents loads as interrupted, with no count`() = withTempHome {
     val store = ThreadStore()
     val id = store.create("/x", "replay", null, "New thread").id
-    store.update(id) { it.copy(state = ThreadState.WORKING, turnStartedAt = 5, outcome = null, backgroundAgents = 1) }
+    store.update(id) { it.copy(state = ThreadState.WORKING, turnStartedAt = 5, outcome = null, live = j3.threads.LiveCounts(subagents = 1)) }
     val loaded = ThreadStore().get(id)!!
     assertEquals(ThreadState.IDLE, loaded.state)
     assertEquals(TurnOutcome.FAILED, loaded.outcome)
@@ -792,7 +819,7 @@ class ThreadStoreTest {
   }
 
   @Test
-  fun `a field of another build outlives the write that takes the count of background subagents out`() = withTempHome { home ->
+  fun `an old count of background subagents is ignored, and a field of another build stays`() = withTempHome { home ->
     val id = "00000000-0000-4000-8000-000000000035"
     val dir = home.resolve("threads").resolve(id)
     Files.createDirectories(dir)
@@ -801,7 +828,8 @@ class ThreadStoreTest {
     assertEquals(0, ThreadStore().get(id)!!.backgroundAgents)
     val written = fileOf(dir)
     assertEquals(parsed("[1,2]"), written["later"])
-    assertEquals(parsed("0"), written["backgroundAgents"] ?: parsed("0"))
+    // The key of builds before #79 is a field of another build now: kept, and never read.
+    assertEquals(parsed("3"), written["backgroundAgents"])
     assertEquals(2L, ThreadStore().get(id)!!.updatedAt)
   }
 

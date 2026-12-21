@@ -166,14 +166,14 @@ class TitleBarTest {
 
   @Test
   fun `a thread whose background subagent runs says working with no time, and has no turn to stop`() {
-    val behind = thread(title = "Build the parser").copy(outcome = TurnOutcome.DONE, finishedAt = 50, readAt = 0, backgroundAgents = 1)
+    val behind = thread(title = "Build the parser").copy(outcome = TurnOutcome.DONE, finishedAt = 50, readAt = 0, live = j3.threads.LiveCounts(subagents = 1))
     assertEquals(RunWidget("Build the parser", "working", Tone.GREEN, stoppable = false), runWidget(behind, now))
     // In the popup once, as a thread that works.
     assertEquals(listOf(RunRow("A", "Build the parser", "working", Tone.GREEN)), runMenu(listOf(behind, thread("I", ThreadState.IDLE, "Idle")), now))
     // A failure needs the user, also with a subagent that runs: once, in amber.
     val failed = behind.copy(outcome = TurnOutcome.FAILED)
     assertEquals(listOf(RunRow("A", "Build the parser", "failed", Tone.AMBER)), runMenu(listOf(failed), now))
-    assertEquals(emptyList<RunRow>(), runMenu(listOf(behind.copy(backgroundAgents = 0)), now))
+    assertEquals(emptyList<RunRow>(), runMenu(listOf(behind.copy(live = j3.threads.LiveCounts(subagents = 0))), now))
   }
 
   @Test

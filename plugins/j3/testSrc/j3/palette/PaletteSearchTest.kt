@@ -575,8 +575,8 @@ class PaletteSearchTest {
 
   @Test
   fun `a thread whose background subagent runs says working in the palette`() {
-    val behind = thread("B", "Build the parser").copy(outcome = TurnOutcome.DONE, finishedAt = 5, readAt = 0, backgroundAgents = 1)
+    val behind = thread("B", "Build the parser").copy(outcome = TurnOutcome.DONE, finishedAt = 5, readAt = 0, live = j3.threads.LiveCounts(subagents = 1))
     assertEquals(PaletteItem.ThreadItem("B", "Build the parser", "postplan · working", j3.ui.ThreadStatus.WORKING), searchThreads(listOf(behind), "build", nowMs = now).single())
-    assertEquals("postplan", searchThreads(listOf(behind.copy(backgroundAgents = 0, readAt = 9)), "build", nowMs = now).single().detail)
+    assertEquals("postplan", searchThreads(listOf(behind.copy(live = j3.threads.LiveCounts(subagents = 0), readAt = 9)), "build", nowMs = now).single().detail)
   }
 }

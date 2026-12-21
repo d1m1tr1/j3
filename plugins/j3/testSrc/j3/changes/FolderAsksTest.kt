@@ -94,7 +94,7 @@ class FolderAsksTest {
 
   @Test
   fun `an agent or a command of j3 works in a folder`() {
-    fun at(state: ThreadState, folder: String = "/w/shop", agents: Int = 0) = thread(state).copy(projectPath = folder, backgroundAgents = agents)
+    fun at(state: ThreadState, folder: String = "/w/shop", agents: Int = 0) = thread(state).copy(projectPath = folder, live = j3.threads.LiveCounts(subagents = agents))
     fun works(vararg threads: J3Thread, commands: Set<String> = emptySet(), terminals: Set<String> = emptySet()) = worksIn("/w/shop", threads.toList(), commands, terminals)
     assertTrue(works(at(ThreadState.IDLE), at(ThreadState.WORKING)))
     assertTrue(works(at(ThreadState.WAITING)))

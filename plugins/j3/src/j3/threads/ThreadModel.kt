@@ -170,10 +170,11 @@ data class J3Thread(
    */
   val talked: List<Talked> = emptyList(),
   /**
-   * How many background subagents of the thread run now and are followed by its live session. It is no state of a
-   * turn: [state] does not change with it. The store sets it to 0 at load, because no session lives then.
+   * The background commands and subagents of the thread that run now, as its session's live work counts them
+   * ([j3.sessions.LiveWorkState.counts]). It is no state of a turn: [state] does not change with it. It is the mirror
+   * for readers that have only the thread.
    */
-  val backgroundAgents: Int = 0,
+  val live: LiveCounts = LiveCounts(),
   /**
    * The [finishedAt] that the end of the last background subagent wrote, with no turn after it. Null when no such
    * end wrote one. A turn writes another [finishedAt], and this time and [turnFinishedAt] then say nothing.
@@ -182,6 +183,12 @@ data class J3Thread(
   /** The end of the last turn, kept when [backgroundFinishedAt] took its place in [finishedAt]. Read it by [turnEnd]. */
   val turnFinishedAt: Long? = null,
 ) {
+  /** How many background subagents of the thread run now: [live]'s subagents. */
+  val backgroundAgents: Int get() = live.subagents
+
+  /** How many background commands and subagents of the thread run now. */
+  val liveWork: Int get() = live.commands + live.subagents
+
   /** When the last turn of the thread ended, also when a background subagent of it ended later. */
   val turnEnd: Long? get() = if (finishedAt != null && finishedAt == backgroundFinishedAt) turnFinishedAt else finishedAt
 
@@ -191,6 +198,13 @@ data class J3Thread(
   /** The folder the agent works in, and the one "inside the thread's folder" refers to. */
   val workDir: String get() = worktreePath ?: projectPath
 }
+
+/**
+ * The background work of a thread that runs now: [commands] and [subagents], counted apart. [since] is the start of
+ * the reply whose work lives; null when nothing lives.
+ */
+@Serializable
+data class LiveCounts(val commands: Int = 0, val subagents: Int = 0, val since: Long? = null)
 
 /** The messages this thread's agent [sent] to the thread [thread], called [title], and [received] from it; [at] is the last of them. */
 @Serializable
@@ -471,6 +485,10 @@ sealed interface TranscriptItem {
     val model: String? = null,
     /** Codex tasks have a kind before the id. Only a child can have an answer. */
     val codex: Boolean = false, val answer: String? = null,
+    /** What ended it, a name of [j3.sessions.EndedBy]; null while it runs and in files of builds before #79. */
+    val endedBy: String? = null,
+    /** The process of the command that j3 established while the agent lived, and its start (an ISO instant, full precision); null when none was. */
+    val pid: Long? = null, val pidStart: String? = null,
   ) : TranscriptItem
 
   /**

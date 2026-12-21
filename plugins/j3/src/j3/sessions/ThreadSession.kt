@@ -4715,10 +4715,10 @@ class ThreadSession(
       val now = before.subagents.filter { !it.codexChild } + children
       val thread = if (now == before.subagents) before else before.copy(subagents = now)
       when {
-        running > 0 -> if (thread.backgroundAgents == running) thread else thread.copy(backgroundAgents = running)
+        running > 0 -> if (thread.backgroundAgents == running) thread else thread.copy(live = j3.threads.LiveCounts(subagents = running))
         thread.backgroundAgents == 0 -> thread
         // A turn is open, or the thread waits or is settled: the end of the turn says done, or nothing does.
-        ended == null || ended == j3.threads.BackgroundState.GONE || thread.state != ThreadState.IDLE -> thread.copy(backgroundAgents = 0)
+        ended == null || ended == j3.threads.BackgroundState.GONE || thread.state != ThreadState.IDLE -> thread.copy(live = j3.threads.LiveCounts())
         else -> {
           wait = true
           thread
@@ -4737,9 +4737,9 @@ class ThreadSession(
           thread.backgroundAgents == 0 || runningAgents().isNotEmpty() -> thread
           // No turn came: the thread is done now. A new time of the end makes it unread and is told once.
           thread.state == ThreadState.IDLE -> maxOf(System.currentTimeMillis(), (thread.finishedAt ?: 0) + 1).let {
-            thread.copy(backgroundAgents = 0, finishedAt = it, backgroundFinishedAt = it, turnFinishedAt = thread.turnEnd)
+            thread.copy(live = j3.threads.LiveCounts(), finishedAt = it, backgroundFinishedAt = it, turnFinishedAt = thread.turnEnd)
           }
-          else -> thread.copy(backgroundAgents = 0)
+          else -> thread.copy(live = j3.threads.LiveCounts())
         }
       }
     }

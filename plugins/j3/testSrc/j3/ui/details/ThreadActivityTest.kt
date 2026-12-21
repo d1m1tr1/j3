@@ -47,7 +47,7 @@ class ThreadActivityTest {
   @Test
   fun aNewTurnDoesNotRepeatThePreviousAnswer() {
     assertEquals(ActivityHeader("Working", DotState.Working, "turn 39"), header(done.copy(state = ThreadState.WORKING)))
-    assertEquals(ActivityHeader("Working in background", DotState.Working, "turn 39"), header(done.copy(backgroundAgents = 1)))
+    assertEquals(ActivityHeader("Working in background", DotState.Working, "turn 39"), header(done.copy(live = j3.threads.LiveCounts(subagents = 1))))
     assertEquals(ActivityHeader("Needs you", DotState.Waiting, "turn 39"), header(done.copy(state = ThreadState.WAITING)))
   }
 

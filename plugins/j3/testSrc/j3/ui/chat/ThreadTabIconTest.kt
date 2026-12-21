@@ -167,7 +167,7 @@ class ThreadTabIconTest {
   @Test
   fun `the tab of a thread whose background subagent runs has the green dot, and none after the end`() {
     val thread = j3.threads.J3Thread("A", "Title", "/x/alpha", "claude", null, j3.threads.ThreadState.IDLE, "s", 0, 0, outcome = j3.threads.TurnOutcome.DONE, finishedAt = 5, readAt = 9)
-    assertEquals(StateTone.GREEN, tabMarkOf(thread.copy(backgroundAgents = 1))!!.tone)
+    assertEquals(StateTone.GREEN, tabMarkOf(thread.copy(live = j3.threads.LiveCounts(subagents = 1)))!!.tone)
     assertNull(tabMarkOf(thread)!!.tone)
   }
 }

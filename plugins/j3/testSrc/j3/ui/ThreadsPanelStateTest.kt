@@ -92,7 +92,7 @@ class ThreadsPanelStateTest {
   // --- a thread whose background subagent runs (part 34) -----------------------------------------------------------------
 
   /** An idle thread whose last turn ended well after the last look of the user, with [agents] background subagents that run. */
-  private fun behind(agents: Int = 1, id: String = "A") = thread(id, "/x/alpha", ThreadState.IDLE).copy(outcome = TurnOutcome.DONE, finishedAt = now - 60_000, readAt = 1, backgroundAgents = agents)
+  private fun behind(agents: Int = 1, id: String = "A") = thread(id, "/x/alpha", ThreadState.IDLE).copy(outcome = TurnOutcome.DONE, finishedAt = now - 60_000, readAt = 1, live = j3.threads.LiveCounts(subagents = agents))
 
   @Test
   fun `an idle thread with a running background subagent is shown as working, and is not done or unread`() {
@@ -136,16 +136,16 @@ class ThreadsPanelStateTest {
 
   @Test
   fun `a failure, a limit, a wait and a settled thread win over a running background subagent`() {
-    val failed = failed().copy(backgroundAgents = 1)
+    val failed = failed().copy(live = j3.threads.LiveCounts(subagents = 1))
     assertEquals(ThreadStatus.FAILED, threadStatus(failed, nowMs = now))
     assertEquals(listOf("Needs you"), threadsPanelState(listOf(failed), now).groups.map { it.title })
-    val limited = limited().copy(backgroundAgents = 1)
+    val limited = limited().copy(live = j3.threads.LiveCounts(subagents = 1))
     assertEquals(ThreadStatus.LIMITED, threadStatus(limited, nowMs = now))
     assertEquals(listOf("Needs you"), threadsPanelState(listOf(limited), now).groups.map { it.title })
-    val waiting = thread("A", "/x/alpha", ThreadState.WAITING).copy(backgroundAgents = 1)
+    val waiting = thread("A", "/x/alpha", ThreadState.WAITING).copy(live = j3.threads.LiveCounts(subagents = 1))
     assertEquals(ThreadStatus.APPROVAL, threadStatus(waiting, nowMs = now))
     assertEquals(listOf("Needs you"), threadsPanelState(listOf(waiting), now).groups.map { it.title })
-    val settled = thread("A", "/x/alpha", ThreadState.SETTLED).copy(backgroundAgents = 1)
+    val settled = thread("A", "/x/alpha", ThreadState.SETTLED).copy(live = j3.threads.LiveCounts(subagents = 1))
     assertEquals(ThreadStatus.SETTLED, threadStatus(settled, nowMs = now))
     assertEquals(listOf("Settled"), threadsPanelState(listOf(settled), now).groups.map { it.title })
     // A turn that the user stopped, and a thread with no outcome, are shown as working.
@@ -1230,14 +1230,14 @@ class ThreadsPanelStateTest {
     // The turn had one subagent, and it still runs in the background.
     val one = behind().copy(subagentsRan = 1, branch = "main")
     assertEquals(ThreadStatus.WORKING to "1 subagent running · main", said(one))
-    assertEquals("1 subagent ran · main", said(one.copy(backgroundAgents = 0)).second)
+    assertEquals("1 subagent ran · main", said(one.copy(live = j3.threads.LiveCounts(subagents = 0))).second)
     // Those that run are counted, not all that the turn had.
     assertEquals("2 subagents running", said(behind(agents = 2).copy(subagentsRan = 3)).second)
     // One of the turn failed and stays in the list: what still runs is said.
     val failed = sub("k1", j3.threads.SubagentState.FAILED, endedAt = 2_000)
     assertEquals("1 subagent running", said(behind().copy(subagents = listOf(failed, sub("k2", j3.threads.SubagentState.DONE, endedAt = 2_000)))).second)
     // A new turn that has no subagent of its own yet.
-    val next = thread("A", "/x/alpha", ThreadState.WORKING).copy(turnStartedAt = 0, backgroundAgents = 1)
+    val next = thread("A", "/x/alpha", ThreadState.WORKING).copy(turnStartedAt = 0, live = j3.threads.LiveCounts(subagents = 1))
     assertEquals("1 subagent running", said(next).second)
     // The subagents of a turn that runs are counted as before. A settled thread runs nothing.
     assertEquals("1 subagent", said(next.copy(subagents = listOf(sub("k1", j3.threads.SubagentState.RUNNING)))).second)
@@ -1267,7 +1267,7 @@ class ThreadsPanelStateTest {
     assertEquals(expected, children(parent.copy(state = ThreadState.WORKING)))
     assertEquals(expected, children(parent))
     assertTrue(panel(parent).ticking)
-    assertTrue(children(parent.copy(backgroundAgents = 0)).isEmpty())
+    assertTrue(children(parent.copy(live = j3.threads.LiveCounts(subagents = 0))).isEmpty())
     assertTrue(children(parent.copy(agentId = "claude")).isEmpty())
   }
 
