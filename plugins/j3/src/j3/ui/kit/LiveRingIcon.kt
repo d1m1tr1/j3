@@ -151,12 +151,19 @@ private class RingAttachment(
 
   // A parent that scrolls, shrinks or grows, and the label itself: the icon may come into sight or leave it.
   private val parents = object : HierarchyBoundsListener {
-    override fun ancestorMoved(e: HierarchyEvent) = check()
-    override fun ancestorResized(e: HierarchyEvent) = check()
+    override fun ancestorMoved(e: HierarchyEvent) = moved()
+    override fun ancestorResized(e: HierarchyEvent) = moved()
   }
   private val bounds = object : ComponentAdapter() {
-    override fun componentResized(e: ComponentEvent) = check()
-    override fun componentMoved(e: ComponentEvent) = check()
+    override fun componentResized(e: ComponentEvent) = moved()
+    override fun componentMoved(e: ComponentEvent) = moved()
+  }
+
+  /** The label may have moved under a pointer that rests, or away from it: no mouse event says so. */
+  private fun moved() {
+    val label = label.get() ?: return
+    if (env != null) over = label.isShowing && env.place.pointerOver(label)
+    check()
   }
 
   init {

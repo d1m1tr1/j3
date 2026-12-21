@@ -323,6 +323,9 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
 private class Resorts(var drawn: ThreadsPanelState) {
   var seen = 0
   var keys: List<String> = emptyList()
+
+  /** The last re-sort whose settle something ended before its time. */
+  var cut = 0
 }
 
 /**
@@ -349,7 +352,9 @@ private fun resorting(shown: ThreadsPanelState, items: List<ThreadListItem>): Bo
     kotlinx.coroutines.delay(j3.ui.kit.KitMotion.SETTLE_MS + SETTLE_SPARE_MS)
     ended = seen
   }
-  return runs && seen != ended && keys == sorts.keys
+  // Cut for good: the same rows a moment later, as after a quick fold and unfold, are no settle.
+  if (!runs || keys != sorts.keys) sorts.cut = seen
+  return seen != ended && seen != sorts.cut
 }
 
 /** The room after a settle for its first frames, in ms. */

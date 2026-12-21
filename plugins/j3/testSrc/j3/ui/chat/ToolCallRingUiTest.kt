@@ -194,4 +194,26 @@ class ToolCallRingUiTest {
       assertEquals(1, rig.motion.subscribers)
     }
   }
+
+  @Test
+  fun `Codex on e088d0b60eda - the pointer on the line that looks for models holds its ring still`() = runComposeUiTest {
+    val rig = MotionRig()
+    val state = ChatState(
+      "Thread", emptyList(), emptyList(), running = false, canSend = true, models = emptyList(), modelId = null, agentName = "Codex", modelsNote = ModelsNote.LOOKING,
+      permissionMode = j3.permissions.PermissionMode.SUPERVISED, permissionModes = listOf(j3.permissions.PermissionMode.SUPERVISED), efforts = emptyList(), effortId = null,
+    )
+    motionSurface(rig) {
+      JewelTheme(testTheme(kitValues(KitMode.Dark)), swingCompatMode = false) { PickerSections(state, emptyMap(), onAgent = {}, onModel = {}, onEffort = {}, onSetUp = {}) }
+    }
+    passMs(rig, 400)
+    motionFrames()
+    assertEquals(1, rig.motion.subscribers)
+    val line = onNodeWithText("Looking for the models of Codex…")
+    line.performMouseInput { moveTo(center) }
+    motionFrames()
+    assertEquals(0, rig.motion.subscribers)
+    line.performMouseInput { exit() }
+    motionFrames()
+    assertEquals(1, rig.motion.subscribers)
+  }
 }

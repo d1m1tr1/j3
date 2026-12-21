@@ -64,6 +64,9 @@ class KitListState(focused: Int = -1, selected: Int? = null) {
   /** The keys of the rows as the list was last drawn; null before, and in a list without keys. */
   internal var keysDrawn: List<Any>? = null
 
+  /** The keys that the last change of the rows brought: the rows that fade in when the list settles. */
+  internal var keysCame: Set<Any> = emptySet()
+
   /**
    * In a list with keys: the key of the [focused] row and of the [selected] one. Each is set with its index, by the
    * list or by its owner. When the items change, the focus and the selection follow these keys ([refocus]). Null in a
@@ -292,7 +295,7 @@ fun KitList(
           else if (inside && !where.moving) requester.requestFocus()
         })
       Box(
-        (if (settle == null) Modifier else Modifier.settledPlace(settle, state.scroll))
+        (if (settle == null) Modifier else Modifier.settledPlace(settle, state.scroll, came = key != null && key(index) in state.keysCame))
           .pointerInput(index) {
             awaitPointerEventScope {
               while (true) {
@@ -325,13 +328,13 @@ private class RowPlace(new: Boolean) {
 
 /**
  * Slides a row from its last place to its new one in [KitMotion.SETTLE_MS] while its list [settle]s, and fades in a row
- * that comes meanwhile. At all other times the row stands at its place at once, and nothing runs. The place is followed
+ * that [came] with the change. A row that a scroll brings into sight meanwhile is there at once. At all other times the row stands at its place at once, and nothing runs. The place is followed
  * always, so the first change has a place to start from (the library's own `animateItem` forgets it without a spec, and
  * then slides rows in from the edge). A place that a [scroll] changes is no settle.
  */
 @Composable
-private fun Modifier.settledPlace(settle: Boolean, scroll: LazyListState): Modifier {
-  val place = remember { RowPlace(new = settle) }
+private fun Modifier.settledPlace(settle: Boolean, scroll: LazyListState, came: Boolean): Modifier {
+  val place = remember { RowPlace(new = settle && came) }
   val scope = rememberCoroutineScope()
   val settles by rememberUpdatedState(settle)
   fun move() {
@@ -379,6 +382,7 @@ private fun followKeys(state: KitListState, keys: List<Any>, selectable: Boolean
   val oldFocused = state.focused
   val oldSelected = state.selected
   state.keysDrawn = keys
+  state.keysCame = if (before == null) emptySet() else keys.toSet() - before.toSet()
   val focused = if (oldFocused < 0 || before == null) oldFocused.takeIf { it < keys.size } ?: -1 else refocus(keys, focusedKey, oldFocused, enabled)
   state.focused = focused
   if (oldSelected != null) {

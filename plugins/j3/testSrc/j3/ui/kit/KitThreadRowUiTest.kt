@@ -778,4 +778,29 @@ class KitThreadRowUiTest {
       assertEquals(false, framesAsked(), "at rest nothing runs")
     }
   }
+
+  @Test
+  fun `Codex on a15e761697a0 - in a list that settles only a row that came with the change fades in, not one that a scroll shows`() = runComposeUiTest {
+    var order by mutableStateOf((0 until 40).toList())
+    var settle by mutableStateOf(false)
+    lateinit var state: KitListState
+    mainClock.autoAdvance = false
+    setContent {
+      CompositionLocalProvider(LocalKit provides kitValues(KitMode.Light)) {
+        state = androidx.compose.runtime.remember { KitListState() }
+        KitList(order.size, state, Modifier.width(200.dp).height(200.dp), label = { "${order[it]}" }, key = { order[it] }, settle = settle) { index, _ ->
+          androidx.compose.foundation.layout.Box(Modifier.width(200.dp).height(40.dp).testTag("${order[index]}").background(androidx.compose.ui.graphics.Color.Red))
+        }
+      }
+    }
+    motionFrames()
+    order = listOf(0, 2, 1, 100) + (4 until 40)
+    settle = true
+    motionFrames(2)
+    fun alpha(tag: String) = pixelsOf(tag).let { it[it.width / 2, it.height / 2].alpha }
+    assertTrue(alpha("100") < 0.9f, "the new row fades in: ${alpha("100")}")
+    kotlinx.coroutines.runBlocking { state.scroll.scrollToItem(20) }
+    motionFrames(2)
+    assertEquals(1f, alpha("${order[21]}"), 0.01f, "a row that the scroll shows is there at once")
+  }
 }

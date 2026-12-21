@@ -1215,4 +1215,19 @@ class ThreadsPanelUiTest {
     passMs(rig, 400)
     assertEquals(topOf("Delta work"), early)
   }
+
+  @Test
+  fun `Codex on a15e761697a0 - a settle that a fold cut does not come back with the unfold`() = sorting { rig, end, sections ->
+    end()
+    motionFrames(2)
+    sections.value = setOf(WORKING_ID)
+    motionFrames(2)
+    sections.value = emptySet()
+    motionFrames(2)
+    val early = listOf("Alpha work", "Beta work", "Gamma work", "Delta work").map { topOf(it) }
+    motionFrames(2)
+    org.junit.jupiter.api.Assertions.assertFalse(j3.ui.kit.framesAsked(), "nothing fades or slides")
+    passMs(rig, 400)
+    assertEquals(listOf("Alpha work", "Beta work", "Gamma work", "Delta work").map { topOf(it) }, early)
+  }
 }

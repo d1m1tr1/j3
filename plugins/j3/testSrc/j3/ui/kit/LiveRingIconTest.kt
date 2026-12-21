@@ -132,6 +132,10 @@ class LiveRingIconTest {
       "showing" to { on -> shown(label, on) },
       "window" to { on -> rig.focus.set(on) },
       "pointer" to { on -> mouse(label, if (on) MouseEvent.MOUSE_EXITED else MouseEvent.MOUSE_ENTERED) },
+      "moved under a pointer that rests" to { on ->
+        rig.focus.over = !on
+        label.dispatchEvent(java.awt.event.ComponentEvent(label, java.awt.event.ComponentEvent.COMPONENT_MOVED))
+      },
       "policy" to { on -> rig.allowed.value = on; rig.scope.runCurrent() },
       "sight" to { on ->
         label.seen = if (on) Rectangle(0, 0, 100, 40) else Rectangle(40, 0, 60, 40)
