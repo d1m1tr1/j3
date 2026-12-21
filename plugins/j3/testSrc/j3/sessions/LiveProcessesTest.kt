@@ -1,0 +1,153 @@
+package j3.sessions
+
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import java.nio.file.Path
+import java.time.Instant
+
+/** A process table of the test: no real process is read or signalled. Every signal is recorded. */
+internal class FakeTable : ProcessTable {
+  inner class Proc(override val pid: Long, override val start: Instant?, var parentPid: Long?, var user: Boolean = true, var living: Boolean = true) : ProcHandle {
+    override fun alive() = living
+    override fun parent(): ProcHandle? = parentPid?.let { procs[it] }?.takeIf { it.living }
+    override fun children(): List<ProcHandle> = procs.values.filter { it.living && it.parentPid == pid }
+    override fun sameUser() = user
+    override fun term(): Boolean { signals += "TERM $pid"; if (dieOn) living = false; return true }
+    override fun kill(): Boolean { signals += "KILL $pid"; if (dieOn) living = false; return true }
+  }
+  val procs = LinkedHashMap<Long, Proc>()
+  val signals = ArrayList<String>()
+  var dieOn = true
+  var writersOf: (Path) -> Observed<Set<Long>> = { Observed.Complete(emptySet()) }
+  var selfPid = 10L
+
+  fun add(pid: Long, parent: Long?, startMs: Long = pid, user: Boolean = true) = Proc(pid, Instant.ofEpochMilli(startMs), parent, user).also { procs[pid] = it }
+  fun id(pid: Long) = procs.getValue(pid).let { ProcIdentity(it.pid, it.start!!) }
+
+  override fun of(pid: Long): ProcHandle? = procs[pid]?.takeIf { it.living }
+  override fun writers(path: Path) = writersOf(path)
+  override fun self(): ProcHandle? = of(selfPid)
+}
+
+class LiveProcessesTest {
+  private val output = Path.of("/private/tmp/claude-501/-p/s-1/tasks/b1.output")
+
+  /** j3 (10) under launchd (1); the agent (20) under j3; claude (21); the command's zsh (30) and its sleep (31). */
+  private fun table() = FakeTable().apply {
+    add(1, null, 0); add(10, 1, 100); add(20, 10, 200); add(21, 20, 210); add(30, 21, 300); add(31, 30, 301)
+  }
+
+  @Test
+  fun `the identity is the one writer of the task's output file under the agent, with its JDK start`() {
+    // Gate 0b: the shell and its sleep both write; the root is the writer whose parent is no writer.
+    val t = table().apply { writersOf = { Observed.Complete(setOf(30L, 31L)) } }
+    assertEquals(Observed.Complete(t.id(30)), findRoot(t, t.id(20), output))
+    t.writersOf = { Observed.Complete(setOf(30L)) }
+    assertEquals(Observed.Complete(t.id(30)), findRoot(t, t.id(20), output))
+  }
+
+  @Test
+  fun `two writers, a writer that is the agent, or a failed listing give no identity`() {
+    val t = table().apply { add(40, 21, 400) }
+    t.writersOf = { Observed.Complete(setOf(30L, 40L)) }
+    assertEquals(Observed.Ambiguous, findRoot(t, t.id(20), output))
+    t.writersOf = { Observed.Complete(setOf(20L)) }
+    assertEquals(Observed.Ambiguous, findRoot(t, t.id(20), output))
+    t.writersOf = { Observed.Failed }
+    assertEquals(Observed.Failed, findRoot(t, t.id(20), output))
+    t.writersOf = { Observed.Ambiguous }
+    assertEquals(Observed.Ambiguous, findRoot(t, t.id(20), output))
+    t.writersOf = { Observed.Complete(emptySet()) }
+    assertEquals(Observed.Complete(null), findRoot(t, t.id(20), output))
+  }
+
+  @Test
+  fun `a writer that is not under the agent, began before it, or is of another user is no root`() {
+    val outside = table().apply { add(50, 1, 500); writersOf = { Observed.Complete(setOf(50L)) } }
+    assertEquals(Observed.Ambiguous, findRoot(outside, outside.id(20), output))
+    val early = table().apply { add(51, 21, 150); writersOf = { Observed.Complete(setOf(51L)) } }
+    assertEquals(Observed.Ambiguous, findRoot(early, early.id(20), output))
+    val other = table().apply { add(52, 21, 520, user = false); writersOf = { Observed.Complete(setOf(52L)) } }
+    assertEquals(Observed.Ambiguous, findRoot(other, other.id(20), output))
+    // A process gone between the listing and the look proves nothing.
+    val gone = table().apply { writersOf = { Observed.Complete(setOf(30L, 99L)) } }
+    assertEquals(Observed.Failed, findRoot(gone, gone.id(20), output))
+  }
+
+  @Test
+  fun `an output path that is not this task's file under Claude's tasks folder finds nothing`() {
+    val t = table().apply { writersOf = { error("not listed") } }
+    for (path in listOf("relative/tasks/b1.output", "/x/s-1/tasks/b2.output", "/x/s-2/tasks/b1.output", "/x/s-1/other/b1.output", "/x/s-1/tasks/../tasks/b1.output")) {
+      assertEquals(Observed.Complete(null), rootOfTask(t, t.id(20), path, "b1", "s-1"), path)
+    }
+  }
+
+  @Test
+  fun `members are what retained identities started while they lived, and a process no retained member started is ignored`() {
+    val t = table().apply { add(32, 31, 302); add(60, 21, 600) }
+    val members = retainedMembers(t, t.id(30), setOf(t.id(30)), forbiddenPids(t, t.id(20)))
+    assertEquals(setOf(t.id(30), t.id(31), t.id(32)), members)
+  }
+
+  @Test
+  fun `a child that outlives its parent stays a member`() {
+    val t = table()
+    val first = retainedMembers(t, t.id(30), setOf(t.id(30)), forbiddenPids(t, t.id(20)))
+    t.procs.getValue(30).living = false
+    t.procs.getValue(31).parentPid = 1
+    assertEquals(setOf(t.id(31)), retainedMembers(t, t.id(30), first, forbiddenPids(t, t.id(20))))
+  }
+
+  @Test
+  fun `the agent, its ancestors, j3, its ancestors and pid 1 are never members, whatever the table says`() {
+    val t = table()
+    // A table that says the agent and j3 are under the root: a lie that membership refuses.
+    t.procs.getValue(20).parentPid = 30
+    t.procs.getValue(10).parentPid = 31
+    val members = retainedMembers(t, t.id(30), setOf(t.id(30), t.id(20), t.id(10), t.id(1)), forbiddenPids(t, t.id(20)))
+    assertTrue(members.none { it.pid in setOf(1L, 10L, 20L, 21L) }, "$members")
+  }
+
+  @Test
+  fun `a signal goes only to the root or a retained member with the same start, never to the agent or j3`() {
+    val t = table()
+    val forbidden = forbiddenPids(t, t.id(20))
+    val retained = setOf(t.id(30), t.id(31))
+    // Codex on the plan and the lead's rule: the agent and j3 are refused also when a bug puts them in the set.
+    for (target in listOf(t.id(20), t.id(10), t.id(1), t.id(21))) {
+      assertEquals(SignalResult.REFUSED, signalMember(t, target, t.id(30), retained + target, forbidden, force = false), "$target")
+    }
+    // Not a member of the root: refused.
+    t.add(70, 21, 700)
+    assertEquals(SignalResult.REFUSED, signalMember(t, t.id(70), t.id(30), retained, forbidden, force = false))
+    // The number now has another start: refused, nothing sent.
+    assertEquals(SignalResult.GONE, signalMember(t, ProcIdentity(31, Instant.ofEpochMilli(999)), t.id(30), retained + ProcIdentity(31, Instant.ofEpochMilli(999)), forbidden, force = true))
+    // Another user's process: refused.
+    t.procs.getValue(31).user = false
+    assertEquals(SignalResult.REFUSED, signalMember(t, t.id(31), t.id(30), retained, forbidden, force = true))
+    assertEquals(emptyList<String>(), t.signals)
+    assertEquals(SignalResult.SENT, signalMember(t, t.id(30), t.id(30), retained, forbidden, force = false))
+    assertEquals(listOf("TERM 30"), t.signals)
+  }
+
+  @Test
+  fun `the writers of the recorded session are the shell and its sleep`() {
+    // Gate 0b, live-work-procs.txt: `lsof -nP -Fpa` of a task's output file, one field a line.
+    val line = checkNotNull(javaClass.getResourceAsStream("/j3/agents/acp/live-work-procs.txt")).bufferedReader().readLines()
+      .first { "lsof bwe79mgqk.output: p" in it }.substringAfter(": ")
+    assertEquals(setOf(96336L, 96337L), lsofWriters(line.split(' ').joinToString("\n")))
+    assertEquals(setOf(5L), lsofWriters("p5\nf3\nar\nf4\nau\np6\nf1\nar"))
+  }
+
+  @Test
+  fun `a member under a living root must still be its descendant`() {
+    val t = table()
+    val forbidden = forbiddenPids(t, t.id(20))
+    val retained = setOf(t.id(30), t.id(31))
+    // The sleep moved under claude while the root lives: no descendant of the root now.
+    t.procs.getValue(31).parentPid = 21
+    assertEquals(SignalResult.REFUSED, signalMember(t, t.id(31), t.id(30), retained, forbidden, force = true))
+    assertEquals(emptyList<String>(), t.signals)
+  }
+}

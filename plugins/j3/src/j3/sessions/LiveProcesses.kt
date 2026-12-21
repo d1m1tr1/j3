@@ -1,0 +1,227 @@
+package j3.sessions
+
+import java.io.IOException
+import java.nio.file.Path
+import java.time.Instant
+import java.util.concurrent.TimeUnit
+
+/**
+ * The process facts of live work (#79 Call 5), behind a seam: the real one reads `ProcessHandle` and `lsof`, a test
+ * gives a table of its own. Evidence (a writer of a file) and authority (a kept identity) are apart: only a kept
+ * identity, or a member retained under it, is ever signalled, and never the agent, j3, their ancestors or pid 1.
+ */
+
+/** What a look at the system found: the whole answer, a failed look, or an answer that proves nothing. */
+sealed interface Observed<out T> {
+  data class Complete<T>(val value: T) : Observed<T>
+  data object Failed : Observed<Nothing>
+  data object Ambiguous : Observed<Nothing>
+}
+
+/** One process as the table gives it now. [start] is the JDK's start instant; null when the system does not say. */
+interface ProcHandle {
+  val pid: Long
+  val start: Instant?
+  fun alive(): Boolean
+  fun parent(): ProcHandle?
+  fun children(): List<ProcHandle>
+  /** Whether the process is of the user that runs j3. */
+  fun sameUser(): Boolean
+  /** SIGTERM. The runtime compares the start of the handle before it sends (#79 Gate 0c). */
+  fun term(): Boolean
+  /** SIGKILL, as [term]. */
+  fun kill(): Boolean
+}
+
+/** The processes of the system. */
+interface ProcessTable {
+  /** The living process [pid]; null when there is none. */
+  fun of(pid: Long): ProcHandle?
+  /** The processes that hold [path] open for writing: `lsof`, with a time limit. */
+  fun writers(path: Path): Observed<Set<Long>>
+  /** j3's own process. */
+  fun self(): ProcHandle?
+}
+
+/** The process of an agent, as its connection started it: its identity, when the runtime gave its start. */
+data class AgentProcess(val identity: ProcIdentity)
+
+/** What a signal did. */
+enum class SignalResult { SENT, FAILED, GONE, REFUSED }
+
+/** The most steps up from a process to the agent, and the most processes looked at under a member. */
+private const val ANCESTORS_MAX = 64
+private const val MEMBERS_MAX = 256
+
+/** The identity of [handle]: its pid and its start. Null when the system gives no start: such a process has no authority. */
+fun identityOf(handle: ProcHandle): ProcIdentity? = handle.start?.let { ProcIdentity(handle.pid, it) }
+
+/** The living process of [identity]: the same pid with the same start, at full precision. Null when it is gone or another. */
+fun freshHandle(table: ProcessTable, identity: ProcIdentity): ProcHandle? =
+  table.of(identity.pid)?.takeIf { it.start == identity.start && it.alive() }
+
+/** Whether [handle] has [ancestor] above it, by its living parents, at most [ANCESTORS_MAX] steps up. */
+fun descends(handle: ProcHandle, ancestor: ProcIdentity): Boolean {
+  var at = handle.parent()
+  var steps = 0
+  while (at != null && steps++ < ANCESTORS_MAX) {
+    if (at.pid == ancestor.pid) return at.start == ancestor.start
+    at = at.parent()
+  }
+  return false
+}
+
+/** The pids that are never a target: the agent and its ancestors, j3 and its ancestors, and pid 1. */
+fun forbiddenPids(table: ProcessTable, agent: ProcIdentity?): Set<Long> {
+  val out = HashSet<Long>()
+  out += 1L
+  fun up(from: ProcHandle?) {
+    var at = from
+    var steps = 0
+    while (at != null && steps++ < ANCESTORS_MAX) {
+      out += at.pid
+      at = at.parent()
+    }
+  }
+  up(table.self())
+  if (agent != null) {
+    out += agent.pid
+    up(table.of(agent.pid))
+  }
+  return out
+}
+
+/**
+ * The root of a task's output file [output] (#79 Call 5, with Gate 0b): of the writers that `lsof` names, the one
+ * whose parent is no writer; every other writer must descend from it. Each writer must be a descendant of the agent
+ * [agent], of the same user, not the agent, and must not have begun before it. Complete with null when nothing
+ * writes; Ambiguous when the writers prove no single root; Failed when the look failed.
+ */
+fun findRoot(table: ProcessTable, agent: ProcIdentity, output: Path): Observed<ProcIdentity?> {
+  val pids = when (val listed = table.writers(output)) {
+    is Observed.Complete -> listed.value
+    Observed.Failed -> return Observed.Failed
+    Observed.Ambiguous -> return Observed.Ambiguous
+  }
+  if (pids.isEmpty()) return Observed.Complete(null)
+  if (agent.pid in pids) return Observed.Ambiguous
+  val handles = pids.map { table.of(it) ?: return Observed.Failed }
+  for (h in handles) {
+    val start = h.start ?: return Observed.Ambiguous
+    if (!h.sameUser() || start.isBefore(agent.start) || !descends(h, agent)) return Observed.Ambiguous
+  }
+  val roots = handles.filter { h -> h.parent()?.pid !in pids }
+  if (roots.size != 1) return Observed.Ambiguous
+  val root = identityOf(roots.single()) ?: return Observed.Ambiguous
+  if (handles.any { it.pid != root.pid && !descends(it, root) }) return Observed.Ambiguous
+  return Observed.Complete(root)
+}
+
+/** [findRoot] for the output file of the task [taskId] of the agent session [sessionId] only; any other path finds nothing. */
+fun rootOfTask(table: ProcessTable, agent: ProcIdentity, outputPath: String, taskId: String, sessionId: String?): Observed<ProcIdentity?> {
+  taskPlace(outputPath, taskId, sessionId) ?: return Observed.Complete(null)
+  return findRoot(table, agent, Path.of(outputPath))
+}
+
+/**
+ * The members of the root [root] now: each retained member that still lives with its start, and what such a member
+ * started, found under it while it lives. A process that no retained member started is not one. A child stays a
+ * member when its parent ends. The pids of [forbidden] are never members.
+ */
+fun retainedMembers(table: ProcessTable, root: ProcIdentity, retained: Set<ProcIdentity>, forbidden: Set<Long>): Set<ProcIdentity> {
+  val out = LinkedHashSet<ProcIdentity>()
+  val queue = ArrayDeque<ProcHandle>()
+  for (member in retained + root) {
+    if (member.pid in forbidden) continue
+    val h = freshHandle(table, member) ?: continue
+    if (!h.sameUser()) continue
+    if (out.add(member)) queue.addLast(h)
+  }
+  while (queue.isNotEmpty() && out.size < MEMBERS_MAX) {
+    for (child in queue.removeFirst().children()) {
+      if (child.pid in forbidden || !child.sameUser()) continue
+      val id = identityOf(child) ?: continue
+      if (out.add(id)) queue.addLast(child)
+    }
+  }
+  return out
+}
+
+/**
+ * Sends SIGTERM ([force] false) or SIGKILL to [target], only when it is the root [root] or a member retained under it
+ * ([retained]), lives now with the same start, is of the same user, is not in [forbidden] (the agent, j3, their
+ * ancestors, pid 1), and, while the root lives, still descends from it. Anything else is refused and nothing is sent.
+ */
+fun signalMember(table: ProcessTable, target: ProcIdentity, root: ProcIdentity, retained: Set<ProcIdentity>, forbidden: Set<Long>, force: Boolean): SignalResult {
+  if (target.pid <= 1 || target.pid in forbidden) return SignalResult.REFUSED
+  if (target != root && target !in retained) return SignalResult.REFUSED
+  val h = freshHandle(table, target) ?: return SignalResult.GONE
+  if (!h.sameUser()) return SignalResult.REFUSED
+  if (target != root && freshHandle(table, root) != null && !descends(h, root)) return SignalResult.REFUSED
+  return try {
+    if (if (force) h.kill() else h.term()) SignalResult.SENT else SignalResult.FAILED
+  }
+  catch (_: RuntimeException) {
+    SignalResult.FAILED
+  }
+}
+
+/** The real table: `ProcessHandle` and `lsof`. Not for the UI thread. */
+object RealProcesses : ProcessTable {
+  private val user: String? by lazy { ProcessHandle.current().info().user().orElse(null) }
+
+  private class Real(val h: ProcessHandle) : ProcHandle {
+    override val pid: Long get() = h.pid()
+    override val start: Instant? = h.info().startInstant().orElse(null)
+    override fun alive() = h.isAlive
+    override fun parent(): ProcHandle? = h.parent().orElse(null)?.let(::Real)
+    override fun children(): List<ProcHandle> = h.children().map<ProcHandle>(::Real).toList()
+    override fun sameUser() = user != null && h.info().user().orElse(null) == user
+    override fun term() = h.destroy()
+    override fun kill() = h.destroyForcibly()
+  }
+
+  override fun of(pid: Long): ProcHandle? = ProcessHandle.of(pid).orElse(null)?.takeIf { it.isAlive }?.let(::Real)
+  override fun self(): ProcHandle = Real(ProcessHandle.current())
+
+  /** `lsof -nP -Fpa -- <path>`, at most [LSOF_LIMIT_MS]; a process counts that has a descriptor open for writing. */
+  override fun writers(path: Path): Observed<Set<Long>> {
+    val lister = try {
+      ProcessBuilder("/usr/sbin/lsof", "-nP", "-Fpa", "--", path.toString()).redirectError(ProcessBuilder.Redirect.DISCARD).start()
+    }
+    catch (_: IOException) {
+      return Observed.Failed
+    }
+    try {
+      try { lister.outputStream.close() } catch (_: IOException) {}
+      val text = java.util.concurrent.atomic.AtomicReference<String>()
+      val reader = Thread({ try { text.set(lister.inputStream.bufferedReader().readText()) } catch (_: IOException) {} }, "j3-lsof-output")
+      reader.isDaemon = true
+      reader.start()
+      if (!lister.waitFor(LSOF_LIMIT_MS, TimeUnit.MILLISECONDS)) return Observed.Failed
+      reader.join(LSOF_LIMIT_MS)
+      val out = text.get() ?: return Observed.Failed
+      // lsof says 1 when no process has the file open.
+      if (lister.exitValue() != 0 && out.isNotBlank()) return Observed.Failed
+      return Observed.Complete(lsofWriters(out))
+    }
+    finally {
+      if (lister.isAlive) lister.destroyForcibly()
+    }
+  }
+
+  private const val LSOF_LIMIT_MS = 2_000L
+}
+
+/** The pids of `lsof -Fpa` output that hold a descriptor open for writing (`aw` or `au`). */
+fun lsofWriters(text: String): Set<Long> {
+  val out = HashSet<Long>()
+  var pid: Long? = null
+  for (line in text.lineSequence()) {
+    when {
+      line.startsWith("p") -> pid = line.substring(1).toLongOrNull()
+      line == "aw" || line == "au" -> pid?.let { out += it }
+    }
+  }
+  return out
+}

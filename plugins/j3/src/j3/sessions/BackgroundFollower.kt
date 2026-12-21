@@ -54,15 +54,21 @@ class BackgroundFollower(
    * at once for a follower that ended, and when the follower ends first. The one coroutine of the follower does
    * the read.
    */
-  suspend fun round() {
-    if (!job.isActive) return
+  suspend fun round(): ReadOutcome {
+    if (!job.isActive) return ReadOutcome(false, reads)
+    val before = reads
     val done = CompletableDeferred<Unit>()
     asks.trySend(done)
     select {
       done.onAwait {}
       job.onJoin {}
     }
+    return ReadOutcome(reads > before, reads)
   }
+
+  /** The number of reads of the record that succeeded: the file was there and was read. */
+  @Volatile var reads: Long = 0L
+    private set
 
   /** The reader of the record, read under [readLock] only: by the coroutine and by [drainNow]. */
   private val reader = RecordReader(sizeAtStart)
@@ -108,7 +114,8 @@ class BackgroundFollower(
   /** What was added to the record since the last read. A read that fails gives nothing; the next one tries again. */
   private fun readLines(): List<String> = synchronized(readLock) {
     try {
-      file()?.let(reader::read).orEmpty()
+      val path = file() ?: return emptyList()
+      reader.read(path).also { reads++ }
     }
     catch (_: IOException) {
       emptyList()

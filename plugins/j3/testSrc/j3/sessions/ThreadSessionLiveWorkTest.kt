@@ -624,4 +624,124 @@ class ThreadSessionLiveWorkTest {
       assertEquals(EndedBy.RECORD, f.live().entries.single { it.taskId == "b1vhqoqdy" }.endedBy)
     }
   }
+
+  /** The table of [LiveCheckTest] for the task of [followed]: j3 10, the agent 20, claude 21, the shell 30 and its sleep 31. */
+  private fun processTable() = FakeTable().apply {
+    add(1, null, 0); add(10, 1, 100); add(20, 10, 200); add(21, 20, 210); add(30, 21, 300); add(31, 30, 301)
+    writersOf = { p -> if (p.toString() == followed.outputPath) Observed.Complete(setOf(30L, 31L)) else Observed.Complete(emptySet()) }
+  }
+
+  /** A scripted agent whose process is the table's 20. */
+  private class ProcessAgent(val agent: ScriptedAgent, val id: ProcIdentity) : j3.agents.AgentConnection by agent {
+    override val agentProcess = AgentProcess(id)
+  }
+
+  private fun processFixture(scope: CoroutineScope, config: Path, table: FakeTable, made: MutableList<ProcessAgent>, turn: (String) -> List<AgentEvent>): Fixture {
+    val store = ThreadStore()
+    val id = store.create("/tmp", "scripted", null, "New thread").id
+    val agent = AgentDefinition("scripted", "Scripted") { ProcessAgent(ScriptedAgent("s-1", null, turn), table.id(20)).also { made += it } }
+    val session = ThreadSession(id, store, agent, scope, claudeConfig = { config }, processes = table)
+    session.recordPollMs = 20
+    session.liveCheckMs = 20
+    session.agentsDoneWaitMs = 50
+    return Fixture(store, id, session, emptyList())
+  }
+
+  @Test
+  fun `j3 finds a background command's own process and keeps it on its item`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, _) = config(home)
+      val table = processTable()
+      val f = processFixture(background, config, table, CopyOnWriteArrayList()) { commandTurn() }
+      f.session.send("go")
+      f.await { f.background().single().pid != null }
+      assertEquals(table.id(30), f.live().entries.single().identity)
+      assertEquals(30L, f.background().single().pid)
+      assertEquals(table.id(30).start.toString(), f.background().single().pidStart)
+      assertEquals(emptyList<String>(), table.signals)
+    }
+  }
+
+  @Test
+  fun `a command whose process is gone with no signal reads ended, after a read of the record`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, _) = config(home)
+      val table = processTable()
+      val f = processFixture(background, config, table, CopyOnWriteArrayList()) { commandTurn() }
+      f.session.send("go")
+      f.await { f.live().entries.single().identity != null }
+      table.procs.getValue(30).living = false
+      table.procs.getValue(31).living = false
+      f.await { f.background().single().state != "running" }
+      assertEquals("finished", f.background().single().state)
+      assertEquals("CHECK", f.background().single().endedBy)
+      assertEquals(null, f.background().single().exit)
+      assertEquals(listOf("finished"), f.notices().map { it.state })
+      // The record can still correct it: it stays followed until the next reply.
+      assertTrue(TASK in f.session.followedTasks)
+    }
+  }
+
+  @Test
+  fun `a late record end corrects a check end and writes its notice again`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, record) = config(home)
+      val table = processTable()
+      val f = processFixture(background, config, table, CopyOnWriteArrayList()) { commandTurn() }
+      f.session.send("go")
+      f.await { f.live().entries.single().identity != null }
+      table.procs.getValue(30).living = false
+      table.procs.getValue(31).living = false
+      f.await { f.background().single().state != "running" }
+      val endedAt = f.background().single().endedAt
+      add(record, RECORDED_END.replace("<status>completed", "<status>failed").replace("(exit code 0)", "(exit code 3)") + "\n")
+      f.await { f.background().single().state == "failed" }
+      assertEquals(3, f.background().single().exit)
+      assertEquals("RECORD", f.background().single().endedBy)
+      assertEquals(endedAt, f.background().single().endedAt)
+      assertEquals(listOf("failed"), f.notices().map { it.state })
+      f.await { TASK !in f.session.followedTasks }
+    }
+  }
+
+  @Test
+  fun `the check runs only while an entry lives, and stops with the session`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, record) = config(home)
+      val table = processTable()
+      val f = processFixture(background, config, table, CopyOnWriteArrayList()) { commandTurn() }
+      assertEquals(null, f.session.liveCheckJob())
+      f.session.send("go")
+      f.await { f.session.liveCheckJob() != null }
+      add(record, "$RECORDED_END\n")
+      f.await { f.live().live.isEmpty() }
+      f.await { f.session.liveCheckJob() == null }
+      f.session.send("go")
+      f.await { f.session.liveCheckJob() != null }
+      val job = f.session.liveCheckJob()!!
+      f.session.close()
+      // The session's end ends its work as gone: the check has nothing to watch, and ends.
+      withTimeout(10_000) { job.join() }
+      assertEquals(null, f.session.liveCheckJob())
+      assertEquals(emptyList<String>(), table.signals)
+    }
+  }
+
+  @Test
+  fun `a command whose own process outlives the agent stays Running with no agent`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, _) = config(home)
+      val table = processTable()
+      val made = CopyOnWriteArrayList<ProcessAgent>()
+      val f = processFixture(background, config, table, made) { commandTurn() }
+      f.session.send("go")
+      f.await { f.live().entries.single().identity != null }
+      made.last().agent.exit.complete(1)
+      f.await { !f.live().entries.single().agentAlive }
+      assertEquals(LiveState.RUNNING, f.live().entries.single().state)
+      assertEquals("running", f.background().single().state)
+      assertEquals(j3.ui.ThreadStatus.WORKING, j3.ui.threadStatus(f.thread()))
+      assertEquals(emptyList<String>(), table.signals)
+    }
+  }
 }

@@ -1,0 +1,127 @@
+package j3.sessions
+
+import kotlinx.coroutines.runBlocking
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Test
+import java.nio.file.Path
+
+class LiveCheckTest {
+  private val owner = Owner(1, "s-1")
+  private val path = "/private/tmp/claude-501/-p/s-1/tasks/b1.output"
+
+  /** The table of [LiveProcessesTest]: j3 10, the agent 20, claude 21, the shell 30 and its sleep 31. */
+  private fun table() = FakeTable().apply {
+    add(1, null, 0); add(10, 1, 100); add(20, 10, 200); add(21, 20, 210); add(30, 21, 300); add(31, 30, 301)
+    writersOf = { p -> if (p == Path.of(path)) Observed.Complete(setOf(30L, 31L)) else Observed.Complete(emptySet()) }
+  }
+
+  private class Harness(val table: FakeTable, var state: LiveWorkState) {
+    var agentLives = true
+    var reads = 4L
+    var readOk = true
+    var onRead: () -> Unit = {}
+    var now = 1_000L
+    val retained = HashMap<String, Set<ProcIdentity>>()
+    val check = LiveCheck(
+      table, entries = { state.entries }, agentOf = { if (agentLives) table.id(20) else null }, sessionId = { "s-1" },
+      reads = { reads },
+      readRound = { onRead(); if (readOk) { reads++; ReadOutcome(true, reads) } else ReadOutcome(false, reads) },
+      retained = { retained[it].orEmpty() }, retain = { key, set -> retained[key] = set },
+      apply = { state = apply(state, it) }, now = { now },
+    )
+    fun entry() = state.entries.single()
+  }
+
+  private fun harness(identity: ProcIdentity? = null) = table().let { t ->
+    val e = LiveEntry("bg-a", "b1", LiveKind.COMMAND, LiveProvider.CLAUDE, owner, "sleep 60", "sleep 60", 500, outputPath = path, identity = identity)
+    Harness(t, LiveWorkState().let { apply(it, LiveSignal.Started(e)) })
+  }
+
+  @Test
+  fun `the check finds the command's root once and keeps it, with its members`() = runBlocking {
+    val h = harness()
+    h.check.once()
+    assertEquals(h.table.id(30), h.entry().identity)
+    h.check.once()
+    assertEquals(setOf(h.table.id(30), h.table.id(31)), h.retained["bg-a"])
+  }
+
+  @Test
+  fun `an identity gone ends its entry ENDED with no result, after one successful record read that started later`() = runBlocking {
+    val h = harness()
+    h.check.once()
+    h.table.procs.getValue(30).living = false
+    h.table.procs.getValue(31).living = false
+    h.check.once()
+    assertEquals(LiveState.ENDED, h.entry().state)
+    assertEquals(EndedBy.CHECK, h.entry().endedBy)
+    assertNull(h.entry().exit)
+  }
+
+  @Test
+  fun `an identity gone while the record cannot be read ends nothing yet`() = runBlocking {
+    val h = harness()
+    h.check.once()
+    h.table.procs.getValue(30).living = false
+    h.readOk = false
+    h.check.once()
+    assertEquals(LiveState.RUNNING, h.entry().state)
+  }
+
+  @Test
+  fun `a writer that closed its file while its process lives ends nothing`() = runBlocking {
+    val h = harness()
+    h.check.once()
+    h.table.writersOf = { Observed.Complete(emptySet()) }
+    h.check.once()
+    assertEquals(LiveState.RUNNING, h.entry().state)
+  }
+
+  @Test
+  fun `a record end in that round wins over the check`() = runBlocking {
+    val h = harness()
+    h.check.once()
+    h.table.procs.getValue(30).living = false
+    h.onRead = { h.state = apply(h.state, LiveSignal.RecordEnded("bg-a", owner, LiveState.FAILED, 2, 900)) }
+    h.check.once()
+    assertEquals(LiveState.FAILED, h.entry().state)
+    assertEquals(2, h.entry().exit)
+    assertEquals(EndedBy.RECORD, h.entry().endedBy)
+  }
+
+  @Test
+  fun `a process never found ends nothing`() = runBlocking {
+    val h = harness()
+    h.table.writersOf = { Observed.Complete(emptySet()) }
+    repeat(3) { h.check.once() }
+    assertEquals(LiveState.RUNNING, h.entry().state)
+    assertNull(h.entry().identity)
+  }
+
+  @Test
+  fun `a failed listing ends nothing and keeps the last facts`() = runBlocking {
+    val h = harness()
+    h.table.writersOf = { Observed.Failed }
+    h.check.once()
+    assertNull(h.entry().identity)
+    assertEquals(LiveState.RUNNING, h.entry().state)
+  }
+
+  @Test
+  fun `with no living agent no identity is established`() = runBlocking {
+    val h = harness()
+    h.agentLives = false
+    h.check.once()
+    assertNull(h.entry().identity)
+  }
+
+  @Test
+  fun `no entry is ended by its age`() = runBlocking {
+    val h = harness()
+    h.check.once()
+    h.now += 24 * 3_600_000L
+    repeat(3) { h.check.once() }
+    assertEquals(LiveState.RUNNING, h.entry().state)
+  }
+}

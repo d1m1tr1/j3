@@ -355,6 +355,10 @@ class ProcessAgentConnection(
   /** Of the agent's process. Null while no process was started. */
   override val ended: CompletableFuture<AgentEnd>? get() = started?.ended
 
+  /** The agent's process and its start as the runtime gave it at the start (#79 Call 5). Null with no start. */
+  override val agentProcess: j3.sessions.AgentProcess?
+    get() = started?.let { s -> s.began?.let { j3.sessions.AgentProcess(j3.sessions.ProcIdentity(s.process.pid(), it)) } }
+
   /** Of the started agent. Empty for a connection that was not started when this is collected. */
   override val modeAnnouncements: Flow<AgentEvent.ModeChanged> = kotlinx.coroutines.flow.flow { delegate?.modeAnnouncements?.let { emitAll(it) } }
 

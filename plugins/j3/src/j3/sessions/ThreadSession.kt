@@ -162,6 +162,8 @@ class ThreadSession(
   internal val filesChanged: (folder: String) -> Unit = {},
   /** The folder of Claude's own files, where the record of an agent session is. Reads the environment: asked off the UI thread only. */
   private val claudeConfig: () -> Path = { claudeConfigDir(j3.agents.agentEnv(), Path.of(System.getProperty("user.home"))) },
+  /** The processes of the system, for the liveness check and Stop (#79 Call 5). A test gives a table of its own. */
+  private val processes: ProcessTable = RealProcesses,
 ) {
   /** Who answers in this thread. Fixed from the first message on; before that [useAgent] can change it. */
   @Volatile private var agent: AgentDefinition = agent
@@ -216,6 +218,86 @@ class ThreadSession(
    */
   val liveWork: StateFlow<LiveWorkState> = _liveWork
 
+  /** The members retained under each command's root, by entry key (#79 Call 5). Guarded by [transcriptOrder]. */
+  private val liveMembers = HashMap<String, Set<ProcIdentity>>()
+
+  /** How often the liveness check looks, in milliseconds. */
+  @Volatile internal var liveCheckMs = LIVE_CHECK_MS
+
+  /** Wakes the liveness check at once. */
+  private val checkWake = Channel<Unit>(Channel.CONFLATED)
+
+  /** The coroutine of the liveness check; null when none runs. Guarded by [transcriptOrder]. */
+  private var checkJob: Job? = null
+
+  /** The liveness check of this session (#79 Ruling 3, Call 6). */
+  private val liveCheck = LiveCheck(
+    processes, entries = { _liveWork.value.entries }, agentOf = { livingAgentOf(it) }, sessionId = { store.get(threadId)?.sessionId },
+    reads = { synchronized(followLock) { follower }?.reads ?: 0L }, readRound = { followerRound() },
+    retained = { synchronized(transcriptOrder) { liveMembers[it].orEmpty() } },
+    retain = { key, members -> synchronized(transcriptOrder) { if (_liveWork.value.entries.any { it.key == key }) liveMembers[key] = members } },
+    apply = { checked(it) },
+  )
+
+  /** The coroutine of the liveness check, for tests. */
+  internal fun liveCheckJob(): Job? = synchronized(transcriptOrder) { checkJob }
+
+  /** Starts the liveness check when a command that it looks at lives and none runs. To be called under [transcriptOrder]. */
+  private fun ensureCheck() {
+    if (checkJob != null || liveCheck.watched().isEmpty()) return
+    checkJob = scope.launch(Dispatchers.IO) {
+      while (true) {
+        // It ends in one step with the look that finds nothing to watch: a start after it starts a new check.
+        if (synchronized(transcriptOrder) { liveCheck.watched().isEmpty().also { if (it) checkJob = null } }) break
+        try {
+          liveCheck.once()
+        }
+        catch (e: Exception) {
+          rethrowControlFlowException(e)
+          LOG.warn("j3: a look at the processes of live work failed (${e.javaClass.simpleName})")
+        }
+        withTimeoutOrNull(liveCheckMs) { checkWake.receive() }
+      }
+    }
+  }
+
+  /** Asks the liveness check for a look now. */
+  internal fun checkNow() { checkWake.trySend(Unit) }
+
+  /** The process of the living agent of the connection [owner]; null when that connection is not the session's, has ended, or has no process. */
+  private fun livingAgentOf(owner: Owner): ProcIdentity? {
+    val c = synchronized(gate) { connection } ?: return null
+    if (c.exited?.isCompleted == true) return null
+    val id = c.agentProcess?.identity ?: return null
+    return id.takeIf { synchronized(transcriptOrder) { ownerOf(c) } == owner }
+  }
+
+  /** A signal of the liveness check: a found process is kept on the entry and its item; a gone one ends the entry by [backgroundEnded]. */
+  private fun checked(signal: LiveSignal) {
+    when (signal) {
+      is LiveSignal.ProcessGone -> {
+        val entry = _liveWork.value.entries.firstOrNull { it.key == signal.key } ?: return
+        backgroundEnded(entry.taskId, BackgroundState.FINISHED, null, signal.at, by = EndedBy.CHECK, check = signal)
+      }
+      is LiveSignal.ProcessSeen -> synchronized(transcriptOrder) {
+        val had = _liveWork.value.entries.firstOrNull { it.key == signal.key }?.identity
+        val now = live(signal).entries.firstOrNull { it.key == signal.key }?.identity
+        if (had == null && now != null) {
+          // The identity is kept in the transcript too: after a restart it is the only authority to signal.
+          (store.transcript(threadId).lastOrNull { it.key == signal.key } as? TranscriptItem.Background)?.let {
+            try {
+              store.append(threadId, it.copy(pid = now.pid, pidStart = now.start.toString()))
+            }
+            catch (e: Exception) {
+              rethrowControlFlowException(e)
+            }
+          }
+        }
+      }
+      else -> synchronized(transcriptOrder) { live(signal) }
+    }
+  }
+
   /** One more at each start of a quiet wait ([awaitDone]). Guarded by [transcriptOrder]. */
   private var doneWaits = 0L
 
@@ -237,8 +319,15 @@ class ThreadSession(
     if (after === before) return after
     // Each new wait has its own number: an older timer of the same reply does nothing.
     if (after.pendingDone != null && after.pendingDone != before.pendingDone) awaitDone(after.pendingDone, ++doneWaits)
+    if (signal is LiveSignal.TurnStarted && !signal.control) {
+      // A new reply: the ends that a record could still correct are let go, and so is their following.
+      val kept = after.entries.mapTo(HashSet()) { it.taskId }
+      followedTasks = followedTasks - before.entries.filter { it.correctable && it.taskId !in kept }.mapTo(HashSet()) { it.taskId }
+      liveMembers.keys.retainAll(after.entries.mapTo(HashSet()) { it.key })
+    }
     if (after.counts == before.counts || store.get(threadId) == null) {
       _liveWork.value = after
+      if (signal is LiveSignal.Started) ensureCheck()
       return after
     }
     try {
@@ -253,6 +342,7 @@ class ThreadSession(
       _liveWork.value = after
       LOG.warn("j3: the counts of live work were not written (${e.javaClass.simpleName})")
     }
+    if (signal is LiveSignal.Started) ensureCheck()
     return after
   }
 
@@ -528,9 +618,7 @@ class ThreadSession(
   internal fun followerJob(): kotlinx.coroutines.Job? = synchronized(followLock) { follower?.job }
 
   /** One read of Claude's record by the follower that runs, done when it returns; nothing when none runs. For tests. */
-  internal suspend fun followerRound() {
-    synchronized(followLock) { follower }?.round()
-  }
+  internal suspend fun followerRound(): ReadOutcome? = synchronized(followLock) { follower }?.round()
 
 
   /**
@@ -4693,7 +4781,17 @@ class ThreadSession(
       }
     }
     val now = System.currentTimeMillis()
-    for (taskId in followedTasks) {
+    // A command whose own process j3 established and that still lives outlives its agent: it stays Running, and
+    // the liveness check follows it (#79 Call 3). Not looked at on the UI thread: then it ends as gone.
+    val onUi = com.intellij.openapi.application.ApplicationManager.getApplication()?.isDispatchThread == true
+    val outliving = if (onUi) emptyList() else _liveWork.value.live.filter { e -> e.identity?.let { freshHandle(processes, it) } != null }
+    if (outliving.isNotEmpty()) synchronized(transcriptOrder) {
+      for ((owner, entries) in outliving.groupBy { it.owner }) {
+        if (from == null || ownerOf(from) == owner) live(LiveSignal.AgentExited(owner, now, entries.mapNotNullTo(HashSet()) { it.identity }))
+      }
+    }
+    val kept = _liveWork.value.live.filter { !it.agentAlive }.mapTo(HashSet()) { it.taskId }
+    for (taskId in followedTasks - kept) {
       try {
         backgroundEnded(taskId, j3.threads.BackgroundState.GONE, null, now, by = EndedBy.SESSION, from = from)
       }
@@ -4735,12 +4833,13 @@ class ThreadSession(
    * task can have the same task id as the item.
    */
   internal fun backgroundEnded(taskId: String, state: j3.threads.BackgroundState, exit: Int?, at: Long?, sweptKey: String? = null,
-                               owner: AgentConnection? = null, answer: String? = null, by: EndedBy = EndedBy.RECORD, from: AgentConnection? = null) {
+                               owner: AgentConnection? = null, answer: String? = null, by: EndedBy = EndedBy.RECORD, from: AgentConnection? = null,
+                               check: LiveSignal.ProcessGone? = null) {
     // How the count of the thread is told after this end. Null when the end changes no count.
     var agents: j3.threads.BackgroundState? = null
     var call: String? = null
     try {
-      backgroundEndedOf(taskId, state, exit, at, sweptKey, owner, answer, by, from, { call = it }) { agents = it }
+      backgroundEndedOf(taskId, state, exit, at, sweptKey, owner, answer, by, from, check, { call = it }) { agents = it }
     }
     finally {
       // After the task is not followed any more, and not under [transcriptOrder]. Also after a write that failed:
@@ -4894,7 +4993,7 @@ class ThreadSession(
    */
   private fun backgroundEndedOf(
     taskId: String, state: j3.threads.BackgroundState, exit: Int?, at: Long?, sweptKey: String?, owner: AgentConnection?, answer: String?,
-    by: EndedBy, from: AgentConnection?, ofCall: (String) -> Unit,
+    by: EndedBy, from: AgentConnection?, check: LiveSignal.ProcessGone?, ofCall: (String) -> Unit,
     counted: (j3.threads.BackgroundState) -> Unit,
   ) {
     synchronized(transcriptOrder) {
@@ -4908,6 +5007,8 @@ class ThreadSession(
         if (found == null || j3.threads.backgroundState(found.state) != j3.threads.BackgroundState.RUNNING) {
           // Another reader told this end a moment ago. That end tells the count, and this one is nothing new.
           if (taskId !in followedTasks) return
+          // An end by the liveness check that the record or the agent's tool corrects (#79 Call 3).
+          if (found != null && correctEnd(found, taskId, state, exit, at, by, from)) return
           // An end of another owner ends nothing here: the task may be a newer connection's with the same id.
           val mine = _liveWork.value.live.filter { it.taskId == taskId }
           if (from != null && mine.any { it.owner != ownerOf(from) }) return
@@ -4926,10 +5027,11 @@ class ThreadSession(
       var endState = state
       var endExit = exit
       var endedBy: EndedBy? = by
+      var correctable = false
       val entry = if (sweptKey == null) _liveWork.value.entries.firstOrNull { it.key == item.key } else null
       if (entry != null) {
         val owner = from?.let(::ownerOf) ?: entry.owner
-        val signal = if (by == EndedBy.TOOL) LiveSignal.ToolStopped(item.key, owner, at ?: System.currentTimeMillis())
+        val signal = check ?: if (by == EndedBy.TOOL) LiveSignal.ToolStopped(item.key, owner, at ?: System.currentTimeMillis())
                      else LiveSignal.RecordEnded(item.key, owner, liveStateOf(state), exit, at ?: System.currentTimeMillis(), by)
         val now = live(signal).entries.first { it.key == item.key }
         // An end of another owner, or one that the rules refuse: nothing ends.
@@ -4937,6 +5039,8 @@ class ThreadSession(
         endState = backgroundStateOf(now.state)
         endExit = now.exit
         endedBy = now.endedBy
+        // An end of the check stays followed: the record can still correct it.
+        if (now.correctable) correctable = true
       }
       if (j3.threads.backgroundKind(item.kind) == j3.threads.BackgroundKind.SUBAGENT) counted(endState)
       val (ended, notice) = j3.threads.backgroundEnd((if (answer == null) item else item.copy(answer = answer)).copy(endedBy = endedBy?.name), endState, endExit, at)
@@ -4969,10 +5073,36 @@ class ThreadSession(
       finally {
         // After the item has its end: until then a reader finds the task followed, and reads it as running. Also
         // after a write that failed: the task is not followed any more, and a later sweep can end it.
-        if (sweptKey == null) followedTasks = followedTasks - taskId
+        if (sweptKey == null && !correctable) followedTasks = followedTasks - taskId
         startedHere -= startedKey(item.key)
       }
     }
+  }
+
+  /**
+   * The item [item] ended by the liveness check, and a later end of the record or of the agent's tool for it: the
+   * model corrects state, exit and cause; the item and its notice are written again with the end time and the
+   * notice key kept. True when it was such an end. To be called under [transcriptOrder].
+   */
+  private fun correctEnd(item: TranscriptItem.Background, taskId: String, state: j3.threads.BackgroundState, exit: Int?, at: Long?, by: EndedBy, from: AgentConnection?): Boolean {
+    val entry = _liveWork.value.entries.firstOrNull { it.key == item.key && it.correctable } ?: return false
+    if (by != EndedBy.RECORD && by != EndedBy.TOOL) return false
+    val owner = from?.let(::ownerOf) ?: entry.owner
+    val signal = if (by == EndedBy.TOOL) LiveSignal.ToolStopped(item.key, owner, at ?: System.currentTimeMillis())
+                 else LiveSignal.RecordEnded(item.key, owner, liveStateOf(state), exit, at ?: System.currentTimeMillis(), by)
+    val now = live(signal).entries.firstOrNull { it.key == item.key } ?: return true
+    if (now == entry) return true
+    val (ended, notice) = j3.threads.backgroundEnd(item.copy(endedBy = now.endedBy?.name), backgroundStateOf(now.state), now.exit, item.endedAt)
+    try {
+      if (store.appendFlushed(threadId, notice)) {
+        store.append(threadId, ended)
+        store.flush(threadId)
+      }
+    }
+    finally {
+      followedTasks = followedTasks - taskId
+    }
+    return true
   }
 
   /**

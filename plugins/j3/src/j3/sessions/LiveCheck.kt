@@ -1,0 +1,62 @@
+package j3.sessions
+
+/** One read of Claude's record that was asked for: whether it read, and the number of successful reads by then. */
+data class ReadOutcome(val ok: Boolean, val reads: Long)
+
+/** How often the liveness check looks at the processes of live commands, in milliseconds (#79 Call 6). */
+const val LIVE_CHECK_MS = 5_000L
+
+/**
+ * The liveness check of a session (#79 Ruling 3, Call 6). One round ([once]) looks at each live command that j3
+ * can see a process of, and gives what it found as signals to [apply]; it holds no lock while it looks:
+ * - a command with no identity yet, while its agent lives: its root, when the writers of its output file prove one;
+ * - a command with an identity that lives: the members retained under it ([retain]);
+ * - a command whose identity is gone: one more read of the record ([readRound]), then [LiveSignal.ProcessGone] with
+ *   the number of that read, which ends the entry only when the read succeeded (the record's own end wins).
+ * A failed or ambiguous look changes nothing. Nothing ends by its age. Subagents and Codex commands have no process
+ * of their own here. Reads processes: not for the UI thread.
+ */
+class LiveCheck(
+  private val table: ProcessTable,
+  private val entries: () -> List<LiveEntry>,
+  /** The identity of the living agent of the connection [Owner]; null when it is gone, or has no process j3 knows. */
+  private val agentOf: (Owner) -> ProcIdentity?,
+  private val sessionId: () -> String?,
+  /** The number of successful reads of the record so far. */
+  private val reads: () -> Long,
+  /** One more read of the record, done when it returns; null when there is no record to read. */
+  private val readRound: suspend () -> ReadOutcome?,
+  private val retained: (String) -> Set<ProcIdentity>,
+  private val retain: (String, Set<ProcIdentity>) -> Unit,
+  private val apply: (LiveSignal) -> Unit,
+  private val now: () -> Long = System::currentTimeMillis,
+) {
+  /** The entries that the check looks at. */
+  fun watched(): List<LiveEntry> = entries().filter { it.state.live && it.kind == LiveKind.COMMAND && it.provider != LiveProvider.CODEX }
+
+  suspend fun once() {
+    for (entry in watched()) {
+      val identity = entry.identity
+      if (identity == null) {
+        val agent = agentOf(entry.owner) ?: continue
+        val found = rootOfTask(table, agent, entry.outputPath, entry.taskId, sessionId())
+        val root = (found as? Observed.Complete)?.value ?: continue
+        apply(LiveSignal.ProcessSeen(entry.key, entry.owner, root, now()))
+        retain(entry.key, retainedMembers(table, root, setOf(root), forbiddenPids(table, agent)))
+        continue
+      }
+      if (freshHandle(table, identity) != null) {
+        retain(entry.key, retainedMembers(table, identity, retained(entry.key) + identity, forbiddenPids(table, agentOf(entry.owner))))
+        continue
+      }
+      // Gone: the record is read once more, so an end that it tells wins over the check.
+      val seen = reads()
+      val read = readRound()
+      // A restored command has no record to read: its process gone is all that can be known.
+      val after = if (read == null) (if (entry.provider == LiveProvider.RESTORED) seen + 1 else null) else read.reads.takeIf { read.ok }
+      apply(LiveSignal.ProcessGone(entry.key, entry.owner, identity, now(), seen, after))
+      // Members that outlive the root stay retained for a stop that runs (#79 Call 7).
+      retain(entry.key, retainedMembers(table, identity, retained(entry.key), forbiddenPids(table, agentOf(entry.owner))))
+    }
+  }
+}

@@ -371,6 +371,9 @@ interface AgentConnection {
    */
   val exited: kotlinx.coroutines.Deferred<Int>? get() = null
 
+  /** The agent's own process with its start, once it was started; null for an agent with no process j3 started (Replay, fakes). */
+  val agentProcess: j3.sessions.AgentProcess? get() = null
+
   /**
    * Starts the agent's session. With a [resumeSessionId] the agent is asked to pick that earlier session up again;
    * if it cannot, a new session is started instead and [SessionInfo.resumed] is false.
