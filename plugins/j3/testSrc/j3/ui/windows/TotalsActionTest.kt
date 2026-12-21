@@ -25,7 +25,7 @@ class TotalsActionTest {
   @Test
   fun `the turning mark stays before the totals, and goes when the refresh ends`() {
     var turning = true
-    val action = TotalsAction({ totals }, { turning })
+    val action = TotalsAction({ totals }) { turning }
     val label = made(action)
     // `clear` takes the icon away: the mark is set after it, so it is still there with the totals beside it.
     assertNotNull(icon(label), "the turning mark")
@@ -40,7 +40,7 @@ class TotalsActionTest {
 
   @Test
   fun `the turning mark shows alone while nothing is read yet`() {
-    val label = made(TotalsAction({ null }, { true }))
+    val label = made(TotalsAction({ null }) { true })
     assertEquals(true, label.isVisible)
     assertNotNull(icon(label))
     assertEquals("", words(label))
@@ -52,5 +52,19 @@ class TotalsActionTest {
     assertEquals("3 files", label.toolTipText)
     assertEquals("3 files", label.accessibleContext.accessibleDescription)
     assertEquals("+12 \u22122", label.accessibleContext.accessibleName)
+  }
+
+  @Test
+  fun `while its ring shows, the totals say loading after their count`() {
+    var turning = true
+    val action = TotalsAction({ totals }) { turning }
+    val label = made(action)
+    assertEquals("3 files, loading", label.accessibleContext.accessibleDescription)
+    assertEquals("3 files", label.toolTipText)
+    assertEquals(j3.ui.kit.LiveRingIcon::class.java, icon(label)?.javaClass)
+    turning = false
+    action.refresh()
+    assertEquals("3 files", label.accessibleContext.accessibleDescription)
+    assertEquals("loading", made(TotalsAction({ null }) { true }).accessibleContext.accessibleDescription)
   }
 }

@@ -484,9 +484,12 @@ internal class HeaderIconAction(private val look: () -> HeaderIconLook?, private
 /**
  * The totals of Changes at the right of its header: `+12 −2`, the added lines green and the removed ones red. The
  * count of files is its tooltip. With no line counted it says the count itself, dim. While a refresh runs after the
- * first read, the turning mark stands before it ([turning]).
+ * first read, the turning ring of the kit stands before it ([turning]).
  */
-internal class TotalsAction(private val totals: () -> j3.ui.right.HeaderTotals?, private val turning: () -> Boolean = { false }) : DumbAwareAction(), CustomComponentAction {
+internal class TotalsAction(
+  private val totals: () -> j3.ui.right.HeaderTotals?, private val motion: () -> j3.ui.kit.SwingMotion? = j3.ui.MotionService::swingOrNull,
+  private val turning: () -> Boolean = { false },
+) : DumbAwareAction(), CustomComponentAction {
   override fun getActionUpdateThread() = ActionUpdateThread.EDT
 
   override fun update(e: AnActionEvent) {
@@ -508,9 +511,9 @@ internal class TotalsAction(private val totals: () -> j3.ui.right.HeaderTotals?,
     val now = totals()
     val turns = turning()
     label.isVisible = now != null || turns
-    // `clear` takes the icon away too: the turning mark is set after it.
+    // `clear` takes the icon away too: the ring is set after it. It is the same one while the refresh runs.
     label.clear()
-    label.icon = if (turns) com.intellij.ui.AnimatedIcon.Default.INSTANCE else null
+    label.icon = j3.ui.kit.liveRing(label, turns, motion())
     if (now != null) {
       val lines = listOfNotNull(now.added, now.removed)
       if (lines.isEmpty()) label.append(now.tip, com.intellij.ui.SimpleTextAttributes(com.intellij.ui.SimpleTextAttributes.STYLE_PLAIN, KitSwing.color(KitColor.InkMuted)))
@@ -519,7 +522,7 @@ internal class TotalsAction(private val totals: () -> j3.ui.right.HeaderTotals?,
     }
     label.toolTipText = now?.tip
     label.accessibleContext.accessibleName = listOfNotNull(now?.added, now?.removed).joinToString(" ").ifEmpty { now?.tip.orEmpty() }
-    label.accessibleContext.accessibleDescription = now?.tip
+    label.accessibleContext.accessibleDescription = listOfNotNull(now?.tip, j3.ui.kit.LOADING_SAID.takeIf { turns }).joinToString(", ").ifEmpty { null }
     label.parent?.revalidate()
     label.parent?.repaint()
   }

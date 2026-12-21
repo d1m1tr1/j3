@@ -325,13 +325,18 @@ class MotionService(scope: CoroutineScope) : Disposable {
 
   val system: MotionSystem = MotionSystem(MacMotionSignals(), setting, scope)
 
+  private val onUi: CoroutineScope = scope + Dispatchers.EDT + ModalityState.any().asContextElement()
+
   /** The one shared ticker of the app's live marks, on the UI thread in any modality: a modal dialog does not stop it. */
   val motion: LiveMotion =
     LiveMotion(
-      scope + Dispatchers.EDT + ModalityState.any().asContextElement(),
+      onUi,
       checkThread = ThreadingAssertions::assertEventDispatchThread,
       report = { LOG.warn("j3 motion: a listener of the ticker failed", it) },
     )
+
+  /** What the rings of Swing labels move by ([j3.ui.kit.liveRing]). */
+  val swing: j3.ui.kit.SwingMotion = j3.ui.kit.SwingMotion(motion, system.allowed, onUi)
 
   /** The user's choice, kept in Settings. */
   fun choose(value: MotionSetting) {
@@ -344,5 +349,9 @@ class MotionService(scope: CoroutineScope) : Disposable {
 
   companion object {
     fun getInstance(): MotionService = service()
+
+    /** The motion of the app's Swing labels; null in unit tests and with no app, where they are still. */
+    fun swingOrNull(): j3.ui.kit.SwingMotion? =
+      com.intellij.openapi.application.ApplicationManager.getApplication()?.takeUnless { it.isUnitTestMode }?.let { getInstance().swing }
   }
 }

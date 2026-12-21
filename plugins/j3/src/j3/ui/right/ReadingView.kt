@@ -5,7 +5,6 @@ import j3.ui.kit.KitSwing
 import j3.ui.kit.KitSwingType
 import j3.ui.kit.KitSpace
 import j3.ui.kit.KitSizes
-import com.intellij.ui.AnimatedIcon
 import com.intellij.ui.components.ActionLink
 import com.intellij.ui.components.JBLabel
 import com.intellij.util.ui.JBUI
@@ -20,10 +19,12 @@ import javax.swing.JPanel
 
 /**
  * The state of a list before its first read ends, and after it ends with nothing (board `FilesStates`): the turning
- * mark with its words and still row shapes; `No changes in <project>.`; or the reason in amber with `Try again`.
+ * ring of the kit with its words and still row shapes; `No changes in <project>.`; or the reason in amber with `Try again`.
  * [indent] is the left of the words, as the rows of the list have it. Made and used on the UI thread.
  */
-internal class ReadingView(private val indent: Int, retry: () -> Unit) : JPanel() {
+internal class ReadingView(
+  private val indent: Int, private val motion: () -> j3.ui.kit.SwingMotion? = j3.ui.MotionService::swingOrNull, retry: () -> Unit,
+) : JPanel() {
   private val top = JBLabel().apply { iconTextGap = KitSwing.space(KitSpace.s1_5) }
   private val words = JBLabel().apply { foreground = KitSwing.color(KitColor.InkMuted); font = KitSwingType().secondary; iconTextGap = KitSwing.space(KitSpace.s2) }
   private val again = ActionLink(TRY_AGAIN) { retry() }
@@ -56,7 +57,8 @@ internal class ReadingView(private val indent: Int, retry: () -> Unit) : JPanel(
                  "${com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(root.path)}</font></html>"
     }
     val reading = shown as? ListShown.Reading
-    words.icon = if (reading != null) AnimatedIcon.Default.INSTANCE else null
+    words.icon = j3.ui.kit.liveRing(words, reading != null, motion())
+    words.accessibleContext.accessibleDescription = j3.ui.kit.LOADING_SAID.takeIf { reading != null }
     words.text = when (shown) {
       is ListShown.Reading -> shown.words
       is ListShown.Empty -> shown.words
