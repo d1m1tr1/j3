@@ -4701,16 +4701,17 @@ class ThreadSession(
     if (row.exit != null || state != BackgroundState.FINISHED && state != BackgroundState.FAILED) return
     // The live work decides (#79 Call 3, CodexExit): the exit only, of this owner's ended command. An entry that a
     // new reply let go is the transcript's alone.
-    _liveWork.value.entries.firstOrNull { it.key == key }?.let { entry ->
-      if (live(LiveSignal.CodexExit(key, owner, exit)).entries.firstOrNull { it.key == key }?.exit != exit) return
-      if (entry.owner != owner) return
-    }
+    // Decided first, published after the writes: a write that fails leaves the live work as the transcript is.
+    val signal = LiveSignal.CodexExit(key, owner, exit)
+    val inModel = _liveWork.value.entries.any { it.key == key }
+    if (inModel && apply(_liveWork.value, signal).entries.firstOrNull { it.key == key }?.exit != exit) return
     val (ended, notice) = j3.threads.backgroundEnd(row, state, exit, row.endedAt)
     val call = items.firstOrNull { it.key == row.toolKey } as? TranscriptItem.ToolCall
     if (call != null && call.exitCode == null) store.append(threadId, call.copy(exitCode = exit))
     store.append(threadId, ended)
     store.append(threadId, notice)
     store.flush(threadId)
+    if (inModel) live(signal)
   }
 
   /** Save the status and structured test results. Raw output stays in session memory. */

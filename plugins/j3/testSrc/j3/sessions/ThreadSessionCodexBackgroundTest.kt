@@ -488,9 +488,8 @@ class ThreadSessionCodexBackgroundTest {
     val ended = session.liveWork.value.entries.single()
     assertNull(ended.exit)
     fake.update(CodexUpdate(emptyList(), "same", 9, null))
-    await { rows().single().exit == 9 }
+    await { rows().single().exit == 9 && notices().single().exit == 9 && session.liveWork.value.entries.single().exit == 9 }
     assertEquals(ended.copy(exit = 9), session.liveWork.value.entries.single())
-    assertEquals(9, notices().single().exit)
     assertEquals("failed", rows().single().state)
   }
 
