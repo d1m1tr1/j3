@@ -469,10 +469,11 @@ class ThreadSession(
   }
 
   /** The entry of the live work for [item], started by [owner]. */
-  private fun liveEntry(item: TranscriptItem.Background, owner: Owner, provider: LiveProvider, parentKey: String? = null): LiveEntry = LiveEntry(
+  private fun liveEntry(item: TranscriptItem.Background, owner: Owner, provider: LiveProvider, parentKey: String? = null, call: TranscriptItem.ToolCall? = null): LiveEntry = LiveEntry(
     key = item.key, taskId = item.taskId,
     kind = if (j3.threads.backgroundKind(item.kind) == BackgroundKind.SUBAGENT) LiveKind.SUBAGENT else LiveKind.COMMAND,
-    provider = provider, owner = owner, label = item.command, command = item.command, startedAt = item.startedAt,
+    // The whole command, every line, from the call (Call 11); the item's one line when there is no call.
+    provider = provider, owner = owner, label = item.command, command = j3.threads.wholeCommand(call?.command) ?: item.command, startedAt = item.startedAt,
     outputPath = item.outputPath, toolKey = item.toolKey, parentKey = parentKey,
   )
 
@@ -2251,7 +2252,7 @@ class ThreadSession(
               startedHere += startedKey(background.key)
               // The entry first: a reader of the item finds it live, and the thread's counts have it.
               val owner = ownerOf(connection)
-              live(LiveSignal.Started(liveEntry(background, owner, LiveProvider.CLAUDE, parentKey = made.parent)))
+              live(LiveSignal.Started(liveEntry(background, owner, LiveProvider.CLAUDE, parentKey = made.parent, call = made)))
               try {
                 store.append(threadId, background)
               }
@@ -5012,7 +5013,7 @@ class ThreadSession(
     if (store.transcript(threadId).any { it.key == background.key } || _liveWork.value.entries.any { it.taskId == start.taskId && it.owner == owner }) return
     followedTasks = followedTasks + start.taskId
     startedHere += startedKey(background.key)
-    live(LiveSignal.Started(liveEntry(background, owner, LiveProvider.CLAUDE, parentKey = step.parent)))
+    live(LiveSignal.Started(liveEntry(background, owner, LiveProvider.CLAUDE, parentKey = step.parent, call = step)))
     try {
       store.append(threadId, background)
     }

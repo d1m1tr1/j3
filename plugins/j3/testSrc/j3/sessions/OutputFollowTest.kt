@@ -88,4 +88,18 @@ class OutputFollowTest {
     f.step()
     assertEquals("a\nb\n", f.all.toString())
   }
+
+  @Test
+  fun `a line with no end is kept bounded, its first part shown`() {
+    val path = file()
+    Files.writeString(path, "x".repeat(PART_LINE_MAX * 4))
+    val f = follow(path)
+    while (!f.atEnd) f.step()
+    assertTrue(f.partLine().length <= PART_LINE_MAX, "${f.partLine().length}")
+    Files.writeString(path, "y\nz\n", StandardOpenOption.APPEND)
+    f.step()
+    assertEquals(2L, f.lines)
+    assertEquals(PART_LINE_MAX, f.tail.first().length)
+    assertEquals("z", f.tail.last())
+  }
 }

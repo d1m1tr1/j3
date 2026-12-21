@@ -24,6 +24,10 @@ enum class RingKind { Live, Closed, Failed, Dashed }
 /** The gap left open in a live ring, in degrees, centred on the top. */
 const val RING_GAP = 70f
 
+/** The ring of a step in a subagent's fold (board #79 `steps_fold`), and the height of its row. */
+const val RING_STEP = 12
+const val STEP_ROW_H = 20
+
 /** The stroke of the ring, at every size. */
 const val RING_STROKE = 1.5f
 

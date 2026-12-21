@@ -123,28 +123,42 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
         j3.ui.chat.showSendPopup(project, j3.ui.chat.SendFrom(id), j3.sessions.documentPiece(row.title, row.path), null, ask) { stillShown(id, row) }
       } }
       // The thread's live work (#79): its session's state, the clock, and what the user folded.
-      val liveSession by produceState<j3.sessions.ThreadSession?>(null, threadId) {
-        value = threadId?.let { id -> kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { sessions.getOrNull(id) } }
+      // The session is kept with the thread it was found for: while another thread's loads, the last one is not
+      // shown and its items cannot be stopped from this thread's Details.
+      val foundSession by produceState<Pair<String, j3.sessions.ThreadSession?>?>(null, threadId) {
+        value = null
+        value = threadId?.let { id -> id to kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { sessions.getOrNull(id) } }
       }
-      val liveState by (liveSession?.liveWork ?: kotlinx.coroutines.flow.MutableStateFlow(j3.sessions.LiveWorkState())).collectAsState()
-      val queuedNow by (liveSession?.queued ?: kotlinx.coroutines.flow.MutableStateFlow(emptyList())).collectAsState()
-      val liveSteps by produceState(emptyMap<String, j3.ui.details.StepsView>(), threadId, revision, liveState) {
-        val id = threadId ?: return@produceState
+      val liveSession = foundSession?.takeIf { it.first == threadId }?.second
+      val liveThread = foundSession?.first?.takeIf { it == threadId }
+      val liveState by remember(liveSession) { liveSession?.liveWork ?: kotlinx.coroutines.flow.MutableStateFlow(j3.sessions.LiveWorkState()) }.collectAsState()
+      val queuedNow by remember(liveSession) { liveSession?.queued ?: kotlinx.coroutines.flow.MutableStateFlow(emptyList()) }.collectAsState()
+      // While something lives its time says seconds: a clock of a second, only then.
+      val liveClock by produceState(0L, liveState.live.isNotEmpty()) {
+        if (liveState.live.isEmpty()) return@produceState
+        while (true) {
+          kotlinx.coroutines.delay(LIVE_CLOCK_MS)
+          value++
+        }
+      }
+      val liveSteps by produceState(emptyMap<String, j3.ui.details.StepsView>(), liveThread, revision, liveState, liveClock) {
+        val id = liveThread ?: return@produceState
         val keys = liveState.entries.filter { it.kind == j3.sessions.LiveKind.SUBAGENT }.map { it.toolKey }.toSet()
         if (keys.isEmpty()) { value = emptyMap(); return@produceState }
         value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { j3.ui.details.subagentSteps(sessions.store.peekTranscript(id), keys, System.currentTimeMillis()) }
       }
       val liveFolds = remember { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
       val shownLive = liveSession?.let { session ->
-        j3.ui.details.liveGroups(liveState, liveState.turnRuns, queuedNow.isNotEmpty(), session.agentConnected(), false, remember(tick, liveState) { System.currentTimeMillis() })
+        j3.ui.details.liveGroups(liveState, liveState.turnRuns, queuedNow.isNotEmpty(), session.agentConnected(), false, remember(tick, liveClock, liveState) { System.currentTimeMillis() })
       }
       val liveActions = j3.ui.details.LiveActions(
         groupFolded = { group -> liveFolds["$threadId|${group.name}"] ?: (group != j3.ui.details.LiveGroup.Background) },
         toggleGroup = { group -> liveFolds["$threadId|${group.name}"] = !(liveFolds["$threadId|${group.name}"] ?: (group != j3.ui.details.LiveGroup.Background)) },
         itemOpen = { key -> liveFolds["$threadId|item|$key"] == true },
         toggleItem = { key -> liveFolds["$threadId|item|$key"] = liveFolds["$threadId|item|$key"] != true },
-        showInChat = { item -> threadId?.let { showInThread(project, it, item.toolKey) } },
-        stop = { item -> liveSession?.stopLive(listOf(item.key)) },
+        // To the thread whose session drew the item, and only while it is the one shown.
+        showInChat = { item -> liveThread?.takeIf { ownsItem(liveSession, item) }?.let { showInThread(project, it, item.toolKey) } },
+        stop = { item -> liveSession?.takeIf { ownsItem(it, item) }?.stopLive(listOf(item.key)) },
         output = { item -> j3.ui.details.rememberOutput(item, liveSession) },
         showAll = { item -> liveSession?.let { j3.ui.files.OutputTabs.getInstance(project).show(item.entry, it) } },
         steps = { item -> liveSteps[item.toolKey] },
@@ -242,6 +256,11 @@ internal object DetailsDev {
 
 private const val DETAILS_EVERY_MS = 1_000L
 private const val DETAILS_CLOCK_MS = 20_000L
+private const val LIVE_CLOCK_MS = 1_000L
+
+/** Whether [item] is one of [session]'s entries, with the same owner: what an item's button acts on. */
+internal fun ownsItem(session: j3.sessions.ThreadSession?, item: j3.ui.details.LiveItem): Boolean =
+  session != null && session.liveWork.value.entries.any { it.key == item.key && it.owner == item.entry.owner }
 
 /** Brings the tab of the thread [threadId] to the front and shows the line of the item [key] in it. On the UI thread. */
 internal fun showInThread(project: Project, threadId: String, key: String) {

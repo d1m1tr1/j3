@@ -253,4 +253,30 @@ class LiveItemsTest {
     assertEquals(emptyList<LiveItem>(), g.background)
     assertTrue(g.emptyLine)
   }
+
+  @Test
+  fun `a restored reply with live work still folds its steps under Reply · done`() {
+    val restored = apply(LiveWorkState(), LiveSignal.Started(entry()))
+    assertTrue(liveGroups(restored, false, false, false, false, 4 * min).reply)
+  }
+
+  @Test
+  fun `the header follows the groups - Working in background while work lives, else no longer`() {
+    val working = ActivityHeader("Working in background", j3.ui.kit.DotState.Working, "Turn 39")
+    val live = liveGroups(state(entry()), false, false, true, false, 4 * min)
+    assertEquals("Working in background", liveHeader(ActivityHeader("Working", j3.ui.kit.DotState.Working, "Turn 39"), live).label)
+    val ended = liveGroups(state(entry()).with(LiveSignal.RecordEnded("bg-a", owner, LiveState.ENDED, 0, 2 * min)), false, false, true, false, 4 * min)
+    assertEquals(ActivityHeader("Done", j3.ui.kit.DotState.Idle, "Turn 39"), liveHeader(working, ended))
+    val failed = ActivityHeader("Failed", j3.ui.kit.DotState.Failed, "Turn 39")
+    assertEquals(failed, liveHeader(failed, live))
+  }
+
+  @Test
+  fun `the whole command keeps all its lines, each plain and masked`() {
+    val whole = j3.threads.wholeCommand("export TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123456789\nnpm run dev\tnow\n")!!
+    assertEquals(2, whole.lines().size)
+    assertFalse(whole.contains("ghp_abcdefghijklmnopqrstuvwxyz0123456789"))
+    assertEquals("npm run dev now", whole.lines()[1])
+    assertNull(j3.threads.wholeCommand(null))
+  }
 }

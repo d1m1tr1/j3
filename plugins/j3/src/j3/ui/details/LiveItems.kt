@@ -169,7 +169,8 @@ internal fun liveGroups(state: LiveWorkState, turnRuns: Boolean, queued: Boolean
   val live = items(state.live)
   if (turnRuns) return LiveGroups(false, live.ifEmpty { null }, null, false, null, null)
   val ended = items(state.endedOfReply())
-  val reply = state.reply != null
+  // After every reply (Ruling 14), also one restored after a restart, which has entries and no reply.
+  val reply = state.reply != null || state.entries.isNotEmpty()
   // Opened onto the group, and what was there ended meanwhile (also after a restart, with no reply).
   val emptyLine = live.isEmpty() && openedOnto && state.entries.isNotEmpty()
   val background = if (live.isNotEmpty()) live else if (emptyLine) emptyList() else null

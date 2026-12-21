@@ -226,4 +226,29 @@ class LiveGroupsUiTest {
     onNodeWithText("· 2").assertExists()
     onNodeWithText("Released 0.1.7.").assertDoesNotExist()
   }
+
+  @Test
+  fun `an output that started again says so above its count`() = runComposeUiTest {
+    val c = Calls()
+    val restarted = LiveActions(itemOpen = { true }, output = { OutputView(devOut, 2, restarted = true) })
+    setContent {
+      CompositionLocalProvider(LocalKit provides kitValues(KitMode.Light)) {
+        androidx.compose.foundation.layout.Box(Modifier.width(440.dp)) { LiveGroupsView(liveGroups(state(), false, false, true, false, 14 * min), restarted) {} }
+      }
+    }
+    onNodeWithText("Output restarted", substring = true).assertExists()
+  }
+
+  @Test
+  fun `a stop notice is a polite live region`() = runComposeUiTest {
+    val c = Calls()
+    show(state(failure = StopFailure.OUTLIVED), c)
+    onNodeWithText("Could not stop it", substring = true).assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion))
+  }
+
+  @Test
+  fun `a step under a second says tenths`() {
+    assertEquals("0.4s", stepDuration(400))
+    assertEquals("1s", stepDuration(1_000))
+  }
 }

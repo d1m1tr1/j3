@@ -145,6 +145,7 @@ internal class DetailsModel(
       title = state.title, threadId = shown.id,
       needsYou = card,
       activity = activityHeader(shown, turns, started, nowMs),
+      lastSaid = shown.lastSaid?.lineSequence()?.firstOrNull()?.let { j3.ui.chat.visible(j3.git.shownLine(it)) }?.takeIf { it.isNotBlank() },
       workspace = workspace(state, home, commandRows(state.scripts, emptyMap()), place),
       now = nowBesideCard(now(shown, items, nowMs, j3.ui.chat.evidenceRows(items, state.scripts, nowMs, live = shown.state == j3.threads.ThreadState.WORKING || shown.state == j3.threads.ThreadState.WAITING)), card),
       documents = documents,

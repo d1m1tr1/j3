@@ -8,6 +8,9 @@ import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.attribute.BasicFileAttributes
 
+/** The most bytes of one line that are kept: the rest of a longer line is not read into memory nor cleaned. */
+const val PART_LINE_MAX = 16 * 1024
+
 /** What one step of an [OutputFollow] found. */
 enum class FollowRead { Read, Unreadable, Restarted }
 
@@ -65,7 +68,7 @@ class OutputFollow(private val outputPath: String, private val taskId: String, p
         val read = buffer.array().copyOf(buffer.position())
         offset += read.size
         atEnd = offset >= size
-        take(carry + read)
+        take(read)
       }
       if (restarted) FollowRead.Restarted else FollowRead.Read
     }
@@ -80,15 +83,31 @@ class OutputFollow(private val outputPath: String, private val taskId: String, p
     }
   }
 
-  /** Takes the whole lines of [bytes]; the part after the last line break is carried to the next step. */
-  private fun take(bytes: ByteArray) {
+  /**
+   * Takes the whole lines of [read], after the [carry]; the part after the last line break is carried to the next
+   * step. A line keeps at most [PART_LINE_MAX] bytes, cut where a character of UTF-8 starts: the carry never grows past
+   * it, so a line with no end costs no more at each step.
+   */
+  private fun take(read: ByteArray) {
     var start = 0
-    for (i in bytes.indices) {
-      if (bytes[i] != '\n'.code.toByte()) continue
-      add(String(bytes, start, i - start, Charsets.UTF_8))
+    for (i in read.indices) {
+      if (read[i] != '\n'.code.toByte()) continue
+      val line = kept(carry, read, start, i)
+      add(String(line, Charsets.UTF_8))
+      carry = ByteArray(0)
       start = i + 1
     }
-    carry = bytes.copyOfRange(start, bytes.size)
+    carry = kept(carry, read, start, read.size)
+  }
+
+  /** [carry] and [from] to [to] of [read], cut at [PART_LINE_MAX] bytes before a character's start. */
+  private fun kept(carry: ByteArray, read: ByteArray, from: Int, to: Int): ByteArray {
+    val room = PART_LINE_MAX - carry.size
+    if (room <= 0) return carry
+    var end = from + minOf(room, to - from)
+    // A cut inside a character of UTF-8 goes back to its start; a cut at the end of what was read is no cut.
+    if (end < to || carry.size + (to - from) > PART_LINE_MAX) while (end > from && (read[end].toInt() and 0xC0) == 0x80) end--
+    return carry + read.copyOfRange(from, end)
   }
 
   private fun add(line: String) {

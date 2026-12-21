@@ -21,7 +21,18 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.foundation.layout.width
+import j3.ui.kit.RING_STEP
+import j3.ui.kit.STEP_ROW_H
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -62,7 +73,10 @@ import j3.ui.kit.rowStopGlyph
 import j3.ui.kit.shown
 
 /** The output of a command's fold: its last lines, and how many lines it has (null: only the last part is kept, as Codex's). */
-data class OutputView(val lines: List<String>, val total: Long?)
+data class OutputView(val lines: List<String>, val total: Long?, val restarted: Boolean = false)
+
+/** Whether the fold that reads an output is on screen: a fold scrolled out of sight reads nothing. */
+internal val LocalFoldShown = androidx.compose.runtime.compositionLocalOf { true }
 
 /** One step of a subagent's fold: still running, what it does, its time. */
 data class StepView(val live: Boolean, val text: String, val time: String)
@@ -132,7 +146,8 @@ internal fun LiveItemRow(item: LiveItem, open: Boolean, act: LiveActions) {
   val toggle = { act.toggleItem(item.key) }
   val words = remember { MutableInteractionSource() }
   val overWords by words.collectIsHoveredAsState()
-  Box {
+  var rowWidth by remember { mutableIntStateOf(0) }
+  Box(Modifier.onSizeChanged { rowWidth = it.width }) {
     Row(
       Modifier.fillMaxWidth().height(Kit.size.row1.dp).clip(shape)
         .background(if (shown.over && colors.hoverOutline == null) colors.surfaceControl else androidx.compose.ui.graphics.Color.Transparent, shape)
@@ -163,15 +178,6 @@ internal fun LiveItemRow(item: LiveItem, open: Boolean, act: LiveActions) {
       val style = (if (item.code) Kit.type.code else Kit.type.body).copy(color = if (item.ended) colors.inkMuted else colors.ink)
       Box(Modifier.weight(1f).hoverable(words)) {
         BasicText(item.what, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis, softWrap = false)
-        // The whole command, under the pointer on the words: a popup like a tooltip, below the row from the words' start.
-        if (overWords && item.code) {
-          val below = with(androidx.compose.ui.platform.LocalDensity.current) { (Kit.size.row1 + KitSpace.s1).dp.roundToPx() }
-          Popup(alignment = Alignment.TopStart, offset = IntOffset(0, below)) {
-            Box(Modifier.widthIn(max = WHOLE_COMMAND_MAX.dp).kitPopupFrame().padding(horizontal = KitSpace.dp.s2, vertical = KitSpace.dp.s1_5)) {
-              BasicText(j3.threads.plainLine(item.entry.command), style = Kit.type.code.copy(color = colors.ink))
-            }
-          }
-        }
       }
       val buttons = shown.over || shown.inside
       Row(Modifier.padding(start = KitSpace.dp.s2), horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s0_5), verticalAlignment = Alignment.CenterVertically) {
@@ -185,20 +191,37 @@ internal fun LiveItemRow(item: LiveItem, open: Boolean, act: LiveActions) {
         else EndWords(item)
       }
     }
+    // The whole command, under the pointer on the words: a popup like a tooltip, 4 below the row, from 38 to 8 short of its right.
+    if (overWords && item.code) {
+      val density = androidx.compose.ui.platform.LocalDensity.current
+      val (at, below, wide) = with(density) { Triple(foldIndent.roundToPx(), (Kit.size.row1 + KitSpace.s1).dp.roundToPx(), (rowWidth - foldIndent.roundToPx() - KitSpace.dp.s2.roundToPx()).coerceAtLeast(0).toDp()) }
+      Popup(alignment = Alignment.TopStart, offset = IntOffset(at, below)) {
+        Box(Modifier.width(wide).kitPopupFrame().padding(horizontal = KitSpace.dp.s2, vertical = KitSpace.dp.s1_5)) {
+          BasicText(item.entry.command, style = Kit.type.code.copy(color = colors.ink))
+        }
+      }
+    }
   }
   item.notice?.let { notice ->
     BasicText(
-      notice.text, Modifier.padding(start = foldIndent, bottom = KitSpace.dp.s1).semantics { contentDescription = notice.text },
+      // Said once when it comes: a polite live region, which speaks when its words change.
+      notice.text, Modifier.padding(start = foldIndent, bottom = KitSpace.dp.s1).semantics { contentDescription = notice.text; liveRegion = LiveRegionMode.Polite },
       style = Kit.type.secondary.copy(color = if (notice.warning) colors.warning else colors.inkMuted),
     )
   }
-  if (open) Column(Modifier.padding(start = foldIndent, top = KitSpace.dp.s0_5, bottom = KitSpace.dp.s1_5), verticalArrangement = Arrangement.spacedBy(KitSpace.dp.s1_5)) {
-    if (item.kind == LiveKind.COMMAND) CommandFold(item, act) else StepsFold(item, act)
+  if (open) {
+    // A fold scrolled out of sight reads no output: it is shown while some of it is inside the window's view.
+    var inView by remember { mutableStateOf(true) }
+    Column(
+      Modifier.padding(start = foldIndent, top = KitSpace.dp.s0_5, bottom = KitSpace.dp.s1_5).onGloballyPositioned { inView = it.boundsInWindow().height > 0f },
+      verticalArrangement = Arrangement.spacedBy(KitSpace.dp.s1_5),
+    ) {
+      androidx.compose.runtime.CompositionLocalProvider(LocalFoldShown provides inView) {
+        if (item.kind == LiveKind.COMMAND) CommandFold(item, act) else StepsFold(item, act)
+      }
+    }
   }
 }
-
-/** The widest the popup of a whole command grows. */
-private const val WHOLE_COMMAND_MAX = 480
 
 /** The end of an item at rest: its parts joined with ` · `, Stopped in `ink`, Failed in `danger`. */
 @Composable
@@ -228,8 +251,9 @@ internal fun CommandFold(item: LiveItem, act: LiveActions) {
   val shape = RoundedCornerShape(KitRadius.dp.control)
   val box = Modifier.fillMaxWidth().clip(shape).background(colors.surfaceSunken, shape).border(KitSpace.stroke, colors.border, shape)
     .padding(horizontal = KitSpace.dp.s2, vertical = KitSpace.dp.s1_5)
-  Box(box) { BasicText(j3.threads.plainLine(item.entry.command), style = Kit.type.code.copy(color = colors.ink)) }
+  Box(box) { BasicText(item.entry.command, style = Kit.type.code.copy(color = colors.ink)) }
   val output = act.output(item)
+  if (output?.restarted == true) BasicText(detailsText("live.restarted"), style = Kit.type.secondary.copy(color = colors.inkMuted))
   val lines = output?.lines.orEmpty().takeLast(FOLD_LINES)
   if (lines.isNotEmpty()) Column(box.testTag("live-output-${item.key}")) {
     lines.forEachIndexed { i, line ->
@@ -257,8 +281,8 @@ internal fun StepsFold(item: LiveItem, act: LiveActions) {
   val steps = act.steps(item)
   Column(verticalArrangement = Arrangement.spacedBy(KitSpace.dp.s0_5)) {
     steps?.steps.orEmpty().takeLast(FOLD_STEPS).forEach { step ->
-      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s1_5), verticalAlignment = Alignment.CenterVertically) {
-        KitRing(if (step.live) RingKind.Live else RingKind.Closed, colors.inkMuted, STEP_RING)
+      Row(Modifier.fillMaxWidth().height(STEP_ROW_H.dp), horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s1_5), verticalAlignment = Alignment.CenterVertically) {
+        KitRing(if (step.live) RingKind.Live else RingKind.Closed, colors.inkMuted, RING_STEP)
         BasicText(step.text, Modifier.weight(1f), style = Kit.type.secondary.copy(color = colors.ink), maxLines = 1, overflow = TextOverflow.Ellipsis)
         BasicText(step.time, style = Kit.type.secondaryTnum.copy(color = colors.inkMuted), maxLines = 1)
       }
@@ -270,9 +294,6 @@ internal fun StepsFold(item: LiveItem, act: LiveActions) {
     FoldLink(detailsText("live.showInChat")) { act.showInChat(item) }
   }
 }
-
-/** The ring of a step in a subagent's fold. */
-private const val STEP_RING = 12
 
 /** A link of a fold: `link` words, a Tab stop, Enter acts. */
 @Composable
@@ -293,17 +314,17 @@ private fun FoldLink(text: String, onClick: () -> Unit) {
  */
 @Composable
 internal fun LiveGroupsView(groups: LiveGroups, act: LiveActions, reply: @Composable () -> Unit) {
-  Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(KitSpace.dp.s0_5)) {
+  Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(KitSpace.dp.s1)) {
     if (groups.reply) {
       val folded = act.groupFolded(LiveGroup.Reply)
       LiveGroupHead(groupHead(LiveGroup.Reply), detailsText("live.group.reply.count"), folded, { act.toggleGroup(LiveGroup.Reply) })
-      if (!folded) Box(Modifier.padding(start = (KitSpace.s1 + TRIGGER_CHEVRON + KitSpace.s1_5).dp)) { reply() }
+      if (!folded) Column(Modifier.padding(start = (KitSpace.s1 + TRIGGER_CHEVRON + KitSpace.s1_5).dp), verticalArrangement = Arrangement.spacedBy(KitSpace.dp.s1_5)) { reply() }
     }
     else reply()
     groups.background?.let { items ->
       val folded = act.groupFolded(LiveGroup.Background)
       LiveGroupHead(groupHead(LiveGroup.Background), items.size.toString(), folded, { act.toggleGroup(LiveGroup.Background) })
-      if (!folded) {
+      if (!folded) Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(KitSpace.dp.s0_5)) {
         if (items.isEmpty() && groups.emptyLine) BasicText(
           LIVE_EMPTY_LINE,
           Modifier.padding(start = (KitSpace.s1 + TRIGGER_CHEVRON + KitSpace.s2 + KitSpace.s0_5).dp, top = KitSpace.dp.s1_5, bottom = KitSpace.dp.s2, end = KitSpace.dp.s2),
@@ -315,7 +336,9 @@ internal fun LiveGroupsView(groups: LiveGroups, act: LiveActions, reply: @Compos
     groups.ended?.let { items ->
       val folded = act.groupFolded(LiveGroup.Ended)
       LiveGroupHead(groupHead(LiveGroup.Ended), items.size.toString(), folded, { act.toggleGroup(LiveGroup.Ended) })
-      if (!folded) for (item in items) androidx.compose.runtime.key(item.key) { LiveItemRow(item, act.itemOpen(item.key), act) }
+      if (!folded) Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(KitSpace.dp.s0_5)) {
+        for (item in items) androidx.compose.runtime.key(item.key) { LiveItemRow(item, act.itemOpen(item.key), act) }
+      }
     }
   }
 }

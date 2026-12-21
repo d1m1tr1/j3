@@ -265,6 +265,8 @@ data class DetailsFacts(
   val activity: ActivityHeader? = null,
   /** The groups of the thread's live work in Now (#79); null when its session has none to show. */
   val live: LiveGroups? = null,
+  /** The first line of the agent's last words, shown: what a `Reply · done` fold holds when the reply listed nothing (Ruling 14). */
+  val lastSaid: String? = null,
 )
 
 /** Details › Artifacts: how many the thread has ([count]) and all rows in [newest] order. */

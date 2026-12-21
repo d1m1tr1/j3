@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -75,10 +76,21 @@ internal fun activityBody(now: Now, card: NeedsYou?): Now {
   return body.copy(waiting = line.copy(lead = masked.lead, code = masked.code.orEmpty()))
 }
 
+/**
+ * The header as the live work says it, after the reply: `Working in background` while something lives; once nothing
+ * does, no more `Working in background` from facts that were read before the last end. A request or a failure keeps
+ * its own header (Ruling 18).
+ */
+internal fun liveHeader(header: ActivityHeader, live: LiveGroups?): ActivityHeader {
+  if (live == null || !live.reply || header.dot == DotState.Waiting || header.dot == DotState.Failed) return header
+  live.header?.let { return header.copy(label = it, dot = DotState.Working) }
+  return if (header.label == detailsText("activity.background")) header.copy(label = ThreadStatus.DONE_UNREAD.label, dot = DotState.Idle) else header
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ThreadActivity(facts: DetailsFacts, actions: DetailsActions, onFold: (() -> Unit)? = null) {
-  val header = activityShown(facts)
+  val header = liveHeader(activityShown(facts), facts.live)
   val card = facts.needsYou
   Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(S.s1_5)) {
     FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalArrangement = Arrangement.spacedBy(S.s1)) {
@@ -103,14 +115,14 @@ internal fun ThreadActivity(facts: DetailsFacts, actions: DetailsActions, onFold
     }
     val live = facts.live
     // While work lives after the reply: `The reply ended 3m ago.` under the header (Ruling 15: no second sentence).
-    live?.headerLine?.let { Text(it, color = Kit.colors.inkMuted, style = Kit.type.secondary) }
+    live?.headerLine?.let { Text(it, Modifier.padding(start = S.s4), color = Kit.colors.inkMuted, style = Kit.type.secondary) }
     if (live?.headerLine == null) header.detail?.let {
       Text(it, color = Kit.colors.ink, style = Kit.type.body, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
     val steps: @Composable () -> Unit = {
       facts.now?.let { NowBody(activityBody(it, card), actions) }
         // A reply with nothing to list folds its last words (Ruling 14).
-        ?: facts.activity?.detail?.let { Text(it, color = Kit.colors.ink, style = Kit.type.body, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+        ?: facts.lastSaid?.let { Text(it, color = Kit.colors.ink, style = Kit.type.body, maxLines = 2, overflow = TextOverflow.Ellipsis) }
     }
     if (live == null || (!live.reply && live.background == null && live.ended == null)) steps()
     else LiveGroupsView(live, actions.live, steps)

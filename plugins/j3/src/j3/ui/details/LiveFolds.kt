@@ -1,6 +1,7 @@
 package j3.ui.details
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
@@ -20,8 +21,11 @@ import kotlinx.coroutines.withContext
 /** How often an open fold reads on, in milliseconds. */
 internal const val FOLD_READ_MS = 1_000L
 
-/** The most bounded reads one tick of a fold takes: a long file is caught up with over a few ticks. */
-private const val FOLD_STEPS_PER_TICK = 16
+/** The most bounded reads one tick of a fold takes after the command's end: the rest of a long file is read over a few ticks. */
+private const val FOLD_STEPS_AFTER_END = 16
+
+/** How long a step ran: tenths under a second (`0.4s`), else as an item says it. */
+internal fun stepDuration(ms: Long): String = if (ms in 0 until 1000) "0.${ms / 100}s" else liveDuration(ms)
 
 /**
  * The steps of the subagents whose calls are [keys], from [items]: the calls whose parent is the subagent's call, the
@@ -32,7 +36,7 @@ internal fun subagentSteps(items: List<TranscriptItem>, keys: Set<String>, now: 
   return calls.groupBy { it.parent!! }.mapValues { (_, steps) ->
     StepsView(steps.takeLast(FOLD_STEPS).map { call ->
       val start = call.startedAt
-      val time = if (start == null) "" else liveDuration((call.endedAt ?: now) - start)
+      val time = if (start == null) "" else stepDuration((call.endedAt ?: now) - start)
       StepView(call.endedAt == null, j3.threads.plainLine(call.title), time)
     }, steps.size)
   }
@@ -48,29 +52,51 @@ internal fun rememberOutput(item: LiveItem, session: ThreadSession?): OutputView
   val entry = item.entry
   if (entry.provider == LiveProvider.CODEX) {
     val kept by remember(entry.key, session) { session?.codexTails?.watch(entry.key) ?: MutableStateFlow(TailRead.Unreadable) }.collectAsState()
+    // Each watch is held until the fold shuts: then it is let go.
+    DisposableEffect(entry.key, session) { onDispose { session?.codexTails?.release(entry.key) } }
     return (kept as? TailRead.Text)?.let { OutputView(it.text.lines().takeLast(FOLD_LINES), null) }
   }
   val ended by rememberUpdatedState(item.ended)
+  val shown by rememberUpdatedState(LocalFoldShown.current)
   val view by produceState<OutputView?>(null, entry.key, entry.outputPath) {
     val follow = OutputFollow(entry.outputPath, entry.taskId, entry.owner.sessionId, keep = FOLD_LINES)
+    var restarted = false
     while (true) {
-      val read = withContext(Dispatchers.IO) {
-        var last = FollowRead.Read
-        for (i in 0 until FOLD_STEPS_PER_TICK) {
-          last = follow.step()
-          if (last == FollowRead.Unreadable || follow.atEnd) break
-        }
-        last
+      if (!shown) { delay(FOLD_READ_MS); continue }
+      // The end as it was before this read: an end that comes during the read is read to the end at the next tick.
+      val endedBefore = ended
+      val read = withContext(Dispatchers.IO) { readFold(follow, endedBefore) }
+      if (read == null) {
+        // A file that cannot be read after the end is not read again.
+        if (endedBefore) break
       }
-      if (read != FollowRead.Unreadable) {
-        val part = follow.partLine()
-        val lines = (follow.tail.toList() + listOfNotNull(part.ifEmpty { null })).takeLast(FOLD_LINES)
-        value = OutputView(lines, follow.lines + if (part.isEmpty()) 0 else 1)
+      else {
+        restarted = restarted || read.restarted
+        value = read.copy(restarted = restarted)
       }
-      // After the end the reader reads to the end of the file, and stops.
-      if (ended && follow.atEnd) break
+      if (endedBefore && follow.atEnd) break
       delay(FOLD_READ_MS)
     }
   }
   return view
+}
+
+/**
+ * One tick of a fold's reader: while the command lives one bounded read (64 KB), after its end up to
+ * [FOLD_STEPS_AFTER_END] of them; then the last lines and the count, cleaned here, off the UI thread. Null when the
+ * file cannot be read.
+ */
+internal fun readFold(follow: OutputFollow, ended: Boolean): OutputView? {
+  var restarted = false
+  for (i in 0 until if (ended) FOLD_STEPS_AFTER_END else 1) {
+    when (follow.step()) {
+      FollowRead.Unreadable -> return null
+      FollowRead.Restarted -> restarted = true
+      FollowRead.Read -> {}
+    }
+    if (follow.atEnd) break
+  }
+  val part = follow.partLine()
+  val lines = (follow.tail.toList() + listOfNotNull(part.ifEmpty { null })).takeLast(FOLD_LINES)
+  return OutputView(lines, follow.lines + if (part.isEmpty()) 0 else 1, restarted)
 }

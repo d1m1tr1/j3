@@ -28,7 +28,7 @@ private const val TAB_COMMAND_MAX = 40
 /** How often an open output tab reads on, in milliseconds. */
 internal const val OUTPUT_TAB_READ_MS = 1_000L
 
-/** The most bounded reads of one tick: a large file is caught up with over a few ticks. */
+/** The most bounded reads of one tick after the command's end: a large file is caught up with over a few ticks. */
 private const val OUTPUT_TAB_STEPS = 16
 
 /** The line above what is kept of a Codex command's output: j3 keeps only its last part. */
@@ -58,7 +58,8 @@ internal class OutputFeed(private val follow: OutputFollow) {
   fun next(ended: Boolean): Pair<String, Boolean>? {
     if (done) return null
     var restarted = false
-    for (i in 0 until OUTPUT_TAB_STEPS) {
+    // While the command lives one bounded read a tick; after its end, a few, until the end of the file.
+    for (i in 0 until if (ended) OUTPUT_TAB_STEPS else 1) {
       val read = follow.step()
       if (read == FollowRead.Restarted) { restarted = true; given = 0 }
       if (read == FollowRead.Unreadable || follow.atEnd) break

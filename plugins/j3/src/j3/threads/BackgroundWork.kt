@@ -185,6 +185,24 @@ fun backgroundItem(call: TranscriptItem.ToolCall, start: BackgroundStart, sessio
     model = start.model.takeIf { start.kind == BackgroundKind.SUBAGENT },
   )
 
+/** The most characters of one line of a whole command that Details shows. */
+private const val WHOLE_LINE_MAX = 2_000
+
+/** The most lines of a whole command that Details shows. */
+private const val WHOLE_LINES_MAX = 200
+
+/**
+ * The whole command of a call as Details shows it (#79 Call 11): all its lines (at most [WHOLE_LINES_MAX]), each made
+ * plain and with what looks like a secret masked, as a running command's line 2 is. Null for no command.
+ */
+fun wholeCommand(command: String?): String? {
+  val lines = command?.lineSequence()?.take(WHOLE_LINES_MAX + 1)?.toList() ?: return null
+  val shown = lines.take(WHOLE_LINES_MAX).map { j3.git.maskedLine(j3.ui.chat.visible(j3.ui.chat.plain(it, WHOLE_LINE_MAX, oneLine = true))).trimEnd() }
+    .dropLastWhile { it.isBlank() }.dropWhile { it.isBlank() }
+  if (shown.isEmpty()) return null
+  return shown.joinToString("\n") + if (lines.size > WHOLE_LINES_MAX) "\n…" else ""
+}
+
 /**
  * [item] with its end, and the notice of that end for the conversation. [at] is when the command ended, in epoch
  * milliseconds. A null [at] means that the time is not known: the notice then has no seconds. The notice has the
