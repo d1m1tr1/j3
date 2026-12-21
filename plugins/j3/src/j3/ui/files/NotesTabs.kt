@@ -35,14 +35,16 @@ private fun threadsFolder(): String? = try { j3.J3Paths.threads().toString() } c
 
 /** Names the tab of a thread's notes by the thread ([notesTabTitle]). Reads what is kept in memory. */
 internal class NotesTabTitleProvider : EditorTabTitleProvider, DumbAware {
-  override fun getEditorTabTitle(project: Project, file: VirtualFile): String? {
+  private fun wholeTitle(project: Project, file: VirtualFile): String? {
     if (!file.isInLocalFileSystem || file.name != NOTES_FILE || !J3Workspace.isWorkspace(project)) return null
     val id = notesThread(file.path, threadsFolder() ?: return null) ?: return null
     return notesTabTitle(j3.sessions.ThreadSessions.getInstance().store.get(id)?.title.orEmpty())
   }
 
+  override fun getEditorTabTitle(project: Project, file: VirtualFile): String? = wholeTitle(project, file)?.let { j3.ui.chat.cutTabTitle(it) }
+
   override fun getEditorTabTooltipHtml(project: Project, virtualFile: VirtualFile): HtmlChunk? =
-    getEditorTabTitle(project, virtualFile)?.let { HtmlChunk.text(it) }
+    wholeTitle(project, virtualFile)?.let { HtmlChunk.text(it) }
 }
 
 /** How the last save of notes went, for a dev command: whether the notes hold the text, whether the file was written on the UI thread, whether the document still counts as unsaved, and whether other notes were found on the disk than the editor took its text from. */

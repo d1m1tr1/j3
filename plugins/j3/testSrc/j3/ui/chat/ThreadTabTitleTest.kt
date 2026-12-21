@@ -29,4 +29,11 @@ class ThreadTabTitleTest {
     assertEquals(TAB_TITLE_MOST, shown.codePointCount(0, shown.length))
     assertEquals("😀".repeat(39) + "…", shown)
   }
+
+  @Test
+  fun `the tabs of notes and diffs are cut the same way`() {
+    assertEquals("Notes · short", cutTabTitle("Notes · short"))
+    val diff = "Branch diff · " + "a".repeat(60) + ".kt"
+    assertEquals(diff.take(39) + "…", cutTabTitle(diff))
+  }
 }

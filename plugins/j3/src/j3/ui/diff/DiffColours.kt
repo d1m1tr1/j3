@@ -196,7 +196,11 @@ internal fun logDiffTitleOf(project: com.intellij.openapi.project.Project, file:
 
 /** Names the tab of a diff the Git log opened as j3 names its own diff tabs ([logDiffTitle]). */
 internal class LogDiffTitleProvider : com.intellij.openapi.fileEditor.impl.EditorTabTitleProvider, com.intellij.openapi.project.DumbAware {
-  override fun getEditorTabTitle(project: com.intellij.openapi.project.Project, file: com.intellij.openapi.vfs.VirtualFile): String? = logDiffTitleOf(project, file)
+  override fun getEditorTabTitle(project: com.intellij.openapi.project.Project, file: com.intellij.openapi.vfs.VirtualFile): String? =
+    logDiffTitleOf(project, file)?.let { j3.ui.chat.cutTabTitle(it) }
+
+  override fun getEditorTabTooltipHtml(project: com.intellij.openapi.project.Project, virtualFile: com.intellij.openapi.vfs.VirtualFile): com.intellij.openapi.util.text.HtmlChunk? =
+    logDiffTitleOf(project, virtualFile)?.let { com.intellij.openapi.util.text.HtmlChunk.text(it) }
 }
 
 /**

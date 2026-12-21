@@ -80,19 +80,21 @@ internal data class TabLook(val title: String?, val mark: TabMark?)
 /** Records [look] for [id] and says whether it differs from the one recorded before. The first look of a tab is a change. */
 internal fun MutableMap<String, TabLook>.changed(id: String, look: TabLook): Boolean = put(id, look) != look
 
-/** The most characters a thread's tab shows of its title. */
+/** The most characters a tab of j3 shows of its title. */
 internal const val TAB_TITLE_MOST = 40
 
 /**
- * What a thread's tab says of [title]: all of it up to [TAB_TITLE_MOST] characters, else its start and "…". The width
+ * What a tab of j3 says of [title]: all of it up to [TAB_TITLE_MOST] characters, else its start and "…". The width
  * of the first tab counts toward the least width of its editor window, so a long title would keep a split from
- * giving that window less than the whole title.
+ * giving that window less than the whole title. The tab's tooltip has the whole title.
  */
-internal fun threadTabTitle(title: String): String {
-  val whole = title.ifBlank { "Thread" }
-  if (whole.codePointCount(0, whole.length) <= TAB_TITLE_MOST) return whole
-  return whole.substring(0, whole.offsetByCodePoints(0, TAB_TITLE_MOST - 1)).trimEnd() + "…"
+internal fun cutTabTitle(title: String): String {
+  if (title.codePointCount(0, title.length) <= TAB_TITLE_MOST) return title
+  return title.substring(0, title.offsetByCodePoints(0, TAB_TITLE_MOST - 1)).trimEnd() + "…"
 }
+
+/** What a thread's tab says of [title] ([cutTabTitle]); "Thread" for a blank one. */
+internal fun threadTabTitle(title: String): String = cutTabTitle(title.ifBlank { "Thread" })
 
 internal class ThreadTabTitleProvider : EditorTabTitleProvider {
   private fun titleOf(file: VirtualFile): String? =

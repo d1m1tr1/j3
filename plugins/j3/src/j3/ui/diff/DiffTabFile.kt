@@ -82,7 +82,12 @@ internal class DiffTabs(private val project: Project) {
 }
 
 internal class DiffTabTitleProvider : EditorTabTitleProvider {
-  override fun getEditorTabTitle(project: Project, file: VirtualFile): String? {
+  override fun getEditorTabTitle(project: Project, file: VirtualFile): String? = wholeTitle(project, file)?.let { j3.ui.chat.cutTabTitle(it) }
+
+  override fun getEditorTabTooltipHtml(project: Project, virtualFile: VirtualFile): com.intellij.openapi.util.text.HtmlChunk? =
+    wholeTitle(project, virtualFile)?.let { com.intellij.openapi.util.text.HtmlChunk.text(it) }
+
+  private fun wholeTitle(project: Project, file: VirtualFile): String? {
     val diff = file as? DiffTabFile ?: return null
     // Before the tab has drawn itself: from what is chosen for the thread.
     if (diff.title != "Diff") return diff.title
