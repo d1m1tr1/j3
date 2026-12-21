@@ -34,7 +34,8 @@ class ThreadSessionModelReportTest {
 
   /** An agent whose reports the test sends. [current] is the model it starts with, [refuses] the models it does not take. */
   private inner class Reporting(private val current: String = "m1", private val refuses: Set<String> = emptySet(), private val resumed: Boolean = false,
-                                private val models: List<ModelChoice> = listOf(one, two)) : AgentConnection {
+                                private val models: List<ModelChoice> = listOf(one, two), private val letGo: CompletableDeferred<Unit> = CompletableDeferred(Unit)) : AgentConnection {
+    val starting = CompletableDeferred<Unit>()
     val reports = Channel<ModelsListed>(Channel.UNLIMITED)
     val told = CopyOnWriteArrayList<String>()
     val picking = CompletableDeferred<Unit>()
@@ -46,7 +47,11 @@ class ThreadSessionModelReportTest {
     }
 
     override val modelAnnouncements: Flow<ModelsListed> = reports.receiveAsFlow()
-    override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit) = SessionInfo("s", models, current, levels, "low", resumed = resumed)
+    override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit): SessionInfo {
+      starting.complete(Unit)
+      letGo.await()
+      return SessionInfo("s", models, current.takeIf { models.isNotEmpty() }, levels, "low", resumed = resumed)
+    }
     override fun prompt(text: String): Flow<AgentEvent> = flow {
       emit(AgentEvent.MessageChunk("Hm."))
       turnEnds.await()
@@ -59,7 +64,9 @@ class ThreadSessionModelReportTest {
       answer.await()
       if (modelId in refuses) throw IllegalStateException("Model '$modelId' not found")
     }
-    override suspend fun selectEffort(effortId: String) {}
+    override suspend fun selectEffort(effortId: String) {
+      told += effortId
+    }
     override suspend fun selectMode(modeId: String) = true
     override suspend fun cancel() {}
     override fun close() {}
@@ -246,6 +253,61 @@ class ThreadSessionModelReportTest {
       agent.report("m2")
       f.until { f.model == "m2" }
       assertEquals(false, f.store.get(f.id)!!.modelUnlisted)
+    }
+  }
+
+  @Test
+  fun `Codex on fca080e - a pick goes to an agent that lists no models at its start`() = withTempHome { home ->
+    agentTest { background ->
+      val known = KnownModels(home.resolve("agent-models.json"))
+      known.put("fake", null, listOf(one, two), levels, "m1")
+      for (refused in listOf(false, true)) {
+        val agent = Reporting(models = emptyList(), refuses = if (refused) setOf("m9") else emptySet())
+        // The check of the first round: the start of an agent that lists nothing does not count here.
+        known.put("fake", null, listOf(one, two), levels, "m1")
+        val f = fixture(background, known = known) { agent }
+        f.session.selectModel("m9")
+        f.session.send("go")
+        assertEquals(listOf("m9"), agent.told.toList())
+        assertEquals(if (refused) null else "m9", f.model)
+        assertEquals(if (refused) listOf("Fake did not take the model m9. It said: Model 'm9' not found") else emptyList(), f.notices)
+      }
+    }
+  }
+
+  @Test
+  fun `Codex on fca080e - a pick made during the start is told also when the agent started on it, so an older report does not undo it`() = withTempHome {
+    agentTest { background ->
+      val letGo = CompletableDeferred<Unit>()
+      val agent = Reporting(letGo = letGo)
+      val f = fixture(background) { agent }
+      val turn = launch { f.session.send("go") }
+      withTimeout(10_000) { agent.starting.await() }
+      // The agent reports another model and effort, then the user picks the ones that it started with.
+      agent.report("m2", "high", outdated = { "m1" in agent.told && "low" in agent.told })
+      f.session.selectModel("m1")
+      f.session.selectEffort("low")
+      letGo.complete(Unit)
+      turn.join()
+      assertEquals(listOf("m1", "low"), agent.told.toList())
+      agent.report("m1", "low", models = listOf(one, two, ModelChoice("m3", "Three")))
+      f.until { f.session.models.value.size == 3 }
+      assertEquals("m1" to "low", f.model to f.effort)
+    }
+  }
+
+  @Test
+  fun `Codex on fca080e - a model of the thread that comes with a new one of the agent stays the thread's`() = withTempHome { home ->
+    agentTest { background ->
+      val known = KnownModels(home.resolve("agent-models.json"))
+      val agent = Reporting()
+      val f = fixture(background, known = known) { agent }
+      f.session.send("go")
+      val three = ModelChoice("m3", "Three")
+      agent.report("m9", models = listOf(one, two, three, nine))
+      f.until { f.model == "m9" && known.of("fake", null)?.models?.contains(three) == true }
+      assertEquals(listOf(one, two, three), known.of("fake", null)?.models)
+      assertEquals(true, f.store.get(f.id)!!.modelUnlisted)
     }
   }
 }

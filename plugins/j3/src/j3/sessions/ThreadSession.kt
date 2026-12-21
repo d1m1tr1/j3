@@ -3761,9 +3761,11 @@ class ThreadSession(
       val taken = synchronized(gate) {
         if (connection !== from) return
         val changed = (listed.models != null && listed.models != _models.value) || (listed.efforts != null && listed.efforts != _efforts.value)
-        // One more row, and it is the model that runs: the agent added it for this session (`/model` with an id).
-        val added = listed.models?.filter { row -> _models.value.none { it.id == row.id } }?.singleOrNull()
-        if (added != null && _models.value.isNotEmpty() && added.id == listed.currentModelId) ownModels += added.id
+        // A new row for the model that runs, alone or with its id as its name: the agent added it for this session
+        // (`/model` with an id). A model of the agent that is taken for one joins the list at the next new session.
+        val added = listed.models.orEmpty().filter { row -> _models.value.none { it.id == row.id } }
+        val running = added.firstOrNull { it.id == listed.currentModelId }
+        if (running != null && _models.value.isNotEmpty() && (added.size == 1 || running.label == running.id)) ownModels += running.id
         listed.models?.let { _models.value = it }
         listed.efforts?.let { _efforts.value = it }
         Triple(agent.id, agent.custom?.command, (_models.value to _efforts.value).takeIf { changed })
@@ -3827,7 +3829,8 @@ class ThreadSession(
       // Before the start: what the agent listed last time. No list known says nothing of the model.
       val listed = if (live != null) _models.value
                    else withContext(Dispatchers.IO) { try { knownModels?.of(agent.id, agent.custom?.command)?.models } catch (_: Exception) { null } }.orEmpty()
-      if (live != null && unlisted(modelId, listed)) ownModels += modelId
+      if (live == null) modelPickedAtStart = true
+      else if (unlisted(modelId, listed)) ownModels += modelId
       store.update(threadId) { if (forAgent != null && it.agentId != forAgent) it else it.copy(modelId = modelId, modelUnlisted = unlisted(modelId, listed)) }
     }
   }
@@ -3857,6 +3860,13 @@ class ThreadSession(
     return " It said: " + if (said.length > REFUSAL_MAX) said.take(REFUSAL_MAX) + "…" else said
   }
 
+  /**
+   * The user picked a model, or an effort, while there was no connection to tell. The start tells the pick also when
+   * the agent runs it already: a report that waits can be older than the pick. Guarded by [pickOrder].
+   */
+  private var modelPickedAtStart = false
+  private var effortPickedAtStart = false
+
   /** Held while the agent is told a model or an effort, by a pick or by its start. */
   private val pickOrder = Mutex()
 
@@ -3866,6 +3876,7 @@ class ThreadSession(
       if (forAgent != null && store.get(threadId)?.agentId != forAgent) return
       val live = connection
       if (live != null && !takes("effort", effortId, _efforts.value, store.get(threadId)?.effortId) { live.selectEffort(effortId) }) return
+      if (live == null) effortPickedAtStart = true
       store.update(threadId) { if (forAgent != null && it.agentId != forAgent) it else it.copy(effortId = effortId) }
     }
   }
@@ -4507,12 +4518,18 @@ class ThreadSession(
   @Volatile private var talkTools: j3.agents.AgentTools? = null
 
   /**
-   * Starts the agent of [thread]. [closesBefore] is the number of closes when the start was asked for. The session has
+   * Starts the agent of the thread [asked]. [closesBefore] is the number of closes when the start was asked for. The session has
    * the agent in [starting] from the moment it is made, and in [connection] once it is published. A Stop or a close
    * during the start ends it: the agent is closed once, it is never used, and the thread says why. Every other way
    * out lets go of an agent that the caller does not get ([takeOut]).
    */
-  private suspend fun startAdmitted(thread: j3.threads.J3Thread, reducer: TranscriptReducer, closesBefore: Int): AgentConnection? {
+  private suspend fun startAdmitted(asked: j3.threads.J3Thread, reducer: TranscriptReducer, closesBefore: Int): AgentConnection? {
+    // A pick made before this is in the thread that is read now.
+    val thread = pickOrder.withLock {
+      modelPickedAtStart = false
+      effortPickedAtStart = false
+      store.get(threadId)?.takeIf { it.agentId == asked.agentId }?.let { now -> asked.copy(modelId = now.modelId, modelUnlisted = now.modelUnlisted, effortId = now.effortId) } ?: asked
+    }
     connectionGeneration = j3.agents.AGENT_UPDATES.generation(agent.id)
     val fresh = try {
       agent.connect(scope)
@@ -4574,8 +4591,8 @@ class ThreadSession(
       // A thread that ran on a model stays on it, also when the agent does not list it: the agent decides. A model of
       // the thread alone, and one that was on offer until this start, go to the agent too. Any other is one that
       // the picker named as gone, with what runs instead.
-      fun offered(id: String, own: Boolean) = info.models.any { it.id == id } ||
-        (info.models.isNotEmpty() && (own || thread.sessionId != null || keptBefore == null || keptBefore.models.any { it.id == id }))
+      fun offered(id: String, own: Boolean) =
+        own || thread.sessionId != null || keptBefore == null || (info.models + keptBefore.models).any { it.id == id }
       // A model the agent refuses is not a failed start: the agent runs the model it started with, and the thread says so.
       val model =
         if (wanted == null || (wanted != info.currentModelId && !offered(wanted, thread.modelUnlisted))) info.currentModelId
@@ -4611,13 +4628,13 @@ class ThreadSession(
       if (!published) return endedNotice()
       store.get(threadId)?.let { now ->
         val pickedModel = now.modelId
-        if (pickedModel != model) {
+        if (pickedModel != model || modelPickedAtStart) {
           if (pickedModel == null || !offered(pickedModel, now.modelUnlisted) || !takes("model", pickedModel, info.models, model) { fresh.selectModel(pickedModel) }) {
             store.update(threadId) { if (it.modelId == pickedModel) it.copy(modelId = model, modelUnlisted = unlisted(model, info.models)) else it }
           }
         }
         val pickedEffort = now.effortId
-        if (pickedEffort != effort) {
+        if (pickedEffort != effort || effortPickedAtStart) {
           if (pickedEffort == null || info.efforts.none { it.id == pickedEffort } || !takes("effort", pickedEffort, info.efforts, effort) { fresh.selectEffort(pickedEffort) }) {
             store.update(threadId) { if (it.effortId == pickedEffort) it.copy(effortId = effort) else it }
           }

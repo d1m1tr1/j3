@@ -95,4 +95,10 @@ class AcpModelListTest {
       c.close()
     }
   }
+
+  @Test
+  fun `Codex on fca080e - an effort that the agent has no way to take is refused, not kept`() = connected(modelsAsConfigOption = false) { c, _ ->
+    val e = org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException::class.java) { kotlinx.coroutines.runBlocking { c.selectEffort("high") } }
+    assertEquals("The agent gives no way to change its effort.", e.message)
+  }
 }

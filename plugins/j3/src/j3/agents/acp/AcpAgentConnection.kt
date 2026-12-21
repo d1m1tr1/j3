@@ -1455,7 +1455,8 @@ class AcpAgentConnection(
 
   override suspend fun selectEffort(effortId: String) {
     val session = session ?: return
-    val configId = models.effortOption ?: return
+    // Refused, so that the thread does not show a level that the agent was never told.
+    val configId = models.effortOption ?: throw IllegalStateException("The agent gives no way to change its effort.")
     session.setConfigOption(configId, SessionConfigValueId(effortId))
   }
 

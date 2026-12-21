@@ -29,8 +29,8 @@ private const val SET_OPTION = "session/set_config_option"
 private const val SET_MODEL = "session/set_model"
 private val OPENS_SESSION = setOf("session/new", "session/resume")
 
-/** How many config updates are kept that come before the session is known. Each one holds the whole state. */
-private const val EARLY_MAX = 4
+/** How many config updates are kept that come before the session is known. Those of its subagents are among them. */
+private const val EARLY_MAX = 64
 
 /**
  * What the agent of one connection says of its models and its effort levels, in the order of the wire. The protocol
@@ -73,8 +73,11 @@ internal class ModelWire(private val inTurn: () -> Boolean) {
   @Volatile
   private var picks = 0L
 
-  /** The picks with no answer yet; for a pick from a model list, the model of it. */
-  private val waiting = HashMap<RequestId, String?>()
+  /** What the user picked: the [value] of the config option [option], or of the model list when that is null. */
+  private class Pick(val option: String?, val value: String?)
+
+  /** The picks with no answer yet. */
+  private val waiting = HashMap<RequestId, Pick>()
 
   private val listed = Channel<ModelsListed>(4, BufferOverflow.DROP_OLDEST)
 
@@ -102,15 +105,15 @@ internal class ModelWire(private val inTurn: () -> Boolean) {
     synchronized(lock) {
       when (message.method.name) {
         in OPENS_SESSION -> opening = message.id
-        SET_OPTION -> picked(message.id, null)
-        SET_MODEL -> picked(message.id, word(message.params, "modelId"))
+        SET_OPTION -> picked(message.id, Pick(word(message.params, "configId"), word(message.params, "value")))
+        SET_MODEL -> picked(message.id, Pick(null, word(message.params, "modelId")))
       }
     }
   }
 
-  private fun picked(id: RequestId, model: String?) {
+  private fun picked(id: RequestId, pick: Pick) {
     picks++
-    waiting[id] = model
+    waiting[id] = pick
   }
 
   /** A [message] came from the agent. It does not wait, and it does not throw. */
@@ -148,13 +151,16 @@ internal class ModelWire(private val inTurn: () -> Boolean) {
         opening = null
         if (message is JsonRpcSuccessResponse) early.clear()
       }
-      if (message.id !in waiting) return
-      val model = waiting.remove(message.id)
+      val pick = waiting.remove(message.id) ?: return
       if (message is JsonRpcSuccessResponse) {
-        if (model != null) last = last?.copy(currentModelId = model)
-        else {
+        // The pick first, then what the answer names: an answer can leave the picked option out.
+        if (pick.value != null) {
+          if (pick.option == null || pick.option == modelOption?.value) last = last?.copy(currentModelId = pick.value)
+          else if (pick.option == effortOption?.value) last = last?.copy(currentEffortId = pick.value)
+        }
+        if (pick.option != null) {
           val options = try { ACPJson.decodeFromJsonElement(SetSessionConfigOptionResponse.serializer(), message.result).configOptions } catch (_: Exception) { emptyList() }
-          state(options)?.let { last = it }
+          state(options, last.takeUnless { pick.option == modelOption?.value })?.let { last = it }
         }
       }
       // Said also when nothing changed: a report from before the pick can have been dropped as older than it.
@@ -184,9 +190,10 @@ internal class ModelWire(private val inTurn: () -> Boolean) {
    * The state that [options] give, with what they do not name as it was; null when they name neither models nor
    * efforts. The option of the models is the one of the start (by its id), else one the agent marks as the model one,
    * and when the start had no model list, one called "model"; the effort option the same way. An option that now
-   * holds the models is the one a pick goes to from then on. Under [lock].
+   * holds the models is the one a pick goes to from then on. [ran] is the state in which the agent ran its model
+   * before; null when the user picked another one. Under [lock].
    */
-  private fun state(options: List<SessionConfigOption>): ModelsListed? {
+  private fun state(options: List<SessionConfigOption>, ran: ModelsListed? = last): ModelsListed? {
     val selects = options.filterIsInstance<SessionConfigOption.Select>()
     val model = modelOption?.let { id -> selects.firstOrNull { it.id == id } }
                 ?: selects.firstOrNull { it.category == SessionConfigOptionCategory.MODEL }
@@ -203,11 +210,13 @@ internal class ModelWire(private val inTurn: () -> Boolean) {
       if (effort != null) effortOption = effort.id
     }
     val before = last
-    // An update holds every option of the session. One with the models and no effort is of a model without levels.
+    // An update holds every option of the session. One with another model and no effort is of a model without levels.
+    // With the same model it leaves the effort out, and the effort stays as it was.
+    val noLevels = effort == null && model != null && model.currentValue.value != ran?.currentModelId
     return ModelsListed(
       if (model != null) choicesOf(model) else before?.models, if (model != null) model.currentValue.value else before?.currentModelId,
-      if (effort != null) choicesOf(effort) else if (model != null) emptyList() else before?.efforts,
-      if (effort != null) effort.currentValue.value else if (model != null) null else before?.currentEffortId,
+      if (effort != null) choicesOf(effort) else if (noLevels) emptyList() else before?.efforts,
+      if (effort != null) effort.currentValue.value else if (noLevels) null else before?.currentEffortId,
     )
   }
 

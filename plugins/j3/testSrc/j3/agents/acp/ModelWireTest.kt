@@ -117,4 +117,29 @@ class ModelWireTest {
     wire.received(update(options("b", effort = null)))
     assertEquals(start.copy(currentModelId = "b", efforts = emptyList(), currentEffortId = null), next(wire))
   }
+
+  @Test
+  fun `Codex on fca080e - an answer that does not name the option of the pick is still the pick`() {
+    val wire = wire()
+    wire.sent(pick(1, "b"))
+    wire.received(taken(1, """[{"id":"effort","name":"Effort","category":"thought_level","type":"select","currentValue":"high","options":[{"value":"low","name":"Low"},{"value":"high","name":"High"}]}]"""))
+    assertEquals(start.copy(currentModelId = "b", currentEffortId = "high"), next(wire))
+  }
+
+  @Test
+  fun `Codex on fca080e - an update that names only the same model leaves the effort as it was`() {
+    val wire = wire()
+    wire.received(update(options("a", effort = null, models = listOf("a", "b", "c"))))
+    val now = next(wire)!!
+    assertEquals(levels to "low", now.efforts to now.currentEffortId)
+  }
+
+  @Test
+  fun `Codex on fca080e - early updates of subagents do not push out the one of the session`() {
+    val wire = ModelWire { false }
+    wire.received(update(options("b")))
+    repeat(8) { wire.received(update(options("a"), session = "child-$it")) }
+    wire.started("s", start, SessionConfigId("model"), SessionConfigId("effort"), takesOptions = true, withList = false)
+    assertEquals("b", next(wire)?.currentModelId)
+  }
 }
