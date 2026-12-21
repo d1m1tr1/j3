@@ -210,6 +210,25 @@ class ThreadsPanelStateTest {
   }
 
   @Test
+  fun `during the turn a live child row stands only while its launch row runs, and is counted once`() {
+    val launch = sub("t3-agent", j3.threads.SubagentState.RUNNING)
+    val child = sub("bg-t3-agent", j3.threads.SubagentState.RUNNING)
+    val turn = thread("A", "/x/alpha", ThreadState.WORKING).copy(agentId = "claude", turnStartedAt = now - 60_000, live = j3.threads.LiveCounts(subagents = 1))
+    val both = rowOf(threadsPanelState(listOf(turn.copy(subagents = listOf(launch, child))), now), "A")
+    assertEquals(listOf("t3-agent"), both.children.map { it.key })
+    assertEquals("1 subagent", both.subagentsWords)
+    // The launch row ended (the subagent went to the background): its child row stands.
+    val launched = rowOf(threadsPanelState(listOf(turn.copy(subagents = listOf(launch.copy(state = j3.threads.SubagentState.DONE), child))), now), "A")
+    assertEquals(listOf("bg-t3-agent"), launched.children.map { it.key })
+  }
+
+  @Test
+  fun `a limited reply's row also says Background · N`() {
+    val limited = limited().copy(live = j3.threads.LiveCounts(commands = 2))
+    assertEquals(2, line2(rowOf(threadsPanelState(listOf(limited), now), "A"))!!.background)
+  }
+
+  @Test
   fun `a thread with a live command and no subagent is Working`() {
     assertEquals(ThreadStatus.WORKING, threadStatus(behind(0).copy(live = j3.threads.LiveCounts(commands = 1)), nowMs = now))
   }

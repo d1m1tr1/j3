@@ -344,7 +344,10 @@ class ThreadSession(
     try {
       store.update(threadId) {
         _liveWork.value = after
-        if (it.live == after.counts) it else it.copy(live = after.counts)
+        // In the same write: the child row of a subagent that ended goes with its count (#79 L1).
+        val alive = after.live.mapTo(HashSet()) { e -> e.key }
+        val children = it.subagents.filter { child -> !child.liveChild || child.key in alive }
+        if (it.live == after.counts && children.size == it.subagents.size) it else it.copy(live = after.counts, subagents = children)
       }
     }
     catch (e: Exception) {

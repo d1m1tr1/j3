@@ -481,7 +481,7 @@ fun line2(row: ThreadRow): Line2? {
       val work = row.liveWork.takeIf { it > 0 }
       row.problem?.takeIf { it.isNotBlank() }?.let { Line2(it, tone = RowTone.Danger, background = work) } ?: work?.let { Line2("", background = it) }
     }
-    ThreadStatus.LIMITED -> Line2(listOf("Usage limit", row.note).filter { it.isNotEmpty() }.joinToString(" · "), tone = RowTone.Danger)
+    ThreadStatus.LIMITED -> Line2(listOf("Usage limit", row.note).filter { it.isNotEmpty() }.joinToString(" · "), tone = RowTone.Danger, background = row.liveWork.takeIf { it > 0 })
     ThreadStatus.DONE_UNREAD, ThreadStatus.IDLE, ThreadStatus.SETTLED -> when {
       row.startedBy != null -> Line2("$STARTED_BY ", starter = row.startedBy)
       row.lastSaid != null -> Line2(row.lastSaid)
@@ -617,7 +617,7 @@ data class SubagentRow(val key: String, val task: String, val status: ThreadStat
  */
 fun subagentsText(thread: J3Thread): String? {
   val live = thread.state == ThreadState.WORKING || thread.state == ThreadState.WAITING
-  val now = if (kept(thread)) thread.subagents.size else 0
+  val now = if (kept(thread)) subagentsOnce(thread) else 0
   val behind = if (thread.state == ThreadState.SETTLED) 0 else thread.backgroundAgents
   val (count, word) = when {
     live && now > 0 -> now to ""
@@ -630,6 +630,15 @@ fun subagentsText(thread: J3Thread): String? {
 }
 
 private const val TASK_SHOWN = 120
+
+/** The keys of the launch rows of [thread] that run: a live child row of one of them is the same subagent. */
+private fun launching(thread: J3Thread): Set<String> = thread.subagents.filter { it.state == SubagentState.RUNNING && !it.liveChild }.mapTo(HashSet()) { it.key }
+
+/** The subagents of [thread] once each: a live child row whose launch row runs is not counted again. */
+private fun subagentsOnce(thread: J3Thread): Int {
+  val launching = launching(thread)
+  return thread.subagents.count { !(it.liveChild && !it.codexChild && it.key.removePrefix("bg-") in launching) }
+}
 
 /**
  * Whether the thread's list of subagents says how things are: its turn runs, or one of them failed. A turn that j3
@@ -645,10 +654,10 @@ private fun subagentRows(thread: J3Thread, nowMs: Long): List<SubagentRow> {
   // child rows of their live background subagents (#79 L1) stay while those run.
   val running = thread.state == ThreadState.IDLE && thread.backgroundAgents > 0
   val codex = running && j3.threads.codexForms(thread.agentId, thread.id)
-  val keys = thread.subagents.mapTo(HashSet()) { it.key }
+  val launching = launching(thread)
   return thread.subagents.mapNotNull { sub ->
     // While its turn runs the subagent has its launch row: its live child row would say it twice.
-    if (live && sub.liveChild && !sub.codexChild && sub.key.removePrefix("bg-") in keys) return@mapNotNull null
+    if (live && sub.liveChild && !sub.codexChild && sub.key.removePrefix("bg-") in launching) return@mapNotNull null
     val behind = codex || (running && sub.liveChild)
     val (status, word) = when (sub.state) {
       SubagentState.RUNNING -> if (live || behind) ThreadStatus.WORKING to "Working" else return@mapNotNull null

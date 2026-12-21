@@ -660,12 +660,20 @@ private fun Line2Words(line: Line2, look: ThreadRowLook, selected: Boolean, inLi
         append(line.lead)
         line.code?.let { withStyle(SpanStyle(fontFamily = code.fontFamily, fontSize = code.fontSize)) { append(it) } }
         append(line.tail)
+      }
+      val after = buildAnnotatedString {
         work.forEachIndexed { i, part ->
           if (i > 0 || line.words.isNotEmpty()) withStyle(SpanStyle(color = look.meta)) { append(j3.ui.LIVE_DOT) }
           withStyle(SpanStyle(color = workInk)) { append(part) }
         }
       }
-      BasicText(words, style = secondary.copy(color = look.line2), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+      if (work.isEmpty()) BasicText(words, style = secondary.copy(color = look.line2), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+      else if (line.words.isEmpty()) BasicText(after, style = secondary.copy(color = look.line2), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+      // A failure's words are cut first: the live work after them stays whole (Ruling 18).
+      else Row {
+        BasicText(words, Modifier.weight(1f, fill = false), style = secondary.copy(color = look.line2), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+        BasicText(after, style = secondary.copy(color = look.line2), maxLines = 1, softWrap = false)
+      }
     }
     else {
       BasicText(line.lead.trimEnd(), style = secondary.copy(color = look.line2), maxLines = 1, softWrap = false)

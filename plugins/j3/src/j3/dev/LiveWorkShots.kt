@@ -140,7 +140,7 @@ internal suspend fun liveWorkShots(): String {
   val clock = System.currentTimeMillis()
   fun thread(id: String, title: String, project: String, agent: String) =
     j3.threads.J3Thread(id, title, project, agent, null, j3.threads.ThreadState.IDLE, "s-$id", 0, 0)
-  val other = thread("img", "Audit image sizes on product pages", "/dev/null/shop", "codex")
+  val other = thread("img", "Audit image sizes on product pages", "/dev/null/shop", "gemini")
     .copy(state = j3.threads.ThreadState.WORKING, turnStartedAt = clock - 2 * MIN)
   val old = thread("flk", "Fix the flaky cart test", "/dev/null/shop", "codex")
     .copy(outcome = j3.threads.TurnOutcome.DONE, finishedAt = clock - 60 * MIN, readAt = clock, lastSaid = "The test waits for the totals now.")
@@ -150,7 +150,7 @@ internal suspend fun liveWorkShots(): String {
   val behind = release.copy(outcome = j3.threads.TurnOutcome.DONE, finishedAt = clock - 3 * MIN, readAt = clock,
     lastSaid = "Released 0.1.7 to the beta channel.", subagents = listOf(kid), live = j3.threads.LiveCounts(1, 1, clock - 22 * MIN))
   val doneNow = behind.copy(live = j3.threads.LiveCounts(), subagents = emptyList(), finishedAt = clock, readAt = 0)
-  val doing = mapOf("rel" to j3.ui.ThreadNow.Running("./gradlew buildPlugin", clock - 60_000), "img" to j3.ui.ThreadNow.Running("Reading 14 files", null))
+  val doing = mapOf("rel" to j3.ui.ThreadNow.Running("./gradlew buildPlugin", clock - 60_000))
   fun list(vararg threads: j3.threads.J3Thread) = j3.ui.threadsPanelState(threads.toList(), clock, doing = doing)
   val lists = listOf(
     Triple("l1-turn", 320, list(turnRuns, other, old)), Triple("l1-behind", 320, list(behind, other, old)),
