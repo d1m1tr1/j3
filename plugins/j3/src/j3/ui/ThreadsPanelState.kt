@@ -225,12 +225,12 @@ fun threadStatus(thread: J3Thread, selected: Boolean = false, nowMs: Long = Syst
   ThreadState.WAITING -> if (thread.question) ThreadStatus.QUESTION else ThreadStatus.APPROVAL
   ThreadState.SETTLED -> ThreadStatus.SETTLED
   ThreadState.IDLE -> when {
-    // A background command or subagent of the thread runs: the thread works, with no turn open (#79). A failure
-    // and a limit were told at the reply's end, and show again when the last work ends.
-    thread.liveWork > 0 -> ThreadStatus.WORKING
     thread.outcome == TurnOutcome.FAILED -> ThreadStatus.FAILED
     // Like a failure, shown whether or not it was seen; unlike one, over by itself when the limit resets.
     isLimited(thread, nowMs / 1000) -> ThreadStatus.LIMITED
+    // A background command or subagent of the thread runs: the thread works, with no turn open (#79). A failure
+    // and a limit win (Ruling 18); the row still shows the live work ([ThreadRow.liveWork]).
+    thread.liveWork > 0 -> ThreadStatus.WORKING
     thread.outcome == TurnOutcome.DONE && !selected && (thread.lastEndAt ?: 0) > thread.readAt -> ThreadStatus.DONE_UNREAD
     else -> ThreadStatus.IDLE
   }
@@ -249,6 +249,8 @@ data class ThreadRow(
   val time: String = "",
   /** The thread whose tab is in front. */
   val selected: Boolean = false,
+  /** The background commands and subagents of the thread that live now: the row shows them, also under Failed (#79 Ruling 18). */
+  val liveWork: Int = 0,
   /** The project's name, for searching. */
   val project: String = "",
   /** Something short about the status, at the row's right: `resets in 1h 12m`. */
@@ -1199,6 +1201,7 @@ fun threadsPanelState(
       pullTone = thread.pull?.let { j3.pulls.pullTone(it) },
       subtitle = listOfNotNull(j3.threads.checkingText(thread.subagents).takeIf { kept(thread) && live }, subagentsText(thread), detail, "read-only".takeIf { thread.isReview }).joinToString(" · "),
       unread = isUnread(thread, inFront = thread.id == selectedId),
+      liveWork = thread.liveWork,
       time = when {
         thread.state == ThreadState.WORKING -> thread.turnStartedAt?.let { shortElapsed((nowMs - it) / 1000) } ?: ""
         // How long the request has waited: from its tool call, else from the start of the turn.

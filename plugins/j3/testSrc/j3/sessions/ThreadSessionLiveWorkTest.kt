@@ -840,7 +840,7 @@ class ThreadSessionLiveWorkTest {
   }
 
   @Test
-  fun `a thread that was Working when the app closed still reads failed as today, and its live command still reads Running`() = withTempHome {
+  fun `a thread that was Working when the app closed reads failed as today, and its live command still reads Running`() = withTempHome {
     agentTest { background ->
       val table = processTable()
       val (store, id) = leftStore(LiveCounts(commands = 1), leftCommand(30, table.id(30).start.toString()), working = true)
@@ -848,7 +848,9 @@ class ThreadSessionLiveWorkTest {
       val session = leftSession(store, id, background, table)
       session.swept.join()
       assertEquals(LiveState.RUNNING, session.liveWork.value.entries.single().state)
-      assertEquals(j3.ui.ThreadStatus.WORKING, j3.ui.threadStatus(store.get(id)!!))
+      // Ruling 18: Failed outranks Working; the row still shows its live work.
+      assertEquals(j3.ui.ThreadStatus.FAILED, j3.ui.threadStatus(store.get(id)!!))
+      assertEquals(1, store.get(id)!!.liveWork)
     }
   }
 

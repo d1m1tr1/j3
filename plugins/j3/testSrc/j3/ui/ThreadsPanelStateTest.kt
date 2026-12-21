@@ -129,16 +129,30 @@ class ThreadsPanelStateTest {
   }
 
   @Test
-  fun `a failed reply with live work tells Failed at the reply's end and stays Working`() {
-    // #79 Call 4: a failure and a limit are told at the reply's end; live work keeps the row under Working.
+  fun `a failure and a limit win over running background work`() {
+    // Ruling 18 (the user, 2026-12-21): a failed or limited reply is under Needs you at once; Failed outranks Working.
     val failed = failed().copy(live = j3.threads.LiveCounts(commands = 1))
-    assertEquals(ThreadStatus.WORKING, threadStatus(failed, nowMs = now))
-    assertEquals(listOf("Working"), threadsPanelState(listOf(failed), now).groups.map { it.title })
+    assertEquals(ThreadStatus.FAILED, threadStatus(failed, nowMs = now))
+    assertEquals(listOf("Needs you"), threadsPanelState(listOf(failed), now).groups.map { it.title })
     val limited = limited().copy(live = j3.threads.LiveCounts(subagents = 1))
-    assertEquals(ThreadStatus.WORKING, threadStatus(limited, nowMs = now))
+    assertEquals(ThreadStatus.LIMITED, threadStatus(limited, nowMs = now))
+    assertEquals(listOf("Needs you"), threadsPanelState(listOf(limited), now).groups.map { it.title })
     val before = thread("A", "/x/alpha", ThreadState.WORKING)
     assertEquals(listOf(j3.attention.AttentionKind.FAILED), j3.attention.attentionEvents(before, failed.copy(finishedAt = now)).map { it.kind })
-    assertEquals(ThreadStatus.FAILED, threadStatus(failed.copy(live = j3.threads.LiveCounts()), nowMs = now))
+  }
+
+  @Test
+  fun `a failed reply's row shows Failed and its live work together, and never Done while work lives`() {
+    val failed = failed().copy(live = j3.threads.LiveCounts(commands = 1, subagents = 1))
+    val row = rowOf(threadsPanelState(listOf(failed), now), "A")
+    assertEquals(ThreadStatus.FAILED, row.status)
+    assertEquals(2, row.liveWork)
+    // The work ends: Failed stays, with no live work.
+    assertEquals(0, rowOf(threadsPanelState(listOf(failed.copy(live = j3.threads.LiveCounts())), now), "A").liveWork)
+    // A done reply with live work is Working, never Done.
+    val done = behind(0).copy(live = j3.threads.LiveCounts(commands = 1))
+    assertEquals(ThreadStatus.WORKING, threadStatus(done, nowMs = now))
+    assertEquals(1, rowOf(threadsPanelState(listOf(done), now), "A").liveWork)
   }
 
   @Test
