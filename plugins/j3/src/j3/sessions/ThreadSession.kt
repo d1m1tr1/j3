@@ -3749,18 +3749,32 @@ class ThreadSession(
   }
 
   /**
-   * The agent of [from] listed its models or its efforts anew after its start (part 46): the picker shows the newest
-   * list, and it is kept for threads of this agent that have not started. Off the UI thread: it writes a small file.
+   * The agent of [from] says which models and efforts it has and which it runs (part 46, #81). The picker shows the
+   * newest list, and the thread's model and effort are the ones that run. In the order of the user's picks: a report
+   * from before a pick changes nothing. The list is kept for threads of this agent that have not started. Off the
+   * UI thread: it writes a small file.
    */
   private suspend fun modelsListed(from: AgentConnection, listed: j3.agents.ModelsListed) {
-    // In one step with a drop of the connection: the lists of one that was dropped are not shown, and its agent is the one kept with them.
-    val taken = synchronized(gate) {
-      if (connection !== from) return
-      listed.models?.let { _models.value = it }
-      listed.efforts?.let { _efforts.value = it }
-      Triple(agent.id, agent.custom?.command, _models.value to _efforts.value)
+    val (agentId, command, lists) = pickOrder.withLock {
+      if (listed.outdated()) return
+      // In one step with a drop of the connection: the lists of one that was dropped are not shown, and its agent is the one kept with them.
+      val taken = synchronized(gate) {
+        if (connection !== from) return
+        val changed = (listed.models != null && listed.models != _models.value) || (listed.efforts != null && listed.efforts != _efforts.value)
+        listed.models?.let { _models.value = it }
+        listed.efforts?.let { _efforts.value = it }
+        Triple(agent.id, agent.custom?.command, (_models.value to _efforts.value).takeIf { changed })
+      }
+      if (store.get(threadId) == null) return
+      store.update(threadId) {
+        val model = listed.currentModelId ?: it.modelId
+        // A list of no levels is of a model that has none. A list that was not named says nothing.
+        val effort = if (listed.efforts == null) it.effortId else listed.currentEffortId
+        if (connection !== from || (it.modelId == model && it.effortId == effort)) it else it.copy(modelId = model, effortId = effort)
+      }
+      taken
     }
-    val (agentId, command, lists) = taken
+    if (lists == null) return
     knownModels?.let { known ->
       withContext(Dispatchers.IO) { try { known.put(agentId, command, lists.first, lists.second, listed.currentModelId) } catch (_: Exception) {} }
     }
@@ -3784,7 +3798,7 @@ class ThreadSession(
 
   /**
    * Runs [tell], which gives the agent a model or an effort ([what]), and says whether the agent took it. A refusal
-   * is a notice, not a failure: it names the choice and what the agent runs instead, [runs] by id.
+   * is a notice, not a failure: it names the choice, what the agent runs instead ([runs], by id), and the agent's reason.
    */
   private suspend fun takes(what: String, wanted: String, choices: List<ModelChoice>, runs: String?, tell: suspend () -> Unit): Boolean {
     try {
@@ -3794,10 +3808,17 @@ class ThreadSession(
     catch (e: Throwable) {
       rethrowControlFlowException(e)
       fun named(id: String) = choices.firstOrNull { it.id == id }?.label ?: id
-      val text = "${agent.name} did not take the $what ${named(wanted)}." + (runs?.let { " It runs ${named(it)}." } ?: "")
+      val text = "${agent.name} did not take the $what ${named(wanted)}." + (runs?.let { " It runs ${named(it)}." } ?: "") + refusalReason(e)
       store.append(threadId, TranscriptItem.Notice("$what-refused-${System.nanoTime()}", text, isError = false))
       return false
     }
+  }
+
+  /** ` It said: …` with the words of the agent's refusal [e] on one line; nothing when it gave none. */
+  private fun refusalReason(e: Throwable): String {
+    val said = e.message?.let { j3.talk.withoutSecrets(it, talkTools?.secrets?.invoke().orEmpty()) }
+      ?.replace(Regex("[\\p{Cntrl}\\s]+"), " ")?.trim()?.takeIf { it.isNotEmpty() } ?: return ""
+    return " It said: " + if (said.length > REFUSAL_MAX) said.take(REFUSAL_MAX) + "…" else said
   }
 
   /** Held while the agent is told a model or an effort, by a pick or by its start. */
@@ -4506,9 +4527,11 @@ class ThreadSession(
         j3.agents.customModeIds(info.modeIds), info.modeNames, info.currentModeId?.takeIf { info.modeIds.isNotEmpty() },
       )
       val wanted = thread.modelId
+      // A thread that ran on a model stays on it, also when the agent does not list it: the agent decides.
+      fun offered(id: String) = info.models.any { it.id == id } || (thread.sessionId != null && info.models.isNotEmpty())
       // A model the agent refuses is not a failed start: the agent runs the model it started with, and the thread says so.
       val model =
-        if (wanted == null || info.models.none { it.id == wanted }) info.currentModelId
+        if (wanted == null || (wanted != info.currentModelId && !offered(wanted))) info.currentModelId
         else if (wanted == info.currentModelId || takes("model", wanted, info.models, info.currentModelId) { fresh.selectModel(wanted) }) wanted
         else info.currentModelId
       _efforts.value = info.efforts
@@ -4540,7 +4563,7 @@ class ThreadSession(
       store.get(threadId)?.let { now ->
         val pickedModel = now.modelId
         if (pickedModel != model) {
-          if (pickedModel == null || info.models.none { it.id == pickedModel } || !takes("model", pickedModel, info.models, model) { fresh.selectModel(pickedModel) }) {
+          if (pickedModel == null || !offered(pickedModel) || !takes("model", pickedModel, info.models, model) { fresh.selectModel(pickedModel) }) {
             store.update(threadId) { if (it.modelId == pickedModel) it.copy(modelId = model) else it }
           }
         }
@@ -5462,6 +5485,9 @@ class ThreadSession(
 
     /** How many steps of background subagents the session keeps for a subagent whose start it has not read yet. */
     const val EARLY_STEPS_MAX = 2_000
+
+    /** How many characters of an agent's reason for a refused model or effort the thread shows. */
+    const val REFUSAL_MAX = 300
 
     /** Allow a slow prompt reader to release the updates that were already in the pipe at exit. */
     const val CODEX_DRAIN_MS = 30_000L

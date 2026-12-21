@@ -327,9 +327,17 @@ private class ReplaySession(
   override val defaultModel: ModelId = ModelId(ReplayAgent.FAST)
 
   override suspend fun setModel(modelId: ModelId, _meta: JsonElement?): SetSessionModelResponse {
-    model = modelId.value
+    model = checked(modelId.value)
     return SetSessionModelResponse()
   }
+
+  /** The model [id] when Replay runs it: one of its list, or another `replay-` model, which it does not list. It refuses any other. */
+  private fun checked(id: String): String =
+    if (id.startsWith("replay-")) id
+    else throw com.agentclientprotocol.protocol.JsonRpcException(-32602, "Invalid value for config option model: $id. Model '$id' not found")
+
+  /** What the model option holds: the list, and the model that runs when the list lacks it, as Claude's adapter does. */
+  private fun rows(): List<ModelInfo> = if (offered.any { it.modelId.value == model }) offered else offered + ModelInfo(ModelId(model), model)
 
   override val configOptions: List<SessionConfigOption>
     get() = if (!asOption || shape == ReplayShape.NO_MODELS) emptyList() else listOf(
@@ -338,7 +346,7 @@ private class ReplaySession(
         name = "Model",
         category = SessionConfigOptionCategory.MODEL,
         currentValue = SessionConfigValueId(model),
-        options = SessionConfigSelectOptions.Flat(offered.map { SessionConfigSelectOption(SessionConfigValueId(it.modelId.value), it.name) }),
+        options = SessionConfigSelectOptions.Flat(rows().map { SessionConfigSelectOption(SessionConfigValueId(it.modelId.value), it.name) }),
       ),
       SessionConfigOption.Select(
         id = SessionConfigId("effort"),
@@ -353,7 +361,7 @@ private class ReplaySession(
     )
 
   override suspend fun setConfigOption(configId: SessionConfigId, value: SessionConfigOptionValue, _meta: JsonElement?): SetSessionConfigOptionResponse {
-    if (configId.value == "model" && value is SessionConfigOptionValue.StringValue) model = value.value
+    if (configId.value == "model" && value is SessionConfigOptionValue.StringValue) model = checked(value.value)
     if (configId.value == "effort" && value is SessionConfigOptionValue.StringValue) effort = value.value
     return SetSessionConfigOptionResponse(configOptions = configOptions)
   }
@@ -465,6 +473,14 @@ private class ReplaySession(
       emit(Event.SessionUpdateEvent(SessionUpdate.UsageUpdate(180_000, 200_000, com.agentclientprotocol.model.Cost(1.87, "USD"), limit)))
       emit(Event.SessionUpdateEvent(SessionUpdate.AgentMessageChunk(ContentBlock.Text("You have reached your 5-hour limit."))))
       emit(Event.PromptResponseEvent(PromptResponse(StopReason.REFUSAL)))
+      return@flow
+    }
+    if (prompt.trim().startsWith("/model ")) {
+      // As a `/model` typed in Claude Code: the session switches, and the client is told in a config update.
+      model = checked(prompt.trim().removePrefix("/model ").trim())
+      if (asOption) emit(Event.SessionUpdateEvent(SessionUpdate.ConfigOptionUpdate(configOptions)))
+      emit(Event.SessionUpdateEvent(SessionUpdate.AgentMessageChunk(ContentBlock.Text("Set model to $model"))))
+      emit(Event.PromptResponseEvent(PromptResponse(StopReason.END_TURN)))
       return@flow
     }
     if (prompt.trim() in setOf("model", "mode", "effort", "pwd")) {

@@ -99,6 +99,13 @@ fun shownChoices(live: List<ModelChoice>, known: List<ModelChoice>?): Pair<List<
   else -> known to true
 }
 
+/**
+ * [models] with a row for the thread's own model [modelId] when the list lacks it. The row has the id as its name.
+ * A list that is not known stays empty, and a pick that is [gone] has a row of its own.
+ */
+fun withOwnModel(models: List<ModelChoice>, modelId: String?, gone: Boolean): List<ModelChoice> =
+  if (modelId == null || gone || models.isEmpty() || models.any { it.id == modelId }) models else models + ModelChoice(modelId, modelId)
+
 /** The line under a list of models that was kept. */
 fun keptLine(agentName: String): String = "As $agentName listed them last time."
 
@@ -458,7 +465,7 @@ data class GonePick(val id: String, val label: String, val instead: String)
 
 /**
  * The pick [modelId] when the newest list [models] lacks it, before the agent has [started] (after that the thread
- * says what runs). Its name comes from [dropped]; what runs instead is the agent's own model [current], else its default.
+ * says what runs, and stays on it). Its name comes from [dropped]; what runs instead is the agent's own model [current], else its default.
  * An empty list lacks nothing, unless a check found that the agent lists no model now ([listedNone]).
  */
 fun gonePick(modelId: String?, models: List<ModelChoice>, started: Boolean, dropped: List<ModelChoice>, current: String?, agentName: String, listedNone: Boolean = false): GonePick? {

@@ -295,9 +295,12 @@ class AgentTools(
 
 /**
  * What the agent said of its models and its effort levels after its session started: a config update. A null list
- * was not named in the update. The current ids are the agent's own choice at that moment.
+ * was not named in the update. The current ids are what the agent runs at that moment.
  */
-data class ModelsListed(val models: List<ModelChoice>?, val currentModelId: String?, val efforts: List<ModelChoice>?, val currentEffortId: String?)
+data class ModelsListed(val models: List<ModelChoice>?, val currentModelId: String?, val efforts: List<ModelChoice>?, val currentEffortId: String?) {
+  /** Whether the user's pick of a model or an effort went to the agent after this. The answer to that pick brings the newer state. */
+  var outdated: () -> Boolean = { false }
+}
 
 /** What `session/options` gave: the lists, or why nothing was learned (for the log only). */
 sealed interface SessionOptions {
@@ -461,8 +464,8 @@ interface AgentConnection {
   val modeAnnouncements: Flow<AgentEvent.ModeChanged> get() = kotlinx.coroutines.flow.emptyFlow()
 
   /**
-   * The lists of models and effort levels that the agent sent after its start, in a config update, when they differ
-   * from what it listed before. In a turn and between turns. One collector at a time.
+   * The models and the effort levels of the agent after its start, with the ones it runs: each time a config update
+   * changes them, and after each pick that the agent answered. In a turn and between turns. One collector at a time.
    */
   val modelAnnouncements: Flow<ModelsListed> get() = kotlinx.coroutines.flow.emptyFlow()
 

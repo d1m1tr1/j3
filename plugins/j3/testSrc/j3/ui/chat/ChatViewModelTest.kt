@@ -1436,6 +1436,27 @@ class ChatViewModelTest {
   }
 
   @Test
+  fun `a model that the agent reports and does not list is the thread's, in the picker and on the button, also after j3 starts again`() = withTempHome { home ->
+    agentTest { background ->
+      val kept = j3.agents.KnownModels(home.resolve("agent-models.json"))
+      val replay = AgentDefinition("replay", "Replay") { ReplayAgent.connect(it, modelsAsConfigOption = true) }
+      val store = ThreadStore()
+      val id = store.create("/tmp", "replay", null, "New thread").id
+      val session = ThreadSession(id, store, replay, background, knownModels = kept)
+      val model = ChatViewModel(id, store, session, "Replay", emptyList(), background, agents = listOf(replay), known = kept)
+      session.send("/model replay-next")
+      val told = model.await { it.modelId == "replay-next" && it.models.any { m -> m.id == "replay-next" } }
+      assertEquals("replay-next · Low", modelButtonLabel("Replay", chosen(told.models, told.modelId), chosen(told.efforts, told.effortId)))
+      session.close()
+      // As after a restart of j3: the agent has not started, and the list is the kept one.
+      val again = ChatViewModel(id, store, ThreadSession(id, store, replay, background, knownModels = kept), "Replay", emptyList(), background, agents = listOf(replay), known = kept)
+      val before = again.await { it.models.isNotEmpty() && it.modelId == "replay-next" }
+      assertEquals(null, before.gonePick)
+      assertEquals("replay-next", chosen(before.models, before.modelId)?.label)
+    }
+  }
+
+  @Test
   fun `a kept list is of the command it was listed with - an agent set up anew under the same id has none`() = withTempHome { home ->
     agentTest { background ->
       val kept = j3.agents.KnownModels(home.resolve("agent-models.json"))

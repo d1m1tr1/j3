@@ -1,0 +1,166 @@
+package j3.sessions
+
+import j3.agents.AgentConnection
+import j3.agents.AgentDefinition
+import j3.agents.AgentEvent
+import j3.agents.ModelChoice
+import j3.agents.ModelsListed
+import j3.agents.SessionInfo
+import j3.agents.agentTest
+import j3.agents.replay.ReplayAgent
+import j3.threads.ThreadStore
+import j3.threads.TranscriptItem
+import j3.withTempHome
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Test
+import java.nio.file.Path
+import java.util.concurrent.CopyOnWriteArrayList
+
+/** #81: the thread's model and effort follow what its agent reports. */
+class ThreadSessionModelReportTest {
+  private val one = ModelChoice("m1", "One")
+  private val two = ModelChoice("m2", "Two")
+  private val levels = listOf(ModelChoice("low", "Low"), ModelChoice("high", "High"))
+
+  /** An agent whose reports the test sends. [current] is the model it starts with, [refuses] the models it does not take. */
+  private inner class Reporting(private val current: String = "m1", private val refuses: Set<String> = emptySet(), private val resumed: Boolean = false,
+                                private val models: List<ModelChoice> = listOf(one, two)) : AgentConnection {
+    val reports = Channel<ModelsListed>(Channel.UNLIMITED)
+    val told = CopyOnWriteArrayList<String>()
+    val picking = CompletableDeferred<Unit>()
+    @Volatile var answer: CompletableDeferred<Unit> = CompletableDeferred(Unit)
+    var turnEnds: CompletableDeferred<Unit> = CompletableDeferred(Unit)
+
+    fun report(model: String, effort: String = "low", models: List<ModelChoice> = this.models, outdated: () -> Boolean = { false }) {
+      reports.trySend(ModelsListed(models, model, levels, effort).also { it.outdated = outdated })
+    }
+
+    override val modelAnnouncements: Flow<ModelsListed> = reports.receiveAsFlow()
+    override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit) = SessionInfo("s", models, current, levels, "low", resumed = resumed)
+    override fun prompt(text: String): Flow<AgentEvent> = flow {
+      emit(AgentEvent.MessageChunk("Hm."))
+      turnEnds.await()
+      emit(AgentEvent.TurnEnded("end_turn"))
+    }
+    override suspend fun answerPermission(requestId: String, choiceId: String?) {}
+    override suspend fun selectModel(modelId: String) {
+      told += modelId
+      picking.complete(Unit)
+      answer.await()
+      if (modelId in refuses) throw IllegalStateException("Model '$modelId' not found")
+    }
+    override suspend fun selectEffort(effortId: String) {}
+    override suspend fun selectMode(modeId: String) = true
+    override suspend fun cancel() {}
+    override fun close() {}
+  }
+
+  private class Fixture(val store: ThreadStore, val id: String, val session: ThreadSession) {
+    val model get() = store.get(id)!!.modelId
+    val effort get() = store.get(id)!!.effortId
+    val notices get() = store.transcript(id).filterIsInstance<TranscriptItem.Notice>().map { it.text }
+    suspend fun until(what: () -> Boolean) = withTimeout(10_000) { while (!what()) delay(5) }
+  }
+
+  private fun fixture(background: CoroutineScope, store: ThreadStore = ThreadStore(), id: String = store.create("/tmp", "fake", null, "New thread").id,
+                      connect: (CoroutineScope) -> AgentConnection) =
+    Fixture(store, id, ThreadSession(id, store, AgentDefinition("fake", "Fake", connect = connect), background))
+
+  @Test
+  fun `a model and an effort that the agent reports are the thread's, in a turn and between turns`() = withTempHome {
+    agentTest { background ->
+      val agent = Reporting().also { it.turnEnds = CompletableDeferred() }
+      val f = fixture(background) { agent }
+      val turn = launch { f.session.send("go") }
+      f.until { f.store.transcript(f.id).any { it is TranscriptItem.AgentMessage } }
+      agent.report("m2", "high")
+      f.until { f.model == "m2" && f.effort == "high" }
+      agent.turnEnds.complete(Unit)
+      turn.join()
+      agent.report("m1")
+      f.until { f.model == "m1" && f.effort == "low" }
+      assertEquals(emptyList<String>(), agent.told.toList())
+    }
+  }
+
+  @Test
+  fun `a model command typed in a turn of a real protocol agent moves the thread, and a pick after it wins`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background) { scope -> ReplayAgent.connect(scope, modelsAsConfigOption = true) }
+      f.session.send("/model ${ReplayAgent.SLOW}")
+      f.until { f.model == ReplayAgent.SLOW }
+      f.session.selectModel(ReplayAgent.FAST)
+      f.session.send("model")
+      assertEquals(ReplayAgent.FAST, f.model)
+      assertEquals(ReplayAgent.FAST, (f.store.transcript(f.id).last { it is TranscriptItem.AgentMessage } as TranscriptItem.AgentMessage).text)
+    }
+  }
+
+  @Test
+  fun `a report from before a pick does not undo the pick`() = withTempHome {
+    agentTest { background ->
+      val agent = Reporting()
+      val f = fixture(background) { agent }
+      f.session.send("go")
+      agent.answer = CompletableDeferred()
+      var sent = false
+      val pick = launch { f.session.selectModel("m2") }
+      withTimeout(10_000) { agent.picking.await() }
+      sent = true
+      agent.report("m1", outdated = { sent })
+      agent.answer.complete(Unit)
+      pick.join()
+      // The next report is read after the outdated one.
+      agent.report("m2", "high")
+      f.until { f.effort == "high" }
+      assertEquals("m2", f.model)
+    }
+  }
+
+  @Test
+  fun `a report of a connection that was dropped changes nothing`() = withTempHome {
+    agentTest { background ->
+      val agents = ArrayDeque(listOf(Reporting(), Reporting()))
+      val made = CopyOnWriteArrayList<Reporting>()
+      val f = fixture(background) { agents.removeFirst().also { made += it } }
+      f.session.send("go")
+      f.session.close()
+      f.session.send("again")
+      made[0].report("m2")
+      made[1].report("m1", "high")
+      f.until { f.effort == "high" }
+      assertEquals("m1", f.model)
+    }
+  }
+
+  @Test
+  fun `after a reconnect the thread stays on the model it was on, also on one that the agent does not list`() = withTempHome {
+    agentTest { background ->
+      val agents = ArrayDeque(listOf(Reporting(), Reporting(resumed = true), Reporting(refuses = setOf("m9"), resumed = true)))
+      val made = CopyOnWriteArrayList<Reporting>()
+      val f = fixture(background) { agents.removeFirst().also { made += it } }
+      f.session.send("go")
+      made[0].report("m9", models = listOf(one, two, ModelChoice("m9", "m9")))
+      f.until { f.model == "m9" }
+      f.session.close()
+      f.session.send("again")
+      assertEquals(listOf("m9"), made[1].told.toList())
+      assertEquals("m9", f.model)
+      assertEquals(emptyList<String>(), f.notices)
+      // The agent does not take it any more: the thread says so.
+      f.session.close()
+      f.session.send("and again")
+      assertEquals("m1", f.model)
+      assertEquals(listOf("Fake did not take the model m9. It runs One. It said: Model 'm9' not found"), f.notices)
+    }
+  }
+}

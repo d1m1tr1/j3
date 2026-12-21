@@ -24,6 +24,16 @@ class ModelPickerTest {
   }
 
   @Test
+  fun `the thread's own model has a row when the list lacks it`() {
+    val own = ModelChoice("claude-opus-5-6", "claude-opus-5-6")
+    assertEquals(listOf(opus, own), withOwnModel(listOf(opus), "claude-opus-5-6", gone = false))
+    assertEquals(listOf(opus), withOwnModel(listOf(opus), "claude-opus-5-6", gone = true))
+    assertEquals(listOf(opus), withOwnModel(listOf(opus), opus.id, gone = false))
+    assertEquals(listOf(opus), withOwnModel(listOf(opus), null, gone = false))
+    assertEquals(emptyList<ModelChoice>(), withOwnModel(emptyList(), "claude-opus-5-6", gone = false))
+  }
+
+  @Test
   fun `a long model name is shown as it is`() {
     val long = ModelChoice("x", "GPT-5.2 Codex Max (preview, extended context window)")
     assertEquals("Codex · GPT-5.2 Codex Max (preview, extended context window) · High", pickerLabel("Codex", long, high))

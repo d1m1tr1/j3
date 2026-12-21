@@ -31,15 +31,22 @@ class AcpModelListTest {
     options = SessionConfigSelectOptions.Flat(values.map { SessionConfigSelectOption(SessionConfigValueId(it), it.uppercase()) }),
   )
 
-  private fun connected(modelsAsConfigOption: Boolean, test: suspend kotlinx.coroutines.CoroutineScope.(AcpAgentConnection) -> Unit) = agentTest { background ->
+  /** The agent sends [update]: read from the frame, as the connection reads each one. */
+  private fun AcpAgentConnection.told(session: String, update: SessionUpdate) = models.received(com.agentclientprotocol.rpc.JsonRpcNotification(
+    com.agentclientprotocol.rpc.MethodName("session/update"),
+    com.agentclientprotocol.rpc.ACPJson.encodeToJsonElement(com.agentclientprotocol.model.SessionNotification.serializer(),
+                                                            com.agentclientprotocol.model.SessionNotification(com.agentclientprotocol.model.SessionId(session), update)),
+  ))
+
+  private fun connected(modelsAsConfigOption: Boolean, test: suspend kotlinx.coroutines.CoroutineScope.(AcpAgentConnection, String) -> Unit) = agentTest { background ->
     val c = ReplayAgent.connect(background, modelsAsConfigOption) as AcpAgentConnection
-    c.start(Path.of("/tmp"))
-    try { test(c) } finally { c.close() }
+    val id = c.start(Path.of("/tmp")).sessionId
+    try { test(c, id) } finally { c.close() }
   }
 
   @Test
-  fun `a later update of the model option is passed on as the newest list, with the efforts`() = connected(modelsAsConfigOption = true) { c ->
-    c.notified(SessionUpdate.ConfigOptionUpdate(listOf(
+  fun `a later update of the model option is passed on as the newest list, with the efforts`() = connected(modelsAsConfigOption = true) { c, id ->
+    c.told(id, SessionUpdate.ConfigOptionUpdate(listOf(
       select("model", SessionConfigOptionCategory.MODEL, "b", "a", "b", "c"),
       select("effort", SessionConfigOptionCategory.THOUGHT_LEVEL, "high", "low", "high"),
     )))
@@ -49,9 +56,9 @@ class AcpModelListTest {
   }
 
   @Test
-  fun `an update that repeats the list of the start, or names only the mode, is no news`() = connected(modelsAsConfigOption = true) { c ->
+  fun `an update that repeats the list of the start, or names only the mode, is no news`() = connected(modelsAsConfigOption = true) { c, id ->
     // Replay's own list at the start, as Claude and Codex repeat it after each switch.
-    c.notified(SessionUpdate.ConfigOptionUpdate(listOf(
+    c.told(id, SessionUpdate.ConfigOptionUpdate(listOf(
       select("model", SessionConfigOptionCategory.MODEL, ReplayAgent.FAST, ReplayAgent.FAST, ReplayAgent.SLOW).let {
         it.copy(options = SessionConfigSelectOptions.Flat(listOf(SessionConfigSelectOption(SessionConfigValueId(ReplayAgent.FAST), "Replay Fast"),
                                                                  SessionConfigSelectOption(SessionConfigValueId(ReplayAgent.SLOW), "Replay Slow"))))
@@ -62,17 +69,17 @@ class AcpModelListTest {
       },
     )))
     c.notified(SessionUpdate.CurrentModeUpdate(SessionModeId("ask")))
-    c.notified(SessionUpdate.ConfigOptionUpdate(listOf(select("mode", SessionConfigOptionCategory.MODE, "ask", "auto", "ask"))))
+    c.told(id, SessionUpdate.ConfigOptionUpdate(listOf(select("mode", SessionConfigOptionCategory.MODE, "ask", "auto", "ask"))))
     assertNull(withTimeoutOrNull(300) { c.modelAnnouncements.first() })
   }
 
   @Test
-  fun `a model option that comes later takes the place of a model list of the start`() = connected(modelsAsConfigOption = false) { c ->
-    c.notified(SessionUpdate.ConfigOptionUpdate(listOf(select("model", SessionConfigOptionCategory.MODEL, "b", "a", "b"))))
-    assertEquals(listOf("a", "b"), withTimeout(10_000) { c.modelAnnouncements.first() }.models?.map { it.id })
+  fun `a model option that comes later takes the place of a model list of the start`() = connected(modelsAsConfigOption = false) { c, id ->
+    c.told(id, SessionUpdate.ConfigOptionUpdate(listOf(select("model", SessionConfigOptionCategory.MODEL, "replay-b", "replay-a", "replay-b"))))
+    assertEquals(listOf("replay-a", "replay-b"), withTimeout(10_000) { c.modelAnnouncements.first() }.models?.map { it.id })
     // A session that announced no options at its start takes no option later: the pick still goes the way of the model list.
-    c.selectModel("b")
-    assertEquals("b", c.prompt("model").toList().filterIsInstance<j3.agents.AgentEvent.MessageChunk>().joinToString("") { it.text })
+    c.selectModel("replay-b")
+    assertEquals("replay-b", c.prompt("model").toList().filterIsInstance<j3.agents.AgentEvent.MessageChunk>().joinToString("") { it.text })
   }
 
   @Test

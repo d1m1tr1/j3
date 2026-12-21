@@ -79,7 +79,7 @@ class ThreadSessionPickTest {
       assertEquals(listOf("prompt"), told.toList())
       assertEquals("m1" to "low", store.get(id)!!.let { it.modelId to it.effortId })
       assertEquals(
-        listOf("Fake did not take the model Two. It runs One.", "Fake did not take the effort High. It runs Low."),
+        listOf("Fake did not take the model Two. It runs One. It said: no model", "Fake did not take the effort High. It runs Low. It said: no effort"),
         store.transcript(id).filterIsInstance<j3.threads.TranscriptItem.Notice>().map { it.text },
       )
       // A pick made later is kept only when the agent takes it.
