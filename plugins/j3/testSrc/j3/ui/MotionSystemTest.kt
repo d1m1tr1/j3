@@ -67,7 +67,7 @@ class MotionSystemTest {
     assertEquals(null, source.listener)
   }
 
-  private class FakeNative(val fails: Boolean = false, var on: Boolean = false) : ReduceMotionNative {
+  private class FakeNative(val fails: Boolean = false, var on: Boolean = false, val observeFails: Boolean = fails, val closeFails: Boolean = false) : ReduceMotionNative {
     var observers = 0
     var closed = 0
     var listener: (() -> Unit)? = null
@@ -75,20 +75,21 @@ class MotionSystemTest {
     override fun read(): Boolean = if (fails) error("no runtime") else on
 
     override fun observe(onChange: () -> Unit): AutoCloseable {
-      if (fails) error("no class")
+      if (observeFails) error("no class")
       observers++
       listener = onChange
-      return AutoCloseable { closed++ }
+      return AutoCloseable { closed++; if (closeFails) error("no runtime") }
     }
   }
 
-  private class FakeSimple(var on: Boolean = false) : SimplifiedUiSignal {
+  private class FakeSimple(var on: Boolean = false, val fails: Boolean = false) : SimplifiedUiSignal {
     var listener: (() -> Unit)? = null
     var closed = 0
 
     override fun read(): Boolean = on
 
     override fun subscribe(onChange: () -> Unit): AutoCloseable {
+      if (fails) error("not loaded")
       listener = onChange
       return AutoCloseable { closed++ }
     }
@@ -143,5 +144,124 @@ class MotionSystemTest {
     assertFalse(system.allowed.value)
     assertEquals(1, warnings.size, "$warnings")
     system.close()
+  }
+
+  @Test
+  fun `Codex on e4a1dbf7b52b - the signals are read again once the watch stands, so a change in between is not lost`() {
+    val scope = TestScope()
+    var reads = 0
+    val source = object : MotionSignalsSource {
+      override fun read(): SystemSignals = SystemSignals(reduceMotion = reads++ > 0, simplifiedUi = false)
+      override fun watch(onChange: () -> Unit): AutoCloseable = AutoCloseable {}
+    }
+    val system = MotionSystem(source, MutableStateFlow(MotionSetting.SYSTEM), scope.backgroundScope)
+    scope.runCurrent()
+    assertTrue(system.now.reduceMotion)
+    assertFalse(system.allowed.value)
+  }
+
+  @Test
+  fun `Codex on e4a1dbf7b52b - an observer that fails to register after a good read keeps Reduce motion and logs once`() {
+    val warnings = ArrayList<String>()
+    val signals = MacMotionSignals(isMac = true, reduce = FakeNative(on = true, observeFails = true), simplified = FakeSimple(), toUi = { it.run() }, warn = { what, _ -> warnings += what })
+    val scope = TestScope()
+    val system = MotionSystem(signals, MutableStateFlow(MotionSetting.SYSTEM), scope.backgroundScope)
+    scope.runCurrent()
+    assertTrue(system.now.reduceMotion)
+    assertFalse(system.allowed.value)
+    assertEquals(1, warnings.size, "$warnings")
+    system.close()
+  }
+
+  @Test
+  fun `Codex on e4a1dbf7b52b - a platform subscription that fails leaves no observer, and a close that fails still ends the other`() {
+    val native = FakeNative()
+    val failing = MacMotionSignals(isMac = true, reduce = native, simplified = FakeSimple(fails = true), toUi = { it.run() }, warn = { _, _ -> })
+    assertTrue(runCatching { failing.watch {} }.isFailure)
+    assertEquals(1, native.closed, "the observer went with the failure")
+    val broken = FakeNative(closeFails = true)
+    val simple = FakeSimple()
+    val signals = MacMotionSignals(isMac = true, reduce = broken, simplified = simple, toUi = { it.run() }, warn = { _, _ -> })
+    val watch = signals.watch {}
+    assertTrue(runCatching { watch.close() }.isFailure)
+    assertEquals(1, simple.closed, "the platform's subscription ended anyway")
+  }
+
+  @Test
+  fun `Codex on e4a1dbf7b52b - a cancellation is not taken for a failure of the system`() {
+    val cancelled = object : ReduceMotionNative {
+      override fun read(): Boolean = throw kotlinx.coroutines.CancellationException("cancelled")
+      override fun observe(onChange: () -> Unit): AutoCloseable = AutoCloseable {}
+    }
+    val signals = MacMotionSignals(isMac = true, reduce = cancelled, simplified = FakeSimple(), toUi = { it.run() }, warn = { _, _ -> error("no warning") })
+    assertTrue(runCatching { signals.read() }.exceptionOrNull() is kotlinx.coroutines.CancellationException)
+  }
+
+  /** A native watch whose main thread is a queue the test runs. */
+  private class NativeRig(val failListen: Boolean = false) {
+    val main = ArrayList<Runnable>()
+    val callbacks = HashMap<Long, () -> Unit>()
+    val made = ArrayList<Long>()
+    val listening = ArrayList<Long>()
+    val dropped = ArrayList<Long>()
+    val warnings = ArrayList<String>()
+    val watch = NativeWatch(
+      onMain = { main += it },
+      make = { (100L + made.size).also { made += it } },
+      listen = { if (failListen) error("no centre") else listening += it },
+      drop = { dropped += it; listening -= it },
+      callbacks = callbacks,
+      warn = { what, _ -> warnings += what },
+    )
+
+    fun runMain() {
+      while (main.isNotEmpty()) main.removeAt(0).run()
+    }
+  }
+
+  @Test
+  fun `Codex on e4a1dbf7b52b - a native observer is made and heard on the main thread, read once more, and let go on close`() {
+    val rig = NativeRig()
+    var heard = 0
+    val handle = rig.watch.observe { heard++ }
+    assertEquals(emptyList<Long>(), rig.made, "nothing is made off the main thread")
+    rig.runMain()
+    assertEquals(listOf(100L), rig.listening)
+    assertEquals(1, heard, "read once more when the observer stands")
+    rig.callbacks[100L]!!.invoke()
+    assertEquals(2, heard)
+    val late = rig.callbacks[100L]!!
+    handle.close()
+    assertTrue(rig.callbacks.isEmpty())
+    rig.runMain()
+    assertEquals(listOf(100L), rig.dropped)
+    assertEquals(emptyList<Long>(), rig.listening)
+    late()
+    assertEquals(2, heard, "a late call after close is dropped")
+    handle.close()
+    rig.runMain()
+    assertEquals(listOf(100L), rig.dropped, "a second close does nothing")
+  }
+
+  @Test
+  fun `Codex on e4a1dbf7b52b - a close before the observer is made cancels it`() {
+    val rig = NativeRig()
+    var heard = 0
+    rig.watch.observe { heard++ }.close()
+    rig.runMain()
+    assertEquals(emptyList<Long>(), rig.made)
+    assertEquals(0, heard)
+  }
+
+  @Test
+  fun `Codex on e4a1dbf7b52b - an observer that fails to listen is let go and its callback taken out`() {
+    val rig = NativeRig(failListen = true)
+    var heard = 0
+    rig.watch.observe { heard++ }
+    rig.runMain()
+    assertEquals(listOf(100L), rig.dropped)
+    assertTrue(rig.callbacks.isEmpty())
+    assertEquals(1, rig.warnings.size)
+    assertEquals(0, heard)
   }
 }

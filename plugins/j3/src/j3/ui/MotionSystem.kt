@@ -29,6 +29,11 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 private val LOG = logger<MotionService>()
 
+/** A failure that is not the system's to tell: a cancellation or the platform's control flow goes on up. */
+private fun rethrowControl(e: Throwable) {
+  if (e is com.intellij.openapi.diagnostic.ControlFlowException || e is kotlinx.coroutines.CancellationException) throw e
+}
+
 /** The seam between j3 and the system: what macOS and the platform say about motion now, and a way to hear changes. */
 interface MotionSignalsSource {
   fun read(): SystemSignals
@@ -44,6 +49,11 @@ interface MotionSignalsSource {
 class MotionSystem(private val source: MotionSignalsSource, setting: StateFlow<MotionSetting>, scope: CoroutineScope) : AutoCloseable {
   private val signals = MutableStateFlow(source.read())
   private val watching = source.watch { signals.value = source.read() }
+
+  init {
+    // Read again once the watch stands: a change between the first read and the watch is not lost.
+    signals.value = source.read()
+  }
 
   val allowed: StateFlow<Boolean> =
     combine(setting, signals, ::motionAllowed).stateIn(scope, SharingStarted.Eagerly, motionAllowed(setting.value, signals.value))
@@ -92,6 +102,7 @@ internal class MacMotionSignals(
     reduce.read()
   }
   catch (e: Throwable) {
+    rethrowControl(e)
     warnOnce("j3 motion: macOS Reduce motion was not read; motion follows the platform only", e)
     false
   }
@@ -104,14 +115,27 @@ internal class MacMotionSignals(
       reduce.observe(post)
     }
     catch (e: Throwable) {
+      rethrowControl(e)
       warnOnce("j3 motion: macOS Reduce motion is not heard; motion follows the platform only", e)
       null
     }
-    val simple = simplified.subscribe(post)
+    val simple = try {
+      simplified.subscribe(post)
+    }
+    catch (e: Throwable) {
+      // Nothing is left half set up: the observer goes too.
+      closed.set(true)
+      native?.close()
+      throw e
+    }
     return AutoCloseable {
       if (closed.compareAndSet(false, true)) {
-        native?.close()
-        simple.close()
+        try {
+          native?.close()
+        }
+        finally {
+          simple.close()
+        }
       }
     }
   }
@@ -127,13 +151,26 @@ internal object PlatformSimplifiedUi : SimplifiedUiSignal {
     DrawUtil.isSimplifiedUI()
   }
   catch (e: Throwable) {
+    rethrowControl(e)
     false
   }
 
+  /**
+   * Subscribes at once when the app's components are loaded, else when the app has started; the platform calls
+   * [onChange] once on subscription, so what changed in between is read then.
+   */
   override fun subscribe(onChange: () -> Unit): AutoCloseable {
-    if (!LoadingState.COMPONENTS_LOADED.isOccurred) return AutoCloseable {}
     val parent = Disposer.newDisposable("j3 motion: simple UI")
-    DrawUtil.subscribeSimplifiedUI(parent) { onChange() }
+    if (LoadingState.COMPONENTS_LOADED.isOccurred) DrawUtil.subscribeSimplifiedUI(parent) { onChange() }
+    else {
+      val connection = ApplicationManager.getApplication().messageBus.connect(parent)
+      connection.subscribe(com.intellij.ide.AppLifecycleListener.TOPIC, object : com.intellij.ide.AppLifecycleListener {
+        override fun appStarted() {
+          connection.disconnect()
+          if (!Disposer.isDisposed(parent)) DrawUtil.subscribeSimplifiedUI(parent) { onChange() }
+        }
+      })
+    }
     return AutoCloseable { Disposer.dispose(parent) }
   }
 }
@@ -183,40 +220,84 @@ internal object FoundationReduceMotion : ReduceMotionNative {
 
   override fun observe(onChange: () -> Unit): AutoCloseable {
     val cls = observerClass
-    val registration = Registration()
-    Foundation.executeOnMainThread(true, false) {
-      synchronized(registration) {
-        if (registration.closed) return@synchronized
+    return NativeWatch(
+      onMain = { Foundation.executeOnMainThread(true, false, it) },
+      make = { Foundation.invoke(cls, "new").toLong() },
+      listen = { Foundation.invoke(center(), "addObserver:selector:name:object:", ID(it), Foundation.createSelector(SELECTOR), Foundation.nsString(NOTICE), ID.NIL) },
+      drop = {
         try {
-          val observer = Foundation.invoke(cls, "new")
-          callbacks[observer.toLong()] = { if (!registration.closed) onChange() }
-          Foundation.invoke(center(), "addObserver:selector:name:object:", observer, Foundation.createSelector(SELECTOR), Foundation.nsString(NOTICE), ID.NIL)
-          registration.observer = observer
+          Foundation.invoke(center(), "removeObserver:", ID(it))
         }
-        catch (e: Throwable) {
-          LOG.warn("j3 motion: macOS Reduce motion is not heard", e)
+        finally {
+          Foundation.invoke(ID(it), "release")
         }
-      }
-    }
-    return AutoCloseable {
-      val observer = synchronized(registration) {
-        registration.closed = true
-        registration.observer.also { registration.observer = null }
-      } ?: return@AutoCloseable
-      callbacks.remove(observer.toLong())
-      Foundation.executeOnMainThread(true, false) {
-        Foundation.invoke(center(), "removeObserver:", observer)
-        Foundation.invoke(observer, "release")
-      }
-    }
+      },
+      callbacks = callbacks,
+      warn = { what, e -> LOG.warn(what, e) },
+    ).observe(onChange)
   }
 
   private fun center(): ID = Foundation.invoke(NSWorkspace.getInstance(), "notificationCenter")
+}
 
-  private class Registration {
-    var closed = false
-    var observer: ID? = null
+/**
+ * The life of one native observer, apart from the native calls so that tests can hold it. On the main thread
+ * ([onMain]) it makes the observer ([make], which returns its address), keeps its callback in [callbacks] and has it
+ * listen ([listen]); then it calls [onChange] once, so a change between the first read and now is not lost. A failure
+ * there takes the callback out, lets the observer go ([drop]) and is told to [warn]. A close before that cancels it; a
+ * close after it takes the callback out and lets the observer go on the main thread. A call after a close is dropped.
+ */
+internal class NativeWatch(
+  private val onMain: (Runnable) -> Unit,
+  private val make: () -> Long,
+  private val listen: (Long) -> Unit,
+  private val drop: (Long) -> Unit,
+  private val callbacks: MutableMap<Long, () -> Unit>,
+  private val warn: (String, Throwable) -> Unit,
+) {
+  private var closed = false
+  private var observer: Long? = null
+
+  fun observe(onChange: () -> Unit): AutoCloseable {
+    onMain(Runnable {
+      val made = synchronized(this) {
+        if (closed) return@Runnable
+        var made: Long? = null
+        try {
+          made = make()
+          callbacks[made] = { if (!isClosed()) onChange() }
+          listen(made)
+          observer = made
+          made
+        }
+        catch (e: Throwable) {
+          rethrowControl(e)
+          if (made != null) {
+            callbacks.remove(made)
+            try {
+              drop(made)
+            }
+            catch (dropped: Throwable) {
+              rethrowControl(dropped)
+            }
+          }
+          warn("j3 motion: macOS Reduce motion is not heard; motion follows the platform only", e)
+          null
+        }
+      }
+      if (made != null && !isClosed()) onChange()
+    })
+    return AutoCloseable {
+      val gone = synchronized(this) {
+        closed = true
+        observer.also { observer = null }
+      } ?: return@AutoCloseable
+      callbacks.remove(gone)
+      onMain(Runnable { drop(gone) })
+    }
   }
+
+  private fun isClosed(): Boolean = synchronized(this) { closed }
 }
 
 /**
