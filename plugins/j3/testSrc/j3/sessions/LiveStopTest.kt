@@ -68,14 +68,15 @@ class LiveStopTest {
   }
 
   @Test
-  fun `an agent that exits between the press and the ask is not said to be asked - the stop is let go`() = runTest {
+  fun `an agent that exits between the press and the ask is not asked - the stop is made again, direct`() = runTest {
     val t = table()
     val h = harness(entry(identity = t.id(30)), t = t)
     h.stop.press(listOf("bg-a"))
     h.agent = false
     runCurrent()
     assertEquals(emptyList<String>(), h.messages)
-    assertEquals(LiveState.RUNNING, h.of().state)
+    assertEquals(LiveState.STOPPING, h.of().state)
+    assertEquals(false, h.of().stop?.asked)
   }
 
   @Test

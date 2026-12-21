@@ -102,4 +102,26 @@ class OutputFollowTest {
     assertEquals(PART_LINE_MAX, f.tail.first().length)
     assertEquals("z", f.tail.last())
   }
+
+  @Test
+  fun `a tasks folder that is a link to another session's is not read`() {
+    val other = file("b1", "s-2")
+    Files.writeString(other, "secret of s-2\n")
+    val mine = temp.resolve("-p").resolve("s-1")
+    Files.createDirectories(mine)
+    Files.createSymbolicLink(mine.resolve("tasks"), other.parent)
+    val f = OutputFollow(mine.resolve("tasks").resolve("b1.output").toString(), "b1", "s-1")
+    assertEquals(FollowRead.Unreadable, f.step())
+    assertEquals(TailRead.Unreadable, readTail(mine.resolve("tasks").resolve("b1.output").toString(), "b1", "s-1"))
+  }
+
+  @Test
+  fun `a reader that keeps all loses nothing of a line longer than its bound`() {
+    val path = file()
+    val long = "x".repeat(100_000)
+    Files.writeString(path, long + "\nend\n")
+    val f = OutputFollow(path.toString(), "b1", "s-1", keep = -1, lineMax = 16 * 1024)
+    while (!f.atEnd) f.step()
+    assertEquals(long + "\nend\n", f.all.toString())
+  }
 }

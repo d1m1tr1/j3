@@ -13,7 +13,10 @@ internal class FakeTable : ProcessTable {
     var immune = false
     override fun alive() = living
     override fun parent(): ProcHandle? = parentPid?.let { procs[it] }?.takeIf { it.living }
-    override fun children(): List<ProcHandle> = procs.values.filter { it.living && it.parentPid == pid }
+    override fun children(): List<ProcHandle> {
+      onChildren(pid)
+      return procs.values.filter { it.living && it.parentPid == pid }
+    }
     override fun sameUser() = user
     override fun term(): Boolean { signals += "TERM $pid"; if (dieOn && !immune) living = false; return true }
     override fun kill(): Boolean { signals += "KILL $pid"; if (dieOn && !immune) living = false; return true }
@@ -23,6 +26,8 @@ internal class FakeTable : ProcessTable {
   var dieOn = true
   var writersOf: (Path) -> Observed<Set<Long>> = { Observed.Complete(emptySet()) }
   var selfPid = 10L
+  /** Runs as a process lists its children: a test can replace a process in that moment. */
+  var onChildren: (Long) -> Unit = {}
 
   fun add(pid: Long, parent: Long?, startMs: Long = pid, user: Boolean = true) = Proc(pid, Instant.ofEpochMilli(startMs), parent, user).also { procs[pid] = it }
   fun id(pid: Long) = procs.getValue(pid).let { ProcIdentity(it.pid, it.start!!) }
@@ -30,6 +35,9 @@ internal class FakeTable : ProcessTable {
   override fun of(pid: Long): ProcHandle? = procs[pid]?.takeIf { it.living }
   override fun writers(path: Path) = writersOf(path)
   override fun self(): ProcHandle? = of(selfPid)
+  /** The file of a path: as given, unless a test says what the file system finds there. */
+  var realOf: (Path) -> Observed<Path?> = { Observed.Complete(it) }
+  override fun realFile(path: Path) = realOf(path)
 }
 
 class LiveProcessesTest {
@@ -159,5 +167,40 @@ class LiveProcessesTest {
     t.procs.getValue(31).parentPid = 21
     assertEquals(SignalResult.REFUSED, signalMember(t, t.id(31), t.id(30), retained, forbidden, force = true))
     assertEquals(emptyList<String>(), t.signals)
+  }
+
+  @Test
+  fun `after the root ended no process is added - what survivors start later is never a member`() {
+    val t = table()
+    val root = t.id(30)
+    t.procs.getValue(30).living = false
+    t.add(32, 31, 302)
+    assertEquals(setOf(t.id(31)), retainedMembers(t, root, setOf(t.id(31)), setOf(1L, 10L, 20L)))
+  }
+
+  @Test
+  fun `a parent replaced while its children are listed gives no member`() {
+    val t = table()
+    t.onChildren = { pid ->
+      if (pid == 31L && t.procs.getValue(31).start == Instant.ofEpochMilli(301)) {
+        // The sleep ends; its pid goes to a new process, which starts a child.
+        t.procs[31] = t.Proc(31, Instant.ofEpochMilli(999), 21)
+        t.add(33, 31, 1_000)
+      }
+    }
+    val members = retainedMembers(t, t.id(30), setOf(t.id(31)), setOf(1L, 10L, 20L))
+    assertTrue(33L !in members.map { it.pid }, "$members")
+  }
+
+  @Test
+  fun `a path whose real file is another session's, or no regular file, finds no root`() {
+    val t = table().apply { writersOf = { Observed.Complete(setOf(30L)) } }
+    val path = "/x/-p/s-1/tasks/b1.output"
+    t.realOf = { Observed.Complete(Path.of("/x/-p/s-2/tasks/b1.output")) }
+    assertEquals(Observed.Complete(null), rootOfTask(t, t.id(20), path, "b1", "s-1"))
+    t.realOf = { Observed.Complete(null) }
+    assertEquals(Observed.Complete(null), rootOfTask(t, t.id(20), path, "b1", "s-1"))
+    t.realOf = { Observed.Complete(it) }
+    assertEquals(Observed.Complete(t.id(30)), rootOfTask(t, t.id(20), path, "b1", "s-1"))
   }
 }

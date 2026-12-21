@@ -55,6 +55,8 @@ class OutputFollow(
       if (!attributes.isRegularFile) return FollowRead.Unreadable
       val folder = named.parent?.toRealPath() ?: return FollowRead.Unreadable
       if (folder.fileName?.toString() != "tasks") return FollowRead.Unreadable
+      // The real folder too is the task's: a link to another session's tasks folder gives nothing.
+      if (taskPlace(folder.resolve(named.fileName).toString(), taskId, sessionId) == null) return FollowRead.Unreadable
       var restarted = false
       val key = attributes.fileKey()
       openRecord(folder.resolve(named.fileName)).use { channel ->
@@ -96,12 +98,25 @@ class OutputFollow(
     var start = 0
     for (i in read.indices) {
       if (read[i] != '\n'.code.toByte()) continue
-      val line = kept(carry, read, start, i)
+      // A reader that keeps all keeps the whole line: its carry is never more than [lineMax], and one read more.
+      val line = if (keep < 0) carry + read.copyOfRange(start, i) else kept(carry, read, start, i)
       add(String(line, Charsets.UTF_8))
       carry = ByteArray(0)
       start = i + 1
     }
-    carry = kept(carry, read, start, read.size)
+    if (keep >= 0) {
+      carry = kept(carry, read, start, read.size)
+      return
+    }
+    // Show all loses nothing of a long line: past [lineMax] its start goes to [all] now, with no line break.
+    carry += read.copyOfRange(start, read.size)
+    while (carry.size > lineMax) {
+      var cut = lineMax
+      while (cut > 0 && (carry[cut].toInt() and 0xC0) == 0x80) cut--
+      if (cut == 0) cut = lineMax
+      all.append(cleanOutput(String(carry, 0, cut, Charsets.UTF_8)))
+      carry = carry.copyOfRange(cut, carry.size)
+    }
   }
 
   /** [carry] and [from] to [to] of [read], cut at [lineMax] bytes before a character's start. */

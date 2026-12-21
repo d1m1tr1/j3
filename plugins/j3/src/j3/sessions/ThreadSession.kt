@@ -256,7 +256,9 @@ class ThreadSession(
 
   /** Starts the liveness check when a command that it looks at lives and none runs. To be called under [transcriptOrder]. */
   private fun ensureCheck() {
-    if (checkJob != null || liveCheck.watched().isEmpty()) return
+    if (liveCheck.watched().isEmpty()) return
+    // A check that runs looks now: a short command has its one chance to be seen while it lives.
+    if (checkJob != null) { checkNow(); return }
     checkJob = scope.launch(Dispatchers.IO) {
       while (true) {
         // It ends in one step with the look that finds nothing to watch: a start after it starts a new check.
@@ -270,6 +272,15 @@ class ThreadSession(
         }
         withTimeoutOrNull(liveCheckMs) { checkWake.receive() }
       }
+    }
+  }
+
+  /** The thread was deleted: the liveness check ends and the live work is let go, with no signal to any process. */
+  internal fun forgetLiveWork() {
+    synchronized(transcriptOrder) {
+      checkJob?.cancel()
+      checkJob = null
+      _liveWork.value = LiveWorkState()
     }
   }
 
@@ -362,7 +373,7 @@ class ThreadSession(
   }
 
   /** What a call of the agent's stop tool said so far: the tool, the task it names, its output, and its end. */
-  private class StopCall(var tool: String? = null, var target: String? = null, var output: String? = null, var done: Boolean = false, var told: Boolean = false)
+  private class StopCall(var tool: String? = null, var target: String? = null, var field: String? = null, var output: String? = null, var done: Boolean = false, var told: Boolean = false)
 
   /**
    * The calls of the agent's stop tool, by the owner of their connection and the agent's id of the call, the oldest
@@ -381,11 +392,12 @@ class ThreadSession(
     val id: String
     val tool: String?
     val target: String?
+    var field: String? = null
     var output: String? = null
     var done = false
     when (event) {
-      is AgentEvent.ToolCallStarted -> { id = event.id; tool = event.toolName; target = event.stopsTask }
-      is AgentEvent.ToolCallUpdated -> { id = event.id; tool = event.toolName; target = event.stopsTask; output = event.output; done = event.status == ToolStatus.DONE }
+      is AgentEvent.ToolCallStarted -> { id = event.id; tool = event.toolName; target = event.stopsTask; field = event.stopsField }
+      is AgentEvent.ToolCallUpdated -> { id = event.id; tool = event.toolName; target = event.stopsTask; field = event.stopsField; output = event.output; done = event.status == ToolStatus.DONE }
       else -> return null
     }
     val key = ownerOf(connection).connection to id
@@ -398,10 +410,14 @@ class ThreadSession(
     }
     tool?.let { call.tool = it }
     target?.let { call.target = it }
-    output?.let { call.output = it }
+    field?.let { call.field = it }
+    // No more than the receipt that is read: a long output is not kept for the session's life.
+    output?.let { call.output = it.take(j3.threads.STOP_RECEIPT_KEPT) }
     if (done) call.done = true
     val task = call.target ?: return null
-    if (call.told || !call.done || call.tool !in STOP_TOOL_NAMES || !j3.threads.stopConfirmed(call.output, task)) return null
+    // The task named in the field of the call's own tool (`task_id` of TaskStop, `shell_id` of KillShell), as stopTarget reads it.
+    if (call.told || !call.done || call.tool !in STOP_TOOL_NAMES || (call.field != null && call.field != j3.agents.acp.stopField(call.tool)) ||
+        !j3.threads.stopConfirmed(call.output, task)) return null
     call.told = true
     return task
   }
@@ -441,9 +457,6 @@ class ThreadSession(
   /** The stop that waited for the start of [task] of [owner], taken out; null when none did. To be called under [transcriptOrder]. */
   private fun stopEarly(owner: Owner, task: String): Long? = stopsEarly.remove(owner.connection to task)
 
-  /** The ids of the tasks that live now, by the live work. */
-  private fun liveTaskIds(): Set<String> = _liveWork.value.live.mapTo(HashSet()) { it.taskId }
-
   /**
    * The last work of the reply [generation] ended with no turn open: the thread reads Done at once. After
    * [agentsDoneWaitMs] (the end usually wakes the agent, and the end of that turn says done) the end time is written
@@ -457,6 +470,8 @@ class ThreadSession(
         try {
           if (store.get(threadId) != null) store.update(threadId) { thread ->
             if (thread.state != ThreadState.IDLE || thread.turnStartedAt != null) thread
+            // A failed or limited reply wrote its end at once (Ruling 18): its work ending does not write it again.
+            else if (thread.outcome == j3.threads.TurnOutcome.FAILED || thread.outcome == j3.threads.TurnOutcome.LIMITED) thread
             // A new time of the end makes the thread unread and is told once.
             else maxOf(System.currentTimeMillis(), (thread.finishedAt ?: 0) + 1).let {
               thread.copy(finishedAt = it, backgroundFinishedAt = it, turnFinishedAt = thread.turnEnd)
@@ -582,16 +597,21 @@ class ThreadSession(
 
   /** Reserves the entries [keys] for the stop [id]: STOPPING, under [transcriptOrder]. With no agent, only those with a kept identity. */
   private fun reserveStop(keys: Collection<String>, id: Long): List<LiveEntry> {
-    val agent = agentAlive()
+    val living = agentAlive()
+    // Only the agent that started an entry is asked to stop it: a restored command, or one of an earlier connection,
+    // is not that agent's task (its id may name another task of the new one).
+    val current = synchronized(gate) { connection }?.takeIf { living }
+    val ownerNow = current?.let { c -> synchronized(transcriptOrder) { ownerOf(c) } }
     // The ask is a message of the user: while a turn runs or a message waits, Stop takes no press (the view says why).
-    if (agent && synchronized(gate) { retired || workerActive || pending.isNotEmpty() }) return emptyList()
+    if (living && synchronized(gate) { retired || workerActive || pending.isNotEmpty() }) return emptyList()
     return synchronized(transcriptOrder) {
       val now = System.currentTimeMillis()
-      _liveWork.value.entries.filter { it.key in keys && it.state == LiveState.RUNNING && (agent || it.identity != null) }.onEach {
-        live(LiveSignal.StopAsked(it.key, it.owner, StopAttempt(id, StopStep.ASKED, asked = agent), now))
+      _liveWork.value.entries.filter { it.key in keys && it.state == LiveState.RUNNING && (it.owner == ownerNow || it.identity != null) }.onEach {
+        live(LiveSignal.StopAsked(it.key, it.owner, StopAttempt(id, StopStep.ASKED, asked = ownerNow != null && it.owner == ownerNow), now))
       }
     }
   }
+
 
   /** How often Claude's record is read for the end of a background task, in milliseconds. */
   internal var recordPollMs = 2_000L
@@ -4847,10 +4867,11 @@ class ThreadSession(
     val onUi = com.intellij.openapi.application.ApplicationManager.getApplication()?.isDispatchThread == true
     // A start that the system does not give now proves no end either: such a command is kept for the check.
     fun mayLive(id: ProcIdentity) = processes.of(id.pid)?.takeIf { it.alive() }?.let { it.start == null || it.start == id.start } == true
-    val outliving = _liveWork.value.live.filter { e -> e.identity?.let { onUi || mayLive(it) } == true }
-    // After a step of Stop has recorded its signals ([stopSteps]), as every end of an entry.
-    if (outliving.isNotEmpty()) synchronized(stopSteps) {
+    // After a step of Stop has recorded its signals ([stopSteps]), as every end of an entry. Read under the locks:
+    // an identity that the check established meanwhile is in the snapshot.
+    synchronized(stopSteps) {
       synchronized(transcriptOrder) {
+        val outliving = _liveWork.value.live.filter { e -> e.identity?.let { onUi || mayLive(it) } == true }
         for ((owner, entries) in outliving.groupBy { it.owner }) {
           if (from == null || ownerOf(from) == owner) live(LiveSignal.AgentExited(owner, now, entries.mapNotNullTo(HashSet()) { it.identity }))
         }
@@ -5598,6 +5619,8 @@ internal suspend fun deleteThread(
         delete(id)
         deleted = true
         session?.dropMessagesOfThreads()
+        // The thread is gone: its live work is not looked at any more (its processes are not stopped either).
+        session?.forgetLiveWork()
       }
       catch (e: Exception) {
         problem = "its records could not be removed (${e.message ?: e.javaClass.simpleName})"

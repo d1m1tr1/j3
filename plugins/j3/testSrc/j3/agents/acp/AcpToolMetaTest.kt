@@ -269,4 +269,14 @@ class AcpToolMetaTest {
     // A number is no text.
     assertNull(backgroundStart(JsonPrimitive(7), null))
   }
+
+  @Test
+  fun `the input of a stop call says which field named the task, and one that names two says none`() {
+    assertEquals("task_id" to "b1", stopInput(json("""{"task_id":"b1"}""")))
+    assertEquals("shell_id" to "b1", stopInput(json("""{"shell_id":"b1"}""")))
+    assertNull(stopInput(json("""{"task_id":"b1","shell_id":"b2"}""")))
+    assertEquals("task_id", stopField("TaskStop"))
+    assertEquals("shell_id", stopField("KillShell"))
+    assertNull(stopField("Bash"))
+  }
 }

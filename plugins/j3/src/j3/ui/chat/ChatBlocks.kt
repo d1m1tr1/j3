@@ -436,7 +436,8 @@ data class BackgroundRow(
 /** The background work of [items], in order. */
 fun backgroundRows(items: List<TranscriptItem>): List<BackgroundRow> = items.filterIsInstance<TranscriptItem.Background>().map {
   BackgroundRow(
-    it.taskId, it.command, it.startedAt, j3.threads.backgroundState(it.state), it.exit, it.endedAt, it.outputPath, it.sessionId,
+    // Masked as Details masks it: Running now's line and its spoken words show no secret.
+    it.taskId, j3.threads.wholeCommand(it.command)?.lineSequence()?.first() ?: it.command, it.startedAt, j3.threads.backgroundState(it.state), it.exit, it.endedAt, it.outputPath, it.sessionId,
     j3.threads.backgroundKind(it.kind), it.toolKey, it.model, it.codex, it.answer, if (it.codex) it.key else "",
   )
 }

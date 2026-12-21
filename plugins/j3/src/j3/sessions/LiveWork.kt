@@ -194,7 +194,7 @@ fun apply(state: LiveWorkState, signal: LiveSignal): LiveWorkState = when (signa
     else if (e.identity != null && e.identity in signal.alive) e.copy(agentAlive = false, lastSignalAt = signal.at)
     else stoppingOr(e, LiveState.GONE, null, signal.at, EndedBy.SESSION)
   })
-  is LiveSignal.Started, is LiveSignal.RecordEnded, is LiveSignal.ToolStopped, is LiveSignal.CodexEnded, is LiveSignal.CodexExit,
+  is LiveSignal.RecordEnded, is LiveSignal.ToolStopped, is LiveSignal.CodexEnded, is LiveSignal.CodexExit,
   is LiveSignal.ProcessSeen, is LiveSignal.ProcessGone, is LiveSignal.StopAsked, is LiveSignal.StopWithdrawn,
   is LiveSignal.StopStepDone, is LiveSignal.StopFailed -> keyed(state, signal)
 }

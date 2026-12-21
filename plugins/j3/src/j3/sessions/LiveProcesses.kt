@@ -41,6 +41,23 @@ interface ProcessTable {
   fun writers(path: Path): Observed<Set<Long>>
   /** j3's own process. */
   fun self(): ProcHandle?
+  /**
+   * The file that [path] names, by its real folder, with no link followed in its own name: a regular file, else
+   * null. Failed when the file system could not say.
+   */
+  fun realFile(path: Path): Observed<Path?> = try {
+    if (!java.nio.file.Files.readAttributes(path, java.nio.file.attribute.BasicFileAttributes::class.java, java.nio.file.LinkOption.NOFOLLOW_LINKS).isRegularFile) Observed.Complete(null)
+    else Observed.Complete(path.parent?.toRealPath()?.resolve(path.fileName))
+  }
+  catch (_: java.nio.file.NoSuchFileException) {
+    Observed.Complete(null)
+  }
+  catch (_: java.io.IOException) {
+    Observed.Failed
+  }
+  catch (_: SecurityException) {
+    Observed.Failed
+  }
 }
 
 /** The process of an agent, as its connection started it: its identity, when the runtime gave its start. */
@@ -124,7 +141,15 @@ fun findRoot(table: ProcessTable, agent: ProcIdentity, output: Path, listedAt: L
 /** [findRoot] for the output file of the task [taskId] of the agent session [sessionId] only; any other path finds nothing. */
 fun rootOfTask(table: ProcessTable, agent: ProcIdentity, outputPath: String, taskId: String, sessionId: String?): Observed<ProcIdentity?> {
   taskPlace(outputPath, taskId, sessionId) ?: return Observed.Complete(null)
-  return findRoot(table, agent, Path.of(outputPath), System.currentTimeMillis())
+  // The file itself, by its real folder, with no link followed in its own name: a substituted path names nothing.
+  val named = try { Path.of(outputPath) } catch (_: java.nio.file.InvalidPathException) { return Observed.Complete(null) }
+  val real = when (val found = table.realFile(named)) {
+    is Observed.Complete -> found.value ?: return Observed.Complete(null)
+    Observed.Failed -> return Observed.Failed
+    Observed.Ambiguous -> return Observed.Ambiguous
+  }
+  taskPlace(real.toString(), taskId, sessionId) ?: return Observed.Complete(null)
+  return findRoot(table, agent, real, System.currentTimeMillis())
 }
 
 /**
@@ -134,7 +159,7 @@ fun rootOfTask(table: ProcessTable, agent: ProcIdentity, outputPath: String, tas
  */
 fun retainedMembers(table: ProcessTable, root: ProcIdentity, retained: Set<ProcIdentity>, forbidden: Set<Long>): Set<ProcIdentity> {
   val out = LinkedHashSet<ProcIdentity>()
-  val queue = ArrayDeque<ProcHandle>()
+  val queue = ArrayDeque<Pair<ProcIdentity, ProcHandle>>()
   // While the root lives, a retained member must still descend from it: a set that holds anything else (a bug, a
   // stale member) gives nothing more. With the root gone, the members it had stay: they were found under it.
   val rootLives = freshHandle(table, root) != null
@@ -143,13 +168,24 @@ fun retainedMembers(table: ProcessTable, root: ProcIdentity, retained: Set<ProcI
     val h = freshHandle(table, member) ?: continue
     if (!h.sameUser()) continue
     if (rootLives && member != root && !descends(h, root)) continue
-    if (out.add(member)) queue.addLast(h)
+    if (out.add(member)) queue.addLast(member to h)
   }
+  // Ruling 19: with the root gone the set is frozen. Nothing is found under the members any more: what they start
+  // now was never seen under the living root.
+  if (!rootLives) return out
   while (queue.isNotEmpty() && out.size < MEMBERS_MAX) {
-    for (child in queue.removeFirst().children()) {
+    val (parent, h) = queue.removeFirst()
+    val children = h.children()
+    // Read again after the listing: a parent whose pid went to another process meanwhile, or a root that ended,
+    // gives no child (the children listed may be the new process's).
+    if (freshHandle(table, parent) == null || freshHandle(table, root) == null) continue
+    for (child in children) {
+      if (out.size >= MEMBERS_MAX) break
       if (child.pid in forbidden || !child.sameUser()) continue
       val id = identityOf(child) ?: continue
-      if (out.add(id)) queue.addLast(child)
+      // A child starts after its parent, and its parent is still this parent.
+      if (id.start.isBefore(parent.start) || child.parent()?.pid != parent.pid) continue
+      if (out.add(id)) queue.addLast(id to child)
     }
   }
   return out
@@ -183,7 +219,8 @@ object RealProcesses : ProcessTable {
     override val start: Instant? = h.info().startInstant().orElse(null)
     override fun alive() = h.isAlive
     override fun parent(): ProcHandle? = h.parent().orElse(null)?.let(::Real)
-    override fun children(): List<ProcHandle> = h.children().map<ProcHandle>(::Real).toList()
+    // Bounded: a process with more children than a stop ever keeps gives no more than that.
+    override fun children(): List<ProcHandle> = h.children().limit(MEMBERS_MAX.toLong()).map<ProcHandle>(::Real).toList()
     override fun sameUser() = user != null && h.info().user().orElse(null) == user
     override fun term() = h.destroy()
     override fun kill() = h.destroyForcibly()
@@ -203,7 +240,14 @@ object RealProcesses : ProcessTable {
     try {
       try { lister.outputStream.close() } catch (_: IOException) {}
       val text = java.util.concurrent.atomic.AtomicReference<String>()
-      val reader = Thread({ try { text.set(lister.inputStream.bufferedReader().readText()) } catch (_: IOException) {} }, "j3-lsof-output")
+      // At most [LSOF_MAX_BYTES]: more than that is no answer about one file.
+      val reader = Thread({
+        try {
+          val bytes = lister.inputStream.readNBytes(LSOF_MAX_BYTES + 1)
+          if (bytes.size <= LSOF_MAX_BYTES) text.set(String(bytes, Charsets.UTF_8))
+        }
+        catch (_: IOException) {}
+      }, "j3-lsof-output")
       reader.isDaemon = true
       reader.start()
       val deadline = System.nanoTime() + LSOF_LIMIT_MS * 1_000_000
@@ -221,6 +265,7 @@ object RealProcesses : ProcessTable {
   }
 
   private const val LSOF_LIMIT_MS = 2_000L
+  private const val LSOF_MAX_BYTES = 256 * 1024
 }
 
 /** The pids of `lsof -Fpa` output that hold a descriptor open for writing (`aw` or `au`). */

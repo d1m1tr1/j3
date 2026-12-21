@@ -261,7 +261,8 @@ internal fun CommandFold(item: LiveItem, act: LiveActions) {
   val lines = output?.lines.orEmpty().takeLast(FOLD_LINES)
   if (lines.isNotEmpty()) Column(box.testTag("live-output-${item.key}")) {
     lines.forEachIndexed { i, line ->
-      BasicText(line.ifEmpty { " " }, style = Kit.type.code.copy(color = if (i == lines.lastIndex) colors.ink else colors.inkMuted), maxLines = 1, overflow = TextOverflow.Ellipsis, softWrap = false)
+      // Ruling 17: a line too long is cut at the right edge.
+      BasicText(line.ifEmpty { " " }, style = Kit.type.code.copy(color = if (i == lines.lastIndex) colors.ink else colors.inkMuted), maxLines = 1, overflow = TextOverflow.Clip, softWrap = false)
     }
   }
   Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s2), verticalAlignment = Alignment.CenterVertically) {

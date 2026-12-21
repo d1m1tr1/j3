@@ -29,8 +29,6 @@ import j3.ui.kit.swingColor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import androidx.compose.foundation.layout.width
-import androidx.compose.ui.unit.dp
 import java.awt.image.BufferedImage
 import java.time.Instant
 import javax.imageio.ImageIO
@@ -112,6 +110,11 @@ internal suspend fun liveWorkShots(): String {
   // L5: the dev server and the subagent live; pytest ended 1m ago, after the reply.
   val l5 = reply(cmd("dev", Board.DEV, 14 * MIN + 2 * sec), agent("ag", Board.AGENT, 6 * MIN + 11 * sec), cmd("py", Board.PYTEST, 2 * MIN + 12 * sec))
     .with(LiveSignal.RecordEnded("py", owner, LiveState.ENDED, 0, now - 1 * MIN))
+  // The transcript's rows of L5: pytest's still reads running there; the live work no longer follows it.
+  val l5Rows = l5.entries.map { e ->
+    j3.ui.chat.BackgroundRow(e.taskId, e.label, e.startedAt, j3.threads.BackgroundState.RUNNING, null, null, "", "s-1",
+      if (e.kind == j3.sessions.LiveKind.SUBAGENT) j3.threads.BackgroundKind.SUBAGENT else j3.threads.BackgroundKind.COMMAND, e.toolKey)
+  }
   fun facts(state: LiveWorkState, head: ActivityHeader, opened: Boolean = false, turnRuns: Boolean = false) = DetailsFacts(
     title = "Release 0.1.7", threadId = "lw", activity = head, started = true, lastSaid = "Released 0.1.7 to the beta channel.",
     live = liveGroups(state, turnRuns, false, true, opened, now),
@@ -164,6 +167,8 @@ internal suspend fun liveWorkShots(): String {
   val lists = listOf(
     Triple("l1-turn", 320, list(turnRuns, other, old)), Triple("l1-behind", 320, list(behind, other, old)),
     Triple("l1-done", 320, list(doneNow, other, old)), Triple("l1-narrow", 232, list(behind, other)),
+    // L5's thread row: the same moment, 300 wide.
+    Triple("l5-row", 300, list(behind, other)),
   )
   val laf = com.intellij.ide.ui.LafManager.getInstance()
   val before = withContext(Dispatchers.EDT) { laf.currentUIThemeLookAndFeel }
@@ -182,10 +187,12 @@ internal suspend fun liveWorkShots(): String {
       run {
         val image = withContext(Dispatchers.EDT) {
           StatesSheet.compose(356, 300, whole = true) {
-            androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.width(356.dp)) {
-              j3.ui.chat.RunningPanel(emptyList(), 2, {}) {
-                j3.ui.chat.BackgroundLineRow(j3.ui.chat.LineWords("Background · 1 command and 1 subagent", null, null, dashed = true),
-                                             j3.ui.chat.StopLook("Stop", true, null), j3.ui.chat.stopName(1, 1), {}, {})
+            // As the chat makes it: the transcript's rows that the live work follows (pytest ended: not counted).
+            val running = j3.ui.chat.backgroundRunning(l5Rows, j3.ui.chat.liveFollowed(l5))
+            val agents = running.count { it.kind == j3.threads.BackgroundKind.SUBAGENT }
+            j3.ui.chat.RunningPanel(emptyList(), running.size, {}) {
+              j3.ui.chat.backgroundLine(running, "Background", " · ")?.let { line ->
+                j3.ui.chat.BackgroundLineRow(line, j3.ui.chat.stopLook(false, false, stopping = false), j3.ui.chat.stopName(running.size - agents, agents), {}, {})
               }
             }
           }

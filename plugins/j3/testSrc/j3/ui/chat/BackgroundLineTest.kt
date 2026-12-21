@@ -167,4 +167,11 @@ class BackgroundLineTest {
     assertEquals(2, running.size)
     assertEquals("Background · 1 command and 1 subagent", backgroundLine(running, "Background", " · ")!!.words)
   }
+
+  @Test
+  fun `Running now's line masks a secret in the command, as Details does`() {
+    val item = j3.threads.TranscriptItem.Background("bg-t1", "b1", "t1", "curl -H 'Authorization: Bearer ghp_abcdefghijklmnopqrstuvwxyz0123456789' https://x", "", 0)
+    val row = backgroundRows(listOf(item)).single()
+    assertFalse("ghp_abcdefghijklmnopqrstuvwxyz0123456789" in row.command, row.command)
+  }
 }

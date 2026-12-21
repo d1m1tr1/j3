@@ -146,13 +146,15 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
           value++
         }
       }
-      val liveSteps by produceState(emptyMap<String, j3.ui.details.StepsView>(), liveThread, revision, liveState, liveClock) {
+      val liveFolds = remember { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
+      // Read only for the subagents whose fold is open: the transcript is not read each second for nothing.
+      val openAgents = liveState.entries.filter { it.kind == j3.sessions.LiveKind.SUBAGENT && liveFolds["$liveThread|item|${it.key}"] == true }.map { it.toolKey }.toSet()
+      val liveSteps by produceState(emptyMap<String, j3.ui.details.StepsView>(), liveThread, revision, openAgents, liveClock) {
         val id = liveThread ?: run { value = emptyMap(); return@produceState }
-        val keys = liveState.entries.filter { it.kind == j3.sessions.LiveKind.SUBAGENT }.map { it.toolKey }.toSet()
+        val keys = openAgents
         if (keys.isEmpty()) { value = emptyMap(); return@produceState }
         value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { j3.ui.details.subagentSteps(sessions.store.peekTranscript(id), keys, System.currentTimeMillis()) }
       }
-      val liveFolds = remember { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
       // Running now's Details (#79 Call 14): its request is taken once, by this window showing its thread. Now and
       // the Background group unfold, and after the layout the focus goes to the first item (or the group's head).
       val reveal = remember { DetailsReveal.getInstance(project) }
@@ -299,8 +301,11 @@ private suspend fun focusWhenLaidOut(focus: androidx.compose.ui.focus.FocusReque
   var waited = 0L
   while (waited <= REVEAL_LAYOUT_MS) {
     try {
-      focus.requestFocus()
-      return
+      // Taken when the part is there: a request that the part did not take is tried again.
+      val taken: Any = focus.requestFocus()
+      if (taken != false) return
+      kotlinx.coroutines.delay(REVEAL_STEP_MS)
+      waited += REVEAL_STEP_MS
     }
     catch (_: IllegalStateException) {
       kotlinx.coroutines.delay(REVEAL_STEP_MS)

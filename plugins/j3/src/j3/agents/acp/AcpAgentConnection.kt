@@ -133,11 +133,18 @@ internal fun stopTarget(toolName: String?, rawInput: JsonElement?): String? {
  * no tool name: the name and the input can come in different updates. The session takes it only for a call whose
  * tool is a stop tool. Null for an id that is not one name of at most 64 letters, digits, `_` and `-`.
  */
-internal fun stopInputId(rawInput: JsonElement?): String? {
+internal fun stopInputId(rawInput: JsonElement?): String? = stopInput(rawInput)?.second
+
+/** [stopInputId] with the field that named it; null for an input that names a task in both fields, or in neither. */
+internal fun stopInput(rawInput: JsonElement?): Pair<String, String>? {
   val input = rawInput as? JsonObject ?: return null
-  val id = ((input["task_id"] ?: input["shell_id"]) as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return null
-  return id.takeIf { TASK_ID.matches(it) }
+  val named = listOf("task_id", "shell_id").mapNotNull { field -> (input[field] as? JsonPrimitive)?.takeIf { it.isString }?.content?.let { field to it } }
+  val one = named.singleOrNull() ?: return null
+  return one.takeIf { TASK_ID.matches(it.second) }
 }
+
+/** The field of the input of the stop tool [toolName] that names its task; null for a tool that is no stop tool. */
+internal fun stopField(toolName: String?): String? = STOP_TOOLS[toolName]
 
 /** The exit code in a tool call's raw output: a whole number named `exitCode` or `exit_code`. Null when there is none. */
 internal fun exitCode(rawOutput: JsonElement?): Int? {
@@ -1682,7 +1689,7 @@ class AcpAgentConnection(
         toolName = claudeMeta(update._meta, "toolName"), parent = claudeMeta(update._meta, "parentToolUseId"),
         subject = toolSubject(update.rawInput), command = toolCommand(update.rawInput),
         description = toolDescription(update.rawInput), report = handbackReport(claudeMeta(update._meta, "toolName"), update.rawInput),
-        stopsTask = stopInputId(update.rawInput),
+        stopsTask = stopInputId(update.rawInput), stopsField = stopInput(update.rawInput)?.first,
       )
       val code = exitCode(update.rawOutput)
       val asked = backgroundAsked(update.rawInput, update._meta)
@@ -1692,7 +1699,7 @@ class AcpAgentConnection(
       // The update that the start carries says the tool and the parent of its start: a reader of updates alone finds them.
       if (hasDetail) listOf(started, AgentEvent.ToolCallUpdated(id, status(update.status), null, output(update.content), diff(update.content), exitCode = code,
                                                                 toolName = started.toolName, parent = started.parent,
-                                                                backgroundAsked = asked, background = background, stopsTask = started.stopsTask))
+                                                                backgroundAsked = asked, background = background, stopsTask = started.stopsTask, stopsField = started.stopsField))
       else listOf(started)
     }
     is SessionUpdate.ToolCallUpdate -> listOf(
@@ -1703,7 +1710,7 @@ class AcpAgentConnection(
                                  description = toolDescription(update.rawInput), report = handbackReport(claudeMeta(update._meta, "toolName"), update.rawInput),
                                  backgroundAsked = backgroundAsked(update.rawInput, update._meta),
                                  background = backgroundStart(update.rawOutput, output(update.content)) ?: subagentStart(update._meta, output(update.content)),
-                                 stopsTask = stopInputId(update.rawInput))
+                                 stopsTask = stopInputId(update.rawInput), stopsField = stopInput(update.rawInput)?.first)
     )
     is SessionUpdate.AvailableCommandsUpdate -> listOf(commands(update))
     // In either form the agent reports it: as a mode update, or as a change of its mode option.

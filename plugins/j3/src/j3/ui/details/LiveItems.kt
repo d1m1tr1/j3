@@ -121,7 +121,9 @@ internal fun liveItem(entry: LiveEntry, state: LiveWorkState, turnRuns: Boolean,
     LiveState.STOPPING, LiveState.GONE -> null
     else -> time
   }
-  val said = listOfNotNull(detailsText(if (code) "live.kind.command" else "live.kind.subagent"), what, stateWord, result, saidTime).joinToString(", ")
+  // The row's name says the whole command, every line (L3: the popup's words are said as the row's name).
+  val whole = if (code) plainLine(entry.command.lines().joinToString(" ")) else what
+  val said = listOfNotNull(detailsText(if (code) "live.kind.command" else "live.kind.subagent"), whole, stateWord, result, saidTime).joinToString(", ")
   val reply = state.reply
   val note = when {
     entry.state == LiveState.STOPPED && entry.endedBy == EndedBy.STOP_TERM -> detailsText("live.note.stopTerm")

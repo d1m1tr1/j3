@@ -49,6 +49,8 @@ fun readTail(outputPath: String, taskId: String, sessionId: String?): TailRead {
     if (!Files.readAttributes(named, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).isRegularFile) return TailRead.Unreadable
     val folder = named.parent?.toRealPath() ?: return TailRead.Unreadable
     if (folder.fileName?.toString() != TASKS) return TailRead.Unreadable
+    // The real folder too is the task's: a link to another session's tasks folder gives nothing.
+    if (taskPlace(folder.resolve(named.fileName).toString(), taskId, sessionId) == null) return TailRead.Unreadable
     val bytes = openRecord(folder.resolve(named.fileName)).use { channel ->
       val size = channel.size()
       val start = maxOf(0L, size - TAIL_MAX_BYTES)

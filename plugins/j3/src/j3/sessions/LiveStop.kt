@@ -90,13 +90,19 @@ class LiveStop(
   private fun mayLive(id: ProcIdentity): Boolean = table.of(id.pid)?.takeIf { it.alive() }?.let { it.start == null || it.start == id.start } == true
 
   private suspend fun run(id: Long, reserved: List<LiveEntry>) {
-    // As the reservation decided, which the notice says: an attempt that said it asks the agent asks it, or stops.
-    val asked = synchronized(stepLock) { reserved.any { r -> heldNow(r.key, id)?.stop?.asked == true } }
-    if (asked) {
-      // A message that is dropped before the agent has it rolls the reservation back too; so does an agent that
-      // exited since the press (the next press stops directly).
+    // As the reservation decided, which the notice says: the entries of the agent that is asked are asked; the others
+    // (a restored command, one of an earlier connection) are stopped directly.
+    val toAsk = synchronized(stepLock) { reserved.filter { r -> heldNow(r.key, id)?.stop?.asked == true } }
+    if (toAsk.isNotEmpty()) {
       val withdraw = { for (e in reserved) apply(LiveSignal.StopWithdrawn(e.key, e.owner, id)) }
-      if (!agentAlive() || !ask(reserved, withdraw)) {
+      // The agent exited since the press: nobody to ask. The attempt is let go and made again, now direct (Call 7).
+      if (!agentAlive()) {
+        withdraw()
+        press(reserved.map { it.key })
+        return
+      }
+      // A message that is dropped before the agent has it rolls the reservation back too.
+      if (!ask(toAsk, withdraw)) {
         withdraw()
         return
       }
@@ -125,7 +131,8 @@ class LiveStop(
         // keeps this attempt's members: what the root started still gets its SIGKILL.
         if (e != null && e.state.live && e.stop?.id != id) return@synchronized
         // What the members started since SIGTERM is a member too: found under them now. Nothing else is added.
-        t.members = retainedMembers(table, t.root, t.members, forbidden)
+        // Kept with the members seen before: a member that this look could not read is still looked for at the end.
+        t.members = t.members + retainedMembers(table, t.root, t.members, forbidden)
         var sent = false
         for (member in t.members) if (freshHandle(table, member) != null && signalMember(table, member, t.root, t.members, forbidden, force = true) == SignalResult.SENT) sent = true
         if (sent) t.sent = true

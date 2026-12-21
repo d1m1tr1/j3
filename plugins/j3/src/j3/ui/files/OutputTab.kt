@@ -111,12 +111,16 @@ internal class OutputTabs(private val project: Project, private val scope: Corou
         try {
           var last: TailRead? = null
           while (manager.isFileOpenAsync(file)) {
+            // Read before the value: what is kept after the end is the last there is.
+            val ended = session.liveWork.value.entries.none { it.key == entry.key && it.state.live }
             val now = kept.value
             if (now != last && manager.isFileShownAsync(file)) {
               last = now
               val text = CODEX_KEPT_HEAD + "\n\n" + ((now as? TailRead.Text)?.text.orEmpty())
               withContext(Dispatchers.EDT) { replace(file, document, text) }
             }
+            // Ended and shown once since: the tab reads no more.
+            if (ended && last == now) break
             delay(OUTPUT_TAB_READ_MS)
           }
         }

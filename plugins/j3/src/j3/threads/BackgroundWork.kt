@@ -139,6 +139,9 @@ class BackgroundStarts {
   }
 }
 
+/** How much of a stop tool's output is kept to be read: one more than [stopConfirmed] reads, so a longer one still reads as too long. */
+const val STOP_RECEIPT_KEPT = RECEIPT_READ_MAX + 1
+
 /** The words with which the agent's stop tool says that it stopped a task (#79 Gate 0b). */
 private const val STOPPED_TASK = "Successfully stopped task: "
 
