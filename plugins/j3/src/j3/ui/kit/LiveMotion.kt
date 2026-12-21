@@ -40,8 +40,10 @@ class LiveMotion(
   private val checkThread: () -> Unit = {},
   /** Told of a Swing listener that failed, once for each; the ticker and the other listeners go on. */
   private val report: (Throwable) -> Unit = {},
+  /** The phase it starts from: a picture draws one chosen moment. */
+  startAt: Long = 0L,
 ) {
-  private val phase = mutableLongStateOf(0L)
+  private val phase = mutableLongStateOf(startAt)
 
   /** The shared phase, in ms. Read it only inside `graphicsLayer` or a draw. */
   val phaseMs: State<Long> get() = phase

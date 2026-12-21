@@ -25,7 +25,7 @@ class SettingsCatalogTest {
         "Settings › Permissions", "Settings › Git and pull requests", "Settings › Git and pull requests › Create pull requests as drafts", "Settings › Git and pull requests › Fetch from remotes in the background", "Settings › Artifacts › Pages from",
         "Settings › Notifications › Needs an approval or asks a question", "Settings › Notifications › Finishes", "Settings › Notifications › Fails",
         "Settings › Notifications › Reaches a usage limit", "Settings › Notifications › Play a sound", "Settings › Notifications › Also for the thread in front while j3 is active",
-        "Settings › Keymap", "Settings › Appearance",
+        "Settings › Keymap", "Settings › Appearance", "Settings › Appearance › Motion",
         "Settings › Plugins", "Settings › Plugins › Browse the plugin marketplace",
       ),
       SETTING_ENTRIES.map(::settingName),
@@ -35,6 +35,17 @@ class SettingsCatalogTest {
     // Every page has an entry, and every entry an id of its own.
     assertEquals(SettingsPage.entries.toSet(), SETTING_ENTRIES.map { it.page }.toSet())
     assertEquals(SETTING_ENTRIES.size, SETTING_ENTRIES.map { it.id }.toSet().size)
+  }
+
+  @Test
+  fun `issue 74 - motion, reduce motion and animation find the setting on Appearance, with what it is set to`() = j3.withTempHome {
+    for (query in listOf("motion", "reduce motion", "animation")) {
+      val item = settingItems(SettingsValues(), query, 50).first()
+      assertEquals("Settings › Appearance › Motion", item.name, query)
+      assertEquals(SettingsPage.APPEARANCE.id, item.pageId)
+    }
+    fun value(setting: j3.ui.kit.MotionSetting) = SETTING_ENTRIES.single { it.id == "appearance.motion" }.value(SettingsValues(motion = setting))
+    assertEquals(listOf("System", "On", "Off"), j3.ui.kit.MotionSetting.entries.map(::value))
   }
 
   @Test

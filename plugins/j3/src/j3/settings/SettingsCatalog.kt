@@ -67,6 +67,13 @@ val SETTING_ENTRIES: List<SettingEntry> = listOf(
   SettingEntry(SettingsPage.NOTIFICATIONS, "notifications.$id", choice.label) { box(choice.get(it.notify)) }
 } + listOf(
   SettingEntry(SettingsPage.KEYS, "keymap", null), SettingEntry(SettingsPage.APPEARANCE, "appearance", null),
+  SettingEntry(SettingsPage.APPEARANCE, "appearance.motion", MOTION_SETTING, words = listOf("System", "On", "Off"), also = listOf("reduce motion", "animation")) { values ->
+    when (values.motion) {
+      j3.ui.kit.MotionSetting.SYSTEM -> settingsPageWord("motion.system")
+      j3.ui.kit.MotionSetting.ON -> settingsPageWord("motion.on")
+      j3.ui.kit.MotionSetting.OFF -> settingsPageWord("motion.off")
+    }
+  },
   SettingEntry(SettingsPage.PLUGINS, "plugins", null),
   SettingEntry(SettingsPage.PLUGINS, "plugins.marketplace", MARKETPLACE_SWITCH) { box(it.pluginMarketplace) },
 )

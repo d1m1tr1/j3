@@ -27,9 +27,12 @@ import kotlin.coroutines.EmptyCoroutineContext
 
 /**
  * What live marks move by: the shared ticker [motion], whether the policy lets them move ([allowed]), and the
- * [clock] their start delay counts on (the ticker's own).
+ * [clock] their start delay counts on (the ticker's own). [startDelayMs] is 0 in a picture of a chosen moment.
  */
-class MotionEnv(val motion: LiveMotion, val allowed: State<Boolean>, val clock: MotionClock = SystemMotionClock) {
+class MotionEnv(
+  val motion: LiveMotion, val allowed: State<Boolean>, val clock: MotionClock = SystemMotionClock,
+  internal val startDelayMs: Int = KitMotion.START_DELAY_MS,
+) {
   companion object {
     /** No motion: what a surface with no app gets (tests, pictures without one). Nothing subscribes to its ticker. */
     val Still: MotionEnv = MotionEnv(LiveMotion(CoroutineScope(EmptyCoroutineContext)), mutableStateOf(false))
@@ -119,7 +122,7 @@ internal fun motionGate(live: Boolean, frozen: Boolean, liveSinceMs: Long?, iden
   LaunchedEffect(start, eligible) {
     val since = start.since
     if (!eligible || start.started || since == null) return@LaunchedEffect
-    val wait = KitMotion.START_DELAY_MS - (env.clock.nowMs() - since)
+    val wait = env.startDelayMs - (env.clock.nowMs() - since)
     if (wait > 0) delay(wait)
     start.started = true
   }

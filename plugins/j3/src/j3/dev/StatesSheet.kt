@@ -38,10 +38,10 @@ internal object StatesSheet {
 
   /**
    * [content] in j3's theme, [width] wide and as tall as it comes, [maxHeight] at most; with [whole], [maxHeight]
-   * tall whatever it holds, as a window is. On the UI thread only.
+   * tall whatever it holds, as a window is. The picture is the last of [frames] after the first. On the UI thread only.
    */
   @OptIn(org.jetbrains.jewel.foundation.ExperimentalJewelApi::class)
-  fun compose(width: Int, maxHeight: Int = 1600, whole: Boolean = false, content: @Composable () -> Unit): BufferedImage {
+  fun compose(width: Int, maxHeight: Int = 1600, whole: Boolean = false, frames: Int = 3, content: @Composable () -> Unit): BufferedImage {
     var height = 0
     val scene = androidx.compose.ui.ImageComposeScene(width, maxHeight, Density(1f)) {
       org.jetbrains.jewel.bridge.theme.SwingBridgeTheme {
@@ -51,7 +51,7 @@ internal object StatesSheet {
     try {
       // The first frames lay the page out and let what it starts settle; the last one is the picture.
       var image = scene.render(0)
-      for (frame in 1..3) image = scene.render(frame * 16_000_000L)
+      for (frame in 1..frames) image = scene.render(frame * 16_000_000L)
       val bytes = image.encodeToData(org.jetbrains.skia.EncodedImageFormat.PNG)?.bytes ?: return BufferedImage(width, 1, BufferedImage.TYPE_INT_RGB)
       val drawn = javax.imageio.ImageIO.read(java.io.ByteArrayInputStream(bytes))
       return drawn.getSubimage(0, 0, width, if (whole) maxHeight else height.coerceIn(1, maxHeight))

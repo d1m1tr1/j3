@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
@@ -20,6 +21,9 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import com.intellij.openapi.options.Configurable
 import com.intellij.openapi.options.SearchableConfigurable
 import j3.ui.chat.pictureGlyph
@@ -29,7 +33,10 @@ import j3.ui.kit.KitSpace
 import j3.ui.kit.KitSpace.dp as S
 import j3.ui.kit.KitSwing
 import j3.ui.kit.KitSwingType
+import j3.ui.kit.MotionSetting
+import j3.ui.kit.Segmented
 import j3.ui.kit.SettingsCard
+import j3.ui.kit.SettingsRow
 import java.awt.BorderLayout
 import java.awt.Dimension
 import javax.swing.JComponent
@@ -47,8 +54,11 @@ fun hostRows(all: Map<String, List<String>>): List<HostRow> =
 const val HOSTS_HINT = "Pictures from these hosts load without asking, in the threads of their project. Any other picture from the web waits for Load."
 const val NO_HOSTS = "No host is remembered. Always from <host> under a picture adds one."
 
+/** The label of the setting that says whether live marks move (board #74 M5). */
+const val MOTION_SETTING = "Motion"
+
 /**
- * Settings › Appearance: the platform's page, and under it the hosts whose pictures load without asking
+ * Settings › Appearance: the card of [MOTION_SETTING], which takes effect at once, then the platform's page, and under it the hosts whose pictures load without asking
  * ([j3.ui.chat.PictureHosts]), each with Remove. Remove takes effect at once.
  */
 internal class J3AppearanceConfigurable(private val platform: Configurable) : SearchableConfigurable {
@@ -69,6 +79,7 @@ internal class J3AppearanceConfigurable(private val platform: Configurable) : Se
       page.add(scroll, BorderLayout.CENTER)
     }
     org.jetbrains.jewel.foundation.enableNewSwingCompositing()
+    page.add(motionCard(), BorderLayout.NORTH)
     val pictures = j3.ui.j3ComposePanel {
       val all by hosts.changes.collectAsState()
       val rows = remember(all) { hostRows(all.orEmpty()) }
@@ -91,10 +102,49 @@ internal class J3AppearanceConfigurable(private val platform: Configurable) : Se
     return page
   }
 
+  /** The Motion card as a Swing part as high as its content is drawn: the words may wrap in a narrow window. */
+  private fun motionCard(): JComponent {
+    var high = 0
+    val holder = object : JPanel(BorderLayout()) {
+      override fun getPreferredSize(): Dimension = Dimension(0, high)
+    }
+    holder.isOpaque = false
+    // A first guess, until the content is measured: a panel of no height would never draw it.
+    high = KitSwing.space(KitSwingType().sizes.row2 * 2)
+    holder.add(j3.ui.j3ComposePanel {
+      val settings = J3SettingsService.getInstance()
+      val values by settings.values.collectAsState()
+      val scale = androidx.compose.ui.platform.LocalDensity.current.density
+      Box(Modifier.fillMaxWidth().wrapContentHeight(Alignment.Top, unbounded = true).onSizeChanged { size ->
+        val drawn = kotlin.math.ceil(size.height / scale).toInt()
+        if (drawn > 0 && drawn != high) {
+          high = drawn
+          holder.revalidate()
+        }
+      }.padding(bottom = S.s4)) {
+        MotionContent(values.motion) { choice -> settings.change { it.copy(motion = choice) } }
+      }
+    }, BorderLayout.CENTER)
+    return holder
+  }
+
   override fun isModified(): Boolean = platform.isModified
   override fun apply() = platform.apply()
   override fun reset() = platform.reset()
   override fun disposeUIResources() = platform.disposeUIResources()
+}
+
+/** The Motion card (board #74 M5): its words, and System, On and Off as one control. A choice takes effect at once. */
+@Composable
+internal fun MotionContent(setting: MotionSetting, choose: (MotionSetting) -> Unit) {
+  SettingsCard {
+    SettingsRow(MOTION_SETTING, settingsPageWord("motion.note")) {
+      Segmented(
+        listOf(settingsPageWord("motion.system"), settingsPageWord("motion.on"), settingsPageWord("motion.off")), setting.ordinal,
+        { choose(MotionSetting.entries[it]) }, Modifier.semantics { contentDescription = MOTION_SETTING },
+      )
+    }
+  }
 }
 
 @Composable
