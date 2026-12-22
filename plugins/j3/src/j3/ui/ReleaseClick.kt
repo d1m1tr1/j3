@@ -10,9 +10,10 @@ import kotlin.math.abs
  * moves between press and release, even by 1 px, as it often does on a trackpad. The target is what [at] finds under
  * the press (null: nothing there); the release acts on it when it lands on the same target, within [slop] px of the
  * press in each direction. [act] gets the target and the click count of the release (2 for a double click). A target
- * is compared by equality, so a list built again between press and release still finds it by its key.
+ * is compared by equality, so a list built again between press and release still finds it by its key. A release that
+ * [takes] refuses, as one with a key that picks several rows, is not for the target.
  */
-class ReleaseClick<T : Any>(private val slop: Int, private val at: (Point) -> T?, private val act: (T, Int) -> Unit) : MouseAdapter() {
+class ReleaseClick<T : Any>(private val slop: Int, private val at: (Point) -> T?, private val takes: (MouseEvent) -> Boolean = { true }, private val act: (T, Int) -> Unit) : MouseAdapter() {
   private var pressed: Pair<Point, T>? = null
 
   override fun mousePressed(e: MouseEvent) {
@@ -30,6 +31,7 @@ class ReleaseClick<T : Any>(private val slop: Int, private val at: (Point) -> T?
     pressed = null
     if (e.button != MouseEvent.BUTTON1 || e.isPopupTrigger) return
     if (abs(e.x - where.x) > slop || abs(e.y - where.y) > slop) return
+    if (!takes(e)) return
     if (at(e.point) != target) return
     act(target, e.clickCount)
   }

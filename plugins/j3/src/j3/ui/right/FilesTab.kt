@@ -343,7 +343,8 @@ internal class FilesTab(
   private val tree = FilesTree(model).apply {
     isRootVisible = true
     showsRootHandles = true
-    selectionModel.selectionMode = TreeSelectionModel.SINGLE_TREE_SELECTION
+    // Several rows can be picked to be dragged together. Each act of the menu and the keys is about one row.
+    selectionModel.selectionMode = TreeSelectionModel.DISCONTIGUOUS_TREE_SELECTION
     emptyText.text = ""
     // Every row is as high as the next: a tree of thousands of rows is laid out without asking each one.
     isLargeModel = true
@@ -352,6 +353,8 @@ internal class FilesTab(
 
   /** The acts of the menu and their keys in the tree. */
   private val acts = FilesActions(tree, object : FilesActions.Host {
+    override fun several(): Boolean = tree.selectionCount > 1
+
     override fun picked(): FileTarget? = targetOf((tree.lastSelectedPathComponent as? DefaultMutableTreeNode)?.userObject)
 
     override fun facts(target: FileTarget): MenuFacts = MenuFacts(
@@ -597,7 +600,7 @@ internal class FilesTab(
     }
     // On the release, along the whole row (a folder's handle aside): a click that moved a pixel still opens, and the
     // row is found again by its folder and path when the tree was built anew between press and release.
-    val rowClick = j3.ui.ReleaseClick(j3.ui.ReleaseClick.slop(), at = { point -> rowKeyAt(point) }) { (at, path), clicks ->
+    val rowClick = j3.ui.ReleaseClick(j3.ui.ReleaseClick.slop(), at = { point -> rowKeyAt(point) }, takes = { !picksMore(it) }) { (at, path), clicks ->
       // A project's own row: it opens and closes.
       if (path == null) {
         topNode(at)?.let { node ->
@@ -616,6 +619,31 @@ internal class FilesTab(
     }
     tree.addMouseListener(rowClick)
     tree.addMouseMotionListener(rowClick)
+    tree.transferHandler = FilesDrag()
+    tree.dropMode = javax.swing.DropMode.ON
+    if (!java.awt.GraphicsEnvironment.isHeadless()) tree.dragEnabled = true
+    // The tree starts a drag at the name of a row. The rest of the row starts one here: the row is the user's along its whole width.
+    val rowDrag = object : java.awt.event.MouseAdapter() {
+      private var from: java.awt.Point? = null
+
+      override fun mousePressed(e: java.awt.event.MouseEvent) {
+        val named = tree.getPathForLocation(e.x, e.y) != null
+        from = e.point.takeIf { !named && javax.swing.SwingUtilities.isLeftMouseButton(e) && !e.isPopupTrigger && rowKeyAt(it)?.second != null }
+      }
+
+      override fun mouseDragged(e: java.awt.event.MouseEvent) {
+        val start = from ?: return
+        if (start.distance(e.point) < java.awt.dnd.DragSource.getDragThreshold()) return
+        from = null
+        val path = tree.getPathForRow(tree.getClosestRowForLocation(start.x, start.y)) ?: return
+        if (!tree.isPathSelected(path)) tree.selectionPath = path
+        if (tree.dragEnabled) tree.transferHandler.exportAsDrag(tree, e, javax.swing.TransferHandler.COPY)
+      }
+    }
+    tree.addMouseListener(rowDrag)
+    tree.addMouseMotionListener(rowDrag)
+    // Also null: after Escape, a drop, and when the pointer leaves the tree.
+    tree.addPropertyChangeListener("dropLocation") { event -> showDropPlace((event.newValue as? JTree.DropLocation)?.dropPoint) }
     // The field of Rename follows its row when the tree changes, and closes when the row goes.
     model.addTreeModelListener(object : javax.swing.event.TreeModelListener {
       override fun treeNodesChanged(e: javax.swing.event.TreeModelEvent) = followLater()
@@ -964,7 +992,7 @@ internal class FilesTab(
   private fun showLine() {
     val failedRoot = roots.firstOrNull { it.place in failed && (roots.size > 1 || listed?.containsKey(it.place) == true) }
     val cut = roots.firstNotNullOfOrNull { root -> listed?.get(root.place)?.cutAt?.let { root to it } }
-    val text = filesLine(said, failedRoot?.let { failedLine(kept.readAt(it.place)) }, cut?.second, cut?.first?.name?.takeIf { roots.size > 1 })
+    val text = dropSaid ?: filesLine(said, failedRoot?.let { failedLine(kept.readAt(it.place)) }, cut?.second, cut?.first?.name?.takeIf { roots.size > 1 })
     if (status.text != text) status.text = text
     status.isVisible = text.isNotEmpty()
     undoLink.isVisible = undo != null && said.isNotEmpty() && text == said
@@ -1470,6 +1498,91 @@ internal class FilesTab(
     }
   }
 
+  /** Whether a press has a key that picks rows beside those that are picked: the tree does that itself. */
+  private fun picksMore(e: java.awt.event.MouseEvent): Boolean = e.isShiftDown || if (com.intellij.openapi.util.SystemInfo.isMac) e.isMetaDown else e.isControlDown
+
+  /** The rows that are being dragged out of this tree; empty for none. */
+  private var dragged: List<FileTarget> = emptyList()
+
+  /** The row that a drop at [point] is on, over its whole width; the folder itself below the rows. Null for no place. */
+  private fun dropTargetAt(point: java.awt.Point): FileTarget? {
+    val row = tree.getClosestRowForLocation(point.x, point.y)
+    val bounds = tree.getRowBounds(row)
+    if (bounds == null || point.y >= bounds.y + bounds.height) return root?.let { FileTarget(it, "", RowKind.TOP, ignored = false) }
+    return targetOf((tree.getPathForRow(row)?.lastPathComponent as? DefaultMutableTreeNode)?.userObject)
+  }
+
+  /** What the line says of the folder that takes a drop now; null while nothing is dragged over the tree. */
+  private var dropSaid: String? = null
+
+  /** Rings the folder that takes a drop at [point], and names it in the line; null when no drop would land here. */
+  private fun showDropPlace(point: java.awt.Point?) {
+    val into = point?.let(::dropTargetAt)
+    val base = into?.let(::pasteBase)
+    val key = into?.let { if (base!!.isEmpty()) RowKey(it.root.place, RowKey.TOP, true) else RowKey(it.root.place, base, true) }
+    tree.dropRow = key?.let { hand.find(it) }?.let { tree.getRowForPath(TreePath(it.path)) } ?: -1
+    val said = into?.let { j3.ui.dropWord("folder", base!!.ifEmpty { it.root.name }) }
+    if (said == dropSaid) return
+    dropSaid = said
+    showLine()
+  }
+
+  /** Drags the picked rows out as copies, and copies what is dropped into the folder under the pointer, as Paste does. */
+  private inner class FilesDrag : javax.swing.TransferHandler() {
+    override fun getSourceActions(c: JComponent): Int = COPY
+
+    public override fun createTransferable(c: JComponent): java.awt.datatransfer.Transferable? {
+      val rows = tree.selectionPaths.orEmpty().mapNotNull { targetOf((it.lastPathComponent as? DefaultMutableTreeNode)?.userObject) }
+      if (rows.isEmpty() || rows.any { it.kind == RowKind.TOP || touchesGit(it.path) }) return null
+      val files = rows.map { Path.of(it.root.folder, it.path) }
+      // Another app takes the files as the disk has them.
+      if (!savedBelow(files)) {
+        say("A file has changes that could not be saved: it cannot be dragged.")
+        return null
+      }
+      dragged = rows
+      return FilesTransferable(files, null, rows.singleOrNull(), dragged = true)
+    }
+
+    override fun exportDone(source: JComponent?, data: java.awt.datatransfer.Transferable?, action: Int) {
+      dragged = emptyList()
+    }
+
+    override fun canImport(support: TransferSupport): Boolean {
+      if (!support.isDrop || support.sourceDropActions and COPY == 0) return false
+      if (!com.intellij.ide.dnd.FileCopyPasteUtil.isFileListFlavorAvailable(support.dataFlavors)) return false
+      val into = dropTargetAt(support.dropLocation.dropPoint) ?: return false
+      if (dropRefusal(dragged, into) != null) return false
+      support.dropAction = COPY
+      return true
+    }
+
+    override fun importData(support: TransferSupport): Boolean {
+      if (!canImport(support)) return false
+      val into = dropTargetAt(support.dropLocation.dropPoint) ?: return false
+      paste(into, into.root, support.transferable)
+      return true
+    }
+  }
+
+  /** For a dev run: what a drag of the rows of [paths] carries, built as the drag builds it. */
+  internal fun dragForDev(paths: List<String>): java.awt.datatransfer.Transferable? {
+    val place = root?.place ?: return null
+    tree.selectionPaths = paths.mapNotNull { path -> (hand.find(RowKey(place, path, false)) ?: hand.find(RowKey(place, path, true)))?.let { TreePath(it.path) } }.toTypedArray()
+    return FilesDrag().createTransferable(tree)
+  }
+
+  /** For a dev run: marks the row of the folder [path] as while files are dragged over it, or no row; with [drop], drops that there. */
+  internal fun dropForDev(path: String?, drop: java.awt.datatransfer.Transferable? = null): String {
+    val at = path?.let { hand.find(RowKey(root?.place ?: return "no folder", it, true)) }?.let { tree.getPathBounds(TreePath(it.path)) }
+    showDropPlace(at?.let { java.awt.Point(it.x + 1, it.y + 1) })
+    val into = at?.let { dropTargetAt(java.awt.Point(it.x + 1, it.y + 1)) } ?: return "no row"
+    val refused = dropRefusal(dragged, into)
+    if (drop != null && refused == null) paste(into, into.root, drop)
+    dragged = emptyList()
+    return refused ?: "takes"
+  }
+
   /** What an act on the row of [shown] is about, as the row is now; null for no row of a folder that is shown. */
   private fun targetOf(shown: Any?): FileTarget? = when (shown) {
     is Entry -> rootOf(shown.place)?.let { root ->
@@ -1588,13 +1701,14 @@ internal class FilesTab(
   /**
    * Pastes the files of the clipboard into the folder of the row of [into]. A cut of this window moves its row;
    * other files are copied, with a number where the name is taken. Nothing is written over. The clipboard is read
-   * here, and its files are touched off the UI thread.
+   * here, and its files are touched off the UI thread. A [drop] is copied the same way, and what is in the folder
+   * already is left alone: a drop beside a file is easily made by accident.
    */
-  private fun paste(into: FileTarget, at: FilesRoot) {
+  private fun paste(into: FileTarget, at: FilesRoot, drop: java.awt.datatransfer.Transferable? = null) {
     if (acting) return say("Another act on files is under way.")
-    val contents = CopyPasteManager.getInstance().contents
+    val contents = drop ?: CopyPasteManager.getInstance().contents
     val files = contents?.let { com.intellij.ide.dnd.FileCopyPasteUtil.getFiles(it) }
-    val cut = runCatching { contents?.takeIf { it.isDataFlavorSupported(CUT_FLAVOR) }?.getTransferData(CUT_FLAVOR) as? CutMark }.getOrNull()
+    val cut = if (drop != null) null else runCatching { contents?.takeIf { it.isDataFlavorSupported(CUT_FLAVOR) }?.getTransferData(CUT_FLAVOR) as? CutMark }.getOrNull()
     val plan = pastePlan(files, cut, standingCut, into)
     // A paste ends the cut, also one that does nothing.
     if (cut != null && cut == standingCut) endCut()
@@ -1621,6 +1735,7 @@ internal class FilesTab(
           return@runAct end
         }
         val ends = plan.files.map { file ->
+          if (drop != null && inFolder(file, place.folder)) return@map ActEnd(emptyList(), listOf(file.fileName.toString()), PASTE_SAME_FOLDER)
           val kind = runCatching { java.nio.file.Files.readAttributes(file, java.nio.file.attribute.BasicFileAttributes::class.java, java.nio.file.LinkOption.NOFOLLOW_LINKS) }.getOrNull()
             ?.let { if (it.isSymbolicLink) RowKind.LINK else if (it.isDirectory) RowKind.FOLDER else RowKind.FILE }
           if (kind == null) ActEnd(emptyList(), listOf(file.fileName.toString()), "${file.fileName} is gone.")

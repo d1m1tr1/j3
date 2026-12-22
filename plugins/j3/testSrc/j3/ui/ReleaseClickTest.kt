@@ -72,4 +72,17 @@ class ReleaseClickTest {
     click.mouseReleased(event(MouseEvent.MOUSE_RELEASED, 11, 5))
     assertEquals(emptyList<String>(), acted)
   }
+
+  @Test
+  fun `a release with a key that picks several rows is not for the row`() {
+    val acted = ArrayList<String>()
+    var more = true
+    val click = ReleaseClick(slop = 4, at = { "row" }, takes = { !more }) { row, _ -> acted += row }
+    for (held in listOf(true, false)) {
+      more = held
+      click.mousePressed(event(MouseEvent.MOUSE_PRESSED, 10, 5))
+      click.mouseReleased(event(MouseEvent.MOUSE_RELEASED, 10, 5))
+    }
+    assertEquals(listOf("row"), acted)
+  }
 }

@@ -42,8 +42,18 @@ internal class FilesTree(model: TreeModel) : Tree(model) {
   var hovered = -1
     private set
 
+  /** The row of the folder that takes what is dragged over the tree: it has the ring. -1 for none. */
+  var dropRow = -1
+    set(row) {
+      if (field == row) return
+      TreeUtil.repaintRow(this, field)
+      field = row
+      TreeUtil.repaintRow(this, row)
+    }
+
   private val picked = KitSwing.color(FilesGround.PICKED.token)
   private val hover = KitSwing.color(FilesGround.HOVER.token)
+  private val ring = KitSwing.color(KitColor.FocusRing)
 
   init {
     ClientProperty.put(this, RenderingUtil.CUSTOM_SELECTION_BACKGROUND, Supplier<Color> { CLEAR })
@@ -75,6 +85,7 @@ internal class FilesTree(model: TreeModel) : Tree(model) {
 
   /** The row under the pointer is not known any more. */
   private fun forget() {
+    dropRow = -1
     if (hovered < 0) return
     TreeUtil.repaintRow(this, hovered)
     hovered = -1
@@ -124,6 +135,28 @@ internal class FilesTree(model: TreeModel) : Tree(model) {
     }
     finally {
       rows.dispose()
+    }
+    paintDrop(g)
+  }
+
+  /** The kit's focus ring round the ground of [dropRow]. */
+  private fun paintDrop(g: Graphics) {
+    val bounds = getRowBounds(dropRow) ?: return
+    val g2 = g.create() as Graphics2D
+    try {
+      g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+      // The line stands where it is given, not moved to the next pixel.
+      g2.setRenderingHint(RenderingHints.KEY_STROKE_CONTROL, RenderingHints.VALUE_STROKE_PURE)
+      g2.color = ring
+      val line = JBUI.scale(j3.ui.kit.FOCUS_RING).toFloat()
+      g2.stroke = java.awt.BasicStroke(line)
+      val left = visibleRect.x + JBUI.scale(FilesLook.SIDE)
+      val wide = visibleRect.width - 2 * JBUI.scale(FilesLook.SIDE)
+      val arc = JBUI.scale(FilesLook.CORNER * 2).toFloat()
+      g2.draw(RoundRectangle2D.Float(left + line / 2, bounds.y + line / 2, wide - line, bounds.height - line, arc, arc))
+    }
+    finally {
+      g2.dispose()
     }
   }
 

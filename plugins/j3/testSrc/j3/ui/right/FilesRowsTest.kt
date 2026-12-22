@@ -65,6 +65,59 @@ class FilesRowsTest {
   }
 
   @Test
+  fun `the folder that takes a drop has the ring, and a tree that changes has none`() = SwingUtilities.invokeAndWait {
+    val originalDark = !JBColor.isBright()
+    try {
+      for (dark in listOf(false, true)) {
+        JBColor.setDark(dark)
+        val docs = DefaultMutableTreeNode("docs").apply { add(DefaultMutableTreeNode("plan.md")); add(DefaultMutableTreeNode("release.md")) }
+        val root = DefaultMutableTreeNode("shop").apply { add(docs); add(DefaultMutableTreeNode("src").apply { add(DefaultMutableTreeNode("feed.go")) }); add(DefaultMutableTreeNode("README.md")) }
+        val model = DefaultTreeModel(root)
+        val tree = FilesTree(model).apply {
+          isRootVisible = true
+          showsRootHandles = true
+          isLargeModel = true
+          cellRenderer = object : javax.swing.tree.DefaultTreeCellRenderer() {
+            override fun getTreeCellRendererComponent(tree: javax.swing.JTree, value: Any?, sel: Boolean, expanded: Boolean, leaf: Boolean, row: Int, hasFocus: Boolean): java.awt.Component {
+              super.getTreeCellRendererComponent(tree, value, false, expanded, leaf, row, false)
+              backgroundNonSelectionColor = null
+              font = tree.font
+              foreground = KitSwing.color(KitColor.Ink)
+              icon = if (leaf) j3.ui.files.FilePictures.of(value.toString()) else j3.ui.files.FilePictures.folder
+              return this
+            }
+          }
+          setSize(320, 170)
+        }
+        SwingUtilities.updateComponentTreeUI(tree)
+        tree.expandRow(0)
+        tree.expandRow(1)
+        tree.setSelectionRow(5)
+        fun shot(name: String): java.awt.image.BufferedImage {
+          val image = java.awt.image.BufferedImage(tree.width, tree.height, java.awt.image.BufferedImage.TYPE_INT_ARGB)
+          image.createGraphics().let { tree.paint(it); it.dispose() }
+          if (System.getenv("J3_DROPS_SHOTS") == "1") {
+            val folder = java.nio.file.Files.createDirectories(java.nio.file.Path.of(System.getenv("TEST_UNDECLARED_OUTPUTS_DIR")).resolve("drops"))
+            javax.imageio.ImageIO.write(image, "png", folder.resolve("$name-${if (dark) "dark" else "light"}.png").toFile())
+          }
+          return image
+        }
+        val at = tree.getRowBounds(1)
+        fun ringed(image: java.awt.image.BufferedImage) = (image.getRGB(tree.width / 2, at.y) and 0xFFFFFF) == KitColor.FocusRing.of(dark)
+        assertFalse(ringed(shot("files-rest")))
+        tree.dropRow = 1
+        assertTrue(ringed(shot("files-folder")))
+        model.insertNodeInto(DefaultMutableTreeNode("new.md"), docs, 0)
+        assertEquals(-1, tree.dropRow)
+        assertFalse(ringed(shot("files-after")))
+      }
+    }
+    finally {
+      JBColor.setDark(originalDark)
+    }
+  }
+
+  @Test
   fun `a file of tests is told by its folders and by its name, for endings of code only`() {
     for (path in listOf("test/a.kt", "tests/b.py", "__tests__/c.js", "plugins/j3/testSrc/j3/D.kt", "src/test/java/A.java", "x/test/deep/e.go")) assertTrue(isTestFile(path), path)
     for (path in listOf("test_a.py", "a_test.go", "a.spec.ts", "a.test.tsx", "ATests.swift", "FeedTest.kt", "internal/pricing/book_test.go")) assertTrue(isTestFile(path), path)

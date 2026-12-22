@@ -26,6 +26,9 @@ internal class FilesActions(private val tree: JComponent, private val host: Host
     /** The row that is picked now, as a target; null for none. */
     fun picked(): FileTarget?
 
+    /** Whether more than one row is picked. The keys then do nothing: an act is about one row. */
+    fun several(): Boolean = false
+
     /** What is known for the menu of [target], from memory alone. */
     fun facts(target: FileTarget): MenuFacts
 
@@ -77,6 +80,7 @@ internal class FilesActions(private val tree: JComponent, private val host: Host
       return if (entry.why == null) KeyAct.Run(menu.first, act) else KeyAct.Say(entry.why)
     }
     if (!tree.isFocusOwner) return KeyAct.Pass
+    if (host.several()) return KeyAct.Say(j3.ui.dropWord("several"))
     return keyAct(act, host.picked(), host.top(), host::facts)
   }
 
