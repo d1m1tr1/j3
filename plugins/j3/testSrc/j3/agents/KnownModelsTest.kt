@@ -61,6 +61,18 @@ class KnownModelsTest {
   }
 
   @Test
+  fun `a list that makes the file too large to be read is not written`() = withTempHome { home ->
+    val file = home.resolve("agent-models.json")
+    val kept = KnownModels(file)
+    kept.put("claude", null, models, efforts)
+    val many = (1..200).map { ModelChoice("m$it-" + "x".repeat(190), "y".repeat(200)) }
+    for (n in 1..20) kept.put("agent$n", null, many, emptyList())
+    kept.keepModes("last", null, setOf(j3.permissions.PermissionMode.SUPERVISED))
+    assertTrue(Files.size(file) <= 1_000_000)
+    assertEquals(Known(models, efforts), KnownModels(file).of("claude", null))
+  }
+
+  @Test
   fun `an agent that listed nothing has nothing kept`() = withTempHome { home ->
     val kept = KnownModels(home.resolve("agent-models.json"))
     kept.put("claude", null, emptyList(), emptyList())

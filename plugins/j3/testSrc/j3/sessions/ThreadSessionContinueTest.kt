@@ -322,6 +322,39 @@ class ThreadSessionContinueTest {
   }
 
   @Test
+  fun `notes that were copied for a message that the agent did not take do not outlive a rewind of the other thread`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background, failFirst = true, notes = true)
+      f.writeSource("## Decisions\n- hidden decision\n")
+      runCatching { f.session.send("go") }
+      f.store.append(f.source, TranscriptItem.Cut("cut", "t1-m0", 123))
+      f.session.send("again")
+      assertTrue(f.store.notesFile(f.id).toString() in f.prompts.single())
+      assertEquals(j3.threads.notesTemplate(), Files.readString(f.store.notesFile(f.id)))
+      // Notes that somebody wrote in are kept.
+      val other = fixture(background, failFirst = true, notes = true)
+      other.writeSource("## Decisions\n- a decision\n")
+      other.session.sentToAgent = { Files.writeString(other.store.notesFile(other.id), "written meanwhile") }
+      runCatching { other.session.send("go") }
+      assertEquals("written meanwhile", Files.readString(other.store.notesFile(other.id)))
+    }
+  }
+
+  @Test
+  fun `a message of j3 before the user's leaves the notes to the message that carries the conversation`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background, notes = true)
+      f.writeSource("## Decisions\n- a decision\n")
+      assertTrue(f.session.submitIfIdle("Stop the command.", control = true))
+      kotlinx.coroutines.withTimeout(10_000) { while (f.session.busy) kotlinx.coroutines.delay(5) }
+      assertEquals("Stop the command.", f.prompts.single())
+      f.session.send("go")
+      assertTrue(f.store.notesFile(f.id).toString() in f.prompts.last())
+      assertTrue("a decision" in Files.readString(f.store.notesFile(f.id)))
+    }
+  }
+
+  @Test
   fun `a message of j3 itself does not carry the conversation of another thread`() = withTempHome {
     agentTest { background ->
       val f = fixture(background)

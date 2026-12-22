@@ -506,6 +506,25 @@ class HandoverDeliveryTest {
   }
 
   @Test
+  fun `a crash after a message with both conversations was taken gives neither again`() = withTempHome { home ->
+    agentTest { scope ->
+      val f = switched(scope)
+      val source = f.store.create("/tmp", f.agents.claude.id, null, "The other").id
+      f.store.append(source, TranscriptItem.UserMessage("t1-u", "what the other said"))
+      f.store.flush(source)
+      f.store.update(f.id) { it.copy(continues = source, continuesTitle = "The other") }
+      val held = CompletableDeferred<Unit>()
+      f.session.switchSeams.at = { if (it == SwitchStep.WORKED) { held.complete(Unit); awaitCancellation() } }
+      val turn = scope.launch { f.session.send("go on") }
+      withTimeout(10_000) { held.await() }
+      val store = ThreadStore(crashed(j3.J3Paths.threads(), home.resolve("crash")))
+      turn.cancel()
+      session(store, f.id, f.agents, scope).swept.join()
+      assertEquals(null to false, store.get(f.id)!!.let { it.continues to it.handoffDue })
+    }
+  }
+
+  @Test
   fun `a rewind right after a restart is due, also when a crash left a handover that was taken`() = withTempHome { home ->
     agentTest { scope ->
       val f = switched(scope)

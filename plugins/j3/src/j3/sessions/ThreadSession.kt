@@ -1947,7 +1947,8 @@ class ThreadSession(
       // the first message; again with the first message after its context was summarised or its session began
       // anew, also when [connect] let an open agent go for a changed program. The path only: j3 never sends what is in them, and never writes in them again.
       // Not in a thread that changed its agent and shows a rewind: the notes can say what the rewind hid.
-      var notes = if (segment > 0 && shownBefore.any { it is TranscriptItem.Cut }) null else notesNote(text, anew = anew)
+      // Nor with a message that leaves the other conversation due: the one that carries it makes the notes.
+      var notes = if ((segment > 0 && shownBefore.any { it is TranscriptItem.Cut }) || (asked.continues != null && other == null)) null else notesNote(text, anew = anew)
       // The project's rules, read now from its own j3.json: in front of the first message this agent session gets,
       // and again when they changed since. Not in front of a command of the agent's own, which must stand at the start.
       val rules = if (from == null && text.trimStart().startsWith("/")) null else store.get(threadId)?.let { projectRulesOf(it.projectPath) }
@@ -2035,7 +2036,8 @@ class ThreadSession(
           }
           // It went, and nobody knows whether the agent has it. It stays due, and there is no way back that is free.
           else store.update(threadId) { reached(it, segment) }
-          // The conversation goes again, and the path of the notes with it.
+          // The conversation goes again, and the path of the notes with it. The notes are made anew then: the other thread can have changed.
+          if (notesResult?.made == true) other?.context?.takeBackNotes(store, threadId)
           if (other != null && notes != null && !asked.notesTold) store.update(threadId) { if (it.notesTold) it.copy(notesTold = false) else it }
         }
       }
@@ -2228,7 +2230,8 @@ class ThreadSession(
     // Done with before: what is due now became due after it.
     if (newest.attempt == thread.handoffSettled) return
     store.update(threadId) {
-      if (newest.state == HandoverState.TAKEN) delivered(it, newest.segment, carried = true, attempt = newest.attempt) else reached(it, newest.segment)
+      // The message that carried it carried the conversation of a thread that is continued, too.
+      if (newest.state == HandoverState.TAKEN) delivered(it, newest.segment, carried = true, attempt = newest.attempt).copy(continues = null, continuesTitle = null) else reached(it, newest.segment)
     }
   }
 

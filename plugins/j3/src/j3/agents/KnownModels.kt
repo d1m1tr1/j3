@@ -216,6 +216,9 @@ class KnownModels(private val file: Path = J3Paths.home().resolve("agent-models.
 
   /** Written beside the file and moved into its place: the whole file is replaced, and what stood at its place is not written through. */
   private fun write(kept: Kept) {
+    val text = json.encodeToString(Kept.serializer(), kept)
+    // A file over the limit is read as none, and the next write would then drop what every agent has in it.
+    if (text.toByteArray().size > MAX_BYTES) return
     try {
       Files.createDirectories(file.parent)
       val temp = file.resolveSibling(file.fileName.toString() + ".tmp")
@@ -228,7 +231,7 @@ class KnownModels(private val file: Path = J3Paths.home().resolve("agent-models.
         // A disk that knows no such permissions: the file is written as that disk writes files.
         Files.createFile(temp)
       }
-      Files.writeString(temp, json.encodeToString(Kept.serializer(), kept), java.nio.file.StandardOpenOption.TRUNCATE_EXISTING)
+      Files.writeString(temp, text, java.nio.file.StandardOpenOption.TRUNCATE_EXISTING)
       Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
     }
     catch (_: java.io.IOException) {

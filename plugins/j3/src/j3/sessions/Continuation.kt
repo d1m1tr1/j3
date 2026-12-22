@@ -56,16 +56,20 @@ internal class Continuation(
     if (hasNotes) append("\nRead this thread's own notes before you start. Check the decisions, rules and open work there.")
   }
 
-  class Notes(val message: String, val available: Boolean)
+  /** [made] says that this call wrote the notes. */
+  class Notes(val message: String, val available: Boolean, val made: Boolean = false)
 
   /** Wait for the attachment check. On refusal the user can select a different source. */
   fun startNotes(store: ThreadStore, id: String): Notes? {
     if (initial == null) return null
-    if (store.makeNotes(id, initial)) return Notes(explanation ?: words.getString("copied"), true)
-    val there = readNotes(store.notesFile(id))
-    // An earlier message made them, and the agent did not take it.
-    if (there == initial) return Notes(explanation ?: words.getString("copied"), true)
-    return if (there != null) Notes(words.getString("exists"), true) else Notes(words.getString("failed"), false)
+    if (store.makeNotes(id, initial)) return Notes(explanation ?: words.getString("copied"), true, made = true)
+    return if (readNotes(store.notesFile(id)) != null) Notes(words.getString("exists"), true) else Notes(words.getString("failed"), false)
+  }
+
+  /** Removes the notes that [startNotes] made, for a message that the agent did not take. Notes that somebody wrote in stay. */
+  fun takeBackNotes(store: ThreadStore, id: String) {
+    val file = store.notesFile(id)
+    if (initial != null && readNotes(file) == initial) java.nio.file.Files.deleteIfExists(file)
   }
 
   fun links(notice: TranscriptItem.Notice): List<TranscriptItem.Notice> {
