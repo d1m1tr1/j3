@@ -37,6 +37,8 @@ internal class SwitchAgents {
     @Volatile var answer: suspend (String) -> List<AgentEvent> = { listOf(AgentEvent.MessageChunk("done"), AgentEvent.TurnEnded("end_turn")) }
     /** Whether the turn of a message stays open after the events of [answer], which then have no end: until a cancel or [Connection.finish]. */
     @Volatile var holds: (String) -> Boolean = { false }
+    /** Runs when the agent is given an answer, or is told that there is none. */
+    @Volatile var onAnswer: suspend () -> Unit = {}
     /** The id of each new session of [claude]; null for one that no other has. */
     @Volatile var session: String? = null
     /** The process of the agent, in the table of the test; null for an agent with none. */
@@ -151,6 +153,7 @@ internal class SwitchAgents {
     }
 
     override suspend fun answerPermission(requestId: String, choiceId: String?) {}
+    override suspend fun answerQuestion(requestId: String, answers: Map<String, List<String>>?) = plan.onAnswer()
     override suspend fun selectModel(modelId: String) {}
     override suspend fun selectEffort(effortId: String) {}
     override suspend fun selectMode(modeId: String): Boolean {

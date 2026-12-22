@@ -368,6 +368,60 @@ class SwitchWhileWorkingTest {
   }
 
   @Test
+  fun `an agent that the Stop had to close is waited for too, and one that was closed just before the switch`() = withTempHome { home ->
+    agentTest { scope ->
+      for (before in listOf(false, true)) {
+        val f = running(scope, home)
+        val old = f.claude.single()
+        old.plan.cancels = false
+        old.plan.endsAtClose = false
+        f.session.cancelTimeoutMs = 50
+        if (before) {
+          f.session.stop()
+          f.await("it is closed") { old.closed }
+          f.idle()
+        }
+        assertEquals(SwitchResult.Done, f.session.switchAgent(f.agents.codex, f.seen()))
+        assertTrue(old.closed)
+        f.agents.next = SwitchAgents.Plan().apply { answer = { listOf(said, ended) } }
+        f.session.submit("go on")
+        delay(100)
+        assertEquals(emptyList<SwitchAgents.Connection>(), f.codex, "$before")
+        old.ended.complete(AgentEnd())
+        f.await("the new one starts") { f.sent().last() == "codex" to "go on" }
+        f.idle()
+      }
+    }
+  }
+
+  @Test
+  fun `an answer that never reaches the agent does not hold the change beyond its limit`() = withTempHome { home ->
+    agentTest { scope ->
+      val f = running(scope, home) { listOf(said, AgentEvent.QuestionAsked("q1", null, "Which?", listOf(j3.agents.QuestionField("a", "Which?", freeText = true)))) }
+      f.await("it asks") { f.thread.state == ThreadState.WAITING }
+      f.claude.single().plan.onAnswer = { kotlinx.coroutines.awaitCancellation() }
+      f.session.switchWaitMs = 200
+      val result = withTimeout(5_000) { f.session.switchAgent(f.agents.codex, f.seen()) }
+      assertEquals(SwitchResult.NotStopped, result)
+      assertEquals("claude-test", f.thread.agentId)
+    }
+  }
+
+  @Test
+  fun `a Stop of the change that comes late does not stop the new agent`() = withTempHome { home ->
+    agentTest { scope ->
+      repeat(20) {
+        val f = running(scope, home)
+        val switch = scope.async { f.session.switchAgent(f.agents.codex, f.seen()) }
+        assertEquals(SwitchResult.Done, switch.await())
+        f.session.send("go on")
+        assertEquals(j3.threads.TurnOutcome.DONE, f.thread.outcome)
+        assertEquals(0, f.codex.single().cancels.get())
+      }
+    }
+  }
+
+  @Test
   fun `a reply that never ends leaves the old agent and its commands, and says so`() = withTempHome { home ->
     agentTest { scope ->
       val f = running(scope, home) { command() + said }

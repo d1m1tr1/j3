@@ -598,8 +598,8 @@ class ThreadSession(
     reserveDirect = { keys, id ->
       synchronized(transcriptOrder) {
         val now = System.currentTimeMillis()
-        _liveWork.value.entries.filter { it.key in keys && it.state == LiveState.RUNNING && (it.kind == LiveKind.SUBAGENT || it.identity != null) }.onEach {
-          live(LiveSignal.StopAsked(it.key, it.owner, StopAttempt(id, StopStep.ASKED, asked = false), now))
+        _liveWork.value.entries.filter { it.key in keys && it.canStopDirectly }.onEach {
+          live(LiveSignal.StopAsked(it.key, it.owner, StopAttempt(id, StopStep.ASKED, asked = false, closes = true), now))
         }
       }
     },
@@ -1013,6 +1013,8 @@ class ThreadSession(
     // What j3 itself had to say was for the agent that is left.
     val own = pending.filter { it.origin == MessageOrigin.CONTROL || it.origin == MessageOrigin.AUTO }
     pending.removeAll(own)
+    // One that a Stop had to close a moment ago can still run, too.
+    closings += letGo.filter { it !in closings && it.ended?.isDone != true }
     droppedOwn += own
     if (own.isNotEmpty()) publishQueued()
     return (++reservations).also { switching = it }
@@ -1331,7 +1333,7 @@ class ThreadSession(
     var done = false
     try {
       // The reply first: when it does not end, the agent stays, and nothing else was stopped.
-      if (busy) stop()
+      stopForSwitch()
       if (!awaitWorker(switchWaitMs)) {
         store.append(threadId, TranscriptItem.Notice("switch-${System.nanoTime()}", switchWord("stop.failed", agent.name), isError = true))
         store.flush(threadId)
@@ -1339,13 +1341,8 @@ class ThreadSession(
       }
       // Only what the question named under Stops, and reserved before the agent closes: its end is then a stop.
       val stops = seen?.work?.filter { (work, known) -> known || isSubagent(work) }?.map { it.key.key }.orEmpty()
-      if (stops.isNotEmpty()) liveStop.pressDirect(stops)
-      // With those that were stopping before: their own attempt goes on, and is waited for.
-      val stopping = _liveWork.value.entries.filter { it.key in stops && it.state == LiveState.STOPPING }.mapTo(HashSet()) { it.key }
-      synchronized(gate) {
-        val leaving = connection
-        if (leaving?.ended != null || stopping.isNotEmpty()) closings += Closing(agent.name, leaving?.ended, leaving?.exited, stopping)
-      }
+      val stopping = if (stops.isEmpty()) emptyList() else liveStop.pressDirect(stops)
+      if (stopping.isNotEmpty()) synchronized(gate) { closings += Closing(agent.name, null, null, stopping) }
       // Those that listen to the old agent are cancelled with the connection, and waited for a moment. Each asks also
       // at its own effect whether the agent is still the session's.
       val listeners = listOfNotNull(announcements, listings, ownSignals, agentStepsJob, codexJob, followerStart)
@@ -1408,17 +1405,33 @@ class ThreadSession(
 
   /**
    * An agent that a change let go of, called [name]: the end of its processes ([ended], null for one with none), the
-   * [exited] of its own process, and the keys of the work that is [stopping].
+   * [exited] of its own process, and the attempts that are [stopping] work.
    */
   private class Closing(
-    val name: String, val ended: java.util.concurrent.CompletableFuture<j3.agents.AgentEnd>?, val exited: kotlinx.coroutines.Deferred<Int>?, val stopping: Set<String>,
+    val name: String, val ended: java.util.concurrent.CompletableFuture<j3.agents.AgentEnd>?, val exited: kotlinx.coroutines.Deferred<Int>?, val stopping: List<Job>,
   )
 
   /** The agents that changes let go of and that may still run. No agent of the thread starts beside one. Guarded by [gate]. */
   private val closings = ArrayList<Closing>()
 
+  /** The agents of the thread that were let go for any reason and may still run: a change of agent waits for them too. Guarded by [gate]. */
+  private val letGo = ArrayList<Closing>()
+
+  /**
+   * Stops the turn that a reservation found, and no later one: the Stop of the user's confirmation. It is not waited
+   * for here: an agent that never takes an answer would hold it for ever, and the change has its own limit.
+   */
+  private fun stopForSwitch() {
+    val turn = synchronized(gate) { turnNumber.takeIf { workerActive } } ?: return
+    scope.launch {
+      // Between the pick and the start of a turn there is nothing to stop yet.
+      while (synchronized(gate) { workerActive && turnNumber == turn && !running.get() }) delay(5)
+      stop(turn)
+    }
+  }
+
   /** Whether a stop that the change of agent waits for is under way. */
-  private fun stopsStill(closing: Closing): Boolean = closing.stopping.isNotEmpty() && _liveWork.value.entries.any { it.key in closing.stopping && it.state == LiveState.STOPPING }
+  private fun stopsStill(closing: Closing): Boolean = closing.stopping.any { it.isActive }
 
   /**
    * Waits until each agent that a change let go of has ended, and the stop of its work is over. Null when all did: a
@@ -6196,6 +6209,12 @@ class ThreadSession(
       else -> return false
     }
     folder?.let { ending.note(it, agent.ended) }
+    if (agent.ended != null) {
+      val closing = Closing(this.agent.name, agent.ended, agent.exited, emptyList())
+      letGo.removeAll { it.ended?.isDone == true && !it.ended.isCompletedExceptionally && it.ended.getNow(null)?.allEnded == true }
+      letGo += closing
+      if (switching != null) closings += closing
+    }
     true
   }
 

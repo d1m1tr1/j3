@@ -1,6 +1,7 @@
 package j3.sessions
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicLong
@@ -78,7 +79,7 @@ class LiveStop(
     val id = attempts.incrementAndGet()
     val reserved = reserve(keys, id)
     if (reserved.isEmpty()) return null
-    scope.launch { run(id, reserved) }
+    launched(id, reserved)
     return id
   }
 
@@ -86,13 +87,23 @@ class LiveStop(
    * Stops [keys] with no word to any agent, for a change of agent that the user confirmed: each command that j3 has the
    * identity of gets SIGTERM at once and SIGKILL [killMs] later, by the steps and the checks of [press]. A subagent
    * gets no signal: it ends with its agent, and reads stopped. An entry that is stopping already keeps its own
-   * attempt. Gives the keys that it reserved: each reads otherwise than stopping when the steps are over.
+   * attempt, unless that one only asked the agent. Gives the attempts that hold [keys] now, each over when its last step is.
    */
-  fun pressDirect(keys: Collection<String>): Set<String> {
+  fun pressDirect(keys: Collection<String>): List<Job> {
     val id = attempts.incrementAndGet()
     val reserved = reserveDirect(keys, id)
-    if (reserved.isNotEmpty()) scope.launch { run(id, reserved) }
-    return reserved.mapTo(HashSet()) { it.key }
+    if (reserved.isNotEmpty()) launched(id, reserved)
+    return entries().filter { it.key in keys && it.state == LiveState.STOPPING }.mapNotNull { it.stop?.id }.distinct().mapNotNull { running[it] }
+  }
+
+  /** The attempts whose steps are not over, by id. */
+  private val running = java.util.concurrent.ConcurrentHashMap<Long, Job>()
+
+  private fun launched(id: Long, reserved: List<LiveEntry>) {
+    val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) { run(id, reserved) }
+    running[id] = job
+    job.invokeOnCompletion { running -= id }
+    job.start()
   }
 
   /** The entry [key] now, when this attempt [id] still holds it: STOPPING with its id. To be read under [stepLock]. */

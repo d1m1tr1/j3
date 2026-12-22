@@ -42,8 +42,8 @@ class LiveStopTest {
       gone = { e -> state = apply(state, LiveSignal.ProcessGone(e.key, e.owner, e.identity, scope.testScheduler.currentTime, 0, 1)) },
       now = { scope.testScheduler.currentTime },
       reserveDirect = { keys, id ->
-        state.entries.filter { it.key in keys && it.state == LiveState.RUNNING && (it.kind == LiveKind.SUBAGENT || it.identity != null) }.onEach {
-          state = apply(state, LiveSignal.StopAsked(it.key, it.owner, StopAttempt(id, StopStep.ASKED, asked = false), scope.testScheduler.currentTime))
+        state.entries.filter { it.key in keys && it.canStopDirectly }.onEach {
+          state = apply(state, LiveSignal.StopAsked(it.key, it.owner, StopAttempt(id, StopStep.ASKED, asked = false, closes = true), scope.testScheduler.currentTime))
         }
       },
     )
@@ -152,19 +152,40 @@ class LiveStopTest {
 
   @Test
   fun `a direct stop asks no living agent, signals what has a kept identity, and leaves an attempt that runs alone`() = runTest {
-    val t = table().apply { dieOn = true; add(70, 21, 700) }
-    val h = harness(entry(identity = t.id(30)), entry("bg-b", identity = null), entry("bg-c", identity = null, kind = LiveKind.SUBAGENT), entry("bg-d", identity = t.id(70)), t = t)
+    val t = table().apply { add(70, 21, 700); add(80, 21, 800) }
+    val h = harness(entry(identity = t.id(30)), entry("bg-b", identity = null), entry("bg-c", identity = null, kind = LiveKind.SUBAGENT), entry("bg-d", identity = t.id(70)), entry("bg-e", identity = t.id(80)), t = t)
+    // One attempt has signalled already, and one only asked the agent.
     h.stop.press(listOf("bg-d"))
+    at(STOP_TERM_MS + 1)
+    h.stop.press(listOf("bg-e"))
     runCurrent()
+    t.signals.clear()
     val asked = h.of("bg-d").stop
-    assertEquals(setOf("bg-a", "bg-c"), h.stop.pressDirect(listOf("bg-a", "bg-b", "bg-c", "bg-d", "gone")))
+    val jobs = h.stop.pressDirect(listOf("bg-a", "bg-b", "bg-c", "bg-d", "bg-e", "gone"))
     runCurrent()
-    // The one message is the ordinary Stop's.
-    assertEquals(listOf("Stop the background command task-bg-d: sleep 60"), h.messages)
-    assertEquals(listOf("TERM 30", "TERM 31", "TERM 32"), t.signals.sorted())
+    // The two messages are the ordinary Stops'. The agent that was asked is closed, so the ask is taken over.
+    assertEquals(2, h.messages.size)
+    assertEquals(listOf("TERM 30", "TERM 31", "TERM 32", "TERM 80"), t.signals.sorted())
     assertEquals(listOf(LiveState.RUNNING, LiveState.STOPPING), listOf("bg-b", "bg-c").map { h.of(it).state })
-    assertEquals(false, h.of("bg-c").stop?.asked)
+    assertEquals(listOf(false, false), listOf("bg-c", "bg-e").map { h.of(it).stop?.asked })
     assertEquals(asked, h.of("bg-d").stop)
+    // The old ask is dropped late: it takes nothing back.
+    h.dropped()
+    assertEquals(LiveState.STOPPING, h.of("bg-e").state)
+    // What is waited for is over when every step of the attempts is: also the SIGKILL that comes later.
+    assertEquals(2, jobs.size)
+    at(testScheduler.currentTime + STOP_KILL_MS - 10)
+    assertTrue(jobs.any { it.isActive })
+    at(testScheduler.currentTime + STOP_KILL_MS + STOP_LOOK_MS)
+    assertTrue(jobs.none { it.isActive })
+  }
+
+  @Test
+  fun `a command that ends with its session is stopped only when the agent was closed for the stop`() {
+    val restored = LiveWorkState().let { apply(it, LiveSignal.TurnStarted(1, 10)) }.let { apply(it, LiveSignal.Started(entry(identity = null))) }
+    fun after(attempt: StopAttempt) = apply(apply(restored, LiveSignal.StopAsked("bg-a", owner, attempt, 20)), LiveSignal.AgentExited(owner, 30)).entries.single().state
+    assertEquals(LiveState.GONE, after(StopAttempt(1, StopStep.ASKED, asked = false)))
+    assertEquals(LiveState.STOPPED, after(StopAttempt(1, StopStep.ASKED, asked = false, closes = true)))
   }
 
   @Test

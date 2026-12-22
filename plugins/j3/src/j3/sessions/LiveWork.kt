@@ -45,6 +45,8 @@ data class StopAttempt(
   val asked: Boolean = true,
   /** The pid of a process that outlived the attempt's SIGKILL: the notice names it. */
   val outlived: Long? = null,
+  /** The agent is closed for this stop: what ends with it is stopped by that. */
+  val closes: Boolean = false,
 )
 
 /**
@@ -79,6 +81,12 @@ data class LiveEntry(
   /** When j3 first saw the call that started it, in epoch milliseconds; null when not known. Its root began after it. */
   val callSeenAt: Long? = null,
 ) {
+  /** A stop asked the agent to end this, and nothing else was done yet. */
+  val onlyAsked: Boolean get() = state == LiveState.STOPPING && stop?.asked == true && stop.step == StopStep.ASKED
+
+  /** Whether j3 can stop this when it closes the agent: a subagent goes with it, and a command needs a process that j3 established. */
+  val canStopDirectly: Boolean get() = (state == LiveState.RUNNING || onlyAsked) && (kind == LiveKind.SUBAGENT || identity != null)
+
   /** The time in which the command's own process began: from the first sight of its call to its start ([startedAt]). */
   val callWindow: CallWindow? get() = callSeenAt?.takeIf { it <= startedAt }?.let { CallWindow(it, startedAt) }
 }
@@ -288,7 +296,8 @@ private fun entryAfter(entry: LiveEntry, signal: LiveSignal): LiveEntry? = when 
       if (ended.endedBy == EndedBy.CHECK) ended.copy(correctable = true) else ended
     }
   }
-  is LiveSignal.StopAsked -> if (entry.state == LiveState.RUNNING) entry.copy(state = LiveState.STOPPING, stop = signal.attempt, lastSignalAt = signal.at) else null
+  // A stop with the close of the agent takes over from one that only asked that agent.
+  is LiveSignal.StopAsked -> if (entry.state == LiveState.RUNNING || (signal.attempt.closes && entry.onlyAsked)) entry.copy(state = LiveState.STOPPING, stop = signal.attempt, lastSignalAt = signal.at) else null
   is LiveSignal.StopWithdrawn ->
     if (entry.state == LiveState.STOPPING && entry.stop?.id == signal.attemptId) entry.copy(state = LiveState.RUNNING, stop = null) else null
   // Steps never go back. A signal step keeps the strongest signal sent.
@@ -314,8 +323,8 @@ private fun stoppingOr(entry: LiveEntry, state: LiveState, exit: Int?, at: Long,
     entry.stop?.sent == StopStep.KILL -> LiveState.STOPPED to EndedBy.STOP_KILL
     entry.stop?.sent == StopStep.TERM -> LiveState.STOPPED to EndedBy.STOP_TERM
     state == LiveState.STOPPED -> LiveState.STOPPED to EndedBy.STOP_AGENT
-    // A stop that asked nobody, and the agent was closed for it: its subagents, and a command that went with it, are stopped by that.
-    entry.stop?.asked == false && by == EndedBy.SESSION -> LiveState.STOPPED to EndedBy.STOP_AGENT
+    // The agent was closed for the stop: its subagents, and a command that went with it, are stopped by that.
+    entry.stop?.closes == true && by == EndedBy.SESSION -> LiveState.STOPPED to EndedBy.STOP_AGENT
     else -> state to by
   } else state to by
   return entry.copy(state = end, exit = exit, endedAt = at, endedBy = endedBy, lastSignalAt = at)
