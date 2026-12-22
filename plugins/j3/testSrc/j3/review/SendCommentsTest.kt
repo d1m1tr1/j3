@@ -20,6 +20,30 @@ import org.junit.jupiter.api.Test
 
 class SendCommentsTest {
   @Test
+  fun `a message that is refused lets its comments go once, also when another message was promised them since`() = withTempHome {
+    agentTest { background ->
+      val store = ThreadStore()
+      val agents = j3.sessions.SwitchAgents()
+      val id = store.create("/tmp", agents.claude.id, null, "Totals").id
+      val session = ThreadSession(id, store, agents.claude, background, currentAgent = agents::byId, claudeConfig = { java.nio.file.Path.of("/nonexistent-j3-test-config") })
+      val comments = ReviewComments()
+      session.send("first")
+      for (steer in listOf(false, true)) {
+        val old = session.changeMark - 1
+        val comment = comments.add(id, "a.txt", 3, 3, "x", "rename this")
+        var other: TakenComments? = null
+        val sent = sendTaken(session, comments, id, takePending(comments, id), "two", steer = steer, dropped = { other = takePending(comments, id) }, pressedAt = old)
+        assertEquals(Sent.NOTHING, sent)
+        assertEquals(setOf(comment.id), other!!.ids.toSet())
+        // They are the other message's still.
+        assertEquals(emptyList<String>(), takePending(comments, id).ids.toList())
+        comments.release(other!!.ids)
+        comments.clear(id, other!!.ids)
+      }
+    }
+  }
+
+  @Test
   fun `a queued message that does not start before its comments are let go gives them back, once`() = withTempHome {
     agentTest { background ->
       val store = ThreadStore()

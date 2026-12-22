@@ -31,7 +31,7 @@ private val CUT_TOKEN = Regex("(?<![A-Za-z0-9])(?:${j3.talk.TOKEN_STARTS.replace
  * [title] as it goes to the agent, without its secrets. A title is the start of a first message, cut to its length: a
  * token that the cut went through is no longer known by its shape, so its start alone is enough there.
  */
-private fun handedTitle(title: String, mask: (String) -> String): String =
+internal fun handedTitle(title: String, mask: (String) -> String): String =
   mask(title).let { if (title.length < TITLE_LENGTH) it else CUT_TOKEN.replace(it, "…") }
 
 /** [title] without a start of one of [secrets] at its end: the cut of a title can go through a secret of j3's own tools, too. */

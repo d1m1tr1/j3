@@ -387,6 +387,32 @@ class SwitchStartTest {
   }
 
   @Test
+  fun `an agent that left the mode of its review gets no message that waited, and the next one is asked for the mode anew`() = withTempHome {
+    agentTest { scope ->
+      val f = fixture(scope)
+      f.store.update(f.id) { it.copy(reviewOf = j3.review.ReviewOf("reviewed", "Totals", "")) }
+      f.session.send("first")
+      f.to(f.agents.codex)
+      f.agents.next.holds = { "go on" in it }
+      f.agents.next.answer = { if ("go on" in it) listOf(said) else listOf(said, ended) }
+      // Its stop does not end the turn: the turn ends by itself in the same moment, with a message behind it.
+      f.submit("go on")
+      f.await("it has the message") { f.agents.of("codex-test").firstOrNull()?.holding?.isCompleted == true }
+      val first = f.agents.of("codex-test").single()
+      f.submit("and then")
+      first.plan.takesMode = { first.finish(); false }
+      f.agents.next = SwitchAgents.Plan()
+      first.saysMode("agent")
+      f.await("the agent is closed") { first.closed && !f.session.busy }
+      assertEquals(1, first.prompts.size)
+      f.says("again")
+      assertEquals(1, first.prompts.size)
+      val second = f.agents.of("codex-test").last()
+      assertTrue(second !== first && second.modes.isNotEmpty() && second.prompts.isNotEmpty())
+    }
+  }
+
+  @Test
   fun `what an agent says when it refuses a model shows no key`() = withTempHome {
     agentTest { scope ->
       val f = switched(scope)

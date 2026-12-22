@@ -55,7 +55,7 @@ class HandoffMaskTest {
   fun `a value that looks like a word, that stands in quotes or that has an escaped space goes whole`() {
     for ((said, sent) in listOf(
       "Bearer \"abc123XYZ\" is it" to "Bearer \"…\" is it", "Bearer\nAbCdEfGhIjKl" to "Bearer\n…", "run --password 'check' now" to "run --password '…' now",
-      "password: the red fox" to "password: …", "password: the red fox jumps high" to "password: …", "client_secret = is what we said at noon" to "client_secret = …", "password=0" to "password=…", "PASSWORD=correct\\ horse next" to "PASSWORD=… next",
+      "password: the red fox" to "password: …", "passphrase: the red fox jumps high" to "passphrase: …", "DB_PWD=fox" to "DB_PWD=…", "PWD=/tmp/a" to "PWD=/tmp/a", "password: the red fox jumps high" to "password: …", "client_secret = is what we said at noon" to "client_secret = …", "password=0" to "password=…", "PASSWORD=correct\\ horse next" to "PASSWORD=… next",
       "Authorization: Digest username=\"a\"" to "Authorization: …",
     )) assertEquals(sent, mask(said))
     assertEquals("…", mask("-----BEGIN PRIVATE KEY-----\nMIIEowIBAAKCAQEA"))

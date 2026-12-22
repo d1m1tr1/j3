@@ -89,30 +89,38 @@ fun sendTaken(
   if (text.isBlank() && pending.isEmpty() && attachments.isEmpty() && quotes.isEmpty()) return Sent.NOTHING
   val ids = taken.ids
   val message = Message(formatReview(pending, text), attachments, selections, selectionsFolder, runCard, quotes)
+  // Let go once: another message can have been promised them since.
+  val released = java.util.concurrent.atomic.AtomicBoolean()
+  val release = { if (released.compareAndSet(false, true)) comments.release(ids) }
   // The session says whether the message is waiting or going out. Whatever happens to the file, the promise ends
   // there: a comment that could not be deleted shows up again instead of staying hidden for good.
   // Decided once, by who comes first: the comments are in the text of the message and go from the file, or the message
   // is back and they wait beside it. The file work of a message that waits can come after the message is back.
   val settled = java.util.concurrent.atomic.AtomicReference<Boolean?>(null)
   val gone = {
-    if (settled.compareAndSet(null, true) || settled.get() == true) try { comments.clear(threadId, ids) } catch (_: Exception) {} finally { comments.release(ids) }
+    if (settled.compareAndSet(null, true) || settled.get() == true) try { comments.clear(threadId, ids) } catch (_: Exception) {} finally { release() }
   }
   /** The message as it comes back to the box: whole when the comments are in it and nowhere else, else null. */
   val whole = { message.text.takeIf { pending.isNotEmpty() && !settled.compareAndSet(null, false) && settled.get() == true } }
   val back = {
-    comments.release(ids)
+    release()
     dropped()
   }
   if (steer) {
     // It reaches the agent now, or is queued.
-    session.steer(message, onAccepted = gone, onDropped = back, onWaiting = gone, onNotStarted = notStarted?.let { tell -> { reason -> tell(reason, whole()) } }, pressedAt = pressedAt)
+    var refused = false
+    session.steer(message, onAccepted = gone, onDropped = back, onWaiting = gone, onNotStarted = notStarted?.let { tell -> { reason -> tell(reason, whole()) } }, pressedAt = pressedAt, onRefused = { refused = true })
+    if (refused) {
+      back()
+      return Sent.NOTHING
+    }
     return Sent.STEERING
   }
   // Sent to start at once and waiting after all (stopped first, or an attachment that cannot go): the comments
   // are in its text, as for any waiting message, and are not kept beside it.
   val submitted = session.submit(message, onAccepted = gone, onDropped = back, onWaiting = gone, onNotStarted = notStarted?.let { tell -> { reason -> tell(reason, whole()) } }, pressedAt = pressedAt)
   if (submitted == null) {
-    comments.release(ids)
+    release()
     return Sent.NOTHING
   }
   // Part of a waiting message from here on. If that message is removed, the comments went with it.

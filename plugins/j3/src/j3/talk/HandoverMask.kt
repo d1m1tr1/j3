@@ -8,7 +8,7 @@ import j3.git.ADDRESS_CREDENTIALS
  * rest of a line with a secret. A conversation must keep its words, so here only the value of a secret goes.
  */
 
-private const val NAMED = "[A-Za-z0-9_.-]{0,80}(?:token|secret|password|passwd|api[_-]?key|credential)[A-Za-z0-9_.-]{0,80}"
+private const val NAMED = "[A-Za-z0-9_.-]{0,80}(?:token|secret|password|passwd|passphrase|[_-]pwd|api[_-]?key|credential)[A-Za-z0-9_.-]{0,80}"
 
 /** A quoted value with its quotes, also with no closing one, or the characters up to the next space that no `\` stands before. */
 private const val VALUE = "\"(?:\\\\.|[^\"\\\\\\r\\n])*+\"?|'[^'\\r\\n]*+'?|(?:[^\\s\"'\\\\]|\\\\.)(?:[^\\s\\\\]|\\\\.)*+"

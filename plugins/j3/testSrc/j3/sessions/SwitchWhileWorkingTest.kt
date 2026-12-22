@@ -332,6 +332,32 @@ class SwitchWhileWorkingTest {
   }
 
   @Test
+  fun `another program under the same id starts after the first one has ended`() = withTempHome { home ->
+    agentTest { scope ->
+      val table = table()
+      val store = ThreadStore()
+      val agents = SwitchAgents()
+      fun mine(command: String) = AgentDefinition("custom:mine", "My agent", modeIds = agents.codex.modeIds, custom = j3.settings.CustomAgent("custom:mine", "My agent", listOf(command)), connect = agents.codex.connect)
+      var own = mine("/opt/one")
+      val id = store.create("/tmp", agents.claude.id, null, "Totals").id
+      val session = ThreadSession(id, store, agents.claude, scope, currentAgent = { if (it == "custom:mine") own else agents.byId(it) }, claudeConfig = { home.resolve("claude-config") }, processes = table)
+      session.send("first")
+      assertEquals(SwitchResult.Done, session.switchAgent(own, session.switchSeen(own)!!))
+      agents.next.endsAtClose = false
+      session.send("/status")
+      val first = agents.of("codex-test").single()
+      own = mine("/opt/two")
+      assertEquals(SwitchResult.Done, session.switchAgent(own, session.switchSeen(own)!!))
+      session.submit("go on")
+      delay(150)
+      assertEquals(1, agents.of("codex-test").size)
+      first.exited.complete(0)
+      first.ended.complete(AgentEnd())
+      withTimeout(10_000) { while (agents.of("codex-test").getOrNull(1)?.prompts?.size != 1) delay(5) }
+    }
+  }
+
+  @Test
   fun `when the old agent still runs at the limit nothing is sent, and the message waits`() = withTempHome { home ->
     agentTest { scope ->
       // It does not end, it cannot tell and its process is there, or it left a process that lives.

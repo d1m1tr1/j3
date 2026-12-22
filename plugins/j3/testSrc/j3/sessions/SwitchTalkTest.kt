@@ -387,6 +387,9 @@ class SwitchTalkTest {
     assertTrue(f.notices(f.a).any { "changed to another agent" in it })
     assertTrue(f.notices(f.a).none { "abc123" in it && "changed to another agent" in it }, f.notices(f.a).toString())
     assertFalse("abc123" in changedAgent("API_KEY=abc123def456 is wrong"))
+    // A title is cut to its length, and the cut can go through a token.
+    val cut = "The deploy fails with this one, is it the wrong token ghp_abc123def456".take(TITLE_LENGTH)
+    assertFalse("ghp_" in waitsForWord(cut), waitsForWord(cut))
   }
 
   @Test

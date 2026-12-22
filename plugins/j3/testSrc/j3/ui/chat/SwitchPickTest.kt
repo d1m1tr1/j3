@@ -126,8 +126,25 @@ class SwitchPickTest {
         delay(200)
         f.await("nothing runs") { !f.session.busy }
         assertEquals(emptyList<SwitchAgents.Connection>(), f.agents.of("codex-test"))
-        // It is in the box still, or it waits for the user's word: never gone, and never sent.
-        assertEquals(1, (if (sent) 0 else 1) + f.session.queued.value.count { it.text == "for Claude Code" })
+        // It is in the box still: not gone, not sent, and not in the queue.
+        assertFalse(sent)
+        assertEquals(emptyList<String>(), f.session.queued.value.map { it.text })
+      }
+    }
+  }
+
+  @Test
+  fun `a message that was pressed during a change that is given up stays in the box and does not start the old agent`() = withTempHome {
+    agentTest { scope ->
+      for (steer in listOf(false, true)) {
+        val f = fixture(scope)
+        val before = f.agents.claimed.size
+        val reservation = f.session.beginSwitch()!!
+        f.model.beforeSubmit = { f.session.endSwitch(reservation, changed = false) }
+        assertFalse(if (steer) f.model.steer("for Codex") else f.model.send("for Codex"))
+        delay(200)
+        assertEquals(before, f.agents.claimed.size)
+        assertEquals(emptyList<String>(), f.session.queued.value.map { it.text })
       }
     }
   }
