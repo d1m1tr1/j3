@@ -1027,11 +1027,11 @@ class ThreadSession(
 
   /**
    * The user gives the message [id] of another thread's agent, which was meant for an agent before, to the one that
-   * the thread has now. It starts no agent that has taken nothing yet: it goes after the user's own message.
+   * the thread has now; nothing when that is not the one that the user saw ([seen]). It starts no agent that has taken nothing yet: it goes after the user's own message.
    */
-  fun sendTo(id: String) {
+  fun sendTo(id: String, seen: j3.threads.AgentIdentity? = null) {
     val token = synchronized(gate) {
-      if (retired || switching != null) return
+      if (retired || switching != null || (seen != null && seen != identityNow())) return
       val index = pending.indexOfFirst { it.message.id == id && it.message.from != null }
       if (index < 0) return
       val next = pending[index]
@@ -1416,7 +1416,9 @@ class ThreadSession(
     var done = false
     store.update(threadId) {
       done = it.opening && it.segment == seen.segment && it.agentId == target.id
-      if (done) it.copy(openingAs = seen.to) else it
+      // The session, the model and the effort were the other program's.
+      if (done) it.copy(openingAs = seen.to, sessionId = null, usage = it.usage?.afterSession(), modelId = null, modelUnlisted = false, effortId = null,
+                        permissionMode = seen.mode, modeBeforePlan = if (seen.mode == it.permissionMode) it.modeBeforePlan else null) else it
     }
     if (!done) return SwitchResult.LookAgain
     _switchProblem.value = null
@@ -1426,14 +1428,15 @@ class ThreadSession(
 
   /**
    * Takes a change of agent back that the new agent took no message in: the agent before goes on, in its own session.
-   * Asks nothing of the user. Refused when there is no such way, and when that agent is not set up as it was.
+   * Asks nothing of the user. With [onlyIdle] it does nothing while a message is on its way. Refused when there is no such way, and when that agent is not set up as it was.
    */
-  internal suspend fun switchBack(): SwitchResult = withContext(Dispatchers.IO + NonCancellable) {
+  internal suspend fun switchBack(onlyIdle: Boolean = false): SwitchResult = withContext(Dispatchers.IO + NonCancellable) {
     swept.join()
     val before = store.get(threadId)?.takeIf(::takesAgent)?.previous ?: return@withContext SwitchResult.Refused(noWayBack())
     val back = agentNow(before.agent.id)
     if (back == null || identityOf(back).copy(id = before.agent.id) != before.agent) return@withContext SwitchResult.Refused(switchWord("fit.gone", before.agentName))
-    val reservation = beginSwitch() ?: return@withContext SwitchResult.LookAgain
+    // In one step with every start of a message: one that began since the user saw an idle thread is not stopped unasked.
+    val reservation = synchronized(gate) { if (onlyIdle && workerActive) null else reserveSwitch() }.also { tellDropped() } ?: return@withContext SwitchResult.LookAgain
     change(reservation, null) { current, _ ->
       // The new agent took a message in this moment: there is no way back that is free any more.
       if (current.previous?.agent != before.agent) SwitchResult.LookAgain to null else SwitchResult.Done to Changed(returned(current, back), back)
@@ -2605,7 +2608,7 @@ class ThreadSession(
       }
       // The very text that goes is on the disk with the message before anything is sent: after a crash j3 finds how far it got.
       val row = "t$turn-u"
-      val offered = handover?.let { j3.threads.SentHandover(segment, UUID.randomUUID().toString(), asked.agentId, agent.name, agent.name, it, HandoverState.OFFERED) }
+      val offered = handover?.let { j3.threads.SentHandover(segment, UUID.randomUUID().toString(), asked.agentId, agent.name, j3.ui.chat.sentTo(agent), it, HandoverState.OFFERED) }
       if (offered != null) {
         if (!writeHandover(row, offered)) {
           diskRefused = true
@@ -3607,7 +3610,8 @@ class ThreadSession(
     // The agent cannot take its conversation back: its session ends here, before the thread says so.
     endAgentSession()
     store.append(threadId, TranscriptItem.Cut(key, messageKey, at, filesRestored = restoreFiles, safetyCheckpoint = safety))
-    store.append(threadId, TranscriptItem.Notice("$key-n", NEW_SESSION_NOTICE, isError = false))
+    // In a thread that changed its agent the line over the box says it, with the name of the agent.
+    if (thread.segment == 0) store.append(threadId, TranscriptItem.Notice("$key-n", NEW_SESSION_NOTICE, isError = false))
     store.flush(threadId)
     message.text
   }

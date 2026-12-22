@@ -456,6 +456,60 @@ class SwitchAgentTest {
   }
 
   @Test
+  fun `a rewind in a thread that changed its agent writes no notice about a new session, and the text names who got it`() = withTempHome {
+    agentTest { scope ->
+      val f = talked(scope)
+      f.to(f.agents.codex)
+      f.session.send("go on")
+      assertEquals("Codex" to "Codex", f.users().last().handover!!.let { it.agentName to it.to })
+      f.session.send("more")
+      f.session.rewind(f.users().last().key, restoreFiles = false)
+      assertFalse(NEW_SESSION_NOTICE in f.notices())
+      // Undo brings all of it back.
+      val cut = f.store.transcript(f.id).filterIsInstance<TranscriptItem.Cut>().single().key
+      assertTrue(cutIsLast(f.store.transcript(f.id), cut))
+    }
+  }
+
+  @Test
+  fun `a free way back does not stop a message that has started meanwhile`() = withTempHome {
+    agentTest { scope ->
+      val f = talked(scope)
+      f.to(f.agents.codex)
+      f.agents.next.holds = { true }
+      f.agents.next.answer = { emptyList() }
+      f.session.submit("go on")
+      f.await("it runs") { f.codex.firstOrNull()?.holding?.isCompleted == true }
+      assertEquals(SwitchResult.LookAgain, f.session.switchBack(onlyIdle = true))
+      assertTrue(f.session.busy && f.codex.single().cancels.get() == 0)
+      f.codex.single().finish()
+      f.idle()
+    }
+  }
+
+  @Test
+  fun `another program that the user confirms under the same id starts fresh, in the mode that was asked about`() = withTempHome {
+    agentTest { scope ->
+      val agents = SwitchAgents()
+      fun mine(command: String, vararg modes: PermissionMode) = AgentDefinition("custom:mine", "My agent", modeIds = modes.associateWith { it.name }, custom = j3.settings.CustomAgent("custom:mine", "My agent", listOf(command)), connect = agents.codex.connect)
+      var own = mine("/opt/one", PermissionMode.SUPERVISED, PermissionMode.AUTO)
+      val f = fixture(scope, agents = agents, byId = { if (it == "custom:mine") own else agents.byId(it) })
+      f.store.update(f.id) { it.copy(permissionMode = PermissionMode.AUTO) }
+      f.session.send("first")
+      assertEquals(SwitchResult.Done, f.to(own))
+      f.store.update(f.id) { it.copy(sessionId = "of-the-first-program", modelId = "m-1", effortId = "high") }
+      own = mine("/opt/two", PermissionMode.SUPERVISED)
+      val seen = f.session.switchSeen(own)!!
+      assertEquals("Auto becomes Supervised. My agent has no Auto.", seen.modeNote)
+      assertEquals(SwitchResult.Done, f.session.switchAgent(own, seen))
+      assertEquals(listOf(null, null, null, PermissionMode.SUPERVISED), f.thread.let { listOf(it.sessionId, it.modelId, it.effortId, it.permissionMode) })
+      f.session.send("go on")
+      assertNull(f.codex.single().askedToResume)
+      assertTrue(HANDOFF_START in f.sent().last().second)
+    }
+  }
+
+  @Test
   fun `the question knows of the conversation of another thread that is still due`() = withTempHome {
     agentTest { scope ->
       val f = talked(scope)

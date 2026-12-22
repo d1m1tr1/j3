@@ -140,6 +140,14 @@ class SwitchStripTest {
   }
 
   @Test
+  fun `a long name of an agent is not cut in the way back`() = runComposeUiTest {
+    val name = "My own agent with a very long name for the release of the shop"
+    show(line(waits.copy(previous = waits.previous!!.copy(agentName = name)))!!, 296)
+    val at = onNodeWithText("Back to $name").getBoundsInRoot()
+    assertTrue(at.bottom - at.top > 24.dp && at.right <= 296.dp, "$at")
+  }
+
+  @Test
   fun `Try again is off while the box is empty`() = runComposeUiTest {
     val pressed = ArrayList<SwitchLink>()
     show(line(problem = SwitchProblem(Kind.TIME, "codex", "120 s"))!!, 624, canTry = false, pressed = pressed)

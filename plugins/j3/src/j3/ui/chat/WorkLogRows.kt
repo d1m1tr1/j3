@@ -387,7 +387,7 @@ internal fun WorkLogView(
     val steps = stepCount(log.second)
     val head = turnHead(block.turn, block.continued, steps, block.running, elapsed, block.seconds, log.first.said, open)
     val tip = turnHeadTip(block.turn, block.continued, steps, block.running, elapsed, block.seconds, log.first.said, open)
-    val spoken = turnHeadSpoken(head, tip)
+    val spoken = listOfNotNull(block.agent?.name, turnHeadSpoken(head, tip)).joinToString(". ")
     // The line stands for all the work under it, and is ruled off from the rows, or from what the agent said after it.
     Row(
       Modifier.fillMaxWidth().clickable(onClick = onToggle)
@@ -400,7 +400,17 @@ internal fun WorkLogView(
       val line: @Composable () -> Unit = {
         Row(horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically) {
           LineIcon(if (open) WorkIcons.DOWN else WorkIcons.RIGHT, dim)
-          Text(head, color = dim, style = Kit.type.secondary)
+          val agent = block.agent
+          if (agent == null) Text(head, color = dim, style = Kit.type.secondary)
+          else {
+            j3.ui.kit.AgentBadge(agent.id, agent.name, size = j3.ui.kit.BadgeSize.Inline)
+            Text(androidx.compose.ui.text.buildAnnotatedString {
+              pushStyle(androidx.compose.ui.text.SpanStyle(color = Kit.colors.ink))
+              append(agent.name)
+              pop()
+              append(" · $head")
+            }, color = dim, style = Kit.type.secondary)
+          }
         }
       }
       Box(Modifier.weight(1f)) { if (tip == null) line() else KitTooltip(tip) { line() } }

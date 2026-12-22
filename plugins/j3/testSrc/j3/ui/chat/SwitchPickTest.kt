@@ -106,6 +106,7 @@ class SwitchPickTest {
       f.await("it has the message") { f.agents.of("codex-test").firstOrNull()?.holding?.isCompleted == true }
       f.await("the view knows") { f.model.state.value.running }
       f.model.switchBack()
+      delay(200)
       f.model.pickAgent("claude-test")
       f.await("it asks") { f.asked.size == 2 }
       delay(50)
@@ -220,7 +221,7 @@ class SwitchPickTest {
       assertEquals(mapOf(id to "Approved for Claude Code, not for Codex."), f.model.state.value.approvedForOther)
       // It is not counted: it does not go with the user's next message.
       assertEquals("Codex answers from your next message. Nothing is sent to it yet.", f.model.state.value.switchLine!!.text)
-      f.model.sendToAgent(id)
+      f.model.sendToAgent(id, f.model.state.value.answers)
       f.await("it is Codex's") { f.model.state.value.approvedForOther.isEmpty() }
       delay(50)
       assertTrue(f.model.state.value.opening && f.agents.of("codex-test").isEmpty())

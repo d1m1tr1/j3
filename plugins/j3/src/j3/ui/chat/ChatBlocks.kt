@@ -28,7 +28,19 @@ sealed interface ChatBlock {
     val turn: Int = 1,
     /** The turn has work before this: a notice, a question or a steered message stood between. */
     val continued: Boolean = false,
+    /** Who did the turn, in a thread that had more than one agent; null where the turn is named already, and in every other thread. */
+    val agent: TurnAgent? = null,
   ) : ChatBlock
+
+  /** The name over a turn that begins with words: the agent of the turn [turn], in a thread that had more than one. */
+  data class TurnHead(val turn: Int, val agent: TurnAgent) : ChatBlock {
+    override val key: String get() = "agent:$turn"
+  }
+
+  /** The line over the message [message]: the agent took the thread over with it, and got [handover]. */
+  data class Switched(val message: String, val handover: j3.threads.SentHandover) : ChatBlock {
+    override val key: String get() = "switched:$message"
+  }
 
   /**
    * The row at the end of a finished turn that edited files. [turn] says how many files and lines.
@@ -188,9 +200,14 @@ fun turnHeadTip(turn: Int, continued: Boolean, steps: Int, running: Boolean, ela
  * comes from its first step, so it stays the same block while steps are added to it. The work of a turn that the
  * agent started by itself is an activity of its own, of the same turn. A turn that is over and wrote
  * Markdown files has a card of them at its end. In Plan mode ([planMode]) the step list of a thread whose agent asked
- * for no review of a plan is a card too ([ChatBlock.PlanSteps]); its row in the work log stays.
+ * for no review of a plan is a card too ([ChatBlock.PlanSteps]); its row in the work log stays. With [agentOf] each turn
+ * starts with the name of its agent, and a line stands over the message with which an agent took the thread over.
  */
-fun chatBlocks(items: List<TranscriptItem>, turnRunning: Boolean, planMode: Boolean = false, workDir: String? = null): List<ChatBlock> {
+fun chatBlocks(
+  items: List<TranscriptItem>, turnRunning: Boolean, planMode: Boolean = false, workDir: String? = null,
+  /** Who did the turn that an item starts, in a thread that had more than one agent; null for every other thread. */
+  agentOf: ((TranscriptItem) -> TurnAgent?)? = null,
+): List<ChatBlock> {
   val blocks = ArrayList<ChatBlock>()
   val run = ArrayList<TranscriptItem>()
   // What the agent said since the run's last step: part of the run when another step follows, on its own when none does.
@@ -200,6 +217,8 @@ fun chatBlocks(items: List<TranscriptItem>, turnRunning: Boolean, planMode: Bool
   // The number of the turn being read, and whether an activity of it was made already.
   var turn = 0
   var turnHasWork = false
+  // Who does the turn being read, until its name stands somewhere: on its first work, or over its first words.
+  var unnamed: TurnAgent? = null
   // The documents each turn wrote, by its number.
   val written = j3.threads.documentsOf(items, workDir).groupBy { it.turn }
   val lastTurn = turnOf(items)
@@ -217,7 +236,8 @@ fun chatBlocks(items: List<TranscriptItem>, turnRunning: Boolean, planMode: Bool
       // Work before the first message, as a transcript that was handed over can have it, has the number 0: it is no turn's.
       // The work of a turn that the agent started by itself continues its turn, also when that turn had words only.
       val ownWork = (run.firstNotNullOfOrNull { partOf(it) } ?: 0) > 0
-      val activity = ChatBlock.Activity("activity:${run.first().key}", run.toTypedArray().asList(), running = false, seconds = turnSeconds, turn = turn, continued = turnHasWork || ownWork)
+      val activity = ChatBlock.Activity("activity:${run.first().key}", run.toTypedArray().asList(), running = false, seconds = turnSeconds, turn = turn, continued = turnHasWork || ownWork, agent = unnamed)
+      unnamed = null
       blocks += activity
       if (turn > 0) turnWork += activity
       turnHasWork = true
@@ -266,6 +286,9 @@ fun chatBlocks(items: List<TranscriptItem>, turnRunning: Boolean, planMode: Bool
         turnSeconds = (item as? TranscriptItem.UserMessage)?.seconds
         turn++
         turnHasWork = false
+        unnamed = agentOf?.invoke(item)
+        val handover = (item as? TranscriptItem.UserMessage)?.handover
+        if (agentOf != null && showsSwitch(handover, onItsWay = turnRunning && turn == lastTurn)) blocks += ChatBlock.Switched(item.key, handover!!)
       }
       // The same turn goes on after the message that was steered into it.
     }
@@ -281,6 +304,10 @@ fun chatBlocks(items: List<TranscriptItem>, turnRunning: Boolean, planMode: Bool
       (item is TranscriptItem.AgentMessage || item is TranscriptItem.CommandEnded) && run.isNotEmpty() -> said += item
       else -> {
         closeRun()
+        if (item is TranscriptItem.AgentMessage || item is TranscriptItem.Question) unnamed?.let {
+          blocks += ChatBlock.TurnHead(turn, it)
+          unnamed = null
+        }
         blocks += ChatBlock.Single(item)
       }
     }

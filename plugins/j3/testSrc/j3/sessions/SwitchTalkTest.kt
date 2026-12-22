@@ -229,6 +229,22 @@ class SwitchTalkTest {
   }
 
   @Test
+  fun `Send to counts for the agent that the user saw on the link`() = run { f ->
+    f.level.set(Level.ALLOWED)
+    f.agents.next.holds = { it == "first" }
+    f.agents.next.answer = { if (it == "first") listOf(said) else listOf(said, ended) }
+    f.receiver.submit("first")
+    f.await("the turn runs") { f.agents.made.lastOrNull()?.holding?.isCompleted == true }
+    sends(f, "Which file?").await()
+    f.switch()
+    val message = f.receiver.queued.value.single()
+    f.receiver.sendTo(message.id, AgentIdentity("other-test"))
+    assertEquals(AgentIdentity("claude-test"), f.receiver.queued.value.single().approvedFor)
+    f.receiver.sendTo(message.id, AgentIdentity("codex-test"))
+    assertEquals(AgentIdentity("codex-test"), f.receiver.queued.value.single().approvedFor)
+  }
+
+  @Test
   fun `after a return a message goes to the agent it was meant for with no new press`() = run { f ->
     f.level.set(Level.ALLOWED)
     f.agents.next.holds = { it == "first" }

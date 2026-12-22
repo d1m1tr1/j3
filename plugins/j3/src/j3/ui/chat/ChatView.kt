@@ -347,6 +347,8 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
         is ChatBlock.Documents -> false
         is ChatBlock.Files -> false
         is ChatBlock.PlanSteps -> false
+        is ChatBlock.TurnHead -> false
+        is ChatBlock.Switched -> false
       }
     }
     // Off, a System stop and a window behind: the list jumps to the line (#74, Ruling 3).
@@ -448,6 +450,10 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
               is ChatBlock.Documents -> false
               is ChatBlock.Files -> false
               is ChatBlock.PlanSteps -> false
+              is ChatBlock.TurnHead -> false
+              is ChatBlock.Switched -> false
+        is ChatBlock.TurnHead -> false
+        is ChatBlock.Switched -> false
             }
             val mark = if (found) Modifier.border(KitSpace.stroke, Kit.colors.focusRing, RoundedCornerShape(KitRadius.dp.card)).padding(S.s1_5) else Modifier
             Box(mark) {
@@ -468,6 +474,8 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
                 is ChatBlock.Documents -> DocumentsCardView(block, state.workDir, tab)
                 is ChatBlock.Files -> FilesRow(block.turn) { tab.showChangesScope(turnFilesScope(block.last)) }
                 is ChatBlock.PlanSteps -> PlanShell(planChip(null), null) { MarkdownMessage(planStepsMarkdown(block.steps)) }
+                is ChatBlock.TurnHead -> TurnHeadView(block.agent)
+                is ChatBlock.Switched -> (toggled[block.key] == true).let { open -> SwitchLineView(block.handover, open) { toggled[block.key] = !open } }
               }
             }
           }

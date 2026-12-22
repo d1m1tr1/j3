@@ -137,7 +137,6 @@ private fun linkWords(link: SwitchLink, line: SwitchLine): String = when (link) 
 @Composable
 private fun StripLink(words: String, enabled: Boolean, onClick: () -> Unit) = BasicText(
   words, Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick), style = Kit.type.secondary.copy(color = if (enabled) Kit.colors.link else Kit.colors.inkMuted),
-  maxLines = 1, softWrap = false,
 )
 
 /** For whom a waiting message of another thread was approved, when that is not the agent [now], called [nowName]; null when it is. [nameOf] names an agent by its id. */

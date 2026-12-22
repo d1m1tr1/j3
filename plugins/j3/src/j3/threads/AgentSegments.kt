@@ -81,6 +81,14 @@ private fun firstAgent(thread: J3Thread): String = thread.segments.minByOrNull {
 fun agentOfTurn(items: List<TranscriptItem>, turn: Int, thread: J3Thread): String =
   items.firstNotNullOfOrNull { item -> storedAgent(item)?.takeIf { turnNumberOf(item.key) == turn } } ?: firstAgent(thread)
 
+/** [agentOfItem] for many rows of one transcript, which is read once. */
+fun agentsOfTurns(items: List<TranscriptItem>, thread: J3Thread): (key: String) -> String? {
+  val stored = HashMap<Int, String>()
+  for (item in items) storedAgent(item)?.let { agent -> turnNumberOf(item.key)?.let { stored.putIfAbsent(it, agent) } }
+  val first = firstAgent(thread)
+  return { key -> turnNumberOf(key)?.let { stored[it] ?: first } }
+}
+
 /** The id of the agent whose row [key] is. A turn that the agent started by itself is of the turn it follows. Null for a row of no turn. */
 fun agentOfItem(items: List<TranscriptItem>, key: String, thread: J3Thread): String? = turnNumberOf(key)?.let { agentOfTurn(items, it, thread) }
 

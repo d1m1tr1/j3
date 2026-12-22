@@ -132,6 +132,8 @@ data class ChatState(
   val switchLine: SwitchLine? = null,
   /** The command of the agent was changed after the user picked it: `Try again` asks about it anew. */
   val mustPickAgain: Boolean = false,
+  /** Which program the agent of the thread is now; null for one that is gone. */
+  val answers: j3.threads.AgentIdentity? = null,
   /** For each waiting message of another thread that was approved for another agent, by its id: for whom, in a sentence. */
   val approvedForOther: Map<String, String> = emptyMap(),
   /** The agent has taken no message yet: only the user's own starts it. */
@@ -1770,16 +1772,15 @@ class ChatViewModel(
 
   /** Takes a change back that no message was sent after (`Back to …`). Asks nothing. */
   fun switchBack() {
-    // A message is on its way by now: it is not stopped unasked.
-    if (session.busy) return
     if (!changingAgent.compareAndSet(false, true)) return
     scope.launch(Dispatchers.IO) {
-      try { agentChanged(session.switchBack()) } finally { changingAgent.set(false) }
+      // A message that is on its way by now is not stopped unasked: the line is gone then, too.
+      try { agentChanged(session.switchBack(onlyIdle = true)) } finally { changingAgent.set(false) }
     }
   }
 
-  /** The user gives the waiting message [id] of another thread, approved for another agent, to the agent that the thread has now. */
-  fun sendToAgent(id: String) = session.sendTo(id)
+  /** The user, who saw the agent [seen], gives the waiting message [id] of another thread, approved for another agent, to the agent that the thread has now. */
+  fun sendToAgent(id: String, seen: j3.threads.AgentIdentity?) = session.sendTo(id, seen)
 
   /** Opens the sign-in of the thread's agent, for the line over the box. On the UI thread. */
   fun signInNew() {
@@ -1801,8 +1802,8 @@ class ChatViewModel(
     fun find() = allAgents().firstOrNull { it.id == agentId }
     val to = find() ?: return null
     // Free only while nothing runs: a message on its way would be stopped, and the user is asked about that.
-    if (!session.busy && store.get(threadId)?.previous?.agent == j3.sessions.identityOf(to)) {
-      session.switchBack().let { if (it != j3.sessions.SwitchResult.LookAgain) return it }
+    if (store.get(threadId)?.previous?.agent == j3.sessions.identityOf(to)) {
+      session.switchBack(onlyIdle = true).let { if (it != j3.sessions.SwitchResult.LookAgain) return it }
     }
     var held = key
     while (true) {
@@ -2350,7 +2351,8 @@ class ChatViewModel(
       placeHasBranch = thread?.branch != null && scratch == false,
       title = thread?.title ?: "",
       items = items,
-      blocks = chatBlocks(items, running, planMode = thread?.permissionMode == PermissionMode.PLAN, workDir = thread?.workDir),
+      blocks = chatBlocks(items, running, planMode = thread?.permissionMode == PermissionMode.PLAN, workDir = thread?.workDir,
+                          agentOf = thread?.let { turnAgents(all, it) { id -> agents.firstOrNull { a -> a.id == id }?.name } }),
       running = running,
       canSend = thread != null && !running && missing == null,
       missingAgent = missing,
@@ -2404,6 +2406,7 @@ class ChatViewModel(
         thread, agent?.name ?: agentName, session.switchProblem.value, session.queued.value.count { it.from == null }, signIns.offered(agent?.id ?: thread.agentId),
         idle = !running && thread.state != ThreadState.SETTLED, cut = items.any { it is TranscriptItem.Cut },
       ),
+      answers = if (thread == null) null else agent?.let { j3.sessions.identityOf(it).copy(id = thread.agentId) },
       approvedForOther = if (thread == null) emptyMap() else approvals(thread, agent, agents),
       opening = thread?.opening == true,
       mustPickAgain = session.switchProblem.value?.kind == j3.sessions.SwitchProblem.Kind.CHANGED,

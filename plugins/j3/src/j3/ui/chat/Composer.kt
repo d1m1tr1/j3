@@ -683,7 +683,7 @@ fun Composer(
     if (state.queued.isNotEmpty()) {
       QueuePanel(state.queued, state.takesAnswers, state.running, state.canSteer,
                  { model.sendNow(it) }, { editQueued(it) }, { model.removeQueued(it) },
-                 QueueSwitch(state.approvedForOther, state.opening, state.agentName) { model.sendToAgent(it) })
+                 QueueSwitch(state.approvedForOther, state.opening, state.agentName) { model.sendToAgent(it, state.answers) })
     }
     val planAvailable = planAvailable(state.shownModes, state.permissionMode)
     var boxFocused by remember { mutableStateOf(false) }
