@@ -39,7 +39,7 @@ internal fun ComposeUiTest.motionSurface(rig: MotionRig, mode: KitMode = KitMode
   mainClock.autoAdvance = false
   setContent {
     val scope = rememberCoroutineScope()
-    val motion = remember { LiveMotion(scope, { rig.now }).also { rig.motion = it } }
+    val motion = remember { LiveMotion(CoroutineTickTimer(scope), { rig.now }).also { rig.motion = it } }
     CompositionLocalProvider(
       LocalKit provides kitValues(mode),
       LocalMotion provides remember { MotionEnv(motion, rig.allowed, { rig.now }) },
@@ -70,8 +70,17 @@ internal fun ComposeUiTest.passMs(rig: MotionRig, ms: Long) {
 /** Moves the test's clock so that the next tick writes a phase of [ms] past a whole [cycle], and lets that tick come. */
 @OptIn(ExperimentalTestApi::class)
 internal fun ComposeUiTest.phaseTo(rig: MotionRig, ms: Long, cycle: Int = KitMotion.SPIN_MS) {
-  rig.now += Math.floorMod(ms - rig.motion.phaseMs.value, cycle.toLong())
-  mainClock.advanceTimeBy(KitMotion.TICK_MS.toLong())
+  rig.now += Math.floorMod(ms - rig.motion.phaseNow(), cycle.toLong())
+  nextTick(rig.motion)
+}
+
+/** Lets the tick that [motion] waits for come, however long that is, and the frame after it. The clock of the marks stands still. */
+@OptIn(ExperimentalTestApi::class)
+internal fun ComposeUiTest.nextTick(motion: LiveMotion) {
+  val before = motion.ticks
+  var frames = 0
+  while (motion.running && motion.ticks == before && frames++ < 80) mainClock.advanceTimeByFrame()
+  mainClock.advanceTimeByFrame()
 }
 
 /** Lets the gates settle: a start, then a subscription, each take a frame. */

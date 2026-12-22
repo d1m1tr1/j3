@@ -79,7 +79,7 @@ class LiveMarksUiTest {
     mainClock.autoAdvance = false
     setContent {
       val scope = rememberCoroutineScope()
-      val motion = remember { LiveMotion(scope, { rig.now }).also { rig.motion = it } }
+      val motion = remember { LiveMotion(CoroutineTickTimer(scope), { rig.now }).also { rig.motion = it } }
       CompositionLocalProvider(
         LocalKit provides kitValues(KitMode.Dark),
         LocalMotion provides remember { MotionEnv(motion, rig.allowed, { rig.now }) },
@@ -97,8 +97,8 @@ class LiveMarksUiTest {
 
   /** Moves the test's clock so that the next tick writes a phase of [ms] past a whole turn, and lets that tick come. */
   private fun ComposeUiTest.turnTo(rig: Rig, ms: Long, cycle: Int = KitMotion.SPIN_MS) {
-    rig.now += Math.floorMod(ms - rig.motion.phaseMs.value, cycle.toLong())
-    mainClock.advanceTimeBy(KitMotion.TICK_MS.toLong())
+    rig.now += Math.floorMod(ms - rig.motion.phaseNow(), cycle.toLong())
+    nextTick(rig.motion)
   }
 
   /** Lets the gates settle: a start, then a subscription, each take a frame. */
@@ -170,8 +170,8 @@ class LiveMarksUiTest {
     mainClock.advanceTimeByFrame()
     mainClock.advanceTimeByFrame()
     val before = marks
-    repeat(60) { pass(rig, KitMotion.TICK_MS.toLong()) }
-    assertTrue(rig.motion.ticks > 30)
+    repeat(120) { pass(rig, 33) }
+    assertTrue(rig.motion.ticks > 12)
     assertEquals(before, marks)
   }
 
@@ -239,10 +239,10 @@ class LiveMarksUiTest {
     mainClock.advanceTimeByFrame()
     fun alpha(): Float = onNodeWithTag("dot").captureToImage().toPixelMap().let { it[it.width / 2, it.height / 2].alpha }
     rig.now = 2000 * 10 + 400
-    mainClock.advanceTimeBy(KitMotion.TICK_MS.toLong())
+    nextTick(rig.motion)
     assertEquals(1f, alpha(), 0.02f)
     rig.now = 2000 * 11 + 1400
-    mainClock.advanceTimeBy(KitMotion.TICK_MS.toLong())
+    nextTick(rig.motion)
     assertEquals(0.8f, alpha(), 0.02f)
   }
 
@@ -255,7 +255,7 @@ class LiveMarksUiTest {
     mainClock.advanceTimeByFrame()
     fun alpha(): Float = onNodeWithTag("dot").captureToImage().toPixelMap().let { it[it.width / 2, it.height / 2].alpha }
     rig.now = 2000 * 10 + 1400
-    mainClock.advanceTimeBy(KitMotion.TICK_MS.toLong())
+    nextTick(rig.motion)
     assertEquals(0.8f, alpha(), 0.02f)
     frozen = true
     mainClock.advanceTimeByFrame()
@@ -267,7 +267,7 @@ class LiveMarksUiTest {
     frozen = false
     mainClock.advanceTimeByFrame()
     rig.now = 2000 * 12 + 1400
-    mainClock.advanceTimeBy(KitMotion.TICK_MS.toLong())
+    nextTick(rig.motion)
     assertEquals(0.8f, alpha(), 0.02f)
     rig.allowed.value = false
     mainClock.advanceTimeByFrame()
@@ -437,7 +437,7 @@ class LiveMarksUiTest {
     mainClock.autoAdvance = false
     setContent {
       val scope = rememberCoroutineScope()
-      val motion = remember { LiveMotion(scope, { rig.now }).also { rig.motion = it } }
+      val motion = remember { LiveMotion(CoroutineTickTimer(scope), { rig.now }).also { rig.motion = it } }
       CompositionLocalProvider(
         LocalKit provides kitValues(KitMode.Dark),
         LocalMotion provides remember { MotionEnv(motion, rig.allowed, { rig.now }) },
@@ -527,7 +527,7 @@ class LiveMarksUiTest {
     mainClock.autoAdvance = false
     setContent {
       val scope = rememberCoroutineScope()
-      val motion = remember { LiveMotion(scope, { rig.now }).also { rig.motion = it } }
+      val motion = remember { LiveMotion(CoroutineTickTimer(scope), { rig.now }).also { rig.motion = it } }
       CompositionLocalProvider(
         LocalKit provides kitValues(KitMode.Dark),
         LocalMotion provides remember { MotionEnv(motion, rig.allowed, { rig.now }) },
@@ -571,7 +571,7 @@ class LiveMarksUiTest {
     mainClock.autoAdvance = false
     setContent {
       val scope = rememberCoroutineScope()
-      val motion = remember { LiveMotion(scope, { rig.now }).also { rig.motion = it } }
+      val motion = remember { LiveMotion(CoroutineTickTimer(scope), { rig.now }).also { rig.motion = it } }
       CompositionLocalProvider(
         LocalKit provides kitValues(KitMode.Dark),
         LocalMotion provides remember { MotionEnv(motion, rig.allowed, { rig.now }) },

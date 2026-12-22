@@ -8,9 +8,16 @@ import org.junit.jupiter.api.Test
 
 class KitMotionTest {
   @Test
-  fun `the ring turns once per 1000 ms, linear`() {
+  fun `the ring turns once per 1000 ms, in 16 equal steps`() {
     assertEquals(listOf(0f, 90f, 180f, 270f, 0f), listOf(0L, 250L, 500L, 750L, 1000L).map { spinAngle(it) })
-    assertEquals(36f, spinAngle(2100), 0.001f)
+    assertEquals(22.5f, spinAngle(2100), 0.001f)
+    assertEquals(16, (0L until 1000L).map { spinAngle(it) }.distinct().size)
+    // From any moment the next step is the first ms that is drawn otherwise, for each number of steps.
+    for (steps in listOf(12, KitMotion.SPIN_STEPS, 30)) for (ms in 0L until 1000L) {
+      val wait = untilSpinStep(ms, steps)
+      assertTrue(spinAngle(ms + wait, steps) != spinAngle(ms, steps), "$steps steps at $ms")
+      assertEquals(spinAngle(ms, steps), spinAngle(ms + wait - 1, steps), "$steps steps at $ms: not later than needed")
+    }
   }
 
   @Test
@@ -62,8 +69,18 @@ class KitMotionTest {
   }
 
   @Test
-  fun `a tick is 33 ms`() {
-    assertEquals(33, KitMotion.TICK_MS)
+  fun `a dot is drawn anew eight times in a pulse, in small steps on the board's curve, and not while the pulse holds`() {
+    val changes = ArrayList<Long>()
+    var at = 0L
+    while (at < 2000) { at += untilPulseStep(at); changes += at }
+    assertEquals(listOf(900L, 1000, 1100, 1200, 1700, 1800, 1900, 2000), changes)
+    assertEquals(listOf(0.975f, 0.9f, 0.825f, 0.8f, 0.825f, 0.9f, 0.975f, 1f), changes.map { Math.round(pulseShown(it) * 1000) / 1000f })
+    for (ms in 0L..4000L) {
+      val wait = untilPulseStep(ms)
+      assertEquals(pulseShown(ms), pulseShown(ms + wait - 1), 0.0001f, "at $ms")
+      assertTrue(pulseShown(ms + wait) != pulseShown(ms), "at $ms")
+      assertTrue(kotlin.math.abs(pulseShown(ms + wait) - pulseShown(ms)) <= 0.0751f, "no step is seen as a jump: at $ms")
+    }
   }
 
   @Test

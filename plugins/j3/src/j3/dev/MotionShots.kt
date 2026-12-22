@@ -15,6 +15,7 @@ import androidx.compose.ui.Modifier
 import com.intellij.openapi.application.EDT
 import j3.ui.MotionService
 import j3.ui.RowFact
+import j3.ui.kit.CoroutineTickTimer
 import j3.ui.kit.DotState
 import j3.ui.kit.Kit
 import j3.ui.kit.KitRadius
@@ -58,7 +59,7 @@ private object Behind : androidx.compose.ui.platform.WindowInfo {
 private fun AtPhase(phaseMs: Long, allowed: Boolean = true, window: androidx.compose.ui.platform.WindowInfo = InFront, content: @Composable () -> Unit) {
   val scope = androidx.compose.runtime.rememberCoroutineScope()
   val env = remember(phaseMs, allowed) {
-    MotionEnv(LiveMotion(scope, { 0L }, startAt = phaseMs), androidx.compose.runtime.mutableStateOf(allowed), { 0L }, startDelayMs = 0)
+    MotionEnv(LiveMotion(CoroutineTickTimer(scope), { 0L }, startAt = phaseMs), androidx.compose.runtime.mutableStateOf(allowed), { 0L }, startDelayMs = 0)
   }
   CompositionLocalProvider(LocalMotion provides env, androidx.compose.ui.platform.LocalWindowInfo provides window, content = content)
 }
@@ -181,7 +182,7 @@ private fun Setting() = Sheet { j3.settings.MotionContent(j3.ui.kit.MotionSettin
 
 /**
  * For the dev command `motion-shots` (dev home only): the frames M1 to M5 of board #74 from made-up states, in j3 Light
- * and j3 Dark: `dev-frame-motion-<m1|m1-still|m2|m3|m4|m5|files>-<light|dark>.png`. Each is drawn at a chosen moment of the
+ * and j3 Dark: `dev-frame-motion-<m1|m1-still|m2|m3|m4|m5|m5-narrow|files>-<light|dark>.png`. Each is drawn at a chosen moment of the
  * shared phase. No thread, no process. `files` is the reading line of Files and Changes and its ring at four quarters.
  */
 internal suspend fun motionShots(): String {

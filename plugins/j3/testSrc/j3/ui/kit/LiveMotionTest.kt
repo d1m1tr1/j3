@@ -19,7 +19,7 @@ class LiveMotionTest {
   /** A ticker on a test scheduler, whose clock is the scheduler's own time. */
   private class Rig {
     val scope = TestScope(StandardTestDispatcher())
-    val motion = LiveMotion(scope.backgroundScope, { scope.testScheduler.currentTime })
+    val motion = LiveMotion(CoroutineTickTimer(scope.backgroundScope), { scope.testScheduler.currentTime })
     val jobs: List<Job> get() = scope.backgroundScope.coroutineContext[Job]!!.children.filter { it.isActive }.toList()
   }
 
@@ -57,16 +57,6 @@ class LiveMotionTest {
   }
 
   @Test
-  fun `the scope cancelled ends the ticker`() {
-    val rig = Rig()
-    rig.motion.subscribe()
-    rig.scope.runCurrent()
-    rig.scope.backgroundScope.cancel()
-    rig.scope.runCurrent()
-    assertFalse(rig.motion.running)
-  }
-
-  @Test
   fun `a listener closed during a tick is not called again`() {
     val rig = Rig()
     var first = 0
@@ -76,13 +66,13 @@ class LiveMotionTest {
     secondHold = rig.motion.onTick { second++ }
     rig.scope.runCurrent()
     rig.scope.advanceTimeBy(200)
-    assertTrue(first >= 6, "the first listener ran each tick: $first")
+    assertTrue(first >= 4, "the first listener ran each tick: $first")
     assertEquals(0, second)
     assertEquals(1, rig.motion.subscribers, "the second hold was closed")
   }
 
   @Test
-  fun `it starts with the first subscriber and runs one coroutine for twenty`() {
+  fun `it starts with the first subscriber and waits for one tick for twenty`() {
     val rig = Rig()
     assertFalse(rig.motion.running)
     rig.scope.runCurrent()
@@ -107,14 +97,50 @@ class LiveMotionTest {
   }
 
   @Test
-  fun `a tick comes every 33 ms, not every frame`() {
+  fun `a ring gets a tick for each of its 16 steps, and none between`() {
     val rig = Rig()
-    rig.motion.subscribe()
+    val angles = ArrayList<Float>()
+    rig.motion.onTick { angles += spinAngle(rig.motion.phaseMs.value) }
+    rig.scope.advanceTimeBy(2001)
+    assertEquals(33, angles.size)
+    assertTrue(angles.zipWithNext().all { (a, b) -> a != b }, "each tick is a new angle: $angles")
+  }
+
+  @Test
+  fun `dots alone get a tick for each step of their ease, and none while the pulse holds`() {
+    val rig = Rig()
+    rig.motion.subscribe(MarkMotion.Pulse)
+    rig.motion.subscribe(MarkMotion.Pulse)
     rig.scope.runCurrent()
-    val start = rig.motion.ticks
-    rig.scope.advanceTimeBy(1000)
-    val ticks = rig.motion.ticks - start
-    assertTrue(ticks in 29..31, "$ticks")
+    val at = ArrayList<Long>()
+    var seen = rig.motion.ticks
+    repeat(4000) {
+      rig.scope.advanceTimeBy(1)
+      rig.scope.runCurrent()
+      if (rig.motion.ticks != seen) { seen = rig.motion.ticks; at += rig.scope.testScheduler.currentTime }
+    }
+    assertEquals(listOf(900L, 1000, 1100, 1200, 1700, 1800, 1900, 2000).let { one -> one + one.map { it + 2000 } }, at)
+  }
+
+  @Test
+  fun `a ring among dots does not wait for their next step, and when it goes the dots tick alone again`() {
+    val rig = Rig()
+    val dot = rig.motion.subscribe(MarkMotion.Pulse)
+    rig.scope.runCurrent()
+    rig.scope.advanceTimeBy(10)
+    val before = rig.motion.ticks
+    val ring = rig.motion.subscribe(MarkMotion.Spin)
+    rig.scope.advanceTimeBy(500)
+    assertTrue(rig.motion.ticks - before in 8..9, "${rig.motion.ticks - before}")
+    assertEquals(1, rig.jobs.size, "one tick is waited for")
+    ring.close()
+    rig.scope.advanceTimeBy(63)
+    val alone = rig.motion.ticks
+    rig.scope.advanceTimeBy(300)
+    assertEquals(alone, rig.motion.ticks, "the pulse holds until 900")
+    dot.close()
+    assertFalse(rig.motion.running)
+    assertTrue(rig.jobs.isEmpty())
   }
 
   @Test
@@ -132,7 +158,7 @@ class LiveMotionTest {
       seen += one.value
     }
     assertEquals(seen.sorted(), seen, "the phase moves on: $seen")
-    assertTrue(seen.last() in 462L..500L, "$seen")
+    assertTrue(seen.last() in 437L..500L, "$seen")
   }
 
   @Test
@@ -149,7 +175,7 @@ class LiveMotionTest {
     Snapshot.sendApplyNotifications()
     assertEquals(stopped, rig.motion.phaseMs.value, "it starts where it stopped")
     rig.scope.advanceTimeBy(100)
-    assertTrue(rig.motion.phaseMs.value in stopped + 66..stopped + 100, "${rig.motion.phaseMs.value}")
+    assertTrue(rig.motion.phaseMs.value in stopped + 62..stopped + 100, "${rig.motion.phaseMs.value}")
   }
 
   @Test
@@ -160,7 +186,7 @@ class LiveMotionTest {
     assertEquals(1, rig.motion.subscribers)
     rig.scope.runCurrent()
     rig.scope.advanceTimeBy(330)
-    assertTrue(calls in 10..11, "$calls")
+    assertTrue(calls in 5..6, "$calls")
     held.close()
     val after = calls
     rig.scope.advanceTimeBy(330)
@@ -172,7 +198,7 @@ class LiveMotionTest {
   fun `subscribing, listening, closing and reading off the owner's thread are refused, and the count holds`() {
     val scope = TestScope()
     var owner = true
-    val motion = LiveMotion(scope.backgroundScope, { 0 }, checkThread = { check(owner) { "not the UI thread" } })
+    val motion = LiveMotion(CoroutineTickTimer(scope.backgroundScope), { 0 }, checkThread = { check(owner) { "not the UI thread" } })
     val held = motion.subscribe()
     owner = false
     assertTrue(runCatching { motion.subscribe() }.isFailure)
@@ -190,14 +216,14 @@ class LiveMotionTest {
   fun `Codex on dbfd1736771d - a listener that fails is told and the ticker and the other listeners go on`() {
     val scope = TestScope(StandardTestDispatcher())
     val failures = ArrayList<Throwable>()
-    val motion = LiveMotion(scope.backgroundScope, { scope.testScheduler.currentTime }, report = { failures += it })
+    val motion = LiveMotion(CoroutineTickTimer(scope.backgroundScope), { scope.testScheduler.currentTime }, report = { failures += it })
     var calls = 0
     motion.onTick { error("broken") }
     motion.onTick { calls++ }
     scope.runCurrent()
     scope.advanceTimeBy(330)
     assertTrue(motion.running)
-    assertTrue(calls in 10..11, "$calls")
+    assertTrue(calls in 5..6, "$calls")
     assertEquals(1, failures.size, "told once, not each tick")
   }
 
@@ -216,5 +242,23 @@ class LiveMotionTest {
     val before = rig.motion.phaseMs.value
     rig.scope.advanceTimeBy(100)
     assertTrue(rig.motion.phaseMs.value > before)
+  }
+
+  @Test
+  fun `a timer that comes early draws nothing and waits for the rest`() {
+    var now = 0L
+    val asked = ArrayList<Pair<Long, () -> Unit>>()
+    val motion = LiveMotion({ ms, tick -> asked += ms to tick; AutoCloseable {} }, { now })
+    motion.subscribe()
+    asked.last().second()
+    assertEquals(1L, motion.ticks)
+    assertEquals(63L, asked.last().first)
+    now = 60
+    asked.last().second()
+    assertEquals(1L, motion.ticks, "the ring looks as before")
+    assertEquals(3L, asked.last().first)
+    now = 63
+    asked.last().second()
+    assertEquals(2L, motion.ticks)
   }
 }

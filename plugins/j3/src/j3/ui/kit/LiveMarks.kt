@@ -23,12 +23,10 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onVisibilityChanged
 import androidx.compose.ui.platform.LocalWindowInfo
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlin.coroutines.EmptyCoroutineContext
 
 /**
  * What live marks move by: the shared ticker [motion], whether the policy lets them move ([allowed]), and the
@@ -40,7 +38,7 @@ class MotionEnv(
 ) {
   companion object {
     /** No motion: what a surface with no app gets (tests, pictures without one). Nothing subscribes to its ticker. */
-    val Still: MotionEnv = MotionEnv(LiveMotion(CoroutineScope(EmptyCoroutineContext)), mutableStateOf(false))
+    val Still: MotionEnv = MotionEnv(LiveMotion({ _, _ -> AutoCloseable {} }), mutableStateOf(false))
   }
 }
 
@@ -172,9 +170,9 @@ suspend fun LazyListState.glideToItem(index: Int, runs: () -> Boolean) {
 
 /** Holds the shared ticker while [open]; lets it go when the gate closes or the mark leaves. */
 @Composable
-internal fun Subscribe(motion: LiveMotion, open: Boolean) {
+internal fun Subscribe(motion: LiveMotion, open: Boolean, does: MarkMotion) {
   DisposableEffect(motion, open) {
-    val held = if (open) motion.subscribe() else null
+    val held = if (open) motion.subscribe(does) else null
     onDispose { held?.close() }
   }
 }
@@ -188,7 +186,7 @@ internal fun Subscribe(motion: LiveMotion, open: Boolean) {
 fun Modifier.liveSpin(live: Boolean, frozen: Boolean, liveSinceMs: Long? = null, identity: Any? = null): Modifier {
   val env = LocalMotion.current
   val gate = motionGate(live, frozen, liveSinceMs, identity)
-  Subscribe(env.motion, gate.open)
+  Subscribe(env.motion, gate.open, MarkMotion.Spin)
   val phase = env.motion.phaseMs
   val open = gate.open
   return this.then(gate.track).graphicsLayer { rotationZ = if (open) spinAngle(phase.value) else 0f }
@@ -203,7 +201,7 @@ fun Modifier.liveSpin(live: Boolean, frozen: Boolean, liveSinceMs: Long? = null,
 fun Modifier.livePulse(live: Boolean, frozen: Boolean, liveSinceMs: Long? = null, identity: Any? = null): Modifier {
   val env = LocalMotion.current
   val gate = motionGate(live, frozen, liveSinceMs, identity)
-  Subscribe(env.motion, gate.open)
+  Subscribe(env.motion, gate.open, MarkMotion.Pulse)
   val phase = env.motion.phaseMs
   val open = gate.open
   // A new live item is a new dot: it does not take the last one's opacity or settle.
@@ -224,7 +222,7 @@ fun Modifier.livePulse(live: Boolean, frozen: Boolean, liveSinceMs: Long? = null
     }
   }
   return this.then(gate.track).graphicsLayer {
-    alpha = (if (open) pulseAlpha(phase.value) else hold.from + (1f - hold.from) * progress.value).also { hold.drawn = it }
+    alpha = (if (open) pulseShown(phase.value) else hold.from + (1f - hold.from) * progress.value).also { hold.drawn = it }
   }
 }
 

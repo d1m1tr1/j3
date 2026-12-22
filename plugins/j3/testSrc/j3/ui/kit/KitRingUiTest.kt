@@ -291,7 +291,7 @@ class KitRingUiTest {
     assertEquals(1, rig.motion.subscribers)
     fun drawn() = pixelsOf("ring").let { map -> (0 until map.height).flatMap { y -> (0 until map.width).map { x -> map[x, y] } } }
     val still = phaseTo(rig, 0).let { drawn() }
-    phaseTo(rig, 40)
+    phaseTo(rig, 63)
     assertTrue(drawn() != still, "its dashes move")
     phaseTo(rig, 0)
     assertEquals(still, drawn())

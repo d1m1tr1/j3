@@ -104,7 +104,7 @@ fun KitRing(
   val env = LocalMotion.current
   val live = turning && (kind == RingKind.Live || kind == RingKind.Dashed)
   val gate = motionGate(live, frozen, liveSinceMs, identity)
-  Subscribe(env.motion, gate.open)
+  Subscribe(env.motion, gate.open, MarkMotion.Spin)
   val drawn = remember(identity) { RingDrawn() }
   // Made once for each change of the kind: the ring turned (or was about to) and has ended.
   val settle = remember(identity, kind) {

@@ -53,7 +53,7 @@ class LiveRingIconTest {
   private inner class Rig {
     val scope = TestScope(StandardTestDispatcher())
     val clock = MotionClock { scope.testScheduler.currentTime }
-    val motion = LiveMotion(scope.backgroundScope, clock)
+    val motion = LiveMotion(CoroutineTickTimer(scope.backgroundScope), clock)
     val allowed = MutableStateFlow(true)
     val focus = Focus()
     val env = SwingMotion(motion, allowed, scope.backgroundScope, clock, focus)
@@ -109,13 +109,13 @@ class LiveRingIconTest {
     label.painted.clear()
     val image = BufferedImage(100, 40, BufferedImage.TYPE_INT_ARGB)
     image.createGraphics().let { g -> icon.paintIcon(label, g, 7, 5); g.dispose() }
-    // The first tick was at 300 ms. Each quarter of a second is a quarter turn with the clock, at most one tick behind.
+    // The first tick was at 300 ms. Each quarter of a second is a quarter turn with the clock, at most one step behind.
     val quarters = listOf("right", "bottom", "left", "top")
     for (quarter in 1..8) {
       val due = 300 + quarter * 250L
-      rig.pass(due + KitMotion.TICK_MS - 1 - rig.clock.nowMs())
+      rig.pass(due + KitMotion.SPIN_MS / KitMotion.SPIN_STEPS - 1 - rig.clock.nowMs())
       val past = ((icon as LiveRingIcon).angle - quarter * 90 + 1080) % 360
-      assertTrue(past < 360f * KitMotion.TICK_MS / KitMotion.SPIN_MS, "quarter $quarter: ${icon.angle}")
+      assertTrue(past < 360f / KitMotion.SPIN_STEPS, "quarter $quarter: ${icon.angle}")
       assertEquals(quarters[(quarter - 1) % 4], gap(LiveRingIcon().also { it.angle = icon.angle }), "quarter $quarter")
     }
     assertEquals(setOf(Rectangle(7, 5, icon.iconWidth, icon.iconHeight)), label.painted.toSet())
