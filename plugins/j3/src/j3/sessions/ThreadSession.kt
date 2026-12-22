@@ -1224,7 +1224,7 @@ class ThreadSession(
 
   private suspend fun looked(to: AgentDefinition): Looked = withContext(Dispatchers.IO) {
     val thread = store.get(threadId)
-    if (thread == null || !takesAgent(thread)) return@withContext Looked.No(SwitchResult.Refused(switchWord("fit.closed")))
+    if (thread == null || !takesAgent(thread)) return@withContext Looked.No(SwitchResult.Refused(closedWhy()))
     val known = try { knownModels?.modesOf(to.id, to.custom?.command) } catch (e: Exception) { rethrowControlFlowException(e); null }
     val fit = when (val fit = switchFit(thread, to, known)) {
       is SwitchFit.Refused -> return@withContext Looked.No(SwitchResult.Refused(fit.reason))
@@ -1244,6 +1244,24 @@ class ThreadSession(
 
   /** The number of the turn that runs, or that starts now; null for none. Call under [gate]. */
   private fun replyNow(): Long? = turnNumber.takeIf { workerActive && running.get() }
+
+  /** Why the thread takes no other agent now, for the user. */
+  private fun closedWhy(): String {
+    val thread = store.get(threadId)
+    return switchWord(when {
+      thread == null || synchronized(gate) { retired } -> "closed.deleted"
+      thread.archivedAt != null -> "closed.archived"
+      thread.state == ThreadState.SETTLED -> "closed.settled"
+      else -> "fit.closed"
+    })
+  }
+
+  /** Why there is no way back to an agent before, for the user. */
+  private fun noWayBack(): String {
+    val thread = store.get(threadId)?.takeIf(::takesAgent) ?: return closedWhy()
+    val last = thread.segments.lastOrNull { it.agent.id != thread.agentId } ?: return switchWord("back.none", agent.name)
+    return switchWord("back.taken", agent.name, last.agentName)
+  }
 
   /** Whether another agent can be put on [thread] at all: not on one that is settled or archived. */
   private fun takesAgent(thread: j3.threads.J3Thread): Boolean = thread.state != ThreadState.SETTLED && thread.archivedAt == null
@@ -1278,7 +1296,7 @@ class ThreadSession(
     swept.join()
     val target = agentNow(to.id)
     if (target == null || identityOf(target) != seen.to) return@withContext SwitchResult.LookAgain
-    val thread = store.get(threadId) ?: return@withContext SwitchResult.Refused(switchWord("fit.closed"))
+    val thread = store.get(threadId) ?: return@withContext SwitchResult.Refused(closedWhy())
     if (thread.agentId == target.id) return@withContext SwitchResult.Done
     if (thread.previous?.agent == seen.to) return@withContext switchBack()
     val now = when (val look = looked(target)) {
@@ -1305,7 +1323,7 @@ class ThreadSession(
    */
   internal suspend fun switchBack(): SwitchResult = withContext(Dispatchers.IO + NonCancellable) {
     swept.join()
-    val before = store.get(threadId)?.takeIf(::takesAgent)?.previous ?: return@withContext SwitchResult.Refused(switchWord("fit.closed"))
+    val before = store.get(threadId)?.takeIf(::takesAgent)?.previous ?: return@withContext SwitchResult.Refused(noWayBack())
     val back = agentNow(before.agent.id)
     if (back == null || identityOf(back).copy(id = before.agent.id) != before.agent) return@withContext SwitchResult.Refused(switchWord("fit.gone", before.agentName))
     val reservation = beginSwitch() ?: return@withContext SwitchResult.LookAgain
@@ -1352,8 +1370,8 @@ class ThreadSession(
       // An agent can hold a pick for as long as it takes to answer. It is closed, so the wait is short; it has an end all the same.
       return withTimeoutOrNull(RETIRE_WAIT_MS) {
         selectionOrder.withLock { pickOrder.withLock { agentModeOrder.withLock { modeLock.withLock {
-          if (synchronized(gate) { switching != reservation || retired }) return@withTimeoutOrNull SwitchResult.Refused(switchWord("fit.closed"))
-          val current = store.get(threadId)?.takeIf(::takesAgent) ?: return@withTimeoutOrNull SwitchResult.Refused(switchWord("fit.closed"))
+          if (synchronized(gate) { switching != reservation || retired }) return@withTimeoutOrNull SwitchResult.Refused(closedWhy())
+          val current = store.get(threadId)?.takeIf(::takesAgent) ?: return@withTimeoutOrNull SwitchResult.Refused(closedWhy())
           val (result, changed) = make(current, agent)
           if (changed == null) return@withTimeoutOrNull result
           switchSeams.reached(SwitchStep.CHANGING)
@@ -1368,14 +1386,14 @@ class ThreadSession(
           }
           catch (_: IllegalStateException) {
             // The thread was deleted in this moment.
-            return@withTimeoutOrNull SwitchResult.Refused(switchWord("fit.closed"))
+            return@withTimeoutOrNull SwitchResult.Refused(closedWhy())
           }
           catch (e: java.io.IOException) {
             // The thread in memory has its new agent; the file catches up with the next write.
             LOG.warn("j3: a change of agent was not written (${e.javaClass.simpleName})")
             store.get(threadId)?.segment == changed.thread.segment
           }
-          if (!written) return@withTimeoutOrNull if (retired) SwitchResult.Refused(switchWord("fit.closed")) else SwitchResult.LookAgain
+          if (!written) return@withTimeoutOrNull if (retired) SwitchResult.Refused(closedWhy()) else SwitchResult.LookAgain
           takeAgent(changed.agent)
           // The work of the agent before is over for the user, who acted on the thread: its end makes nothing unread later.
           synchronized(transcriptOrder) { live(LiveSignal.AgentChanged) }

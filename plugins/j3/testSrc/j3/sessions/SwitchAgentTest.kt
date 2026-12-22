@@ -131,7 +131,7 @@ class SwitchAgentTest {
       val f = talked(scope)
       f.to(f.agents.codex)
       f.session.send("second")
-      assertTrue(f.session.switchBack() is SwitchResult.Refused)
+      assertEquals(SwitchResult.Refused("Codex has had a message already. Pick Claude Code to change back: the conversation goes to it."), f.session.switchBack())
       assertEquals(SwitchResult.Done, f.to(f.agents.claude))
       f.session.send("third")
       assertNull(f.claude.last().askedToResume)
@@ -306,9 +306,9 @@ class SwitchAgentTest {
       val seen = f.session.switchSeen(f.agents.codex)!!
       f.store.update(f.id) { it.copy(state = ThreadState.SETTLED) }
       assertNull(f.session.switchSeen(f.agents.codex))
-      assertEquals(SwitchResult.Refused("This thread takes no other agent now."), f.session.switchAgent(f.agents.codex, seen))
+      assertEquals(SwitchResult.Refused("This thread is settled. Open it again to change its agent."), f.session.switchAgent(f.agents.codex, seen))
       f.store.update(f.id) { it.copy(archivedAt = 5) }
-      assertTrue(f.session.switchAgent(f.agents.codex, seen) is SwitchResult.Refused)
+      assertEquals(SwitchResult.Refused("This thread is archived. Take it out of the archive to change its agent."), f.session.switchAgent(f.agents.codex, seen))
       f.store.update(f.id) { it.copy(state = ThreadState.IDLE) }
       f.store.update(f.id) { it.copy(permissionMode = PermissionMode.PLAN) }
       assertEquals(SwitchResult.Refused("Codex has no Plan mode. Leave Plan to switch."), f.session.switchAgent(f.agents.codex, seen))
@@ -318,9 +318,11 @@ class SwitchAgentTest {
       assertEquals(SwitchResult.LookAgain, f.session.switchAgent(f.agents.codex, seen))
       assertEquals("claude-test" to ThreadState.SETTLED, f.thread.agentId to f.thread.state)
       f.session.switchSeams.at = null
+      f.store.update(f.id) { it.copy(state = ThreadState.IDLE) }
+      assertEquals(SwitchResult.Refused("Claude Code is the only agent this thread has had. There is none to go back to."), f.session.switchBack())
       f.store.delete(f.id)
-      assertTrue(f.session.switchAgent(f.agents.codex, seen) is SwitchResult.Refused)
-      assertTrue(f.session.switchBack() is SwitchResult.Refused)
+      assertEquals(SwitchResult.Refused("This thread is being deleted."), f.session.switchAgent(f.agents.codex, seen))
+      assertEquals(SwitchResult.Refused("This thread is being deleted."), f.session.switchBack())
     }
   }
 
