@@ -191,7 +191,7 @@ class ThreadSessionModelReportTest {
       made[0].report("m9", models = listOf(one, two, three, nine))
       f.until { known.of("fake", null)?.models?.contains(three) == true }
       // The efforts and the agent's own choice are of the model that the agent takes by itself.
-      assertEquals(j3.agents.Known(listOf(one, two, three), levels, "m1"), known.of("fake", null))
+      assertEquals(j3.agents.Known(listOf(one, two, three), levels, "m1", currentEffort = "low"), known.of("fake", null))
       // A resumed session lists the model that it runs.
       f.session.close()
       f.session.send("again")

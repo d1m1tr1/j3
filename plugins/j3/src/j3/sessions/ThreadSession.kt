@@ -3953,7 +3953,7 @@ class ThreadSession(
       }
       taken
     }
-    if (lists != null) keepListed(agentId, command, lists.first, lists.second, listed.currentModelId, listed.currentEffortId, chosenByAgent = !resumed && (agentsModel == null || agentsModel == listed.currentModelId))
+    if (lists != null) keepListed(agentId, command, lists.first, lists.second, listed.currentModelId, currentEffort = null, chosenByAgent = !resumed && (agentsModel == null || agentsModel == listed.currentModelId))
   }
 
   /**
@@ -3971,7 +3971,8 @@ class ThreadSession(
 
   /**
    * Keeps the lists of the agent [agentId] for its threads that have not started, without [ownModels]. The efforts
-   * and the [current] model are kept only when the agent took that model by itself ([chosenByAgent]).
+   * and the [current] model are kept only when the agent took that model by itself ([chosenByAgent]). [currentEffort]
+   * is known at a start alone: a later word of the agent can be the user's own pick.
    */
   private suspend fun keepListed(agentId: String, command: List<String>?, models: List<ModelChoice>, efforts: List<ModelChoice>, current: String?, currentEffort: String?, chosenByAgent: Boolean) {
     val known = knownModels ?: return
@@ -4740,8 +4741,6 @@ class ThreadSession(
       }
       if (ended()) return endedNotice()
       resumed = info.resumed
-      // What a session cost and how full its context was belongs to that session. Account limits do not.
-      if (!info.resumed) store.update(threadId) { it.copy(usage = it.usage?.afterSession()) }
       _models.value = info.models
       // What was offered before this start: a pick was made from it.
       val keptBefore = withContext(Dispatchers.IO) { try { knownModels?.of(agent.id, agent.custom?.command) } catch (_: Exception) { null } }
@@ -4783,7 +4782,9 @@ class ThreadSession(
       // A model or an effort picked while the agent started is kept: it is newer than what the start read.
       store.update(threadId) {
         val picked = it.modelId != thread.modelId
-        it.copy(sessionId = info.sessionId, modelId = if (picked) it.modelId else model, modelUnlisted = if (picked) it.modelUnlisted else unlisted(model, info.models),
+        // What a session cost and how full its context was belongs to that session. Account limits do not. In the write
+        // that has the new session: a crash between two would count the old one twice when it is resumed after all.
+        it.copy(sessionId = info.sessionId, usage = if (info.resumed) it.usage else it.usage?.afterSession(), modelId = if (picked) it.modelId else model, modelUnlisted = if (picked) it.modelUnlisted else unlisted(model, info.models),
                 effortId = if (it.effortId == thread.effortId) effort else it.effortId)
       }
       // Published before the mode is applied, so a mode picked from now on reaches this connection too.

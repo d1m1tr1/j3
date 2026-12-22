@@ -129,6 +129,16 @@ class SwitchStateTest {
   }
 
   @Test
+  fun `a mode that the user picked between two switches is the mode of the return`() {
+    val picked = toCodex().copy(permissionMode = PermissionMode.SUPERVISED)
+    val again = switched(picked, codex, added, PermissionMode.SUPERVISED)
+    assertEquals(PermissionMode.SUPERVISED to null, returned(again, claude).let { it.permissionMode to it.modeBeforePlan })
+    // One that the agent does not have is Supervised there.
+    val planned = switched(switched(thread.copy(agentId = "codex"), codex, claude, PermissionMode.AUTO).copy(permissionMode = PermissionMode.PLAN), claude, AgentDefinitions.replay, PermissionMode.PLAN)
+    assertEquals(PermissionMode.SUPERVISED, returned(planned, codex).permissionMode)
+  }
+
+  @Test
   fun `an agent that itself waited for the conversation waits for it again after a return`() {
     val given = delivered(toCodex(), 1, carried = true, attempt = "a").copy(sessionId = "x-1", handoffDue = true)
     val now = returned(switched(given, codex, claude, PermissionMode.AUTO), codex)
@@ -180,6 +190,23 @@ class SwitchStateTest {
       agents.next = SwitchAgents.Plan().apply { resumes = { false } }
       ThreadSession(id, store, agents.claude, scope).send("fourth")
       assertEquals(mapOf("USD" to 1.0) to 900L, store.get(id)!!.usage!!.let { it.costs to it.limitsAt })
+    }
+  }
+
+  @Test
+  fun `the cost of a session is put aside in the write that has the new session`() = withTempHome {
+    agentTest { scope ->
+      val store = ThreadStore()
+      val agents = SwitchAgents()
+      val id = store.create("/tmp", agents.claude.id, null, "New thread").id
+      store.update(id) { it.copy(sessionId = "old", usage = used) }
+      store.append(id, j3.threads.TranscriptItem.UserMessage("t1-u", "first"))
+      agents.next.resumes = { false }
+      val seen = java.util.concurrent.CopyOnWriteArrayList<Pair<String?, Boolean>>()
+      store.onThread = { _, now -> seen += now.sessionId to (now.usage?.cost == null) }
+      ThreadSession(id, store, agents.claude, scope).send("second")
+      assertTrue(seen.none { (session, aside) -> session == "old" && aside }, seen.toString())
+      assertEquals(mapOf("USD" to 0.5), store.get(id)!!.usage!!.costs)
     }
   }
 

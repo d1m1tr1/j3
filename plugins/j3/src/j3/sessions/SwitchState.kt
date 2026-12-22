@@ -57,7 +57,11 @@ internal fun identityOf(agent: AgentDefinition): AgentIdentity = AgentIdentity(a
  */
 internal fun switched(thread: J3Thread, from: AgentDefinition, to: AgentDefinition, mode: PermissionMode): J3Thread {
   val limited = thread.outcome == TurnOutcome.LIMITED
-  val back = thread.previous?.copy(switchedMode = mode) ?: PreviousAgent(
+  // A mode that the user picked since the last change is what they want in this thread, also after a return.
+  val back = thread.previous?.let { before ->
+    if (thread.permissionMode == before.switchedMode) before.copy(switchedMode = mode)
+    else before.copy(switchedMode = mode, permissionMode = thread.permissionMode, modeBeforePlan = thread.modeBeforePlan)
+  } ?: PreviousAgent(
     agent = identityOf(from).copy(id = thread.agentId), agentName = from.name, segment = thread.segment, sessionId = thread.sessionId,
     modelId = thread.modelId, modelUnlisted = thread.modelUnlisted, effortId = thread.effortId,
     permissionMode = thread.permissionMode, modeBeforePlan = thread.modeBeforePlan, switchedMode = mode,
@@ -87,7 +91,7 @@ private fun fresh(thread: J3Thread): J3Thread = thread.copy(
 internal fun returned(thread: J3Thread, back: AgentDefinition): J3Thread {
   val before = thread.previous ?: return thread
   val kept = thread.permissionMode == before.switchedMode
-  val mode = if (kept) before.permissionMode else thread.permissionMode.takeIf { it in back.modes } ?: PermissionMode.SUPERVISED
+  val mode = (if (kept) before.permissionMode else thread.permissionMode).takeIf { it in back.modes || (kept && back.learnsModes && it != PermissionMode.PLAN) } ?: PermissionMode.SUPERVISED
   val afterPlan = (if (kept) before.modeBeforePlan else thread.modeBeforePlan)?.takeIf { it in back.modes || (back.learnsModes && it != PermissionMode.PLAN) }
   // The limit that ended its last turn is the thread's state again, unless a later turn ended in another way.
   val limited = before.limited?.takeIf { thread.outcome == null }
