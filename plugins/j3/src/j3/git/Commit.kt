@@ -92,7 +92,7 @@ private val LABELLED_SECRET = Regex("(?i)^(\\s*(?:export\\s+)?[A-Za-z0-9_.-]{0,4
 
 /** The value of an option with such a name: `--token abc`, `--password 'a b'`. The next option is no value, and the rest of the line stays. `--password-stdin` takes no value, and `--max-tokens` counts. */
 private val OPTION_SECRET = Regex(
-  "(?i)(?<!\\S)(?!\\S{0,80}(?:-stdin|tokens)\\s)(--?[A-Za-z0-9_.-]{0,40}(?:token|secret|password|passwd|api[_-]?key|credential)[A-Za-z0-9_.-]{0,40})\\s+(?!-)" +
+  "(?i)(?<!\\S)(?!\\S{0,80}-stdin\\s|--?(?:max|min|num|n)[A-Za-z_-]{0,40}tokens\\s)(--?[A-Za-z0-9_.-]{0,40}(?:token|secret|password|passwd|api[_-]?key|credential)[A-Za-z0-9_.-]{0,40})\\s+(?!-)" +
   "(?:\"(?:\\\\.|[^\"\\\\])*+\"?|'[^']*+'?|\\\\.|[^\\s\"'\\\\]|\\\\$)++"
 )
 

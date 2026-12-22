@@ -43,6 +43,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -309,8 +310,8 @@ private fun StepRow(step: StepView) {
     horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s1_5), verticalAlignment = Alignment.CenterVertically,
   ) {
     KitRing(if (step.live) RingKind.Live else if (step.asks) RingKind.Ask else RingKind.Closed, if (step.asks) colors.warning else colors.inkMuted, RING_STEP, turning = step.live, frozen = over)
-    BasicText(step.text, Modifier.weight(1f), style = Kit.type.secondary.copy(color = colors.ink), maxLines = 1, overflow = TextOverflow.Ellipsis)
-    BasicText(step.time, style = Kit.type.secondaryTnum.copy(color = colors.inkMuted), maxLines = 1)
+    BasicText(step.text, Modifier.weight(1f).clearAndSetSemantics {}, style = Kit.type.secondary.copy(color = colors.ink), maxLines = 1, overflow = TextOverflow.Ellipsis)
+    BasicText(step.time, Modifier.clearAndSetSemantics {}, style = Kit.type.secondaryTnum.copy(color = colors.inkMuted), maxLines = 1)
   }
 }
 

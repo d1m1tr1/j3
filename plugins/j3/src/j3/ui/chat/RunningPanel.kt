@@ -277,7 +277,7 @@ private fun Line(line: RunningLine, narrow: Boolean, act: RunningActions, clock:
     onDispose { if (drawn) clock.holds-- }
   }
   // Read once a second only while it is drawn. With the buttons in its place it is the time at which they, or the focus, came.
-  val came = remember(drawn, state.focused) { clock.at() }
+  val came = remember(drawn, state.focused, line.oldest, line.since) { clock.at() }
   val time = line.since?.takeIf { timed }?.let { since -> turnTime(((if (drawn && clock.holds > 0) maxOf(clock.now, came) else came) - since).coerceAtLeast(0) / 1000) }
   var armed by remember { mutableStateOf(false) }
   Row(

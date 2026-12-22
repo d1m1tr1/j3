@@ -194,7 +194,7 @@ class LiveGroupsUiTest {
     val c = Calls()
     c.open["bg-b"] = true
     show(state(), c)
-    onNodeWithText("Compare 0.1.6 and 0.1.7").assertExists()
+    onNode(hasContentDescription("Compare 0.1.6 and 0.1.7", substring = true)).assertExists()
     onNodeWithText("Last 3 of 9 steps").assertExists()
     onNodeWithText("Show in chat").performClick()
     waitForIdle()
@@ -315,5 +315,7 @@ class LiveGroupsUiTest {
       }
     }
     for (said in listOf("Read a, 1s", "Push, 2s, needs you", "Compare, 3s, Running")) onNode(hasContentDescription(said)).assertExists()
+    // Once: the words that a step draws are not said again.
+    for (drawn in listOf("Push", "2s")) onNode(androidx.compose.ui.test.hasText(drawn), useUnmergedTree = true).assertDoesNotExist()
   }
 }

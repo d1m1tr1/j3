@@ -72,6 +72,8 @@ class BackgroundLineTest {
       "deploy -password \"never closed" to "deploy -password …",
       "npm test --password first\\ second --watch" to "npm test --password … --watch",
       "docker login --password-stdin registry.example.com" to "docker login --password-stdin registry.example.com",
+      "deploy --access-tokens abc123 now" to "deploy --access-tokens … now",
+      "ask --max-output-tokens 4096 now" to "ask --max-output-tokens 4096 now",
       "ask --max-tokens 4096 now" to "ask --max-tokens 4096 now",
       "login --password-stdin --user me" to "login --password-stdin --user me",
       "npm run build -- --watch" to "npm run build -- --watch",

@@ -485,4 +485,39 @@ class RunningNowUiTest {
       assertTrue(picture[x, top + 24].apart(ring) < 0.1f, "$button below: ${picture[x, top + 24]}")
     }
   }
+
+  @Test
+  fun `a press of Stop that began on work that went stops nothing that came in its place`() = runComposeUiTest {
+    val rig = Rig().apply { turnRuns = false; foreground = emptyList(); live = three.take(1) }
+    block(rig)
+    val stop = { onNode(hasContentDescription("Stop: background", substring = true)) }
+    onNode(hasContentDescription("Background, ", substring = true)).performMouseInput { moveTo(center) }
+    motionFrames()
+    stop().performMouseInput { moveTo(center); press() }
+    rig.live = three.drop(1).take(1)
+    motionFrames()
+    stop().performMouseInput { release() }
+    motionFrames()
+    assertEquals(listOf("stop [a]"), rig.pressed, "what the user pressed on, which the model knows is gone")
+    rig.pressed.clear()
+    stop().requestFocus()
+    stop().performKeyInput { keyDown(Key.Enter) }
+    rig.live = three.drop(2)
+    motionFrames()
+    stop().performKeyInput { keyUp(Key.Enter) }
+    motionFrames()
+    assertEquals(listOf("stop [b]"), rig.pressed)
+  }
+
+  @Test
+  fun `a group that becomes one task under the focus says the time of now`() = runComposeUiTest {
+    val rig = Rig().apply { foreground = emptyList() }
+    block(rig)
+    said(backgroundLine).requestFocus()
+    motionFrames()
+    rig.wall += 30_000
+    rig.live = three.take(1)
+    motionFrames()
+    assertTrue(shows("Background, Check a, 1m 34s, running"))
+  }
 }
