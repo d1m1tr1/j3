@@ -62,7 +62,10 @@ internal class Continuation(
   fun startNotes(store: ThreadStore, id: String): Notes? {
     if (initial == null) return null
     if (store.makeNotes(id, initial)) return Notes(explanation ?: words.getString("copied"), true)
-    return if (readNotes(store.notesFile(id)) != null) Notes(words.getString("exists"), true) else Notes(words.getString("failed"), false)
+    val there = readNotes(store.notesFile(id))
+    // An earlier message made them, and the agent did not take it.
+    if (there == initial) return Notes(explanation ?: words.getString("copied"), true)
+    return if (there != null) Notes(words.getString("exists"), true) else Notes(words.getString("failed"), false)
   }
 
   fun links(notice: TranscriptItem.Notice): List<TranscriptItem.Notice> {

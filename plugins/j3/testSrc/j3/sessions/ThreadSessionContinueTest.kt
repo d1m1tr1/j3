@@ -290,18 +290,45 @@ class ThreadSessionContinueTest {
   }
 
   @Test
-  fun `the conversation is given once - an agent that goes away after it was sent the message is not given it again, and it is not said to be given`() = withTempHome {
+  fun `the conversation is given when the agent took the message - one that goes away before is given it again, and it is not said to be given`() = withTempHome {
     agentTest { background ->
       val f = fixture(background, failFirst = true)
       runCatching { f.session.send("now add drag and drop") }
-      // Whether the agent has it cannot be known: it was sent.
+      // It was sent, and whether the agent has it cannot be known: it stays due.
       assertEquals(listOf(f.handed() + "\n\nnow add drag and drop"), f.sent.toList())
       assertTrue(f.prompts.isEmpty())
-      assertEquals(null to null, f.thread().continues to f.thread().continuesTitle)
+      assertEquals(f.source to "Fix paste into composer", f.thread().continues to f.thread().continuesTitle)
       assertTrue(f.notices().none { "was given the conversation" in it }, "${f.notices()}")
+      // A command of the agent's own cannot carry it, and the message after it does.
+      f.session.send("/usage")
       f.session.send("again")
-      assertEquals("again", f.prompts.single())
-      assertTrue(f.notices().none { "was given the conversation" in it }, "${f.notices()}")
+      f.session.send("more")
+      assertEquals(listOf("/usage", f.handed() + "\n\nagain", "more"), f.prompts.toList())
+      assertEquals(null to null, f.thread().continues to f.thread().continuesTitle)
+      assertEquals(1, f.notices().count { "was given the conversation" in it }, "${f.notices()}")
+    }
+  }
+
+  @Test
+  fun `notes that a message made that the agent did not take are not called the thread's own before`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background, failFirst = true, notes = true)
+      f.writeSource("## Decisions\n- Early decision\n")
+      runCatching { f.session.send("go") }
+      f.session.send("again")
+      assertTrue(f.store.notesFile(f.id).toString() in f.prompts.single())
+      assertTrue(f.notices().none { "existing notes" in it } && f.notices().any { "j3 copied the decisions" in it }, "${f.notices()}")
+    }
+  }
+
+  @Test
+  fun `a message of j3 itself does not carry the conversation of another thread`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      assertTrue(f.session.submitIfIdle("Stop the command.", control = true))
+      kotlinx.coroutines.withTimeout(10_000) { while (f.session.busy) kotlinx.coroutines.delay(5) }
+      assertEquals(listOf("Stop the command."), f.prompts.toList())
+      assertEquals(f.source, f.thread().continues)
     }
   }
 

@@ -1840,9 +1840,9 @@ class ThreadSession(
       }
       // The conversation of another thread that goes with this message is read now, before anything is made or
       // recorded: what is handed over is what that thread said at Start.
-      // Never with another agent's message: what the user chose to continue goes with the user's.
+      // Never with another message than the user's own: what the user chose to continue goes with it.
       val command = text.trimStart().startsWith("/")
-      val handsOverNow = from == null && !command
+      val handsOverNow = origin == MessageOrigin.USER && !command
       val other = if (handsOverNow) readContinued() else null
       // The worktree is made before the message is recorded. A first message whose worktree cannot be made leaves
       // no trace: the thread is not started, and the sender has the message back with the reason.
@@ -2004,7 +2004,7 @@ class ThreadSession(
       val went = java.util.concurrent.atomic.AtomicReference<Boolean>()
       // The first work of the agent on the message was seen: it has the message, whatever comes after.
       val worked = AtomicBoolean(false)
-      val opens = handsOver || asked.opening || asked.previous != null
+      val opens = handsOver || asked.opening || asked.previous != null || (other != null && !other.gone)
       suspend fun agentWorks() {
         // What the agent did before the message went is no work on it.
         if (!opens || went.get() != true || !worked.compareAndSet(false, true)) return
@@ -2013,7 +2013,15 @@ class ThreadSession(
           switchSeams.reached(SwitchStep.WORKED)
           switchSeams.reached(SwitchStep.COMMITTING)
           val carried = origin == MessageOrigin.USER && (handsOver || !handoffDue)
-          store.update(threadId) { delivered(it, segment, carried, offered?.attempt) }
+          store.update(threadId) { now ->
+            delivered(now, segment, carried, offered?.attempt).let { if (other != null && it.continues == other.id) it.copy(continues = null, continuesTitle = null) else it }
+          }
+          // Both threads keep a line of what went from one to the other, with the way to the other.
+          if (other != null) {
+            val notice = reducer.notice(continuedNotice(other.title), isError = false)
+            other.context?.links(notice)?.forEach { store.append(threadId, it) }
+            if (notesResult != null) store.append(threadId, reducer.notice(notesResult.message, isError = !notesResult.available))
+          }
         }
         catch (e: CancellationException) { throw e }
         // The answer of the agent is not lost for it. The conversation then stays due, or is found taken at the next start.
@@ -2027,6 +2035,8 @@ class ThreadSession(
           }
           // It went, and nobody knows whether the agent has it. It stays due, and there is no way back that is free.
           else store.update(threadId) { reached(it, segment) }
+          // The conversation goes again, and the path of the notes with it.
+          if (other != null && notes != null && !asked.notesTold) store.update(threadId) { if (it.notesTold) it.copy(notesTold = false) else it }
         }
       }
       // What was typed first is kept with the thread: it is offered again without this conversation being read.
@@ -2037,9 +2047,6 @@ class ThreadSession(
       }
       catch (e: CancellationException) { throw e }
       catch (_: Exception) {}
-      // The conversation of the other thread is given once. It is no longer due from the moment it is sent: whether
-      // an agent that goes away then had it cannot be known, and a second copy would be in front of the next message.
-      var handOverDue = other != null && !other.gone
       /** Notes what goes with the message, at the moment it goes. A message that is taken back before tells the agent nothing. */
       fun goesNow() {
         // From here the message is on its way to the agent: whoever sent it may let go of what it was built from.
@@ -2061,24 +2068,17 @@ class ThreadSession(
         // A write that fails does not hold the message back: it goes with the path, which is what is then kept as told.
         catch (e: CancellationException) { throw e }
         catch (_: Exception) {}
-        if (other != null && handOverDue) store.update(threadId) { if (it.continues == other.id) it.copy(continues = null, continuesTitle = null) else it }
         if (asked.previous != null) store.update(threadId) { now -> now.previous?.takeIf { now.segment == segment && !it.tried }?.let { now.copy(previous = it.copy(tried = true)) } ?: now }
         if (offered != null) writeHandover(row, offered.copy(state = HandoverState.SENT))
       }
-      // Said once the agent shows that it has the message.
-      // Both threads keep a line of what went from one to the other, with the way to the other: written once the
-      // agent shows that it has the message, not before. A message that never reached it is not called sent.
+      // The other threads of the quotes keep a line of what went, with the way to this one: written once the agent
+      // shows that it has the message, not before. A message that never reached it is not called sent.
       var linksDue = quotes.isNotEmpty()
       fun handedOver() {
         if (linksDue) {
           linksDue = false
           linkQuotes(quotes, "t$turn-u", turn)
         }
-        if (!handOverDue || other == null) return
-        handOverDue = false
-        val notice = reducer.notice(continuedNotice(other.title), isError = false)
-        other.context?.links(notice)?.forEach { store.append(threadId, it) }
-        if (notesResult != null) store.append(threadId, reducer.notice(notesResult.message, isError = !notesResult.available))
       }
       val number = synchronized(gate) { turnNumber }
       sentToAgent?.invoke(outgoing.text)

@@ -131,7 +131,7 @@ data class J3Thread(
   val firstOutcome: TurnOutcome? = null,
   /**
    * The id of the thread whose conversation goes with the first message of this one, as text. Null for none.
-   * Cleared when it is sent, and when that thread is found gone.
+   * Cleared when the agent took the message that carried it, and when that thread is found gone.
    */
   val continues: String? = null,
   /** The title the thread of [continues] had when it was chosen: said when it is gone at Start. */
