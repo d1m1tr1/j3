@@ -837,10 +837,13 @@ class TalkService(
     store.append(threadId, TranscriptItem.Notice("talk-${System.nanoTime()}", text, isError = false))
   }
 
-  /** What the rules say now of a message of [from] for [to], and the hop of it recorded when it goes: one step. */
   /** Whether a call over the socket of [generation] of thread [id] may still act: null came over no socket. Under [lock]. */
   private fun live(id: String, generation: Long?): Boolean = generation == null || current[id] == generation
 
+  /** How often the thread [id] was stopped. */
+  private fun stopsOf(id: String): Long = synchronized(lock) { stops[id] ?: 0L }
+
+  /** What the rules say now of a message of [from] for [to], and the hop of it recorded when it goes: one step. */
   private fun decide(from: ThreadFacts, to: ThreadFacts, asked: Boolean, stopsSeen: Long? = null, generation: Long? = null): Pair<Delivery, Hop?> = synchronized(lock) {
     if (!live(from.id, generation)) return@synchronized Delivery.Refuse(TOOLS_CLOSED) to null
     // A card answered after its thread was stopped: nobody's answer, in one step with the decision.
@@ -868,9 +871,10 @@ class TalkService(
     if (from.archived || from.state == ThreadState.SETTLED) return REFUSED_SENDER_SETTLED.also { notice(from.id, it) }
     // Its project was taken out of j3 after the list was given.
     if (j3.projects.hiddenByRemoval(to.project, removedNow())) return GONE_FROM_J3
+    val stopsSeen = stopsOf(from.id)
     val (decision, hop) = decide(from, to, asked = false, generation = generation)
     return when (decision) {
-      Delivery.Deliver -> handOver(from, to, text, hop!!, generation, save).reply
+      Delivery.Deliver -> handOver(from, to, text, hop!!, generation, stopsSeen, save).reply
       is Delivery.Refuse -> decision.reason.also { if (it != TOOLS_CLOSED) notice(from.id, it) }
       Delivery.Paused -> paused(from, to)
       Delivery.Ask -> ask(from, to, text, generation, save)
@@ -1348,18 +1352,23 @@ class TalkService(
 
   /**
    * Gives the message to the receiver's session, in one step with a last look that the sender's socket is still its
-   * own, and that the receiver has the agent that [to] names. [save] runs in the same step: nothing is saved for
+   * own, that the sender was not stopped since [stopsSeen], and that the receiver has the agent that [to] names. [save] runs in the same step: nothing is saved for
    * another agent either.
    */
   private fun handOver(
-    from: ThreadFacts, to: ThreadFacts, text: String, hop: Hop, generation: Long?, save: (() -> Boolean)?,
+    from: ThreadFacts, to: ThreadFacts, text: String, hop: Hop, generation: Long?, stopsSeen: Long, save: (() -> Boolean)?,
   ): Handed {
     val taken = AtomicBoolean(false)
     var closed = false
+    var stopped = false
     var changed = false
     val waits = synchronized(lock) {
       if (!live(from.id, generation)) {
         closed = true
+        null
+      }
+      else if (stopsOf(from.id) != stopsSeen) {
+        stopped = true
         null
       }
       else {
@@ -1378,7 +1387,7 @@ class TalkService(
         held?.value
       }
     }
-    if (waits == null && save != null && !closed && !changed) return Handed("The report was saved. The notification could not be queued.", taken = true)
+    if (waits == null && save != null && !closed && !stopped && !changed) return Handed("The report was saved. The notification could not be queued.", taken = true)
     if (waits == null) {
       synchronized(lock) {
         hops.remove(hop)
@@ -1386,6 +1395,7 @@ class TalkService(
         turnCounts[from.id]?.let { (start, count) -> if (count > 0) turnCounts[from.id] = start to count - 1 }
       }
       if (closed) return Handed(TOOLS_CLOSED, taken = false)
+      if (stopped) return Handed(NOT_ANSWERED, taken = false)
       val why = if (changed && facts(to.id) != null) changedAgent(to.title) else notDelivered(to.title)
       notice(from.id, why)
       return Handed(why, taken = false, changed = changed)
@@ -1441,8 +1451,11 @@ class TalkService(
     }
     finally {
       // From here a second press on the card changes nothing: this answer writes it.
-      if (asks.containsKey(key)) pressed += key
-      asks.remove(key)
+      // One step for a press that comes now: it finds the card asked or being answered, never neither.
+      synchronized(lock) {
+        if (asks.containsKey(key)) pressed += key
+        asks.remove(key)
+      }
     }
     try {
       val stopped = synchronized(lock) { (stops[from.id] ?: 0L) != stopsSeen }
@@ -1464,8 +1477,8 @@ class TalkService(
         }
         val (decision, hop) = decide(now, receiver, asked = true, stopsSeen = stopsSeen, generation = generation)
         return when (decision) {
-          Delivery.Deliver -> handOver(now, receiver, text, hop!!, generation, save).let {
-            state = if (it.taken) "sent" else if (it.changed) "changed" else "refused"
+          Delivery.Deliver -> handOver(now, receiver, text, hop!!, generation, stopsSeen, save).let {
+            state = if (it.taken) "sent" else if (it.changed) "changed" else if (it.reply == NOT_ANSWERED) "gone" else "refused"
             it.reply
           }
           is Delivery.Refuse -> decision.reason.also {
@@ -1499,9 +1512,9 @@ class TalkService(
    * waits no more (the agent stopped waiting, j3 restarted) is marked as gone, and nothing is sent.
    */
   fun answerAsk(threadId: String, key: String, send: Boolean) {
-    if (asks[key]?.second?.complete(send) == true) return
-    // A card that is being answered: its answer writes it.
-    if (key in pressed || asks.containsKey(key)) return
+    // A card that is being answered too: its answer writes it.
+    val answered = synchronized(lock) { asks[key]?.second?.complete(send) != null || key in pressed }
+    if (answered) return
     setAsk(threadId, key, "gone")
   }
 

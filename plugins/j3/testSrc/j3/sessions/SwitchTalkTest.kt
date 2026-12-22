@@ -44,7 +44,9 @@ class SwitchTalkTest {
 
   private class Fixture(val store: ThreadStore, val talk: TalkService, val agents: SwitchAgents, val sessions: Map<String, ThreadSession>, val a: String, val b: String, val level: AtomicReference<Level>,
                         /** The threads whose tabs were told of a change of agent, each with the segment the thread was in then. */
-                        val browser: List<Pair<String, Int>>) {
+                        val browser: List<Pair<String, Int>>,
+                        /** Runs when the talk service asks for the time: in the decision about a message, under its lock. */
+                        val atClock: AtomicReference<() -> Unit>) {
     val sender get() = sessions.getValue(a)
     val receiver get() = sessions.getValue(b)
     fun items(id: String) = store.transcript(id)
@@ -72,10 +74,11 @@ class SwitchTalkTest {
       val sessions = HashMap<String, ThreadSession>()
       val level = AtomicReference(Level.ASK)
       val browser = java.util.concurrent.CopyOnWriteArrayList<Pair<String, Int>>()
+      val atClock = AtomicReference<() -> Unit> {}
       val talk = TalkService(
         store, home, agentName = { find(it)?.name ?: it }, agentIdentity = { id -> find(id)?.let(::identityOf) ?: AgentIdentity(id) },
         deliverer = sessionDeliverer { sessions[it] }, levels = { level.get() }, isScratch = { false }, browserTurn = { 1L },
-        browserAgentChanged = { browser += it to store.get(it)!!.segment },
+        clock = { atClock.get()(); System.currentTimeMillis() }, browserAgentChanged = { browser += it to store.get(it)!!.segment },
       )
       val (a, b) = listOf("Sender", "Totals").map { title ->
         val id = store.create("/p", agents.claude.id, null, title).id
@@ -83,7 +86,7 @@ class SwitchTalkTest {
         id
       }
       for (id in listOf(a, b)) sessions[id] = ThreadSession(id, store, agents.claude, scope, currentAgent = find, talk = talk, claudeConfig = { Path.of("/nonexistent-j3-test-config") })
-      try { block(Fixture(store, talk, agents, sessions, a, b, level, browser)) }
+      try { block(Fixture(store, talk, agents, sessions, a, b, level, browser, atClock)) }
       finally { talk.close() }
     }
   }
@@ -260,6 +263,66 @@ class SwitchTalkTest {
     assertEquals(listOf(f.b to 1), f.browser.toList())
     f.receiver.switchBack()
     assertEquals(listOf(f.b to 1, f.b to 2), f.browser.toList())
+  }
+
+  @Test
+  fun `the agent of an empty thread stays while a message approved for it is delivered`() = run { f ->
+    f.store.remove(f.b, "t1-u")
+    f.agents.next.holds = { true }
+    f.agents.next.answer = { listOf(said) }
+    f.receiver.whileAgentIs(AgentIdentity("claude-test")) {
+      assertFalse(f.receiver.useAgent(f.agents.codex))
+      f.receiver.deliverFromThread(f.talk.facts(f.a)!!, "Which file?", onDropped = {})
+    }
+    f.await("it went") { f.heard().isNotEmpty() }
+    assertEquals(listOf("claude"), f.heard().map { it.first })
+    f.agents.made.last().finish()
+  }
+
+  @Test
+  fun `a command changed in Settings after the message was let go, up to the start of the agent, holds the message`() {
+    lateinit var own: AgentDefinition
+    fun mine(command: String, agents: SwitchAgents) = AgentDefinition("claude-test", "My agent", learnsModes = true, custom = j3.settings.CustomAgent("claude-test", "My agent", listOf(command)), connect = agents.claude.connect)
+    var working: () -> Boolean = { false }
+    run(byId = { agents -> own = mine("/opt/one", agents); { id -> if (id != "claude-test") agents.byId(id) else if (working()) mine("/opt/two", agents) else own } }) { f ->
+      f.level.set(Level.ALLOWED)
+      // The turn of the message has begun, and the agent is not started yet.
+      working = { f.store.get(f.b)?.state == ThreadState.WORKING }
+      sends(f, "Which file?").await()
+      f.await("it waits") { f.receiver.queued.value.isNotEmpty() && !f.receiver.busy }
+      assertEquals(emptyList<Pair<String, String>>(), f.heard())
+      assertEquals(emptyList<String>(), f.from())
+      assertTrue(f.notices(f.b).last().startsWith("Not sent: My agent was changed in Settings after this message was approved. "), f.notices(f.b).last())
+      // Approved for one command, and the settings change while it is delivered: it is still for that one.
+      working = { false }
+      f.receiver.whileAgentIs(identityOf(own)) {
+        own = mine("/opt/three", f.agents)
+        f.receiver.deliverFromThread(f.talk.facts(f.a)!!, "Which test?", onDropped = {})
+      }
+      f.idle()
+      assertEquals(emptyList<Pair<String, String>>(), f.heard())
+      assertEquals(setOf("Which file?", "Which test?"), f.receiver.queued.value.map { it.text }.toSet())
+    }
+  }
+
+  @Test
+  fun `a Stop of the sender between the decision and the delivery delivers nothing`() = run { f ->
+    for (level in listOf(Level.ALLOWED, Level.ASK)) {
+      f.level.set(level)
+      val stop = java.util.concurrent.atomic.AtomicBoolean(level == Level.ALLOWED)
+      // The decision reads the time after it looked at the Stops.
+      f.atClock.set { if (Thread.currentThread().stackTrace.any { it.methodName == "decide" } && stop.compareAndSet(true, false)) f.talk.stopped(f.a) }
+      val reply = sends(f, "Which file?")
+      if (level == Level.ASK) {
+        f.asked()
+        stop.set(true)
+        f.talk.answerAsk(f.a, f.card().key, send = true)
+      }
+      assertEquals(j3.talk.NOT_ANSWERED, reply.await())
+      if (level == Level.ASK) assertEquals("gone", f.card().state)
+      delay(50)
+      assertEquals(emptyList<String>() to emptyList<String>(), f.receiver.queued.value.map { it.text } to f.from())
+    }
   }
 
   @Test

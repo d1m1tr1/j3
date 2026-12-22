@@ -998,6 +998,9 @@ class ThreadSession(
   /** How many messages of other threads are being saved and delivered ([whileAgentIs]). Guarded by [gate]. */
   private var receiving = 0
 
+  /** The agent for which the message that this thread delivers was approved: the settings can change meanwhile. */
+  private val receivedFor = ThreadLocal<j3.threads.AgentIdentity>()
+
   /**
    * Runs [give] while the thread is sure to keep the agent [agent]: one message of another thread, approved for it, is
    * saved and delivered. Null, and nothing run, when the thread has another agent or is being given one. A change of
@@ -1009,9 +1012,11 @@ class ThreadSession(
       receiving++
     }
     try {
+      receivedFor.set(agent)
       return j3.talk.Deliverer.Held(give())
     }
     finally {
+      receivedFor.remove()
       synchronized(gate) { receiving-- }
     }
   }
@@ -1235,12 +1240,12 @@ class ThreadSession(
   internal var publishing: (() -> Unit)? = null
 
   /**
-   * Runs [block] if this session has not been used yet and is not about to be: nothing running, nothing waiting, no
-   * agent started. A message sent meanwhile waits until [block] is over, so what [block] changes about the thread is
+   * Runs [block] if this session has not been used yet and is not about to be: nothing running, nothing waiting,
+   * nothing being delivered, no agent started. A message sent meanwhile waits until [block] is over, so what [block] changes about the thread is
    * what that message finds. Null when the session is in use.
    */
   fun <T> whileUnused(block: () -> T): T? = synchronized(gate) {
-    if (workerActive || pending.isNotEmpty() || connection != null) null else block()
+    if (workerActive || pending.isNotEmpty() || connection != null || receiving > 0) null else block()
   }
 
   /**
@@ -1259,6 +1264,10 @@ class ThreadSession(
   /** The name of the agent [now] of [thread] when the user confirmed another program under its id, and it has taken nothing yet; else null. */
   private fun changedTarget(thread: j3.threads.J3Thread, now: AgentDefinition?): String? =
     now?.name?.takeIf { thread.opening && thread.openingAs != null && identityOf(now) != thread.openingAs }
+
+  /** Why a message that was approved for [approvedFor] does not go to the agent [now], which is another one; else null. */
+  private fun changedSince(approvedFor: j3.threads.AgentIdentity?, now: AgentDefinition): String? =
+    if (approvedFor == null || identityOf(now) == approvedFor) null else switchWord("start.approved", now.name)
 
   /** The agent [id] as the settings have it now; null for one that is gone. */
   private fun agentNow(id: String): AgentDefinition? = if (currentAgent != null) currentAgent.invoke(id) else agent.takeIf { it.id == id }
@@ -1705,7 +1714,7 @@ class ThreadSession(
     @Suppress("NAME_SHADOWING") val message = QueuedMessage(
       UUID.randomUUID().toString(), message.text, message.attachments, message.selections, message.selectionsFolder, message.runCard, message.quotes, from, note,
       // A note is j3's own, and is for whoever the thread's agent is.
-      approvedFor = if (from != null && !note) identityNow() else null,
+      approvedFor = if (from != null && !note) receivedFor.get() ?: identityNow() else null,
     )
     val origin = if (from == null) MessageOrigin.USER else if (note) MessageOrigin.NOTE else MessageOrigin.THREAD
     val refused = Any()
@@ -2326,7 +2335,7 @@ class ThreadSession(
     // Set when the thread was settled by then: there was no turn, and the message is kept.
     var settled = false
     // The agent that the user confirmed has another command since: it is not started with the conversation before the user confirms that one.
-    val target = store.get(threadId)?.let { changedTarget(it, agentNow(it.agentId)) }
+    val target = store.get(threadId)?.let { changedTarget(it, agentNow(it.agentId)) }?.let { switchWord("start.changed", it) }
     // Set when the turn got as far as its folder: only then is there something to take a snapshot of afterwards.
     var snapshots = false
     // Set when the first message could not get its worktree: there was no turn, and the thread is as it was before.
@@ -2378,7 +2387,7 @@ class ThreadSession(
       if (settled) {
         // Not sent and not dropped: it waits in the queue, where the user can edit or remove it.
         onHeld()
-        store.append(threadId, TranscriptItem.Notice("settled-${System.nanoTime()}", notSent(if (target != null) switchWord("start.changed", target) else "this thread is settled."), isError = true))
+        store.append(threadId, TranscriptItem.Notice("settled-${System.nanoTime()}", notSent(target ?: "this thread is settled."), isError = true))
         store.flush(threadId)
         return false
       }
@@ -2444,7 +2453,7 @@ class ThreadSession(
         return false
       }
       val connectionBefore = connection
-      val connection = connect(reducer) ?: return false.also {
+      val connection = connect(reducer, message.approvedFor) ?: return false.also {
         waitsFor = startWaits
         startWaits = null
       }
@@ -4629,7 +4638,7 @@ class ThreadSession(
   }
 
   /** For the dev commands: starts the thread's agent as its first turn would, and sends nothing. The connection, or null when it did not start. */
-  internal suspend fun startForDev(): AgentConnection? = connect(TranscriptReducer(nextTurn(store.transcript(threadId))))
+  internal suspend fun startForDev(): AgentConnection? = connect(TranscriptReducer(nextTurn(store.transcript(threadId))), approvedFor = null)
 
   /** Remembers the model on the thread and, if the agent is already running, switches it now. */
   suspend fun selectModel(modelId: String, forAgent: String? = null) {
@@ -5235,8 +5244,11 @@ class ThreadSession(
   /** Why [connect] started no agent, in a sentence, when the message is to wait for the user; read and cleared by the turn that asked. */
   @Volatile private var startWaits: String? = null
 
-  /** The existing connection, or a newly started one. On failure writes an error notice and returns null. */
-  private suspend fun connect(reducer: TranscriptReducer): AgentConnection? {
+  /**
+   * The existing connection, or a newly started one. On failure writes an error notice and returns null. It is for a
+   * message that was approved for [approvedFor], when that is given: another agent is not started for it.
+   */
+  private suspend fun connect(reducer: TranscriptReducer, approvedFor: j3.threads.AgentIdentity?): AgentConnection? {
     val closesBefore = closes.get()
     suspend fun retire() {
       connection?.let { awaitCodexExit(it) }
@@ -5255,6 +5267,10 @@ class ThreadSession(
       // Looked at once more: the settings can change between the look at the message and this start.
       changedTarget(thread, now)?.let {
         startWaits = switchWord("start.changed", it)
+        return null
+      }
+      changedSince(approvedFor, now)?.let {
+        startWaits = it
         return null
       }
       agent = now
