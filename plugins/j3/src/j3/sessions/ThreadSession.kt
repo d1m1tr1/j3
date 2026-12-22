@@ -5544,7 +5544,6 @@ class ThreadSession(
     val LOG = com.intellij.openapi.diagnostic.Logger.getInstance(ThreadSession::class.java)
     /** How long a press waits for a turn that ended to let go of the session. */
     const val FINISHING_WAIT_MS = 5_000L
-    const val TITLE_LENGTH = 60
     const val REJECTED = "rejected"
     const val CLOSE_WAIT_MS = 500L
 

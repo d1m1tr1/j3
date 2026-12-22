@@ -3,6 +3,7 @@ package j3.sessions
 import j3.talk.maskValues
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 /** The mask of a conversation that goes to another agent session. Every token here is made up. */
@@ -48,6 +49,34 @@ class HandoffMaskTest {
     assertEquals("before\n…", mask("before\n$key"))
     assertEquals("a … b …", mask("a $key-----END RSA PRIVATE KEY----- b $key-----END RSA PRIVATE KEY-----"))
     assertEquals("{\"k\":\"…\"}", mask("{\"k\":\"${key.replace("\n", "\\n")}-----END RSA PRIVATE KEY-----\"}"))
+  }
+
+  @Test
+  fun `a value that looks like a word, that stands in quotes or that has an escaped space goes whole`() {
+    for ((said, sent) in listOf(
+      "Bearer \"abc123XYZ\" is it" to "Bearer \"…\" is it", "Bearer\nAbCdEfGhIjKl" to "Bearer\n…", "run --password 'check' now" to "run --password '…' now",
+      "password: the red fox" to "password: …", "password=0" to "password=…", "PASSWORD=correct\\ horse next" to "PASSWORD=… next",
+      "Authorization: Digest username=\"a\"" to "Authorization: …",
+    )) assertEquals(sent, mask(said))
+    assertEquals("…", mask("-----BEGIN PRIVATE KEY-----\nMIIEowIBAAKCAQEA"))
+    assertEquals("the --password switch is optional", mask("the --password switch is optional"))
+  }
+
+  @Test
+  fun `a long line takes no long time`() {
+    val began = System.nanoTime()
+    for (line in listOf("Authorization:" + " ".repeat(200_000), "Authorization: Digest" + " ".repeat(200_000), "Bearer" + " ".repeat(200_000), "token" + " ".repeat(200_000),
+                        "a".repeat(400_000), "token".repeat(80_000), "\"token ".repeat(40_000), "-".repeat(400_000), "password=\"" + "\\a".repeat(200_000), "authorization: digest ".repeat(10_000))) mask(line)
+    assertTrue((System.nanoTime() - began) / 1_000_000 < 5_000)
+  }
+
+  @Test
+  fun `a title that was cut inside a token hands over no part of it`() {
+    val title = ("a".repeat(50) + " ghp_0123456789abcdef").take(60)
+    val head = Continuation("s", null, null, null).head(title, null, false, mask)
+    assertTrue("“${"a".repeat(50)} …”" in head, head)
+    // A title that was not cut keeps its words.
+    assertTrue("“Look at sk-1”" in Continuation("s", null, null, null).head("Look at sk-1", null, false, mask))
   }
 
   @Test

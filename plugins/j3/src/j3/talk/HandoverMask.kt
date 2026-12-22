@@ -10,8 +10,8 @@ import j3.git.ADDRESS_CREDENTIALS
 
 private const val NAMED = "[A-Za-z0-9_.-]{0,80}(?:token|secret|password|passwd|api[_-]?key|credential)[A-Za-z0-9_.-]{0,80}"
 
-/** A quoted value with its quotes, also with no closing one, or the characters up to the next space. */
-private const val VALUE = "\"(?:\\\\.|[^\"\\\\\\r\\n])*+\"?|'[^'\\r\\n]*+'?|[^\\s\"'][^\\s]*+"
+/** A quoted value with its quotes, also with no closing one, or the characters up to the next space that no `\` stands before. */
+private const val VALUE = "\"(?:\\\\.|[^\"\\\\\\r\\n])*+\"?|'[^'\\r\\n]*+'?|(?:[^\\s\"'\\\\]|\\\\.)(?:[^\\s\\\\]|\\\\.)*+"
 
 /** `API_KEY=…` and `token := …`, not a comparison. The value alone. */
 private val ASSIGNED = Regex("(?i)(?<![A-Za-z0-9_.-])($NAMED[\"']?\\]?[ \\t]*:?=(?![=>~])[ \\t]*)($VALUE)")
@@ -28,13 +28,13 @@ private val QUOTED_NAME = Regex("(?i)([\"']$NAMED[\"'][ \\t]*:[ \\t]*)(\"(?:\\\\
 /** `"X-Api-Key: …"`: a header in quotes. */
 private val QUOTED_HEADER = Regex("(?i)([\"']$NAMED[ \\t]*:[ \\t]*)([^\"'\\s][^\"'\\r\\n]*+)")
 
-private val BEARER_VALUE = Regex("(?i)\\b(bearer(?:[ \\t]+|[ \\t]*\\r?\\n[ \\t]*))([A-Za-z0-9._~+/=-]+)")
+private val BEARER_VALUE = Regex("(?i)\\b(bearer(?:[ \\t]++|[ \\t]*+\\r?\\n[ \\t]*+)[\"']?)([A-Za-z0-9._~+/=-]+)")
 
 /** The name of the header, and what stands between it and its value. The value can start on the next line. */
-private val AUTHORIZATION = Regex("(?i)\\b(authorization[\"']?[ \\t]*[:=,][ \\t]*(?:\\r?\\n[ \\t]*)?[\"']?)([^\"'\\r\\n]*[^\"'\\s])")
+private val AUTHORIZATION = Regex("(?i)\\b(authorization[\"']?[ \\t]*+[:=,][ \\t]*+(?:\\r?\\n[ \\t]*+)?[\"']?)([^\"'\\r\\n]*[^\"'\\s])")
 
 /** The schemes whose credential is a list of parts, with quotes in it: all of the line goes. */
-private val AUTHORIZATION_PARTS = Regex("(?i)\\b(authorization[\"']?[ \\t]*[:=,][ \\t]*[\"']?)(?:digest|hawk|oauth|signature|mac|aws4-[a-z0-9-]+|scram-[a-z0-9-]+)[ \\t]+[^\\r\\n]*=[^\\r\\n]*")
+private val AUTHORIZATION_PARTS = Regex("(?i)\\b(authorization[\"']?[ \\t]*+[:=,][ \\t]*+[\"']?)(?:digest|hawk|oauth|signature|mac|aws4-[a-z0-9-]+|scram-[a-z0-9-]+)[ \\t]++[^\\r\\n]{0,400}?=[^\\r\\n]*+")
 
 /** `authorization` and then a value with no sign between them. */
 private val AUTHORIZATION_BARE = Regex("(?i)\\b(authorization[ \\t]+)(?=[A-Za-z._~+/=-]*[0-9])([A-Za-z0-9._~+/=-]{8,})")
@@ -45,7 +45,7 @@ private val ONE_VALUE = Regex("(?i)^((?:bearer|basic|token|apikey|negotiate|ntlm
 /** Words that follow a name of a secret in a sentence. None of them is a secret. */
 private val PROSE = (
   "a an and are argument as at auth authentication authorization be because but by can check checks credential credentials does flag for from has header headers " +
-  "if in instead is it its key keys must not of on option options or parameter scheme schemes should so string that the then this to token tokens " +
+  "if in instead is it its key keys must not of on option options or parameter scheme schemes should so string switch that the then this to token tokens " +
   "type types value values was we were when which will with you"
   ).split(' ').toSet()
 
@@ -55,17 +55,15 @@ private fun prose(word: String): Boolean = word.trim('.', ',', ';', ':', '!', '?
 private fun noSecret(text: String): Boolean {
   val bare = text.trim().trim('"', '\'', '`').trimEnd(';', ',', '.', ')')
   return bare.isEmpty() || bare.lowercase() in setOf("null", "nil", "none", "undefined", "true", "false", "…") ||
-         PLACEHOLDER.matches(bare) || COUNT.matches(bare)
+         PLACEHOLDER.matches(bare)
 }
 
 private val PLACEHOLDER = Regex("\\$[A-Za-z_][A-Za-z0-9_]*|\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}|<[A-Za-z][A-Za-z0-9 _-]*>|\\*+|\\.{3}|process\\.env\\.[A-Za-z0-9_]+")
 
-/** The number of tokens, and not a password of digits. */
-private val COUNT = Regex("[0-9]{1,3}(?:,[0-9]{3})+|0")
 private val COUNTED = Regex("(?i)tokens|token_?(?:count|limit)|(?:max|min|num|n)_?tokens?")
 
 /** Whether [value] after [name] is the number of its tokens: `max_tokens = 4096`. */
-private fun counts(name: String, value: String): Boolean = COUNTED.containsMatchIn(name) && value.trimEnd(';', ',', '.', ')').let { it.length <= 7 && it.isNotEmpty() && it.all(Char::isDigit) }
+private fun counts(name: String, value: String): Boolean = COUNTED.containsMatchIn(name) && value.trimEnd(';', ',', '.', ')').let { it.length <= 7 && it.isNotEmpty() && it.all { c -> c.isDigit() || c == ',' } }
 
 /** `…` in the place of [value], with the quotes that the value has. */
 private fun masked(value: String): String {
@@ -85,11 +83,11 @@ private val DECLARES = Regex("\\b(?:const|let|var|val|final|auto|String)[ \\t]+$
 private fun plainAfterBearer(name: String, value: String): Boolean {
   val word = value.trimEnd('.', ',')
   if (word.length > 14 || !word.all { it.isLetter() || it == '-' }) return false
-  return '\n' in name || (name[0] == 'b' && word.none { it.isUpperCase() })
+  return word.drop(1).none { it.isUpperCase() } && ('\n' in name || (name[0] == 'b' && !word[0].isUpperCase()))
 }
 
-/** A sentence and no value: it starts with a word of [PROSE], and more words follow. */
-private fun sentence(value: String): Boolean = value.trim().split(Regex("\\s+")).let { it.size >= 3 && prose(it.first()) }
+/** A sentence and no value: it starts with a word of [PROSE], and four or more words follow. */
+private fun sentence(value: String): Boolean = value.trim().split(Regex("\\s+")).let { it.size >= 5 && prose(it.first()) }
 
 /** [credentials], what follows `Authorization:`, with the secret taken out. */
 private fun authorizationMasked(credentials: String): String {
@@ -113,7 +111,7 @@ internal fun maskValues(text: String): String {
   out = OPTION_SECRET.replace(out) { option ->
     val name = option.groupValues[1]
     val value = option.value.substring(name.length).trimStart()
-    if (prose(value) || noSecret(value)) option.value else option.value.dropLast(value.length) + masked(value)
+    if (noSecret(value) || (prose(value) && value[0].isLetter())) option.value else option.value.dropLast(value.length) + masked(value)
   }
   val keeps = { name: String, value: String -> noSecret(value) || counts(name, value) }
   out = QUOTED_NAME.valueMasked(out, keeps)

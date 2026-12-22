@@ -36,7 +36,7 @@ private val KEY_BEGIN = Regex("-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----"
 private val KEY_END = Regex("-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----")
 
 /** What a key is written with: a long run of letters and digits. */
-private val KEY_DATA = Regex("[A-Za-z0-9+/=]{24}")
+private val KEY_DATA = Regex("[A-Za-z0-9+/=]{16}")
 
 /**
  * [text] with each private key block as one `…`. A block with no end line goes to the end of [text] when a key

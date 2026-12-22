@@ -4811,7 +4811,7 @@ internal class DevCommands : ProjectActivity {
   /**
    * Start from another thread: a Replay thread with a worktree plays one turn, and `Continue in New Thread` makes
    * a second one from it. `dev-tab-continue.png` is its form with the card chosen. Then the second is sent `pwd`,
-   * as Start does. The line says the card, the row, and the exact text the Replay agent of the second was sent.
+   * as Start does. The line says the card, the row, and how much the Replay agent of the second was sent, with the conversation or not.
    */
   private suspend fun continueThread(project: Project) {
     val sessions = ThreadSessions.getInstance()
@@ -4839,7 +4839,7 @@ internal class DevCommands : ProjectActivity {
     session.sentToAgent = null
     val after = sessions.store.get(id)
     LOG.info("j3 dev continue: cards=$cards row[$row] nothingSentBeforeStart=$nothingYet branch=${after?.branch} continues=${after?.continues} " +
-             "notices=${sessions.store.transcript(id).filterIsInstance<TranscriptItem.Notice>().map { it.text }} sent=${sent?.replace("\n", "\\n")}")
+             "notices=${sessions.store.transcript(id).filterIsInstance<TranscriptItem.Notice>().map { it.text }} sent=${sent?.length} characters, conversation=${sent?.contains(j3.sessions.HANDOFF_START)}")
   }
 
   /**

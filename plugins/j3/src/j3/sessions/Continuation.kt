@@ -20,6 +20,19 @@ private fun originalThread(shown: List<TranscriptItem>): String? = shown.firstNo
   else null
 }
 
+/** The most characters of a first message that become the title of its thread. */
+internal const val TITLE_LENGTH = 60
+
+/** The start of a token at the end of a title. */
+private val CUT_TOKEN = Regex("(?<![A-Za-z0-9])(?:${j3.talk.TOKEN_STARTS.replace("AKIA[A-Z0-9]{16}", "AKIA")})[A-Za-z0-9_-]*$")
+
+/**
+ * [title] as it goes to the agent, without its secrets. A title is the start of a first message, cut to its length: a
+ * token that the cut went through is no longer known by its shape, so its start alone is enough there.
+ */
+private fun handedTitle(title: String, mask: (String) -> String): String =
+  mask(title).let { if (title.length < TITLE_LENGTH) it else CUT_TOKEN.replace(it, "…") }
+
 /** The source notes stay on disk. Only the new thread's path and the history links go into the prompt. */
 internal class Continuation(
   private val source: String,
@@ -29,7 +42,7 @@ internal class Continuation(
 ) {
   /** [mask] takes the secrets out of [title] and [branch]: both are text of the user's or an agent's. */
   fun head(title: String, branch: String?, hasNotes: Boolean, mask: (String) -> String): String = buildString {
-    append(continueHead(mask(title), branch?.let(mask)))
+    append(continueHead(handedTitle(title, mask), branch?.let(mask)))
     append("\nSource history: ").append(threadLink(source))
     if (original != null) append("\nOriginal history: ").append(threadLink(original))
     if (explanation != null) append('\n').append(explanation)
