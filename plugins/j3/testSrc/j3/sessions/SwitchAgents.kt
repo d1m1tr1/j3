@@ -35,6 +35,12 @@ internal class SwitchAgents {
     @Volatile var resumes: (String) -> Boolean = { true }
     /** The answer to a message. It ends with the end of the turn, or with none when the agent dies. */
     @Volatile var answer: suspend (String) -> List<AgentEvent> = { listOf(AgentEvent.MessageChunk("done"), AgentEvent.TurnEnded("end_turn")) }
+    /** Whether the turn of a message stays open after the events of [answer], which then have no end: until a cancel or [Connection.finish]. */
+    @Volatile var holds: (String) -> Boolean = { false }
+    /** Whether a cancel ends the turn that is held open. */
+    @Volatile var cancels = true
+    /** Runs at a steered message before the claim. */
+    @Volatile var onSteer: suspend () -> Unit = {}
     /** What the agent sends of its own while a message is still being made ready: before the claim. */
     @Volatile var before: List<AgentEvent> = emptyList()
     /** Whether the agent takes a mode it is told. */
@@ -71,6 +77,11 @@ internal class SwitchAgents {
     val steered = CopyOnWriteArrayList<String>()
     val modes = CopyOnWriteArrayList<String>()
     val cancels = AtomicInteger()
+    @Volatile private var open: CompletableDeferred<AgentEvent>? = null
+    /** Completed when a turn is held open. */
+    val holding = CompletableDeferred<Unit>()
+    /** Ends the turn that is held open. */
+    fun finish(event: AgentEvent = AgentEvent.TurnEnded("end_turn")) { open?.complete(event) }
     @Volatile var askedToResume: String? = null
     @Volatile var session: String? = null
     @Volatile var closed = false
@@ -113,10 +124,16 @@ internal class SwitchAgents {
       prompts += message.text
       claimed += agentId to message.text
       for (event in plan.answer(message.text)) emit(event)
+      if (plan.holds(message.text)) {
+        val end = CompletableDeferred<AgentEvent>().also { open = it }
+        holding.complete(Unit)
+        emit(end.await())
+      }
     }
 
     override suspend fun steer(message: Message): SteerOutcome = steer(message, Dispatch.ALWAYS)
     override suspend fun steer(message: Message, dispatch: Dispatch): SteerOutcome {
+      plan.onSteer()
       if (!dispatch.claim()) return SteerOutcome.NO_RUNNING_TURN
       steered += message.text
       claimed += agentId to message.text
@@ -130,8 +147,15 @@ internal class SwitchAgents {
       modes += modeId
       return plan.takesMode(modeId)
     }
-    override suspend fun cancel() { cancels.incrementAndGet() }
-    override fun close() { closed = true }
+    override suspend fun cancel() {
+      cancels.incrementAndGet()
+      if (plan.cancels) finish(AgentEvent.TurnEnded("cancelled"))
+    }
+    override fun close() {
+      closed = true
+      // An agent that is gone gives no end.
+      finish(AgentEvent.Failed("The agent stopped."))
+    }
   }
 }
 

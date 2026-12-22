@@ -164,6 +164,9 @@ sealed interface LiveSignal {
   /** A turn started. A [control] turn (the stop message) keeps the reply and its Ended. */
   data class TurnStarted(val generation: Long, val at: Long, val control: Boolean = false) : LiveSignal
 
+  /** The turn [generation] never went to the agent: the live work is as [before] it, with what happened to its entries since. */
+  data class TurnWithdrawn(val generation: Long, val before: LiveWorkState) : LiveSignal
+
   /** The turn [generation] ended. */
   data class TurnEnded(val generation: Long, val at: Long) : LiveSignal
 
@@ -187,6 +190,11 @@ fun apply(state: LiveWorkState, signal: LiveSignal): LiveWorkState = when (signa
     val entries = if (signal.control) state.entries
                   else state.entries.filter { it.state.live }.map { if (it.correctable) it.copy(correctable = false) else it }
     state.copy(entries = entries, openTurn = signal.generation, reply = reply, pendingDone = null)
+  }
+  is LiveSignal.TurnWithdrawn -> if (state.openTurn != signal.generation) state else {
+    val now = state.entries.associateBy { it.key }
+    val known = signal.before.entries.map { it.key }.toSet()
+    state.copy(entries = signal.before.entries.map { now[it.key] ?: it } + state.entries.filter { it.key !in known }, openTurn = null, reply = signal.before.reply)
   }
   // A late end of an old turn ends neither the turn that runs nor the reply.
   is LiveSignal.TurnEnded -> if (state.openTurn != signal.generation) state else state.copy(
