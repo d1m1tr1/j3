@@ -106,8 +106,8 @@ class ComposerKitUiTest {
       }
     }
     // The heading folds the block, and the line's buttons come with the focus on it.
-    val line = "Current turn, tests.cmd --module intellij.j3.tests"
-    val show = "Show in chat: current turn, tests.cmd --module intellij.j3.tests"
+    val line = "Current turn, ./tests.cmd --module intellij.j3.tests"
+    val show = "Show in chat: current turn, ./tests.cmd --module intellij.j3.tests"
     onNodeWithContentDescription("Running now · 1, expanded").performClick()
     onNodeWithContentDescription(line, substring = true).assertDoesNotExist()
     onNodeWithContentDescription("Running now · 1, collapsed").performClick()

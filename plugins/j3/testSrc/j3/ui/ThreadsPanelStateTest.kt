@@ -2136,7 +2136,7 @@ class ThreadsPanelStateTest {
 
   @Test
   fun `Codex on the whole of 47 - a running command is shown with what looks like a secret taken out`() {
-    for (command in listOf("curl -H 'Authorization: Bearer abc123secret' https://example.invalid", "API_TOKEN=abc123secret make deploy")) {
+    for (command in listOf("curl -H 'Authorization: Bearer abc123secret' https://example.invalid", "API_TOKEN=abc123secret make deploy", "npm test --token abc123secret")) {
       val shown = line2OfNow(ThreadNow.Running(command, now), now)!!.code!!
       assertFalse("abc123secret" in shown, shown)
     }

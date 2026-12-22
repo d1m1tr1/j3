@@ -141,12 +141,9 @@ internal fun commandOf(call: TranscriptItem.ToolCall): String {
   return j3.threads.wholeCommand(text)?.lineSequence()?.first() ?: text
 }
 
-/** [runningCommands] as lines. */
+/** [runningCommands] as lines, each with its whole command, in the words of the thread's row ([j3.ui.line2OfNow]). */
 internal fun foregroundProcesses(items: List<TranscriptItem>): List<ForegroundProcess> = runningCommands(items).map { call ->
-  val command = commandOf(call)
-  val target = j3.talk.runSummary(command, null, null, call.status, false) { it }?.target
-  val shown = target ?: j3.ui.line2OfNow(j3.ui.ThreadNow.Running(command, call.startedAt), 0)?.code
-  ForegroundProcess(call.key, shown, call.startedAt)
+  ForegroundProcess(call.key, j3.ui.line2OfNow(j3.ui.ThreadNow.Running(commandOf(call), call.startedAt), 0)?.code, call.startedAt)
 }
 
 internal fun pinnedProcesses(processes: List<ForegroundProcess>, now: Long): List<ForegroundProcess> =
@@ -160,8 +157,12 @@ internal fun liveProcesses(items: List<TranscriptItem>, running: Boolean): List<
   var now by remember(processes) { mutableStateOf(System.currentTimeMillis()) }
   LaunchedEffect(processes) {
     for (since in processes.mapNotNull { it.since }.distinct().sorted()) {
-      val remaining = PIN_DELAY_MS - (System.currentTimeMillis() - since)
-      if (remaining > 0) delay(remaining)
+      // Asked again after each wait: a wall clock that was set back would else leave the command out of the block for good.
+      while (true) {
+        val remaining = PIN_DELAY_MS - (System.currentTimeMillis() - since)
+        if (remaining <= 0) break
+        delay(remaining)
+      }
       now = System.currentTimeMillis()
     }
   }

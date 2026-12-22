@@ -64,6 +64,25 @@ class BackgroundLineTest {
   }
 
   @Test
+  fun `the value of a secret option is masked, whole, and the rest of the command stays`() {
+    for ((command, shown) in listOf(
+      "npm test --token abc123 --watch" to "npm test --token … --watch",
+      "deploy --db-password 'a b' prod" to "deploy --db-password … prod",
+      "deploy --secret \"a \\\"b\\\" c\"d prod" to "deploy --secret … prod",
+      "deploy -password \"never closed" to "deploy -password …",
+      "login --password-stdin --user me" to "login --password-stdin --user me",
+      "npm run build -- --watch" to "npm run build -- --watch",
+    )) assertEquals(shown, j3.git.maskedLine(command), command)
+  }
+
+  @Test
+  fun `Running now names the whole command, as the thread's row does`() {
+    for (command in listOf("npm run build -- --watch", "./gradlew :plugins:j3:test --tests 'j3.ui.*' --continue")) {
+      assertEquals(command, foregroundProcesses(listOf(start, process.copy(command = command))).single().command)
+    }
+  }
+
+  @Test
   fun `a command that Claude Code runs is a foreground process from its announcement to its end`() {
     // The recorded session: each call is pending, gets its input, and is completed. No update says in progress.
     val lines = j3.agents.acp.liveWorkTrial()
