@@ -49,17 +49,17 @@ internal fun quoted(entry: String): String = entry.split(LINE_END).joinToString(
 internal fun handoffMask(secrets: Collection<String>): (String) -> String =
   { text -> j3.talk.maskValues(j3.talk.maskKeyBlocks(j3.talk.withoutSecrets(text, secrets, "…"))) }
 
-/** The end of [entry] behind `…`, as a quote of at most [room] characters, with no half of a character; null when nothing fits. */
-private fun quotedEnd(entry: String, room: Int): String? {
+/** The end of [entry] behind [who] and `…`, as a quote of at most [room] characters, with no half of a character; null when nothing fits. */
+private fun quotedEnd(entry: String, room: Int, who: String = ""): String? {
   /** The last [take] characters as a quote, without the half of a character at their start. */
   fun made(take: Int): String? {
     var end = entry.takeLast(take)
     if (end.isNotEmpty() && end[0].isLowSurrogate()) end = end.drop(1)
-    return if (end.isEmpty()) null else quoted("…$end")
+    return if (end.isEmpty()) null else quoted("$who…$end")
   }
   // A longer end is never a shorter quote: the longest that fits is found by halving. `> ` and `…` take three.
   var low = 1
-  var high = minOf(entry.length, room - 3)
+  var high = minOf(entry.length, room - 3 - who.length)
   var best: String? = null
   while (low <= high) {
     val middle = (low + high) ushr 1
@@ -110,3 +110,100 @@ fun handoffText(shown: List<TranscriptItem>, mask: (String) -> String, maxChars:
 
 /** [text] as it goes to an agent that is handed [handoff] with it; [text] alone when there is nothing to hand over. */
 fun withHandoff(handoff: String?, text: String): String = if (handoff == null) text else "$handoff\n\n$text"
+
+/** The most characters of the first request and of the accepted plan in a [Handover]. The rest of the room is for the latest messages. */
+private const val FIRST_MAX_CHARS = 4_000
+private const val PLAN_MAX_CHARS = 6_000
+
+private const val FIRST_LINE = "The first request:"
+private const val PLAN_LINE = "The last accepted plan:"
+private const val OLDER_LINE = "(Older messages are left out.)"
+
+/**
+ * The conversation as it goes to another agent. [omitted] says that the text leaves something of it out. [hasFirst]
+ * and [hasPlan] say whether the first request and the accepted plan stand in it under a line of their own.
+ */
+internal class Handover(val text: String, val omitted: Boolean, val hasFirst: Boolean, val hasPlan: Boolean) {
+  override fun toString(): String = "Handover(${text.length} characters, omitted=$omitted, hasFirst=$hasFirst, hasPlan=$hasPlan)"
+}
+
+/** One message of a conversation: whose it is ([who]) and its masked [text]. */
+private class Said(val key: String, val who: String, val text: String) {
+  val whole: String by lazy(LazyThreadSafetyMode.NONE) { quoted("$who: $text") }
+}
+
+/** The start of [text] behind [who] and before `…`, as a quote of at most [room] characters, with no half of a character. The whole when it fits. */
+private fun quotedStart(who: String, text: String, room: Int): String {
+  quoted(who + text).let { if (it.length <= room) return it }
+  fun made(take: Int): String {
+    val end = if (take > 0 && text[take - 1].isHighSurrogate()) take - 1 else take
+    return quoted("$who${text.substring(0, end)}…")
+  }
+  // A longer start is never a shorter quote.
+  var low = 0
+  var high = minOf(text.length, room)
+  while (low < high) {
+    val middle = (low + high + 1) ushr 1
+    if (made(middle).length <= room) low = middle else high = middle - 1
+  }
+  return made(low)
+}
+
+/**
+ * The conversation in [visible], as text for another agent: the first request, the last accepted plan and the latest
+ * messages, each line of them a quote. When all fits in [maxChars], every message stands in its place and the first
+ * request has no line of its own. [maxChars] counts the quotes and their line ends, and not the lines of j3. [mask]
+ * takes the secrets out of each whole field ([handoffMask]). Null when there is nothing to hand over.
+ *
+ * [visible] is the transcript as the thread shows it: nothing that a rewind hid is read here.
+ */
+internal fun switchText(visible: List<TranscriptItem>, mask: (String) -> String, maxChars: Int = HANDOFF_MAX_CHARS): Handover? {
+  fun said(item: TranscriptItem): Said? = when (item) {
+    is TranscriptItem.UserMessage -> Said(item.key, "User", mask(item.text).trim())
+    is TranscriptItem.AgentMessage -> Said(item.key, "Agent", mask(item.text).trim())
+    else -> null
+  }?.takeIf { it.text.isNotEmpty() }
+
+  val approved = j3.ui.chat.planDrafts(visible).lastOrNull { it.state == j3.ui.chat.DraftState.APPROVED }?.text
+  val planText = approved?.let { mask(it).trim() }?.takeIf { it.isNotEmpty() }
+  val plan = planText?.let { quotedStart("", it, minOf(PLAN_MAX_CHARS, maxChars / 3) - 1) }
+  val planCost = plan?.let { it.length + 1 } ?: 0
+
+  /** The newest messages that fit in [room], the oldest of them first, and whether one was left out or cut. */
+  fun latest(room: Int): Pair<List<Pair<String, String>>, Boolean> {
+    val kept = ArrayDeque<Pair<String, String>>()
+    var left = room
+    for (item in visible.asReversed()) {
+      val message = said(item) ?: continue
+      if (message.whole.length + 1 > left) {
+        // The newest message alone is too long: its end is kept, and whose it is.
+        if (kept.isEmpty()) quotedEnd(message.text, left - 1, "${message.who}: ")?.let { kept.addFirst(message.key to it) }
+        return kept to true
+      }
+      kept.addFirst(message.key to message.whole)
+      left -= message.whole.length + 1
+    }
+    return kept to false
+  }
+
+  var (messages, cut) = latest(maxChars - planCost)
+  var first: String? = null
+  if (cut) {
+    val request = visible.firstNotNullOfOrNull { item -> if (item is TranscriptItem.UserMessage && !item.steer) said(item) else null }
+    if (request != null) {
+      val section = quotedStart("${request.who}: ", request.text, minOf(FIRST_MAX_CHARS, maxChars / 5) - 1)
+      val (after, _) = latest(maxChars - planCost - section.length - 1)
+      // A request that is one of the latest messages is not said twice, unless only its end is there.
+      if (after.none { it.first == request.key && it.second == request.whole }) {
+        first = section
+        messages = after
+      }
+    }
+  }
+  if (messages.isEmpty() && plan == null && first == null) return null
+  val sections = listOfNotNull(
+    HANDOFF_START, HANDOFF_HEAD, first?.let { "$FIRST_LINE\n$it" }, plan?.let { "$PLAN_LINE\n$it" }, OLDER_LINE.takeIf { cut },
+    messages.joinToString("\n") { it.second }.ifEmpty { null }, HANDOFF_END,
+  )
+  return Handover(sections.joinToString("\n\n"), omitted = cut || (planText != null && plan != quoted(planText)), hasFirst = first != null, hasPlan = plan != null)
+}
