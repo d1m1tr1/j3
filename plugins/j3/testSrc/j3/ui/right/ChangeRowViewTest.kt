@@ -100,4 +100,12 @@ class ChangeRowViewTest {
     assertEquals(-1, changeHoverAfterMove(null, hit))
     assertEquals(-1, changeHoverAfterMove(Point(5, 99), hit))
   }
+
+  @Test
+  fun `the row of a file can be dragged, and one of a deleted file or of a group cannot`() {
+    fun row(kind: ChangeKind) = ChangeRow.File(FileChange("src/a b.kt", kind, 1, 0, binary = false, committed = false), "a b.kt", viewed = false)
+    assertEquals(java.nio.file.Path.of("/work/shop/src/a b.kt"), changedFile("/work/shop", row(ChangeKind.MODIFIED)))
+    assertNull(changedFile("/work/shop", row(ChangeKind.DELETED)))
+    assertNull(changedFile("/work/shop", null))
+  }
 }

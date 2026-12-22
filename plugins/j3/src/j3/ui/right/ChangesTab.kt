@@ -593,6 +593,13 @@ internal class ChangesTab(
     emptyText.text = ""
     border = horizontalInset(KitSpace.s1_5)
     styleChangeList(this)
+    transferHandler = object : javax.swing.TransferHandler() {
+      override fun getSourceActions(c: javax.swing.JComponent): Int = COPY
+
+      override fun createTransferable(c: javax.swing.JComponent): java.awt.datatransfer.Transferable? =
+        thread?.folder?.let { folder -> changedFile(folder, selectedValue) }?.let { FilesTransferable(listOf(it), null, dragged = true) }
+    }
+    if (!java.awt.GraphicsEnvironment.isHeadless()) dragEnabled = true
   }
 
   /** Whether the files are listed in groups, one for each folder. Kept for the application. */
@@ -1542,3 +1549,7 @@ private fun changesInset(bottom: Int) =
   JBUI.Borders.compound(horizontalInset(KitSpace.s3), JBUI.Borders.emptyBottom(bottom))
 
 private fun horizontalInset(space: Int) = JBUI.Borders.compound(JBUI.Borders.emptyLeft(space), JBUI.Borders.emptyRight(space))
+
+/** The file of [row] in [folder] as a drag takes it; null for a row of no file and for a file that is deleted. */
+internal fun changedFile(folder: String, row: ChangeRow?): java.nio.file.Path? =
+  (row as? ChangeRow.File)?.change?.takeIf { it.kind != j3.changes.ChangeKind.DELETED }?.let { java.nio.file.Path.of(folder, it.path) }

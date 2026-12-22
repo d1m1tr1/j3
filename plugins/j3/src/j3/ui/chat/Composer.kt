@@ -1418,7 +1418,7 @@ private fun AttachmentChip(attachment: Attachment, facts: AttachmentFacts?, mode
   val shape = RoundedCornerShape(KitRadius.dp.popup)
   var viewing by remember(attachment.path) { mutableStateOf(false) }
   Row(
-    Modifier.widthIn(max = ComposerLimits.attachment).background(Kit.colors.surfaceIsland, shape).border(KitSpace.stroke, Kit.colors.border, shape)
+    Modifier.dragAttachment(attachment.path).widthIn(max = ComposerLimits.attachment).background(Kit.colors.surfaceIsland, shape).border(KitSpace.stroke, Kit.colors.border, shape)
       .padding(start = if (picture) S.s1 else S.s2, top = S.s1, end = S.s1, bottom = S.s1),
     horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically,
   ) {

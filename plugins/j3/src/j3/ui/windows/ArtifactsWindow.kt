@@ -56,6 +56,7 @@ import j3.artifacts.quiet
 import j3.artifacts.turnFact
 import j3.ui.addJ3ComposeTab
 import j3.ui.chat.LineIcon
+import j3.ui.dragFile
 import j3.ui.kit.EmptyState
 import j3.ui.kit.GalleryIcons
 import j3.ui.kit.IslandTab
@@ -439,7 +440,17 @@ private fun ArtifactItem(item: ArtifactLine.Item, shown: RowShown, open: (Artifa
       onMenu = { menu(row) }, onClick = if (row.dim) null else ({ open(row) }),
     )
   }
-  if (row.path == null) content() else KitTooltip(row.path, content = content)
+  if (row.path == null) content()
+  else KitTooltip(row.path) {
+    // The file as the disk has it: a document that is gone, or that a link leads out of the folder, cannot be dragged.
+    val file by androidx.compose.runtime.key(row.folder, row.path, row.dim) {
+      androidx.compose.runtime.produceState<String?>(null) {
+        val folder = row.folder?.takeIf { !row.dim } ?: return@produceState
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { j3.ui.right.locateFile(java.nio.file.Path.of(folder), row.path)?.file?.toString() }.getOrNull() }
+      }
+    }
+    androidx.compose.foundation.layout.Box(file?.let { Modifier.dragFile(it) } ?: Modifier) { content() }
+  }
 }
 
 @Composable

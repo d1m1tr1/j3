@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.padding
@@ -44,6 +45,7 @@ import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.LocalFileSystem
 import j3.agents.Attachment
+import j3.ui.dragFile
 import j3.ui.kit.Kit
 import j3.ui.kit.KitRadius
 import j3.ui.kit.KitSpace
@@ -137,8 +139,8 @@ internal fun SentAttachments(attachments: List<Attachment>, modifier: Modifier =
     modifier, horizontalArrangement = Arrangement.spacedBy(S.s2, Alignment.End), verticalArrangement = Arrangement.spacedBy(S.s2),
     itemVerticalAlignment = Alignment.Bottom,
   ) {
-    for (picture in parts.pictures) SentPicture(picture, parts.pictures.size)
-    for (other in parts.others) AttachmentName(other.name)
+    for (picture in parts.pictures) Box(Modifier.dragAttachment(picture.path)) { SentPicture(picture, parts.pictures.size) }
+    for (other in parts.others) Box(Modifier.dragAttachment(other.path)) { AttachmentName(other.name) }
   }
 }
 
@@ -197,4 +199,15 @@ private fun SentPictureImage(attachment: Attachment, shown: ShownPicture) {
         .semantics { role = Role.Button; onClick { press(); true } },
     )
   }
+}
+
+/** Lets the file of an attachment be dragged out, as long as it may be read ([readableAttachment]) and is there. */
+@Composable
+internal fun Modifier.dragAttachment(path: String): Modifier {
+  val there by androidx.compose.runtime.key(path) {
+    produceState(false, path) {
+      value = withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { readableAttachment(path) && java.nio.file.Files.isRegularFile(java.nio.file.Path.of(path)) }.getOrDefault(false) }
+    }
+  }
+  return if (there) dragFile(path) else this
 }
