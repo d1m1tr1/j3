@@ -4,9 +4,10 @@ import j3.agents.AgentDefinition
 import j3.sessions.SwitchResult
 import j3.sessions.ThreadSession
 import j3.sessions.switchWord
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.drop
@@ -15,6 +16,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+
+private val LOG = com.intellij.openapi.diagnostic.Logger.getInstance(SwitchAsking::class.java)
 
 /**
  * One question before a change of the agent of [session], from its opening to its answer. It follows what is so while it
@@ -41,9 +44,10 @@ internal class SwitchAsking(private val session: ThreadSession, private val find
   val result = CompletableDeferred<SwitchResult?>()
 
   init {
-    // A scope that ends can answer no press: its question is over.
-    val end = scope.coroutineContext[Job]?.invokeOnCompletion { ends(null) }
-    over.invokeOnCompletion { end?.dispose() }
+    // A scope that is cancelled can answer no press: its question is over at once, also while its window still shows.
+    scope.launch(start = CoroutineStart.UNDISPATCHED) {
+      try { over.await() } finally { if (!over.isCompleted) ends(null) }
+    }
   }
 
   private val looking = Mutex()
@@ -79,13 +83,19 @@ internal class SwitchAsking(private val session: ThreadSession, private val find
     if (over.isCompleted || !_pressed.compareAndSet(false, true)) return
     scope.launch {
       val to = agent?.takeIf { j3.sessions.identityOf(it) == shown.seen.to }
-      val came = if (to == null) SwitchResult.LookAgain else session.switchAgent(to, shown.seen, onReserved = { over.complete(Unit) })
+      val came = try { if (to == null) SwitchResult.LookAgain else session.switchAgent(to, shown.seen, onReserved = { over.complete(Unit) }) }
+      catch (e: CancellationException) { throw e }
+      catch (e: Exception) {
+        LOG.warn("j3: a change of agent failed (${e.javaClass.simpleName})")
+        SwitchResult.LookAgain
+      }
       // Something is not as it was shown, and nothing was touched: the question stays, and says what is so now.
       if (came == SwitchResult.LookAgain && !over.isCompleted) {
         look()
         _pressed.value = false
       }
-      else ends(came)
+      // Also when the window was closed meanwhile: whoever asked waits for an answer.
+      if (came != SwitchResult.LookAgain || over.isCompleted) ends(came)
     }
   }
 

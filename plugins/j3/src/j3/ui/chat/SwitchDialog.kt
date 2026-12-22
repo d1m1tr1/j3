@@ -250,7 +250,7 @@ internal class SwitchDialog(project: Project?, private val asking: SwitchAsking,
 
   /** The most that the question can be high: the screen, without its bars and the title of the window. */
   private fun mostHigh(): Int = panel?.graphicsConfiguration?.let {
-    ((com.intellij.ui.ScreenUtil.getScreenRectangle(it).height - JBUI.scale(TITLE_ROOM)) / JBUI.scale(1f)).toInt()
+    com.intellij.ui.scale.JBUIScale.scale(1f).let { one -> (com.intellij.ui.ScreenUtil.getScreenRectangle(it).height / one).toInt() - TITLE_ROOM }
   } ?: Int.MAX_VALUE
 
   /**
@@ -265,7 +265,10 @@ internal class SwitchDialog(project: Project?, private val asking: SwitchAsking,
       if (isDisposed || now.height == height) return@invokeLater
       now.preferredSize = java.awt.Dimension(now.preferredSize.width, height)
       val window = window ?: return@invokeLater
-      window.setSize(window.width, window.height + height - now.height)
+      val high = window.height + height - now.height
+      // A window that grows does not leave the screen with its buttons.
+      val screen = com.intellij.ui.ScreenUtil.getScreenRectangle(window)
+      window.setBounds(window.x, window.y.coerceAtMost(screen.y + screen.height - high).coerceAtLeast(screen.y), window.width, high)
       window.validate()
     }
   }

@@ -108,6 +108,7 @@ private fun pickerShots(): List<SwitchShot> {
 }
 
 private const val PICKER_WIDTH = 300
+private const val DETAILS_HEIGHT = 420
 
 /** S2: the question. */
 private fun questionShots(): List<SwitchShot> {
@@ -163,7 +164,7 @@ private fun detailsShots(): List<SwitchShot> {
     list("row-before", "s3", 328, rows(listOf(one))), list("row-after", "s3", 328, rows(listOf(waits), selected = "t1")),
     list("list", "s6", 328, rows(listOf(two, plan))), list("list", "s6", 200, rows(listOf(two))),
     SwitchShot("s6", "card", 262) { KitThreadCard(tipLines(rows(listOf(two)).single())) },
-    SwitchShot("s6", "details", 328) { Box(Modifier.height(420.dp)) { DetailsView(facts, emptySet()) } },
+    SwitchShot("s6", "details", 328) { Box(Modifier.height(DETAILS_HEIGHT.dp)) { DetailsView(facts, emptySet()) } },
   )
 }
 

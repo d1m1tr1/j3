@@ -68,8 +68,12 @@ private fun storedAgent(item: TranscriptItem): String? = when (item) {
   else -> null
 }
 
-/** Whether [thread] had another agent than the one it has now. The chat names its agents then. */
-fun hadAgents(thread: J3Thread): Boolean = thread.segments.any { it.agent.id != thread.agentId }
+/**
+ * Whether more than one agent did turns of [thread]: the chat names them then. While its first change waits for a message
+ * only one did. While a later one waits, the agent that is left counts too, also when it is the first one's turn again.
+ */
+fun hadAgents(thread: J3Thread): Boolean =
+  thread.segments.isNotEmpty() && (thread.segments.map { it.agent.id } + listOfNotNull(thread.previous?.agent?.id) + thread.agentId).distinct().size > 1
 
 /**
  * The agent of the turns that store none: they are older than the first change of agent. While a change waits for its

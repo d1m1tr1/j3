@@ -488,6 +488,43 @@ class SwitchAgentTest {
   }
 
   @Test
+  fun `a return that was asked about does not stop a message that the user did not see`() = withTempHome {
+    agentTest { scope ->
+      val f = talked(scope)
+      f.to(f.agents.codex)
+      val seen = f.session.switchSeen(f.agents.claude)!!
+      f.agents.next.holds = { true }
+      f.agents.next.answer = { emptyList() }
+      f.session.submit("go on")
+      f.await("it runs") { f.codex.firstOrNull()?.holding?.isCompleted == true }
+      assertEquals(SwitchResult.LookAgain, f.session.switchAgent(f.agents.claude, seen))
+      assertTrue(f.session.busy && f.codex.single().cancels.get() == 0)
+      f.codex.single().finish()
+      f.idle()
+    }
+  }
+
+  @Test
+  fun `another program that is confirmed knows nothing of what the first one listed`() = withTempHome {
+    agentTest { scope ->
+      val agents = SwitchAgents()
+      fun mine(command: String) = AgentDefinition("custom:mine", "My agent", modeIds = mapOf(PermissionMode.SUPERVISED to "s"), custom = j3.settings.CustomAgent("custom:mine", "My agent", listOf(command)), connect = agents.codex.connect)
+      var own = mine("/opt/one")
+      val f = fixture(scope, agents = agents, byId = { if (it == "custom:mine") own else agents.byId(it) })
+      f.session.send("first")
+      f.to(own)
+      agents.next.models = listOf(ModelChoice("m", "M"))
+      agents.next.answer = { listOf(AgentEvent.Failed("Sign in", signIn = true)) }
+      f.session.submit("go on")
+      f.idle()
+      assertEquals(1, f.session.models.value.size)
+      own = mine("/opt/two")
+      assertEquals(SwitchResult.Done, f.to(own))
+      assertEquals(emptyList<ModelChoice>() to null, f.session.models.value to f.session.promptCapabilities.value)
+    }
+  }
+
+  @Test
   fun `another program that the user confirms under the same id starts fresh, in the mode that was asked about`() = withTempHome {
     agentTest { scope ->
       val agents = SwitchAgents()

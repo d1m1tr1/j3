@@ -1387,12 +1387,13 @@ class ThreadSession(
     if (target == null || identityOf(target) != seen.to) return@withContext SwitchResult.LookAgain
     val thread = store.get(threadId) ?: return@withContext SwitchResult.Refused(closedWhy())
     if (thread.agentId == target.id) return@withContext confirmedAgain(thread, target, seen, onReserved)
-    if (thread.previous?.agent == seen.to) return@withContext switchBack()
     val now = when (val look = looked(target)) {
       is Looked.No -> return@withContext look.result
       is Looked.Seen -> look.seen
     }
     if (!seen.covers(now)) return@withContext SwitchResult.LookAgain
+    // The agent before goes on in its own session, after the same look at what the user saw.
+    if (thread.previous?.agent == seen.to) return@withContext switchBack(seen = seen).also { if (it != SwitchResult.LookAgain) try { onReserved() } catch (_: Exception) {} }
     val reservation = reserve(seen) ?: return@withContext SwitchResult.LookAgain
     try { onReserved() } catch (_: Exception) {}
     change(reservation, seen) { current, from ->
@@ -1415,14 +1416,22 @@ class ThreadSession(
       is Looked.Seen -> look.seen
     }
     if (!seen.covers(now)) return SwitchResult.LookAgain
+    if (busy) return SwitchResult.LookAgain
     var done = false
-    store.update(threadId) {
+    val confirm = { it: j3.threads.J3Thread ->
       done = it.opening && it.segment == seen.segment && it.agentId == target.id
       // The session, the model and the effort were the other program's.
       if (done) it.copy(openingAs = seen.to, sessionId = null, usage = it.usage?.afterSession(), modelId = null, modelUnlisted = false, effortId = null,
                         permissionMode = seen.mode, modeBeforePlan = if (seen.mode == it.permissionMode) it.modeBeforePlan else null) else it
     }
+    // The thread in memory is confirmed also when the disk refuses it: the file catches up with the next write.
+    try { store.update(threadId, confirm) } catch (e: java.io.IOException) { LOG.warn("j3: a confirmed agent was not written (${e.javaClass.simpleName})") }
     if (!done) return SwitchResult.LookAgain
+    // The program before and all that it listed are gone.
+    dropConnection()
+    takeAgent(target)
+    rulesSentOn = null
+    resumed = false
     _switchProblem.value = null
     try { onReserved() } catch (_: Exception) {}
     return SwitchResult.Done
@@ -1430,16 +1439,17 @@ class ThreadSession(
 
   /**
    * Takes a change of agent back that the new agent took no message in: the agent before goes on, in its own session.
-   * Asks nothing of the user. With [onlyIdle] it does nothing while a message is on its way. Refused when there is no such way, and when that agent is not set up as it was.
+   * Asks nothing of the user. With [onlyIdle] it does nothing while a message is on its way, and with [seen] it stops only what the user saw. Refused when there is no such way, and when that agent is not set up as it was.
    */
-  internal suspend fun switchBack(onlyIdle: Boolean = false): SwitchResult = withContext(Dispatchers.IO + NonCancellable) {
+  internal suspend fun switchBack(onlyIdle: Boolean = false, seen: SwitchSeen? = null): SwitchResult = withContext(Dispatchers.IO + NonCancellable) {
     swept.join()
     val before = store.get(threadId)?.takeIf(::takesAgent)?.previous ?: return@withContext SwitchResult.Refused(noWayBack())
     val back = agentNow(before.agent.id)
     if (back == null || identityOf(back).copy(id = before.agent.id) != before.agent) return@withContext SwitchResult.Refused(switchWord("fit.gone", before.agentName))
     // In one step with every start of a message: one that began since the user saw an idle thread is not stopped unasked.
-    val reservation = synchronized(gate) { if (onlyIdle && workerActive) null else reserveSwitch() }.also { tellDropped() } ?: return@withContext SwitchResult.LookAgain
-    change(reservation, null) { current, _ ->
+    val reservation = (if (seen != null) reserve(seen) else synchronized(gate) { if (onlyIdle && workerActive) null else reserveSwitch() }.also { tellDropped() })
+                      ?: return@withContext SwitchResult.LookAgain
+    change(reservation, seen) { current, _ ->
       // The new agent took a message in this moment: there is no way back that is free any more.
       if (current.previous?.agent != before.agent) SwitchResult.LookAgain to null else SwitchResult.Done to Changed(returned(current, back), back)
     }

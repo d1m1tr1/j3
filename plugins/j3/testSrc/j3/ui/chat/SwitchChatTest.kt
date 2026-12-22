@@ -79,6 +79,12 @@ class SwitchChatTest {
   }
 
   @Test
+  fun `while a switch back to the first agent waits the chat stays as it was`() {
+    val waits = two.copy(agentId = "claude", segment = 2, opening = true, previous = PreviousAgent(AgentIdentity("codex"), "Codex", 1))
+    assertEquals(blocks(two), blocks(waits))
+  }
+
+  @Test
   fun `an agent that is gone from Settings keeps the name it had`() {
     val agents = turnAgents(items, two) { if (it == "codex") "Codex" else null }!!
     assertEquals(claude, agents(items[0]))

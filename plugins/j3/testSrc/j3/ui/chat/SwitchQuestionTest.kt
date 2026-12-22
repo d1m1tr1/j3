@@ -281,6 +281,30 @@ class SwitchQuestionTest {
   }
 
   @Test
+  fun `a window that closes while a press looks again leaves an answer, and a scope that is cancelled closes the question at once`() = withTempHome {
+    agentTest { scope ->
+      val f = open(scope)
+      val old = f.q
+      f.session.send("second")
+      f.store.update(f.id) { it.copy(continues = "x") }
+      f.session.rewind("t2-u", restoreFiles = false)
+      f.asking.press(old)
+      f.asking.gone()
+      assertEquals(SwitchResult.LookAgain, withTimeout(5_000) { f.asking.result.await() })
+      val own = CoroutineScope(kotlinx.coroutines.Job() + kotlinx.coroutines.Dispatchers.Default)
+      val g = open(scope)
+      val asking = SwitchAsking(g.session, { g.agents.codex }, "Codex", own)
+      asking.look()
+      // As the window does: a child of the scope that ends only with the question.
+      val window = java.util.concurrent.CountDownLatch(1)
+      own.launch { window.await() }
+      asking.over.invokeOnCompletion { window.countDown() }
+      own.coroutineContext[kotlinx.coroutines.Job]!!.cancel()
+      withTimeout(5_000) { asking.over.await() }
+    }
+  }
+
+  @Test
   fun `a thread that is deleted closes the question, one that was settled says why, and so does an agent that is gone`() = withTempHome {
     agentTest { scope ->
       val f = open(scope)
