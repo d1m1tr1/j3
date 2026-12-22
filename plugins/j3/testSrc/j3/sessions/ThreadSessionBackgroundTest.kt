@@ -247,7 +247,7 @@ class ThreadSessionBackgroundTest {
       val agent = AgentDefinition("scripted", "Scripted") {
         object : AgentConnection by ScriptedAgent(turn = { emptyList() }) {
           override fun prompt(message: j3.agents.Message): Flow<AgentEvent> = prompt(message.text)
-          override fun prompt(message: j3.agents.Message, dispatch: j3.agents.Dispatch): Flow<AgentEvent> = prompt(message.text)
+          override fun prompt(message: j3.agents.Message, dispatch: j3.agents.Dispatch): Flow<AgentEvent> = kotlinx.coroutines.flow.flow { if (dispatch.claim()) prompt(message.text).collect { emit(it) } }
           override fun prompt(text: String): Flow<AgentEvent> = flow {
             for (event in trialEvents(start = followed)) emit(event)
             emit(AgentEvent.MessageChunk("Started. "))

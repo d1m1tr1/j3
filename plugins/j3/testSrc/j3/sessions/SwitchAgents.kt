@@ -35,6 +35,8 @@ internal class SwitchAgents {
     @Volatile var resumes: (String) -> Boolean = { true }
     /** The answer to a message. It ends with the end of the turn, or with none when the agent dies. */
     @Volatile var answer: suspend (String) -> List<AgentEvent> = { listOf(AgentEvent.MessageChunk("done"), AgentEvent.TurnEnded("end_turn")) }
+    /** What the agent sends of its own while a message is still being made ready: before the claim. */
+    @Volatile var before: List<AgentEvent> = emptyList()
     /** Whether the agent takes a mode it is told. */
     @Volatile var takesMode: (String) -> Boolean = { true }
     @Volatile var models: List<ModelChoice> = emptyList()
@@ -106,6 +108,7 @@ internal class SwitchAgents {
     override fun prompt(message: Message): Flow<AgentEvent> = prompt(message, Dispatch.ALWAYS)
     override fun prompt(message: Message, dispatch: Dispatch): Flow<AgentEvent> = flow {
       offered += message.text
+      for (event in plan.before) emit(event)
       if (!dispatch.claim()) return@flow
       prompts += message.text
       claimed += agentId to message.text

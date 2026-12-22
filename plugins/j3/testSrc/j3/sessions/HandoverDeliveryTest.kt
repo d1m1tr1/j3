@@ -243,6 +243,135 @@ class HandoverDeliveryTest {
   }
 
   @Test
+  fun `what the agent does before the message goes is no work on it`() = withTempHome {
+    agentTest { scope ->
+      val f = rewound(scope)
+      f.agents.next.before = listOf(said)
+      f.session.switchSeams.at = { if (it == SwitchStep.CLAIMING) f.session.stop() }
+      f.session.send("go on")
+      assertTrue(f.thread.handoffDue)
+      assertNull(f.last().handover)
+    }
+  }
+
+  @Test
+  fun `an empty word is no work`() = withTempHome {
+    agentTest { scope ->
+      val f = rewound(scope)
+      f.answers { listOf(AgentEvent.MessageChunk(""), AgentEvent.ThoughtChunk(""), AgentEvent.Failed("sign in", signIn = true)) }
+      f.session.send("go on")
+      assertTrue(f.thread.handoffDue)
+    }
+  }
+
+  @Test
+  fun `a message is accepted when it goes, and given back when a Stop took it back`() = withTempHome {
+    agentTest { scope ->
+      val f = fixture(scope)
+      val told = ArrayList<String>()
+      f.session.switchSeams.at = { if (it == SwitchStep.CLAIMING) { told += "asked"; f.session.stop() } }
+      f.session.submit(j3.agents.Message("go"), onAccepted = { told += "accepted" }, onDropped = { told += "dropped" })
+      f.await("the session is idle") { !f.session.busy }
+      assertEquals(listOf("asked", "dropped"), told)
+      told.clear()
+      f.session.switchSeams.at = { if (it == SwitchStep.CLAIMING) told += "asked" }
+      f.answers { told += "sent"; listOf(said, ended) }
+      f.session.submit(j3.agents.Message("go"), onAccepted = { told += "accepted" }, onDropped = { told += "dropped" })
+      f.await("the session is idle") { !f.session.busy }
+      assertEquals(listOf("asked", "accepted", "sent"), told)
+    }
+  }
+
+  @Test
+  fun `a close before the claim sends nothing, and what was due stays due`() = withTempHome {
+    agentTest { scope ->
+      val f = fixture(scope)
+      val source = f.store.create("/tmp", f.agents.claude.id, null, "The other").id
+      f.store.append(source, TranscriptItem.UserMessage("t1-u", "what the other said"))
+      f.store.update(f.id) { it.copy(continues = source, continuesTitle = "The other") }
+      f.session.switchSeams.at = { if (it == SwitchStep.CLAIMING) f.session.close() }
+      f.session.send("go")
+      assertEquals(emptyList<String>(), f.sent())
+      assertEquals(source, f.thread.continues)
+      assertEquals("The session was closed before the agent started. Nothing was sent.", f.notices().last())
+    }
+  }
+
+  @Test
+  fun `a steered message that a Stop took back waits, also when the turn is over by then`() = withTempHome {
+    agentTest { scope ->
+      val f = fixture(scope)
+      val held = CompletableDeferred<Unit>()
+      f.answers { if (it == "first") held.await(); listOf(said, ended) }
+      launch { f.session.send("first") }
+      f.await("the turn runs") { f.sent() == listOf("first") }
+      f.session.switchSeams.at = {
+        if (it == SwitchStep.CLAIMING) {
+          f.session.stop()
+          held.complete(Unit)
+          f.await("the turn is over") { !f.session.busy }
+        }
+      }
+      val told = ArrayList<String>()
+      f.session.steer(j3.agents.Message("second"), onAccepted = { told += "accepted" }, onDropped = { told += "dropped" }, onWaiting = { told += "waiting" }).join()
+      delay(100)
+      assertFalse(f.session.busy)
+      assertEquals(listOf("first"), f.sent())
+      assertEquals(listOf("second"), f.session.queued.value.map { it.text })
+      assertEquals(listOf("waiting"), told)
+    }
+  }
+
+  @Test
+  fun `a steered message that was not sent in time is not called steered`() = withTempHome {
+    agentTest { scope ->
+      val f = fixture(scope)
+      val held = CompletableDeferred<Unit>()
+      f.answers { if (it == "first") held.await(); listOf(said, ended) }
+      launch { f.session.send("first") }
+      f.await("the turn runs") { f.sent() == listOf("first") }
+      f.session.steerTimeoutMs = 100
+      f.session.switchSeams.at = { if (it == SwitchStep.CLAIMING) awaitCancellation() }
+      f.session.steer(j3.agents.Message("second")).join()
+      assertEquals(listOf("second"), f.session.queued.value.map { it.text })
+      assertEquals(emptyList<String>(), f.notices())
+      f.session.switchSeams.at = null
+      held.complete(Unit)
+      f.await("both went") { f.sent() == listOf("first", "second") }
+      f.await("the session is idle") { !f.session.busy }
+      assertEquals(listOf(false, false), f.users().map { it.steer })
+    }
+  }
+
+  @Test
+  fun `a rewind is due after a restart, also when the finishing after a crash could not read the file`() = withTempHome { home ->
+    agentTest { scope ->
+      val f = switched(scope)
+      val held = CompletableDeferred<Unit>()
+      f.session.switchSeams.at = { if (it == SwitchStep.WORKED) { held.complete(Unit); awaitCancellation() } }
+      val turn = scope.launch { f.session.send("go on") }
+      withTimeout(10_000) { held.await() }
+      val left = crashed(j3.J3Paths.threads(), home.resolve("crash"))
+      turn.cancel()
+      // The file cannot be read while the session starts, and can later.
+      val file = left.resolve(f.id).resolve("transcript.jsonl")
+      Files.move(file, home.resolve("away"))
+      Files.createDirectory(file)
+      val store = ThreadStore(left)
+      store.update(f.id) { it.copy(state = ThreadState.IDLE) }
+      val session = session(store, f.id, f.agents, scope)
+      session.swept.join()
+      assertTrue(store.get(f.id)!!.handoffDue)
+      Files.delete(file)
+      Files.move(home.resolve("away"), file)
+      assertEquals("go on", session.rewind("t2-u", restoreFiles = false))
+      val opened = ThreadStore(left)
+      session(opened, f.id, f.agents, scope).swept.join()
+      assertTrue(opened.get(f.id)!!.handoffDue)
+    }
+  }
+
+  @Test
   fun `the record is on the disk before the claim`() = withTempHome {
     agentTest { scope ->
       val f = rewound(scope)

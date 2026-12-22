@@ -29,6 +29,6 @@ internal fun delivered(thread: J3Thread, segment: Int, carried: Boolean, attempt
   if (thread.segment != segment) return thread
   val now = reached(thread, segment)
   if (!carried) return now
-  val made = now.copy(handoffDue = false, opening = false, handoffIfNew = now.handoffIfNew || segment > 0, handoffTaken = attempt ?: now.handoffTaken)
+  val made = now.copy(handoffDue = false, opening = false, handoffIfNew = now.handoffIfNew || segment > 0, handoffSettled = attempt ?: now.handoffSettled)
   return if (made == thread) thread else made
 }
