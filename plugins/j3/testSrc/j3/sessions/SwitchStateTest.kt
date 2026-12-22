@@ -106,6 +106,14 @@ class SwitchStateTest {
   private fun AgentDefinition.copyWith(command: List<String>) = AgentDefinition(id, name, learnsModes = true, custom = custom!!.copy(command = command)) { error("not started") }
 
   @Test
+  fun `the way back is to the program that the user confirmed, also when Settings has another one by now`() {
+    val first = switched(thread, claude, added, PermissionMode.SUPERVISED)
+    val answered = delivered(first, first.segment, carried = true, attempt = null)
+    val before = switched(answered, added.copyWith(listOf("/opt/other")), codex, PermissionMode.SUPERVISED).previous!!
+    assertEquals(identityOf(added), before.agent)
+  }
+
+  @Test
   fun `a return gives back session, model, effort, usage and limit, with a new segment number`() {
     val now = returned(toCodex(limited), claude)
     assertEquals(limited.copy(segment = 2, openingAs = identityOf(claude), handoffIfNew = true, continueAt = null, continueAskedAt = null), now)

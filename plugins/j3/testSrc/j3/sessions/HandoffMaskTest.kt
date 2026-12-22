@@ -93,6 +93,9 @@ class HandoffMaskTest {
     val address = "Look at the page https://robot:hunter2-and-more-of-it-and-more@example.com/x"
     assertEquals("Look at the page https://…", titleWithoutSecrets(address.take(60), null, emptyList()))
     assertEquals("Look at the page https://…@example.com/x", titleWithoutSecrets(address.take(60), address, emptyList()))
+    // The first prompt is cut as well.
+    val long = "Look at the page https://robot:" + "hunter2".repeat(400) + "@example.com/x"
+    assertEquals("Look at the page https://…", titleWithoutSecrets(long.take(60), long.take(2_000), emptyList()))
     val own = "0123456789abcdef0123456789abcdef"
     for (first in listOf(null, "a".repeat(40) + " $own")) assertEquals("a".repeat(40) + " …", titleWithoutSecrets(("a".repeat(40) + " $own").take(60), first, listOf(own)))
     // A title that was not cut keeps its words, and one with another first line is taken as it is.

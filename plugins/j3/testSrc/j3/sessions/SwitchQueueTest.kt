@@ -300,6 +300,33 @@ class SwitchQueueTest {
   }
 
   @Test
+  fun `a message for a turn that subagents hold goes when the agent of the review is back in its mode`() = withTempHome {
+    agentTest { scope ->
+      val f = running(scope)
+      f.store.update(f.id) { it.copy(reviewOf = j3.review.ReviewOf("reviewed", "Totals", "")) }
+      f.switch()
+      f.agents.next = SwitchAgents.Plan().apply { answer = { if (it.endsWith("go on")) OPEN_SUBAGENT + said else listOf(said, ended) }; holds = { it.endsWith("go on") } }
+      f.session.heldQuietMs = 10
+      f.session.heldPollMs = 10
+      f.submit("go on")
+      f.await("the turn is held open") { f.agents.of("codex-test").singleOrNull()?.holding?.isCompleted == true }
+      val codex = f.agents.of("codex-test").single()
+      val asked = java.util.concurrent.CountDownLatch(1)
+      val answers = java.util.concurrent.CountDownLatch(1)
+      codex.plan.takesMode = { asked.countDown(); answers.await(); true }
+      // The message is on its way when the agent leaves its mode, and the claim finds it out.
+      val steers = java.util.concurrent.atomic.AtomicInteger()
+      codex.plan.onSteer = { if (steers.incrementAndGet() == 1) { codex.saysMode("agent"); while (asked.count > 0) delay(5) } }
+      f.submit("third")
+      f.await("it was asked once") { steers.get() == 1 && f.waiting() == listOf("third") }
+      delay(100)
+      assertEquals(1, steers.get())
+      answers.countDown()
+      f.await("it goes into the turn") { f.toCodex() == listOf("go on", "third") }
+    }
+  }
+
+  @Test
   fun `a steer that was admitted before the press is recorded once and not sent again`() = withTempHome {
     agentTest { scope ->
       val f = running(scope)

@@ -2123,7 +2123,8 @@ class ThreadSession(
     var placed = false
     fun comesBack(outcome: SteerOutcome) = synchronized(gate) {
       placed = true
-      next.refusedIn = turnNumber
+      // An agent that is told to go back to its mode did not refuse it: it is asked again when it is back.
+      if (modeDue == null || modeDue !== connection) next.refusedIn = turnNumber
       // Another agent since: it was picked for the one before.
       if (reservations != given.seen.second) next.takenBack = true
       pending.addFirst(next)
@@ -2215,7 +2216,7 @@ class ThreadSession(
     // What was meant for an agent before is passed over, as by the worker.
     val next = pending.firstOrNull { !forAnother(it) } ?: return false
     return !retired && switching == null && openingSegment() == null && running.get() && !stopRequested && !preempt && !heldForUser && _canSteer.value && givingNow() == null &&
-           !next.immediate && !next.takenBack && next.refusedIn != turnNumber && next.message.from == null && !next.message.text.trimStart().startsWith("/")
+           (modeDue == null || modeDue !== connection) && !next.immediate && !next.takenBack && next.refusedIn != turnNumber && next.message.from == null && !next.message.text.trimStart().startsWith("/")
   }
 
   /**
@@ -4525,7 +4526,7 @@ class ThreadSession(
         if (atStart) return false
       }
       // Back in its mode, and it announced no other one since it was told: it takes messages again. A start says so itself.
-      else if (!atStart) synchronized(gate) { if (modeDue === connection && looseModes == loose) modeDue = null }
+      else if (!atStart) synchronized(gate) { if (modeDue === connection && looseModes == loose) modeDue = null }.also { heldLook.trySend(Unit) }
       return true
     }
   }

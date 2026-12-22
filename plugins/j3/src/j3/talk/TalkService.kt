@@ -569,7 +569,7 @@ class TalkService(
       val thread = store.get(self.id) ?: return denied()
       val notes = j3.threads.readNotes(store.notesFile(self.id))?.let(::redact)
       val related = store.list().filter { it.projectPath == self.project }
-      threadContext(thread, notes, related, j3.threads.visibleItems(items))
+      threadContext(thread, notes, related, j3.threads.visibleItems(items), secretsOf(self.id))
     }
     else {
       searchHistory(target, items, search.query, search.limit, search.before, ::redact, includeReceived = target == self.id)
@@ -733,7 +733,8 @@ class TalkService(
       if (!yes || !valid()) return@withLock false
       // In the segment that asked: an answer that comes after a change of agent is found by nobody.
       allowBrowserSite(thread, address, segment)
-      true
+      // The turn can have ended in this moment, and another program can have the thread: it finds no late answer.
+      valid().also { if (!it) browserSites[thread to segment]?.remove(origin) }
     }
   }
 

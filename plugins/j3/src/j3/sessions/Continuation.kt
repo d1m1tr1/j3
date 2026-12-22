@@ -38,9 +38,12 @@ internal fun titleWithoutSecrets(title: String, firstPrompt: String?, secrets: C
   val mask = handoffMask(secrets)
   if (title.length < TITLE_LENGTH) return mask(title)
   val line = firstPrompt?.trim()?.lineSequence()?.firstOrNull()?.takeIf { it.length > title.length && it.startsWith(title) }
-  if (line != null) return mask(line).take(TITLE_LENGTH).dropLastWhile { it.isHighSurrogate() }
-  return CUT_ADDRESS.replace(CUT_TOKEN.replace(mask(withoutCutSecret(title, secrets)), "…"), "://…")
+  // The first prompt is cut, too: that line can end in the middle of a secret as well.
+  if (line != null) return withoutCutEnd(mask(withoutCutSecret(line, secrets))).take(TITLE_LENGTH).dropLastWhile { it.isHighSurrogate() }
+  return withoutCutEnd(mask(withoutCutSecret(title, secrets)))
 }
+
+private fun withoutCutEnd(text: String): String = CUT_ADDRESS.replace(CUT_TOKEN.replace(text, "…"), "://…")
 
 /** [title] without a start of one of [secrets] at its end: the cut of a title can go through a secret of j3's own tools, too. */
 private fun withoutCutSecret(title: String, secrets: Collection<String>): String {

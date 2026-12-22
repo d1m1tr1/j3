@@ -62,7 +62,8 @@ internal fun switched(thread: J3Thread, from: AgentDefinition, to: AgentDefiniti
     if (thread.permissionMode == before.switchedMode) before.copy(switchedMode = mode)
     else before.copy(switchedMode = mode, permissionMode = thread.permissionMode, modeBeforePlan = thread.modeBeforePlan)
   } ?: PreviousAgent(
-    agent = identityOf(from).copy(id = thread.agentId), agentName = from.name, segment = thread.segment, sessionId = thread.sessionId,
+    // The program that the user confirmed: Settings can have another one under its id by now, and that is no way back.
+    agent = (thread.openingAs ?: identityOf(from)).copy(id = thread.agentId), agentName = from.name, segment = thread.segment, sessionId = thread.sessionId,
     modelId = thread.modelId, modelUnlisted = thread.modelUnlisted, effortId = thread.effortId,
     permissionMode = thread.permissionMode, modeBeforePlan = thread.modeBeforePlan, switchedMode = mode,
     usage = thread.usage, handoffDue = thread.handoffDue,
@@ -86,7 +87,7 @@ internal fun renewed(thread: J3Thread, to: AgentDefinition, mode: PermissionMode
     permissionMode = mode, modeBeforePlan = if (mode == thread.permissionMode) thread.modeBeforePlan else null,
   )
   val next = switched(thread, to, to, mode)
-  return reached(next.copy(previous = next.previous?.let { it.copy(agent = thread.openingAs ?: it.agent) }), next.segment)
+  return reached(next, next.segment)
 }
 
 /**

@@ -54,6 +54,15 @@ class ThreadContextTest {
   }
 
   @Test
+  fun aTitleThatWasCutInASecretShowsNoPartOfIt() {
+    val secret = "0123456789abcdef0123456789abcdef"
+    for (line in listOf("a".repeat(40) + " " + secret, "Look at the page https://robot:hunter2-and-more-of-it-and-more@example.com/x")) for (prompt in listOf(null, line)) {
+      val said = threadContext(thread("self").copy(title = line.take(60), firstPrompt = prompt), null, emptyList(), secrets = listOf(secret)).toString()
+      assertFalse("0123" in said || "hunter" in said, said)
+    }
+  }
+
+  @Test
   fun aSecretThatTheCutOfLongNotesGoesThroughIsMasked() {
     // The cut can fall between a word and the token on the next line, wherever that stands.
     for (after in 1_960..2_060) {

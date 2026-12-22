@@ -18,6 +18,8 @@ private const val ORIGIN_SUFFIX = "-continuation-origin"
 /** The caller supplies only readable threads and the current thread's visible transcript. Never infer links from prose. */
 internal fun threadContext(
   thread: J3Thread, notes: String?, related: List<J3Thread>, visible: List<TranscriptItem> = emptyList(),
+  /** The secrets that j3 gave out in the thread: its title can hold a part of one. */
+  secrets: Collection<String> = emptyList(),
 ): JsonObject = buildJsonObject {
   var clipped = false
   fun preview(value: String, max: Int): String {
@@ -35,7 +37,7 @@ internal fun threadContext(
   }
 
   put("id", thread.id.takeIf { LISTED_ID.matches(it) })
-  put("title", preview(thread.title, 256))
+  put("title", preview(j3.sessions.titleWithoutSecrets(thread.title, thread.firstPrompt, secrets), 256))
   put("projectPath", exact(thread.projectPath, 1_024))
   put("workDir", exact(thread.workDir, 1_024))
   put("branch", thread.branch?.let { exact(it, 256) })
