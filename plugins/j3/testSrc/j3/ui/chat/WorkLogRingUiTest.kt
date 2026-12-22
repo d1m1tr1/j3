@@ -194,4 +194,20 @@ class WorkLogRingUiTest {
     motionFrames()
     assertTrue("running" !in said("Read,"), said("Read,"))
   }
+
+  @Test
+  fun `a call that Claude Code announces and runs has the ring until it ends`() = runComposeUiTest {
+    // Its wire (live-work-wire.jsonl): the call comes as pending, no word says that it is in progress, then it is completed.
+    val rig = MotionRig()
+    var status by mutableStateOf(ToolStatus.PENDING)
+    log(rig, { listOf(call("a", "sleep 60; echo done", "execute", status)) })
+    passMs(rig, 400)
+    motionFrames()
+    assertEquals(1, rig.motion.subscribers)
+    phaseTo(rig, 0)
+    assertEquals("top", gap("Running"))
+    status = ToolStatus.DONE
+    motionFrames()
+    assertEquals(0, rig.motion.subscribers)
+  }
 }

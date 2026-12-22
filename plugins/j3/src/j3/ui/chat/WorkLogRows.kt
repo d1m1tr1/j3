@@ -537,7 +537,7 @@ private fun WorkLine(words: RowWords, open: Boolean?, context: LogContext, link:
     )
   }
   // `needs you` has the colour of a wait also where it has no room in the row.
-  words.under?.let { UnderRow(it, if (words.underBad) Kit.colors.danger else if (words.tone == RowFact.ASK) Kit.colors.warning else quiet) }
+  words.under?.let { UnderRow(it, if (words.underBad) Kit.colors.danger else if (words.tone == RowFact.ASK) Kit.colors.warning else quiet, textKey = ring) }
   // One quiet mark for a command that has said nothing for five minutes, as the board `Waiting` draws it. j3 does nothing else about it.
   words.quiet?.let { UnderRow(it, Kit.colors.warning, textKey = ring) }
 }
