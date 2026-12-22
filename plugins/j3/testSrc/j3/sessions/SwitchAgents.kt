@@ -112,6 +112,7 @@ internal class SwitchAgents {
       for (event in plan.answer(message.text)) emit(event)
     }
 
+    override suspend fun steer(message: Message): SteerOutcome = steer(message, Dispatch.ALWAYS)
     override suspend fun steer(message: Message, dispatch: Dispatch): SteerOutcome {
       if (!dispatch.claim()) return SteerOutcome.NO_RUNNING_TURN
       steered += message.text

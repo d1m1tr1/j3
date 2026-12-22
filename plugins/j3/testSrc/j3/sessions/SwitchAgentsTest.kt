@@ -29,6 +29,8 @@ class SwitchAgentsTest {
     assertEquals(listOf("sent"), agent.prompts.toList())
     assertEquals(listOf("refused", "sent"), agent.offered.toList())
     assertEquals(listOf("codex-test" to "sent"), agents.claimed.toList())
+    assertEquals(j3.agents.SteerOutcome.INJECTED, agent.steer(Message("steered")))
+    assertEquals(listOf("steered"), agent.steered.toList())
   }
 
   @Test
