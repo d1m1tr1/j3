@@ -212,6 +212,9 @@ fun wholeCommand(command: String?): String? {
   return shown.joinToString("\n") + if (lines.size > WHOLE_LINES_MAX) "\n…" else ""
 }
 
+/** The key of the notice that says how [item] ended. One Codex tool call can launch several children. Each has its own end notice. */
+fun endNoticeKey(item: TranscriptItem.Background): String = if (item.codex) "bg-end-${item.key}" else "bg-end-${item.toolKey}"
+
 /**
  * [item] with its end, and the notice of that end for the conversation. [at] is when the command ended, in epoch
  * milliseconds. A null [at] means that the time is not known: the notice then has no seconds. The notice has the
@@ -219,10 +222,8 @@ fun wholeCommand(command: String?): String? {
  */
 fun backgroundEnd(item: TranscriptItem.Background, state: BackgroundState, exit: Int?, at: Long?): Pair<TranscriptItem.Background, TranscriptItem.CommandEnded> {
   val seconds = at?.let { ((it - item.startedAt) / 1000).coerceAtLeast(0) }
-  // One Codex tool call can launch several children. Each has its own end notice.
-  val noticeKey = if (item.codex) "bg-end-${item.key}" else "bg-end-${item.toolKey}"
   return item.copy(state = state.word, exit = exit, endedAt = at) to
-    TranscriptItem.CommandEnded(noticeKey, item.command, state.word, exit, seconds, kind = item.kind)
+    TranscriptItem.CommandEnded(endNoticeKey(item), item.command, state.word, exit, seconds, kind = item.kind)
 }
 
 /** The background commands of [items] that are in the state `running`, in order. */

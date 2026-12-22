@@ -29,6 +29,9 @@ class LiveStopTest {
     val messages = ArrayList<String>()
     var extra: Set<ProcIdentity> = emptySet()
     var dropped: () -> Unit = {}
+    /** The agent has a message at once, unless a test holds it back and calls [given]. */
+    var holdsMessage = false
+    var given: () -> Unit = {}
     val stop = LiveStop(
       scope, table, entries = { state.entries },
       reserve = { keys, id ->
@@ -36,7 +39,7 @@ class LiveStopTest {
           state = apply(state, LiveSignal.StopAsked(it.key, it.owner, StopAttempt(id, StopStep.ASKED, asked = agent && it.owner == askedOwner), scope.testScheduler.currentTime))
         }
       },
-      ask = { entries, dropped -> messages += stopMessageOf(entries); this.dropped = dropped; taken },
+      ask = { entries, given, dropped -> messages += stopMessageOf(entries); this.given = given; this.dropped = dropped; if (taken && !holdsMessage) given(); taken },
       agentAlive = { agent }, agentOf = { if (agent) table.id(20) else null },
       retained = { extra }, apply = { state = apply(state, it) },
       gone = { e -> state = apply(state, LiveSignal.ProcessGone(e.key, e.owner, e.identity, scope.testScheduler.currentTime, 0, 1)) },
@@ -352,6 +355,7 @@ class LiveStopTest {
   fun `a stop message dropped before the agent had it rolls back and sends no signal`() = runTest {
     val t = table()
     val h = harness(entry(identity = t.id(30)), t = t)
+    h.holdsMessage = true
     h.stop.press(listOf("bg-a"))
     at(1_000)
     h.dropped()
@@ -395,5 +399,53 @@ class LiveStopTest {
     assertEquals(emptyList<String>(), t.signals)
     // No proof from a signal of j3: still stopping, until the check reads the record.
     assertEquals(LiveState.STOPPING, h.of().state)
+  }
+
+  @Test
+  fun `the 5 s of Stop start when the agent has its message`() = runTest {
+    val t = table()
+    val h = harness(entry(identity = t.id(30)), t = t)
+    h.holdsMessage = true
+    h.stop.press(listOf("bg-a"))
+    at(7_000)
+    assertEquals(emptyList<String>(), t.signals)
+    assertEquals(LiveState.STOPPING, h.of().state)
+    h.given()
+    at(11_999)
+    assertEquals(emptyList<String>(), t.signals)
+    at(12_000)
+    assertEquals(listOf("TERM 30", "TERM 31", "TERM 32"), t.signals)
+    assertEquals(true, h.of().stop?.asked)
+  }
+
+  @Test
+  fun `an agent that exits before it has the message does not call the stop off - j3 ends the command itself`() = runTest {
+    // Also when the session drops the message for it.
+    for (drops in listOf(false, true)) {
+      val t = table()
+      val h = harness(entry(identity = t.id(30)), entry("bg-b", identity = null), t = t)
+      h.holdsMessage = true
+      val from = testScheduler.currentTime
+      h.stop.press(listOf("bg-a", "bg-b"))
+      at(from + 1_000)
+      assertEquals(emptyList<String>(), t.signals)
+      h.agent = false
+      if (drops) h.dropped()
+      at(from + 1_400)
+      assertEquals(listOf("TERM 30", "TERM 31", "TERM 32"), t.signals)
+      assertEquals(false, h.of().stop?.asked)
+      assertEquals(1, h.messages.size)
+      // One that j3 has no process of gets nothing: it is let go.
+      assertEquals(LiveState.RUNNING, h.of("bg-b").state)
+      at(from + 10_000)
+      assertEquals(6, t.signals.size)
+    }
+  }
+
+  @Test
+  fun `a stop's own message is known by its words`() {
+    val e = entry(identity = null)
+    assertTrue(isStopMessage(stopMessageOf(listOf(e, e.copy(kind = LiveKind.SUBAGENT, label = "")))))
+    for (text in listOf("", "Stop the background command", "Please: Stop the background command a1: x", "Stop the background command a1: x\nand then go on")) assertEquals(false, isStopMessage(text), text)
   }
 }

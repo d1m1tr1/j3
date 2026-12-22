@@ -1032,4 +1032,221 @@ class ThreadSessionLiveWorkTest {
       assertEquals(LiveCounts(commands = 1), fresh.get(id)!!.live)
     }
   }
+
+  private fun user(turn: Int, text: String = "go") = TranscriptItem.UserMessage("t$turn-u", text)
+
+  /** A command of turn [turn] that ended, and the notice of its end. */
+  private fun endedCommand(turn: Int, task: String, state: j3.threads.BackgroundState = j3.threads.BackgroundState.FINISHED, exit: Int? = 0, at: Long? = 9_000) =
+    j3.threads.backgroundEnd(leftCommand(task = task).copy(key = "bg-t$turn-tool-$task", toolKey = "t$turn-tool-$task", endedBy = "RECORD"), state, exit, at)
+
+  @Test
+  fun `after a restart Ended shows what ended in the last reply, and the thread is not told as finished again`() = withTempHome {
+    agentTest { background ->
+      val table = processTable()
+      val (old, oldNotice) = endedCommand(1, "old")
+      val (late, lateNotice) = endedCommand(1, "late", exit = 0, at = 20_000)
+      val (failed, failedNotice) = endedCommand(2, "failed", j3.threads.BackgroundState.FAILED, exit = 2, at = 30_000)
+      val lives = leftCommand(30, table.id(30).start.toString()).copy(key = "bg-t2-tool-$TASK", toolKey = "t2-tool-$TASK")
+      val gone = leftCommand(task = "gone").copy(key = "bg-t2-tool-gone", toolKey = "t2-tool-gone")
+      // `late` began in turn 1 and ended in turn 2; the last turn is a Stop's own message, which is no reply.
+      val (store, id) = leftStore(
+        LiveCounts(commands = 2), user(1), old, oldNotice, late, user(2), lateNotice, failed, failedNotice, lives, gone,
+        user(3, "Stop the background command failed: sleep 600"),
+      )
+      val session = leftSession(store, id, background, table)
+      session.liveCheckMs = 20
+      session.agentsDoneWaitMs = 20
+      session.swept.join()
+      val state = session.liveWork.value
+      assertEquals(listOf("bg-t2-tool-failed", "bg-t1-tool-late", "bg-t2-tool-gone"), state.endedOfReply().map { it.key })
+      assertEquals(listOf(LiveState.FAILED, LiveState.ENDED, LiveState.GONE), state.endedOfReply().map { it.state })
+      assertEquals(2, state.endedOfReply().first().exit)
+      assertEquals(listOf("bg-t2-tool-$TASK"), state.live.map { it.key })
+      val groups = j3.ui.details.liveGroups(state, false, false, false, false, 40_000)
+      assertEquals(listOf(1, 3), listOf(groups.background!!.size, groups.ended!!.size))
+      assertEquals("ended with session", groups.ended!!.last().end.single().text)
+      // The command that was left ends: its end was no news of this run.
+      table.procs.getValue(30).living = false
+      table.procs.getValue(31).living = false
+      withTimeout(10_000) { while (session.liveWork.value.live.isNotEmpty()) delay(10) }
+      delay(200)
+      assertEquals(4, session.liveWork.value.endedOfReply().size)
+      assertEquals(7L, store.get(id)!!.finishedAt)
+    }
+  }
+
+  @Test
+  fun `after a restart and a rewind the end of a command that was left is still no news`() = withTempHome {
+    agentTest { background ->
+      val table = processTable()
+      val lives = leftCommand(30, table.id(30).start.toString())
+      val (store, id) = leftStore(LiveCounts(commands = 1), user(1), lives, user(2))
+      val session = leftSession(store, id, background, table)
+      session.liveCheckMs = 20
+      session.agentsDoneWaitMs = 20
+      assertEquals("go", session.rewind("t2-u", restoreFiles = false))
+      table.procs.getValue(30).living = false
+      table.procs.getValue(31).living = false
+      withTimeout(10_000) { while (session.liveWork.value.live.isNotEmpty()) delay(10) }
+      delay(200)
+      assertEquals(listOf(lives.key), session.liveWork.value.endedOfReply().map { it.key })
+      assertEquals(7L, store.get(id)!!.finishedAt)
+    }
+  }
+
+  @Test
+  fun `after a restart a thread whose last reply left nothing has no group`() = withTempHome {
+    agentTest { background ->
+      val (old, notice) = endedCommand(1, "old")
+      val (store, id) = leftStore(LiveCounts(), user(1), old, notice, user(2))
+      val session = leftSession(store, id, background, processTable())
+      session.swept.join()
+      assertEquals(LiveWorkState(), session.liveWork.value)
+    }
+  }
+
+  @Test
+  fun `after a rewind Ended shows only the work of the turns that are shown, and Undo brings the rest back`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, _) = config(home)
+      val table = processTable()
+      val f = processFixture(background, config, table, CopyOnWriteArrayList()) { text ->
+        when (text) {
+          "go" -> commandTurn()
+          "two" -> trialEvents("bg-2", start = BackgroundStart("b2", followed.outputPath.replace(TASK, "b2"))) + ended
+          else -> ended
+        }
+      }
+      f.session.send("go")
+      f.await { f.live().entries.singleOrNull()?.identity != null }
+      f.session.backgroundEnded(TASK, j3.threads.BackgroundState.FINISHED, 0, System.currentTimeMillis())
+      val first = f.live().endedOfReply().single().key
+      f.session.send("two")
+      f.session.backgroundEnded("b2", j3.threads.BackgroundState.FINISHED, 0, System.currentTimeMillis())
+      val second = f.live().endedOfReply().single().key
+      assertEquals("two", f.session.rewind("t2-u", restoreFiles = false))
+      assertEquals(listOf(first), f.live().endedOfReply().map { it.key })
+      assertTrue(f.session.undoRewind(f.items().filterIsInstance<TranscriptItem.Cut>().single().key))
+      assertEquals(listOf(second), f.live().endedOfReply().map { it.key })
+      // Back to before everything: nothing of it stays.
+      assertEquals("go", f.session.rewind("t1-u", restoreFiles = false))
+      assertEquals(emptyList<LiveEntry>(), f.live().entries)
+    }
+  }
+
+  @Test
+  fun `a command of a hidden turn that still runs is shown while it runs, and not under Ended`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, _) = config(home)
+      val table = processTable()
+      val f = processFixture(background, config, table, CopyOnWriteArrayList()) { text -> if (text == "two") commandTurn() else ended }
+      f.session.send("one")
+      f.session.send("two")
+      f.await { f.live().entries.singleOrNull()?.identity != null }
+      f.session.rewind("t2-u", restoreFiles = false)
+      assertEquals(1, f.live().live.size)
+      table.procs.getValue(30).living = false
+      table.procs.getValue(31).living = false
+      f.await { f.live().live.isEmpty() }
+      assertEquals(emptyList<LiveEntry>(), f.live().endedOfReply())
+      assertEquals(emptyList<String>(), table.signals)
+    }
+  }
+
+  @Test
+  fun `the 5 s of a session's Stop wait for a message that is still on its way`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, _) = config(home)
+      val table = processTable()
+      val f = processFixture(background, config, table, CopyOnWriteArrayList()) { text -> if (text == "go") commandTurn() else ended }
+      f.session.send("go")
+      f.await { f.live().entries.single().identity != null }
+      val here = kotlinx.coroutines.CompletableDeferred<Unit>()
+      val goOn = kotlinx.coroutines.CompletableDeferred<Unit>()
+      f.session.switchSeams.at = { if (it == SwitchStep.CLAIMING) { here.complete(Unit); goOn.await() } }
+      f.session.liveStop.termMs = 50
+      f.session.liveStop.killMs = 50
+      f.session.liveStop.lookMs = 50
+      assertTrue(f.session.stopLive(listOf(f.live().live.single().key)))
+      here.await()
+      delay(400)
+      assertEquals(emptyList<String>(), table.signals)
+      assertEquals(LiveState.STOPPING, f.live().live.single().state)
+      goOn.complete(Unit)
+      f.await { table.signals.isNotEmpty() }
+      f.await { f.live().live.isEmpty() }
+      assertEquals(LiveState.STOPPED, f.live().entries.single().state)
+      assertEquals(listOf("TERM 30", "TERM 31"), table.signals)
+    }
+  }
+
+  @Test
+  fun `an agent that exits while a Stop's message is on its way leaves the command to j3`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, _) = config(home)
+      val table = processTable()
+      val made = CopyOnWriteArrayList<ProcessAgent>()
+      val f = processFixture(background, config, table, made) { text -> if (text == "go") commandTurn() else ended }
+      f.session.send("go")
+      f.await { f.live().entries.single().identity != null }
+      val here = kotlinx.coroutines.CompletableDeferred<Unit>()
+      val goOn = kotlinx.coroutines.CompletableDeferred<Unit>()
+      f.session.switchSeams.at = { if (it == SwitchStep.CLAIMING) { here.complete(Unit); goOn.await() } }
+      f.session.liveStop.termMs = 60_000
+      f.session.liveStop.killMs = 50
+      f.session.liveStop.lookMs = 50
+      assertTrue(f.session.stopLive(listOf(f.live().live.single().key)))
+      here.await()
+      made.last().agent.exit.complete(1)
+      f.await { f.live().live.isEmpty() }
+      goOn.complete(Unit)
+      assertEquals(LiveState.STOPPED, f.live().entries.single().state)
+      assertEquals(listOf("TERM 30", "TERM 31"), table.signals)
+    }
+  }
+
+  @Test
+  fun `a restored command whose process start is not known offers no Stop until it is`() = withTempHome {
+    agentTest { background ->
+      val table = processTable()
+      val (store, id) = leftStore(LiveCounts(commands = 1), leftCommand(30, table.id(30).start.toString()))
+      val shell = table.procs.getValue(30)
+      table.procs[30] = table.Proc(30, null, 21)
+      val session = leftSession(store, id, background, table)
+      session.liveCheckMs = 20
+      session.swept.join()
+      fun item() = j3.ui.details.liveGroups(session.liveWork.value, false, false, session.agentConnected(), false, 6_000, session.askableOwner()).background!!.single()
+      fun line() = j3.ui.chat.runningLines(emptyList(), session.liveWork.value.live, turnRuns = false, queued = false).single()
+      assertEquals(false, item().stop!!.enabled)
+      assertEquals("Stop · j3 cannot end this process", item().stopTip)
+      assertEquals(false, line().stop.enabled)
+      assertEquals(false, session.stopLive(listOf(item().key)))
+      table.procs[30] = shell
+      withTimeout(10_000) { while (item().stop?.enabled != true) delay(10) }
+      assertTrue(line().stop.enabled)
+      assertEquals("Stop · ends the process", item().stopTip)
+      assertEquals(emptyList<String>(), table.signals)
+    }
+  }
+
+  @Test
+  fun `the agent's exit ends its command also when an older command with the same task id outlives its own agent`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, _) = config(home)
+      val table = processTable()
+      val made = CopyOnWriteArrayList<ProcessAgent>()
+      var calls = 0
+      val f = processFixture(background, config, table, made) { if (calls++ == 0) commandTurn() else trialEvents("again", start = followed) + ended }
+      f.session.send("go")
+      f.await { f.live().entries.single().identity != null }
+      made.last().agent.exit.complete(1)
+      f.await { !f.live().entries.single().agentAlive }
+      f.session.send("again")
+      f.await { f.live().live.size == 2 }
+      made.last().agent.exit.complete(1)
+      // The entry ends in the step before its item is written.
+      f.await { f.live().live.size == 1 && f.background().any { it.state != "running" } }
+      assertEquals(listOf("running", "gone"), f.background().map { it.state })
+    }
+  }
 }

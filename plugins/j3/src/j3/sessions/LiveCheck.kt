@@ -9,9 +9,10 @@ const val LIVE_CHECK_MS = 5_000L
 /**
  * The liveness check of a session (#79 Ruling 3, Call 6). One round ([once]) looks at each live command that j3
  * can see a process of, and gives what it found as signals to [apply]; it holds no lock while it looks:
- * - a command with no identity yet, while its agent lives: its root, the one process that began under the agent in
+ * - a command with no identity yet, while its agent lives: its root, a process that began under the agent in
  *   the time of its call and that the writers of its output file confirm ([rootOfCommand]);
- * - a command with an identity that lives: the members retained under it ([retain]);
+ * - a command with an identity that lives: the members retained under it ([retain]). While the system does not give
+ *   the start of its process, no signal can be sent, and the entry says so ([LiveSignal.StartUnknown]);
  * - a command whose identity is gone: one more read of the record ([readRound]), then [LiveSignal.ProcessGone] with
  *   the number of that read, which ends the entry only when the read succeeded (the record's own end wins).
  * A failed or ambiguous look changes nothing. Nothing ends by its age. Subagents and Codex commands have no process
@@ -65,8 +66,12 @@ class LiveCheck(
       }
       val handle = table.of(identity.pid)
       // A living process whose start the system does not give now proves nothing either way.
-      if (handle != null && handle.alive() && handle.start == null) continue
+      if (handle != null && handle.alive() && handle.start == null) {
+        if (!entry.startUnknown) apply(LiveSignal.StartUnknown(entry.key, entry.owner))
+        continue
+      }
       if (handle != null && handle.alive() && handle.start == identity.start) {
+        if (entry.startUnknown) apply(LiveSignal.ProcessSeen(entry.key, entry.owner, identity, now()))
         retain(entry.key, retainedMembers(table, identity, retained(entry.key) + identity, forbiddenPids(table, agentOf(entry.owner))))
         continue
       }

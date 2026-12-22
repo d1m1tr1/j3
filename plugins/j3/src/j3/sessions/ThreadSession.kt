@@ -589,8 +589,14 @@ class ThreadSession(
     scope, processes, entries = { _liveWork.value.entries },
     reserve = { keys, id -> reserveStop(keys, id) },
     stepLock = stopSteps,
-    ask = { entries, dropped -> submitIfIdle(stopMessageOf(entries), onDropped = dropped, control = true) },
-    agentAlive = { agentAlive() },
+    ask = { entries, given, dropped ->
+      // Never to an agent that starts anew for it: that one does not know the tasks. Asked under the store's lock, so no lock is taken.
+      val asked = connection
+      // A message that goes back to the queue stays there for the user: the 5 s begin then, too.
+      submitIfIdle(stopMessageOf(entries), onlyIf = { connection === asked && asked?.exited?.isCompleted != true },
+                   onAccepted = given, onHeld = given, onDropped = dropped, control = true)
+    },
+    agentAlive = { askableOwner() == it },
     agentOf = { livingAgentOf(it) },
     retained = { key -> synchronized(transcriptOrder) { liveMembers[key].orEmpty() } },
     apply = { checked(it) },
@@ -629,10 +635,11 @@ class ThreadSession(
     val current = synchronized(gate) { connection }?.takeIf { living }
     val ownerNow = current?.let { c -> synchronized(transcriptOrder) { ownerOf(c) } }
     // The ask is a message of the user: while a turn runs or a message waits, Stop takes no press (the view says why).
-    if (living && synchronized(gate) { retired || workerActive || pending.isNotEmpty() }) return emptyList()
+    // What that agent did not start is not asked for: j3 stops it directly, also then.
+    val busy = living && synchronized(gate) { retired || workerActive || pending.isNotEmpty() }
     return synchronized(transcriptOrder) {
       val now = System.currentTimeMillis()
-      _liveWork.value.entries.filter { it.key in keys && it.state == LiveState.RUNNING && (it.owner == ownerNow || it.identity != null) }.onEach {
+      _liveWork.value.entries.filter { it.key in keys && it.state == LiveState.RUNNING && if (it.owner == ownerNow) !busy else it.canSignal }.onEach {
         live(LiveSignal.StopAsked(it.key, it.owner, StopAttempt(id, StopStep.ASKED, asked = ownerNow != null && it.owner == ownerNow), now))
       }
     }
@@ -1329,8 +1336,8 @@ class ThreadSession(
                           notes = namesNotes(visible) || other?.context?.bringsNotes == true, continues = other?.id, continuesTitle = other?.title)
     synchronized(transcriptOrder) {
       val live = _liveWork.value.live
-      val work = live.associate { SwitchWork(it.owner.connection, it.key) to (it.identity != null) }
-      val commands = live.filter { it.kind == LiveKind.COMMAND }.map { SwitchCommand(shortCommand(mask(it.command.ifBlank { it.label })), it.identity != null) }
+      val work = live.associate { SwitchWork(it.owner.connection, it.key) to it.canSignal }
+      val commands = live.filter { it.kind == LiveKind.COMMAND }.map { SwitchCommand(shortCommand(mask(it.command.ifBlank { it.label })), it.canSignal) }
       Looked.Seen(SwitchSeen(thread.segment, identityOf(to), fit.mode, synchronized(gate) { replyNow() }, work, sent, cutsNow(),
                              live.count { it.kind == LiveKind.SUBAGENT }, commands, fit.note))
     }
@@ -1458,7 +1465,7 @@ class ThreadSession(
 
   /** Reserves the change that the user confirmed, in one step with a last look at what runs: null when more runs than [seen] has. */
   private fun reserve(seen: SwitchSeen): Long? = synchronized(transcriptOrder) {
-    val more = _liveWork.value.live.any { seen.work[SwitchWork(it.owner.connection, it.key)] != (it.identity != null) }
+    val more = _liveWork.value.live.any { seen.work[SwitchWork(it.owner.connection, it.key)] != it.canSignal }
     synchronized(gate) { if (more || replyNow().let { it != null && it != seen.reply }) null else reserveSwitch() }
   }.also { tellDropped() }
 
@@ -1823,9 +1830,13 @@ class ThreadSession(
    * in the same moment is either seen here, and nothing is sent, or comes after and waits behind this one.
    * [onlyIf] is asked about the thread in the very step that marks it as working. If it says no, there is no turn:
    * nothing is sent, nothing is written, and the thread stays as it is. [onDropped] is called once if the message is
-   * taken out of the queue unsent, or its turn ends before the agent got it.
+   * taken out of the queue unsent, or its turn ends before the agent got it. [onAccepted] is called once when it goes
+   * to the agent, and [onHeld] when it goes back to the queue instead.
    */
-  fun submitIfIdle(text: String, onlyIf: (j3.threads.J3Thread) -> Boolean = { true }, onDropped: () -> Unit = {}, control: Boolean = false): Boolean {
+  fun submitIfIdle(
+    text: String, onlyIf: (j3.threads.J3Thread) -> Boolean = { true }, onDropped: () -> Unit = {}, control: Boolean = false,
+    onAccepted: () -> Unit = {}, onHeld: () -> Unit = {},
+  ): Boolean {
     if (text.isBlank()) return false
     val token = synchronized(gate) {
       // Not while the agent changes, and not to one that the user has not started yet.
@@ -1833,7 +1844,7 @@ class ThreadSession(
       val queued = QueuedMessage(UUID.randomUUID().toString(), text)
       // A Stop's message: its turn is a control turn (#79 Call 7).
       if (control) controlIds += queued.id
-      pending.addFirst(Pending(queued, onAccepted = {}, onDropped = onDropped, immediate = true, onlyIf = onlyIf, origin = if (control) MessageOrigin.CONTROL else MessageOrigin.AUTO))
+      pending.addFirst(Pending(queued, onAccepted = onAccepted, onDropped = onDropped, immediate = true, onlyIf = onlyIf, onHeld = onHeld, origin = if (control) MessageOrigin.CONTROL else MessageOrigin.AUTO))
       publishQueued()
       claim()
     }
@@ -3657,6 +3668,8 @@ class ThreadSession(
     // In a thread that changed its agent the line over the box says it, with the name of the agent.
     if (thread.segments.isEmpty()) store.append(threadId, TranscriptItem.Notice("$key-n", NEW_SESSION_NOTICE, isError = false))
     store.flush(threadId)
+    // Details shows only the work of the turns that are still shown.
+    showEnds(again = true)
     message.text
   }
 
@@ -3692,6 +3705,7 @@ class ThreadSession(
     store.remove(threadId, cutKey)
     store.remove(threadId, "$cutKey-undo")
     store.flush(threadId)
+    showEnds(again = true)
     true
   } ?: false
 
@@ -6112,7 +6126,8 @@ class ThreadSession(
         }
       }
     }
-    val kept = _liveWork.value.live.filter { !it.agentAlive }.mapTo(HashSet()) { it.taskId }
+    // A task id can be reused: an entry that outlives an earlier agent keeps no task of this one.
+    val kept = _liveWork.value.live.groupBy { it.taskId }.filterValues { all -> all.none { it.agentAlive } }.keys
     for (taskId in followedTasks - kept) {
       try {
         backgroundEnded(taskId, j3.threads.BackgroundState.GONE, null, now, by = EndedBy.SESSION, from = from)
@@ -6140,9 +6155,41 @@ class ThreadSession(
       if (restore(item)) continue
       backgroundEnded(item.taskId, j3.threads.BackgroundState.GONE, null, at = null, sweptKey = item.key, by = EndedBy.SESSION)
     }
+    showEnds()
     // A count that no entry of this session has is not true: the thread's counts are the live work's.
     if (store.get(threadId)?.let { it.live != _liveWork.value.counts } == true) synchronized(transcriptOrder) {
       store.update(threadId) { if (it.live == _liveWork.value.counts) it else it.copy(live = _liveWork.value.counts) }
+    }
+  }
+
+  /**
+   * Shows what ended in the last reply that the thread shows, as the transcript says it ([shownEnds]): at the start of
+   * the session, whose live work knows no reply yet, and after a rewind or its Undo ([again]), which change what is
+   * shown. An entry that the session has keeps what only the session knows of it. Reads a file: not for the UI thread.
+   */
+  private fun showEnds(again: Boolean = false) {
+    val items = store.peekTranscriptOrNull(threadId) ?: return
+    if (items.none { it is TranscriptItem.Background }) return
+    synchronized(transcriptOrder) {
+      if (!again && _liveWork.value.reply != null) return
+      val shown = shownEnds(if (again) store.transcript(threadId) else items)
+      val had = _liveWork.value.entries.associateBy { it.key }
+      val ended = shown.ended.map { item ->
+        had[item.key]?.copy(correctable = false, cut = false) ?: liveEntry(
+          item, RESTORED_OWNER.copy(sessionId = item.sessionId), if (item.codex) LiveProvider.CODEX else LiveProvider.RESTORED,
+          call = items.firstOrNull { it.key == item.toolKey } as? TranscriptItem.ToolCall,
+        ).copy(
+          state = liveStateOf(j3.threads.backgroundState(item.state)), exit = item.exit, agentAlive = false,
+          // An end with its session has no time, and its item shows none.
+          endedAt = item.endedAt ?: item.startedAt, endedBy = item.endedBy?.let { by -> EndedBy.entries.firstOrNull { it.name == by } },
+        )
+      }
+      // At the start a thread whose last reply left nothing looks as it did: no group.
+      val turn = shown.turn?.takeIf { again || ended.isNotEmpty() }
+      // The start of a reply is not kept: no later than all that is shown of it.
+      val since = (ended.mapNotNull { it.endedAt } + had.values.filter { it.state.live }.map { it.startedAt }).minOrNull() ?: 0L
+      val reply = turn?.let { Reply(it, since, store.get(threadId)?.turnEnd?.takeUnless { shown.cut }, restored = !again || _liveWork.value.reply?.restored != false) }
+      live(LiveSignal.EndsShown(reply, ended, shown.hid))
     }
   }
 
@@ -6164,7 +6211,7 @@ class ThreadSession(
     return synchronized(transcriptOrder) {
       if (startedKey(item.key) in startedHere || _liveWork.value.entries.any { it.key == item.key }) return@synchronized true
       startedHere += startedKey(item.key)
-      live(LiveSignal.Started(liveEntry(item, RESTORED_OWNER.copy(sessionId = item.sessionId), LiveProvider.RESTORED).copy(identity = identity, agentAlive = false, before = ofAgentBefore(item))))
+      live(LiveSignal.Started(liveEntry(item, RESTORED_OWNER.copy(sessionId = item.sessionId), LiveProvider.RESTORED).copy(identity = identity, startUnknown = handle.start == null, agentAlive = false, before = ofAgentBefore(item))))
       true
     }
   }

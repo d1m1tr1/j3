@@ -180,4 +180,21 @@ class LiveCheckTest {
     h.check.once()
     assertEquals(h.table.id(30), h.entry().identity)
   }
+
+  @Test
+  fun `while the system gives no start of a process the entry cannot be signalled, and can again after`() = runBlocking {
+    val h = harness()
+    h.check.once()
+    assertEquals(true, h.entry().canSignal)
+    val shell = h.table.procs.getValue(30)
+    h.table.procs[30] = h.table.Proc(30, null, 21)
+    h.check.once()
+    assertEquals(LiveState.RUNNING, h.entry().state)
+    assertEquals(false, h.entry().canSignal)
+    assertEquals(false, h.entry().canStopDirectly)
+    h.table.procs[30] = shell
+    h.check.once()
+    assertEquals(true, h.entry().canSignal)
+    assertEquals(h.table.id(30), h.entry().identity)
+  }
 }

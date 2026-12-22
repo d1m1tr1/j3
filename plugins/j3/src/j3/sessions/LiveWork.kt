@@ -82,7 +82,14 @@ data class LiveEntry(
   val before: Boolean = false,
   /** When j3 first saw the call that started it, in epoch milliseconds; null when not known. Its root began after it. */
   val callSeenAt: Long? = null,
+  /** The system does not give the start of its process now: no signal can be sent until it does ([signalMember] compares it). */
+  val startUnknown: Boolean = false,
+  /** It was started in a turn that a rewind hid: it is shown while it runs, and its end is not among those of the reply. */
+  val cut: Boolean = false,
 ) {
+  /** Whether j3 can end its process itself: it established the process, and the system still says which one it is. */
+  val canSignal: Boolean get() = identity != null && !startUnknown
+
   /** Whether this lives and holds the Done of the thread's reply. */
   val ofReply: Boolean get() = state.live && !before
 
@@ -90,14 +97,17 @@ data class LiveEntry(
   val onlyAsked: Boolean get() = state == LiveState.STOPPING && stop?.asked == true && stop.step == StopStep.ASKED
 
   /** Whether j3 can stop this when it closes the agent: a subagent goes with it, and a command needs a process that j3 established. */
-  val canStopDirectly: Boolean get() = (state == LiveState.RUNNING || onlyAsked) && (kind == LiveKind.SUBAGENT || identity != null)
+  val canStopDirectly: Boolean get() = (state == LiveState.RUNNING || onlyAsked) && (kind == LiveKind.SUBAGENT || canSignal)
 
   /** The time in which the command's own process began: from the first sight of its call to its start ([startedAt]). */
   val callWindow: CallWindow? get() = callSeenAt?.takeIf { it <= startedAt }?.let { CallWindow(it, startedAt) }
 }
 
-/** The last turn that the user started: its [generation], its start and its end. */
-data class Reply(val generation: Long, val startedAt: Long, val endedAt: Long? = null)
+/**
+ * The last turn that the user started: its [generation], its start and its end. [restored]: an earlier run of the app
+ * had it, or an earlier session of the thread. Its end was told then, and the end of what it left running is not told again.
+ */
+data class Reply(val generation: Long, val startedAt: Long, val endedAt: Long? = null, val restored: Boolean = false)
 
 /**
  * The live work of a thread. [turnRuns] says that a turn is open. [pendingDone] is the generation of the reply whose
@@ -129,7 +139,7 @@ data class LiveWorkState(
   /** The entries that ended in this reply, the newest first. Empty with no reply. */
   fun endedOfReply(): List<LiveEntry> {
     val since = reply?.startedAt ?: return emptyList()
-    return entries.filter { !it.state.live && it.endedAt != null && it.endedAt >= since }.sortedByDescending { it.endedAt }
+    return entries.filter { !it.state.live && !it.cut && it.endedAt != null && it.endedAt >= since }.sortedByDescending { it.endedAt }
   }
 }
 
@@ -180,6 +190,16 @@ sealed interface LiveSignal {
   /** The turn [generation] never went to the agent: the live work is as [before] it, with what happened to its entries since. */
   data class TurnWithdrawn(val generation: Long, val before: LiveWorkState) : LiveSignal
 
+  /**
+   * The transcript says again which reply is the last and what ended in it: after a start of the session, a rewind, or
+   * the Undo of one. [ended] takes the place of every ended entry. What still lives stays, and is marked when a rewind
+   * hid its turn ([hidden], by key).
+   */
+  data class EndsShown(val reply: Reply?, val ended: List<LiveEntry>, val hidden: Set<String> = emptySet()) : LiveSignal
+
+  /** The system does not give the start of the entry's process now. */
+  data class StartUnknown(val key: String, val owner: Owner) : LiveSignal
+
   /** The thread has another agent: what still lives is of the one before, and a Done that waited is not told any more. */
   data object AgentChanged : LiveSignal
 
@@ -215,9 +235,15 @@ fun apply(state: LiveWorkState, signal: LiveSignal): LiveWorkState = when (signa
     // The Done that the turn took, and one that it kept from being told: the last work ended meanwhile.
     val ended = signal.before.live.isNotEmpty() && entries.any { e -> e.state != LiveState.GONE && signal.before.live.any { it.key == e.key } }
     val waits = entries.none { it.state.live } && !signal.before.turnRuns && (signal.before.pendingDone != null || ended)
-    state.copy(entries = entries, openTurn = null, reply = signal.before.reply, pendingDone = if (waits) signal.before.reply?.generation else null)
+    state.copy(entries = entries, openTurn = null, reply = signal.before.reply, pendingDone = if (waits) signal.before.reply?.takeIf { !it.restored }?.generation else null)
   }
   is LiveSignal.AgentChanged -> state.copy(entries = state.entries.map { if (it.state.live) it.copy(before = true) else it }, pendingDone = null)
+  // While a turn runs the reply is that turn, and nothing of an earlier one is shown.
+  is LiveSignal.EndsShown -> if (state.turnRuns) state else {
+    val live = state.live.map { it.copy(cut = it.key in signal.hidden) }
+    val known = live.mapTo(HashSet()) { it.key }
+    state.copy(entries = live + signal.ended.filter { it.key !in known }, reply = signal.reply)
+  }
   // A late end of an old turn ends neither the turn that runs nor the reply.
   is LiveSignal.TurnEnded -> if (state.openTurn != signal.generation) state else state.copy(
     openTurn = null,
@@ -230,7 +256,7 @@ fun apply(state: LiveWorkState, signal: LiveSignal): LiveWorkState = when (signa
     else stoppingOr(e, LiveState.GONE, null, signal.at, EndedBy.SESSION)
   })
   is LiveSignal.RecordEnded, is LiveSignal.ToolStopped, is LiveSignal.CodexEnded, is LiveSignal.CodexExit,
-  is LiveSignal.ProcessSeen, is LiveSignal.ProcessGone, is LiveSignal.StopAsked, is LiveSignal.StopWithdrawn,
+  is LiveSignal.ProcessSeen, is LiveSignal.StartUnknown, is LiveSignal.ProcessGone, is LiveSignal.StopAsked, is LiveSignal.StopWithdrawn,
   is LiveSignal.StopStepDone, is LiveSignal.StopFailed -> keyed(state, signal)
 }
 
@@ -240,6 +266,7 @@ private fun keyOf(signal: LiveSignal): Pair<String, Owner> = when (signal) {
   is LiveSignal.CodexEnded -> signal.key to signal.owner
   is LiveSignal.CodexExit -> signal.key to signal.owner
   is LiveSignal.ProcessSeen -> signal.key to signal.owner
+  is LiveSignal.StartUnknown -> signal.key to signal.owner
   is LiveSignal.ProcessGone -> signal.key to signal.owner
   is LiveSignal.StopAsked -> signal.key to signal.owner
   is LiveSignal.StopWithdrawn -> signal.key to signal.owner
@@ -269,7 +296,7 @@ private fun afterEnds(state: LiveWorkState, entries: List<LiveEntry>): LiveWorkS
   val liveBefore = state.entries.filter { it.ofReply }.mapTo(HashSet()) { it.key }
   val endedNow = entries.filter { it.key in liveBefore && !it.state.live }
   val told = endedNow.any { it.state != LiveState.GONE }
-  val pending = if (wasLive && !nowLive && !state.turnRuns && told) state.reply?.generation else state.pendingDone
+  val pending = if (wasLive && !nowLive && !state.turnRuns && told) state.reply?.takeIf { !it.restored }?.generation else state.pendingDone
   return state.copy(entries = entries, pendingDone = if (nowLive) null else pending)
 }
 
@@ -293,8 +320,9 @@ private fun entryAfter(entry: LiveEntry, signal: LiveSignal): LiveEntry? = when 
     !entry.state.live -> null
     // The identity is set once. A process of another identity is not this entry's.
     entry.identity != null && entry.identity != signal.identity -> null
-    else -> entry.copy(identity = entry.identity ?: signal.identity, lastSignalAt = signal.at)
+    else -> entry.copy(identity = entry.identity ?: signal.identity, startUnknown = false, lastSignalAt = signal.at)
   }
+  is LiveSignal.StartUnknown -> if (entry.state.live && entry.identity != null) entry.copy(startUnknown = true) else null
   is LiveSignal.ProcessGone -> when {
     !entry.state.live -> null
     // Only the established process, seen gone, is proof: no identity on either side proves nothing.
