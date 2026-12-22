@@ -41,7 +41,11 @@ const val HOUR_LIMIT: Int = 20
 const val CHAIN_LIMIT: Int = 6
 
 /** What the rules need to know of a thread. [project] is its project's path as j3 keeps it; [agent] the agent's name as shown. */
-data class ThreadFacts(val id: String, val title: String, val agent: String, val project: String, val state: ThreadState, val branch: String?, val archived: Boolean)
+data class ThreadFacts(
+  val id: String, val title: String, val agent: String, val project: String, val state: ThreadState, val branch: String?, val archived: Boolean,
+  /** Which program [agent] is: what is approved for it is approved for no other. The name is for the eye only. Null when nobody said. */
+  val identity: j3.threads.AgentIdentity? = null,
+)
 
 /**
  * One message that went from thread [from] to thread [to] at [at] (epoch milliseconds). With [byUser] it is no
@@ -89,6 +93,12 @@ internal fun inHead(text: String, max: Int = TITLE_SHOWN): String = shown(text, 
 /** The sender's notice and the tool's reply for a receiver that was settled (an archived thread is a settled one). */
 fun notDelivered(title: String): String = "Not delivered: \"${shown(title)}\" was settled."
 
+/** The sender's notice and the tool's reply when the receiver has another agent than the one the message was let go for. */
+fun changedAgent(title: String): String = "Not delivered: \"${shown(title)}\" changed to another agent. Send it again to ask the user anew."
+
+/** The sender's notice when a message of its agent waits in [title], whose agent the user changed. */
+fun waitsForWord(title: String): String = "Your message waits: \"${shown(title)}\" changed to another agent. The user decides whether that one gets it."
+
 /** The notice in both threads when [Delivery.Paused]: [otherTitle] is the other thread of the two. Its button is `Continue`. */
 fun pausedNotice(otherTitle: String): String = "Paused: $CHAIN_LIMIT messages between this thread and \"${shown(otherTitle)}\" without you. Nothing more is delivered until you say so."
 
@@ -97,6 +107,8 @@ fun askOutcome(state: String, toTitle: String): String? = when (state) {
   "asked" -> null
   "sent" -> "Sent once to \"${shown(toTitle)}\"."
   "denied" -> "Denied: nothing was sent to \"${shown(toTitle)}\"."
+  "changed" -> "Not sent: \"${shown(toTitle)}\" changed to another agent."
+  "refused" -> "Not sent to \"${shown(toTitle)}\"."
   else -> "Not sent to \"${shown(toTitle)}\": nobody answered."
 }
 

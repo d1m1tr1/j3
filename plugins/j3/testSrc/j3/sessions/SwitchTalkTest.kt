@@ -1,0 +1,272 @@
+package j3.sessions
+
+import j3.agents.AgentDefinition
+import j3.agents.AgentEvent
+import j3.agents.agentTest
+import j3.talk.Level
+import j3.talk.TalkService
+import j3.talk.changedAgent
+import j3.talk.waitsForWord
+import j3.threads.AgentIdentity
+import j3.threads.StartedBy
+import j3.threads.ThreadState
+import j3.threads.ThreadStore
+import j3.threads.TranscriptItem
+import j3.withHome
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
+import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.io.path.ExperimentalPathApi
+import kotlin.io.path.deleteRecursively
+
+/** What was approved for one agent of a thread is never delivered to another one (ruling 8 of #82). */
+@OptIn(ExperimentalPathApi::class)
+class SwitchTalkTest {
+  // Short, as the sockets of the tools need it.
+  private val home: Path = Files.createTempDirectory(Path.of("/tmp"), "j3s")
+
+  @AfterEach
+  fun after() {
+    home.deleteRecursively()
+  }
+
+  private class Fixture(val store: ThreadStore, val talk: TalkService, val agents: SwitchAgents, val sessions: Map<String, ThreadSession>, val a: String, val b: String, val level: AtomicReference<Level>) {
+    val sender get() = sessions.getValue(a)
+    val receiver get() = sessions.getValue(b)
+    fun items(id: String) = store.transcript(id)
+    fun notices(id: String) = items(id).filterIsInstance<TranscriptItem.Notice>().map { it.text }
+    fun card() = items(a).filterIsInstance<TranscriptItem.TalkAsk>().last()
+    fun heard() = agents.claimed.map { (agent, text) -> agent.removeSuffix("-test") to text }
+    fun from() = items(b).filterIsInstance<TranscriptItem.FromThread>().map { it.text }
+    suspend fun await(what: String, condition: () -> Boolean) = withTimeout(10_000) {
+      try { while (!condition()) delay(5) }
+      catch (e: kotlinx.coroutines.TimeoutCancellationException) { throw AssertionError("Waited too long for: $what. Heard ${heard()}, waiting ${receiver.queued.value.map { it.text }}", e) }
+    }
+    suspend fun idle() = await("the receiver is idle") { !receiver.busy }
+    suspend fun switch(to: AgentDefinition = agents.codex) = receiver.switchAgent(to, receiver.switchSeen(to)!!)
+  }
+
+  private val said = AgentEvent.MessageChunk("done")
+  private val ended = AgentEvent.TurnEnded("end_turn")
+
+  private fun run(byId: (SwitchAgents) -> (String) -> AgentDefinition? = { it::byId }, block: suspend CoroutineScope.(Fixture) -> Unit) = withHome(home.toString()) {
+    agentTest { scope ->
+      val store = ThreadStore()
+      val agents = SwitchAgents()
+      agents.next.answer = { listOf(said, ended) }
+      val find = byId(agents)
+      val sessions = HashMap<String, ThreadSession>()
+      val level = AtomicReference(Level.ASK)
+      val talk = TalkService(
+        store, home, agentName = { find(it)?.name ?: it }, agentIdentity = { id -> find(id)?.let(::identityOf) ?: AgentIdentity(id) },
+        deliverer = sessionDeliverer { sessions[it] }, levels = { level.get() }, isScratch = { false }, browserTurn = { 1L },
+      )
+      val (a, b) = listOf("Sender", "Totals").map { title ->
+        val id = store.create("/p", agents.claude.id, null, title).id
+        store.append(id, TranscriptItem.UserMessage("t1-u", "earlier"))
+        id
+      }
+      for (id in listOf(a, b)) sessions[id] = ThreadSession(id, store, agents.claude, scope, currentAgent = find, talk = talk, claudeConfig = { Path.of("/nonexistent-j3-test-config") })
+      try { block(Fixture(store, talk, agents, sessions, a, b, level)) }
+      finally { talk.close() }
+    }
+  }
+
+  private fun CoroutineScope.sends(f: Fixture, text: String) = async(Dispatchers.IO) { f.talk.send(f.talk.facts(f.a)!!, f.talk.facts(f.b)!!, text) }
+
+  private suspend fun Fixture.asked() = await("the card") { items(a).any { it is TranscriptItem.TalkAsk && it.state == "asked" } }
+
+  @Test
+  fun `Send once after the receiver changed its agent delivers nothing, and the sender's agent and its thread are told why`() = run { f ->
+    val reply = sends(f, "Which file?")
+    f.asked()
+    assertEquals(AgentIdentity("claude-test"), f.card().toIdentity)
+    f.switch()
+    f.talk.answerAsk(f.a, f.card().key, send = true)
+    assertEquals(changedAgent("Totals"), reply.await())
+    assertEquals("Not delivered: \"Totals\" changed to another agent. Send it again to ask the user anew.", f.notices(f.a).last())
+    assertEquals("changed", f.card().state)
+    assertEquals(emptyList<String>() to emptyList<String>(), f.receiver.queued.value.map { it.text } to f.from())
+    // It is no hop: the next one is asked about, and goes to the agent that the user sees on the card.
+    assertTrue(f.talk.hops().none { !it.byUser })
+    val again = sends(f, "Which file?")
+    f.await("the second card") { f.card().state == "asked" }
+    assertEquals("Codex" to AgentIdentity("codex-test"), f.card().toAgent to f.card().toIdentity)
+    f.talk.answerAsk(f.a, f.card().key, send = true)
+    assertTrue("Totals" in again.await())
+    assertEquals("sent", f.card().state)
+    assertEquals(listOf("Which file?"), f.receiver.queued.value.map { it.text })
+  }
+
+  @Test
+  fun `the same agent under another command is another agent for a card`() {
+    lateinit var own: AgentDefinition
+    fun mine(command: String, agents: SwitchAgents) = AgentDefinition("claude-test", "My agent", learnsModes = true, custom = j3.settings.CustomAgent("claude-test", "My agent", listOf(command)), connect = agents.claude.connect)
+    run(byId = { agents -> own = mine("/opt/one", agents); { id -> if (id == "claude-test") own else agents.byId(id) } }) { f ->
+      val reply = sends(f, "Which file?")
+      f.asked()
+      own = mine("/opt/two", f.agents)
+      f.talk.answerAsk(f.a, f.card().key, send = true)
+      assertEquals(changedAgent("Totals"), reply.await())
+      assertEquals(emptyList<Pair<String, String>>(), f.heard())
+      // One that waits already is not given to the other program either.
+      f.level.set(Level.ALLOWED)
+      f.agents.next.holds = { true }
+      f.agents.next.answer = { listOf(said) }
+      f.receiver.submit("first")
+      f.await("the turn runs") { f.agents.made.lastOrNull()?.holding?.isCompleted == true }
+      sends(f, "Which test?").await()
+      own = mine("/opt/three", f.agents)
+      f.agents.made.last().finish()
+      f.idle()
+      assertEquals(listOf("first"), f.heard().map { it.second })
+      assertEquals(listOf("Which test?"), f.receiver.queued.value.map { it.text })
+    }
+  }
+
+  @Test
+  fun `a change between the approval and the saving of a report saves nothing, in the transcript and in the task feed`() = run { f ->
+    f.store.update(f.a) { it.copy(startedBy = StartedBy(f.b, "Totals"), state = ThreadState.WORKING, turnStartedAt = 5) }
+    f.talk.toolsFor(f.store.get(f.a)!!)
+    val payload = kotlinx.serialization.json.buildJsonObject {
+      for ((key, value) in listOf("requestId" to "r1", "task" to "Check", "state" to "ready_for_review", "summary" to "Added")) put(key, kotlinx.serialization.json.JsonPrimitive(value))
+    }
+    fun CoroutineScope.reports() = async(Dispatchers.IO) { f.talk.tasks(f.talk.facts(f.a)!!, j3.talk.TOOL_REPORT, payload, f.talk.generationOf(f.a)!!) }
+    val reply = reports()
+    f.asked()
+    f.switch()
+    f.talk.answerAsk(f.a, f.card().key, send = true)
+    assertTrue("changed to another agent" in reply.await().toString(), reply.await().toString())
+    assertTrue(f.items(f.b).none { it is TranscriptItem.Notice && it.taskReport != null })
+    // The same report can be sent again, and is saved for the agent that the card names.
+    val again = reports()
+    f.await("the second card") { f.card().state == "asked" }
+    f.talk.answerAsk(f.a, f.card().key, send = true)
+    assertFalse("changed" in again.await().toString())
+    assertEquals(1, f.items(f.b).count { it is TranscriptItem.Notice && it.taskReport != null })
+  }
+
+  @Test
+  fun `a change waits while a message is being saved and delivered, and the message keeps its agent`() = run { f ->
+    val (inside, goOn) = CompletableDeferred<Unit>() to java.util.concurrent.CountDownLatch(1)
+    val giving = async(Dispatchers.IO) {
+      f.receiver.whileAgentIs(AgentIdentity("claude-test")) {
+        inside.complete(Unit)
+        goOn.await(10, java.util.concurrent.TimeUnit.SECONDS)
+        f.receiver.deliverFromThread(f.talk.facts(f.a)!!, "Which file?", onDropped = {})
+      }
+    }
+    inside.await()
+    val change = async(Dispatchers.IO) { f.switch() }
+    delay(100)
+    assertEquals("claude-test", f.store.get(f.b)!!.agentId)
+    assertTrue(change.isActive)
+    goOn.countDown()
+    assertEquals(true, giving.await()?.value)
+    assertEquals(SwitchResult.Done, change.await())
+    assertEquals(listOf("Which file?"), f.receiver.queued.value.map { it.text })
+    assertEquals(emptyList<Pair<String, String>>(), f.heard())
+    // While the change runs, and after it, nothing is let in for the agent before.
+    assertEquals(null, f.receiver.whileAgentIs(AgentIdentity("claude-test")) { error("let in") })
+    // It has an end: a change does not wait for ever.
+    val stuck = java.util.concurrent.CountDownLatch(1)
+    val held = launch(Dispatchers.IO) { f.receiver.whileAgentIs(AgentIdentity("codex-test")) { stuck.await(10, java.util.concurrent.TimeUnit.SECONDS) } }
+    delay(50)
+    f.receiver.switchWaitMs = 100
+    assertEquals(SwitchResult.NotStopped, f.receiver.switchBack())
+    stuck.countDown()
+    held.join()
+  }
+
+  @Test
+  fun `a queued message of another thread is held for its agent, the sender is told, and Send to Codex gives it to Codex without a start`() = run { f ->
+    f.level.set(Level.ALLOWED)
+    f.agents.next.holds = { it == "first" }
+    f.agents.next.answer = { if (it == "first") listOf(said) else listOf(said, ended) }
+    f.receiver.submit("first")
+    f.await("the turn runs") { f.agents.made.lastOrNull()?.holding?.isCompleted == true }
+    sends(f, "Which file?").await()
+    sends(f, "Which test?").await()
+    f.switch()
+    assertEquals(listOf(waitsForWord("Totals")), f.notices(f.a))
+    f.receiver.submit("go on")
+    f.await("the user's own went") { f.heard().any { it.first == "codex" } }
+    f.idle()
+    assertEquals(listOf("Which file?", "Which test?"), f.receiver.queued.value.map { it.text })
+    assertEquals(0, f.heard().count { "Which" in it.second })
+    // Pressed for the agent that the thread has now: that is a new word of the user.
+    f.receiver.sendTo(f.receiver.queued.value[1].id)
+    f.await("it went") { f.heard().any { it.first == "codex" && "Which test?" in it.second } }
+    f.idle()
+    assertEquals(listOf("Which file?"), f.receiver.queued.value.map { it.text })
+    // Before the first message to a new agent such a press starts nothing.
+    f.switch(f.agents.claude)
+    f.receiver.sendTo(f.receiver.queued.value.single().id)
+    delay(50)
+    assertFalse(f.receiver.busy)
+    f.receiver.submit("back again")
+    f.await("both went") { f.receiver.queued.value.isEmpty() && !f.receiver.busy }
+    assertEquals(listOf("claude", "claude"), f.heard().takeLast(2).map { it.first })
+  }
+
+  @Test
+  fun `after a return a message goes to the agent it was meant for with no new press`() = run { f ->
+    f.level.set(Level.ALLOWED)
+    f.agents.next.holds = { it == "first" }
+    f.agents.next.answer = { if (it == "first") listOf(said) else listOf(said, ended) }
+    f.receiver.submit("first")
+    f.await("the turn runs") { f.agents.made.lastOrNull()?.holding?.isCompleted == true }
+    sends(f, "Which file?").await()
+    f.switch()
+    f.receiver.switchBack()
+    f.receiver.submit("go on")
+    f.await("both went") { f.heard().size == 3 }
+    assertTrue(f.heard().all { it.first == "claude" } && "Which file?" in f.heard().last().second)
+    // Nothing is said of a return: the message is for the agent the thread has.
+    assertEquals(1, f.notices(f.a).count { it == waitsForWord("Totals") })
+  }
+
+  @Test
+  fun `an open card of the thread that changes its agent is withdrawn`() = run { f ->
+    val reply = sends(f, "Which file?")
+    f.asked()
+    f.sender.switchAgent(f.agents.codex, f.sender.switchSeen(f.agents.codex)!!)
+    assertEquals(j3.talk.NOT_ANSWERED, reply.await())
+    assertEquals("gone", f.card().state)
+    f.talk.answerAsk(f.a, f.card().key, send = true)
+    delay(50)
+    assertEquals(emptyList<String>(), f.receiver.queued.value.map { it.text })
+  }
+
+  @Test
+  fun `an old card with no agent on it delivers nothing`() = run { f ->
+    f.store.append(f.a, TranscriptItem.TalkAsk("talk-ask-old", f.b, "Totals", "Claude Code", "p", "Which file?", "Claude Code"))
+    f.talk.answerAsk(f.a, "talk-ask-old", send = true)
+    delay(50)
+    assertEquals("gone", f.card().state)
+    assertFalse(f.receiver.busy)
+    assertEquals(emptyList<String>(), f.from())
+  }
+
+  @Test
+  fun `a card that is sent and refused does not say sent`() = run { f ->
+    val reply = sends(f, "Which file?")
+    f.asked()
+    f.store.update(f.b) { it.copy(state = ThreadState.SETTLED) }
+    f.talk.answerAsk(f.a, f.card().key, send = true)
+    assertTrue(reply.await().startsWith("Not delivered") || "settled" in reply.await())
+    assertEquals("refused", f.card().state)
+  }
+}

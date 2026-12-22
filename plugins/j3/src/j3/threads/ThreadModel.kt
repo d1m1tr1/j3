@@ -470,12 +470,15 @@ sealed interface TranscriptItem {
   /**
    * The sender's card under `Ask each time`: this thread's agent ([agent]) asks to send [text] to [toThread], called
    * [toTitle], run by [toAgent], of the project [toProject]. Nothing leaves before the user's answer. [state] says
-   * where it stands: `asked`, `sent` (Send once), `denied` (Deny), or `gone` (nobody answered while the agent waited).
+   * where it stands: `asked`, `sent` (Send once, and it was taken), `denied` (Deny), `changed` (the receiver has another agent
+   * since), `refused` (sent, and not taken for another reason), or `gone` (nobody answered while the agent waited).
    */
   @Serializable @SerialName("TalkAsk")
   data class TalkAsk(
     override val key: String, val toThread: String, val toTitle: String, val toAgent: String, val toProject: String, val text: String, val agent: String,
     val state: String = "asked",
+    /** The program that the card was shown for. The user's word is for it alone. Null on a card of an older j3, which is answered by nobody. */
+    val toIdentity: AgentIdentity? = null,
   ) : TranscriptItem
 
   /**

@@ -895,7 +895,7 @@ class ThreadSession(
 
   /** A message waiting for its turn, with what to do at the moment it is handed to the agent. */
   private class Pending(
-    val message: QueuedMessage, val onAccepted: () -> Unit, val onDropped: () -> Unit = {},
+    var message: QueuedMessage, val onAccepted: () -> Unit, val onDropped: () -> Unit = {},
     /** Handed in while nothing was running: it starts at once and is never shown as waiting. */
     var immediate: Boolean = false,
     /** Called once if a message that was to start at once ends up waiting after all. */
@@ -986,7 +986,56 @@ class ThreadSession(
   /** Whether [message] was meant for an agent that this thread had before. */
   private fun forAnother(message: Pending): Boolean {
     val meant = message.message.approvedFor ?: return false
-    return (store.get(threadId)?.segment ?: 0) > 0 && meant != identityOf(agent)
+    return meant != identityNow()
+  }
+
+  /** Which program the agent of the thread is now, as the settings have it. Takes no lock. */
+  private fun identityNow(): j3.threads.AgentIdentity {
+    val id = store.get(threadId)?.agentId ?: agent.id
+    return identityOf(agentNow(id) ?: agent).copy(id = id)
+  }
+
+  /** How many messages of other threads are being saved and delivered ([whileAgentIs]). Guarded by [gate]. */
+  private var receiving = 0
+
+  /**
+   * Runs [give] while the thread is sure to keep the agent [agent]: one message of another thread, approved for it, is
+   * saved and delivered. Null, and nothing run, when the thread has another agent or is being given one. A change of
+   * agent waits for it. No lock is held meanwhile.
+   */
+  internal fun <T> whileAgentIs(agent: j3.threads.AgentIdentity, give: () -> T): j3.talk.Deliverer.Held<T>? {
+    synchronized(gate) {
+      if (switching != null || identityNow() != agent) return null
+      receiving++
+    }
+    try {
+      return j3.talk.Deliverer.Held(give())
+    }
+    finally {
+      synchronized(gate) { receiving-- }
+    }
+  }
+
+  /**
+   * The user gives the message [id] of another thread's agent, which was meant for an agent before, to the one that
+   * the thread has now. It starts no agent that has taken nothing yet: it goes after the user's own message.
+   */
+  fun sendTo(id: String) {
+    val token = synchronized(gate) {
+      if (retired || switching != null) return
+      val index = pending.indexOfFirst { it.message.id == id && it.message.from != null }
+      if (index < 0) return
+      val next = pending[index]
+      next.message = next.message.copy(approvedFor = identityNow())
+      next.takenBack = false
+      publishQueued()
+      if (openingSegment() != null || workerActive) return
+      // Said for this one: it goes before what else waits.
+      pending.removeAt(index)
+      pending.addFirst(next)
+      claim()
+    }
+    launchWorker(token)
   }
 
   /**
@@ -1403,6 +1452,9 @@ class ThreadSession(
           rulesSentOn = null
           resumed = false
           done = true
+          // The agents that were promised the one before: each hears of it once. Not after a return, when it is that agent again.
+          val meant = synchronized(gate) { pending.filter { forAnother(it) }.mapNotNullTo(LinkedHashSet()) { it.message.from?.id } }
+          talk.agentChanged(threadId, meant)
           result
         } } } }
       } ?: SwitchResult.NotStopped
@@ -1481,7 +1533,7 @@ class ThreadSession(
 
   /** Waits until no worker runs, at most [limitMs]. Under a reservation none starts after that. */
   private suspend fun awaitWorker(limitMs: Long): Boolean = withTimeoutOrNull(limitMs) {
-    while (busy) delay(10)
+    while (busy || synchronized(gate) { receiving > 0 }) delay(10)
     true
   } == true
 
@@ -1653,7 +1705,7 @@ class ThreadSession(
     @Suppress("NAME_SHADOWING") val message = QueuedMessage(
       UUID.randomUUID().toString(), message.text, message.attachments, message.selections, message.selectionsFolder, message.runCard, message.quotes, from, note,
       // A note is j3's own, and is for whoever the thread's agent is.
-      approvedFor = if (from != null && !note) identityOf(agent) else null,
+      approvedFor = if (from != null && !note) identityNow() else null,
     )
     val origin = if (from == null) MessageOrigin.USER else if (note) MessageOrigin.NOTE else MessageOrigin.THREAD
     val refused = Any()

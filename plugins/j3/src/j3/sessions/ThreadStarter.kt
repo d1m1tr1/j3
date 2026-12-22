@@ -52,6 +52,8 @@ class ThreadStarter(
   private val defaults: (project: String) -> NewThreadStart?,
   private val modesOf: (agentId: String) -> Set<PermissionMode> = { j3.agents.AgentDefinitions.byId(it)?.modes.orEmpty().toSet() },
   private val git: StartGit = StartGit.OF_DISK,
+  /** Which program an agent is now, by its id. */
+  private val identity: (agentId: String) -> j3.threads.AgentIdentity = { id -> j3.agents.AgentDefinitions.byId(id)?.let(::identityOf)?.copy(id = id) ?: j3.threads.AgentIdentity(id) },
 ) : Starter {
   override fun start(from: ThreadFacts, ask: StartAsk, mode: PermissionMode, call: j3.talk.StartCall): Started {
     val made = try {
@@ -70,17 +72,21 @@ class ThreadStarter(
       call.notTaken(made.thread.id)
       return Started.Made(made.thread.id, made.thread.title, taken = false)
     }
-    return deliver(from, ask, made.thread, call)
+    return deliver(from, ask, made.thread, made.identity, call)
   }
 
   /** The thread [made] and whether it was marked as started by an agent. */
-  private class Making(val thread: J3Thread, val marked: Boolean)
+  private class Making(val thread: J3Thread, val marked: Boolean, val identity: j3.threads.AgentIdentity)
 
   /** Hands [made] its first message. From here the thread is made: a failure is a first message not taken, never a start given back. */
-  private fun deliver(from: ThreadFacts, ask: StartAsk, made: J3Thread, call: j3.talk.StartCall): Started {
+  private fun deliver(from: ThreadFacts, ask: StartAsk, made: J3Thread, identity: j3.threads.AgentIdentity, call: j3.talk.StartCall): Started {
     return try {
       // A refusal now, a drop later, and a message held back unsent (the thread settled before its turn) go the same way.
-      val taken = session(made.id)?.deliverFromThread(from, ask.text, onDropped = { call.notTaken(made.id) }, onHeld = { call.notTaken(made.id) })
+      // Only by the agent that the start was let go for: the user can give the new thread another one at once.
+      val session = session(made.id)
+      val taken = session?.whileAgentIs(identity) {
+        session.deliverFromThread(from, ask.text, onDropped = { call.notTaken(made.id) }, onHeld = { call.notTaken(made.id) })
+      }?.value
       if (taken == null) call.notTaken(made.id)
       Started.Made(made.id, made.title, taken = taken != null)
     }
@@ -107,12 +113,12 @@ class ThreadStarter(
     plan as Plan
     return j3.talk.Foreseen.Would(
       plan.agentName, plan.agentId, j3.talk.startPlace(plan.project, plan.worktree, plan.base.branch), plan.mode,
-      ask.copy(agent = plan.agentId, worktree = plan.worktree, base = plan.base.branch, mode = plan.mode),
+      ask.copy(agent = plan.agentId, worktree = plan.worktree, base = plan.base.branch, mode = plan.mode, agentIs = plan.identity),
     )
   }
 
   /** What a start of [ask] makes, read now: the agent, the mode, the folder and the worktree with its base. */
-  private class Plan(val starter: J3Thread, val project: String, val agentId: String, val agentName: String, val mode: PermissionMode, val worktree: Boolean, val base: Base)
+  private class Plan(val starter: J3Thread, val project: String, val agentId: String, val agentName: String, val mode: PermissionMode, val worktree: Boolean, val base: Base, val identity: j3.threads.AgentIdentity)
 
   /** The [Plan] of a start, or the [Started.Not] of why there is none. Reads the disk and git; makes nothing. */
   private fun plan(from: ThreadFacts, ask: StartAsk, mode: PermissionMode): Any {
@@ -123,6 +129,9 @@ class ThreadStarter(
     val agents = offered()
     val (agentId, names) = startAgent(ask.agent, starter.agentId, agents)
     if (agentId == null) return Started.Not(noSuchAgent(names))
+    val agentIs = identity(agentId)
+    // The same name for another program: not what the card said.
+    if (ask.agentIs != null && ask.agentIs != agentIs) return Started.Not(START_CHANGED)
     val newMode = startedMode(mode, modesOf(agentId))
     // A start that a card showed ([StartAsk.mode] pinned) makes what the card said, or nothing.
     val pinned = ask.mode != null
@@ -142,7 +151,7 @@ class ThreadStarter(
     }
     // A branch git could not tell of is not taken for "no such branch": the worktree would start somewhere else.
     if (base.unread) return Started.Not(REFUSED_BRANCHES_UNREAD)
-    return Plan(starter, project, agentId, agents.firstOrNull { it.first == agentId }?.second ?: agentId, newMode, worktree, base)
+    return Plan(starter, project, agentId, agents.firstOrNull { it.first == agentId }?.second ?: agentId, newMode, worktree, base, agentIs)
   }
 
   /** The [Making] of the thread, or the [Started.Not] of why there is none. */
@@ -172,7 +181,7 @@ class ThreadStarter(
       catch (_: Exception) {
         false
       }
-      Making(made, marked)
+      Making(made, marked, plan.identity)
     } ?: Started.Not(j3.talk.TOOLS_CLOSED)
   }
 

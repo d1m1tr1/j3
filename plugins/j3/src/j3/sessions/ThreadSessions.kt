@@ -68,6 +68,7 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
     store, j3.J3Paths.home(),
     agentName = { AgentDefinitions.orMissing(it).name },
     deliverer = sessionDeliverer(::getOrNull),
+    agentIdentity = { id -> AgentDefinitions.byId(id)?.let(::identityOf)?.copy(id = id) ?: j3.threads.AgentIdentity(id) },
     removed = { j3.workspaces.WorkspacesService.getInstance().removedFolders() },
     removedNow = { j3.projects.RemovedProjects().list().toSet() },
     starting = j3.talk.AGENTS_START_THREADS,
@@ -247,6 +248,9 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
 fun sessionDeliverer(session: (String) -> ThreadSession?): j3.talk.Deliverer = object : j3.talk.Deliverer {
   override fun deliver(to: String, from: j3.talk.ThreadFacts, text: String, onDropped: () -> Unit, note: Boolean): Boolean? =
     session(to)?.deliverFromThread(from, text, onDropped, note)
+
+  override fun <T> whileAgentIs(to: String, agent: j3.threads.AgentIdentity, give: () -> T): j3.talk.Deliverer.Held<T>? =
+    session(to)?.whileAgentIs(agent, give)
 
   override fun deliverNote(to: String, from: j3.talk.ThreadFacts, text: String, onWritten: () -> Unit): Boolean? =
     session(to)?.deliverFromThread(from, text, onDropped = {}, note = true, onAccepted = onWritten)

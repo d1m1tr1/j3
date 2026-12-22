@@ -56,6 +56,8 @@ data class StartAsk(
   val base: String? = null,
   /** The mode that the card named: Start makes the thread in it, or nothing. Null when no card was shown. */
   val mode: PermissionMode? = null,
+  /** The program that the card named, by [agent] and its command: Start makes the thread for it, or nothing. Null when no card was shown. */
+  val agentIs: j3.threads.AgentIdentity? = null,
 )
 
 /** What a starter started before the start that is asked about: since its turn began, and in the last hour. */

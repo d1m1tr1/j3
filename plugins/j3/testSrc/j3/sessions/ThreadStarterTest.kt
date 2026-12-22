@@ -122,6 +122,18 @@ class ThreadStarterTest {
     assertEquals(null to listOf("Codex"), startAgent(null, "claude", listOf("codex" to "Codex")))
   }
 
+  @Test
+  fun `a start that a card showed is for the program that the card named, also its first message`() = direct { store, project, facts ->
+    val a = store.create(project, "replay", null, "Alpha").id
+    var command: String? = "one"
+    val starter = ThreadStarter(store, session = { null }, offered = { listOf("replay" to "Replay") }, defaults = { null }, identity = { j3.threads.AgentIdentity(it, command) })
+    val would = starter.foresee(facts(a), StartAsk("count", "Changed", null, null), PermissionMode.SUPERVISED) as j3.talk.Foreseen.Would
+    assertEquals(j3.threads.AgentIdentity("replay", "one"), would.ask.agentIs)
+    command = "two"
+    assertEquals(Started.Not(j3.talk.START_CHANGED), starter.start(facts(a), would.ask, PermissionMode.SUPERVISED, Call()))
+    assertTrue(store.list().none { it.startedBy != null })
+  }
+
   /** A call whose socket is [live], and the ids it was told were not taken. */
   private class Call(val live: Boolean = true, val afterMaking: () -> Unit = {}, val look: (j3.threads.J3Thread?) -> String? = { null }) : j3.talk.StartCall {
     val dropped = java.util.concurrent.CopyOnWriteArrayList<String>()
@@ -201,11 +213,11 @@ class ThreadStarterTest {
     val starter = ThreadStarter(store, session = { error("no session is reached") }, offered = { listOf("replay" to "Replay") }, defaults = { null },
                                 git = Git(j3.worktrees.RepositoryRead.REPOSITORY, there = true))
     val folder = StartAsk("Look.", "Here", null, null)
-    assertEquals(j3.talk.Foreseen.Would("Replay", "replay", "shop · this folder", PermissionMode.SUPERVISED, folder.copy(agent = "replay", worktree = false, mode = PermissionMode.SUPERVISED)),
+    assertEquals(j3.talk.Foreseen.Would("Replay", "replay", "shop · this folder", PermissionMode.SUPERVISED, folder.copy(agent = "replay", worktree = false, mode = PermissionMode.SUPERVISED, agentIs = j3.threads.AgentIdentity("replay"))),
                  starter.foresee(facts(a), folder, PermissionMode.SUPERVISED))
     val tree = StartAsk("Look.", "Tree", "REPLAY", true)
     assertEquals(j3.talk.Foreseen.Would("Replay", "replay", "shop · worktree of its own, from feature", PermissionMode.SUPERVISED,
-                                        tree.copy(agent = "replay", base = "feature", mode = PermissionMode.SUPERVISED)),
+                                        tree.copy(agent = "replay", base = "feature", mode = PermissionMode.SUPERVISED, agentIs = j3.threads.AgentIdentity("replay"))),
                  starter.foresee(facts(a), tree, PermissionMode.FULL_ACCESS))
     assertEquals(j3.talk.Foreseen.Not(noSuchAgent(listOf("Replay"))), starter.foresee(facts(a), StartAsk("Look.", "Who", "gemini", null), PermissionMode.SUPERVISED))
     val none = ThreadStarter(store, session = { error("no session is reached") }, offered = { listOf("replay" to "Replay") }, defaults = { null },
