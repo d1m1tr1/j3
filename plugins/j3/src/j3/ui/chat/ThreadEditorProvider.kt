@@ -37,7 +37,8 @@ internal class ThreadEditor(project: Project, private val threadFile: ThreadVirt
                               readSkills = { agentId, folder -> j3.setup.readSetupSkills(agentId, folder) },
                               runTerminal = project.service<j3.ui.panel.ThreadPanelController>().runTerminal,
                               uncommitted = { folder -> j3.git.hasUncommitted(folder) },
-                              confirmStop = { question -> j3.sessions.askToStop(project, question) })
+                              confirmStop = { question -> j3.sessions.askToStop(project, question) },
+                              askSwitch = SwitchAsker { asking, key -> askSwitch(project, asking, key) })
     component = chatPanel(model, project, threadFile.threadId)
   }
 

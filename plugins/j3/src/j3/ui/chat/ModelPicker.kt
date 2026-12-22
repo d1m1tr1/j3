@@ -4,6 +4,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -30,7 +31,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -39,9 +42,14 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -50,6 +58,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
@@ -163,7 +172,7 @@ class AgentPickerActions(
 
 /** For a dev run: what the open picker of a thread draws, by its thread. */
 internal object PickerSeen {
-  class Said(val agents: List<String>, val models: List<String>, val kept: String?, val efforts: List<String>, val note: String?)
+  class Said(val agents: List<String>, val models: List<String>, val kept: String?, val efforts: List<String>)
 
   val at = java.util.concurrent.ConcurrentHashMap<String, Said>()
 }
@@ -171,16 +180,13 @@ internal object PickerSeen {
 /** What the Model section says while no list is known. */
 const val MODELS_LATER = "Listed once the agent has started."
 
-/** What the Agent section says in a thread that has a message. */
-const val AGENT_FIXED = "The agent cannot be changed after the first message."
-
 /**
  * One button for who answers and how: it names the agent, the model and the effort, and opens one popup with the
  * sections Agent, Model and Effort under each other. A choice applies at once and the popup stays open; Esc or a
  * click outside closes it.
  */
 @Composable
-fun ModelPicker(state: ChatState, model: ChatViewModel, open: Boolean, form: Boolean = false, actions: AgentPickerActions = AgentPickerActions(), onOpen: (Boolean) -> Unit) {
+fun ModelPicker(state: ChatState, model: ChatViewModel, open: Boolean, form: Boolean = false, actions: AgentPickerActions = AgentPickerActions(), focus: FocusRequester? = null, onOpen: (Boolean) -> Unit) {
   // A click on the button while the popup is open first closes it as a click outside; the same click must not open it again.
   var closedAt by remember { mutableStateOf(0L) }
   fun close() {
@@ -198,7 +204,7 @@ fun ModelPicker(state: ChatState, model: ChatViewModel, open: Boolean, form: Boo
   Box {
     // The shortcut as the keymap has it now.
     val tip = remember { pickerTip(runCatching { com.intellij.openapi.keymap.KeymapUtil.getFirstKeyboardShortcutText("j3.ModelPicker") }.getOrNull()) }
-    ComposerModelButton(state, tip) { if (!open && System.currentTimeMillis() - closedAt > 250) onOpen(true) }
+    ComposerModelButton(state, tip, if (focus == null) Modifier else Modifier.focusRequester(focus)) { if (!open && System.currentTimeMillis() - closedAt > 250) onOpen(true) }
     if (!open) return@Box
     Popup(
       popupPositionProvider = PickerPosition,
@@ -216,7 +222,7 @@ fun ModelPicker(state: ChatState, model: ChatViewModel, open: Boolean, form: Boo
       val checks by actions.checks.collectAsState()
       // A pick is of the agent whose list is drawn: one made on a list that a change of agent has not redrawn yet is dropped.
       val shownAgent = state.newThread?.agentId
-      PickerSections(state, checks, hidden = remember { actions.hidden() }, onAgent = { model.setAgent(it) },
+      PickerSections(state, checks, hidden = remember { actions.hidden() }, onAgent = { if (model.pickAgent(it, PickKey.now())) close() },
                      onModel = { if (shownAgent != null) model.selectModel(it, forAgent = shownAgent) else model.selectModel(it) },
                      onEffort = { if (shownAgent != null) model.selectEffort(it, forAgent = shownAgent) else model.selectEffort(it) },
                      onSetUp = {
@@ -245,24 +251,39 @@ internal fun PickerSections(
 ) {
   val dim = Kit.colors.inkMuted
   val shape = RoundedCornerShape(KitRadius.dp.popup)
-  Column(
+  val focusManager = LocalFocusManager.current
+  val byKeys = remember { mutableStateOf(false) }
+  androidx.compose.runtime.CompositionLocalProvider(LocalByKeys provides byKeys) { Column(
     Modifier.width(ComposerLimits.models).clip(shape).background(Kit.colors.surfaceIsland, shape)
-      .border(KitSpace.stroke, Kit.colors.border, shape).verticalScroll(rememberScrollState()).padding(S.s1),
+      .border(KitSpace.stroke, Kit.colors.border, shape)
+      // The arrow keys go from row to row, also out of the search field, which has one line.
+      .onPreviewKeyEvent { event ->
+        val step = when (event.key) {
+          Key.DirectionDown -> FocusDirection.Next
+          Key.DirectionUp -> FocusDirection.Previous
+          else -> null
+        }
+        if (event.type == KeyEventType.KeyDown && (step != null || event.key == Key.Tab)) byKeys.value = true
+        if (step != null && event.type == KeyEventType.KeyDown) focusManager.moveFocus(step)
+        step != null
+      }
+      .pointerInput(Unit) { awaitPointerEventScope { while (true) if (awaitPointerEvent(PointerEventPass.Initial).type == PointerEventType.Press) byKeys.value = false } }
+      .verticalScroll(rememberScrollState()).padding(S.s1),
   ) {
     val row = state.newThread
     val agents = ArrayList<String>()
-    var note: String? = null
     PickerLabel("Agent", first = true)
-    if (row != null && !row.locked) {
-      // Before the first message the agent is still a choice: the agents that can run and are shown, and the one
-      // chosen whatever j3 knows of it (board `Agents`); the others are under More agents….
+    if (row != null) {
+      // The agents that can run and are shown, and the one chosen whatever j3 knows of it (boards `Agents` and
+      // `SwitchAgent`); the others are under More agents….
       val (listed, more) = j3.settings.pickerChoices(row.agents, checks, hidden, row.agentId)
       for ((id, name) in listed) {
         val chosen = id == row.agentId
         // Only an agent that cannot run is listed with this: the chosen one.
         val sign = signInText(checks[id]).takeIf { it == SET_UP }
-        agents += name + "|" + agentRowRight(sign, chosen)
-        PickerRow(name, chosen, quiet = sign == SET_UP, agentId = id, onPick = { onAgent(id) }) {
+        val why = state.refusedAgents[id].takeIf { !chosen }
+        agents += name + "|" + (why ?: agentRowRight(sign, chosen))
+        PickerRow(name, chosen, quiet = sign == SET_UP, agentId = id, why = why, onPick = { onAgent(id) }) {
           val ink = if (chosen) Kit.colors.ink else dim
           if (sign == SET_UP) {
             // A link of its own: the row chooses the agent, the words lead to where it is set up.
@@ -279,15 +300,6 @@ internal fun PickerSections(
           hint?.let { Text(it, color = dim, style = Kit.type.secondary, maxLines = 1, softWrap = false) }
         }
       }
-    }
-    else {
-      for (name in state.agentNames) {
-        val chosen = name == state.agentName
-        agents += name + "|" + agentRowRight(null, chosen)
-        PickerRow(name, chosen, quiet = !chosen, agentId = composerAgentId(name), enabled = false, onPick = {}) {}
-      }
-      note = AGENT_FIXED
-      Text(AGENT_FIXED, color = dim, style = Kit.type.secondary, modifier = Modifier.padding(horizontal = S.s2, vertical = S.s1))
     }
     PickerLabel("Model")
     val kept = if (state.modelsKept && state.models.isNotEmpty()) keptLine(state.agentName) else null
@@ -355,15 +367,18 @@ internal fun PickerSections(
       val efforts = state.efforts.map { it.label + if (it.id == state.effortId) " ✓" else "" }
       val modelNote = if (state.models.isEmpty()) modelsNoteText(state.modelsNote ?: ModelsNote.LATER, state.agentName, state.modelsLeaveHistory) else null
       val shownModels = listOfNotNull(gone?.let { "${it.label} · $NO_LONGER_OFFERED ✓" }) + models
-      androidx.compose.runtime.SideEffect { PickerSeen.at[seenAs] = PickerSeen.Said(agents, shownModels, kept ?: modelNote, efforts, note) }
+      androidx.compose.runtime.SideEffect { PickerSeen.at[seenAs] = PickerSeen.Said(agents, shownModels, kept ?: modelNote, efforts) }
     }
-  }
+  } }
 }
 
+/** Whether the user goes through the picker with the keys: only then a row shows that it has the focus. */
+private val LocalByKeys = androidx.compose.runtime.compositionLocalOf<androidx.compose.runtime.State<Boolean>> { mutableStateOf(false) }
+
 @Composable
-internal fun ComposerModelButton(state: ChatState, tip: String, onClick: () -> Unit) {
+internal fun ComposerModelButton(state: ChatState, tip: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
   val id = state.newThread?.agentId ?: composerAgentId(state.agentName)
-  QuietButton(tip, onClick = onClick) {
+  QuietButton(tip, onClick = onClick, modifier = modifier) {
     j3.ui.kit.AgentBadge(id, state.agentName, size = j3.ui.kit.BadgeSize.Inline)
     Text(
       modelButtonLabel(state.agentName, chosen(state.models, state.modelId), chosen(state.efforts, state.effortId)),
@@ -447,7 +462,10 @@ private fun ModelIdRow(id: String, onUse: () -> Unit) {
   }
 }
 
-/** A row of the picker: the [label] at the left, [right] at the right, the chosen row filled. [quiet] draws the label dim. */
+/**
+ * A row of the picker: the [label] at the left, [right] at the right, the chosen row filled. [quiet] draws the label dim.
+ * Each row takes the keyboard. One that is chosen, not [enabled], or that cannot be picked for the reason [why] does nothing.
+ */
 @Composable
 private fun PickerRow(
   label: String, selected: Boolean, quiet: Boolean = false, enabled: Boolean = true, agentId: String? = null,
@@ -455,28 +473,44 @@ private fun PickerRow(
   dimChosen: Boolean = false,
   /** Words after the label, in amber: ` · no longer offered`. */
   after: String? = null,
+  /** Why the row cannot be picked, under the label. */
+  why: String? = null,
   onPick: () -> Unit, right: @Composable () -> Unit,
 ) {
   val shape = RoundedCornerShape(KitRadius.dp.control)
   val chosen = selected
   val source = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
   val hovered by source.collectIsHoveredAsState()
+  val focused by source.collectIsFocusedAsState()
+  val picks = enabled && !selected && why == null
   val ground = when {
     selected -> Kit.colors.selection
-    hovered && enabled -> Kit.colors.surfaceControl
+    hovered && enabled && why == null -> Kit.colors.surfaceControl
     else -> Color.Transparent
   }
+  val press by androidx.compose.runtime.rememberUpdatedState(onPick)
   Row(
-    Modifier.fillMaxWidth().clip(shape).background(ground).hoverable(source).semantics { this.selected = chosen }
-      .clickable(enabled = enabled && !selected, onClick = onPick).padding(horizontal = S.s2, vertical = S.s1),
-    horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically,
+    Modifier.fillMaxWidth().clip(shape).background(ground).then(if (picks) Modifier else Modifier.hoverable(source))
+      .then(if ((focused && LocalByKeys.current.value) || (why != null && j3.ui.LocalShown.current?.focused == true)) Modifier.border(S.s0_5, Kit.colors.focusRing, shape) else Modifier)
+      .semantics(mergeDescendants = true) {
+        this.selected = chosen
+        if (agentId != null || why != null) contentDescription = listOfNotNull(if (chosen) "$label, chosen" else label, why).joinToString(". ")
+        if (why != null) disabled()
+      }
+      .then(if (picks) Modifier.clickable(source, androidx.compose.foundation.LocalIndication.current) { press() } else Modifier.focusable(interactionSource = source))
+      .heightIn(min = S.s6).padding(horizontal = S.s2, vertical = if (why == null) S.s1 else ROW_PAD.dp),
+    horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = if (why == null) Alignment.CenterVertically else Alignment.Top,
   ) {
     Box(Modifier.size(S.s4), contentAlignment = Alignment.Center) {
       if (selected) j3.ui.Tick(Kit.colors.ink)
     }
-    agentId?.let { j3.ui.kit.AgentBadge(it, label, size = j3.ui.kit.BadgeSize.Inline) }
-    val ink = if (quiet && (!selected || dimChosen)) Kit.colors.inkMuted else Kit.colors.ink
-    if (after == null) Text(label, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+    agentId?.let { j3.ui.kit.AgentBadge(it, label, if (why == null) Modifier else Modifier.padding(top = KitSpace.stroke).alpha(REFUSED_BADGE), size = j3.ui.kit.BadgeSize.Inline) }
+    val ink = if (why != null || quiet && (!selected || dimChosen)) Kit.colors.inkMuted else Kit.colors.ink
+    if (why != null) Column(Modifier.weight(1f)) {
+      Text(label, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+      Text(why, color = Kit.colors.inkMuted, style = Kit.type.secondary)
+    }
+    else if (after == null) Text(label, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
     else Text(androidx.compose.ui.text.buildAnnotatedString {
       append(label)
       pushStyle(androidx.compose.ui.text.SpanStyle(color = Kit.colors.warning, fontSize = Kit.type.secondary.fontSize))
@@ -486,6 +520,10 @@ private fun PickerRow(
     right()
   }
 }
+
+/** How much of its colour the badge of a refused agent keeps, and the room over and under its two lines. */
+private const val REFUSED_BADGE = 0.55f
+private const val ROW_PAD = 3
 
 /** The letter mark of an agent in the picker: the catalogue's for an agent of it, else j3's plain one. */
 fun pickerMark(id: String, name: String): j3.settings.AgentMark =

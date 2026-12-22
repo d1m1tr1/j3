@@ -4871,7 +4871,7 @@ internal class DevCommands : ProjectActivity {
     suspend fun sections(id: String): String {
       j3.ui.chat.ComposerRequests.openPicker(id)
       delay(1500)
-      return j3.ui.chat.PickerSeen.at[id]?.let { "agents=${it.agents} models=${it.models} kept='${it.kept ?: ""}' efforts=${it.efforts} note='${it.note ?: ""}'" } ?: "no picker drawn"
+      return j3.ui.chat.PickerSeen.at[id]?.let { "agents=${it.agents} models=${it.models} kept='${it.kept ?: ""}' efforts=${it.efforts}" } ?: "no picker drawn"
     }
     val first = open()
     val before = sections(first)

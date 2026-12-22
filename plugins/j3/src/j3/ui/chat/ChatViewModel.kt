@@ -128,6 +128,8 @@ data class ChatState(
   val notStarted: String? = null,
   /** Why a press of Start did not start the thread; null when there is nothing to say. The prompt is back in the box. */
   val startProblem: String? = null,
+  /** The agents that cannot take the thread over, by their id, each with the reason. Empty for a thread with no message. */
+  val refusedAgents: Map<String, String> = emptyMap(),
   /** The question that `Answer and build` did not answer, with the line for its card. */
   val buildRefused: j3.sessions.BuildRefused? = null,
   /** The suggested next messages, in order, for the empty prompt of a thread whose turn has ended ([suggestionsFor]); empty for none. */
@@ -294,6 +296,8 @@ class ChatViewModel(
   private val confirmStop: suspend (question: String) -> Boolean = { true },
   /** The sign-ins of the agents that j3 can open in a terminal. */
   private val signIns: j3.settings.SignIns = j3.settings.SignIns(),
+  /** Asks the user before a change of agent, and returns when the question is over. A view that has no window asks nothing, and changes nothing. */
+  private val askSwitch: SwitchAsker = SwitchAsker { _, _ -> },
 ) {
   /** What [uncommitted] said for the turn that ended at the moment and in the folder of its key; null before it said anything. */
   @Volatile private var uncommittedSaid: Pair<String, Boolean?>? = null
@@ -1725,6 +1729,103 @@ class ChatViewModel(
     })
   }
 
+  /** Whether a question about another agent is open, or a change is on its way: one at a time. */
+  private val changingAgent = java.util.concurrent.atomic.AtomicBoolean()
+
+  /**
+   * The user picked the agent [agentId] in the picker. In a thread with no message it answers from now on. In any other
+   * the user is asked first ([askSwitch]), but for the agent that a change can still be taken back to. True when the
+   * picker closes for it. [key] is the key that made the pick, when it is down still.
+   */
+  internal fun pickAgent(agentId: String, key: PickKey? = null): Boolean {
+    val shown = _state.value
+    if (shown.newThread?.locked != true) {
+      key?.close()
+      setAgent(agentId)
+      return false
+    }
+    if (shown.newThread.agentId == agentId || agentId in shown.refusedAgents || !changingAgent.compareAndSet(false, true)) {
+      key?.close()
+      return false
+    }
+    scope.launch(Dispatchers.IO) {
+      try { agentChanged(changeAgent(agentId, key)) }
+      finally {
+        key?.close()
+        changingAgent.set(false)
+      }
+    }
+    return true
+  }
+
+  /** Takes a change back that no message was sent after (`Back to …`). Asks nothing. */
+  fun switchBack() {
+    if (!changingAgent.compareAndSet(false, true)) return
+    scope.launch(Dispatchers.IO) {
+      try { agentChanged(session.switchBack()) } finally { changingAgent.set(false) }
+    }
+  }
+
+  /** Asks about a change to [agentId] until it is made or given up. Null when the user cancelled. */
+  private suspend fun changeAgent(agentId: String, key: PickKey?): j3.sessions.SwitchResult? {
+    fun find() = allAgents().firstOrNull { it.id == agentId }
+    val to = find() ?: return null
+    if (store.get(threadId)?.previous?.agent == j3.sessions.identityOf(to)) return session.switchBack()
+    var held = key
+    while (true) {
+      val asking = SwitchAsking(session, ::find, to.name, scope)
+      if (asking.look()) {
+        val follows = scope.launch(Dispatchers.IO) { asking.follow() }
+        try { askSwitch.ask(asking, held) }
+        finally {
+          asking.gone()
+          follows.cancel()
+        }
+      }
+      // Something changed at the last moment, after the window was gone: the user sees what is so now.
+      val came = asking.result.await()
+      if (came != j3.sessions.SwitchResult.LookAgain) return came
+      held = null
+    }
+  }
+
+  /** Says what the thread does not show by itself, and gives the focus to the box after a change, else back to the picker's button. */
+  private fun agentChanged(came: j3.sessions.SwitchResult?) {
+    if (came is j3.sessions.SwitchResult.Refused && store.get(threadId) != null) {
+      store.append(threadId, TranscriptItem.Notice("switch-${System.nanoTime()}", came.reason, isError = true))
+    }
+    if (came == j3.sessions.SwitchResult.Done) {
+      loadKnown()
+      refresh()
+      ComposerRequests.focusWhenShown(threadId)
+    }
+    else ComposerRequests.focusPicker(threadId)
+  }
+
+  /** Why each agent of [agents] cannot take [thread] over; empty for a thread with no message. Reads what is kept in memory. */
+  private fun refusedAgents(thread: J3Thread, hasMessages: Boolean, agents: List<AgentDefinition>): Map<String, String> {
+    if (!hasMessages) return emptyMap()
+    val others = agents.filter { it.id != thread.agentId }
+    val closed = when {
+      thread.archivedAt != null -> "closed.archived"
+      thread.state == ThreadState.SETTLED -> "closed.settled"
+      else -> null
+    }?.let { j3.sessions.switchWord(it) }
+    if (closed != null) return others.associate { it.id to closed }
+    return others.filter { thread.previous?.agent != j3.sessions.identityOf(it) }
+      .mapNotNull { agent -> (j3.sessions.switchFit(thread, agent, agentModes[agent.id]) as? j3.sessions.SwitchFit.Refused)?.let { agent.id to it.reason } }.toMap()
+  }
+
+  /** Which of j3's modes the last session of each agent had, for the agents whose modes only a session tells. Read when the picker opens. */
+  @Volatile private var agentModes: Map<String, Set<PermissionMode>> = emptyMap()
+
+  private fun loadModes() {
+    val kept = known ?: return
+    agentModes = allAgents().filter { it.learnsModes }.mapNotNull { agent ->
+      try { kept.modesOf(agent.id, agent.custom?.command)?.let { agent.id to it } } catch (_: Exception) { null }
+    }.toMap()
+  }
+
   /** The thread's earlier messages for ↑, newest first. */
   fun recall(): List<String> = recallable(_state.value.items)
 
@@ -1779,6 +1880,7 @@ class ChatViewModel(
   /** The picker opened: what the agent listed last may be newer than what this view read. Off the caller's thread. */
   fun pickerOpened(): Job = scope.launch(rowQueue) {
     loadKnown()
+    loadModes()
     refresh()
   }
 
@@ -2258,6 +2360,7 @@ class ChatViewModel(
       firstSteps = first,
       notStarted = notStarted,
       startProblem = session.startProblem.value,
+      refusedAgents = if (thread == null) emptyMap() else refusedAgents(thread, row?.locked == true, agents),
       buildRefused = session.buildRefused.value,
       // Made from what is known of the thread, by fixed rules: no model is asked, and nothing is sent.
       suggestions = if (thread == null || missing != null || first != null) emptyList()

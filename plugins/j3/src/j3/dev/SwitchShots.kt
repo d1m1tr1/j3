@@ -3,16 +3,26 @@ package j3.dev
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.intellij.openapi.application.EDT
 import j3.J3Paths
 import j3.agents.AgentDefinition
+import j3.agents.AgentState
+import j3.agents.ModelChoice
 import j3.permissions.PermissionMode
 import j3.sessions.SwitchCommand
 import j3.sessions.SwitchSeen
 import j3.sessions.SwitchSent
+import j3.sessions.switchWord
+import j3.settings.AgentCheck
 import j3.threads.AgentIdentity
+import j3.ui.LocalShown
+import j3.ui.Shown
+import j3.ui.chat.ChatState
+import j3.ui.chat.NewThreadChoices
+import j3.ui.chat.PickerSections
 import j3.ui.chat.SwitchDialogSize
 import j3.ui.chat.SwitchQuestion
 import j3.ui.chat.SwitchQuestionView
@@ -43,7 +53,36 @@ internal suspend fun switchShotsDev(): String {
   return "pictures=${made.size} $made"
 }
 
-private fun switchShots(): List<SwitchShot> = questionShots()
+private fun switchShots(): List<SwitchShot> = pickerShots() + questionShots()
+
+/** S1: the picker in a thread with messages. */
+private fun pickerShots(): List<SwitchShot> {
+  val agents = listOf("claude" to "Claude Code", "codex" to "Codex")
+  val checks = (agents.associate { it.first to true } + ("opencode" to false)).mapValues { (_, signed) -> AgentCheck.Known(AgentState(true, "1", signed, "")) as AgentCheck }
+  val models = listOf("opus" to "Opus 5.5", "sonnet" to "Sonnet 4.6", "haiku" to "Haiku 4.5").map { ModelChoice(it.first, it.second) }
+  val efforts = listOf("low" to "Low", "medium" to "Medium", "high" to "High").map { ModelChoice(it.first, it.second) }
+  fun shot(variant: String, refused: Map<String, String> = emptyMap(), added: Boolean = false, focused: Boolean = false, typed: String = ""): SwitchShot {
+    val listed = agents + listOf("opencode" to "OpenCode") + if (added) listOf("custom:mine" to "My agent") else emptyList()
+    val state = ChatState(
+      "Round the cart totals", emptyList(), emptyList(), running = false, canSend = true, models = models, modelId = "opus", agentName = "Claude Code",
+      permissionMode = PermissionMode.SUPERVISED, permissionModes = listOf(PermissionMode.SUPERVISED), efforts = efforts, effortId = "medium",
+      newThread = NewThreadChoices(emptyList(), null, false, false, emptyList(), null, listed, "claude", locked = true), refusedAgents = refused,
+    )
+    return SwitchShot("s1", variant, PICKER_WIDTH) {
+      CompositionLocalProvider(LocalShown provides if (focused) Shown(focused = true) else null) {
+        PickerSections(state, checks, onAgent = {}, onModel = {}, onEffort = {}, onSetUp = {}, typed = typed)
+      }
+    }
+  }
+  return listOf(
+    shot("normal"),
+    shot("plan", mapOf("codex" to switchWord("fit.plan", "Codex")), focused = true),
+    shot("review", mapOf("custom:mine" to switchWord("fit.review", "My agent")), added = true),
+    shot("typed", typed = "claude-opus-5-6"),
+  )
+}
+
+private const val PICKER_WIDTH = 300
 
 /** S2: the question. */
 private fun questionShots(): List<SwitchShot> {

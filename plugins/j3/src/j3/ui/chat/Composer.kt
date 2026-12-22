@@ -497,6 +497,7 @@ fun Composer(
     onDispose { if (draftShown.isCompleted) model.closeDraft(input.text.toString(), attachedNow) else model.closeUnshown(input.text.toString(), attachedNow) }
   }
   var pickerOpen by remember { mutableStateOf(false) }
+  val pickerFocus = remember { androidx.compose.ui.focus.FocusRequester() }
   val boxFocus = remember { androidx.compose.ui.focus.FocusRequester() }
   // The form's box has the keyboard when its tab opens, and keeps it when the form gives way to the conversation.
   var wasForm by remember { mutableStateOf(form) }
@@ -550,6 +551,7 @@ fun Composer(
       if (request.attach.isNotEmpty()) attach(request.attach)
       if (request.openPicker) pickerOpen = true
       if (request.focus) runCatching { boxFocus.requestFocus() }
+      if (request.focusPicker) runCatching { pickerFocus.requestFocus() }
     }
     // What was left for this box while its tab was not on screen is taken first, and once. It is looked for after
     // the box listens: what is left a moment later comes with its own request, and none falls in between.
@@ -915,7 +917,7 @@ fun Composer(
           mode = { PermissionsButton(state, model) },
           model = {
             if (clone == null || clone.problem != null) {
-              ModelPicker(state, model, pickerOpen, form = form, actions = agents) { pickerOpen = it }
+              ModelPicker(state, model, pickerOpen, form = form, actions = agents, focus = pickerFocus) { pickerOpen = it }
             }
           },
           actions = trailing,
@@ -1141,6 +1143,8 @@ private fun QueuedRow(message: QueuedMessage, answerable: Boolean, onSendNow: ()
  */
 class ComposerRequest(
   val threadId: String, val text: String? = null, val openPicker: Boolean = false, val attach: List<Path> = emptyList(), val focus: Boolean = false,
+  /** The button of the picker gets the focus. */
+  val focusPicker: Boolean = false,
   /** Put into the box at the caret; what is in the box stays. */
   val insert: String? = null,
   /** A key pressed in the box, for a dev command that looks at a suggestion: `tab`, `right` or `escape`. */
@@ -1246,6 +1250,11 @@ object ComposerRequests {
     left[threadId] = ComposerRequest(threadId, insert = text, focus = true) to nowMs
     // A box that is on screen takes it now.
     _requests.tryEmit(ComposerRequest(threadId))
+  }
+
+  /** Gives the focus to the button of the picker in the box of [threadId]. */
+  fun focusPicker(threadId: String) {
+    _requests.tryEmit(ComposerRequest(threadId, focusPicker = true))
   }
 
   /** Puts the caret into the box of [threadId], also when its tab is only on its way to the front. Nothing is typed and nothing is sent. */
