@@ -258,6 +258,99 @@ class SwitchStartTest {
     }
   }
 
+  @Test
+  fun `a command that is changed after the first answer gets nothing before the user confirms it, also after a restart`() = withTempHome {
+    agentTest { scope ->
+      for (restart in listOf(false, true)) {
+        val agents = SwitchAgents()
+        var own = mine(agents, "/opt/one") { listOf("default") }
+        val byId = { id: String -> if (id == "custom:mine") own else agents.byId(id) }
+        var f = fixture(scope, agents, byId = byId)
+        f.session.send("first")
+        f.to(own)
+        f.says("go on")
+        val sent = f.sent().size
+        val segment = f.thread.segment
+        assertFalse(f.thread.opening)
+        own = mine(agents, "/opt/two") { listOf("default") }
+        agents.next.resumes = { false }
+        if (restart) f = Fixture(f.store, f.id, ThreadSession(f.id, f.store, own, scope, currentAgent = byId, claudeConfig = { Path.of("/nonexistent-j3-test-config") }), agents)
+        f.says("and then")
+        assertEquals(sent, f.sent().size)
+        assertEquals(listOf("and then"), f.back.toList())
+        assertEquals(SwitchProblem(SwitchProblem.Kind.CHANGED, "custom:mine"), f.problem())
+        // One that has no sender to go back to waits in the queue.
+        f.session.submit("queued")
+        f.idle()
+        assertEquals(listOf("queued"), f.session.queued.value.map { it.text })
+        assertEquals(SwitchProblem(SwitchProblem.Kind.CHANGED, "custom:mine", inQueue = true), f.problem())
+        f.to(own)
+        assertNull(f.problem())
+        assertEquals(segment + 1 to true, f.thread.segment to f.thread.opening)
+        assertNull(f.thread.previous)
+        f.says("and then")
+        assertTrue(f.sent().drop(sent).first().second.let { HANDOFF_START in it && "go on" in it && it.endsWith("and then") })
+      }
+    }
+  }
+
+  @Test
+  fun `a review agent that left its mode takes no message until it is back in it`() = withTempHome {
+    agentTest { scope ->
+      for (back in listOf(true, false)) {
+        val f = fixture(scope)
+        f.store.update(f.id) { it.copy(reviewOf = j3.review.ReviewOf("reviewed", "Totals", "")) }
+        f.session.send("first")
+        f.to(f.agents.codex)
+        f.says("go on")
+        val codex = f.agents.of("codex-test").single()
+        val asked = java.util.concurrent.CountDownLatch(1)
+        val answers = java.util.concurrent.CountDownLatch(1)
+        codex.plan.takesMode = { asked.countDown(); answers.await(); back }
+        f.agents.next = SwitchAgents.Plan()
+        codex.saysMode("agent")
+        f.await("it is told to go back") { asked.count == 0L }
+        f.submit("and then")
+        delay(200)
+        assertEquals(1, codex.prompts.size)
+        answers.countDown()
+        f.await("the message goes") { f.sent().last().second.endsWith("and then") }
+        f.idle()
+        assertEquals(if (back) 2 else 1, codex.prompts.size)
+        assertEquals(if (back) 1 else 2, f.agents.of("codex-test").size)
+        assertEquals(emptyList<String>(), f.back.toList())
+      }
+    }
+  }
+
+  @Test
+  fun `a steer does not go into the turn of a review agent that is out of its mode`() = withTempHome {
+    agentTest { scope ->
+      val f = fixture(scope)
+      f.store.update(f.id) { it.copy(reviewOf = j3.review.ReviewOf("reviewed", "Totals", "")) }
+      f.session.send("first")
+      f.to(f.agents.codex)
+      f.agents.next.holds = { "go on" in it }
+      f.agents.next.answer = { if ("go on" in it) listOf(said) else listOf(said, ended) }
+      f.submit("go on")
+      f.await("it has the message") { f.agents.of("codex-test").firstOrNull()?.holding?.isCompleted == true }
+      val codex = f.agents.of("codex-test").single()
+      val asked = java.util.concurrent.CountDownLatch(1)
+      val answers = java.util.concurrent.CountDownLatch(1)
+      codex.plan.takesMode = { asked.countDown(); answers.await(); true }
+      codex.saysMode("agent")
+      f.await("it is told to go back") { asked.count == 0L }
+      f.session.steer(Message("now")).join()
+      assertEquals(emptyList<String>(), codex.steered.toList())
+      answers.countDown()
+      f.await("it is back") { f.session.queued.value.size == 1 }
+      codex.finish()
+      f.idle()
+      assertEquals(1, f.agents.of("codex-test").size)
+      assertEquals("now", codex.prompts.last())
+    }
+  }
+
   /** An agent the user added, whose sessions offer [modes]. */
   private fun mine(agents: SwitchAgents, command: String = "/opt/one", modes: () -> List<String> = { emptyList() }) =
     AgentDefinition("custom:mine", "My agent", learnsModes = true, custom = j3.settings.CustomAgent("custom:mine", "My agent", listOf(command))) { scope ->

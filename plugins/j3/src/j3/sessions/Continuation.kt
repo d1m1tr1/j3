@@ -24,19 +24,26 @@ private fun originalThread(shown: List<TranscriptItem>): String? = shown.firstNo
 /** The most characters of a first message that become the title of its thread. */
 internal const val TITLE_LENGTH = 60
 
-/** The start of a token at the end of a title. */
+/** The start of a token, or of an address with a name and a password, at the end of a title. */
 private val CUT_TOKEN = Regex("(?<![A-Za-z0-9])(?:${j3.talk.TOKEN_STARTS.replace("AKIA[A-Z0-9]{16}", "AKIA")})[A-Za-z0-9_-]*$")
+private val CUT_ADDRESS = Regex("://[^/\\s@]+$")
 
 /**
- * [title] as it goes to the agent, without its secrets. A title is the start of a first message, cut to its length: a
- * token that the cut went through is no longer known by its shape, so its start alone is enough there.
+ * [title] as it goes to an agent or to another thread, without its secrets and those of [secrets]. A title is the start
+ * of a first message, cut to its length, and a secret that the cut went through has no shape any more. So the line that
+ * it was cut from is masked whole and cut then, when [firstPrompt] still has it. Without that line, what can be the
+ * start of a secret at the end of the title goes.
  */
-internal fun handedTitle(title: String, mask: (String) -> String): String =
-  mask(title).let { if (title.length < TITLE_LENGTH) it else CUT_TOKEN.replace(it, "…") }
+internal fun titleWithoutSecrets(title: String, firstPrompt: String?, secrets: Collection<String>): String {
+  val mask = handoffMask(secrets)
+  if (title.length < TITLE_LENGTH) return mask(title)
+  val line = firstPrompt?.trim()?.lineSequence()?.firstOrNull()?.takeIf { it.length > title.length && it.startsWith(title) }
+  if (line != null) return mask(line).take(TITLE_LENGTH).dropLastWhile { it.isHighSurrogate() }
+  return CUT_ADDRESS.replace(CUT_TOKEN.replace(mask(withoutCutSecret(title, secrets)), "…"), "://…")
+}
 
 /** [title] without a start of one of [secrets] at its end: the cut of a title can go through a secret of j3's own tools, too. */
-internal fun withoutCutSecret(title: String, secrets: Collection<String>): String {
-  if (title.length < TITLE_LENGTH) return title
+private fun withoutCutSecret(title: String, secrets: Collection<String>): String {
   val cut = secrets.filter { it.length >= 16 }.maxOfOrNull { secret -> (minOf(secret.length, title.length) downTo 4).firstOrNull { title.endsWith(secret.take(it)) } ?: 0 } ?: 0
   return if (cut == 0) title else title.dropLast(cut) + "…"
 }
@@ -51,9 +58,9 @@ internal class Continuation(
   /** The new thread gets notes that say something. */
   val bringsNotes: Boolean get() = initial != null && explanation == null
 
-  /** [mask] takes the secrets out of [title] and [branch]: both are text of the user's or an agent's. */
+  /** [title] has no secrets any more ([titleWithoutSecrets]). [mask] takes them out of [branch], which is text of the user's or an agent's, too. */
   fun head(title: String, branch: String?, hasNotes: Boolean, mask: (String) -> String): String = buildString {
-    append(continueHead(handedTitle(title, mask), branch?.let(mask)))
+    append(continueHead(title, branch?.let(mask)))
     append("\nSource history: ").append(threadLink(source))
     if (original != null) append("\nOriginal history: ").append(threadLink(original))
     if (explanation != null) append('\n').append(explanation)

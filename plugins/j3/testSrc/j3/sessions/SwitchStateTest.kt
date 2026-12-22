@@ -108,7 +108,7 @@ class SwitchStateTest {
   @Test
   fun `a return gives back session, model, effort, usage and limit, with a new segment number`() {
     val now = returned(toCodex(limited), claude)
-    assertEquals(limited.copy(segment = 2, handoffIfNew = true, continueAt = null, continueAskedAt = null), now)
+    assertEquals(limited.copy(segment = 2, openingAs = identityOf(claude), handoffIfNew = true, continueAt = null, continueAskedAt = null), now)
     assertTrue(isLimited(now, 100))
     // A turn of the new agent that ended in its own way since is the last turn.
     assertEquals(TurnOutcome.FAILED, returned(toCodex(limited).copy(outcome = TurnOutcome.FAILED, problem = "x"), claude).outcome)

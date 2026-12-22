@@ -54,6 +54,15 @@ class ThreadContextTest {
   }
 
   @Test
+  fun aSecretThatTheCutOfLongNotesGoesThroughIsMasked() {
+    // The cut can fall between a word and the token on the next line, wherever that stands.
+    for (after in 1_960..2_060) {
+      val notes = "## Decisions\n- one\n## Rules given\n- two\n## Open\n" + "- word\n".repeat(400) + "Bearer\nprivate-token\n" + "a".repeat(after) + "\n## Done\n- three\n"
+      assertFalse("private" in threadContext(thread("self"), notes, emptyList()).toString(), "$after")
+    }
+  }
+
+  @Test
   fun aContinuationUsesOnlyVisibleLinksToReadableThreads() {
     val current = thread("self").copy(startedBy = StartedBy("parent", "private"))
     val related = listOf(thread("parent"), thread("previous"), thread("first"), thread("forged"))

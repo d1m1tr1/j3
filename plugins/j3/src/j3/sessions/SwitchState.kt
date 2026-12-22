@@ -36,7 +36,7 @@ internal fun delivered(thread: J3Thread, segment: Int, carried: Boolean, attempt
   if (thread.segment != segment) return thread
   val now = reached(thread, segment)
   if (!carried) return now
-  val made = now.copy(handoffDue = false, opening = false, openingAs = null, handoffIfNew = now.handoffIfNew || segment > 0, handoffSettled = attempt ?: now.handoffSettled)
+  val made = now.copy(handoffDue = false, opening = false, handoffIfNew = now.handoffIfNew || segment > 0, handoffSettled = attempt ?: now.handoffSettled)
   return if (made == thread) thread else made
 }
 
@@ -76,6 +76,20 @@ internal fun switched(thread: J3Thread, from: AgentDefinition, to: AgentDefiniti
 }
 
 /**
+ * [thread] after the user confirmed [to], another program under the id of its agent, in [mode]. A segment of its own:
+ * the session, the model and what the user allowed were the other program's. There is no way back to a command that is
+ * gone from Settings; the way back to another agent stays while nothing was sent.
+ */
+internal fun renewed(thread: J3Thread, to: AgentDefinition, mode: PermissionMode): J3Thread {
+  if (thread.opening) return thread.copy(
+    segment = thread.segment + 1, openingAs = identityOf(to), sessionId = null, usage = thread.usage?.afterSession(), modelId = null, modelUnlisted = false, effortId = null,
+    permissionMode = mode, modeBeforePlan = if (mode == thread.permissionMode) thread.modeBeforePlan else null,
+  )
+  val next = switched(thread, to, to, mode)
+  return reached(next.copy(previous = next.previous?.let { it.copy(agent = thread.openingAs ?: it.agent) }), next.segment)
+}
+
+/**
  * [thread] after its agent's session ended for good, as after a rewind: the next message starts a new session and
  * carries the conversation. The session of the agent before a change that waits knows what the rewind hid, and is
  * over too: the way back then carries the visible conversation. [settled] is the newest attempt of a handover so far.
@@ -112,7 +126,7 @@ internal fun returned(thread: J3Thread, back: AgentDefinition): J3Thread {
     modelId = before.modelId, modelUnlisted = before.modelUnlisted, effortId = before.effortId, usage = before.usage,
     permissionMode = mode, modeBeforePlan = afterPlan,
     // Its own agent that still waits for the conversation starts with the user's message alone, as before the change.
-    handoffDue = before.handoffDue, opening = opens, openingAs = if (opens) identityOf(back) else null, handoffIfNew = true,
+    handoffDue = before.handoffDue, opening = opens, openingAs = identityOf(back), handoffIfNew = true,
     outcome = if (limited != null) TurnOutcome.LIMITED else thread.outcome, problem = if (limited != null) limited.problem else thread.problem,
     limitedUntil = limited?.limitedUntil, limitDismissed = limited?.limitDismissed == true,
   )

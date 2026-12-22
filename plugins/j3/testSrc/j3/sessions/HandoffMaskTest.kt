@@ -86,11 +86,18 @@ class HandoffMaskTest {
 
   @Test
   fun `a title that was cut inside a token hands over no part of it`() {
-    val title = ("a".repeat(50) + " ghp_0123456789abcdef").take(60)
-    val head = Continuation("s", null, null, null).head(title, null, false, mask)
-    assertTrue("“${"a".repeat(50)} …”" in head, head)
-    // A title that was not cut keeps its words.
-    assertTrue("“Look at sk-1”" in Continuation("s", null, null, null).head("Look at sk-1", null, false, mask))
+    val line = "a".repeat(50) + " ghp_0123456789abcdef"
+    assertEquals("a".repeat(50) + " …", titleWithoutSecrets(line.take(60), null, emptyList()))
+    assertEquals("a".repeat(50) + " …", titleWithoutSecrets(line.take(60), line, emptyList()))
+    // Nor of the password of an address, or of a secret of j3's own tools.
+    val address = "Look at the page https://robot:hunter2-and-more-of-it-and-more@example.com/x"
+    assertEquals("Look at the page https://…", titleWithoutSecrets(address.take(60), null, emptyList()))
+    assertEquals("Look at the page https://…@example.com/x", titleWithoutSecrets(address.take(60), address, emptyList()))
+    val own = "0123456789abcdef0123456789abcdef"
+    for (first in listOf(null, "a".repeat(40) + " $own")) assertEquals("a".repeat(40) + " …", titleWithoutSecrets(("a".repeat(40) + " $own").take(60), first, listOf(own)))
+    // A title that was not cut keeps its words, and one with another first line is taken as it is.
+    assertEquals("Look at sk-1", titleWithoutSecrets("Look at sk-1", null, emptyList()))
+    assertEquals("b".repeat(60), titleWithoutSecrets("b".repeat(60), line, emptyList()))
   }
 
   @Test

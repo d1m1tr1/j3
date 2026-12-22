@@ -51,7 +51,8 @@ data class SwitchLine(val agentId: String, val agentName: String, val warns: Boo
  */
 internal fun switchLine(thread: J3Thread, agentName: String, problem: SwitchProblem?, waiting: Int, signsIn: Boolean, idle: Boolean, cut: Boolean): SwitchLine? {
   if (!idle) return null
-  if (!thread.opening) {
+  // Another program stands under the id of the agent: it is said for as long as the segment lasts.
+  if (!thread.opening && problem?.kind != SwitchProblem.Kind.CHANGED) {
     // A rewind closed the session: the next one gets what is on show. A thread with one agent says it in the chat.
     if (!thread.handoffDue || !cut || thread.segments.isEmpty()) return null
     return SwitchLine(thread.agentId, agentName, false, switchWord("strip.rewound", agentName), emptyList())
@@ -68,7 +69,7 @@ internal fun switchLine(thread: J3Thread, agentName: String, problem: SwitchProb
       SwitchProblem.Kind.CHANGED -> switchWord("strip.changed", agentName)
     }
     val links = listOfNotNull(if (problem.kind == SwitchProblem.Kind.SIGN_IN && signsIn) SwitchLink.SIGN_IN else null, SwitchLink.TRY_AGAIN) + backLink
-    return SwitchLine(thread.agentId, agentName, true, "$what ${switchWord("strip.kept")}", links, back?.agentName, problem.detail.takeIf { problem.kind == SwitchProblem.Kind.START })
+    return SwitchLine(thread.agentId, agentName, true, "$what ${switchWord(if (problem.inQueue) "strip.queued" else "strip.kept")}", links, back?.agentName, problem.detail.takeIf { problem.kind == SwitchProblem.Kind.START })
   }
   val text = listOfNotNull(
     switchWord("strip.answers", agentName), if (waiting > 0) switchWord("strip.waiting", waiting) else null,

@@ -94,10 +94,10 @@ internal fun inHead(text: String, max: Int = TITLE_SHOWN): String = shown(text, 
 fun notDelivered(title: String): String = "Not delivered: \"${shown(title)}\" was settled."
 
 /** The sender's notice and the tool's reply when the receiver has another agent than the one the message was let go for. */
-fun changedAgent(title: String): String = "Not delivered: \"${shown(j3.sessions.handedTitle(title, ::maskValues))}\" changed to another agent. Send it again to ask the user anew."
+fun changedAgent(title: String): String = "Not delivered: \"${shown(title)}\" changed to another agent. Send it again to ask the user anew."
 
 /** The sender's notice when a message of its agent waits in [title], whose agent the user changed. */
-fun waitsForWord(title: String): String = "Your message waits: \"${shown(j3.sessions.handedTitle(title, ::maskValues))}\" changed to another agent. The user decides whether that one gets it."
+fun waitsForWord(title: String): String = "Your message waits: \"${shown(title)}\" changed to another agent. The user decides whether that one gets it."
 
 /** The notice in both threads when [Delivery.Paused]: [otherTitle] is the other thread of the two. Its button is `Continue`. */
 fun pausedNotice(otherTitle: String): String = "Paused: $CHAIN_LIMIT messages between this thread and \"${shown(otherTitle)}\" without you. Nothing more is delivered until you say so."

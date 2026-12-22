@@ -61,6 +61,9 @@ interface TalkLink {
    */
   fun agentChanged(threadId: String, waiting: Set<String> = emptySet()) {}
 
+  /** Another program answers in [threadId] under the id of its agent, and the user was not asked: what they allowed the one before in the browser is over. */
+  fun programChanged(threadId: String) {}
+
   /** A turn of [threadId] ended with [outcome]. Touches files: not for the UI thread. */
   fun turnEnded(threadId: String, outcome: j3.threads.TurnOutcome) {}
 
@@ -818,9 +821,19 @@ class TalkService(
     stopped(threadId)
     try { browserAgentChanged(threadId) }
     catch (e: Exception) { LOG.warn("j3 talk: the browser was not told of a change of agent: ${e.javaClass.simpleName}") }
-    val title = store.get(threadId)?.title ?: return
-    for (sender in waiting) try { notice(sender, waitsForWord(title)) } catch (_: Exception) {}
+    val changed = facts(threadId) ?: return
+    for (sender in waiting) try { notice(sender, waitsForWord(titleFor(changed, sender))) } catch (_: Exception) {}
   }
+
+  override fun programChanged(threadId: String) {
+    browserSites.keys.removeIf { it.first == threadId }
+    try { browserAgentChanged(threadId) }
+    catch (e: Exception) { LOG.warn("j3 talk: the browser was not told of another program: ${e.javaClass.simpleName}") }
+  }
+
+  /** The title of [of] as the thread [reader] is told it: without the secrets that j3 knows in both threads. */
+  private fun titleFor(of: ThreadFacts, reader: String): String =
+    j3.sessions.titleWithoutSecrets(of.title, store.get(of.id)?.firstPrompt, secretsOf(of.id) + secretsOf(reader))
 
   override fun userSpoke(threadId: String) {
     synchronized(lock) { record(Hop(threadId, threadId, clock(), byUser = true)) }
@@ -1396,7 +1409,7 @@ class TalkService(
       }
       if (closed) return Handed(TOOLS_CLOSED, taken = false)
       if (stopped) return Handed(NOT_ANSWERED, taken = false)
-      val why = if (changed && facts(to.id) != null) changedAgent(to.title) else notDelivered(to.title)
+      val why = if (changed && facts(to.id) != null) changedAgent(titleFor(to, from.id)) else notDelivered(to.title)
       notice(from.id, why)
       return Handed(why, taken = false, changed = changed)
     }
@@ -1473,7 +1486,7 @@ class TalkService(
         // The word was for the agent that the card named.
         if (receiver.identity != to.identity) {
           state = "changed"
-          return changedAgent(receiver.title).also { notice(from.id, it) }
+          return changedAgent(titleFor(receiver, from.id)).also { notice(from.id, it) }
         }
         val (decision, hop) = decide(now, receiver, asked = true, stopsSeen = stopsSeen, generation = generation)
         return when (decision) {

@@ -1252,7 +1252,7 @@ class ThreadSession(
   /** A seam for tests: runs in the worker after a turn is completely over and before the next message is picked. */
   internal var betweenTurns: (suspend () -> Unit)? = null
 
-  /** A seam for tests: runs when a steered message is looked at, a moment after its press. */
+  /** A seam for tests: runs when a steered message, or one of `Send now`, is looked at, a moment after its press. */
   internal var steerPicked: (suspend () -> Unit)? = null
 
   /** A seam for tests: runs in the worker after it picked an own turn and before it reads that turn. */
@@ -1283,9 +1283,9 @@ class ThreadSession(
     }
   } ?: false
 
-  /** The name of the agent [now] of [thread] when the user confirmed another program under its id, and it has taken nothing yet; else null. */
+  /** The name of the agent [now] of [thread] when the user confirmed another program under its id for this segment; else null. */
   private fun changedTarget(thread: j3.threads.J3Thread, now: AgentDefinition?): String? =
-    now?.name?.takeIf { thread.opening && thread.openingAs != null && identityOf(now) != thread.openingAs }
+    now?.name?.takeIf { thread.openingAs != null && identityOf(now) != thread.openingAs }
 
   /** Why a message that was approved for [approvedFor] does not go to the agent [now], which is another one; else null. */
   private fun changedSince(approvedFor: j3.threads.AgentIdentity?, now: AgentDefinition): Unstarted? =
@@ -1430,12 +1430,8 @@ class ThreadSession(
     try { onReserved() } catch (_: Exception) {}
     return change(reservation, seen) { current, _ ->
       val again = agentNow(target.id)
-      if (!current.opening || current.segment != seen.segment || current.agentId != target.id || again == null || identityOf(again) != seen.to) SwitchResult.LookAgain to null
-      // A segment of its own. The session, the model and the effort were the other program's.
-      else SwitchResult.Done to Changed(current.copy(
-        segment = current.segment + 1, openingAs = seen.to, sessionId = null, usage = current.usage?.afterSession(), modelId = null, modelUnlisted = false, effortId = null,
-        permissionMode = seen.mode, modeBeforePlan = if (seen.mode == current.permissionMode) current.modeBeforePlan else null,
-      ), again)
+      if (current.segment != seen.segment || current.agentId != target.id || again == null || identityOf(again) != seen.to) SwitchResult.LookAgain to null
+      else SwitchResult.Done to Changed(renewed(current, target, seen.mode), again)
     }
   }
 
@@ -2039,11 +2035,15 @@ class ThreadSession(
    */
   fun sendNow(id: String): Job {
     // The agent that the user sees at the press: a change of agent that is over before the message goes takes the press with it.
-    val pressed = store.get(threadId)?.segment
-    return scope.launch { sendNow(id, pressed) }
+    // One that is given up does, too: the press can have been for the agent that the user does not get.
+    val pressed = changeMark to store.get(threadId)?.segment
+    return scope.launch {
+      steerPicked?.invoke()
+      sendNow(id, pressed)
+    }
   }
 
-  private suspend fun sendNow(id: String, pressed: Int?) {
+  private suspend fun sendNow(id: String, pressed: Pair<Long, Int?>) {
     while (true) {
       // Asked of the store before the gate: the store answers under a lock of its own.
       val looked = synchronized(gate) { turnNumber }
@@ -2059,7 +2059,7 @@ class ThreadSession(
         val index = pending.indexOfFirst { it.message.id == id }
         if (index < 0) return
         // The user confirmed a change of agent: the message stays where it is, and the old agent does not get it.
-        if (switching != null || store.get(threadId)?.segment != pressed) return
+        if (switching != null || pressed != (reservations to store.get(threadId)?.segment)) return
         givingNow()?.let { return@synchronized it }
         if (workerActive && turnNumber != looked) {
           later = true
@@ -2484,6 +2484,7 @@ class ThreadSession(
         }
         // Not sent and not dropped: it waits in the queue, where the user can edit or remove it.
         onHeld()
+        if (target != null) _switchProblem.value = target.problem?.copy(inQueue = true)
         store.append(threadId, TranscriptItem.Notice("settled-${System.nanoTime()}", notSent(target?.words ?: "this thread is settled."), isError = true))
         store.flush(threadId)
         return false
@@ -2586,7 +2587,7 @@ class ThreadSession(
       // The conversation of another thread, under a head that names it. Its branch is named when this folder started from it.
       fun continuedText(hasNotes: Boolean) = other?.context?.let { context ->
         val now = store.get(threadId)
-        val head = context.head(withoutCutSecret(other.title, secrets), other.branch?.takeIf { now?.worktreePath != null && now.baseBranch == it }, hasNotes, mask)
+        val head = context.head(titleWithoutSecrets(other.title, other.firstPrompt, secrets), other.branch?.takeIf { now?.worktreePath != null && now.baseBranch == it }, hasNotes, mask)
         handoffText(other.shown, mask, head = head) ?: listOf(HANDOFF_START, head, HANDOFF_END).joinToString("\n\n")
       }
       // The pieces of other threads stand first, each under the line that says whose words they are.
@@ -2741,10 +2742,14 @@ class ThreadSession(
       sentToAgent?.invoke(outgoing.text)
       val dispatch = Dispatch {
         switchSeams.reached(SwitchStep.CLAIMING)
+        val inMode = backInMode(connection)
         // One step with a Stop and a close: they came first, and nothing goes, or the message went before them.
         val goes = synchronized(gate) { turnNumber == number && !stopRequested && !retired && switching == null && this.connection === connection && modeDue !== connection }
         // The agent left the mode of its review since: the message waits for its next start.
-        if (!goes && modeDue === connection) waitsFor = Unstarted(switchWord("review.left", agent.name))
+        if (!goes && (!inMode || modeDue === connection)) {
+          waitsFor = Unstarted(switchWord("review.left", agent.name))
+          stopReviewer(connection)
+        }
         if (goes) goesNow()
         went.set(goes)
         if (goes) sent = true
@@ -2882,6 +2887,7 @@ class ThreadSession(
           takeBackStart(turn, old, liveBefore, taken?.ownNotices.orEmpty(), if (back != null) ({ back(waitsFor?.words.orEmpty()) }) else onHeld.takeIf { origin != MessageOrigin.CONTROL && origin != MessageOrigin.AUTO })
           if (back != null) _switchProblem.value = waitsFor?.problem
           else waitsFor?.let {
+            if (it.problem?.kind == SwitchProblem.Kind.CHANGED) _switchProblem.value = it.problem.copy(inQueue = true)
             store.append(threadId, TranscriptItem.Notice("start-${System.nanoTime()}", notSent(it.words), isError = true))
           }
           store.flush(threadId)
@@ -4465,6 +4471,7 @@ class ThreadSession(
         true
       }
       val before = switchStarts(agentMode)
+      val loose = synchronized(gate) { looseModes }
       val switched = try {
         connection.selectMode(agentMode)
       }
@@ -4517,6 +4524,8 @@ class ThreadSession(
         store.append(threadId, TranscriptItem.Notice("mode-${System.nanoTime()}", text, isError = true))
         if (atStart) return false
       }
+      // Back in its mode, and it announced no other one since it was told: it takes messages again. A start says so itself.
+      else if (!atStart) synchronized(gate) { if (modeDue === connection && looseModes == loose) modeDue = null }
       return true
     }
   }
@@ -4529,7 +4538,8 @@ class ThreadSession(
     val turn = synchronized(gate) {
       if (connection !== reviewer) return
       modeDue = reviewer
-      if (workerActive) turnNumber else -1
+      // Not a turn whose message has not come to this agent: it goes on with the next start.
+      if (workerActive && browserPrompt == turnNumber) turnNumber else -1
     }
     fun runs() = synchronized(gate) { workerActive && turnNumber == turn }
     scope.launch {
@@ -4717,6 +4727,7 @@ class ThreadSession(
           false
         }
         mode == null -> {
+          outOfMode(connection)
           store.append(threadId, reducer.notice(
             "The agent says it is now in ${ownMode(modeId)}. This thread stays in ${current.label}, and the agent was told to go back to it.",
             isError = false,
@@ -4731,6 +4742,7 @@ class ThreadSession(
           false
         }
         else -> {
+          outOfMode(connection)
           store.append(threadId, reducer.notice(
             "The agent says it is now in its ${mode.label} mode, which you did not pick. This thread stays in ${current.label}, and the agent was told to go back to it.",
             isError = false,
@@ -4740,6 +4752,31 @@ class ThreadSession(
       }
     }
     if (putBack) applyMode(connection, atStart = false)
+  }
+
+  /** The number of the last announcement of a mode that a review does not have. Guarded by [gate]. */
+  private var looseModes = 0L
+
+  /**
+   * [connection] said that it is in another mode than the thread's. The agent of a review takes no message from here
+   * until it is back ([modeDue]). Only after a change of agent, as [needsMode].
+   */
+  private fun outOfMode(connection: AgentConnection) {
+    if (store.get(threadId)?.let { it.isReview && it.segment > 0 } != true) return
+    synchronized(gate) {
+      if (this.connection !== connection) return
+      looseModes++
+      modeDue = connection
+    }
+  }
+
+  /** How long a message waits for an agent that is told to go back to its mode, in milliseconds. */
+  @Volatile internal var modeWaitMs = RETIRE_WAIT_MS
+
+  /** Waits while [connection] is told to go back to its mode. False when it did not: it is let go, and takes nothing. */
+  private suspend fun backInMode(connection: AgentConnection): Boolean {
+    withTimeoutOrNull(modeWaitMs) { while (modeDue === connection && this@ThreadSession.connection === connection && !stopRequested) delay(5) }
+    return modeDue !== connection
   }
 
   /**
@@ -4759,6 +4796,7 @@ class ThreadSession(
         lastMismatch = null
         return
       }
+      outOfMode(connection)
       val said = lastMismatch == modeId
       lastMismatch = modeId
       val mode = ids.entries.firstOrNull { it.value == modeId }?.key
@@ -5210,6 +5248,8 @@ class ThreadSession(
   private class Continued(
     val id: String,
     val title: String,
+    /** What was typed first in it: its title is cut from that. */
+    val firstPrompt: String? = null,
     val shown: List<TranscriptItem> = emptyList(),
     val branch: String? = null,
     val context: Continuation? = null,
@@ -5236,7 +5276,7 @@ class ThreadSession(
       }
       val context = continuation(store, id, shown, keepsNotes)
       if (store.get(id)?.projectPath != source.projectPath) gone
-      else Continued(id, source.title, shown, source.branch, context)
+      else Continued(id, source.title, source.firstPrompt, shown, source.branch, context)
     }
   }
 
@@ -5483,6 +5523,8 @@ class ThreadSession(
         startWaits = it
         return null
       }
+      // In a thread that never changed its agent, another program goes on unasked. What the user allowed the one before is over.
+      if (identityOf(now) != identityOf(agent)) talk.programChanged(threadId)
       agent = now
     }
     // An agent stays in the folder it was started in. When the thread works in another folder by now, for one
@@ -5492,6 +5534,8 @@ class ThreadSession(
     if (connection != null && connectionSegment != thread.segment) retire()
     // An update of the agent's CLI runs, or ended since this agent started: the next turn starts the new program.
     if (connection != null && (j3.agents.AGENT_UPDATES.running(agent.id) || connectionGeneration != j3.agents.AGENT_UPDATES.generation(agent.id))) retire()
+    // One that is told to go back to the mode of its review is waited for.
+    connection?.let { backInMode(it) }
     // Replace an agent that exited between turns. Never retry a prompt that may have reached it.
     connection?.let {
       // Nor one that left the mode of its review.

@@ -479,6 +479,31 @@ class SwitchQueueTest {
   }
 
   @Test
+  fun `Send now that was pressed during a switch that is given up does not start the old agent`() = withTempHome {
+    agentTest { scope ->
+      val f = fixture(scope)
+      f.session.submit("first")
+      f.await("the turn runs") { f.agents.of("claude-test").firstOrNull()?.holding?.isCompleted == true }
+      f.submit("second")
+      val reservation = f.session.beginSwitch()!!
+      f.session.stop()
+      f.idle()
+      val looked = kotlinx.coroutines.CompletableDeferred<Unit>()
+      f.session.steerPicked = { looked.await() }
+      val press = f.session.sendNow(f.id("second"))
+      f.session.endSwitch(reservation, changed = false)
+      looked.complete(Unit)
+      press.join()
+      delay(100)
+      assertEquals(listOf("first") to listOf("second"), f.toClaude() to f.waiting())
+      // A press from after it does what it says.
+      f.session.steerPicked = null
+      f.session.sendNow(f.id("second")).join()
+      f.await("it goes") { f.toClaude() == listOf("first", "second") }
+    }
+  }
+
+  @Test
   fun `a steer that was pressed during a switch that is given up does not start the old agent`() = withTempHome {
     agentTest { scope ->
       val f = fixture(scope)

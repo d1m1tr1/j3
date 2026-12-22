@@ -671,7 +671,7 @@ fun Composer(
     ResourceLines(model.threadId) { id -> model.titleOf(id) }
     // Who answers next after a change of agent, and the way back.
     state.switchLine?.let { line ->
-      SwitchStrip(line, canTry = input.text.isNotBlank() || attachments.isNotEmpty() || state.comments.isNotEmpty() || state.quotes.isNotEmpty()) { link ->
+      SwitchStrip(line, canTry = state.mustPickAgain || input.text.isNotBlank() || attachments.isNotEmpty() || state.comments.isNotEmpty() || state.quotes.isNotEmpty()) { link ->
         when (link) {
           SwitchLink.SIGN_IN -> model.signInNew()
           SwitchLink.TRY_AGAIN -> if (state.mustPickAgain) model.pickAgain() else send()

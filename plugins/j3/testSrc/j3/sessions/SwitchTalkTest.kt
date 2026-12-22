@@ -354,14 +354,14 @@ class SwitchTalkTest {
   }
 
   @Test
-  fun `another program that is confirmed under the same id gets no browser permission and no tab of the first`() {
+  fun `another program that is confirmed under the same id gets no browser permission and no tab of the first`() = listOf("/status", "hello").forEach { message ->
     lateinit var own: AgentDefinition
     fun mine(command: String, agents: SwitchAgents) = AgentDefinition("custom:mine", "My agent", modeIds = agents.codex.modeIds, custom = j3.settings.CustomAgent("custom:mine", "My agent", listOf(command)), connect = agents.codex.connect)
     run(byId = { agents -> own = mine("/opt/one", agents); { id -> if (id == "custom:mine") own else agents.byId(id) } }) { f ->
       f.receiver.send("first")
       f.switch(own)
-      // A command of the agent starts it, and the conversation is still to come.
-      f.receiver.send("/status")
+      // Whether the conversation is still to come, after a command of the agent, or went already.
+      f.receiver.send(message)
       val segment = f.store.get(f.b)!!.segment
       f.talk.allowBrowserSite(f.b, "http://localhost:3000/")
       assertTrue(f.talk.browserMayLoad(f.b, "http://localhost:3000/", userPreview = false))
@@ -370,7 +370,7 @@ class SwitchTalkTest {
       assertFalse(f.talk.browserMayLoad(f.b, "http://localhost:3000/", userPreview = false))
       assertEquals(f.b to segment + 1, f.browser.last())
       f.receiver.submit("go on")
-      f.await("it starts") { f.heard().any { HANDOFF_START in it.second } }
+      f.await("it starts") { f.heard().any { HANDOFF_START in it.second && it.second.endsWith("go on") } }
     }
   }
 
@@ -386,10 +386,40 @@ class SwitchTalkTest {
     f.switch()
     assertTrue(f.notices(f.a).any { "changed to another agent" in it })
     assertTrue(f.notices(f.a).none { "abc123" in it && "changed to another agent" in it }, f.notices(f.a).toString())
-    assertFalse("abc123" in changedAgent("API_KEY=abc123def456 is wrong"))
-    // A title is cut to its length, and the cut can go through a token.
-    val cut = "The deploy fails with this one, is it the wrong token ghp_abc123def456".take(TITLE_LENGTH)
-    assertFalse("ghp_" in waitsForWord(cut), waitsForWord(cut))
+  }
+
+  @Test
+  fun `the notices about a change show no part of a secret that the title was cut in, of the tools of j3 or in an address`() {
+    for (own in listOf(true, false)) for (known in listOf(true, false)) run { f ->
+      f.receiver.send("first")
+      val secret = f.talk.secretsOf(f.b).first()
+      val line = if (own) "The deploy fails with this, look at the value $secret please" else "The deploy fails with https://robot:hunter2hunter2hunter2hunter2@example.com/x"
+      f.store.update(f.b) { it.copy(title = line.take(TITLE_LENGTH), firstPrompt = if (known) line else null) }
+      // The one that waits is told at the change, and the one that asked at its answer.
+      val reply = sends(f, "Which file?")
+      f.asked()
+      f.switch()
+      f.talk.answerAsk(f.a, f.card().key, send = true)
+      val said = listOf(reply.await()) + f.notices(f.a)
+      assertTrue(said.all { secret.take(4) !in it && "hunter" !in it }, said.toString())
+      assertTrue(said.any { "The deploy fails" in it && "changed to another agent" in it }, said.toString())
+    }
+  }
+
+  @Test
+  fun `another program in a thread that never changed its agent loses what the browser allowed the first`() {
+    lateinit var own: AgentDefinition
+    fun mine(command: String, agents: SwitchAgents) = AgentDefinition("claude-test", "My agent", modeIds = agents.claude.modeIds, custom = j3.settings.CustomAgent("claude-test", "My agent", listOf(command)), connect = agents.claude.connect)
+    run(byId = { agents -> own = mine("/opt/one", agents); { id -> if (id == "claude-test") own else agents.byId(id) } }) { f ->
+      f.receiver.send("first")
+      f.talk.allowBrowserSite(f.b, "http://localhost:3000/")
+      f.receiver.send("second")
+      assertTrue(f.talk.browserMayLoad(f.b, "http://localhost:3000/", userPreview = false))
+      own = mine("/opt/two", f.agents)
+      f.receiver.send("third")
+      assertFalse(f.talk.browserMayLoad(f.b, "http://localhost:3000/", userPreview = false))
+      assertEquals(listOf(f.b to 0), f.browser.takeLast(1))
+    }
   }
 
   @Test

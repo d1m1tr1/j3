@@ -82,14 +82,14 @@ internal fun threadContext(
     else -> "available"
   })
   put("notesAuthority", "context_only")
-  put("notes", active?.let {
+  // Masked whole before the cut: the end of a key block, or a token on the line after its word, has no shape of its own.
+  put("notes", active?.let(::maskSecrets)?.let {
     val excerpt = if (it.length <= NOTES_PREVIEW) it else {
       clipped = true
       val half = NOTES_PREVIEW / 2
       it.take(half).substringBeforeLast('\n', "") + "\n…\n" + it.takeLast(half).substringAfter('\n', "")
     }
-    // Mask the whole excerpt first: a bearer token can stand on the line after its word.
-    maskSecrets(excerpt).lineSequence().joinToString("\n") { line -> preview(line, 1_024) }
+    excerpt.lineSequence().joinToString("\n") { line -> preview(line, 1_024) }
   })
   put("truncated", clipped || children.size > CHILDREN_MAX)
 }

@@ -195,7 +195,10 @@ data class J3Thread(
   val previous: PreviousAgent? = null,
   /** The agent of the segment that runs has taken no message yet that opened it: only the user's own message starts it. */
   val opening: Boolean = false,
-  /** While [opening]: the agent that the user confirmed. A program that has another command by then is not that one, and is not started. */
+  /**
+   * The program that the user confirmed for the segment that runs. One that has another command by then is not that
+   * one, and is not started before the user confirms it, too. Null in a thread that never changed its agent.
+   */
   val openingAs: AgentIdentity? = null,
   /** A session that cannot be resumed is given the conversation with the next message. Never set in a thread that never changed its agent. */
   val handoffIfNew: Boolean = false,

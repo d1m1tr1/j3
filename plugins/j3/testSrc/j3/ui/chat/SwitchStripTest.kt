@@ -70,6 +70,14 @@ class SwitchStripTest {
   }
 
   @Test
+  fun `a command that is changed after the first answer is said, with the way to ask again and none back`() {
+    val later = waits.copy(opening = false, previous = null, handoffDue = false, segments = listOf(AgentSegment(0, AgentIdentity("claude"), "Claude Code")))
+    val changed = SwitchProblem(SwitchProblem.Kind.CHANGED, "codex")
+    assertEquals(SwitchLine("codex", "Codex", true, "Codex was changed in Settings after you picked it. Your message is back in the box. The conversation is kept.", listOf(SwitchLink.TRY_AGAIN)), line(later, changed))
+    assertEquals("Codex was changed in Settings after you picked it. Your message is in the queue. The conversation is kept.", line(later, changed.copy(inQueue = true))!!.text)
+  }
+
+  @Test
   fun `it counts the messages that wait, one and more`() {
     assertEquals("Codex answers from your next message. 1 message waits for it. Nothing is sent to it yet.", line(waiting = 1)!!.text)
     assertEquals("Codex answers from your next message. 2 messages wait for it. Nothing is sent to it yet.", line(waiting = 2)!!.text)
