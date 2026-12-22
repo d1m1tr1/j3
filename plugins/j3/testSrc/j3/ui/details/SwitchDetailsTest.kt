@@ -79,6 +79,41 @@ class SwitchDetailsTest {
   }
 
   @Test
+  fun `the folded line names the agent whose cost it says`() {
+    fun folded(thread: J3Thread) = usage(thread.usage, 0, null, 5, agents(thread))!!.summary
+    assertEquals("Claude Code $0.42", folded(two.copy(usage = null)))
+    assertEquals("Codex $1.00", folded(two.copy(usage = ThreadUsage(0, 0, cost = 1.0))))
+    assertEquals("context 18k of 272k", folded(two))
+  }
+
+  @Test
+  fun `an agent that is gone keeps the name with which it took the thread over`() {
+    val sent = j3.threads.SentHandover(1, "a", "custom:mine", "My agent", "My agent", "text", j3.threads.HandoverState.TAKEN)
+    val thread = two.copy(agentId = "custom:mine")
+    val shown = items.take(3) + TranscriptItem.UserMessage("t4-u", "m4", agentId = "custom:mine", handover = sent)
+    assertEquals("My agent", threadAgents(thread, shown, names::get)!!.now.name)
+    assertEquals("My agent", j3.ui.chat.turnAgents(shown, thread, names::get)!!(shown.last())!!.name)
+  }
+
+  @Test
+  fun `the turns before are read again after a rewind that comes behind its thread's record, and only for a thread that is asked for`() {
+    val cache = j3.ui.AgentsBefore(names::get, { transcripts[it] }) { error("read") }
+    transcripts["t1"] = items
+    assertEquals("turns 1–3", cache.of(two).single().turns)
+    transcripts["t1"] = items + TranscriptItem.Cut("cut-1", "t3-u", 1)
+    assertEquals("turns 1–2", cache.of(two).single().turns)
+    assertEquals(emptyList<AgentBefore>(), cache.of(one.copy(id = "never read")))
+    // Not in memory: read once for each record.
+    var reads = 0
+    val cold = j3.ui.AgentsBefore(names::get, { null }) { reads++; items }
+    repeat(3) { assertEquals("turns 1–3", cold.of(two).single().turns) }
+    cold.of(two.copy(title = "x"))
+    assertEquals(2, reads)
+  }
+
+  private val transcripts = HashMap<String, List<TranscriptItem>>()
+
+  @Test
   fun `one agent - Details and the card are as before`() {
     assertNull(agents(one, items.take(3)))
     val usage = ThreadUsage(84_000, 200_000, cost = 0.42)
@@ -91,7 +126,7 @@ class SwitchDetailsTest {
   fun `the card of the row names the agent before, and the row only the one that answers now`() {
     val before = agentsBefore(two, items, names::get)
     assertEquals(listOf(AgentBefore("claude", "Claude Code", "turns 1–3")), before)
-    val row = threadsPanelState(listOf(two), nowMs = 0, before = mapOf("t1" to before)).groups.flatMap { it.rows }.single()
+    val row = threadsPanelState(listOf(two), nowMs = 0, before = { if (it.id == "t1") before else emptyList() }).groups.flatMap { it.rows }.single()
     assertEquals("codex", row.agentId)
     assertEquals(listOf(TipKind.Agent, TipKind.Agent), tipLines(row).take(2).map { it.kind })
     assertEquals(TipLine(TipKind.Agent, "Claude Code", "before, turns 1–3", agentId = "claude"), tipLines(row)[1])

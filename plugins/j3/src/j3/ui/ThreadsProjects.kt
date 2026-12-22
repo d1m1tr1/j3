@@ -58,7 +58,7 @@ fun filterThreads(threads: List<J3Thread>, project: String?, labels: Set<String>
 fun threadListState(
   all: List<J3Thread>, everyone: List<J3Thread>, project: String?, marks: MarksFilter, selected: String?, scratchIds: Set<String>,
   nowMs: Long = System.currentTimeMillis(), waiting: Map<String, Waiting> = emptyMap(), byProject: Boolean = false, kept: Map<String, String> = emptyMap(),
-  doing: Map<String, ThreadNow> = emptyMap(), archived: Int = 0, before: Map<String, List<AgentBefore>> = emptyMap(),
+  doing: Map<String, ThreadNow> = emptyMap(), archived: Int = 0, before: (J3Thread) -> List<AgentBefore> = { emptyList() },
 ): ThreadsPanelState {
   val shown = threadsPanelState(
     filterThreads(all, project, marks.labels, marks.unreadOnly, selected), nowMs = nowMs, selectedId = selected, waiting = waiting, byProject = byProject, kept = kept,

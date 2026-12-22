@@ -580,7 +580,7 @@ class ChatViewModel(
   private fun refresh() = synchronized(refreshLock) {
     _state.value = try {
       val look = StoreLook.of(store, threadId, projects())
-      read(look).also { lookRead = look }
+      read(look).also { lookRead = look }.also { knowAgent(look.thread) }
     }
     catch (e: kotlinx.coroutines.CancellationException) {
       throw e
@@ -1821,6 +1821,17 @@ class ChatViewModel(
       if (came != j3.sessions.SwitchResult.LookAgain) return came
       held = null
     }
+  }
+
+  /** The agent whose lists were asked for last. Written under [refreshLock]. */
+  private var knownFor: String? = null
+
+  /** The agent of [thread] can be changed from another view of it, too: what it listed last is read then. */
+  private fun knowAgent(thread: J3Thread?) {
+    val id = thread?.agentId ?: return
+    val before = knownFor
+    knownFor = id
+    if (before != null && before != id) pickerOpened()
   }
 
   /** Says what the thread does not show by itself, and gives the focus to the box after a change, else back to the picker's button. */

@@ -288,6 +288,9 @@ open class ThreadStore(
    */
   fun peekTranscript(id: String): List<TranscriptItem> = peekTranscriptOrNull(id) ?: emptyList()
 
+  /** The transcript of [id] when it is in memory; null when it would have to be read from its file. */
+  fun loadedTranscript(id: String): List<TranscriptItem>? = shown[id] ?: synchronized(lock) { transcripts[id]?.values?.toList() }
+
   /**
    * [peekTranscript], or null when the transcript file of a thread of the store could not be read: then the reader
    * does not know what is in it. A thread with no file yet, and a thread that is not in the store, have nothing.

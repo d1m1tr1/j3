@@ -1167,8 +1167,8 @@ fun threadsPanelState(
    * UI thread ([j3.threads.Scratch.isScratch]): this builder reads no file.
    */
   scratchIds: Set<String> = emptySet(),
-  /** The agents that each thread had before, by the id of the thread. */
-  before: Map<String, List<AgentBefore>> = emptyMap(),
+  /** The agents that a thread had before: asked for the rows that are made alone. */
+  before: (J3Thread) -> List<AgentBefore> = { emptyList() },
 ): ThreadsPanelState {
   // An archived thread is in no section: the sections are built from the rest.
   val threads = j3.threads.listed(given) { it.archivedAt }
@@ -1214,7 +1214,7 @@ fun threadsPanelState(
       projectMark = if (scratch) null else projectColor(project(thread)),
       agentId = thread.agentId,
       agentName = agent(thread),
-      before = before[thread.id].orEmpty(),
+      before = before(thread),
       model = thread.modelId,
       pinned = thread.pinned,
       lastSaid = thread.lastSaid,

@@ -55,7 +55,8 @@ data class TurnAgent(val id: String, val name: String)
 internal fun turnAgents(items: List<TranscriptItem>, thread: J3Thread, nameOf: (String) -> String?): ((TranscriptItem) -> TurnAgent?)? {
   if (!j3.threads.hadAgents(thread)) return null
   val ids = j3.threads.agentsOfTurns(items, thread)
-  fun name(id: String) = nameOf(id) ?: thread.segments.lastOrNull { it.agent.id == id }?.agentName ?: thread.previous?.takeIf { it.agent.id == id }?.agentName ?: id
+  fun name(id: String) = nameOf(id) ?: thread.segments.lastOrNull { it.agent.id == id }?.agentName ?: thread.previous?.takeIf { it.agent.id == id }?.agentName
+                       ?: j3.ui.nameAtHandover(items, id) ?: id
   return { item -> ids(item.key)?.let { TurnAgent(it, name(it)) } }
 }
 
@@ -71,6 +72,7 @@ internal fun sentHead(handover: SentHandover): String =
   switchWord("line.sentTo", handover.to.ifBlank { handover.agentName }, "%,d".format(java.util.Locale.ROOT, handover.text.length), handover.text.length)
 
 private const val MARK = 12
+private const val COPY_BOX = 20
 
 /**
  * The line over the message with which an agent took the thread over (board `SwitchAgent`, S4), and with [open] the very
@@ -100,7 +102,7 @@ internal fun SwitchLineView(handover: SentHandover, open: Boolean, onToggle: () 
       Column(Modifier.fillMaxWidth().clip(shape).background(Kit.colors.surfaceSunken, shape).border(KitSpace.stroke, Kit.colors.border, shape)) {
         Row(Modifier.fillMaxWidth().padding(horizontal = S.s3, vertical = S.s1_5), horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically) {
           BasicText(sentHead(handover), Modifier.weight(1f), style = style.copy(color = Kit.colors.inkMuted))
-          DisableSelection { CopyButton({ handover.text }, iconOnly = true) }
+          DisableSelection { CopyButton({ handover.text }, iconOnly = true, size = COPY_BOX.dp) }
         }
         Box(Modifier.fillMaxWidth().height(KitSpace.stroke).background(Kit.colors.border))
         BasicText(handover.text, Modifier.fillMaxWidth().padding(horizontal = S.s3, vertical = S.s2), style = Kit.type.code.copy(color = Kit.colors.ink))

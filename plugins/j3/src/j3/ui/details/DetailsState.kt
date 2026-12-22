@@ -791,7 +791,8 @@ fun usage(usage: j3.usage.ThreadUsage?, nowSeconds: Long, command: String?, turn
     FactRow(agent.name, j3.usage.costsText(agent.costs) ?: "not reported", if (agent.count == 0) "" else "· ${agent.count} ${if (agent.count == 1) "turn" else "turns"}")
   }
   if (agents != null) {
-    val costs = byAgent.firstOrNull { it.value != "not reported" }?.value
+    // The line of the folded block names whose cost it says.
+    val costs = byAgent.firstOrNull { it.value != "not reported" }?.let { "${it.name} ${it.value}" }
     return UsageFacts(meter?.percent, used, size?.let { "$it · ${agents.now.name}" }, lines.map { "${agents.now.name} $it" }, command,
                       if (used != null) "context $used $size" else costs ?: "", byAgent)
   }

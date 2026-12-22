@@ -32,7 +32,8 @@ fun threadAgents(thread: J3Thread, visible: List<TranscriptItem>, nameOf: (Strin
   if (!hadAgents(thread) && thread.previous == null) return null
   val turns = turnsOfAgents(visible, thread).associateBy { it.agentId }
   fun agent(id: String): ThreadAgent {
-    val name = nameOf(id) ?: thread.previous?.takeIf { it.agent.id == id }?.agentName ?: thread.segments.lastOrNull { it.agent.id == id }?.agentName ?: id
+    val name = nameOf(id) ?: thread.previous?.takeIf { it.agent.id == id }?.agentName ?: thread.segments.lastOrNull { it.agent.id == id }?.agentName
+               ?: nameAtHandover(visible, id) ?: id
     return ThreadAgent(id, name, turnsSaid(turns[id]), turns[id]?.count ?: 0, j3.usage.costsOf(thread, id))
   }
   // The newest first: by the order in which the agents had the thread, as a rewind can hide all turns of one.
@@ -47,3 +48,28 @@ fun threadAgents(thread: J3Thread, visible: List<TranscriptItem>, nameOf: (Strin
 /** The agents that [thread] had before the one it has now, the newest first; empty for a thread with one agent. */
 fun agentsBefore(thread: J3Thread, visible: List<TranscriptItem>, nameOf: (String) -> String?): List<AgentBefore> =
   threadAgents(thread, visible, nameOf)?.before.orEmpty().map { AgentBefore(it.id, it.name, it.turns) }
+
+/**
+ * The agents before the one that answers now, for the rows of the thread list. A thread with one agent is not read. A
+ * transcript that is in memory ([loaded]) is looked at each time: a rewind changes it behind the record of its thread. Any
+ * other is read from its file ([read]) once for each record. Used by one thread at a time.
+ */
+class AgentsBefore(private val nameOf: (String) -> String?, private val loaded: (String) -> List<TranscriptItem>?, private val read: (String) -> List<TranscriptItem>) {
+  private val kept = HashMap<String, Pair<J3Thread, List<AgentBefore>>>()
+
+  @Synchronized
+  fun of(thread: J3Thread): List<AgentBefore> {
+    if (!hadAgents(thread) && thread.previous == null) {
+      kept.remove(thread.id)
+      return emptyList()
+    }
+    fun made(items: List<TranscriptItem>) = agentsBefore(thread, j3.threads.visibleItems(items), nameOf)
+    loaded(thread.id)?.let { return made(it) }
+    kept[thread.id]?.takeIf { it.first === thread }?.let { return it.second }
+    return try { made(read(thread.id)).also { kept[thread.id] = thread to it } } catch (_: java.io.IOException) { emptyList() }
+  }
+}
+
+/** The name with which the agent [id] took a thread over, as the message in [items] that carried the conversation keeps it. */
+internal fun nameAtHandover(items: List<TranscriptItem>, id: String): String? =
+  items.asReversed().firstNotNullOfOrNull { (it as? TranscriptItem.UserMessage)?.handover?.takeIf { sent -> sent.agentId == id }?.agentName?.ifBlank { null } }

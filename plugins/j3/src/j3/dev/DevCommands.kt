@@ -587,7 +587,17 @@ internal class DevCommands : ProjectActivity {
             LOG.info("j3 dev probe: " + states.joinToString("; ") { (agent, state) -> "${agent.id}=[${j3.agents.agentStateLine(state)}] $state" })
           }
           "agent-start" -> agentStartCommand()
+          // A picture of a window that is not active is drawn dimmed: two sets are compared only when both are active.
+          "to-front" -> {
+            withContext(Dispatchers.EDT) {
+              java.awt.Desktop.getDesktop().requestForeground(true)
+              com.intellij.openapi.wm.WindowManager.getInstance().getFrame(project)?.toFront()
+            }
+            delay(1_000)
+            LOG.info("j3 dev to-front: active=${withContext(Dispatchers.EDT) { com.intellij.openapi.wm.WindowManager.getInstance().getFrame(project)?.isActive }}")
+          }
           "model-shots" -> LOG.info("j3 dev model-shots: ${modelShotsDev()}")
+          "switch-dialog" -> LOG.info("j3 dev switch-dialog: ${switchDialogDev(project)}")
           "switch-shots" -> LOG.info("j3 dev switch-shots: ${switchShotsDev()}")
           "model-start" -> {
             val repository = devRepository()

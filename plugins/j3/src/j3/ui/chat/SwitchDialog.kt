@@ -32,6 +32,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -91,7 +92,10 @@ internal fun SwitchQuestionView(question: SwitchQuestion, pressed: Boolean, narr
   var armed by remember { mutableStateOf(!held()) }
   // The key that went down here, once: a repeat of it is no second press.
   var down by remember { mutableStateOf<Key?>(null) }
-  LaunchedEffect(Unit) { runCatching { cancel.requestFocus() } }
+  val onCancelIt = rememberRowShown()
+  // Again when the window gets the focus after it was drawn: a question with no focus would not hear its keys.
+  val active = LocalWindowInfo.current.isWindowFocused
+  LaunchedEffect(active) { if (!onIt.focused && !onCancelIt.focused) runCatching { cancel.requestFocus() } }
   fun keys(event: androidx.compose.ui.input.key.KeyEvent): Boolean {
     val key = event.key
     if (key == Key.Escape) {
@@ -133,7 +137,7 @@ internal fun SwitchQuestionView(question: SwitchQuestion, pressed: Boolean, narr
     }
     Box(Modifier.fillMaxWidth().height(KitSpace.stroke).background(Kit.colors.border))
     Row(Modifier.fillMaxWidth().padding(horizontal = side, vertical = S.s3), horizontalArrangement = Arrangement.spacedBy(S.s2, Alignment.End)) {
-      KitButton(switchWord("ask.cancel"), onCancel, Modifier.focusRequester(cancel))
+      KitButton(switchWord("ask.cancel"), onCancel, Modifier.focusRequester(cancel), state = onCancelIt)
       KitButton(switchWord("ask.switch"), { if (!pressed) onSwitch(question) }, Modifier.focusRequester(switch), state = onIt)
     }
   }
@@ -249,14 +253,20 @@ internal class SwitchDialog(project: Project?, private val asking: SwitchAsking,
     ((com.intellij.ui.ScreenUtil.getScreenRectangle(it).height - JBUI.scale(TITLE_ROOM)) / JBUI.scale(1f)).toInt()
   } ?: Int.MAX_VALUE
 
-  /** The window is as high as the question, also when a row comes or goes. [px] is in the pixels of the surface. */
+  /**
+   * The window is as high as the question, also when a row comes or goes. [px] is in the pixels of the surface. The size
+   * is given to the window itself: a pack of a window that is on screen leaves it as it is.
+   */
   private fun fit(px: Int) {
     val now = panel ?: return
     val height = kotlin.math.ceil(px / com.intellij.ui.scale.JBUIScale.sysScale(now)).toInt()
-    if (height <= 0 || now.preferredSize.height == height) return
+    if (height <= 0) return
     javax.swing.SwingUtilities.invokeLater {
+      if (isDisposed || now.height == height) return@invokeLater
       now.preferredSize = java.awt.Dimension(now.preferredSize.width, height)
-      if (!isDisposed) pack()
+      val window = window ?: return@invokeLater
+      window.setSize(window.width, window.height + height - now.height)
+      window.validate()
     }
   }
 
