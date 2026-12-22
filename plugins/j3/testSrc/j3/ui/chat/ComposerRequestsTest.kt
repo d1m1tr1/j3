@@ -21,4 +21,24 @@ class ComposerRequestsTest {
     ComposerRequests.insertWhenShown("left-a", "@two", nowMs = 5_100)
     assertEquals("@two", ComposerRequests.takeLeft("left-a", nowMs = 5_200)?.insert)
   }
+
+  @Test
+  fun `files dropped for a box that is not drawn yet wait beside its words, and none takes the place of another`() {
+    val (one, two) = java.nio.file.Path.of("/one") to java.nio.file.Path.of("/two")
+    ComposerRequests.insertWhenShown("left-c", "@src/a.kt", nowMs = 1_000)
+    ComposerRequests.dropWhenShown("left-c", listOf(one), nowMs = 1_100)
+    ComposerRequests.dropWhenShown("left-c", listOf(one, two), nowMs = 1_200)
+    ComposerRequests.focusWhenShown("left-c", nowMs = 1_300)
+    val taken = ComposerRequests.takeLeft("left-c", nowMs = 1_400)
+    assertEquals(listOf(one, two), taken?.drop)
+    assertEquals("@src/a.kt" to true, taken?.insert to taken?.focus)
+    assertNull(ComposerRequests.takeLeft("left-c", nowMs = 1_500))
+    ComposerRequests.dropWhenShown("left-c", listOf(one), nowMs = 2_000)
+    ComposerRequests.insertWhenShown("left-c", "@two", nowMs = 2_100)
+    assertEquals(listOf(one) to "@two", ComposerRequests.takeLeft("left-c", nowMs = 2_200).let { it?.drop to it?.insert })
+    // Files left long ago do not come later.
+    ComposerRequests.dropWhenShown("left-c", listOf(one), nowMs = 1_000)
+    ComposerRequests.dropWhenShown("left-c", listOf(two), nowMs = 1_001 + ComposerRequests.LEFT_FOR_MS)
+    assertEquals(listOf(two), ComposerRequests.takeLeft("left-c", nowMs = 1_002 + ComposerRequests.LEFT_FOR_MS)?.drop)
+  }
 }

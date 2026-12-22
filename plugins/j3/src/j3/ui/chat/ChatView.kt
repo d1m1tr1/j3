@@ -82,6 +82,7 @@ import j3.agents.FileDiff
 import j3.agents.ToolStatus
 import j3.permissions.label
 import j3.threads.TranscriptItem
+import j3.ui.boxDropTarget
 import j3.ui.kit.Kit
 import j3.ui.kit.KitButton
 import j3.ui.kit.KitField
@@ -251,10 +252,17 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
   val box = remember(model) {
     androidx.compose.runtime.movableContentOf<BoxArgs> { args -> Composer(args.state, model, chooseFiles, args.approvalSeenSince, args.startAfterClone, args.form, tab.addProject, tab.agents, tab.showSelection) }
   }
+  // A drop on the form or anywhere on the conversation goes into the box.
+  val drops = remember(model) { j3.ui.BoxDrops() }
+  val dropPlace = Modifier.fillMaxSize().boxDropTarget(drops, enabled = state.missingAgent == null && state.firstSteps?.clone == null)
   // A thread with no message: the form. Also for a project that has had no thread yet, and one whose folder a clone makes.
   if (shows == TabShows.FORM) {
-    NewThreadForm(state, model, tab) {
-      box(BoxArgs(state, form = true, startAfterClone = { on -> state.firstSteps?.clone?.let { tab.startAfterClone(it.folder, on, model.threadId) } }))
+    androidx.compose.runtime.CompositionLocalProvider(j3.ui.LocalBoxDrops provides drops) {
+      Box(dropPlace) {
+        NewThreadForm(state, model, tab) {
+          box(BoxArgs(state, form = true, startAfterClone = { on -> state.firstSteps?.clone?.let { tab.startAfterClone(it.folder, on, model.threadId) } }))
+        }
+      }
     }
     return
   }
@@ -274,10 +282,10 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
   }
   androidx.compose.runtime.CompositionLocalProvider(
     LocalApprovalSight provides sight, LocalOpenLines provides tab.openLines, LocalOpenPicture provides tab.openPicture, LocalSendTo provides tab.sendTo, LocalOpenThread provides tab.openThread, LocalOpenRules provides tab.openRules,
-    LocalMarkdownPlace provides place,
+    LocalMarkdownPlace provides place, j3.ui.LocalBoxDrops provides drops,
   ) {
   ProvideChatMarkdown {
-  Column(Modifier.fillMaxSize()) {
+  Column(dropPlace) {
   ThreadBar(state, tab)
   state.reviewOf?.let { ReviewHead(it, state.reviewedThere, state.agentName, model, tab.openThread) }
   state.reviewOfPull?.let { PullReviewHead(it, state.lastAnswer, tab.postComment) }

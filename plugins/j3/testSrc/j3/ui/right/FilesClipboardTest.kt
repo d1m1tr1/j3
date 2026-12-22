@@ -146,4 +146,32 @@ class FilesClipboardTest {
     assertEquals(DataFlavor.javaJVMLocalObjectMimeType, SOURCE_FLAVOR.mimeType.substringBefore(';'))
     assertFalse(FilesTransferable(listOf(Path.of("/w/shop/a.txt")), null).isDataFlavorSupported(SOURCE_FLAVOR))
   }
+
+  @Test
+  fun `rows dragged in the tree are not dropped where they are, nor a folder into itself`() {
+    val file = row(shop, "docs/plan.md")
+    val docs = row(shop, "docs", RowKind.FOLDER)
+    assertEquals(PASTE_SAME_FOLDER, dropRefusal(listOf(file), docs))
+    // Beside another file of the same folder: easily made by a small move of the pointer.
+    assertEquals(PASTE_SAME_FOLDER, dropRefusal(listOf(file), row(shop, "docs/other.md")))
+    assertEquals(PASTE_SAME_FOLDER, dropRefusal(listOf(row(shop, "README.md")), row(shop, "", RowKind.TOP)))
+    assertEquals(PASTE_INTO_ITSELF, dropRefusal(listOf(docs), docs))
+    assertEquals(PASTE_INTO_ITSELF, dropRefusal(listOf(file, docs), row(shop, "docs/deep/x.md")))
+    assertEquals(null, dropRefusal(listOf(docs), row(shop, "docs-old", RowKind.FOLDER)))
+    assertEquals(null, dropRefusal(listOf(file), row(other, "docs", RowKind.FOLDER)))
+    assertEquals(null, dropRefusal(listOf(file, row(shop, "README.md")), docs))
+    assertEquals(WHY_GIT, dropRefusal(emptyList(), row(shop, ".git/hooks", RowKind.FOLDER)))
+    assertEquals(null, dropRefusal(emptyList(), docs))
+  }
+
+  @Test
+  fun `a file of another app is in the folder already by the names of the disk`(@TempDir dir: Path) {
+    val docs = java.nio.file.Files.createDirectories(dir.resolve("docs"))
+    val plan = java.nio.file.Files.writeString(docs.resolve("plan.md"), "x")
+    val door = java.nio.file.Files.createSymbolicLink(dir.resolve("door"), docs)
+    assertTrue(inFolder(plan, docs))
+    assertTrue(inFolder(door.resolve("plan.md"), docs))
+    assertFalse(inFolder(plan, dir))
+    assertFalse(inFolder(dir.resolve("gone/plan.md"), docs))
+  }
 }

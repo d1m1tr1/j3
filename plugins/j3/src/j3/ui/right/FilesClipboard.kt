@@ -14,9 +14,18 @@ internal val CUT_FLAVOR: DataFlavor = DataFlavor(DataFlavor.javaJVMLocalObjectMi
 /** The flavour of a copy made in j3: the row it was, as an object of this app alone. */
 internal val SOURCE_FLAVOR: DataFlavor = DataFlavor(DataFlavor.javaJVMLocalObjectMimeType + ";class=" + FileTarget::class.java.name, "j3 copy", FileTarget::class.java.classLoader)
 
-/** Files for the system's clipboard: a list of files, their paths as text, and [cut] for j3 alone. */
-internal class FilesTransferable(val files: List<Path>, val cut: CutMark?, val source: FileTarget? = null) : Transferable {
-  private val flavors = listOfNotNull(DataFlavor.javaFileListFlavor, DataFlavor.stringFlavor, CUT_FLAVOR.takeIf { cut != null }, SOURCE_FLAVOR.takeIf { source != null })
+/** Says that j3 itself began a drag. Only this process sees it. */
+internal val DRAG_FLAVOR: DataFlavor = DataFlavor(DataFlavor.javaJVMLocalObjectMimeType + ";class=" + FilesTransferable::class.java.name, "j3 drag", FilesTransferable::class.java.classLoader)
+
+/**
+ * Files for the system's clipboard: a list of files, their paths as text, and [cut] for j3 alone. For a drag
+ * ([dragged]) there is no text: a target that takes text would write the paths.
+ */
+internal class FilesTransferable(val files: List<Path>, val cut: CutMark?, val source: FileTarget? = null, private val dragged: Boolean = false) : Transferable {
+  private val flavors = listOfNotNull(
+    DataFlavor.javaFileListFlavor, DataFlavor.stringFlavor.takeIf { !dragged }, CUT_FLAVOR.takeIf { cut != null }, SOURCE_FLAVOR.takeIf { source != null },
+    DRAG_FLAVOR.takeIf { dragged },
+  )
 
   override fun getTransferDataFlavors(): Array<DataFlavor> = flavors.toTypedArray()
 
@@ -24,9 +33,10 @@ internal class FilesTransferable(val files: List<Path>, val cut: CutMark?, val s
 
   override fun getTransferData(flavor: DataFlavor?): Any = when {
     flavor == DataFlavor.javaFileListFlavor -> files.map { it.toFile() }
-    flavor == DataFlavor.stringFlavor -> files.joinToString("\n") { it.toString() }
+    flavor == DataFlavor.stringFlavor && !dragged -> files.joinToString("\n") { it.toString() }
     flavor == CUT_FLAVOR && cut != null -> cut
     flavor == SOURCE_FLAVOR && source != null -> source
+    flavor == DRAG_FLAVOR && dragged -> this
     else -> throw UnsupportedFlavorException(flavor)
   }
 }
@@ -82,3 +92,16 @@ fun actLine(act: FileAct, end: ActEnd): String {
     else -> "$done, but ${end.left.size} files were not copied whole: " + end.left.take(3).joinToString(", ") + (if (end.left.size > 3) " and ${end.left.size - 3} more." else ".")
   }
 }
+
+/** Why the rows [dragged] in this tree are not dropped on [into], from memory; null when they can be, and for files of another app. */
+fun dropRefusal(dragged: List<FileTarget>, into: FileTarget): String? {
+  if (touchesGit(into.path)) return WHY_GIT
+  val base = pasteBase(into)
+  val own = dragged.filter { it.root.folder.trimEnd('/') == into.root.folder.trimEnd('/') }
+  if (own.any { it.kind == RowKind.FOLDER && (base == it.path || base.startsWith(it.path + "/")) }) return PASTE_INTO_ITSELF
+  return PASTE_SAME_FOLDER.takeIf { own.isNotEmpty() && own.size == dragged.size && own.all { it.path.substringBeforeLast('/', "") == base } }
+}
+
+/** Whether [file] lies in [folder] itself, by the names of the disk. Reads the disk: not for the UI thread. */
+internal fun inFolder(file: Path, folder: Path): Boolean =
+  try { file.toAbsolutePath().normalize().parent?.toRealPath() == folder.toRealPath() } catch (_: java.io.IOException) { false }

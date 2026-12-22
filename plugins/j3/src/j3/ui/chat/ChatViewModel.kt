@@ -1339,6 +1339,11 @@ class ChatViewModel(
     else Attached(added, facts, refusal)
   }
 
+  /** Where [files] that were dropped go in the message ([placeDrop]), for the folder that the thread works in now. */
+  internal suspend fun placeDrop(files: List<Path>): PlacedDrop = withContext(Dispatchers.IO) {
+    placeDrop(files, store.get(threadId)?.workDir?.let { runCatching { Path.of(it) }.getOrNull() })
+  }
+
   /**
    * [a] as it is kept: copied into the thread's own folder of attachments, so that j3 never reads the first place
    * again. A plain file in that folder already (a paste) stays; a link there is copied as any link. A file that is no image and is over [MAX_COPY_BYTES] goes

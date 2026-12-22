@@ -4,7 +4,6 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.draganddrop.dragAndDropTarget
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -31,6 +30,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,9 +41,6 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draganddrop.DragAndDropEvent
-import androidx.compose.ui.draganddrop.DragAndDropTarget
-import androidx.compose.ui.draganddrop.awtTransferable
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.focusRequester
@@ -76,6 +73,9 @@ import j3.permissions.label
 import j3.permissions.warning
 import j3.review.ReviewComment
 import j3.sessions.QueuedMessage
+import j3.ui.Dropped
+import j3.ui.LocalBoxDrops
+import j3.ui.dropWord
 import j3.ui.kit.ComposerLimits
 import j3.ui.kit.Kit
 import j3.ui.kit.KitRadius
@@ -101,6 +101,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.jetbrains.jewel.bridge.actionSystem.ComposePasteProvider
 import org.jetbrains.jewel.ui.util.addUndoRedoSemantics
 import org.jetbrains.jewel.foundation.InternalJewelApi
@@ -318,7 +319,7 @@ fun Composer(
       }
     }
   }
-  fun paste(pasted: Pasted) {
+  fun paste(pasted: Pasted, notSaved: String = "The picture on the clipboard could not be saved, so it was not attached.") {
     when (pasted) {
       is Pasted.Files -> attach(pasted.files)
       // Written to a file and shown as a chip at once: nothing is put in the box. Where that cannot be, it is pasted as text.
@@ -348,7 +349,7 @@ fun Composer(
       }
       is Pasted.Picture -> scope.launch {
         val file = withContext(Dispatchers.Default) { buffered(pasted.image) }?.let { model.savePastedImage(it) }
-        if (file == null) refusal = "The picture on the clipboard could not be saved, so it was not attached." else attach(listOf(file))
+        if (file == null) refusal = notSaved else attach(listOf(file))
       }
     }
   }
@@ -362,17 +363,6 @@ fun Composer(
   }
   @OptIn(InternalJewelApi::class)
   val pasteProvider = remember { BoxPasteProvider(ComposePasteProvider()) { takePaste() } }
-  val onDrop by rememberUpdatedState<(List<Path>) -> Unit> { attach(it) }
-  val dropTarget = remember {
-    object : DragAndDropTarget {
-      override fun onDrop(event: DragAndDropEvent): Boolean {
-        val files = droppedFiles(event)
-        if (files.isEmpty()) return false
-        onDrop(files)
-        return true
-      }
-    }
-  }
   fun show(text: String) {
     input.edit {
       replace(0, length, text)
@@ -505,6 +495,8 @@ fun Composer(
     if (form || wasForm) runCatching { boxFocus.requestFocus() }
     wasForm = form
   }
+  // Drops that were left for this box ([ComposerRequests.dropWhenShown]).
+  val dropAsked = remember { kotlinx.coroutines.channels.Channel<Dropped>(kotlinx.coroutines.channels.Channel.UNLIMITED) }
   if (form) DisposableEffect(model.threadId) { onDispose { FormSeen.at.remove(model.threadId) } }
   LaunchedEffect(model.threadId) {
     suspend fun take(request: ComposerRequest) {
@@ -549,6 +541,7 @@ fun Composer(
         scope.launch { facts = facts + model.facts(back.attachments) }
       }
       if (request.attach.isNotEmpty()) attach(request.attach)
+      if (request.drop.isNotEmpty()) dropAsked.trySend(Dropped.Files(request.drop))
       if (request.openPicker) pickerOpen = true
       if (request.focus) runCatching { boxFocus.requestFocus() }
       if (request.focusPicker) runCatching { pickerFocus.requestFocus() }
@@ -561,6 +554,49 @@ fun Composer(
       take(request)
     }
   }
+  // One drop after the other, each at the caret as it is then.
+  val landing = remember { Mutex() }
+  /** Puts dropped [files] into the box: a mention for those of the thread's folder, an attachment for the others. Nothing is sent. */
+  fun land(files: List<Path>) {
+    scope.launch {
+      landing.withLock {
+        val placed = try {
+          draftShown.await()
+          val placed = model.placeDrop(files)
+          // A message that is on its way leaves first: with other words in the box it would not go.
+          withTimeoutOrNull(LEAVES_WITHIN_MS) { snapshotFlow { sending }.first { !it } }
+          placed
+        }
+        catch (e: kotlinx.coroutines.CancellationException) {
+          // The box went away before the files were in it: the next one of the thread takes them.
+          ComposerRequests.dropWhenShown(model.threadId, files)
+          throw e
+        }
+        if (placed.mentions.isNotEmpty()) input.edit {
+          val (next, caret) = insertMentions(toString(), selection.max, placed.mentions)
+          replace(0, length, next)
+          selection = TextRange(caret)
+        }
+        touched()
+        placed.refusal?.let { refusal = it }
+        attach(placed.attach)
+        runCatching { boxFocus.requestFocus() }
+      }
+    }
+  }
+  // As the button Attach: not while the folder is being made, and not for an agent that is not there.
+  val dropRefused = if (state.missingAgent != null) "refused.agent" else if (clone != null) "refused.clone" else null
+  val onDropped by rememberUpdatedState<(Dropped) -> Unit> { what ->
+    when {
+      dropRefused != null -> refusal = dropWord(dropRefused)
+      what is Dropped.Files -> land(what.paths)
+      what is Dropped.Picture -> paste(Pasted.Picture(what.image), dropWord("refused.picture"))
+    }
+  }
+  val drops = LocalBoxDrops.current
+  LaunchedEffect(Unit) { for (what in dropAsked) onDropped(what) }
+  val dropDrawn by j3.ui.DropDev.shown.collectAsState()
+  LaunchedEffect(drops) { if (drops != null) for (what in drops.arrived) onDropped(what) }
   // The menu a `/` or `@` at the caret opens. Worked out from the text as it is, so it cannot disagree with it.
   val text = input.text.toString()
   val trigger = if (input.selection.collapsed) composerTrigger(text, input.selection.end, skills = state.skillsReader) else null
@@ -693,7 +729,6 @@ fun Composer(
     if (skillMenu) SkillsMenu(skills.map { skillRow(it, state.usedSkills) }, selected, trigger?.query.orEmpty()) { pick(it) }
     j3.ui.kit.ComposerWell(
       modifier = Modifier.fillMaxWidth()
-        .dragAndDropTarget(shouldStartDragAndDrop = { event -> hasFiles(event) }, target = dropTarget)
         .then(if (boxFocused) Modifier.border(KitSpace.stroke, boxOutline(boxFocused, Kit.colors), RoundedCornerShape(KitRadius.dp.card)) else Modifier),
       field = {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(S.s2)) {
@@ -934,6 +969,7 @@ fun Composer(
           actions = trailing,
         )
       },
+      dropWords = if (drops?.over == true || dropDrawn == "box:" + model.threadId) dropWord("box") else null,
     )
     // A press of Start that did not start the thread: why, and the way to press again. The prompt is back in the box.
     state.startProblem?.let { problem ->
@@ -1180,6 +1216,8 @@ class ComposerRequest(
   val back: Draft? = null,
   /** The view whose box [back] is for; null when that view is closed: then any box of the thread takes it. */
   val owner: Any? = null,
+  /** Files that were dropped for this box: mentions or attachments, as a drop on the box itself. */
+  val drop: List<Path> = emptyList(),
 )
 
 /**
@@ -1212,23 +1250,14 @@ private val NO_TURN_YET = Any()
 
 private const val REFUSAL_SHOWN_MS = 6_000L
 
+/** How long a drop waits for a message that is leaving the box. */
+private const val LEAVES_WITHIN_MS = 5_000L
+
 /** The link beside something that failed and can be done again. */
 const val TRY_AGAIN = "Try again"
 
 /** The least height of the prompt of the form: four rows. */
 private const val FORM_PROMPT_MIN = 86
-
-@OptIn(ExperimentalComposeUiApi::class)
-private fun hasFiles(event: DragAndDropEvent): Boolean =
-  try { event.awtTransferable.isDataFlavorSupported(DataFlavor.javaFileListFlavor) } catch (_: Exception) { false }
-
-@OptIn(ExperimentalComposeUiApi::class)
-private fun droppedFiles(event: DragAndDropEvent): List<Path> = try {
-  (event.awtTransferable.getTransferData(DataFlavor.javaFileListFlavor) as? List<*>).orEmpty().filterIsInstance<File>().map { it.toPath() }
-}
-catch (_: Exception) {
-  emptyList()
-}
 
 /** For dev commands: the names of the chips that each thread's box shows, by thread. */
 internal object ComposerDev {
@@ -1270,7 +1299,8 @@ object ComposerRequests {
    * its way to the front: a box that is not drawn yet takes it when it is. Nothing is sent.
    */
   fun insertWhenShown(threadId: String, text: String, nowMs: Long = System.currentTimeMillis()) {
-    left[threadId] = ComposerRequest(threadId, insert = text, focus = true) to nowMs
+    // Files that wait for the box stay.
+    left.compute(threadId) { _, old -> ComposerRequest(threadId, insert = text, focus = true, drop = waiting(old, nowMs)?.drop.orEmpty()) to nowMs }
     // A box that is on screen takes it now.
     _requests.tryEmit(ComposerRequest(threadId))
   }
@@ -1283,9 +1313,22 @@ object ComposerRequests {
   /** Puts the caret into the box of [threadId], also when its tab is only on its way to the front. Nothing is typed and nothing is sent. */
   fun focusWhenShown(threadId: String, nowMs: Long = System.currentTimeMillis()) {
     // Words that wait for the box stay.
-    left.compute(threadId) { _, old -> ComposerRequest(threadId, insert = old?.takeIf { nowMs - it.second <= LEFT_FOR_MS }?.first?.insert, focus = true) to nowMs }
+    left.compute(threadId) { _, old -> waiting(old, nowMs).let { ComposerRequest(threadId, insert = it?.insert, focus = true, drop = it?.drop.orEmpty()) } to nowMs }
     _requests.tryEmit(ComposerRequest(threadId))
   }
+
+  /**
+   * Leaves [files] that were dropped for the box of [threadId], also when its tab is only on its way to the front.
+   * They go into the box as a drop on it, beside what waits for it already. Nothing is sent.
+   */
+  fun dropWhenShown(threadId: String, files: List<Path>, nowMs: Long = System.currentTimeMillis()) {
+    left.compute(threadId) { _, old ->
+      waiting(old, nowMs).let { ComposerRequest(threadId, insert = it?.insert, focus = true, drop = (it?.drop.orEmpty() + files).distinct()) } to nowMs
+    }
+    _requests.tryEmit(ComposerRequest(threadId))
+  }
+
+  private fun waiting(old: Pair<ComposerRequest, Long>?, nowMs: Long): ComposerRequest? = old?.takeIf { nowMs - it.second in 0..LEFT_FOR_MS }?.first
 
   /** What was left for the box of [threadId], once: null after it was taken, and for what was left more than [LEFT_FOR_MS] ago. */
   fun takeLeft(threadId: String, nowMs: Long = System.currentTimeMillis()): ComposerRequest? =
