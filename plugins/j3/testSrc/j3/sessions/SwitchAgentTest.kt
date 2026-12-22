@@ -510,6 +510,17 @@ class SwitchAgentTest {
   }
 
   @Test
+  fun `a rewind while the first switch waits keeps its notice, for the way back`() = withTempHome {
+    agentTest { scope ->
+      val f = talked(scope)
+      f.session.send("second")
+      f.to(f.agents.codex)
+      f.session.rewind(f.users().last().key, restoreFiles = false)
+      assertTrue(NEW_SESSION_NOTICE in f.notices())
+    }
+  }
+
+  @Test
   fun `the question knows of the conversation of another thread that is still due`() = withTempHome {
     agentTest { scope ->
       val f = talked(scope)

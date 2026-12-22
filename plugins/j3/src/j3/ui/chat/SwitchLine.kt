@@ -28,6 +28,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
@@ -110,10 +112,10 @@ internal fun SwitchLineView(handover: SentHandover, open: Boolean, onToggle: () 
 /** The name over a turn that begins with words: no line under it, as nothing folds. */
 @Composable
 internal fun TurnHeadView(agent: TurnAgent, modifier: Modifier = Modifier) {
-  Row(modifier.fillMaxWidth().padding(top = S.s1), horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically) {
+  // Said once: the badge and the word are the same name.
+  Row(modifier.fillMaxWidth().padding(top = S.s1).clearAndSetSemantics { contentDescription = agent.name }, horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically) {
     AgentBadge(agent.id, agent.name, size = BadgeSize.Inline)
-    // The badge says the name to a screen reader already.
-    BasicText(agent.name, Modifier.semantics(mergeDescendants = true) {}, style = Kit.type.secondary.copy(color = Kit.colors.ink), maxLines = 1)
+    BasicText(agent.name, style = Kit.type.secondary.copy(color = Kit.colors.ink), maxLines = 1)
   }
 }
 

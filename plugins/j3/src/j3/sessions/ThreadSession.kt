@@ -1031,11 +1031,13 @@ class ThreadSession(
    */
   fun sendTo(id: String, seen: j3.threads.AgentIdentity? = null) {
     val token = synchronized(gate) {
-      if (retired || switching != null || (seen != null && seen != identityNow())) return
+      // Read once: the settings can change at any moment, and the word was for the agent that is compared.
+      val now = identityNow()
+      if (retired || switching != null || (seen != null && seen != now)) return
       val index = pending.indexOfFirst { it.message.id == id && it.message.from != null }
       if (index < 0) return
       val next = pending[index]
-      next.message = next.message.copy(approvedFor = identityNow())
+      next.message = next.message.copy(approvedFor = now)
       next.takenBack = false
       publishQueued()
       if (openingSegment() != null || workerActive) return
@@ -3611,7 +3613,7 @@ class ThreadSession(
     endAgentSession()
     store.append(threadId, TranscriptItem.Cut(key, messageKey, at, filesRestored = restoreFiles, safetyCheckpoint = safety))
     // In a thread that changed its agent the line over the box says it, with the name of the agent.
-    if (thread.segment == 0) store.append(threadId, TranscriptItem.Notice("$key-n", NEW_SESSION_NOTICE, isError = false))
+    if (thread.segments.isEmpty()) store.append(threadId, TranscriptItem.Notice("$key-n", NEW_SESSION_NOTICE, isError = false))
     store.flush(threadId)
     message.text
   }

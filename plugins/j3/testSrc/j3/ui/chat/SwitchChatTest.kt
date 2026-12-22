@@ -49,7 +49,8 @@ class SwitchChatTest {
     assertEquals(chatBlocks(rewound, false), blocks(one, rewound))
     assertEquals(before.map { it.key }.filter { "switched" in it }, emptyList<String>())
     val waits = one.copy(agentId = "codex", segment = 1, opening = true, previous = PreviousAgent(AgentIdentity("claude"), "Claude Code", 0))
-    assertEquals(before, blocks(waits, items.filter { (it as? TranscriptItem.UserMessage)?.handover == null }).let { if (it.size == before.size) it else before })
+    val asked = items.take(5)
+    assertEquals(chatBlocks(asked, false), blocks(waits, asked))
     assertNull(turnAgents(items, waits, names::get))
   }
 

@@ -102,6 +102,10 @@ internal fun costText(usage: ThreadUsage): String? {
   return if (usage.currency == null || usage.currency == "USD") "$$amount" else "$amount ${usage.currency}"
 }
 
+/** [costs] by currency, each on its own, as sums of two currencies say nothing: `$0.42`, `$2.00 + 1.50 EUR`. Null for none. */
+internal fun costsText(costs: Map<String, Double>): String? =
+  costs.entries.sortedWith(compareBy({ it.key != "USD" }, { it.key })).joinToString(" + ") { (currency, amount) -> costText(ThreadUsage(0, 0, cost = amount, currency = currency)).orEmpty() }.ifEmpty { null }
+
 /** A number of tokens for a person: `850`, `68k`, `1.5M`. */
 internal fun tokens(count: Long): String = when {
   count < 1_000 -> count.toString()

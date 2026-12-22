@@ -211,6 +211,7 @@ internal fun Facts(rows: List<FactRow>, onAction: (String) -> Unit = {}) {
             .kitFocusRing(state.partShown().ring, RoundedCornerShape(KitRadius.dp.control))
             .kitPress(state, "${row.name}: ${row.value}", Role.Button, true, { onAction(action) })
           Row(Modifier.fillMaxWidth().then(press), horizontalArrangement = Arrangement.spacedBy(S.s1_5), verticalAlignment = Alignment.CenterVertically) {
+            row.agent?.let { j3.ui.kit.AgentBadge(it, row.value, size = j3.ui.kit.BadgeSize.Inline) }
             row.dot?.let { Box(Modifier.size(Kit.size.dot.dp).background(Kit.colors.projects[it], CircleShape)) }
             if (row.icon == STACK_ICON) {
               val ink = Kit.colors.inkMuted

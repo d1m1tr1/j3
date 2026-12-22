@@ -94,5 +94,7 @@ class SwitchLineUiTest {
     }
     onNodeWithContentDescription("Claude Code. Worked for 1m 12s · 1 step", substring = true).assertExists()
     onNodeWithContentDescription("Codex").assertExists()
+    // Said once.
+    onNodeWithText("Codex").assertDoesNotExist()
   }
 }

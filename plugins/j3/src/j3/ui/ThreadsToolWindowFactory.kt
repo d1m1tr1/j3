@@ -194,6 +194,22 @@ internal class ThreadsController(private val project: Project, private val scope
     return out
   }
 
+  /** The agents that each thread had before, with the very record they were read for: a transcript is read again only when its thread changed. */
+  private val before = java.util.concurrent.ConcurrentHashMap<String, Pair<J3Thread, List<AgentBefore>>>()
+
+  /** The agents before the one that answers now, of each of [threads] that changed its agent. Reads a transcript for such a thread alone. */
+  private fun agentsBeforeNow(threads: List<J3Thread>): Map<String, List<AgentBefore>> {
+    val changed = threads.filter { it.segments.isNotEmpty() || it.previous != null }
+    before.keys.retainAll(changed.mapTo(HashSet()) { it.id })
+    return changed.associate { thread ->
+      thread.id to (before[thread.id]?.takeIf { it.first === thread }?.second ?: try {
+        agentsBefore(thread, j3.threads.visibleItems(sessions.store.peekTranscriptOrNull(thread.id).orEmpty())) { j3.agents.AgentDefinitions.byId(it)?.name }
+          .also { before[thread.id] = thread to it }
+      }
+      catch (_: Exception) { emptyList() })
+    }
+  }
+
   /**
    * Why the clean-up keeps the worktree of a settled thread, by the id of the thread: the row says it under the
    * pointer. Read whole from one plan of the clean-up, off the UI thread: once after the start, and after each
@@ -483,7 +499,7 @@ internal class ThreadsController(private val project: Project, private val scope
     val scratchIds = all.filter { Scratch.isScratch(it.projectPath) }.mapTo(HashSet()) { it.id }
     return threadListState(
       all, everyone, projectFilter.value, marks.value, selected, scratchIds, waiting = waiting.value, byProject = byProject.value, kept = keptWhy.value,
-      doing = doingNow(all), archived = archivedCount,
+      doing = doingNow(all), archived = archivedCount, before = agentsBeforeNow(all),
     )
   }
 

@@ -140,6 +140,7 @@ internal class DetailsModel(
       }
     }
     val card = needsYou(shown, items, nowMs)
+    val agents = j3.ui.threadAgents(shown, items) { AgentDefinitions.byId(it)?.name }
     val place = ask.space?.let { space -> SpacePlace(space.name, if (state.scratch) "" else alsoIn(shown.projectPath, space.id, space.all)) }
     return quietFacts(DetailsFacts(
       title = state.title, threadId = shown.id,
@@ -153,9 +154,9 @@ internal class DetailsModel(
       notes = (if (started) notes(shown.id) else null)?.takeIf { Files.isRegularFile(it, LinkOption.NOFOLLOW_LINKS) }
         ?.let { file -> notesRow(j3.threads.readNotes(file), j3.threads.notesChangedIn(items, file.toString()), shown.notesTold) },
       setup = setup,
-      usage = usage(shown.usage, nowMs / 1000, agent?.usageCommand?.takeIf { started }, turns),
+      usage = usage(shown.usage, nowMs / 1000, agent?.usageCommand?.takeIf { started }, turns, agents),
       snapshots = snapshots(state.snapshots, messages, worktree != null),
-      thread = threadRows(shown, detailsAgentName(shown.agentId, agent?.name ?: shown.agentId), turns, nowMs, java.time.ZoneId.systemDefault(), started, choices(shown)),
+      thread = threadRows(shown, detailsAgentName(shown.agentId, agent?.name ?: shown.agentId), turns, nowMs, java.time.ZoneId.systemDefault(), started, choices(shown), agents),
       started = started,
       artifacts = (if (started) artifacts(shown) else null)?.let { detailsArtifacts(it) },
     ))

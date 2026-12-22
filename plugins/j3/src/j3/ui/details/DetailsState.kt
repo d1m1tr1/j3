@@ -25,6 +25,7 @@ import j3.threads.pluginOf
 import j3.threads.skillName
 import j3.threads.skillsOfTurn
 import j3.threads.subagentTitle
+import j3.ui.ThreadAgents
 import j3.ui.chat.plain
 import j3.ui.chat.plainLine
 import j3.ui.chat.showsWhole
@@ -67,6 +68,8 @@ data class FactRow(
   val tip: String? = null,
   /** j3's line icon before the value ([STACK_ICON]); null for none. */
   val icon: String? = null,
+  /** The agent whose badge stands before the value, by its id; null for none. */
+  val agent: String? = null,
 )
 
 /** What the panel says of a worktree whose folder is gone. */
@@ -742,13 +745,17 @@ fun modeInForce(thread: J3Thread, agent: j3.agents.AgentDefinition?, reported: j
  */
 fun threadRows(
   thread: J3Thread, agentName: String, turns: Int, nowMs: Long, zone: java.time.ZoneId, started: Boolean, choices: ThreadChoices = ThreadChoices(),
+  /** The agents of a thread that had more than one; null for one agent. */
+  agents: ThreadAgents? = null,
 ): List<FactRow> {
   val model = listOfNotNull(thread.modelId?.let { id -> choices.models.firstOrNull { it.id == id }?.label?.takeIf { it.isNotBlank() } ?: id },
                             thread.effortId?.let { id -> choices.efforts.firstOrNull { it.id == id }?.label?.takeIf { it.isNotBlank() } ?: id }).joinToString(" · ")
   val planning = thread.permissionMode == PermissionMode.PLAN
   val since = startedText(thread.createdAt, nowMs, 0, zone)
   return listOfNotNull(
-    FactRow("Agent", agentName),
+    if (agents == null) FactRow("Agent", agentName)
+    else FactRow("Agent", agents.now.name, agents.since?.let { "· since turn $it" } ?: "· no turn yet", agent = agents.now.id),
+    *agents?.before.orEmpty().map { FactRow("Before", it.name, if (it.turns.isEmpty()) "" else "· ${it.turns}", agent = it.id) }.toTypedArray(),
     model.takeIf { it.isNotEmpty() }?.let { FactRow("Model", it) },
     // In plan mode the row says `Plan`, and after it the mode the thread comes back to.
     if (planning) FactRow("Mode", PermissionMode.PLAN.label, thread.modeBeforePlan?.let { "· was ${it.label}" }.orEmpty())
@@ -765,11 +772,11 @@ fun threadRows(
  * [nowSeconds] is the time, for when a limit resets. The grid says the cost of the session beside the [turns] of the
  * thread. What a turn took is the agent's to report: j3 counts nothing itself, and says `not reported` until one does.
  */
-fun usage(usage: j3.usage.ThreadUsage?, nowSeconds: Long, command: String?, turns: Int = 0): UsageFacts? {
+fun usage(usage: j3.usage.ThreadUsage?, nowSeconds: Long, command: String?, turns: Int = 0, agents: ThreadAgents? = null): UsageFacts? {
   val meter = j3.ui.chat.contextMeter(usage)
   // The cost stands in the grid, the limits under it.
   val lines = j3.usage.usageLines(usage?.copy(cost = null), nowSeconds, context = false)
-  if (meter == null && lines.isEmpty() && command == null && usage?.cost == null) return null
+  if (meter == null && lines.isEmpty() && command == null && usage?.cost == null && agents == null) return null
   val used = usage?.takeIf { meter != null }?.let { j3.usage.tokens(it.used.coerceAtLeast(0)) }
   val size = usage?.takeIf { meter != null }?.let { "of ${j3.usage.tokens(it.size)}" }
   val cost = usage?.let { j3.usage.costText(it) }
@@ -778,6 +785,15 @@ fun usage(usage: j3.usage.ThreadUsage?, nowSeconds: Long, command: String?, turn
     cost != null -> FactRow("Thread", cost, turnsSaid?.let { "· $it" }.orEmpty())
     turnsSaid != null -> FactRow("Thread", turnsSaid)
     else -> FactRow("Thread", "not reported", style = FactStyle.DIM)
+  }
+  // One line for each agent of a thread that had more than one. What the context and the limits say is the agent's that has the thread.
+  val byAgent = agents?.let { listOf(it.now) + it.before }.orEmpty().map { agent ->
+    FactRow(agent.name, j3.usage.costsText(agent.costs) ?: "not reported", if (agent.count == 0) "" else "· ${agent.count} ${if (agent.count == 1) "turn" else "turns"}")
+  }
+  if (agents != null) {
+    val costs = byAgent.firstOrNull { it.value != "not reported" }?.value
+    return UsageFacts(meter?.percent, used, size?.let { "$it · ${agents.now.name}" }, lines.map { "${agents.now.name} $it" }, command,
+                      if (used != null) "context $used $size" else costs ?: "", byAgent)
   }
   val grid = if (usage == null || (meter == null && cost == null)) emptyList() else listOf(FactRow("This turn", "not reported", style = FactStyle.DIM), thread)
   return UsageFacts(meter?.percent, used, size, lines, command, if (used != null) "context $used $size" else cost ?: lines.firstOrNull().orEmpty(), grid)

@@ -327,6 +327,8 @@ data class ThreadRow(
   val checkedBy: List<String> = emptyList(),
   /** A review thread: it changes nothing. */
   val readOnly: Boolean = false,
+  /** The agents that had the thread before the one that answers now, the newest first; empty for a thread with one agent. */
+  val before: List<AgentBefore> = emptyList(),
 ) {
   val statusLabel: String get() = status.label
   val live: Boolean get() = status == ThreadStatus.WORKING || status == ThreadStatus.APPROVAL || status == ThreadStatus.QUESTION
@@ -561,9 +563,10 @@ fun hoverButtons(row: ThreadRow): List<HoverButton> {
 /** Where the buttons of [row] stand: on line 1 in place of the time, or on line 2 when line 1 has a state word to keep. */
 fun hoverPlace(row: ThreadRow): HoverPlace = if (stateWord(row) == null) HoverPlace.Line1 else HoverPlace.Line2
 
-/** The lines of the card of [row], in their order: the agent, the place, the checks, the talk, the pull request, and what the row does not show. */
+/** The lines of the card of [row], in their order: the agent and the ones before it, the place, the checks, the talk, the pull request, and what the row does not show. */
 fun tipLines(row: ThreadRow): List<TipLine> = buildList {
   add(TipLine(TipKind.Agent, row.agentName, row.model.orEmpty(), agentId = row.agentId))
+  for (agent in row.before) add(TipLine(TipKind.Agent, agent.name, if (agent.turns.isEmpty()) "before" else "before, ${agent.turns}", agentId = agent.id))
   add(if (row.branch != null) TipLine(TipKind.Place, row.branch, row.place) else TipLine(TipKind.Place, row.place))
   for (name in row.checkedBy) add(TipLine(TipKind.CheckedBy, "Checked by $name", agentId = j3.agents.AgentDefinitions.all().firstOrNull { it.name == name }?.id))
   if (row.talked.isNotEmpty()) add(TipLine(TipKind.Talked, row.talked))
@@ -1164,6 +1167,8 @@ fun threadsPanelState(
    * UI thread ([j3.threads.Scratch.isScratch]): this builder reads no file.
    */
   scratchIds: Set<String> = emptySet(),
+  /** The agents that each thread had before, by the id of the thread. */
+  before: Map<String, List<AgentBefore>> = emptyMap(),
 ): ThreadsPanelState {
   // An archived thread is in no section: the sections are built from the rest.
   val threads = j3.threads.listed(given) { it.archivedAt }
@@ -1209,6 +1214,7 @@ fun threadsPanelState(
       projectMark = if (scratch) null else projectColor(project(thread)),
       agentId = thread.agentId,
       agentName = agent(thread),
+      before = before[thread.id].orEmpty(),
       model = thread.modelId,
       pinned = thread.pinned,
       lastSaid = thread.lastSaid,
