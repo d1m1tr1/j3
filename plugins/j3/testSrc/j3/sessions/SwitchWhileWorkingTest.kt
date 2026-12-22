@@ -485,6 +485,42 @@ class SwitchWhileWorkingTest {
   }
 
   @Test
+  fun `after a restart a command of the old agent still holds no Done of the new one`() = withTempHome { home ->
+    agentTest { scope ->
+      val f = withCommand(scope, home)
+      f.await("the process is kept") { f.background().single().pid != null }
+      // It outlives the change, as one whose stop did not reach it.
+      for (pid in listOf(30L, 31L)) f.table.procs.getValue(pid).immune = true
+      f.session.switchAgent(f.agents.codex, f.seen())
+      f.agents.next.process = null
+      f.session.send("go on")
+      // As after a restart of the app: no session of this run started the command.
+      f.session.forgetStarts()
+      val agents = SwitchAgents()
+      agents.next.holds = { false }
+      val again = ThreadSession(f.id, ThreadStore(), agents.codex, scope, currentAgent = agents::byId, claudeConfig = { home.resolve("claude-config") }, processes = f.table)
+      again.swept.join()
+      withTimeout(5_000) { while (again.liveWork.value.live.isEmpty()) delay(10) }
+      assertTrue(again.liveWork.value.live.single().before)
+    }
+  }
+
+  @Test
+  fun `a stop that never ends does not hold a start beyond the limit`() = withTempHome { home ->
+    agentTest { scope ->
+      val f = withCommand(scope, home)
+      for (pid in listOf(30L, 31L)) f.table.procs.getValue(pid).immune = true
+      f.session.liveStop.killMs = 60_000
+      f.session.closingWaitMs = 200
+      f.session.switchAgent(f.agents.codex, f.seen())
+      f.session.submit("go on")
+      f.await("it is not held for ever") { !f.session.busy }
+      assertEquals(emptyList<SwitchAgents.Connection>(), f.codex)
+      assertEquals(listOf("go on"), f.waiting())
+    }
+  }
+
+  @Test
   fun `an answer that never reaches the agent does not hold the change beyond its limit`() = withTempHome { home ->
     agentTest { scope ->
       val f = running(scope, home) { listOf(said, AgentEvent.QuestionAsked("q1", null, "Which?", listOf(j3.agents.QuestionField("a", "Which?", freeText = true)))) }

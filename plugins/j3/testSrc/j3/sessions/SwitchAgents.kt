@@ -59,6 +59,8 @@ internal class SwitchAgents {
     @Volatile var modes: List<String> = emptyList()
     @Volatile var models: List<ModelChoice> = emptyList()
     @Volatile var canSteer = true
+    /** Runs when the agent is told a model. It can throw what the agent refuses it with. */
+    @Volatile var onModel: (String) -> Unit = {}
   }
 
   @Volatile var next = Plan()
@@ -156,7 +158,7 @@ internal class SwitchAgents {
 
     override suspend fun answerPermission(requestId: String, choiceId: String?) {}
     override suspend fun answerQuestion(requestId: String, answers: Map<String, List<String>>?) = plan.onAnswer()
-    override suspend fun selectModel(modelId: String) {}
+    override suspend fun selectModel(modelId: String) = plan.onModel(modelId)
     override suspend fun selectEffort(effortId: String) {}
     override suspend fun selectMode(modeId: String): Boolean {
       modes += modeId
@@ -175,8 +177,8 @@ internal class SwitchAgents {
   }
 }
 
-/** The files of [home] as they are now, in a folder of their own: what a crash at this moment leaves. */
-internal fun crashed(home: Path, to: Path): Path {
+/** The files of [home] as they are at this moment, in a folder of their own: what a crash at this moment leaves. */
+internal fun filesAtCrash(home: Path, to: Path): Path {
   home.toFile().copyRecursively(to.toFile(), overwrite = true)
   return to
 }

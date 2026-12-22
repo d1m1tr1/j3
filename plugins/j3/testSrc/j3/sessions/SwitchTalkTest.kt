@@ -354,6 +354,42 @@ class SwitchTalkTest {
   }
 
   @Test
+  fun `another program that is confirmed under the same id gets no browser permission and no tab of the first`() {
+    lateinit var own: AgentDefinition
+    fun mine(command: String, agents: SwitchAgents) = AgentDefinition("custom:mine", "My agent", modeIds = agents.codex.modeIds, custom = j3.settings.CustomAgent("custom:mine", "My agent", listOf(command)), connect = agents.codex.connect)
+    run(byId = { agents -> own = mine("/opt/one", agents); { id -> if (id == "custom:mine") own else agents.byId(id) } }) { f ->
+      f.receiver.send("first")
+      f.switch(own)
+      // A command of the agent starts it, and the conversation is still to come.
+      f.receiver.send("/status")
+      val segment = f.store.get(f.b)!!.segment
+      f.talk.allowBrowserSite(f.b, "http://localhost:3000/")
+      assertTrue(f.talk.browserMayLoad(f.b, "http://localhost:3000/", userPreview = false))
+      own = mine("/opt/two", f.agents)
+      f.switch(own)
+      assertFalse(f.talk.browserMayLoad(f.b, "http://localhost:3000/", userPreview = false))
+      assertEquals(f.b to segment + 1, f.browser.last())
+      f.receiver.submit("go on")
+      f.await("it starts") { f.heard().any { HANDOFF_START in it.second } }
+    }
+  }
+
+  @Test
+  fun `a title with a token in it is not told to another thread as it is`() = run { f ->
+    f.store.update(f.b) { it.copy(title = "API_KEY=abc123def456 is wrong") }
+    f.level.set(Level.ALLOWED)
+    f.agents.next.holds = { it == "first" }
+    f.agents.next.answer = { if (it == "first") listOf(said) else listOf(said, ended) }
+    f.receiver.submit("first")
+    f.await("the turn runs") { f.agents.made.lastOrNull()?.holding?.isCompleted == true }
+    sends(f, "Which file?").await()
+    f.switch()
+    assertTrue(f.notices(f.a).any { "changed to another agent" in it })
+    assertTrue(f.notices(f.a).none { "abc123" in it && "changed to another agent" in it }, f.notices(f.a).toString())
+    assertFalse("abc123" in changedAgent("API_KEY=abc123def456 is wrong"))
+  }
+
+  @Test
   fun `an old card with no agent on it delivers nothing`() = run { f ->
     f.store.append(f.a, TranscriptItem.TalkAsk("talk-ask-old", f.b, "Totals", "Claude Code", "p", "Which file?", "Claude Code"))
     f.talk.answerAsk(f.a, "talk-ask-old", send = true)

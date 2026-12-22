@@ -116,6 +116,23 @@ class SwitchPickTest {
   }
 
   @Test
+  fun `a message that was pressed for the agent before and is still being looked at does not go to the new one`() = withTempHome {
+    agentTest { scope ->
+      for (steer in listOf(false, true)) {
+        val f = fixture(scope)
+        // The files of a message are looked at after the press: the user changes the agent meanwhile.
+        f.model.beforeSubmit = { kotlinx.coroutines.runBlocking { assertEquals(j3.sessions.SwitchResult.Done, f.session.switchAgent(f.agents.codex, f.session.switchSeen(f.agents.codex)!!)) } }
+        val sent = if (steer) f.model.steer("for Claude Code") else f.model.send("for Claude Code")
+        delay(200)
+        f.await("nothing runs") { !f.session.busy }
+        assertEquals(emptyList<SwitchAgents.Connection>(), f.agents.of("codex-test"))
+        // It is in the box still, or it waits for the user's word: never gone, and never sent.
+        assertEquals(1, (if (sent) 0 else 1) + f.session.queued.value.count { it.text == "for Claude Code" })
+      }
+    }
+  }
+
+  @Test
   fun `the focus that a change gives to the box keeps the words that wait for it`() {
     ComposerRequests.insertWhenShown("t-words", "some words", nowMs = 1_000)
     ComposerRequests.focusWhenShown("t-words", nowMs = 1_001)

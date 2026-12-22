@@ -19,6 +19,34 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Test
 
 class SendCommentsTest {
+  @Test
+  fun `a queued message that does not start before its comments are let go gives them back, once`() = withTempHome {
+    agentTest { background ->
+      val store = ThreadStore()
+      val agents = j3.sessions.SwitchAgents()
+      val id = store.create("/tmp", agents.claude.id, null, "Totals").id
+      val session = ThreadSession(id, store, agents.claude, background, currentAgent = agents::byId, claudeConfig = { java.nio.file.Path.of("/nonexistent-j3-test-config") })
+      val comments = ReviewComments()
+      session.send("first")
+      assertEquals(j3.sessions.SwitchResult.Done, session.switchAgent(agents.codex, session.switchSeen(agents.codex)!!))
+      val starts = kotlinx.coroutines.CompletableDeferred<Unit>()
+      agents.next.onStart = { starts.await(); throw IllegalStateException("no") }
+      session.submit(j3.agents.Message("one"), onNotStarted = {})
+      val comment = comments.add(id, "a.txt", 3, 3, "x", "rename this")
+      val later = ArrayList<() -> Unit>()
+      val back = java.util.concurrent.CopyOnWriteArrayList<String?>()
+      assertEquals(Sent.WAITING, sendTaken(session, comments, id, takePending(comments, id), "two", later = { later += it }, notStarted = { _, whole -> back += whole }))
+      starts.complete(Unit)
+      withTimeout(10_000) { while (session.busy) kotlinx.coroutines.delay(10) }
+      session.sendNow(session.queued.value.single().id).join()
+      withTimeout(10_000) { while (back.isEmpty()) kotlinx.coroutines.delay(10) }
+      // The file work of the press comes only now.
+      later.forEach { it() }
+      assertEquals(listOf<String?>(null), back.toList())
+      assertEquals(listOf(comment.id), comments.pending(id).map { it.id })
+    }
+  }
+
   private class Fixture(val store: ThreadStore, val id: String, val session: ThreadSession, val comments: ReviewComments, val background: CoroutineScope) {
     /** A tab of the thread: each tab has a model of its own on the one session. */
     fun tab() = ChatViewModel(id, store, session, "Replay", AgentDefinitions.replay.modes, background, comments)

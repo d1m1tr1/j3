@@ -479,6 +479,25 @@ class SwitchQueueTest {
   }
 
   @Test
+  fun `a steer that was pressed during a switch that is given up does not start the old agent`() = withTempHome {
+    agentTest { scope ->
+      val f = fixture(scope)
+      f.session.send("hello")
+      val sent = f.agents.claimed.size
+      val looked = kotlinx.coroutines.CompletableDeferred<Unit>()
+      f.session.steerPicked = { looked.await() }
+      val reservation = f.session.beginSwitch()!!
+      val job = f.session.steer(j3.agents.Message("for the new one"))
+      f.session.endSwitch(reservation, changed = false)
+      looked.complete(Unit)
+      job.join()
+      delay(100)
+      assertEquals(sent, f.agents.claimed.size)
+      assertEquals(listOf("for the new one"), f.session.queued.value.map { it.text })
+    }
+  }
+
+  @Test
   fun `an own turn that opens during the switch starts no worker, and is read when the switch is given up`() = withTempHome {
     agentTest { scope ->
       val f = running(scope)

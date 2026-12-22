@@ -133,6 +133,9 @@ const val NOTES_TAKE_AGENTS = "Take the agent's"
 
 private val notesCommit = Any()
 
+/** Removes the notes [file] when they are still the [initial] that j3 wrote: in one step with every save, so that nobody's words go. */
+internal fun removeUntouchedNotes(file: Path, initial: String): Boolean = synchronized(notesCommit) { readNotes(file) == initial && Files.deleteIfExists(file) }
+
 internal fun saveAgentNotes(folder: Path, bytes: ByteArray, base: NotesSeen, valid: () -> Boolean): NotesSave =
   writeNotes(folder, bytes, { it == base && valid() }, null)
 

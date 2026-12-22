@@ -968,6 +968,9 @@ class ThreadSession(
   /** Counts the reservations. Guarded by [gate]. */
   private var reservations = 0L
 
+  /** The number of the last change of agent that was made. Guarded by [gate]. */
+  private var lastChange = -1L
+
   /**
    * The segment that runs when its agent has taken no message yet: only the user's own message starts it. Null for
    * any other. Reads the thread from the store's map, which takes no lock.
@@ -1089,6 +1092,7 @@ class ThreadSession(
     val token = synchronized(gate) {
       if (switching != reservation) return
       switching = null
+      if (changed) lastChange = reservation
       val segment = store.get(threadId)?.segment
       for (message in pending) {
         // An agent that has taken nothing yet starts with what the user gives to it, and the rest follows. After a return
@@ -1246,6 +1250,9 @@ class ThreadSession(
 
   /** A seam for tests: runs in the worker after a turn is completely over and before the next message is picked. */
   internal var betweenTurns: (suspend () -> Unit)? = null
+
+  /** A seam for tests: runs when a steered message is looked at, a moment after its press. */
+  internal var steerPicked: (suspend () -> Unit)? = null
 
   /** A seam for tests: runs in the worker after it picked an own turn and before it reads that turn. */
   internal var ownPicked: (suspend () -> Unit)? = null
@@ -1421,7 +1428,8 @@ class ThreadSession(
     val confirm = { it: j3.threads.J3Thread ->
       done = it.opening && it.segment == seen.segment && it.agentId == target.id
       // The session, the model and the effort were the other program's.
-      if (done) it.copy(openingAs = seen.to, sessionId = null, usage = it.usage?.afterSession(), modelId = null, modelUnlisted = false, effortId = null,
+      // It is a segment of its own: what the user allowed the other program, and its tabs, stay with that one.
+      if (done) it.copy(segment = it.segment + 1, openingAs = seen.to, sessionId = null, usage = it.usage?.afterSession(), modelId = null, modelUnlisted = false, effortId = null,
                         permissionMode = seen.mode, modeBeforePlan = if (seen.mode == it.permissionMode) it.modeBeforePlan else null) else it
     }
     // The thread in memory is confirmed also when the disk refuses it: the file catches up with the next write.
@@ -1432,6 +1440,12 @@ class ThreadSession(
     takeAgent(target)
     rulesSentOn = null
     resumed = false
+    val meant = synchronized(gate) {
+      // A press from before was for the other program.
+      lastChange = ++reservations
+      pending.filter { forAnother(it) }.mapNotNullTo(LinkedHashSet()) { it.message.from?.id }
+    }
+    talk.agentChanged(threadId, meant)
     _switchProblem.value = null
     try { onReserved() } catch (_: Exception) {}
     return SwitchResult.Done
@@ -1588,11 +1602,10 @@ class ThreadSession(
    */
   private suspend fun awaitClosings(closesBefore: Int): String? {
     val until = System.nanoTime() + closingWaitMs * 1_000_000
-    // The steps of a stop have their own end, and the last of them is a signal: they are waited for whole.
     for (closing in synchronized(gate) { ArrayList(closings) }) {
       while (closing.ended?.isDone == false || stopsStill(closing)) {
         if (stopRequested || closes.get() != closesBefore) return null
-        if (System.nanoTime() >= until && closing.ended?.isDone == false) return closing.name
+        if (System.nanoTime() >= until) return closing.name
         delay(20)
       }
       val end = try { closing.ended?.getNow(null) } catch (_: Exception) { j3.agents.AgentEnd(unsure = true) }
@@ -1750,8 +1763,11 @@ class ThreadSession(
   fun submit(text: String, onAccepted: () -> Unit = {}, onDropped: () -> Unit = {}): Submitted? = submit(Message(text), onAccepted, onDropped)
 
   /** [submit] with attachments. Attachments alone are a message; blank text without any is not. */
-  fun submit(message: Message, onAccepted: () -> Unit = {}, onDropped: () -> Unit = {}, onWaiting: () -> Unit = {}, onNotStarted: ((String) -> Unit)? = null): Submitted? =
-    submit(message, onAccepted, onDropped, onWaiting, onNotStarted, from = null)
+  fun submit(message: Message, onAccepted: () -> Unit = {}, onDropped: () -> Unit = {}, onWaiting: () -> Unit = {}, onNotStarted: ((String) -> Unit)? = null, pressedAt: Long? = null): Submitted? =
+    submit(message, onAccepted, onDropped, onWaiting, onNotStarted, from = null, pressedAt = pressedAt)
+
+  /** The number of the last change of agent that began. A press that is handed over later says with it which agent the user saw. */
+  internal val changeMark: Long get() = synchronized(gate) { reservations }
 
   /**
    * A message of the agent of the thread [from], sent with j3's tool: it waits behind a running turn, or starts one
@@ -1770,6 +1786,10 @@ class ThreadSession(
     note: Boolean = false, onHeld: () -> Unit = {},
     /** The numbers of Stops and of changes of agent when the message was first given to the session: after one more it starts no turn, and waits for the user. */
     waitsAfter: Pair<Int, Long>? = null,
+    /** The number of the change of agent that was under way at the press ([changeMark]): the message is for the agent of that change, and waits when it was given up or another came after it. */
+    forChange: Long? = null,
+    /** [changeMark] as it was when the user pressed: after another change of agent the message is not taken, and stays with its sender. */
+    pressedAt: Long? = null,
   ): Submitted? {
     if (message.text.isBlank() && message.attachments.isEmpty() && message.quotes.isEmpty()) return null
     if (onlyOtherProjects(message)) {
@@ -1787,8 +1807,8 @@ class ThreadSession(
     val takes = takesMessage(store.get(threadId))
     val token = synchronized(gate) {
       // Decided in one step with taking the message: a thread that is being deleted takes none.
-      if (retired || !takes) return@synchronized refused
-      val takenBack = waitsAfter != null && waitsAfter != (stops to reservations)
+      if (retired || !takes || (pressedAt != null && pressedAt != reservations)) return@synchronized refused
+      val takenBack = (waitsAfter != null && waitsAfter != (stops to reservations)) || (forChange != null && switching != forChange && (lastChange != forChange || reservations != forChange))
       // While the agent changes nothing starts. A new agent is started by the user alone.
       val waits = workerActive || switching != null || takenBack || (origin != MessageOrigin.USER && openingSegment() != null)
       val token = if (waits) null else claim()
@@ -1896,15 +1916,15 @@ class ThreadSession(
    * answer j3 cannot read, a failure after the request went out) it is written as steered with a warning and is not
    * sent again. One of the three always happens, and never two.
    */
-  fun steer(message: Message, onAccepted: () -> Unit = {}, onDropped: () -> Unit = {}, onWaiting: () -> Unit = {}, onNotStarted: ((String) -> Unit)? = null): Job {
+  fun steer(message: Message, onAccepted: () -> Unit = {}, onDropped: () -> Unit = {}, onWaiting: () -> Unit = {}, onNotStarted: ((String) -> Unit)? = null, pressedAt: Long? = null): Job {
     // As it is at the press: the work can begin after a Stop, or after a whole change of agent.
     var seen = 0
     var switches = 0L
     var changing = false
     val gone = synchronized(gate) {
       seen = stops
-      switches = reservations
-      changing = switching != null
+      switches = pressedAt ?: reservations
+      changing = switching != null && switches == reservations
       retired
     }
     return scope.launch { steer(message, gone, seen to switches, changing, onAccepted, onDropped, onWaiting, onNotStarted) }
@@ -1914,6 +1934,7 @@ class ThreadSession(
     message: Message, gone: Boolean, seen: Pair<Int, Long>, changing: Boolean, onAccepted: () -> Unit, onDropped: () -> Unit, onWaiting: () -> Unit,
     onNotStarted: ((String) -> Unit)?,
   ) {
+    steerPicked?.invoke()
     if (message.text.isBlank() && message.attachments.isEmpty() && message.quotes.isEmpty()) return
     // A thread that is being deleted takes nothing, into a running turn either. Neither does a settled or deleted one.
     if (gone || synchronized(gate) { retired } || !takesMessage(store.get(threadId)) || onlyOtherProjects(message)) {
@@ -1922,7 +1943,12 @@ class ThreadSession(
     }
     // Typed after the user confirmed a change of agent: it is for the new one, and waits for it.
     if (changing) {
-      if (submit(message, onAccepted, onDropped, onWaiting, onNotStarted)?.waiting == true) onWaiting()
+      if (submit(message, onAccepted, onDropped, onWaiting, onNotStarted, from = null, forChange = seen.second)?.waiting == true) onWaiting()
+      return
+    }
+    // Pressed for an agent that the thread has no more: it goes into no turn of another one, and waits for the user.
+    if (synchronized(gate) { reservations != seen.second }) {
+      if (submit(message, onAccepted, onDropped, onWaiting, onNotStarted, from = null, waitsAfter = seen)?.waiting == true) onWaiting()
       return
     }
     intoTurn(message, seen.first, onAccepted) {
@@ -4478,6 +4504,12 @@ class ThreadSession(
         startWaits = unstarted(SwitchProblem.Kind.MODE, switchWord("start.mode", agent.name, mode.label))
         return false
       }
+      // After a change of agent j3's own answers are no way through for a review: the agent is stopped.
+      if (!switched && !atStart && store.get(threadId)?.let { it.isReview && it.segment > 0 } == true) {
+        store.append(threadId, TranscriptItem.Notice("mode-${System.nanoTime()}", switchWord("review.left", agent.name), isError = true))
+        scope.launch { stopReviewer(connection) }
+        return false
+      }
       if (!switched) {
         val text = if (atStart) "The agent could not be switched to its ${mode.label} mode, so nothing was sent to it. " +
                                 "Send the message again to retry, or pick another mode."
@@ -4488,6 +4520,14 @@ class ThreadSession(
       }
       return true
     }
+  }
+
+  /** Stops the reply of [reviewer], which does not keep to the mode of its review, and lets it go: the next start asks it for the mode again. */
+  private suspend fun stopReviewer(reviewer: AgentConnection) {
+    if (this.connection !== reviewer) return
+    stop()
+    withTimeoutOrNull(RETIRE_WAIT_MS) { while (busy) delay(20) }
+    if (this.connection === reviewer) dropConnection()
   }
 
   /**
@@ -4837,7 +4877,7 @@ class ThreadSession(
 
   /** ` It said: …` with the words of the agent's refusal [e] on one line; nothing when it gave none. */
   private fun refusalReason(e: Throwable): String {
-    val said = e.message?.let { j3.talk.withoutSecrets(it, talkTools?.secrets?.invoke().orEmpty()) }
+    val said = e.message?.let(handoffMask(talk.secretsOf(threadId) + talkTools?.secrets?.invoke().orEmpty()))
       ?.replace(Regex("[\\p{Cntrl}\\s]+"), " ")?.trim()?.takeIf { it.isNotEmpty() } ?: return ""
     return " It said: " + if (said.length > REFUSAL_MAX) said.take(REFUSAL_MAX) + "…" else said
   }
@@ -6068,9 +6108,24 @@ class ThreadSession(
     return synchronized(transcriptOrder) {
       if (startedKey(item.key) in startedHere || _liveWork.value.entries.any { it.key == item.key }) return@synchronized true
       startedHere += startedKey(item.key)
-      live(LiveSignal.Started(liveEntry(item, RESTORED_OWNER.copy(sessionId = item.sessionId), LiveProvider.RESTORED).copy(identity = identity, agentAlive = false)))
+      live(LiveSignal.Started(liveEntry(item, RESTORED_OWNER.copy(sessionId = item.sessionId), LiveProvider.RESTORED).copy(identity = identity, agentAlive = false, before = ofAgentBefore(item))))
       true
     }
+  }
+
+  /** Whether the command [item] was started by an agent that the thread had before: it holds no Done of the one it has now. */
+  private fun ofAgentBefore(item: TranscriptItem.Background): Boolean {
+    val thread = store.get(threadId)?.takeIf { it.segment > 0 } ?: return false
+    if (item.sessionId != null && item.sessionId == thread.sessionId) return false
+    // The turns of this segment begin with the message that carried the conversation. Without one no turn is surely of it.
+    val began = store.transcript(threadId).firstNotNullOfOrNull { row -> (row as? TranscriptItem.UserMessage)?.takeIf { it.handover?.segment == thread.segment }?.let { j3.threads.turnNumberOf(it.key) } } ?: return true
+    val turn = j3.threads.turnNumberOf(item.toolKey) ?: return true
+    return turn < began
+  }
+
+  /** A seam for tests: the background items of this thread are of an earlier run of the app from now on. */
+  internal fun forgetStarts() {
+    startedHere.removeIf { it.startsWith("$threadId/") }
   }
 
   /** The name of the background item [key] of this thread in [startedHere]. */

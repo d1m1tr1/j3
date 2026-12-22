@@ -782,8 +782,10 @@ class ChatViewModel(
     text: String, attachments: List<Attachment>, steer: Boolean, seen: Long = boxWriting(Draft(text, attachments)), runCard: j3.threads.RunRef? = null, onHanded: () -> Unit = {},
     /** The message box's own send: only that takes the quoted blocks that wait in the box. */
     fromBox: Boolean = true,
+    /** The agent that the user saw at the press, by the number of the last change of agent. */
+    pressedAt: Long = session.changeMark,
   ): Boolean =
-    when (deliver(text, attachments, steer, seen, byItself = false, runCard = runCard, onHanded = onHanded, fromBox = fromBox)) {
+    when (deliver(text, attachments, steer, seen, byItself = false, runCard = runCard, onHanded = onHanded, fromBox = fromBox, pressedAt = pressedAt)) {
       Passed.SENT -> true
       Passed.ALREADY_SENT -> {
         // The caller empties the box: what is typed next is a new writing, also the same words. Until it does, the box
@@ -826,6 +828,8 @@ class ChatViewModel(
     text: String, attachments: List<Attachment>, steer: Boolean, seen: Long, byItself: Boolean, runCard: j3.threads.RunRef? = null, onHanded: () -> Unit = {}, admit: () -> Boolean = { true },
     /** False for a send that is not the box's own (the result of a card): the quoted blocks stay in the box. A start nobody pressed for ([byItself]) takes none either. */
     fromBox: Boolean = true,
+    /** See [pressed]; null for a start that nobody pressed for. */
+    pressedAt: Long? = null,
   ): Passed {
     // A thread that could not be read takes no message: the user has not seen what it holds.
     if (_state.value.readProblem != null) return Passed.NOTHING
@@ -866,7 +870,7 @@ class ChatViewModel(
           // nothing. The session asks the agent and waits for its answer on its own.
           val press = Press(pressLimitMs)
           val sent = j3.review.sendTaken(session, comments, threadId, taken, text, attachments, steer = true, later = { afterwards += it },
-                                         selections = picked.get()?.payloads.orEmpty(), dropped = unpick, selectionsFolder = pickedIn, quotes = quoted.get(),
+                                         selections = picked.get()?.payloads.orEmpty(), dropped = unpick, selectionsFolder = pickedIn, quotes = quoted.get(), pressedAt = pressedAt,
                                          notStarted = { _, whole -> press.comesBack(); unpick(); cameBack(Draft(whole ?: text, attachments), firstStepsWent = false) })
           afterHanded?.invoke()
           // The box is emptied by whoever called; what was typed is the session's from here on and no longer a draft.
@@ -880,7 +884,7 @@ class ChatViewModel(
           if (!byItself && j3.sessions.takesSelection(text)) picked.set(selections.take(threadId, store.get(threadId)?.workDir.also { pickedIn = it }).also(::sayDropped))
           // A start nobody pressed for takes no quoted block either: a block goes on the user's own send.
           if (fromBox && !byItself && j3.sessions.takesSelection(text)) quoted.set(takeQuotes())
-          handOver(text, attachments, taken, seen, byItself, picked.get()?.payloads.orEmpty(), pickedIn, unpick, runCard, quoted.get()) { afterwards += it }.also { if (!it) unpick() }
+          handOver(text, attachments, taken, seen, byItself, picked.get()?.payloads.orEmpty(), pickedIn, unpick, runCard, quoted.get(), pressedAt) { afterwards += it }.also { if (!it) unpick() }
         }.also { sent ->
           // In the gate: a box that goes away before it was emptied still holds this, and it is not a draft again ([closeDraft]).
           if (sent) synchronized(draftLock) { leftBox = Draft(text, attachments) }
@@ -988,9 +992,11 @@ class ChatViewModel(
    */
   suspend fun pressFromBox(text: String, attachments: List<Attachment> = emptyList(), steer: Boolean = false): BoxPress {
     val seen = boxWriting(Draft(text, attachments))
+    // The files are looked at after this: the user can change the agent meanwhile, and the message was not for that one.
+    val pressedAt = session.changeMark
     return withContext(Dispatchers.IO) {
       val problem = if (attachments.isEmpty()) null else firstProblem(attachments)
-      if (problem != null) BoxPress(sent = false, problem = problem) else BoxPress(pressed(text, attachments, steer, seen))
+      if (problem != null) BoxPress(sent = false, problem = problem) else BoxPress(pressed(text, attachments, steer, seen, pressedAt = pressedAt))
     }
   }
 
@@ -1058,7 +1064,7 @@ class ChatViewModel(
   private fun handOver(
     text: String, attachments: List<Attachment>, taken: j3.review.TakenComments, seen: Long, byItself: Boolean,
     picked: List<j3.sessions.SelectionPayload>, pickedIn: String?, unpick: () -> Unit, runCard: j3.threads.RunRef? = null,
-    quoted: List<j3.sessions.ThreadQuote> = emptyList(), later: (() -> Unit) -> Unit,
+    quoted: List<j3.sessions.ThreadQuote> = emptyList(), pressedAt: Long? = null, later: (() -> Unit) -> Unit,
   ): Boolean {
     // A message that did not start the thread, or the agent the user changed to, comes back: to the draft, and to the box when there is one.
     // Asked before the message is handed over: it can come back at any moment after that.
@@ -1069,7 +1075,7 @@ class ChatViewModel(
     val restored = java.util.concurrent.atomic.AtomicBoolean()
     val back = { unpick(); runCard?.let { from -> if (restored.compareAndSet(false, true)) afterDrop { runCards.leftQueue(threadId, from.card, from.run) } }; Unit }
     val press = Press(pressLimitMs)
-    val sent = j3.review.sendTaken(session, comments, threadId, taken, text, attachments, later = later, selections = picked, dropped = back, selectionsFolder = pickedIn, runCard = runCard, quotes = quoted,
+    val sent = j3.review.sendTaken(session, comments, threadId, taken, text, attachments, later = later, selections = picked, dropped = back, selectionsFolder = pickedIn, runCard = runCard, quotes = quoted, pressedAt = pressedAt,
                                    notStarted = { _, whole -> press.comesBack(); back(); cameBack(Draft(whole ?: text, attachments), firstOfProject) })
     afterHanded?.invoke()
     // The session has the message from here on; what was typed is no longer a draft. After a message that left by
@@ -1760,12 +1766,10 @@ class ChatViewModel(
       key?.close()
       return false
     }
-    scope.launch(Dispatchers.IO) {
-      try { agentChanged(changeAgent(agentId, key)) }
-      finally {
-        key?.close()
-        changingAgent.set(false)
-      }
+    // Also for a view that closes before this begins: nothing listens to the keys for ever.
+    scope.launch(Dispatchers.IO) { agentChanged(changeAgent(agentId, key)) }.invokeOnCompletion {
+      key?.close()
+      changingAgent.set(false)
     }
     return true
   }

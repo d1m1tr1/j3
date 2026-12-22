@@ -89,8 +89,11 @@ private fun plainAfterBearer(name: String, value: String): Boolean {
   return word.drop(1).none { it.isUpperCase() } && ('\n' in name || (name[0] == 'b' && !word[0].isUpperCase()))
 }
 
-/** A sentence and no value: it starts with a word of [PROSE], and four or more words follow. */
-private fun sentence(value: String): Boolean = value.trim().split(Regex("\\s+")).let { it.size >= 5 && prose(it.first()) }
+/** The names whose value can be a sentence: what stands behind one goes, whatever it reads like. */
+private val PASSPHRASE = Regex("(?i)pass|pwd|secret|credential")
+
+/** A sentence and no value of [name]: it starts with a word of [PROSE], and four or more words follow. Never for a password, which can be one. */
+private fun sentence(name: String, value: String): Boolean = !PASSPHRASE.containsMatchIn(name) && value.trim().split(Regex("\\s+")).let { it.size >= 5 && prose(it.first()) }
 
 /** [credentials], what follows `Authorization:`, with the secret taken out. */
 private fun authorizationMasked(credentials: String): String {
@@ -119,9 +122,9 @@ internal fun maskValues(text: String): String {
   }
   val keeps = { name: String, value: String -> noSecret(value) || counts(name, value) }
   out = QUOTED_NAME.valueMasked(out, keeps)
-  out = QUOTED_HEADER.valueMasked(out) { name, value -> keeps(name, value) || sentence(value) }
-  out = SETTING.valueMasked(out) { name, value -> keeps(name, value) || sentence(value) }
-  out = LABELLED.valueMasked(out) { name, value -> keeps(name, value) || sentence(value) }
+  out = QUOTED_HEADER.valueMasked(out) { name, value -> keeps(name, value) || sentence(name, value) }
+  out = SETTING.valueMasked(out) { name, value -> keeps(name, value) || sentence(name, value) }
+  out = LABELLED.valueMasked(out) { name, value -> keeps(name, value) || sentence(name, value) }
   out = ASSIGNED.replace(out) { found ->
     val (name, value) = found.destructured
     // A declaration in code: what stands there without quotes is a name or a call, and no text.

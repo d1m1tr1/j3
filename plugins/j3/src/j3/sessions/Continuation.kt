@@ -5,6 +5,7 @@ import j3.threads.TranscriptItem
 import j3.threads.continuedNotes
 import j3.threads.notesTemplate
 import j3.threads.readNotes
+import j3.threads.removeUntouchedNotes
 import j3.ui.threadLink
 import j3.ui.threadOfLink
 import java.util.ResourceBundle
@@ -71,8 +72,7 @@ internal class Continuation(
 
   /** Removes the notes that [startNotes] made, for a message that the agent did not take. Notes that somebody wrote in stay. */
   fun takeBackNotes(store: ThreadStore, id: String) {
-    val file = store.notesFile(id)
-    if (initial != null && readNotes(file) == initial) java.nio.file.Files.deleteIfExists(file)
+    if (initial != null) removeUntouchedNotes(store.notesFile(id), initial)
   }
 
   fun links(notice: TranscriptItem.Notice): List<TranscriptItem.Notice> {

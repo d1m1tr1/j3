@@ -366,6 +366,40 @@ class SwitchStartTest {
   }
 
   @Test
+  fun `after a change of agent a review stops an agent that leaves its mode and does not go back, in a turn and between two`() = withTempHome {
+    agentTest { scope ->
+      for (inTurn in listOf(true, false)) {
+        val f = fixture(scope)
+        f.store.update(f.id) { it.copy(reviewOf = j3.review.ReviewOf("reviewed", "Totals", "")) }
+        f.session.send("first")
+        f.to(f.agents.codex)
+        f.agents.next.holds = { inTurn }
+        f.agents.next.answer = { if (inTurn) listOf(said) else listOf(said, ended) }
+        f.submit("go on")
+        f.await("it has the message") { f.agents.of("codex-test").firstOrNull()?.let { if (inTurn) it.holding.isCompleted else !f.session.busy && it.prompts.isNotEmpty() } == true }
+        val codex = f.agents.of("codex-test").single()
+        codex.plan.takesMode = { false }
+        codex.saysMode("agent")
+        f.await("the agent is closed") { codex.closed && !f.session.busy }
+        assertTrue(f.notices().any { "review" in it && "stopped" in it }, f.notices().toString())
+      }
+    }
+  }
+
+  @Test
+  fun `what an agent says when it refuses a model shows no key`() = withTempHome {
+    agentTest { scope ->
+      val f = switched(scope)
+      f.agents.next.models = listOf(j3.agents.ModelChoice("m-1", "M 1"), j3.agents.ModelChoice("m-2", "M 2"))
+      f.agents.next.onModel = { throw IllegalStateException("no access with API_KEY=abc123def456") }
+      f.store.update(f.id) { it.copy(modelId = "m-2") }
+      f.says("go on")
+      assertTrue(f.notices().any { "did not take the model" in it }, f.notices().toString())
+      assertTrue(f.items().none { "abc123" in it.toString() })
+    }
+  }
+
+  @Test
   fun `a review asks for a mode that keeps it at each start after a change, also one after a return`() = withTempHome {
     agentTest { scope ->
       val agents = SwitchAgents()

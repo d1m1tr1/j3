@@ -440,7 +440,7 @@ class SwitchAgentTest {
       f.agents.next = SwitchAgents.Plan().apply { answer = { held.complete(Unit); kotlinx.coroutines.awaitCancellation() } }
       val turn = scope.launch { f.session.send("/status") }
       withTimeout(10_000) { held.await() }
-      val left = crashed(j3.J3Paths.threads(), home.resolve("crash"))
+      val left = filesAtCrash(j3.J3Paths.threads(), home.resolve("crash"))
       turn.cancel()
       val again = fixture(scope, ThreadStore(left), f.agents, f.id)
       assertTrue(again.session.switchBack() is SwitchResult.Refused)

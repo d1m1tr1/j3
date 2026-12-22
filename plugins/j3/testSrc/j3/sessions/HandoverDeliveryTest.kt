@@ -414,7 +414,7 @@ class HandoverDeliveryTest {
       f.session.switchSeams.at = { if (it == SwitchStep.WORKED) { held.complete(Unit); awaitCancellation() } }
       val turn = scope.launch { f.session.send("go on") }
       withTimeout(10_000) { held.await() }
-      val left = crashed(j3.J3Paths.threads(), home.resolve("crash"))
+      val left = filesAtCrash(j3.J3Paths.threads(), home.resolve("crash"))
       turn.cancel()
       // The file cannot be read while the session starts, and can later.
       val file = left.resolve(f.id).resolve("transcript.jsonl")
@@ -503,7 +503,7 @@ class HandoverDeliveryTest {
         val turn = scope.launch { f.session.send("go on") }
         withTimeout(10_000) { held.await() }
         // What is on the disk at this moment, and nothing that the session writes when it is cut off.
-        val left = crashed(j3.J3Paths.threads(), home.resolve("crash-$step"))
+        val left = filesAtCrash(j3.J3Paths.threads(), home.resolve("crash-$step"))
         turn.cancel()
         val store = ThreadStore(left)
         val agents = SwitchAgents()
@@ -535,7 +535,7 @@ class HandoverDeliveryTest {
       f.session.switchSeams.at = { if (it == SwitchStep.WORKED) { held.complete(Unit); awaitCancellation() } }
       val turn = scope.launch { f.session.send("go on") }
       withTimeout(10_000) { held.await() }
-      val store = ThreadStore(crashed(j3.J3Paths.threads(), home.resolve("crash")))
+      val store = ThreadStore(filesAtCrash(j3.J3Paths.threads(), home.resolve("crash")))
       turn.cancel()
       session(store, f.id, f.agents, scope).swept.join()
       assertEquals(null to false, store.get(f.id)!!.let { it.continues to it.handoffDue })
@@ -550,10 +550,10 @@ class HandoverDeliveryTest {
       f.session.switchSeams.at = { if (it == SwitchStep.WORKED) { held.complete(Unit); awaitCancellation() } }
       val turn = scope.launch { f.session.send("go on") }
       withTimeout(10_000) { held.await() }
-      crashed(j3.J3Paths.threads(), home.resolve("crash"))
+      filesAtCrash(j3.J3Paths.threads(), home.resolve("crash"))
       turn.cancel()
       repeat(20) { n ->
-        val store = ThreadStore(crashed(home.resolve("crash"), home.resolve("crash-$n")))
+        val store = ThreadStore(filesAtCrash(home.resolve("crash"), home.resolve("crash-$n")))
         val session = session(store, f.id, f.agents, scope)
         // A turn that a crash cut off is idle when j3 opens the thread again.
         store.update(f.id) { it.copy(state = ThreadState.IDLE) }
