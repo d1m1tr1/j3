@@ -30,7 +30,8 @@ import javax.swing.border.Border
 /*
  * The last button of the top bar, the settings gear, stands in one column with the icons of the right side bar. The
  * platform gives every button of the top bar the same room on both sides, so the two agree only when the theme's
- * numbers happen to. Here the room right of the last button is worked out from the side bar instead.
+ * numbers happen to. Here the room right of the last button is worked out from the side bar instead. A user who puts
+ * another button at the end of the bar has that one in the column.
  */
 
 /** What places an icon in the right side bar, in pixels: the [width] of its button, the room the theme keeps at its sides and the [icon]. */

@@ -124,10 +124,11 @@ internal class DevCommands : ProjectActivity {
           LOG.info("j3 dev motion-parts: " + motionParts(only) { LOG.info("j3 dev motion-parts $it") })
           return@watched
         }
-        // Issue #83: `top-bar-column [name]`: one line for each state, and the count of those that are not in line at the end.
+        // Issue #83: `top-bar-column [name] [full-screen]`: one line for each state, and the count of those that are not in line at the end.
         if (command.substringBefore(' ') == "top-bar-column") {
-          val name = command.substringAfter(' ', "now").filter { it.isLetterOrDigit() || it == '-' }
-          LOG.info("j3 dev top-bar-column: " + topBarColumn(project, name) { LOG.info("j3 top-bar-column $it") })
+          val words = command.split(' ').drop(1).filter { it.isNotEmpty() }
+          val name = words.firstOrNull { it != "full-screen" }?.filter { it.isLetterOrDigit() || it == '-' } ?: "now"
+          LOG.info("j3 dev top-bar-column: " + topBarColumn(project, name, "full-screen" in words) { LOG.info("j3 top-bar-column $it") })
           return@watched
         }
         if (command.startsWith("settings ")) return@watched settings(project, command.removePrefix("settings ").trim())

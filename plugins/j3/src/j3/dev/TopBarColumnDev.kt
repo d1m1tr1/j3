@@ -2,17 +2,21 @@ package j3.dev
 
 import com.intellij.ide.ui.LafManager
 import com.intellij.ide.ui.UISettings
+import com.intellij.openapi.actionSystem.ActionManager
+import com.intellij.openapi.actionSystem.ActionPlaces
 import com.intellij.openapi.actionSystem.ActionToolbar
 import com.intellij.openapi.actionSystem.ex.ActionButtonLook
 import com.intellij.openapi.actionSystem.impl.ActionButton
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.project.ProjectManager
 import com.intellij.openapi.wm.ToolWindowAnchor
 import com.intellij.openapi.wm.WindowManager
 import com.intellij.openapi.wm.ex.ToolWindowManagerEx
 import com.intellij.openapi.wm.impl.headertoolbar.MainToolbar
-import com.intellij.toolWindow.ResizeStripeManager
 import com.intellij.toolWindow.ToolWindowToolbar
+import com.intellij.ui.ClientProperty
+import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
 import j3.J3Paths
 import j3.ui.J3_DARK
@@ -31,18 +35,25 @@ import javax.swing.JFrame
 import javax.swing.SwingUtilities
 
 /*
- * The dev command `top-bar-column [name]` (#83): where the icon at the right end of the top bar stands and where the
+ * The dev command `top-bar-column [name] [full-screen]` (#83): where the icon at the right end of the top bar stands and where the
  * icons of the side bars stand, in the window's coordinates. It goes through j3 Light and j3 Dark, compact mode, the
  * names of the side bars, a wider side bar, a maximised window and hidden side bars, then through the other themes, and
  * puts every setting back. It paints the top right corner in-process, twice as large:
- * `dev-top-bar-<name>-<theme>[-names].png` in the dev home.
+ * `dev-top-bar-<name>-<theme>[-names].png` in the dev home. `full-screen` measures macOS full screen too.
  */
 
 private const val CORNER_W = 160
 private const val CORNER_H = 220
 private const val SETTLE_MS = 1200L
+private const val FULL_SCREEN_MS = 3000L
 
-internal suspend fun topBarColumn(project: Project, name: String, say: (String) -> Unit): String {
+/** The platform marks the root pane of a full-screen window with this property. */
+private const val FULL_SCREEN = "ide.frame.full.screen"
+
+/** The width that the platform gives a side bar when its names are turned on. */
+private const val NAMED_W = 59
+
+internal suspend fun topBarColumn(project: Project, name: String, fullScreen: Boolean, say: (String) -> Unit): String {
   val frame = withContext(Dispatchers.EDT) { WindowManager.getInstance().getFrame(project) } ?: return "no window"
   val laf = LafManager.getInstance()
   val before = withContext(Dispatchers.EDT) { laf.currentUIThemeLookAndFeel }
@@ -55,34 +66,48 @@ internal suspend fun topBarColumn(project: Project, name: String, say: (String) 
   val state = frame.extendedState
   var states = 0
   var off = 0
-  suspend fun measure(said: String) {
+  /** [kept] is where the gear must be when no side bar is there to compare it with. */
+  suspend fun measure(said: String, kept: Double? = null): Double? {
     delay(SETTLE_MS)
     val seen = withContext(Dispatchers.EDT) { frame.validate(); columnOf(frame) }
+    val inLine = seen.gear != null && if (kept != null) seen.right.isEmpty() && seen.gear == kept else seen.right.isNotEmpty() && seen.right.all { it == seen.gear }
     states++
-    if (!seen.inLine) off++
-    say("$said: ${seen.words}")
+    if (!inLine) off++
+    say("$said: inLine=$inLine ${seen.words}")
+    return seen.gear
   }
   try {
     inBothThemes { theme ->
       for (small in listOf(false, true)) {
         withContext(Dispatchers.EDT) { density(small) }
         for (named in listOf(false, true)) {
-          withContext(Dispatchers.EDT) { stripeNames(named) }
+          withContext(Dispatchers.EDT) { stripeNames(named, JBUI.scale(NAMED_W), JBUI.scale(NAMED_W)) }
           val said = "$theme compact=$small names=$named"
-          measure(said)
+          val gear = measure(said)
           if (!small) withContext(Dispatchers.EDT) { corner(frame, "dev-top-bar-$name-$theme${if (named) "-names" else ""}.png") }
           withContext(Dispatchers.EDT) { hideStripes(true) }
-          measure("$said stripes=hidden")
+          measure("$said stripes=hidden", gear ?: -1.0)
           withContext(Dispatchers.EDT) { hideStripes(false) }
         }
         // As after a drag of the side bar's edge.
-        withContext(Dispatchers.EDT) { rightWidth(project, 80) }
+        withContext(Dispatchers.EDT) { stripeNames(true, JBUI.scale(NAMED_W), JBUI.scale(80)) }
         measure("$theme compact=$small names=true width=80")
       }
-      withContext(Dispatchers.EDT) { density(false); stripeNames(false); frame.extendedState = Frame.MAXIMIZED_BOTH }
+      withContext(Dispatchers.EDT) { density(false); stripeNames(false, 0, 0); frame.extendedState = Frame.MAXIMIZED_BOTH }
       measure("$theme maximised")
       withContext(Dispatchers.EDT) { frame.extendedState = state }
       delay(SETTLE_MS)
+      if (fullScreen) {
+        try {
+          withContext(Dispatchers.EDT) { if (!inFullScreen(frame)) toggleFullScreen(frame) }
+          delay(FULL_SCREEN_MS)
+          measure("$theme fullScreen=${inFullScreen(frame)}")
+        }
+        finally {
+          withContext(NonCancellable + Dispatchers.EDT) { if (inFullScreen(frame)) toggleFullScreen(frame) }
+          withContext(NonCancellable) { delay(FULL_SCREEN_MS) }
+        }
+      }
     }
     for (theme in withContext(Dispatchers.EDT) { laf.installedThemes.filter { it.id != J3_LIGHT && it.id != J3_DARK && !it.name.contains("contrast", ignoreCase = true) }.toList() }) {
       withContext(Dispatchers.EDT) { laf.setCurrentLookAndFeel(theme, false); laf.updateUI() }
@@ -98,11 +123,9 @@ internal suspend fun topBarColumn(project: Project, name: String, say: (String) 
       if (before != null) { laf.setCurrentLookAndFeel(before, false); laf.updateUI() }
       frame.extendedState = state
       hideStripes(hidden)
-      stripeNames(names)
-      settings.toolWindowLeftSideCustomWidth = leftWidth
-      settings.toolWindowRightSideCustomWidth = rightWidth
-      ToolWindowManagerEx.getInstanceEx(project).setShowNames(names)
+      // The density first: it scales the widths and rounds them.
       density(compact)
+      stripeNames(names, leftWidth, rightWidth)
     }
   }
   return "states=$states notInLine=$off"
@@ -114,15 +137,20 @@ private fun density(compact: Boolean) {
   LafManager.getInstance().applyDensity()
 }
 
-private fun stripeNames(on: Boolean) {
-  if (UISettings.getInstance().showToolWindowsNames == on) return
-  UISettings.getInstance().showToolWindowsNames = on
-  ResizeStripeManager.applyShowNames()
+/** As the platform's own action, for every open window, but with these widths and without its note of the change. */
+private fun stripeNames(on: Boolean, left: Int, right: Int) {
+  val settings = UISettings.getInstance()
+  settings.showToolWindowsNames = on
+  settings.toolWindowLeftSideCustomWidth = left
+  settings.toolWindowRightSideCustomWidth = right
+  for (project in ProjectManager.getInstance().openProjects) ToolWindowManagerEx.getInstanceEx(project).setShowNames(on)
 }
 
-private fun rightWidth(project: Project, width: Int) {
-  UISettings.getInstance().toolWindowRightSideCustomWidth = width
-  ToolWindowManagerEx.getInstanceEx(project).setShowNames(true)
+private fun inFullScreen(frame: JFrame): Boolean = ClientProperty.isTrue(frame.rootPane, FULL_SCREEN)
+
+private fun toggleFullScreen(frame: JFrame) {
+  val actions = ActionManager.getInstance()
+  actions.tryToExecute(actions.getAction("ToggleFullScreen"), null, frame.rootPane, ActionPlaces.UNKNOWN, true)
 }
 
 private fun hideStripes(hide: Boolean) {
@@ -130,11 +158,10 @@ private fun hideStripes(hide: Boolean) {
   UISettings.getInstance().fireUISettingsChanged()
 }
 
-private class Column(val inLine: Boolean, val words: String)
+private class Column(val gear: Double?, val right: List<Double>, val words: String)
 
-/** With the side bar hidden there is nothing to be in line with. */
 private fun columnOf(frame: JFrame): Column {
-  val bar = UIUtil.findComponentOfType(frame.rootPane, MainToolbar::class.java) ?: return Column(false, "no top bar")
+  val bar = UIUtil.findComponentOfType(frame.rootPane, MainToolbar::class.java) ?: return Column(null, emptyList(), "no top bar")
   val groups = bar.components.filter { it is ActionToolbar && it.isVisible && it.width > 0 }
   val last = (groups.lastOrNull() as? java.awt.Container)?.components?.lastOrNull { it.isVisible }
   val first = (groups.firstOrNull() as? java.awt.Container)?.components?.firstOrNull { it.isVisible }
@@ -142,7 +169,7 @@ private fun columnOf(frame: JFrame): Column {
   val right = stripeCentres(frame, ToolWindowAnchor.RIGHT)
   val left = stripeCentres(frame, ToolWindowAnchor.LEFT)
   val start = first?.let { SwingUtilities.convertRectangle(it.parent, it.bounds, frame) }
-  return Column(gear != null && right.all { it == gear },
+  return Column(gear, right,
                 "width=${frame.width} gear=$gear button=${last?.width}x${last?.height} right=${right.distinct()} of ${right.size} " +
                 "fromRight=${gear?.let { frame.width - it }} left=${left.distinct()} of ${left.size} barStarts=${start?.x} width=${start?.width} (${first?.javaClass?.simpleName})")
 }
