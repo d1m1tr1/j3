@@ -246,7 +246,7 @@ fun IconButton(
  * An icon button that draws a filled [glyph] (a row's Stop, [rowStopGlyph]) in its ink, 16 square; otherwise as the
  * icon button of a line icon. [said] is its name for a screen reader (`Stop: npm run dev`), apart from the [tip];
  * [focusableWhenDisabled] keeps its Tab stop while it is off, so its tooltip can say why; [tipOnFocus] shows the
- * tooltip under it while it has keyboard focus; [danger] turns it `danger` under the pointer (#79, from #74 Task 10).
+ * tooltip while it has keyboard focus too, and over it, not under the pointer; [danger] turns it `danger` under the pointer (#79, from #74 Task 10).
  */
 @Composable
 fun IconButton(
@@ -272,14 +272,14 @@ private fun IconButtonFrame(
   // A button that is off says why with its name: the reason is its tooltip.
   val name = if (!enabled && focusableWhenDisabled && said != tip) "$said, $tip" else said
   // The tooltip of the pointer stays quiet while the keyboard's shows: one tooltip at a time.
-  KitTooltip(tip, enabled = !(tipOnFocus && shown.ring)) {
+  KitTooltip(tip, enabled = !(tipOnFocus && shown.ring), above = tipOnFocus) {
     Box(
       modifier.size(size.px.dp).kitFocusRing(shown.ring, shape, FOCUS_OFFSET_BUTTON).partFrame(look, shape)
         .kitPress(state, name, Role.Button, enabled, onClick, focusableWhenDisabled = focusableWhenDisabled),
       contentAlignment = Alignment.Center,
     ) {
       content(look.ink)
-      // With the keyboard on it, the tooltip shows under the button: a pointer is not needed to read it. Opt-in: a
+      // With the keyboard on it, the tooltip shows over the button: a pointer is not needed to read it. Opt-in: a
       // popup of its own is another window, which a button of a row of today does not open.
       if (tipOnFocus && shown.ring) {
         // As the board draws it (M6 `.tip`): above the button, its right edge 4 past the button's.

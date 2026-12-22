@@ -9,11 +9,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -147,13 +147,14 @@ private class LineFocus {
 /**
  * Running now, over the message box (board #74 M6): a heading that folds the block, a line for each command of the turn, then the
  * line of the background work. Nothing is drawn while nothing runs. The heading's dot pulses, and it is all that moves
- * while the block is folded. At most [COMMAND_LINES] commands show; more scroll. [wallMs] is the system's clock.
+ * while the block is folded. At most [COMMAND_LINES] commands show; more scroll. [wallMs] is the system's clock,
+ * and [open] says whether the block is open at first; pictures and tests give their own.
  */
 @Composable
-internal fun RunningPanel(lines: List<RunningLine>, act: RunningActions, wallMs: () -> Long = System::currentTimeMillis) {
+internal fun RunningPanel(lines: List<RunningLine>, act: RunningActions, wallMs: () -> Long = System::currentTimeMillis, open: Boolean = true) {
   Announce(lines)
   // Kept while nothing runs: the next command does not open a block that the user folded.
-  var expanded by remember { mutableStateOf(true) }
+  var expanded by remember { mutableStateOf(open) }
   if (lines.isEmpty()) return
   val colors = Kit.colors
   val shape = RoundedCornerShape(KitRadius.dp.card)
@@ -212,7 +213,12 @@ private fun CommandLines(commands: List<RunningLine>, line: @Composable (Running
   val most = Kit.size.row1 * COMMAND_LINES + KitSpace.s0_5 * (COMMAND_LINES - 1)
   Box(Modifier.fillMaxWidth()) {
     LazyColumn(
-      Modifier.fillMaxWidth().heightIn(max = most.dp).padding(end = if (overflow) KitSpace.dp.s3 else 0.dp).testTag("running-processes"), state = scroll,
+      // The focus ring of a button goes a little past its row, and a list cuts what goes past the list: the list is that much taller, with no more room taken.
+      Modifier.fillMaxWidth().layout { measurable, limits ->
+        val past = KitSpace.dp.s0_5.roundToPx()
+        val list = measurable.measure(limits.copy(maxHeight = most.dp.roundToPx() + 2 * past))
+        layout(list.width, list.height - 2 * past) { list.place(0, -past) }
+      }.padding(end = if (overflow) KitSpace.dp.s3 else 0.dp).testTag("running-processes"), state = scroll, contentPadding = PaddingValues(vertical = KitSpace.dp.s0_5),
       verticalArrangement = Arrangement.spacedBy(KitSpace.dp.s0_5),
     ) {
       items(commands, key = { it.key }) { line(it) }
@@ -275,7 +281,7 @@ private fun Line(line: RunningLine, narrow: Boolean, act: RunningActions, clock:
   val time = line.since?.takeIf { timed }?.let { since -> turnTime(((if (drawn && clock.holds > 0) maxOf(clock.now, came) else came) - since).coerceAtLeast(0) / 1000) }
   var armed by remember { mutableStateOf(false) }
   Row(
-    Modifier.fillMaxWidth().height(Kit.size.row1.dp).clip(shape).background(rowGround(shown.over), shape).kitFocusRing(shown.ring, shape)
+    Modifier.fillMaxWidth().height(Kit.size.row1.dp).background(rowGround(shown.over), shape).kitFocusRing(shown.ring, shape)
       .onFocusChanged {
         state.focused = it.isFocused
         state.inside = it.hasFocus

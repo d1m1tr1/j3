@@ -452,4 +452,37 @@ class RunningNowUiTest {
     motionFrames()
     assertTrue(at(300, 4 + 26 + 3).apart(colors.surfaceControl) < 0.03f, "the line under the pointer")
   }
+
+  @Test
+  fun `the tooltip of a button stands over it under the pointer as with the focus, so it hides no line below`() = runComposeUiTest {
+    val rig = Rig()
+    block(rig)
+    said(commandLine).performMouseInput { moveTo(center) }
+    motionFrames()
+    said(show).performMouseInput { moveTo(center) }
+    mainClock.advanceTimeBy(1_500)
+    val button = said(show).fetchSemanticsNode().boundsInWindow
+    fun tip(words: String) = onNodeWithText(words).fetchSemanticsNode().let { it.positionInWindow to it.size }
+    val (at, size) = tip("Show in chat")
+    assertTrue(at.y + size.height < button.top, "$at $size over $button")
+    assertTrue(at.x + size.width <= button.right + 4, "$at $size at $button")
+  }
+
+  @Test
+  fun `the focus ring of a button is whole on the first and the last line`() = runComposeUiTest {
+    val rig = Rig()
+    block(rig, KitMode.Light)
+    val ring = kitColors(dark = false).focusRing
+    for ((line, button, top) in listOf(Triple(commandLine, stopTurn, 4 + 26), Triple(backgroundLine, stopBackground, 4 + 26 + 26))) {
+      said(line).requestFocus()
+      motionFrames()
+      said(button).requestFocus()
+      motionFrames()
+      // 20 high in a row of 24, the ring 2 wide and 2 off the button: it goes 2 past the row on both sides.
+      val picture = pixelsOf("block")
+      val x = 440 - 4 - 4 - 10
+      assertTrue(picture[x, top - 1].apart(ring) < 0.1f, "$button above: ${picture[x, top - 1]}")
+      assertTrue(picture[x, top + 24].apart(ring) < 0.1f, "$button below: ${picture[x, top + 24]}")
+    }
+  }
 }

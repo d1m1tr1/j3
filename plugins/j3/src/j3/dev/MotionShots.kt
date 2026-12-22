@@ -12,6 +12,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import com.intellij.openapi.application.EDT
 import j3.ui.MotionService
 import j3.ui.RowFact
@@ -204,10 +205,65 @@ private fun Stops() = Sheet {
 @Composable
 private fun Setting() = Sheet { j3.settings.MotionContent(j3.ui.kit.MotionSetting.SYSTEM) {} }
 
+/** A state of the Running now block on board M6: where the pointer is, and how many Tab stops the focus went in. */
+private data class Block(val name: String, val command: Boolean = true, val stopping: Boolean = false, val pointer: ((Int) -> androidx.compose.ui.geometry.Offset)? = null, val tabs: Int = 0, val folded: Boolean = false)
+
+/** Room over the block for a tooltip, as the board leaves it. */
+private const val BLOCK_TOP = 32
+
+private val BLOCKS = listOf(
+  Block("At rest"),
+  Block("The pointer on Show in chat", pointer = { w -> androidx.compose.ui.geometry.Offset(w - 40f, BLOCK_TOP + 42f) }),
+  Block("The pointer on Stop of the command", pointer = { w -> androidx.compose.ui.geometry.Offset(w - 18f, BLOCK_TOP + 42f) }),
+  Block("Focus on the command line", tabs = 2),
+  Block("Focus on the background line", tabs = 5),
+  Block("The pointer on a Stop that cannot stop yet", pointer = { w -> androidx.compose.ui.geometry.Offset(w - 18f, BLOCK_TOP + 68f) }),
+  Block("Focus on a Stop that cannot stop yet", tabs = 7),
+  Block("Focus on Stop, no turn runs", command = false, tabs = 4),
+  Block("Stopping", command = false, stopping = true),
+  Block("Folded", folded = true),
+  Block("Folded, focus on the heading", tabs = 1, folded = true),
+)
+
+/** M6: the Running now block in each of [BLOCKS], [width] wide, one under the other. The pointer and the focus are real. */
+private fun runningShot(width: Int): java.awt.image.BufferedImage {
+  val command = "npm run build -- --watch"
+  val pictures = BLOCKS.map { block ->
+    val foreground = if (block.command) listOf(j3.ui.chat.ForegroundProcess("cmd", command, 0)) else emptyList()
+    val live = (1..3).map {
+      j3.sessions.LiveEntry("a$it", "a$it", j3.sessions.LiveKind.SUBAGENT, j3.sessions.LiveProvider.CLAUDE, j3.sessions.Owner(1, "s"), "Check $it", "Check $it", 0,
+                            if (block.stopping) j3.sessions.LiveState.STOPPING else j3.sessions.LiveState.RUNNING)
+    }
+    StatesSheet.compose(width + 2 * KitSpace.s4, 200, act = { scene ->
+      block.pointer?.let { at ->
+        scene.sendPointerEvent(androidx.compose.ui.input.pointer.PointerEventType.Move, at(width) + androidx.compose.ui.geometry.Offset(KitSpace.s4.toFloat(), 0f))
+        scene.render(16_000_000L)
+        // The line's buttons came under the pointer: it moves on them, and the tooltip comes after its real delay.
+        scene.sendPointerEvent(androidx.compose.ui.input.pointer.PointerEventType.Move, at(width) + androidx.compose.ui.geometry.Offset(KitSpace.s4 + 1f, 0f))
+        Thread.sleep(900)
+      }
+    }, frames = 20) {
+      AtPhase(MID) {
+        val focus = androidx.compose.ui.platform.LocalFocusManager.current
+        androidx.compose.runtime.LaunchedEffect(Unit) {
+          // The page is laid out in the first frames: before that there is nothing to go to.
+          repeat(4) { androidx.compose.runtime.withFrameNanos {} }
+          repeat(block.tabs) { focus.moveFocus(androidx.compose.ui.focus.FocusDirection.Next); androidx.compose.runtime.withFrameNanos {} }
+        }
+        Column(Modifier.fillMaxWidth().background(Kit.colors.surfaceIsland).padding(start = KitSpace.dp.s4, end = KitSpace.dp.s4, top = BLOCK_TOP.dp, bottom = KitSpace.dp.s6)) {
+          j3.ui.chat.RunningPanel(j3.ui.chat.runningLines(foreground, live, turnRuns = block.command, queued = false), j3.ui.chat.RunningActions(), wallMs = { 64_000 }, open = !block.folded)
+        }
+      }
+    }
+  }
+  return StatesSheet.stack(pictures, BLOCKS.map { it.name })
+}
+
 /**
- * For the dev command `motion-shots` (dev home only): the frames M1 to M5 of board #74 from made-up states, in j3 Light
- * and j3 Dark: `dev-frame-motion-<m1|m1-still|m2|m3|m4|m5|m5-narrow|worklog|files>-<light|dark>.png`. Each is drawn at a chosen moment of the
+ * For the dev command `motion-shots` (dev home only): the frames M1 to M6 of board #74 from made-up states, in j3 Light
+ * and j3 Dark: `dev-frame-motion-<m1|m1-still|m2|m3|m4|m5|m5-narrow|m6|m6-narrow|worklog|files>-<light|dark>.png`. Each is drawn at a chosen moment of the
  * shared phase. No thread, no process. `files` is the reading line of Files and Changes and its ring at four quarters.
+ * `m6` is Running now at 440 and `m6-narrow` at 320, each state under its name.
  */
 internal suspend fun motionShots(): String {
   val frames = listOf<Triple<String, Int, @Composable () -> Unit>>(
@@ -226,6 +282,7 @@ internal suspend fun motionShots(): String {
       withContext(Dispatchers.EDT) { laf.installedThemes.firstOrNull { it.id == theme }?.let { laf.setCurrentLookAndFeel(it, false); laf.updateUI() } }
       kotlinx.coroutines.delay(3500)
       for ((frame, width, content) in frames) save(withContext(Dispatchers.EDT) { StatesSheet.compose(width, 1200, frames = 10, content = content) }, "dev-frame-motion-$frame-$name.png")
+      for ((frame, width) in listOf("m6" to SHOT_W, "m6-narrow" to 320)) save(withContext(Dispatchers.EDT) { runningShot(width) }, "dev-frame-motion-$frame-$name.png")
       save(withContext(Dispatchers.EDT) { readingShot() }, "dev-frame-motion-files-$name.png")
     }
   }
