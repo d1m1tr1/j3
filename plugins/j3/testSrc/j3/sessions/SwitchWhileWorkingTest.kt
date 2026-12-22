@@ -60,7 +60,7 @@ class SwitchWhileWorkingTest {
     suspend fun seen(agent: AgentDefinition = agents.codex) = session.switchSeen(agent)!!
   }
 
-  private fun fixture(scope: CoroutineScope, home: Path, answer: (String) -> List<AgentEvent> = { listOf(said) }, holds: (String) -> Boolean = { it == "first" }): Fixture {
+  private fun fixture(scope: CoroutineScope, home: Path, answer: (String) -> List<AgentEvent> = { listOf(said) }, holds: (String) -> Boolean = { it == "first" }, talk: j3.talk.TalkLink = j3.talk.TalkLink.NONE): Fixture {
     val config = home.resolve("claude-config")
     val record = Files.createDirectories(config.resolve("projects").resolve(WORK_PROJECT)).resolve("s-1.jsonl")
     Files.writeString(record, "{\"type\":\"user\"}\n")
@@ -72,7 +72,7 @@ class SwitchWhileWorkingTest {
     agents.next.answer = { if (holds(it)) answer(it) else answer(it) + if (answer(it).lastOrNull() is AgentEvent.TurnEnded) emptyList() else listOf(ended) }
     agents.next.holds = holds
     val id = store.create("/tmp", agents.claude.id, null, "Totals").id
-    val session = ThreadSession(id, store, agents.claude, scope, currentAgent = agents::byId, claudeConfig = { config }, processes = table)
+    val session = ThreadSession(id, store, agents.claude, scope, currentAgent = agents::byId, claudeConfig = { config }, processes = table, talk = talk)
     session.recordPollMs = 20
     session.liveCheckMs = 20
     session.agentsDoneWaitMs = 50
@@ -131,6 +131,24 @@ class SwitchWhileWorkingTest {
         val command = f.seen().commands.single()
         assertEquals(known, command.knows)
         assertTrue("sk-live" !in command.text && "npm run dev" in command.text, command.text)
+      }
+    }
+  }
+
+  @Test
+  fun `the question hides a secret of j3's own tools in a command, which only the session knows, also where the command is cut`() = withTempHome { home ->
+    agentTest { scope ->
+      // No shape gives it away: what masks a command as it is recorded leaves it.
+      val secret = "quiet harbour lantern forty"
+      val talk = object : j3.talk.TalkLink by j3.talk.TalkLink.NONE { override fun secretsOf(threadId: String) = listOf(secret) }
+      for (before in listOf("npm run dev ", "npm run dev " + "x".repeat(56) + " ")) {
+        val f = fixture(scope, home, { command().map { event -> if (event is AgentEvent.ToolCallUpdated && event.command != null) event.copy(command = "$before$secret now") else event } + said }, holds = { false }, talk = talk)
+        f.session.send("first")
+        f.await("the command runs") { f.live().size == 1 }
+        // The record of the command has it: the question is what hides it.
+        assertTrue(secret in f.live().single().command)
+        val text = f.seen().commands.single().text
+        assertTrue(text.startsWith("npm run dev") && "quiet" !in text && "harbour" !in text, text)
       }
     }
   }
