@@ -17,7 +17,9 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.runComposeUiTest
 import androidx.compose.ui.unit.Density
@@ -117,7 +119,7 @@ class ComposerDropUiTest {
   }
 
   @Test
-  fun `a box takes a drop also in a thread that is settled or archived, and sends nothing`() = rig { rig ->
+  fun `a box takes a drop also in a thread that is settled, and sends nothing`() = rig { rig ->
     rig.state = rig.state.copy(settled = true, canSend = false)
     waitForIdle()
     rig.drops.drop(Dropped.Files(listOf(rig.shop.resolve("src/feed.go"))))
@@ -145,6 +147,60 @@ class ComposerDropUiTest {
     rig.shown = true
     waitUntil(timeoutMillis = 5_000) { rig.chips() == listOf("notes.txt") && text() == "@src/feed.go " }
     assertEquals(emptyList<TranscriptItem.UserMessage>(), rig.said())
+  }
+
+  @Test
+  fun `a drop before the saved draft is read keeps the words of the draft`() = rig { rig ->
+    rig.shown = false
+    waitForIdle()
+    Drafts().write(rig.id, "Saved words", emptyList())
+    // The draft waits for a write that is on its way, and the drop is there first.
+    val gate = java.util.concurrent.CountDownLatch(1)
+    rig.model.beforeDraftRead = { gate.await(5, java.util.concurrent.TimeUnit.SECONDS) }
+    rig.drops.drop(Dropped.Picture(java.awt.image.BufferedImage(4, 4, java.awt.image.BufferedImage.TYPE_INT_ARGB)))
+    rig.drops.drop(Dropped.Files(listOf(rig.shop.resolve("src/feed.go"), rig.outside)))
+    rig.shown = true
+    waitForIdle()
+    Thread.sleep(300)
+    waitForIdle()
+    assertEquals(emptyList<String>(), rig.chips())
+    gate.countDown()
+    waitUntil(timeoutMillis = 5_000) { rig.chips().size == 2 && text() == "Saved words @src/feed.go " }
+    assertEquals(1, rig.chips().count { it == "notes.txt" })
+  }
+
+  @Test
+  fun `a box that goes away before the file is attached leaves it to the next one`() = rig { rig ->
+    val gate = java.util.concurrent.CountDownLatch(1)
+    rig.model.afterCopy = { gate.await(5, java.util.concurrent.TimeUnit.SECONDS) }
+    rig.drops.drop(Dropped.Files(listOf(rig.shop.resolve("src/feed.go"), rig.outside)))
+    waitUntil(timeoutMillis = 5_000) { text() == "@src/feed.go " }
+    rig.shown = false
+    waitForIdle()
+    rig.model.afterCopy = null
+    gate.countDown()
+    waitForIdle()
+    assertEquals(emptyList<String>(), rig.chips())
+    rig.shown = true
+    waitUntil(timeoutMillis = 5_000) { rig.chips() == listOf("notes.txt") && text() == "@src/feed.go " }
+  }
+
+  @Test
+  fun `a drop while a message leaves waits for it and does not go with it`() = rig { rig ->
+    val gate = java.util.concurrent.CountDownLatch(1)
+    rig.model.beforeSubmit = { gate.await(8, java.util.concurrent.TimeUnit.SECONDS) }
+    onNode(hasSetTextAction()).performTextInput("pwd")
+    waitForIdle()
+    onNodeWithContentDescription("Send (⏎)").performClick()
+    waitForIdle()
+    rig.drops.drop(Dropped.Files(listOf(rig.shop.resolve("src/feed.go"), rig.outside)))
+    Thread.sleep(300)
+    waitForIdle()
+    assertEquals("pwd", text())
+    gate.countDown()
+    waitUntil(timeoutMillis = 8_000) { text() == "@src/feed.go " && rig.chips() == listOf("notes.txt") }
+    waitUntil(timeoutMillis = 5_000) { rig.said().size == 1 }
+    assertEquals("pwd" to emptyList<Any>(), rig.said().single().let { it.text to it.attachments })
   }
 
   @Test

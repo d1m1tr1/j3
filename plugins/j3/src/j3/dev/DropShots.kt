@@ -107,7 +107,15 @@ private suspend fun terminalDrop(project: Project, id: String, paths: List<Path>
     var refused = 0
     val done = j3.ui.panel.typePaths(jedi, paths) { refused++ }
     val bad = j3.ui.panel.typePaths(jedi, listOf(Path.of("/tmp/a\nrm"))) { refused++ }
+    // Behind an open quote nothing is typed. The keys go to the widget, as the user's do: the line is read off them.
+    val panel = jedi.terminalPanel
+    for (c in " \"") for (id in listOf(java.awt.event.KeyEvent.KEY_PRESSED, java.awt.event.KeyEvent.KEY_TYPED)) {
+      val code = if (id == java.awt.event.KeyEvent.KEY_TYPED) java.awt.event.KeyEvent.VK_UNDEFINED else java.awt.event.KeyEvent.getExtendedKeyCodeForChar(c.code)
+      panel.dispatchEvent(java.awt.event.KeyEvent(panel, id, System.currentTimeMillis(), 0, code, c))
+    }
     delay(1500)
-    "typed=$done bad=$bad refused=$refused shows=${jedi.text.trim().lines().takeLast(2)}"
+    val quoted = j3.ui.panel.typePaths(jedi, paths) { refused++ }
+    delay(1500)
+    "typed=$done bad=$bad quoted=$quoted refused=$refused shows=${jedi.text.trim().lines().takeLast(2)}"
   }
 }

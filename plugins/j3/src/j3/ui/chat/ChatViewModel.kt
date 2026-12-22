@@ -1176,11 +1176,15 @@ class ChatViewModel(
     return draft
   }
 
+  /** For tests: runs before the draft is read for a box, off the UI thread. */
+  internal var beforeDraftRead: (() -> Unit)? = null
+
   /**
    * [fullDraft], for a box that is drawn. The writes of the draft that are on their way are waited for first: a box
    * that comes back at once reads what its tab left, not an older draft from the disk.
    */
   suspend fun draftForBox(): Draft = withContext(Dispatchers.IO) {
+    beforeDraftRead?.invoke()
     // Bounded: other views of the thread that keep writing do not hold this box back for long. A write that
     // stalls longer is not read past: [fullDraft] takes the draft it carries.
     kotlinx.coroutines.withTimeoutOrNull(draftWaitMs) { DraftWrites.await(threadId) }

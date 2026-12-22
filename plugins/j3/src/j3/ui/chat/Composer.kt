@@ -101,7 +101,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import org.jetbrains.jewel.bridge.actionSystem.ComposePasteProvider
 import org.jetbrains.jewel.ui.util.addUndoRedoSemantics
 import org.jetbrains.jewel.foundation.InternalJewelApi
@@ -303,23 +302,29 @@ fun Composer(
   LaunchedEffect(attachments) { if (attachments.isNotEmpty()) suggesting = suggesting.attached() }
   LaunchedEffect(model.threadId, attachments) { ComposerDev.chips[model.threadId] = attachments.map { it.name } }
   val attaching = remember { Mutex() }
+  // Done when the saved draft is in the box, or was found to be none. Text and files put in from outside wait for it: put
+  // in earlier, they would count as the user's draft and the saved words would be written over.
+  val draftShown = remember(model.threadId) { kotlinx.coroutines.CompletableDeferred<Unit>() }
+  /** [attach], over when the files are among the attachments. */
+  suspend fun attachNow(files: List<Path>) {
+    draftShown.await()
+    // One at a time: each is checked against everything attached before it, so two that overlap cannot both
+    // take the last free place.
+    attaching.withLock {
+      val result = model.attach(files, attachments)
+      attachments = (attachments + result.attachments).distinctBy { it.path }
+      facts = facts + result.facts
+      result.refusal?.let { refusal = it }
+    }
+  }
   /** Attaches files the user picked, pasted or dropped. The ones that cannot be attached are refused with the reason. */
   fun attach(files: List<Path>) {
     if (files.isEmpty()) return
     // Something is attached: the suggested message goes for this turn.
     suggesting = suggesting.attached()
-    scope.launch {
-      // One at a time: each is checked against everything attached before it, so two that overlap cannot both
-      // take the last free place.
-      attaching.withLock {
-        val result = model.attach(files, attachments)
-        attachments = (attachments + result.attachments).distinctBy { it.path }
-        facts = facts + result.facts
-        result.refusal?.let { refusal = it }
-      }
-    }
+    scope.launch { attachNow(files) }
   }
-  fun paste(pasted: Pasted, notSaved: String = "The picture on the clipboard could not be saved, so it was not attached.") {
+  fun paste(pasted: Pasted) {
     when (pasted) {
       is Pasted.Files -> attach(pasted.files)
       // Written to a file and shown as a chip at once: nothing is put in the box. Where that cannot be, it is pasted as text.
@@ -349,7 +354,7 @@ fun Composer(
       }
       is Pasted.Picture -> scope.launch {
         val file = withContext(Dispatchers.Default) { buffered(pasted.image) }?.let { model.savePastedImage(it) }
-        if (file == null) refusal = notSaved else attach(listOf(file))
+        if (file == null) refusal = "The picture on the clipboard could not be saved, so it was not attached." else attach(listOf(file))
       }
     }
   }
@@ -458,9 +463,6 @@ fun Composer(
   }
   // The draft: read once when the box appears, then written as the text changes and when the box goes away.
   // An empty new box writes nothing before the read is over, or it would erase the draft it is about to show.
-  // Done when the saved draft is in the box, or was found to be none. Text put in from outside waits for it: put in
-  // earlier, it would count as typed and the saved draft would be written over.
-  val draftShown = remember(model.threadId) { kotlinx.coroutines.CompletableDeferred<Unit>() }
   LaunchedEffect(model.threadId) {
     val draft = model.draftForBox()
     val typed = input.text.toString()
@@ -559,29 +561,48 @@ fun Composer(
   /** Puts dropped [files] into the box: a mention for those of the thread's folder, an attachment for the others. Nothing is sent. */
   fun land(files: List<Path>) {
     scope.launch {
-      landing.withLock {
-        val placed = try {
+      // What is not in the box yet. When the box goes away first, the next one of the thread takes it.
+      var left = files
+      try {
+        landing.withLock {
           draftShown.await()
           val placed = model.placeDrop(files)
-          // A message that is on its way leaves first: with other words in the box it would not go.
-          withTimeoutOrNull(LEAVES_WITHIN_MS) { snapshotFlow { sending }.first { !it } }
-          placed
+          // A message that is on its way leaves first: with other words or files in the box it would not go.
+          snapshotFlow { sending }.first { !it }
+          if (placed.mentions.isNotEmpty()) input.edit {
+            val (next, caret) = insertMentions(toString(), selection.max, placed.mentions)
+            replace(0, length, next)
+            selection = TextRange(caret)
+          }
+          left = placed.attach
+          touched()
+          placed.refusal?.let { refusal = it }
+          runCatching { boxFocus.requestFocus() }
+          if (left.isNotEmpty()) {
+            suggesting = suggesting.attached()
+            attachNow(left)
+          }
+          left = emptyList()
         }
-        catch (e: kotlinx.coroutines.CancellationException) {
-          // The box went away before the files were in it: the next one of the thread takes them.
-          ComposerRequests.dropWhenShown(model.threadId, files)
-          throw e
-        }
-        if (placed.mentions.isNotEmpty()) input.edit {
-          val (next, caret) = insertMentions(toString(), selection.max, placed.mentions)
-          replace(0, length, next)
-          selection = TextRange(caret)
-        }
-        touched()
-        placed.refusal?.let { refusal = it }
-        attach(placed.attach)
-        runCatching { boxFocus.requestFocus() }
       }
+      catch (e: kotlinx.coroutines.CancellationException) {
+        ComposerRequests.keepDropped(model.threadId, left)
+        throw e
+      }
+    }
+  }
+  /** Attaches the pixels of a dropped picture, which has no file: it is saved for the thread first. */
+  fun landPicture(image: Image) {
+    scope.launch {
+      var saved: Path? = null
+      try {
+        withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Default) { saved = buffered(image)?.let { model.savePastedImage(it) } }
+      }
+      catch (e: kotlinx.coroutines.CancellationException) {
+        saved?.let { ComposerRequests.keepDropped(model.threadId, listOf(it)) }
+        throw e
+      }
+      saved?.let { land(listOf(it)) } ?: run { refusal = dropWord("refused.picture") }
     }
   }
   // As the button Attach: not while the folder is being made, and not for an agent that is not there.
@@ -590,12 +611,12 @@ fun Composer(
     when {
       dropRefused != null -> refusal = dropWord(dropRefused)
       what is Dropped.Files -> land(what.paths)
-      what is Dropped.Picture -> paste(Pasted.Picture(what.image), dropWord("refused.picture"))
+      what is Dropped.Picture -> landPicture(what.image)
     }
   }
   val drops = LocalBoxDrops.current
-  LaunchedEffect(Unit) { for (what in dropAsked) onDropped(what) }
   val dropDrawn by j3.ui.DropDev.shown.collectAsState()
+  LaunchedEffect(Unit) { for (what in dropAsked) onDropped(what) }
   LaunchedEffect(drops) { if (drops != null) for (what in drops.arrived) onDropped(what) }
   // The menu a `/` or `@` at the caret opens. Worked out from the text as it is, so it cannot disagree with it.
   val text = input.text.toString()
@@ -1250,9 +1271,6 @@ private val NO_TURN_YET = Any()
 
 private const val REFUSAL_SHOWN_MS = 6_000L
 
-/** How long a drop waits for a message that is leaving the box. */
-private const val LEAVES_WITHIN_MS = 5_000L
-
 /** The link beside something that failed and can be done again. */
 const val TRY_AGAIN = "Try again"
 
@@ -1330,9 +1348,22 @@ object ComposerRequests {
 
   private fun waiting(old: Pair<ComposerRequest, Long>?, nowMs: Long): ComposerRequest? = old?.takeIf { nowMs - it.second in 0..LEFT_FOR_MS }?.first
 
-  /** What was left for the box of [threadId], once: null after it was taken, and for what was left more than [LEFT_FOR_MS] ago. */
-  fun takeLeft(threadId: String, nowMs: Long = System.currentTimeMillis()): ComposerRequest? =
-    left.remove(threadId)?.takeIf { (_, at) -> nowMs - at in 0..LEFT_FOR_MS }?.first
+  /** Dropped files whose box went away before it had them, by thread. The user saw them land: they wait as long as j3 runs. */
+  private val kept = java.util.concurrent.ConcurrentHashMap<String, List<Path>>()
+
+  /** Keeps [files] for the next box of [threadId]. A box that is on screen takes them now. */
+  fun keepDropped(threadId: String, files: List<Path>) {
+    if (files.isEmpty()) return
+    kept.merge(threadId, files) { old, new -> (old + new).distinct() }
+    _requests.tryEmit(ComposerRequest(threadId))
+  }
+
+  /** What was left for the box of [threadId], once: null after it was taken, and for what was left more than [LEFT_FOR_MS] ago. Files that were [kept] are always there. */
+  fun takeLeft(threadId: String, nowMs: Long = System.currentTimeMillis()): ComposerRequest? {
+    val fresh = left.remove(threadId)?.takeIf { (_, at) -> nowMs - at in 0..LEFT_FOR_MS }?.first
+    val files = kept.remove(threadId) ?: return fresh
+    return ComposerRequest(threadId, insert = fresh?.insert, focus = fresh?.focus == true, drop = (files + fresh?.drop.orEmpty()).distinct())
+  }
 
   /** Puts the prompt [text] in the box: as its text when it is empty, at the caret otherwise. Nothing is sent. */
   fun prompt(threadId: String, text: String) {

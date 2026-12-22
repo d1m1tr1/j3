@@ -41,4 +41,19 @@ class ComposerRequestsTest {
     ComposerRequests.dropWhenShown("left-c", listOf(two), nowMs = 1_001 + ComposerRequests.LEFT_FOR_MS)
     assertEquals(listOf(two), ComposerRequests.takeLeft("left-c", nowMs = 1_002 + ComposerRequests.LEFT_FOR_MS)?.drop)
   }
+
+  @Test
+  fun `files whose box went away before it had them wait for the next one, however long that takes`() {
+    val (one, two) = java.nio.file.Path.of("/one") to java.nio.file.Path.of("/two")
+    ComposerRequests.keepDropped("left-d", emptyList())
+    assertNull(ComposerRequests.takeLeft("left-d"))
+    ComposerRequests.keepDropped("left-d", listOf(one))
+    ComposerRequests.keepDropped("left-d", listOf(one, two))
+    ComposerRequests.insertWhenShown("left-d", "@src/a.kt", nowMs = 1_000)
+    val taken = ComposerRequests.takeLeft("left-d", nowMs = 1_100)
+    assertEquals(listOf(one, two) to "@src/a.kt", taken?.drop to taken?.insert)
+    ComposerRequests.keepDropped("left-d", listOf(two))
+    assertEquals(listOf(two), ComposerRequests.takeLeft("left-d", nowMs = Long.MAX_VALUE)?.drop)
+    assertNull(ComposerRequests.takeLeft("left-d"))
+  }
 }

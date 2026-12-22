@@ -104,4 +104,4 @@ fun dropRefusal(dragged: List<FileTarget>, into: FileTarget): String? {
 
 /** Whether [file] lies in [folder] itself, by the names of the disk. Reads the disk: not for the UI thread. */
 internal fun inFolder(file: Path, folder: Path): Boolean =
-  try { file.toAbsolutePath().normalize().parent?.toRealPath() == folder.toRealPath() } catch (_: java.io.IOException) { false }
+  try { file.toAbsolutePath().parent?.toRealPath() == folder.toRealPath() } catch (_: java.io.IOException) { false }

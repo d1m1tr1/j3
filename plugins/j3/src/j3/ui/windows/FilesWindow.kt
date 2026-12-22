@@ -70,7 +70,7 @@ internal class FilesWindowFactory : ToolWindowFactory, DumbAware {
     }
     // As the boards draw the header: New file, Locate open file, Expand all, Collapse all; then the platform's own two.
     toolWindow.setTitleActions(listOf(
-      action("New File", "Make an empty file in the folder of the selected row", com.intellij.icons.AllIcons.General.Add) { files.askNewFile() },
+      action("New File", "Make an empty file in the folder of the selected row", com.intellij.icons.AllIcons.General.Add) { files.newFile() },
       locate,
       action("Expand All", "Open every folder of the tree", com.intellij.icons.AllIcons.Actions.Expandall) { files.expandAll() },
       action("Collapse All", "Close every folder of the tree", com.intellij.icons.AllIcons.Actions.Collapseall) { files.collapseAll() },

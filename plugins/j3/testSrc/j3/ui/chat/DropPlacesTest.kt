@@ -37,16 +37,21 @@ class DropPlacesTest {
     val feed = file(shop, "src/feed.go")
     val secret = file(other, "secret.txt")
     val door = Files.createSymbolicLink(dir.resolve("door"), shop)
+    Files.createDirectories(shop.resolve("docs"))
     // The same checkout through a link, and with steps up in the path.
     assertEquals(listOf("@src/feed.go"), placeDrop(listOf(door.resolve("src/feed.go")), shop).mentions)
     assertEquals(listOf("@src/feed.go"), placeDrop(listOf(feed), door).mentions)
     assertEquals(listOf("@src/feed.go"), placeDrop(listOf(shop.resolve("docs/../src/feed.go")), shop).mentions)
     val up = shop.resolve("../shop-old/secret.txt")
-    assertEquals(PlacedDrop(emptyList(), listOf(up), null), placeDrop(listOf(up), shop))
+    assertEquals(PlacedDrop(emptyList(), listOf(secret.toRealPath()), null), placeDrop(listOf(up), shop))
     // A path that leaves the folder through a link on the way is no file of the folder.
     Files.createSymbolicLink(shop.resolve("out"), other)
     val through = shop.resolve("out/secret.txt")
     assertEquals(PlacedDrop(emptyList(), listOf(through), null), placeDrop(listOf(through), shop))
+    // Behind a link `..` is the folder over the place it leads to, for the disk: not the file of the same name in the checkout.
+    Files.createSymbolicLink(shop.resolve("deep"), Files.createDirectories(other.resolve("sub")))
+    file(shop, "secret.txt")
+    assertEquals(PlacedDrop(emptyList(), listOf(secret.toRealPath()), null), placeDrop(listOf(shop.resolve("deep/../secret.txt")), shop))
     // A link itself is a file of the folder, as in the menu of `@`: its own path is written, never where it leads.
     Files.createSymbolicLink(shop.resolve("link.txt"), secret)
     assertEquals(listOf("@link.txt", "@out"), placeDrop(listOf(shop.resolve("link.txt"), shop.resolve("out")), shop).mentions)

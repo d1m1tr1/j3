@@ -26,6 +26,12 @@ class TerminalDropsTest {
   }
 
   @Test
+  fun `an open quote or a backslash at the end of the line is seen`() {
+    for (open in listOf("echo \"", "echo 'a", "echo \"it's", "echo \\", "echo `ls ", "echo \"a\\\"", "x='a'\"")) assertEquals(true, quoteOpen(open), open)
+    for (closed in listOf("", "cat ", "echo \"a\" ", "echo 'a\\'", "echo it\\'s ", "echo \"it's\" ", "echo \\\\")) assertFalse(quoteOpen(closed), closed)
+  }
+
+  @Test
   fun `a shell reads back each path as one word, and runs nothing of it`() {
     val paths = listOf("/a b", "/it's", "/\$(touch x)", "/`id`", "/;echo no", "/* ?", "/~ #", "/\"q\"", "/-n", "/''", "/!!", "/旅").map(Path::of)
     for (shell in listOf("/bin/sh", "/bin/bash", "/bin/zsh").filter { Files.isExecutable(Path.of(it)) }) {

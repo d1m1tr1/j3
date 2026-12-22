@@ -2485,6 +2485,9 @@ internal class FilesTab(
   /** The folder a new file goes into: that of the selected row, and the top with nothing selected. */
   fun newFileBase(): String = selectedEntry()?.node?.takeIf { it.status != FileStatus.IGNORED }?.let { if (it.folder) it.path else it.path.substringBeforeLast('/', "") }.orEmpty()
 
+  /** The press of New File over the tree: in the folder of the picked row. With several rows picked the folder is not known. */
+  fun newFile() = if (tree.selectionCount > 1) say(j3.ui.dropWord("several")) else askNewFile()
+
   /** Asks for the name of a new file in the folder [base] of [at], and makes it. With several folders shown, the folder of the selected row. */
   fun askNewFile(base: String = newFileBase(), at: FilesRoot? = ((tree.lastSelectedPathComponent as? DefaultMutableTreeNode)?.userObject as? TreeRow)?.let { rootOf(it.key.root) } ?: root) {
     if (at == null) {

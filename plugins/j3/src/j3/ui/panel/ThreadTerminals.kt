@@ -397,8 +397,8 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
         .startShellTerminalWidget(disposable, shellStartupOptions(workDir) { options -> if (run != null) options.shellCommand(run.argv).envVariables(run.env) }, SHELL_START_WAITS_FOR_TAB)
       val running = RunningTerminal(widget, disposable, workDir)
       // Not where a command of a card runs: it reads what is typed as its own input, not as a path.
-      if (run == null) installTerminalDrops(widget, disposable) {
-        book.threads().firstOrNull { owner -> book.of(owner).any { it.widget === running } }?.let { say(it, j3.ui.dropWord("refused.terminal")) }
+      if (run == null) installTerminalDrops(widget, disposable) { why ->
+        book.threads().firstOrNull { owner -> book.of(owner).any { it.widget === running } }?.let { say(it, why) }
       }
       // Its shell is asked for already: a terminal that is ended before the shell is there waits for it ([end]).
       if (!SHELL_START_WAITS_FOR_TAB) running.shownOnce = true

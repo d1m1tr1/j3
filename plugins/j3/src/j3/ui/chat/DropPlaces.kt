@@ -24,7 +24,8 @@ fun placeDrop(files: List<Path>, workDir: Path?): PlacedDrop {
   for (file in files) {
     val own = try { ownPath(file) } catch (_: IOException) { null }
     if (own == null || top == null || !own.startsWith(top)) {
-      attach.add(file)
+      // The check of an attachment takes `..` out of the words of a path: a path with one goes there as the disk has it.
+      attach.add(if (own != null && file.any { it.toString() == ".." }) own else file)
       continue
     }
     val path = top.relativize(own).joinToString("/")
@@ -41,9 +42,9 @@ fun placeDrop(files: List<Path>, workDir: Path?): PlacedDrop {
   return PlacedDrop(mentions.toList(), attach, refusal)
 }
 
-/** [file] by the names of the disk, with the links on the way followed. A link itself is not. */
+/** [file] by the names of the disk, with the links on the way followed. A link itself is not. `..` is the disk's too: behind a link it is another folder than the words say. */
 private fun ownPath(file: Path): Path {
-  val written = file.toAbsolutePath().normalize()
+  val written = file.toAbsolutePath()
   val parent = written.parent ?: return written.toRealPath()
   return if (Files.isSymbolicLink(written)) parent.toRealPath().resolve(written.fileName) else written.toRealPath()
 }

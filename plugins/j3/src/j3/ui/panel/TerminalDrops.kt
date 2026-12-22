@@ -10,10 +10,12 @@ import com.intellij.terminal.JBTerminalWidget
 import com.intellij.terminal.ui.TerminalWidget
 import com.intellij.util.ui.GraphicsUtil
 import com.intellij.util.ui.JBUI
+import j3.ui.dropWord
 import j3.ui.droppedPaths
 import j3.ui.kit.FOCUS_RING
 import j3.ui.kit.KitColor
 import j3.ui.kit.KitSwing
+import org.jetbrains.plugins.terminal.ShellTerminalWidget
 import java.awt.BasicStroke
 import java.awt.Component
 import java.awt.Graphics2D
@@ -34,10 +36,28 @@ internal fun shellPaths(paths: List<Path>): String? {
 }
 
 /**
- * Files dropped on the shell of [widget] are typed there as their paths, quoted. Enter is never pressed. [refused]
- * runs when a name cannot be typed. Not on Windows: its shells quote in other ways.
+ * Whether what is [typed] on the line of a shell ends inside a quote or behind a backslash: a quoted path put there
+ * would end that quote, and its name would be read as commands.
  */
-internal fun installTerminalDrops(widget: TerminalWidget, parent: Disposable, refused: () -> Unit) {
+internal fun quoteOpen(typed: String): Boolean {
+  var quote: Char? = null
+  var at = 0
+  while (at < typed.length) {
+    val c = typed[at++]
+    when {
+      c == '\\' && quote != '\'' -> if (at++ >= typed.length) return true
+      quote == null -> if (c == '\'' || c == '"' || c == '`') quote = c
+      c == quote -> quote = null
+    }
+  }
+  return quote != null
+}
+
+/**
+ * Files dropped on the shell of [widget] are typed there as their paths, quoted. Enter is never pressed. [refused]
+ * is told why nothing was typed. Not on Windows: its shells quote in other ways.
+ */
+internal fun installTerminalDrops(widget: TerminalWidget, parent: Disposable, refused: (String) -> Unit) {
   if (SystemInfo.isWindows || java.awt.GraphicsEnvironment.isHeadless()) return
   val jedi = JBTerminalWidget.asJediTermWidget(widget) ?: return
   val panel = jedi.terminalPanel
@@ -64,11 +84,11 @@ internal fun installTerminalDrops(widget: TerminalWidget, parent: Disposable, re
   })
 }
 
-/** Types [paths] into the shell of [jedi]; false when nothing was typed. */
-internal fun typePaths(jedi: JBTerminalWidget, paths: List<Path>, refused: () -> Unit): Boolean {
+/** Types [paths] into the shell of [jedi]; false when nothing was typed, and [refused] is told why. What the user typed on the line is as the platform reads it off the screen. */
+internal fun typePaths(jedi: JBTerminalWidget, paths: List<Path>, refused: (String) -> Unit): Boolean {
   val typed = shellPaths(paths)
-  if (typed == null) {
-    refused()
+  if (typed == null || (jedi as? ShellTerminalWidget)?.typedShellCommand?.let(::quoteOpen) == true) {
+    refused(dropWord(if (typed == null) "refused.terminal" else "refused.quote"))
     return false
   }
   // As the keys and a paste go: off the UI thread, in their order.
