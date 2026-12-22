@@ -227,6 +227,8 @@ internal suspend fun switchRunDev(): String {
     model.pickAgent("codex")
     run.until { model.state.value.switchLine != null }
     shows("Switch")
+    // The view takes the next pick when the question is over, a moment after the line shows.
+    delay(300)
     model.switchBack()
     run.until { model.state.value.agentName == "Claude Code" && model.state.value.switchLine == null }
     shows("Back")
