@@ -13,6 +13,9 @@ internal enum class SwitchStep {
 
   /** The thread is about to be written. */
   COMMITTING,
+
+  /** The change of agent holds its locks, and the thread is written next. */
+  CHANGING,
 }
 
 /** The hook of a test at each [SwitchStep]. The app never sets [at], and then a step does nothing. */

@@ -1126,6 +1126,15 @@ class ThreadSession(
   /** A seam for tests and dev runs: told the text of each message as it goes to the agent. */
   internal var sentToAgent: ((String) -> Unit)? = null
 
+  /** A seam for tests: a turn that the agent opens by itself starts no worker, as when the change of agent comes first. */
+  @Volatile internal var ownSignalsHeldForTest = false
+
+  /** A seam for tests: what [connection] says after its collectors were let go, as one of them could still be under way with it. */
+  internal suspend fun heardForTest(connection: AgentConnection, said: Any) {
+    if (said is AgentEvent.ModeChanged) modeAnnouncedBetweenTurns(connection, said.modeId)
+    if (said is j3.agents.ModelsListed) modelsListed(connection, said)
+  }
+
   /** The seams for tests of a handover and of a change of agent. */
   internal val switchSeams = SwitchSeams()
 
@@ -1159,6 +1168,171 @@ class ThreadSession(
       true
     }
   } ?: false
+
+  /** The agent [id] as the settings have it now; null for one that is gone. */
+  private fun agentNow(id: String): AgentDefinition? = if (currentAgent != null) currentAgent.invoke(id) else agent.takeIf { it.id == id }
+
+  /** What the question before a change to [to] says now; null when the thread is gone or the change is refused. Reads files: not for the UI thread. */
+  internal suspend fun switchSeen(to: AgentDefinition): SwitchSeen? = (looked(to) as? Looked.Seen)?.seen
+
+  private sealed interface Looked {
+    class Seen(val seen: SwitchSeen) : Looked
+    class No(val result: SwitchResult) : Looked
+  }
+
+  private suspend fun looked(to: AgentDefinition): Looked = withContext(Dispatchers.IO) {
+    val thread = store.get(threadId)
+    if (thread == null || !takesAgent(thread)) return@withContext Looked.No(SwitchResult.Refused(switchWord("fit.closed")))
+    val known = try { knownModels?.modesOf(to.id, to.custom?.command) } catch (e: Exception) { rethrowControlFlowException(e); null }
+    val fit = when (val fit = switchFit(thread, to, known)) {
+      is SwitchFit.Refused -> return@withContext Looked.No(SwitchResult.Refused(fit.reason))
+      is SwitchFit.Fits -> fit
+    }
+    val visible = visibleItems(store.transcript(threadId))
+    val goes = switchText(visible, handoffMask(talk.secretsOf(threadId)))
+    val sent = SwitchSent(goes != null, goes?.omitted == true, goes?.hasFirst == true, goes?.hasPlan == true, notes = namesNotes(visible))
+    synchronized(transcriptOrder) {
+      val work = _liveWork.value.live.associate { SwitchWork(it.owner.connection, it.key) to (it.identity != null) }
+      Looked.Seen(SwitchSeen(thread.segment, identityOf(to), fit.mode, synchronized(gate) { replyNow() }, work, sent))
+    }
+  }
+
+  /** The number of the turn that runs, or that starts now; null for none. Call under [gate]. */
+  private fun replyNow(): Long? = turnNumber.takeIf { workerActive && running.get() }
+
+  /** Whether another agent can be put on [thread] at all: not on one that is settled or archived. */
+  private fun takesAgent(thread: j3.threads.J3Thread): Boolean = thread.state != ThreadState.SETTLED && thread.archivedAt == null
+
+  /** Whether a new agent finds more in the notes than their empty headings. After a rewind they are kept from it. Notes that cannot be read count as notes. */
+  private fun namesNotes(visible: List<TranscriptItem>): Boolean {
+    if (!keepsNotes || visible.any { it is TranscriptItem.Cut }) return false
+    val file = try { store.notesFile(threadId) } catch (_: Exception) { return false }
+    if (Files.notExists(file, LinkOption.NOFOLLOW_LINKS)) return false
+    val notes = j3.threads.readNotes(file) ?: return true
+    return j3.threads.continuedNotes(notes) != null
+  }
+
+  /**
+   * Puts the agent [to] in the place of the one that has the thread, on the word of the user, who saw [seen]. Nothing
+   * is sent to it: the user's next message starts it and carries the conversation. An agent that is the way back
+   * ([j3.threads.J3Thread.previous]) goes on in its own session ([switchBack]).
+   *
+   * Three phases, and no lock is held over a wait.
+   * 1. Reserve: in one step with every claim, pick and start of a worker ([beginSwitch]). From here the old agent gets nothing.
+   * 2. Wait for the worker, then sever: the connection is closed and taken out. An effect of a connection asks at its
+   *    own moment whether it is still the session's, so nothing the old agent says later counts.
+   * 3. Commit, under the locks of what the user can pick meanwhile, in this order: [selectionOrder], [pickOrder],
+   *    [agentModeOrder], [modeLock]; then [gate] alone and the store alone. A pick lands before the change, or on the new agent.
+   *
+   * The other orders of the session: [transition] or [selectionOrder] then [answerGate]; [answerGate] then [modeLock];
+   * [selectionOrder] then [modeLock]; [agentModeOrder] then [modeLock]; [pickOrder] then [gate]; [stopSteps],
+   * [transcriptOrder], [gate]. The commit does not take [transition] or [answerGate]: an answer can hold [answerGate] and
+   * wait for [modeLock]. No worker runs then, so there is nothing to cancel.
+   */
+  internal suspend fun switchAgent(to: AgentDefinition, seen: SwitchSeen): SwitchResult = withContext(Dispatchers.IO + NonCancellable) {
+    swept.join()
+    val target = agentNow(to.id)
+    if (target == null || identityOf(target) != seen.to) return@withContext SwitchResult.LookAgain
+    val thread = store.get(threadId) ?: return@withContext SwitchResult.Refused(switchWord("fit.closed"))
+    if (thread.agentId == target.id) return@withContext SwitchResult.Done
+    if (thread.previous?.agent == seen.to) return@withContext switchBack()
+    val now = when (val look = looked(target)) {
+      is Looked.No -> return@withContext look.result
+      is Looked.Seen -> look.seen
+    }
+    if (!seen.covers(now)) return@withContext SwitchResult.LookAgain
+    val reservation = reserve(seen) ?: return@withContext SwitchResult.LookAgain
+    change(reservation, seen) { current, from ->
+      // Asked again of the thread as it is in this step: a mode that was picked meanwhile counts.
+      val known = try { knownModels?.modesOf(target.id, target.custom?.command) } catch (e: Exception) { rethrowControlFlowException(e); null }
+      val again = agentNow(target.id)
+      when (val fit = switchFit(current, target, known)) {
+        is SwitchFit.Refused -> SwitchResult.Refused(fit.reason) to null
+        is SwitchFit.Fits -> if (again == null || identityOf(again) != seen.to || fit.mode != seen.mode || current.segment != seen.segment) SwitchResult.LookAgain to null
+                             else SwitchResult.Done to Changed(switched(current, from, target, fit.mode), again)
+      }
+    }
+  }
+
+  /**
+   * Takes a change of agent back that the new agent took no message in: the agent before goes on, in its own session.
+   * Asks nothing of the user. Refused when there is no such way, and when that agent is not set up as it was.
+   */
+  internal suspend fun switchBack(): SwitchResult = withContext(Dispatchers.IO + NonCancellable) {
+    swept.join()
+    val before = store.get(threadId)?.takeIf(::takesAgent)?.previous ?: return@withContext SwitchResult.Refused(switchWord("fit.closed"))
+    val back = agentNow(before.agent.id)
+    if (back == null || identityOf(back).copy(id = before.agent.id) != before.agent) return@withContext SwitchResult.Refused(switchWord("fit.gone", before.agentName))
+    val reservation = beginSwitch() ?: return@withContext SwitchResult.LookAgain
+    change(reservation, null) { current, _ ->
+      // The new agent took a message in this moment: there is no way back that is free any more.
+      if (current.previous?.agent != before.agent) SwitchResult.LookAgain to null else SwitchResult.Done to Changed(returned(current, back), back)
+    }
+  }
+
+  /** The thread after a change, and the agent it has then. */
+  private class Changed(val thread: j3.threads.J3Thread, val agent: AgentDefinition)
+
+  /** Reserves the change that the user confirmed, in one step with a last look at what runs: null when more runs than [seen] has. */
+  private fun reserve(seen: SwitchSeen): Long? = synchronized(transcriptOrder) {
+    val more = _liveWork.value.live.any { seen.work[SwitchWork(it.owner.connection, it.key)] != (it.identity != null) }
+    synchronized(gate) { if (more || replyNow().let { it != null && it != seen.reply }) null else beginSwitch() }
+  }
+
+  /**
+   * The change under [reservation], for both directions: waits, severs, and commits what [make] gives for the thread as it
+   * is under the locks. The thread keeps its agent when [make] gives no thread.
+   */
+  private suspend fun change(reservation: Long, seen: SwitchSeen?, make: (current: j3.threads.J3Thread, from: AgentDefinition) -> Pair<SwitchResult, Changed?>): SwitchResult {
+    var done = false
+    try {
+      if (!awaitWorker(RETIRE_WAIT_MS)) return SwitchResult.NotStopped
+      dropConnection()
+      settleAside()
+      // An agent can hold a pick for as long as it takes to answer. It is closed, so the wait is short; it has an end all the same.
+      return withTimeoutOrNull(RETIRE_WAIT_MS) {
+        selectionOrder.withLock { pickOrder.withLock { agentModeOrder.withLock { modeLock.withLock {
+          if (synchronized(gate) { switching != reservation || retired }) return@withTimeoutOrNull SwitchResult.Refused(switchWord("fit.closed"))
+          val current = store.get(threadId)?.takeIf(::takesAgent) ?: return@withTimeoutOrNull SwitchResult.Refused(switchWord("fit.closed"))
+          val (result, changed) = make(current, agent)
+          if (changed == null) return@withTimeoutOrNull result
+          switchSeams.reached(SwitchStep.CHANGING)
+          val written = try {
+            // In one step with the store: a thread that was settled, or written by somebody else meanwhile, is looked at again.
+            var same = false
+            store.update(threadId) { now ->
+              same = now == current
+              if (same) changed.thread else now
+            }
+            same
+          }
+          catch (e: java.io.IOException) {
+            // The thread in memory has its new agent; the file catches up with the next write.
+            LOG.warn("j3: a change of agent was not written (${e.javaClass.simpleName})")
+            store.get(threadId)?.segment == changed.thread.segment
+          }
+          if (!written) return@withTimeoutOrNull SwitchResult.LookAgain
+          takeAgent(changed.agent)
+          modeRevision++
+          modeTold = null
+          lastMismatch = null
+          rulesSentOn = null
+          resumed = false
+          done = true
+          result
+        } } } }
+      } ?: SwitchResult.NotStopped
+    }
+    finally {
+      endSwitch(reservation, changed = done)
+    }
+  }
+
+  /** Waits until no worker runs, at most [limitMs]. Under a reservation none starts after that. */
+  private suspend fun awaitWorker(limitMs: Long): Boolean = withTimeoutOrNull(limitMs) {
+    while (busy) delay(10)
+    true
+  } == true
 
   /** The session is of the agent [definition] from here on, and knows nothing of what the one before listed or can do. */
   internal fun takeAgent(definition: AgentDefinition) {
@@ -1277,6 +1451,7 @@ class ThreadSession(
     var held = false
     val token = synchronized(gate) {
       ownDue = true
+      if (ownSignalsHeldForTest) return
       if (retired || workerActive || switching != null) return
       // The messages that wait now were held for the user. This worker does not send them. One that is on its way to
       // the agent can come back, and waits with them.
@@ -1938,6 +2113,12 @@ class ThreadSession(
     var noTurn = false
     // Set when the thread was settled by then: there was no turn, and the message is kept.
     var settled = false
+    // The agent that the user confirmed has another command since: it is not started with the conversation before the user confirms that one.
+    val target = store.get(threadId)?.takeIf { it.opening }?.let { opens ->
+      val confirmed = opens.previous?.to
+      val now = agentNow(opens.agentId)
+      if (confirmed != null && now != null && identityOf(now) != confirmed) now.name else null
+    }
     // Set when the turn got as far as its folder: only then is there something to take a snapshot of afterwards.
     var snapshots = false
     // Set when the first message could not get its worktree: there was no turn, and the thread is as it was before.
@@ -1965,6 +2146,10 @@ class ThreadSession(
           noTurn = true
           return@update it
         }
+        if (target != null) {
+          settled = true
+          return@update it
+        }
         // A thread that was settled since the message was taken starts no turn: a turn would open it again.
         if (!takesMessage(it)) {
           settled = true
@@ -1983,7 +2168,7 @@ class ThreadSession(
       if (settled) {
         // Not sent and not dropped: it waits in the queue, where the user can edit or remove it.
         onHeld()
-        store.append(threadId, TranscriptItem.Notice("settled-${System.nanoTime()}", notSent("this thread is settled."), isError = true))
+        store.append(threadId, TranscriptItem.Notice("settled-${System.nanoTime()}", notSent(if (target != null) switchWord("start.changed", target) else "this thread is settled."), isError = true))
         store.flush(threadId)
         return false
       }
@@ -3192,13 +3377,46 @@ class ThreadSession(
   }
 
   /** Ends the agent's session for good: the next message starts a new one and is given the conversation as text. */
-  private fun endAgentSession() {
+  private suspend fun endAgentSession() {
     dropConnection()
+    // Before the thread says that it was cut back: work of the old agent that is read later would stand after the cut.
+    settleAside()
     val newest = newestHandover(store.transcript(threadId), store.get(threadId)?.segment)
     // What that session cost and how full its context was is over with it. The account's limits are not.
-    store.update(threadId) {
-      it.copy(sessionId = null, handoffDue = true, handoffSettled = newest?.attempt ?: it.handoffSettled, usage = it.usage?.afterSession())
+    store.update(threadId) { sessionEnded(it, newest?.attempt) }
+  }
+
+  /**
+   * Reads what the agent did by itself in the turns that no worker took, now that its connection is closed: into the
+   * rows of the last turn, and nothing else. They change no mode, usage, limit or list, ask nothing and start nothing.
+   * What cannot be read in [ASIDE_WAIT_MS] is let go. Call while no worker can run.
+   */
+  private suspend fun settleAside() {
+    val left = synchronized(gate) {
+      ownDue = false
+      ArrayList(ownAside).also { ownAside.clear() }
     }
+    if (left.isEmpty()) return
+    var read = 0
+    withTimeoutOrNull(ASIDE_WAIT_MS) {
+      for ((_, own) in left) {
+        val before = store.transcript(threadId)
+        val turn = (nextTurn(before) - 1).coerceAtLeast(1)
+        val reducer = TranscriptReducer(turn, part = j3.threads.nextOwnPart(before, turn))
+        try {
+          own.events.collect { event ->
+            if (event is AgentEvent.TurnEnded || event is AgentEvent.Failed || event is AgentEvent.PermissionAsked || event is AgentEvent.QuestionAsked) return@collect
+            synchronized(transcriptOrder) { reducer.apply(event)?.let { store.append(threadId, it) } }
+          }
+        }
+        finally {
+          closeOpenCalls(reducer)
+        }
+        read++
+      }
+    }
+    if (read < left.size) LOG.info("j3: ${left.size - read} turns that an agent opened by itself were not read to their end")
+    store.flush(threadId)
   }
 
   /** The snapshots that the transcript refers to: they are kept however old they are. */
@@ -3838,6 +4056,8 @@ class ThreadSession(
       // The mode is read under its lock and the agent is called outside it: an agent that takes its time over the
       // switch, or waits for an answer first, must not keep the mode from being written.
       val (mode, revision) = modeLock.withLock { store.get(threadId)?.let { it.permissionMode to modeRevision } } ?: return false
+      // The session let this agent go while the call waited: there is nobody to tell, and nothing to say of the agent it has now.
+      if (this.connection !== connection) return true
       // j3's own answers apply a mode the agent has no word for: the agent is put in its asking mode, and j3 answers.
       val asking = modeIdsNow()[PermissionMode.SUPERVISED].takeIf { agent.learnsModes && mode in j3.agents.J3_ANSWERED_MODES }
       // For Auto-accept edits its asking mode first: its own mode of that name lets edits through unasked, also outside
@@ -4085,6 +4305,8 @@ class ThreadSession(
   private suspend fun modeAnnouncedBetweenTurns(connection: AgentConnection, modeId: String) {
     if (this.connection === connection) agentIsIn(modeId)
     val notice = modeLock.withLock {
+      // Of an agent that the session let go: it changes nothing of the one it has now.
+      if (this.connection !== connection) return
       val current = store.get(threadId)?.permissionMode ?: return
       val ids = modeIdsNow()
       if (ids[current] == modeId) {
@@ -5937,6 +6159,8 @@ class ThreadSession(
     const val SEND_NOW_WAITS = "The message waits: sending it now would stop a running subagent. Press Stop to stop the turn."
     /** Why a message with a conversation went back to the queue: the text that goes is kept with it, and could not be. */
     const val HANDOVER_NOT_SAVED = "the conversation that goes with it could not be saved."
+    /** How long the turns that an agent opened by itself are read after its connection closed, in milliseconds. */
+    const val ASIDE_WAIT_MS = 2_000L
     const val NOT_WHILE_A_TURN_RUNS = "Not while a turn runs."
     /** How many files a notice names of the ones a restore left as they are. */
     private const val SKIPPED_NAMED = 5

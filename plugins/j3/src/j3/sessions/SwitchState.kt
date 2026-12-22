@@ -59,14 +59,15 @@ internal fun switched(thread: J3Thread, from: AgentDefinition, to: AgentDefiniti
   val limited = thread.outcome == TurnOutcome.LIMITED
   // A mode that the user picked since the last change is what they want in this thread, also after a return.
   val back = thread.previous?.let { before ->
-    if (thread.permissionMode == before.switchedMode) before.copy(switchedMode = mode)
-    else before.copy(switchedMode = mode, permissionMode = thread.permissionMode, modeBeforePlan = thread.modeBeforePlan)
+    if (thread.permissionMode == before.switchedMode) before.copy(switchedMode = mode, to = identityOf(to))
+    else before.copy(switchedMode = mode, permissionMode = thread.permissionMode, modeBeforePlan = thread.modeBeforePlan, to = identityOf(to))
   } ?: PreviousAgent(
     agent = identityOf(from).copy(id = thread.agentId), agentName = from.name, segment = thread.segment, sessionId = thread.sessionId,
     modelId = thread.modelId, modelUnlisted = thread.modelUnlisted, effortId = thread.effortId,
     permissionMode = thread.permissionMode, modeBeforePlan = thread.modeBeforePlan, switchedMode = mode,
     usage = thread.usage, handoffDue = thread.handoffDue,
     limited = if (limited) LimitedState(thread.limitedUntil, thread.limitDismissed, thread.problem) else null,
+    to = identityOf(to),
   )
   return fresh(thread).copy(
     agentId = to.id, segment = thread.segment + 1, previous = back, handoffDue = true, opening = true, handoffIfNew = false,
@@ -74,6 +75,16 @@ internal fun switched(thread: J3Thread, from: AgentDefinition, to: AgentDefiniti
     outcome = if (limited) null else thread.outcome, problem = if (limited) null else thread.problem,
   )
 }
+
+/**
+ * [thread] after its agent's session ended for good, as after a rewind: the next message starts a new session and
+ * carries the conversation. The session of the agent before a change that waits knows what the rewind hid, and is
+ * over too: the way back then carries the visible conversation. [settled] is the newest attempt of a handover so far.
+ */
+internal fun sessionEnded(thread: J3Thread, settled: String?): J3Thread = thread.copy(
+  sessionId = null, handoffDue = true, handoffSettled = settled ?: thread.handoffSettled, usage = thread.usage?.afterSession(),
+  previous = thread.previous?.let { it.copy(sessionId = null, handoffDue = true, usage = it.usage?.afterSession()) },
+)
 
 /** [thread] without what a session, or the agent that had it, left on it. */
 private fun fresh(thread: J3Thread): J3Thread = thread.copy(
