@@ -69,17 +69,18 @@ class KitMotionTest {
   }
 
   @Test
-  fun `a dot is drawn anew eight times in a pulse, in small steps on the board's curve, and not while the pulse holds`() {
-    val changes = ArrayList<Long>()
-    var at = 0L
-    while (at < 2000) { at += untilPulseStep(at); changes += at }
-    assertEquals(listOf(900L, 1000, 1100, 1200, 1700, 1800, 1900, 2000), changes)
-    assertEquals(listOf(0.975f, 0.9f, 0.825f, 0.8f, 0.825f, 0.9f, 0.975f, 1f), changes.map { Math.round(pulseShown(it) * 1000) / 1000f })
+  fun `a dot is drawn anew six times in a pulse, in equal small steps on the board's curve, and not while the pulse holds`() {
+    assertEquals(listOf(0L, 964, 1037, 1200, 1764, 1837, 2000), PULSE_LOOKS.map { it.first })
+    val shown = PULSE_LOOKS.map { it.second }
+    for ((want, got) in listOf(1f, 0.9333f, 0.8667f, 0.8f, 0.8667f, 0.9333f, 1f).zip(shown)) assertEquals(want, got, 0.0001f)
+    // The hold and the low are the board's to the ms.
+    for (ms in listOf(0L, 400L, 800L, 2000L)) assertEquals(1f, pulseShown(ms), 0.0001f)
+    for (ms in listOf(1200L, 1400L, 1600L)) assertEquals(0.8f, pulseShown(ms), 0.0001f)
     for (ms in 0L..4000L) {
       val wait = untilPulseStep(ms)
       assertEquals(pulseShown(ms), pulseShown(ms + wait - 1), 0.0001f, "at $ms")
       assertTrue(pulseShown(ms + wait) != pulseShown(ms), "at $ms")
-      assertTrue(kotlin.math.abs(pulseShown(ms + wait) - pulseShown(ms)) <= 0.0751f, "no step is seen as a jump: at $ms")
+      assertTrue(kotlin.math.abs(pulseShown(ms) - pulseAlpha(ms)) <= 0.0671f, "never further from the curve than one step: at $ms")
     }
   }
 

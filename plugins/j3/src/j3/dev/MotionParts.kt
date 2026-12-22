@@ -34,7 +34,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 /** One case of [motionParts]: what stands in the window and how often it moves. */
-private data class Part(val name: String, val tickMs: Int = 33, val compose: String = "", val swing: String = "")
+private data class Part(val name: String, val steps: Int = 30, val compose: String = "", val swing: String = "")
 
 /**
  * For the dev command `motion-parts` (dev home only): what each part of a frame costs, in percent of one core of the whole
@@ -51,11 +51,11 @@ internal suspend fun motionParts(only: List<String>, said: (String) -> Unit): St
     Part("ticker", compose = "hold"),
     // The surface is asked to draw again, and nothing in it moves or is drawn anew: a layer of an empty box.
     Part("invalidate", compose = "empty"),
-    Part("ring-30", compose = "ring"), Part("ring-15", 66, "ring"), Part("ring-16", 62, "ring"), Part("ring-12", 83, "ring"), Part("ring-10", 100, "ring"), Part("ring-8", 125, "ring"),
-    Part("dots-30", compose = "dots"),
+    Part("ring-30", compose = "ring"), Part("ring-16", 16, "ring"), Part("ring-12", 12, "ring"), Part("ring-10", 10, "ring"), Part("ring-8", 8, "ring"),
+    Part("dots", compose = "dots"),
     // The same ring by Java 2D in a label over the surface, and beside it.
-    Part("swing-empty-30", swing = "empty"), Part("swing-ring-30", swing = "ring"), Part("swing-ring-15", 66, swing = "ring"),
-    Part("swing-over-ring-30", swing = "over"), Part("swing-over-ring-16", 62, swing = "over"), Part("swing-over-ring-12", 83, swing = "over"),
+    Part("swing-empty-30", swing = "empty"), Part("swing-ring-30", swing = "ring"), Part("swing-ring-15", 15, swing = "ring"),
+    Part("swing-over-ring-30", swing = "over"), Part("swing-over-ring-16", 16, swing = "over"), Part("swing-over-ring-12", 12, swing = "over"),
     Part("small-surface-30", swing = "surface"),
     // A surface with a Metal layer of its own, which does not go through Java 2D: it stands over all Swing in its place.
     Part("heavy-surface-30", swing = "heavy"),
@@ -65,7 +65,7 @@ internal suspend fun motionParts(only: List<String>, said: (String) -> Unit): St
     Part("swing-timer-30", swing = "timer"),
     // The pulse as steps: ten a second while it eases, none while it holds.
     Part("stepped-dots", swing = "steps"),
-    Part("ring-20", 50, "ring"), Part("ring-24", 42, "ring"), Part("ring-6", 167, "ring"),
+    Part("ring-20", 20, "ring"), Part("ring-6", 6, "ring"),
     Part("platform-spinner", swing = "platform"), Part("jewel-spinner", compose = "jewel"),
     Part("none-again"),
   ).let { all -> all.take(1) + (1..number("rounds", 1)).flatMap { all.drop(1) } }.filter { only.none { '=' !in it } || it.name in only || it.name == "warm-up" }
@@ -102,7 +102,7 @@ internal suspend fun motionParts(only: List<String>, said: (String) -> Unit): St
   try {
     for (part in parts) {
       val motion = withContext(Dispatchers.EDT) {
-        val motion = LiveMotion(j3.ui.kit.SwingTickTimer, spinSteps = 1000 / part.tickMs)
+        val motion = LiveMotion(j3.ui.kit.SwingTickTimer, spinSteps = part.steps)
         content.removeAll()
         val layers = javax.swing.JLayeredPane()
         val page = j3.ui.j3ComposePanel { PartPage(part, motion) }
@@ -167,7 +167,7 @@ private fun overlayOf(part: Part, motion: LiveMotion): javax.swing.JComponent? =
     override fun getPreferredSize() = java.awt.Dimension(16, 16)
     override fun addNotify() {
       super.addNotify()
-      hold = motion.onTick { icon.angle = j3.ui.kit.spinAngle(motion.phaseMs.value, 1000 / part.tickMs); repaint() }
+      hold = motion.onTick { icon.angle = j3.ui.kit.spinAngle(motion.phaseMs.value, part.steps); repaint() }
     }
     override fun removeNotify() { hold?.close(); super.removeNotify() }
     override fun paintComponent(g: java.awt.Graphics) { if (part.swing != "empty") icon.paintIcon(this, g, 0, 0) }

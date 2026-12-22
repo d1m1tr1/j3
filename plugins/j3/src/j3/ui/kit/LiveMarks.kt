@@ -189,7 +189,7 @@ fun Modifier.liveSpin(live: Boolean, frozen: Boolean, liveSinceMs: Long? = null,
   Subscribe(env.motion, gate.open, MarkMotion.Spin)
   val phase = env.motion.phaseMs
   val open = gate.open
-  return this.then(gate.track).graphicsLayer { rotationZ = if (open) spinAngle(phase.value) else 0f }
+  return this.then(gate.track).graphicsLayer { rotationZ = if (open) spinAngle(phase.value, env.motion.spinSteps) else 0f }
 }
 
 /**

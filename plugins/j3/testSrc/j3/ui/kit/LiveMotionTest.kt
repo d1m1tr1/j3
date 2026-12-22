@@ -3,7 +3,6 @@ package j3.ui.kit
 import androidx.compose.runtime.snapshots.Snapshot
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -119,7 +118,7 @@ class LiveMotionTest {
       rig.scope.runCurrent()
       if (rig.motion.ticks != seen) { seen = rig.motion.ticks; at += rig.scope.testScheduler.currentTime }
     }
-    assertEquals(listOf(900L, 1000, 1100, 1200, 1700, 1800, 1900, 2000).let { one -> one + one.map { it + 2000 } }, at)
+    assertEquals(listOf(964L, 1037, 1200, 1764, 1837, 2000).let { one -> one + one.map { it + 2000 } }, at)
   }
 
   @Test
@@ -134,10 +133,12 @@ class LiveMotionTest {
     assertTrue(rig.motion.ticks - before in 8..9, "${rig.motion.ticks - before}")
     assertEquals(1, rig.jobs.size, "one tick is waited for")
     ring.close()
-    rig.scope.advanceTimeBy(63)
     val alone = rig.motion.ticks
-    rig.scope.advanceTimeBy(300)
-    assertEquals(alone, rig.motion.ticks, "the pulse holds until 900")
+    assertEquals(1, rig.jobs.size)
+    rig.scope.advanceTimeBy(963 - rig.scope.testScheduler.currentTime)
+    assertEquals(alone, rig.motion.ticks, "no tick of the ring is left, and the pulse holds until 964")
+    rig.scope.advanceTimeBy(2)
+    assertEquals(alone + 1, rig.motion.ticks)
     dot.close()
     assertFalse(rig.motion.running)
     assertTrue(rig.jobs.isEmpty())
@@ -228,23 +229,6 @@ class LiveMotionTest {
   }
 
   @Test
-  fun `Codex on 6392f87e40d8 - a ticker whose job ended is started again by the next hold, as one job`() {
-    val rig = Rig()
-    // A listener's cancellation ends the ticker's job, not its scope.
-    val ending = rig.motion.onTick { throw kotlinx.coroutines.CancellationException("ended") }
-    rig.scope.runCurrent()
-    assertFalse(rig.motion.running)
-    ending.close()
-    rig.motion.subscribe()
-    rig.scope.runCurrent()
-    assertTrue(rig.motion.running)
-    assertEquals(1, rig.jobs.size)
-    val before = rig.motion.phaseMs.value
-    rig.scope.advanceTimeBy(100)
-    assertTrue(rig.motion.phaseMs.value > before)
-  }
-
-  @Test
   fun `a timer that comes early draws nothing and waits for the rest`() {
     var now = 0L
     val asked = ArrayList<Pair<Long, () -> Unit>>()
@@ -260,5 +244,37 @@ class LiveMotionTest {
     now = 63
     asked.last().second()
     assertEquals(2L, motion.ticks)
+  }
+
+  @Test
+  fun `Codex on fd9f39cbf0b9 - a cancelled listener does not stop the other marks`() {
+    var next: () -> Unit = {}
+    var now = 0L
+    val motion = LiveMotion({ _, tick -> next = tick; AutoCloseable {} }, { now })
+    motion.subscribe()
+    motion.onTick { throw kotlinx.coroutines.CancellationException("ended") }
+    assertTrue(runCatching { next() }.isFailure, "the cancellation goes on up")
+    assertTrue(motion.running)
+    now = 63
+    runCatching { next() }
+    assertEquals(2L, motion.ticks)
+  }
+
+  @Test
+  fun `Codex on fd9f39cbf0b9 - when its owner ends the ticker waits for nothing more, though marks still hold it`() {
+    val rig = Rig()
+    val held = rig.motion.subscribe()
+    rig.motion.subscribe(MarkMotion.Pulse)
+    rig.scope.advanceTimeBy(100)
+    val ticks = rig.motion.ticks
+    rig.motion.close()
+    rig.scope.advanceTimeBy(1_000)
+    assertEquals(ticks, rig.motion.ticks)
+    assertFalse(rig.motion.running)
+    held.close()
+    rig.motion.subscribe()
+    rig.scope.advanceTimeBy(1_000)
+    assertEquals(ticks, rig.motion.ticks, "nor does a new mark start it")
+    assertTrue(rig.jobs.isEmpty())
   }
 }

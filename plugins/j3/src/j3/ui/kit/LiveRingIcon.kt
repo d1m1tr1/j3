@@ -221,7 +221,7 @@ private class RingAttachment(
 
   private fun turn(env: SwingMotion) {
     held = env.motion.onTick {
-      icon.angle = spinAngle(env.motion.phaseMs.value)
+      icon.angle = spinAngle(env.motion.phaseMs.value, env.motion.spinSteps)
       repaint()
     }
   }

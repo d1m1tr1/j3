@@ -52,7 +52,7 @@ enum class MarkMotion { Spin, Pulse }
 /**
  * The one shared ticker of live marks (lead's Ruling 2, board #74). While at least one mark subscribes, it writes
  * [phaseMs] each time a mark that holds it looks different, and never between: [KitMotion.SPIN_STEPS] times a second
- * while a ring turns, and with dots alone only the few steps of their ease ([KitMotion.PULSE_STEP_MS]), not while the
+ * while a ring turns, and with dots alone only the few steps of their ease ([PULSE_LOOKS]), not while the
  * pulse holds. Every write is a frame of the whole window, and a frame is what motion costs (#74, 2026-12-22). At zero
  * subscribers nothing is waited for: 0 % CPU.
  *
@@ -72,12 +72,16 @@ class LiveMotion(
   /** The phase it starts from: a picture draws one chosen moment. */
   startAt: Long = 0L,
   /** The steps of a turn; another number only where `motion-parts` measures one. */
-  private val spinSteps: Int = KitMotion.SPIN_STEPS,
-) {
+  val spinSteps: Int = KitMotion.SPIN_STEPS,
+) : AutoCloseable {
   private val phase = mutableLongStateOf(startAt)
 
   /** The shared phase, in ms. Read it only inside `graphicsLayer` or a draw. */
   val phaseMs: State<Long> get() = phase
+
+  /** The owner has ended: nothing is waited for any more. Set from any thread. */
+  @Volatile
+  private var ended = false
 
   private var pending: AutoCloseable? = null
   private var ticking = false
@@ -137,14 +141,24 @@ class LiveMotion(
         listeners.remove(listener)
       }
       if (motion == MarkMotion.Spin) spins-- else pulses--
-      if (spins + pulses == 0) stop()
+      when {
+        spins + pulses == 0 -> stop()
+        // The dots that are left wait for their own next step, not for the ring's.
+        motion == MarkMotion.Spin && spins == 0 && !ticking && !ended -> await(untilPulseStep(phaseNow()))
+      }
     }
   }
 
   /** The phase at this moment, also between two ticks, while the ticker runs. */
   internal fun phaseNow(): Long = Math.floorMod(clock.nowMs() - origin, CYCLE_MS)
 
+  /** Ends the ticker for good, with marks that still hold it: a tick that is on its way does nothing. */
+  override fun close() {
+    ended = true
+  }
+
   private fun start() {
+    if (ended) return
     // The phase goes on from where it stopped.
     origin = clock.nowMs() - phase.longValue
     await(0)
@@ -158,7 +172,7 @@ class LiveMotion(
 
   private fun tick() {
     pending = null
-    if (spins + pulses == 0) return
+    if (ended || spins + pulses == 0) return
     // A timer that is a little early would draw the same look again: it waits for the rest.
     val early = due - clock.nowMs()
     if (early > 0) return await(early)
@@ -183,8 +197,9 @@ class LiveMotion(
     }
     finally {
       ticking = false
+      // Also when a listener was cancelled: the other marks go on.
+      if (!ended && spins + pulses > 0) await(if (spins > 0) untilSpinStep(phase.longValue, spinSteps) else untilPulseStep(phase.longValue))
     }
-    if (spins + pulses > 0) await(if (spins > 0) untilSpinStep(phase.longValue, spinSteps) else untilPulseStep(phase.longValue))
   }
 
   private fun stop() {

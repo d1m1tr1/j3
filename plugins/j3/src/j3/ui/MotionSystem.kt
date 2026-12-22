@@ -344,6 +344,7 @@ class MotionService(scope: CoroutineScope) : Disposable {
   }
 
   override fun dispose() {
+    motion.close()
     system.close()
   }
 

@@ -128,7 +128,7 @@ fun KitRing(
   Canvas(
     modifier.then(gate.track).graphicsLayer {
       rotationZ = when {
-        open -> spinAngle(phase.value)
+        open -> spinAngle(phase.value, env.motion.spinSteps)
         settle != null && settles -> settleAngle(settle.angle, settle.progress.value)
         else -> 0f
       }

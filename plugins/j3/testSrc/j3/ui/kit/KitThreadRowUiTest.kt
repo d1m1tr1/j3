@@ -716,7 +716,7 @@ class KitThreadRowUiTest {
     assertEquals(20, rig.motion.subscribers)
     val ticks = rig.motion.ticks
     repeat(250) { passMs(rig, 16) }
-    assertTrue(rig.motion.ticks - ticks in 15..17, "one ticker for all, eight steps in each pulse of 2 s: ${rig.motion.ticks - ticks}")
+    assertTrue(rig.motion.ticks - ticks in 11..13, "one ticker for all, six steps in each pulse of 2 s: ${rig.motion.ticks - ticks}")
     kotlinx.coroutines.runBlocking { for (list in lists) list.scrollToItem(30) }
     motionFrames()
     assertEquals(0, rig.motion.subscribers)

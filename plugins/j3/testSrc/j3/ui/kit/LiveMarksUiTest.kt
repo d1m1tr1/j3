@@ -171,7 +171,7 @@ class LiveMarksUiTest {
     mainClock.advanceTimeByFrame()
     val before = marks
     repeat(120) { pass(rig, 33) }
-    assertTrue(rig.motion.ticks > 12)
+    assertTrue(rig.motion.ticks >= 10)
     assertEquals(before, marks)
   }
 
