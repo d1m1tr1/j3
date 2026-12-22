@@ -135,6 +135,9 @@ class ComposerSuggestionUiTest {
         action("Redo")
         prompt("My draft")
       }
+      // The box saved what was typed last on its own thread: that write ends before the home of the test is deleted.
+      DraftWrites.await(id)
+      assertEquals("My draft", Drafts().read(id))
       assertTrue(store.transcript(id).none { it is TranscriptItem.UserMessage })
       assertTrue(model.state.value.queued.isEmpty())
       assertFalse(session.busy)
