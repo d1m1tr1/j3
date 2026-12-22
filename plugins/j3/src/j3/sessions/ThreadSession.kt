@@ -1384,7 +1384,7 @@ class ThreadSession(
     val target = agentNow(to.id)
     if (target == null || identityOf(target) != seen.to) return@withContext SwitchResult.LookAgain
     val thread = store.get(threadId) ?: return@withContext SwitchResult.Refused(closedWhy())
-    if (thread.agentId == target.id) return@withContext SwitchResult.Done
+    if (thread.agentId == target.id) return@withContext confirmedAgain(thread, target, seen, onReserved)
     if (thread.previous?.agent == seen.to) return@withContext switchBack()
     val now = when (val look = looked(target)) {
       is Looked.No -> return@withContext look.result
@@ -1403,6 +1403,25 @@ class ThreadSession(
                              else SwitchResult.Done to Changed(switched(current, from, target, fit.mode), again)
       }
     }
+  }
+
+  /** The user confirmed the agent that [thread] has already: another program stands under its id since the change, and it is the one from now on. */
+  private suspend fun confirmedAgain(thread: j3.threads.J3Thread, target: AgentDefinition, seen: SwitchSeen, onReserved: () -> Unit): SwitchResult {
+    if (changedTarget(thread, target) == null) return SwitchResult.Done
+    val now = when (val look = looked(target)) {
+      is Looked.No -> return look.result
+      is Looked.Seen -> look.seen
+    }
+    if (!seen.covers(now)) return SwitchResult.LookAgain
+    var done = false
+    store.update(threadId) {
+      done = it.opening && it.segment == seen.segment && it.agentId == target.id
+      if (done) it.copy(openingAs = seen.to) else it
+    }
+    if (!done) return SwitchResult.LookAgain
+    _switchProblem.value = null
+    try { onReserved() } catch (_: Exception) {}
+    return SwitchResult.Done
   }
 
   /**

@@ -277,7 +277,9 @@ internal fun PickerSections(
       // The agents that can run and are shown, and the one chosen whatever j3 knows of it (boards `Agents` and
       // `SwitchAgent`); the others are under More agents….
       val (listed, more) = j3.settings.pickerChoices(row.agents, checks, hidden, row.agentId)
-      for ((id, name) in listed) {
+      // The agent of the thread is listed also when it is gone from Settings.
+      val own = listOf(row.agentId to state.agentName).filter { (id, _) -> listed.none { it.first == id } }
+      for ((id, name) in own + listed) {
         val chosen = id == row.agentId
         // Only an agent that cannot run is listed with this: the chosen one.
         val sign = signInText(checks[id]).takeIf { it == SET_UP }
@@ -381,7 +383,7 @@ internal fun ComposerModelButton(state: ChatState, tip: String, modifier: Modifi
   QuietButton(tip, onClick = onClick, modifier = modifier) {
     j3.ui.kit.AgentBadge(id, state.agentName, size = j3.ui.kit.BadgeSize.Inline)
     Text(
-      modelButtonLabel(state.agentName, chosen(state.models, state.modelId), chosen(state.efforts, state.effortId)),
+      state.lastModel ?: modelButtonLabel(state.agentName, chosen(state.models, state.modelId), chosen(state.efforts, state.effortId)),
       style = Kit.type.body, color = Kit.colors.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
     )
     j3.ui.Chevron(Kit.colors.inkMuted)

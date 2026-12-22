@@ -35,6 +35,8 @@ internal data class SwitchStops(val reply: Boolean, val subagents: Int, val comm
 internal data class SwitchQuestion(
   val agentId: String, val agentName: String, val stops: SwitchStops?, val keeps: String?, val sent: String, val notTold: String, val mode: String?,
   val seen: SwitchSeen,
+  /** The command that [keeps] quotes, when it is about one. */
+  val keepsCommand: String? = null,
 ) {
   val title: String get() = switchWord("ask.title", agentName)
 }
@@ -57,7 +59,7 @@ internal fun switchQuestion(to: AgentDefinition, seen: SwitchSeen, ran: SwitchRa
     1 -> switchWord("keeps.one", kept.single().text)
     else -> switchWord("keeps.more", kept.size)
   }
-  return SwitchQuestion(to.id, to.name, stops, keeps, sentWords(to, seen.sent), switchWord("notTold", to.name), seen.modeNote, seen)
+  return SwitchQuestion(to.id, to.name, stops, keeps, sentWords(to, seen.sent), switchWord("notTold", to.name), seen.modeNote, seen, kept.singleOrNull()?.text)
 }
 
 /** What goes to the agent [to] with the next message, who gets it, and what the agent can look up. */

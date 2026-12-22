@@ -669,10 +669,21 @@ fun Composer(
   Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(S.s2)) {
     // A command of this thread that waits for something another thread holds, and what this thread was asked to release.
     ResourceLines(model.threadId) { id -> model.titleOf(id) }
+    // Who answers next after a change of agent, and the way back.
+    state.switchLine?.let { line ->
+      SwitchStrip(line, canTry = input.text.isNotBlank() || attachments.isNotEmpty() || state.comments.isNotEmpty() || state.quotes.isNotEmpty()) { link ->
+        when (link) {
+          SwitchLink.SIGN_IN -> model.signInNew()
+          SwitchLink.TRY_AGAIN -> if (state.mustPickAgain) model.pickAgain() else send()
+          SwitchLink.BACK -> model.switchBack()
+        }
+      }
+    }
     // What waits behind the running turn, over the box and not in it.
     if (state.queued.isNotEmpty()) {
       QueuePanel(state.queued, state.takesAnswers, state.running, state.canSteer,
-                 { model.sendNow(it) }, { editQueued(it) }, { model.removeQueued(it) })
+                 { model.sendNow(it) }, { editQueued(it) }, { model.removeQueued(it) },
+                 QueueSwitch(state.approvedForOther, state.opening, state.agentName) { model.sendToAgent(it) })
     }
     val planAvailable = planAvailable(state.shownModes, state.permissionMode)
     var boxFocused by remember { mutableStateOf(false) }
@@ -1069,12 +1080,12 @@ private val queueWords by lazy { java.util.ResourceBundle.getBundle("messages.J3
 @Composable
 internal fun QueuePanel(
   messages: List<QueuedMessage>, answerable: Boolean, running: Boolean, canSteer: Boolean,
-  sendNow: (String) -> Unit, edit: (String) -> Unit, remove: (String) -> Unit,
+  sendNow: (String) -> Unit, edit: (String) -> Unit, remove: (String) -> Unit, switch: QueueSwitch = QueueSwitch(),
 ) {
   Column(Modifier.heightIn(max = (Kit.px.body.line * 7).dp).verticalScroll(rememberScrollState()),
          verticalArrangement = Arrangement.spacedBy(S.s1)) {
     for (message in messages) androidx.compose.runtime.key(message.id) {
-      QueuedRow(message, answerable, { sendNow(message.id) }, { edit(message.id) }, { remove(message.id) })
+      QueuedRow(message, answerable, switch, { sendNow(message.id) }, { edit(message.id) }, { remove(message.id) })
     }
   }
   if (running && answerable) {
@@ -1083,14 +1094,24 @@ internal fun QueuePanel(
   }
 }
 
+/**
+ * What a change of agent does to the queue: the messages of other threads that were [approvedForOther], each with the
+ * sentence that says so, whether the agent [agentName] has taken no message yet ([opening]), and the way to give it one.
+ */
+internal class QueueSwitch(val approvedForOther: Map<String, String> = emptyMap(), val opening: Boolean = false, val agentName: String = "", val sendTo: (String) -> Unit = {})
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun QueuedRow(message: QueuedMessage, answerable: Boolean, onSendNow: () -> Unit, onEdit: () -> Unit, onRemove: () -> Unit) {
+private fun QueuedRow(message: QueuedMessage, answerable: Boolean, switch: QueueSwitch, onSendNow: () -> Unit, onEdit: () -> Unit, onRemove: () -> Unit) {
   val label = message.from?.let { "From ${it.title}: ${queuedLabel(message)}" } ?: queuedLabel(message)
   val send = queueWords.getString("queue.send")
   val edit = queueWords.getString("queue.edit")
   val remove = queueWords.getString("queue.remove")
-  val actions = if (message.from == null) listOf(send, edit, remove) else listOf(send, remove)
+  val other = switch.approvedForOther[message.id]
+  val sendTo = j3.sessions.switchWord("queued.sendTo", switch.agentName)
+  // Another thread's message does not start an agent that has taken nothing yet: it goes after the user's own.
+  val waits = message.from != null && other == null && switch.opening
+  val actions = if (other != null) listOf(sendTo, remove) else if (waits) listOf(remove) else if (message.from == null) listOf(send, edit, remove) else listOf(send, remove)
   val measurer = androidx.compose.ui.text.rememberTextMeasurer()
   val style = Kit.type.body
   val border = Kit.colors.borderStrong
@@ -1109,8 +1130,7 @@ private fun QueuedRow(message: QueuedMessage, answerable: Boolean, onSendNow: ()
         Text(label, color = Kit.colors.ink, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = modifier)
       }
     }
-    @Composable fun action(name: String, key: String, onClick: () -> Unit) {
-      val tip = queueWords.getString(key)
+    @Composable fun action(name: String, key: String, tip: String = queueWords.getString(key), onClick: () -> Unit) {
       KitTooltip(tip) {
         Text(name, color = Kit.colors.link, style = style, maxLines = 1, softWrap = false,
              modifier = Modifier.clickable(onClickLabel = tip, role = androidx.compose.ui.semantics.Role.Button, onClick = onClick)
@@ -1119,20 +1139,23 @@ private fun QueuedRow(message: QueuedMessage, answerable: Boolean, onSendNow: ()
     }
     @Composable fun buttons() {
       FlowRow(horizontalArrangement = Arrangement.spacedBy(S.s3)) {
-        action(send, "queue.send.tip", onSendNow)
-        if (message.from == null) action(edit, "queue.edit.tip", onEdit)
-        action(remove, "queue.remove.tip", onRemove)
+        if (other != null) action(sendTo, "", j3.sessions.switchWord("queued.sendTo.tip", switch.agentName)) { switch.sendTo(message.id) }
+        else if (!waits) action(send, "queue.send.tip", onClick = onSendNow)
+        if (message.from == null) action(edit, "queue.edit.tip", onClick = onEdit)
+        action(remove, "queue.remove.tip", onClick = onRemove)
       }
     }
     val gap = with(androidx.compose.ui.platform.LocalDensity.current) { S.s3.roundToPx() }
     val needed = actions.sumOf { measurer.measure(it, style).size.width + gap } + measurer.measure("Queued: Message", style).size.width
-    when {
+    Column { when {
       !answerable -> summary(Modifier.fillMaxWidth())
-      constraints.maxWidth < needed -> Column { summary(Modifier.fillMaxWidth()); buttons() }
+      this@BoxWithConstraints.constraints.maxWidth < needed -> Column { summary(Modifier.fillMaxWidth()); buttons() }
       else -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(S.s3), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.weight(1f)) { summary(Modifier.fillMaxWidth()) }
         buttons()
       }
+    }
+      other?.let { Text(it, color = Kit.colors.warning, style = Kit.type.secondary) }
     }
   }
 }
@@ -1259,7 +1282,8 @@ object ComposerRequests {
 
   /** Puts the caret into the box of [threadId], also when its tab is only on its way to the front. Nothing is typed and nothing is sent. */
   fun focusWhenShown(threadId: String, nowMs: Long = System.currentTimeMillis()) {
-    left[threadId] = ComposerRequest(threadId, focus = true) to nowMs
+    // Words that wait for the box stay.
+    left.compute(threadId) { _, old -> ComposerRequest(threadId, insert = old?.takeIf { nowMs - it.second <= LEFT_FOR_MS }?.first?.insert, focus = true) to nowMs }
     _requests.tryEmit(ComposerRequest(threadId))
   }
 

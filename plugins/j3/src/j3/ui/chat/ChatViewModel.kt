@@ -128,6 +128,16 @@ data class ChatState(
   val notStarted: String? = null,
   /** Why a press of Start did not start the thread; null when there is nothing to say. The prompt is back in the box. */
   val startProblem: String? = null,
+  /** What stands over the box after a change of agent; null for nothing. */
+  val switchLine: SwitchLine? = null,
+  /** The command of the agent was changed after the user picked it: `Try again` asks about it anew. */
+  val mustPickAgain: Boolean = false,
+  /** For each waiting message of another thread that was approved for another agent, by its id: for whom, in a sentence. */
+  val approvedForOther: Map<String, String> = emptyMap(),
+  /** The agent has taken no message yet: only the user's own starts it. */
+  val opening: Boolean = false,
+  /** What the button of the picker says of the model while the agent has not started in this thread; null for what is picked. */
+  val lastModel: String? = null,
   /** The agents that cannot take the thread over, by their id, each with the reason. Empty for a thread with no message. */
   val refusedAgents: Map<String, String> = emptyMap(),
   /** The question that `Answer and build` did not answer, with the line for its card. */
@@ -1760,9 +1770,29 @@ class ChatViewModel(
 
   /** Takes a change back that no message was sent after (`Back to …`). Asks nothing. */
   fun switchBack() {
+    // A message is on its way by now: it is not stopped unasked.
+    if (session.busy) return
     if (!changingAgent.compareAndSet(false, true)) return
     scope.launch(Dispatchers.IO) {
       try { agentChanged(session.switchBack()) } finally { changingAgent.set(false) }
+    }
+  }
+
+  /** The user gives the waiting message [id] of another thread, approved for another agent, to the agent that the thread has now. */
+  fun sendToAgent(id: String) = session.sendTo(id)
+
+  /** Opens the sign-in of the thread's agent, for the line over the box. On the UI thread. */
+  fun signInNew() {
+    val agent = store.get(threadId)?.agentId?.let(signIns.find)?.takeIf { signIns.offered(it.id) } ?: return
+    signIns.open(agent.id, agent.name)
+  }
+
+  /** Asks again about the agent that the thread was changed to, because its command was changed after the pick. */
+  fun pickAgain() {
+    val id = store.get(threadId)?.agentId ?: return
+    if (!changingAgent.compareAndSet(false, true)) return
+    scope.launch(Dispatchers.IO) {
+      try { agentChanged(changeAgent(id, null)) } finally { changingAgent.set(false) }
     }
   }
 
@@ -1770,7 +1800,10 @@ class ChatViewModel(
   private suspend fun changeAgent(agentId: String, key: PickKey?): j3.sessions.SwitchResult? {
     fun find() = allAgents().firstOrNull { it.id == agentId }
     val to = find() ?: return null
-    if (store.get(threadId)?.previous?.agent == j3.sessions.identityOf(to)) return session.switchBack()
+    // Free only while nothing runs: a message on its way would be stopped, and the user is asked about that.
+    if (!session.busy && store.get(threadId)?.previous?.agent == j3.sessions.identityOf(to)) {
+      session.switchBack().let { if (it != j3.sessions.SwitchResult.LookAgain) return it }
+    }
     var held = key
     while (true) {
       val asking = SwitchAsking(session, ::find, to.name, scope)
@@ -1813,16 +1846,23 @@ class ChatViewModel(
     }?.let { j3.sessions.switchWord(it) }
     if (closed != null) return others.associate { it.id to closed }
     return others.filter { thread.previous?.agent != j3.sessions.identityOf(it) }
-      .mapNotNull { agent -> (j3.sessions.switchFit(thread, agent, agentModes[agent.id]) as? j3.sessions.SwitchFit.Refused)?.let { agent.id to it.reason } }.toMap()
+      .mapNotNull { agent -> (j3.sessions.switchFit(thread, agent, agentModes[agent.id]?.takeIf { it.first == agent.custom?.command }?.second) as? j3.sessions.SwitchFit.Refused)?.let { agent.id to it.reason } }.toMap()
   }
 
-  /** Which of j3's modes the last session of each agent had, for the agents whose modes only a session tells. Read when the picker opens. */
-  @Volatile private var agentModes: Map<String, Set<PermissionMode>> = emptyMap()
+  /** For whom each waiting message of another thread was approved, by its id, when that is not the agent that [thread] has now. */
+  private fun approvals(thread: J3Thread, agent: AgentDefinition?, agents: List<AgentDefinition>): Map<String, String> {
+    val now = agent?.let { j3.sessions.identityOf(it).copy(id = thread.agentId) } ?: return emptyMap()
+    fun name(id: String) = agents.firstOrNull { it.id == id }?.name ?: thread.previous?.takeIf { it.agent.id == id }?.agentName ?: thread.segments.lastOrNull { it.agent.id == id }?.agentName ?: id
+    return session.queued.value.filter { it.from != null }.mapNotNull { message -> approvedForOther(message.approvedFor, now, agent.name, ::name)?.let { message.id to it } }.toMap()
+  }
+
+  /** Which of j3's modes the last session of each agent had, for the agents whose modes only a session tells, each with the command it had then. Read when the picker opens. */
+  @Volatile private var agentModes: Map<String, Pair<List<String>?, Set<PermissionMode>>> = emptyMap()
 
   private fun loadModes() {
     val kept = known ?: return
     agentModes = allAgents().filter { it.learnsModes }.mapNotNull { agent ->
-      try { kept.modesOf(agent.id, agent.custom?.command)?.let { agent.id to it } } catch (_: Exception) { null }
+      try { kept.modesOf(agent.id, agent.custom?.command)?.let { agent.id to (agent.custom?.command to it) } } catch (_: Exception) { null }
     }.toMap()
   }
 
@@ -2360,6 +2400,15 @@ class ChatViewModel(
       firstSteps = first,
       notStarted = notStarted,
       startProblem = session.startProblem.value,
+      switchLine = if (thread == null || missing != null) null else switchLine(
+        thread, agent?.name ?: agentName, session.switchProblem.value, session.queued.value.count { it.from == null }, signIns.offered(agent?.id ?: thread.agentId),
+        idle = !running && thread.state != ThreadState.SETTLED, cut = items.any { it is TranscriptItem.Cut },
+      ),
+      approvedForOther = if (thread == null) emptyMap() else approvals(thread, agent, agents),
+      opening = thread?.opening == true,
+      mustPickAgain = session.switchProblem.value?.kind == j3.sessions.SwitchProblem.Kind.CHANGED,
+      lastModel = if (thread?.opening != true || thread.modelId != null) null
+                  else chosen(models, kept?.current)?.let { modelButtonLabel(agent?.name ?: agentName, it, chosen(efforts, thread.effortId ?: kept?.currentEffort)) },
       refusedAgents = if (thread == null) emptyMap() else refusedAgents(thread, row?.locked == true, agents),
       buildRefused = session.buildRefused.value,
       // Made from what is known of the thread, by fixed rules: no model is asked, and nothing is sent.
@@ -2405,6 +2454,7 @@ class ChatViewModel(
     scope.launch { session.promptCapabilities.collect { refresh() } }
     scope.launch { session.canSteer.collect { refresh() } }
     scope.launch { session.startProblem.collect { refresh() } }
+    scope.launch { session.switchProblem.collect { refresh() } }
     scope.launch { session.buildRefused.collect { refresh() } }
     scope.launch { selections.changes.collect { refresh() } }
     scope.launch { quotes.changes.collect { refresh() } }
@@ -2420,6 +2470,7 @@ class ChatViewModel(
         // An agent that was set up anew has a list of its own, or none.
         launch(rowQueue) {
           loadKnown()
+          loadModes()
           refresh()
         }
       }

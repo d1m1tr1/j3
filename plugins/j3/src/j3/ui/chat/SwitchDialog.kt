@@ -125,7 +125,7 @@ internal fun SwitchQuestionView(question: SwitchQuestion, pressed: Boolean, narr
         QuestionRow(switchWord("ask.stops"), narrow, Kit.colors.warning, Modifier.semantics { liveRegion = LiveRegionMode.Polite }) { StopsWords(stops, narrow) }
       }
       question.keeps?.let { keeps ->
-        QuestionRow(switchWord("ask.keeps"), narrow, Kit.colors.warning) { Said(keeps) }
+        QuestionRow(switchWord("ask.keeps"), narrow, Kit.colors.warning) { KeepsWords(keeps, question.keepsCommand, narrow) }
       }
       QuestionRow(switchWord("ask.sent"), narrow) { Said(question.sent) }
       QuestionRow(switchWord("ask.notTold"), narrow) { Said(question.notTold) }
@@ -167,17 +167,32 @@ private fun StopsWords(stops: SwitchStops, narrow: Boolean) {
     if (only != null) StopLine(RingKind.Live, buildAnnotatedString {
       append(switchWord("stops.command"))
       append(" ")
-      withStyle(SpanStyle(fontFamily = Kit.type.code.fontFamily, fontSize = Kit.type.code.fontSize)) { append(only) }
+      withStyle(commandStyle()) { append(only) }
     })
     else if (stops.commands.isNotEmpty()) StopLine(RingKind.Live, AnnotatedString(switchWord("stops.commands", stops.commands.size)))
   }
 }
 
+/** What j3 cannot stop, drawn as what stops is. The [words] are whole: that j3 cannot stop it stands at their end. */
 @Composable
-private fun StopLine(ring: RingKind, words: AnnotatedString) {
-  Row(Modifier.fillMaxWidth().heightIn(min = STEP_ROW_H.dp), horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically) {
-    KitRing(ring, Kit.colors.inkMuted, RING_STEP)
-    BasicText(words, style = Kit.type.body.copy(color = Kit.colors.ink), maxLines = 1, overflow = TextOverflow.Ellipsis)
+private fun KeepsWords(words: String, command: String?, narrow: Boolean) {
+  val at = command?.let { words.indexOf(it) } ?: -1
+  val text = if (at < 0) AnnotatedString(words) else buildAnnotatedString {
+    append(words.take(at))
+    withStyle(commandStyle()) { append(command) }
+    append(words.drop(at + command!!.length))
+  }
+  if (narrow) BasicText(text, style = Kit.type.body.copy(color = Kit.colors.ink)) else StopLine(RingKind.Live, text, lines = Int.MAX_VALUE)
+}
+
+@Composable
+private fun commandStyle() = SpanStyle(fontFamily = Kit.type.code.fontFamily, fontSize = Kit.type.code.fontSize)
+
+@Composable
+private fun StopLine(ring: RingKind, words: AnnotatedString, lines: Int = 1) {
+  Row(Modifier.fillMaxWidth().heightIn(min = STEP_ROW_H.dp), horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = if (lines == 1) Alignment.CenterVertically else Alignment.Top) {
+    KitRing(ring, Kit.colors.inkMuted, RING_STEP, if (lines == 1) Modifier else Modifier.padding(top = S.s1))
+    BasicText(words, style = Kit.type.body.copy(color = Kit.colors.ink), maxLines = lines, overflow = TextOverflow.Ellipsis)
   }
 }
 

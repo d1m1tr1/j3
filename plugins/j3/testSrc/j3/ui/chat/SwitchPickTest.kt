@@ -25,7 +25,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 
 /** A pick of another agent in the picker: what it asks, what it does, and which agents it is not offered for (#82, S1). */
 class SwitchPickTest {
-  private class Fixture(val store: ThreadStore, val id: String, val session: ThreadSession, val model: ChatViewModel, val agents: SwitchAgents, val asked: List<String>, val requests: List<ComposerRequest>) {
+  private class Fixture(val store: ThreadStore, val id: String, val session: ThreadSession, val model: ChatViewModel, val agents: SwitchAgents, val asked: List<String>, val requests: List<ComposerRequest>, val signedIn: List<String>) {
     val agent get() = store.get(id)!!.agentId
     fun notices() = store.transcript(id).filterIsInstance<TranscriptItem.Notice>().map { it.text }
     suspend fun await(what: String, condition: () -> Boolean) = withTimeout(10_000) {
@@ -34,22 +34,24 @@ class SwitchPickTest {
     }
   }
 
-  private suspend fun fixture(scope: CoroutineScope, talked: Boolean = true, extra: List<AgentDefinition> = emptyList(), answer: suspend (SwitchAsking) -> Unit = { it.press(it.question.value!!); it.over.await() }): Fixture {
+  private suspend fun fixture(scope: CoroutineScope, talked: Boolean = true, extra: List<AgentDefinition> = emptyList(), mine: (() -> AgentDefinition)? = null, known: j3.agents.KnownModels? = null, answer: suspend (SwitchAsking) -> Unit = { it.press(it.question.value!!); it.over.await() }): Fixture {
     val store = ThreadStore()
     val agents = SwitchAgents()
-    val all = listOf(agents.claude, agents.codex) + extra
+    fun all() = listOf(agents.claude, agents.codex) + extra + listOfNotNull(mine?.invoke())
+    fun find(id: String) = all().firstOrNull { it.id == id }
+    val signedIn = CopyOnWriteArrayList<String>()
     val id = store.create("/tmp", agents.claude.id, null, "Totals").id
-    val session = ThreadSession(id, store, agents.claude, scope, currentAgent = { all.firstOrNull { a -> a.id == it } }, claudeConfig = { java.nio.file.Path.of("/nonexistent-j3-test-config") })
+    val session = ThreadSession(id, store, agents.claude, scope, currentAgent = { all().firstOrNull { a -> a.id == it } }, claudeConfig = { java.nio.file.Path.of("/nonexistent-j3-test-config") })
     if (talked) session.send("first")
     val asked = CopyOnWriteArrayList<String>()
     val requests = CopyOnWriteArrayList<ComposerRequest>()
     val listening = CompletableDeferred<Unit>()
     scope.launch { ComposerRequests.requests.onSubscription { listening.complete(Unit) }.collect { if (it.threadId == id) requests += ComposerRequests.takeLeft(id) ?: it } }
     listening.await()
-    val model = ChatViewModel(id, store, session, "Claude Code", agents.claude.modes, scope, agents = all, askSwitch = SwitchAsker { asking, _ -> asked += asking.question.value!!.title; answer(asking) }).loaded()
+    val model = ChatViewModel(id, store, session, "Claude Code", agents.claude.modes, scope, allAgents = ::all, known = known, signIns = j3.settings.SignIns(::find, { true }, { id, name -> signedIn += "$id $name" }), askSwitch = SwitchAsker { asking, _ -> asked += asking.question.value!!.title; answer(asking) }).loaded()
     // The picker shows its rows once the thread was read.
     withTimeout(10_000) { while (model.state.value.newThread?.locked != talked) delay(5) }
-    return Fixture(store, id, session, model, agents, asked, requests)
+    return Fixture(store, id, session, model, agents, asked, requests, signedIn)
   }
 
   @Test
@@ -89,6 +91,52 @@ class SwitchPickTest {
       assertFalse(g.model.pickAgent("codex-test"))
       g.await("the empty thread has it") { g.agent == "codex-test" }
       assertEquals(emptyList<String>() to 0, g.asked to g.store.get(g.id)!!.segment)
+    }
+  }
+
+  @Test
+  fun `a pick of the agent before while the new one has a message asks first`() = withTempHome {
+    agentTest { scope ->
+      val f = fixture(scope, answer = { if ("Codex" in it.question.value!!.title) it.press(it.question.value!!) else it.cancel(); it.over.await() })
+      f.model.pickAgent("codex-test")
+      f.await("the agent is changed") { f.agent == "codex-test" && f.requests.any { it.focus } }
+      f.agents.next.holds = { true }
+      f.agents.next.answer = { emptyList() }
+      f.session.submit("go on")
+      f.await("it has the message") { f.agents.of("codex-test").firstOrNull()?.holding?.isCompleted == true }
+      f.await("the view knows") { f.model.state.value.running }
+      f.model.switchBack()
+      f.model.pickAgent("claude-test")
+      f.await("it asks") { f.asked.size == 2 }
+      delay(50)
+      assertEquals("codex-test" to true, f.agent to f.session.busy)
+      f.agents.of("codex-test").single().finish()
+    }
+  }
+
+  @Test
+  fun `the focus that a change gives to the box keeps the words that wait for it`() {
+    ComposerRequests.insertWhenShown("t-words", "some words", nowMs = 1_000)
+    ComposerRequests.focusWhenShown("t-words", nowMs = 1_001)
+    val left = ComposerRequests.takeLeft("t-words", nowMs = 1_002)!!
+    assertEquals("some words" to true, left.insert to left.focus)
+  }
+
+  @Test
+  fun `a changed command does not inherit the modes of the old one`() = withTempHome { home ->
+    agentTest { scope ->
+      var command = "/opt/one"
+      fun mine() = AgentDefinition("custom:mine", "My agent", learnsModes = true, custom = CustomAgent("custom:mine", "My agent", listOf(command))) { error("not started") }
+      val known = j3.agents.KnownModels(home.resolve("models.json"))
+      known.keepModes("custom:mine", listOf(command), setOf(PermissionMode.SUPERVISED))
+      val f = fixture(scope, mine = ::mine, known = known)
+      f.store.update(f.id) { it.copy(reviewOf = j3.review.ReviewOf("x", "Totals", "")) }
+      f.model.pickerOpened()
+      delay(100)
+      assertEquals(null, f.model.state.value.refusedAgents["custom:mine"])
+      command = "/opt/two"
+      f.store.update(f.id) { it.copy(title = "Totals 2") }
+      f.await("it is off") { "custom:mine" in f.model.state.value.refusedAgents }
     }
   }
 
@@ -135,6 +183,83 @@ class SwitchPickTest {
       f.model.pickAgent("codex-test")
       f.await("it is said") { "This thread is settled. Open it again to change its agent." in f.notices() }
       assertEquals("claude-test", f.agent)
+    }
+  }
+
+  @Test
+  fun `the line, the button and the row show the new agent at once, and Back asks nothing and takes the line away`() = withTempHome {
+    agentTest { scope ->
+      val f = fixture(scope)
+      val blocks = f.model.state.value.blocks
+      assertNull(f.model.state.value.switchLine)
+      f.model.pickAgent("codex-test")
+      f.await("the line is there") { f.model.state.value.switchLine != null }
+      val state = f.model.state.value
+      assertEquals("Codex answers from your next message. Nothing is sent to it yet.", state.switchLine!!.text)
+      assertEquals(listOf("Codex", "codex-test", "X"), listOf(state.agentName, state.newThread!!.agentId, tabMarkOf(f.store.get(f.id)!!.copy(agentId = "codex"))!!.letter))
+      // The chat is as it was before the first message.
+      assertEquals(blocks, state.blocks)
+      f.model.switchBack()
+      f.await("it is gone") { f.model.state.value.switchLine == null }
+      assertEquals("claude-test" to 1, f.agent to f.asked.size)
+    }
+  }
+
+  @Test
+  fun `a message of another thread says for whom it was approved, and Send to Codex gives it to Codex`() = withTempHome {
+    agentTest { scope ->
+      val f = fixture(scope)
+      f.agents.made.last().plan.holds = { true }
+      f.agents.made.last().plan.answer = { listOf(j3.agents.AgentEvent.MessageChunk("so")) }
+      f.session.submit("more")
+      f.await("it runs") { f.agents.made.last().holding.isCompleted }
+      f.session.deliverFromThread(j3.talk.ThreadFacts("other", "Plan the release", "claude", "/tmp", ThreadState.IDLE, null, false), "Are the totals done?", onDropped = {})
+      f.model.pickAgent("codex-test")
+      f.await("the line is there") { f.model.state.value.switchLine != null && f.model.state.value.approvedForOther.isNotEmpty() }
+      val id = f.session.queued.value.single().id
+      assertEquals(mapOf(id to "Approved for Claude Code, not for Codex."), f.model.state.value.approvedForOther)
+      // It is not counted: it does not go with the user's next message.
+      assertEquals("Codex answers from your next message. Nothing is sent to it yet.", f.model.state.value.switchLine!!.text)
+      f.model.sendToAgent(id)
+      f.await("it is Codex's") { f.model.state.value.approvedForOther.isEmpty() }
+      delay(50)
+      assertTrue(f.model.state.value.opening && f.agents.of("codex-test").isEmpty())
+    }
+  }
+
+  @Test
+  fun `a failure offers the sign-in of the new agent, and one whose command changed is asked about again`() = withTempHome {
+    agentTest { scope ->
+      val f = fixture(scope)
+      f.model.pickAgent("codex-test")
+      f.await("the line is there") { f.model.state.value.switchLine != null }
+      f.agents.next.answer = { listOf(j3.agents.AgentEvent.Failed("Sign in", signIn = true)) }
+      assertTrue(f.model.send("go on"))
+      f.await("it is refused") { f.model.state.value.switchLine?.warns == true }
+      assertEquals(listOf(SwitchLink.SIGN_IN, SwitchLink.TRY_AGAIN, SwitchLink.BACK), f.model.state.value.switchLine!!.links)
+      f.model.signInNew()
+      assertEquals(listOf("codex-test Codex"), f.signedIn)
+    }
+  }
+
+  @Test
+  fun `an agent whose command changed after the pick can be confirmed again`() = withTempHome {
+    agentTest { scope ->
+      var command = "/opt/one"
+      lateinit var agents: SwitchAgents
+      fun mine() = AgentDefinition("custom:mine", "My agent", learnsModes = true, custom = CustomAgent("custom:mine", "My agent", listOf(command)), connect = { agents.codex.connect(it) })
+      val f = fixture(scope, mine = ::mine)
+      agents = f.agents
+      f.agents.next.modes = listOf("default")
+      f.model.pickAgent("custom:mine")
+      f.await("the agent is changed") { f.agent == "custom:mine" }
+      command = "/opt/two"
+      assertTrue(f.model.send("go on"))
+      f.await("it is not started") { f.model.state.value.switchLine?.warns == true }
+      f.model.pickAgain()
+      f.await("it was asked again, and the line is quiet") { f.asked.size == 2 && f.model.state.value.switchLine?.warns == false }
+      assertTrue(f.model.send("go on"))
+      f.await("it goes") { f.agents.claimed.size == 2 }
     }
   }
 

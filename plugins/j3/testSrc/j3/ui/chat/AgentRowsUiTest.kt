@@ -57,12 +57,12 @@ class AgentRowsUiTest {
   private val why = "Codex has no Plan mode. Leave Plan to switch."
   private val checks = mapOf("claude" to true, "codex" to true, "opencode" to false).mapValues { (_, signed) -> AgentCheck.Known(AgentState(true, "1", signed, "")) as AgentCheck }
 
-  private fun ComposeUiTest.show(picks: MutableList<String>, refused: Map<String, String> = emptyMap(), hidden: Set<String> = emptySet()) {
+  private fun ComposeUiTest.show(picks: MutableList<String>, refused: Map<String, String> = emptyMap(), hidden: Set<String> = emptySet(), chosen: String = "claude") {
     val kit = kitValues(KitMode.Light)
     val state = ChatState(
       "Thread", emptyList(), emptyList(), running = false, canSend = true, models = listOf(ModelChoice("opus", "Opus 5.5"), ModelChoice("sonnet", "Sonnet 4.6")), modelId = "opus",
-      agentName = "Claude Code", permissionMode = PermissionMode.PLAN, permissionModes = listOf(PermissionMode.PLAN), efforts = listOf(ModelChoice("low", "Low"), ModelChoice("high", "High")), effortId = "low",
-      newThread = NewThreadChoices(emptyList(), null, false, false, emptyList(), null, listOf("claude" to "Claude Code", "codex" to "Codex", "opencode" to "OpenCode"), "claude", locked = true),
+      agentName = if (chosen == "claude") "Claude Code" else chosen, permissionMode = PermissionMode.PLAN, permissionModes = listOf(PermissionMode.PLAN), efforts = listOf(ModelChoice("low", "Low"), ModelChoice("high", "High")), effortId = "low",
+      newThread = NewThreadChoices(emptyList(), null, false, false, emptyList(), null, listOf("claude" to "Claude Code", "codex" to "Codex", "opencode" to "OpenCode"), chosen, locked = true),
       refusedAgents = refused,
     )
     setContent {
@@ -94,6 +94,13 @@ class AgentRowsUiTest {
   fun `an agent hidden in Settings is not listed, the current one always is`() = runComposeUiTest {
     show(ArrayList(), hidden = setOf("claude", "codex"))
     onNodeWithText("Codex").assertDoesNotExist()
+    onNodeWithText("Claude Code").assertExists()
+  }
+
+  @Test
+  fun `the agent of the thread is listed also when it is gone from Settings`() = runComposeUiTest {
+    show(ArrayList(), chosen = "custom:old")
+    onNodeWithContentDescription("custom:old, chosen").assertIsSelected()
     onNodeWithText("Claude Code").assertExists()
   }
 

@@ -1,0 +1,148 @@
+package j3.ui.chat
+
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import j3.sessions.SwitchProblem
+import j3.sessions.switchWord
+import j3.threads.J3Thread
+import j3.ui.kit.AgentBadge
+import j3.ui.kit.BadgeSize
+import j3.ui.kit.Kit
+import j3.ui.kit.KitRadius
+import j3.ui.kit.KitSpace
+import j3.ui.kit.KitSpace.dp as S
+import j3.ui.kit.KitTooltip
+
+/** What the user can press in the line over the box after a change of agent. */
+enum class SwitchLink { SIGN_IN, TRY_AGAIN, BACK }
+
+/**
+ * The line over the box after a change to the agent [agentName] (board `SwitchAgent`, S3 and S5): its badge, or an amber
+ * dot when it [warns] of a failure, the [text] and the [links]. [backTo] is the agent that `Back to …` names.
+ */
+data class SwitchLine(val agentId: String, val agentName: String, val warns: Boolean, val text: String, val links: List<SwitchLink>, val backTo: String? = null, val tip: String? = null)
+
+/**
+ * What stands over the box of [thread], whose agent is [agentName]; null for nothing. [problem] is why the agent took no
+ * message, [waiting] how many messages of the user wait, [signsIn] whether j3 can open the agent's sign-in, [idle] whether
+ * no message is on its way, and [cut] whether a rewind is on show.
+ *
+ * It says that nothing was sent only while that is certain: no message went, and none is on its way.
+ */
+internal fun switchLine(thread: J3Thread, agentName: String, problem: SwitchProblem?, waiting: Int, signsIn: Boolean, idle: Boolean, cut: Boolean): SwitchLine? {
+  if (!idle) return null
+  if (!thread.opening) {
+    // A rewind closed the session: the next one gets what is on show. A thread with one agent says it in the chat.
+    if (!thread.handoffDue || !cut || thread.segments.isEmpty()) return null
+    return SwitchLine(thread.agentId, agentName, false, switchWord("strip.rewound", agentName), emptyList())
+  }
+  val back = thread.previous
+  val backLink = listOfNotNull(if (back != null) SwitchLink.BACK else null)
+  if (problem != null) {
+    val what = when (problem.kind) {
+      SwitchProblem.Kind.SIGN_IN -> switchWord("start.signIn", agentName)
+      SwitchProblem.Kind.TIME -> switchWord("start.time", agentName, problem.detail.orEmpty())
+      SwitchProblem.Kind.START -> switchWord("start.failed", agentName)
+      SwitchProblem.Kind.MODE -> problem.detail ?: switchWord("start.failed", agentName)
+      SwitchProblem.Kind.OLD_AGENT -> switchWord("start.old", problem.detail.orEmpty())
+      SwitchProblem.Kind.CHANGED -> switchWord("strip.changed", agentName)
+    }
+    val links = listOfNotNull(if (problem.kind == SwitchProblem.Kind.SIGN_IN && signsIn) SwitchLink.SIGN_IN else null, SwitchLink.TRY_AGAIN) + backLink
+    return SwitchLine(thread.agentId, agentName, true, "$what ${switchWord("strip.kept")}", links, back?.agentName, problem.detail.takeIf { problem.kind == SwitchProblem.Kind.START })
+  }
+  val text = listOfNotNull(
+    switchWord("strip.answers", agentName), if (waiting > 0) switchWord("strip.waiting", waiting) else null,
+    if (back != null && !back.tried) switchWord("strip.nothing") else null,
+  ).joinToString(" ")
+  return SwitchLine(thread.agentId, agentName, false, text, backLink, back?.agentName)
+}
+
+/** The least room of the words beside the links: with less, the links go under them. */
+private const val STRIP_WORDS = 230
+
+/** The size of the dot of a strip that warns. */
+private const val STRIP_DOT = 8
+
+/** The line [line] over the box. [canTry]: there is something in the box that `Try again` can send. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun SwitchStrip(line: SwitchLine, canTry: Boolean, onLink: (SwitchLink) -> Unit) {
+  val shape = RoundedCornerShape(KitRadius.dp.card)
+  val warnInk = Kit.colors.warning
+  Layout(
+    modifier = Modifier.fillMaxWidth().border(KitSpace.stroke, Kit.colors.border, shape).padding(horizontal = S.s3, vertical = S.s1_5),
+    content = {
+      Row(horizontalArrangement = Arrangement.spacedBy(S.s2)) {
+        Box(Modifier.height(S.s4), contentAlignment = Alignment.Center) {
+          if (line.warns) androidx.compose.foundation.Canvas(Modifier.size(STRIP_DOT.dp)) { drawCircle(warnInk) } else AgentBadge(line.agentId, line.agentName, size = BadgeSize.Inline)
+        }
+        KitTooltip(line.tip.orEmpty(), enabled = line.tip != null) {
+          // The words alone are said when they change, and the node stays: a change is said once.
+          BasicText(line.text, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = Kit.type.secondary.copy(color = Kit.colors.ink))
+        }
+      }
+      FlowRow(horizontalArrangement = Arrangement.spacedBy(S.s3), verticalArrangement = Arrangement.spacedBy(S.s1)) {
+        for (link in line.links) StripLink(linkWords(link, line), enabled = link != SwitchLink.TRY_AGAIN || canTry) { onLink(link) }
+      }
+    },
+  ) { (words, links), constraints ->
+    val gap = S.s3.roundToPx()
+    val linksPlaced = links.measure(constraints.copy(minWidth = 0, minHeight = 0))
+    val room = constraints.maxWidth - if (linksPlaced.width == 0) 0 else linksPlaced.width + gap
+    val beside = linksPlaced.width == 0 || room >= STRIP_WORDS.dp.roundToPx()
+    val wordsPlaced = words.measure(constraints.copy(minWidth = 0, minHeight = 0, maxWidth = if (beside) room else constraints.maxWidth))
+    if (beside) {
+      val height = maxOf(wordsPlaced.height, linksPlaced.height)
+      layout(constraints.maxWidth, height) {
+        wordsPlaced.placeRelative(0, (height - wordsPlaced.height) / 2)
+        linksPlaced.placeRelative(constraints.maxWidth - linksPlaced.width, (height - linksPlaced.height) / 2)
+      }
+    }
+    else {
+      val under = wordsPlaced.height + S.s1.roundToPx()
+      layout(constraints.maxWidth, under + linksPlaced.height) {
+        wordsPlaced.placeRelative(0, 0)
+        linksPlaced.placeRelative(0, under)
+      }
+    }
+  }
+}
+
+private fun linkWords(link: SwitchLink, line: SwitchLine): String = when (link) {
+  SwitchLink.SIGN_IN -> j3.settings.SIGN_IN_BUTTON
+  SwitchLink.TRY_AGAIN -> TRY_AGAIN
+  SwitchLink.BACK -> switchWord("strip.back", line.backTo.orEmpty())
+}
+
+@Composable
+private fun StripLink(words: String, enabled: Boolean, onClick: () -> Unit) = BasicText(
+  words, Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick), style = Kit.type.secondary.copy(color = if (enabled) Kit.colors.link else Kit.colors.inkMuted),
+  maxLines = 1, softWrap = false,
+)
+
+/** For whom a waiting message of another thread was approved, when that is not the agent [now], called [nowName]; null when it is. [nameOf] names an agent by its id. */
+internal fun approvedForOther(meant: j3.threads.AgentIdentity?, now: j3.threads.AgentIdentity, nowName: String, nameOf: (String) -> String): String? = when {
+  meant == null || meant == now -> null
+  meant.id == now.id -> switchWord("queued.changed", nowName)
+  else -> switchWord("queued.other", nameOf(meant.id), nowName)
+}
