@@ -70,6 +70,9 @@ class BackgroundLineTest {
       "deploy --db-password 'a b' prod" to "deploy --db-password … prod",
       "deploy --secret \"a \\\"b\\\" c\"d prod" to "deploy --secret … prod",
       "deploy -password \"never closed" to "deploy -password …",
+      "npm test --password first\\ second --watch" to "npm test --password … --watch",
+      "docker login --password-stdin registry.example.com" to "docker login --password-stdin registry.example.com",
+      "ask --max-tokens 4096 now" to "ask --max-tokens 4096 now",
       "login --password-stdin --user me" to "login --password-stdin --user me",
       "npm run build -- --watch" to "npm run build -- --watch",
     )) assertEquals(shown, j3.git.maskedLine(command), command)

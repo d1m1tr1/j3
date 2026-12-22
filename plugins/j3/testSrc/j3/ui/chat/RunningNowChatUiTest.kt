@@ -99,6 +99,14 @@ class RunningNowChatUiTest {
     }
   }
 
+  /** Past the 300 ms after which a mark begins to move. */
+  private fun ComposeUiTest.settled() {
+    mainClock.advanceTimeBy(600)
+    waitForIdle()
+  }
+
+  private fun ComposeUiTest.marks(): Int = runOnIdle { motion.subscribers }
+
   @androidx.compose.runtime.Composable
   private fun Chat(model: ChatViewModel, calls: ThreadTabCalls) {
     val state by model.state.collectAsState()
@@ -126,8 +134,12 @@ class RunningNowChatUiTest {
   fun `a command of Claude Code goes from its line to Running now after 2 s, and never has a ring in both`() = chat("claude-command") { _, calls ->
     await("its line in the work log") { names("Running, $command").isNotEmpty() }
     assertEquals(emptyList<String>(), names("Current turn"), "not before 2 s")
+    settled()
+    assertEquals(1, marks(), "the ring of its line")
     await("Running now") { names("Current turn, $command").isNotEmpty() }
     assertEquals(emptyList<String>(), names("Running, $command"), "its line has left the work log")
+    settled()
+    assertEquals(2, marks(), "the heading's dot and the ring in Running now")
     assertEquals(listOf("Current turn, $command, running"), calls.said.toList())
     // Show in chat brings the line back, with the icon of its kind: its ring is in Running now.
     onNode(hasContentDescription("Current turn, $command", substring = true)).requestFocus()
@@ -135,10 +147,9 @@ class RunningNowChatUiTest {
     onNode(hasContentDescription("Show in chat: current turn, $command")).performClick()
     await("the line in the chat again") { names("Running, $command").isNotEmpty() }
     assertTrue(names("Current turn, $command").isNotEmpty())
-    // The focus holds the block's own marks: nothing is left that could turn, so the chat's line has no ring.
-    waitForIdle()
-    val heading = 1
-    assertTrue(runOnIdle { motion.subscribers } <= heading, "only the heading's dot: ${motion.subscribers}")
+    // The pointer is on the line of Running now and holds its ring: a ring in the chat would be the second mark.
+    settled()
+    assertEquals(1, marks(), "the heading's dot alone")
   }
 
   @Test
@@ -167,7 +178,7 @@ class RunningNowChatUiTest {
   }
 
   @Test
-  fun `background work of the thread is one line, its Details opens the group, and its Stop waits for the turn`() = chat("claude-command-held") { model, calls ->
+  fun `background work of the thread is one line, its Details asks for the group, and its Stop waits for the turn`() = chat("claude-command-held") { model, calls ->
     await("the background line") { names("Background, ").isNotEmpty() }
     assertEquals(model.state.value.live.live.size, model.state.value.live.counts.let { it.commands + it.subagents })
     onNode(hasContentDescription("Background, ", substring = true)).requestFocus()
@@ -176,7 +187,11 @@ class RunningNowChatUiTest {
     waitForIdle()
     assertEquals(1, calls.details)
     assertTrue(names("Stop: background, ").single().endsWith("Stop the turn first"))
-    assertFalse(model.stopBackground(emptyList()))
+    val before = calls.sent.size
+    onNode(hasContentDescription("Stop: background, ", substring = true)).performClick()
+    settled()
+    assertEquals(before, calls.sent.size, "nothing goes to the agent")
+    assertTrue(model.state.value.live.live.all { it.state == j3.sessions.LiveState.RUNNING })
   }
 
   @Test
@@ -190,6 +205,8 @@ class RunningNowChatUiTest {
     onNode(hasContentDescription(stop)).performClick()
     await("stopping") { calls.said.any { it.endsWith(", stopping") } }
     assertEquals(1, calls.said.count { it.endsWith(", stopping") })
+    assertTrue(names("Background, ").single().endsWith(", stopping"))
+    assertTrue(names("Stop: background, ").single().endsWith("Stopping…"))
     onNode(hasContentDescription("Stop: background, ", substring = true)).performClick()
     await("the message to the agent") { calls.sent.size > before }
     mainClock.advanceTimeBy(1_000)

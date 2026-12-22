@@ -90,10 +90,10 @@ private val ASSIGNED_SECRET = Regex("(?i)\\b([A-Za-z0-9_.-]{0,40}(?:token|secret
 /** A name with `:` at the start of a line: `password: …`. A tool that says `Unexpected token: …` in the middle of a line names no secret. */
 private val LABELLED_SECRET = Regex("(?i)^(\\s*(?:export\\s+)?[A-Za-z0-9_.-]{0,40}(?:token|secret|password|passwd|api[_-]?key|credential)[A-Za-z0-9_.-]{0,40})\\s*:\\s*\\S.*")
 
-/** The value of an option with such a name: `--token abc`, `--password 'a b'`. The next option is no value; the rest of the line stays. */
+/** The value of an option with such a name: `--token abc`, `--password 'a b'`. The next option is no value, and the rest of the line stays. `--password-stdin` takes no value, and `--max-tokens` counts. */
 private val OPTION_SECRET = Regex(
-  "(?i)(?<!\\S)(--?[A-Za-z0-9_.-]{0,40}(?:token|secret|password|passwd|api[_-]?key|credential)[A-Za-z0-9_.-]{0,40})\\s+(?!-)" +
-  "(?:\"(?:\\\\.|[^\"\\\\])*+\"?|'[^']*+'?|[^\\s\"'])++"
+  "(?i)(?<!\\S)(?!\\S{0,80}(?:-stdin|tokens)\\s)(--?[A-Za-z0-9_.-]{0,40}(?:token|secret|password|passwd|api[_-]?key|credential)[A-Za-z0-9_.-]{0,40})\\s+(?!-)" +
+  "(?:\"(?:\\\\.|[^\"\\\\])*+\"?|'[^']*+'?|\\\\.|[^\\s\"'\\\\]|\\\\$)++"
 )
 
 /** The most characters of one line of git or a hook that j3 shows. */
