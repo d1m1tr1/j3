@@ -315,4 +315,21 @@ class LiveMotionTest {
     assertEquals(0, open)
     assertFalse(motion.running)
   }
+
+  @Test
+  fun `Codex on the whole of 74 - whenever another thread closes it, no timer is left`() {
+    repeat(3_000) {
+      val open = java.util.concurrent.atomic.AtomicInteger()
+      val motion = LiveMotion({ _, _ ->
+        open.incrementAndGet()
+        AutoCloseable { open.decrementAndGet() }
+      }, { 0 })
+      val go = java.util.concurrent.CyclicBarrier(2)
+      val other = kotlin.concurrent.thread { go.await(); motion.close() }
+      go.await()
+      motion.subscribe()
+      other.join()
+      assertEquals(0, open.get(), "round $it")
+    }
+  }
 }

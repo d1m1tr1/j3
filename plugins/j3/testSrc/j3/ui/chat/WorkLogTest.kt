@@ -324,7 +324,7 @@ class WorkLogTest {
     val (head, rows) = log(*subagents, running = true)
     // The two are one group; the one that still runs comes first in it.
     assertEquals(
-      listOf("S:Handing over.", "AS:2 subagents · 1 running[A:Subagent Implement the plan[Read notes.txt, Waiting git status, ASK], " +
+      listOf("S:Handing over.", "AS:2 subagents[A:Subagent Implement the plan[Read notes.txt, Waiting git status, ASK], " +
                                 "A:Subagent Review the clone code[Read Clone.kt, Failed make test]]", "Ran ls"),
       shape(rows),
     )
@@ -622,6 +622,14 @@ class WorkLogTest {
     assertEquals("needs you", asks.line.note)
     assertEquals("waiting" to "", asks.state to asks.time, "the user's time is not the subagent's")
     assertTrue(parent(perm("b", "allow")).line.runs)
+    // Nor is it counted or timed as one that runs, beside one that is done.
+    val done = tool("d", "Read the notes", "other", toolName = "Task")
+    fun group(vararg more: TranscriptItem) = rows(agent, child, done, *more, running = true)
+    assertEquals("2 subagents · 1 running", (group().single() as WorkRow.Agents).title)
+    assertTrue(hasClock(group()))
+    val waits = group(perm("b", null, resolved = false))
+    assertEquals("2 subagents", waits.filterIsInstance<WorkRow.Agents>().single().title)
+    assertFalse(hasClock(waits))
   }
 
   @Test

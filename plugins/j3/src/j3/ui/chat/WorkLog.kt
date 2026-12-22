@@ -225,10 +225,10 @@ private fun agentTime(tool: TranscriptItem.ToolCall, end: StepEnd, now: Long, wa
   return if (since == null || until == null) "" else j3.ui.elapsed((until - since) / 1000)
 }
 
-/** Whether the subagent of [row] is at work: its call is open, or it runs in the background. */
-internal fun runs(row: WorkRow.Agent): Boolean = row.line.end == StepEnd.RUNNING || row.state.startsWith("running")
+/** Whether the subagent of [row] is at work: its call runs, or it runs in the background. One that waits for the user is not. */
+internal fun runs(row: WorkRow.Agent): Boolean = row.line.runs || row.state.startsWith("running")
 
-/** Two or more subagents in a row become one group that counts them, the running ones first. One in the background runs too ([runs]). */
+/** Two or more subagents in a row become one group that counts them, the running ones first and those that wait for the user with them. One in the background runs too ([runs]). */
 private fun groupedAgents(rows: List<WorkRow>): List<WorkRow> {
   if (rows.count { it is WorkRow.Agent } < 2) return rows
   val out = ArrayList<WorkRow>(rows.size)
@@ -241,7 +241,7 @@ private fun groupedAgents(rows: List<WorkRow>): List<WorkRow> {
       out += WorkRow.Agents(
         key = "group:${agents[0].line.key}",
         title = "${agents.size} subagents" + if (running > 0) " · $running running" else "",
-        agents = agents.sortedBy { if (runs(it)) 0 else 1 },
+        agents = agents.sortedBy { if (runs(it) || it.line.end == StepEnd.RUNNING) 0 else 1 },
         forcedOpen = agents.any { asks(it) }, openAtFirst = agents.size <= AGENTS_OPEN,
       )
     }
@@ -621,8 +621,8 @@ private fun needsOpen(row: WorkRow): Boolean = when (row) {
 /** Whether one of [rows] has a clock that runs: a step or a subagent at work, at each depth. A step that waits for the user has none. */
 fun hasClock(rows: List<WorkRow>): Boolean = rows.any { row ->
   when (row) {
-    is WorkRow.Step -> row.line.end == StepEnd.RUNNING
-    is WorkRow.Group -> row.steps.any { it.end == StepEnd.RUNNING }
+    is WorkRow.Step -> row.line.runs
+    is WorkRow.Group -> row.steps.any { it.runs }
     is WorkRow.Agent -> runs(row) || hasClock(row.children)
     is WorkRow.Agents -> hasClock(row.agents)
     else -> false

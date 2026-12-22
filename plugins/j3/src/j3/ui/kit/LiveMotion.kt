@@ -83,8 +83,8 @@ class LiveMotion(
   @Volatile
   private var ended = false
 
-  @Volatile
-  private var pending: AutoCloseable? = null
+  /** The timer that is waited for. Taken out in one step: [close] may come on another thread at any moment. */
+  private val pending = java.util.concurrent.atomic.AtomicReference<AutoCloseable?>()
   private var ticking = false
   private var spins = 0
   private var pulses = 0
@@ -101,7 +101,7 @@ class LiveMotion(
   /** A tick is waited for. Read on the ticker's thread. */
   val running: Boolean get() {
     checkThread()
-    return pending != null
+    return pending.get() != null
   }
 
   /** How many marks and Swing listeners hold the ticker now. Read on the ticker's thread. */
@@ -128,7 +128,7 @@ class LiveMotion(
     when {
       // The end of the tick that runs now waits for the next one.
       ticking -> {}
-      first || pending == null -> start()
+      first || pending.get() == null -> start()
       // A ring among dots does not wait for the dots' next step.
       motion == MarkMotion.Spin && spins == 1 -> await(0)
     }
@@ -159,8 +159,7 @@ class LiveMotion(
   override fun close() {
     ended = true
     // A Swing timer and a job are stopped from any thread.
-    pending?.close()
-    pending = null
+    pending.getAndSet(null)?.close()
   }
 
   private fun start() {
@@ -171,15 +170,15 @@ class LiveMotion(
   }
 
   private fun await(ms: Long) {
-    pending?.close()
+    stop()
     due = clock.nowMs() + ms
-    pending = timer.after(ms, ::tick)
+    pending.set(timer.after(ms, ::tick))
     // The owner may have ended on another thread before this timer was held: it saw nothing to stop.
     if (ended) stop()
   }
 
   private fun tick() {
-    pending = null
+    pending.set(null)
     if (ended || spins + pulses == 0) return
     // A timer that is a little early would draw the same look again: it waits for the rest.
     val early = due - clock.nowMs()
@@ -217,8 +216,7 @@ class LiveMotion(
   }
 
   private fun stop() {
-    pending?.close()
-    pending = null
+    pending.getAndSet(null)?.close()
   }
 
   private class Listener(val call: () -> Unit) {
