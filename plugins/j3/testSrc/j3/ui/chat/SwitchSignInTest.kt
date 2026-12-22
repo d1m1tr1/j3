@@ -76,6 +76,17 @@ class SwitchSignInTest {
   }
 
   @Test
+  fun `an agent whose id leads to another agent since offers no sign-in`() = withTempHome {
+    agentTest { scope ->
+      val f = asked(scope)
+      val other = SignIns(find = { f.agents.codex }, offered = { true }, open = { _, _ -> throw AssertionError("opened") })
+      val model = ChatViewModel(f.id, f.store, f.session, "Claude Code", f.agents.claude.modes, scope, signIns = other).loaded()
+      assertFalse(model.canSignIn(f.asks().single()))
+      model.signIn(f.asks().single())
+    }
+  }
+
+  @Test
   fun `an agent that is gone, or that has no sign-in, offers none`() = withTempHome {
     agentTest { scope ->
       for ((gone, unoffered) in listOf(setOf("claude-test") to emptySet(), emptySet<String>() to setOf("claude-test"))) {

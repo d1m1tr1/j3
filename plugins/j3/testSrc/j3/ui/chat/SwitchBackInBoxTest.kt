@@ -126,6 +126,20 @@ class SwitchBackInBoxTest {
   }
 
   @Test
+  fun `a start that fails before the press is over keeps the message in the draft`() = withTempHome {
+    agentTest { scope ->
+      for (steer in listOf(false, true)) {
+        val f = switched(scope)
+        f.agents.next.onStart = { throw IllegalStateException("no") }
+        f.model.afterHanded = { Thread.sleep(300) }
+        assertTrue(if (steer) f.model.steer("go on") else f.model.send("go on"))
+        f.over()
+        assertEquals("go on", f.draft().text)
+      }
+    }
+  }
+
+  @Test
   fun `with the tab closed it is in the draft on the disk`() = withTempHome {
     agentTest { scope ->
       val f = switched(scope)

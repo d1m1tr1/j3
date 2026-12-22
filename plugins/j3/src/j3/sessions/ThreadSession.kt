@@ -1281,6 +1281,9 @@ class ThreadSession(
   private fun changedSince(approvedFor: j3.threads.AgentIdentity?, now: AgentDefinition): Unstarted? =
     if (approvedFor == null || identityOf(now) == approvedFor) null else Unstarted(switchWord("start.approved", now.name))
 
+  /** The id that a sign-in notice of this moment names: for an agent the user added that is a catalogue agent, that agent's. */
+  private fun askingAgent(): String? = store.get(threadId)?.agentId?.let { agentNow(it)?.id ?: it }
+
   /** The agent [id] as the settings have it now; null for one that is gone. */
   private fun agentNow(id: String): AgentDefinition? = if (currentAgent != null) currentAgent.invoke(id) else agent.takeIf { it.id == id }
 
@@ -1900,7 +1903,7 @@ class ThreadSession(
       // What was selected in files goes in front of the words, as for a message that starts a turn.
       withTimeoutOrNull(steerTimeoutMs) { connection.steer(Message(withQuotes(quotesOf(message.text, message.quotes), withSelections(selectionsOf(message.text, message.selections, message.selectionsFolder), message.text)), message.attachments)) {
         switchSeams.reached(SwitchStep.CLAIMING)
-        synchronized(gate) { !retired && switching == null && stops == stopsSeen && this@ThreadSession.connection === connection }.also { if (it) went.set(true) }
+        synchronized(gate) { !retired && switching == null && stops == stopsSeen && modeDue !== connection && openingSegment() == null && this@ThreadSession.connection === connection }.also { if (it) went.set(true) }
       } } ?: if (went.get()) SteerOutcome.UNKNOWN else SteerOutcome.NO_RUNNING_TURN
     }
     catch (_: CancellationException) {
@@ -2340,7 +2343,7 @@ class ThreadSession(
     val turn = nextTurn(before)
     /** The thread's first message, as far as the transcript goes: one that was refused is not in it. */
     val first = before.none { j3.ui.chat.startsTurn(it) }
-    val reducer = TranscriptReducer(turn, agentId = store.get(threadId)?.agentId)
+    val reducer = TranscriptReducer(turn, agentId = askingAgent())
     steered = false
     // The connection this turn talks to, kept for the end of the turn: a failure drops the session's own reference.
     var turnConnection: AgentConnection? = null
@@ -2674,7 +2677,7 @@ class ThreadSession(
         if (goes) sent = true
         goes
       }
-      val events = TurnEvents(connection, reducer, number, onTaken = { agentWorks() }) { if (went.get() == true) handedOver() }
+      val events = TurnEvents(connection, reducer, number, masks = mask.takeIf { asked.opening }, onTaken = { agentWorks() }) { if (went.get() == true) handedOver() }
       taken = events
       val promptAt = System.currentTimeMillis()
       // Takes the turns that the agent opened by itself after this message was picked and before its prompt started.
@@ -2790,15 +2793,16 @@ class ThreadSession(
         // The agent that the user changed to did not take the message: it did not start, was stopped before the message
         // went, or answered it with its request for a sign-in and nothing else.
         val signIn = sent && taken?.signInRefused == true && !worked.get()
-        val opened = inTurn && !switches && old?.opening == true && origin == MessageOrigin.USER && (!sent || signIn)
-        val takenBack = inTurn && ((!sent && (waitsFor != null || switches)) || opened)
+        val refused = inTurn && old?.opening == true && origin == MessageOrigin.USER && (!sent || signIn)
+        val opened = refused && !switches
+        val takenBack = inTurn && ((!sent && (waitsFor != null || switches)) || refused)
         if (takenBack && old != null) {
           if (opened) {
             // A Stop and a close are the user's: they need no reason.
             if (signIn) waitsFor = unstarted(SwitchProblem.Kind.SIGN_IN)
             else if (waitsFor == null && !stopRequested && closes.get() == closesBefore) waitsFor = unstarted(SwitchProblem.Kind.START, startNotice(turn))
-            if (signIn) letRefusedGo(old)
           }
+          if (refused && signIn) letRefusedGo(old)
           val back = onNotStarted?.takeIf { opened }
           // Given back first, and then taken out of the chat: it is always in one of the two.
           takeBackStart(turn, old, liveBefore, taken?.ownNotices.orEmpty(), if (back != null) ({ back(waitsFor?.words.orEmpty()) }) else onHeld.takeIf { origin != MessageOrigin.CONTROL && origin != MessageOrigin.AUTO })
@@ -2930,7 +2934,7 @@ class ThreadSession(
     val before = store.transcript(threadId)
     val turn = (nextTurn(before) - 1).coerceAtLeast(1)
     val part = j3.threads.nextOwnPart(before, turn)
-    val reducer = TranscriptReducer(turn, part = part, agentId = store.get(threadId)?.agentId)
+    val reducer = TranscriptReducer(turn, part = part, agentId = askingAgent())
     steered = false
     try {
       store.update(threadId) {
@@ -3009,7 +3013,10 @@ class ThreadSession(
    * on the turn. It calls [onTaken] before, and for less: an end counts only when it is an ordinary one.
    */
   private inner class TurnEvents(
-    val connection: AgentConnection, val reducer: TranscriptReducer, val number: Long, val onTaken: suspend () -> Unit = {}, val onWork: () -> Unit,
+    val connection: AgentConnection, val reducer: TranscriptReducer, val number: Long,
+    /** Masks what the agent says of a failure; null to show it as it came. */
+    val masks: ((String) -> String)? = null,
+    val onTaken: suspend () -> Unit = {}, val onWork: () -> Unit,
   ) {
     /** The notices of a turn that the agent opened by itself, which this turn took over. */
     val ownNotices = HashSet<String>()
@@ -3061,10 +3068,11 @@ class ThreadSession(
     }
 
     /**
-     * Takes [event]. With [ofPrompt] false, the event is of an own turn that the prompt of this turn took over.
+     * Takes the event [said]. With [ofPrompt] false, the event is of an own turn that the prompt of this turn took over.
      * Such an event does not show that the agent has the message.
      */
-    suspend fun take(event: AgentEvent, ofPrompt: Boolean = true) {
+    suspend fun take(said: AgentEvent, ofPrompt: Boolean = true) {
+      val event = if (said is AgentEvent.Failed && masks != null) said.copy(message = masks(said.message)) else said
       if (ofPrompt && (event is AgentEvent.TurnEnded || event is AgentEvent.Failed)) {
         synchronized(gate) {
           agentEndedTurn = number
@@ -5459,6 +5467,9 @@ class ThreadSession(
     }
   }
 
+  /** The published agent that is not in the thread's mode yet: it takes no message, a steered one either. */
+  @Volatile private var modeDue: AgentConnection? = null
+
   /** The segment of the thread that the connection was started for. */
   @Volatile private var connectionSegment = 0
 
@@ -5583,6 +5594,7 @@ class ThreadSession(
             starting = null
             connectionFolder = thread.workDir
             connectionSegment = thread.segment
+            modeDue = fresh
             connection = fresh
           }
         }
@@ -5603,7 +5615,14 @@ class ThreadSession(
         }
       }
       }
-      if (!applyMode(fresh, atStart = true)) {
+      val inMode = try { applyMode(fresh, atStart = true) } finally { modeDue = null }
+      if (!inMode) {
+        // An agent that the user changed to leaves nothing of a session that took no message. A pick made since stays.
+        if (thread.opening) store.update(threadId) {
+          if (it.sessionId != info.sessionId) it
+          else it.copy(sessionId = thread.sessionId, usage = thread.usage, modelId = if (it.modelId == model) thread.modelId else it.modelId,
+                       modelUnlisted = if (it.modelId == model) thread.modelUnlisted else it.modelUnlisted, effortId = if (it.effortId == effort) thread.effortId else it.effortId)
+        }
         // Nothing has been sent yet, so this can still be refused cleanly: an agent left in the mode it started in
         // could act without asking while the thread shows a stricter one.
         dropConnection()

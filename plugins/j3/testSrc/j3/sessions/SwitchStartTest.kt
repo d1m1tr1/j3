@@ -13,6 +13,7 @@ import j3.threads.TranscriptItem
 import j3.withTempHome
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -308,6 +309,59 @@ class SwitchStartTest {
       agents.next.takesMode = { true }
       f.says("go on")
       assertEquals(2 to PermissionMode.PLAN, f.sent().size to f.thread.permissionMode)
+    }
+  }
+
+  @Test
+  fun `a message that is steered before the agent is in its mode is not given to it, and what the session said of itself goes with it`() = withTempHome {
+    agentTest { scope ->
+      val f = switched(scope)
+      val before = f.thread
+      f.agents.next.models = listOf(j3.agents.ModelChoice("codex-1", "Codex 1"))
+      f.agents.next.takesMode = {
+        val job = f.session.steer(Message("psst"), onNotStarted = { f.back += "psst" })
+        kotlinx.coroutines.runBlocking { withTimeout(5_000) { job.join() } }
+        false
+      }
+      f.says("go on")
+      assertEquals(SwitchProblem.Kind.MODE, f.kind())
+      assertEquals(listOf("go on"), f.back.toList())
+      // The other one waits: it went to no agent.
+      assertEquals(listOf("psst"), f.session.queued.value.map { it.text })
+      assertEquals(emptyList<String>(), f.agents.of("codex-test").single().steered.toList())
+      assertEquals(before, f.thread.copy(updatedAt = before.updatedAt))
+    }
+  }
+
+  @Test
+  fun `a refusal of a new agent's prompt shows no key`() = withTempHome {
+    agentTest { scope ->
+      val f = switched(scope)
+      val key = "sk-live-1234567890abcdef"
+      f.agents.next.answer = { listOf(AgentEvent.Failed("rejected api_key=$key")) }
+      f.says("go on")
+      // Nobody knows whether it has the message: the message stays in the chat, with the reason.
+      assertEquals(listOf("first", "go on"), f.users())
+      assertTrue(f.notices().last().startsWith("rejected "), f.notices().last())
+      assertTrue(f.items().none { key in it.toString() })
+    }
+  }
+
+  @Test
+  fun `a change of agent during a refusal keeps the message in the queue and out of the chat`() = withTempHome {
+    agentTest { scope ->
+      val f = switched(scope)
+      f.agents.next.answer = {
+        val back = scope.launch { f.session.switchBack() }
+        delay(100)
+        assertTrue(back.isActive)
+        listOf(AgentEvent.Failed("Sign in", signIn = true))
+      }
+      f.says("go on")
+      f.await("the first agent is back") { f.thread.agentId == "claude-test" }
+      f.idle()
+      assertEquals(listOf("go on") to listOf("first"), f.session.queued.value.map { it.text } to f.users())
+      assertEquals(emptyList<String>(), f.back.toList())
     }
   }
 
