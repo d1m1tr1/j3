@@ -13,6 +13,7 @@ import com.intellij.openapi.wm.impl.headertoolbar.MainToolbar
 import com.intellij.toolWindow.ToolWindowToolbar
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
+import j3.ui.kit.SIDE_BAR_LINE
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.awt.Component
@@ -45,7 +46,7 @@ internal fun roomAfterLast(column: SideBarColumn, button: Int): Int = ((column.t
 
 /**
  * The column by the theme and the settings, not by the side bar on the screen: a hidden side bar has the same column.
- * A side bar with names has the width the user gave it, and a line of one pixel at its left.
+ * A side bar with names has the width the user gave it, and that width holds its line.
  */
 internal fun currentSideBarColumn(): SideBarColumn {
   val settings = UISettings.getInstance()
@@ -53,7 +54,7 @@ internal fun currentSideBarColumn(): SideBarColumn {
   val theirs = settings.toolWindowRightSideCustomWidth
   val room = JBUI.CurrentTheme.Toolbar.stripeToolbarButtonIconPadding(false, names)
   return SideBarColumn(
-    width = if (names && theirs > 0) theirs - JBUI.scale(1) else JBUI.CurrentTheme.Toolbar.stripeToolbarButtonSize().width,
+    width = if (names && theirs > 0) theirs - JBUI.scale(SIDE_BAR_LINE) else JBUI.CurrentTheme.Toolbar.stripeToolbarButtonSize().width,
     left = room.left,
     right = room.right,
     icon = JBUI.scale(JBUI.CurrentTheme.Toolbar.stripeToolbarButtonIconSize()),

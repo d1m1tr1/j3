@@ -52,6 +52,7 @@ private const val FULL_SCREEN = "ide.frame.full.screen"
 
 /** The width that the platform gives a side bar when its names are turned on. */
 private const val NAMED_W = 59
+private const val WIDER_W = 80
 
 internal suspend fun topBarColumn(project: Project, name: String, fullScreen: Boolean, say: (String) -> Unit): String {
   val frame = withContext(Dispatchers.EDT) { WindowManager.getInstance().getFrame(project) } ?: return "no window"
@@ -90,8 +91,8 @@ internal suspend fun topBarColumn(project: Project, name: String, fullScreen: Bo
           withContext(Dispatchers.EDT) { hideStripes(false) }
         }
         // As after a drag of the side bar's edge.
-        withContext(Dispatchers.EDT) { stripeNames(true, JBUI.scale(NAMED_W), JBUI.scale(80)) }
-        measure("$theme compact=$small names=true width=80")
+        withContext(Dispatchers.EDT) { stripeNames(true, JBUI.scale(NAMED_W), JBUI.scale(WIDER_W)) }
+        measure("$theme compact=$small names=true width=$WIDER_W")
       }
       withContext(Dispatchers.EDT) { density(false); stripeNames(false, 0, 0); frame.extendedState = Frame.MAXIMIZED_BOTH }
       measure("$theme maximised")
