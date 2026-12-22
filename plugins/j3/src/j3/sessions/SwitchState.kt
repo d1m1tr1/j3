@@ -1,7 +1,14 @@
 package j3.sessions
 
+import j3.agents.AgentDefinition
+import j3.agents.KnownModels
+import j3.permissions.PermissionMode
+import j3.threads.AgentIdentity
 import j3.threads.AgentSegment
 import j3.threads.J3Thread
+import j3.threads.LimitedState
+import j3.threads.PreviousAgent
+import j3.threads.TurnOutcome
 
 /*
  * What a change of agent makes of a thread. Each function is pure and is applied in one update of the store. Each asks
@@ -31,4 +38,66 @@ internal fun delivered(thread: J3Thread, segment: Int, carried: Boolean, attempt
   if (!carried) return now
   val made = now.copy(handoffDue = false, opening = false, handoffIfNew = now.handoffIfNew || segment > 0, handoffSettled = attempt ?: now.handoffSettled)
   return if (made == thread) thread else made
+}
+
+/** Which program [agent] is: its id, and for an agent the user added its command too. */
+internal fun identityOf(agent: AgentDefinition): AgentIdentity = AgentIdentity(agent.id, agent.custom?.command?.let(KnownModels::fingerprint))
+
+/**
+ * [thread], whose agent is [from], after a change to the agent [to] that has it in [mode]. Nothing was sent to [to]
+ * yet. The user can go back to the agent that last had the conversation: a second change before that keeps the way back.
+ *
+ * What belongs to a session or to an agent starts fresh: the session, model and effort, usage, the mode after Plan,
+ * the open question, a wait, where the notes are, and all about a limit with the outcome and the problem it left.
+ *
+ * What is the thread's stays: its id, title, folder, branch, times, label, pin, archive, read state, first prompt,
+ * line counts, reviews, pull request, messages with other threads, who started it and the conversation it still
+ * continues; [J3Thread.checkedBy], the last answer, and an outcome DONE, FAILED or STOPPED with its problem and
+ * subagents, which are facts of the last turn. [J3Thread.live] is the live work's own to write.
+ */
+internal fun switched(thread: J3Thread, from: AgentDefinition, to: AgentDefinition, mode: PermissionMode): J3Thread {
+  val limited = thread.outcome == TurnOutcome.LIMITED
+  val back = thread.previous?.copy(switchedMode = mode) ?: PreviousAgent(
+    agent = identityOf(from).copy(id = thread.agentId), agentName = from.name, segment = thread.segment, sessionId = thread.sessionId,
+    modelId = thread.modelId, modelUnlisted = thread.modelUnlisted, effortId = thread.effortId,
+    permissionMode = thread.permissionMode, modeBeforePlan = thread.modeBeforePlan, switchedMode = mode,
+    usage = thread.usage, handoffDue = thread.handoffDue,
+    limited = if (limited) LimitedState(thread.limitedUntil, thread.limitDismissed, thread.problem) else null,
+  )
+  return fresh(thread).copy(
+    agentId = to.id, segment = thread.segment + 1, previous = back, handoffDue = true, opening = true, handoffIfNew = false,
+    permissionMode = mode, modeBeforePlan = null,
+    outcome = if (limited) null else thread.outcome, problem = if (limited) null else thread.problem,
+  )
+}
+
+/** [thread] without what a session, or the agent that had it, left on it. */
+private fun fresh(thread: J3Thread): J3Thread = thread.copy(
+  sessionId = null, modelId = null, modelUnlisted = false, effortId = null, usage = null,
+  limitedUntil = null, continueAt = null, continueAskedAt = null, limitDismissed = false,
+  question = false, waitingOn = null, notesTold = false, notesDue = null,
+)
+
+/**
+ * [thread] after the user went back to the agent before the change, which is [back] now. Its own session goes on. The
+ * segment gets a new number: what was meant for the segment before, or for the agent that is left, matches it no more.
+ * A mode that the user picked meanwhile stays when [back] has it, and is Supervised when not. The very [thread] when
+ * there is no way back.
+ */
+internal fun returned(thread: J3Thread, back: AgentDefinition): J3Thread {
+  val before = thread.previous ?: return thread
+  val kept = thread.permissionMode == before.switchedMode
+  val mode = if (kept) before.permissionMode else thread.permissionMode.takeIf { it in back.modes } ?: PermissionMode.SUPERVISED
+  val afterPlan = (if (kept) before.modeBeforePlan else thread.modeBeforePlan)?.takeIf { it in back.modes || (back.learnsModes && it != PermissionMode.PLAN) }
+  // The limit that ended its last turn is the thread's state again, unless a later turn ended in another way.
+  val limited = before.limited?.takeIf { thread.outcome == null }
+  return fresh(thread).copy(
+    agentId = before.agent.id, segment = thread.segment + 1, previous = null, sessionId = before.sessionId,
+    modelId = before.modelId, modelUnlisted = before.modelUnlisted, effortId = before.effortId, usage = before.usage,
+    permissionMode = mode, modeBeforePlan = afterPlan,
+    // Its own agent that still waits for the conversation starts with the user's message alone, as before the change.
+    handoffDue = before.handoffDue, opening = before.handoffDue && thread.segments.isNotEmpty(), handoffIfNew = true,
+    outcome = if (limited != null) TurnOutcome.LIMITED else thread.outcome, problem = if (limited != null) limited.problem else thread.problem,
+    limitedUntil = limited?.limitedUntil, limitDismissed = limited?.limitDismissed == true,
+  )
 }

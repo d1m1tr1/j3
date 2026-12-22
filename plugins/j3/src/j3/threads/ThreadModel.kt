@@ -195,7 +195,7 @@ data class J3Thread(
   val previous: PreviousAgent? = null,
   /** The agent of the segment that runs has taken no message yet that opened it: only the user's own message starts it. */
   val opening: Boolean = false,
-  /** A session that cannot be resumed is given the conversation with the next message. Never set in a thread that had one agent only. */
+  /** A session that cannot be resumed is given the conversation with the next message. Never set in a thread that never changed its agent. */
   val handoffIfNew: Boolean = false,
   /**
    * The newest attempt ([SentHandover.attempt]) that is done with: it was counted as given, or a rewind made the

@@ -22,7 +22,19 @@ data class ThreadUsage(
   val limits: List<UsageLimit> = emptyList(),
   /** When the agent last reported limits, in seconds since 1970: what "as of" means for them. */
   val limitsAt: Long? = null,
-)
+  /** What the sessions before this one cost, of the same agent in the same thread, by currency. */
+  val earlier: Map<String, Double> = emptyMap(),
+) {
+  /** What the sessions cost together, by currency. Costs in two currencies are not added. */
+  val costs: Map<String, Double> get() = if (cost == null) earlier else added(earlier, mapOf((currency ?: "USD") to cost))
+
+  /** What stays of this when the session is over: the limits of the account, with their time, and what was spent. Null for nothing. */
+  fun afterSession(): ThreadUsage? = if (limits.isEmpty() && costs.isEmpty()) null else ThreadUsage(0, 0, limits = limits, limitsAt = limitsAt, earlier = costs)
+}
+
+/** Two sums of costs as one, by currency. */
+internal fun added(one: Map<String, Double>, other: Map<String, Double>): Map<String, Double> =
+  (one.keys + other.keys).associateWith { (one[it] ?: 0.0) + (other[it] ?: 0.0) }
 
 /** One account limit as an agent reports it. [resetsAt] is in seconds since 1970. */
 @Serializable
@@ -108,6 +120,7 @@ fun ThreadUsage.after(before: ThreadUsage?): ThreadUsage {
     cost = cost ?: before.cost,
     limitsAt = if (limits.isNotEmpty()) limitsAt ?: before.limitsAt else before.limitsAt,
     currency = currency ?: before.currency,
+    earlier = before.earlier,
     limits = before.limits.filter { it.kind !in kinds }.plus(limits).sortedBy { ORDER.indexOf(it.kind).let { i -> if (i < 0) ORDER.size else i } },
   )
 }

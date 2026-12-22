@@ -42,11 +42,20 @@ fun codexLimits(json: String): List<UsageLimit> {
   }
 }
 
+/** What the sessions of the agent [agentId] in [thread] reported: the one it has now, those of its closed segments, and the one that waits for a return. */
+fun usagesOf(thread: J3Thread, agentId: String): List<ThreadUsage> =
+  thread.segments.filter { it.agent.id == agentId }.mapNotNull { it.usage } +
+  listOfNotNull(thread.previous?.takeIf { it.agent.id == agentId }?.usage, thread.usage?.takeIf { thread.agentId == agentId })
+
+/** What the agent [agentId] cost in [thread], by currency, over all its sessions. */
+fun costsOf(thread: J3Thread, agentId: String): Map<String, Double> = usagesOf(thread, agentId).fold(emptyMap()) { sum, usage -> added(sum, usage.costs) }
+
 /** The newest limits any thread of this agent has reported; null when none has. */
 fun reportedLimits(threads: List<J3Thread>, agentId: String, name: String): AgentLimits? =
   // By when the limits were reported, not by when the thread was last touched: renaming a thread is not news about limits.
   // A report saved before reports were dated has no time to show; the thread's next turn replaces it.
-  threads.mapNotNull { it.takeIf { t -> t.agentId == agentId }?.usage?.takeIf { u -> u.limits.isNotEmpty() && u.limitsAt != null } }
+  // A thread that changed its agent keeps what each of them reported, as that agent's.
+  threads.flatMap { usagesOf(it, agentId) }.filter { u -> u.limits.isNotEmpty() && u.limitsAt != null }
     .maxByOrNull { it.limitsAt ?: 0 }?.let { AgentLimits(name, it.limits, it.limitsAt ?: 0) }
 
 /** Whether [line] is the answer to request [id]: a JSON-RPC response whose own id is exactly that, not text that merely contains it. */

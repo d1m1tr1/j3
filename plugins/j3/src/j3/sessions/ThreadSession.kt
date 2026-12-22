@@ -3009,7 +3009,7 @@ class ThreadSession(
     val newest = newestHandover(store.transcript(threadId), store.get(threadId)?.segment)
     // What that session cost and how full its context was is over with it. The account's limits are not.
     store.update(threadId) {
-      it.copy(sessionId = null, handoffDue = true, handoffSettled = newest?.attempt ?: it.handoffSettled, usage = it.usage?.let { old -> if (old.limits.isEmpty()) null else j3.usage.ThreadUsage(0, 0, limits = old.limits) })
+      it.copy(sessionId = null, handoffDue = true, handoffSettled = newest?.attempt ?: it.handoffSettled, usage = it.usage?.afterSession())
     }
   }
 
@@ -3953,7 +3953,7 @@ class ThreadSession(
       }
       taken
     }
-    if (lists != null) keepListed(agentId, command, lists.first, lists.second, listed.currentModelId, chosenByAgent = !resumed && (agentsModel == null || agentsModel == listed.currentModelId))
+    if (lists != null) keepListed(agentId, command, lists.first, lists.second, listed.currentModelId, listed.currentEffortId, chosenByAgent = !resumed && (agentsModel == null || agentsModel == listed.currentModelId))
   }
 
   /**
@@ -3973,12 +3973,12 @@ class ThreadSession(
    * Keeps the lists of the agent [agentId] for its threads that have not started, without [ownModels]. The efforts
    * and the [current] model are kept only when the agent took that model by itself ([chosenByAgent]).
    */
-  private suspend fun keepListed(agentId: String, command: List<String>?, models: List<ModelChoice>, efforts: List<ModelChoice>, current: String?, chosenByAgent: Boolean) {
+  private suspend fun keepListed(agentId: String, command: List<String>?, models: List<ModelChoice>, efforts: List<ModelChoice>, current: String?, currentEffort: String?, chosenByAgent: Boolean) {
     val known = knownModels ?: return
     withContext(Dispatchers.IO) {
       try {
         val before = known.of(agentId, command)
-        known.put(agentId, command, models.filter { it.id !in ownModels }, if (chosenByAgent || before == null) efforts else before.efforts, current.takeIf { chosenByAgent })
+        known.put(agentId, command, models.filter { it.id !in ownModels }, if (chosenByAgent || before == null) efforts else before.efforts, current.takeIf { chosenByAgent }, currentEffort.takeIf { chosenByAgent })
       }
       catch (e: Exception) {
         rethrowControlFlowException(e)
@@ -4741,7 +4741,7 @@ class ThreadSession(
       if (ended()) return endedNotice()
       resumed = info.resumed
       // What a session cost and how full its context was belongs to that session. Account limits do not.
-      if (!info.resumed) store.update(threadId) { it.copy(usage = it.usage?.let { old -> if (old.limits.isEmpty()) null else j3.usage.ThreadUsage(0, 0, limits = old.limits) }) }
+      if (!info.resumed) store.update(threadId) { it.copy(usage = it.usage?.afterSession()) }
       _models.value = info.models
       // What was offered before this start: a pick was made from it.
       val keptBefore = withContext(Dispatchers.IO) { try { knownModels?.of(agent.id, agent.custom?.command) } catch (_: Exception) { null } }
@@ -4752,7 +4752,7 @@ class ThreadSession(
         keptBefore?.models?.none { it.id == id } != false && ((thread.modelUnlisted && id == thread.modelId) || (info.resumed && !keptBefore?.models.isNullOrEmpty()))
       }?.let { ownModels += it }
       // Kept for the picker of a thread of this agent that has not started. Ids and names only.
-      keepListed(agent.id, agent.custom?.command, info.models, info.efforts, info.currentModelId, chosenByAgent = !info.resumed)
+      keepListed(agent.id, agent.custom?.command, info.models, info.efforts, info.currentModelId, info.currentEffortId, chosenByAgent = !info.resumed)
       _promptCapabilities.value = info.prompt
       _canSteer.value = info.canSteer
       // An agent the user added is known by the modes this session offers. They are kept with the session.

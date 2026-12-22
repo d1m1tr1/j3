@@ -73,6 +73,23 @@ class KnownModelsTest {
   }
 
   @Test
+  fun `the effort that an agent chose is kept for built-in and added agents, and a list that does not name one keeps it`() = withTempHome { home ->
+    val file = home.resolve("agent-models.json")
+    for (command in listOf(null, listOf("/opt/agent"))) {
+      val id = if (command == null) "claude" else "custom:a"
+      KnownModels(file).put(id, command, models, efforts, currentEffort = "xhigh")
+      assertEquals("xhigh", KnownModels(file).of(id, command)?.currentEffort)
+      val kept = KnownModels(file)
+      kept.put(id, command, models, efforts)
+      assertEquals("xhigh", kept.of(id, command)?.currentEffort)
+      // Not one that the agent lists no more.
+      kept.put(id, command, models, efforts.take(1))
+      assertNull(kept.of(id, command)?.currentEffort)
+      assertNull(KnownModels(file).of(id, command)?.currentEffort)
+    }
+  }
+
+  @Test
   fun `an agent that listed nothing has nothing kept`() = withTempHome { home ->
     val kept = KnownModels(home.resolve("agent-models.json"))
     kept.put("claude", null, emptyList(), emptyList())
