@@ -301,7 +301,11 @@ private fun StepRow(step: StepView) {
   val pointer = remember { MutableInteractionSource() }
   val over by pointer.collectIsHoveredAsState()
   Row(
-    Modifier.fillMaxWidth().height(STEP_ROW_H.dp).hoverable(pointer),
+    // The ring says nothing: the row says its words, its time, and whether it runs or waits.
+    Modifier.fillMaxWidth().height(STEP_ROW_H.dp).hoverable(pointer).semantics(mergeDescendants = true) {
+      val state = if (step.asks) "needs you" else if (step.live) detailsText("live.state.running") else ""
+      contentDescription = listOf(step.text, step.time, state).filter { it.isNotEmpty() }.joinToString(", ")
+    },
     horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s1_5), verticalAlignment = Alignment.CenterVertically,
   ) {
     KitRing(if (step.live) RingKind.Live else if (step.asks) RingKind.Ask else RingKind.Closed, if (step.asks) colors.warning else colors.inkMuted, RING_STEP, turning = step.live, frozen = over)

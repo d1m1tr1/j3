@@ -78,13 +78,7 @@ fun threadNow(thread: J3Thread, items: List<TranscriptItem>): ThreadNow? {
   if (thread.state != ThreadState.WORKING) return null
   thread.subagents.firstOrNull { it.state == SubagentState.RUNNING && checkOf(it) != null }?.let { sub -> return ThreadNow.ForCheck(checkOf(sub)!!.agent, sub.startedAt) }
   // The same commands as Running now's: the newest of them.
-  return j3.ui.chat.runningCommands(items).firstOrNull()?.let { ThreadNow.Running(bareCommand(it.title), it.startedAt) }
-}
-
-/** The command of a call as the agent titles it, without the backticks agents put round one. */
-private fun bareCommand(title: String): String {
-  val text = title.trim()
-  return if (text.length >= 2 && text.first() == '`' && text.last() == '`') text.substring(1, text.length - 1) else text
+  return j3.ui.chat.runningCommands(items).firstOrNull()?.let { ThreadNow.Running(j3.ui.chat.commandOf(it), it.startedAt) }
 }
 
 /**

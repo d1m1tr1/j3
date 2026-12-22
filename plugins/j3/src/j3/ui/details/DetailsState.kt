@@ -605,7 +605,8 @@ fun now(thread: J3Thread, items: List<TranscriptItem>, nowMs: Long, /** The resu
   val summary = buildList {
     if (thread.state == ThreadState.WAITING && time != null) add(head)
     progress?.let { add(it.short) }
-    for (count in agentCounts(running)) add(detailsText("now.running").format(count))
+    // One that waits for the user does not run: its row and the head say that it needs you.
+    for (count in agentCounts(running.filter { it.tone == Tone.RUNNING })) add(detailsText("now.running").format(count))
     endedCounts(ended)?.let { add(detailsText("now.ended").format(it)) }
   }.joinToString(" · ").ifEmpty { head }
   val doing = j3.ui.threadNow(thread, items)

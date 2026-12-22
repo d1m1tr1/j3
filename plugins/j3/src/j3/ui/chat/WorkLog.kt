@@ -186,8 +186,9 @@ private fun agentCard(tool: TranscriptItem.ToolCall, kind: String, end: StepEnd)
  * How the subagent that [tool] launched stands. [behind] is the background work that the call started, null when it
  * started none. The words then are those of that work: the call itself ended when the subagent started.
  */
-private fun agentState(tool: TranscriptItem.ToolCall, end: StepEnd, behind: BackgroundRow?): String = if (behind != null) backgroundCardState(behind).substringBefore(" · ") else when (end) {
-  StepEnd.RUNNING -> "running"
+private fun agentState(tool: TranscriptItem.ToolCall, end: StepEnd, behind: BackgroundRow?, waiting: Boolean): String = if (behind != null) backgroundCardState(behind).substringBefore(" · ") else when (end) {
+  // As the verb of any other call that waits for the user.
+  StepEnd.RUNNING -> if (waiting) "waiting" else "running"
   // Counted only in a text known to be the answer: one saved before that was known may be what was asked.
   StepEnd.DONE -> agentResult(tool, end)?.takeIf { tool.answered == true }?.let { FindingsCounts.of(it) }?.let { j3.ui.details.findingsTail(it) } ?: "done"
   StepEnd.FAILED -> "failed"
@@ -493,7 +494,7 @@ fun workLog(
                 val agentLine = shown.copy(key = child.itemKey.ifEmpty { item.key }, target = plain(child.command, TARGET_LIMIT, oneLine = true))
                 val steps = if (launched.size == 1) children else emptyList()
                 out += WorkRow.Agent(agentLine, null, steps.sumOf { stepsIn(it) }, steps, forcedOpen = steps.any { needsOpen(it) },
-                                     card = AgentCard("Subagent", null, null, child.answer), state = agentState(item, shown.end, child),
+                                     card = AgentCard("Subagent", null, null, child.answer), state = agentState(item, shown.end, child, item.key in asked),
                                      time = agentTime(item, shown.end, now, item.key in asked, child))
               }
               // Shared steps cannot be attributed to an individual child.
@@ -502,7 +503,7 @@ fun workLog(
             else {
               val work = behind[item.key]
               out += WorkRow.Agent(shown, agentKind, children.sumOf { stepsIn(it) }, children, forcedOpen = children.any { needsOpen(it) },
-                                   card = agentKind?.let { agentCard(item, it, shown.end) }, state = agentState(item, shown.end, work),
+                                   card = agentKind?.let { agentCard(item, it, shown.end) }, state = agentState(item, shown.end, work, item.key in asked),
                                    time = agentTime(item, shown.end, now, item.key in asked, work))
             }
           }

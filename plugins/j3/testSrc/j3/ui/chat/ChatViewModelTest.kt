@@ -2331,7 +2331,9 @@ class ChatViewModelTest {
       assertTrue(stepWords(row.line).live)
       session.stop()
       val over = model.await { !it.running }
-      assertEquals(emptyList<ForegroundProcess>(), if (over.running) foregroundProcesses(over.items) else emptyList())
+      assertEquals(emptyList<ForegroundProcess>(), foregroundProcesses(over.items))
+      val ended = workLog(over.items.filterIsInstance<TranscriptItem.ToolCall>(), home.toString(), "", 0, running = false).second.single() as WorkRow.Step
+      assertFalse(stepWords(ended.line).live)
       assertEquals(null, j3.ui.threadNow(store.get(id)!!, over.items))
     }
   }

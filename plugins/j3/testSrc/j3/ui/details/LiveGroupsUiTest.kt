@@ -304,4 +304,16 @@ class LiveGroupsUiTest {
     val steps = subagentSteps(listOf(step("a", j3.agents.ToolStatus.DONE, 500), step("b"), ask, step("c")), setOf("agent"), 1_000).getValue("agent").steps
     assertEquals(listOf(false to false, false to true, true to false), steps.map { it.live to it.asks })
   }
+
+  @Test
+  fun `a step says whether it runs or needs the user`() = runComposeUiTest {
+    val c = Calls().apply { open["bg-b"] = true }
+    val steps = listOf(StepView(false, "Read a", "1s"), StepView(false, "Push", "2s", asks = true), StepView(true, "Compare", "3s"))
+    setContent {
+      CompositionLocalProvider(LocalKit provides kitValues(KitMode.Light)) {
+        LiveGroupsView(liveGroups(state(), false, false, true, false, 14 * min), LiveActions(itemOpen = { c.open[it] == true }, steps = { StepsView(steps, 3) })) {}
+      }
+    }
+    for (said in listOf("Read a, 1s", "Push, 2s, needs you", "Compare, 3s, Running")) onNode(hasContentDescription(said)).assertExists()
+  }
 }

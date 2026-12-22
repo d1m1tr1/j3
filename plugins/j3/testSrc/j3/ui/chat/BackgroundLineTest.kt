@@ -85,6 +85,20 @@ class BackgroundLineTest {
   }
 
   @Test
+  fun `Running now, the row and Details name one command, with its secrets masked`() {
+    val thread = j3.threads.J3Thread("t", "T", "/p", "claude", null, j3.threads.ThreadState.WORKING, "s", 0, 0)
+    for ((call, want) in listOf(
+      process to "npm test", process.copy(command = null, title = "`Run go vet`") to "go vet", process.copy(command = null, title = "Run go vet") to "go vet",
+      process.copy(command = "curl -H 'Authorization: Bearer abc123secret' https://example.invalid\necho done") to null,
+    )) {
+      val now = j3.ui.threadNow(thread, listOf(start, call)) as j3.ui.ThreadNow.Running
+      if (want != null) assertEquals(want, now.command)
+      assertFalse("abc123secret" in now.command)
+      assertEquals(foregroundProcesses(listOf(start, call)).single().line.command, j3.ui.line2OfNow(now, 0)?.code)
+    }
+  }
+
+  @Test
   fun `the commands of a background subagent are not the current turn's`() {
     val launch = TranscriptItem.ToolCall("agent", "Check the tags", "think", ToolStatus.DONE, toolName = "Task")
     val behind = TranscriptItem.Background("bg", "a1", "agent", "Check the tags", "", 1000, kind = "subagent")
@@ -94,7 +108,7 @@ class BackgroundLineTest {
     assertEquals(listOf("one"), foregroundProcesses(listOf(start, launch, behind, inner, step, deeper, process)).map { it.key })
     // The thread's row says the same command, and none of the subagent's.
     val thread = j3.threads.J3Thread("t", "T", "/p", "claude", null, j3.threads.ThreadState.WORKING, "s", 0, 0)
-    assertEquals(j3.ui.ThreadNow.Running(process.title, 1000), j3.ui.threadNow(thread, listOf(start, launch, behind, process, inner)))
+    assertEquals(j3.ui.ThreadNow.Running("npm test", 1000), j3.ui.threadNow(thread, listOf(start, launch, behind, process, inner)))
     assertNull(j3.ui.threadNow(thread, listOf(start, launch, behind, inner)))
     // One that runs in the turn itself is.
     assertEquals(listOf("inner"), foregroundProcesses(listOf(start, launch.copy(status = ToolStatus.RUNNING), inner)).map { it.key })

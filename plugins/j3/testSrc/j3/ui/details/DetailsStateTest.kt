@@ -596,7 +596,8 @@ class DetailsStateTest {
     val waiting = thread(ThreadState.WAITING).copy(turnStartedAt = 1_000)
     val shown = nowBesideCard(now(waiting, items, 361_000), working.needsYou)!!
     assertEquals("turn 1 · 6m", shown.head)
-    assertEquals("turn 1 · 6m · 1 check running", shown.summary)
+    // The check waits for the user: the card says so, and it is not counted as running (#74 Run 3).
+    assertEquals("turn 1 · 6m", shown.summary)
     assertEquals(Tone.ASK, shown.rows.single().tone)
     assertEquals("turn 1 · 7m", now(waiting, items, 421_000)!!.head)
   }

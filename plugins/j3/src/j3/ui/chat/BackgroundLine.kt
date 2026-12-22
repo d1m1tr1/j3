@@ -215,9 +215,18 @@ internal fun runningCommands(items: List<TranscriptItem>): List<TranscriptItem.T
   }
 }
 
-/** [runningCommands] as lines, their commands masked. */
+/**
+ * What the [call] of [runningCommands] runs, in one line with what looks like a secret masked: the command that the call
+ * gave, else its title without the quotes and the `Run` that agents put round one.
+ */
+internal fun commandOf(call: TranscriptItem.ToolCall): String {
+  val text = call.command ?: call.title.trim().removeSurrounding("`").removePrefix("Run ")
+  return j3.threads.wholeCommand(text)?.lineSequence()?.first() ?: text
+}
+
+/** [runningCommands] as lines. */
 internal fun foregroundProcesses(items: List<TranscriptItem>): List<ForegroundProcess> = runningCommands(items).map { call ->
-  val command = call.command ?: call.title.trim().removeSurrounding("`").removePrefix("Run ")
+  val command = commandOf(call)
   val target = j3.talk.runSummary(command, null, null, call.status, false) { it }?.target
   val shown = target ?: j3.ui.line2OfNow(j3.ui.ThreadNow.Running(command, call.startedAt), 0)?.code
   ForegroundProcess(call.key, LineWords("Running", shown, call.startedAt))
