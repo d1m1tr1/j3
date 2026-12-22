@@ -41,9 +41,25 @@ class WorkLogWordsTest {
   fun `a command says that it ran, the command and its time, and while it runs it is strong and has a clock`() {
     assertEquals(RowWords(RowIcon.TERMINAL, "Ran", mono = "git status", fact = "0.3s"), words(tool("1", "git status", exit = 0)))
     assertEquals(
-      RowWords(RowIcon.TERMINAL, "Running", mono = "git status", fact = "0:24", strong = true),
+      RowWords(RowIcon.TERMINAL, "Running", mono = "git status", fact = "0:24", strong = true, live = true),
       words(tool("1", "git status", status = ToolStatus.RUNNING), running = true),
     )
+  }
+
+  @Test
+  fun `issue 74 - a line is live while its call runs, not while it waits for the user nor when it ended`() {
+    assertTrue(words(tool("1", "Read a", kind = "read", status = ToolStatus.RUNNING), running = true).live)
+    assertFalse(words(tool("1", "npm install", status = ToolStatus.PENDING), perm("1", null, resolved = false), running = true).live)
+    for (status in listOf(ToolStatus.DONE, ToolStatus.FAILED)) assertFalse(words(tool("1", "git status", status = status), running = true).live, "$status")
+    assertFalse(words(tool("1", "git status", status = ToolStatus.RUNNING)).live, "the turn was cut off")
+    // A group has ended calls only: a call that runs stands on its own line.
+    val rows = rows(tool("1", "Read a", kind = "read"), tool("2", "Read b", kind = "read"), tool("3", "Read c", kind = "read", status = ToolStatus.RUNNING), running = true)
+    assertEquals(listOf(false, true), rows.map { row -> if (row is WorkRow.Group) groupWords(row).live else stepWords((row as WorkRow.Step).line).live })
+    // Said once.
+    assertEquals("running", liveSaid(RowWords(RowIcon.EYE, "Reading", mono = "running.go", live = true)))
+    assertEquals("", liveSaid(RowWords(RowIcon.TERMINAL, "Running", mono = "npm test", live = true)))
+    assertEquals("", liveSaid(RowWords(RowIcon.AGENT, "Codex check", state = "running", live = true)))
+    assertEquals("", liveSaid(RowWords(RowIcon.EYE, "Read")))
   }
 
   @Test
@@ -231,7 +247,7 @@ class WorkLogWordsTest {
     assertEquals(
       RowWords(
         RowIcon.AGENT, "Codex check", rest = "Codex review of 1cd3e8c7af", state = "running", fact = "11s", strong = true,
-        tip = "Codex review of 1cd3e8c7af", mark = "Cx",
+        tip = "Codex review of 1cd3e8c7af", mark = "Cx", live = true,
       ),
       agentWords(agent(check(ToolStatus.RUNNING), running = true)),
     )

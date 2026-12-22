@@ -60,12 +60,19 @@ import j3.ui.RowFact
 import j3.ui.Shown
 import j3.ui.kit.Kit
 import j3.ui.kit.KitRadius
+import j3.ui.kit.KitRing
 import j3.ui.kit.KitRow
 import j3.ui.kit.KitSizes
 import j3.ui.kit.KitSpace
 import j3.ui.kit.KitSpace.dp as S
 import j3.ui.kit.KitTooltip
+import j3.ui.kit.RING_STEP
 import j3.ui.kit.ROW_ACTION_GAP
+import j3.ui.kit.RingKind
+import j3.ui.kit.rememberRowShown
+import j3.ui.kit.rowSelected
+import j3.ui.kit.rowText
+import j3.ui.kit.shown
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.jetbrains.jewel.ui.component.Text
@@ -449,7 +456,7 @@ private fun WorkRowDrawn(row: WorkRow, context: LogContext) {
     }
     is WorkRow.Agent -> {
       val open = rowOpen(toggled, row.line.key, row.forcedOpen)
-      WorkLine(agentWords(row, context.narrow), open, context) { toggled[row.line.key] = !open }
+      WorkLine(agentWords(row, context.narrow), open, context, callKey = row.line.key) { toggled[row.line.key] = !open }
       val allKey = answerKey(row)
       val all = toggled[allKey] == true
       val opened = if (open) remember(row, all) { openedAgent(row, all) } else null
@@ -498,20 +505,35 @@ private fun StepRow(tip: String?, content: @Composable () -> Unit) {
  * The row goes [KitSpace.s2] past the column at each side, so its icon begins at the x of the head. A note that has
  * no room in the row and `no output for 5m` are lines under it. [link] draws the rest as a link, and [onOpenDiff] is
  * what its action `Diff` does.
+ *
+ * While the call of the row runs ([RowWords.live]), the kit's ring of 12 stands in the slot of the icon, in the same ink
+ * (board #74 M1). It turns, and holds still under the pointer, with the focus in the row and while a word of the row is
+ * selected. The icon comes back when the call ends; the slot is the same, so no word moves. [callKey] is the call.
  */
 @Composable
-private fun WorkLine(words: RowWords, open: Boolean?, context: LogContext, link: Boolean = false, stepKey: String? = null, onOpenDiff: (() -> Unit)? = null, onClick: (() -> Unit)?) {
+private fun WorkLine(words: RowWords, open: Boolean?, context: LogContext, link: Boolean = false, stepKey: String? = null, callKey: String? = stepKey, onOpenDiff: (() -> Unit)? = null, onClick: (() -> Unit)?) {
   val quiet = Kit.colors.inkMuted
   val (name, tail) = fittedWords(words, context, link, hasDiff = onOpenDiff != null)
+  val state = rememberRowShown()
+  // Only a row that runs reads what is selected.
+  val ring = callKey?.takeIf { words.live && words.mark == null }
   StepRow(words.tip) {
     KitRow(
-      name = name, modifier = Modifier.pastColumn().showStep(stepKey), tail = tail, fact = words.fact, factTone = words.tone, strong = words.strong,
+      name = if (ring == null) name else rowText(ring, name), modifier = Modifier.pastColumn().showStep(stepKey), tail = if (ring == null) tail else rowText(ring, tail),
+      state = state, leadSaid = liveSaid(words), fact = words.fact, factTone = words.tone, strong = words.strong,
       actions = onOpenDiff?.let { { DiffLink(it) } },
       trailing = {
         if (open == null) Spacer(Modifier.size(MARK.dp))
         else LineIcon(if (open) WorkIcons.DOWN else WorkIcons.RIGHT, quiet, size = MARK.toFloat())
       },
-      lead = { if (words.mark != null) PluginMark(words.mark) else LineIcon(rowIcon(words.icon), quiet) },
+      lead = {
+        if (words.mark != null) PluginMark(words.mark)
+        else if (ring != null) {
+          val shown = state.shown()
+          KitRing(RingKind.Live, quiet, RING_STEP, turning = true, frozen = shown.over || shown.ring || shown.inside || rowSelected(ring), identity = ring)
+        }
+        else LineIcon(rowIcon(words.icon), quiet)
+      },
       expanded = open, onClick = onClick,
     )
   }

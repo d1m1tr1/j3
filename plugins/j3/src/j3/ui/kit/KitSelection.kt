@@ -31,7 +31,10 @@ fun KitSelectionContainer(modifier: Modifier = Modifier, content: @Composable ()
 }
 
 /** [text] as a text of the row [key], for [rowSelected]. */
-fun rowText(key: String, text: String): AnnotatedString = buildAnnotatedString {
+fun rowText(key: String, text: String): AnnotatedString = rowText(key, AnnotatedString(text))
+
+/** [text] with its own styles as a text of the row [key]. */
+fun rowText(key: String, text: AnnotatedString): AnnotatedString = buildAnnotatedString {
   pushStringAnnotation(ROW_OF_TEXT, key)
   append(text)
   pop()

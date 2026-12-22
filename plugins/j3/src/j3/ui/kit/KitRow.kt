@@ -94,6 +94,8 @@ fun KitRow(
   actions: (@Composable RowScope.() -> Unit)? = null, trailing: (@Composable RowScope.() -> Unit)? = null,
   customActions: List<CustomAccessibilityAction> = emptyList(), onMenu: (() -> Unit)? = null, onClick: (() -> Unit)? = null,
   state: RowShownState = rememberRowShown(), inList: RowShown? = null, keepName: Boolean = false,
+  /** Said after the fact and drawn by no word: what a mark in the [lead] stands for. */
+  leadSaid: String = "",
 ) {
   val colors = Kit.colors
   val type = Kit.type
@@ -109,7 +111,7 @@ fun KitRow(
   row = row
     .kitFocusRing(shown.ring, shape, FOCUS_OFFSET_ROW)
     .let {
-      val said = quietRowSaid(name.text, tail.text, fact, expanded)
+      val said = quietRowSaid(name.text, tail.text, listOf(fact, leadSaid).filter { it.isNotEmpty() }.joinToString(", "), expanded)
       if (inList != null) it.kitListRowBehaviour(state, said, onMenu, onClick, customActions, selected = selected)
       else it.kitRowBehaviour(state, said, onMenu, onClick, customActions, selected = selected)
     }

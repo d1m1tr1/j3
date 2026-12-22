@@ -28,7 +28,16 @@ data class RowWords(
   val opens: Boolean = true,
   /** The mark of a known plugin, which can stand in place of the icon. */
   val mark: String? = null,
+  /** The call of the row runs now, and waits for nobody: the row has the turning ring in place of its [icon]. */
+  val live: Boolean = false,
 )
+
+/** What a row whose call runs says after its words: `running`, unless its verb or the state of its subagent says it. */
+fun liveSaid(words: RowWords): String =
+  if (words.live && words.words != "Running" && !words.state.startsWith("running")) "running" else ""
+
+/** Whether the call of [line] runs. One that waits for the user's answer does not. */
+private fun callRuns(line: StepLine): Boolean = line.end == StepEnd.RUNNING && line.note != "needs you"
 
 /** The last part of [path]. A `/` at its end is not looked at. The folder `/` is itself. */
 fun fileName(path: String): String = path.trimEnd('/').substringAfterLast('/').ifEmpty { path }
@@ -112,7 +121,7 @@ fun stepWords(line: StepLine, narrow: Boolean = false): RowWords {
     strong = line.end == StepEnd.RUNNING,
     tip = line.path,
     under = under, underBad = under != null && badNote(under),
-    quiet = line.quiet, diff = line.canOpenDiff, opens = line.opens,
+    quiet = line.quiet, diff = line.canOpenDiff, opens = line.opens, live = callRuns(line),
   )
 }
 
@@ -158,7 +167,7 @@ fun agentWords(row: WorkRow.Agent, narrow: Boolean = false): RowWords {
     strong = runs(row),
     tip = factOf(row.line.target, steps.takeIf { row.steps > 0 }).ifEmpty { null },
     under = factOf(failure, below).ifEmpty { null }, underBad = failure != null || (below != null && badNote(below)),
-    mark = row.card?.mark,
+    mark = row.card?.mark, live = callRuns(row.line),
   )
 }
 

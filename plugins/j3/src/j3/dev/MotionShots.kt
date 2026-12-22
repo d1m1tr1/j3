@@ -122,6 +122,30 @@ private fun Places(phase: Long, allowed: Boolean = true) = AtPhase(phase, allowe
   }
 }
 
+/** One line of each kind of call, [running] or ended, as the chat's work log draws them. */
+private fun logCalls(running: Boolean): List<j3.threads.TranscriptItem> {
+  val now = System.currentTimeMillis()
+  fun call(key: String, title: String, kind: String, path: String? = null) = j3.threads.TranscriptItem.ToolCall(
+    "shot-$key", title, kind, if (running) j3.agents.ToolStatus.RUNNING else j3.agents.ToolStatus.DONE, paths = listOfNotNull(path), startedAt = now - 4_000, endedAt = if (running) null else now)
+  return listOf(call("read", "Read totals.go", "read", "/w/src/cart/totals.go"), call("run", "npm test", "execute"), call("search", "Search cart totals", "search"),
+                call("edit", "Edit totals.go", "edit", "/w/src/cart/totals.go"), call("tool", "Ask the design server", "other"))
+}
+
+/** The lines of the work log at rest, then the same lines while their calls run, at [MID] and with motion stopped. */
+@Composable
+private fun WorkLogLines() = Sheet {
+  @Composable
+  fun log(running: Boolean) = j3.ui.chat.WorkLogView(
+    j3.ui.chat.ChatBlock.Activity("shot", logCalls(running), running = running, seconds = if (running) null else 24, turn = 4, continued = false), open = true, onToggle = {},
+    elapsed = if (running) 24 else null, workDir = "/w", toggled = remember { androidx.compose.runtime.mutableStateMapOf() }, onOpenDiff = {}) {}
+  Words("At rest")
+  AtPhase(MID) { log(false) }
+  Words("While each call runs")
+  AtPhase(MID) { log(true) }
+  Words("While each call runs, motion stopped")
+  AtPhase(MID, allowed = false) { log(true) }
+}
+
 /** M2: the ring at four quarters and stopped, at its sizes and in its inks, and a step that ends. */
 @Composable
 private fun Rings() = Sheet {
@@ -182,13 +206,13 @@ private fun Setting() = Sheet { j3.settings.MotionContent(j3.ui.kit.MotionSettin
 
 /**
  * For the dev command `motion-shots` (dev home only): the frames M1 to M5 of board #74 from made-up states, in j3 Light
- * and j3 Dark: `dev-frame-motion-<m1|m1-still|m2|m3|m4|m5|m5-narrow|files>-<light|dark>.png`. Each is drawn at a chosen moment of the
+ * and j3 Dark: `dev-frame-motion-<m1|m1-still|m2|m3|m4|m5|m5-narrow|worklog|files>-<light|dark>.png`. Each is drawn at a chosen moment of the
  * shared phase. No thread, no process. `files` is the reading line of Files and Changes and its ring at four quarters.
  */
 internal suspend fun motionShots(): String {
   val frames = listOf<Triple<String, Int, @Composable () -> Unit>>(
     Triple("m1", SHOT_W, { Places(MID) }), Triple("m1-still", SHOT_W, { Places(MID, allowed = false) }), Triple("m2", SHOT_W, { Rings() }),
-    Triple("m3", SHOT_W, { Pulses() }), Triple("m4", SHOT_W, { Stops() }), Triple("m5", 560, { Setting() }), Triple("m5-narrow", 360, { Setting() }),
+    Triple("m3", SHOT_W, { Pulses() }), Triple("m4", SHOT_W, { Stops() }), Triple("m5", 560, { Setting() }), Triple("worklog", 560, { WorkLogLines() }), Triple("m5-narrow", 360, { Setting() }),
   )
   val laf = com.intellij.ide.ui.LafManager.getInstance()
   val before = withContext(Dispatchers.EDT) { laf.currentUIThemeLookAndFeel }
