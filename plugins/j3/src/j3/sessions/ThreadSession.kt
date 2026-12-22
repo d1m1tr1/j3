@@ -4756,6 +4756,10 @@ class ThreadSession(
       _reportedModes.value = if (!agent.learnsModes) null else ReportedModes(
         j3.agents.customModeIds(info.modeIds), info.modeNames, info.currentModeId?.takeIf { info.modeIds.isNotEmpty() },
       )
+      // Which of j3's modes it has is known ahead of its next session then ([switchFit]).
+      _reportedModes.value?.let { said ->
+        withContext(Dispatchers.IO) { try { knownModels?.keepModes(agent.id, agent.custom?.command, said.ids.keys) } catch (e: Exception) { rethrowControlFlowException(e) } }
+      }
       val wanted = thread.modelId
       // A thread that ran on a model stays on it, also when the agent does not list it: the agent decides. A model of
       // the thread alone, and one that was on offer until this start, go to the agent too. Any other is one that

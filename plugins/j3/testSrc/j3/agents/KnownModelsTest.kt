@@ -35,6 +35,32 @@ class KnownModelsTest {
   }
 
   @Test
+  fun `the modes that a session of an agent had are kept for its command, beside its lists`() = withTempHome { home ->
+    val file = home.resolve("agent-models.json")
+    val kept = KnownModels(file)
+    val command = listOf("/opt/agent", "--x")
+    val modes = setOf(j3.permissions.PermissionMode.SUPERVISED, j3.permissions.PermissionMode.AUTO)
+    assertNull(kept.modesOf("custom:a", command))
+    kept.keepModes("custom:a", command, modes)
+    kept.keepModes("opencode", null, emptySet())
+    // A newer list of models keeps the modes, and the modes are no list of models.
+    assertNull(kept.of("custom:a", command))
+    kept.put("custom:a", command, models, efforts)
+    kept.put("opencode", null, models, efforts)
+    val again = KnownModels(file)
+    assertEquals(modes, again.modesOf("custom:a", command))
+    // It said that it has none: that is not "not known".
+    assertEquals(emptySet<j3.permissions.PermissionMode>(), again.modesOf("opencode", null))
+    assertNull(again.modesOf("other", null))
+    assertEquals(Known(models, efforts), again.of("custom:a", command))
+    // Another command is another program.
+    assertNull(again.modesOf("custom:a", listOf("/opt/other")))
+    again.put("custom:a", listOf("/opt/other"), models, efforts)
+    assertNull(again.modesOf("custom:a", command))
+    assertFalse("/opt" in Files.readString(file))
+  }
+
+  @Test
   fun `an agent that listed nothing has nothing kept`() = withTempHome { home ->
     val kept = KnownModels(home.resolve("agent-models.json"))
     kept.put("claude", null, emptyList(), emptyList())

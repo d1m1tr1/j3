@@ -1,5 +1,6 @@
 package j3.agents
 
+import j3.permissions.PermissionMode
 import j3.J3Paths
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -19,7 +20,7 @@ data class ModelCheckMark(val at: Long, val version: String?, val listedNone: Bo
 
 /**
  * What each agent listed the last time it ran, for the picker of a thread whose agent has not started. One entry
- * per agent. The file `agent-models.json` holds ids and names of models and effort levels and nothing else. The
+ * per agent. The file `agent-models.json` holds ids and names of models and effort levels, and the names of j3's modes. The
  * entry of an agent the user added is good only for the command it was listed with, and is dropped when the
  * command changes. The command itself is never written, since a command can hold anything: the file keeps a
  * fingerprint of it. It reads and writes a small file: not for the UI thread.
@@ -30,24 +31,21 @@ class KnownModels(private val file: Path = J3Paths.home().resolve("agent-models.
 
   /**
    * Of a built-in agent: its lists, its own model ([current]), the models that left its list ([dropped], newest first),
-   * and its last check ([checkedAt], [checkedVersion], [checkedAdapter], [checkedNone]).
+   * its last check ([checkedAt], [checkedVersion], [checkedAdapter], [checkedNone]), and the [modes] of [keepModes].
    */
   @Serializable
   private data class Entry(
     val models: List<Choice> = emptyList(), val efforts: List<Choice> = emptyList(), val current: String? = null, val dropped: List<Choice> = emptyList(),
     val checkedAt: Long? = null, val checkedVersion: String? = null, val checkedNone: Boolean = false, val checkedAdapter: String? = null,
+    val modes: List<String>? = null,
   )
 
   /** Of an agent the user added: which command it listed this with ([command], a fingerprint and no word of the command), and the list. */
   @Serializable
-  private data class CustomEntry(val command: String, val models: List<Choice> = emptyList(), val efforts: List<Choice> = emptyList())
+  private data class CustomEntry(val command: String, val models: List<Choice> = emptyList(), val efforts: List<Choice> = emptyList(), val modes: List<String>? = null)
 
   @Serializable
   private data class Kept(val agents: Map<String, Entry> = emptyMap(), val custom: Map<String, CustomEntry> = emptyMap())
-
-  /** Which command [command] is, as a number: the same for the same words, and nothing of them can be read from it. */
-  private fun fingerprint(command: List<String>): String =
-    java.security.MessageDigest.getInstance("SHA-256").digest(command.joinToString("\u0000") { "${it.length}:$it" }.toByteArray()).joinToString("") { "%02x".format(it) }
 
   private fun known(models: List<Choice>, efforts: List<Choice>, current: String? = null, dropped: List<Choice> = emptyList()) =
     Known(plain(models.map { ModelChoice(it.id, it.label) }), plain(efforts.map { ModelChoice(it.id, it.label) }), current?.takeIf { it.isNotBlank() && it.length <= MAX_CHARS },
@@ -71,7 +69,8 @@ class KnownModels(private val file: Path = J3Paths.home().resolve("agent-models.
       if (command != null) {
         ofCommands[agentId] = command.toList() to known
         // Kept for the next run too, under the fingerprint of the command: a list of another command takes its place.
-        val entry = CustomEntry(fingerprint(command), known.models.map { Choice(it.id, it.label) }, known.efforts.map { Choice(it.id, it.label) })
+        val same = kept.custom[agentId]?.takeIf { it.command == fingerprint(command) }
+        val entry = CustomEntry(fingerprint(command), known.models.map { Choice(it.id, it.label) }, known.efforts.map { Choice(it.id, it.label) }, same?.modes)
         if (kept.custom[agentId] != entry) write(kept.copy(custom = kept.custom + (agentId to entry)))
         // A file that an earlier version wrote for others to read too is the user's alone from here on.
         else ownerOnly(file)
@@ -79,6 +78,31 @@ class KnownModels(private val file: Path = J3Paths.home().resolve("agent-models.
       }
       keep(kept, agentId, known.models, known.efforts, current, mergeSeen = false)
     }
+  }
+
+  /**
+   * Keeps which of j3's [modes] a session of the agent [agentId] had an equivalent of. It is for an agent whose modes
+   * are known from its sessions alone. j3's own words are kept, and no id of the agent's. [command] is as in [put].
+   */
+  fun keepModes(agentId: String, command: List<String>?, modes: Set<PermissionMode>) {
+    synchronized(lock) {
+      val kept = readForWrite() ?: return
+      val names = modes.sorted().map { it.name }
+      if (command == null) {
+        val entry = (kept.agents[agentId] ?: Entry()).copy(modes = names)
+        if (entry != kept.agents[agentId]) write(kept.copy(agents = kept.agents + (agentId to entry)))
+        return
+      }
+      val entry = (kept.custom[agentId]?.takeIf { it.command == fingerprint(command) } ?: CustomEntry(fingerprint(command))).copy(modes = names)
+      if (entry != kept.custom[agentId]) write(kept.copy(custom = kept.custom + (agentId to entry)))
+    }
+  }
+
+  /** What [keepModes] kept last for [agentId]; null when no session of it with this [command] said its modes. */
+  fun modesOf(agentId: String, command: List<String>?): Set<PermissionMode>? = synchronized(lock) {
+    val kept = read() ?: return null
+    val names = if (command == null) kept.agents[agentId]?.modes else kept.custom[agentId]?.takeIf { it.command == fingerprint(command) }?.modes
+    names?.mapNotNullTo(LinkedHashSet()) { name -> PermissionMode.entries.firstOrNull { it.name == name } }
   }
 
   /** Of [models], the rows that can be kept: ids and names in the limits of the file. No row means nothing to keep. */
@@ -222,6 +246,10 @@ class KnownModels(private val file: Path = J3Paths.home().resolve("agent-models.
   }
 
   internal companion object {
+    /** Which command [command] is, as a number: the same for the same words, and nothing of them can be read from it. */
+    fun fingerprint(command: List<String>): String =
+      java.security.MessageDigest.getInstance("SHA-256").digest(command.joinToString("\u0000") { "${it.length}:$it" }.toByteArray()).joinToString("") { "%02x".format(it) }
+
     private const val MAX_CHOICES = 200
     private const val MAX_CHARS = 200
     private const val MAX_BYTES = 1_000_000

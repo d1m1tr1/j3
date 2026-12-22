@@ -90,6 +90,19 @@ class ThreadSessionCustomModesTest {
   }
 
   @Test
+  fun `the modes that a session of an added agent had are kept for its next thread`() = withTempHome { home ->
+    agentTest { background ->
+      val known = j3.agents.KnownModels(home.resolve("agent-models.json"))
+      val store = ThreadStore()
+      val definition = custom(ModeAgent(listOf("default", "full", "my-own"), "full"))
+      val id = store.create("/tmp", definition.id, null, "Thread").id
+      ThreadSession(id, store, definition, background, knownModels = known).send("hello")
+      assertEquals(setOf(PermissionMode.SUPERVISED, PermissionMode.FULL_ACCESS), known.modesOf("custom:x", null))
+      assertEquals(false, "my-own" in java.nio.file.Files.readString(home.resolve("agent-models.json")))
+    }
+  }
+
+  @Test
   fun `a second session that reports no modes leaves the modes of the first as they are`() = withTempHome {
     agentTest { background ->
       val first = ModeAgent(listOf("default", "full"), "full")
