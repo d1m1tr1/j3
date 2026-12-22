@@ -588,6 +588,7 @@ internal class DevCommands : ProjectActivity {
           }
           "agent-start" -> agentStartCommand()
           "model-shots" -> LOG.info("j3 dev model-shots: ${modelShotsDev()}")
+          "switch-shots" -> LOG.info("j3 dev switch-shots: ${switchShotsDev()}")
           "model-start" -> {
             val repository = devRepository()
             J3Projects().add(repository)

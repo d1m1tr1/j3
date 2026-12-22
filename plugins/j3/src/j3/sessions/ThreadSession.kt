@@ -1291,6 +1291,12 @@ class ThreadSession(
   /** What the question before a change to [to] says now; null when the thread is gone or the change is refused. Reads files: not for the UI thread. */
   internal suspend fun switchSeen(to: AgentDefinition): SwitchSeen? = (looked(to) as? Looked.Seen)?.seen
 
+  /** [switchSeen], or why the change is refused; null when the thread is gone. */
+  internal suspend fun switchLook(to: AgentDefinition): Pair<SwitchSeen?, SwitchResult.Refused?>? = when (val look = looked(to)) {
+    is Looked.Seen -> look.seen to null
+    is Looked.No -> if (store.get(threadId) == null) null else null to (look.result as? SwitchResult.Refused)
+  }
+
   private sealed interface Looked {
     class Seen(val seen: SwitchSeen) : Looked
     class No(val result: SwitchResult) : Looked
@@ -1305,11 +1311,16 @@ class ThreadSession(
       is SwitchFit.Fits -> fit
     }
     val visible = visibleItems(store.transcript(threadId))
-    val goes = switchText(visible, handoffMask(talk.secretsOf(threadId)))
-    val sent = SwitchSent(goes != null, goes?.omitted == true, goes?.hasFirst == true, goes?.hasPlan == true, notes = namesNotes(visible), continues = thread.continues)
+    val mask = handoffMask(talk.secretsOf(threadId))
+    val goes = switchText(visible, mask)
+    val sent = SwitchSent(goes != null, goes?.omitted == true, goes?.hasFirst == true, goes?.hasPlan == true, notes = namesNotes(visible),
+                          continues = thread.continues, continuesTitle = thread.continues?.let { store.get(it)?.title ?: thread.continuesTitle })
     synchronized(transcriptOrder) {
-      val work = _liveWork.value.live.associate { SwitchWork(it.owner.connection, it.key) to (it.identity != null) }
-      Looked.Seen(SwitchSeen(thread.segment, identityOf(to), fit.mode, synchronized(gate) { replyNow() }, work, sent, cutsNow()))
+      val live = _liveWork.value.live
+      val work = live.associate { SwitchWork(it.owner.connection, it.key) to (it.identity != null) }
+      val commands = live.filter { it.kind == LiveKind.COMMAND }.map { SwitchCommand(shortCommand(mask(it.command.ifBlank { it.label })), it.identity != null) }
+      Looked.Seen(SwitchSeen(thread.segment, identityOf(to), fit.mode, synchronized(gate) { replyNow() }, work, sent, cutsNow(),
+                             live.count { it.kind == LiveKind.SUBAGENT }, commands, fit.note))
     }
   }
 
@@ -1366,7 +1377,7 @@ class ThreadSession(
    * [transcriptOrder], [gate]. The commit does not take [transition] or [answerGate]: an answer can hold [answerGate] and
    * wait for [modeLock]. No worker runs then, so there is nothing to cancel.
    */
-  internal suspend fun switchAgent(to: AgentDefinition, seen: SwitchSeen): SwitchResult = withContext(Dispatchers.IO + NonCancellable) {
+  internal suspend fun switchAgent(to: AgentDefinition, seen: SwitchSeen, onReserved: () -> Unit = {}): SwitchResult = withContext(Dispatchers.IO + NonCancellable) {
     swept.join()
     val target = agentNow(to.id)
     if (target == null || identityOf(target) != seen.to) return@withContext SwitchResult.LookAgain
@@ -1379,6 +1390,7 @@ class ThreadSession(
     }
     if (!seen.covers(now)) return@withContext SwitchResult.LookAgain
     val reservation = reserve(seen) ?: return@withContext SwitchResult.LookAgain
+    try { onReserved() } catch (_: Exception) {}
     change(reservation, seen) { current, from ->
       // Asked again of the thread as it is in this step: a mode that was picked meanwhile counts.
       val known = try { knownModels?.modesOf(target.id, target.custom?.command) } catch (e: Exception) { rethrowControlFlowException(e); null }

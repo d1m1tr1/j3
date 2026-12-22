@@ -13,7 +13,19 @@ internal data class SwitchSent(
   val notes: Boolean,
   /** The thread whose conversation goes as well, because no agent has taken it yet; null for none. */
   val continues: String? = null,
+  /** The title of that thread. */
+  val continuesTitle: String? = null,
 )
+
+/** A background command that runs, as the question names it: its [text] in one line with every known secret masked, and whether j3 [knows] its process and can stop it. */
+internal data class SwitchCommand(val text: String, val knows: Boolean)
+
+/** The most characters of a command that the question quotes. */
+private const val SWITCH_COMMAND_MAX = 80
+
+/** [command] in one line, cut when it is long. */
+internal fun shortCommand(command: String): String =
+  j3.git.lineOf(command, SWITCH_COMMAND_MAX + 1).let { if (it.length <= SWITCH_COMMAND_MAX) it else it.take(SWITCH_COMMAND_MAX).trimEnd() + "…" }
 
 /** One live item that a change of agent is about: whose it is ([owner], the number of its connection) and its key. */
 internal data class SwitchWork(val owner: Long, val key: String)
@@ -27,6 +39,10 @@ internal data class SwitchSeen(
   val segment: Int, val to: AgentIdentity, val mode: PermissionMode, val reply: Long?, val work: Map<SwitchWork, Boolean>, val sent: SwitchSent,
   /** The rewinds of the thread: one more, or one that was undone, changes what goes. */
   val cuts: Set<String> = emptySet(),
+  /** What the live [work] is, in words: how many subagents, and each command. */
+  val subagents: Int = 0, val commands: List<SwitchCommand> = emptyList(),
+  /** Says so when the thread gets another mode with the agent; null when it keeps its mode. */
+  val modeNote: String? = null,
 ) {
   /** Whether [now] is what the user saw, or less of it: work that ended since needs no new question. */
   fun covers(now: SwitchSeen): Boolean =

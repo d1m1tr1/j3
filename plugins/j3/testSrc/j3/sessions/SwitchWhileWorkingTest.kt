@@ -121,6 +121,21 @@ class SwitchWhileWorkingTest {
   }
 
   @Test
+  fun `the question names a command with its token hidden, and whether j3 can stop it`() = withTempHome { home ->
+    agentTest { scope ->
+      for (known in listOf(true, false)) {
+        val f = fixture(scope, home, { command().map { event -> if (event is AgentEvent.ToolCallUpdated && event.command != null) event.copy(command = "npm run dev --api-key=sk-live-1234567890abcdef") else event } + said }, holds = { false })
+        if (!known) f.table.writersOf = { Observed.Complete(emptySet()) }
+        f.session.send("first")
+        if (known) f.await("j3 knows the process") { f.live().single().identity != null }
+        val command = f.seen().commands.single()
+        assertEquals(known, command.knows)
+        assertTrue("sk-live" !in command.text && "npm run dev" in command.text, command.text)
+      }
+    }
+  }
+
+  @Test
   fun `a background subagent gets no signal and reads Stopped when its agent is closed`() = withTempHome { home ->
     agentTest { scope ->
       val f = fixture(scope, home, { if (it == "first") subagentEvents() + said else listOf(said) }, holds = { false })
