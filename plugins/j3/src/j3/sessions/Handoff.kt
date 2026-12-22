@@ -1,5 +1,6 @@
 package j3.sessions
 
+import j3.permissions.isPlanReview
 import j3.threads.TranscriptItem
 
 /** The line that begins the conversation handed to a new agent session, and the line that ends it. */
@@ -149,6 +150,18 @@ private fun quotedStart(who: String, text: String, room: Int): String {
   return made(low)
 }
 
+/** The newest plan in [visible] that the user approved, as the agent wrote it; null when there is none. */
+private fun acceptedPlan(visible: List<TranscriptItem>): String? {
+  for (item in visible.asReversed()) {
+    if (item !is TranscriptItem.Permission || !item.resolved || item.choices.none { it.id == item.chosenId && it.allows }) continue
+    // The call is looked up for a review alone: a long transcript has a request for each of its commands.
+    if (!isPlanReview(item.kind) && item.kind != null) continue
+    val tool = visible.firstOrNull { it.key == item.toolCallKey } as? TranscriptItem.ToolCall
+    if (isPlanReview(item.kind) || isPlanReview(tool?.kind)) return j3.ui.chat.planText(item, tool)
+  }
+  return null
+}
+
 /**
  * The conversation in [visible], as text for another agent: the first request, the last accepted plan and the latest
  * messages, each line of them a quote. When all fits in [maxChars], every message stands in its place and the first
@@ -164,8 +177,7 @@ internal fun switchText(visible: List<TranscriptItem>, mask: (String) -> String,
     else -> null
   }?.takeIf { it.text.isNotEmpty() }
 
-  val approved = j3.ui.chat.planDrafts(visible).lastOrNull { it.state == j3.ui.chat.DraftState.APPROVED }?.text
-  val planText = approved?.let { mask(it).trim() }?.takeIf { it.isNotEmpty() }
+  val planText = acceptedPlan(visible)?.let { mask(it).trim() }?.takeIf { it.isNotEmpty() }
   val plan = planText?.let { quotedStart("", it, minOf(PLAN_MAX_CHARS, maxChars / 3) - 1) }
   val planCost = plan?.let { it.length + 1 } ?: 0
 
@@ -190,14 +202,11 @@ internal fun switchText(visible: List<TranscriptItem>, mask: (String) -> String,
   var first: String? = null
   if (cut) {
     val request = visible.firstNotNullOfOrNull { item -> if (item is TranscriptItem.UserMessage && !item.steer) said(item) else null }
-    if (request != null) {
+    // A request that is one of the latest messages is not said twice, unless only its end is there.
+    if (request != null && messages.none { it.first == request.key && it.second == request.whole }) {
       val section = quotedStart("${request.who}: ", request.text, minOf(FIRST_MAX_CHARS, maxChars / 5) - 1)
-      val (after, _) = latest(maxChars - planCost - section.length - 1)
-      // A request that is one of the latest messages is not said twice, unless only its end is there.
-      if (after.none { it.first == request.key && it.second == request.whole }) {
-        first = section
-        messages = after
-      }
+      first = section
+      messages = latest(maxChars - planCost - section.length - 1).first
     }
   }
   if (messages.isEmpty() && plan == null && first == null) return null
