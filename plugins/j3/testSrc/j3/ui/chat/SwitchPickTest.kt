@@ -241,6 +241,43 @@ class SwitchPickTest {
   }
 
   @Test
+  fun `Back that is pressed before the change is over takes effect after it, and once`() = withTempHome {
+    agentTest { scope ->
+      val closed = CompletableDeferred<Unit>()
+      val f = fixture(scope, answer = { it.press(it.question.value!!); it.over.await(); closed.await() })
+      f.model.pickAgent("codex-test")
+      f.await("the line is there") { f.model.state.value.switchLine != null }
+      f.model.switchBack()
+      f.model.switchBack()
+      delay(50)
+      assertEquals("codex-test", f.agent)
+      closed.complete(Unit)
+      f.await("it is taken back") { f.agent == "claude-test" && f.model.state.value.switchLine == null }
+      // The second press found nothing to take back, and says nothing.
+      f.await("another agent can be picked") { f.model.pickAgent("codex-test") }
+      f.await("it is changed again") { f.agent == "codex-test" }
+      delay(50)
+      assertEquals(Triple("codex-test", emptyList<String>(), 2), Triple(f.agent, f.notices(), f.asked.size))
+    }
+  }
+
+  @Test
+  fun `a message that goes after the press on Back stays with the new agent`() = withTempHome {
+    agentTest { scope ->
+      val closed = CompletableDeferred<Unit>()
+      val f = fixture(scope, answer = { it.press(it.question.value!!); it.over.await(); closed.await() })
+      f.model.pickAgent("codex-test")
+      f.await("the line is there") { f.model.state.value.switchLine != null }
+      f.model.switchBack()
+      assertTrue(f.model.send("go on"))
+      f.await("the message has gone") { f.store.get(f.id)!!.let { it.previous == null && it.state == ThreadState.IDLE } }
+      closed.complete(Unit)
+      delay(100)
+      assertEquals("codex-test" to emptyList<String>(), f.agent to f.notices())
+    }
+  }
+
+  @Test
   fun `a message of another thread says for whom it was approved, and Send to Codex gives it to Codex`() = withTempHome {
     agentTest { scope ->
       val f = fixture(scope)

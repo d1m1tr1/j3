@@ -39,6 +39,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -1757,7 +1758,10 @@ class ChatViewModel(
   }
 
   /** Whether a question about another agent is open, or a change is on its way: one at a time. */
-  private val changingAgent = java.util.concurrent.atomic.AtomicBoolean()
+  private val changingAgent = MutableStateFlow(false)
+
+  /** Whether a press on `Back to …` waits or is on its way: another one adds nothing to it. */
+  private val goingBack = java.util.concurrent.atomic.AtomicBoolean()
 
   /**
    * The user picked the agent [agentId] in the picker. In a thread with no message it answers from now on. In any other
@@ -1778,18 +1782,29 @@ class ChatViewModel(
     // Also for a view that closes before this begins: nothing listens to the keys for ever.
     scope.launch(Dispatchers.IO) { agentChanged(changeAgent(agentId, key)) }.invokeOnCompletion {
       key?.close()
-      changingAgent.set(false)
+      changingAgent.value = false
     }
     return true
   }
 
-  /** Takes a change back that no message was sent after (`Back to …`). Asks nothing. */
+  /**
+   * Takes a change back that no message was sent after (`Back to …`). Asks nothing. The line shows as soon as the thread
+   * has its new agent, a moment before the change is over: a press in that moment waits for the end of the change.
+   */
   fun switchBack() {
-    if (!changingAgent.compareAndSet(false, true)) return
+    val shown = _state.value.switchLine?.agentId ?: return
+    if (!goingBack.compareAndSet(false, true)) return
     scope.launch(Dispatchers.IO) {
-      // A message that is on its way by now is not stopped unasked: the line is gone then, too.
-      try { agentChanged(session.switchBack(onlyIdle = true)) } finally { changingAgent.set(false) }
-    }
+      while (!changingAgent.compareAndSet(false, true)) changingAgent.first { !it }
+      try {
+        // Only the change that the line told of. What the user did after the press counts: a message that went meanwhile stays.
+        val now = store.get(threadId)
+        if (now?.agentId != shown || now.previous == null) return@launch
+        // A message that is on its way by now is not stopped unasked: the line is gone then, too.
+        agentChanged(session.switchBack(onlyIdle = true))
+      }
+      finally { changingAgent.value = false }
+    }.invokeOnCompletion { goingBack.set(false) }
   }
 
   /** The user, who saw the agent [seen], gives the waiting message [id] of another thread, approved for another agent, to the agent that the thread has now. */
@@ -1806,7 +1821,7 @@ class ChatViewModel(
     val id = store.get(threadId)?.agentId ?: return
     if (!changingAgent.compareAndSet(false, true)) return
     scope.launch(Dispatchers.IO) {
-      try { agentChanged(changeAgent(id, null)) } finally { changingAgent.set(false) }
+      try { agentChanged(changeAgent(id, null)) } finally { changingAgent.value = false }
     }
   }
 
