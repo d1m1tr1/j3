@@ -102,6 +102,7 @@ internal object ReplayScenarios {
     "evidence" -> evidence
     "waiting" -> waiting
     "background" -> background
+    "claude-command" -> claudeCommand
     "codex-background" -> codexBackground()
     "codex-background-answer" -> codexAnswer()
     "codex-background-output" -> codexOutput()
@@ -581,6 +582,19 @@ internal object ReplayScenarios {
       ReplayStep.Later(2_000, listOf(activity("activity-2", "Complete subagent Worker", "completed"), done("activity-2"))),
     ))
   }
+
+  /**
+   * A command of the current turn as Claude Code's adapter sends it (live-work-wire.jsonl): announced as pending with
+   * the title `Terminal` and no input, then its input with no status, and nothing more until it is completed.
+   */
+  val claudeCommand: List<ReplayStep> = listOf(
+    ReplayStep.Send(SessionUpdate.ToolCall(ToolCallId("claude-1"), "Terminal", ToolKind.EXECUTE, ToolCallStatus.PENDING, rawInput = buildJsonObject {}, _meta = claudeMeta("Bash"))),
+    ReplayStep.Send(SessionUpdate.ToolCallUpdate(
+      ToolCallId("claude-1"), title = "npm run build -- --watch", rawInput = buildJsonObject { put("command", "npm run build -- --watch") }, _meta = claudeMeta("Bash"),
+    )),
+    ReplayStep.Hold(30_000),
+    ReplayStep.Send(SessionUpdate.ToolCallUpdate(ToolCallId("claude-1"), status = ToolCallStatus.COMPLETED, _meta = claudeMeta("Bash"))),
+  )
 
   private fun codexCommand(command: String) = ReplayStep.Send(SessionUpdate.ToolCall(
     ToolCallId("command-1"), command, ToolKind.EXECUTE, ToolCallStatus.IN_PROGRESS, rawInput = buildJsonObject { put("command", command) },

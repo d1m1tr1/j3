@@ -58,7 +58,6 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import j3.agents.ToolStatus
 import j3.threads.TranscriptItem
 import j3.ui.kit.ButtonKind
 import j3.ui.kit.ChatLooks
@@ -186,25 +185,42 @@ internal data class ForegroundProcess(val key: String, val line: LineWords)
 
 internal const val PIN_DELAY_MS = 2_000L
 
-/** Only the current turn can have a foreground process. A promoted command already has its own controls. */
-internal fun foregroundProcesses(items: List<TranscriptItem>): List<ForegroundProcess> {
+/**
+ * The commands that the current turn of [items] runs ([j3.threads.callRuns]), the newest first: what Running now lists
+ * as the turn's, and the first of them is what the thread's row and Details say that the thread does. A command that
+ * went to the background has a line of its own there, and so has the subagent in the background whose commands these are.
+ */
+internal fun runningCommands(items: List<TranscriptItem>): List<TranscriptItem.ToolCall> {
   val from = items.indexOfLast(::startsTurn)
   if (from < 0) return emptyList()
   val current = items.subList(from + 1, items.size)
   val requests = current.filterIsInstance<TranscriptItem.Permission>().associateBy { it.toolCallKey }
+  val calls = current.filterIsInstance<TranscriptItem.ToolCall>()
+  val parents = calls.associate { it.key to it.parent }
   val promoted = current.filterIsInstance<TranscriptItem.Background>().mapTo(hashSetOf()) { it.toolKey }
-  return current.asReversed().mapNotNull { call ->
-    if (call !is TranscriptItem.ToolCall || call.kind != "execute" || call.status != ToolStatus.RUNNING ||
-        call.interrupted || call.endedAt != null || call.key in promoted) return@mapNotNull null
-    val request = requests[call.key]
-    if (request != null && (!request.resolved || request.chosenId == null || j3.threads.callEnd(call, request) != j3.threads.CallEnd.OPEN)) {
-      return@mapNotNull null
+  fun behind(key: String): Boolean {
+    var at: String? = key
+    // A ring of parents ends the way up.
+    val seen = HashSet<String>()
+    while (at != null && seen.add(at)) {
+      if (at in promoted) return true
+      at = parents[at]
     }
-    val command = call.command ?: call.title.trim().removeSurrounding("`").removePrefix("Run ")
-    val target = j3.talk.runSummary(command, null, null, call.status, false) { it }?.target
-    val shown = target ?: j3.ui.line2OfNow(j3.ui.ThreadNow.Running(command, call.startedAt), 0)?.code
-    ForegroundProcess(call.key, LineWords("Running", shown, call.startedAt))
+    return false
   }
+  return calls.asReversed().filter { call ->
+    val request = requests[call.key]
+    call.kind == "execute" && !behind(call.key) &&
+      j3.threads.callRuns(call, request?.takeIf { it.resolved }, asking = request?.resolved == false, within = true)
+  }
+}
+
+/** [runningCommands] as lines, their commands masked. */
+internal fun foregroundProcesses(items: List<TranscriptItem>): List<ForegroundProcess> = runningCommands(items).map { call ->
+  val command = call.command ?: call.title.trim().removeSurrounding("`").removePrefix("Run ")
+  val target = j3.talk.runSummary(command, null, null, call.status, false) { it }?.target
+  val shown = target ?: j3.ui.line2OfNow(j3.ui.ThreadNow.Running(command, call.startedAt), 0)?.code
+  ForegroundProcess(call.key, LineWords("Running", shown, call.startedAt))
 }
 
 internal fun pinnedProcesses(processes: List<ForegroundProcess>, now: Long): List<ForegroundProcess> =

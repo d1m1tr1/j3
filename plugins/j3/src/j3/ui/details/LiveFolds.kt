@@ -27,15 +27,18 @@ internal fun stepDuration(ms: Long): String = if (ms in 0 until 1000) "0.${ms / 
 
 /**
  * The steps of the subagents whose calls are [keys], from [items]: the calls whose parent is the subagent's call, the
- * last [FOLD_STEPS] of them with how many there are. A step runs while its call has no end.
+ * last [FOLD_STEPS] of them with how many there are. Whether a step runs is the one rule of [j3.threads.callRuns].
  */
 internal fun subagentSteps(items: List<TranscriptItem>, keys: Set<String>, now: Long): Map<String, StepsView> {
   val calls = items.filterIsInstance<TranscriptItem.ToolCall>().filter { it.parent in keys }
+  val requests = items.filterIsInstance<TranscriptItem.Permission>().associateBy { it.toolCallKey }
   return calls.groupBy { it.parent!! }.mapValues { (_, steps) ->
     StepsView(steps.takeLast(FOLD_STEPS).map { call ->
       val start = call.startedAt
       val time = if (start == null) "" else stepDuration((call.endedAt ?: now) - start)
-      StepView(call.endedAt == null, j3.threads.plainLine(call.title), time, call.key)
+      val request = requests[call.key]
+      val asking = request?.resolved == false
+      StepView(j3.threads.callRuns(call, request?.takeIf { it.resolved }, asking, within = true), j3.threads.plainLine(call.title), time, call.key, asks = asking && call.endedAt == null)
     }, steps.size)
   }
 }

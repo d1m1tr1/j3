@@ -545,7 +545,7 @@ fun agentRows(items: List<TranscriptItem>, nowMs: Long, live: Boolean): List<Age
       item.key in waiting && live -> Triple("needs you", Tone.ASK, 0)
       workState == BackgroundState.RUNNING -> Triple(elapsed(work.startedAt), Tone.RUNNING, 0)
       workState == BackgroundState.FAILED -> Triple("failed", Tone.FAILED, 1)
-      end == CallEnd.OPEN && live && turn == turns -> Triple(item.startedAt?.let { elapsed(it) }.orEmpty(), Tone.RUNNING, 0)
+      j3.threads.callRuns(item, answered[item.key], asking = item.key in waiting, within = live && turn == turns) -> Triple(item.startedAt?.let { elapsed(it) }.orEmpty(), Tone.RUNNING, 0)
       end == CallEnd.OPEN || end == CallEnd.INTERRUPTED -> Triple("interrupted", Tone.QUIET, 1)
       end == CallEnd.FAILED -> Triple("failed", Tone.FAILED, 1)
       end == CallEnd.REJECTED -> Triple("rejected", Tone.QUIET, 1)

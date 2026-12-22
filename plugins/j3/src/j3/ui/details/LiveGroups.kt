@@ -79,8 +79,8 @@ data class OutputView(val lines: List<String>, val total: Long?, val restarted: 
 /** Whether the fold that reads an output is on screen: a fold scrolled out of sight reads nothing. */
 internal val LocalFoldShown = androidx.compose.runtime.compositionLocalOf { true }
 
-/** One step of a subagent's fold: still running, what it does, its time. [key] is its call. */
-data class StepView(val live: Boolean, val text: String, val time: String, val key: String = text)
+/** One step of a subagent's fold: still running, what it does, its time. [key] is its call. [asks]: it waits for the user's answer. */
+data class StepView(val live: Boolean, val text: String, val time: String, val key: String = text, val asks: Boolean = false)
 
 /** The last steps of a subagent, and how many it has. */
 data class StepsView(val steps: List<StepView>, val total: Int)
@@ -304,7 +304,7 @@ private fun StepRow(step: StepView) {
     Modifier.fillMaxWidth().height(STEP_ROW_H.dp).hoverable(pointer),
     horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s1_5), verticalAlignment = Alignment.CenterVertically,
   ) {
-    KitRing(if (step.live) RingKind.Live else RingKind.Closed, colors.inkMuted, RING_STEP, turning = step.live, frozen = over)
+    KitRing(if (step.live) RingKind.Live else if (step.asks) RingKind.Ask else RingKind.Closed, if (step.asks) colors.warning else colors.inkMuted, RING_STEP, turning = step.live, frozen = over)
     BasicText(step.text, Modifier.weight(1f), style = Kit.type.secondary.copy(color = colors.ink), maxLines = 1, overflow = TextOverflow.Ellipsis)
     BasicText(step.time, style = Kit.type.secondaryTnum.copy(color = colors.inkMuted), maxLines = 1)
   }

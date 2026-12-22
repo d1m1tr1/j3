@@ -2311,4 +2311,28 @@ class ChatViewModelTest {
       assertTrue(thread.finishedAt!! > thread.readAt)
     }
   }
+
+  @Test
+  fun `issue 74 - Running now, the thread's row and the work log agree that a command of Claude Code runs, and that it ended`() = withTempHome { home ->
+    agentTest { background ->
+      val store = ThreadStore()
+      val id = store.create(home.toString(), "replay", null, "New thread").id
+      val session = ThreadSession(id, store, j3.agents.AgentDefinitions.replay, background)
+      val model = ChatViewModel(id, store, session, "Replay", emptyList(), background, j3.review.ReviewComments()).loaded()
+      model.send("claude-command")
+      val command = "npm run build -- --watch"
+      val state = model.await { s -> s.running && s.items.any { it is TranscriptItem.ToolCall && it.command == command } }
+      val call = state.items.filterIsInstance<TranscriptItem.ToolCall>().single()
+      // As the adapter sends it: nothing says that the call is in progress.
+      assertEquals(j3.agents.ToolStatus.PENDING, call.status)
+      assertEquals(listOf(call.key), foregroundProcesses(state.items).map { it.key })
+      assertEquals(j3.ui.ThreadNow.Running(command, call.startedAt), j3.ui.threadNow(store.get(id)!!, state.items))
+      val row = workLog(state.items.filterIsInstance<TranscriptItem.ToolCall>(), home.toString(), "", 0, running = true).second.single() as WorkRow.Step
+      assertTrue(stepWords(row.line).live)
+      session.stop()
+      val over = model.await { !it.running }
+      assertEquals(emptyList<ForegroundProcess>(), if (over.running) foregroundProcesses(over.items) else emptyList())
+      assertEquals(null, j3.ui.threadNow(store.get(id)!!, over.items))
+    }
+  }
 }

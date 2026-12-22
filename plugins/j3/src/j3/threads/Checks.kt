@@ -227,3 +227,15 @@ fun callEnd(tool: TranscriptItem.ToolCall, permission: TranscriptItem.Permission
     else -> CallEnd.OPEN
   }
 }
+
+/**
+ * Whether [tool] runs now. The one rule for it: the ring of a line of the work log, the commands of Running now, the
+ * thread's row and Details go by it. It runs while it has no end, waits for no answer of the user ([asking]), was not
+ * refused or left without an answer ([answered], its newest request that is over), and what it is part of runs
+ * ([within]: the turn, or the background subagent above it).
+ *
+ * The status that the agent gives is not asked for more than an end: Claude Code announces a call as pending and says
+ * nothing more until it is completed (live-work-wire.jsonl). Codex says in progress.
+ */
+fun callRuns(tool: TranscriptItem.ToolCall, answered: TranscriptItem.Permission?, asking: Boolean, within: Boolean): Boolean =
+  within && !asking && tool.endedAt == null && (answered == null || answered.chosenId != null) && callEnd(tool, answered) == CallEnd.OPEN

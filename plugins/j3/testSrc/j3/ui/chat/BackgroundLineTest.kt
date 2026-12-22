@@ -49,7 +49,7 @@ class BackgroundLineTest {
     for (last in listOf(start.copy(key = "new"), request, request.copy(resolved = true), promoted)) {
       assertTrue(foregroundProcesses(listOf(start, process, last)).isEmpty())
     }
-    for (other in listOf(process.copy(status = ToolStatus.PENDING), process.copy(status = ToolStatus.FAILED), process.copy(kind = "read"))) {
+    for (other in listOf(process.copy(status = ToolStatus.DONE), process.copy(status = ToolStatus.FAILED), process.copy(kind = "read"))) {
       assertTrue(foregroundProcesses(listOf(start, other)).isEmpty())
     }
   }
@@ -61,6 +61,43 @@ class BackgroundLineTest {
       assertFalse("abc123secret" in backgroundSpoken(line))
       assertEquals(process.startedAt, line.since)
     }
+  }
+
+  @Test
+  fun `a command that Claude Code runs is a foreground process from its announcement to its end`() {
+    // The recorded session: each call is pending, gets its input, and is completed. No update says in progress.
+    val lines = j3.agents.acp.liveWorkTrial()
+    fun text(line: kotlinx.serialization.json.JsonObject, key: String) = (line[key] as? kotlinx.serialization.json.JsonPrimitive)?.content
+    assertEquals(setOf("pending", "completed", null), lines.mapTo(HashSet()) { text(it, "status") })
+    val id = text(lines.first { text(it, "kind") == "execute" }, "toolCallId")!!
+    val reducer = j3.threads.TranscriptReducer(1) { 1_000 }
+    var call: TranscriptItem? = null
+    val seen = lines.filter { text(it, "toolCallId") == id }.map { line ->
+      val command = (line["rawInput"] as? kotlinx.serialization.json.JsonObject)?.let { text(it, "command") }
+      call = reducer.apply(
+        if (text(line, "sessionUpdate") == "tool_call") j3.agents.AgentEvent.ToolCallStarted(id, text(line, "title")!!, text(line, "kind")!!, emptyList(), command = command)
+        else j3.agents.AgentEvent.ToolCallUpdated(id, if (text(line, "status") == "completed") ToolStatus.DONE else null, text(line, "title"), null, null, command = command)
+      )
+      foregroundProcesses(listOf(start, call!!)).singleOrNull()?.line?.command
+    }
+    assertEquals("sleep 60; echo done", seen[1])
+    assertEquals(listOf(false, false, false, false, false, true), seen.map { it == null }, "$seen")
+  }
+
+  @Test
+  fun `the commands of a background subagent are not the current turn's`() {
+    val launch = TranscriptItem.ToolCall("agent", "Check the tags", "think", ToolStatus.DONE, toolName = "Task")
+    val behind = TranscriptItem.Background("bg", "a1", "agent", "Check the tags", "", 1000, kind = "subagent")
+    val inner = process.copy(key = "inner", parent = "agent")
+    val deeper = process.copy(key = "deeper", parent = "step")
+    val step = TranscriptItem.ToolCall("step", "Look", "think", ToolStatus.RUNNING, parent = "agent")
+    assertEquals(listOf("one"), foregroundProcesses(listOf(start, launch, behind, inner, step, deeper, process)).map { it.key })
+    // The thread's row says the same command, and none of the subagent's.
+    val thread = j3.threads.J3Thread("t", "T", "/p", "claude", null, j3.threads.ThreadState.WORKING, "s", 0, 0)
+    assertEquals(j3.ui.ThreadNow.Running(process.title, 1000), j3.ui.threadNow(thread, listOf(start, launch, behind, process, inner)))
+    assertNull(j3.ui.threadNow(thread, listOf(start, launch, behind, inner)))
+    // One that runs in the turn itself is.
+    assertEquals(listOf("inner"), foregroundProcesses(listOf(start, launch.copy(status = ToolStatus.RUNNING), inner)).map { it.key })
   }
 
   private fun row(id: String, command: String, startedAt: Long = 5_000) =

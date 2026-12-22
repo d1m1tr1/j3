@@ -295,4 +295,13 @@ class LiveGroupsUiTest {
     assertEquals(0, rig.motion.subscribers)
     org.junit.jupiter.api.Assertions.assertFalse(rig.motion.running)
   }
+
+  @Test
+  fun `a step of a subagent runs by the one rule - open, not refused, and not while it waits for the user`() {
+    fun step(key: String, status: j3.agents.ToolStatus = j3.agents.ToolStatus.PENDING, ended: Long? = null) =
+      j3.threads.TranscriptItem.ToolCall(key, "Step $key", "execute", status, parent = "agent", startedAt = 0, endedAt = ended)
+    val ask = j3.threads.TranscriptItem.Permission("p", "b", "?", emptyList())
+    val steps = subagentSteps(listOf(step("a", j3.agents.ToolStatus.DONE, 500), step("b"), ask, step("c")), setOf("agent"), 1_000).getValue("agent").steps
+    assertEquals(listOf(false to false, false to true, true to false), steps.map { it.live to it.asks })
+  }
 }

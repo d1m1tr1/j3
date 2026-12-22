@@ -1,6 +1,7 @@
 package j3.threads
 
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -276,5 +277,27 @@ class ChecksTest {
     assertNull(findingsCount("```\ncode\n```\u00A0\n## Findings\n- one"))
     // A line of backticks with a backtick in what follows opens no fence.
     assertEquals(1, findingsCount("``` a`b\n## Findings\n- one"))
+  }
+
+  // --- issue 74: one rule for "this call runs" ---------------------------------------------------------------------------
+
+  @Test
+  fun `a call runs while it is open, asked for no answer, and what it is part of runs`() {
+    val call = TranscriptItem.ToolCall("c", "npm test", "execute", j3.agents.ToolStatus.PENDING, startedAt = 1)
+    val choices = listOf(j3.agents.PermissionChoice("allow", "Allow", true), j3.agents.PermissionChoice("deny", "Deny", false))
+    fun answer(id: String?) = TranscriptItem.Permission("p", "c", "?", choices, chosenId = id, resolved = true)
+    // Claude Code never says more than pending; Codex says running.
+    for (status in listOf(j3.agents.ToolStatus.PENDING, j3.agents.ToolStatus.RUNNING)) {
+      val open = call.copy(status = status)
+      assertTrue(callRuns(open, null, asking = false, within = true), "$status")
+      assertTrue(callRuns(open, answer("allow"), asking = false, within = true))
+      assertFalse(callRuns(open, null, asking = true, within = true), "it waits for the user")
+      assertFalse(callRuns(open, answer("allow"), asking = true, within = true), "it waits again")
+      assertFalse(callRuns(open, answer("deny"), asking = false, within = true))
+      assertFalse(callRuns(open, answer(null), asking = false, within = true), "its request ended with no answer")
+      assertFalse(callRuns(open, null, asking = false, within = false), "its turn is over")
+      assertFalse(callRuns(open.copy(endedAt = 5), null, asking = false, within = true), "it has ended")
+    }
+    for (status in listOf(j3.agents.ToolStatus.DONE, j3.agents.ToolStatus.FAILED)) assertFalse(callRuns(call.copy(status = status), null, asking = false, within = true))
   }
 }
