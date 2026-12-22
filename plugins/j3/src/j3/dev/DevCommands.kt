@@ -9897,7 +9897,7 @@ internal class DevCommands : ProjectActivity {
     val sessions = ThreadSessions.getInstance()
     val thread = withContext(Dispatchers.IO) { sessions.store.create(J3Paths.home().toString(), "antigravity", null, "Sign-in asked") }
     rememberDevThread(thread.id)
-    val notice = j3.threads.TranscriptReducer(1).apply(j3.agents.AgentEvent.Failed(j3.agents.SIGN_IN_NEEDED, signIn = true))
+    val notice = j3.threads.TranscriptReducer(1, agentId = "antigravity").apply(j3.agents.AgentEvent.Failed(j3.agents.SIGN_IN_NEEDED, signIn = true))
     sessions.store.append(thread.id, TranscriptItem.UserMessage("t1-user", "Read the README and say what this project is."))
     if (notice != null) sessions.store.append(thread.id, notice)
     withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }

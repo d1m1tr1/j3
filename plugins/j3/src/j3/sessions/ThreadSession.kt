@@ -2340,7 +2340,7 @@ class ThreadSession(
     val turn = nextTurn(before)
     /** The thread's first message, as far as the transcript goes: one that was refused is not in it. */
     val first = before.none { j3.ui.chat.startsTurn(it) }
-    val reducer = TranscriptReducer(turn)
+    val reducer = TranscriptReducer(turn, agentId = store.get(threadId)?.agentId)
     steered = false
     // The connection this turn talks to, kept for the end of the turn: a failure drops the session's own reference.
     var turnConnection: AgentConnection? = null
@@ -2930,7 +2930,7 @@ class ThreadSession(
     val before = store.transcript(threadId)
     val turn = (nextTurn(before) - 1).coerceAtLeast(1)
     val part = j3.threads.nextOwnPart(before, turn)
-    val reducer = TranscriptReducer(turn, part = part)
+    val reducer = TranscriptReducer(turn, part = part, agentId = store.get(threadId)?.agentId)
     steered = false
     try {
       store.update(threadId) {

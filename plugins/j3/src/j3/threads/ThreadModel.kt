@@ -412,6 +412,8 @@ sealed interface TranscriptItem {
     val opens: String? = null,
     /** The agent asked for a sign-in: the line offers `Sign in in a terminal`. */
     val signIn: Boolean = false,
+    /** The id of the agent that asked for the sign-in; null in an older file: the agent of its turn asked. */
+    val agentId: String? = null,
     /** A report from a child thread. Only j3 sets the sender, turn and receipt ID. */
     val taskReport: kotlinx.serialization.json.JsonObject? = null,
     /** The ID of a file that the user can open from this thread. */

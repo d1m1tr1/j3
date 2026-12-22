@@ -55,8 +55,10 @@ fun capped(diff: FileDiff): FileDiff =
  *
  * [part] is for a turn that the agent starts by itself. With a part above 0, each key starts with `t<turn>-o<part>-`
  * in place of `t<turn>-`. So the rows of such a turn never replace the rows of the turn that they belong to.
+ *
+ * [agentId] is the agent whose events these are: a row that asks for a sign-in names it.
  */
-class TranscriptReducer(private val turn: Int, part: Int = 0, private val now: () -> Long = System::currentTimeMillis) {
+class TranscriptReducer(private val turn: Int, part: Int = 0, private val agentId: String? = null, private val now: () -> Long = System::currentTimeMillis) {
   private enum class Run { NONE, MESSAGE, THOUGHT }
 
   /** What each key of this reducer starts with. */
@@ -161,7 +163,7 @@ class TranscriptReducer(private val turn: Int, part: Int = 0, private val now: (
     is AgentEvent.QuestionWithdrawn -> null
     is AgentEvent.ModeChanged -> null
     is AgentEvent.Notice -> notice(event.text, isError = false)
-    is AgentEvent.Failed -> notice(event.message, isError = true).let { if (event.signIn) it.copy(signIn = true) else it }
+    is AgentEvent.Failed -> notice(event.message, isError = true).let { if (event.signIn) it.copy(signIn = true, agentId = agentId) else it }
     is AgentEvent.TurnEnded -> null
     is AgentEvent.Usage -> null
     is AgentEvent.BackgroundReported -> null

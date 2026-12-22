@@ -610,7 +610,7 @@ private fun ItemView(item: TranscriptItem, model: ChatViewModel, onOpenDiff: (Fi
     is TranscriptItem.Notice -> if (item.decision != null || item.decisionReply != null) {
                                   DecisionNotice(item, model.state.collectAsState().value.decisionQuestions)
                                 }
-                                else if (item.signIn) SignInNotice(item.text, model)
+                                else if (item.signIn) SignInNotice(item, model)
                                 else if (item.location != null || item.artifactId != null) FileNotice(item, model.threadId, onOpenDiff)
                                 else if (item.opens != null) RuleNotice(item.text)
                                 else if (item.link != null) LinkLine(item.text, item.link)
@@ -836,10 +836,10 @@ val LocalOpenRules = androidx.compose.runtime.staticCompositionLocalOf<(() -> Un
  */
 /**
  * The agent asked for a sign-in: the line in the colour of an error, as a rule's, and `Sign in in a terminal`
- * where the agent has a sign-in j3 can open. j3 never sees what is typed there.
+ * where that agent has a sign-in j3 can open. j3 never sees what is typed there.
  */
 @Composable
-private fun SignInNotice(text: String, model: ChatViewModel) {
+private fun SignInNotice(item: TranscriptItem.Notice, model: ChatViewModel) {
   val shape = RoundedCornerShape(KitRadius.dp.control)
   Row(
     Modifier.fillMaxWidth().background(Kit.colors.surfaceSunken, shape).height(androidx.compose.foundation.layout.IntrinsicSize.Min),
@@ -847,9 +847,9 @@ private fun SignInNotice(text: String, model: ChatViewModel) {
   ) {
     Box(Modifier.width(S.s0_5).fillMaxHeight().background(Kit.colors.danger))
     Row(Modifier.weight(1f).padding(horizontal = S.s2, vertical = S.s1_5), horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically) {
-      Text(text, color = Kit.colors.danger, modifier = Modifier.weight(1f))
-      if (model.canSignIn()) DisableSelection {
-        Text(j3.settings.SIGN_IN_BUTTON, color = Kit.colors.link, maxLines = 1, softWrap = false, modifier = Modifier.clickable { model.signIn() })
+      Text(item.text, color = Kit.colors.danger, modifier = Modifier.weight(1f))
+      if (model.canSignIn(item)) DisableSelection {
+        Text(j3.settings.SIGN_IN_BUTTON, color = Kit.colors.link, maxLines = 1, softWrap = false, modifier = Modifier.clickable { model.signIn(item) })
       }
     }
   }

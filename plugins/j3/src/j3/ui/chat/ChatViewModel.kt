@@ -292,6 +292,8 @@ class ChatViewModel(
   private val uncommitted: ((workDir: String) -> Boolean?)? = null,
   /** Asks the user the question of a Stop that also stops subagents ([j3.sessions.stopQuestion]). True stops. */
   private val confirmStop: suspend (question: String) -> Boolean = { true },
+  /** The sign-ins of the agents that j3 can open in a terminal. */
+  private val signIns: j3.settings.SignIns = j3.settings.SignIns(),
 ) {
   /** What [uncommitted] said for the turn that ended at the moment and in the folder of its key; null before it said anything. */
   @Volatile private var uncommittedSaid: Pair<String, Boolean?>? = null
@@ -324,22 +326,29 @@ class ChatViewModel(
   private fun runItem(key: String): TranscriptItem.RunYourself? = store.transcript(threadId).firstOrNull { it.key == key } as? TranscriptItem.RunYourself
 
   /**
+   * The agent that asked for a sign-in with [item], as the settings have it now; null for one that is gone or that has no
+   * sign-in j3 can open. It is the agent that the notice names, in an older file the one of its turn, and never the
+   * agent that the thread has since. An agent the user added that is a catalogue agent is that agent.
+   */
+  private fun askedSignIn(item: TranscriptItem.Notice): AgentDefinition? {
+    val id = item.agentId ?: store.get(threadId)?.let { j3.threads.agentOfItem(store.transcript(threadId), item.key, it) } ?: return null
+    return signIns.find(id)?.takeIf { signIns.offered(it.id) }
+  }
+
+  /** Whether the line [item] offers the sign-in of the agent that asked. */
+  fun canSignIn(item: TranscriptItem.Notice): Boolean = askedSignIn(item) != null
+
+  /** Opens the sign-in of the agent that asked with [item] in a terminal, as Settings › Agents does. j3 reads nothing from it. On the UI thread. */
+  fun signIn(item: TranscriptItem.Notice) {
+    val agent = askedSignIn(item) ?: return
+    signIns.open(agent.id, agent.name)
+  }
+
+  /**
    * `Run in terminal`, or `Run again`: the command of the card [key] runs in a new terminal of this thread, in the
    * folder the card names, which must lie in the thread's folder as every terminal's. Only a press of the user
    * comes here. While the command runs a second press does nothing. What the command prints is never logged.
    */
-  /** Whether the thread's agent has a sign-in j3 can open in a terminal ([j3.settings.SignInTerminal]). */
-  fun canSignIn(): Boolean = signInAgent()?.let { j3.settings.SignInTerminal.offered(it) } == true
-
-  /** The agent of the thread as it runs: an agent the user added that is a catalogue agent is that agent. */
-  private fun signInAgent(): String? = store.get(threadId)?.agentId?.let { j3.agents.AgentDefinitions.byId(it)?.id ?: it }
-
-  /** Opens the agent's own sign-in in a terminal, as Settings › Agents does. j3 reads nothing from it. On the UI thread. */
-  fun signIn() {
-    val agentId = signInAgent() ?: return
-    if (j3.settings.SignInTerminal.offered(agentId)) j3.settings.SignInTerminal.open(null, null, agentId, agentName)
-  }
-
   fun runYourself(key: String): Job = scope.launch(Dispatchers.IO) {
     val terminal = runTerminal ?: return@launch
     val item = runItem(key) ?: return@launch
