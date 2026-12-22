@@ -26,6 +26,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,6 +57,7 @@ import com.intellij.openapi.diagnostic.Logger
 import j3.ui.kit.IconButton
 import j3.ui.kit.IconButtonSize
 import j3.ui.kit.Kit
+import j3.ui.kit.KitDropMark
 import j3.ui.kit.KitField
 import j3.ui.kit.KitList
 import j3.ui.kit.KitListState
@@ -119,6 +121,10 @@ class ThreadsPanelActions(
   val answer: (threadId: String, key: String, choiceId: String, seenRevision: Int) -> Unit = { _, _, _, _ -> },
   /** The shortcut of New Thread as the keymap has it, for the tooltip of `+`; empty for none. */
   val newThreadKey: () -> String = { "" },
+  /** Files were dropped on the row of a thread: it opens with them in its message box. Nothing is sent. */
+  val drop: (threadId: String, files: List<java.nio.file.Path>) -> Unit = { _, _ -> },
+  /** Files of another app were dropped beside the rows: a folder becomes a project. */
+  val dropProjects: (files: List<java.nio.file.Path>) -> Unit = {},
   val filters: (javax.swing.JComponent?, androidx.compose.ui.geometry.Rect?) -> Unit = { _, _ -> },
 )
 
@@ -248,6 +254,12 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
   fun foldKids(threadId: String, close: Boolean) {
     closedKids = if (close) closedKids + threadId else closedKids - threadId
   }
+  var overPanel by remember { mutableStateOf(false) }
+  val dropDrawn by DropDev.shown.collectAsState()
+  Box(
+    // A folder dragged out of Files is no project: a drop that misses its row must not make it one.
+    Modifier.fillMaxSize().dropTarget(DROP_FILES, enabled = archived == null, over = { overPanel = it }, takes = { !ownDrag(it) }) { (it as? Dropped.Files)?.let { files -> actions.dropProjects(files.paths) } },
+  ) {
   Column(Modifier.fillMaxSize()) {
     if (archived != null) ArchivedPanel(archived, actions, Modifier.weight(1f))
     else {
@@ -317,7 +329,12 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
       BarCard(bar.text, word, { if (act != null) actions.barAct(act) else actions.undoSettle(bar.threadId) }, maxLines = barMaxLines(bar), full = bar.full)
     }
   }
+  if (overPanel || dropDrawn == "projects") KitDropMark(dropWord("project"), RoundedCornerShape(KitRadius.dp.card))
+  }
 }
+
+/** What the thread list takes: files, and no pixels of a picture. */
+private val DROP_FILES = setOf(DropKind.FILES)
 
 /** The last list that was drawn, how many re-sorts it has seen, and the keys of the items that the last one made. Kept outside the snapshot. */
 private class Resorts(var drawn: ThreadsPanelState) {
@@ -539,8 +556,11 @@ private fun ThreadListRow(
     val act = rowButtonAct(button, row, actions)
     CustomAccessibilityAction(rowButtonLook(button, row.startedBy?.title).second) { act(); true }
   }
+  var overRow by remember { mutableStateOf(false) }
+  val dropDrawn by DropDev.shown.collectAsState()
   Box(
-    Modifier.onFocusChanged { within = it.hasFocus }
+    Modifier.dropTarget(DROP_FILES, enabled = true, over = { overRow = it }) { (it as? Dropped.Files)?.let { files -> actions.drop(row.threadId, files.paths) } }
+      .onFocusChanged { within = it.hasFocus }
       .hoverable(place)
       .onSizeChanged { if (holds && it.height > tallest) tallest = it.height }
       .pointerInput(row.threadId) {
@@ -564,6 +584,7 @@ private fun ThreadListRow(
         onAnswer = onAnswer, answerPressed = answerPressed, onWordDropped = { wordDropped = it },
       )
     }
+    if (overRow || dropDrawn == "row:" + row.threadId) KitDropMark(dropWord("thread"), RoundedCornerShape(KitRadius.dp.card))
   }
 }
 

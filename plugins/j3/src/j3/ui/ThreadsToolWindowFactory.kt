@@ -968,6 +968,11 @@ internal class ThreadsController(private val project: Project, private val scope
    */
   private fun chooseFolder(start: com.intellij.openapi.vfs.VirtualFile? = null) {
     val folder = FileChooser.chooseFile(FileChooserDescriptorFactory.createSingleFolderDescriptor().withTitle("Add Project"), project, start) ?: return
+    takeFolder(folder)
+  }
+
+  /** [chooseFolder] for a [folder] that was picked or dropped. */
+  private fun takeFolder(folder: com.intellij.openapi.vfs.VirtualFile) {
     // By the path alone: nothing is read here.
     val broad = j3.projects.broadFolder(folder.path)
     if (broad != null) {
@@ -1004,6 +1009,32 @@ internal class ThreadsController(private val project: Project, private val scope
       // The folder is found off the UI thread; the chooser opens in it.
       val start = com.intellij.openapi.vfs.LocalFileSystem.getInstance().findFileByPath(path)
       withContext(Dispatchers.EDT) { chooseFolder(start) }
+    }
+  }
+
+  /**
+   * Files of another app were dropped on the list, beside its rows. Folders become projects, each as one that is
+   * picked in the chooser. With a file among them nothing is added, and the bar says where files go.
+   */
+  private fun dropProjects(files: List<java.nio.file.Path>) {
+    scope.launch(Dispatchers.IO) {
+      val folders = files.filter { java.nio.file.Files.isDirectory(it) }.mapNotNull { com.intellij.openapi.vfs.LocalFileSystem.getInstance().refreshAndFindFileByNioFile(it) }
+      // Not inside the drop: a question about a large folder would hold the other app.
+      withContext(Dispatchers.EDT) {
+        if (project.isDisposed) return@withContext
+        if (folders.size == files.size) folders.forEach(::takeFolder)
+        else bars.say(SettleBar(DROP_BAR, dropWord("project.files"), canUndo = false))
+      }
+    }
+  }
+
+  /** Files were dropped on the row of [threadId]: its conversation comes to the front, and they go into its message box. */
+  private fun dropOnThread(threadId: String, files: List<java.nio.file.Path>) {
+    // After the drop is over: to open a tab takes a moment, and the source of the drag waits for the end of the drop.
+    com.intellij.openapi.application.ApplicationManager.getApplication().invokeLater {
+      if (project.isDisposed || !opens(threadId)) return@invokeLater
+      j3.ui.chat.ComposerRequests.dropWhenShown(threadId, files)
+      open(threadId)
     }
   }
 
@@ -1250,6 +1281,8 @@ internal class ThreadsController(private val project: Project, private val scope
     addProject = ::addProject,
     cancelClone = ::cancelClone,
     newThreadKey = { runCatching { com.intellij.openapi.keymap.KeymapUtil.getFirstKeyboardShortcutText("j3.NewThread") }.getOrNull().orEmpty() },
+    drop = ::dropOnThread,
+    dropProjects = ::dropProjects,
     startWithoutProject = {
       // With a project picked the new thread would not be on show.
       if (projectFilter.value != null && projectFilter.value != SCRATCH_PROJECT) showProject(null)
@@ -1429,19 +1462,24 @@ internal class ThreadsController(private val project: Project, private val scope
   }
 
   private fun open(threadId: String) {
-    val thread = sessions.store.get(threadId) ?: return
-    if (sessions.isDeleting(threadId)) return
+    if (opens(threadId)) FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(threadId), true)
+  }
+
+  /** Whether the thread has a tab. For one that has none the bar says why. */
+  private fun opens(threadId: String): Boolean {
+    val thread = sessions.store.get(threadId) ?: return false
+    if (sessions.isDeleting(threadId)) return false
     // A thread of a project taken out of j3 has no tab: the bar says where it went, and offers to bring it back.
     if (j3.projects.hiddenByRemoval(thread.projectPath, workspaces.removed.value)) {
       bars.say(hiddenLinkBar(threadId, thread.projectPath))
-      return
+      return false
     }
     // An archived thread has no tab: it is restored from the archived list first. A link may name one.
     if (thread.archivedAt != null) {
       bars.say(SettleBar(threadId, j3.threads.archivedOpenNotice(thread.title), canUndo = false))
-      return
+      return false
     }
-    FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(threadId), true)
+    return true
   }
 
   /** The word at the end of a bar: Add project of a link to a hidden thread, the Undo of a removal. */

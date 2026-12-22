@@ -446,6 +446,7 @@ internal class DevCommands : ProjectActivity {
             ThreadSessions.getInstance().get(thread.id).send("pwd")
             thread.projectPath
           }, filesTab = { filesTab(project) }, frame = { name -> frame(project, name, quiet = true) }))
+          "drop-shots" -> LOG.info("j3 dev drop-shots: " + dropShots(project, thread = { title -> p7lThread(project, title) }, filesTab = { filesTab(project) }) { name -> frame(project, name, quiet = true, logs = false) })
           "files-git" -> LOG.info("j3 dev files-git: " + filesGit(project, start = {
             val repository = java.nio.file.Path.of(devRepository())
             withContext(Dispatchers.IO) {

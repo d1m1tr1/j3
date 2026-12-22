@@ -886,6 +886,9 @@ fun barMaxLines(bar: SettleBar): Int = if (bar.act != null || bar.threadId == RE
 /** The thread id of a bar that is about a project, not a thread: no thread has it. */
 const val REMOVAL_BAR: String = "j3:removal"
 
+/** What the bar of files dropped beside the rows is of, in place of a thread. */
+const val DROP_BAR: String = "j3:drop"
+
 /** How long the line after a removal stays, with its Undo (issue #10). */
 const val REMOVAL_BAR_MS: Long = 10_000L
 

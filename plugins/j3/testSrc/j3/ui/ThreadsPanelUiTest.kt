@@ -1,5 +1,6 @@
 package j3.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.CompositionLocalProvider
@@ -7,6 +8,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.MouseButton
@@ -32,6 +34,7 @@ import j3.dev.ThreadListSamples
 import j3.ui.kit.KitMode
 import j3.ui.kit.LocalKit
 import j3.ui.kit.awaitSwingTimers
+import j3.ui.kit.capturePanel
 import j3.ui.kit.kitValues
 import j3.ui.kit.motionFrames
 import j3.ui.kit.motionSurface
@@ -82,6 +85,30 @@ class ThreadsPanelUiTest {
     }
   }
 
+
+  @Test
+  fun `the row that takes a drop says so, and no other row does`() {
+    for (mode in listOf(KitMode.Light, KitMode.Dark)) for (target in listOf(null, "row:lay", "projects")) {
+      DropDev.shown.value = target
+      runComposeUiTest {
+        val kit = kitValues(mode)
+        setContent {
+          org.jetbrains.jewel.foundation.theme.JewelTheme(j3.ui.kit.testTheme(kit), swingCompatMode = false) {
+            CompositionLocalProvider(LocalKit provides kit, androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(1f)) {
+              Box(Modifier.size(316.dp, 420.dp).testTag("list").background(kit.colors.surfaceIsland)) { ThreadsPanel(ThreadListSamples.frame3State(), actions) }
+            }
+          }
+        }
+        waitForIdle()
+        assertEquals(if (target == "row:lay") 1 else 0, onAllNodesWithText(dropWord("thread"), useUnmergedTree = true).fetchSemanticsNodes().size)
+        assertEquals(if (target == "projects") 1 else 0, onAllNodesWithText(dropWord("project"), useUnmergedTree = true).fetchSemanticsNodes().size)
+        val name = when (target) { null -> "threads-rest"; "projects" -> "threads-project"; else -> "threads-row" }
+        run { capturePanel("list", "$name-${mode.name.lowercase()}", 316, 420, "drops") }
+      }
+      DropDev.shown.value = null
+      awaitSwingTimers()
+    }
+  }
 
   @Test
   fun `the header has search, direct filters, group and sort and new thread in Tab order`() = runComposeUiTest {
