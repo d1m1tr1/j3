@@ -67,11 +67,12 @@ fun sendTaken(
   session: ThreadSession, comments: ReviewComments, threadId: String, taken: TakenComments, text: String, attachments: List<Attachment> = emptyList(),
   steer: Boolean = false, later: ((() -> Unit) -> Unit)? = null,
   /**
-   * Called with the reason when the message was to start the thread and the thread did not start. `whole` is the
+   * Called with the reason when the message was to start the thread, or an agent the user changed to, and that did
+   * not start. `whole` is the
    * message with its comments in it, when they are part of it by then and kept nowhere else; null while the
    * comments wait beside it again.
    */
-  notStarted: (reason: String, whole: String?) -> Unit = { _, _ -> },
+  notStarted: ((reason: String, whole: String?) -> Unit)? = null,
   /** What was selected in files and goes with the message; [dropped] is called when the message will never reach the agent. */
   selections: List<j3.sessions.SelectionPayload> = emptyList(),
   dropped: () -> Unit = {},
@@ -98,13 +99,13 @@ fun sendTaken(
     dropped()
   }
   if (steer) {
-    // It reaches the agent now, or is queued; it does not come back.
-    session.steer(message, onAccepted = gone, onDropped = back, onWaiting = gone)
+    // It reaches the agent now, or is queued.
+    session.steer(message, onAccepted = gone, onDropped = back, onWaiting = gone, onNotStarted = notStarted?.let { tell -> { reason -> tell(reason, message.text.takeIf { inText.get() }) } })
     return Sent.STEERING
   }
   // Sent to start at once and waiting after all (stopped first, or an attachment that cannot go): the comments
   // are in its text, as for any waiting message, and are not kept beside it.
-  val submitted = session.submit(message, onAccepted = gone, onDropped = back, onWaiting = gone, onNotStarted = { reason -> notStarted(reason, message.text.takeIf { inText.get() }) })
+  val submitted = session.submit(message, onAccepted = gone, onDropped = back, onWaiting = gone, onNotStarted = notStarted?.let { tell -> { reason -> tell(reason, message.text.takeIf { inText.get() }) } })
   if (submitted == null) {
     comments.release(ids)
     return Sent.NOTHING

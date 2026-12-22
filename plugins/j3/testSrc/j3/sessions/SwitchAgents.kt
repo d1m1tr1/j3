@@ -55,6 +55,8 @@ internal class SwitchAgents {
     @Volatile var before: List<AgentEvent> = emptyList()
     /** Whether the agent takes a mode it is told. */
     @Volatile var takesMode: (String) -> Boolean = { true }
+    /** The ids of the modes that its session offers. */
+    @Volatile var modes: List<String> = emptyList()
     @Volatile var models: List<ModelChoice> = emptyList()
     @Volatile var canSteer = true
   }
@@ -124,7 +126,7 @@ internal class SwitchAgents {
       val resumed = resumeSessionId != null && plan.resumes(resumeSessionId)
       val id = if (resumed) resumeSessionId!! else plan.session?.takeIf { agentId == "claude-test" } ?: "$agentId-${sessions.incrementAndGet()}"
       session = id
-      return SessionInfo(id, plan.models, null, resumed = resumed, canSteer = plan.canSteer)
+      return SessionInfo(id, plan.models, null, resumed = resumed, canSteer = plan.canSteer, modeIds = plan.modes, currentModeId = plan.modes.firstOrNull())
     }
 
     override fun prompt(text: String): Flow<AgentEvent> = prompt(Message(text), Dispatch.ALWAYS)

@@ -839,7 +839,8 @@ class ChatViewModel(
           // Handed to the session in the gate: a tab that closes after this has sent it, and one that closed before sends
           // nothing. The session asks the agent and waits for its answer on its own.
           val sent = j3.review.sendTaken(session, comments, threadId, taken, text, attachments, steer = true, later = { afterwards += it },
-                                         selections = picked.get()?.payloads.orEmpty(), dropped = unpick, selectionsFolder = pickedIn, quotes = quoted.get())
+                                         selections = picked.get()?.payloads.orEmpty(), dropped = unpick, selectionsFolder = pickedIn, quotes = quoted.get(),
+                                         notStarted = { _, whole -> unpick(); cameBack(Draft(whole ?: text, attachments), firstStepsWent = false) })
           // The box is emptied by whoever called; what was typed is the session's from here on and no longer a draft.
           if (sent != j3.review.Sent.NOTHING) clearDraft() else unpick()
           sent != j3.review.Sent.NOTHING
@@ -1002,7 +1003,7 @@ class ChatViewModel(
     picked: List<j3.sessions.SelectionPayload>, pickedIn: String?, unpick: () -> Unit, runCard: j3.threads.RunRef? = null,
     quoted: List<j3.sessions.ThreadQuote> = emptyList(), later: (() -> Unit) -> Unit,
   ): Boolean {
-    // A first message whose worktree cannot be made comes back: to the draft, and to the box when there is one.
+    // A message that did not start the thread, or the agent the user changed to, comes back: to the draft, and to the box when there is one.
     // Asked before the message is handed over: it can come back at any moment after that.
     val firstOfProject = noThreadYet
     // A message that carries the result of a card and never reaches the agent, whoever drops it: the card has its result again.
@@ -1027,7 +1028,7 @@ class ChatViewModel(
 
 
   /**
-   * The first message [back] did not start the thread. It is the draft again, in front of what was typed since, on
+   * The message [back] did not start the thread, or the agent that the user changed to. It is the draft again, in front of what was typed since, on
    * the disk before this returns: a tab that is closed finds it when it opens. A box that is drawn takes it too.
    * [firstStepsWent]: the first steps of the project went with the press, and are decided again.
    */

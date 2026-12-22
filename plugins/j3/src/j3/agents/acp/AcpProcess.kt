@@ -71,7 +71,7 @@ fun startAgentProcess(
   scope: CoroutineScope, command: List<String>, cwd: Path, env: Map<String, String>, onStarted: (StartedAgent) -> Unit = {},
   lineMaxBytes: Int = AGENT_LINE_MAX_BYTES, onLineTooLong: () -> Unit = {}, onExit: (Int) -> Unit,
 ): Transport {
-  if (!Files.isDirectory(cwd)) throw IllegalStateException("Could not start the agent: the folder $cwd does not exist.")
+  if (!Files.isDirectory(cwd)) throw j3.agents.AgentStartProblem("Could not start the agent: the folder $cwd does not exist.")
   // In a process group of its own: the group holds what the agent started, also a helper that is no longer its
   // descendant. Only for a program named by its whole path that the system can start: every other command is
   // started as it is, and fails as it did.
@@ -85,8 +85,8 @@ fun startAgentProcess(
   }
   catch (e: IOException) {
     val program = command.first()
-    if (!Files.exists(Path.of(program))) throw IllegalStateException("Could not start the agent: $program was not found.")
-    throw IllegalStateException("Could not start the agent: ${e.message}")
+    if (!Files.exists(Path.of(program))) throw j3.agents.AgentStartProblem("Could not start the agent: $program was not found.")
+    throw j3.agents.AgentStartProblem("Could not start the agent: ${e.message}")
   }
   val ended = CompletableFuture<AgentEnd>()
   lateinit var family: j3.git.Family
@@ -454,11 +454,11 @@ class ProcessAgentConnection(
         resolving.onAwait { it }
         closing.onJoin {
           resolving.cancel()
-          throw IllegalStateException(CLOSED_BEFORE_START)
+          throw j3.agents.AgentStartProblem(CLOSED_BEFORE_START)
         }
       }
     }
-    if (closed) throw IllegalStateException(CLOSED_BEFORE_START)
+    if (closed) throw j3.agents.AgentStartProblem(CLOSED_BEFORE_START)
     val connection = AcpAgentConnection(scope) { connectionScope ->
       startAgentProcess(connectionScope, resolved, cwd, env, { started = it }, lineMaxBytes, { lineTooLong = true }) { exit.complete(it) }
     }
@@ -467,7 +467,7 @@ class ProcessAgentConnection(
     // A close that came before the delegate was set did not close it.
     if (closed) {
       connection.close()
-      throw IllegalStateException(CLOSED_BEFORE_START)
+      throw j3.agents.AgentStartProblem(CLOSED_BEFORE_START)
     }
     return connection
   }
@@ -502,7 +502,7 @@ class ProcessAgentConnection(
       }
       exit.onAwait { code ->
         running.cancelAndJoin()
-        throw IllegalStateException(exitMessage(code))
+        throw j3.agents.AgentStartProblem(exitMessage(code))
       }
     }
   }

@@ -387,6 +387,7 @@ class SwitchAgentTest {
         val agents = SwitchAgents()
         fun mine(command: String) = AgentDefinition("custom:mine", "My agent", learnsModes = true, custom = j3.settings.CustomAgent("custom:mine", "My agent", listOf(command)), connect = agents.codex.connect)
         var own = mine("/opt/one")
+        agents.next.modes = listOf("default")
         // The settings change right after the message was checked: at the third look at this agent, by the start.
         var changesAt = Int.MAX_VALUE
         var looks = 0
@@ -415,6 +416,7 @@ class SwitchAgentTest {
       val agents = SwitchAgents()
       fun mine(command: String) = AgentDefinition("custom:mine", "My agent", learnsModes = true, custom = j3.settings.CustomAgent("custom:mine", "My agent", listOf(command)), connect = agents.codex.connect)
       var own = mine("/opt/one")
+      agents.next.modes = listOf("default")
       val f = fixture(scope, agents = agents, byId = { if (it == "custom:mine") own else agents.byId(it) })
       f.session.send("first")
       f.to(own)

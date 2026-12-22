@@ -166,7 +166,7 @@ fun codexCommand(env: Map<String, String>): List<String> {
   val node = resolveCommand("node", env["PATH"])
   cachedCodexAdapter(env)?.let { script -> if (node != null) return listOf(node, script.toString()) }
   val npx = resolveCommand("npx", env["PATH"])
-            ?: throw IllegalStateException(NODE_NEEDED)
+            ?: throw AgentStartProblem(NODE_NEEDED)
   return listOf(npx, "--prefer-offline", "-y", CODEX_ADAPTER)
 }
 
@@ -184,7 +184,7 @@ private const val NODE_NEEDED = "Codex needs Node.js: npx was not found on your 
 fun codexProbeCommand(env: Map<String, String>): List<String>? {
   val node = resolveCommand("node", env["PATH"])
   cachedCodexAdapter(env)?.let { script -> if (node != null) return listOf(node, script.toString()) }
-  if (resolveCommand("npx", env["PATH"]) == null) throw IllegalStateException(NODE_NEEDED)
+  if (resolveCommand("npx", env["PATH"]) == null) throw AgentStartProblem(NODE_NEEDED)
   return null
 }
 
@@ -202,8 +202,7 @@ internal fun codexStartLimitMs(fetching: Boolean): Long =
 private fun builtInStartLimit(
   connection: AgentConnection, name: String, downloaded: Deferred<Unit>, limitMs: Long = BUILT_IN_START_LIMIT_MS,
 ): AgentConnection {
-  val within = if (limitMs >= 600_000 && limitMs % 60_000 == 0L) "${limitMs / 60_000} min" else "${limitMs / 1000} s"
-  return StartLimit(connection, limitMs, "$name did not start within $within. Send the message again.", downloaded)
+  return StartLimit(connection, limitMs, "$name did not start within ${startTime(limitMs)}. Send the message again.", downloaded)
 }
 
 object AgentDefinitions {

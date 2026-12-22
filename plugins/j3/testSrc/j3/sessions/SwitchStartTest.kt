@@ -1,0 +1,336 @@
+package j3.sessions
+
+import j3.agents.AgentDefinition
+import j3.agents.AgentEvent
+import j3.agents.AgentStartProblem
+import j3.agents.Message
+import j3.agents.StartTooLong
+import j3.agents.agentTest
+import j3.permissions.PermissionMode
+import j3.threads.ThreadState
+import j3.threads.ThreadStore
+import j3.threads.TranscriptItem
+import j3.withTempHome
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeout
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.concurrent.CopyOnWriteArrayList
+
+/** When the new agent does not take the first message, the message goes back and the conversation is kept (rulings 3, 7 and 15 of #82). */
+class SwitchStartTest {
+  private val said = AgentEvent.MessageChunk("done")
+  private val ended = AgentEvent.TurnEnded("end_turn")
+
+  private class Fixture(val store: ThreadStore, val id: String, val session: ThreadSession, val agents: SwitchAgents) {
+    val thread get() = store.get(id)!!
+    /** The messages that came back to their sender. */
+    val back = CopyOnWriteArrayList<String>()
+    fun items() = store.transcript(id)
+    fun users() = items().filterIsInstance<TranscriptItem.UserMessage>().map { it.text }
+    fun notices() = items().filterIsInstance<TranscriptItem.Notice>().map { it.text }
+    fun sent() = agents.claimed.map { (agent, text) -> agent.removeSuffix("-test") to text }
+    fun problem() = session.switchProblem.value
+    fun kind() = problem()?.kind
+    suspend fun await(what: String, condition: () -> Boolean) = withTimeout(10_000) {
+      try { while (!condition()) delay(5) }
+      catch (e: kotlinx.coroutines.TimeoutCancellationException) { throw AssertionError("Waited too long for: $what. Sent ${sent()}, back $back, notices ${notices()}", e) }
+    }
+    suspend fun idle() = await("the session is idle") { !session.busy }
+    suspend fun to(agent: AgentDefinition) = assertEquals(SwitchResult.Done, session.switchAgent(agent, session.switchSeen(agent)!!))
+    fun submit(text: String) { session.submit(Message(text), onNotStarted = { back += text }) }
+    /** The user's message, and the end of all that came of it. */
+    suspend fun says(text: String) { submit(text); idle() }
+  }
+
+  private fun fixture(scope: CoroutineScope, agents: SwitchAgents = SwitchAgents(), mode: PermissionMode = PermissionMode.SUPERVISED,
+                      byId: (String) -> AgentDefinition? = agents::byId): Fixture {
+    val store = ThreadStore()
+    val id = store.create("/tmp", agents.claude.id, null, "Totals").id
+    store.update(id) { it.copy(permissionMode = mode) }
+    return Fixture(store, id, ThreadSession(id, store, agents.claude, scope, currentAgent = byId, claudeConfig = { Path.of("/nonexistent-j3-test-config") }), agents)
+  }
+
+  /** A thread with one turn of Claude Code, changed to Codex. */
+  private suspend fun switched(scope: CoroutineScope): Fixture = fixture(scope).also {
+    it.session.send("first")
+    it.to(it.agents.codex)
+  }
+
+  private fun needsSignIn() = com.agentclientprotocol.protocol.JsonRpcException(j3.agents.AUTH_REQUIRED_CODE, "Authentication required: key sk-live-1234567890abcdef")
+
+  @Test
+  fun `not signed in, at the start or in the prompt - the message is back, the chat has no row of it, and the conversation is due`() = withTempHome {
+    agentTest { scope ->
+      for (atStart in listOf(true, false)) {
+        val f = switched(scope)
+        val (rows, before) = f.items() to f.thread
+        if (atStart) f.agents.next.onStart = { throw needsSignIn() }
+        else f.agents.next.answer = { listOf(AgentEvent.Failed("Sign in", signIn = true)) }
+        f.says("go on")
+        assertEquals(listOf("go on"), f.back.toList())
+        assertEquals(SwitchProblem(SwitchProblem.Kind.SIGN_IN, "codex-test"), f.problem())
+        assertEquals(rows, f.items())
+        assertTrue(f.thread.handoffDue && f.thread.opening && f.thread.previous != null)
+        // The row of the thread reads as before the message, not Failed.
+        assertEquals(before.copy(previous = before.previous!!.copy(tried = !atStart)), f.thread.copy(updatedAt = before.updatedAt))
+        assertEquals(emptyList<String>(), f.session.queued.value.map { it.text })
+      }
+    }
+  }
+
+  @Test
+  fun `Try again sends the conversation again, once, and the problem is over`() = withTempHome {
+    agentTest { scope ->
+      for (atStart in listOf(true, false)) {
+        val f = switched(scope)
+        if (atStart) f.agents.next.onStart = { throw needsSignIn() }
+        else f.agents.next.answer = { listOf(AgentEvent.Failed("Sign in", signIn = true)) }
+        f.says("go on")
+        val refused = f.sent().size
+        f.agents.next = SwitchAgents.Plan()
+        f.says("go on")
+        val sent = f.sent().drop(refused)
+        assertEquals(listOf("codex"), sent.map { it.first })
+        assertTrue(HANDOFF_START in sent.single().second && sent.single().second.endsWith("go on"))
+        // The agent that refused is not asked again: it can have read its sign-in at its start.
+        assertNull(f.agents.of("codex-test").last().askedToResume)
+        assertEquals(2, f.agents.of("codex-test").size)
+        assertNull(f.problem())
+        assertEquals(listOf("first", "go on"), f.users())
+        f.says("more")
+        assertEquals("codex" to "more", f.sent().last())
+      }
+    }
+  }
+
+  @Test
+  fun `what went with a refused message goes with the next one too`() = withTempHome { home ->
+    agentTest { scope ->
+      Files.writeString(home.resolve("j3.json"), """{"never": ["git stash*"]}""")
+      val agents = SwitchAgents()
+      val store = ThreadStore()
+      val id = store.create(home.toString(), agents.claude.id, null, "Totals").id
+      val f = Fixture(store, id, ThreadSession(id, store, agents.claude, scope, currentAgent = agents::byId, keepsNotes = true, claudeConfig = { Path.of("/nonexistent-j3-test-config") }), agents)
+      f.session.send("first")
+      f.to(agents.codex)
+      agents.next.answer = { listOf(AgentEvent.Failed("Sign in", signIn = true)) }
+      f.says("go on")
+      assertFalse(f.thread.notesTold)
+      agents.next = SwitchAgents.Plan()
+      f.says("go on")
+      val sent = f.sent().last().second
+      assertTrue("git stash*" in sent && store.notesFile(id).toString() in sent, sent)
+    }
+  }
+
+  @Test
+  fun `Back after a failure returns to the first agent's session, and clears the problem as another switch does`() = withTempHome {
+    agentTest { scope ->
+      for (back in listOf(true, false)) {
+        val f = switched(scope)
+        f.agents.next.onStart = { throw needsSignIn() }
+        f.says("go on")
+        assertEquals(SwitchProblem.Kind.SIGN_IN, f.kind())
+        f.agents.next = SwitchAgents.Plan()
+        if (back) assertEquals(SwitchResult.Done, f.session.switchBack()) else f.to(f.agents.claude)
+        assertNull(f.problem())
+        f.says("go on")
+        assertEquals(f.agents.of("claude-test").first().session, f.agents.of("claude-test").last().askedToResume)
+        assertEquals("claude" to "go on", f.sent().last())
+      }
+    }
+  }
+
+  @Test
+  fun `no start in time says the time, and a start that j3 could not make says why`() = withTempHome {
+    agentTest { scope ->
+      val f = switched(scope)
+      f.agents.next.onStart = { throw StartTooLong("Codex did not start within 120 s. Send the message again.", "120 s") }
+      f.says("go on")
+      assertEquals(SwitchProblem(SwitchProblem.Kind.TIME, "codex-test", "120 s"), f.problem())
+      f.agents.next.onStart = { throw AgentStartProblem("Codex needs Node.js.") }
+      f.says("go on")
+      assertEquals(SwitchProblem(SwitchProblem.Kind.START, "codex-test", "Codex needs Node.js."), f.problem())
+      assertEquals(listOf("go on", "go on"), f.back.toList())
+      assertEquals(listOf("first"), f.users())
+      assertEquals(ThreadState.IDLE, f.thread.state)
+    }
+  }
+
+  @Test
+  fun `the words and the key of a failed start are on no screen and not in the files of the thread`() = withTempHome {
+    agentTest { scope ->
+      val f = switched(scope)
+      val key = "sk-live-1234567890abcdef"
+      for (failure in listOf<() -> Exception>({ IllegalStateException("adapter says $key") }, { needsSignIn() }, { AgentStartProblem("OPENAI_API_KEY=$key was not found.") })) {
+        f.agents.next.onStart = { throw failure() }
+        f.says("go on")
+        assertFalse(key in f.problem().toString(), f.problem().toString())
+        assertFalse("adapter says" in f.problem().toString())
+        assertTrue(f.items().none { key in it.toString() })
+      }
+      f.store.flush(f.id)
+      Files.walk(j3.J3Paths.threads()).use { files -> files.filter(Files::isRegularFile).forEach { assertFalse(key in Files.readString(it), it.toString()) } }
+    }
+  }
+
+  @Test
+  fun `a message that waited in the queue comes back to its sender too`() = withTempHome {
+    agentTest { scope ->
+      val f = fixture(scope)
+      f.agents.next.holds = { it == "first" }
+      f.agents.next.answer = { if (it == "first") listOf(said) else listOf(said, ended) }
+      f.submit("first")
+      f.await("the turn runs") { f.agents.made.lastOrNull()?.holding?.isCompleted == true }
+      f.submit("second")
+      f.to(f.agents.codex)
+      assertEquals(listOf("second"), f.session.queued.value.map { it.text })
+      f.agents.next.onStart = { throw needsSignIn() }
+      f.session.sendNow(f.session.queued.value.single().id).join()
+      f.await("it is back") { f.back.isNotEmpty() }
+      f.idle()
+      assertEquals(listOf("second") to emptyList<String>(), f.back.toList() to f.session.queued.value.map { it.text })
+      assertEquals(listOf("first"), f.users())
+    }
+  }
+
+  @Test
+  fun `a message of a sender that takes nothing back waits in the queue, and the thread says why`() = withTempHome {
+    agentTest { scope ->
+      val f = switched(scope)
+      f.agents.next.onStart = { throw needsSignIn() }
+      f.session.submit("go on")
+      f.idle()
+      assertEquals(listOf("go on"), f.session.queued.value.map { it.text })
+      assertEquals(listOf("first"), f.users())
+      assertEquals("Not sent: Codex is not signed in. The message is in the queue: edit it or remove it.", f.notices().last())
+      assertNull(f.problem())
+    }
+  }
+
+  @Test
+  fun `a Stop before the message goes brings it back and shows no problem`() = withTempHome {
+    agentTest { scope ->
+      for (atStart in listOf(true, false)) {
+        val f = switched(scope)
+        val rows = f.items()
+        if (atStart) f.agents.next.onStart = { f.session.stop() } else f.session.switchSeams.at = { if (it == SwitchStep.CLAIMING) f.session.stop() }
+        f.says("go on")
+        assertEquals(listOf("go on"), f.back.toList())
+        assertNull(f.problem())
+        assertEquals(rows, f.items())
+        assertEquals(1, f.sent().size)
+        assertNull(f.thread.outcome.takeIf { it == j3.threads.TurnOutcome.STOPPED })
+      }
+    }
+  }
+
+  @Test
+  fun `an agent that still runs and a command that was changed bring the message back as well`() = withTempHome {
+    agentTest { scope ->
+      val f = fixture(scope)
+      f.agents.next.endsAtClose = false
+      f.session.closingWaitMs = 50
+      f.session.send("first")
+      f.to(f.agents.codex)
+      f.says("go on")
+      assertEquals(SwitchProblem(SwitchProblem.Kind.OLD_AGENT, "codex-test", "Claude Code"), f.problem())
+      assertEquals(listOf("go on"), f.back.toList())
+      f.agents.of("claude-test").single().ended.complete(j3.agents.AgentEnd())
+
+      val agents = SwitchAgents()
+      var own = mine(agents, "/opt/one")
+      val g = fixture(scope, agents, byId = { if (it == "custom:mine") own else agents.byId(it) })
+      g.session.send("first")
+      g.to(own)
+      own = mine(agents, "/opt/two")
+      g.says("go on")
+      assertEquals(SwitchProblem(SwitchProblem.Kind.CHANGED, "custom:mine"), g.problem())
+      assertEquals(listOf("go on") to listOf("first"), g.back.toList() to g.users())
+    }
+  }
+
+  /** An agent the user added, whose sessions offer [modes]. */
+  private fun mine(agents: SwitchAgents, command: String = "/opt/one", modes: () -> List<String> = { emptyList() }) =
+    AgentDefinition("custom:mine", "My agent", learnsModes = true, custom = j3.settings.CustomAgent("custom:mine", "My agent", listOf(command))) { scope ->
+      agents.next.modes = modes()
+      agents.codex.connect(scope)
+    }
+
+  @Test
+  fun `an added agent whose session has no mode that asks gets nothing in a Supervised thread, and the way back stays`() = withTempHome {
+    agentTest { scope ->
+      val agents = SwitchAgents()
+      var modes = emptyList<String>()
+      val own = mine(agents) { modes }
+      val f = fixture(scope, agents, byId = { if (it == own.id) own else agents.byId(it) })
+      f.session.send("first")
+      f.to(own)
+      f.says("go on")
+      assertEquals(SwitchProblem(SwitchProblem.Kind.MODE, own.id, "My agent has no mode that asks first."), f.problem())
+      assertEquals(listOf("go on") to 1, f.back.toList() to f.sent().size)
+      assertFalse(f.session.connected)
+      assertTrue(f.thread.previous != null && f.thread.handoffDue && f.thread.permissionMode == PermissionMode.SUPERVISED)
+      // One that has it, and refuses it: nothing goes either.
+      modes = listOf("default")
+      agents.next.takesMode = { false }
+      f.says("go on")
+      assertEquals(SwitchProblem.Kind.MODE, f.kind())
+      assertEquals("My agent could not be put in its Supervised mode.", f.problem()!!.detail)
+      assertEquals(1, f.sent().size)
+      agents.next.takesMode = { true }
+      f.says("go on")
+      assertEquals(2, f.sent().size)
+      assertNull(f.problem())
+    }
+  }
+
+  @Test
+  fun `an agent that does not take Plan at its start gets nothing, and the thread stays in Plan`() = withTempHome {
+    agentTest { scope ->
+      val agents = SwitchAgents()
+      val other = AgentDefinition("other-test", "Other", modeIds = agents.claude.modeIds, connect = agents.codex.connect)
+      val f = fixture(scope, agents, mode = PermissionMode.PLAN, byId = { if (it == other.id) other else agents.byId(it) })
+      f.session.send("first")
+      f.to(other)
+      agents.next.takesMode = { it != "plan" }
+      f.says("go on")
+      assertEquals(SwitchProblem(SwitchProblem.Kind.MODE, other.id, "Other could not be put in its Plan mode."), f.problem())
+      assertEquals(1 to PermissionMode.PLAN, f.sent().size to f.thread.permissionMode)
+      assertEquals(listOf("first"), f.users())
+      agents.next.takesMode = { true }
+      f.says("go on")
+      assertEquals(2 to PermissionMode.PLAN, f.sent().size to f.thread.permissionMode)
+    }
+  }
+
+  @Test
+  fun `a review asks for a mode that keeps it at each start after a change, also one after a return`() = withTempHome {
+    agentTest { scope ->
+      val agents = SwitchAgents()
+      var modes = listOf("default")
+      val own = mine(agents) { modes }
+      val store = ThreadStore()
+      val id = store.create("/tmp", own.id, null, "Review").id
+      store.update(id) { it.copy(reviewOf = j3.review.ReviewOf("reviewed", "Totals", "")) }
+      val byId = { it: String -> if (it == own.id) own else agents.byId(it) }
+      val f = Fixture(store, id, ThreadSession(id, store, own, scope, currentAgent = byId, claudeConfig = { Path.of("/nonexistent-j3-test-config") }), agents)
+      f.session.send("first")
+      f.to(agents.codex)
+      assertEquals(SwitchResult.Done, f.session.switchBack())
+      // The agent had the mode at its last session, and has it no more.
+      modes = emptyList()
+      f.says("go on")
+      assertEquals(1, f.sent().size)
+      assertEquals("Not sent: This review is read-only. j3 cannot make My agent keep that. The message is in the queue: edit it or remove it.", f.notices().last())
+      assertEquals(listOf("go on"), f.session.queued.value.map { it.text })
+    }
+  }
+}

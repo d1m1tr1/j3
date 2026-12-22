@@ -350,7 +350,8 @@ class SwitchWhileWorkingTest {
       f.session.stop()
       f.idle()
       assertEquals(emptyList<SwitchAgents.Connection>(), f.codex)
-      assertEquals("Stopped.", f.notices().last())
+      // It did not go: it is out of the chat and waits.
+      assertEquals(listOf("go on"), f.waiting())
     }
   }
 

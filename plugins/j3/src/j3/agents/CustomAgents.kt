@@ -236,7 +236,7 @@ fun missingAgentNotice(agentId: String): String = "This thread's agent \"$agentI
  * thread wants to talk: an agent that was set up meanwhile answers.
  */
 fun missingAgent(id: String, find: () -> AgentDefinition?): AgentDefinition = AgentDefinition(id, id, learnsModes = true) { scope ->
-  find()?.connect?.invoke(scope) ?: throw IllegalStateException(missingAgentNotice(id))
+  find()?.connect?.invoke(scope) ?: throw AgentStartProblem(missingAgentNotice(id))
 }
 
 /** How long an agent the user added may take to open its session. */
@@ -249,10 +249,10 @@ const val CUSTOM_START_MS = 60_000L
 private fun programOf(command: List<String>, env: Map<String, String>): String {
   val program = command.first()
   if (program.startsWith("/")) {
-    if (!Files.exists(Path.of(program))) throw IllegalStateException("$program was not found.")
+    if (!Files.exists(Path.of(program))) throw AgentStartProblem("$program was not found.")
     return program
   }
-  return resolveCommand(program, env["PATH"]) ?: throw IllegalStateException("$program was not found on your PATH.")
+  return resolveCommand(program, env["PATH"]) ?: throw AgentStartProblem("$program was not found on your PATH.")
 }
 
 /**
@@ -267,13 +267,13 @@ fun customDefinition(
 ): AgentDefinition {
   suspend fun command(env: Map<String, String>): List<String> {
     try {
-      customAgentProblem(agent.name, agent.command)?.let { throw IllegalStateException(it) }
+      customAgentProblem(agent.name, agent.command)?.let { throw AgentStartProblem(it) }
       val found = listOf(programOf(agent.command, env)) + agent.command.drop(1)
-      refuse?.invoke(found, env)?.let { throw IllegalStateException(it) }
+      refuse?.invoke(found, env)?.let { throw AgentStartProblem(it) }
       return found
     }
     catch (e: IllegalStateException) {
-      throw IllegalStateException("Could not start ${agent.name}: ${e.message}")
+      throw AgentStartProblem("Could not start ${agent.name}: ${e.message}")
     }
   }
   return AgentDefinition(
@@ -290,6 +290,9 @@ fun customDefinition(
     StartLimit(ProcessAgentConnection(scope, now) { _, _ -> command(now) }, startLimitMs, tooLong)
   }
 }
+
+/** The time [limitMs] of a start, for the user. */
+internal fun startTime(limitMs: Long): String = if (limitMs >= 600_000 && limitMs % 60_000 == 0L) "${limitMs / 60_000} min" else "${limitMs / 1000} s"
 
 /**
  * [delegate] with a limit of [limitMs] on its start: a program that is no agent answers nothing, and the thread must
@@ -317,7 +320,7 @@ internal class StartLimit(
     withTimeoutOrNull(limitMs) { started.await() } ?: run {
       started.cancel()
       delegate.close()
-      throw IllegalStateException(tooLong)
+      throw StartTooLong(tooLong, startTime(limitMs))
     }
   }
 }

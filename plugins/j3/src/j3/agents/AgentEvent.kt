@@ -540,5 +540,11 @@ fun needsSignIn(e: Throwable): Boolean {
   return false
 }
 
+/** Why an agent did not start, in the words of j3: it holds nothing that the agent or its adapter said. */
+open class AgentStartProblem(message: String) : IllegalStateException(message)
+
+/** An agent did not start in the time that it had, [within]. */
+class StartTooLong(message: String, val within: String) : AgentStartProblem(message)
+
 /** The protocol's code for "Authentication required". */
 const val AUTH_REQUIRED_CODE: Int = -32000

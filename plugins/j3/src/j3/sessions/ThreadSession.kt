@@ -902,8 +902,12 @@ class ThreadSession(
     val onWaiting: () -> Unit = {},
     /** Asked about the thread in the step that marks it as working: false, and the message is dropped unsent and unrecorded. */
     val onlyIf: ((j3.threads.J3Thread) -> Boolean)? = null,
-    /** Called with the reason when the message was to start the thread and the thread did not start: see [startProblem]. */
-    val onNotStarted: (String) -> Unit = {},
+    /**
+     * Called with the reason when the message was to start the thread or an agent that the user changed to, and that
+     * did not start: see [startProblem] and [switchProblem]. The message is the sender's again. Null for a sender
+     * that takes nothing back: its message waits in the queue then.
+     */
+    val onNotStarted: ((String) -> Unit)? = null,
     /** Called each time the message goes back to the queue unsent: a thread settled meanwhile, an attachment gone. */
     val onHeld: () -> Unit = {},
     val origin: MessageOrigin = MessageOrigin.USER,
@@ -1187,6 +1191,14 @@ class ThreadSession(
    */
   val startProblem: StateFlow<String?> = _startProblem
 
+  private val _switchProblem = MutableStateFlow<SwitchProblem?>(null)
+
+  /**
+   * Why the agent that the user changed to took no message; null when there is nothing to say. The message went back
+   * to its sender. Gone with the next turn and with the next change of agent.
+   */
+  val switchProblem: StateFlow<SwitchProblem?> = _switchProblem
+
   /** The user changed where the thread works: what was said about the start that failed is over. */
   fun forgetStartProblem() {
     _startProblem.value = null
@@ -1266,8 +1278,8 @@ class ThreadSession(
     now?.name?.takeIf { thread.opening && thread.openingAs != null && identityOf(now) != thread.openingAs }
 
   /** Why a message that was approved for [approvedFor] does not go to the agent [now], which is another one; else null. */
-  private fun changedSince(approvedFor: j3.threads.AgentIdentity?, now: AgentDefinition): String? =
-    if (approvedFor == null || identityOf(now) == approvedFor) null else switchWord("start.approved", now.name)
+  private fun changedSince(approvedFor: j3.threads.AgentIdentity?, now: AgentDefinition): Unstarted? =
+    if (approvedFor == null || identityOf(now) == approvedFor) null else Unstarted(switchWord("start.approved", now.name))
 
   /** The agent [id] as the settings have it now; null for one that is gone. */
   private fun agentNow(id: String): AgentDefinition? = if (currentAgent != null) currentAgent.invoke(id) else agent.takeIf { it.id == id }
@@ -1460,6 +1472,7 @@ class ThreadSession(
           lastMismatch = null
           rulesSentOn = null
           resumed = false
+          _switchProblem.value = null
           done = true
           // The agents that were promised the one before: each hears of it once. Not after a return, when it is that agent again.
           val meant = synchronized(gate) { pending.filter { forAnother(it) }.mapNotNullTo(LinkedHashSet()) { it.message.from?.id } }
@@ -1685,7 +1698,7 @@ class ThreadSession(
   fun submit(text: String, onAccepted: () -> Unit = {}, onDropped: () -> Unit = {}): Submitted? = submit(Message(text), onAccepted, onDropped)
 
   /** [submit] with attachments. Attachments alone are a message; blank text without any is not. */
-  fun submit(message: Message, onAccepted: () -> Unit = {}, onDropped: () -> Unit = {}, onWaiting: () -> Unit = {}, onNotStarted: (String) -> Unit = {}): Submitted? =
+  fun submit(message: Message, onAccepted: () -> Unit = {}, onDropped: () -> Unit = {}, onWaiting: () -> Unit = {}, onNotStarted: ((String) -> Unit)? = null): Submitted? =
     submit(message, onAccepted, onDropped, onWaiting, onNotStarted, from = null)
 
   /**
@@ -1701,7 +1714,7 @@ class ThreadSession(
     submit(Message(text), onAccepted = onAccepted, onDropped = onDropped, from = from, note = note, onHeld = onHeld)?.waiting
 
   private fun submit(
-    message: Message, onAccepted: () -> Unit, onDropped: () -> Unit, onWaiting: () -> Unit = {}, onNotStarted: (String) -> Unit = {}, from: j3.talk.ThreadFacts?,
+    message: Message, onAccepted: () -> Unit, onDropped: () -> Unit, onWaiting: () -> Unit = {}, onNotStarted: ((String) -> Unit)? = null, from: j3.talk.ThreadFacts?,
     note: Boolean = false, onHeld: () -> Unit = {},
     /** The numbers of Stops and of changes of agent when the message was first given to the session: after one more it starts no turn, and waits for the user. */
     waitsAfter: Pair<Int, Long>? = null,
@@ -1831,7 +1844,7 @@ class ThreadSession(
    * answer j3 cannot read, a failure after the request went out) it is written as steered with a warning and is not
    * sent again. One of the three always happens, and never two.
    */
-  fun steer(message: Message, onAccepted: () -> Unit = {}, onDropped: () -> Unit = {}, onWaiting: () -> Unit = {}): Job {
+  fun steer(message: Message, onAccepted: () -> Unit = {}, onDropped: () -> Unit = {}, onWaiting: () -> Unit = {}, onNotStarted: ((String) -> Unit)? = null): Job {
     // As it is at the press: the work can begin after a Stop, or after a whole change of agent.
     var seen = 0
     var switches = 0L
@@ -1842,11 +1855,12 @@ class ThreadSession(
       changing = switching != null
       retired
     }
-    return scope.launch { steer(message, gone, seen to switches, changing, onAccepted, onDropped, onWaiting) }
+    return scope.launch { steer(message, gone, seen to switches, changing, onAccepted, onDropped, onWaiting, onNotStarted) }
   }
 
   private suspend fun steer(
     message: Message, gone: Boolean, seen: Pair<Int, Long>, changing: Boolean, onAccepted: () -> Unit, onDropped: () -> Unit, onWaiting: () -> Unit,
+    onNotStarted: ((String) -> Unit)?,
   ) {
     if (message.text.isBlank() && message.attachments.isEmpty() && message.quotes.isEmpty()) return
     // A thread that is being deleted takes nothing, into a running turn either. Neither does a settled or deleted one.
@@ -1856,13 +1870,13 @@ class ThreadSession(
     }
     // Typed after the user confirmed a change of agent: it is for the new one, and waits for it.
     if (changing) {
-      if (submit(message, onAccepted, onDropped, onWaiting)?.waiting == true) onWaiting()
+      if (submit(message, onAccepted, onDropped, onWaiting, onNotStarted)?.waiting == true) onWaiting()
       return
     }
     intoTurn(message, seen.first, onAccepted) {
       // The agent does not have it: only then is it safe to send it the ordinary way.
       // A message that is refused is told to its sender by [submit] itself. After a Stop that took it back it waits.
-      val submitted = submit(message, onAccepted, onDropped, onWaiting, from = null, waitsAfter = seen)
+      val submitted = submit(message, onAccepted, onDropped, onWaiting, onNotStarted, from = null, waitsAfter = seen)
       if (submitted?.waiting == true) onWaiting()
     }
   }
@@ -2304,7 +2318,7 @@ class ThreadSession(
    * attachment gone, an agent that takes no images): nothing went to the agent and the message is to be kept.
    */
   private suspend fun runTurn(
-    message: QueuedMessage, origin: MessageOrigin, onHeld: () -> Unit, onlyIf: ((j3.threads.J3Thread) -> Boolean)? = null, onNotStarted: (String) -> Unit = {}, onAccepted: () -> Unit,
+    message: QueuedMessage, origin: MessageOrigin, onHeld: () -> Unit, onlyIf: ((j3.threads.J3Thread) -> Boolean)? = null, onNotStarted: ((String) -> Unit)? = null, onAccepted: () -> Unit,
   ): Boolean {
     // The sweep of the session's start decides first what of an earlier run still lives: a reply that ends before
     // it would write its end time with work that is restored after it (#79 Call 4).
@@ -2335,7 +2349,7 @@ class ThreadSession(
     // Set when the thread was settled by then: there was no turn, and the message is kept.
     var settled = false
     // The agent that the user confirmed has another command since: it is not started with the conversation before the user confirms that one.
-    val target = store.get(threadId)?.let { changedTarget(it, agentNow(it.agentId)) }?.let { switchWord("start.changed", it) }
+    val target = store.get(threadId)?.let { t -> changedTarget(t, agentNow(t.agentId))?.let { Unstarted(switchWord("start.changed", it), SwitchProblem(SwitchProblem.Kind.CHANGED, t.agentId)) } }
     // Set when the turn got as far as its folder: only then is there something to take a snapshot of afterwards.
     var snapshots = false
     // Set when the first message could not get its worktree: there was no turn, and the thread is as it was before.
@@ -2346,8 +2360,11 @@ class ThreadSession(
     @Suppress("CanBeVal") var sent = false
     // Set when the message went back to the queue already.
     var backInQueue = false
-    // Why the agent was not started, when the message waits for the user: the agent before runs still, or this one is another program now.
-    var waitsFor: String? = null
+    // Why the agent was not started, or did not take the message, when the message goes back to the user.
+    var waitsFor: Unstarted? = null
+    // The first work of the agent on the message was seen: it has the message, whatever comes after.
+    val worked = AtomicBoolean(false)
+    val closesBefore = closes.get()
     // The live work before this turn.
     var liveBefore: LiveWorkState? = null
     // Says what became of the conversation that this turn was to carry, when the turn is over.
@@ -2355,6 +2372,7 @@ class ThreadSession(
     // The thread as it was before it was marked as working.
     var was: j3.threads.J3Thread? = null
     _startProblem.value = null
+    _switchProblem.value = null
     try {
       // Marked as working before the message is written: the other way round there is a moment in which the
       // thread shows a new message and still looks idle, and whoever looks then takes the turn for finished.
@@ -2385,9 +2403,14 @@ class ThreadSession(
       }
       if (noTurn) return false
       if (settled) {
+        if (target != null && origin == MessageOrigin.USER && onNotStarted != null) {
+          onNotStarted(target.words)
+          _switchProblem.value = target.problem
+          return false
+        }
         // Not sent and not dropped: it waits in the queue, where the user can edit or remove it.
         onHeld()
-        store.append(threadId, TranscriptItem.Notice("settled-${System.nanoTime()}", notSent(target ?: "this thread is settled."), isError = true))
+        store.append(threadId, TranscriptItem.Notice("settled-${System.nanoTime()}", notSent(target?.words ?: "this thread is settled."), isError = true))
         store.flush(threadId)
         return false
       }
@@ -2412,7 +2435,7 @@ class ThreadSession(
           }
         }
         _startProblem.value = problem
-        try { onNotStarted(problem) } catch (_: Exception) {}
+        try { onNotStarted?.invoke(problem) } catch (_: Exception) {}
         return false
       }
       subagentTurn = "t$turn-"
@@ -2561,8 +2584,6 @@ class ThreadSession(
       }
       // Whether the message may go: null until the connection asked, right before it goes.
       val went = java.util.concurrent.atomic.AtomicReference<Boolean>()
-      // The first work of the agent on the message was seen: it has the message, whatever comes after.
-      val worked = AtomicBoolean(false)
       val opens = handsOver || asked.opening || asked.previous != null || (other != null && !other.gone)
       suspend fun agentWorks() {
         // What the agent did before the message went is no work on it.
@@ -2764,12 +2785,28 @@ class ThreadSession(
         val endedNormally = taken?.endedNormally == true
         // The user changed the agent before the message went: the turn did not happen, and the message waits again.
         val old = was
-        val takenBack = !sent && !backInQueue && !noTurn && !settled && !notStarted && old != null && (waitsFor != null || synchronized(gate) { switching != null || switchedIn == turnNumber })
-        if (takenBack && old != null) takeBackStart(turn, old, liveBefore, taken?.ownNotices.orEmpty(), onHeld.takeIf { origin != MessageOrigin.CONTROL && origin != MessageOrigin.AUTO }).also {
-          waitsFor?.let {
-            store.append(threadId, TranscriptItem.Notice("start-${System.nanoTime()}", notSent(it), isError = true))
-            store.flush(threadId)
+        val switches = synchronized(gate) { switching != null || switchedIn == turnNumber }
+        val inTurn = !backInQueue && !noTurn && !settled && !notStarted && old != null
+        // The agent that the user changed to did not take the message: it did not start, was stopped before the message
+        // went, or answered it with its request for a sign-in and nothing else.
+        val signIn = sent && taken?.signInRefused == true && !worked.get()
+        val opened = inTurn && !switches && old?.opening == true && origin == MessageOrigin.USER && (!sent || signIn)
+        val takenBack = inTurn && ((!sent && (waitsFor != null || switches)) || opened)
+        if (takenBack && old != null) {
+          if (opened) {
+            // A Stop and a close are the user's: they need no reason.
+            if (signIn) waitsFor = unstarted(SwitchProblem.Kind.SIGN_IN)
+            else if (waitsFor == null && !stopRequested && closes.get() == closesBefore) waitsFor = unstarted(SwitchProblem.Kind.START, startNotice(turn))
+            if (signIn) letRefusedGo(old)
           }
+          val back = onNotStarted?.takeIf { opened }
+          // Given back first, and then taken out of the chat: it is always in one of the two.
+          takeBackStart(turn, old, liveBefore, taken?.ownNotices.orEmpty(), if (back != null) ({ back(waitsFor?.words.orEmpty()) }) else onHeld.takeIf { origin != MessageOrigin.CONTROL && origin != MessageOrigin.AUTO })
+          if (back != null) _switchProblem.value = waitsFor?.problem
+          else waitsFor?.let {
+            store.append(threadId, TranscriptItem.Notice("start-${System.nanoTime()}", notSent(it.words), isError = true))
+          }
+          store.flush(threadId)
         }
         else if (!noTurn && !settled && !notStarted) finishTurn(turn, endedNormally && !stopRequested, broken, taken?.limits?.values.orEmpty().filter { it.status == REJECTED }, snapshots, handed = handed)
         // A turn that ended by itself answered what other threads asked with it: each is offered that answer, once.
@@ -2777,6 +2814,43 @@ class ThreadSession(
       }
     }
     return taken?.endedNormally == true && !stopRequested
+  }
+
+  /** Why a message did not go, in [words] for a notice; [problem] when it was to start the agent that the user changed to. */
+  private class Unstarted(val words: String, val problem: SwitchProblem? = null)
+
+  /** The agent of the thread did not take a message because of [kind], with [detail] for the user. Known secrets are masked. */
+  private fun unstarted(kind: SwitchProblem.Kind, detail: String? = null): Unstarted {
+    val shown = detail?.let(handoffMask(talk.secretsOf(threadId)))
+    val words = when (kind) {
+      SwitchProblem.Kind.SIGN_IN -> switchWord("start.signIn", agent.name)
+      SwitchProblem.Kind.TIME -> switchWord("start.time", agent.name, shown.orEmpty())
+      SwitchProblem.Kind.OLD_AGENT -> switchWord("start.old", shown.orEmpty())
+      SwitchProblem.Kind.CHANGED -> switchWord("start.changed", agent.name)
+      SwitchProblem.Kind.MODE -> shown.orEmpty()
+      SwitchProblem.Kind.START -> shown ?: switchWord("start.failed", agent.name)
+    }
+    return Unstarted(words, SwitchProblem(kind, store.get(threadId)?.agentId ?: agent.id, shown))
+  }
+
+  /** Why the start of the agent failed as [e]. The words of an agent or its adapter are not kept: they can hold anything. */
+  private fun unstarted(e: Throwable): Unstarted = when {
+    j3.agents.needsSignIn(e) -> unstarted(SwitchProblem.Kind.SIGN_IN)
+    e is j3.agents.StartTooLong -> unstarted(SwitchProblem.Kind.TIME, e.within)
+    else -> unstarted(SwitchProblem.Kind.START, (e as? j3.agents.AgentStartProblem)?.message)
+  }
+
+  /** What j3 said last in the turn [turn] of why it could not go on: before an agent answers, each such line is j3's own. */
+  private fun startNotice(turn: Int): String? =
+    (store.transcript(threadId).lastOrNull { it is TranscriptItem.Notice && it.isError && it.key.startsWith("t$turn-") } as? TranscriptItem.Notice)?.text
+
+  /**
+   * Lets the agent go that answered the message with its request for a sign-in: it can have read its sign-in at its
+   * start. What went with the message counts as not told, as it was in [old].
+   */
+  private fun letRefusedGo(old: j3.threads.J3Thread) {
+    dropConnection()
+    store.update(threadId) { if (it.segment == old.segment) it.copy(sessionId = null, notesTold = old.notesTold, notesDue = old.notesDue) else it }
   }
 
   /** [now] with what the start of a turn changed as it was in [old]. A thread that was settled meanwhile stays settled. */
@@ -4295,6 +4369,10 @@ class ThreadSession(
       // The session let this agent go while the call waited: there is nobody to tell, and nothing to say of the agent it has now.
       if (this.connection !== connection) return true
       // j3's own answers apply a mode the agent has no word for: the agent is put in its asking mode, and j3 answers.
+      if (atStart) store.get(threadId)?.takeIf { it.permissionMode == mode }?.let(::missingMode)?.let {
+        startWaits = it
+        return false
+      }
       val asking = modeIdsNow()[PermissionMode.SUPERVISED].takeIf { agent.learnsModes && mode in j3.agents.J3_ANSWERED_MODES }
       // For Auto-accept edits its asking mode first: its own mode of that name lets edits through unasked, also outside
       // the thread's folder, which j3's answers refuse. Full access lets everything through either way.
@@ -4338,6 +4416,10 @@ class ThreadSession(
         ))
         continue
       }
+      if (!switched && atStart && store.get(threadId)?.let { it.opening || needsMode(it) } == true) {
+        startWaits = unstarted(SwitchProblem.Kind.MODE, switchWord("start.mode", agent.name, mode.label))
+        return false
+      }
       if (!switched) {
         val text = if (atStart) "The agent could not be switched to its ${mode.label} mode, so nothing was sent to it. " +
                                 "Send the message again to retry, or pick another mode."
@@ -4348,6 +4430,21 @@ class ThreadSession(
       }
       return true
     }
+  }
+
+  /**
+   * Whether [thread] goes on only with an agent that has the thread's mode itself: j3's own answers are no way
+   * through. Only in a thread that changed its agent: Plan and a review at each start, Supervised for an agent that has
+   * taken no message yet.
+   */
+  private fun needsMode(thread: j3.threads.J3Thread): Boolean =
+    thread.segment > 0 && (thread.isReview || thread.permissionMode == PermissionMode.PLAN || (thread.opening && thread.permissionMode == PermissionMode.SUPERVISED))
+
+  /** Why the session of the agent cannot keep the mode of [thread], which it has to ([needsMode]); null when it can. */
+  private fun missingMode(thread: j3.threads.J3Thread): Unstarted? {
+    if (!needsMode(thread) || modeIdsNow()[thread.permissionMode] != null) return null
+    val why = if (thread.permissionMode == PermissionMode.PLAN) "fit.plan" else if (thread.isReview) "fit.review" else "fit.asks"
+    return unstarted(SwitchProblem.Kind.MODE, switchWord(why, agent.name))
   }
 
   /** The agent's own mode for each j3 mode, as this thread knows it now: of the session for an agent the user added. */
@@ -4414,6 +4511,10 @@ class ThreadSession(
       true
     }
     if (!written) return null
+    if (atStart && store.get(threadId)?.opening == true) {
+      startWaits = unstarted(SwitchProblem.Kind.MODE, switchWord("start.noMode", agent.name, mode.label))
+      return false
+    }
     val sent = if (atStart) " Nothing was sent to it. Send the message again to go on." else ""
     store.append(threadId, TranscriptItem.Notice(
       "mode-${System.nanoTime()}", "${agent.name} has no ${mode.label} mode in this session. ${whereTheAgentIs(reported)}$sent", isError = true,
@@ -5241,8 +5342,8 @@ class ThreadSession(
     return false
   }
 
-  /** Why [connect] started no agent, in a sentence, when the message is to wait for the user; read and cleared by the turn that asked. */
-  @Volatile private var startWaits: String? = null
+  /** Why [connect] started no agent, when the message is to go back to the user; read and cleared by the turn that asked. */
+  @Volatile private var startWaits: Unstarted? = null
 
   /**
    * The existing connection, or a newly started one. On failure writes an error notice and returns null. It is for a
@@ -5261,12 +5362,13 @@ class ThreadSession(
       val now = currentAgent.invoke(thread.agentId)
       if (now !== agent) retire()
       if (now == null) {
-        reducer.apply(AgentEvent.Failed(j3.agents.missingAgentNotice(thread.agentId)))?.let { store.append(threadId, it) }
+        if (thread.opening) startWaits = unstarted(SwitchProblem.Kind.START, j3.agents.missingAgentNotice(thread.agentId))
+        else reducer.apply(AgentEvent.Failed(j3.agents.missingAgentNotice(thread.agentId)))?.let { store.append(threadId, it) }
         return null
       }
       // Looked at once more: the settings can change between the look at the message and this start.
       changedTarget(thread, now)?.let {
-        startWaits = switchWord("start.changed", it)
+        startWaits = Unstarted(switchWord("start.changed", it), SwitchProblem(SwitchProblem.Kind.CHANGED, thread.agentId))
         return null
       }
       changedSince(approvedFor, now)?.let {
@@ -5289,7 +5391,7 @@ class ThreadSession(
     }
     // Never beside the agent before: both would work in the same folder, and a session must not be opened twice.
     awaitClosings(closesBefore)?.let { still ->
-      startWaits = switchWord("start.old", still)
+      startWaits = unstarted(SwitchProblem.Kind.OLD_AGENT, still)
       return null
     }
     if (stopRequested) return stoppedBeforeStart(reducer)
@@ -5386,7 +5488,8 @@ class ThreadSession(
     catch (e: Exception) {
       rethrowControlFlowException(e)
       // An agent that cannot even be set up is reported like one that fails to start.
-      reducer.apply(AgentEvent.Failed(e.message ?: "The agent could not be started."))?.let { store.append(threadId, it) }
+      if (thread.opening) startWaits = unstarted(e)
+      else reducer.apply(AgentEvent.Failed(e.message ?: "The agent could not be started."))?.let { store.append(threadId, it) }
       return null
     }
     // The session's before anything suspends: a Stop, a close and a cancellation find it from here on.
@@ -5437,6 +5540,11 @@ class ThreadSession(
       // Which of j3's modes it has is known ahead of its next session then ([switchFit]).
       _reportedModes.value?.let { said ->
         withContext(Dispatchers.IO) { try { knownModels?.keepModes(agent.id, agent.custom?.command, said.ids.keys) } catch (e: Exception) { rethrowControlFlowException(e) } }
+      }
+      // Before anything is kept of this session: the thread asks for a mode that the session does not have.
+      store.get(threadId)?.let(::missingMode)?.let {
+        startWaits = it
+        return null
       }
       val wanted = thread.modelId
       // A thread that ran on a model stays on it, also when the agent does not list it: the agent decides. A model of
@@ -5524,6 +5632,10 @@ class ThreadSession(
       rethrowControlFlowException(e)
       // A start that a Stop or a close ended fails as a closed agent does: the thread says why it ended instead.
       if (ended()) return endedNotice()
+      if (thread.opening) {
+        startWaits = unstarted(e)
+        return null
+      }
       // What the agent said of its failed start is shown, never the secret of its tools, nor any value of the variable.
       val said = e.message?.let { j3.talk.withoutSecrets(it, tools?.secrets?.invoke().orEmpty()) }
       val failed = if (j3.agents.needsSignIn(e)) AgentEvent.Failed(j3.agents.SIGN_IN_NEEDED, signIn = true) else AgentEvent.Failed(said ?: "The agent could not be started.")
