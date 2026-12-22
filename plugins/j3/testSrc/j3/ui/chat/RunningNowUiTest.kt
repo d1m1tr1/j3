@@ -14,6 +14,7 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.click
@@ -110,7 +111,11 @@ class RunningNowUiTest {
   private fun ComposeUiTest.said(words: String): SemanticsNodeInteraction = onNodeWithContentDescription(words)
   private fun ComposeUiTest.shows(words: String): Boolean = onAllNodes(hasContentDescription(words)).fetchSemanticsNodes().isNotEmpty()
   private fun ComposeUiTest.draws(words: String): Boolean =
-    onAllNodes(androidx.compose.ui.test.hasText(words), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+    onAllNodes(SemanticsMatcher.expectValue(DrawnWords, words), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+
+  /** Whether the button of this name is drawn: at rest it is there for the Tab key and a screen reader, and not in sight. */
+  private fun ComposeUiTest.showsButton(name: String): Boolean =
+    onAllNodes(hasContentDescription(name)).fetchSemanticsNodes().single().let { node -> generateSequence(node) { it.parent }.none { ButtonsAtRest in it.config } }
   private val commandLine = "Current turn, $command, 1m 04s, running"
   private val backgroundLine = "Background, 3 subagents, running"
   private val show = "Show in chat: current turn, $command"
@@ -198,8 +203,54 @@ class RunningNowUiTest {
     val rig = Rig()
     block(rig)
     assertTrue(draws("1m 04s"))
-    assertEquals(1, onAllNodes(androidx.compose.ui.test.hasText("1m 04s"), useUnmergedTree = true).fetchSemanticsNodes().size)
-    for (button in listOf(show, stopTurn, details, stopBackground)) assertFalse(shows(button), button)
+    assertEquals(1, onAllNodes(SemanticsMatcher.expectValue(DrawnWords, "1m 04s"), useUnmergedTree = true).fetchSemanticsNodes().size)
+    // They take no room and draw nothing: a block without its buttons looks the same.
+    for (button in listOf(show, stopTurn, details, stopBackground)) assertFalse(showsButton(button), button)
+    val line = pixelsOf("block")
+    val ground = line[300, 4 + 26 + 26 + 3]
+    for (x in 380..430) for (y in 60..76) assertTrue(line[x, y].apart(ground) < 0.03f, "nothing where the button would be: $x, $y")
+  }
+
+  @Test
+  fun `a line says its words once - what it draws is not said again, and its buttons are nodes of their own`() = runComposeUiTest {
+    val rig = Rig()
+    block(rig)
+    for (line in listOf(commandLine, backgroundLine)) {
+      val node = said(line).fetchSemanticsNode()
+      assertFalse(androidx.compose.ui.semantics.SemanticsProperties.Text in node.config, line)
+      assertEquals(2, node.children.size, "$line: its two buttons")
+    }
+    assertEquals(emptyList<Any>(), onAllNodes(androidx.compose.ui.test.hasText("3 subagents"), useUnmergedTree = true).fetchSemanticsNodes())
+  }
+
+  @Test
+  fun `new background work in place of other work waits its start delay, and a change of the group does not stop the mark`() = runComposeUiTest {
+    val rig = Rig().apply { foreground = emptyList() }
+    block(rig)
+    passMs(rig.motion, 400)
+    motionFrames()
+    assertEquals(2, rig.motion.motion.subscribers, "the dot and the dashed circle")
+    rig.live = three.drop(1)
+    motionFrames()
+    assertEquals(2, rig.motion.motion.subscribers, "the oldest ended, and the others ran before")
+    rig.live = listOf(entry("d", "Check d", LiveKind.SUBAGENT).copy(startedAt = System.currentTimeMillis()))
+    motionFrames()
+    assertEquals(1, rig.motion.motion.subscribers, "the dot alone")
+    passMs(rig.motion, 400)
+    motionFrames()
+    assertEquals(2, rig.motion.motion.subscribers)
+  }
+
+  @Test
+  fun `the time that a line says is the time at which the focus came, also when the pointer was there before`() = runComposeUiTest {
+    val rig = Rig()
+    block(rig)
+    said(commandLine).performMouseInput { moveTo(center) }
+    motionFrames()
+    rig.wall += 30_000
+    said(commandLine).requestFocus()
+    motionFrames()
+    assertTrue(shows("Current turn, $command, 1m 34s, running"))
   }
 
   @Test
@@ -214,7 +265,7 @@ class RunningNowUiTest {
     said(stopTurn).performMouseInput { click() }
     motionFrames()
     assertEquals(listOf("show tool-1", "stop turn"), rig.pressed)
-    assertFalse(shows(details), "only the line under the pointer")
+    assertFalse(showsButton(details), "only the line under the pointer")
   }
 
   @Test
@@ -233,11 +284,14 @@ class RunningNowUiTest {
     }
     tab(at!!)
     onNodeWithTag("after").assertIsFocused()
-    tab(onNodeWithTag("after"), back = true)
-    said(backgroundLine).assertIsFocused()
-    tab(said(backgroundLine), back = true)
-    said(commandLine).assertIsFocused()
-    tab(said(commandLine), back = true)
+    // Back in the same order: a button that the focus comes to is in sight again.
+    at = onNodeWithTag("after")
+    for (stop in stops.reversed()) {
+      tab(at!!, back = true)
+      at = said(stop).assertIsFocused()
+      if (stop != commandLine && stop != backgroundLine) assertTrue(showsButton(stop), stop)
+    }
+    tab(at!!, back = true)
     onNode(hasContentDescription("Running now", substring = true)).assertIsFocused()
   }
 
@@ -292,7 +346,11 @@ class RunningNowUiTest {
     motionFrames()
     assertTrue(draws("Stopping…") && shows("Background, 3 subagents, stopping"))
     assertEquals(1, rig.pressed.size)
-    assertTrue(rig.motion.motion.running, "its mark turns until the work ends")
+    // Alone with the heading's dot: its mark turns until the work ends.
+    rig.foreground = emptyList()
+    passMs(rig.motion, 400)
+    motionFrames()
+    assertEquals(2, rig.motion.motion.subscribers)
   }
 
   @Test

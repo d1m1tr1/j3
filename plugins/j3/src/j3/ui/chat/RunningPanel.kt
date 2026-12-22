@@ -40,16 +40,21 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsPropertyKey
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import j3.ui.kit.DotState
 import j3.ui.kit.FoldChevron
@@ -94,6 +99,14 @@ internal val LocalAnnounce: ProvidableCompositionLocal<(String) -> Unit> = stati
     }
   }
 }
+
+/** What a line draws, for tests. A screen reader has no such word: the line's name says all of it ([lineSaid]), once. */
+internal val DrawnWords = SemanticsPropertyKey<String>("DrawnWords")
+
+/** On the buttons of a line at rest, for tests: they are out of sight. */
+internal val ButtonsAtRest = SemanticsPropertyKey<Unit>("ButtonsAtRest")
+
+private fun Modifier.drawn(words: String): Modifier = clearAndSetSemantics { this[DrawnWords] = words }
 
 /** The one second clock of the times that are drawn. It runs while a line holds it, and not else. */
 private class SecondClock(private val wallMs: () -> Long) {
@@ -239,8 +252,8 @@ private fun Line(line: RunningLine, narrow: Boolean, act: RunningActions, clock:
     if (drawn) clock.holds++
     onDispose { if (drawn) clock.holds-- }
   }
-  // Read once a second only while it is drawn. With the buttons in its place it is the time at which they came.
-  val came = remember(drawn) { clock.at() }
+  // Read once a second only while it is drawn. With the buttons in its place it is the time at which they, or the focus, came.
+  val came = remember(drawn, state.focused) { clock.at() }
   val time = line.since?.takeIf { timed }?.let { since -> turnTime(((if (drawn && clock.holds > 0) maxOf(clock.now, came) else came) - since).coerceAtLeast(0) / 1000) }
   var armed by remember { mutableStateOf(false) }
   Row(
@@ -265,35 +278,41 @@ private fun Line(line: RunningLine, narrow: Boolean, act: RunningActions, clock:
       .focusable(interactionSource = state.source)
       .semantics(mergeDescendants = true) { contentDescription = lineSaid(line, time) }
       .padding(start = (TRIGGER_CHEVRON + KitSpace.s2).dp, end = KitSpace.dp.s1),
-    horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s2), verticalAlignment = Alignment.CenterVertically,
+    verticalAlignment = Alignment.CenterVertically,
   ) {
     KitRing(
       if (line.mark == LineMark.Dashed) RingKind.Dashed else RingKind.Live, colors.inkMuted, Kit.size.icon,
-      turning = true, frozen = buttons, liveSinceMs = liveSince(line.since), identity = line.key,
+      turning = true, frozen = buttons, liveSinceMs = liveSince(line.began), identity = line.oldest,
     )
     val body = Kit.type.body.copy(color = colors.inkMuted)
-    Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s2), verticalAlignment = Alignment.CenterVertically) {
-      BasicText(line.words, style = body, maxLines = 1, softWrap = false)
+    Row(Modifier.weight(1f).padding(start = KitSpace.dp.s2), horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s2), verticalAlignment = Alignment.CenterVertically) {
+      BasicText(line.words, Modifier.drawn(line.words), style = body, maxLines = 1, softWrap = false)
       line.what?.takeIf { line.background || !narrow }?.let { what ->
-        BasicText("·", style = body, maxLines = 1, softWrap = false)
-        BasicText(what, Modifier.weight(1f, fill = false), style = if (line.code) Kit.type.code.copy(color = colors.inkMuted) else body, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+        BasicText("·", Modifier.clearAndSetSemantics {}, style = body, maxLines = 1, softWrap = false)
+        BasicText(what, Modifier.weight(1f, fill = false).drawn(what), style = if (line.code) Kit.type.code.copy(color = colors.inkMuted) else body, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
       }
     }
-    if (buttons) LineButtons(line, shown.over, first, act)
-    else {
-      val end = if (line.stopping) line.stop.text else time
-      if (end != null) BasicText(
-        end, Modifier.padding(end = KitSpace.dp.s1),
-        style = (if (line.stopping) Kit.type.secondary else Kit.type.secondaryTnum).copy(color = colors.inkMuted), maxLines = 1, softWrap = false,
-      )
-    }
+    val end = if (line.stopping) line.stop.text else time
+    if (!buttons && end != null) BasicText(
+      end, Modifier.padding(start = KitSpace.dp.s2, end = KitSpace.dp.s1).drawn(end),
+      style = (if (line.stopping) Kit.type.secondary else Kit.type.secondaryTnum).copy(color = colors.inkMuted), maxLines = 1, softWrap = false,
+    )
+    LineButtons(line, buttons, shown.over, first, act)
   }
 }
 
-/** The two buttons of a line, each with its tooltip under the pointer and with the keyboard on it. */
+/**
+ * The two buttons of a line, each with its tooltip under the pointer and with the keyboard on it. While the line is at rest
+ * they are not [inSight] and take no room, but they are there: Shift+Tab goes to them from the line below, and then they show.
+ */
 @Composable
-private fun LineButtons(line: RunningLine, over: Boolean, first: () -> Unit, act: RunningActions) {
-  Row(horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s0_5), verticalAlignment = Alignment.CenterVertically) {
+private fun LineButtons(line: RunningLine, inSight: Boolean, over: Boolean, first: () -> Unit, act: RunningActions) {
+  val place = if (inSight) Modifier.padding(start = KitSpace.dp.s2)
+  else Modifier.semantics { this[ButtonsAtRest] = Unit }.graphicsLayer { alpha = 0f }.layout { measurable, limits ->
+    val buttons = measurable.measure(limits.copy(minWidth = 0, maxWidth = Constraints.Infinity))
+    layout(0, buttons.height) { buttons.place(-buttons.width, 0) }
+  }
+  Row(place, horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s0_5), verticalAlignment = Alignment.CenterVertically) {
     val name = firstButton(line)
     IconButton(if (line.background) PANEL_ICON else JUMP_ICON, name, first, size = IconButtonSize.Row, said = buttonName(name, line), onHoverGround = over, tipOnFocus = true)
     val stop = panelWords.getString("process.stop")

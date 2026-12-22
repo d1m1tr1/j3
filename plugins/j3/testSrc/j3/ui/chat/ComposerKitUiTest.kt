@@ -24,6 +24,8 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.onParent
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performScrollTo
@@ -109,7 +111,8 @@ class ComposerKitUiTest {
     onNodeWithContentDescription("Running now · 1, expanded").performClick()
     onNodeWithContentDescription(line, substring = true).assertDoesNotExist()
     onNodeWithContentDescription("Running now · 1, collapsed").performClick()
-    onNodeWithContentDescription(show).assertDoesNotExist()
+    // At rest it is there for the Tab key, and out of sight.
+    onNodeWithContentDescription(show).onParent().assert(androidx.compose.ui.test.SemanticsMatcher.keyIsDefined(ButtonsAtRest))
     onNodeWithContentDescription(line, substring = true).requestFocus()
     onNodeWithContentDescription(show).performClick()
     runOnIdle {

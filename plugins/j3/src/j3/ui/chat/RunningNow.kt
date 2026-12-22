@@ -18,11 +18,13 @@ internal data class RunningTask(val key: String, val toolKey: String, val words:
 /**
  * A line of Running now (board #74 M6): [words], then [what] it is: a command ([code]), a description or a count. [since] is
  * the start of a single task, and null for grouped work, which shows no time. [tasks] are what runs under the line.
- * [stopping]: every one of them is being stopped.
+ * [stopping]: every one of them is being stopped. [oldest] is the key of the one that runs longest, and [began] its start:
+ * the mark of the line goes by them, so a line that counts one less turns on, and new work waits its start delay.
  */
 internal data class RunningLine(
   val key: String, val mark: LineMark, val words: String, val what: String?, val code: Boolean, val since: Long?,
   val stop: StopLook, val stopping: Boolean, val tasks: List<RunningTask>,
+  val oldest: String, val began: Long?,
 ) {
   /** The one line of the background work: its first button is Details. */
   val background: Boolean get() = key == BACKGROUND_KEY
@@ -44,7 +46,7 @@ internal fun runningLines(foreground: List<ForegroundProcess>, live: List<LiveEn
   for (process in foreground) {
     val what = process.command
     add(RunningLine(process.key, LineMark.Ring, current, what, code = true, process.since, StopLook(runningWords.getString("process.stop"), true, null), stopping = false,
-                    listOf(RunningTask(process.key, process.key, current, what, stopping = false))))
+                    listOf(RunningTask(process.key, process.key, current, what, stopping = false)), process.key, process.since))
   }
   val running = live.filter { it.state.live }
   if (running.isEmpty()) return@buildList
@@ -56,11 +58,13 @@ internal fun runningLines(foreground: List<ForegroundProcess>, live: List<LiveEn
   val counts = listOfNotNull(
     counted(commands, "command", "commands").takeIf { commands > 0 }, counted(agents, "subagent", "subagents").takeIf { agents > 0 },
   ).joinToString(" and ")
+  val oldest = running.minBy { it.startedAt }
   val stopping = running.all { it.state == LiveState.STOPPING }
   add(RunningLine(
     BACKGROUND_KEY, if (agents > 0) LineMark.Dashed else LineMark.Ring, background, single?.let(::what) ?: counts, code = single?.kind == LiveKind.COMMAND,
     single?.startedAt, stopLook(turnRuns, queued, stopping), stopping,
     running.map { RunningTask(it.key, it.toolKey, background, what(it), it.state == LiveState.STOPPING) },
+    oldest.key, oldest.startedAt,
   ))
 }
 
