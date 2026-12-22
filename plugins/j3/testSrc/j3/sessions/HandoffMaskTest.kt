@@ -34,6 +34,23 @@ class HandoffMaskTest {
   }
 
   @Test
+  fun `the backtick that closes the code around a secret stays`() {
+    for ((said, sent) in listOf(
+      "Run `API_KEY=abc123` first." to "Run `API_KEY=…` first.",
+      "It is `NPM_TOKEN=abc123`." to "It is `NPM_TOKEN=…`.",
+      "(see `password=abc123`), then go" to "(see `password=…`), then go",
+      "`deploy --token abc123` and `make`" to "`deploy --token …` and `make`",
+      "``DB_PWD=abc123`` is old" to "``DB_PWD=…`` is old",
+      "send `Authorization: Basic dXNlcjpwYXNz` with it" to "send `Authorization: Basic …` with it",
+      "send `Authorization: abc123xyz` with it" to "send `Authorization: …` with it",
+      "`Authorization: Digest username=\"x\", response=\"66\"` goes" to "`Authorization: …` goes",
+      "`x` then API_KEY=abc123 `y`" to "`x` then API_KEY=… `y`",
+      // No code is open there: the backtick can be a part of the secret, and so can one in the middle of it.
+      "password=abc123`" to "password=…", "`password=ab`cd12` is it" to "`password=…` is it", "`a`\npassword=abc123`" to "`a`\npassword=…",
+    )) assertEquals(sent, mask(said))
+  }
+
+  @Test
   fun `text with no secret goes unchanged`() {
     for (said in listOf(
       "Fix the authorization check in the login.\nThen run the tests.", "We need authorization\nand then a second step", "The bearer token is read from the header.",

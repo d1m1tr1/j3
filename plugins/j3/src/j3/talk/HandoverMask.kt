@@ -68,15 +68,35 @@ private val COUNTED = Regex("(?i)tokens|token_?(?:count|limit)|(?:max|min|num|n)
 /** Whether [value] after [name] is the number of its tokens: `max_tokens = 4096`. */
 private fun counts(name: String, value: String): Boolean = COUNTED.containsMatchIn(name) && value.trimEnd(';', ',', '.', ')').let { it.length <= 7 && it.isNotEmpty() && it.all { c -> c.isDigit() || c == ',' } }
 
-/** `…` in the place of [value], with the quotes that the value has. */
-private fun masked(value: String): String {
-  val quote = value.firstOrNull()?.takeIf { it == '"' || it == '\'' } ?: return "…"
-  return "$quote…$quote"
+/** How many backticks opened the code that [before] ends in, on its last line; 0 when it ends in no code. */
+private fun openTicks(before: String): Int {
+  var open = 0
+  for (run in TICKS.findAll(before, before.lastIndexOf('\n') + 1)) open = if (open == 0) run.value.length else if (run.value.length == open) 0 else open
+  return open
+}
+
+private val TICKS = Regex("`+")
+
+/** What may follow the end of code that stands in a sentence: signs, then a space or the end. */
+private val AFTER_CODE = Regex("[.,;:!?)\\]}*_]*(?:\\s|$)")
+
+/** The end of [value] from the backticks that close the code which [before] opened, and all after them: no part of the secret. Empty for none. */
+private fun afterCode(before: String, value: String): String {
+  val open = openTicks(before)
+  if (open == 0) return ""
+  val end = TICKS.findAll(value).firstOrNull { it.value.length == open && AFTER_CODE.matchesAt(value, it.range.last + 1) } ?: return ""
+  return value.substring(end.range.first)
+}
+
+/** `…` in the place of [value], with the quotes that the value has, and with the end of the code that it stands in ([before]). */
+private fun masked(value: String, before: String): String {
+  val quote = value.firstOrNull()?.takeIf { it == '"' || it == '\'' }?.toString().orEmpty()
+  return "$quote…$quote" + afterCode(before, value)
 }
 
 private fun Regex.valueMasked(text: String, keeps: (name: String, value: String) -> Boolean): String = replace(text) {
   val (name, value) = it.destructured
-  if (keeps(name, value)) it.value else name + masked(value)
+  if (keeps(name, value)) it.value else name + masked(value, text.take(it.range.first))
 }
 
 /** `const token = await login()` */
@@ -95,30 +115,30 @@ private val PASSPHRASE = Regex("(?i)pass|pwd|secret|credential")
 /** A sentence and no value of [name]: it starts with a word of [PROSE], and four or more words follow. Never for a password, which can be one. */
 private fun sentence(name: String, value: String): Boolean = !PASSPHRASE.containsMatchIn(name) && value.trim().split(Regex("\\s+")).let { it.size >= 5 && prose(it.first()) }
 
-/** [credentials], what follows `Authorization:`, with the secret taken out. */
-private fun authorizationMasked(credentials: String): String {
+/** [credentials], what follows `Authorization:`, with the secret taken out. [before] is the text in front of the header. */
+private fun authorizationMasked(credentials: String, before: String): String {
   ONE_VALUE.find(credentials)?.let { one ->
     val (scheme, value) = one.destructured
     if (value[0] == '"' || value[0] == '\'') return if (noSecret(value)) credentials else "$scheme${value[0]}…"
-    return if (noSecret(value) || prose(value)) credentials else scheme + "…" + credentials.substring(one.range.last + 1)
+    return if (noSecret(value) || prose(value)) credentials else scheme + "…" + afterCode(before, value) + credentials.substring(one.range.last + 1)
   }
   val words = credentials.trim().split(Regex("\\s+"))
   // `Authorization: fix the role checks` is a heading. A credential has no three plain words.
   val plain = words.size >= 3 && words.take(3).all { word -> word.trimEnd('.', ',', ';', ':').all { it.isLetter() || it == '-' } } && '=' !in credentials
-  return if (noSecret(credentials) || plain || (words.size > 1 && prose(words.first()))) credentials else "…"
+  return if (noSecret(credentials) || plain || (words.size > 1 && prose(words.first()))) credentials else "…" + afterCode(before, credentials)
 }
 
 /** [text] with the value of each secret that j3 knows by its shape as `…`, and each other word as it was. */
 internal fun maskValues(text: String): String {
   var out = ADDRESS_CREDENTIALS.replace(text, "://…@")
-  out = AUTHORIZATION_PARTS.replace(out) { "${it.groupValues[1]}…" }
-  out = AUTHORIZATION.replace(out) { it.groupValues[1] + authorizationMasked(it.groupValues[2]) }
+  out = out.let { all -> AUTHORIZATION_PARTS.replace(all) { "${it.groupValues[1]}…" + afterCode(all.take(it.range.first), it.value.substring(it.groupValues[1].length)) } }
+  out = out.let { all -> AUTHORIZATION.replace(all) { it.groupValues[1] + authorizationMasked(it.groupValues[2], all.take(it.range.first)) } }
   out = AUTHORIZATION_BARE.replace(out) { "${it.groupValues[1]}…" }
   out = BEARER_VALUE.valueMasked(out) { name, value -> prose(value) || noSecret(value) || plainAfterBearer(name, value) }
   out = OPTION_SECRET.replace(out) { option ->
     val name = option.groupValues[1]
     val value = option.value.substring(name.length).trimStart()
-    if (noSecret(value) || (prose(value) && value[0].isLetter())) option.value else option.value.dropLast(value.length) + masked(value)
+    if (noSecret(value) || (prose(value) && value[0].isLetter())) option.value else option.value.dropLast(value.length) + masked(value, out.take(option.range.first))
   }
   val keeps = { name: String, value: String -> noSecret(value) || counts(name, value) }
   out = QUOTED_NAME.valueMasked(out, keeps)
@@ -129,7 +149,7 @@ internal fun maskValues(text: String): String {
     val (name, value) = found.destructured
     // A declaration in code: what stands there without quotes is a name or a call, and no text.
     val code = value[0].isLetter() && DECLARES.containsMatchIn(out.substring(maxOf(0, found.range.first - 12), found.range.first))
-    if (code || keeps(name, value)) found.value else name + masked(value)
+    if (code || keeps(name, value)) found.value else name + masked(value, out.take(found.range.first))
   }
   return TOKEN_SHAPE.replace(out, "…")
 }
