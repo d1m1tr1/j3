@@ -15,6 +15,8 @@ internal class J3Startup : ProjectActivity {
     if (j3.workspace.J3Workspace.isWorkspace(project)) j3.ui.removeLanguageStrips(project)
     // The account pages of the GitHub and GitLab plugins are in no window: j3 signs in through gh.
     j3.ui.removeHostingPages(project)
+    // The gear at the end of the top bar stands over the icons of the right side bar.
+    j3.ui.TopBarColumn.install(project)
     if (logged.compareAndSet(false, true)) {
       LOG.info("j3 plugin loaded")
       // The login shell's PATH, asked once: agents, sign-in terminals and project commands are looked for on it.

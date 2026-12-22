@@ -44,7 +44,7 @@ internal suspend fun watched(scope: CoroutineScope, name: String, limitMs: Long,
  * work log are seven in each theme. The count of the lists of Files is of a minute. A real check of models can try two
  * ways of 20 s each, with the close of each and a look at the agent's home. `motion-load` measures fourteen moments of 30 s, the first after 90 s.
  */
-internal fun devLimitMs(command: String): Long = netWatchSeconds(command)?.let { (it + 60) * 1000L } ?: if (command.startsWith("model-check-real")) 120_000L else if (command.startsWith("motion-parts")) 1_500_000L else when (command) {
+internal fun devLimitMs(command: String): Long = netWatchSeconds(command)?.let { (it + 60) * 1000L } ?: if (command.startsWith("top-bar-column")) 180_000L else if (command.startsWith("model-check-real")) 120_000L else if (command.startsWith("motion-parts")) 1_500_000L else when (command) {
   "background-shots" -> 180_000L
   "background-real" -> 240_000L
   "codex-background-real" -> 360_000L
