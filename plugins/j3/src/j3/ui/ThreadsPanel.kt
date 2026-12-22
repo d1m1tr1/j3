@@ -558,6 +558,7 @@ private fun ThreadListRow(
   }
   var overRow by remember { mutableStateOf(false) }
   val dropDrawn by DropDev.shown.collectAsState()
+  val takesDrop = overRow || dropDrawn == "row:" + row.threadId
   Box(
     Modifier.dropTarget(DROP_FILES, enabled = true, over = { overRow = it }) { (it as? Dropped.Files)?.let { files -> actions.drop(row.threadId, files.paths) } }
       .onFocusChanged { within = it.hasFocus }
@@ -582,9 +583,10 @@ private fun ThreadListRow(
         row, Modifier.heightIn(min = with(androidx.compose.ui.platform.LocalDensity.current) { tallest.toDp() }), inList = shown, kidsOpen = kidsOpen, onToggleKids = onToggleKids, buttons = { ThreadRowButtons(row, actions, over, buttonsSource) },
         onStarter = actions.open, onOpen = { actions.open(row.threadId) }, onMenu = { actions.menu(row.threadId) }, customActions = custom, state = state,
         onAnswer = onAnswer, answerPressed = answerPressed, onWordDropped = { wordDropped = it },
+        dropWords = if (takesDrop) dropWord("thread") else null,
       )
     }
-    if (overRow || dropDrawn == "row:" + row.threadId) KitDropMark(dropWord("thread"), RoundedCornerShape(KitRadius.dp.card))
+    if (takesDrop) KitDropMark(null, RoundedCornerShape(KitRadius.dp.card))
   }
 }
 

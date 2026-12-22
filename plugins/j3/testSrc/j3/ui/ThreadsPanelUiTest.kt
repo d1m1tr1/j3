@@ -3,8 +3,10 @@ package j3.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.Key
@@ -18,6 +20,7 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
@@ -32,6 +35,7 @@ import androidx.compose.ui.test.runComposeUiTest
 import androidx.compose.ui.unit.dp
 import j3.dev.ThreadListSamples
 import j3.ui.kit.KitMode
+import j3.ui.kit.KitSpace
 import j3.ui.kit.LocalKit
 import j3.ui.kit.awaitSwingTimers
 import j3.ui.kit.capturePanel
@@ -107,6 +111,36 @@ class ThreadsPanelUiTest {
       }
       DropDev.shown.value = null
       awaitSwingTimers()
+    }
+  }
+
+  /** The words of line 2 end before the tag, the tag has the place of the project, and the row keeps its height, for each kind of row. */
+  @Test
+  fun `the tag of a row that takes a drop lies over no words and moves nothing`() {
+    val rows = ThreadListSamples.frame3State().groups.flatMap { it.rows }.associateBy { it.threadId }
+    val samples = listOf(rows.getValue("upd"), rows.getValue("lay"), rows.getValue("pay"), rows.getValue("pay").copy(selected = true), rows.getValue("tax"), rows.getValue("rev"), rows.getValue("upd").copy(kind = RowKind.SETTLED))
+    // A row with its buttons on line 2, as under the pointer, is lower than its chip.
+    val withButtons = rows.getValue("img").copy(prTone = rows.getValue("tax").prTone, prNumber = "#41")
+    for (row in samples + withButtons) for (width in listOf(200, 316)) runComposeUiTest {
+      var over by mutableStateOf(false)
+      setContent {
+        CompositionLocalProvider(LocalKit provides kitValues(KitMode.Light), androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(1f)) {
+          Box(Modifier.width(width.dp).testTag("row")) { j3.ui.kit.KitThreadRow(row, inList = if (row == withButtons) j3.ui.kit.RowShown(over = false, ring = true, inside = false) else null, buttons = { Box(Modifier.size(16.dp)) }, onAnswer = {}, dropWords = if (over) dropWord("thread") else null) }
+        }
+      }
+      waitForIdle()
+      val what = "${row.threadId} ${row.kind} selected=${row.selected} at $width"
+      val before = onNodeWithTag("row").fetchSemanticsNode().size
+      over = true
+      waitForIdle()
+      assertEquals(before, onNodeWithTag("row").fetchSemanticsNode().size, what)
+      val tag = onNodeWithText(dropWord("thread"), useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        .let { it.copy(left = it.left - KitSpace.s1_5, right = it.right + KitSpace.s1_5) }
+      assertEquals(width - 8f, tag.right, 1f, what)
+      val texts = onAllNodes(androidx.compose.ui.test.SemanticsMatcher.keyIsDefined(SemanticsProperties.Text), useUnmergedTree = true).fetchSemanticsNodes()
+        .filter { it.layoutInfo.isPlaced && it.config[SemanticsProperties.Text].none { t -> t.text == dropWord("thread") } }
+      assertEquals(emptyList<String>(), texts.filter { it.boundsInRoot.overlaps(tag) }.map { it.config[SemanticsProperties.Text].toString() }, what)
+      assertEquals(0, onAllNodesWithText(row.projectLabel, useUnmergedTree = true).fetchSemanticsNodes().count { it.layoutInfo.isPlaced }, what)
     }
   }
 

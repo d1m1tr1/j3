@@ -40,6 +40,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -357,6 +358,8 @@ fun KitThreadRow(
   answerPressed: Boolean = false,
   /** Told whether line 1 had no room for the state word and drew only its dot. */
   onWordDropped: (Boolean) -> Unit = {},
+  /** What a drop on the row does, while files are over it: it stands at the end of the row's last line of words, in place of the project or the buttons. */
+  dropWords: String? = null,
 ) {
   val colors = Kit.colors
   val mode = Kit.mode
@@ -371,7 +374,8 @@ fun KitThreadRow(
   val look = threadRowLook(colors, mode, row.selected, shown.over, quiet, row.unread, word?.tone, word?.dot, second?.tone ?: RowTone.Quiet, row.prTone)
   val slots = rowSlots(Kit.px, badgeSide(BadgeSize.Inline, Kit.px.badge.line), Kit.size.dot)
   // Kit.png frame 3: a selected row that is not under the pointer keeps its time and project ("Selected approval").
-  val showButtons = buttons != null && (shown.over || shown.ring || (inList == null && shown.inside && !state.byPointer))
+  val buttonsDue = buttons != null && (shown.over || shown.ring || (inList == null && shown.inside && !state.byPointer))
+  val showButtons = buttonsDue && dropWords == null
   val shape = RoundedCornerShape(KitRadius.dp.card)
   val label = row.label?.let { KitLabels.of(it, dark = mode != KitMode.Light) }?.let { kitColor(it) }
     ?.let { if (row.selected) markOnSelection(KitMark.Label, it, mode, colors) else it }
@@ -445,9 +449,9 @@ fun KitThreadRow(
         TitleAndChip(
           Modifier.weight(1f), titleKept, gap,
           // A row of two lines has its chip on line 2, after the project (ThreadListA.png A4).
-          chip = if (one && !onLine1 && room >= CHIP_GOES && row.prTone != null) ({ RowChip(row, look) }) else null,
-          end = if (onLine1) null else ({ RowEnd(row, look, word?.word, word?.dot, frozen = still) }),
-          endShort = if (onLine1 || word == null) null else ({ RowEnd(row, look, word.word, word.dot, wordShown = false, frozen = still) }),
+          chip = if (one && !onLine1 && dropWords == null && room >= CHIP_GOES && row.prTone != null) ({ RowChip(row, look) }) else null,
+          end = if (one && dropWords != null) ({ KitDropTag(dropWords) }) else if (onLine1) null else ({ RowEnd(row, look, word?.word, word?.dot, frozen = still) }),
+          endShort = if (onLine1 || word == null || (one && dropWords != null)) null else ({ RowEnd(row, look, word.word, word.dot, wordShown = false, frozen = still) }),
           dropped = dropped, wordKept = wordKept, endWidthFull = endWidth(row, word?.word, measurer),
         ) {
           Row(horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s1), verticalAlignment = Alignment.CenterVertically) {
@@ -461,7 +465,7 @@ fun KitThreadRow(
         AnswerLines(
           row, second, look, slots, inset, room, answerOffered(row), answerPressed, onAnswer!!, inList != null, onStarter,
           buttons = if (showButtons && place == HoverPlace.Line2) buttons else null, buttonsFocus = inList?.actionsFocus.takeIf { enterButtons },
-          actionCount = if (buttons == null) 0 else j3.ui.hoverButtons(row).size,
+          actionCount = if (buttons == null) 0 else j3.ui.hoverButtons(row).size, dropWords = dropWords,
         )
       }
       else if (!one) {
@@ -470,15 +474,23 @@ fun KitThreadRow(
           horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s2), verticalAlignment = Alignment.CenterVertically,
         ) {
           Box(Modifier.weight(1f)) { if (second != null) Line2Words(second, look, row.selected, inList != null, onStarter, wide = room >= ROW_REPLY_WORDS_MIN) }
-          if (showButtons && place == HoverPlace.Line2) {
+          val project = @Composable {
+            RowProject(
+              row, look, nameShown = room >= NAME_GOES, markShown = row.kind == RowKind.DONE || room >= MARK_GOES,
+              linesShown = room >= CHIP_GOES, chipShown = room >= CHIP_GOES,
+            )
+          }
+          if (dropWords != null) Box(contentAlignment = Alignment.CenterEnd) {
+            // The project gives only its height, unless the buttons had its place: a chip makes the line higher, and the row stays as high under the pointer.
+            if (!buttonsDue || place != HoverPlace.Line2) Box(Modifier.layout { measurable, constraints -> measurable.measure(constraints).let { layout(0, it.height) {} } }) { project() }
+            KitDropTag(dropWords)
+          }
+          else if (showButtons && place == HoverPlace.Line2) {
             Box(Modifier.height(slots.line2.dp), contentAlignment = Alignment.Center) {
               RowButtons(if (groupAll) null else inList, buttons!!)
             }
           }
-          else RowProject(
-            row, look, nameShown = room >= NAME_GOES, markShown = row.kind == RowKind.DONE || room >= MARK_GOES,
-            linesShown = room >= CHIP_GOES, chipShown = room >= CHIP_GOES,
-          )
+          else project()
         }
       }
     }
@@ -697,13 +709,14 @@ private fun Line2Words(line: Line2, look: ThreadRowLook, selected: Boolean, inLi
  * the request fit whole in [ANSWER_LINES] lines at line 2's width and the font ([answerFits], measured here), they are
  * drawn whole, then `Approve once` (primary, its tooltip names the request) and `Deny`, off while [pressed]. Else
  * line 2 is cut as on any row and `Open the thread to answer` stands under it. At the right stand the row's [buttons]
- * while they show, else the project.
+ * while they show, else the project. While files are over the row, [dropWords] stand there, and the words are cut beside
+ * them: the row keeps its height, so the pointer stays on it.
  */
 @Composable
 private fun AnswerLines(
   row: ThreadRow, second: Line2, look: ThreadRowLook, slots: RowSlots, inset: androidx.compose.ui.unit.Dp, room: Float, offered: Boolean, pressed: Boolean,
   onAnswer: (String) -> Unit, inList: Boolean, onStarter: (String) -> Unit, buttons: (@Composable RowScope.() -> Unit)?,
-  buttonsFocus: androidx.compose.ui.focus.FocusRequester?, actionCount: Int,
+  buttonsFocus: androidx.compose.ui.focus.FocusRequester?, actionCount: Int, dropWords: String?,
 ) {
   val measurer = androidx.compose.ui.text.rememberTextMeasurer()
   val code = Kit.type.code
@@ -729,14 +742,17 @@ private fun AnswerLines(
     val endWidth = maxOf(project.width, actionsWidth)
     val gap = KitSpace.dp.s2.roundToPx()
     val width = (constraints.maxWidth - endWidth - if (endWidth > 0) gap else 0).coerceAtLeast(0)
-    val fits = offered && measurer.measure(
+    val whole = measurer.measure(
       words, style, overflow = TextOverflow.Clip, softWrap = true, maxLines = ANSWER_LINES, constraints = androidx.compose.ui.unit.Constraints(maxWidth = width),
-    ).let { answerFits(it.lineCount, it.hasVisualOverflow) }
+    )
+    val fits = offered && answerFits(whole.lineCount, whole.hasVisualOverflow)
+    val tag = if (dropWords == null) null else subcompose("drop") { KitDropTag(dropWords) }.single().measure(any)
+    val beside = if (tag == null) width else minOf(width, (constraints.maxWidth - tag.width - gap).coerceAtLeast(0))
     val slot = slots.line2.dp.roundToPx()
     val text = subcompose("words") {
-      if (fits) BasicText(words, style = style, maxLines = ANSWER_LINES)
+      if (fits) BasicText(words, style = style, maxLines = whole.lineCount, overflow = TextOverflow.Ellipsis)
       else Box(Modifier.heightIn(min = slots.line2.dp), contentAlignment = Alignment.CenterStart) { Line2Words(second, look, row.selected, inList, onStarter) }
-    }.map { it.measure(androidx.compose.ui.unit.Constraints(maxWidth = width)) }
+    }.map { it.measure(androidx.compose.ui.unit.Constraints(maxWidth = beside)) }
     val below = subcompose("below") {
       val ask = row.answer
       if (fits && ask?.allowId != null) {
@@ -754,10 +770,10 @@ private fun AnswerLines(
         BasicText("Open the thread to answer", style = Kit.type.secondary.copy(color = inkAsked), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
       }
     }.map { it.measure(androidx.compose.ui.unit.Constraints(maxWidth = constraints.maxWidth)) }
-    val line = maxOf(text.maxOfOrNull { it.height } ?: 0, slot)
+    val line = maxOf(text.maxOfOrNull { it.height } ?: 0, if (fits) whole.size.height else 0, slot)
     layout(constraints.maxWidth, line + below.sumOf { it.height }) {
       for (placeable in text) placeable.place(0, 0)
-      end.place(constraints.maxWidth - end.width, ((slot - end.height) / 2).coerceAtLeast(0))
+      (tag ?: end).let { it.place(constraints.maxWidth - it.width, ((slot - it.height) / 2).coerceAtLeast(0)) }
       var y = line
       for (placeable in below) { placeable.place(0, y); y += placeable.height }
     }
