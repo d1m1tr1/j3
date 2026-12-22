@@ -148,6 +148,13 @@ internal fun motionGate(live: Boolean, frozen: Boolean, liveSinceMs: Long?, iden
 fun motionRuns(): Boolean =
   LocalMotion.current.allowed.value && LocalWindowInfo.current.isWindowFocused && (LocalPanelShowing.current ?: Showing).value
 
+/** When something that started at [wallMs] of the system's clock began, on the clock of the marks: a mark of it does not wait its start delay again. */
+@Composable
+internal fun liveSince(wallMs: Long?): Long? {
+  val clock = LocalMotion.current.clock
+  return remember(wallMs, clock) { wallMs?.let { clock.nowMs() - (System.currentTimeMillis() - it) } }
+}
+
 /**
  * Scrolls to [index]. It glides while motion may run ([runs] reads [motionRuns] as a state), and stands there at once
  * where it may not, also when that changes on the way. A scroll of the user ends it, as it ends the list's own.

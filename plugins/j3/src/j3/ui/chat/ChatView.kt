@@ -294,11 +294,12 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
   ) {
     val list = rememberLazyListState()
     val foreground = liveProcesses(state.items, state.running)
-    val backgroundNow = remember(state.background, state.followed) { backgroundRunning(state.background, state.followed) }
-    val liveKeys = remember(foreground, backgroundNow) {
+    // What runs in the background comes from the thread's LiveWork, as in Details and in the thread's row (#79).
+    val liveNow = remember(state.live) { state.live.live }
+    val liveKeys = remember(foreground, liveNow) {
       buildSet {
         foreground.forEach { add(it.key) }
-        backgroundNow.filter { it.kind == j3.threads.BackgroundKind.COMMAND }.forEach { add(it.toolKey) }
+        liveNow.filter { it.kind == j3.sessions.LiveKind.COMMAND }.forEach { add(it.toolKey) }
       }
     }
     var revealed by remember(model.threadId) { mutableStateOf<String?>(null) }
@@ -464,7 +465,7 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
                     WorkLogView(history, open, { toggled[block.key] = !open }, if (block.running) elapsed else null, state.workDir, toggled, onOpenDiff, tab.openFile, state.quick.scripts,
                               turnEndTime(block, block === state.blocks.lastOrNull { it is ChatBlock.Activity }, state.turn, state.finishedAt,
                                           state.items.filterIsInstance<TranscriptItem.Cut>().map { it.at }, java.time.ZoneId.systemDefault()),
-                              behind = subagentsBehind(state.background, state.followed)) {
+                              behind = subagentsBehind(state.background, state.followed), pinned = liveKeys) {
                       ItemView(it, model, onOpenDiff)
                     }
                   }
@@ -496,14 +497,10 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
     // The agent's question sits above the composer while the turn waits. The composer stays usable under it.
     // Read once and not again: what was read last is shown, said to be out of date, and takes no answer.
     if (state.readProblem != null && state.items.isNotEmpty()) Text(state.readProblem!!, color = Kit.colors.warning)
-    RunningPanel(foreground, backgroundNow.size, onShow = { revealAsked = it }) {
-      backgroundLine(backgroundNow, chatWords.getString("process.background"), " · ")?.let { line ->
-        val stop = stopLook(state.running, state.queued.isNotEmpty(), stopping = backgroundNow.isNotEmpty() && backgroundNow.all { it.taskId in state.stopping })
-        val agents = backgroundNow.count { it.kind == j3.threads.BackgroundKind.SUBAGENT }
-        // Details opens the Background group of the Details window (#79 Ruling 7): no dialog.
-        BackgroundLineRow(line, stop, stopName(backgroundNow.size - agents, agents), onDetails = tab.showBackground,
-                          onStop = { model.stopBackground(backgroundNow.map(::liveKeyOf)) })
-      }
+    androidx.compose.runtime.key(model.threadId) {
+      val lines = remember(foreground, liveNow, state.running, state.queued.isNotEmpty()) { runningLines(foreground, liveNow, state.running, state.queued.isNotEmpty()) }
+      // Details opens the Background group of the Details window (#79 Ruling 7). Stop of a command is the composer's: it stops the turn.
+      RunningPanel(lines, RunningActions(show = { revealAsked = it }, details = tab.showBackground, stopTurn = model::stop, stopBackground = { model.stopBackground(it) }))
     }
     androidx.compose.runtime.key(model.threadId) {
       val blocked = state.question != null || state.gone != null ||

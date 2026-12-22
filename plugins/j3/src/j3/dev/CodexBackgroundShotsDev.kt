@@ -16,9 +16,6 @@ import j3.threads.nextOwnPart
 import j3.threads.runningBackground
 import j3.ui.J3_DARK
 import j3.ui.J3_LIGHT
-import j3.ui.chat.backgroundLine
-import j3.ui.chat.backgroundRows
-import j3.ui.chat.backgroundRunning
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
@@ -51,16 +48,17 @@ internal suspend fun codexBackgroundDev(remember: (String) -> Unit, show: suspen
     val store = ThreadSessions.getInstance().store
     fun items() = store.transcript(id)
     fun notices() = items().filterIsInstance<TranscriptItem.CommandEnded>()
-    val line = backgroundLine(backgroundRunning(backgroundRows(items()), session.followedTasks))
+    val line = j3.ui.chat.runningLines(emptyList(), session.liveWork.value.live, turnRuns = false, queued = false).singleOrNull()
+    val dashed = line?.mark == j3.ui.chat.LineMark.Dashed
     val count = store.get(id)?.backgroundAgents
-    check(runningBackground(items()).size == 2 && line?.dashed == true && count == 1)
+    check(runningBackground(items()).size == 2 && dashed && count == 1)
     withTimeout(10_000) { while (notices().size < 2) delay(20) }
     delay(300)
     val ownTurns = nextOwnPart(items(), 1) - 1
     check(ownTurns == 0 && session.ownEndedBy == null && !session.busy)
     check(notices().map { it.kind } == listOf("command", "subagent") && notices().all { it.state == "finished" && it.exit == null })
     check(runningBackground(items()).isEmpty())
-    "line=${line.words} dashed=${line.dashed} count=$count notice=${notices().size} ownTurns=$ownTurns"
+    "line=${line?.words} dashed=$dashed count=$count notice=${notices().size} ownTurns=$ownTurns"
   }
 
 internal suspend fun codexBackgroundShots(

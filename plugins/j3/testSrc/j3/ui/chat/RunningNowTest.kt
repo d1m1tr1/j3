@@ -14,7 +14,7 @@ import org.junit.jupiter.api.Test
 /** The lines of Running now as data (#74 Task 11, board M6), from the thread's live work (#79). */
 class RunningNowTest {
   private val owner = Owner(1, "s")
-  private val build = ForegroundProcess("tool-1", LineWords("Running", "npm run build -- --watch", 1_000))
+  private val build = ForegroundProcess("tool-1", "npm run build -- --watch", 1_000)
   private fun entry(key: String, what: String, kind: LiveKind = LiveKind.COMMAND, state: LiveState = LiveState.RUNNING, toolKey: String = "tool-$key") =
     LiveEntry(key, "task-$key", kind, LiveProvider.CLAUDE, owner, what, what, 5_000, state, toolKey = toolKey)
   private fun agent(key: String, what: String = "Check $key", state: LiveState = LiveState.RUNNING) = entry(key, what, LiveKind.SUBAGENT, state)
@@ -31,7 +31,7 @@ class RunningNowTest {
     assertEquals(LineMark.Ring to 1_000L, line.mark to line.since)
     assertTrue(line.code)
     // Its command is not known yet: Claude Code calls it Terminal at first.
-    val unknown = lines(listOf(ForegroundProcess("t", LineWords("Running", null, 1_000)))).single()
+    val unknown = lines(listOf(ForegroundProcess("t", null, 1_000))).single()
     assertEquals("Current turn, running", lineSaid(unknown, null))
     assertEquals("Show in chat: current turn", buttonName(firstButton(unknown), unknown))
   }
@@ -96,13 +96,17 @@ class RunningNowTest {
     val none = emptyList<RunningLine>()
     val first = lines(listOf(build), three.take(1), turnRuns = true)
     assertEquals(listOf("Current turn, npm run build -- --watch, running", "Background, Check a, running"), runningNews(none, first))
-    assertEquals(none, runningNews(first, first))
+    assertEquals(emptyList<String>(), runningNews(first, first))
     // One more subagent: only the new one is said, though the line now counts two.
     val more = lines(listOf(build), three.take(2), turnRuns = true)
     assertEquals(listOf("Background, Check b, running"), runningNews(first, more))
     val stopping = lines(live = listOf(three[0].copy(state = LiveState.STOPPING), three[1]))
     assertEquals(listOf("Current turn, npm run build -- --watch, ended", "Background, Check a, stopping"), runningNews(more, stopping))
     assertEquals(listOf("Background, Check a, ended", "Background, Check b, ended"), runningNews(stopping, none))
+    // The Stop did not end it: it runs again, said once.
+    val again = lines(live = three.take(2))
+    assertEquals(listOf("Background, Check a, running"), runningNews(stopping, again))
+    assertEquals(emptyList<String>(), runningNews(again, lines(live = three.take(2))))
     // A command that its agent sent to the background goes on: no end is said.
     val moved = lines(live = listOf(entry("bg", "npm run build -- --watch", toolKey = "tool-1")))
     assertEquals(listOf("Background, npm run build -- --watch, running"), runningNews(lines(listOf(build), turnRuns = true), moved))

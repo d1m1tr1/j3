@@ -314,12 +314,14 @@ private class LogContext(
   val workDir: String?, val onOpenFile: ((java.nio.file.Path) -> Unit)?, val counts: (FileDiff) -> Pair<Int, Int>?,
   /** How wide the rows are, in dp, and what measures their texts. */
   val width: Int, val measurer: TextMeasurer,
+  /** The calls whose ring is in Running now. */
+  val pinned: Set<String> = emptySet(),
 ) {
   /** A narrow row has no room for a note beside its time. */
   val narrow: Boolean get() = width < NARROW
 
   /** The same for the rows that stand [WORDS_EDGE] further in. */
-  fun inset(): LogContext = LogContext(block, toggled, onOpenDiff, item, workDir, onOpenFile, counts, width - WORDS_EDGE, measurer)
+  fun inset(): LogContext = LogContext(block, toggled, onOpenDiff, item, workDir, onOpenFile, counts, width - WORDS_EDGE, measurer, pinned)
 }
 
 /** A row narrower than this, in dp, is narrow. */
@@ -361,6 +363,8 @@ internal fun WorkLogView(
   endTime: String? = null,
   /** The background subagents of the thread, by the key of the call that started each: see [subagentsBehind]. */
   behind: Map<String, BackgroundRow> = emptyMap(),
+  /** The calls that Running now shows: their mark turns there, so a line of one, brought back by Show in chat, keeps its icon. */
+  pinned: Set<String> = emptySet(),
   item: @Composable (TranscriptItem) -> Unit,
 ) {
   val counts = remember { LineCounts() }
@@ -404,7 +408,7 @@ internal fun WorkLogView(
     }
     val rows = if (open) log.second else outsideFold(log.second)
     if (rows.isNotEmpty()) BoxWithConstraints(Modifier.fillMaxWidth().padding(top = S.s1_5)) {
-      Rows(rows, LogContext(block, toggled, onOpenDiff, item, workDir, onOpenFile, counts::of, maxWidth.value.toInt(), measurer))
+      Rows(rows, LogContext(block, toggled, onOpenDiff, item, workDir, onOpenFile, counts::of, maxWidth.value.toInt(), measurer, pinned))
     }
   }
 }
@@ -508,7 +512,7 @@ private fun StepRow(tip: String?, content: @Composable () -> Unit) {
  *
  * While the call of the row runs ([RowWords.live]), the kit's ring of 12 stands in the slot of the icon, in the same ink
  * (board #74 M1). It turns, and holds still under the pointer, with the focus in the row and while a word of the row is
- * selected. The icon comes back when the call ends; the slot is the same, so no word moves. [callKey] is the call.
+ * selected. A call that Running now shows has its ring there and its icon here. The icon comes back when the call ends; the slot is the same, so no word moves. [callKey] is the call.
  */
 @Composable
 private fun WorkLine(words: RowWords, open: Boolean?, context: LogContext, link: Boolean = false, stepKey: String? = null, callKey: String? = stepKey, onOpenDiff: (() -> Unit)? = null, onClick: (() -> Unit)?) {
@@ -516,7 +520,7 @@ private fun WorkLine(words: RowWords, open: Boolean?, context: LogContext, link:
   val (name, tail) = fittedWords(words, context, link, hasDiff = onOpenDiff != null)
   val state = rememberRowShown()
   // Only a row that runs reads what is selected.
-  val ring = callKey?.takeIf { words.live && words.mark == null }
+  val ring = callKey?.takeIf { words.live && words.mark == null && it !in context.pinned }
   StepRow(words.tip) {
     KitRow(
       name = name, modifier = Modifier.pastColumn().showStep(stepKey), tail = tail, state = state, leadSaid = liveSaid(words), textKey = ring, fact = words.fact, factTone = words.tone, strong = words.strong,

@@ -149,6 +149,9 @@ val rowStopGlyph: DrawScope.(Color) -> Unit = { ink ->
 /** Show in chat (board M6 `JUMP`): an arrow down onto a line, as paths of a 16 line icon. */
 val JUMP_ICON = listOf("M8 2.5v7.5M5 7l3 3 3-3M3.5 13h9")
 
+/** Details (board M6 `panel`): a window with a pane at its right, as paths of a 16 line icon. */
+val PANEL_ICON = listOf("M4 3h8a1.5 1.5 0 0 1 1.5 1.5v7a1.5 1.5 0 0 1-1.5 1.5h-8a1.5 1.5 0 0 1-1.5-1.5v-7a1.5 1.5 0 0 1 1.5-1.5z", "M9.5 3v10")
+
 /** The kind icon of a command (board `TERM`): a box with a prompt and a line, as paths of a 16 line icon. */
 val TERMINAL_ICON = listOf(
   "M3.5 3h9a1.5 1.5 0 0 1 1.5 1.5v7a1.5 1.5 0 0 1-1.5 1.5h-9a1.5 1.5 0 0 1-1.5-1.5v-7a1.5 1.5 0 0 1 1.5-1.5z",

@@ -100,27 +100,33 @@ class ComposerKitUiTest {
     var shown: String? = null
     setContent {
       Panel(KitMode.Dark, 13, 540, 160) {
-        RunningPanel(liveProcesses(listOf(start, call.copy(status = status)), true), 0, { shown = it }) {}
+        RunningPanel(runningLines(liveProcesses(listOf(start, call.copy(status = status)), true), emptyList(), turnRuns = true, queued = false), RunningActions(show = { shown = it }))
       }
     }
-    onNodeWithText("Running now · 1").assertExists()
-    onNodeWithContentDescription("Collapse").performClick()
-    onNodeWithContentDescription("Show in chat").assertDoesNotExist()
-    onNodeWithContentDescription("Expand").performClick()
-    onNodeWithContentDescription("Current turn, tests.cmd --module intellij.j3.tests").assertExists()
-    onNodeWithContentDescription("Show in chat").performClick()
+    // The heading folds the block, and the line's buttons come with the focus on it.
+    val line = "Current turn, tests.cmd --module intellij.j3.tests"
+    val show = "Show in chat: current turn, tests.cmd --module intellij.j3.tests"
+    onNodeWithContentDescription("Running now · 1, expanded").performClick()
+    onNodeWithContentDescription(line, substring = true).assertDoesNotExist()
+    onNodeWithContentDescription("Running now · 1, collapsed").performClick()
+    onNodeWithContentDescription(show).assertDoesNotExist()
+    onNodeWithContentDescription(line, substring = true).requestFocus()
+    onNodeWithContentDescription(show).performClick()
     runOnIdle {
       assertEquals("tool", shown)
       status = ToolStatus.DONE
     }
-    onNodeWithContentDescription("Show in chat").assertDoesNotExist()
-    onNodeWithText("Running now · 1").assertDoesNotExist()
+    onNodeWithContentDescription(show).assertDoesNotExist()
+    onNodeWithContentDescription("Running now", substring = true).assertDoesNotExist()
   }
 
   @Test
   fun currentWorkScrollsIndependentlyOfHistoryAndQueue() = runComposeUiTest {
-    val commands = (1..9).map { ForegroundProcess("task$it", LineWords("Running", "build --target module-$it", null)) }
+    val commands = (1..9).map { ForegroundProcess("task$it", "build --target module-$it", null) }
     val queued = j3.sessions.QueuedMessage("m", "Check the screenshots next.")
+    val live = listOf("x", "y").map {
+      j3.sessions.LiveEntry(it, it, j3.sessions.LiveKind.COMMAND, j3.sessions.LiveProvider.CLAUDE, j3.sessions.Owner(1, "s"), "make $it", "make $it", 0)
+    }
     var details = false
     var stopped = false
     setContent {
@@ -128,10 +134,7 @@ class ComposerKitUiTest {
         androidx.compose.foundation.lazy.LazyColumn(Modifier.height(140.dp).testTag("history")) {
           items(40) { BasicText("Completed step $it", modifier = Modifier.padding(S.s1), style = j3.ui.kit.Kit.type.body.copy(color = j3.ui.kit.Kit.colors.inkMuted)) }
         }
-        RunningPanel(commands, 2, {}) {
-          BackgroundLineRow(LineWords("Background · 2 commands", null, null), StopLook("Stop", true, null), stopName(2, 0),
-                            { details = true }, { stopped = true })
-        }
+        RunningPanel(runningLines(commands, live, turnRuns = false, queued = false), RunningActions(details = { details = true }, stopBackground = { stopped = it == listOf("x", "y") }))
         QueuePanel(listOf(queued), answerable = true, running = true, canSteer = true, {}, {}, {})
       }
     }
@@ -146,8 +149,9 @@ class ComposerKitUiTest {
     assertEquals(history, onNodeWithText("Completed step 24").getBoundsInRoot())
     assertEquals(bottom, queue.getBoundsInRoot())
     capturePanel("sample", "running-history", 660, 420)
-    onNodeWithContentDescription(DETAILS_NAME).performClick()
-    onNodeWithContentDescription(stopName(2, 0)).performClick()
+    onNodeWithContentDescription("Background, 2 commands, running").requestFocus()
+    onNodeWithContentDescription("Details: background, 2 commands").performClick()
+    onNodeWithContentDescription("Stop: background, 2 commands").performClick()
     runOnIdle { assertTrue(details && stopped) }
   }
 

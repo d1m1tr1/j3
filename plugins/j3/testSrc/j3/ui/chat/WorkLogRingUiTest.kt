@@ -66,12 +66,12 @@ class WorkLogRingUiTest {
 
   private val ink = kitColors(dark = true).inkMuted
 
-  private fun ComposeUiTest.log(rig: MotionRig, steps: () -> List<TranscriptItem>) = motionSurface(rig) {
+  private fun ComposeUiTest.log(rig: MotionRig, steps: () -> List<TranscriptItem>, pinned: () -> Set<String> = { emptySet() }) = motionSurface(rig) {
     JewelTheme(testTheme(kitValues(KitMode.Dark)), swingCompatMode = false) {
       KitSelectionContainer {
         Column(Modifier.width(600.dp).testTag("log")) {
           WorkLogView(ChatBlock.Activity("activity:a", steps(), running = true, seconds = null, turn = 1, continued = false), open = true, onToggle = {}, elapsed = 3, workDir = "/w",
-                      toggled = androidx.compose.runtime.remember { mutableStateMapOf() }, onOpenDiff = {}) {}
+                      toggled = androidx.compose.runtime.remember { mutableStateMapOf() }, onOpenDiff = {}, pinned = pinned()) {}
           Box(Modifier.size(10.dp).testTag("elsewhere").focusable())
         }
       }
@@ -209,5 +209,24 @@ class WorkLogRingUiTest {
     status = ToolStatus.DONE
     motionFrames()
     assertEquals(0, rig.motion.subscribers)
+  }
+
+  @Test
+  fun `a line whose call Running now shows keeps its icon, so no command has a ring in both places`() = runComposeUiTest {
+    val rig = MotionRig()
+    var pinned by mutableStateOf(emptySet<String>())
+    // Two running commands. After 2 s Running now has them, and Show in chat brought the first line back.
+    log(rig, { listOf(call("a", "npm test", "execute", ToolStatus.RUNNING), call("b", "Search totals", "search", ToolStatus.RUNNING)) }, { pinned })
+    passMs(rig, 400)
+    motionFrames()
+    assertEquals(2, rig.motion.subscribers)
+    phaseTo(rig, 0)
+    val ring = slot("Running")
+    pinned = setOf("a")
+    motionFrames()
+    assertEquals(1, rig.motion.subscribers)
+    assertTrue(slot("Running") != ring)
+    assertEquals("top", gap("Searching"))
+    assertEquals("Running, npm test, 0:03, collapsed", said("Running"), "the line still says that it runs")
   }
 }

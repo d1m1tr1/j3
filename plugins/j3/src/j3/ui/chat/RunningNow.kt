@@ -42,8 +42,8 @@ private fun counted(count: Int, one: String, many: String): String = "$count ${i
 internal fun runningLines(foreground: List<ForegroundProcess>, live: List<LiveEntry>, turnRuns: Boolean, queued: Boolean): List<RunningLine> = buildList {
   val current = runningWords.getString("process.current")
   for (process in foreground) {
-    val what = process.line.command
-    add(RunningLine(process.key, LineMark.Ring, current, what, code = true, process.line.since, StopLook("Stop", true, null), stopping = false,
+    val what = process.command
+    add(RunningLine(process.key, LineMark.Ring, current, what, code = true, process.since, StopLook(runningWords.getString("process.stop"), true, null), stopping = false,
                     listOf(RunningTask(process.key, process.key, current, what, stopping = false))))
   }
   val running = live.filter { it.state.live }
@@ -91,7 +91,8 @@ internal fun runningNews(before: List<RunningLine>, now: List<RunningLine>): Lis
       val old = was[task.key]
       when {
         task.stopping && old?.stopping != true -> said(task, "process.said.stopping")
-        old == null -> said(task, "process.said.running")
+        // Also when a Stop did not end it: the last word was stopping.
+        old == null || old.stopping && !task.stopping -> said(task, "process.said.running")
         else -> null
       }
     }

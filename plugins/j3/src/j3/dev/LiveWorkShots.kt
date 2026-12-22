@@ -110,11 +110,6 @@ internal suspend fun liveWorkShots(): String {
   // L5: the dev server and the subagent live; pytest ended 1m ago, after the reply.
   val l5 = reply(cmd("dev", Board.DEV, 14 * MIN + 2 * sec), agent("ag", Board.AGENT, 6 * MIN + 11 * sec), cmd("py", Board.PYTEST, 2 * MIN + 12 * sec))
     .with(LiveSignal.RecordEnded("py", owner, LiveState.ENDED, 0, now - 1 * MIN))
-  // The transcript's rows of L5: pytest's still reads running there; the live work no longer follows it.
-  val l5Rows = l5.entries.map { e ->
-    j3.ui.chat.BackgroundRow(e.taskId, e.label, e.startedAt, j3.threads.BackgroundState.RUNNING, null, null, "", "s-1",
-      if (e.kind == j3.sessions.LiveKind.SUBAGENT) j3.threads.BackgroundKind.SUBAGENT else j3.threads.BackgroundKind.COMMAND, e.toolKey)
-  }
   fun facts(state: LiveWorkState, head: ActivityHeader, opened: Boolean = false, turnRuns: Boolean = false) = DetailsFacts(
     title = "Release 0.1.7", threadId = "lw", activity = head, started = true, lastSaid = "Released 0.1.7 to the beta channel.",
     live = liveGroups(state, turnRuns, false, true, opened, now),
@@ -187,14 +182,8 @@ internal suspend fun liveWorkShots(): String {
       run {
         val image = withContext(Dispatchers.EDT) {
           StatesSheet.compose(356, 300, whole = true) {
-            // As the chat makes it: the transcript's rows that the live work follows (pytest ended: not counted).
-            val running = j3.ui.chat.backgroundRunning(l5Rows, j3.ui.chat.liveFollowed(l5))
-            val agents = running.count { it.kind == j3.threads.BackgroundKind.SUBAGENT }
-            j3.ui.chat.RunningPanel(emptyList(), running.size, {}) {
-              j3.ui.chat.backgroundLine(running, "Background", " · ")?.let { line ->
-                j3.ui.chat.BackgroundLineRow(line, j3.ui.chat.stopLook(false, false, stopping = false), j3.ui.chat.stopName(running.size - agents, agents), {}, {})
-              }
-            }
+            // As the chat makes it: from the live work (pytest ended: not counted).
+            j3.ui.chat.RunningPanel(j3.ui.chat.runningLines(emptyList(), l5.live, turnRuns = false, queued = false), j3.ui.chat.RunningActions())
           }
         }
         val saved = "dev-frame-livework-l5-running-$name.png"

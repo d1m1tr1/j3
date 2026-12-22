@@ -7043,8 +7043,7 @@ internal class DevCommands : ProjectActivity {
   private fun backgroundLineOf(id: String): Pair<String?, Int> {
     val sessions = ThreadSessions.getInstance()
     val followed = sessions.get(id).followedTasks
-    val line = j3.ui.chat.backgroundLine(j3.ui.chat.backgroundRunning(j3.ui.chat.backgroundRows(sessions.store.transcript(id)), followed))
-    return line?.words to followed.size
+    return backgroundOf(id)?.words to followed.size
   }
 
   /**
@@ -7207,11 +7206,9 @@ internal class DevCommands : ProjectActivity {
   /** The thread of the dev command `subagents`. `subagents-shots` draws it. */
   @Volatile private var subagentThread: String? = null
 
-  /** The line of the background work of the thread [id], as the chat draws it now; null with no line. */
-  private fun lineWordsOf(id: String): j3.ui.chat.LineWords? {
-    val sessions = ThreadSessions.getInstance()
-    return j3.ui.chat.backgroundLine(j3.ui.chat.backgroundRunning(j3.ui.chat.backgroundRows(sessions.store.transcript(id)), sessions.get(id).followedTasks))
-  }
+  /** The background line of Running now of the thread [id], from its live work as the chat draws it; null with no line. */
+  private fun backgroundOf(id: String): j3.ui.chat.RunningLine? =
+    j3.ui.chat.runningLines(emptyList(), ThreadSessions.getInstance().get(id).liveWork.value.live, turnRuns = false, queued = false).singleOrNull()
 
   /** The first step of the thread [id] that stands under the row of a background subagent; null with none. */
   private fun subagentStep(id: String): TranscriptItem.ToolCall? {
@@ -7239,10 +7236,10 @@ internal class DevCommands : ProjectActivity {
     val id = backgroundReplay(project, "subagent", 1, "Check the parser")
     subagentThread = id
     withTimeoutOrNull(10_000) { while (subagentStep(id) == null) delay(20) }
-    val line = lineWordsOf(id)
+    val line = backgroundOf(id)
     val store = ThreadSessions.getInstance().store
     val ownTurns = j3.threads.nextOwnPart(store.transcript(id), 1) - 1
-    return "line=${line?.words} dashed=${line?.dashed} count=${store.get(id)?.backgroundAgents} status=${shownStatus(id)} child=${subagentStep(id) != null} ownTurns=$ownTurns thread=$id"
+    return "line=${line?.words} dashed=${line?.let { it.mark == j3.ui.chat.LineMark.Dashed }} count=${store.get(id)?.backgroundAgents} status=${shownStatus(id)} child=${subagentStep(id) != null} ownTurns=$ownTurns thread=$id"
   }
 
   /**
@@ -7314,7 +7311,7 @@ internal class DevCommands : ProjectActivity {
     sessions.close(first)
     delay(1000)
     val state = store.transcript(first).filterIsInstance<TranscriptItem.Background>().map { it.state }
-    return "pictures=$pictures afterClose[state=$state count=${store.get(first)?.backgroundAgents} status=${shownStatus(first)} line=${lineWordsOf(first) != null}] theme=${before?.id}"
+    return "pictures=$pictures afterClose[state=$state count=${store.get(first)?.backgroundAgents} status=${shownStatus(first)} line=${backgroundOf(first) != null}] theme=${before?.id}"
   }
 
   /**
@@ -7352,7 +7349,7 @@ internal class DevCommands : ProjectActivity {
     val order = java.util.concurrent.CopyOnWriteArrayList<String>()
     val notes = launch {
       val open = linkedMapOf<String, () -> Boolean>(
-        "line" to { lineWordsOf(thread.id) != null }, "started" to { said("started") }, "step" to { subagentStep(thread.id) != null },
+        "line" to { backgroundOf(thread.id) != null }, "started" to { said("started") }, "step" to { subagentStep(thread.id) != null },
         "notice" to { notice() != null }, "ended" to { said("ended") }, "over" to { over() },
       )
       while (open.isNotEmpty()) {
@@ -7371,7 +7368,7 @@ internal class DevCommands : ProjectActivity {
       if (!await(90_000) { item() != null }) {
         return@coroutineScope "line=false thread=${store.get(thread.id)?.state}/${store.get(thread.id)?.outcome} items=${items().map { it::class.simpleName }}"
       }
-      val line = await(2_000) { lineWordsOf(thread.id) != null }
+      val line = await(2_000) { backgroundOf(thread.id) != null }
       delay(400)
       frame(project, "subagents-real-line", quiet = true, logs = false)
       val started = await(30_000) { said("started") }

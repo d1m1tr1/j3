@@ -57,8 +57,8 @@ class BackgroundLineTest {
   @Test
   fun thePinMasksCommandsForBothTheScreenAndSpeech() {
     for (command in listOf("curl -H 'Authorization: Bearer abc123secret' https://example.invalid", "npm test --token abc123secret")) {
-      val line = foregroundProcesses(listOf(start, process.copy(command = command))).single().line
-      assertFalse("abc123secret" in backgroundSpoken(line))
+      val line = foregroundProcesses(listOf(start, process.copy(command = command))).single()
+      assertFalse("abc123secret" in line.command.orEmpty())
       assertEquals(process.startedAt, line.since)
     }
   }
@@ -78,7 +78,7 @@ class BackgroundLineTest {
         if (text(line, "sessionUpdate") == "tool_call") j3.agents.AgentEvent.ToolCallStarted(id, text(line, "title")!!, text(line, "kind")!!, emptyList(), command = command)
         else j3.agents.AgentEvent.ToolCallUpdated(id, if (text(line, "status") == "completed") ToolStatus.DONE else null, text(line, "title"), null, null, command = command)
       )
-      foregroundProcesses(listOf(start, call!!)).singleOrNull()?.line?.command
+      foregroundProcesses(listOf(start, call!!)).singleOrNull()?.command
     }
     assertEquals("sleep 60; echo done", seen[1])
     assertEquals(listOf(false, false, false, false, false, true), seen.map { it == null }, "$seen")
@@ -94,7 +94,7 @@ class BackgroundLineTest {
       val now = j3.ui.threadNow(thread, listOf(start, call)) as j3.ui.ThreadNow.Running
       if (want != null) assertEquals(want, now.command)
       assertFalse("abc123secret" in now.command)
-      assertEquals(foregroundProcesses(listOf(start, call)).single().line.command, j3.ui.line2OfNow(now, 0)?.code)
+      assertEquals(foregroundProcesses(listOf(start, call)).single().command, j3.ui.line2OfNow(now, 0)?.code)
     }
   }
 
@@ -120,53 +120,10 @@ class BackgroundLineTest {
   private val suite = row("bii5195wh", "./gradlew test --tests 'app.*'")
   private val server = row("c7k2m9xqa", "npm run dev", startedAt = 9_000)
 
-  @Test
-  fun `no running command gives no line`() {
-    assertNull(backgroundLine(emptyList()))
-  }
-
-  @Test
-  fun `one running command gives the word, the command and the start`() {
-    assertEquals(LineWords("Running", "./gradlew test --tests 'app.*'", 5_000), backgroundLine(listOf(suite)))
-  }
-
-  @Test
-  fun `more than one running command gives the count, with no command and no time`() {
-    assertEquals(LineWords("Running 2 commands", null, null), backgroundLine(listOf(suite, server)))
-    assertEquals(LineWords("Running 3 commands", null, null), backgroundLine(listOf(suite, server, row("x", "sleep 9"))))
-  }
-
   private fun agent(id: String, description: String, startedAt: Long = 7_000) =
     BackgroundRow(id, description, startedAt, BackgroundState.RUNNING, null, null, "/tmp/p/s/tasks/$id.output", "s", j3.threads.BackgroundKind.SUBAGENT, "t1-tool-$id")
 
   private val waiter = agent("a2c56e17aeb4150b0", "Wait and say ok")
-  private val builder = agent("b1", "Build the parser", startedAt = 8_000)
-
-  @Test
-  fun `one running subagent gives the word, the description and the start, with the dashed circle and no code font`() {
-    assertEquals(LineWords("Running", "Wait and say ok", 7_000, dashed = true, code = false), backgroundLine(listOf(waiter)))
-    // One command is as it was: the terminal, and the command as code.
-    assertEquals(LineWords("Running", "./gradlew test --tests 'app.*'", 5_000, dashed = false, code = true), backgroundLine(listOf(suite)))
-  }
-
-  @Test
-  fun `more than one gives the count of each kind, and the dashed circle when a subagent runs`() {
-    assertEquals(LineWords("Running 2 subagents", null, null, dashed = true), backgroundLine(listOf(waiter, builder)))
-    assertEquals(LineWords("Running 3 subagents", null, null, dashed = true), backgroundLine(listOf(waiter, builder, agent("c1", "Read the logs"))))
-    assertEquals(LineWords("Running 1 command and 1 subagent", null, null, dashed = true), backgroundLine(listOf(suite, waiter)))
-    assertEquals(LineWords("Running 2 commands and 1 subagent", null, null, dashed = true), backgroundLine(listOf(suite, waiter, server)))
-    assertEquals(LineWords("Running 1 command and 2 subagents", null, null, dashed = true), backgroundLine(listOf(waiter, suite, builder)))
-    assertEquals(LineWords("Running 2 commands and 2 subagents", null, null, dashed = true), backgroundLine(listOf(waiter, suite, builder, server)))
-    // Commands only: the terminal, as before.
-    assertEquals(LineWords("Running 2 commands", null, null, dashed = false), backgroundLine(listOf(suite, server)))
-  }
-
-  @Test
-  fun `a screen reader says the description of one subagent, and the counts of a mix`() {
-    assertEquals("Running, Wait and say ok", backgroundSpoken(backgroundLine(listOf(waiter))!!))
-    assertEquals("Running 1 command and 1 subagent", backgroundSpoken(backgroundLine(listOf(suite, waiter))!!))
-    assertEquals("Running 2 subagents", backgroundSpoken(backgroundLine(listOf(waiter, builder))!!))
-  }
 
   @Test
   fun `the rows have the kind and the key of the call of each item`() {
@@ -179,23 +136,6 @@ class BackgroundLineTest {
       listOf(j3.threads.BackgroundKind.COMMAND to "t1-tool-1", j3.threads.BackgroundKind.SUBAGENT to "t1-tool-a", j3.threads.BackgroundKind.COMMAND to "t1-tool-m"),
       backgroundRows(items).map { it.kind to it.toolKey },
     )
-  }
-
-  @Test
-  fun `a screen reader says the word and the command, and never the time`() {
-    assertEquals("Running, ./gradlew test --tests 'app.*'", backgroundSpoken(backgroundLine(listOf(suite))!!))
-    assertEquals("Running 2 commands", backgroundSpoken(backgroundLine(listOf(suite, server))!!))
-  }
-
-  @Test
-  fun `the two buttons have names, and Stop names one command or more`() {
-    assertEquals("Details of the background work", DETAILS_NAME)
-    assertEquals("Stop the background command", stopName(1, 0))
-    assertEquals("Stop the background commands", stopName(2, 0))
-    assertEquals("Stop the background agent", stopName(0, 1))
-    assertEquals("Stop the background agents", stopName(0, 2))
-    assertEquals("Stop the background work", stopName(1, 1))
-    assertEquals("Stop the background work", stopName(2, 3))
   }
 
   @Test
@@ -216,7 +156,10 @@ class BackgroundLineTest {
     // pytest's row still reads running in the transcript, but the live work does not follow it: it is not counted.
     val running = backgroundRunning(listOf(server, waiter, suite), liveFollowed(live))
     assertEquals(2, running.size)
-    assertEquals("Background · 1 command and 1 subagent", backgroundLine(running, "Background", " · ")!!.words)
+    // Running now's line is made of the same live work, as Details and the thread's row are.
+    val line = runningLines(emptyList(), live.live, turnRuns = false, queued = false).single()
+    assertEquals("Background" to "1 command and 1 subagent", line.words to line.what)
+    assertEquals(live.counts.commands + live.counts.subagents, line.tasks.size)
   }
 
   @Test
