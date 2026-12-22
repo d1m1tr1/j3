@@ -147,6 +147,26 @@ class ThreadSessionHeldTurnTest {
   }
 
   @Test
+  fun `a new turn stores the agent that got it, also a turn of another thread's message`() = withTempHome {
+    agentTest { background ->
+      val f = held(background)
+      f.session.sendNow(f.waits("second")).join()
+      f.session.deliverFromThread(j3.talk.ThreadFacts("other", "Tidy routes", "claude", "/tmp", ThreadState.IDLE, null, false), "Which file?", onDropped = {})
+      f.agent.end()
+      f.await("both are answered") { f.agent.prompts.size == 2 }
+      f.awaitIdle()
+      val stored = f.store.transcript(f.id).mapNotNull {
+        when (it) {
+          is TranscriptItem.UserMessage -> it.text to it.agentId
+          is TranscriptItem.FromThread -> it.text to it.agentId
+          else -> null
+        }
+      }
+      assertEquals(listOf("first" to "held", "second" to "held", "Which file?" to "held"), stored)
+    }
+  }
+
+  @Test
   fun `send now pressed twice while a subagent runs gives the message once`() = withTempHome {
     agentTest { background ->
       val f = held(background)

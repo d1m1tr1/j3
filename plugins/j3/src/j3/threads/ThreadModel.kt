@@ -187,6 +187,16 @@ data class J3Thread(
   val backgroundFinishedAt: Long? = null,
   /** The end of the last turn, kept when [backgroundFinishedAt] took its place in [finishedAt]. Read it by [turnEnd]. */
   val turnFinishedAt: Long? = null,
+  /** The number of the segment that runs: one more at each change of the thread's agent. */
+  val segment: Int = 0,
+  /** The segments that are over, the oldest first. Empty for a thread that had one agent only. */
+  val segments: List<AgentSegment> = emptyList(),
+  /** The agent before the last change, for as long as the user can go back to its session. Null when there is no such way back. */
+  val previous: PreviousAgent? = null,
+  /** The agent of the segment that runs has taken no message yet that opened it: only the user's own message starts it. */
+  val opening: Boolean = false,
+  /** A session that cannot be resumed is given the conversation with the next message. Never set in a thread that had one agent only. */
+  val handoffIfNew: Boolean = false,
 ) {
   /** How many background subagents of the thread run now: [live]'s subagents. */
   val backgroundAgents: Int get() = live.subagents
@@ -270,6 +280,10 @@ sealed interface TranscriptItem {
     val quotes: List<j3.sessions.QuoteRef> = emptyList(),
     /** The project's rules that went to the agent in front of this message; null when none went. */
     val rulesSent: j3.permissions.rules.SentRules? = null,
+    /** The id of the agent that got this message. Null for a message saved before j3 kept it: see [agentOfTurn]. */
+    val agentId: String? = null,
+    /** The conversation that went to the agent in front of this message; null when none went. */
+    val handover: SentHandover? = null,
   ) : TranscriptItem
 
   @Serializable @SerialName("AgentMessage")
@@ -442,6 +456,8 @@ sealed interface TranscriptItem {
   data class FromThread(override val key: String, val fromThread: String, val fromTitle: String, val fromAgent: String, val text: String,
     /** A note of j3 about a thread that [fromThread] started, not a message of that thread's agent. */
     val note: Boolean = false,
+    /** The id of the agent that got this message, as in [UserMessage]. */
+    val agentId: String? = null,
   ) : TranscriptItem
 
   /**

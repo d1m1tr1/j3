@@ -1318,6 +1318,8 @@ class ThreadSession(
     val connection = connection
     // The turn the message is meant for, counted before the agent is asked: the answer can come after that turn.
     val turn = nextTurn(store.transcript(threadId)) - 1
+    // And the agent that is asked.
+    val asked = store.get(threadId)?.agentId
     val outcome = if (connection == null || !running.get() || !_canSteer.value) SteerOutcome.NO_RUNNING_TURN else try {
       // No answer in time: the agent was asked, and whether it took the message is not known.
       // What was selected in files goes in front of the words, as for a message that starts a turn.
@@ -1344,7 +1346,7 @@ class ThreadSession(
       val key = "t$turn-s${System.nanoTime()}"
       synchronized(transcriptOrder) {
         store.append(threadId, TranscriptItem.UserMessage(key, message.text, attachments = message.attachments, steer = true, selections = refs(selectionsOf(message.text, message.selections, message.selectionsFolder)),
-                                                           quotes = quotesOf(message.text, message.quotes).map { it.ref }))
+                                                           quotes = quotesOf(message.text, message.quotes).map { it.ref }, agentId = asked))
         talk.userSpoke(threadId)
         // Only for a message the agent said it took: one it may not have is not called sent in the other thread.
         if (outcome != SteerOutcome.UNKNOWN) linkQuotes(quotesOf(message.text, message.quotes), key, turn)
@@ -1709,7 +1711,7 @@ class ThreadSession(
    * The number of the turn that starts next: one more than any turn that left a row. A turn whose message was refused
    * leaves rows and no message; the next turn must not write over them.
    */
-  private fun nextTurn(items: List<TranscriptItem>): Int = (items.maxOfOrNull { TURN_KEY.find(it.key)?.groupValues?.get(1)?.toIntOrNull() ?: 0 } ?: 0) + 1
+  private fun nextTurn(items: List<TranscriptItem>): Int = (items.maxOfOrNull { j3.threads.turnNumberOf(it.key) ?: 0 } ?: 0) + 1
 
   /**
    * One turn. True when it ended the ordinary way: the agent finished, nothing failed and nobody stopped it.
@@ -1822,9 +1824,9 @@ class ThreadSession(
       // What was selected in files goes with the words; the thread keeps the files and the lines, not the text.
       val selections = selectionsOf(text, message.selections, message.selectionsFolder)
       val quotes = quotesOf(text, message.quotes)
-      if (from != null) store.append(threadId, TranscriptItem.FromThread("t$turn-u", from.id, from.title, from.agent, text, note = message.note))
+      if (from != null) store.append(threadId, TranscriptItem.FromThread("t$turn-u", from.id, from.title, from.agent, text, note = message.note, agentId = store.get(threadId)?.agentId))
       else {
-        store.append(threadId, TranscriptItem.UserMessage("t$turn-u", text, attachments = message.attachments, selections = refs(selections), quotes = quotes.map { it.ref }))
+        store.append(threadId, TranscriptItem.UserMessage("t$turn-u", text, attachments = message.attachments, selections = refs(selections), quotes = quotes.map { it.ref }, agentId = store.get(threadId)?.agentId))
         talk.userSpoke(threadId)
       }
       // Taken in a folder the thread has left since, in the moment before the session had the message: said, not sent.
@@ -5568,7 +5570,6 @@ class ThreadSession(
     const val NOT_WHILE_A_TURN_RUNS = "Not while a turn runs."
     /** How many files a notice names of the ones a restore left as they are. */
     private const val SKIPPED_NAMED = 5
-    val TURN_KEY = Regex("^(?:setup-)?t(\\d+)(?:-|$)")
   }
 }
 
