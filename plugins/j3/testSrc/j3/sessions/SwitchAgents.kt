@@ -37,6 +37,14 @@ internal class SwitchAgents {
     @Volatile var answer: suspend (String) -> List<AgentEvent> = { listOf(AgentEvent.MessageChunk("done"), AgentEvent.TurnEnded("end_turn")) }
     /** Whether the turn of a message stays open after the events of [answer], which then have no end: until a cancel or [Connection.finish]. */
     @Volatile var holds: (String) -> Boolean = { false }
+    /** The id of each new session of [claude]; null for one that no other has. */
+    @Volatile var session: String? = null
+    /** The process of the agent, in the table of the test; null for an agent with none. */
+    @Volatile var process: ProcIdentity? = null
+    /** Whether the processes of the agent are gone when it is closed. Else the test completes [Connection.ended]. */
+    @Volatile var endsAtClose = true
+    /** Whether a close ends the turn that is held open. */
+    @Volatile var closeEndsTurn = true
     /** Whether a cancel ends the turn that is held open. */
     @Volatile var cancels = true
     /** Runs at a steered message before the claim. */
@@ -88,8 +96,10 @@ internal class SwitchAgents {
 
     /** Completed by the test when the process of the agent exits. */
     override val exited = CompletableDeferred<Int>()
-    /** Completed by the test when the processes of the agent are gone. A close does not complete it. */
+    /** Completed when the processes of the agent are gone: at the close, or by the test ([Plan.endsAtClose]). */
     override val ended = CompletableFuture<AgentEnd>()
+
+    override val agentProcess: AgentProcess? get() = plan.process?.let { AgentProcess(it) }
 
     private val modeSaid = Channel<AgentEvent.ModeChanged>(Channel.UNLIMITED)
     override val modeAnnouncements: Flow<AgentEvent.ModeChanged> = modeSaid.receiveAsFlow()
@@ -110,7 +120,7 @@ internal class SwitchAgents {
       askedToResume = resumeSessionId
       plan.onStart()
       val resumed = resumeSessionId != null && plan.resumes(resumeSessionId)
-      val id = if (resumed) resumeSessionId!! else "$agentId-${sessions.incrementAndGet()}"
+      val id = if (resumed) resumeSessionId!! else plan.session?.takeIf { agentId == "claude-test" } ?: "$agentId-${sessions.incrementAndGet()}"
       session = id
       return SessionInfo(id, plan.models, null, resumed = resumed, canSteer = plan.canSteer)
     }
@@ -153,8 +163,9 @@ internal class SwitchAgents {
     }
     override fun close() {
       closed = true
+      if (plan.endsAtClose) ended.complete(AgentEnd())
       // An agent that is gone gives no end.
-      finish(AgentEvent.Failed("The agent stopped."))
+      if (plan.closeEndsTurn) finish(AgentEvent.Failed("The agent stopped."))
     }
   }
 }

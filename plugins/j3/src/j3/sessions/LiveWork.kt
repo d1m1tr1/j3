@@ -314,6 +314,8 @@ private fun stoppingOr(entry: LiveEntry, state: LiveState, exit: Int?, at: Long,
     entry.stop?.sent == StopStep.KILL -> LiveState.STOPPED to EndedBy.STOP_KILL
     entry.stop?.sent == StopStep.TERM -> LiveState.STOPPED to EndedBy.STOP_TERM
     state == LiveState.STOPPED -> LiveState.STOPPED to EndedBy.STOP_AGENT
+    // A stop that asked nobody, and the agent was closed for it: its subagents, and a command that went with it, are stopped by that.
+    entry.stop?.asked == false && by == EndedBy.SESSION -> LiveState.STOPPED to EndedBy.STOP_AGENT
     else -> state to by
   } else state to by
   return entry.copy(state = end, exit = exit, endedAt = at, endedBy = endedBy, lastSignalAt = at)

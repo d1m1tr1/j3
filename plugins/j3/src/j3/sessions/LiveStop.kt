@@ -68,6 +68,8 @@ class LiveStop(
   internal var killMs: Long = STOP_KILL_MS,
   internal var lookMs: Long = STOP_LOOK_MS,
   private val now: () -> Long = System::currentTimeMillis,
+  /** [reserve] for [pressDirect]: whoever started the entries, nobody is asked, and a command with no kept identity is not reserved. */
+  private val reserveDirect: (keys: Collection<String>, id: Long) -> List<LiveEntry> = { _, _ -> emptyList() },
 ) {
   private val attempts = AtomicLong()
 
@@ -78,6 +80,19 @@ class LiveStop(
     if (reserved.isEmpty()) return null
     scope.launch { run(id, reserved) }
     return id
+  }
+
+  /**
+   * Stops [keys] with no word to any agent, for a change of agent that the user confirmed: each command that j3 has the
+   * identity of gets SIGTERM at once and SIGKILL [killMs] later, by the steps and the checks of [press]. A subagent
+   * gets no signal: it ends with its agent, and reads stopped. An entry that is stopping already keeps its own
+   * attempt. Gives the keys that it reserved: each reads otherwise than stopping when the steps are over.
+   */
+  fun pressDirect(keys: Collection<String>): Set<String> {
+    val id = attempts.incrementAndGet()
+    val reserved = reserveDirect(keys, id)
+    if (reserved.isNotEmpty()) scope.launch { run(id, reserved) }
+    return reserved.mapTo(HashSet()) { it.key }
   }
 
   /** The entry [key] now, when this attempt [id] still holds it: STOPPING with its id. To be read under [stepLock]. */

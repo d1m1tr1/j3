@@ -41,6 +41,11 @@ class LiveStopTest {
       retained = { extra }, apply = { state = apply(state, it) },
       gone = { e -> state = apply(state, LiveSignal.ProcessGone(e.key, e.owner, e.identity, scope.testScheduler.currentTime, 0, 1)) },
       now = { scope.testScheduler.currentTime },
+      reserveDirect = { keys, id ->
+        state.entries.filter { it.key in keys && it.state == LiveState.RUNNING && (it.kind == LiveKind.SUBAGENT || it.identity != null) }.onEach {
+          state = apply(state, LiveSignal.StopAsked(it.key, it.owner, StopAttempt(id, StopStep.ASKED, asked = false), scope.testScheduler.currentTime))
+        }
+      },
     )
     fun of(key: String = "bg-a") = state.entries.single { it.key == key }
   }
@@ -143,6 +148,23 @@ class LiveStopTest {
     assertEquals(emptyList<String>(), h.messages)
     at(3_000)
     assertEquals(listOf("KILL 30", "KILL 31", "KILL 32"), t.signals.drop(3))
+  }
+
+  @Test
+  fun `a direct stop asks no living agent, signals what has a kept identity, and leaves an attempt that runs alone`() = runTest {
+    val t = table().apply { dieOn = true; add(70, 21, 700) }
+    val h = harness(entry(identity = t.id(30)), entry("bg-b", identity = null), entry("bg-c", identity = null, kind = LiveKind.SUBAGENT), entry("bg-d", identity = t.id(70)), t = t)
+    h.stop.press(listOf("bg-d"))
+    runCurrent()
+    val asked = h.of("bg-d").stop
+    assertEquals(setOf("bg-a", "bg-c"), h.stop.pressDirect(listOf("bg-a", "bg-b", "bg-c", "bg-d", "gone")))
+    runCurrent()
+    // The one message is the ordinary Stop's.
+    assertEquals(listOf("Stop the background command task-bg-d: sleep 60"), h.messages)
+    assertEquals(listOf("TERM 30", "TERM 31", "TERM 32"), t.signals.sorted())
+    assertEquals(listOf(LiveState.RUNNING, LiveState.STOPPING), listOf("bg-b", "bg-c").map { h.of(it).state })
+    assertEquals(false, h.of("bg-c").stop?.asked)
+    assertEquals(asked, h.of("bg-d").stop)
   }
 
   @Test

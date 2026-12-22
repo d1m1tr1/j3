@@ -47,7 +47,8 @@ class SwitchAgentsTest {
 
   @Test
   fun `ended completes only when the test says so`() = agentTest { scope ->
-    val agent = SwitchAgents().claude.connect(scope) as SwitchAgents.Connection
+    val agents = SwitchAgents().apply { next.endsAtClose = false }
+    val agent = agents.claude.connect(scope) as SwitchAgents.Connection
     agent.close()
     assertTrue(agent.closed)
     assertFalse(agent.ended.isDone || agent.exited.isCompleted)
