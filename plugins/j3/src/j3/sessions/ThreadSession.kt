@@ -1007,6 +1007,9 @@ class ThreadSession(
   /** A seam for tests and dev runs: told the text of each message as it goes to the agent. */
   internal var sentToAgent: ((String) -> Unit)? = null
 
+  /** The seams for tests of a handover and of a change of agent. */
+  internal val switchSeams = SwitchSeams()
+
   /** A seam for tests: runs in the worker after a turn is completely over and before the next message is picked. */
   internal var betweenTurns: (suspend () -> Unit)? = null
 

@@ -2,13 +2,16 @@ package j3.threads
 
 import java.util.concurrent.ConcurrentHashMap
 
-/** Only a Replay thread named by a dev command or test may use Codex's forms. */
+/** Only a Replay thread named by a dev command or test may use Codex's forms, and an agent that a dev run or a test made. */
 internal object CodexFormsDev {
   val replay: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+  /** The ids of such agents. Their threads have the forms for as long as they have the agent. */
+  val agents: MutableSet<String> = ConcurrentHashMap.newKeySet()
 }
 
 internal fun codexForms(agentId: String, threadId: String): Boolean =
-  agentId == "codex" || (agentId == "replay" && threadId in CodexFormsDev.replay)
+  agentId == "codex" || (agentId == "replay" && threadId in CodexFormsDev.replay) || agentId in CodexFormsDev.agents
 
 /** A child and a command can have the same id. Their tasks are separate in the thread. */
 internal fun codexTaskId(kind: BackgroundKind, id: String, generation: Long = 0): String = when {

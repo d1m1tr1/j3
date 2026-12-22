@@ -1,0 +1,138 @@
+package j3.sessions
+
+import j3.agents.AgentConnection
+import j3.agents.AgentDefinition
+import j3.agents.AgentEnd
+import j3.agents.AgentEvent
+import j3.agents.Dispatch
+import j3.agents.Message
+import j3.agents.ModelChoice
+import j3.agents.OwnTurn
+import j3.agents.SessionInfo
+import j3.agents.SteerOutcome
+import j3.permissions.PermissionMode
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.receiveAsFlow
+import java.nio.file.Path
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * Two agents for the tests of a change of agent: [claude], with a Plan mode, and [codex], without one. Each connection
+ * of them is kept in [made] with controls of its own. What the next connections do is set with [next] before they start.
+ */
+internal class SwitchAgents {
+  /** What the connections that are made from now on do. */
+  class Plan {
+    /** Runs in the start. It can wait, and it can throw what a start fails with. */
+    @Volatile var onStart: suspend () -> Unit = {}
+    /** Whether the agent takes the session that it is asked to resume. */
+    @Volatile var resumes: (String) -> Boolean = { true }
+    /** The answer to a message. It ends with the end of the turn, or with none when the agent dies. */
+    @Volatile var answer: suspend (String) -> List<AgentEvent> = { listOf(AgentEvent.MessageChunk("done"), AgentEvent.TurnEnded("end_turn")) }
+    /** Whether the agent takes a mode it is told. */
+    @Volatile var takesMode: (String) -> Boolean = { true }
+    @Volatile var models: List<ModelChoice> = emptyList()
+    @Volatile var canSteer = true
+  }
+
+  @Volatile var next = Plan()
+  val made = CopyOnWriteArrayList<Connection>()
+  private val sessions = AtomicInteger()
+
+  val claude = AgentDefinition(
+    "claude-test", "Claude Code", modeIds = mapOf(PermissionMode.PLAN to "plan", PermissionMode.SUPERVISED to "default", PermissionMode.AUTO to "auto"),
+  ) { Connection("claude-test", next).also { made += it } }
+
+  val codex = AgentDefinition("codex-test", "Codex", modeIds = mapOf(PermissionMode.SUPERVISED to "read-only", PermissionMode.AUTO to "agent")) {
+    Connection("codex-test", next).also { made += it }
+  }
+
+  fun byId(id: String): AgentDefinition? = listOf(claude, codex).firstOrNull { it.id == id }
+
+  /** The connections of the agent [id], the oldest first. */
+  fun of(id: String): List<Connection> = made.filter { it.agentId == id }
+
+  /** Every text that went out, to whichever agent, in order. */
+  val claimed = CopyOnWriteArrayList<Pair<String, String>>()
+
+  inner class Connection(val agentId: String, val plan: Plan) : AgentConnection {
+    /** The texts for which the claim was given: what this agent got. */
+    val prompts = CopyOnWriteArrayList<String>()
+    /** The texts that the session gave this connection, also those whose claim was refused. */
+    val offered = CopyOnWriteArrayList<String>()
+    val steered = CopyOnWriteArrayList<String>()
+    val modes = CopyOnWriteArrayList<String>()
+    val cancels = AtomicInteger()
+    @Volatile var askedToResume: String? = null
+    @Volatile var session: String? = null
+    @Volatile var closed = false
+
+    /** Completed by the test when the process of the agent exits. */
+    override val exited = CompletableDeferred<Int>()
+    /** Completed by the test when the processes of the agent are gone. A close does not complete it. */
+    override val ended = CompletableFuture<AgentEnd>()
+
+    private val modeSaid = Channel<AgentEvent.ModeChanged>(Channel.UNLIMITED)
+    override val modeAnnouncements: Flow<AgentEvent.ModeChanged> = modeSaid.receiveAsFlow()
+    fun saysMode(id: String) { modeSaid.trySend(AgentEvent.ModeChanged(id)) }
+
+    private val waiting = ConcurrentLinkedQueue<OwnTurn>()
+    private val signals = Channel<Unit>(Channel.UNLIMITED)
+    override val ownTurnSignals: Flow<Unit> = signals.receiveAsFlow()
+    override fun takeOwnTurn(): OwnTurn? = waiting.poll()
+
+    /** The agent starts a turn by itself. */
+    fun wakes(turn: OwnTurn) {
+      waiting += turn
+      signals.trySend(Unit)
+    }
+
+    override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit): SessionInfo {
+      askedToResume = resumeSessionId
+      plan.onStart()
+      val resumed = resumeSessionId != null && plan.resumes(resumeSessionId)
+      val id = if (resumed) resumeSessionId!! else "$agentId-${sessions.incrementAndGet()}"
+      session = id
+      return SessionInfo(id, plan.models, null, resumed = resumed, canSteer = plan.canSteer)
+    }
+
+    override fun prompt(text: String): Flow<AgentEvent> = prompt(Message(text), Dispatch.ALWAYS)
+    override fun prompt(message: Message): Flow<AgentEvent> = prompt(message, Dispatch.ALWAYS)
+    override fun prompt(message: Message, dispatch: Dispatch): Flow<AgentEvent> = flow {
+      offered += message.text
+      if (!dispatch.claim()) return@flow
+      prompts += message.text
+      claimed += agentId to message.text
+      for (event in plan.answer(message.text)) emit(event)
+    }
+
+    override suspend fun steer(message: Message, dispatch: Dispatch): SteerOutcome {
+      if (!dispatch.claim()) return SteerOutcome.NO_RUNNING_TURN
+      steered += message.text
+      claimed += agentId to message.text
+      return SteerOutcome.INJECTED
+    }
+
+    override suspend fun answerPermission(requestId: String, choiceId: String?) {}
+    override suspend fun selectModel(modelId: String) {}
+    override suspend fun selectEffort(effortId: String) {}
+    override suspend fun selectMode(modeId: String): Boolean {
+      modes += modeId
+      return plan.takesMode(modeId)
+    }
+    override suspend fun cancel() { cancels.incrementAndGet() }
+    override fun close() { closed = true }
+  }
+}
+
+/** The files of [home] as they are now, in a folder of their own: what a crash at this moment leaves. */
+internal fun crashed(home: Path, to: Path): Path {
+  home.toFile().copyRecursively(to.toFile(), overwrite = true)
+  return to
+}

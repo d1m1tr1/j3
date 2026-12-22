@@ -351,6 +351,19 @@ interface OwnTurn {
   fun end(reason: String = "record")
 }
 
+/**
+ * Asked by a connection right before a message goes to the agent: whether it may still go. After a yes the message
+ * counts as sent, whatever becomes of it. After a no the connection sends nothing. A connection asks once for a message.
+ */
+fun interface Dispatch {
+  suspend fun claim(): Boolean
+
+  companion object {
+    /** For a message that nobody takes back. */
+    val ALWAYS: Dispatch = Dispatch { true }
+  }
+}
+
 /** One live conversation with one agent. Not thread-safe across turns: one [prompt] at a time. */
 interface AgentConnection {
   /** Call before start for a Codex session. The connection sends the same greeting in either case. */
@@ -414,6 +427,14 @@ interface AgentConnection {
   fun prompt(message: Message): Flow<AgentEvent> = prompt(message.text)
 
   /**
+   * [prompt], when [dispatch] says yes right before the message goes. After a no the flow completes with no event. A
+   * connection that does work before it sends overrides this, and asks after that work.
+   */
+  fun prompt(message: Message, dispatch: Dispatch): Flow<AgentEvent> = kotlinx.coroutines.flow.flow {
+    if (dispatch.claim()) prompt(message).collect { emit(it) }
+  }
+
+  /**
    * Gets [message] ready to be sent: reads what its attachments need read. Returns why it cannot be sent as it is, as
    * a sentence for the user, or null. A [prompt] with the same message straight after sends exactly what was read here.
    */
@@ -425,6 +446,9 @@ interface AgentConnection {
    * [SteerOutcome.UNKNOWN] means it may have it: the message must not be sent again.
    */
   suspend fun steer(message: Message): SteerOutcome = SteerOutcome.UNSUPPORTED
+
+  /** [steer], when [dispatch] says yes right before the message goes. After a no it is [SteerOutcome.NO_RUNNING_TURN]. */
+  suspend fun steer(message: Message, dispatch: Dispatch): SteerOutcome = if (dispatch.claim()) steer(message) else SteerOutcome.NO_RUNNING_TURN
 
   /** Answers a [AgentEvent.PermissionAsked]. A null [choiceId] means the user dismissed it. */
   suspend fun answerPermission(requestId: String, choiceId: String?)
