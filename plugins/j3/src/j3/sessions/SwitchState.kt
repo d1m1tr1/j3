@@ -36,7 +36,7 @@ internal fun delivered(thread: J3Thread, segment: Int, carried: Boolean, attempt
   if (thread.segment != segment) return thread
   val now = reached(thread, segment)
   if (!carried) return now
-  val made = now.copy(handoffDue = false, opening = false, handoffIfNew = now.handoffIfNew || segment > 0, handoffSettled = attempt ?: now.handoffSettled)
+  val made = now.copy(handoffDue = false, opening = false, openingAs = null, handoffIfNew = now.handoffIfNew || segment > 0, handoffSettled = attempt ?: now.handoffSettled)
   return if (made == thread) thread else made
 }
 
@@ -59,18 +59,17 @@ internal fun switched(thread: J3Thread, from: AgentDefinition, to: AgentDefiniti
   val limited = thread.outcome == TurnOutcome.LIMITED
   // A mode that the user picked since the last change is what they want in this thread, also after a return.
   val back = thread.previous?.let { before ->
-    if (thread.permissionMode == before.switchedMode) before.copy(switchedMode = mode, to = identityOf(to))
-    else before.copy(switchedMode = mode, permissionMode = thread.permissionMode, modeBeforePlan = thread.modeBeforePlan, to = identityOf(to))
+    if (thread.permissionMode == before.switchedMode) before.copy(switchedMode = mode)
+    else before.copy(switchedMode = mode, permissionMode = thread.permissionMode, modeBeforePlan = thread.modeBeforePlan)
   } ?: PreviousAgent(
     agent = identityOf(from).copy(id = thread.agentId), agentName = from.name, segment = thread.segment, sessionId = thread.sessionId,
     modelId = thread.modelId, modelUnlisted = thread.modelUnlisted, effortId = thread.effortId,
     permissionMode = thread.permissionMode, modeBeforePlan = thread.modeBeforePlan, switchedMode = mode,
     usage = thread.usage, handoffDue = thread.handoffDue,
     limited = if (limited) LimitedState(thread.limitedUntil, thread.limitDismissed, thread.problem) else null,
-    to = identityOf(to),
   )
   return fresh(thread).copy(
-    agentId = to.id, segment = thread.segment + 1, previous = back, handoffDue = true, opening = true, handoffIfNew = false,
+    agentId = to.id, segment = thread.segment + 1, previous = back, handoffDue = true, opening = true, openingAs = identityOf(to), handoffIfNew = false,
     permissionMode = mode, modeBeforePlan = null,
     outcome = if (limited) null else thread.outcome, problem = if (limited) null else thread.problem,
   )
@@ -111,7 +110,7 @@ internal fun returned(thread: J3Thread, back: AgentDefinition): J3Thread {
     modelId = before.modelId, modelUnlisted = before.modelUnlisted, effortId = before.effortId, usage = before.usage,
     permissionMode = mode, modeBeforePlan = afterPlan,
     // Its own agent that still waits for the conversation starts with the user's message alone, as before the change.
-    handoffDue = before.handoffDue, opening = before.handoffDue && thread.segments.isNotEmpty(), handoffIfNew = true,
+    handoffDue = before.handoffDue, opening = before.handoffDue && thread.segments.isNotEmpty(), openingAs = null, handoffIfNew = true,
     outcome = if (limited != null) TurnOutcome.LIMITED else thread.outcome, problem = if (limited != null) limited.problem else thread.problem,
     limitedUntil = limited?.limitedUntil, limitDismissed = limited?.limitDismissed == true,
   )

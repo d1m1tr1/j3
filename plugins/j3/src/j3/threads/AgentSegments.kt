@@ -28,8 +28,6 @@ data class PreviousAgent(
   /** The mode that the change of agent gave the thread. */
   val switchedMode: j3.permissions.PermissionMode = j3.permissions.PermissionMode.SUPERVISED,
   val usage: ThreadUsage? = null, val handoffDue: Boolean = false, val limited: LimitedState? = null, val tried: Boolean = false,
-  /** The agent that the user confirmed in its place. A program that has another command by the first message is not that one. */
-  val to: AgentIdentity? = null,
 )
 
 /** How far the text of a [SentHandover] got. */

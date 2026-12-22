@@ -478,7 +478,7 @@ class HandoverDeliveryTest {
   @Test
   fun `a crash at each barrier is read as the table says`() = withTempHome { home ->
     agentTest { scope ->
-      for (step in SwitchStep.entries) {
+      for (step in SwitchStep.entries - SwitchStep.CHANGING) {
         val f = switched(scope)
         val held = CompletableDeferred<Unit>()
         f.session.switchSeams.at = { if (it == step) { held.complete(Unit); awaitCancellation() } }

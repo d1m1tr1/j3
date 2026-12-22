@@ -11,6 +11,8 @@ internal data class SwitchSent(
   val omitted: Boolean, val first: Boolean, val plan: Boolean,
   /** The new agent can look the notes of the thread up. */
   val notes: Boolean,
+  /** The thread whose conversation goes as well, because no agent has taken it yet; null for none. */
+  val continues: String? = null,
 )
 
 /** One live item that a change of agent is about: whose it is ([owner], the number of its connection) and its key. */
@@ -23,10 +25,12 @@ internal data class SwitchWork(val owner: Long, val key: String)
  */
 internal data class SwitchSeen(
   val segment: Int, val to: AgentIdentity, val mode: PermissionMode, val reply: Long?, val work: Map<SwitchWork, Boolean>, val sent: SwitchSent,
+  /** The rewinds of the thread: one more, or one that was undone, changes what goes. */
+  val cuts: Set<String> = emptySet(),
 ) {
   /** Whether [now] is what the user saw, or less of it: work that ended since needs no new question. */
   fun covers(now: SwitchSeen): Boolean =
-    segment == now.segment && to == now.to && mode == now.mode && sent == now.sent && (now.reply == null || now.reply == reply) &&
+    segment == now.segment && to == now.to && mode == now.mode && sent == now.sent && cuts == now.cuts && (now.reply == null || now.reply == reply) &&
     now.work.all { (item, known) -> work[item] == known }
 }
 

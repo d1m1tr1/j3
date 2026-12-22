@@ -230,7 +230,7 @@ class SwitchStateTest {
   fun `each field of a thread is either changed by a switch or named here as kept`() {
     val changed = setOf(
       "agentId", "modelId", "modelUnlisted", "sessionId", "permissionMode", "effortId", "usage", "outcome", "problem", "question", "modeBeforePlan", "limitedUntil", "continueAt",
-      "continueAskedAt", "limitDismissed", "waitingOn", "handoffDue", "notesTold", "notesDue", "segment", "previous", "opening", "handoffIfNew",
+      "continueAskedAt", "limitDismissed", "waitingOn", "handoffDue", "notesTold", "notesDue", "segment", "previous", "opening", "openingAs", "handoffIfNew",
     )
     val kept = setOf(
       "id", "title", "projectPath", "state", "createdAt", "updatedAt", "wantsWorktree", "worktreePath", "branch", "baseCommit", "readAt", "turnStartedAt", "finishedAt", "lastSaid",

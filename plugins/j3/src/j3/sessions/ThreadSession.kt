@@ -1155,6 +1155,20 @@ class ThreadSession(
   internal suspend fun heardForTest(connection: AgentConnection, said: Any) {
     if (said is AgentEvent.ModeChanged) modeAnnouncedBetweenTurns(connection, said.modeId)
     if (said is j3.agents.ModelsListed) modelsListed(connection, said)
+    if (said is AgentEvent.ToolCallStarted) lateStep(connection, said)
+    if (said is Unit) ownTurnOpened(connection)
+  }
+
+  /** For tests: how many steps wait for the start of their subagent. */
+  internal fun earlyStepsForTest(): Int = synchronized(transcriptOrder) { agentStepsEarly.size }
+
+  /** For tests: [whileIdle]. */
+  internal suspend fun whileIdleForTest(block: suspend () -> Unit) { whileIdle { block() } }
+
+  /** For tests: the last work of the thread ended now, and its Done waits. */
+  internal fun waitDoneForTest() = synchronized(transcriptOrder) {
+    _liveWork.value = _liveWork.value.copy(pendingDone = 1)
+    awaitDone(1, ++doneWaits)
   }
 
   /** The seams for tests of a handover and of a change of agent. */
@@ -1191,6 +1205,10 @@ class ThreadSession(
     }
   } ?: false
 
+  /** The name of the agent [now] of [thread] when the user confirmed another program under its id, and it has taken nothing yet; else null. */
+  private fun changedTarget(thread: j3.threads.J3Thread, now: AgentDefinition?): String? =
+    now?.name?.takeIf { thread.opening && thread.openingAs != null && identityOf(now) != thread.openingAs }
+
   /** The agent [id] as the settings have it now; null for one that is gone. */
   private fun agentNow(id: String): AgentDefinition? = if (currentAgent != null) currentAgent.invoke(id) else agent.takeIf { it.id == id }
 
@@ -1212,12 +1230,15 @@ class ThreadSession(
     }
     val visible = visibleItems(store.transcript(threadId))
     val goes = switchText(visible, handoffMask(talk.secretsOf(threadId)))
-    val sent = SwitchSent(goes != null, goes?.omitted == true, goes?.hasFirst == true, goes?.hasPlan == true, notes = namesNotes(visible))
+    val sent = SwitchSent(goes != null, goes?.omitted == true, goes?.hasFirst == true, goes?.hasPlan == true, notes = namesNotes(visible), continues = thread.continues)
     synchronized(transcriptOrder) {
       val work = _liveWork.value.live.associate { SwitchWork(it.owner.connection, it.key) to (it.identity != null) }
-      Looked.Seen(SwitchSeen(thread.segment, identityOf(to), fit.mode, synchronized(gate) { replyNow() }, work, sent))
+      Looked.Seen(SwitchSeen(thread.segment, identityOf(to), fit.mode, synchronized(gate) { replyNow() }, work, sent, cutsNow()))
     }
   }
+
+  /** The keys of the rewinds that stand in the thread. */
+  private fun cutsNow(): Set<String> = store.transcript(threadId).filterIsInstance<TranscriptItem.Cut>().mapTo(HashSet()) { it.key }
 
   /** The number of the turn that runs, or that starts now; null for none. Call under [gate]. */
   private fun replyNow(): Long? = turnNumber.takeIf { workerActive && running.get() }
@@ -1270,7 +1291,7 @@ class ThreadSession(
       val again = agentNow(target.id)
       when (val fit = switchFit(current, target, known)) {
         is SwitchFit.Refused -> SwitchResult.Refused(fit.reason) to null
-        is SwitchFit.Fits -> if (again == null || identityOf(again) != seen.to || fit.mode != seen.mode || current.segment != seen.segment) SwitchResult.LookAgain to null
+        is SwitchFit.Fits -> if (again == null || identityOf(again) != seen.to || fit.mode != seen.mode || current.segment != seen.segment || cutsNow() != seen.cuts) SwitchResult.LookAgain to null
                              else SwitchResult.Done to Changed(switched(current, from, target, fit.mode), again)
       }
     }
@@ -1325,7 +1346,11 @@ class ThreadSession(
         val leaving = connection
         if (leaving?.ended != null || stopping.isNotEmpty()) closings += Closing(agent.name, leaving?.ended, leaving?.exited, stopping)
       }
+      // Those that listen to the old agent are cancelled with the connection, and waited for a moment. Each asks also
+      // at its own effect whether the agent is still the session's.
+      val listeners = listOfNotNull(announcements, listings, ownSignals, agentStepsJob, codexJob, followerStart)
       dropConnection()
+      withTimeoutOrNull(ASIDE_WAIT_MS) { listeners.forEach { it.join() } }
       settleAside()
       // An agent can hold a pick for as long as it takes to answer. It is closed, so the wait is short; it has an end all the same.
       return withTimeoutOrNull(RETIRE_WAIT_MS) {
@@ -1344,6 +1369,10 @@ class ThreadSession(
             }
             same
           }
+          catch (_: IllegalStateException) {
+            // The thread was deleted in this moment.
+            return@withTimeoutOrNull SwitchResult.Refused(switchWord("fit.closed"))
+          }
           catch (e: java.io.IOException) {
             // The thread in memory has its new agent; the file catches up with the next write.
             LOG.warn("j3: a change of agent was not written (${e.javaClass.simpleName})")
@@ -1351,6 +1380,8 @@ class ThreadSession(
           }
           if (!written) return@withTimeoutOrNull SwitchResult.LookAgain
           takeAgent(changed.agent)
+          // The work of the agent before is over for the user, who acted on the thread: its end makes nothing unread later.
+          synchronized(transcriptOrder) { _liveWork.value.pendingDone?.let { live(LiveSignal.DoneWritten(it)) } }
           modeRevision++
           modeTold = null
           lastMismatch = null
@@ -1451,7 +1482,7 @@ class ThreadSession(
     // The whole of it has the limit: a Stop can wait for an answer that is on its way to the agent.
     return withTimeoutOrNull(waitMs) {
       stop()
-      while (busy) delay(20)
+      while (busy || synchronized(gate) { switching != null }) delay(20)
       // A snapshot that is still being taken would write the thread's refs again after they were removed.
       afterSnapshot?.join()
       // The block's own answer: without it, a session with no snapshot under way would read as one that did not stop.
@@ -1535,9 +1566,11 @@ class ThreadSession(
    * The agent opened a turn by itself. With no worker active, a worker starts and takes the turn. An active worker
    * finds the turn when it picks its next work. A thread that is being deleted takes no such turn.
    */
-  private fun ownTurnOpened() {
+  private fun ownTurnOpened(from: AgentConnection? = null) {
     var held = false
     val token = synchronized(gate) {
+      // The signal of an agent that the session let go since: its turns were taken with its close.
+      if (from != null && connection !== from) return
       ownDue = true
       if (ownSignalsHeldForTest) return
       if (retired || workerActive || switching != null) return
@@ -2202,11 +2235,7 @@ class ThreadSession(
     // Set when the thread was settled by then: there was no turn, and the message is kept.
     var settled = false
     // The agent that the user confirmed has another command since: it is not started with the conversation before the user confirms that one.
-    val target = store.get(threadId)?.takeIf { it.opening }?.let { opens ->
-      val confirmed = opens.previous?.to
-      val now = agentNow(opens.agentId)
-      if (confirmed != null && now != null && identityOf(now) != confirmed) now.name else null
-    }
+    val target = store.get(threadId)?.let { changedTarget(it, agentNow(it.agentId)) }
     // Set when the turn got as far as its folder: only then is there something to take a snapshot of afterwards.
     var snapshots = false
     // Set when the first message could not get its worktree: there was no turn, and the thread is as it was before.
@@ -2217,7 +2246,7 @@ class ThreadSession(
     @Suppress("CanBeVal") var sent = false
     // Set when the message went back to the queue already.
     var backInQueue = false
-    // The agent before that has not closed: this one did not start, and the message waits.
+    // Why the agent was not started, when the message waits for the user: the agent before runs still, or this one is another program now.
     var waitsFor: String? = null
     // The live work before this turn.
     var liveBefore: LiveWorkState? = null
@@ -2325,8 +2354,8 @@ class ThreadSession(
       }
       val connectionBefore = connection
       val connection = connect(reducer) ?: return false.also {
-        oldAgentRuns?.let { waitsFor = it }
-        oldAgentRuns = null
+        waitsFor = startWaits
+        startWaits = null
       }
       val anew = connection !== connectionBefore && !first
       turnConnection = connection
@@ -2635,7 +2664,7 @@ class ThreadSession(
         val takenBack = !sent && !backInQueue && !noTurn && !settled && !notStarted && old != null && (waitsFor != null || synchronized(gate) { switching != null || switchedIn == turnNumber })
         if (takenBack && old != null) takeBackStart(turn, old, liveBefore, taken?.ownNotices.orEmpty(), onHeld.takeIf { origin != MessageOrigin.CONTROL && origin != MessageOrigin.AUTO }).also {
           waitsFor?.let {
-            store.append(threadId, TranscriptItem.Notice("start-${System.nanoTime()}", notSent(switchWord("start.old", it)), isError = true))
+            store.append(threadId, TranscriptItem.Notice("start-${System.nanoTime()}", notSent(it), isError = true))
             store.flush(threadId)
           }
         }
@@ -2693,6 +2722,12 @@ class ThreadSession(
   private fun finishHandover() {
     val thread = store.get(threadId) ?: return
     if (!thread.handoffDue && !thread.opening && thread.previous == null) return
+    // Something went to the new agent, and the app ended before the turn had its end: a command carries no record. Nobody
+    // knows what the agent has, so the way back is not free any more. A turn that ended has its duration.
+    if (thread.previous?.tried == true) {
+      val last = store.peekTranscriptOrNull(threadId)?.lastOrNull { it is TranscriptItem.UserMessage && !it.steer } as? TranscriptItem.UserMessage
+      if (last != null && last.agentId == thread.agentId && last.seconds == null) store.update(threadId) { reached(it, thread.segment) }
+    }
     val newest = newestHandover(store.peekTranscriptOrNull(threadId) ?: return, thread.segment) ?: return
     // Done with before: what is due now became due after it.
     if (newest.attempt == thread.handoffSettled) return
@@ -4401,10 +4436,11 @@ class ThreadSession(
    * not one for each time the agent says it again.
    */
   private suspend fun modeAnnouncedBetweenTurns(connection: AgentConnection, modeId: String) {
-    if (this.connection === connection) agentIsIn(modeId)
-    val notice = modeLock.withLock {
-      // Of an agent that the session let go: it changes nothing of the one it has now.
+    modeLock.withLock {
+      // Of an agent that the session let go: it changes nothing of the one it has now. A change of agent writes under
+      // this lock, so all of this is before it, or none.
       if (this.connection !== connection) return
+      agentIsIn(modeId)
       val current = store.get(threadId)?.permissionMode ?: return
       val ids = modeIdsNow()
       if (ids[current] == modeId) {
@@ -4414,16 +4450,16 @@ class ThreadSession(
       val said = lastMismatch == modeId
       lastMismatch = modeId
       val mode = ids.entries.firstOrNull { it.value == modeId }?.key
-      when {
+      val notice = when {
         said -> null
         agent.learnsModes && current !in ids -> "The agent says it is now in ${ownMode(modeId)}."
         mode == null -> "The agent says it is now in ${ownMode(modeId)}. This thread stays in ${current.label}, and the agent was told to go back to it."
         else -> "The agent says it is now in its ${mode.label} mode, which you did not pick. This thread stays in ${current.label}, and the agent was told to go back to it."
       }
-    }
-    if (notice != null) {
-      store.append(threadId, TranscriptItem.Notice("mode-${System.nanoTime()}", notice, isError = false))
-      store.flush(threadId)
+      if (notice != null) {
+        store.append(threadId, TranscriptItem.Notice("mode-${System.nanoTime()}", notice, isError = false))
+        store.flush(threadId)
+      }
     }
     if (this.connection === connection) applyMode(connection, atStart = false)
   }
@@ -4435,6 +4471,7 @@ class ThreadSession(
    * UI thread: it writes a small file.
    */
   private suspend fun modelsListed(from: AgentConnection, listed: j3.agents.ModelsListed) {
+    var own = emptySet<String>()
     val (agentId, command, lists) = pickOrder.withLock {
       if (listed.outdated()) return
       // In one step with a drop of the connection: the lists of one that was dropped are not shown, and its agent is the one kept with them.
@@ -4448,6 +4485,8 @@ class ThreadSession(
         if (running != null && _models.value.isNotEmpty() && (added.size == 1 || running.label == running.id)) ownModels += running.id
         listed.models?.let { _models.value = it }
         listed.efforts?.let { _efforts.value = it }
+        // As they are for this agent: another one can have the session before the list is kept.
+        own = ownModels.toSet()
         Triple(agent.id, agent.custom?.command, (_models.value to _efforts.value).takeIf { changed })
       }
       if (store.get(threadId) == null) return
@@ -4461,7 +4500,7 @@ class ThreadSession(
       }
       taken
     }
-    if (lists != null) keepListed(agentId, command, lists.first, lists.second, listed.currentModelId, currentEffort = null, chosenByAgent = !resumed && (agentsModel == null || agentsModel == listed.currentModelId))
+    if (lists != null) keepListed(agentId, command, lists.first, lists.second, listed.currentModelId, currentEffort = null, chosenByAgent = !resumed && (agentsModel == null || agentsModel == listed.currentModelId), own = own)
   }
 
   /**
@@ -4482,12 +4521,12 @@ class ThreadSession(
    * and the [current] model are kept only when the agent took that model by itself ([chosenByAgent]). [currentEffort]
    * is known at a start alone: a later word of the agent can be the user's own pick.
    */
-  private suspend fun keepListed(agentId: String, command: List<String>?, models: List<ModelChoice>, efforts: List<ModelChoice>, current: String?, currentEffort: String?, chosenByAgent: Boolean) {
+  private suspend fun keepListed(agentId: String, command: List<String>?, models: List<ModelChoice>, efforts: List<ModelChoice>, current: String?, currentEffort: String?, chosenByAgent: Boolean, own: Set<String> = ownModels.toSet()) {
     val known = knownModels ?: return
     withContext(Dispatchers.IO) {
       try {
         val before = known.of(agentId, command)
-        known.put(agentId, command, models.filter { it.id !in ownModels }, if (chosenByAgent || before == null) efforts else before.efforts, current.takeIf { chosenByAgent }, currentEffort.takeIf { chosenByAgent })
+        known.put(agentId, command, models.filter { it.id !in own }, if (chosenByAgent || before == null) efforts else before.efforts, current.takeIf { chosenByAgent }, currentEffort.takeIf { chosenByAgent })
       }
       catch (e: Exception) {
         rethrowControlFlowException(e)
@@ -5099,8 +5138,8 @@ class ThreadSession(
     return false
   }
 
-  /** The name of the agent before that still ran when [connect] gave up; read and cleared by the turn that asked. */
-  @Volatile private var oldAgentRuns: String? = null
+  /** Why [connect] started no agent, in a sentence, when the message is to wait for the user; read and cleared by the turn that asked. */
+  @Volatile private var startWaits: String? = null
 
   /** The existing connection, or a newly started one. On failure writes an error notice and returns null. */
   private suspend fun connect(reducer: TranscriptReducer): AgentConnection? {
@@ -5119,6 +5158,11 @@ class ThreadSession(
         reducer.apply(AgentEvent.Failed(j3.agents.missingAgentNotice(thread.agentId)))?.let { store.append(threadId, it) }
         return null
       }
+      // Looked at once more: the settings can change between the look at the message and this start.
+      changedTarget(thread, now)?.let {
+        startWaits = switchWord("start.changed", it)
+        return null
+      }
       agent = now
     }
     // An agent stays in the folder it was started in. When the thread works in another folder by now, for one
@@ -5135,7 +5179,7 @@ class ThreadSession(
     }
     // Never beside the agent before: both would work in the same folder, and a session must not be opened twice.
     awaitClosings(closesBefore)?.let { still ->
-      oldAgentRuns = still
+      startWaits = switchWord("start.old", still)
       return null
     }
     if (stopRequested) return stoppedBeforeStart(reducer)
@@ -5353,7 +5397,7 @@ class ThreadSession(
       announcements = scope.launch { fresh.modeAnnouncements.collect { modeAnnouncedBetweenTurns(fresh, it.modeId) } }
       listings = scope.launch { fresh.modelAnnouncements.collect { modelsListed(fresh, it) } }
       ownQuietMs?.let { (fresh as? j3.agents.acp.AcpAgentConnection)?.ownQuietMs = it }
-      ownSignals = scope.launch { fresh.ownTurnSignals.collect { ownTurnOpened() } }
+      ownSignals = scope.launch { fresh.ownTurnSignals.collect { ownTurnOpened(fresh) } }
       // The events and the numbers of the connection before this one are over.
       synchronized(transcriptOrder) {
         agentStepsOver.clear()
@@ -5868,6 +5912,8 @@ class ThreadSession(
    */
   private fun lateStep(from: AgentConnection, event: AgentEvent) {
     try {
+      // The session let this agent go: its subagents have their end, and a step kept for later could be taken for one of the next agent.
+      if (synchronized(gate) { connection !== from }) return
       if (event is AgentEvent.BackgroundReported) {
         val ends = synchronized(transcriptOrder) {
           // The start of this subagent was not read yet: its report is kept until then. A task with an item has its
@@ -5883,6 +5929,7 @@ class ThreadSession(
       }
       synchronized(transcriptOrder) { stopOf(from, event) }?.let { task -> toolStopped(from, task) }
       val step = synchronized(transcriptOrder) {
+        if (synchronized(gate) { connection !== from }) return
         agentStep(event, from) ?: run {
           // The session has not read the start of the subagent of this step yet: the step is kept until then. A
           // step of a subagent that has its end is dropped.

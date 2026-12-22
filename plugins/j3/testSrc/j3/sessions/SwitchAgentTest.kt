@@ -246,6 +246,10 @@ class SwitchAgentTest {
       // What a connection says after it was let go, by each way there is, with the collectors held back.
       f.session.heardForTest(old, AgentEvent.ModeChanged("auto"))
       f.session.heardForTest(old, j3.agents.ModelsListed(listOf(ModelChoice("m", "M")), "m", listOf(ModelChoice("high", "High")), "high"))
+      f.session.heardForTest(old, Unit)
+      // A step of a subagent whose start the session had not read: it is not kept for a subagent of the new agent.
+      f.session.heardForTest(old, AgentEvent.ToolCallStarted("step", "ls", "execute", parent = "sub-1"))
+      assertEquals(0, f.session.earlyStepsForTest())
       old.wakes(Own(flowOf("woken")))
       delay(100)
       assertEquals(before, f.thread)
@@ -371,6 +375,125 @@ class SwitchAgentTest {
       assertEquals("Not sent: My agent was changed in Settings after you picked it. Pick it again. The message is in the queue: edit it or remove it.", f.notices().last())
       assertTrue(f.thread.opening && f.thread.previous != null)
       assertEquals(1, f.users().size)
+    }
+  }
+
+  @Test
+  fun `a command that is changed while the first message starts, or after a slash command, is not started with the conversation`() = withTempHome {
+    agentTest { scope ->
+      for (slash in listOf(false, true)) {
+        val agents = SwitchAgents()
+        fun mine(command: String) = AgentDefinition("custom:mine", "My agent", learnsModes = true, custom = j3.settings.CustomAgent("custom:mine", "My agent", listOf(command)), connect = agents.codex.connect)
+        var own = mine("/opt/one")
+        // The settings change right after the message was checked: at the third look at this agent, by the start.
+        var changesAt = Int.MAX_VALUE
+        var looks = 0
+        val f = fixture(scope, agents = agents, byId = { id -> if (id != "custom:mine") agents.byId(id) else { if (++looks > changesAt) own = mine("/opt/two"); own } })
+        f.session.send("first")
+        assertEquals(SwitchResult.Done, f.to(own))
+        if (slash) {
+          f.session.send("/status")
+          assertNull(f.thread.previous)
+          own = mine("/opt/two")
+        }
+        else { looks = 0; changesAt = 1 }
+        f.session.submit("go on")
+        f.idle()
+        assertFalse(f.sent().any { HANDOFF_START in it.second }, "$slash")
+        assertEquals(listOf("go on"), f.session.queued.value.map { it.text }, "$slash")
+        assertTrue("My agent was changed in Settings" in f.notices().last(), "$slash")
+        assertTrue(f.thread.opening && f.thread.handoffDue)
+      }
+    }
+  }
+
+  @Test
+  fun `a crash after a slash command went leaves no free way back`() = withTempHome { home ->
+    agentTest { scope ->
+      val f = talked(scope)
+      f.to(f.agents.codex)
+      val held = CompletableDeferred<Unit>()
+      f.agents.next = SwitchAgents.Plan().apply { answer = { held.complete(Unit); kotlinx.coroutines.awaitCancellation() } }
+      val turn = scope.launch { f.session.send("/status") }
+      withTimeout(10_000) { held.await() }
+      f.store.flush(f.id)
+      val left = crashed(j3.J3Paths.threads(), home.resolve("crash"))
+      turn.cancel()
+      val again = fixture(scope, ThreadStore(left), f.agents, f.id)
+      assertTrue(again.session.switchBack() is SwitchResult.Refused)
+      assertEquals(listOf(null, true, true), again.thread.let { listOf(it.previous, it.handoffDue, it.opening) })
+      // A refusal that ended its turn leaves the way back.
+      val refused = talked(scope)
+      refused.to(refused.agents.codex)
+      refused.agents.next = SwitchAgents.Plan().apply { answer = { listOf(AgentEvent.Failed("sign in", signIn = true)) } }
+      refused.session.send("go on")
+      val opened = fixture(scope, ThreadStore(), refused.agents, refused.id)
+      assertEquals(SwitchResult.Done, opened.session.switchBack())
+    }
+  }
+
+  @Test
+  fun `the question knows of the conversation of another thread that is still due`() = withTempHome {
+    agentTest { scope ->
+      val f = talked(scope)
+      val seen = f.session.switchSeen(f.agents.codex)!!
+      assertNull(seen.sent.continues)
+      f.store.update(f.id) { it.copy(continues = "other") }
+      assertEquals("other", f.session.switchSeen(f.agents.codex)!!.sent.continues)
+      assertEquals(SwitchResult.LookAgain, f.session.switchAgent(f.agents.codex, seen))
+    }
+  }
+
+  @Test
+  fun `an Undo that is under way when the user confirms makes it look again`() = withTempHome {
+    agentTest { scope ->
+      val f = talked(scope)
+      f.session.send("hidden")
+      f.session.rewind(f.users().last().key, restoreFiles = false)
+      val seen = f.session.switchSeen(f.agents.codex)!!
+      val cut = f.store.transcript(f.id).filterIsInstance<TranscriptItem.Cut>().single().key
+      // The cut goes between the press and the write of the thread.
+      val undo = scope.launch { f.session.whileIdleForTest { delay(100); f.store.remove(f.id, cut) } }
+      f.await("the Undo runs") { f.session.busy }
+      assertEquals(SwitchResult.LookAgain, f.session.switchAgent(f.agents.codex, seen))
+      undo.join()
+      assertEquals("claude-test", f.thread.agentId)
+    }
+  }
+
+  @Test
+  fun `a Done that waits when the agent changes does not make the thread unread later`() = withTempHome {
+    agentTest { scope ->
+      val f = talked(scope)
+      f.session.agentsDoneWaitMs = 100
+      f.session.waitDoneForTest()
+      f.to(f.agents.codex)
+      val finished = f.thread.finishedAt
+      delay(300)
+      assertEquals(finished, f.thread.finishedAt)
+      assertNull(f.session.liveWork.value.pendingDone)
+    }
+  }
+
+  @Test
+  fun `a deletion during the change ends in a refusal, and waits for the change`() = withTempHome {
+    agentTest { scope ->
+      val f = talked(scope)
+      val seen = f.session.switchSeen(f.agents.codex)!!
+      f.session.switchSeams.at = { if (it == SwitchStep.CHANGING) f.store.delete(f.id) }
+      assertTrue(f.session.switchAgent(f.agents.codex, seen) is SwitchResult.Refused)
+      val other = talked(scope)
+      val look = other.session.switchSeen(other.agents.codex)!!
+      val (held, goOn) = CompletableDeferred<Unit>() to CompletableDeferred<Unit>()
+      other.session.switchSeams.at = { if (it == SwitchStep.CHANGING) { held.complete(Unit); goOn.await() } }
+      val change = scope.launch { other.session.switchAgent(other.agents.codex, look) }
+      held.await()
+      val retires = scope.launch { other.session.retire() }
+      delay(100)
+      assertTrue(retires.isActive)
+      goOn.complete(Unit)
+      change.join()
+      withTimeout(5_000) { retires.join() }
     }
   }
 
