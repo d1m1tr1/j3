@@ -33,6 +33,13 @@ private val CUT_TOKEN = Regex("(?<![A-Za-z0-9])(?:${j3.talk.TOKEN_STARTS.replace
 private fun handedTitle(title: String, mask: (String) -> String): String =
   mask(title).let { if (title.length < TITLE_LENGTH) it else CUT_TOKEN.replace(it, "…") }
 
+/** [title] without a start of one of [secrets] at its end: the cut of a title can go through a secret of j3's own tools, too. */
+internal fun withoutCutSecret(title: String, secrets: Collection<String>): String {
+  if (title.length < TITLE_LENGTH) return title
+  val cut = secrets.filter { it.length >= 16 }.maxOfOrNull { secret -> (minOf(secret.length, title.length) downTo 4).firstOrNull { title.endsWith(secret.take(it)) } ?: 0 } ?: 0
+  return if (cut == 0) title else title.dropLast(cut) + "…"
+}
+
 /** The source notes stay on disk. Only the new thread's path and the history links go into the prompt. */
 internal class Continuation(
   private val source: String,

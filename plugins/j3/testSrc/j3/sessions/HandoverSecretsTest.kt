@@ -81,4 +81,20 @@ class HandoverSecretsTest {
       assertFalse(token in sent || own in sent || others in sent || "abc123" in sent)
     }
   }
+
+  @Test
+  fun `a title that was cut inside a secret of j3's tools hands over no part of it`() = withTempHome {
+    agentTest { scope ->
+      val f = fixture(scope)
+      val secret = "0a1b2c3d4e5f60718293a4b5c6d7e8f9"
+      val source = f.store.create("/tmp", f.agents.claude.id, null, ("x".repeat(44) + " " + secret).take(60)).id
+      f.store.append(source, TranscriptItem.UserMessage("t1-u", "go"))
+      f.store.update(f.id) { it.copy(continues = source) }
+      given[source] = listOf(secret)
+      f.session.send("go on")
+      val sent = f.agents.claimed.single().second
+      assertTrue("“${"x".repeat(44)} …”" in sent, sent)
+      assertFalse("0a1b2c3d" in sent)
+    }
+  }
 }

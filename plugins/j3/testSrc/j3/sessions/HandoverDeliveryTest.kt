@@ -322,6 +322,69 @@ class HandoverDeliveryTest {
     }
   }
 
+  /** An own turn of the agent that ends when the test says so. */
+  private class OwnWork(val over: CompletableDeferred<Unit>) : j3.agents.OwnTurn {
+    override val startedAt = System.currentTimeMillis()
+    override val events = kotlinx.coroutines.flow.flow {
+      over.await()
+      emit(AgentEvent.MessageChunk("by myself"))
+      emit(AgentEvent.TurnEnded("end_turn"))
+    }
+    override val endedBy: String? = null
+    override fun end(reason: String) {}
+  }
+
+  @Test
+  fun `a steered message that a Stop took back waits also when the agent works by itself by then, until the user says so`() = withTempHome {
+    agentTest { scope ->
+      for (sendsNow in listOf(true, false)) {
+        val f = fixture(scope)
+        val held = CompletableDeferred<Unit>()
+        val own = CompletableDeferred<Unit>()
+        f.answers { if (it == "first") held.await(); listOf(said, ended) }
+        launch { f.session.send("first") }
+        f.await("the turn runs") { f.sent() == listOf("first") }
+        f.session.switchSeams.at = {
+          if (it == SwitchStep.CLAIMING) {
+            f.session.stop()
+            held.complete(Unit)
+            f.await("the turn is over") { !f.session.busy }
+            f.agents.made.single().wakes(OwnWork(own))
+            f.await("the agent works by itself") { f.session.busy }
+          }
+        }
+        f.session.steer(j3.agents.Message("second")).join()
+        f.session.switchSeams.at = null
+        own.complete(Unit)
+        f.await("the own turn is over") { !f.session.busy }
+        assertEquals(listOf("first"), f.sent())
+        assertEquals(listOf("second"), f.session.queued.value.map { it.text })
+        if (sendsNow) f.session.sendNow(f.session.queued.value.single().id).join() else f.session.submit("third")
+        f.await("it went") { f.session.queued.value.isEmpty() && !f.session.busy }
+        assertEquals(if (sendsNow) listOf("first", "second") else listOf("first", "third", "second"), f.sent())
+      }
+    }
+  }
+
+  @Test
+  fun `a close before a steered message goes does not call it steered`() = withTempHome {
+    agentTest { scope ->
+      val f = fixture(scope)
+      val held = CompletableDeferred<Unit>()
+      f.answers { if (it == "first") held.await(); listOf(said, ended) }
+      launch { f.session.send("first") }
+      f.await("the turn runs") { f.sent() == listOf("first") }
+      f.session.switchSeams.at = { if (it == SwitchStep.CLAIMING) f.session.close() }
+      f.session.steer(j3.agents.Message("second")).join()
+      assertEquals(listOf("first"), f.sent())
+      assertEquals(listOf("second"), f.session.queued.value.map { it.text })
+      assertTrue(f.users().none { it.steer })
+      f.session.switchSeams.at = null
+      held.complete(Unit)
+      f.await("the session is idle") { !f.session.busy }
+    }
+  }
+
   @Test
   fun `a steered message that was not sent in time is not called steered`() = withTempHome {
     agentTest { scope ->

@@ -30,8 +30,11 @@ private val QUOTED_HEADER = Regex("(?i)([\"']$NAMED[ \\t]*:[ \\t]*)([^\"'\\s][^\
 
 private val BEARER_VALUE = Regex("(?i)\\b(bearer(?:[ \\t]++|[ \\t]*+\\r?\\n[ \\t]*+)[\"']?)([A-Za-z0-9._~+/=-]+)")
 
+/** The schemes of a header that have one value after them. */
+private const val SCHEMES = "bearer|basic|token|apikey|negotiate|ntlm"
+
 /** The name of the header, and what stands between it and its value. The value can start on the next line. */
-private val AUTHORIZATION = Regex("(?i)\\b(authorization[\"']?[ \\t]*+[:=,][ \\t]*+(?:\\r?\\n[ \\t]*+)?[\"']?)([^\"'\\r\\n]*[^\"'\\s])")
+private val AUTHORIZATION = Regex("(?i)\\b(authorization[\"']?[ \\t]*+[:=,][ \\t]*+(?:\\r?\\n[ \\t]*+)?[\"']?)((?:$SCHEMES)[ \\t]++[\"'][^\"'\\r\\n]++|[^\"'\\r\\n]*[^\"'\\s])")
 
 /** The schemes whose credential is a list of parts, with quotes in it: all of the line goes. */
 private val AUTHORIZATION_PARTS = Regex("(?i)\\b(authorization[\"']?[ \\t]*+[:=,][ \\t]*+[\"']?)(?:digest|hawk|oauth|signature|mac|aws4-[a-z0-9-]+|scram-[a-z0-9-]+)[ \\t]++[^\\r\\n]{0,400}?=[^\\r\\n]*+")
@@ -39,8 +42,8 @@ private val AUTHORIZATION_PARTS = Regex("(?i)\\b(authorization[\"']?[ \\t]*+[:=,
 /** `authorization` and then a value with no sign between them. */
 private val AUTHORIZATION_BARE = Regex("(?i)\\b(authorization[ \\t]+)(?=[A-Za-z._~+/=-]*[0-9])([A-Za-z0-9._~+/=-]{8,})")
 
-/** The schemes with one value after them. */
-private val ONE_VALUE = Regex("(?i)^((?:bearer|basic|token|apikey|negotiate|ntlm)[ \\t]+)(\\S+)")
+/** A scheme with its value, which can stand in quotes. The closing quote is not here. */
+private val ONE_VALUE = Regex("(?i)^((?:$SCHEMES)[ \\t]+)([\"'].+|\\S+)")
 
 /** Words that follow a name of a secret in a sentence. None of them is a secret. */
 private val PROSE = (
@@ -93,6 +96,7 @@ private fun sentence(value: String): Boolean = value.trim().split(Regex("\\s+"))
 private fun authorizationMasked(credentials: String): String {
   ONE_VALUE.find(credentials)?.let { one ->
     val (scheme, value) = one.destructured
+    if (value[0] == '"' || value[0] == '\'') return if (noSecret(value)) credentials else "$scheme${value[0]}…"
     return if (noSecret(value) || prose(value)) credentials else scheme + "…" + credentials.substring(one.range.last + 1)
   }
   val words = credentials.trim().split(Regex("\\s+"))

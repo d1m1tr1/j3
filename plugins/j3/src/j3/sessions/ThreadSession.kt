@@ -901,6 +901,9 @@ class ThreadSession(
     /** The number of the last turn that the message did not get into: j3 does not try that turn again by itself. Guarded by the gate. */
     var refusedIn = 0L
 
+    /** A Stop took the message back before it went: it waits, and what waits behind it, until the user acts again. Guarded by the gate. */
+    var takenBack = false
+
     /** No longer about to start: waiting like any other. Call under the gate; run the result outside it. */
     fun nowWaiting(): () -> Unit {
       if (!immediate) return {}
@@ -1233,8 +1236,11 @@ class ThreadSession(
       // Decided in one step with taking the message: a thread that is being deleted takes none.
       if (retired || !takes) return@synchronized refused
       val token = if (workerActive || (waitsAfter != null && stops != waitsAfter)) null else claim()
+      val takenBack = waitsAfter != null && stops != waitsAfter
+      // The user says something new: what an earlier Stop held back goes after it, as each message that waits.
+      if (!takenBack && origin == MessageOrigin.USER) pending.forEach { it.takenBack = false }
       if (token != null) pending.addFirst(Pending(message, onAccepted, onDropped, immediate = true, onWaiting = onWaiting, onNotStarted = onNotStarted, onHeld = onHeld, origin = origin))
-      else pending.addLast(Pending(message, onAccepted, onDropped, onNotStarted = onNotStarted, onHeld = onHeld, origin = origin))
+      else pending.addLast(Pending(message, onAccepted, onDropped, onNotStarted = onNotStarted, onHeld = onHeld, origin = origin).also { it.takenBack = takenBack })
       publishQueued()
       token
     }
@@ -1361,7 +1367,7 @@ class ThreadSession(
       // What was selected in files goes in front of the words, as for a message that starts a turn.
       withTimeoutOrNull(steerTimeoutMs) { connection.steer(Message(withQuotes(quotesOf(message.text, message.quotes), withSelections(selectionsOf(message.text, message.selections, message.selectionsFolder), message.text)), message.attachments)) {
         switchSeams.reached(SwitchStep.CLAIMING)
-        synchronized(gate) { !retired && stops == stopsSeen }.also { if (it) went.set(true) }
+        synchronized(gate) { !retired && stops == stopsSeen && this@ThreadSession.connection === connection }.also { if (it) went.set(true) }
       } } ?: if (went.get()) SteerOutcome.UNKNOWN else SteerOutcome.NO_RUNNING_TURN
     }
     catch (_: CancellationException) {
@@ -1447,6 +1453,7 @@ class ThreadSession(
           return@synchronized null
         }
         val next = pending.removeAt(index)
+        next.takenBack = false
         when {
           !workerActive -> token = claim()
           // A turn that is being stopped already takes its subagents with it: the message goes after it, as ever.
@@ -1586,7 +1593,7 @@ class ThreadSession(
   private fun mayGive(): Boolean {
     val next = pending.firstOrNull() ?: return false
     return !retired && running.get() && !stopRequested && !preempt && !heldForUser && _canSteer.value && givingNow() == null &&
-           !next.immediate && next.refusedIn != turnNumber && next.message.from == null && !next.message.text.trimStart().startsWith("/")
+           !next.immediate && !next.takenBack && next.refusedIn != turnNumber && next.message.from == null && !next.message.text.trimStart().startsWith("/")
   }
 
   /**
@@ -1648,7 +1655,7 @@ class ThreadSession(
           // Not for a thread that is being deleted: its own turn was not asked for, and waits for [revive].
           if (!retired) ownDue = false
           // A thread that is being deleted starts no turn: what waits stays waiting.
-          val goOn = if (retired) false else if (preempt) true else lastEndedNormally && !stopRequested && !holds
+          val goOn = if (retired) false else if (preempt) true else lastEndedNormally && !stopRequested && !holds && pending.firstOrNull()?.takenBack != true
           val picked = if (goOn) pending.removeFirstOrNull() else null
           if (picked == null) {
             // Decided and released in one step, so a message arriving now either sees this worker or starts its own.
@@ -1915,7 +1922,8 @@ class ThreadSession(
         store.append(threadId, reducer.notice(j3.agents.restartNotice(agent.id, agent.name), isError = false))
       }
       // No secret that j3 knows goes with a conversation: those of its own tools, in this thread and in the one that is continued, too.
-      val mask = handoffMask(talk.secretsOf(threadId) + other?.id?.let(talk::secretsOf).orEmpty())
+      val secrets = talk.secretsOf(threadId) + other?.id?.let(talk::secretsOf).orEmpty()
+      val mask = handoffMask(secrets)
       val shownBefore = visibleItems(before)
       val handover = when {
         !handsOver -> null
@@ -1926,7 +1934,7 @@ class ThreadSession(
       // The conversation of another thread, under a head that names it. Its branch is named when this folder started from it.
       fun continuedText(hasNotes: Boolean) = other?.context?.let { context ->
         val now = store.get(threadId)
-        val head = context.head(other.title, other.branch?.takeIf { now?.worktreePath != null && now.baseBranch == it }, hasNotes, mask)
+        val head = context.head(withoutCutSecret(other.title, secrets), other.branch?.takeIf { now?.worktreePath != null && now.baseBranch == it }, hasNotes, mask)
         handoffText(other.shown, mask, head = head) ?: listOf(HANDOFF_START, head, HANDOFF_END).joinToString("\n\n")
       }
       // The pieces of other threads stand first, each under the line that says whose words they are.

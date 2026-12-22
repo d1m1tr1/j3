@@ -63,6 +63,20 @@ class HandoffMaskTest {
   }
 
   @Test
+  fun `an authorization with a quoted credential goes whole`() {
+    assertEquals("Authorization: Bearer \"…\" is it", mask("Authorization: Bearer \"abc123XYZ\" is it"))
+    assertEquals("Authorization: Basic '…' is it", mask("Authorization: Basic 'dXNlcjpw YXNz' is it"))
+  }
+
+  @Test
+  fun `no text makes the mask fail`() {
+    assertEquals("the bearer . of it", mask("the bearer . of it"))
+    val parts = listOf("bearer", "Bearer", "authorization", "Authorization:", "Basic", "token", "password", "=", ":", " ", "\n", "\r\n", "\"", "'", "\\", ".", "-", "--token", "sk-", "$", "{", "://", "@", "…", "a1", "-----BEGIN PRIVATE KEY-----")
+    val random = java.util.Random(82)
+    repeat(20_000) { mask((0..random.nextInt(12)).joinToString("") { parts[random.nextInt(parts.size)] }) }
+  }
+
+  @Test
   fun `a long line takes no long time`() {
     val began = System.nanoTime()
     for (line in listOf("Authorization:" + " ".repeat(200_000), "Authorization: Digest" + " ".repeat(200_000), "Bearer" + " ".repeat(200_000), "token" + " ".repeat(200_000),
