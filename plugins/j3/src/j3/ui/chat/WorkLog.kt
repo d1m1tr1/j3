@@ -186,7 +186,9 @@ private fun agentCard(tool: TranscriptItem.ToolCall, kind: String, end: StepEnd)
  * How the subagent that [tool] launched stands. [behind] is the background work that the call started, null when it
  * started none. The words then are those of that work: the call itself ended when the subagent started.
  */
-private fun agentState(tool: TranscriptItem.ToolCall, end: StepEnd, behind: BackgroundRow?, waiting: Boolean): String = if (behind != null) backgroundCardState(behind).substringBefore(" · ") else when (end) {
+private fun agentState(tool: TranscriptItem.ToolCall, end: StepEnd, behind: BackgroundRow?, waiting: Boolean): String =
+  if (behind != null && waiting && behind.state == j3.threads.BackgroundState.RUNNING) "waiting"
+  else if (behind != null) backgroundCardState(behind).substringBefore(" · ") else when (end) {
   // As the verb of any other call that waits for the user.
   StepEnd.RUNNING -> if (waiting) "waiting" else "running"
   // Counted only in a text known to be the answer: one saved before that was known may be what was asked.
@@ -206,7 +208,7 @@ private fun agentTime(tool: TranscriptItem.ToolCall, end: StepEnd, now: Long, wa
   if (behind != null) {
     since = behind.startedAt
     until = when (behind.state) {
-      j3.threads.BackgroundState.RUNNING -> now
+      j3.threads.BackgroundState.RUNNING -> now.takeIf { !waiting }
       j3.threads.BackgroundState.GONE -> null
       j3.threads.BackgroundState.FINISHED, j3.threads.BackgroundState.FAILED, j3.threads.BackgroundState.STOPPED -> behind.endedAt
     }
@@ -326,6 +328,8 @@ fun workLog(
       else -> {}
     }
   }
+  // As Details: a subagent waits while a call under it does.
+  val waits = j3.threads.waitingCalls(asked) { tools[it]?.parent }
   // A call is under its parent only when the parent is here and the way up from it ends: otherwise it stands at the top.
   val parents = HashMap<String, String>()
   for (tool in tools.values) {
@@ -370,7 +374,7 @@ fun workLog(
     val review = isPlanReview(tool.kind)
     val permission = answered[tool.key]
     val chosen = permission?.choices?.firstOrNull { it.id == permission.chosenId }
-    val open = tool.key in asked
+    val open = tool.key in waits
     val skill = j3.threads.skillName(tool)
     val kind = when {
       tool.key in agents || tool.toolName in AGENT_TOOLS -> StepKind.AGENT
@@ -386,7 +390,8 @@ fun workLog(
       j3.threads.CallEnd.DONE -> StepEnd.DONE
       j3.threads.CallEnd.INTERRUPTED -> StepEnd.INTERRUPTED
       // A step of a background subagent that still runs is at work also when no turn runs.
-      j3.threads.CallEnd.OPEN -> if (running || underRunning(tool)) StepEnd.RUNNING else StepEnd.INTERRUPTED
+      // A request that ended with no answer let nothing run ([j3.threads.callRuns]).
+      j3.threads.CallEnd.OPEN -> if ((running || underRunning(tool)) && (open || permission == null || permission.chosenId != null)) StepEnd.RUNNING else StepEnd.INTERRUPTED
     }
     val waiting = open && end == StepEnd.RUNNING
     // A character that is not drawn is shown by its number, as the card shows it. Cut before: the cost stays small.
@@ -494,8 +499,8 @@ fun workLog(
                 val agentLine = shown.copy(key = child.itemKey.ifEmpty { item.key }, target = plain(child.command, TARGET_LIMIT, oneLine = true))
                 val steps = if (launched.size == 1) children else emptyList()
                 out += WorkRow.Agent(agentLine, null, steps.sumOf { stepsIn(it) }, steps, forcedOpen = steps.any { needsOpen(it) },
-                                     card = AgentCard("Subagent", null, null, child.answer), state = agentState(item, shown.end, child, item.key in asked),
-                                     time = agentTime(item, shown.end, now, item.key in asked, child))
+                                     card = AgentCard("Subagent", null, null, child.answer), state = agentState(item, shown.end, child, item.key in waits),
+                                     time = agentTime(item, shown.end, now, item.key in waits, child))
               }
               // Shared steps cannot be attributed to an individual child.
               if (launched.size > 1) out += children
@@ -503,8 +508,8 @@ fun workLog(
             else {
               val work = behind[item.key]
               out += WorkRow.Agent(shown, agentKind, children.sumOf { stepsIn(it) }, children, forcedOpen = children.any { needsOpen(it) },
-                                   card = agentKind?.let { agentCard(item, it, shown.end) }, state = agentState(item, shown.end, work, item.key in asked),
-                                   time = agentTime(item, shown.end, now, item.key in asked, work))
+                                   card = agentKind?.let { agentCard(item, it, shown.end) }, state = agentState(item, shown.end, work, item.key in waits),
+                                   time = agentTime(item, shown.end, now, item.key in waits, work))
             }
           }
           else out += WorkRow.Step(line)

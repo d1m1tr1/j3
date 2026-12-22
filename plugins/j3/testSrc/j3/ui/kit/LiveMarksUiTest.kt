@@ -560,6 +560,38 @@ class LiveMarksUiTest {
   }
 
   @Test
+  fun `Codex on the whole of 74 - a mark that the viewport came to and that then moves out of it lets the ticker go`() = runComposeUiTest {
+    val rig = Rig()
+    val viewport = mutableStateOf<androidx.compose.ui.geometry.Rect?>(androidx.compose.ui.geometry.Rect(0f, 500f, 400f, 900f))
+    var down by mutableStateOf(0)
+    mainClock.autoAdvance = false
+    setContent {
+      val scope = rememberCoroutineScope()
+      val motion = remember { LiveMotion(CoroutineTickTimer(scope), { rig.now }).also { rig.motion = it } }
+      CompositionLocalProvider(
+        LocalKit provides kitValues(KitMode.Dark),
+        LocalMotion provides remember { MotionEnv(motion, rig.allowed, { rig.now }) },
+        LocalWindowInfo provides rig.window,
+        LocalPanelShowing provides rig.panel,
+        LocalHostViewport provides viewport,
+      ) {
+        // Moved in the layout alone: nothing composes again for it.
+        androidx.compose.foundation.layout.Box(Modifier.offset { androidx.compose.ui.unit.IntOffset(0, down) }) { Tab(Modifier.liveSpin(live = true, frozen = false, liveSinceMs = -10_000)) }
+      }
+    }
+    frames()
+    viewport.value = androidx.compose.ui.geometry.Rect(0f, 0f, 400f, 100f)
+    frames()
+    assertEquals(1, rig.motion.subscribers)
+    down = 300
+    frames()
+    assertEquals(0, rig.motion.subscribers)
+    down = 0
+    frames()
+    assertEquals(1, rig.motion.subscribers)
+  }
+
+  @Test
   fun `Codex on 6392f87e40d8 - the host's visible part follows its parents, and its listeners go with it`() = runComposeUiTest {
     val rig = Rig()
     val host = mutableStateOf<javax.swing.JComponent?>(null)

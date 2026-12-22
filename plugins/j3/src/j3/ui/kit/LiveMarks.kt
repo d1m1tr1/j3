@@ -117,6 +117,8 @@ internal fun motionGate(live: Boolean, frozen: Boolean, liveSinceMs: Long?, iden
   val viewport = LocalHostViewport.current
   @Suppress("UNUSED_EXPRESSION") screen.inView // a move of the mark across the viewport's edge looks again
   val inView = viewport == null || screen.inside(viewport.value)
+  // The viewport may have come to the mark, or left it: a later move of the mark is a change from what is true now.
+  androidx.compose.runtime.SideEffect { if (screen.inView != inView) screen.inView = inView }
   val place = runs && screen.placed && screen.unclipped && inView
   val eligible = place && live && !frozen
   LaunchedEffect(start, live) {

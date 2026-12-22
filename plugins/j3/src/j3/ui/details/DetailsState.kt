@@ -499,11 +499,7 @@ fun agentRows(items: List<TranscriptItem>, nowMs: Long, live: Boolean): List<Age
     }
   }
   // A request reaches the call it is about and every subagent above that call.
-  val waiting = HashSet<String>()
-  for (key in asking) {
-    var at: String? = key
-    while (at != null && waiting.add(at)) at = calls[at]?.parent
-  }
+  val waiting = j3.threads.waitingCalls(asking) { calls[it]?.parent }
   fun elapsed(since: Long): String = shortElapsed(((nowMs - since) / 1000).coerceAtLeast(0))
   val turns = j3.ui.chat.turnOf(items)
   val rows = ArrayList<Pair<Int, AgentRow>>()

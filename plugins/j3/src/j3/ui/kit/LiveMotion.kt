@@ -174,6 +174,8 @@ class LiveMotion(
     pending?.close()
     due = clock.nowMs() + ms
     pending = timer.after(ms, ::tick)
+    // The owner may have ended on another thread before this timer was held: it saw nothing to stop.
+    if (ended) stop()
   }
 
   private fun tick() {

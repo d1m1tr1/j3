@@ -228,6 +228,16 @@ fun callEnd(tool: TranscriptItem.ToolCall, permission: TranscriptItem.Permission
   }
 }
 
+/** The calls that wait for the user while requests about [asking] are open: those, and every subagent above them by [parentOf]. */
+fun waitingCalls(asking: Collection<String>, parentOf: (String) -> String?): Set<String> {
+  val waiting = HashSet<String>()
+  for (key in asking) {
+    var at: String? = key
+    while (at != null && waiting.add(at)) at = parentOf(at)
+  }
+  return waiting
+}
+
 /**
  * Whether [tool] runs now. The one rule for it: the ring of a line of the work log, the commands of Running now, the
  * thread's row and Details go by it. It runs while it has no end, waits for no answer of the user ([asking]), was not

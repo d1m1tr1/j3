@@ -298,4 +298,21 @@ class LiveMotionTest {
     rig.scope.advanceTimeBy(500)
     assertEquals(ticks, rig.motion.ticks, "and then it holds")
   }
+
+  @Test
+  fun `Codex on the whole of 74 - a close on another thread while a tick is set up leaves no timer behind`() {
+    var open = 0
+    var close: () -> Unit = {}
+    val timer = TickTimer { _, _ ->
+      open++
+      // The owner ends here: the timer runs, and the ticker does not hold it yet.
+      close()
+      AutoCloseable { open-- }
+    }
+    val motion = LiveMotion(timer, { 0 })
+    close = { motion.close() }
+    motion.subscribe()
+    assertEquals(0, open)
+    assertFalse(motion.running)
+  }
 }

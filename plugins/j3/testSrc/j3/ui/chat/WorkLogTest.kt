@@ -610,4 +610,30 @@ class WorkLogTest {
     assertFalse(clockShown(listOf(agentRow(runs, launcher, open)), open = false))
     assertTrue(clockShown(listOf(agentRow(runs, launcher, open)), open = true))
   }
+
+  @Test
+  fun `Codex on the whole of 74 - a subagent whose call waits for the user waits too, as Details says`() {
+    val agent = tool("a", "Check the tags", "other", ToolStatus.RUNNING, toolName = "Task")
+    val child = tool("b", "npm test", "execute", ToolStatus.PENDING, parent = "a")
+    fun parent(vararg more: TranscriptItem) = rows(agent, child, *more, running = true).filterIsInstance<WorkRow.Agent>().single()
+    assertTrue(parent().line.runs)
+    val asks = parent(perm("b", null, resolved = false))
+    assertFalse(asks.line.runs)
+    assertEquals("needs you", asks.line.note)
+    assertEquals("waiting" to "", asks.state to asks.time, "the user's time is not the subagent's")
+    assertTrue(parent(perm("b", "allow")).line.runs)
+  }
+
+  @Test
+  fun `Codex on the whole of 74 - a call whose request was left without an answer is not said to run`() {
+    val call = tool("a", "npm test", "execute", ToolStatus.PENDING)
+    val left = line(call, perm("a", null), running = true)
+    assertEquals(StepEnd.INTERRUPTED to "Interrupted", left.end to left.verb)
+    assertFalse(left.runs)
+    assertEquals("dismissed", left.note)
+    assertEquals("", left.time)
+    val asked = line(call, perm("a", null, resolved = false), running = true)
+    assertEquals("Waiting", asked.verb)
+    assertEquals("Running", line(call, perm("a", "allow"), running = true).verb)
+  }
 }
