@@ -10,6 +10,8 @@ import j3.agents.AttachmentKind
 import j3.agents.Message
 import j3.agents.PromptCapabilities
 import j3.agents.SteerOutcome
+import j3.agents.Dispatch
+import j3.threads.HandoverState
 import j3.agents.attachmentsProblem
 import j3.agents.AgentConnection
 import j3.agents.AgentDefinition
@@ -704,6 +706,12 @@ class ThreadSession(
     catch (e: Exception) {
       rethrowControlFlowException(e)
     }
+    try {
+      finishHandover()
+    }
+    catch (e: Exception) {
+      rethrowControlFlowException(e)
+    }
   }
 
   private val running = AtomicBoolean(false)
@@ -858,6 +866,23 @@ class ThreadSession(
   /** The question "run this repository's setup scripts?" while it is waiting for an answer: its transcript key and the answer. */
   @Volatile private var pendingSetup: Pair<String, CompletableDeferred<String?>>? = null
 
+  /** Who sent a message that waits. Only the user's own carries a conversation that is due. */
+  private enum class MessageOrigin {
+    USER,
+
+    /** The agent of another thread. */
+    THREAD,
+
+    /** j3's note about another thread. */
+    NOTE,
+
+    /** The message of a Stop to the agent. */
+    CONTROL,
+
+    /** j3, for a thread that goes on by itself when a limit resets. */
+    AUTO,
+  }
+
   /** A message waiting for its turn, with what to do at the moment it is handed to the agent. */
   private class Pending(
     val message: QueuedMessage, val onAccepted: () -> Unit, val onDropped: () -> Unit = {},
@@ -871,6 +896,7 @@ class ThreadSession(
     val onNotStarted: (String) -> Unit = {},
     /** Called each time the message goes back to the queue unsent: a thread settled meanwhile, an attachment gone. */
     val onHeld: () -> Unit = {},
+    val origin: MessageOrigin = MessageOrigin.USER,
   ) {
     /** The number of the last turn that the message did not get into: j3 does not try that turn again by itself. Guarded by the gate. */
     var refusedIn = 0L
@@ -1197,6 +1223,7 @@ class ThreadSession(
       return null
     }
     @Suppress("NAME_SHADOWING") val message = QueuedMessage(UUID.randomUUID().toString(), message.text, message.attachments, message.selections, message.selectionsFolder, message.runCard, message.quotes, from, note)
+    val origin = if (from == null) MessageOrigin.USER else if (note) MessageOrigin.NOTE else MessageOrigin.THREAD
     val refused = Any()
     // Asked of the store before the gate: the store answers under a lock of its own.
     val takes = takesMessage(store.get(threadId))
@@ -1204,8 +1231,8 @@ class ThreadSession(
       // Decided in one step with taking the message: a thread that is being deleted takes none.
       if (retired || !takes) return@synchronized refused
       val token = if (workerActive) null else claim()
-      if (token != null) pending.addFirst(Pending(message, onAccepted, onDropped, immediate = true, onWaiting = onWaiting, onNotStarted = onNotStarted, onHeld = onHeld))
-      else pending.addLast(Pending(message, onAccepted, onDropped, onNotStarted = onNotStarted, onHeld = onHeld))
+      if (token != null) pending.addFirst(Pending(message, onAccepted, onDropped, immediate = true, onWaiting = onWaiting, onNotStarted = onNotStarted, onHeld = onHeld, origin = origin))
+      else pending.addLast(Pending(message, onAccepted, onDropped, onNotStarted = onNotStarted, onHeld = onHeld, origin = origin))
       publishQueued()
       token
     }
@@ -1231,7 +1258,7 @@ class ThreadSession(
       val queued = QueuedMessage(UUID.randomUUID().toString(), text)
       // A Stop's message: its turn is a control turn (#79 Call 7).
       if (control) controlIds += queued.id
-      pending.addFirst(Pending(queued, onAccepted = {}, onDropped = onDropped, immediate = true, onlyIf = onlyIf))
+      pending.addFirst(Pending(queued, onAccepted = {}, onDropped = onDropped, immediate = true, onlyIf = onlyIf, origin = if (control) MessageOrigin.CONTROL else MessageOrigin.AUTO))
       publishQueued()
       claim()
     }
@@ -1300,11 +1327,12 @@ class ThreadSession(
   fun steer(message: Message, onAccepted: () -> Unit = {}, onDropped: () -> Unit = {}, onWaiting: () -> Unit = {}): Job = scope.launch {
     if (message.text.isBlank() && message.attachments.isEmpty() && message.quotes.isEmpty()) return@launch
     // A thread that is being deleted takes nothing, into a running turn either. Neither does a settled or deleted one.
-    if (synchronized(gate) { retired } || !takesMessage(store.get(threadId)) || onlyOtherProjects(message)) {
+    val (gone, seen) = synchronized(gate) { retired to stops }
+    if (gone || !takesMessage(store.get(threadId)) || onlyOtherProjects(message)) {
       onDropped()
       return@launch
     }
-    intoTurn(message, onAccepted) {
+    intoTurn(message, seen, onAccepted) {
       // The agent does not have it: only then is it safe to send it the ordinary way.
       // A message that is refused is told to its sender by [submit] itself.
       val submitted = submit(message, onAccepted, onDropped, onWaiting)
@@ -1315,9 +1343,10 @@ class ThreadSession(
   /**
    * Asks the agent to take [message] into the turn it is in. The message is written as steered when the agent has it
    * or may have it, and [onAccepted] is called. Else [notTaken] is called with what the agent said, and nothing was
-   * sent or written. One of the two always happens, and never both. No lock is held while the agent is asked.
+   * sent or written. One of the two always happens, and never both. No lock is held while the agent is asked. A Stop
+   * after the first [stopsSeen] takes the message back when it has not gone yet.
    */
-  private suspend fun intoTurn(message: Message, onAccepted: () -> Unit, notTaken: (SteerOutcome) -> Unit) {
+  private suspend fun intoTurn(message: Message, stopsSeen: Int, onAccepted: () -> Unit, notTaken: (SteerOutcome) -> Unit) {
     val connection = connection
     // The turn the message is meant for, counted before the agent is asked: the answer can come after that turn.
     val turn = nextTurn(store.transcript(threadId)) - 1
@@ -1326,7 +1355,10 @@ class ThreadSession(
     val outcome = if (connection == null || !running.get() || !_canSteer.value) SteerOutcome.NO_RUNNING_TURN else try {
       // No answer in time: the agent was asked, and whether it took the message is not known.
       // What was selected in files goes in front of the words, as for a message that starts a turn.
-      withTimeoutOrNull(steerTimeoutMs) { connection.steer(Message(withQuotes(quotesOf(message.text, message.quotes), withSelections(selectionsOf(message.text, message.selections, message.selectionsFolder), message.text)), message.attachments)) } ?: SteerOutcome.UNKNOWN
+      withTimeoutOrNull(steerTimeoutMs) { connection.steer(Message(withQuotes(quotesOf(message.text, message.quotes), withSelections(selectionsOf(message.text, message.selections, message.selectionsFolder), message.text)), message.attachments)) {
+        switchSeams.reached(SwitchStep.CLAIMING)
+        synchronized(gate) { !retired && stops == stopsSeen }
+      } } ?: SteerOutcome.UNKNOWN
     }
     catch (_: CancellationException) {
       // Cut off while the agent was being asked, by whoever asked or by the connection closing: the agent may have
@@ -1474,7 +1506,7 @@ class ThreadSession(
       if (synchronized(gate) { stopRequested || stops != given.stops }) comesBack(SteerOutcome.NO_RUNNING_TURN)
       // A settled thread takes no message, and a message of pieces of other projects only is not sent: both wait.
       else if (!takesMessage(store.get(threadId)) || onlyOtherProjects(message)) comesBack(SteerOutcome.UNSUPPORTED)
-      else intoTurn(message, { placed = true; handedOver(next) }, ::comesBack)
+      else intoTurn(message, given.stops, { placed = true; handedOver(next) }, ::comesBack)
     }
     finally {
       // The thread could not be read: the agent was not asked.
@@ -1687,7 +1719,7 @@ class ThreadSession(
             lastEndedNormally = false
             continue
           }
-          lastEndedNormally = runTurn(next.message, onHeld = { hold() }, onlyIf = next.onlyIf, onNotStarted = next.onNotStarted) {
+          lastEndedNormally = runTurn(next.message, next.origin, onHeld = { hold() }, onlyIf = next.onlyIf, onNotStarted = next.onNotStarted) {
             accepted = true
             handedOver(next)
           }
@@ -1722,7 +1754,7 @@ class ThreadSession(
    * attachment gone, an agent that takes no images): nothing went to the agent and the message is to be kept.
    */
   private suspend fun runTurn(
-    message: QueuedMessage, onHeld: () -> Unit, onlyIf: ((j3.threads.J3Thread) -> Boolean)? = null, onNotStarted: (String) -> Unit = {}, onAccepted: () -> Unit,
+    message: QueuedMessage, origin: MessageOrigin, onHeld: () -> Unit, onlyIf: ((j3.threads.J3Thread) -> Boolean)? = null, onNotStarted: (String) -> Unit = {}, onAccepted: () -> Unit,
   ): Boolean {
     // The sweep of the session's start decides first what of an earlier run still lives: a reply that ends before
     // it would write its end time with work that is restored after it (#79 Call 4).
@@ -1756,6 +1788,10 @@ class ThreadSession(
     var snapshots = false
     // Set when the first message could not get its worktree: there was no turn, and the thread is as it was before.
     var notStarted = false
+    // Set when the disk did not take the conversation that was to go: the message is back in the queue, and the thread says why.
+    var diskRefused = false
+    // Says what became of the conversation that this turn was to carry, when the turn is over.
+    var handoverEnds: (() -> Unit)? = null
     // The thread as it was before it was marked as working.
     var was: j3.threads.J3Thread? = null
     _startProblem.value = null
@@ -1794,7 +1830,8 @@ class ThreadSession(
       // The conversation of another thread that goes with this message is read now, before anything is made or
       // recorded: what is handed over is what that thread said at Start.
       // Never with another agent's message: what the user chose to continue goes with the user's.
-      val handsOverNow = from == null && !text.trimStart().startsWith("/")
+      val command = text.trimStart().startsWith("/")
+      val handsOverNow = from == null && !command
       val other = if (handsOverNow) readContinued() else null
       // The worktree is made before the message is recorded. A first message whose worktree cannot be made leaves
       // no trace: the thread is not started, and the sender has the message back with the reason.
@@ -1863,14 +1900,24 @@ class ThreadSession(
       }
       // After a cut the agent starts anew, and the thread said so where it was cut. The conversation that is kept
       // goes with this message as text, once. Not with a command of the agent's own, which must stand at the start:
-      // then it goes with the message after.
-      val handoffDue = store.get(threadId)?.handoffDue == true
-      val handsOver = handoffDue && !text.trimStart().startsWith("/")
+      // then it goes with the message after. Only with a message of the user's own.
+      // In a thread that changed its agent, a session that could not be resumed is given the conversation as well.
+      if (anew && !resumed) store.update(threadId) { if (it.handoffIfNew && !it.handoffDue) it.copy(handoffDue = true) else it }
+      val asked = store.get(threadId) ?: return false
+      val segment = asked.segment
+      val handoffDue = asked.handoffDue
+      val handsOver = handoffDue && origin == MessageOrigin.USER && !command
       if (anew && !resumed && !handoffDue) {
         store.append(threadId, reducer.notice(j3.agents.restartNotice(agent.id, agent.name), isError = false))
       }
       // No secret that j3 knows goes with a conversation: those of its own tools, in this thread and in the one that is continued, too.
       val mask = handoffMask(talk.secretsOf(threadId) + other?.id?.let(talk::secretsOf).orEmpty())
+      val shownBefore = visibleItems(before)
+      val handover = when {
+        !handsOver -> null
+        segment > 0 -> switchText(shownBefore, mask)?.text
+        else -> handoffText(shownBefore, mask)
+      }
       // What the agent is sent. The message is kept and shown as the user wrote it.
       // The conversation of another thread, under a head that names it. Its branch is named when this folder started from it.
       fun continuedText(hasNotes: Boolean) = other?.context?.let { context ->
@@ -1887,7 +1934,8 @@ class ThreadSession(
       // The notes of the thread: made once, with their headings, and the agent is told where they are in front of
       // the first message; again with the first message after its context was summarised or its session began
       // anew, also when [connect] let an open agent go for a changed program. The path only: j3 never sends what is in them, and never writes in them again.
-      var notes = notesNote(text, anew = anew)
+      // Not in a thread that changed its agent and shows a rewind: the notes can say what the rewind hid.
+      var notes = if (segment > 0 && shownBefore.any { it is TranscriptItem.Cut }) null else notesNote(text, anew = anew)
       // The project's rules, read now from its own j3.json: in front of the first message this agent session gets,
       // and again when they changed since. Not in front of a command of the agent's own, which must stand at the start.
       val rules = if (from == null && text.trimStart().startsWith("/")) null else store.get(threadId)?.let { projectRulesOf(it.projectPath) }
@@ -1896,9 +1944,9 @@ class ThreadSession(
         val continued = continuedText(notes != null)
         return Message(
           j3.permissions.rules.withRules(preface, j3.threads.withNotes(notes?.text, when {
-            continued != null -> withHandoff(continued, told)
-            handsOver -> withHandoff(handoffText(visibleItems(before), mask), told)
-            else -> told
+            // A rewind in a thread that still owes the other conversation: both go, each in its own frame.
+            continued != null -> withHandoff(continued, withHandoff(handover, told))
+            else -> withHandoff(handover, told)
           })),
           message.attachments,
         )
@@ -1926,6 +1974,48 @@ class ThreadSession(
         store.append(threadId, TranscriptItem.Notice("attach-${System.nanoTime()}", notSent(refusal), isError = true))
         return false
       }
+      // The very text that goes is on the disk with the message before anything is sent: after a crash j3 finds how far it got.
+      val row = "t$turn-u"
+      val offered = handover?.let { j3.threads.SentHandover(segment, UUID.randomUUID().toString(), asked.agentId, agent.name, agent.name, it, HandoverState.OFFERED) }
+      if (offered != null) {
+        if (!writeHandover(row, offered)) {
+          diskRefused = true
+          onHeld()
+          store.remove(threadId, row)
+          try { store.append(threadId, TranscriptItem.Notice("handover-${System.nanoTime()}", notSent(HANDOVER_NOT_SAVED), isError = true)) }
+          catch (_: java.io.IOException) {}
+          return false
+        }
+        switchSeams.reached(SwitchStep.RECORDED)
+      }
+      // Whether the message may go: null until the connection asked, right before it goes.
+      val went = java.util.concurrent.atomic.AtomicReference<Boolean>()
+      // The first work of the agent on the message was seen: it has the message, whatever comes after.
+      val worked = AtomicBoolean(false)
+      val opens = handsOver || asked.opening || asked.previous != null
+      suspend fun agentWorks() {
+        if (!opens || !worked.compareAndSet(false, true)) return
+        try {
+          offered?.let { writeHandover(row, it.copy(state = HandoverState.TAKEN)) }
+          switchSeams.reached(SwitchStep.WORKED)
+          switchSeams.reached(SwitchStep.COMMITTING)
+          val carried = origin == MessageOrigin.USER && (handsOver || !handoffDue)
+          store.update(threadId) { delivered(it, segment, carried, offered?.attempt) }
+        }
+        catch (e: CancellationException) { throw e }
+        // The answer of the agent is not lost for it. The conversation then stays due, or is found taken at the next start.
+        catch (e: Exception) { LOG.warn("j3: a handover that was taken could not be noted (${e.javaClass.simpleName})") }
+      }
+      if (opens) handoverEnds = {
+        // Not sent, or refused by an agent that wants a sign-in and did nothing: the conversation was not given.
+        if (!worked.get()) {
+          if (went.get() != true || taken?.signInRefused == true) {
+            if (offered != null) writeHandover(row, null)
+          }
+          // It went, and nobody knows whether the agent has it. It stays due, and there is no way back that is free.
+          else store.update(threadId) { reached(it, segment) }
+        }
+      }
       // From here the message is on its way to the agent: whoever sent it may let go of what it was built from.
       // Not earlier: a turn that ends before this point (no worktree, agent would not start, stopped) delivered nothing.
       handed = true
@@ -1938,25 +2028,30 @@ class ThreadSession(
       }
       catch (e: CancellationException) { throw e }
       catch (_: Exception) {}
-      if (handsOver) store.update(threadId) { it.copy(handoffDue = false) }
-      if (preface != null && rules != null) {
-        rulesSentOn = connection to preface
-        // The line under the message says the rules went with it.
-        (store.transcript(threadId).firstOrNull { it.key == "t$turn-u" } as? TranscriptItem.UserMessage)?.let { sent ->
-          store.append(threadId, sent.copy(rulesSent = j3.permissions.rules.SentRules(rules.never, rules.ask)))
-        }
-      }
-      if (notes != null) try {
-        store.update(threadId) { it.copy(notesTold = true, notesDue = null) }
-        notes.said?.let { store.append(threadId, reducer.notice(it, isError = false)) }
-      }
-      // A write that fails does not hold the message back: it goes with the path, which is what is then kept as told.
-      catch (e: CancellationException) { throw e }
-      catch (_: Exception) {}
       // The conversation of the other thread is given once. It is no longer due from the moment it is sent: whether
       // an agent that goes away then had it cannot be known, and a second copy would be in front of the next message.
       var handOverDue = other != null && !other.gone
-      if (other != null && handOverDue) store.update(threadId) { if (it.continues == other.id) it.copy(continues = null, continuesTitle = null) else it }
+      /** Notes what goes with the message, at the moment it goes. A message that is taken back before tells the agent nothing. */
+      fun goesNow() {
+        if (preface != null && rules != null) {
+          rulesSentOn = connection to preface
+          // The line under the message says the rules went with it.
+          (store.transcript(threadId).firstOrNull { it.key == row } as? TranscriptItem.UserMessage)?.let { sent ->
+            store.append(threadId, sent.copy(rulesSent = j3.permissions.rules.SentRules(rules.never, rules.ask)))
+          }
+        }
+        val path = notes
+        if (path != null) try {
+          store.update(threadId) { it.copy(notesTold = true, notesDue = null) }
+          path.said?.let { store.append(threadId, reducer.notice(it, isError = false)) }
+        }
+        // A write that fails does not hold the message back: it goes with the path, which is what is then kept as told.
+        catch (e: CancellationException) { throw e }
+        catch (_: Exception) {}
+        if (other != null && handOverDue) store.update(threadId) { if (it.continues == other.id) it.copy(continues = null, continuesTitle = null) else it }
+        if (asked.previous != null) store.update(threadId) { now -> now.previous?.takeIf { now.segment == segment && !it.tried }?.let { now.copy(previous = it.copy(tried = true)) } ?: now }
+        if (offered != null) writeHandover(row, offered.copy(state = HandoverState.SENT))
+      }
       // Said once the agent shows that it has the message.
       // Both threads keep a line of what went from one to the other, with the way to the other: written once the
       // agent shows that it has the message, not before. A message that never reached it is not called sent.
@@ -1974,7 +2069,15 @@ class ThreadSession(
       }
       val number = synchronized(gate) { turnNumber }
       sentToAgent?.invoke(outgoing.text)
-      val events = TurnEvents(connection, reducer, number) { handedOver() }
+      val dispatch = Dispatch {
+        switchSeams.reached(SwitchStep.CLAIMING)
+        // One step with a Stop: it came first, and nothing goes, or the message went before it.
+        val goes = synchronized(gate) { turnNumber == number && !stopRequested && !retired }
+        if (goes) goesNow()
+        went.set(goes)
+        goes
+      }
+      val events = TurnEvents(connection, reducer, number, onTaken = { agentWorks() }) { handedOver() }
       taken = events
       val promptAt = System.currentTimeMillis()
       // Takes the turns that the agent opened by itself after this message was picked and before its prompt started.
@@ -2029,7 +2132,7 @@ class ThreadSession(
         }
         synchronized(gate) { browserPrompt = number }
         try {
-          connection.prompt(outgoing).collect { event ->
+          connection.prompt(outgoing, dispatch).collect { event ->
             promptSpoke.set(true)
             reading.withLock {
               takeOver()
@@ -2047,7 +2150,8 @@ class ThreadSession(
         watch.cancel()
       }
       // The events stopped with no end: the agent is gone, and an answer will not come. A Stop explains it as well.
-      if (!events.sawEnd && synchronized(gate) { forcedStopTurn == number }) {
+      // A message that was taken back before it went is explained by the Stop too.
+      if (!events.sawEnd && (went.get() == false || synchronized(gate) { forcedStopTurn == number })) {
         store.append(threadId, reducer.notice("Stopped.", isError = false))
       }
       else if (!events.sawEnd && !stopRequested) {
@@ -2065,10 +2169,13 @@ class ThreadSession(
     finally {
       // Each step on its own: a disk that refuses one write must not leave the thread marked as working for good.
       closeOpenCalls(reducer)
+      try { handoverEnds?.invoke() }
+      catch (e: Exception) { LOG.warn("j3: the end of a handover could not be noted (${e.javaClass.simpleName})") }
       try {
         closeOpenPermissions()
         withContext(NonCancellable) { answerGate.withLock { cancelQuestions(turnConnection, closeOpenQuestions()) } }
-        store.flush(threadId)
+        // What a disk that refuses still has to take is written with the next item.
+        try { store.flush(threadId) } catch (e: java.io.IOException) { if (!diskRefused) throw e }
       }
       finally {
         beforeTurnEnds?.invoke()
@@ -2083,6 +2190,28 @@ class ThreadSession(
       }
     }
     return taken?.endedNormally == true && !stopRequested
+  }
+
+  /** Writes [handover] with the message [key], on the disk before this returns. False when the disk did not take it, and when the message is gone. */
+  private fun writeHandover(key: String, handover: j3.threads.SentHandover?): Boolean {
+    val message = store.transcript(threadId).lastOrNull { it.key == key } as? TranscriptItem.UserMessage ?: return false
+    return store.appendFlushed(threadId, message.copy(handover = handover))
+  }
+
+  /**
+   * Finishes what a crash left of the newest handover of the segment that runs. The agent took it: the thread is written
+   * as after its delivery. Else nobody knows whether the agent has it: it stays due. Reads a file: not for the UI thread.
+   */
+  private fun finishHandover() {
+    val thread = store.get(threadId) ?: return
+    if (!thread.handoffDue && !thread.opening && thread.previous == null) return
+    val newest = store.peekTranscriptOrNull(threadId)?.asReversed()
+      ?.firstNotNullOfOrNull { item -> (item as? TranscriptItem.UserMessage)?.handover?.takeIf { it.segment == thread.segment } } ?: return
+    // Done with before: what is due now became due after it.
+    if (newest.attempt == thread.handoffTaken) return
+    store.update(threadId) {
+      if (newest.state == HandoverState.TAKEN) delivered(it, newest.segment, carried = true, attempt = newest.attempt) else reached(it, newest.segment)
+    }
   }
 
   /**
@@ -2177,9 +2306,14 @@ class ThreadSession(
    * Takes the events of one turn, one after the other. [take] writes each event to the transcript and acts on it.
    * The events come from [connection]. The rows get their keys from [reducer]. [number] is the number of the turn in
    * the session, for a Stop and for an answer. [take] calls [onWork] at each event that shows that the agent works
-   * on the turn.
+   * on the turn. It calls [onTaken] before, and for less: an end counts only when it is an ordinary one.
    */
-  private inner class TurnEvents(val connection: AgentConnection, val reducer: TranscriptReducer, val number: Long, val onWork: () -> Unit) {
+  private inner class TurnEvents(
+    val connection: AgentConnection, val reducer: TranscriptReducer, val number: Long, val onTaken: suspend () -> Unit = {}, val onWork: () -> Unit,
+  ) {
+    /** The agent answered the message with its request for a sign-in. */
+    var signInRefused = false
+
     /** Whether the events had an end: a turn end or a failure. */
     var sawEnd = false
 
@@ -2250,8 +2384,11 @@ class ThreadSession(
         return
       }
       // Only what shows that the agent works on this message: what it lists and counts can come before the message is sent.
-      if (ofPrompt && (event is AgentEvent.MessageChunk || event is AgentEvent.ThoughtChunk || event is AgentEvent.ToolCallStarted || event is AgentEvent.PermissionAsked ||
-          event is AgentEvent.QuestionAsked || event is AgentEvent.TurnEnded)) onWork()
+      val works = event is AgentEvent.MessageChunk || event is AgentEvent.ThoughtChunk || event is AgentEvent.ToolCallStarted || event is AgentEvent.PermissionAsked ||
+                  event is AgentEvent.QuestionAsked
+      if (ofPrompt && (works || (event as? AgentEvent.TurnEnded)?.reason == "end_turn")) onTaken()
+      if (ofPrompt && (works || event is AgentEvent.TurnEnded)) onWork()
+      if (ofPrompt && event is AgentEvent.Failed && event.signIn) signInRefused = true
       // A Stop can reach the agent before the message does, and an agent ignores a cancel for a turn it has not
       // got yet. Something the agent sends while a Stop is asked for shows it is working on this turn: the cancel
       // is sent once more, for this turn only.
@@ -2697,6 +2834,8 @@ class ThreadSession(
    * snapshot, or the files could not be put back. A restore that stopped half way is said in the thread.
    */
   suspend fun rewind(messageKey: String, restoreFiles: Boolean): String? = whileIdle {
+    // What a crash left of a handover is finished first: it would take what this makes due for what was given.
+    swept.join()
     val thread = store.get(threadId) ?: return@whileIdle null
     if (thread.state == ThreadState.WORKING || thread.state == ThreadState.WAITING) return@whileIdle null
     val items = store.transcript(threadId)
@@ -2732,6 +2871,8 @@ class ThreadSession(
    * whole conversation as text. False, and the cut stays, when it cannot be taken back.
    */
   suspend fun undoRewind(cutKey: String): Boolean = whileIdle {
+    // What a crash left of a handover is finished first: it would take what this makes due for what was given.
+    swept.join()
     val thread = store.get(threadId) ?: return@whileIdle false
     if (thread.state == ThreadState.WORKING || thread.state == ThreadState.WAITING) return@whileIdle false
     val items = store.transcript(threadId)
@@ -5571,6 +5712,8 @@ class ThreadSession(
     const val ENDED_STEPS_MAX = 20
     /** Why `Send now` left a message in the queue. */
     const val SEND_NOW_WAITS = "The message waits: sending it now would stop a running subagent. Press Stop to stop the turn."
+    /** Why a message with a conversation went back to the queue: the text that goes is kept with it, and could not be. */
+    const val HANDOVER_NOT_SAVED = "the conversation that goes with it could not be saved."
     const val NOT_WHILE_A_TURN_RUNS = "Not while a turn runs."
     /** How many files a notice names of the ones a restore left as they are. */
     private const val SKIPPED_NAMED = 5

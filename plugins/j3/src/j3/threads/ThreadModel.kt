@@ -197,6 +197,11 @@ data class J3Thread(
   val opening: Boolean = false,
   /** A session that cannot be resumed is given the conversation with the next message. Never set in a thread that had one agent only. */
   val handoffIfNew: Boolean = false,
+  /**
+   * The attempt ([SentHandover.attempt]) that was last counted as given. After a crash j3 looks at the newest attempt:
+   * this one is done with, also when a rewind made the conversation due again after it.
+   */
+  val handoffTaken: String? = null,
 ) {
   /** How many background subagents of the thread run now: [live]'s subagents. */
   val backgroundAgents: Int get() = live.subagents

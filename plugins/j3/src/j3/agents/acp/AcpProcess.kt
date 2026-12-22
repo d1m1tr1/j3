@@ -511,9 +511,13 @@ class ProcessAgentConnection(
 
   override suspend fun check(message: Message): String? = delegate?.check(message)
 
-  override suspend fun steer(message: Message): SteerOutcome = delegate?.steer(message) ?: SteerOutcome.UNSUPPORTED
+  override suspend fun steer(message: Message): SteerOutcome = steer(message, j3.agents.Dispatch.ALWAYS)
 
-  override fun prompt(message: Message): Flow<AgentEvent> = channelFlow {
+  override suspend fun steer(message: Message, dispatch: j3.agents.Dispatch): SteerOutcome = delegate?.steer(message, dispatch) ?: SteerOutcome.UNSUPPORTED
+
+  override fun prompt(message: Message): Flow<AgentEvent> = prompt(message, j3.agents.Dispatch.ALWAYS)
+
+  override fun prompt(message: Message, dispatch: j3.agents.Dispatch): Flow<AgentEvent> = channelFlow {
     val connection = delegate
     if (connection == null) {
       send(AgentEvent.Failed("The agent is not connected."))
@@ -521,8 +525,10 @@ class ProcessAgentConnection(
     }
     val ended = AtomicBoolean()
     val queued = AtomicBoolean()
+    // The message was taken back before it went: no end comes, and none is waited for.
+    val refused = AtomicBoolean()
     val turn = launch {
-      connection.prompt(message) { queued.set(true) }.collect {
+      connection.prompt(message, { dispatch.claim().also { if (!it) refused.set(true) } }) { queued.set(true) }.collect {
         // Claim the reply before send can suspend for a slow reader.
         if ((it is AgentEvent.TurnEnded || it is AgentEvent.Failed) && !ended.compareAndSet(false, true)) return@collect
         send(it)
@@ -540,8 +546,8 @@ class ProcessAgentConnection(
     }
     turn.join()
     // A turn without an end: the conversation closed, and the exit of the process may be a moment behind it.
-    if (!ended.get()) withTimeoutOrNull(EXIT_NOTICED_MS) { died.join() }
-    if (!exit.isCompleted) died.cancel()
+    if (!ended.get() && !refused.get()) withTimeoutOrNull(EXIT_NOTICED_MS) { died.join() }
+    if (!exit.isCompleted || refused.get()) died.cancel()
   }
 
   override suspend fun answerPermission(requestId: String, choiceId: String?) {

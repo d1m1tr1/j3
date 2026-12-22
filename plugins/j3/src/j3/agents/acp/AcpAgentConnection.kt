@@ -1264,13 +1264,15 @@ class AcpAgentConnection(
     return blocks
   }
 
-  override fun prompt(message: Message): Flow<AgentEvent> = prompt(message) {}
+  override fun prompt(message: Message): Flow<AgentEvent> = prompt(message, j3.agents.Dispatch.ALWAYS)
+
+  override fun prompt(message: Message, dispatch: j3.agents.Dispatch): Flow<AgentEvent> = prompt(message, dispatch) {}
 
   /** Tell the process watcher as soon as this prompt has put its end in the queue. */
-  internal fun prompt(message: Message, queued: () -> Unit): Flow<AgentEvent> {
+  internal fun prompt(message: Message, dispatch: j3.agents.Dispatch, queued: () -> Unit): Flow<AgentEvent> {
     val run = PromptRun(queued)
     // No limit: an update that the library hands over outside the prompt goes in with no wait.
-    return promptEvents(message, run).buffer(kotlinx.coroutines.channels.Channel.UNLIMITED).onCompletion {
+    return promptEvents(message, dispatch, run).buffer(kotlinx.coroutines.channels.Channel.UNLIMITED).onCompletion {
       // A message that was not sent opened no prompt.
       val sink = run.sink ?: return@onCompletion
       // The reader has read the last event. The own turns that opened after the result of the prompt can be taken now.
@@ -1293,7 +1295,7 @@ class AcpAgentConnection(
     @Volatile var adopted: SendChannel<AgentEvent>? = null
   }
 
-  private fun promptEvents(message: Message, run: PromptRun): Flow<AgentEvent> = channelFlow {
+  private fun promptEvents(message: Message, dispatch: j3.agents.Dispatch, run: PromptRun): Flow<AgentEvent> = channelFlow {
     suspend fun finish(event: AgentEvent) {
       send(event)
       run.queued()
@@ -1338,6 +1340,8 @@ class AcpAgentConnection(
     try {
       commandsOrder.withLock { commandsOutsideTurn.getAndSet(null)?.let { send(it) } }
       val children = if (codex != null) PromptChildren() else null
+      // The last thing before the request: after a no, nothing of the message goes.
+      if (!dispatch.claim()) return@channelFlow
       session.prompt(content).collect { event ->
         when (event) {
           is Event.SessionUpdateEvent -> for (mapped in map(event.update).also {
@@ -1372,12 +1376,15 @@ class AcpAgentConnection(
     }
   }
 
-  override suspend fun steer(message: Message): SteerOutcome {
+  override suspend fun steer(message: Message): SteerOutcome = steer(message, j3.agents.Dispatch.ALWAYS)
+
+  override suspend fun steer(message: Message, dispatch: j3.agents.Dispatch): SteerOutcome {
     val session = session ?: return SteerOutcome.UNSUPPORTED
     val protocol = protocol ?: return SteerOutcome.UNSUPPORTED
     if (!canSteer) return SteerOutcome.UNSUPPORTED
     // A message that cannot be read is not steered; sent the ordinary way, it is refused there with the reason.
     val params = withContext(Dispatchers.IO) { steeringParams(session.sessionId.value, message) } ?: return SteerOutcome.UNSUPPORTED
+    if (!dispatch.claim()) return SteerOutcome.NO_RUNNING_TURN
     // Up to here nothing went to the agent. From here the request may have reached it, whatever comes back.
     return steerAnswer { protocol.sendRequestRaw(MethodName(STEERING), params) }
   }
