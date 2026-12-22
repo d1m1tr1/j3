@@ -67,6 +67,53 @@ class BrowserAccessTest {
     assertEquals(4, tab.segment)
   }
 
+  @Test fun aTabGivenToTheNewAgentStaysGivenWhenTheChangeIsToldLate() {
+    var now = 3
+    val tab = BrowserAccess("owner", takenOver = true, segment = 3) { now }
+    now = 4
+    // The user presses Resume in the moment before the browser hears of the change.
+    tab.resume()
+    tab.agentGone()
+    assertTrue(tab.allows("owner", tab.version))
+    now = 5
+    tab.agentGone()
+    now = 4
+    assertFalse(tab.allows("owner", tab.version))
+  }
+
+  @Test fun whatAPageOfTheAgentBeforeAskedForEndsWithTheChange() {
+    var now = 3
+    val tab = BrowserAccess("owner", segment = 3) { now }
+    // A redirect, a download or a question about the camera that began under the agent, and one that began under the user.
+    val (agents, users) = tab.began(agentDrives = true) to tab.began(agentDrives = false)
+    assertTrue(tab.stands(agents) && tab.stands(users))
+    // Take over alone ends nothing that is under way: the agent is the same.
+    tab.takeOver()
+    assertTrue(tab.stands(agents))
+    now = 4
+    assertFalse(tab.stands(agents))
+    assertTrue(tab.stands(users))
+    tab.resume()
+    assertFalse(tab.stands(agents))
+  }
+
+  @Test fun anAddressThatAnAgentBroughtIntoTheUsersTabIsNoPreviewForTheNextAgent() {
+    val none = Shown(0, "", null)
+    val users = none.goesTo(1, "http://localhost:3000/", agentDrives = false, segment = 3)
+    assertTrue(users.isUsers(3) && users.isUsers(4))
+    // The agent takes the tab to another port, and the page goes on there.
+    val brought = users.goesTo(2, "http://localhost:4000/", agentDrives = true, segment = 3)
+    assertTrue(brought.isUsers(3))
+    assertFalse(brought.isUsers(4))
+    assertFalse(brought.goesTo(3, "http://localhost:4000/next", agentDrives = false, segment = 4).isUsers(4))
+    // The user goes there: from now on it is their preview.
+    assertTrue(brought.goesTo(3, "http://localhost:5000/", agentDrives = false, segment = 4).isUsers(4))
+    assertTrue(brought.byUser("http://localhost:4000/").isUsers(4))
+    assertFalse(brought.byUser("http://localhost:5000/").isUsers(4))
+    // A tab that opens again keeps who brought it there.
+    assertFalse(Shown(0, "", 3).goesTo(1, "http://localhost:4000/", agentDrives = false, segment = 4).isUsers(4))
+  }
+
   @Test fun aTabThatIsMadeWhileTheAgentChangesStartsTakenOver() {
     // Made for the agent before (a call, or a popup of its page), and opened after the change.
     assertTrue(startsTakenOver(takenOver = false, segment = 3, now = 4))

@@ -32,6 +32,12 @@ interface WebEvents {
    * false for a resource of the page. False blocks the request.
    */
   fun allowsAddress(url: String, navigation: Boolean): Boolean = true
+  /**
+   * Called on an engine thread when a request, a download or a question of the page begins. What it gives goes to
+   * [stands] later: false refuses the redirect or the answer, because the agent that the page ran under is gone.
+   */
+  fun began(): Int? = null
+  fun stands(began: Int?): Boolean = true
   /** Answer on the event thread. Discard the callback to deny. */
   fun download(address: String, name: String, answer: (Boolean) -> Unit) = answer(false)
   fun permission(address: String, permission: String, answer: (Boolean) -> Unit) = answer(false)

@@ -55,6 +55,8 @@ internal fun installHandlers(page: ChromiumPage, client: JBCefClient, cef: CefBr
       else -> null
     }
     val document = page.document
+    val began = page.events.began()
+    fun stands() = page.usable() && page.document == document && page.events.stands(began)
     val site = address?.let(::webUri)
     val current = webUri(page.address)
     if (page.events.localHost != null || permission == null || frame?.isMain != true || site?.scheme != "https" || current == null ||
@@ -63,12 +65,12 @@ internal fun installHandlers(page: ChromiumPage, client: JBCefClient, cef: CefBr
     }
     else {
       SwingUtilities.invokeLater {
-        if (!page.usable() || page.document != document) callback.Cancel()
+        if (!stands()) callback.Cancel()
         else {
           val answered = AtomicBoolean()
           page.events.permission("https://" + site.rawAuthority, permission) { accepted ->
             if (answered.compareAndSet(false, true)) {
-              if (accepted && page.usable() && page.document == document) callback.Continue(flags)
+              if (accepted && stands()) callback.Continue(flags)
               else callback.Cancel()
             }
           }
@@ -139,6 +141,7 @@ private class Navigation(private val page: ChromiumPage) : CefRequestHandlerAdap
 /** A request keeps the generation it started in, even when the response arrives after navigation. */
 private class Resources(private val page: ChromiumPage, private val generation: Long) : CefResourceRequestHandlerAdapter() {
   private val reported = AtomicBoolean()
+  private val began = page.events.began()
 
   private fun failure(url: String?, status: Int?, category: String) {
     if (!page.closed && reported.compareAndSet(false, true)) page.diagnostics.resource(generation, url, status, category)
@@ -157,12 +160,12 @@ private class Resources(private val page: ChromiumPage, private val generation: 
     return blocked
   }
 
-  /** A redirect to an address that the tab cannot load goes to an address that never resolves. */
+  /** A redirect to an address that the tab cannot load, or of an agent that is gone, goes to an address that never resolves. */
   override fun onResourceRedirect(browser: CefBrowser?, frame: CefFrame?, request: CefRequest, response: CefResponse?, newUrl: StringRef) {
     val target = newUrl.get() ?: return
     val scheme = target.substringBefore(':').lowercase()
     if (page.events.localHost == null && scheme in setOf("http", "https", "ws", "wss") &&
-        !page.events.allowsAddress(webAddressOf(target), navigation(request))) {
+        (!page.events.stands(began) || !page.events.allowsAddress(webAddressOf(target), navigation(request)))) {
       failure(target, null, "blocked")
       newUrl.set(BLOCKED_ADDRESS)
     }
@@ -253,11 +256,13 @@ private class Downloads(private val page: ChromiumPage) : CefDownloadHandlerAdap
     val url = item.url ?: return true
     val name = suggestedName.orEmpty().take(140).filter { it.isLetterOrDigit() || it in " .-_" }.trim(' ', '.').ifEmpty { "download" }
     val document = page.document
+    val began = page.events.began()
+    fun stands() = page.usable() && document == page.document && page.events.stands(began)
     if (webUri(url) != null) page.onEdt {
-      if (page.usable() && document == page.document) {
+      if (stands()) {
         val answered = AtomicBoolean()
         page.events.download(url, name) { accepted ->
-          if (answered.compareAndSet(false, true) && accepted && page.usable() && document == page.document) callback.Continue(name, true)
+          if (answered.compareAndSet(false, true) && accepted && stands()) callback.Continue(name, true)
         }
       }
     }

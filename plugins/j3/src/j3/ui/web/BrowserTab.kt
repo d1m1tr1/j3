@@ -53,6 +53,8 @@ internal class BrowserTabFile(
   @Volatile var takenOver: Boolean = false,
   /** The segment of the thread whose agent this tab is for: the user's Resume gives it to the agent of that moment. */
   @Volatile var segment: Int = 0,
+  /** The segment whose agent brought the tab to the origin it shows; null when the user did. */
+  @Volatile var agentIn: Int? = null,
 ) : LightVirtualFile("browser-$tabId", BrowserFileType, "") {
   @Volatile var caption = browserTitle(local?.file?.fileName?.toString().orEmpty(), address)
   var currentAddress = address
@@ -82,9 +84,10 @@ internal class BrowserEditorProvider : FileEditorProvider, DumbAware {
 
 private class BrowserEditor(project: Project, private val tab: BrowserTabFile) : FileEditorBase() {
   private val scope = CoroutineScope(Dispatchers.EDT)
-  private val view = createBrowserView(project, tab.threadId, tab.tabId, tab.currentAddress, tab.agentCreated, tab.local, tab.takenOver, tab.segment) { taken, segment ->
-    tab.takenOver = taken
-    tab.segment = segment
+  private val view = createBrowserView(project, tab.threadId, tab.tabId, tab.currentAddress, tab.agentCreated, tab.local, tab.takenOver, tab.segment, tab.agentIn) {
+    tab.takenOver = it.takenOver
+    tab.segment = it.segment
+    tab.agentIn = it.agentIn
   }
   /** The agent that the thread has now: the user can change it while the tab is open. */
   private fun agentName(): String =
