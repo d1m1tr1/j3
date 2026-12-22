@@ -83,6 +83,7 @@ class LiveMotion(
   @Volatile
   private var ended = false
 
+  @Volatile
   private var pending: AutoCloseable? = null
   private var ticking = false
   private var spins = 0
@@ -144,7 +145,9 @@ class LiveMotion(
       when {
         spins + pulses == 0 -> stop()
         // The dots that are left wait for their own next step, not for the ring's.
-        motion == MarkMotion.Spin && spins == 0 && !ticking && !ended -> await(untilPulseStep(phaseNow()))
+        // A step of theirs since the ring's last tick is drawn now.
+        motion == MarkMotion.Spin && spins == 0 && !ticking && !ended ->
+          await(if (pulseShown(phaseNow()) != pulseShown(phase.longValue)) 0 else untilPulseStep(phaseNow()))
       }
     }
   }
@@ -152,9 +155,12 @@ class LiveMotion(
   /** The phase at this moment, also between two ticks, while the ticker runs. */
   internal fun phaseNow(): Long = Math.floorMod(clock.nowMs() - origin, CYCLE_MS)
 
-  /** Ends the ticker for good, with marks that still hold it: a tick that is on its way does nothing. */
+  /** Ends the ticker for good, with marks that still hold it. A tick that is on its way does nothing. Any thread may ask. */
   override fun close() {
     ended = true
+    // A Swing timer and a job are stopped from any thread.
+    pending?.close()
+    pending = null
   }
 
   private fun start() {
@@ -177,6 +183,7 @@ class LiveMotion(
     val early = due - clock.nowMs()
     if (early > 0) return await(early)
     ticking = true
+    var cancelled: Throwable? = null
     try {
       phase.longValue = phaseNow()
       ticks++
@@ -186,7 +193,11 @@ class LiveMotion(
           listener.call()
         }
         catch (e: Throwable) {
-          if (e is kotlinx.coroutines.CancellationException || e is com.intellij.openapi.diagnostic.ControlFlowException) throw e
+          // The control flow goes on up, after the other listeners had their tick.
+          if (e is kotlinx.coroutines.CancellationException || e is com.intellij.openapi.diagnostic.ControlFlowException) {
+            if (cancelled == null) cancelled = e
+            continue
+          }
           // Told once per listener, not at each tick.
           if (!listener.reported) {
             listener.reported = true
@@ -200,6 +211,7 @@ class LiveMotion(
       // Also when a listener was cancelled: the other marks go on.
       if (!ended && spins + pulses > 0) await(if (spins > 0) untilSpinStep(phase.longValue, spinSteps) else untilPulseStep(phase.longValue))
     }
+    cancelled?.let { throw it }
   }
 
   private fun stop() {

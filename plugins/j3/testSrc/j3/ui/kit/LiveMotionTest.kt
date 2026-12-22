@@ -253,7 +253,10 @@ class LiveMotionTest {
     val motion = LiveMotion({ _, tick -> next = tick; AutoCloseable {} }, { now })
     motion.subscribe()
     motion.onTick { throw kotlinx.coroutines.CancellationException("ended") }
+    var others = 0
+    motion.onTick { others++ }
     assertTrue(runCatching { next() }.isFailure, "the cancellation goes on up")
+    assertEquals(1, others, "after the listeners behind it")
     assertTrue(motion.running)
     now = 63
     runCatching { next() }
@@ -268,6 +271,8 @@ class LiveMotionTest {
     rig.scope.advanceTimeBy(100)
     val ticks = rig.motion.ticks
     rig.motion.close()
+    assertFalse(rig.motion.running)
+    assertTrue(rig.jobs.isEmpty(), "at once")
     rig.scope.advanceTimeBy(1_000)
     assertEquals(ticks, rig.motion.ticks)
     assertFalse(rig.motion.running)
@@ -276,5 +281,21 @@ class LiveMotionTest {
     rig.scope.advanceTimeBy(1_000)
     assertEquals(ticks, rig.motion.ticks, "nor does a new mark start it")
     assertTrue(rig.jobs.isEmpty())
+  }
+
+  @Test
+  fun `Codex on 0959525af379 - a step of the dots that came after the ring's last tick is drawn when the ring goes`() {
+    val rig = Rig()
+    rig.motion.subscribe(MarkMotion.Pulse)
+    val ring = rig.motion.subscribe(MarkMotion.Spin)
+    // The ring's last tick is at 1188, and the dots are at their low from 1200.
+    rig.scope.advanceTimeBy(1_210)
+    assertTrue(pulseShown(rig.motion.phaseMs.value) > KitMotion.PULSE_LOW)
+    ring.close()
+    rig.scope.runCurrent()
+    assertEquals(KitMotion.PULSE_LOW, pulseShown(rig.motion.phaseMs.value), 0.0001f)
+    val ticks = rig.motion.ticks
+    rig.scope.advanceTimeBy(500)
+    assertEquals(ticks, rig.motion.ticks, "and then it holds")
   }
 }
