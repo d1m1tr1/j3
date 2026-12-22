@@ -68,6 +68,7 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
     store, j3.J3Paths.home(),
     agentName = { AgentDefinitions.orMissing(it).name },
     deliverer = sessionDeliverer(::getOrNull),
+    browserAgentChanged = { j3.ui.web.browserAgentChanged(it) },
     agentIdentity = { id -> AgentDefinitions.byId(id)?.let(::identityOf)?.copy(id = id) ?: j3.threads.AgentIdentity(id) },
     removed = { j3.workspaces.WorkspacesService.getInstance().removedFolders() },
     removedNow = { j3.projects.RemovedProjects().list().toSet() },

@@ -256,6 +256,8 @@ class TalkService(
   private val notesBusy: (Path) -> Boolean = { false },
   private val notesChanged: (Path) -> Unit = {},
   private val approveNotes: suspend (String, Long, String, String, Boolean) -> Boolean = { _, _, _, _, _ -> false },
+  /** Tells the browser tabs of a thread that the user changed its agent. */
+  private val browserAgentChanged: (thread: String) -> Unit = {},
   /** Which program an agent is now, by its id: what the user approves is approved for it. */
   private val agentIdentity: (agentId: String) -> j3.threads.AgentIdentity = { j3.threads.AgentIdentity(it) },
 ) : TalkHost, TalkLink, AutoCloseable {
@@ -637,21 +639,30 @@ class TalkService(
   private fun browserOn(self: ThreadFacts): Boolean =
     !self.archived && browserEnabled() && !j3.projects.hiddenByRemoval(self.project, removed())
 
-  /** Per thread, the origins on which the user allowed agent actions. Kept in memory only. */
-  private val browserSites = ConcurrentHashMap<String, MutableSet<String>>()
+  /**
+   * The origins on which the user allowed agent actions, per thread and per segment of it: a permission is for one
+   * agent, in the time it has the thread, and another one starts with none. Kept in memory only.
+   */
+  private val browserSites = ConcurrentHashMap<Pair<String, Int>, MutableSet<String>>()
+
+  /** The segment of [thread] now: one agent's time in it. */
+  private fun segmentOf(thread: String): Int = store.get(thread)?.segment ?: 0
 
   /** Records the user's permission for [address] in [thread]. For the browser trial only. */
-  internal fun allowBrowserSite(thread: String, address: String) {
+  internal fun allowBrowserSite(thread: String, address: String, segment: Int = segmentOf(thread)) {
     val origin = j3.ui.web.browserOrigin(address) ?: return
-    browserSites.computeIfAbsent(thread) { ConcurrentHashMap.newKeySet() }.add(origin)
+    browserSites.computeIfAbsent(thread to segment) { ConcurrentHashMap.newKeySet() }.add(origin)
   }
 
-  /** Whether an agent tab of [thread] can load [address]. A private address needs the user's permission first. */
-  internal fun browserMayLoad(thread: String, address: String, userPreview: Boolean): Boolean {
+  /**
+   * Whether an agent tab of [thread] can load [address]. A private address needs the user's permission first. [segment]
+   * is the one that the tab is for: a tab that the user took over from the agent before keeps what was allowed there.
+   */
+  internal fun browserMayLoad(thread: String, address: String, userPreview: Boolean, segment: Int = segmentOf(thread)): Boolean {
     if (!j3.ui.web.privateAddress(address)) return true
     if (userPreview && j3.ui.web.loopbackAddress(address)) return true
     val origin = j3.ui.web.browserOrigin(address) ?: return false
-    return browserSites[thread]?.contains(origin) == true
+    return browserSites[thread to segment]?.contains(origin) == true
   }
 
   override fun browser(self: ThreadFacts, name: String, args: JsonObject, generation: Long): JsonObject {
@@ -666,7 +677,7 @@ class TalkService(
       val now = store.get(self.id) ?: return false
       if (now.archivedAt != null || now.projectPath != self.project || now.turnStartedAt != started ||
           now.state != ThreadState.WORKING && now.state != ThreadState.WAITING) return false
-      if (now.permissionMode != mode || now.isReview != review) return false
+      if (now.permissionMode != mode || now.isReview != review || now.segment != thread.segment) return false
       if (browserTurn(self.id) != turn || !browserOn(self) || !server.isCurrent(self.id, generation)) return false
       return synchronized(lock) { live(self.id, generation) && stops[self.id] == seen }
     }
@@ -675,7 +686,7 @@ class TalkService(
     if ((review || mode == PermissionMode.PLAN) && name !in browserReadToolNames) return toolResult(BROWSER_READ_ONLY, true)
     var refusedSite = false
     val gate = BrowserGate { address, userPreview ->
-      val allowed = name !in browserReadToolNames && valid() && siteAllowed(self.id, address, userPreview, mode, ::valid)
+      val allowed = name !in browserReadToolNames && valid() && siteAllowed(self.id, thread.segment, address, userPreview, mode, ::valid)
       if (!allowed) refusedSite = true
       allowed
     }
@@ -695,14 +706,14 @@ class TalkService(
    * Supervised asks before the first action on each origin in a thread. Every mode asks before the first action on a
    * private address, except a loopback preview that the user opened.
    */
-  private suspend fun siteAllowed(thread: String, address: String, userPreview: Boolean, mode: PermissionMode, valid: () -> Boolean): Boolean {
+  private suspend fun siteAllowed(thread: String, segment: Int, address: String, userPreview: Boolean, mode: PermissionMode, valid: () -> Boolean): Boolean {
     val origin = j3.ui.web.browserOrigin(address) ?: return false
     val private = j3.ui.web.privateAddress(address) && !(userPreview && j3.ui.web.loopbackAddress(address))
     if (!private && mode != PermissionMode.SUPERVISED) return true
-    if (browserSites[thread]?.contains(origin) == true) return true
+    if (browserSites[thread to segment]?.contains(origin) == true) return true
     // One question at a time per thread. A second call for the same origin then uses the first answer.
     return browserAsks.computeIfAbsent(thread) { Mutex() }.withLock {
-      if (browserSites[thread]?.contains(origin) == true) return@withLock valid()
+      if (browserSites[thread to segment]?.contains(origin) == true) return@withLock valid()
       if (!valid()) return@withLock false
       val yes = coroutineScope {
         val ask = async { browserConfirm(thread, origin, private) }
@@ -717,7 +728,8 @@ class TalkService(
         ask.await()
       }
       if (!yes || !valid()) return@withLock false
-      allowBrowserSite(thread, address)
+      // In the segment that asked: an answer that comes after a change of agent is found by nobody.
+      allowBrowserSite(thread, address, segment)
       true
     }
   }
@@ -804,6 +816,8 @@ class TalkService(
   override fun agentChanged(threadId: String, waiting: Set<String>) {
     // What the agent before asked of the user is asked by nobody now.
     stopped(threadId)
+    try { browserAgentChanged(threadId) }
+    catch (e: Exception) { LOG.warn("j3 talk: the browser was not told of a change of agent: ${e.javaClass.simpleName}") }
     val title = store.get(threadId)?.title ?: return
     for (sender in waiting) try { notice(sender, waitsForWord(title)) } catch (_: Exception) {}
   }

@@ -336,6 +336,64 @@ class BrowserToolsTest {
     assertFalse(talk.browserMayLoad("other", "http://192.168.1.1/b", userPreview = false))
   }
 
+  /** The user changes the agent of the thread, and changes it back with [back]. */
+  private fun Acts.changeAgent(talk: TalkService, back: Boolean = false) {
+    store.update(thread.id) { it.copy(segment = it.segment + 1, agentId = if (back) "replay" else "codex") }
+    talk.agentChanged(thread.id)
+  }
+
+  @Test
+  fun `a site and a private address that the user allowed for one agent are asked again for the next one, and after a return`() = acts { talk, gate ->
+    assertTrue("done click" in call(talk, gate, "click", actions[2].second))
+    assertTrue("done open" in call(talk, gate, "open", """{"url":"http://192.168.1.1/a"}"""))
+    assertEquals(2, asked.size)
+    // A reconnect of the same agent keeps them, as today.
+    store.update(thread.id) { it.copy(sessionId = "another") }
+    assertTrue("done click" in call(talk, gate, "click", actions[2].second))
+    assertEquals(2, asked.size)
+    for (back in listOf(false, true)) {
+      changeAgent(talk, back)
+      asked.clear()
+      assertFalse(talk.browserMayLoad(thread.id, "http://192.168.1.1/b", userPreview = false))
+      answer = { false }
+      assertTrue(BROWSER_SITE_DENIED in call(talk, gate, "click", actions[2].second))
+      assertTrue(BROWSER_SITE_DENIED in call(talk, gate, "open", """{"url":"http://192.168.1.1/a"}"""))
+      assertEquals(listOf("https://example.test" to false, "http://192.168.1.1" to true), asked)
+    }
+    // A page that the user took over goes on with what was allowed for it. That is no permission for the agent.
+    assertTrue(talk.browserMayLoad(thread.id, "http://192.168.1.1/b", userPreview = false, segment = 0))
+  }
+
+  @Test
+  fun `an answer that comes after the change of agent allows nothing for the new one`() = acts { talk, gate ->
+    answer = { changeAgent(talk); true }
+    val reply = call(talk, gate, "click", actions[2].second)
+    assertTrue(BROWSER_REFUSED in reply || BROWSER_SITE_DENIED in reply, reply)
+    assertEquals(0, calls)
+    asked.clear()
+    answer = { false }
+    assertTrue(BROWSER_SITE_DENIED in call(talk, gate, "click", actions[2].second))
+    assertEquals(1, asked.size)
+  }
+
+  @Test
+  fun `an action that began for the agent before does nothing after the change`() = acts { talk, gate ->
+    store.update(thread.id) { it.copy(permissionMode = PermissionMode.AUTO) }
+    before = { changeAgent(talk) }
+    assertTrue(BROWSER_REFUSED in call(talk, gate, "click", actions[2].second))
+    assertEquals(0, calls)
+  }
+
+  @Test
+  fun `a local preview that the user opened needs no new question after the change`() = acts { talk, gate ->
+    store.update(thread.id) { it.copy(permissionMode = PermissionMode.AUTO) }
+    address = "http://localhost:3000/"
+    preview = true
+    changeAgent(talk)
+    assertTrue("done click" in call(talk, gate, "click", actions[2].second))
+    assertTrue(asked.isEmpty())
+  }
+
   @Test
   fun `a mode change closes an open ask`() = acts { talk, gate ->
     var cancelled = false

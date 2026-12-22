@@ -188,7 +188,7 @@ internal class BrowserPanel(
   private val privateTab: Boolean,
   private val scope: CoroutineScope,
   private val project: Project? = null,
-  private val agentName: String = "Agent",
+  private val agentName: () -> String = { "Agent" },
 ) : JPanel(BorderLayout()) {
   private var state = view.state.value
   private var dismissed: String? = null
@@ -401,7 +401,7 @@ internal class BrowserPanel(
     control.isVisible = next.control != BrowserControl.NONE
     val agent = next.control == BrowserControl.AGENT
     val site = browserSite(next.address)?.takeIf { external.isEnabled }?.let { " · $it" }.orEmpty()
-    controlText.text = (if (agent) "$agentName controls this tab" else "You control this tab") + site
+    controlText.text = (if (agent) "${agentName()} controls this tab" else "You control this tab") + site
     controlButton.text = if (agent) "Take over" else "Resume"
     controlButton.getAccessibleContext().accessibleName = controlButton.text
     controlButton.toolTipText = controlButton.text

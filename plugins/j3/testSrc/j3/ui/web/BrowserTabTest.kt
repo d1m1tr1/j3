@@ -28,7 +28,8 @@ class BrowserTabTest {
   fun tabsKeepSeparateIdsAndNeverPutTheAddressInAFileName() {
     val address = "https://example.org/a?token=SECRET"
     val first = BrowserTabFile("t", false, address)
-    val second = BrowserTabFile("t", true, address)
+    val second = BrowserTabFile("t", true, address, segment = 2)
+    assertEquals(0 to 2, first.segment to second.segment)
     assertFalse(first.tabId == second.tabId)
     assertFalse(first.name.contains("SECRET"))
     assertFalse(first.caption.contains("SECRET"))

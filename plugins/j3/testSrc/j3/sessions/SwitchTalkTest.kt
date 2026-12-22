@@ -42,7 +42,9 @@ class SwitchTalkTest {
     home.deleteRecursively()
   }
 
-  private class Fixture(val store: ThreadStore, val talk: TalkService, val agents: SwitchAgents, val sessions: Map<String, ThreadSession>, val a: String, val b: String, val level: AtomicReference<Level>) {
+  private class Fixture(val store: ThreadStore, val talk: TalkService, val agents: SwitchAgents, val sessions: Map<String, ThreadSession>, val a: String, val b: String, val level: AtomicReference<Level>,
+                        /** The threads whose tabs were told of a change of agent, each with the segment the thread was in then. */
+                        val browser: List<Pair<String, Int>>) {
     val sender get() = sessions.getValue(a)
     val receiver get() = sessions.getValue(b)
     fun items(id: String) = store.transcript(id)
@@ -69,9 +71,11 @@ class SwitchTalkTest {
       val find = byId(agents)
       val sessions = HashMap<String, ThreadSession>()
       val level = AtomicReference(Level.ASK)
+      val browser = java.util.concurrent.CopyOnWriteArrayList<Pair<String, Int>>()
       val talk = TalkService(
         store, home, agentName = { find(it)?.name ?: it }, agentIdentity = { id -> find(id)?.let(::identityOf) ?: AgentIdentity(id) },
         deliverer = sessionDeliverer { sessions[it] }, levels = { level.get() }, isScratch = { false }, browserTurn = { 1L },
+        browserAgentChanged = { browser += it to store.get(it)!!.segment },
       )
       val (a, b) = listOf("Sender", "Totals").map { title ->
         val id = store.create("/p", agents.claude.id, null, title).id
@@ -79,7 +83,7 @@ class SwitchTalkTest {
         id
       }
       for (id in listOf(a, b)) sessions[id] = ThreadSession(id, store, agents.claude, scope, currentAgent = find, talk = talk, claudeConfig = { Path.of("/nonexistent-j3-test-config") })
-      try { block(Fixture(store, talk, agents, sessions, a, b, level)) }
+      try { block(Fixture(store, talk, agents, sessions, a, b, level, browser)) }
       finally { talk.close() }
     }
   }
@@ -248,6 +252,14 @@ class SwitchTalkTest {
     f.talk.answerAsk(f.a, f.card().key, send = true)
     delay(50)
     assertEquals(emptyList<String>(), f.receiver.queued.value.map { it.text })
+  }
+
+  @Test
+  fun `the browser hears of each change of agent, once, after the thread has the new one`() = run { f ->
+    f.switch()
+    assertEquals(listOf(f.b to 1), f.browser.toList())
+    f.receiver.switchBack()
+    assertEquals(listOf(f.b to 1, f.b to 2), f.browser.toList())
   }
 
   @Test

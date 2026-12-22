@@ -33,18 +33,25 @@ internal fun htmlBrowserEnabled(): Boolean = browserEnabled() && engines.extensi
 private fun webAddress(url: String) = url.length <= 8192 && browserUrl(url) != null
 
 /** One version per change of control. A queued action must keep its original version. */
-internal class BrowserAccess(private val owner: String, takenOver: Boolean = false) {
+internal class BrowserAccess(
+  private val owner: String, takenOver: Boolean = false,
+  /** The segment of the thread whose agent the tab was made for, or was given to with Resume. */
+  segment: Int = 0, private val segmentNow: () -> Int = { segment },
+) {
+  @Volatile var segment = segment
+    private set
   @Volatile var version = 0L
     private set
   @Volatile private var paused = takenOver
   @Volatile private var closed = false
 
-  fun allows(thread: String, stamp: Long) = thread == owner && !closed && !paused && stamp == version
+  fun allows(thread: String, stamp: Long) = thread == owner && !closed && !paused && stamp == version && segment == segmentNow()
   fun takeOver() {
     paused = true
     version++
   }
   fun resume() {
+    segment = segmentNow()
     version++
     paused = false
   }
@@ -53,6 +60,9 @@ internal class BrowserAccess(private val owner: String, takenOver: Boolean = fal
     version++
   }
 }
+
+/** Whether a tab opens in the user's hands: it was so before, or it is of an agent that the thread has no more. */
+internal fun startsTakenOver(takenOver: Boolean, segment: Int, now: Int): Boolean = takenOver || segment != now
 
 /** Keep observations tied to one document. An action can itself navigate the tab. */
 internal fun WebCommand.acceptsDocument(before: Long, after: Long): Boolean = when (this) {
@@ -84,23 +94,36 @@ internal fun popupAllowed(agentCreated: Boolean, control: BrowserControl, gestur
   return userDriven && gesture != false
 }
 
+/** The segment of [thread] now: one agent's time in it. */
+internal fun threadSegment(thread: String): Int = j3.sessions.ThreadSessions.getInstance().store.get(thread)?.segment ?: 0
+
+/**
+ * The user changed the agent of [thread]: each open tab of it is the user's until Resume. The pages stay as they are. The
+ * control goes at once, from any thread; what the tab shows follows on the event thread.
+ */
+internal fun browserAgentChanged(thread: String) {
+  val of = tabs.values.filter { it.owner == thread }
+  for (tab in of) tab.agentGone()
+  if (of.isNotEmpty()) com.intellij.openapi.application.ApplicationManager.getApplication()?.invokeLater { for (tab in of) tab.takeOverFromGone() }
+}
+
 internal fun createBrowserView(
   project: Project, threadId: String, tabId: String, address: String, agentCreated: Boolean, local: LocalHtml? = null,
-  takenOver: Boolean = false, controlChanged: (takenOver: Boolean) -> Unit = {},
+  takenOver: Boolean = false, segment: Int = threadSegment(threadId), controlChanged: (takenOver: Boolean, segment: Int) -> Unit = { _, _ -> },
 ): BrowserView {
   val engine = engines.extensionList.firstOrNull()
-  val tab = LiveTab(project, threadId, tabId, agentCreated, engine, local, takenOver, controlChanged)
+  val tab = LiveTab(project, threadId, tabId, agentCreated, engine, local, startsTakenOver(takenOver, segment, threadSegment(threadId)), segment, controlChanged)
   tab.start(address)
   return tab
 }
 
 private class LiveTab(
   val project: Project, val owner: String, val id: String, val agentCreated: Boolean, val engine: WebEngine?, private val local: LocalHtml?,
-  takenOver: Boolean, private val controlChanged: (Boolean) -> Unit,
+  takenOver: Boolean, segment: Int, private val controlChanged: (Boolean, Int) -> Unit,
 ) : BrowserView, WebEvents {
   override val state = MutableStateFlow(BrowserState(control = if (takenOver) BrowserControl.USER else BrowserControl.NONE))
   private var page: WebPage? = null
-  private val access = BrowserAccess(owner, takenOver)
+  private val access = BrowserAccess(owner, takenOver, segment) { threadSegment(owner) }
   private val serial = Mutex()
   @Volatile private var document = 0L
   /** The document and its address as the engine gave them, in one value. */
@@ -125,6 +148,16 @@ private class LiveTab(
     check(tabs.putIfAbsent(id, this) == null)
     if (state.value.control == BrowserControl.USER) page?.diagnosticsEnabled(false)
     if (address.isNotBlank()) navigate(address)
+    // The agent changed while this tab was being made: nobody told a tab that was not there yet.
+    if (access.segment != threadSegment(owner) && state.value.control != BrowserControl.USER) takeOver()
+  }
+
+  /** The agent of this tab has the thread no more: it acts here no longer, from this moment. */
+  fun agentGone() = access.takeOver()
+
+  /** What the user sees of [agentGone]. Not for a tab that the user gave to the new agent since. */
+  fun takeOverFromGone() {
+    if (!closed && access.segment != threadSegment(owner)) takeOver()
   }
 
   override fun state(address: String, title: String, loading: Boolean, back: Boolean, forward: Boolean, document: Long) {
@@ -148,10 +181,10 @@ private class LiveTab(
   override fun allowsAddress(url: String, navigation: Boolean): Boolean {
     if (!agentCreated || local != null) return true
     val talk = j3.sessions.ThreadSessions.getInstance().talk
-    if (talk.browserMayLoad(owner, url, userPreview(owner, url))) return true
+    if (talk.browserMayLoad(owner, url, userPreview(owner, url), access.segment)) return true
     if (navigation) return false
     val page = shown.second
-    return privateAddress(page) && talk.browserMayLoad(owner, page, userPreview(owner, page))
+    return privateAddress(page) && talk.browserMayLoad(owner, page, userPreview(owner, page), access.segment)
   }
 
   override fun popupTicket(gesture: Boolean?): Long? =
@@ -166,7 +199,7 @@ private class LiveTab(
       return
     }
     if (!popupRoom(tabs.values.count { it.owner == owner })) return blocked("This thread has too many tabs. Close one first.")
-    openBrowserTab(project, owner, url, agentCreated, takenOver = control == BrowserControl.USER)
+    openBrowserTab(project, owner, url, agentCreated, takenOver = control == BrowserControl.USER, segment = access.segment)
   }
 
   override fun blocked(reason: String) {
@@ -198,14 +231,14 @@ private class LiveTab(
   override fun developerTools() { page?.developerTools() }
   override fun takeOver() {
     access.takeOver()
-    controlChanged(true)
+    controlChanged(true, access.segment)
     page?.diagnosticsEnabled(false)
     state.update { it.copy(control = BrowserControl.USER) }
   }
   override fun resume() {
     page?.diagnosticsEnabled(true)
     access.resume()
-    controlChanged(false)
+    controlChanged(false, access.segment)
     state.update { it.copy(control = BrowserControl.NONE) }
   }
 
@@ -293,6 +326,8 @@ internal suspend fun browserCall(
   }
   if (command is WebCommand.Navigate && !webAddress(command.url)) return WebReply("Invalid web address.", error = true)
   if (operation == "open" && command is WebCommand.Navigate) {
+    // The tab is for the agent that asked, also when it is made after a change of agent.
+    val segment = threadSegment(thread)
     if (!gate.allows(command.url, userPreview(thread, command.url))) return siteRefused()
     return withContext(Dispatchers.EDT) {
       val project = ProjectManager.getInstance().openProjects.firstOrNull { project ->
@@ -302,7 +337,7 @@ internal suspend fun browserCall(
       if (!agentTabRoom(tabs.values.count { it.owner == thread && it.id in toolTabs })) {
         return@withContext WebReply("This thread has $AGENT_TABS_PER_THREAD agent tabs. Use browser_navigate in one of them.", error = true)
       }
-      val file = openBrowserTab(project, thread, "", true) ?: return@withContext refused()
+      val file = openBrowserTab(project, thread, "", true, segment = segment) ?: return@withContext refused()
       // An engine that gives no page leaves no live tab. Close its editor, so a refused call leaves nothing behind.
       if (tabs[file.tabId] == null) {
         FileEditorManager.getInstance(project).closeFile(file)

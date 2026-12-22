@@ -110,7 +110,7 @@ private fun shopPicture(width: Int, state: BrowserState): BufferedImage {
   // Never record the shop as a visit, even on the user tab.
   val scope = CoroutineScope(Dispatchers.EDT).apply { cancel() }
   try {
-    val panel = BrowserPanel(view, false, scope, agentName = "Codex")
+    val panel = BrowserPanel(view, false, scope, agentName = { "Codex" })
     panel.setSize(KitSwing.space(width), KitSwing.space(460))
     panel.dispatchEvent(ComponentEvent(panel, ComponentEvent.COMPONENT_RESIZED))
     fun layout() = UIUtil.uiTraverser(panel).forEach { it.doLayout() }

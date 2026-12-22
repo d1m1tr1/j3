@@ -50,6 +50,32 @@ class BrowserAccessTest {
     assertTrue(tab.allows("owner", tab.version))
   }
 
+  @Test fun aTabOfTheAgentBeforeIsTheUsersUntilResume() {
+    var now = 3
+    val tab = BrowserAccess("owner", segment = 3) { now }
+    val queued = tab.version
+    assertTrue(tab.allows("owner", queued))
+    // The user changed the agent: the tab is not the new one's, also in the moment before it was told.
+    now = 4
+    assertFalse(tab.allows("owner", tab.version))
+    tab.takeOver()
+    assertFalse(tab.allows("owner", tab.version))
+    assertEquals(3, tab.segment)
+    tab.resume()
+    assertTrue(tab.allows("owner", tab.version))
+    assertFalse(tab.allows("owner", queued))
+    assertEquals(4, tab.segment)
+  }
+
+  @Test fun aTabThatIsMadeWhileTheAgentChangesStartsTakenOver() {
+    // Made for the agent before (a call, or a popup of its page), and opened after the change.
+    assertTrue(startsTakenOver(takenOver = false, segment = 3, now = 4))
+    assertFalse(startsTakenOver(takenOver = false, segment = 4, now = 4))
+    // One that the user had taken over stays theirs, with the same agent and with another.
+    assertTrue(startsTakenOver(takenOver = true, segment = 4, now = 4))
+    assertTrue(startsTakenOver(takenOver = true, segment = 3, now = 4))
+  }
+
   @Test fun onlyAUserDrivenPageWithAGestureOpensAPopup() {
     // The user browses or took over: a known gesture is required, an unknown one is accepted.
     for (control in listOf(BrowserControl.NONE, BrowserControl.USER)) {

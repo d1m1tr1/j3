@@ -196,7 +196,7 @@ internal suspend fun openPlaced(
         j3.sessions.ThreadSessions.getInstance().store.get(threadId)?.workDir == folder) {
       manager.openFiles.filterIsInstance<j3.ui.web.BrowserTabFile>().firstOrNull {
         it.threadId == threadId && it.local?.file == page.file && it.currentAddress == it.local.url
-      } ?: j3.ui.web.BrowserTabFile(threadId, false, page.url, local = page)
+      } ?: j3.ui.web.BrowserTabFile(threadId, false, page.url, local = page, segment = j3.ui.web.threadSegment(threadId))
     }
     else {
       if (html && !editable && line == null && place == null && j3.threads.isHtmlPath(path)) {

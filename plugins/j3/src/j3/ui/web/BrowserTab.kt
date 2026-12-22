@@ -51,6 +51,8 @@ internal class BrowserTabFile(
   val local: LocalHtml? = null,
   /** True while the user controls the tab. A popup of such a tab, and a new editor of this tab, start taken over. */
   @Volatile var takenOver: Boolean = false,
+  /** The segment of the thread whose agent this tab is for: the user's Resume gives it to the agent of that moment. */
+  @Volatile var segment: Int = 0,
 ) : LightVirtualFile("browser-$tabId", BrowserFileType, "") {
   @Volatile var caption = browserTitle(local?.file?.fileName?.toString().orEmpty(), address)
   var currentAddress = address
@@ -80,10 +82,14 @@ internal class BrowserEditorProvider : FileEditorProvider, DumbAware {
 
 private class BrowserEditor(project: Project, private val tab: BrowserTabFile) : FileEditorBase() {
   private val scope = CoroutineScope(Dispatchers.EDT)
-  private val view = createBrowserView(project, tab.threadId, tab.tabId, tab.currentAddress, tab.agentCreated, tab.local, tab.takenOver) { tab.takenOver = it }
-  private val agentId = j3.sessions.ThreadSessions.getInstance().store.get(tab.threadId)?.agentId
-  private val agent = agentId?.let(j3.agents.AgentDefinitions::byId)
-  private val panel = BrowserPanel(view, tab.agentCreated || tab.local != null, scope, project, agent?.name ?: "Agent")
+  private val view = createBrowserView(project, tab.threadId, tab.tabId, tab.currentAddress, tab.agentCreated, tab.local, tab.takenOver, tab.segment) { taken, segment ->
+    tab.takenOver = taken
+    tab.segment = segment
+  }
+  /** The agent that the thread has now: the user can change it while the tab is open. */
+  private fun agentName(): String =
+    j3.sessions.ThreadSessions.getInstance().store.get(tab.threadId)?.agentId?.let(j3.agents.AgentDefinitions::byId)?.name ?: "Agent"
+  private val panel = BrowserPanel(view, tab.agentCreated || tab.local != null, scope, project, ::agentName)
 
   init {
     if (!tab.agentCreated && tab.local == null) scope.launch {
@@ -134,11 +140,12 @@ private class BrowserEditor(project: Project, private val tab: BrowserTabFile) :
 /** Every press creates a separate tab. Only the user can search from its address field. */
 internal fun openBrowserTab(
   project: Project, threadId: String, address: String = "", agentCreated: Boolean = false, takenOver: Boolean = false,
+  segment: Int = threadSegment(threadId),
 ): BrowserTabFile? {
   ApplicationManager.getApplication().assertIsDispatchThread()
   if (!SystemInfo.isMac || project.isDisposed || !J3Workspace.isWorkspace(project) || !browserEnabled()) return null
   val url = if (address.isEmpty()) "" else browserUrl(address) ?: return null
-  val file = BrowserTabFile(threadId, agentCreated, url, takenOver = takenOver)
+  val file = BrowserTabFile(threadId, agentCreated, url, takenOver = takenOver, segment = segment)
   val editors = FileEditorManager.getInstance(project).openFile(file, true)
   return file.takeIf { editors.any { it is BrowserEditor } }
 }
