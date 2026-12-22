@@ -210,8 +210,10 @@ fun newTops(table: ProcessTable, agent: ProcIdentity, window: CallWindow, before
 /**
  * The root of the background command of the call whose time is [window] (#79 Call 5; Codex on cdf589a2bac5). The
  * authority is the start of the command, not a file:
- * - Under the agent [agent], exactly one process began in [window] (made wider by [before] and [after]) with a parent
- *   that did not: that is the command's own process. A second one (a call at the same time, a hook) gives no root.
+ * - Under the agent [agent], the root began in [window] (made wider by [before] and [after]) with a parent that did
+ *   not ([newTops]). Others can have begun beside it: the agent starts helpers of its own in the first seconds of a
+ *   session (#80). Then the root is the only one of them whose standard output is the output file; with none, or
+ *   with two, there is no root.
  * - That process began in none of [others], the times of the agent's other calls that started background work. So a
  *   process of another command is never the root, also when the command's own process has ended.
  * - Its standard output is the output file: a hook or a server of the agent writes to the agent, not to a file.
@@ -234,11 +236,11 @@ fun rootOfCommand(
     Observed.Failed -> return Observed.Failed
     Observed.Ambiguous -> return Observed.Ambiguous
   }
-  if (tops != listOf(evidence)) return Observed.Ambiguous
+  if (evidence !in tops) return Observed.Ambiguous
   if (others.any { it.holds(evidence.start, before, after) }) return Observed.Ambiguous
   val named = try { Path.of(outputPath) } catch (_: java.nio.file.InvalidPathException) { return Observed.Ambiguous }
   when (val out = table.stdoutWriters(named)) {
-    is Observed.Complete -> if (evidence.pid !in out.value) return Observed.Ambiguous
+    is Observed.Complete -> if (tops.filter { it.pid in out.value } != listOf(evidence)) return Observed.Ambiguous
     Observed.Failed -> return Observed.Failed
     Observed.Ambiguous -> return Observed.Ambiguous
   }

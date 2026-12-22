@@ -130,4 +130,34 @@ class LiveRootTest {
       end(agent.process)
     }
   }
+
+  @Test
+  fun `among helpers that the agent starts at the same moment only the command's own sleep is found and ended`() {
+    // #80, the first seconds of a session: the agent starts two helpers and the command together. Every process is a
+    // `sleep` of this test, and only the command's gets a signal.
+    val from = System.currentTimeMillis()
+    val (command, _) = inOwnGroup(listOf("/bin/sh", "-c", "sleep 61 > /dev/null & sleep 60 > \"$1\" & sleep 62 > \"$2\" & wait", "sh", pathA.toString(), temp.resolve("helper.log").toString()))
+    val p = ProcessBuilder(command).start()
+    try {
+      fun sleeps() = p.toHandle().children().toList().filter { it.info().command().orElse("").endsWith("/sleep") }
+      val until = System.currentTimeMillis() + 5_000
+      while (sleeps().size < 3) { check(System.currentTimeMillis() < until) { "the sleeps did not start" }; Thread.sleep(10) }
+      val window = CallWindow(from, System.currentTimeMillis())
+      val agent = identityOf(RealProcesses.of(p.pid()) ?: error("no agent")) ?: error("no start")
+      val tops = (newTops(RealProcesses, agent, window, 100, 100) as Observed.Complete).value
+      assertEquals(3, tops.size)
+      val own = (RealProcesses.stdoutWriters(pathA) as Observed.Complete).value.single()
+      val found = rootOfCommand(RealProcesses, agent, pathA.toString(), "a", "s-1", window, emptyList(), System.currentTimeMillis() + 1_000, before = 100, after = 100)
+      val root = (found as Observed.Complete).value ?: error("no root")
+      assertEquals(own, root.pid)
+      val forbidden = forbiddenPids(RealProcesses, agent)
+      for (other in tops - root + agent) assertEquals(SignalResult.REFUSED, signalMember(RealProcesses, other, root, setOf(root), forbidden, force = false))
+      assertEquals(SignalResult.SENT, signalMember(RealProcesses, root, root, setOf(root), forbidden, force = false))
+      ProcessHandle.of(root.pid).ifPresent { it.onExit().get(5, TimeUnit.SECONDS) }
+      assertTrue((tops - root + agent).all { freshHandle(RealProcesses, it) != null })
+    }
+    finally {
+      end(p)
+    }
+  }
 }

@@ -162,6 +162,28 @@ class LiveProcessesTest {
   }
 
   @Test
+  fun `the first command of the recorded session is found among helpers that began beside it`() {
+    // Gate 0b, live-work-procs.txt: the first line names the sleep, its zsh, claude, the adapter and j3 with their
+    // starts; the third the writers of the command's file. Two helpers of claude are put beside the zsh (#80).
+    val lines = checkNotNull(javaClass.getResourceAsStream("/j3/agents/acp/live-work-procs.txt")).bufferedReader().readLines()
+    val chain = Regex("(\\d+)\\[(\\S+) start=([^\\]]+)]").findAll(lines.first()).map { m -> m.groupValues.let { Triple(it[1].toLong(), it[2], Instant.parse(it[3])) } }.take(5).toList()
+    assertEquals(listOf("sleep", "zsh", "claude", "claude-agent-acp", "java"), chain.map { it.second })
+    val t = FakeTable()
+    chain.forEachIndexed { i, (pid, _, start) -> t.procs[pid] = t.Proc(pid, start, chain.getOrNull(i + 1)?.first) }
+    val (zsh, claude, agent) = chain.drop(1)
+    t.selfPid = chain.last().first
+    val began = zsh.third.toEpochMilli()
+    t.add(96_330, claude.first, began - 700); t.add(96_340, claude.first, began + 40)
+    val text = lines.first { "lsof bwe79mgqk.output: p" in it }.substringAfter(": ").split(' ').joinToString("\n")
+    t.writersOf = { Observed.Complete(lsofWriters(text)) }
+    t.stdoutOf = { Observed.Complete(lsofStdoutWriters(text)) }
+    fun root(others: List<CallWindow> = emptyList()) =
+      rootOfCommand(t, t.id(agent.first), "/x/-p/s-1/tasks/bwe79mgqk.output", "bwe79mgqk", "s-1", CallWindow(began - 500, began + 100), others, began + 5_000)
+    assertEquals(Observed.Complete(t.id(zsh.first)), root())
+    assertEquals(Observed.Ambiguous, root(listOf(CallWindow(began - 10, began + 10))))
+  }
+
+  @Test
   fun `a member under a living root must still be its descendant`() {
     val t = table()
     val forbidden = forbiddenPids(t, t.id(20))
@@ -235,12 +257,63 @@ class LiveProcessesTest {
   }
 
   @Test
-  fun `a second process that began in the call's time gives no root`() {
-    val t = table().apply { add(35, 21, 320); writersOf = { Observed.Complete(setOf(30L, 31L)) } }
-    assertEquals(Observed.Ambiguous, rootOfA(t))
-    // Its own children do not count: they began under it.
+  fun `of several processes that began in the call's time, the root is the one whose standard output is the file`() {
+    // #80: in the first seconds of a session the agent starts helpers of its own beside the command.
+    val t = table().apply { add(35, 21, 299); add(36, 21, 320); add(37, 20, 340); add(38, 36, 345); writersOf = { Observed.Complete(setOf(30L, 31L)) } }
+    assertEquals(Observed.Complete(t.id(30)), rootOfA(t))
+    // The children of the command do not count: they began under it.
     val own = table().apply { add(32, 31, 330); writersOf = { Observed.Complete(setOf(30L, 31L)) } }
     assertEquals(Observed.Complete(own.id(30)), rootOfA(own))
+  }
+
+  @Test
+  fun `with none or two of several processes on the file there is no root`() {
+    val t = table().apply { add(35, 21, 320); writersOf = { Observed.Complete(setOf(30L, 31L)) } }
+    t.stdoutOf = { Observed.Complete(emptySet()) }
+    assertEquals(Observed.Ambiguous, rootOfA(t))
+    t.stdoutOf = { Observed.Complete(setOf(30L, 35L)) }
+    assertEquals(Observed.Ambiguous, rootOfA(t))
+    t.stdoutOf = { Observed.Failed }
+    assertEquals(Observed.Failed, rootOfA(t))
+    // Both write it: neither is the other's child.
+    t.stdoutOf = null
+    t.writersOf = { Observed.Complete(setOf(30L, 31L, 35L)) }
+    assertEquals(Observed.Ambiguous, rootOfA(t))
+  }
+
+  @Test
+  fun `a helper that began in the call's time is no root, also when the command's own process has ended`() {
+    val t = table().apply { add(35, 21, 320); add(36, 21, 330) }
+    t.procs.getValue(30).living = false
+    t.procs.getValue(31).living = false
+    // Nobody writes the file: nothing. A helper that has it open beside its own output: still none.
+    assertEquals(Observed.Complete(null), rootOfA(t))
+    t.writersOf = { Observed.Complete(setOf(35L)) }
+    t.stdoutOf = { Observed.Complete(emptySet()) }
+    assertEquals(Observed.Ambiguous, rootOfA(t))
+  }
+
+  @Test
+  fun `another command's process among several is no root`() {
+    // B (40) began in A's time and in B's own; A's path names B's file, on B's standard output.
+    val t = table().apply { add(35, 21, 320); add(40, 21, 330); writersOf = { Observed.Complete(setOf(40L)) } }
+    assertEquals(Observed.Ambiguous, rootOfA(t, others = listOf(CallWindow(325, 400))))
+  }
+
+  @Test
+  fun `the agent and its own process are never the root, also when the session began in the call's time`() {
+    // The agent (20) or claude (21) on the file: the agent is refused; claude began before the call, or with it and
+    // then the command's shell is no top of its own.
+    val t = table().apply { add(35, 21, 320) }
+    for (pid in listOf(20L, 21L)) {
+      t.writersOf = { Observed.Complete(setOf(pid)) }
+      assertEquals(Observed.Ambiguous, rootOfA(t), "$pid")
+    }
+    val fresh = FakeTable().apply {
+      add(1, null, 0); add(10, 1, 100); add(20, 10, 200); add(21, 20, 260); add(30, 21, 300); add(31, 30, 301); add(35, 20, 320)
+      writersOf = { Observed.Complete(setOf(30L, 31L)) }
+    }
+    assertEquals(Observed.Ambiguous, rootOfA(fresh))
   }
 
   @Test
