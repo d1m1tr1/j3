@@ -286,6 +286,12 @@ internal class DevCommands : ProjectActivity {
           "claude-handshake" -> claudeHandshake()
           "codex-handshake" -> codexHandshake()
           "frame" -> frame(project)
+          // A window that is not active is drawn dimmed: two sets of pictures are compared only when both were active. In one
+          // step, as the user can go on to another window at any moment.
+          "front-frame" -> {
+            toFront(project)
+            frame(project)
+          }
           "modes" -> modes(project)
           "diff" -> diff(project)
           "worktree" -> worktree(project)
@@ -587,17 +593,11 @@ internal class DevCommands : ProjectActivity {
             LOG.info("j3 dev probe: " + states.joinToString("; ") { (agent, state) -> "${agent.id}=[${j3.agents.agentStateLine(state)}] $state" })
           }
           "agent-start" -> agentStartCommand()
-          // A picture of a window that is not active is drawn dimmed: two sets are compared only when both are active.
-          "to-front" -> {
-            withContext(Dispatchers.EDT) {
-              java.awt.Desktop.getDesktop().requestForeground(true)
-              com.intellij.openapi.wm.WindowManager.getInstance().getFrame(project)?.toFront()
-            }
-            delay(1_000)
-            LOG.info("j3 dev to-front: active=${withContext(Dispatchers.EDT) { com.intellij.openapi.wm.WindowManager.getInstance().getFrame(project)?.isActive }}")
-          }
           "model-shots" -> LOG.info("j3 dev model-shots: ${modelShotsDev()}")
-          "switch-dialog" -> LOG.info("j3 dev switch-dialog: ${switchDialogDev(project)}")
+          "switch-dialog" -> {
+            toFront(project)
+            LOG.info("j3 dev switch-dialog: ${switchDialogDev(project)}")
+          }
           "switch-shots" -> LOG.info("j3 dev switch-shots: ${switchShotsDev()}")
           "model-start" -> {
             val repository = devRepository()
@@ -1383,6 +1383,16 @@ internal class DevCommands : ProjectActivity {
     val properties = com.intellij.ide.util.PropertiesComponent.getInstance()
     LOG.info("j3 dev layout: version=${properties.getInt("j3.layout.version", 0)} placed=${properties.getList("j3.layout.placed")} " +
              "stripes=${!com.intellij.ide.ui.UISettings.getInstance().hideToolStripes} windows=[${lines.joinToString("; ")}]")
+  }
+
+  /** Makes the window of [project] the active one, and waits until it is and is drawn so, 2 seconds at most. */
+  private suspend fun toFront(project: Project) {
+    withContext(Dispatchers.EDT) {
+      java.awt.Desktop.getDesktop().requestForeground(true)
+      WindowManager.getInstance().getFrame(project)?.toFront()
+    }
+    repeat(40) { if (withContext(Dispatchers.EDT) { WindowManager.getInstance().getFrame(project)?.isActive } != true) delay(50) }
+    delay(350)
   }
 
   /** Renders the j3 window (only that window) to `~/.j3/dev-frame.png` and logs the state of the Threads tool window. */
