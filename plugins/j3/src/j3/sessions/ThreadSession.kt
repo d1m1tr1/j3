@@ -226,6 +226,9 @@ class ThreadSession(
   /** The members retained under each command's root, by entry key (#79 Call 5). Guarded by [transcriptOrder]. */
   private val liveMembers = HashMap<String, Set<ProcIdentity>>()
 
+  /** The replies that began in this session, by their turn: the end of what an earlier run or session left is told to nobody. Guarded by [transcriptOrder]. */
+  private val turnsHere = HashSet<Long>()
+
   /** How often the liveness check looks, in milliseconds. */
   @Volatile internal var liveCheckMs = LIVE_CHECK_MS
 
@@ -357,6 +360,7 @@ class ThreadSession(
     val before = _liveWork.value
     val after = apply(before, signal)
     if (after === before) return after
+    if (signal is LiveSignal.TurnStarted && !signal.control) turnsHere += signal.generation
     // Each new wait has its own number: an older timer of the same reply does nothing.
     if (after.pendingDone != null && after.pendingDone != before.pendingDone) awaitDone(after.pendingDone, ++doneWaits)
     if (signal is LiveSignal.TurnStarted && !signal.control) {
@@ -578,8 +582,14 @@ class ThreadSession(
    */
   private val agentStepsEnded = LinkedHashSet<String>()
 
-  /** The ids of the messages that a Stop sent: their turns are control turns, which keep the reply and its Ended. */
-  private val controlIds: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+  /**
+   * The ids of the messages that a Stop sent, each with the connection that it is for ([Unit] when there was none):
+   * their turns are control turns, which keep the reply and its Ended.
+   */
+  private val controlIds = java.util.concurrent.ConcurrentHashMap<String, Any>()
+
+  /** Whether a Stop's message for [asked] can still reach that agent: another one does not know the tasks that it names. Takes no lock. */
+  private fun stillAsked(asked: Any?): Boolean = asked !is AgentConnection || (connection === asked && asked.exited?.isCompleted != true)
 
   /** The turn that a Stop's message started; null when none runs. */
   @Volatile private var controlTurn: Int? = null
@@ -589,13 +599,7 @@ class ThreadSession(
     scope, processes, entries = { _liveWork.value.entries },
     reserve = { keys, id -> reserveStop(keys, id) },
     stepLock = stopSteps,
-    ask = { entries, given, dropped ->
-      // Never to an agent that starts anew for it: that one does not know the tasks. Asked under the store's lock, so no lock is taken.
-      val asked = connection
-      // A message that goes back to the queue stays there for the user: the 5 s begin then, too.
-      submitIfIdle(stopMessageOf(entries), onlyIf = { connection === asked && asked?.exited?.isCompleted != true },
-                   onAccepted = given, onHeld = given, onDropped = dropped, control = true)
-    },
+    ask = { entries, given, dropped -> submitIfIdle(stopMessageOf(entries), onAccepted = given, onDropped = dropped, control = true) },
     agentAlive = { askableOwner() == it },
     agentOf = { livingAgentOf(it) },
     retained = { key -> synchronized(transcriptOrder) { liveMembers[key].orEmpty() } },
@@ -1831,11 +1835,12 @@ class ThreadSession(
    * [onlyIf] is asked about the thread in the very step that marks it as working. If it says no, there is no turn:
    * nothing is sent, nothing is written, and the thread stays as it is. [onDropped] is called once if the message is
    * taken out of the queue unsent, or its turn ends before the agent got it. [onAccepted] is called once when it goes
-   * to the agent, and [onHeld] when it goes back to the queue instead.
+   * to the agent. A [control] message, a Stop's, is only for the agent that is connected now, and never stays in the
+   * queue: when it cannot go it is dropped.
    */
   fun submitIfIdle(
     text: String, onlyIf: (j3.threads.J3Thread) -> Boolean = { true }, onDropped: () -> Unit = {}, control: Boolean = false,
-    onAccepted: () -> Unit = {}, onHeld: () -> Unit = {},
+    onAccepted: () -> Unit = {},
   ): Boolean {
     if (text.isBlank()) return false
     val token = synchronized(gate) {
@@ -1843,8 +1848,8 @@ class ThreadSession(
       if (retired || workerActive || pending.isNotEmpty() || switching != null || openingSegment() != null) return false
       val queued = QueuedMessage(UUID.randomUUID().toString(), text)
       // A Stop's message: its turn is a control turn (#79 Call 7).
-      if (control) controlIds += queued.id
-      pending.addFirst(Pending(queued, onAccepted = onAccepted, onDropped = onDropped, immediate = true, onlyIf = onlyIf, onHeld = onHeld, origin = if (control) MessageOrigin.CONTROL else MessageOrigin.AUTO))
+      if (control) controlIds[queued.id] = connection ?: Unit
+      pending.addFirst(Pending(queued, onAccepted = onAccepted, onDropped = onDropped, immediate = true, onlyIf = onlyIf, origin = if (control) MessageOrigin.CONTROL else MessageOrigin.AUTO))
       publishQueued()
       claim()
     }
@@ -2297,6 +2302,11 @@ class ThreadSession(
             // Decided and released in one step, so a message arriving now either sees this worker or starts its own.
             workerActive = false
             preempt = false
+            // Nothing sends a Stop's message later: it is not the user's, and it must not go out by surprise.
+            val stops = pending.filter { it.origin == MessageOrigin.CONTROL }
+            pending.removeAll(stops)
+            if (stops.isNotEmpty()) publishQueued()
+            nowWaiting += stops.map { it.onDropped }
             // A message that was to start at once and was stopped first is waiting like any other from here on, and
             // has to be shown as such: unseen, it would go out by surprise behind the next thing the user sends.
             if (pending.any { it.immediate }) {
@@ -2465,7 +2475,7 @@ class ThreadSession(
       store.update(threadId) {
         // One step with marking the thread as working: whatever the user did to the thread before this is seen
         // here, and whatever they do after it finds a running turn.
-        if (onlyIf != null && !onlyIf(it)) {
+        if ((onlyIf != null && !onlyIf(it)) || !stillAsked(controlIds[message.id])) {
           noTurn = true
           return@update it
         }
@@ -2489,6 +2499,8 @@ class ThreadSession(
       }
       if (noTurn) return false
       if (settled) {
+        // A Stop's message does not wait for the user in the queue: it is dropped, and the stop is let go.
+        if (origin == MessageOrigin.CONTROL) return false
         if (target != null && origin == MessageOrigin.USER && onNotStarted != null) {
           onNotStarted(target.words)
           _switchProblem.value = target.problem
@@ -2528,7 +2540,8 @@ class ThreadSession(
       subagentTurn = "t$turn-"
       // From here the turn ends by [finishTurn]: the live work knows the reply.
       // The turn of a Stop's message is a control turn: it keeps the reply, its Ended and its last words.
-      val control = controlIds.remove(message.id)
+      val stopFor = controlIds.remove(message.id)
+      val control = stopFor != null
       controlTurn = if (control) turn else null
       synchronized(transcriptOrder) {
         liveBefore = _liveWork.value
@@ -2537,11 +2550,7 @@ class ThreadSession(
       // What was selected in files goes with the words; the thread keeps the files and the lines, not the text.
       val selections = selectionsOf(text, message.selections, message.selectionsFolder)
       val quotes = quotesOf(text, message.quotes)
-      if (from != null) store.append(threadId, TranscriptItem.FromThread("t$turn-u", from.id, from.title, from.agent, text, note = message.note, agentId = store.get(threadId)?.agentId))
-      else {
-        store.append(threadId, TranscriptItem.UserMessage("t$turn-u", text, attachments = message.attachments, selections = refs(selections), quotes = quotes.map { it.ref }, agentId = store.get(threadId)?.agentId))
-        talk.userSpoke(threadId)
-      }
+      writeMessage("t$turn-u", message, selections, quotes, stop = control)
       // Taken in a folder the thread has left since, in the moment before the session had the message: said, not sent.
       if (selections.isEmpty() && message.selections.isNotEmpty() && takesSelection(text)) store.append(threadId, reducer.notice(SELECTION_NOT_SENT, isError = false))
       if (other?.gone == true) {
@@ -2563,7 +2572,7 @@ class ThreadSession(
         return false
       }
       val connectionBefore = connection
-      val connection = connect(reducer, message.approvedFor) ?: return false.also {
+      val connection = connectFor(stopFor, reducer, message.approvedFor) ?: return false.also {
         waitsFor = startWaits
         startWaits = null
       }
@@ -2898,7 +2907,7 @@ class ThreadSession(
           // Given back first, and then taken out of the chat: it is always in one of the two.
           takeBackStart(turn, old, liveBefore, taken?.ownNotices.orEmpty(), if (back != null) ({ back(waitsFor?.words.orEmpty()) }) else onHeld.takeIf { origin != MessageOrigin.CONTROL && origin != MessageOrigin.AUTO })
           if (back != null) _switchProblem.value = waitsFor?.problem
-          else waitsFor?.let {
+          else waitsFor?.takeIf { origin != MessageOrigin.CONTROL }?.let {
             if (it.problem?.kind == SwitchProblem.Kind.CHANGED) _switchProblem.value = it.problem.copy(inQueue = true)
             store.append(threadId, TranscriptItem.Notice("start-${System.nanoTime()}", notSent(it.words), isError = true))
           }
@@ -2910,6 +2919,30 @@ class ThreadSession(
       }
     }
     return taken?.endedNormally == true && !stopRequested
+  }
+
+  /** Writes [message], which starts a turn, into the conversation as [key]. [stop]: it is a Stop's. */
+  private fun writeMessage(key: String, message: QueuedMessage, selections: List<SelectionPayload>, quotes: List<ThreadQuote>, stop: Boolean) {
+    val agentId = store.get(threadId)?.agentId
+    val from = message.from
+    if (from != null) store.append(threadId, TranscriptItem.FromThread(key, from.id, from.title, from.agent, message.text, note = message.note, agentId = agentId))
+    else {
+      store.append(threadId, TranscriptItem.UserMessage(key, message.text, attachments = message.attachments, selections = refs(selections), quotes = quotes.map { it.ref }, agentId = agentId, stop = stop))
+      talk.userSpoke(threadId)
+    }
+  }
+
+  /**
+   * [connect] for a message. A Stop's message, which is for [stopFor], starts no agent and goes to no other one: null
+   * then, and the message is let go.
+   */
+  private suspend fun connectFor(stopFor: Any?, reducer: TranscriptReducer, approvedFor: j3.threads.AgentIdentity?): AgentConnection? {
+    if (stillAsked(stopFor)) {
+      val made = connect(reducer, approvedFor) ?: return null
+      if (stopFor !is AgentConnection || made === stopFor) return made
+    }
+    startWaits = Unstarted("")
+    return null
   }
 
   /** Why a message did not go, in [words] for a notice; [problem] when it was to start the agent that the user changed to. */
@@ -6185,10 +6218,10 @@ class ThreadSession(
         )
       }
       // At the start a thread whose last reply left nothing looks as it did: no group.
-      val turn = shown.turn?.takeIf { again || ended.isNotEmpty() }
+      val turn = shown.turn?.takeIf { again || ended.isNotEmpty() || had.values.any { it.state.live } }
       // The start of a reply is not kept: no later than all that is shown of it.
       val since = (ended.mapNotNull { it.endedAt } + had.values.filter { it.state.live }.map { it.startedAt }).minOrNull() ?: 0L
-      val reply = turn?.let { Reply(it, since, store.get(threadId)?.turnEnd?.takeUnless { shown.cut }, restored = !again || _liveWork.value.reply?.restored != false) }
+      val reply = turn?.let { Reply(it, since, store.get(threadId)?.turnEnd?.takeUnless { shown.cut }, restored = it !in turnsHere) }
       live(LiveSignal.EndsShown(reply, ended, shown.hid))
     }
   }

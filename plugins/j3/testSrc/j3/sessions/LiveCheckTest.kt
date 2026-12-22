@@ -197,4 +197,17 @@ class LiveCheckTest {
     assertEquals(true, h.entry().canSignal)
     assertEquals(h.table.id(30), h.entry().identity)
   }
+
+  @Test
+  fun `a process under another command's root is never a command's own, also when that command's call is not known`() = runBlocking {
+    val h = harness()
+    // B's shell (40) is known, by its identity only; its child (41) began in A's time and writes A's file.
+    h.table.add(40, 20, 220); h.table.add(41, 40, 320)
+    h.table.writersOf = { Observed.Complete(setOf(41L)) }
+    h.table.procs.getValue(30).living = false
+    h.table.procs.getValue(31).living = false
+    h.state = apply(h.state, LiveSignal.Started(LiveEntry("bg-b", "b2", LiveKind.COMMAND, LiveProvider.CLAUDE, owner, "make", "make", 230, identity = h.table.id(40))))
+    h.check.once()
+    assertNull(h.state.entries.single { it.key == "bg-a" }.identity)
+  }
 }

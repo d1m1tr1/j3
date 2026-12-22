@@ -58,8 +58,9 @@ class LiveCheck(
         val otherTimes = others.mapNotNull { it.callWindow } + callWindows.filter { it.first != entry.toolKey }.map { it.second }
         val found = rootOfCommand(table, agent, entry.outputPath, entry.taskId, sessionId(), window, otherTimes, now(), slackBeforeMs, slackAfterMs)
         val root = (found as? Observed.Complete)?.value ?: continue
-        // A process that is another entry's root is never a second one's.
-        if (others.any { it.identity == root }) continue
+        // A process that is another entry's root, or that runs under one, is never a second one's.
+        val handle = freshHandle(table, root) ?: continue
+        if (others.any { o -> o.identity != null && (o.identity == root || root in retained(o.key) || descends(handle, o.identity)) }) continue
         apply(LiveSignal.ProcessSeen(entry.key, entry.owner, root, now()))
         retain(entry.key, retainedMembers(table, root, setOf(root), forbiddenPids(table, agent)))
         continue

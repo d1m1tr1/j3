@@ -53,7 +53,7 @@ internal class ShownEnds(val turn: Long?, val ended: List<TranscriptItem.Backgro
 
 /**
  * The [ShownEnds] of [items], a whole transcript. The last reply is the last turn shown that is no Stop's own message
- * ([isStopMessage]). Work ended in it when its notice does not stand before that turn: a notice that a rewind hid
+ * ([TranscriptItem.UserMessage.stop]). Work ended in it when its notice does not stand before that turn: a notice that a rewind hid
  * tells of an end after it.
  */
 internal fun shownEnds(items: List<TranscriptItem>): ShownEnds {
@@ -61,7 +61,7 @@ internal fun shownEnds(items: List<TranscriptItem>): ShownEnds {
   val shown = visibleItems(items)
   val keys = shown.mapTo(HashSet()) { it.key }
   val hid = work.filter { it.key !in keys }.mapTo(HashSet()) { it.key }
-  val from = shown.indexOfLast { j3.ui.chat.startsTurn(it) && !(it is TranscriptItem.UserMessage && isStopMessage(it.text)) }
+  val from = shown.indexOfLast { j3.ui.chat.startsTurn(it) && !(it is TranscriptItem.UserMessage && it.stop) }
   if (from < 0) return ShownEnds(null, emptyList(), hid, cut = false)
   val before = shown.subList(0, from).mapTo(HashSet()) { it.key }
   val all = items.mapTo(HashSet()) { it.key }

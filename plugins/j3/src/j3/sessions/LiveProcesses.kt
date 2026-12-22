@@ -208,6 +208,22 @@ fun newTops(table: ProcessTable, agent: ProcIdentity, window: CallWindow, before
 }
 
 /**
+ * Whether a process between the agent [agent] and [root] began in the time of one of the calls [others]: [root] is then
+ * what that call's command started, also when j3 does not know that command's process. The times are taken as they
+ * are: the agent's own process began before the first of them, and must not be taken for a command.
+ */
+private fun startedByAnother(table: ProcessTable, agent: ProcIdentity, root: ProcIdentity, others: List<CallWindow>): Boolean {
+  var at = freshHandle(table, root)?.parent()
+  var steps = 0
+  while (at != null && at.pid != agent.pid && steps++ < ANCESTORS_MAX) {
+    val start = at.start ?: return true
+    if (others.any { it.holds(start, 0, 0) }) return true
+    at = at.parent()
+  }
+  return false
+}
+
+/**
  * The root of the background command of the call whose time is [window] (#79 Call 5; Codex on cdf589a2bac5). The
  * authority is the start of the command, not a file:
  * - Under the agent [agent], the root began in [window] (made wider by [before] and [after]) with a parent that did
@@ -216,6 +232,7 @@ fun newTops(table: ProcessTable, agent: ProcIdentity, window: CallWindow, before
  *   with two, there is no root.
  * - That process began in none of [others], the times of the agent's other calls that started background work. So a
  *   process of another command is never the root, also when the command's own process has ended.
+ *   Nor did a process between it and the agent begin in one of them ([startedByAnother]).
  * - Its standard output is the output file: a hook or a server of the agent writes to the agent, not to a file.
  * - The output file is evidence only: [rootOfTask] must name the same process. A file that a command replaced, or a
  *   second name of another command's file, names another process, and so gives no root.
@@ -238,6 +255,7 @@ fun rootOfCommand(
   }
   if (evidence !in tops) return Observed.Ambiguous
   if (others.any { it.holds(evidence.start, before, after) }) return Observed.Ambiguous
+  if (startedByAnother(table, agent, evidence, others)) return Observed.Ambiguous
   val named = try { Path.of(outputPath) } catch (_: java.nio.file.InvalidPathException) { return Observed.Ambiguous }
   when (val out = table.stdoutWriters(named)) {
     is Observed.Complete -> if (tops.filter { it.pid in out.value } != listOf(evidence)) return Observed.Ambiguous

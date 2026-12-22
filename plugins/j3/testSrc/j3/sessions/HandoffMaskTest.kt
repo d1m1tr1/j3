@@ -42,11 +42,14 @@ class HandoffMaskTest {
       "`deploy --token abc123` and `make`" to "`deploy --token …` and `make`",
       "``DB_PWD=abc123`` is old" to "``DB_PWD=…`` is old",
       "send `Authorization: Basic dXNlcjpwYXNz` with it" to "send `Authorization: Basic …` with it",
-      "send `Authorization: abc123xyz` with it" to "send `Authorization: …` with it",
-      "`Authorization: Digest username=\"x\", response=\"66\"` goes" to "`Authorization: …` goes",
+      "send `Authorization: abc123xyz` with it" to "send `Authorization: …`",
+      "`Authorization: Digest username=\"x\", response=\"66\"` goes" to "`Authorization: …`",
       "`x` then API_KEY=abc123 `y`" to "`x` then API_KEY=… `y`",
       // No code is open there: the backtick can be a part of the secret, and so can one in the middle of it.
       "password=abc123`" to "password=…", "`password=ab`cd12` is it" to "`password=…` is it", "`a`\npassword=abc123`" to "`a`\npassword=…",
+      // Codex on 214614598877: nothing behind a backtick in a value in quotes stays.
+      "Run `password=\"abc` remaining-secret\"` now" to "Run `password=\"…\"` now", "Run `password=\"abc` remaining-secret" to "Run `password=\"…\"",
+      "`curl -H 'X-Api-Key: ab` cd'` it" to "`curl -H 'X-Api-Key: …'` it", "`Authorization: ab` cd12` it" to "`Authorization: …`",
     )) assertEquals(sent, mask(said))
   }
 

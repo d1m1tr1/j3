@@ -361,4 +361,14 @@ class LiveProcessesTest {
     assertEquals(setOf(96336L, 96337L), lsofStdoutWriters(text))
     assertEquals(setOf(96336L, 96337L, 5L), lsofWriters(text))
   }
+
+  @Test
+  fun `what an older command of the agent started is no root, also when a helper began beside it`() {
+    // Codex on 214614598877: the agent is claude itself (20), so B's shell (40) is its child and B's child (41) stands
+    // as deep as a command can. It began in A's time and has the file as its output. B's own call was at 215 to 225.
+    val t = table().apply { add(40, 20, 220); add(41, 40, 320); add(35, 20, 330); writersOf = { Observed.Complete(setOf(41L)) } }
+    t.procs.getValue(30).living = false
+    t.procs.getValue(31).living = false
+    assertEquals(Observed.Ambiguous, rootOfA(t, others = listOf(CallWindow(215, 225))))
+  }
 }

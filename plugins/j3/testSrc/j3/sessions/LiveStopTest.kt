@@ -441,11 +441,4 @@ class LiveStopTest {
       assertEquals(6, t.signals.size)
     }
   }
-
-  @Test
-  fun `a stop's own message is known by its words`() {
-    val e = entry(identity = null)
-    assertTrue(isStopMessage(stopMessageOf(listOf(e, e.copy(kind = LiveKind.SUBAGENT, label = "")))))
-    for (text in listOf("", "Stop the background command", "Please: Stop the background command a1: x", "Stop the background command a1: x\nand then go on")) assertEquals(false, isStopMessage(text), text)
-  }
 }

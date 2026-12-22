@@ -77,15 +77,23 @@ private fun openTicks(before: String): Int {
 
 private val TICKS = Regex("`+")
 
-/** What may follow the end of code that stands in a sentence: signs, then a space or the end. */
-private val AFTER_CODE = Regex("[.,;:!?)\\]}*_]*(?:\\s|$)")
+/** What may follow the end of code that stands in a sentence. */
+private const val AFTER_CODE = "[.,;:!?)\\]}*_]*"
+private val TO_THE_END = Regex(AFTER_CODE)
+private val TO_A_SPACE = Regex("$AFTER_CODE(?:\\s|$)")
 
-/** The end of [value] from the backticks that close the code which [before] opened, and all after them: no part of the secret. Empty for none. */
-private fun afterCode(before: String, value: String): String {
+/**
+ * The end of [value], which goes: the backticks that close the code which [before] opened, with the signs after them.
+ * Nothing else of a value ever stays: what stands behind a backtick in the middle of it can be a part of the secret.
+ * With [line], [value] is the rest of a line, and code that closes in it is closed after the sign too. Empty for none.
+ */
+private fun afterCode(before: String, value: String, line: Boolean = false): String {
   val open = openTicks(before)
-  if (open == 0) return ""
-  val end = TICKS.findAll(value).firstOrNull { it.value.length == open && AFTER_CODE.matchesAt(value, it.range.last + 1) } ?: return ""
-  return value.substring(end.range.first)
+  // The end of a value in quotes is its quote.
+  if (open == 0 || value.firstOrNull().let { it == '"' || it == '\'' }) return ""
+  val run = TICKS.findAll(value).firstOrNull { it.value.length == open && TO_A_SPACE.matchesAt(value, it.range.last + 1) } ?: return ""
+  val rest = value.substring(run.range.last + 1)
+  return if (TO_THE_END.matches(rest)) run.value + rest else if (line) run.value else ""
 }
 
 /** `…` in the place of [value], with the quotes that the value has, and with the end of the code that it stands in ([before]). */
@@ -125,13 +133,13 @@ private fun authorizationMasked(credentials: String, before: String): String {
   val words = credentials.trim().split(Regex("\\s+"))
   // `Authorization: fix the role checks` is a heading. A credential has no three plain words.
   val plain = words.size >= 3 && words.take(3).all { word -> word.trimEnd('.', ',', ';', ':').all { it.isLetter() || it == '-' } } && '=' !in credentials
-  return if (noSecret(credentials) || plain || (words.size > 1 && prose(words.first()))) credentials else "…" + afterCode(before, credentials)
+  return if (noSecret(credentials) || plain || (words.size > 1 && prose(words.first()))) credentials else "…" + afterCode(before, credentials, line = true)
 }
 
 /** [text] with the value of each secret that j3 knows by its shape as `…`, and each other word as it was. */
 internal fun maskValues(text: String): String {
   var out = ADDRESS_CREDENTIALS.replace(text, "://…@")
-  out = out.let { all -> AUTHORIZATION_PARTS.replace(all) { "${it.groupValues[1]}…" + afterCode(all.take(it.range.first), it.value.substring(it.groupValues[1].length)) } }
+  out = out.let { all -> AUTHORIZATION_PARTS.replace(all) { "${it.groupValues[1]}…" + afterCode(all.take(it.range.first), it.value.substring(it.groupValues[1].length), line = true) } }
   out = out.let { all -> AUTHORIZATION.replace(all) { it.groupValues[1] + authorizationMasked(it.groupValues[2], all.take(it.range.first)) } }
   out = AUTHORIZATION_BARE.replace(out) { "${it.groupValues[1]}…" }
   out = BEARER_VALUE.valueMasked(out) { name, value -> prose(value) || noSecret(value) || plainAfterBearer(name, value) }

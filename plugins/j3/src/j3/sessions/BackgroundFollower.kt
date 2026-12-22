@@ -127,9 +127,13 @@ class BackgroundFollower(
     }
   }
 
-  /** Takes the next line of [unread] and tells its end when its task is one of [now], in one step. Null when there is no line. */
-  private fun nextLine(now: Set<String>): String? = synchronized(readLock) {
+  /**
+   * Takes the next line of [unread] and tells its end when its task is followed, in one step: which tasks are followed
+   * is asked in it too. Null when there is no line.
+   */
+  private fun nextLine(): Line? = synchronized(readLock) {
     val line = unread.removeFirstOrNull() ?: return null
+    val now = running()
     try {
       take(line, now)
     }
@@ -137,8 +141,11 @@ class BackgroundFollower(
       // The caller could not take this end, as when its thread was deleted. The follower goes on.
       rethrowControlFlowException(e)
     }
-    line
+    Line(line, now.isNotEmpty())
   }
+
+  /** A line that was taken, and whether a task was followed then. */
+  private class Line(val text: String, val follows: Boolean)
 
   /**
    * One read of the record now, on the caller's thread, for the ends of tasks: before the session ends the rest as
@@ -147,7 +154,9 @@ class BackgroundFollower(
   fun drainNow() {
     claim()
     readOnce()
-    while (nextLine(running()) != null) Unit
+    while (nextLine() != null) Unit
+    // A task can be followed since its line was taken.
+    claim()
   }
 
   val job: Job = scope.launch(Dispatchers.IO) {
@@ -184,11 +193,10 @@ class BackgroundFollower(
       val read = readOnce()
       while (true) {
         // Asked again for each line: a task that one line ended is not ended by a second line.
-        val now = running()
         val own = ownTurn()
-        val line = nextLine(now) ?: break
-        turnEndAt(line)?.let { lastEnd = maxOf(it, lastEnd ?: it) }
-        if (now.isEmpty() && own == null) {
+        val line = nextLine() ?: break
+        turnEndAt(line.text)?.let { lastEnd = maxOf(it, lastEnd ?: it) }
+        if (!line.follows && own == null) {
           if (!exitedNow && over()) return@launch
           continue
         }

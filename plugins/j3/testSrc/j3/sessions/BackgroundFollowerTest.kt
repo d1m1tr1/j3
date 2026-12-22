@@ -427,13 +427,17 @@ class BackgroundFollowerTest {
     val here = java.util.concurrent.CountDownLatch(1)
     val goOn = java.util.concurrent.CountDownLatch(1)
     lateinit var follower: BackgroundFollower
-    follower = follower(background, seen, { file }, running = {
-      if (Thread.currentThread().name.startsWith("DefaultDispatcher") && follower.reads > 0 && here.count > 0) {
-        here.countDown()
-        goOn.await(10, java.util.concurrent.TimeUnit.SECONDS)
-      }
-      setOf(task)
-    })
+    follower = BackgroundFollower(
+      background, pollMs = 20, file = { file }, sizeAtStart = 0, running = { setOf(task) }, exited = null, onEnd = { seen.ends += it }, onExit = {},
+      // The follower asks for the own turn before it takes each line.
+      ownTurn = {
+        if (follower.reads > 0 && here.count > 0) {
+          here.countDown()
+          goOn.await(10, java.util.concurrent.TimeUnit.SECONDS)
+        }
+        null
+      },
+    )
     try {
       kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         assertTrue(here.await(10, java.util.concurrent.TimeUnit.SECONDS))

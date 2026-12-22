@@ -294,6 +294,8 @@ sealed interface TranscriptItem {
     val agentId: String? = null,
     /** The conversation that went to the agent in front of this message; null when none went. */
     val handover: SentHandover? = null,
+    /** The message of a Stop to the agent: its turn is no reply of the user's. */
+    val stop: Boolean = false,
   ) : TranscriptItem
 
   @Serializable @SerialName("AgentMessage")

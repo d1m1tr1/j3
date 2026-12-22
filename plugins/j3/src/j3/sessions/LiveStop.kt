@@ -36,11 +36,6 @@ fun stopMessageOf(entries: List<LiveEntry>): String = entries.joinToString("\n")
   "Stop the background $what $id: $command"
 }
 
-private val STOP_MESSAGE = Regex("(Stop the background (command|agent) \\S+: .*(\\n|$))+")
-
-/** Whether [text] is a message that Stop sent ([stopMessageOf]): its turn is no reply of the user's. */
-internal fun isStopMessage(text: String): Boolean = STOP_MESSAGE.matches(text)
-
 /**
  * Stop of live work (#79 Ruling 4, Call 7). One press makes one attempt (a new id) for the entries that run and do
  * not stop already:

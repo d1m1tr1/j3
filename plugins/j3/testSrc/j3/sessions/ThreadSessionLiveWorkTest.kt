@@ -639,6 +639,9 @@ class ThreadSessionLiveWorkTest {
   /** A scripted agent whose process is the table's 20. */
   private class ProcessAgent(val agent: ScriptedAgent, val id: ProcIdentity) : j3.agents.AgentConnection by agent {
     override val agentProcess = AgentProcess(id)
+    /** A turn that the agent opened by itself. */
+    @Volatile var own: j3.agents.OwnTurn? = null
+    override fun takeOwnTurn() = own.also { own = null }
   }
 
   private fun processFixture(scope: CoroutineScope, config: Path, table: FakeTable, made: MutableList<ProcessAgent>, turn: (String) -> List<AgentEvent>): Fixture {
@@ -1051,7 +1054,7 @@ class ThreadSessionLiveWorkTest {
       // `late` began in turn 1 and ended in turn 2; the last turn is a Stop's own message, which is no reply.
       val (store, id) = leftStore(
         LiveCounts(commands = 2), user(1), old, oldNotice, late, user(2), lateNotice, failed, failedNotice, lives, gone,
-        user(3, "Stop the background command failed: sleep 600"),
+        user(3, "Stop the background command failed: sleep 600").copy(stop = true),
       )
       val session = leftSession(store, id, background, table)
       session.liveCheckMs = 20
@@ -1247,6 +1250,96 @@ class ThreadSessionLiveWorkTest {
       // The entry ends in the step before its item is written.
       f.await { f.live().live.size == 1 && f.background().any { it.state != "running" } }
       assertEquals(listOf("running", "gone"), f.background().map { it.state })
+    }
+  }
+
+  @Test
+  fun `a command that an earlier run left goes under Ended when it ends, with no other ended work`() = withTempHome {
+    agentTest { background ->
+      val table = processTable()
+      val (store, id) = leftStore(LiveCounts(commands = 1), user(1), leftCommand(30, table.id(30).start.toString()))
+      val session = leftSession(store, id, background, table)
+      session.liveCheckMs = 20
+      session.agentsDoneWaitMs = 20
+      session.swept.join()
+      table.procs.getValue(30).living = false
+      table.procs.getValue(31).living = false
+      withTimeout(10_000) { while (session.liveWork.value.live.isNotEmpty()) delay(10) }
+      delay(200)
+      assertEquals(1, session.liveWork.value.endedOfReply().size)
+      assertEquals(7L, store.get(id)!!.finishedAt)
+    }
+  }
+
+  @Test
+  fun `a rewind back to a reply of an earlier run does not tell the end of its work`() = withTempHome {
+    agentTest { background ->
+      val table = processTable()
+      val (store, id) = leftStore(LiveCounts(commands = 1), user(1), leftCommand(30, table.id(30).start.toString()))
+      val session = ThreadSession(id, store, AgentDefinition("scripted", "Scripted") { ScriptedAgent { ended } }, background, claudeConfig = { Path.of("/nonexistent-j3-test-config") }, processes = table)
+      session.liveCheckMs = 20
+      session.agentsDoneWaitMs = 20
+      session.send("two")
+      assertEquals("two", session.rewind("t2-u", restoreFiles = false))
+      val finished = store.get(id)!!.finishedAt
+      table.procs.getValue(30).living = false
+      table.procs.getValue(31).living = false
+      withTimeout(10_000) { while (session.liveWork.value.live.isNotEmpty()) delay(10) }
+      delay(200)
+      assertEquals(finished, store.get(id)!!.finishedAt)
+      assertEquals(1, session.liveWork.value.endedOfReply().size)
+    }
+  }
+
+  @Test
+  fun `a Stop's message goes to no agent that started since, and leaves no trace in the thread`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, _) = config(home)
+      val table = processTable()
+      val made = CopyOnWriteArrayList<ProcessAgent>()
+      val prompts = CopyOnWriteArrayList<String>()
+      val f = processFixture(background, config, table, made) { text -> prompts += text; if (text == "go") commandTurn() else ended }
+      f.session.send("go")
+      f.await { f.live().entries.single().identity != null }
+      f.session.liveStop.termMs = 60_000
+      f.session.liveStop.killMs = 50
+      f.session.liveStop.lookMs = 50
+      // The agent exits when the turn of the Stop has begun, before it has the message.
+      f.store.onThread = { _, now -> if (now.state == j3.threads.ThreadState.WORKING) made.first().agent.exit.complete(1) }
+      assertTrue(f.session.stopLive(listOf(f.live().live.single().key)))
+      f.await { f.live().live.isEmpty() }
+      f.await { !f.session.busy }
+      assertEquals(listOf("go"), prompts.toList())
+      assertEquals(1, made.size)
+      assertEquals(listOf("go"), f.items().filterIsInstance<TranscriptItem.UserMessage>().map { it.text })
+      assertEquals(emptyList<TranscriptItem.Notice>(), f.items().filterIsInstance<TranscriptItem.Notice>().filter { it.isError })
+      assertEquals(LiveState.STOPPED, f.live().entries.single().state)
+      assertEquals(listOf("TERM 30", "TERM 31"), table.signals)
+    }
+  }
+
+  @Test
+  fun `a Stop's message that a turn of the agent's own leaves behind is dropped, and the stop is let go`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, _) = config(home)
+      val made = CopyOnWriteArrayList<ProcessAgent>()
+      val f = processFixture(background, config, processTable(), made) { commandTurn() }
+      f.session.send("go")
+      val key = f.live().live.single().key
+      val between = kotlinx.coroutines.CompletableDeferred<Unit>()
+      // The turn that the agent opened by itself breaks: what waits then waits for the user.
+      made.last().own = object : j3.agents.OwnTurn {
+        override val startedAt = System.currentTimeMillis()
+        override val events = kotlinx.coroutines.flow.flow<AgentEvent> { between.await(); throw java.io.IOException("gone") }
+        override val endedBy: String? = null
+        override fun end(reason: String) {}
+      }
+      assertTrue(f.session.stopLive(listOf(key)))
+      f.await { f.session.queued.value.isNotEmpty() }
+      assertEquals(LiveState.STOPPING, f.live().live.single().state)
+      between.complete(Unit)
+      f.await { f.live().live.single().state == LiveState.RUNNING }
+      assertEquals(emptyList<Any>(), f.session.queued.value.toList())
     }
   }
 }
