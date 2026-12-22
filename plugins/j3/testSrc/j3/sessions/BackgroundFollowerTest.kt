@@ -417,4 +417,36 @@ class BackgroundFollowerTest {
     until("the end of the open turn is told") { ends.isNotEmpty() }
     assertEquals(listOf(time - 5), ends.toList())
   }
+
+  @Test
+  fun `an end that the follower has read and not told yet is told by the last read`() = agentTest { background ->
+    // The session lets the agent go right between the read of the record and the look at its lines.
+    val file = recordPath()
+    add(file, "$RECORDED_END\n")
+    val seen = Seen()
+    val here = java.util.concurrent.CountDownLatch(1)
+    val goOn = java.util.concurrent.CountDownLatch(1)
+    lateinit var follower: BackgroundFollower
+    follower = follower(background, seen, { file }, running = {
+      if (Thread.currentThread().name.startsWith("DefaultDispatcher") && follower.reads > 0 && here.count > 0) {
+        here.countDown()
+        goOn.await(10, java.util.concurrent.TimeUnit.SECONDS)
+      }
+      setOf(task)
+    })
+    try {
+      kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        assertTrue(here.await(10, java.util.concurrent.TimeUnit.SECONDS))
+        val last = Thread { follower.drainNow() }
+        last.start()
+        last.join(10_000)
+        assertEquals(listOf(BackgroundState.FINISHED), seen.ends.map { it.state })
+      }
+    }
+    finally {
+      goOn.countDown()
+    }
+    delay(100)
+    assertEquals(1, seen.ends.size)
+  }
 }

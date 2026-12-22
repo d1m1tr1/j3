@@ -95,13 +95,10 @@ class BackgroundFollower(
   }
 
   /** Tells the kept ends of the tasks that are followed now. */
-  private fun claim() {
-    val ends = synchronized(readLock) {
-      if (unclaimed.isEmpty()) return
-      val now = running()
-      now.mapNotNull { unclaimed.remove(it) }
-    }
-    for (end in ends) {
+  private fun claim(): Unit = synchronized(readLock) {
+    if (unclaimed.isEmpty()) return
+    // Told in the step that takes them out, as [nextLine] does.
+    for (end in running().mapNotNull { unclaimed.remove(it) }) {
       try {
         onEnd(end)
       }
@@ -111,18 +108,36 @@ class BackgroundFollower(
     }
   }
 
-  /** What was added to the record since the last read. A read that fails gives nothing; the next one tries again. */
-  private fun readLines(): List<String> = readOnce() ?: emptyList()
+  /**
+   * The lines that were read and not looked at yet, the oldest first. The coroutine and [drainNow] both take from it, so
+   * a line that one has read is never lost to the other. Guarded by [readLock].
+   */
+  private val unread = ArrayDeque<String>()
 
-  /** What was added to the record; null when there is no record or the read failed. */
-  private fun readOnce(): List<String>? = synchronized(readLock) {
+  /** Reads what was added to the record into [unread]. False when there is no record or the read failed: the next one tries again. */
+  private fun readOnce(): Boolean = synchronized(readLock) {
     try {
-      val path = file() ?: return null
-      reader.read(path).also { reads++ }
+      val path = file() ?: return false
+      unread += reader.read(path)
+      reads++
+      true
     }
     catch (_: IOException) {
-      null
+      false
     }
+  }
+
+  /** Takes the next line of [unread] and tells its end when its task is one of [now], in one step. Null when there is no line. */
+  private fun nextLine(now: Set<String>): String? = synchronized(readLock) {
+    val line = unread.removeFirstOrNull() ?: return null
+    try {
+      take(line, now)
+    }
+    catch (e: Exception) {
+      // The caller could not take this end, as when its thread was deleted. The follower goes on.
+      rethrowControlFlowException(e)
+    }
+    line
   }
 
   /**
@@ -131,14 +146,8 @@ class BackgroundFollower(
    */
   fun drainNow() {
     claim()
-    for (line in readLines()) {
-      try {
-        synchronized(readLock) { take(line, running()) }
-      }
-      catch (e: Exception) {
-        rethrowControlFlowException(e)
-      }
-    }
+    readOnce()
+    while (nextLine(running()) != null) Unit
   }
 
   val job: Job = scope.launch(Dispatchers.IO) {
@@ -173,26 +182,25 @@ class BackgroundFollower(
       }
       if (!exitedNow && running().isEmpty() && ownTurn() == null && over()) return@launch
       val read = readOnce()
-      for (line in read.orEmpty()) {
+      while (true) {
         // Asked again for each line: a task that one line ended is not ended by a second line.
         val now = running()
         val own = ownTurn()
+        val line = nextLine(now) ?: break
         turnEndAt(line)?.let { lastEnd = maxOf(it, lastEnd ?: it) }
         if (now.isEmpty() && own == null) {
           if (!exitedNow && over()) return@launch
           continue
         }
         try {
-          synchronized(readLock) { take(line, now) }
           tell(own)
         }
         catch (e: Exception) {
-          // The caller could not take this end, as when its thread was deleted. The follower goes on.
           rethrowControlFlowException(e)
         }
       }
       // Each ask is answered by this read: whether it read the record.
-      for (ask in asked) ask.complete(read != null)
+      for (ask in asked) ask.complete(read)
       asked.clear()
       if (exitedNow) {
         onExit()
