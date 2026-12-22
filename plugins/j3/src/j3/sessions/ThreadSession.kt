@@ -1313,8 +1313,10 @@ class ThreadSession(
     val visible = visibleItems(store.transcript(threadId))
     val mask = handoffMask(talk.secretsOf(threadId))
     val goes = switchText(visible, mask)
-    val sent = SwitchSent(goes != null, goes?.omitted == true, goes?.hasFirst == true, goes?.hasPlan == true, notes = namesNotes(visible),
-                          continues = thread.continues, continuesTitle = thread.continues?.let { store.get(it)?.title ?: thread.continuesTitle })
+    // As the next message will find it: a thread that is gone gives nothing, and its notes come with its conversation.
+    val other = readContinued()?.takeIf { !it.gone }
+    val sent = SwitchSent(goes != null, goes?.omitted == true, goes?.hasFirst == true, goes?.hasPlan == true,
+                          notes = namesNotes(visible) || other?.context?.bringsNotes == true, continues = other?.id, continuesTitle = other?.title)
     synchronized(transcriptOrder) {
       val live = _liveWork.value.live
       val work = live.associate { SwitchWork(it.owner.connection, it.key) to (it.identity != null) }
@@ -1397,7 +1399,7 @@ class ThreadSession(
       val again = agentNow(target.id)
       when (val fit = switchFit(current, target, known)) {
         is SwitchFit.Refused -> SwitchResult.Refused(fit.reason) to null
-        is SwitchFit.Fits -> if (again == null || identityOf(again) != seen.to || fit.mode != seen.mode || current.segment != seen.segment || cutsNow() != seen.cuts) SwitchResult.LookAgain to null
+        is SwitchFit.Fits -> if (again == null || identityOf(again) != seen.to || fit.mode != seen.mode || fit.note != seen.modeNote || current.segment != seen.segment || cutsNow() != seen.cuts) SwitchResult.LookAgain to null
                              else SwitchResult.Done to Changed(switched(current, from, target, fit.mode), again)
       }
     }

@@ -128,7 +128,7 @@ class SwitchQuestionTest {
     val store = ThreadStore()
     val agents = SwitchAgents()
     val id = store.create("/tmp", agents.claude.id, null, "Totals").id
-    val session = ThreadSession(id, store, agents.claude, scope, currentAgent = agents::byId, keepsNotes = true, claudeConfig = { java.nio.file.Path.of("/nonexistent-j3-test-config") })
+    val session = ThreadSession(id, store, agents.claude, scope, currentAgent = { if (it == agents.codex.id) find(agents) else agents.byId(it) }, keepsNotes = true, claudeConfig = { java.nio.file.Path.of("/nonexistent-j3-test-config") })
     session.send("first")
     if (running) reply(session, agents)
     val asking = SwitchAsking(session, { find(agents) }, "Codex", scope).also { it.followMs = 20 }
@@ -226,6 +226,57 @@ class SwitchQuestionTest {
       f.asking.press(before)
       f.await("it is asked again") { !f.asking.pressed.value }
       assertEquals("claude-test", f.store.get(f.id)!!.agentId)
+    }
+  }
+
+  @Test
+  fun `a change of the mode row alone is asked about again`() = withTempHome {
+    agentTest { scope ->
+      val f = open(scope, find = { AgentDefinition("codex-test", "Codex", modeIds = mapOf(PermissionMode.SUPERVISED to "read-only"), connect = it.codex.connect) })
+      val old = f.q
+      assertNull(old.mode)
+      f.store.update(f.id) { it.copy(permissionMode = PermissionMode.AUTO) }
+      f.asking.press(old)
+      f.await("it is asked again") { !f.asking.pressed.value && f.q.mode != null }
+      assertEquals("claude-test", f.store.get(f.id)!!.agentId)
+    }
+  }
+
+  @Test
+  fun `the other thread's notes are named, and a thread that is gone is not promised`() = withTempHome {
+    agentTest { scope ->
+      val f = open(scope)
+      val other = f.store.create("/tmp", f.agents.claude.id, null, "Tidy routes").id
+      f.store.append(other, j3.threads.TranscriptItem.UserMessage("t1-u", "what the other said"))
+      f.store.update(f.id) { it.copy(continues = other, continuesTitle = "Tidy routes") }
+      f.asking.look()
+      assertTrue("The conversation of \"Tidy routes\" goes too." in f.q.sent && "notes" !in f.q.sent, f.q.sent)
+      val notes = f.store.notesFile(other)
+      Files.createDirectories(notes.parent)
+      Files.writeString(notes, "## Decisions\n\nRound the totals.\n")
+      f.asking.look()
+      assertTrue("this thread's notes" in f.q.sent, f.q.sent)
+      f.store.delete(other)
+      f.asking.look()
+      assertTrue("Tidy routes" !in f.q.sent && "notes" !in f.q.sent, f.q.sent)
+    }
+  }
+
+  @Test
+  fun `the platform closing the window after the press does not hide what came of it, and a scope that ends closes the question`() = withTempHome {
+    agentTest { scope ->
+      val f = open(scope, running = true)
+      f.asking.press(f.q)
+      f.asking.gone()
+      assertEquals(SwitchResult.Done, f.asking.result.await())
+      val own = CoroutineScope(kotlinx.coroutines.Job() + kotlinx.coroutines.Dispatchers.Default)
+      val g = open(scope)
+      val asking = SwitchAsking(g.session, { g.agents.codex }, "Codex", own)
+      asking.look()
+      own.coroutineContext[kotlinx.coroutines.Job]!!.cancelAndJoin()
+      asking.press(asking.question.value!!)
+      assertNull(withTimeout(5_000) { asking.result.await() })
+      assertTrue(asking.over.isCompleted)
     }
   }
 

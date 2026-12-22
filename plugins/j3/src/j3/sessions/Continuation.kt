@@ -47,6 +47,9 @@ internal class Continuation(
   private val initial: String?,
   private val explanation: String?,
 ) {
+  /** The new thread gets notes that say something. */
+  val bringsNotes: Boolean get() = initial != null && explanation == null
+
   /** [mask] takes the secrets out of [title] and [branch]: both are text of the user's or an agent's. */
   fun head(title: String, branch: String?, hasNotes: Boolean, mask: (String) -> String): String = buildString {
     append(continueHead(handedTitle(title, mask), branch?.let(mask)))

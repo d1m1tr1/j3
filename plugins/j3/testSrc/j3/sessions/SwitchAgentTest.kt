@@ -461,8 +461,10 @@ class SwitchAgentTest {
       val f = talked(scope)
       val seen = f.session.switchSeen(f.agents.codex)!!
       assertNull(seen.sent.continues)
-      f.store.update(f.id) { it.copy(continues = "other") }
-      assertEquals("other", f.session.switchSeen(f.agents.codex)!!.sent.continues)
+      val other = f.store.create("/tmp", f.agents.claude.id, null, "The other").id
+      f.store.append(other, TranscriptItem.UserMessage("t1-u", "what the other said"))
+      f.store.update(f.id) { it.copy(continues = other) }
+      assertEquals(other, f.session.switchSeen(f.agents.codex)!!.sent.continues)
       assertEquals(SwitchResult.LookAgain, f.session.switchAgent(f.agents.codex, seen))
     }
   }

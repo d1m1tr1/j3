@@ -100,8 +100,12 @@ class SwitchDialogUiTest {
     // Its repeats come here, and then its release, also when the user moved the focus with it down.
     root.performKeyInput { keyDown(Key.Enter); advanceEventTime(2_000) }
     root.performKeyInput { pressKey(Key.Tab) }
+    // Another key that is let go does not free it.
+    root.performKeyInput { pressKey(Key.Spacebar) }
     root.performKeyInput { keyUp(Key.Enter) }
+    root.performKeyInput { keyDown(Key.Enter) }
     held = false
+    root.performKeyInput { keyUp(Key.Enter) }
     runOnIdle { assertEquals(emptyList<String>(), answers) }
     root.performKeyInput { pressKey(Key.Enter) }
     runOnIdle { assertEquals(listOf("switch"), answers) }
@@ -126,6 +130,22 @@ class SwitchDialogUiTest {
     runOnIdle { assertEquals(emptyList<String>(), answers) }
     root.performKeyInput { keyUp(Key.Enter) }
     runOnIdle { assertEquals(listOf("cancel"), answers) }
+  }
+
+  @Test
+  fun `a question that is higher than the screen scrolls, and its buttons stay`() = runComposeUiTest {
+    val kit = kitValues(KitMode.Light)
+    setContent {
+      JewelTheme(testTheme(kit), swingCompatMode = false) {
+        CompositionLocalProvider(LocalKit provides kit, LocalDensity provides Density(1f)) {
+          Box(Modifier.width(320.dp).testTag("question")) {
+            SwitchQuestionView(question, pressed = false, narrow = true, maxHeight = 200, onCancel = {}, onSwitch = {})
+          }
+        }
+      }
+    }
+    val cancel = onNodeWithContentDescription("Cancel").getBoundsInRoot()
+    assertTrue(cancel.bottom <= 200.dp && cancel.bottom - cancel.top == kit.size.controlH.dp, cancel.toString())
   }
 
   @Test

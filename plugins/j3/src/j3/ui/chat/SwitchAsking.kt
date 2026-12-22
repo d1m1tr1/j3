@@ -6,6 +6,7 @@ import j3.sessions.ThreadSession
 import j3.sessions.switchWord
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.drop
@@ -33,8 +34,17 @@ internal class SwitchAsking(private val session: ThreadSession, private val find
   /** The question is over: it was cancelled, or the change began, or there is nothing to change any more. */
   val over = CompletableDeferred<Unit>()
 
-  /** What came of it: null when the user cancelled and when the thread is gone. */
+  /**
+   * What came of it: null when the user cancelled and when the thread is gone. [SwitchResult.LookAgain] when the change
+   * was given up after the window was gone: the user has to be asked again.
+   */
   val result = CompletableDeferred<SwitchResult?>()
+
+  init {
+    // A scope that ends can answer no press: its question is over.
+    val end = scope.coroutineContext[Job]?.invokeOnCompletion { ends(null) }
+    over.invokeOnCompletion { end?.dispose() }
+  }
 
   private val looking = Mutex()
   private var ran = SwitchRan.NOTHING
@@ -84,9 +94,9 @@ internal class SwitchAsking(private val session: ThreadSession, private val find
     if (!_pressed.value) ends(null)
   }
 
-  /** The view is gone: a question nobody can answer is no answer. */
+  /** The window is gone. Without a press that is a cancel; after one the change goes on, and [result] says what came of it. */
   fun gone() {
-    if (!over.isCompleted) ends(null)
+    if (_pressed.value) over.complete(Unit) else ends(null)
   }
 
   private fun ends(came: SwitchResult?): Boolean {

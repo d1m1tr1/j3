@@ -11,7 +11,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -40,6 +42,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.project.Project
@@ -81,7 +84,7 @@ internal object SwitchDialogSize {
  * Esc cancels. While [held] says that the key of the pick is still down, that key does nothing until it was let go.
  */
 @Composable
-internal fun SwitchQuestionView(question: SwitchQuestion, pressed: Boolean, narrow: Boolean = false, held: () -> Boolean = { false }, onCancel: () -> Unit, onSwitch: (SwitchQuestion) -> Unit) {
+internal fun SwitchQuestionView(question: SwitchQuestion, pressed: Boolean, narrow: Boolean = false, held: () -> Boolean = { false }, maxHeight: Int = Int.MAX_VALUE, onCancel: () -> Unit, onSwitch: (SwitchQuestion) -> Unit) {
   val cancel = remember { FocusRequester() }
   val switch = remember { FocusRequester() }
   val onIt = rememberRowShown()
@@ -100,20 +103,20 @@ internal fun SwitchQuestionView(question: SwitchQuestion, pressed: Boolean, narr
       return true
     }
     if (!isRowPress(key)) return false
+    // The release of that key comes here after [held] heard of it, and finds nothing that went down here.
     if (!armed && !held()) armed = true
     if (event.type == KeyEventType.KeyDown) {
       if (armed && down == null) down = key
     }
     else if (event.type == KeyEventType.KeyUp) {
-      if (!armed) armed = true
-      else if (down == key) if (onIt.focused) onSwitch(question) else onCancel()
+      if (armed && down == key) { if (onIt.focused) onSwitch(question) else onCancel() }
       down = null
     }
     return true
   }
-  Column(Modifier.fillMaxWidth().background(Kit.colors.surfaceIsland).onPreviewKeyEvent(::keys)) {
+  Column(Modifier.fillMaxWidth().heightIn(max = if (maxHeight == Int.MAX_VALUE) Dp.Infinity else maxHeight.dp).background(Kit.colors.surfaceIsland).onPreviewKeyEvent(::keys)) {
     val side = if (narrow) S.s4 else S.s6
-    Column(Modifier.fillMaxWidth().padding(start = side, end = side, top = side, bottom = S.s4), verticalArrangement = Arrangement.spacedBy(S.s3)) {
+    Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(start = side, end = side, top = side, bottom = S.s4), verticalArrangement = Arrangement.spacedBy(S.s3)) {
       Row(horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically) {
         AgentBadge(question.agentId, question.agentName, size = BadgeSize.Inline)
         BasicText(question.title, Modifier.semantics { heading() }, style = Kit.type.title.copy(color = Kit.colors.ink))
@@ -178,8 +181,8 @@ private fun StopLine(ring: RingKind, words: AnnotatedString) {
   }
 }
 
-/** Follows whether Enter or Space, which was down when the user picked, is down still: it can be let go before the question has a window. */
-internal class PickKey : AutoCloseable, KeyEventDispatcher {
+/** Follows whether the key [code], which was down when the user picked, is down still: it can be let go before the question has a window. */
+internal class PickKey private constructor(private val code: Int) : AutoCloseable, KeyEventDispatcher {
   @Volatile var held: Boolean = true
     private set
 
@@ -188,11 +191,16 @@ internal class PickKey : AutoCloseable, KeyEventDispatcher {
   }
 
   override fun dispatchKeyEvent(e: KeyEvent): Boolean {
-    if (e.id == KeyEvent.KEY_RELEASED && (e.keyCode == KeyEvent.VK_ENTER || e.keyCode == KeyEvent.VK_SPACE)) held = false
+    if (e.id == KeyEvent.KEY_RELEASED && e.keyCode == code) held = false
     return false
   }
 
   override fun close() = KeyboardFocusManager.getCurrentKeyboardFocusManager().removeKeyEventDispatcher(this)
+
+  companion object {
+    /** The key whose press is being handled now; null for a pick with the pointer, and for one that acts when its key is let go. On the UI thread. */
+    fun now(): PickKey? = (java.awt.EventQueue.getCurrentEvent() as? KeyEvent)?.takeIf { it.id == KeyEvent.KEY_PRESSED }?.let { PickKey(it.keyCode) }
+  }
 }
 
 /** The window of the question. It is modal: no message can go to the old agent while it asks. */
@@ -214,12 +222,17 @@ internal class SwitchDialog(project: Project?, private val asking: SwitchAsking,
     val question by asking.question.collectAsState()
     val pressed by asking.pressed.collectAsState()
     Box(Modifier.fillMaxWidth().wrapContentHeight(Alignment.Top, unbounded = true).onSizeChanged { fit(it.height) }) {
-      question?.let { SwitchQuestionView(it, pressed, narrow, { key?.held == true }, asking::cancel, asking::press) }
+      question?.let { SwitchQuestionView(it, pressed, narrow, { key?.held == true }, maxHeight = mostHigh(), onCancel = asking::cancel, onSwitch = asking::press) }
     }
   }.also {
     panel = it
     it.preferredSize = JBUI.size(if (narrow) SwitchDialogSize.narrow else SwitchDialogSize.width, FIRST_HEIGHT)
   }
+
+  /** The most that the question can be high: the screen, without its bars and the title of the window. */
+  private fun mostHigh(): Int = panel?.graphicsConfiguration?.let {
+    ((com.intellij.ui.ScreenUtil.getScreenRectangle(it).height - JBUI.scale(TITLE_ROOM)) / JBUI.scale(1f)).toInt()
+  } ?: Int.MAX_VALUE
 
   /** The window is as high as the question, also when a row comes or goes. [px] is in the pixels of the surface. */
   private fun fit(px: Int) {
@@ -241,13 +254,17 @@ internal class SwitchDialog(project: Project?, private val asking: SwitchAsking,
 
   private companion object {
     const val FIRST_HEIGHT = 250
+    const val TITLE_ROOM = 80
   }
 }
+
+/** How a thread's view asks the user before a change of agent: [ask] returns when the question is over. */
+class SwitchAsker internal constructor(internal val ask: suspend (asking: SwitchAsking, key: PickKey?) -> Unit)
 
 /** Asks [asking] in a window of [project]; returns when the question is over. [key] is the key that made the pick, if one did. */
 internal suspend fun askSwitch(project: Project?, asking: SwitchAsking, key: PickKey?): Unit = withContext(Dispatchers.EDT) {
   val window = com.intellij.openapi.wm.WindowManager.getInstance().getFrame(project)
   SwitchDialog(project, asking, key, narrow = window != null && window.width <= JBUI.scale(SwitchDialogSize.narrowWindow)).show()
   // Closed by the platform (the project closes): nobody answered.
-  if (!asking.over.isCompleted) asking.gone()
+  asking.gone()
 }

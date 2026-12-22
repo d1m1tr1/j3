@@ -46,7 +46,7 @@ internal data class SwitchSeen(
 ) {
   /** Whether [now] is what the user saw, or less of it: work that ended since needs no new question. */
   fun covers(now: SwitchSeen): Boolean =
-    segment == now.segment && to == now.to && mode == now.mode && sent == now.sent && cuts == now.cuts && (now.reply == null || now.reply == reply) &&
+    segment == now.segment && to == now.to && mode == now.mode && modeNote == now.modeNote && sent == now.sent && cuts == now.cuts && (now.reply == null || now.reply == reply) &&
     now.work.all { (item, known) -> work[item] == known }
 }
 
