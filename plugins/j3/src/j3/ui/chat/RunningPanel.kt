@@ -100,6 +100,24 @@ internal val LocalAnnounce: ProvidableCompositionLocal<(String) -> Unit> = stati
   }
 }
 
+/** The keys of the calls that Running now shows: the commands of the turn, and the calls that started the commands in the background. */
+internal fun shownInRunningNow(foreground: List<ForegroundProcess>, live: List<j3.sessions.LiveEntry>): Set<String> = buildSet {
+  foreground.forEach { add(it.key) }
+  live.filter { it.kind == j3.sessions.LiveKind.COMMAND }.forEach { add(it.toolKey) }
+}
+
+/**
+ * Running now of the thread of [model]: its lines from [foreground] and from the thread's live work (#79), and what their
+ * buttons do. Details opens the Background group of the Details window (#79 Ruling 7). Stop of a command is the composer's:
+ * it stops the turn. [show] shows a call in the chat.
+ */
+@Composable
+internal fun RunningNow(model: ChatViewModel, state: ChatState, foreground: List<ForegroundProcess>, showBackground: () -> Unit, show: (String) -> Unit) {
+  val queued = state.queued.isNotEmpty()
+  val lines = remember(foreground, state.live, state.running, queued) { runningLines(foreground, state.live.live, state.running, queued) }
+  RunningPanel(lines, RunningActions(show, showBackground, model::stop) { model.stopBackground(it) })
+}
+
 /** What a line draws, for tests. A screen reader has no such word: the line's name says all of it ([lineSaid]), once. */
 internal val DrawnWords = SemanticsPropertyKey<String>("DrawnWords")
 

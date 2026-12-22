@@ -103,6 +103,7 @@ internal object ReplayScenarios {
     "waiting" -> waiting
     "background" -> background
     "claude-command" -> claudeCommand
+    "claude-command-held" -> claudeCommandHeld
     "codex-background" -> codexBackground()
     "codex-background-answer" -> codexAnswer()
     "codex-background-output" -> codexOutput()
@@ -595,6 +596,9 @@ internal object ReplayScenarios {
     ReplayStep.Hold(30_000),
     ReplayStep.Send(SessionUpdate.ToolCallUpdate(ToolCallId("claude-1"), status = ToolCallStatus.COMPLETED, _meta = claudeMeta("Bash"))),
   )
+
+  /** [claudeCommand] with a subagent in the background: Stop asks first, and Running now has both of its lines. */
+  val claudeCommandHeld: List<ReplayStep> = backgroundAgent() + claudeCommand
 
   private fun codexCommand(command: String) = ReplayStep.Send(SessionUpdate.ToolCall(
     ToolCallId("command-1"), command, ToolKind.EXECUTE, ToolCallStatus.IN_PROGRESS, rawInput = buildJsonObject { put("command", command) },

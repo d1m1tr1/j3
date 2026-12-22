@@ -296,12 +296,7 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
     val foreground = liveProcesses(state.items, state.running)
     // What runs in the background comes from the thread's LiveWork, as in Details and in the thread's row (#79).
     val liveNow = remember(state.live) { state.live.live }
-    val liveKeys = remember(foreground, liveNow) {
-      buildSet {
-        foreground.forEach { add(it.key) }
-        liveNow.filter { it.kind == j3.sessions.LiveKind.COMMAND }.forEach { add(it.toolKey) }
-      }
-    }
+    val liveKeys = remember(foreground, liveNow) { shownInRunningNow(foreground, liveNow) }
     var revealed by remember(model.threadId) { mutableStateOf<String?>(null) }
     var stepRequest by remember(model.threadId) { mutableStateOf<StepRequest?>(null) }
     // For a dev run: where the list stands, by its thread.
@@ -498,9 +493,7 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
     // Read once and not again: what was read last is shown, said to be out of date, and takes no answer.
     if (state.readProblem != null && state.items.isNotEmpty()) Text(state.readProblem!!, color = Kit.colors.warning)
     androidx.compose.runtime.key(model.threadId) {
-      val lines = remember(foreground, liveNow, state.running, state.queued.isNotEmpty()) { runningLines(foreground, liveNow, state.running, state.queued.isNotEmpty()) }
-      // Details opens the Background group of the Details window (#79 Ruling 7). Stop of a command is the composer's: it stops the turn.
-      RunningPanel(lines, RunningActions(show = { revealAsked = it }, details = tab.showBackground, stopTurn = model::stop, stopBackground = { model.stopBackground(it) }))
+      RunningNow(model, state, foreground, tab.showBackground) { revealAsked = it }
     }
     androidx.compose.runtime.key(model.threadId) {
       val blocked = state.question != null || state.gone != null ||
