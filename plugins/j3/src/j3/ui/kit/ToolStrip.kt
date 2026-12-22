@@ -19,6 +19,9 @@ const val TOOL_ICON_SIZE = 20
 const val TOOL_BUTTON_SIZE = 30
 const val TOOL_STRIP_W = TOOL_BUTTON_SIZE + 2 * KitSpace.s0_5
 
+/** The line that the platform keeps between a side bar and the window's content. It is a part of the side bar's width. */
+const val SIDE_BAR_LINE = 1
+
 /** One button of the tool strip: its [icon], its [tip] and [shortcut], whether its window is [open]. */
 data class ToolButton(val icon: List<String>, val tip: String, val shortcut: String?, val open: Boolean, val onClick: () -> Unit)
 
