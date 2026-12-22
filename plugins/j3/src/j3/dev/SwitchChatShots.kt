@@ -46,14 +46,19 @@ import java.nio.file.Path
 
 private const val CLAUDE_SAID = "Done. The totals are rounded once per order. 12 tests pass. The tax line still uses the old rounding."
 
-/** An agent of a picture: it starts no program. [fails] is what its start throws. Its replies run until they are stopped. */
-private class PictureAgent(private val fails: () -> Exception?) : AgentConnection {
+/** An agent of a picture: it starts no program. [fails] is what its start throws. Its replies are [answer], or run until they are stopped. */
+private class PictureAgent(private val answer: String? = null, private val fails: () -> Exception?) : AgentConnection {
   private val over = CompletableDeferred<Unit>()
   override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit): SessionInfo {
     fails()?.let { throw it }
     return SessionInfo("picture", emptyList(), null, modeIds = listOf("default"), currentModeId = "default")
   }
   override fun prompt(text: String): Flow<AgentEvent> = flow {
+    if (answer != null) {
+      emit(AgentEvent.MessageChunk(answer))
+      emit(AgentEvent.TurnEnded("end_turn"))
+      return@flow
+    }
     emit(AgentEvent.MessageChunk("I look at the totals."))
     over.await()
     emit(AgentEvent.TurnEnded("cancelled"))
@@ -164,4 +169,89 @@ internal suspend fun switchChatShots(write: suspend (frame: String, variant: Str
     scope.cancel()
     runCatching { root.toFile().deleteRecursively() }
   }
+}
+
+/**
+ * `switch-run` (#82): one whole pass through the view and the session of a thread, with two agents that start no program:
+ * a reply, the question, Switch, Back, Switch, a message, the text that was sent, a rewind and its Undo. Gives what the
+ * thread showed after each step, and the chat after the message and after the rewind as pictures. No window is used.
+ */
+internal suspend fun switchRunDev(): String {
+  val root = Files.createDirectories(J3Paths.home().resolve("dev-switch-run"))
+  val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+  val said = ArrayList<String>()
+  try {
+    val modes = AgentDefinitions.claude.modeIds
+    val claude = AgentDefinition("claude", "Claude Code", modeIds = modes) { PictureAgent(CLAUDE_SAID) { null } }
+    val codex = AgentDefinition("codex", "Codex", modeIds = modes) { PictureAgent("The tax line now uses `Order.total`.") { null } }
+    val agents = listOf(claude, codex)
+    val store = ThreadStore(root.resolve("threads"))
+    val id = store.create(root.toString(), "claude", null, "New thread").id
+    val session = ThreadSession(id, store, claude, scope, currentAgent = { wanted -> agents.firstOrNull { it.id == wanted } }, claudeConfig = { root.resolve("no-claude") })
+    val asker = j3.ui.chat.SwitchAsker { asking, _ ->
+      said += "asked='${asking.question.value?.sent}'"
+      asking.question.value?.let(asking::press)
+      asking.over.await()
+    }
+    val model = ChatViewModel(id, store, session, "Claude Code", claude.modes, scope, comments = j3.review.ReviewComments(root.resolve("threads")), drafts = j3.ui.chat.Drafts(root.resolve("threads")),
+                              agents = agents, askSwitch = asker)
+    val run = PictureThread(store, id, session, model)
+    fun shows(step: String) {
+      val state = model.state.value
+      val blocks = state.blocks.map { block ->
+        when (block) {
+          is j3.ui.chat.ChatBlock.TurnHead -> block.agent.name
+          is j3.ui.chat.ChatBlock.Switched -> "[${j3.ui.chat.continuesLine(block.handover)}, ${j3.ui.chat.sentHead(block.handover)}]"
+          is j3.ui.chat.ChatBlock.Single -> block.item::class.simpleName.orEmpty()
+          else -> block::class.simpleName.orEmpty()
+        }
+      }
+      said += "$step: agent=${state.agentName} line='${state.switchLine?.text.orEmpty()}' chat=$blocks"
+    }
+    suspend fun picture(name: String) {
+      val image = withContext(Dispatchers.EDT) {
+        StatesSheet.compose(672, 620, whole = true, frames = 30, act = { scene -> repeat(20) { Thread.sleep(20); scene.render(it * 1_000_000L) } }) {
+          Box(Modifier.fillMaxSize().background(Kit.colors.surfaceIsland)) { ChatView(model, chooseFiles = { emptyList() }) }
+        }
+      }
+      withContext(Dispatchers.IO) { javax.imageio.ImageIO.write(image, "png", J3Paths.home().resolve("dev-frame-switch-run-$name.png").toFile()) }
+    }
+    suspend fun sends(text: String) {
+      model.send(text)
+      run.until { !session.busy && store.transcript(id).any { it is TranscriptItem.UserMessage && it.text == text } && !model.state.value.running }
+    }
+    run.until { model.state.value.newThread != null }
+    sends("Round the totals per order, not per line.")
+    run.until { model.state.value.newThread?.locked == true }
+    shows("a reply")
+    model.pickAgent("codex")
+    run.until { model.state.value.switchLine != null }
+    shows("Switch")
+    model.switchBack()
+    run.until { model.state.value.agentName == "Claude Code" && model.state.value.switchLine == null }
+    shows("Back")
+    delay(300)
+    model.pickAgent("codex")
+    run.until { model.state.value.switchLine != null }
+    sends("Fix the tax line too.")
+    run.until { model.state.value.blocks.any { it is j3.ui.chat.ChatBlock.Switched } }
+    shows("a message")
+    picture("message")
+    val message = store.transcript(id).last { it is TranscriptItem.UserMessage } as TranscriptItem.UserMessage
+    session.rewind(message.key, restoreFiles = false)
+    run.until { model.state.value.switchLine != null }
+    shows("a rewind")
+    picture("rewind")
+    session.undoRewind(store.transcript(id).last { it is TranscriptItem.Cut }.key)
+    run.until { model.state.value.blocks.any { it is j3.ui.chat.ChatBlock.Switched } }
+    shows("Undo")
+  }
+  catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+    said += "ERROR: a step did not come"
+  }
+  finally {
+    scope.cancel()
+    runCatching { root.toFile().deleteRecursively() }
+  }
+  return said.joinToString("; ")
 }

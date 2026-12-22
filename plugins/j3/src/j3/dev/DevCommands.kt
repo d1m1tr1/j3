@@ -594,6 +594,7 @@ internal class DevCommands : ProjectActivity {
           }
           "agent-start" -> agentStartCommand()
           "model-shots" -> LOG.info("j3 dev model-shots: ${modelShotsDev()}")
+          "switch-run" -> LOG.info("j3 dev switch-run: ${switchRunDev()}")
           "switch-dialog" -> {
             toFront(project)
             LOG.info("j3 dev switch-dialog: ${switchDialogDev(project)}")
