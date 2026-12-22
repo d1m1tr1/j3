@@ -128,8 +128,10 @@ class SwitchBackInBoxTest {
   @Test
   fun `a start that fails before the press is over keeps the message in the draft`() = withTempHome {
     agentTest { scope ->
-      for (steer in listOf(false, true)) {
+      // The message waits for the end of the press, and a press that takes too long does not clear the draft any more.
+      for ((steer, limit) in listOf(false to 5_000L, true to 5_000L, false to 50L, true to 50L)) {
         val f = switched(scope)
+        f.model.pressLimitMs = limit
         f.agents.next.onStart = { throw IllegalStateException("no") }
         f.model.afterHanded = { Thread.sleep(300) }
         assertTrue(if (steer) f.model.steer("go on") else f.model.send("go on"))

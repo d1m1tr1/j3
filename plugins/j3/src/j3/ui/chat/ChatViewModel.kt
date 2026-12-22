@@ -243,9 +243,6 @@ class Attached(val attachments: List<Attachment>, val facts: Map<String, Attachm
 /** The file work of the cards that comes from outside a tab runs in the order it was asked for: `Stopping` before `Ended`. */
 private val CARD_WORK = Dispatchers.IO.limitedParallelism(1)
 
-/** How long a message that came back waits for the end of the press that sent it, in milliseconds. */
-private const val PRESS_LIMIT_MS = 5_000L
-
 /** How often a view that shows no `Added …` line looks whether it does now. */
 private const val ADDED_LOOK_MS = 30_000L
 
@@ -851,14 +848,13 @@ class ChatViewModel(
           if (fromBox && j3.sessions.takesSelection(text)) quoted.set(takeQuotes())
           // Handed to the session in the gate: a tab that closes after this has sent it, and one that closed before sends
           // nothing. The session asks the agent and waits for its answer on its own.
-          val press = Press()
+          val press = Press(pressLimitMs)
           val sent = j3.review.sendTaken(session, comments, threadId, taken, text, attachments, steer = true, later = { afterwards += it },
                                          selections = picked.get()?.payloads.orEmpty(), dropped = unpick, selectionsFolder = pickedIn, quotes = quoted.get(),
-                                         notStarted = { _, whole -> press.awaitEnd(); unpick(); cameBack(Draft(whole ?: text, attachments), firstStepsWent = false) })
+                                         notStarted = { _, whole -> press.comesBack(); unpick(); cameBack(Draft(whole ?: text, attachments), firstStepsWent = false) })
           afterHanded?.invoke()
           // The box is emptied by whoever called; what was typed is the session's from here on and no longer a draft.
-          if (sent != j3.review.Sent.NOTHING) clearDraft() else unpick()
-          press.ended()
+          press.ends { if (sent != j3.review.Sent.NOTHING) clearDraft() else unpick() }
           sent != j3.review.Sent.NOTHING
         }
         else {
@@ -1007,15 +1003,29 @@ class ChatViewModel(
 
   /**
    * A press that hands a message to the session. The message can come back before the press is over: then it waits, so
-   * that the press does not clear the draft that has the message again. The press has no wait of its own; the limit is
-   * for one that failed.
+   * that the press does not clear the draft that has the message again. A press that takes longer than [limitMs] does
+   * not clear it any more.
    */
-  private class Press {
+  private class Press(private val limitMs: Long) {
     private val by = Thread.currentThread()
     private val over = java.util.concurrent.CountDownLatch(1)
-    fun ended() = over.countDown()
-    fun awaitEnd() { if (Thread.currentThread() !== by) over.await(PRESS_LIMIT_MS, java.util.concurrent.TimeUnit.MILLISECONDS) }
+    private var cameBack = false
+
+    /** The press is over: [clear] clears what was typed, unless the message is back by now. */
+    fun ends(clear: () -> Unit) {
+      synchronized(this) { if (!cameBack) clear() }
+      over.countDown()
+    }
+
+    /** The message comes back. */
+    fun comesBack() {
+      if (Thread.currentThread() !== by) over.await(limitMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+      synchronized(this) { cameBack = true }
+    }
   }
+
+  /** How long a message that comes back waits for the end of the press that sent it, in milliseconds. */
+  @Volatile internal var pressLimitMs = 5_000L
 
   /** For tests: runs after the session has the message, and before what was typed is no draft any more. */
   internal var afterHanded: (() -> Unit)? = null
@@ -1042,14 +1052,13 @@ class ChatViewModel(
     // Once for a message: the session can say twice that it did not go (a first message that did not start, and then the drop).
     val restored = java.util.concurrent.atomic.AtomicBoolean()
     val back = { unpick(); runCard?.let { from -> if (restored.compareAndSet(false, true)) afterDrop { runCards.leftQueue(threadId, from.card, from.run) } }; Unit }
-    val press = Press()
+    val press = Press(pressLimitMs)
     val sent = j3.review.sendTaken(session, comments, threadId, taken, text, attachments, later = later, selections = picked, dropped = back, selectionsFolder = pickedIn, runCard = runCard, quotes = quoted,
-                                   notStarted = { _, whole -> press.awaitEnd(); back(); cameBack(Draft(whole ?: text, attachments), firstOfProject) })
+                                   notStarted = { _, whole -> press.comesBack(); back(); cameBack(Draft(whole ?: text, attachments), firstOfProject) })
     afterHanded?.invoke()
     // The session has the message from here on; what was typed is no longer a draft. After a message that left by
     // itself, only the writing that was sent is cleared: words typed while it left stay.
-    if (sent == j3.review.Sent.STARTED || sent == j3.review.Sent.WAITING) { if (byItself) clearDraftIf(seen) else clearDraft() }
-    press.ended()
+    press.ends { if (sent == j3.review.Sent.STARTED || sent == j3.review.Sent.WAITING) { if (byItself) clearDraftIf(seen) else clearDraft() } }
     // The project has its first thread: the first steps go, for good.
     if (sent != j3.review.Sent.NOTHING && noThreadYet) {
       noThreadYet = false

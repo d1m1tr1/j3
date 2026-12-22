@@ -76,7 +76,7 @@ class SwitchTalkTest {
       val browser = java.util.concurrent.CopyOnWriteArrayList<Pair<String, Int>>()
       val atClock = AtomicReference<() -> Unit> {}
       val talk = TalkService(
-        store, home, agentName = { find(it)?.name ?: it }, agentIdentity = { id -> find(id)?.let(::identityOf) ?: AgentIdentity(id) },
+        store, home, agentName = { find(it)?.name ?: it }, agentIdentity = { id -> find(id)?.let(::identityOf)?.copy(id = id) ?: AgentIdentity(id) },
         deliverer = sessionDeliverer { sessions[it] }, levels = { level.get() }, isScratch = { false }, browserTurn = { 1L },
         clock = { atClock.get()(); System.currentTimeMillis() }, browserAgentChanged = { browser += it to store.get(it)!!.segment },
       )
@@ -304,6 +304,18 @@ class SwitchTalkTest {
       assertEquals(setOf("Which file?", "Which test?"), f.receiver.queued.value.map { it.text }.toSet())
     }
   }
+
+  @Test
+  fun `an added agent that is a catalogue agent by now gets what was approved for it`() =
+    // The thread keeps the id it was made with, and the settings lead to another one.
+    run(byId = { agents -> { id -> if (id == "claude-test") agents.codex else agents.byId(id) } }) { f ->
+      f.level.set(Level.ALLOWED)
+      sends(f, "Which file?").await()
+      f.await("it went") { f.heard().isNotEmpty() }
+      f.idle()
+      assertEquals(listOf("codex"), f.heard().map { it.first })
+      assertEquals(emptyList<String>(), f.receiver.queued.value.map { it.text })
+    }
 
   @Test
   fun `a Stop of the sender between the decision and the delivery delivers nothing`() = run { f ->

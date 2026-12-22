@@ -47,8 +47,8 @@ internal class BrowserAccess(
 
   fun allows(thread: String, stamp: Long) = thread == owner && !closed && !paused && stamp == version && segment == segmentNow()
 
-  /** What a request of the page that begins now began under: the segment when an agent drives the page, null when the user does. */
-  fun began(agentDrives: Boolean): Int? = if (agentDrives) segmentNow() else null
+  /** What a request of the page that begins now began under: the segment of the tab when an agent drives the page, null when the user does. */
+  fun began(agentDrives: Boolean): Int? = if (agentDrives) segment else null
   /** Whether a request that [began] is still answered: one of an agent ends when the thread changes its agent. */
   fun stands(began: Int?): Boolean = began == null || began == segmentNow()
 
@@ -74,19 +74,18 @@ internal class BrowserAccess(
 
 /**
  * What a tab shows: the document and its address as the engine gave them, in one value. [agentIn] is the segment whose
- * agent brought the tab to this origin; null when the user did.
+ * agent brought the tab to this origin; null when the user did. [actor] is the segment whose agent acted here since the
+ * user last went to an address: what it started can arrive at any time.
  */
-internal data class Shown(val document: Long, val address: String, val agentIn: Int?) {
-  fun goesTo(document: Long, address: String, agentDrives: Boolean, segment: Int): Shown = Shown(document, address, when {
-    this.address.isNotBlank() && browserOrigin(address) == browserOrigin(this.address) -> agentIn
-    agentDrives -> segment
-    // The first page of a tab that opens again.
-    this.address.isBlank() -> agentIn
-    else -> null
-  })
+internal data class Shown(val document: Long = 0, val address: String = "", val agentIn: Int? = null, val actor: Int? = agentIn) {
+  fun goesTo(document: Long, address: String): Shown =
+    copy(document = document, address = address, agentIn = if (this.address.isNotBlank() && browserOrigin(address) == browserOrigin(this.address)) agentIn else actor)
+
+  /** An agent of the segment [segment] acts in the page. */
+  fun actedBy(segment: Int): Shown = copy(actor = segment)
 
   /** The user goes to [address] by themselves. */
-  fun byUser(address: String): Shown = if (browserOrigin(address) == browserOrigin(this.address)) copy(agentIn = null) else this
+  fun byUser(address: String): Shown = copy(agentIn = if (browserOrigin(address) == browserOrigin(this.address)) null else agentIn, actor = null)
 
   /** Whether it counts as opened by the user, for the agent of the segment [now]: not when an agent before brought the tab there. */
   fun isUsers(now: Int): Boolean = agentIn == null || agentIn == now
@@ -160,8 +159,18 @@ private class LiveTab(
   private val access = BrowserAccess(owner, takenOver, segment) { threadSegment(owner) }
   private val serial = Mutex()
   @Volatile private var document = 0L
-  @Volatile var shown = Shown(0, "", agentIn)
+  @Volatile var shown = Shown(agentIn = agentIn)
     private set
+
+  /** Changes [shown] in one step: the engine, the agent and the user do. */
+  private fun show(change: (Shown) -> Shown) {
+    val kept = synchronized(access) {
+      val before = shown
+      shown = change(before)
+      shown.agentIn != before.agentIn
+    }
+    if (kept) keep()
+  }
 
   /** Whether the page runs under an agent: one drives the tab, or made it and the user did not take it over. */
   private fun agentDrives() = state.value.control.let { it == BrowserControl.AGENT || (agentCreated && it != BrowserControl.USER) }
@@ -201,9 +210,7 @@ private class LiveTab(
   override fun state(address: String, title: String, loading: Boolean, back: Boolean, forward: Boolean, document: Long) {
     if (closed) return
     this.document = document
-    val before = shown
-    shown = before.goesTo(document, address, state.value.control == BrowserControl.AGENT, access.segment)
-    if (shown.agentIn != before.agentIn) keep()
+    show { it.goesTo(document, address) }
     state.update {
       if (it.unavailable && !loading) it.copy(back = back, forward = forward)
       else it.copy(address = address, title = title, loading = loading, back = back, forward = forward, unavailable = false)
@@ -261,8 +268,7 @@ private class LiveTab(
 
   override fun navigate(url: String) {
     if (!webAddress(url)) return blocked("Enter a valid HTTP or HTTPS address.")
-    shown = shown.byUser(url)
-    keep()
+    show { it.byUser(url) }
     page?.navigate(url)
   }
   override fun back() { page?.back() }
@@ -316,6 +322,7 @@ private class LiveTab(
       val target = withContext(Dispatchers.EDT) {
         if (!allowed()) return@withContext null
         state.update { it.copy(control = BrowserControl.AGENT) }
+        if (command.acts()) show { it.actedBy(access.segment) }
         page
       } ?: return@withLock refused()
       val result = target.perform(command, revision, ::allowed)

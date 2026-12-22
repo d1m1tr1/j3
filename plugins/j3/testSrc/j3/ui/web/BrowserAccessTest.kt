@@ -93,25 +93,28 @@ class BrowserAccessTest {
     now = 4
     assertFalse(tab.stands(agents))
     assertTrue(tab.stands(users))
+    // The page of the agent before asks before the tab shows that it is the user's now.
+    assertFalse(tab.stands(tab.began(agentDrives = true)))
     tab.resume()
     assertFalse(tab.stands(agents))
   }
 
   @Test fun anAddressThatAnAgentBroughtIntoTheUsersTabIsNoPreviewForTheNextAgent() {
-    val none = Shown(0, "", null)
-    val users = none.goesTo(1, "http://localhost:3000/", agentDrives = false, segment = 3)
+    val users = Shown().goesTo(1, "http://localhost:3000/")
     assertTrue(users.isUsers(3) && users.isUsers(4))
     // The agent takes the tab to another port, and the page goes on there.
-    val brought = users.goesTo(2, "http://localhost:4000/", agentDrives = true, segment = 3)
+    val brought = users.actedBy(3).goesTo(2, "http://localhost:4000/")
     assertTrue(brought.isUsers(3))
     assertFalse(brought.isUsers(4))
-    assertFalse(brought.goesTo(3, "http://localhost:4000/next", agentDrives = false, segment = 4).isUsers(4))
-    // The user goes there: from now on it is their preview.
-    assertTrue(brought.goesTo(3, "http://localhost:5000/", agentDrives = false, segment = 4).isUsers(4))
+    assertFalse(brought.goesTo(3, "http://localhost:4000/next").isUsers(4))
+    // What the agent started can arrive late, when the tab is the user's already: it is still not the user's own act.
+    assertFalse(brought.goesTo(3, "http://localhost:5000/").isUsers(4))
+    // The user goes there by the address: from now on it is their preview.
+    assertTrue(brought.byUser("http://localhost:5000/").goesTo(3, "http://localhost:5000/").isUsers(4))
     assertTrue(brought.byUser("http://localhost:4000/").isUsers(4))
     assertFalse(brought.byUser("http://localhost:5000/").isUsers(4))
     // A tab that opens again keeps who brought it there.
-    assertFalse(Shown(0, "", 3).goesTo(1, "http://localhost:4000/", agentDrives = false, segment = 4).isUsers(4))
+    assertFalse(Shown(agentIn = 3).goesTo(1, "http://localhost:4000/").isUsers(4))
   }
 
   @Test fun aTabThatIsMadeWhileTheAgentChangesStartsTakenOver() {

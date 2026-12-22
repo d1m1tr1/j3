@@ -1279,7 +1279,8 @@ class ThreadSession(
 
   /** Why a message that was approved for [approvedFor] does not go to the agent [now], which is another one; else null. */
   private fun changedSince(approvedFor: j3.threads.AgentIdentity?, now: AgentDefinition): Unstarted? =
-    if (approvedFor == null || identityOf(now) == approvedFor) null else Unstarted(switchWord("start.approved", now.name))
+    // By the id that the thread has, as [identityNow]: the settings can lead it to an agent of another id.
+    if (approvedFor == null || identityOf(now).copy(id = approvedFor.id) == approvedFor) null else Unstarted(switchWord("start.approved", now.name))
 
   /** The id that a sign-in notice of this moment names: for an agent the user added that is a catalogue agent, that agent's. */
   private fun askingAgent(): String? = store.get(threadId)?.agentId?.let { agentNow(it)?.id ?: it }
@@ -5615,8 +5616,7 @@ class ThreadSession(
         }
       }
       }
-      val inMode = try { applyMode(fresh, atStart = true) } finally { modeDue = null }
-      if (!inMode) {
+      if (!applyMode(fresh, atStart = true)) {
         // An agent that the user changed to leaves nothing of a session that took no message. A pick made since stays.
         if (thread.opening) store.update(threadId) {
           if (it.sessionId != info.sessionId) it
@@ -5628,6 +5628,8 @@ class ThreadSession(
         dropConnection()
         return null
       }
+      // Not before: an agent that refused its mode, or that nobody waits for, never takes a message.
+      modeDue = null
       // A close since the publish took the agent and closed it: it is not used.
       if (connection !== fresh) return endedNotice()
       // From here on: what the agent says about its mode before j3 put it in the thread's mode is not news.
