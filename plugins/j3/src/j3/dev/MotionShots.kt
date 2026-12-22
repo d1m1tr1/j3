@@ -309,22 +309,29 @@ private fun readingShot(): java.awt.image.BufferedImage {
 }
 
 /** One moment of [motionLoad]: how many marks its window has, and what holds them. */
-private data class Load(val name: String, val rings: Int, val dots: Int, val allowed: Boolean = true, val inFront: Boolean = true, val height: Int = LOAD_H)
+private data class Load(val name: String, val rings: Int, val dots: Int, val allowed: Boolean = true, val inFront: Boolean = true, val height: Int = LOAD_H, val block: LoadBlock? = null)
+
+/** The Running now block of a [Load], over its rows. */
+private enum class LoadBlock { Open, Folded }
 
 private const val LOAD_H = 1060
 
 /**
  * For the dev command `motion-load` (dev home only): what live marks cost. A window of twenty rows stands on top, without
- * the keyboard, and the marks in it turn on the app's own ticker. For each moment it waits 5 s and then says, three
+ * the keyboard, and the marks in it turn on the app's own ticker. The first moment, `warm-up`, runs 90 s so that the
+ * app's code is compiled, and counts for nothing. For each other moment it waits 5 s and then says, three
  * times over 8 s, the CPU time of the whole process in percent of one core, with what the ticker did. `none` is the
  * same window with no live mark, and `twenty-off` is the window of `twenty` with motion stopped. `one-ring-small` is one ring
- * in a window of a fifth of the height: it says whether the cost is the mark's or the drawn surface's. `changes` counts every
+ * in a window of a fifth of the height: it says whether the cost is the mark's or the drawn surface's. `running-open` is the Running now block
+ * with a command and three subagents (a dot, a ring, a dashed circle and a time), and `running-folded` its heading alone. `changes` counts every
  * change of every composition of the app, and `threads` names the three Java threads that worked most.
  */
 internal suspend fun motionLoad(said: (String) -> Unit): String {
   val loads = listOf(
-    Load("none", 0, 0), Load("one-ring", 1, 0), Load("none-again", 0, 0), Load("twenty", 0, 20), Load("twenty-off", 0, 20, allowed = false),
+    Load("warm-up", 20, 0), Load("none", 0, 0), Load("one-ring", 1, 0), Load("none-again", 0, 0), Load("twenty", 0, 20), Load("twenty-off", 0, 20, allowed = false),
     Load("twenty-rings", 20, 0), Load("twenty-behind", 0, 20, inFront = false),
+    Load("running-open", 0, 0, block = LoadBlock.Open), Load("running-folded", 0, 0, block = LoadBlock.Folded),
+    Load("running-folded-off", 0, 0, allowed = false, block = LoadBlock.Folded), Load("running-folded-behind", 0, 0, inFront = false, block = LoadBlock.Folded),
     Load("none-small", 0, 0, height = LOAD_H / 5), Load("one-ring-small", 1, 0, height = LOAD_H / 5),
   )
   val service = MotionService.getInstance()
@@ -345,7 +352,7 @@ internal suspend fun motionLoad(said: (String) -> Unit): String {
   try {
     for (load in loads) {
       withContext(Dispatchers.EDT) { now.value = load; window.setSize(420, load.height); window.validate() }
-      kotlinx.coroutines.delay(5_000)
+      kotlinx.coroutines.delay(if (load.name == "warm-up") 90_000 else 5_000)
       val samples = ArrayList<String>()
       val ticksBefore = withContext(Dispatchers.EDT) { service.motion.ticks }
       fun changes() = androidx.compose.runtime.Recomposer.runningRecomposers.value.sumOf { it.changeCount }
@@ -382,7 +389,18 @@ private fun LoadPage(load: Load, service: MotionService) {
   val focus = remember(load) { object : androidx.compose.ui.platform.WindowInfo { override val isWindowFocused: Boolean = load.inFront } }
   val env = remember(load) { MotionEnv(service.motion, androidx.compose.runtime.mutableStateOf(load.allowed)) }
   CompositionLocalProvider(LocalMotion provides env, androidx.compose.ui.platform.LocalWindowInfo provides focus) {
-    Column(Modifier.fillMaxWidth().background(Kit.colors.surfaceIsland).padding(KitSpace.dp.s2), verticalArrangement = Arrangement.spacedBy(KitSpace.dp.s0_5)) {
+    // A block of its own for each moment: the fold is the block's own state.
+    androidx.compose.runtime.key(load.name) { Column(Modifier.fillMaxWidth().background(Kit.colors.surfaceIsland).padding(KitSpace.dp.s2), verticalArrangement = Arrangement.spacedBy(KitSpace.dp.s0_5)) {
+      load.block?.let { block ->
+        val lines = remember {
+          val now = System.currentTimeMillis()
+          j3.ui.chat.runningLines(listOf(j3.ui.chat.ForegroundProcess("cmd", "npm run build -- --watch", now)), (1..3).map {
+            j3.sessions.LiveEntry("a$it", "a$it", j3.sessions.LiveKind.SUBAGENT, j3.sessions.LiveProvider.CLAUDE, j3.sessions.Owner(1, "s"), "Check $it", "Check $it", now)
+          }, turnRuns = true, queued = false)
+        }
+        // Nothing of this window is told to a screen reader.
+        CompositionLocalProvider(j3.ui.chat.LocalAnnounce provides {}) { j3.ui.chat.RunningPanel(lines, j3.ui.chat.RunningActions(), open = block == LoadBlock.Open) }
+      }
       for (index in 0 until 20) androidx.compose.runtime.key(index) {
         when {
           index < load.rings -> NowStep("Step $index", "12s", live = true)
@@ -390,6 +408,6 @@ private fun LoadPage(load: Load, service: MotionService) {
           else -> NowStep("Step $index", "12s", live = false)
         }
       }
-    }
+    } }
   }
 }
