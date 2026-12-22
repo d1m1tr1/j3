@@ -184,10 +184,94 @@ class SwitchQueueTest {
       f.session.stop()
       f.idle()
       f.change(reservation!!)
-      // Both were typed, or came back, after the user confirmed: they are for the new agent.
-      f.await("the new agent has them") { f.toCodex() == listOf("second", "third") }
+      // The first was typed for the old agent, and waits for the user. The second was typed after the user confirmed.
+      f.await("the new agent has the second") { f.toCodex().firstOrNull() == "third" }
       f.idle()
       assertEquals(listOf("first"), f.toClaude())
+    }
+  }
+
+  @Test
+  fun `Send now that waited over a whole change of agent sends nothing to another agent`() = withTempHome {
+    agentTest { scope ->
+      val f = running(scope)
+      f.submit("second")
+      f.switch()
+      // Pressed for Codex, and held while the user goes on to a third agent.
+      val (looked, goOn) = CompletableDeferred<Unit>() to CompletableDeferred<Unit>()
+      f.session.heldStep = { if (it == ThreadSession.HeldStep.LOOKED) { looked.complete(Unit); goOn.await() } }
+      val press = f.session.sendNow(f.id("second"))
+      looked.await()
+      f.change(f.session.beginSwitch()!!, from = "codex", to = "claude")
+      goOn.complete(Unit)
+      press.join()
+      delay(50)
+      assertEquals(listOf("claude" to "first") to listOf("second"), f.sent() to f.waiting())
+    }
+  }
+
+  @Test
+  fun `a stop message that waited when the user confirmed is dropped`() = withTempHome {
+    agentTest { scope ->
+      val f = running(scope)
+      f.agents.made[0].finish()
+      f.idle()
+      val between = CompletableDeferred<Unit>()
+      // An own turn is there, and its signal is not: the worker of the stop message finds it, and picks it first.
+      f.agents.made[0].wakes(signals = false, turn = object : j3.agents.OwnTurn {
+        override val startedAt = System.currentTimeMillis()
+        override val events = kotlinx.coroutines.flow.flow { between.await(); emit(ended) }
+        override val endedBy: String? = null
+        override fun end(reason: String) {}
+      })
+      var dropped = 0
+      assertTrue(f.session.submitIfIdle("Stop it.", onDropped = { dropped++ }, control = true))
+      f.await("the message waits") { f.waiting() == listOf("Stop it.") }
+      val reservation = f.session.beginSwitch()!!
+      f.await("it is dropped") { dropped == 1 }
+      between.complete(Unit)
+      f.idle()
+      f.change(reservation)
+      f.submit("go on")
+      f.idle()
+      assertEquals(listOf("go on") to emptyList<String>(), f.toCodex() to f.waiting())
+    }
+  }
+
+  @Test
+  fun `a switch that is given up while the agent still starts keeps the message that was picked`() = withTempHome {
+    agentTest { scope ->
+      val f = fixture(scope)
+      val (starts, goOn) = CompletableDeferred<Unit>() to CompletableDeferred<Unit>()
+      f.agents.next.onStart = { starts.complete(Unit); goOn.await() }
+      f.submit("second")
+      starts.await()
+      val reservation = f.session.beginSwitch()!!
+      f.session.stop()
+      f.session.endSwitch(reservation, changed = false)
+      goOn.complete(Unit)
+      f.idle()
+      assertEquals(listOf("second"), f.waiting())
+      assertEquals(listOf("waiting second"), f.told.toList())
+      assertEquals(emptyList<TranscriptItem>(), f.store.transcript(f.id))
+      assertEquals(emptyList<Pair<String, String>>(), f.sent())
+    }
+  }
+
+  @Test
+  fun `a message for an agent before does not keep the others from a turn that subagents hold`() = withTempHome {
+    agentTest { scope ->
+      val f = running(scope)
+      f.session.deliverFromThread(facts(), "for Claude", onDropped = {})
+      f.switch()
+      f.agents.next = SwitchAgents.Plan().apply { answer = { if (it.endsWith("go on")) OPEN_SUBAGENT + said else listOf(said, ended) }; holds = { it.endsWith("go on") } }
+      f.session.heldQuietMs = 10
+      f.session.heldPollMs = 10
+      f.submit("go on")
+      f.await("the turn is held open") { f.agents.of("codex-test").singleOrNull()?.holding?.isCompleted == true }
+      f.submit("third")
+      f.await("it goes into the turn") { f.toCodex() == listOf("go on", "third") }
+      assertEquals(listOf("for Claude"), f.waiting())
     }
   }
 

@@ -101,9 +101,9 @@ internal class SwitchAgents {
     override fun takeOwnTurn(): OwnTurn? = waiting.poll()
 
     /** The agent starts a turn by itself. */
-    fun wakes(turn: OwnTurn) {
+    fun wakes(turn: OwnTurn, signals: Boolean = true) {
       waiting += turn
-      signals.trySend(Unit)
+      if (signals) this.signals.trySend(Unit)
     }
 
     override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit): SessionInfo {

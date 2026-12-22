@@ -194,7 +194,12 @@ fun apply(state: LiveWorkState, signal: LiveSignal): LiveWorkState = when (signa
   is LiveSignal.TurnWithdrawn -> if (state.openTurn != signal.generation) state else {
     val now = state.entries.associateBy { it.key }
     val known = signal.before.entries.map { it.key }.toSet()
-    state.copy(entries = signal.before.entries.map { now[it.key] ?: it } + state.entries.filter { it.key !in known }, openTurn = null, reply = signal.before.reply)
+    // An end that left the model with the withdrawn turn is shown again. Nothing follows its record any more, so it is not corrected.
+    val entries = signal.before.entries.map { now[it.key] ?: it.copy(correctable = false) } + state.entries.filter { it.key !in known }
+    // The Done that the turn took, and one that it kept from being told: the last work ended meanwhile.
+    val ended = signal.before.live.isNotEmpty() && entries.any { e -> e.state != LiveState.GONE && signal.before.live.any { it.key == e.key } }
+    val waits = entries.none { it.state.live } && !signal.before.turnRuns && (signal.before.pendingDone != null || ended)
+    state.copy(entries = entries, openTurn = null, reply = signal.before.reply, pendingDone = if (waits) signal.before.reply?.generation else null)
   }
   // A late end of an old turn ends neither the turn that runs nor the reply.
   is LiveSignal.TurnEnded -> if (state.openTurn != signal.generation) state else state.copy(

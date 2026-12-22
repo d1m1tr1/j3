@@ -950,6 +950,9 @@ class ThreadSession(
    */
   private var switching: Long? = null
 
+  /** The number of the turn that the last reservation found; -1 for none. Guarded by [gate]. */
+  private var switchedIn = -1L
+
   /** Counts the reservations. Guarded by [gate]. */
   private var reservations = 0L
 
@@ -985,6 +988,12 @@ class ThreadSession(
    */
   internal fun beginSwitch(): Long? = synchronized(gate) {
     if (switching != null || retired) return null
+    // The turn that starts, or runs: when its message has not gone, it is taken back whatever becomes of the change.
+    switchedIn = if (workerActive) turnNumber else -1
+    // What j3 itself had to say was for the agent that is left.
+    val own = pending.filter { it.origin == MessageOrigin.CONTROL || it.origin == MessageOrigin.AUTO }
+    pending.removeAll(own)
+    if (own.isNotEmpty()) scope.launch { for (message in own) try { message.onDropped() } catch (_: Exception) {} }
     (++reservations).also { switching = it }
   }
 
@@ -998,7 +1007,10 @@ class ThreadSession(
       if (switching != reservation) return
       switching = null
       val segment = store.get(threadId)?.segment
-      for (message in pending) if (message.duringSwitch == reservation) {
+      for (message in pending) {
+        // The new agent starts with what the user gave to it, and the rest follows: nothing is held by a Stop of the agent before.
+        if (changed) message.takenBack = false
+        if (message.duringSwitch != reservation) continue
         if (changed) message.releasedFor = segment else message.takenBack = true
         message.duringSwitch = null
       }
@@ -1302,8 +1314,8 @@ class ThreadSession(
   private fun submit(
     message: Message, onAccepted: () -> Unit, onDropped: () -> Unit, onWaiting: () -> Unit = {}, onNotStarted: (String) -> Unit = {}, from: j3.talk.ThreadFacts?,
     note: Boolean = false, onHeld: () -> Unit = {},
-    /** The number of Stops when the message was first given to the session: after one more it starts no turn, and waits for the user. */
-    waitsAfter: Int? = null,
+    /** The numbers of Stops and of changes of agent when the message was first given to the session: after one more it starts no turn, and waits for the user. */
+    waitsAfter: Pair<Int, Long>? = null,
   ): Submitted? {
     if (message.text.isBlank() && message.attachments.isEmpty() && message.quotes.isEmpty()) return null
     if (onlyOtherProjects(message)) {
@@ -1322,10 +1334,10 @@ class ThreadSession(
     val token = synchronized(gate) {
       // Decided in one step with taking the message: a thread that is being deleted takes none.
       if (retired || !takes) return@synchronized refused
+      val takenBack = waitsAfter != null && waitsAfter != (stops to reservations)
       // While the agent changes nothing starts. A new agent is started by the user alone.
-      val waits = workerActive || switching != null || (waitsAfter != null && stops != waitsAfter) || (origin != MessageOrigin.USER && openingSegment() != null)
+      val waits = workerActive || switching != null || takenBack || (origin != MessageOrigin.USER && openingSegment() != null)
       val token = if (waits) null else claim()
-      val takenBack = waitsAfter != null && stops != waitsAfter
       // The user says something new: what an earlier Stop held back goes after it, as each message that waits.
       if (!takenBack && origin == MessageOrigin.USER) pending.forEach { it.takenBack = false }
       val opens = openingSegment()
@@ -1433,15 +1445,28 @@ class ThreadSession(
   fun steer(message: Message, onAccepted: () -> Unit = {}, onDropped: () -> Unit = {}, onWaiting: () -> Unit = {}): Job = scope.launch {
     if (message.text.isBlank() && message.attachments.isEmpty() && message.quotes.isEmpty()) return@launch
     // A thread that is being deleted takes nothing, into a running turn either. Neither does a settled or deleted one.
-    val (gone, seen) = synchronized(gate) { retired to stops }
+    var seen = 0
+    var switches = 0L
+    var changing = false
+    val gone = synchronized(gate) {
+      seen = stops
+      switches = reservations
+      changing = switching != null
+      retired
+    }
     if (gone || !takesMessage(store.get(threadId)) || onlyOtherProjects(message)) {
       onDropped()
+      return@launch
+    }
+    // Typed after the user confirmed a change of agent: it is for the new one, and waits for it.
+    if (changing) {
+      if (submit(message, onAccepted, onDropped, onWaiting)?.waiting == true) onWaiting()
       return@launch
     }
     intoTurn(message, seen, onAccepted) {
       // The agent does not have it: only then is it safe to send it the ordinary way.
       // A message that is refused is told to its sender by [submit] itself. After a Stop that took it back it waits.
-      val submitted = submit(message, onAccepted, onDropped, onWaiting, from = null, waitsAfter = seen)
+      val submitted = submit(message, onAccepted, onDropped, onWaiting, from = null, waitsAfter = seen to switches)
       if (submitted?.waiting == true) onWaiting()
     }
   }
@@ -1530,7 +1555,13 @@ class ThreadSession(
    * subagent the running turn is stopped first, the way the Stop button would, so nothing the agent was waiting on is
    * answered for the user. Does nothing if the message is no longer waiting, so pressing it twice sends once.
    */
-  fun sendNow(id: String): Job = scope.launch {
+  fun sendNow(id: String): Job {
+    // The agent that the user sees at the press: a change of agent that is over before the message goes takes the press with it.
+    val pressed = store.get(threadId)?.segment
+    return scope.launch { sendNow(id, pressed) }
+  }
+
+  private suspend fun sendNow(id: String, pressed: Int?) {
     while (true) {
       // Asked of the store before the gate: the store answers under a lock of its own.
       val looked = synchronized(gate) { turnNumber }
@@ -1542,11 +1573,11 @@ class ThreadSession(
       var stays = false
       var later = false
       val before = synchronized(gate) {
-        if (retired) return@launch
+        if (retired) return
         val index = pending.indexOfFirst { it.message.id == id }
-        if (index < 0) return@launch
+        if (index < 0) return
         // The user confirmed a change of agent: the message stays where it is, and the old agent does not get it.
-        if (switching != null) return@launch
+        if (switching != null || store.get(threadId)?.segment != pressed) return
         givingNow()?.let { return@synchronized it }
         if (workerActive && turnNumber != looked) {
           later = true
@@ -1554,7 +1585,7 @@ class ThreadSession(
         }
         val opens = openingSegment()
         // Meant for the agent before: this press does not send it to another one.
-        if (forAnother(pending[index]) || (opens != null && pending[index].origin != MessageOrigin.USER)) return@launch
+        if (forAnother(pending[index]) || (opens != null && pending[index].origin != MessageOrigin.USER)) return
         val next = pending.removeAt(index)
         next.takenBack = false
         next.releasedFor = opens
@@ -1582,11 +1613,11 @@ class ThreadSession(
       }
       // Another turn runs now, and it can have subagents: it is looked at anew.
       if (later) continue
-      given?.let { return@launch giveToTurn(it) }
-      if (stays) return@launch sayItWaits(id)
+      given?.let { return giveToTurn(it) }
+      if (stays) return sayItWaits(id)
       folderWait?.complete(Unit)
       token?.let { work(it) } ?: stopTurn?.let { cancelTurn(it) }
-      return@launch
+      return
     }
   }
 
@@ -1673,7 +1704,7 @@ class ThreadSession(
         // What was looked at must still be so: the agent wrote nothing since, and asks nothing.
         if (turnNumber != number || !mayGive() || agentSpokeAt != quietSince ||
             openPermissions.isNotEmpty() || openQuestions.isNotEmpty() || pendingNotes != null) null
-        else Given(pending.removeFirst(), stops, CompletableDeferred(), pressed = false).also {
+        else Given(pending.removeAt(pending.indexOfFirst { !forAnother(it) }), stops, CompletableDeferred(), pressed = false).also {
           giving = it.over
           publishQueued()
         }
@@ -1697,8 +1728,9 @@ class ThreadSession(
    * starts a turn. A message behind such a one waits with it. Call under [gate].
    */
   private fun mayGive(): Boolean {
-    val next = pending.firstOrNull() ?: return false
-    return !retired && switching == null && openingSegment() == null && !forAnother(next) && running.get() && !stopRequested && !preempt && !heldForUser && _canSteer.value && givingNow() == null &&
+    // What was meant for an agent before is passed over, as by the worker.
+    val next = pending.firstOrNull { !forAnother(it) } ?: return false
+    return !retired && switching == null && openingSegment() == null && running.get() && !stopRequested && !preempt && !heldForUser && _canSteer.value && givingNow() == null &&
            !next.immediate && !next.takenBack && next.refusedIn != turnNumber && next.message.from == null && !next.message.text.trimStart().startsWith("/")
   }
 
@@ -1817,6 +1849,8 @@ class ThreadSession(
           val tell = synchronized(gate) {
             pending.addFirst(next)
             next.releasedFor = null
+            // A change of agent that was given up leaves it for the user, too.
+            if (switchedIn == turnNumber) next.takenBack = true
             next.nowWaiting().also { publishQueued() }
           }
           try { tell() } catch (_: Exception) {}
@@ -2320,8 +2354,8 @@ class ThreadSession(
         val endedNormally = taken?.endedNormally == true
         // The user changed the agent before the message went: the turn did not happen, and the message waits again.
         val old = was
-        val takenBack = !sent && !backInQueue && !noTurn && !settled && !notStarted && old != null && synchronized(gate) { switching != null }
-        if (takenBack && old != null) takeBackStart(turn, old, liveBefore, onHeld.takeIf { origin != MessageOrigin.CONTROL && origin != MessageOrigin.AUTO })
+        val takenBack = !sent && !backInQueue && !noTurn && !settled && !notStarted && old != null && synchronized(gate) { switching != null || switchedIn == turnNumber }
+        if (takenBack && old != null) takeBackStart(turn, old, liveBefore, taken?.ownNotices.orEmpty(), onHeld.takeIf { origin != MessageOrigin.CONTROL && origin != MessageOrigin.AUTO })
         else if (!noTurn && !settled && !notStarted) finishTurn(turn, endedNormally && !stopRequested, broken, taken?.limits?.values.orEmpty().filter { it.status == REJECTED }, snapshots, handed = handed)
         // A turn that ended by itself answered what other threads asked with it: each is offered that answer, once.
         if (!noTurn && !settled && !notStarted && endedNormally && !stopRequested) offerAnswers(turn)
@@ -2343,7 +2377,7 @@ class ThreadSession(
    * the message leaves the conversation with every notice of its start. It goes back to the queue first ([onHeld]), so
    * that it is always in one of the two; null for a message of j3's own, which is not kept. No end is told to anybody.
    */
-  private fun takeBackStart(turn: Int, old: j3.threads.J3Thread, live: LiveWorkState?, onHeld: (() -> Unit)?) {
+  private fun takeBackStart(turn: Int, old: j3.threads.J3Thread, live: LiveWorkState?, ownNotices: Set<String>, onHeld: (() -> Unit)?) {
     onHeld?.invoke()
     subagentTurn = null
     subagentsSeen = false
@@ -2351,7 +2385,7 @@ class ThreadSession(
     for (item in store.transcript(threadId)) {
       // What the agent did by itself in that moment is its work, and stays.
       val ofStart = item is TranscriptItem.UserMessage || item is TranscriptItem.FromThread || item is TranscriptItem.Notice
-      if (ofStart && item.key.startsWith("t$turn-")) store.remove(threadId, item.key)
+      if (ofStart && item.key.startsWith("t$turn-") && item.key !in ownNotices) store.remove(threadId, item.key)
     }
     synchronized(transcriptOrder) {
       live?.let { live(LiveSignal.TurnWithdrawn(turn.toLong(), it)) }
@@ -2482,6 +2516,9 @@ class ThreadSession(
   private inner class TurnEvents(
     val connection: AgentConnection, val reducer: TranscriptReducer, val number: Long, val onTaken: suspend () -> Unit = {}, val onWork: () -> Unit,
   ) {
+    /** The notices of a turn that the agent opened by itself, which this turn took over. */
+    val ownNotices = HashSet<String>()
+
     /** The agent answered the message with its request for a sign-in. */
     var signInRefused = false
 
@@ -2592,6 +2629,7 @@ class ThreadSession(
           else applied
         }.also { made ->
           // Before the item is written: who sees the end of a call sees also that the agent worked just now.
+          if (!ofPrompt && made is TranscriptItem.Notice) ownNotices += made.key
           if (ofAgentItself(event, made)) agentSpokeAt = System.nanoTime()
           // A request or a question is written where it is taken in ([asked], [questionAsked]): shown before, it
           // could be answered while nothing is there yet to take the answer, and the answer would be lost.

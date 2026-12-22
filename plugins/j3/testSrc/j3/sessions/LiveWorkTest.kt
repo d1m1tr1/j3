@@ -358,4 +358,19 @@ class LiveWorkTest {
       for (e in s.entries.filter { !it.state.live }) after.entries.firstOrNull { it.key == e.key }?.let { assertFalse(it.state.live, "$signal on $e") }
     }
   }
+
+  @Test
+  fun `a turn that is withdrawn leaves the work as before it, and the Done that waited is told`() {
+    val lives = afterReply()
+    val started = lives.with(LiveSignal.TurnStarted(9, 900))
+    assertEquals(lives.copy(pendingDone = null), started.with(LiveSignal.TurnWithdrawn(9, lives)))
+    // A late withdrawal of another turn does nothing.
+    assertEquals(started, started.with(LiveSignal.TurnWithdrawn(8, lives)))
+    // The last work ended while the turn was open, and before it: both are told.
+    val endedIn = started.with(LiveSignal.RecordEnded("bg-a", owner, LiveState.ENDED, 0, 950, EndedBy.RECORD)).with(LiveSignal.TurnWithdrawn(9, lives))
+    assertEquals(LiveState.ENDED to lives.reply?.generation, endedIn.of().state to endedIn.pendingDone)
+    val over = lives.with(LiveSignal.RecordEnded("bg-a", owner, LiveState.ENDED, 0, 890, EndedBy.RECORD))
+    val back = over.with(LiveSignal.TurnStarted(9, 900)).with(LiveSignal.TurnWithdrawn(9, over))
+    assertEquals(over.pendingDone to false, back.pendingDone to back.of().correctable)
+  }
 }
