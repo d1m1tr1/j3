@@ -395,6 +395,62 @@ class SwitchWhileWorkingTest {
   }
 
   @Test
+  fun `an agent that left a process before the switch holds the start`() = withTempHome { home ->
+    agentTest { scope ->
+      val f = running(scope, home)
+      f.claude.single().plan.endsAtClose = false
+      f.session.closingWaitMs = 100
+      f.session.close()
+      f.idle()
+      f.claude.single().ended.complete(AgentEnd(listOf(ProcessHandle.current())))
+      assertEquals(SwitchResult.Done, f.session.switchAgent(f.agents.codex, f.seen()))
+      f.session.submit("go on")
+      f.idle()
+      assertEquals(emptyList<SwitchAgents.Connection>(), f.codex)
+      assertEquals(listOf("go on"), f.waiting())
+    }
+  }
+
+  @Test
+  fun `a start waits for the SIGKILL of a child whose command has ended already`() = withTempHome { home ->
+    agentTest { scope ->
+      val f = withCommand(scope, home)
+      f.session.close()
+      f.table.procs.getValue(31).immune = true
+      f.session.liveStop.killMs = 400
+      assertTrue(f.session.stopLive(listOf(f.live().single().key)))
+      f.await("the command reads stopped, and its child lives") { f.background().single().state == "stopped" }
+      f.session.switchAgent(f.agents.codex, f.seen())
+      f.session.submit("go on")
+      delay(50)
+      assertEquals(emptyList<SwitchAgents.Connection>(), f.codex)
+      f.await("the new one starts") { f.codex.isNotEmpty() }
+      assertTrue("KILL 31" in f.table.signals)
+      f.idle()
+    }
+  }
+
+  @Test
+  fun `a command of the old agent that lives on neither holds the Done of the new one nor tells one`() = withTempHome { home ->
+    agentTest { scope ->
+      val f = withCommand(scope, home)
+      f.table.procs.getValue(30).immune = true
+      f.table.procs.getValue(31).immune = true
+      f.session.switchAgent(f.agents.codex, f.seen())
+      f.await("it outlived the stop") { f.live().single().stop?.failure == StopFailure.OUTLIVED }
+      f.session.send("go on")
+      val finished = f.thread.finishedAt
+      assertEquals(f.thread.turnFinishedAt, finished)
+      assertEquals(1, f.thread.live.commands)
+      f.table.procs.getValue(30).living = false
+      f.table.procs.getValue(31).living = false
+      f.await("the item has its end") { f.background().single().state != "running" }
+      delay(200)
+      assertEquals(finished, f.thread.finishedAt)
+    }
+  }
+
+  @Test
   fun `an answer that never reaches the agent does not hold the change beyond its limit`() = withTempHome { home ->
     agentTest { scope ->
       val f = running(scope, home) { listOf(said, AgentEvent.QuestionAsked("q1", null, "Which?", listOf(j3.agents.QuestionField("a", "Which?", freeText = true)))) }

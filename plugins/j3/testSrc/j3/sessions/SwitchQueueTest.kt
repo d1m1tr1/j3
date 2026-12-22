@@ -211,6 +211,30 @@ class SwitchQueueTest {
   }
 
   @Test
+  fun `a steer that was pressed before a whole change of agent starts nothing after it`() = withTempHome {
+    agentTest { scope ->
+      // The scope runs nothing until the test says so: the press is made, and its work has not begun.
+      val late = java.util.concurrent.LinkedBlockingQueue<Runnable>()
+      var holds = false
+      val slow = object : kotlinx.coroutines.CoroutineDispatcher() {
+        override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) {
+          if (holds) late += block else kotlinx.coroutines.Dispatchers.Default.dispatch(context, block)
+        }
+      }
+      val f = running(CoroutineScope(scope.coroutineContext + slow))
+      holds = true
+      val press = f.session.steer(Message("second"))
+      holds = false
+      f.switch()
+      while (late.isNotEmpty()) late.poll().let { kotlinx.coroutines.Dispatchers.Default.dispatch(kotlin.coroutines.EmptyCoroutineContext, it) }
+      press.join()
+      delay(50)
+      assertFalse(f.session.busy)
+      assertEquals(listOf("claude" to "first") to listOf("second"), f.sent() to f.waiting())
+    }
+  }
+
+  @Test
   fun `a stop message that waited when the user confirmed is dropped`() = withTempHome {
     agentTest { scope ->
       val f = running(scope)

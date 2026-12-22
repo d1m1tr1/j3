@@ -105,12 +105,14 @@ internal fun returned(thread: J3Thread, back: AgentDefinition): J3Thread {
   val afterPlan = (if (kept) before.modeBeforePlan else thread.modeBeforePlan)?.takeIf { it in back.modes || (back.learnsModes && it != PermissionMode.PLAN) }
   // The limit that ended its last turn is the thread's state again, unless a later turn ended in another way.
   val limited = before.limited?.takeIf { thread.outcome == null }
+  // Such an agent is started by the user's message alone, and only as the program that the user confirmed.
+  val opens = before.handoffDue && thread.segments.isNotEmpty()
   return fresh(thread).copy(
     agentId = before.agent.id, segment = thread.segment + 1, previous = null, sessionId = before.sessionId,
     modelId = before.modelId, modelUnlisted = before.modelUnlisted, effortId = before.effortId, usage = before.usage,
     permissionMode = mode, modeBeforePlan = afterPlan,
     // Its own agent that still waits for the conversation starts with the user's message alone, as before the change.
-    handoffDue = before.handoffDue, opening = before.handoffDue && thread.segments.isNotEmpty(), openingAs = null, handoffIfNew = true,
+    handoffDue = before.handoffDue, opening = opens, openingAs = if (opens) identityOf(back) else null, handoffIfNew = true,
     outcome = if (limited != null) TurnOutcome.LIMITED else thread.outcome, problem = if (limited != null) limited.problem else thread.problem,
     limitedUntil = limited?.limitedUntil, limitDismissed = limited?.limitDismissed == true,
   )

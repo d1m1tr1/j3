@@ -1014,7 +1014,7 @@ class ThreadSession(
     val own = pending.filter { it.origin == MessageOrigin.CONTROL || it.origin == MessageOrigin.AUTO }
     pending.removeAll(own)
     // One that a Stop had to close a moment ago can still run, too.
-    closings += letGo.filter { it !in closings && it.ended?.isDone != true }
+    closings += letGo.filter { it !in closings && !hasEnded(it) }
     droppedOwn += own
     if (own.isNotEmpty()) publishQueued()
     return (++reservations).also { switching = it }
@@ -1341,7 +1341,7 @@ class ThreadSession(
       }
       // Only what the question named under Stops, and reserved before the agent closes: its end is then a stop.
       val stops = seen?.work?.filter { (work, known) -> known || isSubagent(work) }?.map { it.key.key }.orEmpty()
-      val stopping = if (stops.isEmpty()) emptyList() else liveStop.pressDirect(stops)
+      val stopping = liveStop.pressDirect(stops)
       if (stopping.isNotEmpty()) synchronized(gate) { closings += Closing(agent.name, null, null, stopping) }
       // Those that listen to the old agent are cancelled with the connection, and waited for a moment. Each asks also
       // at its own effect whether the agent is still the session's.
@@ -1361,7 +1361,7 @@ class ThreadSession(
             // In one step with the store: a thread that was settled, or written by somebody else meanwhile, is looked at again.
             var same = false
             store.update(threadId) { now ->
-              same = now == current
+              same = now == current && !retired
               if (same) changed.thread else now
             }
             same
@@ -1375,10 +1375,10 @@ class ThreadSession(
             LOG.warn("j3: a change of agent was not written (${e.javaClass.simpleName})")
             store.get(threadId)?.segment == changed.thread.segment
           }
-          if (!written) return@withTimeoutOrNull SwitchResult.LookAgain
+          if (!written) return@withTimeoutOrNull if (retired) SwitchResult.Refused(switchWord("fit.closed")) else SwitchResult.LookAgain
           takeAgent(changed.agent)
           // The work of the agent before is over for the user, who acted on the thread: its end makes nothing unread later.
-          synchronized(transcriptOrder) { _liveWork.value.pendingDone?.let { live(LiveSignal.DoneWritten(it)) } }
+          synchronized(transcriptOrder) { live(LiveSignal.AgentChanged) }
           modeRevision++
           modeTold = null
           lastMismatch = null
@@ -1430,6 +1430,9 @@ class ThreadSession(
     }
   }
 
+  /** Whether the end of [closing] is known, and nothing of it is left. */
+  private fun hasEnded(closing: Closing): Boolean = closing.ended?.let { it.isDone && !it.isCompletedExceptionally && it.getNow(null)?.allEnded == true } == true
+
   /** Whether a stop that the change of agent waits for is under way. */
   private fun stopsStill(closing: Closing): Boolean = closing.stopping.any { it.isActive }
 
@@ -1441,13 +1444,11 @@ class ThreadSession(
    */
   private suspend fun awaitClosings(closesBefore: Int): String? {
     val until = System.nanoTime() + closingWaitMs * 1_000_000
+    // The steps of a stop have their own end, and the last of them is a signal: they are waited for whole.
     for (closing in synchronized(gate) { ArrayList(closings) }) {
       while (closing.ended?.isDone == false || stopsStill(closing)) {
         if (stopRequested || closes.get() != closesBefore) return null
-        if (System.nanoTime() >= until) {
-          if (closing.ended?.isDone == false) return closing.name
-          break
-        }
+        if (System.nanoTime() >= until && closing.ended?.isDone == false) return closing.name
         delay(20)
       }
       val end = try { closing.ended?.getNow(null) } catch (_: Exception) { j3.agents.AgentEnd(unsure = true) }
@@ -1751,9 +1752,8 @@ class ThreadSession(
    * answer j3 cannot read, a failure after the request went out) it is written as steered with a warning and is not
    * sent again. One of the three always happens, and never two.
    */
-  fun steer(message: Message, onAccepted: () -> Unit = {}, onDropped: () -> Unit = {}, onWaiting: () -> Unit = {}): Job = scope.launch {
-    if (message.text.isBlank() && message.attachments.isEmpty() && message.quotes.isEmpty()) return@launch
-    // A thread that is being deleted takes nothing, into a running turn either. Neither does a settled or deleted one.
+  fun steer(message: Message, onAccepted: () -> Unit = {}, onDropped: () -> Unit = {}, onWaiting: () -> Unit = {}): Job {
+    // As it is at the press: the work can begin after a Stop, or after a whole change of agent.
     var seen = 0
     var switches = 0L
     var changing = false
@@ -1763,19 +1763,27 @@ class ThreadSession(
       changing = switching != null
       retired
     }
-    if (gone || !takesMessage(store.get(threadId)) || onlyOtherProjects(message)) {
+    return scope.launch { steer(message, gone, seen to switches, changing, onAccepted, onDropped, onWaiting) }
+  }
+
+  private suspend fun steer(
+    message: Message, gone: Boolean, seen: Pair<Int, Long>, changing: Boolean, onAccepted: () -> Unit, onDropped: () -> Unit, onWaiting: () -> Unit,
+  ) {
+    if (message.text.isBlank() && message.attachments.isEmpty() && message.quotes.isEmpty()) return
+    // A thread that is being deleted takes nothing, into a running turn either. Neither does a settled or deleted one.
+    if (gone || synchronized(gate) { retired } || !takesMessage(store.get(threadId)) || onlyOtherProjects(message)) {
       onDropped()
-      return@launch
+      return
     }
     // Typed after the user confirmed a change of agent: it is for the new one, and waits for it.
     if (changing) {
       if (submit(message, onAccepted, onDropped, onWaiting)?.waiting == true) onWaiting()
-      return@launch
+      return
     }
-    intoTurn(message, seen, onAccepted) {
+    intoTurn(message, seen.first, onAccepted) {
       // The agent does not have it: only then is it safe to send it the ordinary way.
       // A message that is refused is told to its sender by [submit] itself. After a Stop that took it back it waits.
-      val submitted = submit(message, onAccepted, onDropped, onWaiting, from = null, waitsAfter = seen to switches)
+      val submitted = submit(message, onAccepted, onDropped, onWaiting, from = null, waitsAfter = seen)
       if (submitted?.waiting == true) onWaiting()
     }
   }
@@ -2463,6 +2471,7 @@ class ThreadSession(
         if (!writeHandover(row, offered)) {
           diskRefused = true
           backInQueue = true
+          if (notesResult?.made == true) other?.context?.takeBackNotes(store, threadId)
           onHeld()
           store.remove(threadId, row)
           try { store.append(threadId, TranscriptItem.Notice("handover-${System.nanoTime()}", notSent(HANDOVER_NOT_SAVED), isError = true)) }
@@ -2540,6 +2549,8 @@ class ThreadSession(
         // A write that fails does not hold the message back: it goes with the path, which is what is then kept as told.
         catch (e: CancellationException) { throw e }
         catch (_: Exception) {}
+        // The message is on the disk before the thread says that something went: after a crash it shows a turn with no end.
+        if (asked.previous != null) store.flush(threadId)
         if (asked.previous != null) store.update(threadId) { now -> now.previous?.takeIf { now.segment == segment && !it.tried }?.let { now.copy(previous = it.copy(tried = true)) } ?: now }
         if (offered != null) writeHandover(row, offered.copy(state = HandoverState.SENT))
       }
@@ -3174,7 +3185,7 @@ class ThreadSession(
       live(LiveSignal.TurnEnded(if (part > 0) ownGeneration(turn, part) else turn.toLong(), endedAt))
       store.update(threadId) {
         // Read under the store's lock, where the counts change too. A failure and a limit are told at once (#79).
-        val holds = _liveWork.value.live.isNotEmpty() && outcome != TurnOutcome.FAILED && outcome != TurnOutcome.LIMITED
+        val holds = _liveWork.value.entries.any { it.ofReply } && outcome != TurnOutcome.FAILED && outcome != TurnOutcome.LIMITED
         // Every call and request of the turn is closed by now: what stays is a subagent that failed, or the number that ran.
         val all = if (turnPrefix != null && hadSubagents) j3.threads.subagentsOf(store.transcript(threadId), turnPrefix) else emptyList()
         val (kept, ran) = j3.threads.subagentsAfterTurn(all)
@@ -6211,7 +6222,7 @@ class ThreadSession(
     folder?.let { ending.note(it, agent.ended) }
     if (agent.ended != null) {
       val closing = Closing(this.agent.name, agent.ended, agent.exited, emptyList())
-      letGo.removeAll { it.ended?.isDone == true && !it.ended.isCompletedExceptionally && it.ended.getNow(null)?.allEnded == true }
+      letGo.removeAll(::hasEnded)
       letGo += closing
       if (switching != null) closings += closing
     }

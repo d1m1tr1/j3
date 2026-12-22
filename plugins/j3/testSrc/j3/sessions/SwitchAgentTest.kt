@@ -408,6 +408,26 @@ class SwitchAgentTest {
   }
 
   @Test
+  fun `a return to an agent that still waits for the conversation holds it to the program that the user confirmed`() = withTempHome {
+    agentTest { scope ->
+      val agents = SwitchAgents()
+      fun mine(command: String) = AgentDefinition("custom:mine", "My agent", learnsModes = true, custom = j3.settings.CustomAgent("custom:mine", "My agent", listOf(command)), connect = agents.codex.connect)
+      var own = mine("/opt/one")
+      val f = fixture(scope, agents = agents, byId = { if (it == "custom:mine") own else agents.byId(it) })
+      f.session.send("first")
+      f.to(own)
+      f.session.send("/status")
+      f.to(agents.claude)
+      assertEquals(SwitchResult.Done, f.session.switchBack())
+      own = mine("/opt/two")
+      f.session.submit("go on")
+      f.idle()
+      assertFalse(f.sent().any { HANDOFF_START in it.second })
+      assertEquals(listOf("go on"), f.session.queued.value.map { it.text })
+    }
+  }
+
+  @Test
   fun `a crash after a slash command went leaves no free way back`() = withTempHome { home ->
     agentTest { scope ->
       val f = talked(scope)
@@ -416,7 +436,6 @@ class SwitchAgentTest {
       f.agents.next = SwitchAgents.Plan().apply { answer = { held.complete(Unit); kotlinx.coroutines.awaitCancellation() } }
       val turn = scope.launch { f.session.send("/status") }
       withTimeout(10_000) { held.await() }
-      f.store.flush(f.id)
       val left = crashed(j3.J3Paths.threads(), home.resolve("crash"))
       turn.cancel()
       val again = fixture(scope, ThreadStore(left), f.agents, f.id)
@@ -493,6 +512,8 @@ class SwitchAgentTest {
       assertTrue(retires.isActive)
       goOn.complete(Unit)
       change.join()
+      // The deletion came first: the thread that goes away is not given another agent.
+      assertEquals("claude-test", other.thread.agentId)
       withTimeout(5_000) { retires.join() }
     }
   }

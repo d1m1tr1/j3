@@ -78,9 +78,14 @@ data class LiveEntry(
   val correctable: Boolean = false,
   /** False after the agent's process exited while this entry's own process still lived. */
   val agentAlive: Boolean = true,
+  /** Of an agent that the thread had before: it is shown as it runs, and is no work of the replies since. */
+  val before: Boolean = false,
   /** When j3 first saw the call that started it, in epoch milliseconds; null when not known. Its root began after it. */
   val callSeenAt: Long? = null,
 ) {
+  /** Whether this lives and holds the Done of the thread's reply. */
+  val ofReply: Boolean get() = state.live && !before
+
   /** A stop asked the agent to end this, and nothing else was done yet. */
   val onlyAsked: Boolean get() = state == LiveState.STOPPING && stop?.asked == true && stop.step == StopStep.ASKED
 
@@ -175,6 +180,9 @@ sealed interface LiveSignal {
   /** The turn [generation] never went to the agent: the live work is as [before] it, with what happened to its entries since. */
   data class TurnWithdrawn(val generation: Long, val before: LiveWorkState) : LiveSignal
 
+  /** The thread has another agent: what still lives is of the one before, and a Done that waited is not told any more. */
+  data object AgentChanged : LiveSignal
+
   /** The turn [generation] ended. */
   data class TurnEnded(val generation: Long, val at: Long) : LiveSignal
 
@@ -209,6 +217,7 @@ fun apply(state: LiveWorkState, signal: LiveSignal): LiveWorkState = when (signa
     val waits = entries.none { it.state.live } && !signal.before.turnRuns && (signal.before.pendingDone != null || ended)
     state.copy(entries = entries, openTurn = null, reply = signal.before.reply, pendingDone = if (waits) signal.before.reply?.generation else null)
   }
+  is LiveSignal.AgentChanged -> state.copy(entries = state.entries.map { if (it.state.live) it.copy(before = true) else it }, pendingDone = null)
   // A late end of an old turn ends neither the turn that runs nor the reply.
   is LiveSignal.TurnEnded -> if (state.openTurn != signal.generation) state else state.copy(
     openTurn = null,
@@ -254,10 +263,10 @@ private fun keyed(state: LiveWorkState, signal: LiveSignal): LiveWorkState {
 /** The entries [entries]; when the last live one ended now with no turn open, the reply waits for its Done. */
 private fun afterEnds(state: LiveWorkState, entries: List<LiveEntry>): LiveWorkState {
   if (entries == state.entries) return state
-  val wasLive = state.entries.any { it.state.live }
-  val nowLive = entries.any { it.state.live }
+  val wasLive = state.entries.any { it.ofReply }
+  val nowLive = entries.any { it.ofReply }
   // The ends of this step. A GONE end writes no time: j3 does not know that the work finished.
-  val liveBefore = state.entries.filter { it.state.live }.mapTo(HashSet()) { it.key }
+  val liveBefore = state.entries.filter { it.ofReply }.mapTo(HashSet()) { it.key }
   val endedNow = entries.filter { it.key in liveBefore && !it.state.live }
   val told = endedNow.any { it.state != LiveState.GONE }
   val pending = if (wasLive && !nowLive && !state.turnRuns && told) state.reply?.generation else state.pendingDone

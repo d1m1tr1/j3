@@ -476,6 +476,24 @@ class HandoverDeliveryTest {
   }
 
   @Test
+  fun `notes that were copied for a message whose record cannot be written are removed`() = withTempHome { home ->
+    agentTest { scope ->
+      val f = switched(scope, notes = true)
+      val source = f.store.create("/tmp", f.agents.claude.id, null, "The other").id
+      f.store.append(source, TranscriptItem.UserMessage("t1-u", "what the other said"))
+      f.store.makeNotes(source)
+      Files.writeString(f.store.notesFile(source), "## Decisions\n- hidden later\n")
+      f.store.update(f.id) { it.copy(continues = source, continuesTitle = "The other") }
+      val file = j3.J3Paths.threads().resolve(f.id).resolve("transcript.jsonl")
+      f.agents.next.onStart = { f.store.flush(f.id); Files.move(file, home.resolve("kept.jsonl")); Files.createDirectory(file) }
+      f.session.submit("go on")
+      f.await("the session is idle") { !f.session.busy }
+      assertEquals(listOf("go on"), f.session.queued.value.map { it.text })
+      assertFalse(Files.exists(f.store.notesFile(f.id)))
+    }
+  }
+
+  @Test
   fun `a crash at each barrier is read as the table says`() = withTempHome { home ->
     agentTest { scope ->
       for (step in SwitchStep.entries - SwitchStep.CHANGING) {

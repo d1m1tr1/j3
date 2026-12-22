@@ -87,22 +87,31 @@ class LiveStop(
    * Stops [keys] with no word to any agent, for a change of agent that the user confirmed: each command that j3 has the
    * identity of gets SIGTERM at once and SIGKILL [killMs] later, by the steps and the checks of [press]. A subagent
    * gets no signal: it ends with its agent, and reads stopped. An entry that is stopping already keeps its own
-   * attempt, unless that one only asked the agent. Gives the attempts that hold [keys] now, each over when its last step is.
+   * attempt, unless that one only asked the agent. Gives every attempt whose steps are not over, also of an
+   * entry that has its end: a child of its command can still get its SIGKILL.
    */
   fun pressDirect(keys: Collection<String>): List<Job> {
     val id = attempts.incrementAndGet()
-    val reserved = reserveDirect(keys, id)
+    val reserved = if (keys.isEmpty()) emptyList() else reserveDirect(keys, id)
     if (reserved.isNotEmpty()) launched(id, reserved)
-    return entries().filter { it.key in keys && it.state == LiveState.STOPPING }.mapNotNull { it.stop?.id }.distinct().mapNotNull { running[it] }
+    // One that this press took over sent no signal, and has nothing left to do.
+    val holding = entries().filter { it.state == LiveState.STOPPING }.mapNotNullTo(HashSet()) { it.stop?.id }
+    return running.filter { (attempt, _) -> attempt in holding || attempt in signalled }.values.toList()
   }
 
   /** The attempts whose steps are not over, by id. */
   private val running = java.util.concurrent.ConcurrentHashMap<Long, Job>()
 
+  /** The attempts of [running] that sent a signal: their SIGKILL can still come, whatever their entry reads. */
+  private val signalled: MutableSet<Long> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
   private fun launched(id: Long, reserved: List<LiveEntry>) {
     val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) { run(id, reserved) }
     running[id] = job
-    job.invokeOnCompletion { running -= id }
+    job.invokeOnCompletion {
+      running -= id
+      signalled -= id
+    }
     job.start()
   }
 
@@ -147,7 +156,10 @@ class LiveStop(
         val t = Target(e.key, e.owner, root, set)
         targets += t
         for (member in set) if (signalMember(table, member, root, set, forbidden, force = false) == SignalResult.SENT) t.sent = true
-        if (t.sent) apply(LiveSignal.StopStepDone(e.key, e.owner, id, StopStep.TERM, now()))
+        if (t.sent) {
+          signalled += id
+          apply(LiveSignal.StopStepDone(e.key, e.owner, id, StopStep.TERM, now()))
+        }
       }
     }
     delay(killMs)
