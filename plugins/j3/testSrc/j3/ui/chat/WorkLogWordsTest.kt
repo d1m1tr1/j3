@@ -50,6 +50,7 @@ class WorkLogWordsTest {
   fun `issue 74 - a line is live while its call runs, not while it waits for the user nor when it ended`() {
     assertTrue(words(tool("1", "Read a", kind = "read", status = ToolStatus.RUNNING), running = true).live)
     assertFalse(words(tool("1", "npm install", status = ToolStatus.PENDING), perm("1", null, resolved = false), running = true).live)
+    assertFalse(words(tool("1", "npm install", status = ToolStatus.PENDING), running = true).live, "announced, and not started")
     for (status in listOf(ToolStatus.DONE, ToolStatus.FAILED)) assertFalse(words(tool("1", "git status", status = status), running = true).live, "$status")
     assertFalse(words(tool("1", "git status", status = ToolStatus.RUNNING)).live, "the turn was cut off")
     // A group has ended calls only: a call that runs stands on its own line.

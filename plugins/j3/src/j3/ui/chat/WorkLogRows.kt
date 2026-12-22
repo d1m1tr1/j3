@@ -519,8 +519,7 @@ private fun WorkLine(words: RowWords, open: Boolean?, context: LogContext, link:
   val ring = callKey?.takeIf { words.live && words.mark == null }
   StepRow(words.tip) {
     KitRow(
-      name = if (ring == null) name else rowText(ring, name), modifier = Modifier.pastColumn().showStep(stepKey), tail = if (ring == null) tail else rowText(ring, tail),
-      state = state, leadSaid = liveSaid(words), fact = words.fact, factTone = words.tone, strong = words.strong,
+      name = name, modifier = Modifier.pastColumn().showStep(stepKey), tail = tail, state = state, leadSaid = liveSaid(words), textKey = ring, fact = words.fact, factTone = words.tone, strong = words.strong,
       actions = onOpenDiff?.let { { DiffLink(it) } },
       trailing = {
         if (open == null) Spacer(Modifier.size(MARK.dp))
@@ -540,7 +539,7 @@ private fun WorkLine(words: RowWords, open: Boolean?, context: LogContext, link:
   // `needs you` has the colour of a wait also where it has no room in the row.
   words.under?.let { UnderRow(it, if (words.underBad) Kit.colors.danger else if (words.tone == RowFact.ASK) Kit.colors.warning else quiet) }
   // One quiet mark for a command that has said nothing for five minutes, as the board `Waiting` draws it. j3 does nothing else about it.
-  words.quiet?.let { UnderRow(it, Kit.colors.warning) }
+  words.quiet?.let { UnderRow(it, Kit.colors.warning, textKey = ring) }
 }
 
 /** The row stands [KitSpace.s2] out of the column at each side. The room that it takes stays that of the column. */
@@ -552,8 +551,8 @@ private fun Modifier.pastColumn(): Modifier = layout { measurable, constraints -
 
 /** A line of small text under a row, [start] from the edge of the row: where its words are. */
 @Composable
-private fun UnderRow(text: String, color: Color, start: Int = WORDS_EDGE) {
-  Text(text, color = color, style = Kit.type.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = start.dp, bottom = S.s1))
+private fun UnderRow(text: String, color: Color, start: Int = WORDS_EDGE, textKey: String? = null) {
+  Text(if (textKey == null) AnnotatedString(text) else rowText(textKey, text), color = color, style = Kit.type.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = start.dp, bottom = S.s1))
 }
 
 /** The link that opens the diff of a step. */

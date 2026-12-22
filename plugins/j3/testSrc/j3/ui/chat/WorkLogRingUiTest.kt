@@ -1,6 +1,9 @@
 package j3.ui.chat
 
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -25,6 +28,7 @@ import j3.threads.TranscriptItem
 import j3.ui.kit.KitMode
 import j3.ui.kit.KitSelectionContainer
 import j3.ui.kit.MotionRig
+import j3.ui.kit.apart
 import j3.ui.kit.awaitSwingTimers
 import j3.ui.kit.gapAt
 import j3.ui.kit.kitColors
@@ -68,6 +72,7 @@ class WorkLogRingUiTest {
         Column(Modifier.width(600.dp).testTag("log")) {
           WorkLogView(ChatBlock.Activity("activity:a", steps(), running = true, seconds = null, turn = 1, continued = false), open = true, onToggle = {}, elapsed = 3, workDir = "/w",
                       toggled = androidx.compose.runtime.remember { mutableStateMapOf() }, onOpenDiff = {}) {}
+          Box(Modifier.size(10.dp).testTag("elsewhere").focusable())
         }
       }
     }
@@ -80,6 +85,16 @@ class WorkLogRingUiTest {
     val left = (row.left - log.left).toInt() + 8 + 2
     val top = (row.top - log.top).toInt() + (row.height.toInt() - 12) / 2
     return pixelsOf("log").gapAt(ink, 12, left, top)
+  }
+
+  /** The pixels of the 16 slot at the start of the row that says [words]. */
+  private fun ComposeUiTest.slot(words: String): List<androidx.compose.ui.graphics.Color> {
+    val row = onNode(hasContentDescription(words, substring = true)).fetchSemanticsNode().boundsInRoot
+    val log = onNodeWithTag("log").fetchSemanticsNode().boundsInRoot
+    val map = pixelsOf("log")
+    val left = (row.left - log.left).toInt() + 8
+    val top = (row.top - log.top).toInt() + (row.height.toInt() - 16) / 2
+    return (0 until 16).flatMap { y -> (0 until 16).map { x -> map[left + x, top + y] } }
   }
 
   private fun ComposeUiTest.said(words: String): String =
@@ -101,7 +116,9 @@ class WorkLogRingUiTest {
     status = ToolStatus.DONE
     motionFrames()
     assertEquals(0, rig.motion.subscribers)
-    assertTrue(gap("Searched") != "closed" && gap("Searched") != "top", "the icon of its kind: ${gap("Searched")}")
+    // The first line is an ended read: its icon is the same eye.
+    assertEquals(slot("Read,"), slot("Searched"), "the icon of its kind is back")
+    assertTrue(slot("Searched").any { it.apart(ink) < 0.1f })
     assertEquals(left, onNodeWithText("Searched", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.left)
   }
 
@@ -127,6 +144,28 @@ class WorkLogRingUiTest {
     motionFrames()
     phaseTo(rig, 500)
     assertEquals("bottom" to "top", gap("Searching") to gap("Reading"))
+  }
+
+  @Test
+  fun `Codex on b39d23ab8da4 - a selected word or time of its own holds it still, and another line goes on`() {
+    // The verb at the left, and the clock at the right.
+    for (word in listOf("Searching", "0:03")) runComposeUiTest {
+      val rig = MotionRig()
+      // Lines with nothing to open: a drag in them selects.
+      log(rig, { listOf(call("a", "Read a.go", "read", ToolStatus.RUNNING, "/w/a.go"), call("b", "Search totals", "search", ToolStatus.RUNNING)) })
+      passMs(rig, 400)
+      motionFrames()
+      assertEquals(2, rig.motion.subscribers)
+      val text = onAllNodes(androidx.compose.ui.test.hasText(word), useUnmergedTree = true)
+      val at = text[if (word == "0:03") 1 else 0]
+      at.performMouseInput { moveTo(centerLeft); press(); moveTo(center); moveTo(centerRight); release(); exit() }
+      motionFrames()
+      onNodeWithTag("elsewhere").requestFocus()
+      motionFrames()
+      phaseTo(rig, 500)
+      assertEquals("top" to "bottom", gap("Searching") to gap("Reading"), word)
+      assertEquals(1, rig.motion.subscribers, word)
+    }
   }
 
   @Test

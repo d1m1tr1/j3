@@ -25,6 +25,8 @@ data class StepLine(
   val evidence: j3.actions.ProjectCommand? = null,
   /** `no output for 5m`, for a command that runs and has said nothing for that long; null otherwise. */
   val quiet: String? = null,
+  /** The agent says that this call runs now: not one that is only announced, and not one that has ended. */
+  val runs: Boolean = false,
   /** The time alone: how long an ended step took, or the clock of one that runs. Empty when it is not known, and while the call waits for the user. */
   val time: String = "",
   /** For a read and an edit: the first file, as [shownPath] gives it. Of a long path the end is kept, where the name is. Null when no file is named. */
@@ -460,7 +462,8 @@ fun workLog(
     return StepLine(tool.key, kind, end, verb, target, meta, note, lines?.first, lines?.second, canOpenDiff = tool.diff != null, exitCode = tool.exitCode, evidence = evidence,
                     quiet = if (kind == StepKind.COMMAND && end == StepEnd.RUNNING && !waiting) j3.ui.quietNote(tool.startedAt, tool.outputAt, now) else null,
                     time = time.orEmpty(), path = path?.let { filePath(shownPath(it, workDir, home)) }, others = others, outside = outside,
-                    description = tool.description?.takeIf { kind == StepKind.COMMAND }?.let { shownDescription(it) })
+                    description = tool.description?.takeIf { kind == StepKind.COMMAND }?.let { shownDescription(it) },
+                    runs = tool.status == j3.agents.ToolStatus.RUNNING)
   }
 
   fun rows(container: String?, depth: Int): List<WorkRow> {

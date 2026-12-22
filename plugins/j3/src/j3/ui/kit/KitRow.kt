@@ -96,6 +96,8 @@ fun KitRow(
   state: RowShownState = rememberRowShown(), inList: RowShown? = null, keepName: Boolean = false,
   /** Said after the fact and drawn by no word: what a mark in the [lead] stands for. */
   leadSaid: String = "",
+  /** The key of the row among texts that can be selected: [rowSelected] with it says whether a word of the row is. */
+  textKey: String? = null,
 ) {
   val colors = Kit.colors
   val type = Kit.type
@@ -117,8 +119,9 @@ fun KitRow(
     }
     .padding(horizontal = KitSpace.dp.s2)
   KitRowLine(row, lead, keepName && trailing == null && (actions == null || !(shown.over || shown.inside))) {
-    BasicText(name, style = type.body.copy(color = look.name), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-    BasicText(tail, style = type.secondary.copy(color = look.tail), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+    fun own(text: AnnotatedString) = if (textKey == null) text else rowText(textKey, text)
+    BasicText(own(name), style = type.body.copy(color = look.name), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+    BasicText(own(tail), style = type.secondary.copy(color = look.tail), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
     // In a list, Tab from the list goes to the actions of the row the focus is on ([RowShown.actionsFocus]).
     val actionsFocus = inList?.actionsFocus
     val reachable = actionsFocus != null && actions != null && (shown.over || shown.inside)
@@ -132,7 +135,7 @@ fun KitRow(
     }
     Row(end.clipToBounds(), horizontalArrangement = Arrangement.spacedBy(ROW_ACTION_GAP.dp), verticalAlignment = Alignment.CenterVertically) {
       if (actions != null && (shown.over || shown.inside)) actions()
-      else if (fact.isNotEmpty()) BasicText(fact, style = type.secondaryTnum.copy(color = look.fact), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+      else if (fact.isNotEmpty()) BasicText(own(AnnotatedString(fact)), style = type.secondaryTnum.copy(color = look.fact), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
       trailing?.invoke(this)
     }
   }

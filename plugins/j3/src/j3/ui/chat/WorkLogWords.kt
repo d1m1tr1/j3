@@ -36,8 +36,8 @@ data class RowWords(
 fun liveSaid(words: RowWords): String =
   if (words.live && words.words != "Running" && !words.state.startsWith("running")) "running" else ""
 
-/** Whether the call of [line] runs. One that waits for the user's answer does not. */
-private fun callRuns(line: StepLine): Boolean = line.end == StepEnd.RUNNING && line.note != "needs you"
+/** Whether the call of [line] runs. One that is only announced, or waits for the user's answer, does not. */
+private fun callRuns(line: StepLine): Boolean = line.runs && line.end == StepEnd.RUNNING && line.note != "needs you"
 
 /** The last part of [path]. A `/` at its end is not looked at. The folder `/` is itself. */
 fun fileName(path: String): String = path.trimEnd('/').substringAfterLast('/').ifEmpty { path }
