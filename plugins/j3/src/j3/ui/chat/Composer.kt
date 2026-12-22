@@ -513,6 +513,10 @@ fun Composer(
           model.boxEmptied()
         }
       }
+      request.unsay?.let { text ->
+        draftShown.await()
+        boxAfterSent(input.text.toString(), text)?.let { show(it) }
+      }
       request.insert?.let { text ->
         draftShown.await()
         input.edit {
@@ -1237,6 +1241,8 @@ class ComposerRequest(
   val back: Draft? = null,
   /** The view whose box [back] is for; null when that view is closed: then any box of the thread takes it. */
   val owner: Any? = null,
+  /** The text that a rewind put into the box and that its Undo takes out again: only when the box still holds exactly this. Files in the box stay. */
+  val unsay: String? = null,
   /** Files that were dropped for this box: mentions or attachments, as a drop on the box itself. */
   val drop: List<Path> = emptyList(),
 )
@@ -1289,6 +1295,11 @@ object ComposerRequests {
   /** Puts [text] in the box as if it had been typed, the caret after it. */
   fun type(threadId: String, text: String) {
     _requests.tryEmit(ComposerRequest(threadId, text))
+  }
+
+  /** Takes [text], which [type] put into the box, out again. A box that the user changed since stays as it is. */
+  fun unsay(threadId: String, text: String) {
+    _requests.tryEmit(ComposerRequest(threadId, unsay = text))
   }
 
   /** [sent] left as a message without a press of Send: the box is emptied if it still holds it, and left alone if the user typed on. */

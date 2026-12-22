@@ -2295,8 +2295,16 @@ class ChatViewModel(
     session.rewind(messageKey, restoreFiles)?.let { ComposerRequests.type(threadId, it) }
   }
 
-  /** Takes the cut [cutKey] back, while it still can be. */
-  fun undoRewind(cutKey: String): Job = scope.launch(Dispatchers.IO) { session.undoRewind(cutKey) }
+  /**
+   * Takes the cut [cutKey] back, while it still can be. The message that the rewind put into the box stands in the
+   * conversation again: it leaves the box, unless the user changed it there.
+   */
+  fun undoRewind(cutKey: String): Job = scope.launch(Dispatchers.IO) {
+    val items = store.transcript(threadId)
+    val from = (items.firstOrNull { it.key == cutKey } as? TranscriptItem.Cut)?.fromKey
+    val message = items.firstOrNull { it.key == from } as? TranscriptItem.UserMessage
+    if (session.undoRewind(cutKey) && message != null) ComposerRequests.unsay(threadId, message.text)
+  }
 
   /** Picks the effort [id] for the agent the thread has at the press, as [selectModel] does. */
   fun selectEffort(id: String, forAgent: String? = store.get(threadId)?.agentId): Job = scope.launch(rowQueue) { session.selectEffort(id, forAgent) }

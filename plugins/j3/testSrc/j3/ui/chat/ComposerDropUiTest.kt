@@ -221,4 +221,27 @@ class ComposerDropUiTest {
   }
 
   private fun ComposeUiTest.onAllNodesWithTextCount(words: String) = onAllNodes(androidx.compose.ui.test.hasText(words)).fetchSemanticsNodes().size
+
+  @Test
+  fun `Undo of a rewind takes the message out of the box again, unless the user changed it`() = rig { rig ->
+    rig.store.append(rig.id, TranscriptItem.UserMessage("t1-u", "Rename the column"))
+    fun rewound(): String {
+      kotlinx.coroutines.runBlocking { rig.model.rewind("t1-u", restoreFiles = false).join() }
+      waitUntil(timeoutMillis = 5_000) { text() == "Rename the column" }
+      return rig.store.transcript(rig.id).filterIsInstance<TranscriptItem.Cut>().last().key
+    }
+    fun undo(cut: String) = kotlinx.coroutines.runBlocking { rig.model.undoRewind(cut).join() }
+    undo(rewound())
+    waitUntil(timeoutMillis = 5_000) { text() == "" }
+    waitUntil(timeoutMillis = 5_000) { Drafts().read(rig.id) == "" }
+    val cut = rewound()
+    onNode(hasSetTextAction()).performTextInput(" of orders")
+    val changed = text()
+    undo(cut)
+    waitForIdle()
+    Thread.sleep(200)
+    waitForIdle()
+    assertEquals(changed, text())
+    assertEquals(0, rig.store.transcript(rig.id).count { it is TranscriptItem.Cut })
+  }
 }
