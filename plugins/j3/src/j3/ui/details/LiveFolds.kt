@@ -60,7 +60,8 @@ internal fun rememberOutput(item: LiveItem, session: ThreadSession?): OutputView
     return (kept as? TailRead.Text)?.let { OutputView(it.text.lines().takeLast(FOLD_LINES), null) }
   }
   val ended by rememberUpdatedState(item.ended)
-  val shown by rememberUpdatedState(LocalFoldShown.current)
+  // In sight inside its window, and the window itself on screen: a hidden tab or a hidden Details reads nothing.
+  val shown by rememberUpdatedState(LocalFoldShown.current && j3.ui.kit.LocalPanelShowing.current?.value != false)
   val view by produceState<OutputView?>(null, session, entry.key, entry.outputPath) {
     val follow = OutputFollow(entry.outputPath, entry.taskId, entry.owner.sessionId, keep = FOLD_LINES)
     var restarted = false

@@ -134,7 +134,7 @@ internal fun liveItem(entry: LiveEntry, state: LiveWorkState, turnRuns: Boolean,
     entry.state == LiveState.ENDED && entry.exit != null && reply?.endedAt != null && (entry.endedAt ?: 0) > reply.endedAt -> detailsText("live.note.afterReply")
     else -> null
   }
-  val authority = entry.identity != null
+  val authority = entry.canSignal
   val stopTip = when {
     entry.state == LiveState.STOPPING -> detailsText("live.state.stopping")
     turnRuns -> detailsText("live.stop.turn")
@@ -145,7 +145,7 @@ internal fun liveItem(entry: LiveEntry, state: LiveWorkState, turnRuns: Boolean,
     else -> detailsText("live.stop.ask")
   }
   val stop = if (!live) null else StopLook(
-    if (entry.state == LiveState.STOPPING) detailsText("live.state.stopping") else "Stop",
+    if (entry.state == LiveState.STOPPING) detailsText("live.state.stopping") else detailsText("live.stop"),
     entry.state == LiveState.RUNNING && !turnRuns && !queued && (authority || agentAlive), stopTip,
   )
   val failure = entry.stop?.failure.takeIf { entry.state == LiveState.RUNNING }

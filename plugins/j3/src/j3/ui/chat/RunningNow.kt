@@ -33,8 +33,8 @@ internal data class RunningLine(
 /** The key of the background line. It is one line, whatever runs under it. */
 internal const val BACKGROUND_KEY = "running-background"
 
-/** `1 command`, `2 commands`: [count] with [one] or [many]. */
-private fun counted(count: Int, one: String, many: String): String = "$count ${if (count == 1) one else many}"
+/** `1 command`, `2 commands`: [count] with the word [key], or its plural. */
+private fun counted(count: Int, key: String): String = "$count ${runningWords.getString(if (count == 1) key else "$key.many")}"
 
 /**
  * The lines of Running now: a line for each command of the turn ([foreground], [foregroundProcesses]), then one for the
@@ -56,13 +56,13 @@ internal fun runningLines(foreground: List<ForegroundProcess>, live: List<LiveEn
   fun what(entry: LiveEntry) = j3.threads.plainLine(entry.label)
   val single = running.singleOrNull()
   val counts = listOfNotNull(
-    counted(commands, "command", "commands").takeIf { commands > 0 }, counted(agents, "subagent", "subagents").takeIf { agents > 0 },
-  ).joinToString(" and ")
+    counted(commands, "process.command").takeIf { commands > 0 }, counted(agents, "process.subagent").takeIf { agents > 0 },
+  ).joinToString(runningWords.getString("process.and"))
   val oldest = running.minBy { it.startedAt }
   val stopping = running.all { it.state == LiveState.STOPPING }
   add(RunningLine(
     BACKGROUND_KEY, if (agents > 0) LineMark.Dashed else LineMark.Ring, background, single?.let(::what) ?: counts, code = single?.kind == LiveKind.COMMAND,
-    single?.startedAt, stopLook(turnRuns, queued, stopping), stopping,
+    single?.startedAt, stopLook(turnRuns, queued, stopping, cannot = running.none { it.canSignal || it.agentAlive }), stopping,
     running.map { RunningTask(it.key, it.toolKey, background, what(it), it.state == LiveState.STOPPING) },
     oldest.key, oldest.startedAt,
   ))

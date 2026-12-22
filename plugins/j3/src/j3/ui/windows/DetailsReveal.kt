@@ -56,6 +56,10 @@ class DetailsReveal(private val project: Project) {
   fun request(threadId: String) {
     requests.ask(threadId)
     if (project.isDisposed) return
+    // Details shows the thread in front: in a split the press can come from the tab of another one.
+    if (project.service<j3.ui.panel.ThreadPanelController>().visible.value != threadId) {
+      com.intellij.openapi.fileEditor.FileEditorManager.getInstance(project).openFile(project.service<j3.ui.chat.ThreadFiles>().file(threadId), true)
+    }
     ToolWindowManager.getInstance(project).getToolWindow(DETAILS_WINDOW)?.activate(null, true)
   }
 

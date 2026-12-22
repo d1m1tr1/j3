@@ -123,7 +123,7 @@ internal fun LiveGroupHead(label: String, count: String, folded: Boolean, onTogg
       .background(if (shown.over && colors.hoverOutline == null) colors.surfaceControl else androidx.compose.ui.graphics.Color.Transparent, shape)
       .kitFocusRing(shown.ring, shape)
       .kitRowBehaviour(state, "$label $count".trim(), null, onToggle)
-      .semantics { stateDescription = if (folded) "collapsed" else "expanded" }
+      .semantics { stateDescription = detailsText(if (folded) "live.collapsed" else "live.expanded") }
       .padding(horizontal = KitSpace.dp.s1),
     horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s2), verticalAlignment = Alignment.CenterVertically,
   ) {
@@ -166,7 +166,7 @@ internal fun LiveItemRow(item: LiveItem, open: Boolean, act: LiveActions, focus:
         }
         .then(if (focus != null) Modifier.focusRequester(focus) else Modifier)
         .kitRowBehaviour(state, item.said, null, toggle)
-        .semantics { stateDescription = if (open) "expanded" else "collapsed" }
+        .semantics { stateDescription = detailsText(if (open) "live.expanded" else "live.collapsed") }
         .testTag("live-${item.key}")
         .padding(horizontal = KitSpace.dp.s1),
       horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s1_5), verticalAlignment = Alignment.CenterVertically,
@@ -304,7 +304,7 @@ private fun StepRow(step: StepView) {
   Row(
     // The ring says nothing: the row says its words, its time, and whether it runs or waits.
     Modifier.fillMaxWidth().height(STEP_ROW_H.dp).hoverable(pointer).semantics(mergeDescendants = true) {
-      val state = if (step.asks) "needs you" else if (step.live) detailsText("live.state.running") else ""
+      val state = if (step.asks) detailsText("live.state.asks") else if (step.live) detailsText("live.state.running") else ""
       contentDescription = listOf(step.text, step.time, state).filter { it.isNotEmpty() }.joinToString(", ")
     },
     horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s1_5), verticalAlignment = Alignment.CenterVertically,
