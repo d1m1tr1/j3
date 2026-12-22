@@ -209,15 +209,16 @@ fun newTops(table: ProcessTable, agent: ProcIdentity, window: CallWindow, before
 
 /**
  * Whether a process between the agent [agent] and [root] began in the time of one of the calls [others]: [root] is then
- * what that call's command started, also when j3 does not know that command's process. The times are taken as they
- * are: the agent's own process began before the first of them, and must not be taken for a command.
+ * what that call's command started, also when j3 does not know that command's process. The times are
+ * made wider by [before] and [after], as for the root: j3 can read a call late. An agent whose own process began that
+ * close to a call gives no root either: it only gets the ask.
  */
-private fun startedByAnother(table: ProcessTable, agent: ProcIdentity, root: ProcIdentity, others: List<CallWindow>): Boolean {
+private fun startedByAnother(table: ProcessTable, agent: ProcIdentity, root: ProcIdentity, others: List<CallWindow>, before: Long, after: Long): Boolean {
   var at = freshHandle(table, root)?.parent()
   var steps = 0
   while (at != null && at.pid != agent.pid && steps++ < ANCESTORS_MAX) {
     val start = at.start ?: return true
-    if (others.any { it.holds(start, 0, 0) }) return true
+    if (others.any { it.holds(start, before, after) }) return true
     at = at.parent()
   }
   return false
@@ -255,7 +256,7 @@ fun rootOfCommand(
   }
   if (evidence !in tops) return Observed.Ambiguous
   if (others.any { it.holds(evidence.start, before, after) }) return Observed.Ambiguous
-  if (startedByAnother(table, agent, evidence, others)) return Observed.Ambiguous
+  if (startedByAnother(table, agent, evidence, others, before, after)) return Observed.Ambiguous
   val named = try { Path.of(outputPath) } catch (_: java.nio.file.InvalidPathException) { return Observed.Ambiguous }
   when (val out = table.stdoutWriters(named)) {
     is Observed.Complete -> if (tops.filter { it.pid in out.value } != listOf(evidence)) return Observed.Ambiguous

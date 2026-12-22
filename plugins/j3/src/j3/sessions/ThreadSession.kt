@@ -599,7 +599,11 @@ class ThreadSession(
     scope, processes, entries = { _liveWork.value.entries },
     reserve = { keys, id -> reserveStop(keys, id) },
     stepLock = stopSteps,
-    ask = { entries, given, dropped -> submitIfIdle(stopMessageOf(entries), onAccepted = given, onDropped = dropped, control = true) },
+    ask = { entries, given, dropped ->
+      // The very connection that started them: another one can have come since the press.
+      val asked = connection?.takeIf { c -> synchronized(transcriptOrder) { ownerOf(c) } == entries.first().owner }
+      asked != null && submitIfIdle(stopMessageOf(entries), onAccepted = given, onDropped = dropped, control = true, to = asked)
+    },
     agentAlive = { askableOwner() == it },
     agentOf = { livingAgentOf(it) },
     retained = { key -> synchronized(transcriptOrder) { liveMembers[key].orEmpty() } },
@@ -1841,15 +1845,17 @@ class ThreadSession(
   fun submitIfIdle(
     text: String, onlyIf: (j3.threads.J3Thread) -> Boolean = { true }, onDropped: () -> Unit = {}, control: Boolean = false,
     onAccepted: () -> Unit = {},
+    /** For a [control] message: the connection that it is for. Nothing is taken when the session has another one by now. */
+    to: AgentConnection? = null,
   ): Boolean {
     if (text.isBlank()) return false
     val token = synchronized(gate) {
       // Not while the agent changes, and not to one that the user has not started yet.
-      if (retired || workerActive || pending.isNotEmpty() || switching != null || openingSegment() != null) return false
+      if (retired || workerActive || pending.isNotEmpty() || switching != null || openingSegment() != null || (to != null && connection !== to)) return false
       val queued = QueuedMessage(UUID.randomUUID().toString(), text)
       // A Stop's message: its turn is a control turn (#79 Call 7).
-      if (control) controlIds[queued.id] = connection ?: Unit
-      pending.addFirst(Pending(queued, onAccepted = onAccepted, onDropped = onDropped, immediate = true, onlyIf = onlyIf, origin = if (control) MessageOrigin.CONTROL else MessageOrigin.AUTO))
+      if (control) controlIds[queued.id] = to ?: connection ?: Unit
+      pending.addFirst(Pending(queued, onAccepted = onAccepted, onDropped = { controlIds.remove(queued.id); onDropped() }, immediate = true, onlyIf = onlyIf, origin = if (control) MessageOrigin.CONTROL else MessageOrigin.AUTO))
       publishQueued()
       claim()
     }
@@ -2938,7 +2944,8 @@ class ThreadSession(
    */
   private suspend fun connectFor(stopFor: Any?, reducer: TranscriptReducer, approvedFor: j3.threads.AgentIdentity?): AgentConnection? {
     if (stillAsked(stopFor)) {
-      val made = connect(reducer, approvedFor) ?: return null
+      val made = connect(reducer, approvedFor, starts = stopFor !is AgentConnection)
+      if (made == null && stopFor !is AgentConnection) return null
       if (stopFor !is AgentConnection || made === stopFor) return made
     }
     startWaits = Unstarted("")
@@ -5544,8 +5551,9 @@ class ThreadSession(
   /**
    * The existing connection, or a newly started one. On failure writes an error notice and returns null. It is for a
    * message that was approved for [approvedFor], when that is given: another agent is not started for it.
+   * With [starts] false no agent is started at all: null, and nothing is said, when the existing one cannot take it.
    */
-  private suspend fun connect(reducer: TranscriptReducer, approvedFor: j3.threads.AgentIdentity?): AgentConnection? {
+  private suspend fun connect(reducer: TranscriptReducer, approvedFor: j3.threads.AgentIdentity?, starts: Boolean = true): AgentConnection? {
     val closesBefore = closes.get()
     suspend fun retire() {
       connection?.let { awaitCodexExit(it) }
@@ -5590,6 +5598,7 @@ class ThreadSession(
       if (it.exited?.isCompleted != true && modeDue !== it) return it
       retire()
     }
+    if (!starts) return null
     // Never beside the agent before: both would work in the same folder, and a session must not be opened twice.
     awaitClosings(closesBefore)?.let { still ->
       startWaits = unstarted(SwitchProblem.Kind.OLD_AGENT, still)
@@ -6201,11 +6210,12 @@ class ThreadSession(
    * shown. An entry that the session has keeps what only the session knows of it. Reads a file: not for the UI thread.
    */
   private fun showEnds(again: Boolean = false) {
-    val items = store.peekTranscriptOrNull(threadId) ?: return
-    if (items.none { it is TranscriptItem.Background }) return
     synchronized(transcriptOrder) {
+      // Read in the step that uses it: a command that was found again can end at any moment.
+      val items = store.peekTranscriptOrNull(threadId) ?: return
+      if (items.none { it is TranscriptItem.Background }) return
       if (!again && _liveWork.value.reply != null) return
-      val shown = shownEnds(if (again) store.transcript(threadId) else items)
+      val shown = shownEnds(items)
       val had = _liveWork.value.entries.associateBy { it.key }
       val ended = shown.ended.map { item ->
         had[item.key]?.copy(correctable = false, cut = false) ?: liveEntry(

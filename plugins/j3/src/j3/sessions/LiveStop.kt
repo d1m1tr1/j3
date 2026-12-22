@@ -159,7 +159,7 @@ class LiveStop(
       val given = CompletableDeferred<Boolean>()
       val asked = when {
         !agentAlive(toAsk.first().owner) -> Asked.NO_AGENT
-        !ask(toAsk, { given.complete(true) }, { given.complete(false) }) -> Asked.DROPPED
+        !ask(toAsk, { given.complete(true) }, { given.complete(false) }) -> if (agentAlive(toAsk.first().owner)) Asked.DROPPED else Asked.NO_AGENT
         else -> awaitGiven(given, toAsk.first().owner)
       }
       when (asked) {

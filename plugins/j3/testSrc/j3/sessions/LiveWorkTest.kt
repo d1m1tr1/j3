@@ -373,4 +373,12 @@ class LiveWorkTest {
     val back = over.with(LiveSignal.TurnStarted(9, 900)).with(LiveSignal.TurnWithdrawn(9, over))
     assertEquals(over.pendingDone to false, back.pendingDone to back.of().correctable)
   }
+
+  @Test
+  fun `a Done that waits goes with its reply when a rewind hides it`() {
+    val waits = LiveWorkState(reply = Reply(2, 10, 20), pendingDone = 2)
+    assertEquals(2L, apply(waits, LiveSignal.EndsShown(Reply(2, 10), emptyList())).pendingDone)
+    assertEquals(null, apply(waits, LiveSignal.EndsShown(Reply(1, 5), emptyList())).pendingDone)
+    assertEquals(null, apply(waits, LiveSignal.EndsShown(null, emptyList())).pendingDone)
+  }
 }

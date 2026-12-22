@@ -242,7 +242,9 @@ fun apply(state: LiveWorkState, signal: LiveSignal): LiveWorkState = when (signa
   is LiveSignal.EndsShown -> if (state.turnRuns) state else {
     val live = state.live.map { it.copy(cut = it.key in signal.hidden) }
     val known = live.mapTo(HashSet()) { it.key }
-    state.copy(entries = live + signal.ended.filter { it.key !in known }, reply = signal.reply)
+    state.copy(entries = live + signal.ended.filter { it.key !in known }, reply = signal.reply,
+               // A Done that waits is of the reply that is shown, or is told no more.
+               pendingDone = state.pendingDone?.takeIf { it == signal.reply?.generation && !signal.reply.restored })
   }
   // A late end of an old turn ends neither the turn that runs nor the reply.
   is LiveSignal.TurnEnded -> if (state.openTurn != signal.generation) state else state.copy(

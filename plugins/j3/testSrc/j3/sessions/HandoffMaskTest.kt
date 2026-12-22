@@ -49,6 +49,7 @@ class HandoffMaskTest {
       "password=abc123`" to "password=…", "`password=ab`cd12` is it" to "`password=…` is it", "`a`\npassword=abc123`" to "`a`\npassword=…",
       // Codex on 214614598877: nothing behind a backtick in a value in quotes stays.
       "Run `password=\"abc` remaining-secret\"` now" to "Run `password=\"…\"` now", "Run `password=\"abc` remaining-secret" to "Run `password=\"…\"",
+      "`curl -H 'X-Api-Key: abc`!'` it" to "`curl -H 'X-Api-Key: …'` it", "`curl -H \"Authorization: Bearer abc`!\"` it" to "`curl -H \"Authorization: Bearer …\"` it",
       "`curl -H 'X-Api-Key: ab` cd'` it" to "`curl -H 'X-Api-Key: …'` it", "`Authorization: ab` cd12` it" to "`Authorization: …`",
     )) assertEquals(sent, mask(said))
   }

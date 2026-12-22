@@ -211,6 +211,8 @@ class BackgroundFollower(
       for (ask in asked) ask.complete(read)
       asked.clear()
       if (exitedNow) {
+        // A task can be followed since its line was taken.
+        claim()
         onExit()
         return@launch
       }

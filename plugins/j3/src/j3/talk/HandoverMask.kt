@@ -78,7 +78,7 @@ private fun openTicks(before: String): Int {
 private val TICKS = Regex("`+")
 
 /** What may follow the end of code that stands in a sentence. */
-private const val AFTER_CODE = "[.,;:!?)\\]}*_]*"
+private const val AFTER_CODE = "[.,;:!?)]*"
 private val TO_THE_END = Regex(AFTER_CODE)
 private val TO_A_SPACE = Regex("$AFTER_CODE(?:\\s|$)")
 
@@ -102,9 +102,12 @@ private fun masked(value: String, before: String): String {
   return "$quote…$quote" + afterCode(before, value)
 }
 
+/** Whether a quote closes what [found] matched in [text]: the quote is then the end of the value, and no backtick in it closes code. */
+private fun endsAtQuote(text: String, found: MatchResult): Boolean = text.getOrNull(found.range.last + 1).let { it == '"' || it == '\'' }
+
 private fun Regex.valueMasked(text: String, keeps: (name: String, value: String) -> Boolean): String = replace(text) {
   val (name, value) = it.destructured
-  if (keeps(name, value)) it.value else name + masked(value, text.take(it.range.first))
+  if (keeps(name, value)) it.value else name + masked(value, if (endsAtQuote(text, it)) "" else text.take(it.range.first))
 }
 
 /** `const token = await login()` */
@@ -139,8 +142,8 @@ private fun authorizationMasked(credentials: String, before: String): String {
 /** [text] with the value of each secret that j3 knows by its shape as `…`, and each other word as it was. */
 internal fun maskValues(text: String): String {
   var out = ADDRESS_CREDENTIALS.replace(text, "://…@")
-  out = out.let { all -> AUTHORIZATION_PARTS.replace(all) { "${it.groupValues[1]}…" + afterCode(all.take(it.range.first), it.value.substring(it.groupValues[1].length), line = true) } }
-  out = out.let { all -> AUTHORIZATION.replace(all) { it.groupValues[1] + authorizationMasked(it.groupValues[2], all.take(it.range.first)) } }
+  out = out.let { all -> AUTHORIZATION_PARTS.replace(all) { "${it.groupValues[1]}…" + afterCode(all.take(it.range.first), it.value.substring(it.groupValues[1].length), line = true).takeUnless { _ -> endsAtQuote(all, it) }.orEmpty() } }
+  out = out.let { all -> AUTHORIZATION.replace(all) { it.groupValues[1] + authorizationMasked(it.groupValues[2], if (endsAtQuote(all, it)) "" else all.take(it.range.first)) } }
   out = AUTHORIZATION_BARE.replace(out) { "${it.groupValues[1]}…" }
   out = BEARER_VALUE.valueMasked(out) { name, value -> prose(value) || noSecret(value) || plainAfterBearer(name, value) }
   out = OPTION_SECRET.replace(out) { option ->

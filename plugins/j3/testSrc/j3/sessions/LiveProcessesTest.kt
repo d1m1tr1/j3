@@ -371,4 +371,12 @@ class LiveProcessesTest {
     t.procs.getValue(31).living = false
     assertEquals(Observed.Ambiguous, rootOfA(t, others = listOf(CallWindow(215, 225))))
   }
+
+  @Test
+  fun `a parent that began a little before its late call was seen still belongs to that call`() {
+    val t = table().apply { add(40, 20, 8_000); add(41, 40, 20_100); writersOf = { Observed.Complete(setOf(41L)) } }
+    fun root(others: List<CallWindow>) = rootOfCommand(t, t.id(20), pathA, "b1", "s-1", CallWindow(20_000, 20_200), others, 30_000)
+    assertEquals(Observed.Complete(t.id(41)), root(emptyList()))
+    assertEquals(Observed.Ambiguous, root(listOf(CallWindow(9_000, 9_100))))
+  }
 }
