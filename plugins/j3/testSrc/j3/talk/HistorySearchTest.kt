@@ -60,6 +60,14 @@ class HistorySearchTest {
   }
 
   @Test
+  fun aPrivateKeyIsNoTextOfAnExcerpt() {
+    val key = "-----BEGIN PRIVATE KEY-----\nMIIEowIBAAKCAQEA7bq2Yk1f0Zt9c4WmXv8d3LpQ\n-----END PRIVATE KEY-----"
+    val found = searchHistory("id", listOf(TranscriptItem.UserMessage("m1", "my key is\n$key\nthanks")), "key is", 5, null)!!.matches().single()
+    assertEquals("my key is\n…\nthanks", found.field("excerpt"))
+    assertTrue(searchHistory("id", listOf(TranscriptItem.UserMessage("m1", key)), "MIIE", 5, null)!!.matches().isEmpty())
+  }
+
+  @Test
   fun maskBeforeMatchingOrTakingAnExcerpt() {
     val text = "plan J3_TALK_SECRET=hiddenOne\nAuthorization: Bearer hiddenTwo\npassword=hiddenThree\nhiddenFour\nBearer hiddenFive"
     val items = listOf(TranscriptItem.AgentMessage("m1", text))

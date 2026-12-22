@@ -43,6 +43,12 @@ interface TalkLink {
    */
   fun toolsFor(thread: J3Thread): j3.agents.AgentTools? = null
 
+  /**
+   * Every secret that the tools of [threadId] had in this run of the app, also of a session that is over: no text
+   * that goes to an agent holds one. One of an earlier run opens nothing, and is not known any more.
+   */
+  fun secretsOf(threadId: String): Collection<String> = emptyList()
+
   /** The user sent a message in [threadId]: a row of messages between it and another thread without the user ends. */
   fun userSpoke(threadId: String) {}
 
@@ -164,10 +170,10 @@ const val TOOLS_CLOSED: String = "This thread's tools are closed."
 /** The value of the secret's variable, however a program wrote it out: `NAME=v`, `NAME: v`, JSON `"NAME":"v"`, and the protocol's `"name":"NAME","value":"v"`. */
 private val SECRET_SAID = Regex("(${TALK_SECRET_ENV}\"?\\s*[=:,]\\s*(?:\"value\"\\s*:\\s*)?\"?)[^\\s\",}]+")
 
-/** [text] with each of [secrets] (16 characters or more) and any value of [TALK_SECRET_ENV] written as `[secret]`: for anything shown or logged of a start. */
-fun withoutSecrets(text: String, secrets: Collection<String>): String {
-  var shown = SECRET_SAID.replace(text) { "${it.groupValues[1]}[secret]" }
-  for (secret in secrets) if (secret.length >= 16) shown = shown.replace(secret, "[secret]")
+/** [text] with each of [secrets] (16 characters or more) and any value of [TALK_SECRET_ENV] written as [mark]: for anything shown or logged of a start. */
+fun withoutSecrets(text: String, secrets: Collection<String>, mark: String = "[secret]"): String {
+  var shown = SECRET_SAID.replace(text) { "${it.groupValues[1]}$mark" }
+  for (secret in secrets) if (secret.length >= 16) shown = shown.replace(secret, mark)
   return shown
 }
 
@@ -700,6 +706,11 @@ class TalkService(
 
   private val browserAsks = ConcurrentHashMap<String, Mutex>()
 
+  /** The secrets of [secretsOf], by thread. In memory only. */
+  private val givenOut = ConcurrentHashMap<String, MutableSet<String>>()
+
+  override fun secretsOf(threadId: String): Collection<String> = givenOut[threadId]?.toList().orEmpty()
+
   override fun toolsFor(thread: J3Thread): j3.agents.AgentTools? {
     val self = factsOf(thread)
     if (levelOf(thread.projectPath) == Level.OFF && !startsOn(thread.projectPath) &&
@@ -725,6 +736,7 @@ class TalkService(
         // A secret of this session's own: the bridge proves the thread with it, and it goes when the session ends.
         val fresh = newSecret()
         given += fresh
+        givenOut.computeIfAbsent(threadId) { ConcurrentHashMap.newKeySet() } += fresh
         // Calls over the socket that is replaced deliver nothing from this moment on, before it is closed.
         synchronized(lock) {
           workClaims.forget(threadId)

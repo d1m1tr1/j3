@@ -27,8 +27,9 @@ internal class Continuation(
   private val initial: String?,
   private val explanation: String?,
 ) {
-  fun head(title: String, branch: String?, hasNotes: Boolean): String = buildString {
-    append(continueHead(title, branch))
+  /** [mask] takes the secrets out of [title] and [branch]: both are text of the user's or an agent's. */
+  fun head(title: String, branch: String?, hasNotes: Boolean, mask: (String) -> String): String = buildString {
+    append(continueHead(mask(title), branch?.let(mask)))
     append("\nSource history: ").append(threadLink(source))
     if (original != null) append("\nOriginal history: ").append(threadLink(original))
     if (explanation != null) append('\n').append(explanation)

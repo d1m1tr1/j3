@@ -1,0 +1,65 @@
+package j3.sessions
+
+import j3.talk.maskValues
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Test
+
+/** The mask of a conversation that goes to another agent session. Every token here is made up. */
+class HandoffMaskTest {
+  private val mask = handoffMask(emptyList())
+  private val key = "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA7bq2Yk1f0Zt9c4WmXv8d3LpQ\nabcdEFGH0123\n"
+
+  @Test
+  fun `the value of a secret goes and the words around it stay`() {
+    for ((said, sent) in listOf(
+      "The staging key is API_KEY=sk-live-0123456789 Use it for the check." to "The staging key is API_KEY=… Use it for the check.",
+      "use ghp_0123456789abcdef0123 for the push" to "use … for the push",
+      "curl -H \"Authorization: Bearer abc.DEF-123\" https://host/a" to "curl -H \"Authorization: Bearer …\" https://host/a",
+      "Authorization: Basic dXNlcjpwYXNz" to "Authorization: Basic …",
+      "Authorization:\n  Bearer abc.DEF-123\nnext" to "Authorization:\n  Bearer …\nnext",
+      "Authorization: Digest username=\"x\", response=\"6629fae49393\"" to "Authorization: …",
+      "send Bearer abcdefgh1 with it" to "send Bearer … with it",
+      "deploy --token abc123 --dry-run" to "deploy --token … --dry-run",
+      "API_KEY=abc123 npm run dev" to "API_KEY=… npm run dev",
+      "db.password = correct horse battery" to "db.password = …",
+      "- password: hunter2 and more" to "- password: …",
+      "{\"api_key\": \"abc123\", \"region\": \"eu\"}" to "{\"api_key\": \"…\", \"region\": \"eu\"}",
+      "export SECRET='a b c'; ./run" to "export SECRET='…' ./run".replace("' ./", "'; ./"),
+      "git clone https://me:pw@host/x.git now" to "git clone https://…@host/x.git now",
+      "curl -H 'X-Api-Key: abc123' https://host" to "curl -H 'X-Api-Key: …' https://host",
+      "https://host/?token=abc123 opens it" to "https://host/?token=… opens it",
+    )) assertEquals(sent, mask(said))
+  }
+
+  @Test
+  fun `text with no secret goes unchanged`() {
+    for (said in listOf(
+      "Fix the authorization check in the login.\nThen run the tests.", "We need authorization\nand then a second step", "The bearer token is read from the header.",
+      "Authorization: fix the role checks first", "the --password flag is optional", "if (token == null) return", "const token = await login()", "val tokens = split(text)",
+      "max_tokens = 4096", "API_KEY=\$API_KEY npm test", "token: the value that the server gives", "password = null", "Unexpected token: } in line 4",
+      "a key block starts with -----BEGIN PRIVATE KEY----- and has an end line", "  indented\r\n\r\n\ttext  ", "See issue #82, sk-1 and http://host/a?b=c#d", "secrets: none",
+    )) assertEquals(said, mask(said))
+  }
+
+  @Test
+  fun `a private key block goes as one sign, also when its end line is missing`() {
+    assertEquals("before\n…\nafter", mask("before\n$key-----END RSA PRIVATE KEY-----\nafter"))
+    assertEquals("before\n…", mask("before\n$key"))
+    assertEquals("a … b …", mask("a $key-----END RSA PRIVATE KEY----- b $key-----END RSA PRIVATE KEY-----"))
+    assertEquals("{\"k\":\"…\"}", mask("{\"k\":\"${key.replace("\n", "\\n")}-----END RSA PRIVATE KEY-----\"}"))
+  }
+
+  @Test
+  fun `the secrets of j3's tools go as they are`() {
+    val secret = "0123456789abcdefABCDEF"
+    val said = handoffMask(listOf(secret))("it printed $secret twice: $secret")
+    assertEquals("it printed … twice: …", said)
+  }
+
+  @Test
+  fun `the mask of the values is stable`() {
+    for (said in listOf("API_KEY=abc123 go", "Authorization: Bearer abc.DEF-123", "password: x y", "--token abc123 z")) assertEquals(maskValues(said), maskValues(maskValues(said)))
+    assertFalse("abc" in maskValues("token:abc"))
+  }
+}

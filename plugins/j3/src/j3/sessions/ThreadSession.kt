@@ -1869,12 +1869,14 @@ class ThreadSession(
       if (anew && !resumed && !handoffDue) {
         store.append(threadId, reducer.notice(j3.agents.restartNotice(agent.id, agent.name), isError = false))
       }
+      // No secret that j3 knows goes with a conversation: those of its own tools, in this thread and in the one that is continued, too.
+      val mask = handoffMask(talk.secretsOf(threadId) + other?.id?.let(talk::secretsOf).orEmpty())
       // What the agent is sent. The message is kept and shown as the user wrote it.
       // The conversation of another thread, under a head that names it. Its branch is named when this folder started from it.
       fun continuedText(hasNotes: Boolean) = other?.context?.let { context ->
         val now = store.get(threadId)
-        val head = context.head(other.title, other.branch?.takeIf { now?.worktreePath != null && now.baseBranch == it }, hasNotes)
-        handoffText(other.shown, head = head) ?: listOf(HANDOFF_START, head, HANDOFF_END).joinToString("\n\n")
+        val head = context.head(other.title, other.branch?.takeIf { now?.worktreePath != null && now.baseBranch == it }, hasNotes, mask)
+        handoffText(other.shown, mask, head = head) ?: listOf(HANDOFF_START, head, HANDOFF_END).joinToString("\n\n")
       }
       // The pieces of other threads stand first, each under the line that says whose words they are.
       val told = when {
@@ -1895,7 +1897,7 @@ class ThreadSession(
         return Message(
           j3.permissions.rules.withRules(preface, j3.threads.withNotes(notes?.text, when {
             continued != null -> withHandoff(continued, told)
-            handsOver -> withHandoff(handoffText(visibleItems(before)), told)
+            handsOver -> withHandoff(handoffText(visibleItems(before), mask), told)
             else -> told
           })),
           message.attachments,

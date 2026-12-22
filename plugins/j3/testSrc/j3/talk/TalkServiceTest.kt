@@ -88,6 +88,10 @@ class TalkServiceTest {
     assertEquals(null, tools.renew!!.invoke(), "a released lease opens nothing")
     assertEquals(null, talk.generationOf(thread.id))
     assertTrue(first in renewed.secrets() && renewed.env[TALK_SECRET_ENV]!! in renewed.secrets())
+    // Also with no tools at hand, by the thread: open, renewed and let go, and of a later session.
+    val later = talk.toolsFor(thread)!!.env[TALK_SECRET_ENV]!!
+    assertEquals(setOf(first, renewed.env[TALK_SECRET_ENV]!!, later), talk.secretsOf(thread.id).toSet())
+    assertEquals(emptyList<String>(), talk.secretsOf("another"))
   }
 
   @Test

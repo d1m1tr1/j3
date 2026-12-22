@@ -41,6 +41,14 @@ private val LINE_END = Regex("\r\n|[\n\r\u000B\u000C\u0085\u2028\u2029]")
  */
 internal fun quoted(entry: String): String = entry.split(LINE_END).joinToString("\n") { if (it.isEmpty()) ">" else "> $it" }
 
+/**
+ * The mask of a text that is handed to an agent session: [secrets], which are those of j3's own tools, then private
+ * key blocks, then what looks like a secret ([j3.talk.maskValues]), each as `…`. It is for a whole field, before
+ * anything is cut from it: a part of a secret is not known as one. It finds the shapes that j3 knows, and no others.
+ */
+internal fun handoffMask(secrets: Collection<String>): (String) -> String =
+  { text -> j3.talk.maskValues(j3.talk.maskKeyBlocks(j3.talk.withoutSecrets(text, secrets, "…"))) }
+
 /** The end of [entry] behind `…`, as a quote of at most [room] characters, with no half of a character; null when nothing fits. */
 private fun quotedEnd(entry: String, room: Int): String? {
   /** The last [take] characters as a quote, without the half of a character at their start. */
@@ -70,22 +78,20 @@ private fun quotedEnd(entry: String, room: Int): String? {
  * agent's answers, in order, each line of them a quote, between [HANDOFF_START] and [HANDOFF_END]. Over [maxChars]
  * the oldest go and the text says so. Null when [shown] has no message: there is nothing to hand over.
  *
- * [shown] is the transcript as the thread shows it: without what a cut hides.
+ * [shown] is the transcript as the thread shows it: without what a cut hides. [mask] takes the secrets out of each
+ * whole message ([handoffMask]).
  */
-fun handoffText(shown: List<TranscriptItem>, maxChars: Int = HANDOFF_MAX_CHARS, head: String = HANDOFF_HEAD): String? {
-  val said = shown.mapNotNull { item ->
-    when (item) {
-      is TranscriptItem.UserMessage -> if (item.text.isBlank()) null else "User: ${item.text.trim()}"
-      is TranscriptItem.AgentMessage -> if (item.text.isBlank()) null else "Agent: ${item.text.trim()}"
-      else -> null
-    }
-  }
-  if (said.isEmpty()) return null
-  // The newest are kept: they say where the work stands.
+fun handoffText(shown: List<TranscriptItem>, mask: (String) -> String, maxChars: Int = HANDOFF_MAX_CHARS, head: String = HANDOFF_HEAD): String? {
+  // The newest are kept: they say where the work stands. No message older than the first that does not fit is read.
   val kept = ArrayDeque<String>()
   var length = 0
   var cut = false
-  for (entry in said.asReversed()) {
+  for (item in shown.asReversed()) {
+    val entry = when (item) {
+      is TranscriptItem.UserMessage -> mask(item.text).trim().takeIf { it.isNotEmpty() }?.let { "User: $it" }
+      is TranscriptItem.AgentMessage -> mask(item.text).trim().takeIf { it.isNotEmpty() }?.let { "Agent: $it" }
+      else -> null
+    } ?: continue
     val room = maxChars - length
     val made = quoted(entry)
     if (made.length + 2 <= room) {
@@ -98,6 +104,7 @@ fun handoffText(shown: List<TranscriptItem>, maxChars: Int = HANDOFF_MAX_CHARS, 
     if (kept.isEmpty()) quotedEnd(entry, room)?.let { kept.addFirst(it) }
     break
   }
+  if (kept.isEmpty() && !cut) return null
   return (listOf(HANDOFF_START, head) + (if (cut) listOf("(The start of the conversation is left out.)") else emptyList()) + kept + HANDOFF_END).joinToString("\n\n")
 }
 

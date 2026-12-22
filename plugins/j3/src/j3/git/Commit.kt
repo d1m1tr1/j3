@@ -91,7 +91,7 @@ private val ASSIGNED_SECRET = Regex("(?i)\\b([A-Za-z0-9_.-]{0,40}(?:token|secret
 private val LABELLED_SECRET = Regex("(?i)^(\\s*(?:export\\s+)?[A-Za-z0-9_.-]{0,40}(?:token|secret|password|passwd|api[_-]?key|credential)[A-Za-z0-9_.-]{0,40})\\s*:\\s*\\S.*")
 
 /** The value of an option with such a name: `--token abc`, `--password 'a b'`. The next option is no value, and the rest of the line stays. `--password-stdin` takes no value, and `--max-tokens 4096` is a count. */
-private val OPTION_SECRET = Regex(
+internal val OPTION_SECRET = Regex(
   "(?i)(?<!\\S)(?!\\S{0,80}-stdin\\s|--?(?:max|min|num|n)(?:[-_](?:input|output|new|prompt|completion|context|total|thinking|reasoning)){0,3}[-_]tokens\\s+\\d+(?!\\S))(--?[A-Za-z0-9_.-]{0,40}(?:token|secret|password|passwd|api[_-]?key|credential)[A-Za-z0-9_.-]{0,40})\\s+(?!-)" +
   "(?:\"(?:\\\\.|[^\"\\\\])*+\"?|'[^']*+'?|\\\\.|[^\\s\"'\\\\]|\\\\$)++"
 )
@@ -145,7 +145,7 @@ internal fun maskedLine(line: String): String = maskedWords(withoutSecrets(line)
  */
 internal fun maskedProse(line: String): String = maskedWords(line.replace(ADDRESS_CREDENTIALS, "://…@"))
 
-private val ADDRESS_CREDENTIALS = Regex("://[^@/\\s']*@")
+internal val ADDRESS_CREDENTIALS = Regex("://[^@/\\s']*@")
 
 private fun maskedWords(line: String): String {
   val options = OPTION_SECRET.replace(line) { "${it.groupValues[1]} …" }
