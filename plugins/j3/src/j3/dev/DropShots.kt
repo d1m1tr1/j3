@@ -82,5 +82,32 @@ internal suspend fun dropShots(project: Project, thread: suspend (String) -> J3T
   delay(1500)
   ui { tab.dropForDev(null) }
   val docs = withContext(Dispatchers.IO) { Files.list(folder.resolve("docs")).use { all -> all.map { it.fileName.toString() }.sorted().toList() } }
-  return "$box drop=$same docs=$docs original=${Files.exists(folder.resolve("LICENSE"))}"
+  val typed = terminalDrop(project, other.id, listOf(folder.resolve("docs/screen.png"), Path.of("/tmp/it's a file")), frame)
+  return "$box drop=$same docs=$docs original=${Files.exists(folder.resolve("LICENSE"))} $typed"
+}
+
+/** Opens a terminal of the thread [id], draws it as a target, types [paths] there as a drop does, and says what it shows. */
+private suspend fun terminalDrop(project: Project, id: String, paths: List<Path>, frame: suspend (String) -> Unit): String {
+  val opened = kotlinx.coroutines.CompletableDeferred<j3.ui.panel.TerminalEntry<j3.ui.panel.RunningTerminal>?>()
+  withContext(Dispatchers.EDT) {
+    ToolWindowManager.getInstance(project).getToolWindow(j3.ui.windows.J3Window.TERMINAL.id)?.show()
+    project.service<j3.ui.panel.ThreadTerminals>().open(id) { opened.complete(it) }
+  }
+  val widget = opened.await()?.widget?.widget ?: return "terminal=none"
+  delay(5000)
+  return withContext(Dispatchers.EDT) {
+    val jedi = com.intellij.terminal.JBTerminalWidget.asJediTermWidget(widget) ?: return@withContext "terminal=other"
+    val ring = jedi.terminalPanel.getClientProperty(j3.ui.panel.DropRing::class.java) as? j3.ui.panel.DropRing
+    inBothThemes { theme ->
+      ring?.show(true)
+      delay(600)
+      frame("drop-terminal-$theme")
+      ring?.show(false)
+    }
+    var refused = 0
+    val done = j3.ui.panel.typePaths(jedi, paths) { refused++ }
+    val bad = j3.ui.panel.typePaths(jedi, listOf(Path.of("/tmp/a\nrm"))) { refused++ }
+    delay(1500)
+    "typed=$done bad=$bad refused=$refused shows=${jedi.text.trim().lines().takeLast(2)}"
+  }
 }

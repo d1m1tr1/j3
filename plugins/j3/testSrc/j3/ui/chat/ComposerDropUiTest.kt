@@ -79,7 +79,8 @@ class ComposerDropUiTest {
       val id = store.create(shop.toString(), "replay", null, "Drops").id
       val model = ChatViewModel(id, store, ThreadSession(id, store, agent, background), agent.name, agent.modes, background).loaded()
       val rig = Rig(store, id, shop, outside, model)
-      runComposeUiTest {
+      // What the box looks up on the disk comes back to the thread of the test, as it comes back to the UI thread in the app.
+      runComposeUiTest(effectContext = kotlinx.coroutines.test.StandardTestDispatcher()) {
         val kit = kitValues(mode)
         setContent {
           JewelTheme(testTheme(kit), swingCompatMode = false) {
