@@ -8,7 +8,7 @@ import kotlinx.serialization.json.JsonPrimitive
 /**
  * Repairs one known disagreement between agents and the protocol library before the library sees the message.
  *
- * The Claude adapter (0.112.0) announces `agentCapabilities.auth.status` as an object (`{}`), the way newer protocol
+ * The adapters of Claude and Codex (also 0.119.2 and 2.17.0) announce `agentCapabilities.auth.status` as an object (`{}`), the way newer protocol
  * drafts spell a capability; the protocol library (0.34.0) expects a boolean there and rejects the whole `initialize`
  * answer. An object means "supported", so it is rewritten to `true`. Every other message is returned unchanged, as the
  * same string instance.

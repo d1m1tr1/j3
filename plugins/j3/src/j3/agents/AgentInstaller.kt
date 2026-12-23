@@ -27,7 +27,11 @@ import kotlin.io.path.exists
 import kotlin.io.path.inputStream
 
 /** An agent adapter that j3 downloads on first use. [command] is relative to the unpacked archive. */
-data class AgentPackage(val id: String, val name: String, val version: String, val archiveUrl: String, val sha256: String, val command: String)
+data class AgentPackage(
+  val id: String, val name: String, val version: String, val archiveUrl: String, val sha256: String, val command: String,
+  /** The size of the archive in millions of bytes, for the words of the download. */
+  val megabytes: Int = 0,
+)
 
 /**
  * An adapter that j3 installs once for the whole app. The install runs on a thread of its own, one at a time. A start

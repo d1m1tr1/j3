@@ -51,6 +51,19 @@ class AgentInstallerTest {
   }
 
   @Test
+  fun `an earlier version on the disk does not stand in for the pinned one, and stays for the threads that run it`() = withTempHome { home ->
+    val archive = zip("claude-agent-acp" to "x")
+    val old = AgentInstaller(download = Downloads(archive)).install(pkg(archive))
+    val pinned = pkg(archive).copy(version = "0.119.2")
+    val downloads = Downloads(archive)
+    val installer = AgentInstaller(download = downloads)
+    assertNull(installer.installed(pinned))
+    assertEquals(home.resolve("agents/claude-acp/0.119.2/claude-agent-acp"), installer.install(pinned))
+    assertEquals(1, downloads.count)
+    assertTrue(Files.isExecutable(old))
+  }
+
+  @Test
   fun `files that are executable in the archive stay executable`() = withTempHome { home ->
     val zipFile = Files.createTempFile("agent", ".zip").also { Files.delete(it) }
     java.nio.file.FileSystems.newFileSystem(zipFile, mapOf("create" to "true", "enablePosixFileAttributes" to "true")).use { fs ->

@@ -108,10 +108,10 @@ val ON_WINDOWS: Boolean = System.getProperty("os.name").orEmpty().startsWith("Wi
 /** The folders of the system's own programs, for a `PATH` that names no whole folder. */
 private val SYSTEM_PATH = listOf("/usr/bin", "/bin")
 
-const val CODEX_ADAPTER = "@agentclientprotocol/codex-acp@2.12.1"
+const val CODEX_ADAPTER = "@agentclientprotocol/codex-acp@2.17.0"
 
-private const val CODEX_ADAPTER_NAME = "@agentclientprotocol/codex-acp"
-private const val CODEX_ADAPTER_VERSION = "2.12.1"
+private const val CODEX_ADAPTER_NAME = j3.agents.acp.CODEX_IMPLEMENTATION
+private const val CODEX_ADAPTER_VERSION = "2.17.0"
 
 /** The version of the adapter that j3 pins for the agent [agentId]; null for an agent that j3 starts with no adapter. */
 fun adapterVersion(agentId: String): String? = when (agentId) {
@@ -119,6 +119,9 @@ fun adapterVersion(agentId: String): String? = when (agentId) {
   "codex" -> CODEX_ADAPTER_VERSION
   else -> null
 }
+
+/** What a thread says while j3 downloads the adapter [pkg]. */
+internal fun downloadText(pkg: AgentPackage): String = "Downloading the ${pkg.name} ${pkg.version} (about ${pkg.megabytes} MB). This happens once for each version."
 
 /** What a thread says while npx fetches the Codex adapter the first time. */
 const val CODEX_FETCHING = "Getting the Codex adapter…"
@@ -240,17 +243,18 @@ object AgentDefinitions {
   fun probeEnvFor(agentId: String): Map<String, String> = j3.settings.probeEnv(agentEnv(), programs, heldPrograms, agentId)
 
   /**
-   * The ACP adapter for Claude Code, as listed in the ACP registry (entry `claude-acp`, read 2026-11-26).
+   * The ACP adapter for Claude Code, as listed in the ACP registry (entry `claude-acp`), its release 0.119.2 of 2026-12-22.
    * Only the Apple-silicon macOS build is listed here because that is the only platform j3 is built for so far.
    * The adapter's licence is proprietary: j3 downloads it to the user's machine and never redistributes it.
    */
   val claudePackage = AgentPackage(
     id = "claude-acp",
     name = "Claude agent",
-    version = "0.112.0",
-    archiveUrl = "https://github.com/agentclientprotocol/claude-agent-acp/releases/download/v0.112.0/claude-agent-acp-darwin-arm64.zip",
-    sha256 = "ada7afbea165c20e5ec50a190653309bfba528ed9f74ef86a24f2734329ec59c",
+    version = "0.119.2",
+    archiveUrl = "https://github.com/agentclientprotocol/claude-agent-acp/releases/download/v0.119.2/claude-agent-acp-darwin-arm64.zip",
+    sha256 = "0a17566de066e66845f328516ac9aa0bb9831c9abc3232efdf8762359d4ef294",
     command = "./claude-agent-acp",
+    megabytes = 226,
   )
 
   /** The install of [claudePackage]: a start that stops waiting for it leaves it running for the next one. */
@@ -269,7 +273,7 @@ object AgentDefinitions {
       PermissionMode.FULL_ACCESS to "bypassPermissions",
     ),
     usageCommand = "/usage",
-    // The adapter's answers to "Ready to code?" (read 2026-11-27). The "clear" ones also empty the context.
+    // The adapter's answers to "Ready to code?" (read 2026-11-27). The "clear" ones also emptied the context; 0.119.2 offers them no more.
     planOptionModes = mapOf(
       "exit-plan-default" to PermissionMode.SUPERVISED,
       "exit-plan-accept-edits" to PermissionMode.AUTO_ACCEPT_EDITS, "exit-plan-clear-accept-edits" to PermissionMode.AUTO_ACCEPT_EDITS,
@@ -287,7 +291,7 @@ object AgentDefinitions {
     val downloaded = CompletableDeferred<Unit>()
     // The login shell's environment, so the agent finds the same PATH and sign-in as a terminal would.
     val process = ProcessAgentConnection(scope, envFor("claude")) { _, onStatus ->
-      val command = claudeInstall.command { onStatus("Downloading the ${claudePackage.name} (about 130 MB). This happens once.") }
+      val command = claudeInstall.command { onStatus(downloadText(claudePackage)) }
       downloaded.complete(Unit)
       listOf(command.toString())
     }
@@ -296,11 +300,11 @@ object AgentDefinitions {
 
   /**
    * Codex, through its ACP adapter (registry entry `codex-acp`, read 2026-11-26), run with npx so nothing is installed
-   * by j3: npx fetches it when the first thread of Codex starts, and never before. It uses the Codex sign-in the user already has. The modes are the ones the adapter reported on 2026-11-26.
+   * by j3: npx fetches it when the first thread of Codex starts, and never before. It uses the Codex sign-in the user already has. The modes are the ones the adapter reported on 2026-11-26, and 2.17.0 has them too.
    */
   val codex = AgentDefinition(
     "codex", "Codex",
-    // The adapter starts a session in "agent", its own automatic review; a thread's mode is applied once the session exists.
+    // The adapter starts a session in the mode that the sandbox of the user's Codex configuration gives; a thread's mode is applied once the session exists.
     modeIds = mapOf(
       PermissionMode.SUPERVISED to "read-only",
       PermissionMode.AUTO_ACCEPT_EDITS to "workspace-write",

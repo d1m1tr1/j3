@@ -10,8 +10,8 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Test
 
 /**
- * What a session is given as its tool server, on the wire. The handshake of 2026-12-02 read both adapters' schemas:
- * Claude's (0.112.0) takes a stdio server with `"type": "stdio"` or without `type`; Codex's (2.12.1) takes either and
+ * What a session is given as its tool server, on the wire. The handshakes of 2026-12-02 and 2026-12-23 read both adapters' schemas:
+ * Claude's (0.119.2) takes a stdio server with `"type": "stdio"` or without `type`; Codex's (2.17.0) takes either and
  * needs the command as a whole path.
  */
 class AcpToolServersTest {

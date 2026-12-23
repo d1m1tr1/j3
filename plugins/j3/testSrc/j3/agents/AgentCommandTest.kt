@@ -65,7 +65,16 @@ class AgentCommandTest {
   @Test
   fun `the codex command runs the pinned adapter through npx`(@TempDir dir: Path) {
     val npx = program(dir, "npx")
-    assertEquals(listOf(npx.toString(), "--prefer-offline", "-y", "@agentclientprotocol/codex-acp@2.12.1"), codexCommand(mapOf("PATH" to dir.toString())))
+    assertEquals(listOf(npx.toString(), "--prefer-offline", "-y", "@agentclientprotocol/codex-acp@2.17.0"), codexCommand(mapOf("PATH" to dir.toString())))
+  }
+
+  @Test
+  fun `the pinned Claude adapter is a release, not a preview, and the download text says its size`() {
+    val pkg = AgentDefinitions.claudePackage
+    assertEquals("0.119.2", pkg.version)
+    assertEquals("https://github.com/agentclientprotocol/claude-agent-acp/releases/download/v0.119.2/claude-agent-acp-darwin-arm64.zip", pkg.archiveUrl)
+    assertEquals("0a17566de066e66845f328516ac9aa0bb9831c9abc3232efdf8762359d4ef294", pkg.sha256)
+    assertEquals("Downloading the Claude agent 0.119.2 (about 226 MB). This happens once for each version.", downloadText(pkg))
   }
 
   @Test
@@ -89,9 +98,9 @@ class AgentCommandTest {
     assertEquals("Codex", AgentDefinitions.byId("codex")?.name)
   }
   /** The adapter as npx leaves it in [cache] once it has fetched it whole. */
-  private fun fetched(cache: Path, version: String = "2.12.1"): Path {
+  private fun fetched(cache: Path, version: String = "2.17.0"): Path {
     // npx's folder for one package is the first 16 hex digits of the SHA-512 of its spec.
-    val folder = cache.resolve("_npx/223c26cc8f48a740")
+    val folder = cache.resolve("_npx/1ffbc09f8df82f1f")
     val pkg = Files.createDirectories(folder.resolve("node_modules/@agentclientprotocol/codex-acp/dist"))
     Files.writeString(pkg.parent.resolve("package.json"), """{"name":"@agentclientprotocol/codex-acp","version":"$version","bin":{"codex-acp":"dist/index.js"}}""")
     Files.writeString(pkg.resolve("index.js"), "")
@@ -117,17 +126,17 @@ class AgentCommandTest {
     program(bin, "node")
     val cache = dir.resolve("cache")
     val env = mapOf("PATH" to bin.toString(), "npm_config_cache" to cache.toString())
-    val viaNpx = listOf(npx.toString(), "--prefer-offline", "-y", "@agentclientprotocol/codex-acp@2.12.1")
+    val viaNpx = listOf(npx.toString(), "--prefer-offline", "-y", "@agentclientprotocol/codex-acp@2.17.0")
     assertEquals(viaNpx, codexCommand(env))
     assertEquals("Getting the Codex adapter…", codexFetchNote(env))
-    fetched(cache, version = "2.11.0")
+    fetched(cache, version = "2.12.1")
     assertEquals(viaNpx, codexCommand(env))
     fetched(cache)
     // npx holds its lock while it installs: the tree is not whole yet.
-    Files.createDirectories(cache.resolve("_npx/223c26cc8f48a740/concurrency.lock"))
+    Files.createDirectories(cache.resolve("_npx/1ffbc09f8df82f1f/concurrency.lock"))
     assertEquals(viaNpx, codexCommand(env))
-    Files.delete(cache.resolve("_npx/223c26cc8f48a740/concurrency.lock"))
-    Files.delete(cache.resolve("_npx/223c26cc8f48a740/node_modules/.package-lock.json"))
+    Files.delete(cache.resolve("_npx/1ffbc09f8df82f1f/concurrency.lock"))
+    Files.delete(cache.resolve("_npx/1ffbc09f8df82f1f/node_modules/.package-lock.json"))
     assertEquals(viaNpx, codexCommand(env))
     // A check never takes that way ([codexProbeCommand]): it starts the adapter only as it lies whole on the disk.
     assertNull(codexProbeCommand(env))
