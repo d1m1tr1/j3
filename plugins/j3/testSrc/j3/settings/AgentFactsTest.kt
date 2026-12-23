@@ -355,6 +355,27 @@ class AgentFactsTest {
   }
 
   @Test
+  fun `N90 - updates turned off with no look online - too old, failed and not known offer no way to start the command`() {
+    val off = CliInfo("/x/bin/claude", "2.1.290", located = false, updates = true, updatesOff = j3.agents.Found.File("/Users/u/.claude/settings.json"))
+    fun row(cli: CliInfo, update: UpdateRun? = null) =
+      catalogPageRow(entry("claude"), "Claude Code", known(true, null, true), cli, emptySet(), update = update, home = "/Users/u", offer = offerOf(cli, null, switchOn = false))
+    val old = row(off)
+    assertEquals("Too old: 2.1.290, needs 2.1.327 · updates are turned off for Claude Code", old.words)
+    assertEquals(listOf(AgentButton.UPDATE), old.actions.map { it.button }.filter { it != AgentButton.CONFIGURE })
+    assertEquals("DISABLE_UPDATES turns off all updates of Claude Code, also claude update. j3 found it in the env of ~/.claude/settings.json.", old.wordsTip)
+    val never = setOf(AgentButton.RUN_UPDATE, AgentButton.CHECK_FOR_UPDATES)
+    assertTrue(row(off.copy(version = "2.1.352")).actions.none { it.button in never })
+    val failed = row(off.copy(version = "2.1.352"), UpdateRun.Ended("2.1.352", 1))
+    assertEquals(listOf(AgentButton.OPEN_TERMINAL), failed.actions.map { it.button })
+  }
+
+  @Test
+  fun `N90 - a press of Update that a check held up says so under the pointer`() {
+    val row = catalogPageRow(entry("claude"), "Claude Code", known(true, null, true), claudeCli, emptySet(), offer = j3.agents.Offer.Newer("2.1.345"), refused = UpdateStart.Busy)
+    assertEquals("A check of Claude Code has not ended yet. Press Update again in a moment." to true, row.actions.first().let { it.tip to it.enabled })
+  }
+
+  @Test
   fun `16 - DISABLE_AUTOUPDATER alone - the row of a newer version and one more line`() {
     val row = claudeRow(j3.agents.Offer.Newer("2.1.345"), newest(latest, "2.1.345", claudeSettings(background = j3.agents.Found.Environment)))
     assertEquals(AgentButton.RUN_UPDATE, row.actions.first().button)

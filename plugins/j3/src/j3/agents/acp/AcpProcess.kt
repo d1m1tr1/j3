@@ -126,6 +126,7 @@ fun startAgentProcess(
         while (true) {
           val line = bounded.next() ?: break
           if (wire == null) AcpWireTap.inbound?.invoke(line) else wire.inbound(line)
+          pipe?.line()
           send(normaliseIncoming(line))
         }
         if (bounded.gaveUp) {
@@ -141,9 +142,16 @@ fun startAgentProcess(
     }
     awaitClose { runCatching { reader.close() } }
   }.flowOn(Dispatchers.IO)
+  // A line that waits here is not handled yet: the agent is not quiet.
+  val handled = if (pipe == null) lines else kotlinx.coroutines.flow.flow {
+    lines.collect {
+      emit(it)
+      pipe.handled()
+    }
+  }
 
   val writer = process.outputStream.bufferedWriter()
-  return StdioTransport(scope, Dispatchers.IO, lines, { line ->
+  return StdioTransport(scope, Dispatchers.IO, handled, { line ->
     withContext(Dispatchers.IO) {
       if (wire == null) AcpWireTap.outbound?.invoke(line) else wire.outbound(line)
       writer.write(line)

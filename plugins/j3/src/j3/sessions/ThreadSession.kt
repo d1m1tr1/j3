@@ -2780,7 +2780,7 @@ class ThreadSession(
     // What an earlier start left is not this one's.
     startWaits = null
     val carries = run.origin == MessageOrigin.USER && !run.command
-    val connection = connectFor(run.stopFor, reducer, run.message.approvedFor, carries) ?: return false.also {
+    val connection = connectFor(run.stopFor, reducer, run.message.approvedFor, run.closesBefore, carries) ?: return false.also {
       run.waitsFor = startWaits
       startWaits = null
     }
@@ -2803,9 +2803,8 @@ class ThreadSession(
    */
   private suspend fun passGate(run: TurnRun): Boolean {
     val reducer = run.reducer
-    val closesBefore = closes.get()
     fun agentsGate() = j3.agents.gateId(store.get(threadId)?.agentId ?: agent.id)
-    fun ends() = stopRequested || closes.get() != closesBefore
+    fun ends() = stopRequested || closes.get() != run.closesBefore
     while (true) {
       val id = agentsGate()
       val name = agentNow(id)?.name ?: agent.name
@@ -3242,9 +3241,9 @@ class ThreadSession(
    * [connect] for a message. A Stop's message, which is for [stopFor], starts no agent and goes to no other one: null
    * then, and the message is let go.
    */
-  private suspend fun connectFor(stopFor: Any?, reducer: TranscriptReducer, approvedFor: j3.threads.AgentIdentity?, carries: Boolean): AgentConnection? {
+  private suspend fun connectFor(stopFor: Any?, reducer: TranscriptReducer, approvedFor: j3.threads.AgentIdentity?, closesBefore: Int, carries: Boolean): AgentConnection? {
     if (stillAsked(stopFor)) {
-      val made = connect(reducer, approvedFor, starts = stopFor !is AgentConnection, carries = carries && stopFor == null)
+      val made = connect(reducer, approvedFor, closesBefore, starts = stopFor !is AgentConnection, carries = carries && stopFor == null)
       if (made == null && stopFor !is AgentConnection) return null
       if (stopFor !is AgentConnection || made === stopFor) return made
     }
@@ -5258,7 +5257,7 @@ class ThreadSession(
   internal suspend fun startForDev(): AgentConnection? {
     val pass = j3.agents.AGENT_GATE.enter(j3.agents.gateId(agent.id), j3.agents.GateUse.TURN) ?: return null
     try {
-      return connect(TranscriptReducer(nextTurn(store.transcript(threadId))), approvedFor = null)
+      return connect(TranscriptReducer(nextTurn(store.transcript(threadId))), approvedFor = null, closesBefore = closes.get())
     }
     finally {
       pass.leave(null)
@@ -5882,10 +5881,10 @@ class ThreadSession(
    * The existing connection, or a newly started one. On failure writes an error notice and returns null. It is for a
    * message that was approved for [approvedFor], when that is given: another agent is not started for it.
    * With [starts] false no agent is started at all: null, and nothing is said, when the existing one cannot take it.
+   * [closesBefore] is the number of closes when the turn began: a close since then starts no agent.
    * [carries]: the message can carry the conversation, so another version of the agent may start for it ([makesRoom]).
    */
-  private suspend fun connect(reducer: TranscriptReducer, approvedFor: j3.threads.AgentIdentity?, starts: Boolean = true, carries: Boolean = false): AgentConnection? {
-    val closesBefore = closes.get()
+  private suspend fun connect(reducer: TranscriptReducer, approvedFor: j3.threads.AgentIdentity?, closesBefore: Int, starts: Boolean = true, carries: Boolean = false): AgentConnection? {
     suspend fun retire() {
       connection?.let { awaitCodexExit(it) }
       dropConnection()
@@ -5927,7 +5926,6 @@ class ThreadSession(
       if (it.exited?.isCompleted != true && modeDue !== it) {
         if (!starts || !carries || !makesRoom(it, closesBefore)) return it
         try { dropConnection() } finally { synchronized(gate) { replaced = null } }
-        if (closes.get() != closesBefore) return closedBeforeStart(reducer)
       }
       else retire()
     }
@@ -5938,6 +5936,7 @@ class ThreadSession(
       return null
     }
     if (stopRequested) return stoppedBeforeStart(reducer)
+    if (closes.get() != closesBefore) return closedBeforeStart(reducer)
     // The folder is noted before the agent is started in it, and until the session names it or the agent that did
     // not start is noted as ending: a clean-up never finds the folder without an agent in between.
     var before = thread
@@ -5956,7 +5955,7 @@ class ThreadSession(
           if (closes.get() != closesBefore) return closedBeforeStart(reducer, waitedForFolder = true)
           // A clean-up that had the folder can have taken it from the thread: the thread is read again.
           val now = store.get(threadId) ?: return null
-          if (now.workDir == before.workDir) return startAdmitted(now, reducer, closes.get())
+          if (now.workDir == before.workDir) return startAdmitted(now, reducer, closesBefore)
           before = now
         }
         finally {
@@ -6020,7 +6019,7 @@ class ThreadSession(
    * that asks for a sign-in says so in the chat, with the way to sign in, unless the user changed to it. So does an
    * agent that j3 does not know.
    */
-  private fun didNotStart(e: Throwable, thread: j3.threads.J3Thread, reducer: TranscriptReducer, version: String? = null): AgentConnection? {
+  private suspend fun didNotStart(e: Throwable, thread: j3.threads.J3Thread, reducer: TranscriptReducer, version: String? = null): AgentConnection? {
     // The kind of the failure only: its words can be an agent's.
     LOG.warn("j3: the agent ${agent.id} did not start (${e.javaClass.simpleName})")
     val inChat = when {
@@ -6029,8 +6028,36 @@ class ThreadSession(
       e is j3.agents.AgentNotSetUp -> AgentEvent.Failed(e.message.orEmpty())
       else -> null
     }
-    if (inChat != null) reducer.apply(inChat)?.let { store.append(threadId, it) } else startWaits = unstarted(e, version)
+    if (inChat != null) reducer.apply(inChat)?.let { store.append(threadId, it) }
+    else startWaits = unstarted(e, version).let { if (e is j3.agents.ProgramProblem) Unstarted(it.words, it.problem?.let { said -> withUpdate(said, e) }) else it }
     return null
+  }
+
+  /** [said] of a program that is too old, with what the user can do: whether its updates are turned off, else whether it can update itself. */
+  private suspend fun withUpdate(said: SwitchProblem, why: j3.agents.ProgramProblem): SwitchProblem {
+    if (why.kind != j3.agents.ProgramProblem.Kind.TOO_OLD) return said
+    val finder = j3.agents.AgentPrograms.finder
+    return withContext(Dispatchers.IO) {
+      if (finder.updatesOff(why.agentId) != null) said.copy(updatesOff = true)
+      else said.copy(version = why.version, updates = why.program?.takeIf { program -> finder.cli(why.agentId, null)?.let { it.updates && it.program == program && it.version == why.version } == true })
+    }
+  }
+
+  /**
+   * The program of the agent [agentId] can be another one now. A thread whose line says that it is missing or too old says
+   * what is true now, or nothing. It sends nothing: the message is where it is.
+   */
+  suspend fun programChanged(agentId: String) {
+    val said = _switchProblem.value?.takeIf { it.kind.ofProgram && j3.agents.gateId(it.agentId) == agentId } ?: return
+    val now = try {
+      j3.agents.AgentPrograms.ready(agentId)
+      null
+    }
+    catch (e: j3.agents.ProgramProblem) {
+      unstarted(e, null).problem?.let { withUpdate(it, e) }?.copy(agentId = said.agentId, inQueue = said.inQueue, messageId = said.messageId)
+    }
+    // Not over what was said meanwhile.
+    _switchProblem.compareAndSet(said, now)
   }
 
   /** The published agent that is not in the thread's mode yet: it takes no message, a steered one either. */

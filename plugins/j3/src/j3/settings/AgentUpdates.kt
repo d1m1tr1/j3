@@ -18,10 +18,8 @@ import j3.ui.kit.KitSpace
 import j3.ui.kit.KitSwing
 import j3.ui.kit.KitSwingType
 import j3.agents.AGENT_GATE
-import j3.agents.AgentDefinitions
 import j3.agents.AgentGate
-import j3.agents.Begun
-import j3.agents.ProgramChange
+import j3.agents.AgentPrograms
 import j3.agents.UpdatePhase
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -121,46 +119,75 @@ class AgentUpdatesService(private val scope: CoroutineScope) : Disposable {
     }
   }
 
+  private val _refused = MutableStateFlow<Map<String, UpdateStart>>(emptyMap())
+
+  /** By agent id: why its last press of Update did not begin. Until the next press, and until a page opens. */
+  val refused: StateFlow<Map<String, UpdateStart>> = _refused
+
   /**
-   * Starts the update of [agentId], whose CLI is [program] (as the row found it), at version [before]. Nothing
-   * starts while its update runs, while a one-off request of it runs, or while [working] threads of it are working.
+   * Starts the update of [offer], for the program and the version that were shown and for no other. A press while it runs
+   * shows its terminal. [page]: the programs of a page of the settings that the offer is of; null: the stored ones.
+   * [newest]: what j3 knew of the newest version, for the facts over the terminal.
    */
-  internal fun start(
-    project: Project?, parent: Component?, agentId: String, agentName: String, program: String, before: String?,
-    /** The rows of facts over the terminal ([j3.agents.updateFacts]); [wanted] is the version its place named, null: none known. */
-    facts: List<Pair<String, String>> = emptyList(), wanted: String? = null, working: () -> Int,
-  ) {
-    val start = signInStart(j3.agents.updateArgv(program), AgentDefinitions.envFor(agentId), System.getProperty("user.home")) ?: return
-    scope.launch {
-      val hold = (AGENT_GATE.begin(ProgramChange.UPDATE, agentId, working) as? Begun.Yes)?.hold ?: return@launch
-      withContext(Dispatchers.EDT + ModalityState.any().asContextElement()) { run(project, parent, agentId, agentName, program, before, start, facts, wanted, hold) }
+  suspend fun start(project: Project?, parent: Component?, offer: UpdateOffer, page: List<AgentProgram>? = null, newest: Newest? = null): UpdateStart {
+    val id = offer.agentId
+    if (_updates.value[id] is UpdateRun.Running) {
+      withContext(Dispatchers.EDT + ModalityState.any().asContextElement()) { open(parent, id) }
+      return UpdateStart.Started
+    }
+    _refused.update { it - id }
+    val finder = AgentPrograms.finder
+    val begun = beginUpdate(offer, finder, page) { workingByAgent()[id] ?: 0 }
+    val hold = begun.hold
+    if (hold == null) {
+      val refused = begun.refused ?: UpdateStart.Waits
+      _refused.update { it + (id to refused) }
+      // What was offered is not true any more: it is looked at and drawn again.
+      if (refused != UpdateStart.Waits && refused != UpdateStart.Busy) lookAgain(id)
+      return refused
+    }
+    var runs = false
+    try {
+      val start = signInStart(j3.agents.updateArgv(offer.program.path), finder.environment(offer.program.path), System.getProperty("user.home")) ?: return UpdateStart.NoCommand
+      val facts = j3.agents.updateFacts(offer.agentName, offer.program.path, System.getProperty("user.home"), offer.version, newest)
+      withContext(kotlinx.coroutines.NonCancellable + Dispatchers.EDT + ModalityState.any().asContextElement()) {
+        runs = true
+        run(project, parent, offer, start, facts, hold)
+      }
+      return UpdateStart.Started
+    }
+    finally {
+      if (!runs) hold.end()
     }
   }
 
+  /** A press of Update on [offer], as [start]. It returns at once. */
+  fun press(project: Project?, parent: Component?, offer: UpdateOffer, page: List<AgentProgram>? = null, newest: Newest? = null) {
+    scope.launch { start(project, parent, offer, page, newest) }
+  }
+
+  /** The program of [agentId] can be another one now: the rows and the lines over the boxes are looked at again. */
+  private fun lookAgain(agentId: String) {
+    AgentStatesService.getInstance().askAnew(agentId)
+    scope.launch { j3.sessions.ThreadSessions.getInstance().programChanged(agentId) }
+  }
+
   /** Runs the command of an update under its [hold]. On the UI thread. */
-  private fun run(
-    project: Project?, parent: Component?, agentId: String, agentName: String, program: String, before: String?, start: SignInStart, facts: List<Pair<String, String>>,
-    wanted: String?, hold: AgentGate.UpdateHold,
-  ) {
+  private fun run(project: Project?, parent: Component?, offer: UpdateOffer, start: SignInStart, facts: List<Pair<String, String>>, hold: AgentGate.UpdateHold) {
+    val (agentId, agentName, _, before, wanted) = offer
     runs.remove(agentId)?.let { Disposer.dispose(it.terminal) }
     quietTerminalStarts()
     lateinit var terminal: UpdateTerminal
-    val run = ProgramRun(scope, hold, look = {
-      // Also after one that failed: a script's file does not change with what it starts.
-      j3.agents.AgentPrograms.versions.forget(agentId)
-      val (found, version) = j3.agents.AgentPrograms.installed(agentId)
-      if ((found as? j3.agents.ProgramFound.There)?.program?.path == program) version else j3.agents.AgentProbe().version(agentId, AgentDefinitions.envFor(agentId), program)
-    }) { end, after ->
+    val run = ProgramRun(scope, hold, look = { versionAfter(offer, AgentPrograms.finder) }) { end, after ->
       val exit = end.exit(before, after)
       ApplicationManager.getApplication().invokeLater({
         // What the user said to have ended is said as that: j3 saw no failure.
         terminal.says(j3.agents.updateOutcome(agentName, if (end == CommandEnd.SaidEnded) 0 else exit, before, after, wanted))
         if (runs[agentId]?.terminal === terminal) {
           _updates.update { it + (agentId to UpdateRun.Ended(before, exit)) }
-          val service = AgentStatesService.getInstance()
-          service.askAnew(agentId)
+          lookAgain(agentId)
           // The new program's place is asked anew: the row says what is true after the update.
-          AgentVersionsService.getInstance().lookAfterUpdate(service.states, agentId)
+          AgentVersionsService.getInstance().lookAfterUpdate(AgentStatesService.getInstance().states, agentId)
         }
       }, ModalityState.any())
     }
@@ -187,6 +214,7 @@ class AgentUpdatesService(private val scope: CoroutineScope) : Disposable {
   /** The page opened: what an update that ended said is said no more. */
   fun forgetEnded() {
     _updates.update { now -> now.filterValues { it is UpdateRun.Running } }
+    _refused.value = emptyMap()
   }
 
   /** For the dev check: the terminal of [agentId]'s last update. */

@@ -136,7 +136,7 @@ class AgentStates(
       // Asked anew with another program meanwhile: this one is not the agent's any more.
       if (agents().none { it === definition } || asking.time != (times[definition.id] ?: 0)) return@taken
       _clis.update { it + (definition.id to found) }
-      book.found(definition.id, program, found.version, minimumOf(definition.id), found.updates, ticket)
+      book.found(definition.id, program, found.version, minimumOf(definition.id), found.updates, found.updatesOff, ticket)
     }
     val state = try {
       if (asking.handshake) probe(definition) else look(definition)

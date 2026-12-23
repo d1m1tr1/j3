@@ -22,11 +22,11 @@ import java.util.concurrent.atomic.AtomicInteger
 /* A thread of a fake Claude Code whose installed program is a file of the test (#90, Tasks 9 and 10). */
 
 /** The installed program: a file in the home of the test, and the version that it says. */
-internal class RestartProgram(private val dir: Path) {
+internal class RestartProgram(private val dir: Path, home: Path) {
   @Volatile var version: String? = "2.1.352"
   val reads = AtomicInteger()
   @Volatile var now = 1_000L
-  val finder = AgentProgramFinder({ mapOf("PATH" to "$dir") }, read = { _: InstalledProgram, _ -> reads.incrementAndGet(); version }, now = { now })
+  val finder = AgentProgramFinder({ mapOf("PATH" to "$dir") }, read = { _: InstalledProgram, _ -> reads.incrementAndGet(); version }, home = "$home", now = { now })
   init { put(version) }
   /** Another file, as an update in another terminal leaves it. */
   fun put(version: String?) {
@@ -58,13 +58,17 @@ internal class RestartFixture(val store: ThreadStore, val id: String, val sessio
 }
 
 /** An idle thread after one reply; [first] is what the agent does for it. */
-internal suspend fun restartThread(scope: CoroutineScope, home: Path, first: List<AgentEvent> = emptyList(), plan: (SwitchAgents.Plan) -> Unit = {}): RestartFixture {
-  val program = RestartProgram(home.resolve("bin"))
+internal suspend fun restartThread(scope: CoroutineScope, home: Path, first: List<AgentEvent> = emptyList(),
+                                   /** Runs before the snapshot of each turn after the first one. */
+                                   folders: (RestartFixture) -> Unit = {}, plan: (SwitchAgents.Plan) -> Unit = {}): RestartFixture {
+  val program = RestartProgram(home.resolve("bin"), home)
   AgentPrograms.forTest = program.finder
   val agents = SwitchAgents("claude")
   val store = ThreadStore()
   val id = store.create("/tmp", "claude", null, "New thread").id
-  val session = ThreadSession(id, store, agents.claude, scope, currentAgent = agents::byId, claudeConfig = { Path.of("/nonexistent-j3-test-config") })
+  var made: RestartFixture? = null
+  val session = ThreadSession(id, store, agents.claude, scope, currentAgent = agents::byId, claudeConfig = { Path.of("/nonexistent-j3-test-config") },
+                              checkpoints = { made?.let(folders); j3.checkpoints.Checkpoints(id, Path.of(it)) })
   session.agentsDoneWaitMs = 20
   val f = RestartFixture(store, id, session, agents, program)
   f.next {
@@ -72,6 +76,8 @@ internal suspend fun restartThread(scope: CoroutineScope, home: Path, first: Lis
     plan(it)
   }
   f.says("first")
+  f.session.awaitSnapshots()
+  made = f
   return f
 }
 

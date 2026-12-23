@@ -116,8 +116,7 @@ internal suspend fun p15AgentUpdate(project: Project, remember: (String) -> Unit
     val program = cli.path ?: return "$id: no program"
     // Never a real CLI: only the fakes of this command are updated.
     if (!Path.of(program).startsWith(dir) || !cli.updates) return "$id: not a fake, nothing was pressed ($program)"
-    withContext(Dispatchers.EDT) { updates.start(project, null, id, name, program, cli.version) { j3.settings.workingByAgent()[id] ?: 0 } }
-    return "pressed"
+    return "pressed: " + updates.start(project, null, j3.settings.UpdateOffer(id, name, cli.program ?: return "$id: no program", cli.version), states.held)
   }
   suspend fun ended(id: String): Boolean = withTimeoutOrNull(30_000) { while (updates.updates.value[id] !is j3.settings.UpdateRun.Ended) delay(200); true } ?: false
   suspend fun closeTerminal(id: String) = withContext(ANY_EDT) { updates.terminalOf(id)?.window?.close(com.intellij.openapi.ui.DialogWrapper.CANCEL_EXIT_CODE) }
@@ -321,8 +320,7 @@ internal suspend fun p15AgentVersions(project: Project): String {
     // Never a real program: only the fake of this command is updated.
     if (!Path.of(program).startsWith(claudeDir)) return run { said += "$name: not the fake, nothing was pressed" }
     val known = versions.versions.newest.value["claude"]?.takeIf { it.program == program }
-    val facts = j3.agents.updateFacts("Claude Code", program, System.getProperty("user.home"), cli.version, known)
-    withContext(Dispatchers.EDT) { updates.start(project, null, "claude", "Claude Code", program, cli.version, facts, wanted) { 0 } }
+    updates.start(project, null, j3.settings.UpdateOffer("claude", "Claude Code", cli.program ?: return, cli.version, wanted), states.held, known)
     withTimeoutOrNull(30_000) { while (updates.terminalOf("claude")?.result == null) delay(200) }
     delay(800)
     // The window is modal: the theme changes on the UI thread in any modality, or it would wait for the window.

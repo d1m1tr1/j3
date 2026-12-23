@@ -200,6 +200,9 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
   /** The folders in which agents run: those of the open sessions, and those that were let go and have not ended. */
   fun runningIn(): List<String> = sessions.all().mapNotNull { it.connectionFolder } + ending.folders()
 
+  /** The program of the agent [agentId] can be another one now: what a thread says of the one before is looked at again. */
+  suspend fun programChanged(agentId: String): Unit = sessions.all().forEach { it.programChanged(agentId) }
+
   internal fun hasPreviewWork(id: String) = sessions.all().any { it.hasPreviewWork(id) }
 
   /** The folders of the agents that follow a background command or a subagent. Makes no session. */

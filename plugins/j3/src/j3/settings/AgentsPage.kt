@@ -750,12 +750,11 @@ internal class J3AgentsConfigurable(
       AgentButton.RUN_UPDATE, AgentButton.CHECK_FOR_UPDATES -> {
         // The program the row found and named in the button's tip: the one that updates itself.
         val cli = states.book.all.value[row.id]?.cli?.takeIf { it.updates } ?: return
-        val program = cli.path ?: return
-        // What j3 knew when the window opened: the facts over its terminal, and the version the place named.
-        val known = versions.newest.value[row.id]?.takeIf { it.program == program && J3SettingsService.getInstance().values.value.agentVersionLook }
-        val facts = j3.agents.updateFacts(row.name, program, System.getProperty("user.home"), cli.version, known)
-        val wanted = known?.version?.takeIf { known.place != null && !known.failed }
-        AgentUpdatesService.getInstance().start(project, component, row.id, row.name, program, cli.version, facts, wanted) { workingThreads(row.id) }
+        val program = cli.program ?: return
+        // What j3 knew at the press: the facts over the terminal, and the version the place named.
+        val known = versions.newest.value[row.id]?.takeIf { it.program == program.path && J3SettingsService.getInstance().values.value.agentVersionLook }
+        val offer = UpdateOffer(row.id, row.name, program, cli.version, known?.version?.takeIf { known.place != null && !known.failed })
+        AgentUpdatesService.getInstance().press(project, component, offer, states.held, known)
       }
       AgentButton.OPEN_TERMINAL -> AgentUpdatesService.getInstance().open(component, row.id)
       AgentButton.HAS_ENDED -> AgentUpdatesService.getInstance().saidEnded(row.id)
@@ -846,6 +845,7 @@ internal class J3AgentsConfigurable(
       val checks by states.checks.collectAsState()
       val ready by states.book.all.collectAsState()
       val signIns by statesService.signIns.collectAsState()
+      val refused by AgentUpdatesService.getInstance().refused.collectAsState()
       val holds by j3.agents.AGENT_GATE.holds.collectAsState()
       val updates by AgentUpdatesService.getInstance().updates.collectAsState()
       val newest by versions.newest.collectAsState()
@@ -875,7 +875,7 @@ internal class J3AgentsConfigurable(
           val known = newest[agent.id]?.takeIf { cli?.path != null && it.program == cli.path }
           return@pageRows catalogPageRow(
             entry, agent.name, rowCheck(ready[agent.id], checks[agent.id]), cli, hidden, after = signIns[agent.id], update = updates[agent.id], working = working[agent.id] ?: 0, home = home, requests = (holds[agent.id]?.oneOffs ?: 0) > 0,
-            offer = offerOf(cli, newest[agent.id], lookOn), newest = known,
+            offer = offerOf(cli, newest[agent.id], lookOn), newest = known, refused = refused[agent.id],
           ).let { row -> row.copy(source = sourceLine(known, lookOn, now, home).takeIf { updates[agent.id] !is UpdateRun.Running }) }
         }
         // An agent of the page that is not set up yet was never asked about: its program is looked for when the page is applied.
@@ -916,9 +916,6 @@ internal class J3AgentsConfigurable(
       AgentsPageSeen.panel = java.lang.ref.WeakReference(it)
     }
   }
-
-  /** How many threads of [agentId] are working now: in a turn, or waiting on the user in one. */
-  private fun workingThreads(agentId: String): Int = workingByAgent()[agentId] ?: 0
 
   override fun isModified(): Boolean = model.isModified
 

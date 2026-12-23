@@ -19,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -37,13 +38,15 @@ import j3.ui.kit.KitSpace.dp as S
 import j3.ui.kit.KitTooltip
 
 /** What the user can press in the line over the box after a change of agent. */
-enum class SwitchLink { SIGN_IN, TRY_AGAIN, BACK, INSTALL, SETTINGS, HOW_TO_UPDATE }
+enum class SwitchLink { SIGN_IN, TRY_AGAIN, BACK, INSTALL, SETTINGS, UPDATE, HOW_TO_UPDATE }
 
 /**
  * The line over the box after a change to the agent [agentName] (board `SwitchAgent`, S3 and S5): its badge, or an amber
  * dot when it [warns] of a failure, the [text] and the [links]. [backTo] is the agent that `Back to …` names.
  */
-data class SwitchLine(val agentId: String, val agentName: String, val warns: Boolean, val text: String, val links: List<SwitchLink>, val backTo: String? = null, val tip: String? = null, val queued: String? = null)
+data class SwitchLine(val agentId: String, val agentName: String, val warns: Boolean, val text: String, val links: List<SwitchLink>, val backTo: String? = null, val tip: String? = null, val queued: String? = null,
+                      /** The program that `Update` is for. */
+                      val updates: j3.agents.InstalledProgram? = null)
 
 /**
  * The line of a [thread] whose agent did not start: its program is missing or too old, or it failed. [replies] says
@@ -58,7 +61,8 @@ private fun notStartedLine(thread: J3Thread, agentName: String, problem: SwitchP
     SwitchProblem.Kind.NOT_INSTALLED -> versionWord(if (replies && hadCopy) "start.notInstalledNow" else "start.notInstalled", agentName) to
       listOfNotNull(SwitchLink.INSTALL.takeIf { installPage(thread.agentId) != null }) + settings
     SwitchProblem.Kind.TOO_OLD ->
-      if (problem.updatesOff) problem.detail.orEmpty() + " " + versionWord("start.updatesOff", agentName) to listOf(SwitchLink.HOW_TO_UPDATE) else problem.detail.orEmpty() to settings
+      if (problem.updatesOff) problem.detail.orEmpty() + " " + versionWord("start.updatesOff", agentName) to listOf(SwitchLink.HOW_TO_UPDATE)
+      else problem.detail.orEmpty() to listOf(if (problem.updates != null) SwitchLink.UPDATE else SwitchLink.HOW_TO_UPDATE)
     SwitchProblem.Kind.TIME -> switchWord("start.time", agentName, problem.detail.orEmpty()) to if (thread.opening) again else again + settings
     SwitchProblem.Kind.START -> (problem.version?.let { versionWord("start.didNotStart", agentName, it) } ?: switchWord("start.failed", agentName)) to if (thread.opening) again else again + settings
     SwitchProblem.Kind.OLD_AGENT -> switchWord("start.old", problem.detail.orEmpty()) to again
@@ -68,7 +72,7 @@ private fun notStartedLine(thread: J3Thread, agentName: String, problem: SwitchP
   val where = if (kept) switchWord(if (problem.inQueue) "strip.queued" else "strip.kept") else versionWord(if (problem.inQueue) "strip.queue" else "strip.box")
   val back = thread.previous?.takeIf { thread.opening }
   return SwitchLine(thread.agentId, agentName, true, "$what $where", links + listOfNotNull(back?.let { SwitchLink.BACK }), back?.agentName,
-                    problem.detail.takeIf { problem.kind == SwitchProblem.Kind.START }, queued = problem.messageId)
+                    problem.detail.takeIf { problem.kind == SwitchProblem.Kind.START }, queued = problem.messageId, updates = problem.updates)
 }
 
 /**
@@ -106,6 +110,19 @@ internal fun switchLine(thread: J3Thread, agentName: String, problem: SwitchProb
   return SwitchLine(thread.agentId, agentName, false, text, backLink, back?.agentName)
 }
 
+/** `Update` in the line: what it says under the pointer, and whether it can be pressed. */
+data class UpdatePress(val tip: String?, val enabled: Boolean)
+
+/**
+ * `Update` for the [program] of the agent [agentName], with what [held] holds its gate now: dim while a thread or a one-off
+ * request of the agent runs. [refused] is why the last press did not begin.
+ */
+internal fun updatePress(program: j3.agents.InstalledProgram?, agentName: String, held: j3.agents.GateHeld, refused: j3.settings.UpdateStart?): UpdatePress = when {
+  held.turns > 0 -> UpdatePress(j3.agents.updateWaitsTip(held.turns, agentName), false)
+  held.oneOffs > 0 -> UpdatePress(j3.agents.updateWaitsForRequestTip(agentName), false)
+  else -> UpdatePress(j3.settings.refusedTip(refused, agentName) ?: program?.let { j3.agents.updateTip(it.path.substringAfterLast('/')) }, true)
+}
+
 /** The least room of the words beside the links: with less, the links go under them. */
 private const val STRIP_WORDS = 230
 
@@ -115,7 +132,7 @@ private const val STRIP_DOT = 8
 /** The line [line] over the box. [canTry]: there is something in the box that `Try again` can send. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun SwitchStrip(line: SwitchLine, canTry: Boolean, onLink: (SwitchLink) -> Unit) {
+internal fun SwitchStrip(line: SwitchLine, canTry: Boolean, update: UpdatePress = UpdatePress(null, true), onLink: (SwitchLink) -> Unit) {
   val shape = RoundedCornerShape(KitRadius.dp.card)
   val warnInk = Kit.colors.warning
   Layout(
@@ -131,7 +148,15 @@ internal fun SwitchStrip(line: SwitchLine, canTry: Boolean, onLink: (SwitchLink)
         }
       }
       FlowRow(horizontalArrangement = Arrangement.spacedBy(S.s3), verticalArrangement = Arrangement.spacedBy(S.s1)) {
-        for (link in line.links) StripLink(linkWords(link, line), enabled = link != SwitchLink.TRY_AGAIN || canTry) { onLink(link) }
+        for (link in line.links) {
+          val tip = update.tip.takeIf { link == SwitchLink.UPDATE }
+          val enabled = when (link) {
+            SwitchLink.TRY_AGAIN -> canTry
+            SwitchLink.UPDATE -> update.enabled
+            else -> true
+          }
+          KitTooltip(tip.orEmpty(), enabled = tip != null) { StripLink(linkWords(link, line), enabled, tip) { onLink(link) } }
+        }
       }
     },
   ) { (words, links), constraints ->
@@ -163,12 +188,13 @@ private fun linkWords(link: SwitchLink, line: SwitchLine): String = when (link) 
   SwitchLink.BACK -> switchWord("strip.back", line.backTo.orEmpty())
   SwitchLink.INSTALL -> RowControl.INSTALL.label
   SwitchLink.SETTINGS -> versionWord("strip.settings")
+  SwitchLink.UPDATE -> j3.agents.UPDATE_LABEL
   SwitchLink.HOW_TO_UPDATE -> RowControl.UPDATE.label
 }
 
 @Composable
-private fun StripLink(words: String, enabled: Boolean, onClick: () -> Unit) = BasicText(
-  words, Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick), style = Kit.type.secondary.copy(color = if (enabled) Kit.colors.link else Kit.colors.inkMuted),
+private fun StripLink(words: String, enabled: Boolean, tip: String?, onClick: () -> Unit) = BasicText(
+  words, Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick).semantics { if (tip != null) contentDescription = "$words. $tip" }, style = Kit.type.secondary.copy(color = if (enabled) Kit.colors.link else Kit.colors.inkMuted),
 )
 
 /** For whom a waiting message of another thread was approved, when that is not the agent [now], called [nowName]; null when it is. [nameOf] names an agent by its id. */

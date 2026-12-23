@@ -131,13 +131,30 @@ class SwitchStripTest {
     val gone = j3.agents.ProgramProblem.locatedGone("claude", "Claude Code", "/Users/me/bin/claude", "/Users/me").message
     assertEquals("Claude Code was not found at ~/bin/claude. Your message is back in the box." to listOf(SwitchLink.SETTINGS), notStarted(Kind.LOCATED_GONE, detail = gone))
     val old = j3.agents.ProgramProblem.tooOld("claude", "Claude Code", "2.1.290", "2.1.331").message
-    assertEquals("Claude Code 2.1.290 is too old for j3, which needs 2.1.331. Your message is back in the box." to listOf(SwitchLink.SETTINGS), notStarted(Kind.TOO_OLD, detail = old))
+    assertEquals("Claude Code 2.1.290 is too old for j3, which needs 2.1.331. Your message is back in the box." to listOf(SwitchLink.HOW_TO_UPDATE), notStarted(Kind.TOO_OLD, detail = old))
     assertEquals("Claude Code 2.1.290 is too old for j3, which needs 2.1.331. Updates are turned off for Claude Code. Your message is in the queue." to listOf(SwitchLink.HOW_TO_UPDATE), notStarted(Kind.TOO_OLD, detail = old, updatesOff = true, inQueue = true))
     val again = listOf(SwitchLink.TRY_AGAIN, SwitchLink.SETTINGS)
     assertEquals("Claude Code could not start. Your message is back in the box." to again, notStarted(Kind.START, detail = "Claude Code needs Node.js."))
     val version = switchLine(claude, "Claude Code", SwitchProblem(Kind.START, "claude", version = "2.1.357"), 0, signsIn = true, idle = true, cut = false)!!
     assertEquals("Claude Code 2.1.357 did not start. Your message is back in the box." to again, version.text to version.links)
     assertEquals("Claude Code did not start within 120 s. Your message is in the queue." to again, notStarted(Kind.TIME, detail = "120 s", inQueue = true))
+  }
+
+  @Test
+  fun `N90 - a program that is too old and can update itself offers Update, which is dim while its agent runs`() = runComposeUiTest {
+    val program = j3.agents.InstalledProgram("claude", "/x/bin/claude", "/x/bin/claude", j3.agents.FileMark("/x/bin/claude", 1, 1), located = false, script = true)
+    val said = switchLine(plain.copy(agentId = "claude"), "Claude Code", SwitchProblem(Kind.TOO_OLD, "claude", "Claude Code 2.1.290 is too old for j3, which needs 2.1.331.", version = "2.1.290", updates = program),
+                          0, signsIn = true, idle = true, cut = false)!!
+    assertEquals(listOf(SwitchLink.UPDATE) to program, said.links to said.updates)
+    fun press(held: j3.agents.GateHeld = j3.agents.GateHeld(), refused: j3.settings.UpdateStart? = null) = updatePress(program, "Claude Code", held, refused)
+    assertEquals(UpdatePress("Runs: claude update", true), press())
+    assertEquals(UpdatePress(j3.agents.updateWaitsTip(1, "Claude Code"), false), press(j3.agents.GateHeld(turns = 1)))
+    assertEquals(UpdatePress("Claude Code is answering a short request of j3. Update when it has ended.", false), press(j3.agents.GateHeld(oneOffs = 1)))
+    assertEquals(UpdatePress("A check of Claude Code has not ended yet. Press Update again in a moment.", true), press(refused = j3.settings.UpdateStart.Busy))
+    val pressed = ArrayList<SwitchLink>()
+    show(said, 624, canTry = false, pressed = pressed)
+    onNodeWithText("Update").performClick()
+    runOnIdle { assertEquals(listOf(SwitchLink.UPDATE), pressed) }
   }
 
   @Test

@@ -3,10 +3,12 @@ package j3.agents
 import com.intellij.diagnostic.rethrowControlFlowException
 import j3.settings.AgentProgram
 import j3.settings.AgentStatesService
+import j3.settings.AgentVersionsDev
 import j3.settings.CliInfo
 import j3.settings.J3SettingsService
 import j3.settings.programOf
 import j3.settings.shortPath
+import j3.settings.withProgram
 import com.intellij.openapi.application.ApplicationManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,7 +33,11 @@ internal fun versionWord(key: String, vararg args: Any): String =
   if (args.isEmpty()) versionWords.getString(key) else MessageFormat.format(versionWords.getString(key), *args)
 
 /** Why no start of the agent [agentId] was tried. The message is a sentence of j3's, which says nothing of where the user's message is. */
-class ProgramProblem(val kind: Kind, val agentId: String, message: String) : AgentStartProblem(message) {
+class ProgramProblem(
+  val kind: Kind, val agentId: String, message: String,
+  /** The program that is too old, and its version. */
+  val program: InstalledProgram? = null, val version: String? = null,
+) : AgentStartProblem(message) {
   enum class Kind { NOT_INSTALLED, LOCATED_GONE, TOO_OLD }
 
   companion object {
@@ -41,8 +47,8 @@ class ProgramProblem(val kind: Kind, val agentId: String, message: String) : Age
     fun locatedGone(agentId: String, name: String, path: String, home: String): ProgramProblem =
       ProgramProblem(Kind.LOCATED_GONE, agentId, versionWord("start.locatedGone", name, shortPath(path, home)))
 
-    fun tooOld(agentId: String, name: String, version: String, minimum: String): ProgramProblem =
-      ProgramProblem(Kind.TOO_OLD, agentId, versionWord("start.tooOld", name, version, minimum))
+    fun tooOld(agentId: String, name: String, version: String, minimum: String, program: InstalledProgram? = null): ProgramProblem =
+      ProgramProblem(Kind.TOO_OLD, agentId, versionWord("start.tooOld", name, version, minimum), program, version)
   }
 }
 
@@ -73,7 +79,7 @@ class ProgramVersions(private val read: suspend (InstalledProgram) -> String?, p
   private val kept = ConcurrentHashMap<String, Kept>()
   /** By agent: one program is started at a time. */
   private val reading = ConcurrentHashMap<String, Mutex>()
-  /** By agent: goes up with [put] and [forget], so that a read that began before them is not kept. Guarded by itself. */
+  /** By agent: goes up with [forget] and with what an update put in, so that a read that began before them is not kept. Guarded by itself. */
   private val changes = HashMap<String, Int>()
   /** Numbers the reads and the writes in the order in which they begin. Guarded by [changes]. */
   private var order = 0L
@@ -105,7 +111,8 @@ class ProgramVersions(private val read: suspend (InstalledProgram) -> String?, p
   /** Puts in what the owner of an update read itself; what a read said that began as [began] ([begin]) only when nothing that began later was written. */
   fun put(program: InstalledProgram, version: String?, began: Long? = null): Unit = synchronized(changes) {
     if (!isLatest(program.agentId, began ?: ++order)) return
-    changes.merge(program.agentId, 1, Int::plus)
+    // What another read said cuts none off: of two reads the one that began later counts, whichever ends last.
+    if (began == null) changes.merge(program.agentId, 1, Int::plus)
     if (version == null) kept.remove(program.agentId) else kept[program.agentId] = Kept(program.mark, version, now())
   }
 
@@ -153,7 +160,9 @@ enum class ReadyState { NOT_CHECKED, NOT_INSTALLED, LOCATED_GONE, TOO_OLD, CHECK
  * an agent with no program that j3 knows), that program's own [version], the lowest one that j3 takes ([minimum]), and
  * what the agent said ([check]; null: not asked). [updates]: the program's help lists an update command.
  */
-data class Readiness(val agentId: String, val found: ProgramFound?, val version: String?, val minimum: String?, val check: AgentState?, val updates: Boolean = false) {
+data class Readiness(val agentId: String, val found: ProgramFound?, val version: String?, val minimum: String?, val check: AgentState?, val updates: Boolean = false,
+                     /** Where the updates of the agent are turned off; null: they are not, as far as j3 can read. */
+                     val updatesOff: Found? = null) {
   val state: ReadyState
     get() = when {
       found == null && check == null -> ReadyState.NOT_CHECKED
@@ -186,15 +195,16 @@ class ReadinessBook {
 
   /**
    * The program of [agentId] was looked for: [found], with its [version]. What the agent said stays while its program is
-   * the same one. [updates]: whether its help lists an update; null when that was not asked.
+   * the same one. [updates]: whether its help lists an update; null when that was not asked, and [updatesOff] was not read then either.
    */
   @Synchronized
-  fun found(agentId: String, found: ProgramFound, version: String?, minimum: String?, updates: Boolean? = null, ticket: Long = ticket()) {
+  fun found(agentId: String, found: ProgramFound, version: String?, minimum: String?, updates: Boolean? = null, updatesOff: Found? = null, ticket: Long = ticket()) {
     val order = written.getOrPut(agentId) { Written() }
     if (ticket < order.found) return
     order.found = ticket
-    val before = _all.value[agentId]?.takeIf { it.found == found }
-    _all.value += agentId to Readiness(agentId, found, version, minimum, before?.check, updates ?: before?.updates ?: false)
+    val known = _all.value[agentId]
+    val before = known?.takeIf { it.found == found }
+    _all.value += agentId to Readiness(agentId, found, version, minimum, before?.check, updates ?: before?.updates ?: false, if (updates != null) updatesOff else known?.updatesOff)
   }
 
   /** The agent [agentId] was asked, with the program [of] (null: it has none that j3 knows), and said [check]. An answer of another program than the one that is known now is dropped. */
@@ -280,7 +290,7 @@ class AgentProgramFinder(
       ProgramFound.Missing -> throw ProgramProblem.notInstalled(agentId, name)
       is ProgramFound.LocatedGone -> throw ProgramProblem.locatedGone(agentId, name, found.path, home)
       is ProgramFound.There -> {
-        if (!accepted(version, minimum)) throw ProgramProblem.tooOld(agentId, name, version.orEmpty(), minimum.orEmpty())
+        if (!accepted(version, minimum)) throw ProgramProblem.tooOld(agentId, name, version.orEmpty(), minimum.orEmpty(), found.program)
         ReadyProgram(found.program, version, programEnv(found.program, env()))
       }
     }
@@ -312,8 +322,18 @@ class AgentProgramFinder(
     val found = AgentProbe().cli(agentId, env(), programOf(page ?: stored(), agentId))
     // Read this moment: the next start need not read it again. Not over what an update or another look put in meanwhile.
     if (page == null && found?.version != null) found.program?.let { versions.put(it, found.version, began = before) }
-    return found
+    return found?.copy(updatesOff = updatesOff(agentId))
   }
+
+  /**
+   * Where the updates of [agentId] are turned off, read now from its local files and the environment, whatever the switch
+   * for looking online says. Null when they are not, and when that cannot be read. Not on the UI thread.
+   */
+  fun updatesOff(agentId: String): Found? = if (agentId != "claude") null
+    else readClaudeUpdates(AgentVersionsDev.home ?: home, env(), managedDir = AgentVersionsDev.managedDir ?: managedDir(System.getProperty("os.name").orEmpty())).updatesOff
+
+  /** The environment of a terminal that runs the program at [path]: its folder stands first on the PATH. */
+  fun environment(path: String): Map<String, String> = withProgram(env(), path)
 }
 
 /** The app's [AgentProgramFinder]. */

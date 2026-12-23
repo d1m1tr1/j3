@@ -111,10 +111,10 @@ private fun placeVersion(place: Place?, version: String): String = when (val cha
 
 /**
  * The words of [offer] on the row of the agent [name], with the [place] that named the version and Claude's settings
- * ([claude]). [home] is written `~` in a file's path. The tooltip of updates turned off names the variable and where
+ * ([claude]). [off] is where updates were found turned off. [home] is written `~` in a file's path. The tooltip of updates turned off names the variable and where
  * j3 found it, never its value.
  */
-fun offerWords(offer: Offer, name: String, place: Place?, claude: ClaudeUpdates?, home: String): OfferWords {
+fun offerWords(offer: Offer, name: String, place: Place?, claude: ClaudeUpdates?, home: String, off: Found? = claude?.updatesOff): OfferWords {
   val who = lineOf(name.take(400), 80)
   val background = "$who does not update itself in the background.".takeIf { claude?.autoUpdaterOff != null && offer !is Offer.TurnedOff }
   return when (offer) {
@@ -129,7 +129,7 @@ fun offerWords(offer: Offer, name: String, place: Place?, claude: ClaudeUpdates?
     )
     is Offer.BelowMinimum -> OfferWords("${placeVersion(place, offer.version)}, below the minimum ${offer.minimum} in Claude's settings", null, null, background)
     Offer.TurnedOff -> {
-      val where = when (val found = claude?.updatesOff) {
+      val where = when (val found = off) {
         is Found.File -> "j3 found it in the env of ${j3.settings.shortPath(found.path, home)}."
         else -> "j3 found it in the environment it starts $who with."
       }

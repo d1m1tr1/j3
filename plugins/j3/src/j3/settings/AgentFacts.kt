@@ -26,6 +26,8 @@ import java.nio.file.Path
  */
 data class CliInfo(
   val path: String?, val version: String?, val located: Boolean, val updates: Boolean = false, val gone: Boolean = false, val program: InstalledProgram? = null,
+  /** Where the updates of the agent are turned off; null: they are not, as far as j3 can read. */
+  val updatesOff: j3.agents.Found? = null,
 )
 
 /** This as a program of [agentId] that was looked for. */
@@ -39,9 +41,9 @@ internal fun CliInfo.found(agentId: String): ProgramFound = when {
 internal val Readiness.cli: CliInfo?
   get() = when (val found = found) {
     null -> null
-    ProgramFound.Missing -> CliInfo(null, null, located = false)
-    is ProgramFound.LocatedGone -> CliInfo(found.path, null, located = true, gone = true)
-    is ProgramFound.There -> CliInfo(found.program.path, version, found.program.located, updates, program = found.program)
+    ProgramFound.Missing -> CliInfo(null, null, located = false, updatesOff = updatesOff)
+    is ProgramFound.LocatedGone -> CliInfo(found.path, null, located = true, gone = true, updatesOff = updatesOff)
+    is ProgramFound.There -> CliInfo(found.program.path, version, found.program.located, updates, program = found.program, updatesOff = updatesOff)
   }
 
 /** What a row makes of [readiness] while [asking] says whether the agent is asked now: `Checking…` then, and before anything is known. */
@@ -335,6 +337,8 @@ fun catalogPageRow(
   offer: j3.agents.Offer? = null,
   /** What j3 knows of the newest version: the place and Claude's settings, for the words of [offer]. */
   newest: Newest? = null,
+  /** What became of the last press of Update, when it did not begin. */
+  refused: UpdateStart? = null,
 ): AgentsPageRow {
   val mark = j3.agents.catalogMark(entry)
   val state = catalogRowState(entry, check, cli)
@@ -350,7 +354,7 @@ fun catalogPageRow(
   val failed = ended != null && ended.exit != 0
   // After an update that ended well, the new look says what is true; the end words stand until it answered.
   val endWords = ended?.takeIf { failed || offer == null }?.let { j3.agents.updateEndWords(it.before, cli?.version, it.exit, j3.agents.rowWords(state!!, name, home).substringBefore(" · ")) }
-  val said = offer?.takeIf { running == null && endWords == null && hasProgram(state) }?.let { j3.agents.offerWords(it, name, newest?.place, newest?.claude, home) }
+  val said = offer?.takeIf { running == null && endWords == null && hasProgram(state) }?.let { j3.agents.offerWords(it, name, newest?.place, newest?.claude, home, off = cli?.updatesOff ?: newest?.claude?.updatesOff) }
   val words = when {
     running?.unseen == true -> j3.agents.unseenWords()
     running != null -> j3.agents.updatingWords(name)
@@ -366,20 +370,22 @@ fun catalogPageRow(
   val controls = state?.let { j3.agents.rowControls(it, canSignIn = signInArgv(entry.id, null) != null) }.orEmpty()
   val tooOld = state is j3.agents.AgentRowState.TooOld || state is j3.agents.AgentRowState.NoAcpMode
   // Update only for a newer version known for this install, a program too old for j3, a failed update, and while one runs.
-  val updating = (program != null && (tooOld || failed || offer is j3.agents.Offer.Newer)) || running != null
+  // Never with updates turned off: nothing here starts the command then.
+  val off = cli?.updatesOff != null || offer == j3.agents.Offer.TurnedOff
+  val updating = (program != null && !off && (tooOld || failed || offer is j3.agents.Offer.Newer)) || running != null
   val shownProgram = (program ?: cli?.path)?.let { if (cli?.located == true) shortPath(it, home) else it.substringAfterLast('/') }
   val updateButton = (program ?: cli?.path)?.takeIf { updating }?.let { path ->
     val shown = if (cli?.located == true) shortPath(path, home) else path.substringAfterLast('/')
     val waits = (working > 0 || requests) && running == null
     RowAction(
-      AgentButton.RUN_UPDATE, j3.agents.UPDATE_LABEL, false, tip = if (waits) waitsTip(working, name) else j3.agents.updateTip(shown),
+      AgentButton.RUN_UPDATE, j3.agents.UPDATE_LABEL, false, tip = if (waits) waitsTip(working, name) else refusedTip(refused, name)?.takeIf { running == null } ?: j3.agents.updateTip(shown),
       // An outlined button: the bold "… is available" carries the news, and a view has one primary at most.
       enabled = running == null && !waits,
     )
   }
   // Not known: the quiet link runs the same command, and says that j3 cannot tell.
-  val check = program?.takeIf { updateButton == null && offer is j3.agents.Offer.NotKnown }?.let {
-    RowAction(AgentButton.CHECK_FOR_UPDATES, AgentButton.CHECK_FOR_UPDATES.label, true, tip = if (working > 0 || requests) waitsTip(working, name) else j3.agents.checkForUpdatesTip(name, shownProgram ?: it),
+  val check = program?.takeIf { !off && updateButton == null && offer is j3.agents.Offer.NotKnown }?.let {
+    RowAction(AgentButton.CHECK_FOR_UPDATES, AgentButton.CHECK_FOR_UPDATES.label, true, tip = if (working > 0 || requests) waitsTip(working, name) else refusedTip(refused, name) ?: j3.agents.checkForUpdatesTip(name, shownProgram ?: it),
       enabled = working == 0 && !requests)
   }
   val actions = when {

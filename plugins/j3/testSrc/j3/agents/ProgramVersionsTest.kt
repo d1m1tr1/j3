@@ -231,6 +231,21 @@ class ProgramVersionsTest {
     assertEquals("0.179.0", versions.of(program))
   }
 
+  @Test
+  fun `a read that began later is kept also when the one before it ended while it ran`() = kotlinx.coroutines.runBlocking {
+    val program = InstalledProgram("claude", "/x/claude", "/x/claude", FileMark("/x/claude", 1, 1), located = false, script = true)
+    val slow = kotlinx.coroutines.CompletableDeferred<String>()
+    val started = kotlinx.coroutines.CompletableDeferred<Unit>()
+    val versions = ProgramVersions({ started.complete(Unit); slow.await() }, { 0 })
+    val row = versions.begin()
+    val later = launchedOf(versions, program)
+    started.await()
+    versions.put(program, "2.1.352", began = row)
+    slow.complete("2.1.357")
+    assertEquals("2.1.357", later.await())
+    assertEquals("2.1.357", versions.of(program))
+  }
+
   private fun kotlinx.coroutines.CoroutineScope.launchedOf(versions: ProgramVersions, program: InstalledProgram) =
     async(kotlinx.coroutines.Dispatchers.Default) { versions.of(program) }
 }

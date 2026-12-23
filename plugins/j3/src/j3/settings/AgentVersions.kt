@@ -303,6 +303,8 @@ fun switchNote(hosts: List<String>): String {
  */
 fun offerOf(cli: CliInfo?, newest: Newest?, switchOn: Boolean): j3.agents.Offer? {
   if (cli?.path == null) return null
+  // Read from the user's own files, with no look online: it holds with the switch off too.
+  if (cli.updatesOff != null) return j3.agents.Offer.TurnedOff
   if (!switchOn) return j3.agents.Offer.NotKnown(j3.agents.NotKnownWhy.SWITCH_OFF)
   if (newest == null) return null
   // An answer of another program is not of this one: not known, until the look of this program answers.

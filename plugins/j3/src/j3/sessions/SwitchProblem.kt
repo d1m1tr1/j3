@@ -8,7 +8,9 @@ package j3.sessions
  * [version] is that of the installed program that did not start, when j3 knows it.
  * [updatesOff]: the program is too old, and its updates are turned off. [messageId]: the message of the queue that did not go.
  */
-data class SwitchProblem(val kind: Kind, val agentId: String, val detail: String? = null, val inQueue: Boolean = false, val updatesOff: Boolean = false, val messageId: String? = null, val version: String? = null) {
+data class SwitchProblem(val kind: Kind, val agentId: String, val detail: String? = null, val inQueue: Boolean = false, val updatesOff: Boolean = false, val messageId: String? = null, val version: String? = null,
+                         /** The program that is too old, when its own command can update it: `Update` runs for this one at [version] alone. */
+                         val updates: j3.agents.InstalledProgram? = null) {
   enum class Kind {
     /** It is not signed in. */
     SIGN_IN,

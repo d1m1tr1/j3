@@ -309,6 +309,8 @@ class ChatViewModel(
   private val confirmStop: suspend (question: String) -> Boolean = { true },
   /** The sign-ins of the agents that j3 can open in a terminal. */
   private val signIns: j3.settings.SignIns = j3.settings.SignIns(),
+  /** Starts the update of an agent whose program is too old. */
+  internal val updates: j3.settings.UpdatePresses = j3.settings.UpdatePresses(),
   /** Asks the user before a change of agent, and returns when the question is over. A view that has no window asks nothing, and changes nothing. */
   private val askSwitch: SwitchAsker = SwitchAsker { _, _ -> },
 ) {
@@ -1820,6 +1822,14 @@ class ChatViewModel(
   fun signInNew() {
     val agent = store.get(threadId)?.agentId?.let(signIns.find)?.takeIf { signIns.offered(it.id) } ?: return
     signIns.open(agent.id, agent.name)
+  }
+
+  /** `Update` in the line over the box: for the program and the version that the line names, and for no other. */
+  fun updateAgent() {
+    val problem = session.switchProblem.value ?: return
+    val program = problem.updates ?: return
+    val agent = signIns.find(problem.agentId) ?: return
+    updates.press(j3.settings.UpdateOffer(agent.id, agent.name, program, problem.version))
   }
 
   /** Asks again about the agent that the thread was changed to, because its command was changed after the pick. */

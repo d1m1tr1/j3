@@ -491,13 +491,24 @@ internal fun steeringParams(sessionId: String, message: Message): JsonObject? {
 internal const val QUIET_MS = 500L
 
 /** How long what an agent wrote may take to reach the reader of its pipe. */
-private const val PIPE_LOOK_MS = 20L
+private const val PIPE_LOOK_MS = 50L
 
 /** What the reader of an agent's output did last: whether it waits for more, and since when nothing came. */
 class PipeWatch {
   @Volatile private var waits = false
   @Volatile private var heardAt = System.nanoTime()
   @Volatile private var whole = true
+  private val lines = java.util.concurrent.atomic.AtomicLong()
+  private val taken = java.util.concurrent.atomic.AtomicLong()
+
+  /** A line was read, and goes to whoever handles it. */
+  fun line() { lines.incrementAndGet() }
+
+  /** Whoever handles the lines is done with one. */
+  fun handled() {
+    heardAt = System.nanoTime()
+    taken.incrementAndGet()
+  }
 
   /** [input], and this knows what is read of it. One reader. */
   fun over(input: java.io.InputStream): java.io.InputStream = object : java.io.FilterInputStream(input) {
@@ -516,8 +527,8 @@ class PipeWatch {
     override fun read(b: ByteArray, off: Int, len: Int): Int = reading { `in`.read(b, off, len).also { if (it > 0) came(b[off + it - 1].toInt()) } }
   }
 
-  /** The reader took all that came, the last line of it was whole, and nothing came for [ms]. */
-  fun isQuiet(ms: Long): Boolean = waits && whole && System.nanoTime() - heardAt >= ms * 1_000_000
+  /** The reader took all that came, the last line of it was whole, each line was handled, and nothing came for [ms]. */
+  fun isQuiet(ms: Long): Boolean = waits && whole && lines.get() == taken.get() && System.nanoTime() - heardAt >= ms * 1_000_000
 }
 
 /**

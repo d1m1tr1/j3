@@ -3,8 +3,10 @@ package j3.sessions
 import j3.agents.AGENT_GATE
 import j3.agents.AgentEnd
 import j3.agents.AgentEvent
+import j3.agents.AgentPrograms
 import j3.agents.GateHeld
 import j3.agents.Message
+import j3.agents.fakeCli
 import j3.threads.ThreadState
 import j3.threads.TranscriptItem
 import kotlinx.coroutines.CompletableDeferred
@@ -218,6 +220,44 @@ class RestartAfterUpdateTest {
     g.program.put("2.1.290")
     g.says("second")
     g.stays("second")
+  }
+
+  @Test
+  fun `a program that is too old offers its own update, or says that updates are off, and the line goes when it is new enough`() = restartTest { scope, home ->
+    j3.settings.AgentVersionsDev.managedDir = home.resolve("managed").toString()
+    try {
+      val f = restartThread(scope, home)
+      f.made.single().exited.complete(1)
+      fakeCli(home.resolve("bin"), "claude", "2.1.290", updatesTo = "2.1.357")
+      f.program.version = "2.1.290"
+      f.next { it.onStart = { AgentPrograms.ready("claude") } }
+      f.says("second")
+      val said = f.session.switchProblem.value!!
+      assertEquals(listOf("second"), f.back.toList())
+      assertEquals(SwitchProblem.Kind.TOO_OLD to "2.1.290", said.kind to said.version)
+      assertEquals(home.resolve("bin/claude").toString(), said.updates?.path)
+      assertFalse(said.updatesOff)
+      val settings = Files.createDirectories(home.resolve(".claude")).resolve("settings.json")
+      Files.writeString(settings, """{"env":{"DISABLE_UPDATES":"1"}}""")
+      f.session.programChanged("claude")
+      assertEquals(true to null, f.session.switchProblem.value!!.let { it.updatesOff to it.updates })
+      // Another agent's program says nothing of this one.
+      f.program.put("2.1.357")
+      f.session.programChanged("codex")
+      assertEquals(SwitchProblem.Kind.TOO_OLD, f.session.switchProblem.value?.kind)
+      f.session.programChanged("claude")
+      assertNull(f.session.switchProblem.value)
+    }
+    finally { j3.settings.AgentVersionsDev.managedDir = null }
+  }
+
+  @Test
+  fun `a close after the turn began starts no agent, wherever it comes`() = restartTest { scope, home ->
+    val f = restartThread(scope, home, folders = { f -> f.session.close() })
+    f.says("second")
+    assertEquals(1, f.made.size)
+    assertTrue(f.notices().last().startsWith("The session was closed before the agent started"), "${f.notices()}")
+    assertEquals(GateHeld(), AGENT_GATE.held("claude"))
   }
 
   @Test
