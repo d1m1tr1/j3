@@ -3127,8 +3127,9 @@ class ThreadSession(
       }
       if (refused && signIn) letRefusedGo(old)
       // An agent that did not start, in a thread that did not change it: said in the line over the box, not in the chat.
-      val failed = run.waitsFor?.problem?.takeIf { it.kind.ofStart && !old.opening && !switches }
-      val back = run.onNotStarted?.takeIf { opened || (failed != null && run.sentNow) }
+      // After a change of agent, one of the queue that met no program waits in its place too.
+      val failed = run.waitsFor?.problem?.takeIf { it.kind.ofStart && !switches && (!old.opening || (it.kind.ofProgram && !run.sentNow)) }
+      val back = run.onNotStarted?.takeIf { if (failed == null) opened else run.sentNow }
       // One of j3's own is kept when its agent did not start. What a change of agent took back was for the one before.
       val kept = origin != MessageOrigin.CONTROL && (origin != MessageOrigin.AUTO || (run.waitsFor != null && !switches))
       // Given back first, and then taken out of the chat: it is always in one of the two.
@@ -3179,7 +3180,7 @@ class ThreadSession(
   private class Unstarted(val words: String, val problem: SwitchProblem? = null)
 
   /** The agent of the thread did not take a message because of [kind], with [detail] for the user. Known secrets are masked. */
-  private fun unstarted(kind: SwitchProblem.Kind, detail: String? = null): Unstarted {
+  private fun unstarted(kind: SwitchProblem.Kind, detail: String? = null, version: String? = null): Unstarted {
     val shown = detail?.let(handoffMask(talk.secretsOf(threadId)))
     val words = when (kind) {
       SwitchProblem.Kind.SIGN_IN -> switchWord("start.signIn", agent.name)
@@ -3187,13 +3188,14 @@ class ThreadSession(
       SwitchProblem.Kind.OLD_AGENT -> switchWord("start.old", shown.orEmpty())
       SwitchProblem.Kind.CHANGED -> switchWord("start.changed", agent.name)
       SwitchProblem.Kind.MODE -> shown.orEmpty()
-      SwitchProblem.Kind.START, SwitchProblem.Kind.NOT_INSTALLED, SwitchProblem.Kind.LOCATED_GONE, SwitchProblem.Kind.TOO_OLD -> shown ?: switchWord("start.failed", agent.name)
+      SwitchProblem.Kind.START, SwitchProblem.Kind.NOT_INSTALLED, SwitchProblem.Kind.LOCATED_GONE, SwitchProblem.Kind.TOO_OLD ->
+        shown ?: version?.let { j3.agents.versionWord("start.didNotStart", agent.name, it) } ?: switchWord("start.failed", agent.name)
     }
-    return Unstarted(words, SwitchProblem(kind, store.get(threadId)?.agentId ?: agent.id, shown))
+    return Unstarted(words, SwitchProblem(kind, store.get(threadId)?.agentId ?: agent.id, shown, version = version))
   }
 
-  /** Why the start of the agent failed as [e]. The words of an agent or its adapter are not kept: they can hold anything. */
-  private fun unstarted(e: Throwable): Unstarted = when {
+  /** Why the start of the agent failed as [e]; [version] is that of its installed program, when the start found it. The words of an agent or its adapter are not kept: they can hold anything. */
+  private fun unstarted(e: Throwable, version: String?): Unstarted = when {
     j3.agents.needsSignIn(e) -> unstarted(SwitchProblem.Kind.SIGN_IN)
     e is j3.agents.ProgramProblem -> unstarted(when (e.kind) {
       j3.agents.ProgramProblem.Kind.NOT_INSTALLED -> SwitchProblem.Kind.NOT_INSTALLED
@@ -3201,7 +3203,7 @@ class ThreadSession(
       j3.agents.ProgramProblem.Kind.TOO_OLD -> SwitchProblem.Kind.TOO_OLD
     }, e.message)
     e is j3.agents.StartTooLong -> unstarted(SwitchProblem.Kind.TIME, e.within)
-    else -> unstarted(SwitchProblem.Kind.START, (e as? j3.agents.AgentStartProblem)?.message)
+    else -> unstarted(SwitchProblem.Kind.START, (e as? j3.agents.AgentStartProblem)?.message, version)
   }
 
   /** What j3 said last in the turn [turn] of why it could not go on: before an agent answers, each such line is j3's own. */
@@ -5911,7 +5913,7 @@ class ThreadSession(
    * that asks for a sign-in says so in the chat, with the way to sign in, unless the user changed to it. So does an
    * agent that j3 does not know.
    */
-  private fun didNotStart(e: Throwable, thread: j3.threads.J3Thread, reducer: TranscriptReducer): AgentConnection? {
+  private fun didNotStart(e: Throwable, thread: j3.threads.J3Thread, reducer: TranscriptReducer, version: String? = null): AgentConnection? {
     // The kind of the failure only: its words can be an agent's.
     LOG.warn("j3: the agent ${agent.id} did not start (${e.javaClass.simpleName})")
     val inChat = when {
@@ -5920,7 +5922,7 @@ class ThreadSession(
       e is j3.agents.AgentNotSetUp -> AgentEvent.Failed(e.message.orEmpty())
       else -> null
     }
-    if (inChat != null) reducer.apply(inChat)?.let { store.append(threadId, it) } else startWaits = unstarted(e)
+    if (inChat != null) reducer.apply(inChat)?.let { store.append(threadId, it) } else startWaits = unstarted(e, version)
     return null
   }
 
@@ -6111,7 +6113,7 @@ class ThreadSession(
       rethrowControlFlowException(e)
       // A start that a Stop or a close ended fails as a closed agent does: the thread says why it ended instead.
       if (ended()) return endedNotice()
-      return didNotStart(e, thread, reducer)
+      return didNotStart(e, thread, reducer, fresh.programVersion)
     }
     finally {
       if (!handedOver) {

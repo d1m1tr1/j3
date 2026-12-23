@@ -172,17 +172,16 @@ class AgentCatalogTest {
 
   @Test
   fun catalogDefinition() {
-    val made = catalogDefinition(opencode) { mapOf("PATH" to "/nowhere") }
+    val made = catalogDefinition(opencode)
     assertNotNull(made)
     assertEquals(Triple("opencode", "OpenCode", true), Triple(made!!.id, made.name, made.learnsModes))
     // An agent of j3's, not of the user's: no Remove button, and its modes come from its session.
     assertNull(made.custom)
     val way = made.probe as ProbeWay.Handshake
     assertNotNull(way.offers, "its --help is read before any handshake")
-    assertEquals("OpenCode was not found on your PATH.", way.missing)
-    assertNull(catalogDefinition(cursor) { emptyMap() }, "no command, no agent")
-    assertNull(catalogDefinition(entry("grok")) { emptyMap() }, "Grok Build is not supported")
-    assertNull(catalogDefinition(entry("claude")) { emptyMap() }, "a built-in agent is j3's own definition")
+    assertNull(catalogDefinition(cursor), "no command, no agent")
+    assertNull(catalogDefinition(entry("grok")), "Grok Build is not supported")
+    assertNull(catalogDefinition(entry("claude")), "a built-in agent is j3's own definition")
   }
 
   @Test

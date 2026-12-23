@@ -201,12 +201,10 @@ const val BUILT_IN_START_LIMIT_MS = 120_000L
 internal fun codexStartLimitMs(fetching: Boolean): Long =
   if (fetching) DOWNLOAD_LIMIT_MINUTES * 60_000 + BUILT_IN_START_LIMIT_MS else BUILT_IN_START_LIMIT_MS
 
-/** [connection] of the built-in agent [name] with the limit [limitMs] on its start, counted from [downloaded]. */
+/** [connection] of the built-in agent [name] with the limit [limit] on its start, counted from [downloaded]. */
 private fun builtInStartLimit(
-  connection: AgentConnection, name: String, downloaded: Deferred<Unit>, limitMs: Long = BUILT_IN_START_LIMIT_MS,
-): AgentConnection {
-  return StartLimit(connection, limitMs, "$name did not start within ${startTime(limitMs)}. Send the message again.", downloaded)
-}
+  connection: AgentConnection, name: String, downloaded: Deferred<Unit>, limit: () -> Long = { BUILT_IN_START_LIMIT_MS },
+): AgentConnection = StartLimit(connection, limit, { "$name did not start within ${startTime(it)}. Send the message again." }, downloaded)
 
 object AgentDefinitions {
   /** Plays recorded turns. Costs nothing; used for trying the app out and for tests. */
@@ -229,19 +227,11 @@ object AgentDefinitions {
     }
 
   /**
-   * The environment the agent [agentId] is probed and run in: the login shell's, so that the agent finds the same
-   * `PATH` and sign-in as a terminal would, with the folder of the program the user located for it first on `PATH`
+   * The environment of a terminal in which the user updates the agent [agentId]: the login shell's, so that it has the same
+   * `PATH` and sign-in as a terminal of the user's, with the folder of the program the user located for it first on `PATH`
    * ([j3.settings.withProgram]; nothing is put there for a program that has gone).
    */
   fun envFor(agentId: String): Map<String, String> = j3.settings.withProgram(agentEnv(), j3.settings.programOf(programs, agentId))
-
-  /**
-   * The environment the agent [agentId] is checked in: as [envFor], but with the programs [held] of a page of the
-   * settings in place of the stored ones, so that the handshake and the look for the vendor's program are of one
-   * installation. A thread never runs in it.
-   */
-  fun envFor(agentId: String, held: List<j3.settings.AgentProgram>?): Map<String, String> =
-    j3.settings.withProgram(agentEnv(), j3.settings.programOf(held ?: programs, agentId))
 
   /**
    * The ACP adapter for Claude Code, as listed in the ACP registry (entry `claude-acp`), its release 0.119.2 of 2026-12-22.
@@ -282,19 +272,24 @@ object AgentDefinitions {
       "exit-plan-bypass" to PermissionMode.FULL_ACCESS, "exit-plan-clear-bypass" to PermissionMode.FULL_ACCESS,
     ),
     // The adapter as it lies on the disk. A probe downloads nothing.
-    probe = ProbeWay.Handshake(
-      { held -> envFor("claude", held) }, "its adapter is downloaded when the first thread starts",
-      { withContext(Dispatchers.IO) { AgentInstaller().installed(claudePackage)?.let { listOf(it.toString()) } } },
-      // Claude Code itself is there: the adapter is j3's to fetch, so the agent is not "not installed".
-      foundWithout = { env -> resolveCommand("claude", env["PATH"]) != null },
-    ),
+    probe = ProbeWay.Handshake("its adapter is downloaded when the first thread starts", { held ->
+      val ready = AgentPrograms.ready("claude", held, again = false)
+      ProbeStart(ready.env, withContext(Dispatchers.IO) { AgentInstaller().installed(claudePackage)?.let { listOf(it.toString()) } })
+    }),
   ) { scope ->
     val downloaded = CompletableDeferred<Unit>()
-    // The login shell's environment, so the agent finds the same PATH and sign-in as a terminal would.
-    val process = ProcessAgentConnection(scope, envFor("claude")) { _, onStatus ->
-      val command = claudeInstall.command { onStatus(downloadText(claudePackage)) }
+    val process = ProcessAgentConnection(scope) { _, onStatus ->
+      // The program first: with none, no adapter is fetched.
+      var ready = AgentPrograms.ready("claude")
+      var waited = false
+      val command = claudeInstall.command {
+        waited = true
+        onStatus(downloadText(claudePackage))
+      }
+      // A download takes minutes: what was found before it can be gone, or another one.
+      if (waited) ready = AgentPrograms.ready("claude")
       downloaded.complete(Unit)
-      listOf(command.toString())
+      AgentLaunch(listOf(command.toString()), ready.env, ready.version)
     }
     builtInStartLimit(process, "Claude Code", downloaded)
   }
@@ -316,23 +311,25 @@ object AgentDefinitions {
     // "Implement this plan?" names no mode: Codex goes on as it was before planning.
     planOptionsAsBefore = setOf("implement_plan"),
     // The adapter as it lies on the disk, as Claude's: a check runs no npx and fetches nothing.
-    probe = ProbeWay.Handshake(
-      { held -> envFor("codex", held) }, CODEX_ADAPTER_LATER, { env -> codexProbeCommand(env) },
-      // Codex itself is there: its adapter comes with the first thread, so the agent is not "not installed".
-      foundWithout = { env -> resolveCommand("codex", env["PATH"]) != null },
-    ),
+    probe = ProbeWay.Handshake(CODEX_ADAPTER_LATER, { held ->
+      val ready = AgentPrograms.ready("codex", held, again = false)
+      ProbeStart(ready.env, codexProbeCommand(ready.env))
+    }),
   ) { scope ->
-    val env = envFor("codex")
-    val limitMs = codexStartLimitMs(fetching = codexFetchNote(env) != null)
     val resolved = CompletableDeferred<Unit>()
-    val process = ProcessAgentConnection(scope, env) { _, onStatus ->
-      val fetching = codexFetchNote(env)
-      val command = codexCommand(env)
+    // Set before [resolved] is: the limit is asked for after it.
+    val fetches = java.util.concurrent.atomic.AtomicBoolean()
+    val process = ProcessAgentConnection(scope) { _, onStatus ->
+      // The program first: with none, no adapter is fetched.
+      val ready = AgentPrograms.ready("codex")
+      val fetching = codexFetchNote(ready.env)
+      val command = codexCommand(ready.env)
+      fetches.set(fetching != null)
       onStatus(fetching ?: "Starting Codex.")
       resolved.complete(Unit)
-      command
+      AgentLaunch(command, ready.env, ready.version)
     }
-    builtInStartLimit(process, "Codex", resolved, limitMs)
+    builtInStartLimit(process, "Codex", resolved) { codexStartLimitMs(fetching = fetches.get()) }
   }
 
   /**
@@ -340,7 +337,7 @@ object AgentDefinitions {
    * Antigravity), in its order: each checked by a handshake once its `--help` names its ACP words, and started as an
    * agent the user added is ([catalogDefinition]).
    */
-  private val catalogued: List<AgentDefinition> = AGENT_CATALOG.mapNotNull { entry -> catalogDefinition(entry, { held -> envFor(entry.id, held) }) { envFor(entry.id) } }
+  private val catalogued: List<AgentDefinition> = AGENT_CATALOG.mapNotNull { entry -> catalogDefinition(entry) }
 
   private val builtIn = listOf(claude, codex) + catalogued + replay
 

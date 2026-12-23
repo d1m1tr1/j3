@@ -3,7 +3,8 @@ package j3.usage
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.logger
-import j3.agents.resolveCommand
+import j3.agents.AgentPrograms
+import j3.agents.ProgramProblem
 import j3.sessions.ThreadSessions
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -48,13 +49,18 @@ fun awaitGone(handles: List<ProcessHandle>, timeoutMs: Long): Boolean {
   }
 }
 
+/** The limits of the installed Codex ([readCodexLimits]). Nothing is started when it is missing or too old. */
+suspend fun installedCodexLimits(): List<UsageLimit>? = withContext(Dispatchers.IO) {
+  val ready = try { AgentPrograms.ready("codex", again = false) } catch (_: ProgramProblem) { return@withContext null }
+  readCodexLimits(ready.program.path, ready.env)
+}
+
 /**
- * Asks Codex for the account's limits the way its own programs do: `codex app-server`, one question, and the process
+ * Asks the Codex at [codex] for the account's limits the way its own programs do: `codex app-server`, one question, and the process
  * is stopped. It uses the sign-in Codex already has, and no prompt is sent. Null when Codex is not there, not signed
  * in, or does not answer in time.
  */
-fun readCodexLimits(env: Map<String, String>, timeoutMs: Long = 15_000): List<UsageLimit>? {
-  val codex = resolveCommand("codex", env["PATH"]) ?: return null
+fun readCodexLimits(codex: String, env: Map<String, String>, timeoutMs: Long = 15_000): List<UsageLimit>? {
   val builder = ProcessBuilder(codex, "app-server").redirectError(ProcessBuilder.Redirect.DISCARD)
   builder.environment().putAll(env)
   val process = try {
@@ -162,7 +168,7 @@ class AccountUsageService(private val scope: CoroutineScope) {
       if (!wanted()) return
       withContext(kotlinx.coroutines.NonCancellable) {
         askedAt = System.currentTimeMillis()
-        val limits = withContext(Dispatchers.IO) { readCodexLimits(j3.agents.agentEnv()) }
+        val limits = installedCodexLimits()
         if (limits == null && codex != null) LOG.info("j3 usage: Codex gave no limits")
         codex = afterCodexRead(codex, limits, System.currentTimeMillis() / 1000)
       }

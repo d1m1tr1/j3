@@ -121,6 +121,8 @@ class AgentUpdatesService : Disposable {
     runs[agentId] = terminal
     _updates.update { it + (agentId to UpdateRun.Running(terminalShown = true)) }
     terminal.ended = { exit ->
+      // Also after one that failed: a script's file does not change with what it starts.
+      j3.agents.AgentPrograms.versions.forget(agentId)
       ApplicationManager.getApplication().invokeLater({
         if (runs[agentId] === terminal) {
           _updates.update { it + (agentId to UpdateRun.Ended(before, exit)) }

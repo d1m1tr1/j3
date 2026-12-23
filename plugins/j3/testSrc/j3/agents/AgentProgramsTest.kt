@@ -1,0 +1,248 @@
+package j3.agents
+
+import j3.J3Paths
+import j3.settings.AgentProgram
+import j3.withTempHome
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import java.nio.file.Files
+import java.nio.file.Path
+
+/** Every start of an agent runs the installed program (#90, Task 6). The programs and the adapters are fakes in the home of the test. */
+class AgentProgramsTest {
+  private class Place(val home: Path) {
+    val bin: Path = Files.createDirectories(home.resolve("bin"))
+    @Volatile var path = "$bin"
+    @Volatile var stored = emptyList<AgentProgram>()
+    @Volatile var asked = 0
+    @Volatile var onAsk: () -> Unit = {}
+    val book = ReadinessBook()
+    /** What an adapter was started with. */
+    val seen: Path = home.resolve("seen")
+    val finder = AgentProgramFinder(
+      { mapOf("PATH" to path, "HOME" to "$home", "npm_config_cache" to "$home/npm", "CLAUDE_CODE_EXECUTABLE" to "/the/shell/claude", "CODEX_PATH" to "/the/shell/codex") },
+      { stored }, { asked++; onAsk() }, book = { book }, home = "$home",
+    )
+
+    private fun program(file: Path, text: String): Path {
+      Files.createDirectories(file.parent)
+      Files.writeString(file, text)
+      file.toFile().setExecutable(true)
+      return file
+    }
+
+    /** Notes its environment, and answers each request as an agent does. */
+    private val adapter = "#!/bin/sh\n" +
+      "echo \"claude=\$CLAUDE_CODE_EXECUTABLE codex=\$CODEX_PATH\" >> '$seen'\n" +
+      "while read line; do\n" +
+      "  id=\$(printf '%s' \"\$line\" | /usr/bin/sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n" +
+      "  [ -n \"\$id\" ] || continue\n" +
+      "  case \"\$line\" in\n" +
+      "    *'\"initialize\"'*) echo '{\"jsonrpc\":\"2.0\",\"id\":'\$id',\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{},\"agentInfo\":{\"name\":\"fake\",\"version\":\"0.119.2\"}}}';;\n" +
+      "    *'\"session/new\"'*) echo '{\"jsonrpc\":\"2.0\",\"id\":'\$id',\"result\":{\"sessionId\":\"s1\"}}';;\n" +
+      "    *) echo '{\"jsonrpc\":\"2.0\",\"id\":'\$id',\"error\":{\"code\":-32601,\"message\":\"no\"}}';;\n" +
+      "  esac\n" +
+      "done\n"
+
+    fun claudeAdapter() = program(J3Paths.agents().resolve("claude-acp/${AgentDefinitions.claudePackage.version}/claude-agent-acp"), adapter)
+
+    /** The adapter as npx leaves it, and a `node` that is the adapter whatever it is given. */
+    fun codexAdapter() {
+      val folder = home.resolve("npm/_npx/1ffbc09f8df82f1f/node_modules")
+      program(folder.resolve("@agentclientprotocol/codex-acp/dist/index.js"), "")
+      Files.writeString(folder.resolve("@agentclientprotocol/codex-acp/package.json"), """{"version":"2.17.0"}""")
+      Files.writeString(folder.resolve(".package-lock.json"), "{}")
+      program(bin.resolve("node"), adapter)
+    }
+    fun seen(): List<String> = if (Files.exists(seen)) Files.readAllLines(seen) else emptyList()
+  }
+
+  private fun place(body: suspend Place.(CoroutineScope) -> Unit) = withTempHome { home ->
+    val place = Place(home)
+    AgentPrograms.forTest = place.finder
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    try { runBlocking { withTimeout(60_000) { place.body(scope) } } }
+    finally {
+      scope.cancel()
+      AgentPrograms.forTest = null
+    }
+  }
+
+  private suspend fun start(agent: AgentDefinition, scope: CoroutineScope, folder: Path): Result<SessionInfo> {
+    val connection = agent.connect(scope)
+    return try { runCatching { connection.start(folder, null) {} } } finally { connection.close() }
+  }
+
+  private fun problem(result: Result<*>): Pair<ProgramProblem.Kind, String?> = (result.exceptionOrNull() as ProgramProblem).let { it.kind to it.message }
+
+  @Test
+  fun `a thread gives the adapter the installed program, and says its version`() = place { scope ->
+    claudeAdapter(); codexAdapter()
+    val claude = fakeCli(bin, "claude", "2.1.357")
+    val codex = fakeCli(bin, "codex", "0.179.0")
+    assertEquals("2.1.357", start(AgentDefinitions.claude, scope, home).getOrThrow().programVersion)
+    assertEquals("0.179.0", start(AgentDefinitions.codex, scope, home).getOrThrow().programVersion)
+    assertEquals(listOf("claude=$claude codex=/the/shell/codex", "claude=/the/shell/claude codex=$codex"), seen())
+    assertEquals(ReadyState.CHECKED to "2.1.357", book.all.value["claude"]?.let { it.state to it.version })
+  }
+
+  @Test
+  fun `a check gives the adapter the installed program, and a look starts no adapter`() = place {
+    claudeAdapter(); codexAdapter()
+    val claude = fakeCli(bin, "claude", "2.1.357")
+    val codex = fakeCli(bin, "codex", "0.179.0")
+    for (agent in listOf(AgentDefinitions.claude, AgentDefinitions.codex)) assertEquals(AgentState(true, null, null, SIGN_IN_NOT_CHECKED), AgentProbe().look(agent))
+    assertEquals(emptyList<String>(), seen())
+    for (agent in listOf(AgentDefinitions.claude, AgentDefinitions.codex)) assertTrue(AgentProbe().probe(agent).found)
+    assertEquals(listOf("claude=$claude codex=/the/shell/codex", "claude=/the/shell/claude codex=$codex"), seen())
+  }
+
+  @Test
+  fun `the check of the models gives the adapter the installed program`() = place { scope ->
+    claudeAdapter()
+    val claude = fakeCli(bin, "claude", "2.1.357")
+    checkModels({ AgentDefinitions.claude.connect(it) }, scope, home, graceMs = 10)
+    assertTrue(seen().isNotEmpty() && seen().all { it == "claude=$claude codex=/the/shell/codex" }, "${seen()}")
+  }
+
+  @Test
+  fun `a one-off request gives the adapter the installed program`() = place {
+    codexAdapter()
+    val codex = fakeCli(bin, "codex", "0.179.0")
+    j3.sessions.askOnce(AgentDefinitions.codex, "never sent: the session has no mode", limitMs = 20_000, tempRoot = home)
+    assertEquals(listOf("claude=/the/shell/claude codex=$codex"), seen())
+  }
+
+  @Test
+  fun `the usage is asked of the installed program, and nothing of a missing or an old one`() = place {
+    assertNull(j3.usage.installedCodexLimits())
+    val codex = fakeCli(bin, "codex", "0.160.0")
+    assertNull(j3.usage.installedCodexLimits())
+    assertEquals(listOf("--version"), fakeCalls(bin, "codex").map { it.substringBefore(' ') })
+    Files.delete(codex)
+    val located = fakeCli(home.resolve("other"), "codex", "0.179.0")
+    stored = listOf(AgentProgram("codex", "$located"))
+    j3.usage.installedCodexLimits()
+    assertEquals("app-server CODEX_PATH=$located CLAUDE_CODE_EXECUTABLE=/the/shell/claude", fakeCalls(home.resolve("other"), "codex").last())
+    // Nobody pressed for it: the login shell is not asked again.
+    assertEquals(0, asked)
+  }
+
+  @Test
+  fun `with no program nothing is started and nothing is downloaded`() = place { scope ->
+    // Codex's adapter would be fetched by this npx.
+    val npx = fakeCli(bin, "npx", "1")
+    assertEquals(ProgramProblem.Kind.NOT_INSTALLED to "Claude Code was not found on this computer.", problem(start(AgentDefinitions.claude, scope, home)))
+    assertEquals(ProgramProblem.Kind.NOT_INSTALLED to "Codex was not found on this computer.", problem(start(AgentDefinitions.codex, scope, home)))
+    assertFalse(Files.exists(J3Paths.agents().resolve("claude-acp")))
+    assertEquals(emptyList<String>(), fakeCalls(npx.parent, "npx"))
+    claudeAdapter(); codexAdapter()
+    for (agent in listOf(AgentDefinitions.claude, AgentDefinitions.codex)) {
+      start(agent, scope, home)
+      assertFalse(AgentProbe().probe(agent).found)
+    }
+    assertEquals(emptyList<String>(), seen())
+    assertEquals(ReadyState.NOT_INSTALLED, book.all.value["codex"]?.state)
+  }
+
+  @Test
+  fun `a program that is too old, and a located one that is gone, are said`() = place { scope ->
+    claudeAdapter()
+    fakeCli(bin, "claude", "2.1.290")
+    assertEquals(ProgramProblem.Kind.TOO_OLD to "Claude Code 2.1.290 is too old for j3, which needs 2.1.327.", problem(start(AgentDefinitions.claude, scope, home)))
+    assertEquals(ReadyState.TOO_OLD, book.all.value["claude"]?.state)
+    // The one on the PATH is not taken in its place.
+    stored = listOf(AgentProgram("claude", "$home/gone/claude"))
+    assertEquals(ProgramProblem.Kind.LOCATED_GONE to "Claude Code was not found at ~/gone/claude.", problem(start(AgentDefinitions.claude, scope, home)))
+    assertEquals(emptyList<String>(), seen())
+  }
+
+  @Test
+  fun `a program installed after the first refusal is found at the next start, also in a new folder of the login PATH`() = place { scope ->
+    claudeAdapter()
+    assertEquals(ProgramProblem.Kind.NOT_INSTALLED, problem(start(AgentDefinitions.claude, scope, home)).first)
+    assertEquals(1, asked)
+    val claude = fakeCli(home.resolve("new"), "claude", "2.1.357")
+    onAsk = { path = "$bin:$home/new" }
+    assertEquals("2.1.357", start(AgentDefinitions.claude, scope, home).getOrThrow().programVersion)
+    assertEquals(listOf("claude=$claude codex=/the/shell/codex"), seen())
+    assertEquals(2, asked)
+    // It is there: nothing is asked again.
+    start(AgentDefinitions.claude, scope, home)
+    assertEquals(2, asked)
+  }
+
+  @Test
+  fun `a program located after the connection was made is the one that starts`() = place { scope ->
+    claudeAdapter()
+    fakeCli(bin, "claude", "2.1.340")
+    val connection = AgentDefinitions.claude.connect(scope)
+    val other = fakeCli(home.resolve("other"), "claude-new", "2.1.357")
+    stored = listOf(AgentProgram("claude", "$other"))
+    assertEquals("2.1.357", connection.start(home, null) {}.programVersion)
+    connection.close()
+    assertEquals(listOf("claude=$other codex=/the/shell/codex"), seen())
+  }
+
+  @Test
+  fun `a page's programs are for its own check, and the book does not hear of them`() = place {
+    claudeAdapter()
+    val held = fakeCli(home.resolve("held"), "claude", "2.1.400")
+    val page = listOf(AgentProgram("claude", "$held"))
+    assertTrue(AgentProbe().probe(AgentDefinitions.claude, page).found)
+    assertEquals(listOf("claude=$held codex=/the/shell/codex"), seen())
+    assertEquals("2.1.400", finder.cli("claude", page)?.version)
+    assertEquals(emptyMap<String, Readiness>(), book.all.value)
+    assertEquals(ProgramFound.Missing, finder.installed("claude").first)
+  }
+
+  @Test
+  fun `a located program of a catalogue agent is started by its own path, whatever its name is`() = place { scope ->
+    val agy = home.resolve("tools/agy-nightly")
+    Files.createDirectories(agy.parent)
+    Files.writeString(agy, "#!/bin/sh\necho \"\$*\" >> '$seen'\ncase \"\$*\" in --version) echo 1.6.3;; 'acp --help') echo 'Usage: agy acp [flags]';; esac\n")
+    agy.toFile().setExecutable(true)
+    stored = listOf(AgentProgram("antigravity", "$agy"))
+    val connection = AgentDefinitions.byId("antigravity")!!.connect(scope)
+    assertTrue(runCatching { connection.start(home, null) {} }.isFailure, "it answers nothing")
+    assertEquals(listOf("--version", "acp --help", "acp"), seen())
+    // The version is known, though it did not start.
+    assertEquals("1.6.3", connection.programVersion)
+    connection.close()
+  }
+
+  @Test
+  fun `an agent of the user's own is started as before, with no variable`() = place { scope ->
+    val mine = home.resolve("tools/gemini")
+    Files.createDirectories(mine.parent)
+    Files.writeString(mine, "#!/bin/sh\necho \"\$* \$CODEX_PATH\$CLAUDE_CODE_EXECUTABLE\" >> '$seen'\n")
+    mine.toFile().setExecutable(true)
+    val agent = customDefinition(j3.settings.CustomAgent("custom:mine", "Mine", listOf("$mine", "--acp")), env = { mapOf("PATH" to "/usr/bin:/bin") })
+    assertNull(runCatching { start(agent, scope, home).getOrThrow() }.getOrNull()?.programVersion)
+    assertEquals(listOf("--acp "), seen())
+    assertEquals(0, asked)
+  }
+
+  @Test
+  fun `those that miss a program at once share a question of the login shell`() = place {
+    onAsk = { Thread.sleep(200) }
+    coroutineScope {
+      (1..6).map { async(Dispatchers.IO) { runCatching { finder.ready("claude") } } }.awaitAll()
+    }
+    assertTrue(asked in 1..2, "$asked")
+    delay(1)
+  }
+}

@@ -527,7 +527,7 @@ internal class DevCommands : ProjectActivity {
             delay(7000)
             val now = System.currentTimeMillis() / 1000
             // Asked directly here, whatever threads exist: this is the check that Codex answers. No prompt is sent.
-            val codex = withContext(Dispatchers.IO) { j3.usage.readCodexLimits(j3.agents.agentEnv()) }
+            val codex = j3.usage.installedCodexLimits()
             val asked = codex?.let { j3.usage.usageBarText(listOf(j3.usage.AgentLimits("Codex", it, now)), now) }
             LOG.info("j3 dev usage-bar: shown='${j3.usage.usageBarText(j3.usage.AccountUsageService.getInstance().usage.value, now)}' codexAsked='$asked'")
           }
@@ -9948,7 +9948,8 @@ internal class DevCommands : ProjectActivity {
         Files.writeString(agy, "#!/bin/sh\necho \"$@\" >> '$seen'\n$script")
         agy.toFile().setExecutable(true)
         val env = mapOf("PATH" to "$bin:/usr/bin:/bin", "HOME" to J3Paths.home().toString())
-        val definition = j3.agents.catalogDefinition(entry) { env }!!
+        val finder = j3.agents.AgentProgramFinder({ env })
+        val definition = j3.agents.catalogDefinition(entry, { finder })!!
         val state = j3.agents.AgentProbe().probe(definition)
         val cli = j3.agents.AgentProbe().cli(entry.id, env, null)
         val row = j3.settings.catalogPageRow(entry, entry.name, j3.settings.AgentCheck.Known(state), cli, emptySet())

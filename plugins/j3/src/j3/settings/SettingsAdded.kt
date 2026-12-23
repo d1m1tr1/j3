@@ -58,6 +58,15 @@ fun signInStart(
 }
 
 /**
+ * The start of the sign-in of the agent [agentId] with the installed program that its threads run: the [located] one,
+ * else the first on the PATH of [env]. Null when that is missing or gone, and when no sign-in command is confirmed.
+ */
+fun agentSignIn(agentId: String, env: Map<String, String>, located: String?, folder: String): SignInStart? {
+  val program = (j3.agents.findProgram(agentId, env, located) as? j3.agents.ProgramFound.There)?.program ?: return null
+  return signInStart(signInArgv(agentId, program.path) ?: return null, j3.agents.programEnv(program, env), folder)
+}
+
+/**
  * Waits, on the calling thread, until [running] says the sign-in program has ended, at most [timeoutMs]: the agent is
  * asked again only then, so that its answer is not one of before the sign-in ended. False when it was given up.
  */

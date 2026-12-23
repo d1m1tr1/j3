@@ -1,14 +1,23 @@
 package j3.agents
 
 import com.intellij.diagnostic.rethrowControlFlowException
+import j3.settings.AgentProgram
+import j3.settings.AgentStatesService
+import j3.settings.CliInfo
+import j3.settings.J3SettingsService
+import j3.settings.programOf
 import j3.settings.shortPath
+import com.intellij.openapi.application.ApplicationManager
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.text.MessageFormat
 import java.util.ResourceBundle
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 /*
  * The version of the installed program of each agent, and whether j3 takes it (spec 2026-12-23, "One snapshot of what
@@ -194,4 +203,109 @@ class ReadinessBook {
     written.getOrPut(agentId) { Written() }.let { it.found = ticket(); it.check = it.found }
     _all.value -= agentId
   }
+}
+
+/** The installed program of an agent that can be started now: [version] is what it said (null: none), [env] what it or its adapter is started with. */
+data class ReadyProgram(val program: InstalledProgram, val version: String?, val env: Map<String, String>)
+
+/** What the process of an agent is started with, and the [version] of the installed program behind it (null: not known). */
+class AgentLaunch(val command: List<String>, val env: Map<String, String>, val version: String?)
+
+/**
+ * The one way to the installed program of an agent (spec 2026-12-23, "Which program runs"): each start asks it, and
+ * nothing of an earlier look counts. [env] is the environment of the agents, [stored] the programs that the user
+ * located, [askAgain] asks the login shell for its PATH once more, [read] reads a version, and what is found goes into
+ * the [book].
+ */
+class AgentProgramFinder(
+  private val env: () -> Map<String, String>, private val stored: suspend () -> List<AgentProgram> = { emptyList() }, private val askAgain: suspend () -> Unit = {},
+  private val read: suspend (InstalledProgram, Map<String, String>) -> String? = { program, now -> readVersion(program, now) },
+  private val book: () -> ReadinessBook? = { null }, private val home: String = System.getProperty("user.home"),
+) {
+  /** The versions of the programs that are stored or stand on the PATH. One that a page only holds is read each time. */
+  val versions: ProgramVersions = ProgramVersions({ read(it, env()) }, System::currentTimeMillis)
+
+  private val asking = Mutex()
+  private val asks = AtomicLong()
+
+  /** The login shell is asked once more. Those that want it while it is asked share one question that began after they came. */
+  private suspend fun askOnceMore() {
+    val before = asks.get()
+    asking.withLock {
+      if (asks.get() > before) return
+      asks.incrementAndGet()
+      askAgain()
+    }
+  }
+
+  /** The program of [agentId] now, with the programs of a [page] of the settings in place of the stored ones. With [again] the login shell is asked once more before there is none. */
+  private suspend fun find(agentId: String, page: List<AgentProgram>?, again: Boolean): ProgramFound {
+    val located = programOf(page ?: stored(), agentId)
+    val found = findProgram(agentId, env(), located)
+    if (found != ProgramFound.Missing || !again || j3.settings.cliName(agentId) == null) return found
+    askOnceMore()
+    return findProgram(agentId, env(), located)
+  }
+
+  /**
+   * Finds the program of [agentId] anew, reads its version, and notes both in the book. Fails with a [ProgramProblem]
+   * when there is none, when the one that the user located is gone, and when it is too old. A [page] of the settings
+   * asks with the programs that it holds: then nothing is noted.
+   */
+  suspend fun ready(agentId: String, page: List<AgentProgram>? = null, again: Boolean = true): ReadyProgram = withContext(Dispatchers.IO) {
+    val (found, version) = look(agentId, page, again)
+    val name = AgentDefinitions.byId(agentId)?.name ?: agentId
+    val minimum = minimumOf(agentId)
+    when (found) {
+      ProgramFound.Missing -> throw ProgramProblem.notInstalled(agentId, name)
+      is ProgramFound.LocatedGone -> throw ProgramProblem.locatedGone(agentId, name, found.path, home)
+      is ProgramFound.There -> {
+        if (!accepted(version, minimum)) throw ProgramProblem.tooOld(agentId, name, version.orEmpty(), minimum.orEmpty())
+        ReadyProgram(found.program, version, programEnv(found.program, env()))
+      }
+    }
+  }
+
+  /** What is installed now, and its version, for a decision about an agent that runs. It fails for no program, and does not ask the login shell again. */
+  suspend fun installed(agentId: String): Pair<ProgramFound, String?> = withContext(Dispatchers.IO) { look(agentId, null, again = false) }
+
+  private suspend fun look(agentId: String, page: List<AgentProgram>?, again: Boolean): Pair<ProgramFound, String?> {
+    val book = if (page == null) book() else null
+    val ticket = book?.ticket()
+    val found = find(agentId, page, again)
+    val version = (found as? ProgramFound.There)?.program?.let { if (page == null) versions.of(it) else read(it, env()) }
+    if (book != null && ticket != null) book.found(agentId, found, version, minimumOf(agentId), ticket = ticket)
+    return found to version
+  }
+
+  /** The program of [agentId] for a row, with its version and whether it can update itself ([AgentProbe.cli]); null for an agent with no program that j3 knows. */
+  suspend fun cli(agentId: String, page: List<AgentProgram>?): CliInfo? {
+    if (find(agentId, page, again = true) == ProgramFound.Missing && j3.settings.cliName(agentId) == null) return null
+    val found = AgentProbe().cli(agentId, env(), programOf(page ?: stored(), agentId))
+    // Read this moment: the next start need not read it again.
+    if (page == null && found?.version != null) found.program?.let { versions.put(it, found.version) }
+    return found
+  }
+}
+
+/** The app's [AgentProgramFinder]. */
+object AgentPrograms {
+  private val app = AgentProgramFinder(
+    { agentEnv() },
+    stored = { ApplicationManager.getApplication()?.getService(J3SettingsService::class.java)?.loadedValues()?.agentPrograms ?: AgentDefinitions.programs },
+    askAgain = { LoginPath.askAgain() }, book = { ApplicationManager.getApplication()?.getService(AgentStatesService::class.java)?.book },
+  )
+
+  /** Stands in for the app's in a test, which has programs, a PATH and a home of its own. */
+  @Volatile
+  internal var forTest: AgentProgramFinder? = null
+
+  val finder: AgentProgramFinder get() = forTest ?: app
+  val versions: ProgramVersions get() = finder.versions
+
+  /** As [AgentProgramFinder.ready]. */
+  suspend fun ready(agentId: String, page: List<AgentProgram>? = null, again: Boolean = true): ReadyProgram = finder.ready(agentId, page, again)
+
+  /** As [AgentProgramFinder.installed]. */
+  suspend fun installed(agentId: String): Pair<ProgramFound, String?> = finder.installed(agentId)
 }

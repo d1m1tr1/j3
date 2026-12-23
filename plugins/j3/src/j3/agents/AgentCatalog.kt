@@ -1,5 +1,6 @@
 package j3.agents
 
+import j3.agents.acp.ProcessAgentConnection
 import j3.git.lineOf
 import j3.settings.AgentMark
 import j3.settings.CustomAgent
@@ -273,31 +274,35 @@ fun restartNotice(agentId: String, name: String): String =
   if (AGENT_CATALOG.any { it.id == agentId && !it.builtIn }) cannotResumeNotice(name) else RESTARTED_NOTICE
 
 /**
- * [entry] as an agent j3 can start, as Codex is: checked by a handshake in the environment [probeEnv], after its
- * `--help` names its ACP words ([offersAcp]); started with its first command as an agent the user added is (no
- * shell, the program looked for on the `PATH` of [env], the modes learned from its session). It is j3's agent, not
+ * [entry] as an agent j3 can start, as Codex is: its installed program is found by [programs] at each check and each
+ * start, checked by a handshake after its `--help` names its ACP words ([offersAcp]), and started with its first
+ * command as an agent the user added is (no shell, the modes learned from its session). It is j3's agent, not
  * the user's: it has no [AgentDefinition.custom]. Null for an entry without a command and for a built-in agent,
  * which has j3's own definition.
  */
-fun catalogDefinition(entry: AgentCatalogEntry, probeEnv: (suspend (List<j3.settings.AgentProgram>?) -> Map<String, String>)? = null, env: () -> Map<String, String>): AgentDefinition? {
+fun catalogDefinition(entry: AgentCatalogEntry, programs: () -> AgentProgramFinder = { AgentPrograms.finder }): AgentDefinition? {
   val command = entry.commands.firstOrNull()
   if (entry.builtIn || command.isNullOrEmpty()) return null
-  // A thread starts it only when its help names its ACP words, as a check does: never with words it could take for a prompt.
-  val started = customDefinition(CustomAgent(entry.id, entry.name, command), env, refuse = { argv, found ->
-    val help = AgentProbe().helpOf(argv, found)
-    when {
-      help == null -> "${entry.name} did not answer when asked for its help. Try again."
-      offersAcp(command, help) -> null
-      else -> "${entry.name} has no ACP mode in this version. Update it, then try again."
-    }
-  })
+  suspend fun offered(argv: List<String>, env: Map<String, String>) = AgentProbe().helpOf(argv, env)?.let { offersAcp(command, it) }
+  // The program as it was found: some start another one by the name they are called with.
+  fun argv(ready: ReadyProgram) = listOf(ready.program.path) + command.drop(1)
   return AgentDefinition(
     entry.id, entry.name, learnsModes = true,
     probe = ProbeWay.Handshake(
-      probeEnv ?: { env() }, "${entry.name} was not found on your PATH.",
-      { found -> resolveCommand(command.first(), found["PATH"])?.let { listOf(it) + command.drop(1) } },
-      offers = { found, argv -> AgentProbe().helpOf(argv, found)?.let { offersAcp(command, it) } },
+      SIGN_IN_NOT_CHECKED, { held -> programs().ready(entry.id, held, again = false).let { ProbeStart(it.env, argv(it)) } }, offers = { env, argv -> offered(argv, env) },
     ),
-    connect = started.connect,
-  )
+  ) { scope ->
+    val process = ProcessAgentConnection(scope) { _, _ ->
+      val ready = programs().ready(entry.id)
+      // Looked for, and started, with whole folders only on its PATH: never from the thread's folder.
+      val env = withWholePath(ready.env)
+      // A thread starts it only when its help names its ACP words, as a check does: never with words it could take for a prompt.
+      when (offered(argv(ready), env)) {
+        null -> throw AgentStartProblem("Could not start ${entry.name}: ${entry.name} did not answer when asked for its help. Try again.")
+        false -> throw AgentStartProblem("Could not start ${entry.name}: ${entry.name} has no ACP mode in this version. Update it, then try again.")
+        true -> AgentLaunch(argv(ready), env, ready.version)
+      }
+    }
+    customStartLimit(process, entry.name)
+  }
 }

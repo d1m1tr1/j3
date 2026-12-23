@@ -229,7 +229,7 @@ class AgentStatesService(private val scope: CoroutineScope) {
   private fun stored(): List<AgentProgram> = J3SettingsService.getInstance().values.value.agentPrograms
 
   private fun statesOf(held: List<AgentProgram>?, book: ReadinessBook): AgentStates = AgentStates(
-    scope, { AgentProbe().probe(it, held) }, cli = { AgentProbe().cli(it.id, j3.agents.agentEnv(), programOf(held ?: stored(), it.id)) },
+    scope, { AgentProbe().probe(it, held) }, cli = { j3.agents.AgentPrograms.finder.cli(it.id, held) },
     look = { AgentProbe().look(it, held) }, held = held, book = book,
   )
 

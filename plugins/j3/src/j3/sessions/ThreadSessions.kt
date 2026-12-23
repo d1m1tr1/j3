@@ -5,6 +5,7 @@ import com.intellij.openapi.Disposable
 import com.intellij.openapi.components.service
 import j3.actions.ProjectActions
 import j3.agents.AgentDefinitions
+import j3.agents.AgentPrograms
 import j3.review.ReviewComments
 import j3.worktrees.SetupRunner
 import j3.threads.HomeGuard
@@ -45,20 +46,23 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
    */
   val modelChecks = j3.agents.ModelChecks(
     scope, knownModels,
-    // Asked of the stored program now, with `--version` alone: the program that a check starts. A version that a
-    // page found can be of a program that the page holds and did not store.
-    version = { id -> j3.agents.AgentProbe().version(id, j3.agents.agentEnv(), j3.settings.programOf(j3.settings.J3SettingsService.getInstance().values.value.agentPrograms, id)) },
+    // Of the installed program that a check starts, as it is now.
+    version = { id -> AgentPrograms.installed(id).second },
     adapter = { id -> j3.agents.adapterVersion(id) },
     folder = { j3.J3Paths.home().resolve("model-check") },
     check = { id, folder ->
-      AgentDefinitions.byId(id)?.let { definition ->
+      // Without its program nothing is started, and no login shell is asked for a check that nobody pressed.
+      AgentDefinitions.byId(id)?.takeIf { AgentPrograms.installed(id).first is j3.agents.ProgramFound.There }?.let { definition ->
         // Only the agent's id goes to the log: it is j3's own word, never the agent's.
         j3.agents.checkModels({ s -> definition.connect(s) }, scope, folder, meta = j3.agents.modelCheckMeta(id),
                               said = { com.intellij.openapi.diagnostic.Logger.getInstance(ThreadSessions::class.java).info("j3 model check $id: $it") })
       }
     },
-    // Antigravity: `agy models` of the stored program, with the same environment as the version above. No session.
-    list = { id -> j3.agents.AgentProbe().modelsOf(id, j3.agents.agentEnv(), j3.settings.programOf(j3.settings.J3SettingsService.getInstance().values.value.agentPrograms, id))?.let { j3.agents.parseAgyModels(it) } },
+    // Antigravity: `agy models` of the installed program. No session.
+    list = { id ->
+      val ready = try { AgentPrograms.ready(id, again = false) } catch (_: j3.agents.ProgramProblem) { null }
+      ready?.let { j3.agents.AgentProbe().modelsOf(id, it.env, it.program.path) }?.let { j3.agents.parseAgyModels(it) }
+    },
   )
 
   private val ending = EndingAgents()

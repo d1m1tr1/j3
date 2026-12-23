@@ -135,6 +135,8 @@ class SwitchStripTest {
     assertEquals("Claude Code 2.1.290 is too old for j3, which needs 2.1.331. Updates are turned off for Claude Code. Your message is in the queue." to listOf(SwitchLink.HOW_TO_UPDATE), notStarted(Kind.TOO_OLD, detail = old, updatesOff = true, inQueue = true))
     val again = listOf(SwitchLink.TRY_AGAIN, SwitchLink.SETTINGS)
     assertEquals("Claude Code could not start. Your message is back in the box." to again, notStarted(Kind.START, detail = "Claude Code needs Node.js."))
+    val version = switchLine(claude, "Claude Code", SwitchProblem(Kind.START, "claude", version = "2.1.357"), 0, signsIn = true, idle = true, cut = false)!!
+    assertEquals("Claude Code 2.1.357 did not start. Your message is back in the box." to again, version.text to version.links)
     assertEquals("Claude Code did not start within 120 s. Your message is in the queue." to again, notStarted(Kind.TIME, detail = "120 s", inQueue = true))
   }
 

@@ -262,15 +262,11 @@ private fun programOf(command: List<String>, env: Map<String, String>): String {
  */
 fun customDefinition(
   agent: CustomAgent, env: () -> Map<String, String> = { agentEnv() }, startLimitMs: Long = CUSTOM_START_MS,
-  /** Asked with the command found and its environment before the program is started: why it must not be, or null. */
-  refuse: (suspend (command: List<String>, env: Map<String, String>) -> String?)? = null,
 ): AgentDefinition {
-  suspend fun command(env: Map<String, String>): List<String> {
+  fun command(env: Map<String, String>): List<String> {
     try {
       customAgentProblem(agent.name, agent.command)?.let { throw AgentStartProblem(it) }
-      val found = listOf(programOf(agent.command, env)) + agent.command.drop(1)
-      refuse?.invoke(found, env)?.let { throw AgentStartProblem(it) }
-      return found
+      return listOf(programOf(agent.command, env)) + agent.command.drop(1)
     }
     catch (e: IllegalStateException) {
       throw AgentStartProblem("Could not start ${agent.name}: ${e.message}")
@@ -286,10 +282,13 @@ fun customDefinition(
   ) { scope ->
     // The program is looked for, and started, with whole folders only on its PATH: never from the thread's folder.
     val now = withWholePath(env())
-    val tooLong = "${agent.name} did not answer as an agent does within ${startLimitMs / 1000} s. Check its command in Settings."
-    StartLimit(ProcessAgentConnection(scope, now) { _, _ -> command(now) }, startLimitMs, tooLong)
+    customStartLimit(ProcessAgentConnection(scope, now) { _, _ -> command(now) }, agent.name, startLimitMs)
   }
 }
+
+/** [connection] of the agent [name], which j3 starts by its own command, with the limit [limitMs] on its start. */
+internal fun customStartLimit(connection: AgentConnection, name: String, limitMs: Long = CUSTOM_START_MS): AgentConnection =
+  StartLimit(connection, limitMs, "$name did not answer as an agent does within ${limitMs / 1000} s. Check its command in Settings.")
 
 /** The time [limitMs] of a start, for the user. */
 internal fun startTime(limitMs: Long): String = if (limitMs >= 600_000 && limitMs % 60_000 == 0L) "${limitMs / 60_000} min" else "${limitMs / 1000} s"
@@ -298,10 +297,13 @@ internal fun startTime(limitMs: Long): String = if (limitMs >= 600_000 && limitM
  * [delegate] with a limit of [limitMs] on its start: a program that is no agent answers nothing, and the thread must
  * not wait for it. A start over the limit fails with [tooLong]. With [from], the limit counts from its completion:
  * what comes before it, as a first download, is not counted. A start in which [from] never completes has no limit.
+ * The limit is asked for once it counts, and [tooLong] is told it.
  */
 internal class StartLimit(
-  internal val delegate: AgentConnection, private val limitMs: Long, private val tooLong: String, private val from: Deferred<Unit>? = null,
+  internal val delegate: AgentConnection, private val limit: () -> Long, private val tooLong: (limitMs: Long) -> String, private val from: Deferred<Unit>? = null,
 ) : AgentConnection by delegate {
+  constructor(delegate: AgentConnection, limitMs: Long, tooLong: String, from: Deferred<Unit>? = null) : this(delegate, { limitMs }, { tooLong }, from)
+
   override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit): SessionInfo = start(cwd, resumeSessionId, onStatus, null)
 
   // Both forms of the start are limited: a delegated one would wait for ever on a program that answers nothing.
@@ -317,10 +319,11 @@ internal class StartLimit(
         from.onJoin {}
       }
     }
+    val limitMs = limit()
     withTimeoutOrNull(limitMs) { started.await() } ?: run {
       started.cancel()
       delegate.close()
-      throw StartTooLong(tooLong, startTime(limitMs))
+      throw StartTooLong(tooLong(limitMs), startTime(limitMs))
     }
   }
 }

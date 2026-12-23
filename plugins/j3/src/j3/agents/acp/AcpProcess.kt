@@ -5,6 +5,7 @@ import com.agentclientprotocol.transport.Transport
 import j3.agents.AgentConnection
 import j3.agents.AgentEnd
 import j3.agents.AgentEvent
+import j3.agents.AgentLaunch
 import j3.agents.BoundedLines
 import j3.agents.Message
 import j3.agents.ModelsListed
@@ -316,10 +317,19 @@ private const val EXIT_NOTICED_MS = 1_000L
  */
 class ProcessAgentConnection(
   private val scope: CoroutineScope,
-  private val env: Map<String, String>,
   private val lineMaxBytes: Int = AGENT_LINE_MAX_BYTES,
-  private val command: suspend (cwd: Path, onStatus: (String) -> Unit) -> List<String>,
+  /** What is started, resolved at the start and not when the connection is made. */
+  private val resolve: suspend (cwd: Path, onStatus: (String) -> Unit) -> AgentLaunch,
 ) : AgentConnection {
+  /** An agent whose environment is known ahead, and whose version is not. */
+  constructor(scope: CoroutineScope, env: Map<String, String>, lineMaxBytes: Int = AGENT_LINE_MAX_BYTES, command: suspend (cwd: Path, onStatus: (String) -> Unit) -> List<String>) :
+    this(scope, lineMaxBytes, { cwd, onStatus -> AgentLaunch(command(cwd, onStatus), env, null) })
+
+  /** Of the program that this start found; also when the start fails after that. */
+  @Volatile
+  override var programVersion: String? = null
+    private set
+
   private val exit = CompletableDeferred<Int>()
 
   /** Completes with the exit code when the agent's process ends, by itself or by a stop. */
@@ -414,7 +424,7 @@ class ProcessAgentConnection(
 
   override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit, tools: j3.agents.AgentTools?): SessionInfo {
     val connection = launch(cwd, onStatus)
-    return whileRunning { connection.start(cwd, resumeSessionId, {}, tools) }
+    return whileRunning { connection.start(cwd, resumeSessionId, {}, tools) }.copy(programVersion = programVersion)
   }
 
   /**
@@ -439,7 +449,7 @@ class ProcessAgentConnection(
   /** Starts the agent's process and a session for a model check, as [AcpAgentConnection.startForCheck] does. It fails as [start] does. */
   override suspend fun startForCheck(cwd: Path, meta: kotlinx.serialization.json.JsonObject?): SessionInfo {
     val connection = launch(cwd) {}
-    return whileRunning { connection.startForCheck(cwd, meta) }
+    return whileRunning { connection.startForCheck(cwd, meta) }.copy(programVersion = programVersion)
   }
 
   /**
@@ -449,7 +459,7 @@ class ProcessAgentConnection(
   private suspend fun launch(cwd: Path, onStatus: (String) -> Unit): AcpAgentConnection {
     // The wait for the command ends with a close. What the command waits for, as a download, may go on.
     val resolved = coroutineScope {
-      val resolving = async { command(cwd, onStatus) }
+      val resolving = async { resolve(cwd, onStatus) }
       select {
         resolving.onAwait { it }
         closing.onJoin {
@@ -459,8 +469,9 @@ class ProcessAgentConnection(
       }
     }
     if (closed) throw j3.agents.AgentStartProblem(CLOSED_BEFORE_START)
+    programVersion = resolved.version
     val connection = AcpAgentConnection(scope) { connectionScope ->
-      startAgentProcess(connectionScope, resolved, cwd, env, { started = it }, lineMaxBytes, { lineTooLong = true }) { exit.complete(it) }
+      startAgentProcess(connectionScope, resolved.command, cwd, resolved.env, { started = it }, lineMaxBytes, { lineTooLong = true }) { exit.complete(it) }
     }
     if (codex) connection.enableCodexBackground()
     delegate = connection

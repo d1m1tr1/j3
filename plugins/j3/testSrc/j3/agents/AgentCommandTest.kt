@@ -157,13 +157,13 @@ class AgentCommandTest {
   @Test
   fun `AG1 - Antigravity is an agent like Codex - its catalogue command, checked by a handshake, found on the agents' PATH`(@TempDir dir: Path) = kotlinx.coroutines.runBlocking {
     val agy = AgentDefinitions.byId("antigravity")
-    assertEquals("Antigravity", agy?.name)
-    val way = agy!!.probe as ProbeWay.Handshake
+    assertEquals("Antigravity", agy!!.name)
     val bin = dir.resolve("bin")
     val program = program(bin, "agy")
-    assertEquals(listOf(program.toString(), "acp"), way.command(mapOf("PATH" to bin.toString())))
-    assertNull(way.command(mapOf("PATH" to dir.resolve("none").toString())))
-    assertEquals("Antigravity was not found on your PATH.", way.missing)
+    suspend fun start(path: String) = (catalogDefinition(AGENT_CATALOG.first { it.id == "antigravity" }, { AgentProgramFinder({ mapOf("PATH" to path) }) })!!.probe as ProbeWay.Handshake).start(null)
+    assertEquals(listOf(program.toString(), "acp"), start(bin.toString()).command)
+    val missing = runCatching { start(dir.resolve("none").toString()) }.exceptionOrNull() as ProgramProblem
+    assertEquals(ProgramProblem.Kind.NOT_INSTALLED to "Antigravity was not found on this computer.", missing.kind to missing.message)
     // Its modes come from its session, as for an agent the user added; it is no agent of the user's.
     assertEquals(true, agy.learnsModes)
     assertNull(agy.custom)
@@ -194,5 +194,8 @@ class AgentCommandTest {
     // Stored: its folder is looked in.
     LocatedFolders.use(listOf(j3.settings.AgentProgram("antigravity", located.toString())))
     assertEquals(located.toString(), found())
+    // Taken out of the settings: passed over again.
+    LocatedFolders.use(emptyList())
+    assertNull(found())
   }
 }

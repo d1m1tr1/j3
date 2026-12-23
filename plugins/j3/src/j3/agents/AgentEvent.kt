@@ -263,6 +263,8 @@ data class SessionInfo(
   val currentModeId: String? = null,
   /** The agent's own name for each mode it offers, by the mode's id. */
   val modeNames: Map<String, String> = emptyMap(),
+  /** The version of the installed program that this start runs; null when it is not known. */
+  val programVersion: String? = null,
 )
 
 /**
@@ -392,6 +394,9 @@ interface AgentConnection {
 
   /** The agent's own process with its start, once it was started; null for an agent with no process j3 started (Replay, fakes). */
   val agentProcess: j3.sessions.AgentProcess? get() = null
+
+  /** The version of the installed program, once a start found it: also of a start that failed. Null when it is not known. */
+  val programVersion: String? get() = null
 
   /**
    * Starts the agent's session. With a [resumeSessionId] the agent is asked to pick that earlier session up again;

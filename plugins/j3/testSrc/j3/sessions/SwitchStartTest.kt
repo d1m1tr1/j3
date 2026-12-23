@@ -203,6 +203,37 @@ class SwitchStartTest {
   }
 
   @Test
+  fun `N90 - after a change of agent a message of the queue that meets no program stays in its place`() = withTempHome {
+    agentTest { scope ->
+      for (failure in listOf(j3.agents.ProgramProblem.notInstalled("codex-test", "Codex"), j3.agents.ProgramProblem.tooOld("codex-test", "Codex", "0.160.0", "0.166.0"))) {
+        val f = switched(scope)
+        f.agents.next.onStart = { throw failure }
+        f.submit("one")
+        f.idle()
+        // Sent now: back in the box.
+        assertEquals(listOf("one") to false, f.back.toList() to f.session.switchProblem.value!!.inQueue)
+        val holds = kotlinx.coroutines.CompletableDeferred<Unit>()
+        f.agents.next = SwitchAgents.Plan().also { it.onStart = { holds.await(); throw failure } }
+        f.submit("two")
+        f.submit("three")
+        holds.complete(Unit)
+        f.idle()
+        assertEquals(listOf("one", "two") to listOf("three"), f.back.toList() to f.session.queued.value.map { it.text })
+        f.session.sendNow(f.session.queued.value.single().id).join()
+        f.idle()
+        assertEquals(listOf("one", "two") to listOf("three"), f.back.toList() to f.session.queued.value.map { it.text })
+        assertTrue(f.session.switchProblem.value!!.inQueue && f.thread.opening)
+        // The program is there now.
+        f.agents.next = SwitchAgents.Plan()
+        f.session.sendNow(f.session.queued.value.single().id).join()
+        f.idle()
+        assertEquals(emptyList<String>() to null, f.session.queued.value.map { it.text } to f.session.switchProblem.value)
+        assertEquals("three", f.users().last())
+      }
+    }
+  }
+
+  @Test
   fun `a message of a sender that takes nothing back waits in the queue, and the thread says why`() = withTempHome {
     agentTest { scope ->
       val f = switched(scope)

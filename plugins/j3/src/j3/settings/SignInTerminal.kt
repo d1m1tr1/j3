@@ -32,8 +32,8 @@ internal object SignInTerminal {
   /** Opens the sign-in of [agentId] and, once its window is closed, asks the agent again. On the UI thread. */
   fun open(project: Project?, parent: Component?, agentId: String, agentName: String) {
     val located = programOf(J3SettingsService.getInstance().values.value.agentPrograms, agentId)
-    val argv = signInArgv(agentId, located) ?: return
-    val start = signInStart(argv, AgentDefinitions.envFor(agentId), System.getProperty("user.home"))
+    if (!offered(agentId)) return
+    val start = agentSignIn(agentId, j3.agents.agentEnv(), located, System.getProperty("user.home"))
     if (start == null) {
       Messages.showErrorDialog(parent, "${lineOfName(agentName)} is not found on PATH. Locate its program first.", signInTab(agentName))
       return

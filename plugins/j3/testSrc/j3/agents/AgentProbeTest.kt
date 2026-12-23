@@ -13,8 +13,12 @@ import java.nio.file.Files
 import java.nio.file.Path
 
 class AgentProbeTest {
+  private fun handshake(
+    later: String = "its adapter comes later", offers: (suspend (Map<String, String>, List<String>) -> Boolean?)? = null, command: suspend (Map<String, String>) -> List<String>?,
+  ) = mapOf("PATH" to "/usr/bin:/bin").let { env -> ProbeWay.Handshake(later, { ProbeStart(env, command(env)) }, offers) }
+
   private fun agent(command: suspend (Map<String, String>) -> List<String>?) = AgentDefinition(
-    "fake", "Fake", probe = ProbeWay.Handshake({ mapOf("PATH" to "/usr/bin:/bin") }, "Fake is not on this machine.", command),
+    "fake", "Fake", probe = handshake(later = "its adapter comes later", command = command),
   ) { error("a probe makes no connection") }
 
   private fun probe(definition: AgentDefinition, limitMs: Long = 20_000): AgentState = runBlocking { withTimeout(30_000) { AgentProbe(limitMs).probe(definition) } }
@@ -92,9 +96,11 @@ class AgentProbeTest {
   fun `Codex on b0788fc268 - the handshake of a check runs with the folder of the program that is held first on PATH`(@TempDir dir: Path) {
     val held = program(dir.resolve("held"), "claude", "#!/bin/sh\n")
     var seen: String? = null
-    val definition = AgentDefinition("claude", "Fake", probe = ProbeWay.Handshake(
-      { programs -> j3.settings.withProgram(mapOf("PATH" to "/usr/bin:/bin"), j3.settings.programOf(programs.orEmpty(), "claude")) }, "Fake is not on this machine.",
-      { env -> seen = env["PATH"]; null })) { error("a probe makes no connection") }
+    val definition = AgentDefinition("claude", "Fake", probe = ProbeWay.Handshake("later", { programs ->
+      val env = j3.settings.withProgram(mapOf("PATH" to "/usr/bin:/bin"), j3.settings.programOf(programs.orEmpty(), "claude"))
+      seen = env["PATH"]
+      ProbeStart(env, null)
+    })) { error("a probe makes no connection") }
     runBlocking { withTimeout(30_000) { AgentProbe().probe(definition, held = listOf(j3.settings.AgentProgram("claude", held.toString()))) } }
     assertEquals("${dir.resolve("held")}:/usr/bin:/bin", seen)
     runBlocking { withTimeout(30_000) { AgentProbe().probe(definition) } }
@@ -194,9 +200,9 @@ class AgentProbeTest {
     val bin = dir.resolve("bin")
     val started = dir.resolve("started")
     // As agy 1.2.6: the usage goes to stderr, and any other start is noted.
-    program(bin, "agy", "#!/bin/sh\nfor a in \"$@\"; do if [ \"\$a\" = --help ]; then echo 'Usage of agy:' >&2; echo 'Available subcommands:' >&2; echo '  agent  List agents' >&2; exit 2; fi; done\necho \"$@\" >> '$started'\n")
+    program(bin, "agy", "#!/bin/sh\n[ \"\$1\" = --version ] && exit 0\nfor a in \"$@\"; do if [ \"\$a\" = --help ]; then echo 'Usage of agy:' >&2; echo 'Available subcommands:' >&2; echo '  agent  List agents' >&2; exit 2; fi; done\necho \"$@\" >> '$started'\n")
     val entry = AGENT_CATALOG.first { it.id == "antigravity" }
-    val definition = catalogDefinition(entry) { mapOf("PATH" to "$bin:/usr/bin:/bin") }!!
+    val definition = catalogDefinition(entry, { AgentProgramFinder({ mapOf("PATH" to "$bin:/usr/bin:/bin") }) })!!
     assertEquals(AgentState(true, null, null, NO_ACP_MODE), probe(definition))
     assertFalse(Files.exists(started), "agy acp was never started")
   }
@@ -205,8 +211,8 @@ class AgentProbeTest {
   fun `P15D Codex - a help that does not answer in time says the check failed, never that an update adds ACP`(@TempDir dir: Path) {
     val bin = dir.resolve("bin")
     val started = dir.resolve("started")
-    program(bin, "agy", "#!/bin/sh\nfor a in \"$@\"; do if [ \"\$a\" = --help ]; then exec sleep 30; fi; done\necho \"$@\" >> '$started'\n")
-    val definition = catalogDefinition(AGENT_CATALOG.first { it.id == "antigravity" }) { mapOf("PATH" to "$bin:/usr/bin:/bin") }!!
+    program(bin, "agy", "#!/bin/sh\n[ \"\$1\" = --version ] && exit 0\nfor a in \"$@\"; do if [ \"\$a\" = --help ]; then exec sleep 30; fi; done\necho \"$@\" >> '$started'\n")
+    val definition = catalogDefinition(AGENT_CATALOG.first { it.id == "antigravity" }, { AgentProgramFinder({ mapOf("PATH" to "$bin:/usr/bin:/bin") }) })!!
     assertEquals(AgentState(true, null, null, HELP_CHECK_FAILED), probe(definition))
     assertFalse(Files.exists(started), "agy acp was never started")
     val failure = runBlocking {
@@ -222,8 +228,8 @@ class AgentProbeTest {
   fun `P15C Codex - a thread never starts a catalogue agent with its ACP words when its help does not name them`(@TempDir dir: Path) {
     val bin = dir.resolve("bin")
     val started = dir.resolve("started")
-    program(bin, "agy", "#!/bin/sh\nfor a in \"$@\"; do if [ \"\$a\" = --help ]; then echo 'Usage of agy:' >&2; echo 'Available subcommands:' >&2; echo '  agent  List agents' >&2; exit 2; fi; done\necho \"$@\" >> '$started'\n")
-    val definition = catalogDefinition(AGENT_CATALOG.first { it.id == "antigravity" }) { mapOf("PATH" to "$bin:/usr/bin:/bin") }!!
+    program(bin, "agy", "#!/bin/sh\n[ \"\$1\" = --version ] && exit 0\nfor a in \"$@\"; do if [ \"\$a\" = --help ]; then echo 'Usage of agy:' >&2; echo 'Available subcommands:' >&2; echo '  agent  List agents' >&2; exit 2; fi; done\necho \"$@\" >> '$started'\n")
+    val definition = catalogDefinition(AGENT_CATALOG.first { it.id == "antigravity" }, { AgentProgramFinder({ mapOf("PATH" to "$bin:/usr/bin:/bin") }) })!!
     val failure = runBlocking {
       withTimeout(30_000) {
         val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default)
@@ -241,10 +247,10 @@ class AgentProbeTest {
     program(bin, "agy", "#!/bin/sh\necho \"$@\" >> '$seen'\n" +
                         "if [ \"$1 $2\" = \"acp --help\" ]; then printf 'Usage: agy acp [flags]\\n\\nStart the Agent Client Protocol (ACP) stdio server\\n'; exit 0; fi\n" +
                         "[ \"$*\" = acp ] || exit 9\nread line\necho '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1,\"agentInfo\":{\"name\":\"Antigravity ACP Server\",\"version\":\"1.3.0\"}}}'\nsleep 30\n")
-    val definition = catalogDefinition(AGENT_CATALOG.first { it.id == "antigravity" }) { mapOf("PATH" to "$bin:/usr/bin:/bin") }!!
+    val definition = catalogDefinition(AGENT_CATALOG.first { it.id == "antigravity" }, { AgentProgramFinder({ mapOf("PATH" to "$bin:/usr/bin:/bin") }) })!!
     assertEquals(AgentState(true, "1.3.0", null, SIGN_IN_NOT_CHECKED), probe(definition))
     // Asked for its help, then started as `agy acp` alone: no key, no skipping of permissions, no other flag.
-    assertEquals(listOf("acp --help", "acp"), Files.readAllLines(seen))
+    assertEquals(listOf("--version", "acp --help", "acp"), Files.readAllLines(seen))
   }
 
   @Test
@@ -252,7 +258,7 @@ class AgentProbeTest {
     val bin = dir.resolve("bin")
     program(bin, "opencode", "#!/bin/sh\nif [ \"$1 $2\" = \"acp --help\" ]; then echo 'Usage: opencode acp   start ACP server'; exit 0; fi\n" +
                              "[ \"$1\" = acp ] || exit 9\nread line\necho '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1,\"agentInfo\":{\"version\":\"1.4.0\"}}}'\nsleep 30\n")
-    val definition = catalogDefinition(AGENT_CATALOG.first { it.id == "opencode" }) { mapOf("PATH" to "$bin:/usr/bin:/bin") }!!
+    val definition = catalogDefinition(AGENT_CATALOG.first { it.id == "opencode" }, { AgentProgramFinder({ mapOf("PATH" to "$bin:/usr/bin:/bin") }) })!!
     assertEquals(AgentState(true, "1.4.0", null, SIGN_IN_NOT_CHECKED), probe(definition))
   }
 
@@ -269,7 +275,7 @@ class AgentProbeTest {
 
   @Test
   fun `an agent that is not on this machine is not installed, and nothing is started`() {
-    assertEquals(AgentState(false, null, null, "Fake is not on this machine."), probe(agent { null }))
+    assertEquals(AgentState(false, null, null, "Fake was not found on this computer."), probe(agent { throw ProgramProblem.notInstalled("fake", "Fake") }))
     val state = probe(agent { listOf("/nonexistent/agent", "--acp") })
     assertEquals(false to null, state.found to state.signedIn)
     assertEquals("Could not start the agent: /nonexistent/agent was not found.", state.detail)
@@ -511,10 +517,13 @@ class AgentProbeTest {
     assertEquals(AgentState(true, null, null, "sign-in not checked"), look(agent { command }))
     assertFalse(Files.exists(started))
     // Not on this machine: as a handshake says it, with nothing started.
-    assertEquals(AgentState(false, null, null, "Fake is not on this machine."), look(agent { null }))
+    assertEquals(AgentState(false, null, null, "Fake was not found on this computer."), look(agent { throw ProgramProblem.notInstalled("fake", "Fake") }))
+    // Its adapter is not there yet: a handshake says so, and a look only that it was not asked.
+    assertEquals(AgentState(true, null, null, "its adapter comes later"), probe(agent { null }))
+    assertEquals(AgentState(true, null, null, "sign-in not checked"), look(agent { null }))
     // Its help says it has no agent mode, or does not answer: said by the look too, and the program is not started in that mode.
     fun offering(offers: Boolean?) = AgentDefinition(
-      "fake", "Fake", probe = ProbeWay.Handshake({ mapOf("PATH" to "/usr/bin:/bin") }, "Fake is not on this machine.", { command }, offers = { _, _ -> offers }),
+      "fake", "Fake", probe = handshake(command = { command }, offers = { _, _ -> offers }),
     ) { error("a probe makes no connection") }
     assertTrue(handshakeFailed(look(offering(false))))
     assertTrue(handshakeFailed(look(offering(null))))
@@ -542,32 +551,20 @@ class AgentProbeTest {
     }
     fun codexLike(path: String) = AgentDefinition(
       "fake", "Fake",
-      probe = ProbeWay.Handshake({ mapOf("PATH" to path, "npm_config_cache" to folder.resolve("cache").toString()) }, CODEX_ADAPTER_LATER, { env -> codexProbeCommand(env) },
-                                 foundWithout = { env -> resolveCommand("codex", env["PATH"]) != null }),
+      probe = mapOf("PATH" to path, "npm_config_cache" to folder.resolve("cache").toString()).let { env -> ProbeWay.Handshake(CODEX_ADAPTER_LATER, { ProbeStart(env, codexProbeCommand(env)) }) },
     ) { error("a probe makes no connection") }
     assertEquals(AgentState(true, null, null, "its adapter is fetched when the first thread starts"), probe(codexLike(bin.toString())))
     assertFalse(Files.exists(ran))
     // Without Node.js the row says what to install, as before; still nothing is started.
     assertEquals(AgentState(false, null, null, "Codex needs Node.js: npx was not found on your PATH. Install Node.js, then try again."), probe(codexLike(folder.resolve("none").toString())))
     // The check of the real Codex is made the same way.
-    val way = AgentDefinitions.codex.probe as ProbeWay.Handshake
-    assertEquals(CODEX_ADAPTER_LATER, way.missing)
-    assertEquals(null, runBlocking { way.command(mapOf("PATH" to bin.toString(), "npm_config_cache" to folder.resolve("cache").toString())) })
-    assertTrue(way.foundWithout(mapOf("PATH" to bin.toString())))
-    assertFalse(way.foundWithout(mapOf("PATH" to folder.resolve("none").toString())))
+    AgentPrograms.forTest = AgentProgramFinder({ mapOf("PATH" to bin.toString(), "npm_config_cache" to folder.resolve("cache").toString()) })
+    try {
+      assertEquals(AgentState(true, null, null, "its adapter is fetched when the first thread starts"), probe(AgentDefinitions.codex))
+    }
+    finally {
+      AgentPrograms.forTest = null
+    }
     assertFalse(Files.exists(ran))
-  }
-
-
-  @Test
-  fun `AG3 - an agent whose adapter is not downloaded yet is found when its own program is there`(@TempDir dir: Path) {
-    val bin = dir.resolve("bin")
-    program(bin, "claude", "#!/bin/sh\n")
-    fun claudeLike(path: String) = AgentDefinition(
-      "fake", "Fake", probe = ProbeWay.Handshake({ mapOf("PATH" to path) }, "its adapter is downloaded when the first thread starts", { null },
-                                                 foundWithout = { env -> resolveCommand("claude", env["PATH"]) != null }),
-    ) { error("a probe makes no connection") }
-    assertEquals(AgentState(true, null, null, "its adapter is downloaded when the first thread starts"), probe(claudeLike(bin.toString())))
-    assertEquals(AgentState(false, null, null, "its adapter is downloaded when the first thread starts"), probe(claudeLike(dir.resolve("none").toString())))
   }
 }
