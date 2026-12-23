@@ -100,21 +100,18 @@ class BrowserAccessTest {
   }
 
   @Test fun anAddressThatAnAgentBroughtIntoTheUsersTabIsNoPreviewForTheNextAgent() {
-    val users = Shown().goesTo(1, "http://localhost:3000/")
-    assertTrue(users.isUsers(3) && users.isUsers(4))
-    // The agent takes the tab to another port, and the page goes on there.
-    val brought = users.actedBy(3).goesTo(2, "http://localhost:4000/")
-    assertTrue(brought.isUsers(3))
-    assertFalse(brought.isUsers(4))
-    assertFalse(brought.goesTo(3, "http://localhost:4000/next").isUsers(4))
-    // What the agent started can arrive late, when the tab is the user's already: it is still not the user's own act.
-    assertFalse(brought.goesTo(3, "http://localhost:5000/").isUsers(4))
-    // The user goes there by the address: from now on it is their preview.
-    assertTrue(brought.byUser("http://localhost:5000/").goesTo(3, "http://localhost:5000/").isUsers(4))
-    assertTrue(brought.byUser("http://localhost:4000/").isUsers(4))
-    assertFalse(brought.byUser("http://localhost:5000/").isUsers(4))
-    // A tab that opens again keeps who brought it there.
-    assertFalse(Shown(agentIn = 3).goesTo(1, "http://localhost:4000/").isUsers(4))
+    fun Shown.counts() = isPreviewOf(address, this, BrowserControl.NONE, agentCreated = false, web = true, unavailable = false)
+    val users = Shown(offered = "http://localhost:3000").goesTo(1, "http://localhost:3000/")
+    assertTrue(users.counts())
+    // An agent takes the tab to another port, and the page goes on there: for that agent it is no preview either.
+    val brought = users.goesTo(2, "http://localhost:4000/")
+    assertFalse(brought.counts())
+    assertFalse(brought.goesTo(3, "http://localhost:4000/next").counts())
+    // The user goes there by the address. This replaces a decision of #82: what they type is not their preview.
+    assertFalse(brought.goesTo(3, "http://localhost:5000/").counts())
+    assertFalse(brought.goesTo(3, "http://localhost:3000/").counts())
+    // A tab that opens again keeps what the user pressed.
+    assertTrue(Shown(offered = users.offered).goesTo(1, "http://localhost:3000/").counts())
   }
 
   @Test fun aTabThatIsMadeWhileTheAgentChangesStartsTakenOver() {

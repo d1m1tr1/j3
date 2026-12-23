@@ -707,7 +707,7 @@ class TalkService(
 
   /**
    * Supervised asks before the first action on each origin in a thread. Every mode asks before the first action on a
-   * private address, except a loopback preview that the user opened.
+   * private address, except a loopback preview that the user pressed open.
    */
   private suspend fun siteAllowed(thread: String, segment: Int, address: String, userPreview: Boolean, mode: PermissionMode, valid: () -> Boolean): Boolean {
     val origin = j3.ui.web.browserOrigin(address) ?: return false

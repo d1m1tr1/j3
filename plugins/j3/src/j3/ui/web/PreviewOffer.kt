@@ -38,7 +38,7 @@ internal class PreviewTarget(val project: Project, val threadId: String, private
     scope.launch(Dispatchers.EDT) {
       val local = browserEnabled() && localPreview(address)
       if (project.isDisposed) return@launch
-      if (local) openLocalPreview(project, threadId, address) else BrowserUtil.browse(address)
+      if (local) openLocalPreview(project, threadId, address, offered = true) else BrowserUtil.browse(address)
     }
   }
 
@@ -47,7 +47,7 @@ internal class PreviewTarget(val project: Project, val threadId: String, private
     val servers = PreviewServers.get()
     val current = servers.found.value
     if (current.stale || server !in current.servers) return
-    openLocalPreview(project, threadId, server.address)
+    openLocalPreview(project, threadId, server.address, offered = true)
     servers.hide(threadId, server.address)
   }
 }

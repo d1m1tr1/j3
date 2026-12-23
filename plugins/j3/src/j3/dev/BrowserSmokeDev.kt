@@ -355,6 +355,23 @@ private class SmokeRun(private val project: Project, private val fixture: LocalP
     while (inspectors().isNotEmpty()) delay(100)
   }
 
+  /** The user goes to the fixture by its address: an agent has to ask there. The offer of the same address, pressed, says yes. */
+  private suspend fun typed() {
+    val tab = open("user", "SignedIn")
+    suspend fun click(): Boolean {
+      val button = ref(read(tab), "button Activate")
+      var preview: Boolean? = null
+      step = "typed-click"
+      val reply = browserCall(first, "click", tab.tabId, WebCommand.Click(button), BrowserGate { _, user -> preview = user; true }) { true }
+      check(!reply.error)
+      return checkNotNull(preview)
+    }
+    check(!click())
+    step = "typed-offer"
+    withContext(Dispatchers.EDT) { j3.ui.web.openLocalPreview(project, first, tab.currentAddress, offered = true) }
+    check(click())
+  }
+
   suspend fun run(restart: Boolean) {
     if (restart) {
       read(open("restart", "Restored"))
@@ -424,7 +441,7 @@ private class SmokeRun(private val project: Project, private val fixture: LocalP
     request(agent, "navigate", WebCommand.Navigate(fixture.base + "agent-check"))
     waitTitle(agent, "AgentReady")
     open("other", "Separate", true, second)
-    open("user", "SignedIn")
+    typed()
     // Give Chromium's cookie store time to write before requesting an ordinary app quit.
     delay(1_000)
   }
@@ -463,7 +480,7 @@ internal suspend fun browserSmoke(project: Project, prior: String? = null): Stri
         smoke.close()
       }
     }
-    if (prior == null) "controls=true ownership=true isolation=true stale=true html=true inspector=true diagnostics=true run=$run"
+    if (prior == null) "controls=true ownership=true isolation=true stale=true html=true inspector=true diagnostics=true typed=true run=$run"
     else "restored=true private=true"
   }
   catch (e: Exception) {

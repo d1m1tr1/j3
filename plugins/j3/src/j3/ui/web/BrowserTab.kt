@@ -53,8 +53,8 @@ internal class BrowserTabFile(
   @Volatile var takenOver: Boolean = false,
   /** The segment of the thread whose agent this tab is for: the user's Resume gives it to the agent of that moment. */
   @Volatile var segment: Int = 0,
-  /** The segment whose agent brought the tab to the origin it shows; null when the user did. */
-  @Volatile var agentIn: Int? = null,
+  /** The origin that the user pressed open as a preview in this tab, while the tab stays there: see [Shown]. */
+  @Volatile var offered: String? = null,
 ) : LightVirtualFile("browser-$tabId", BrowserFileType, "") {
   @Volatile var caption = browserTitle(local?.file?.fileName?.toString().orEmpty(), address)
   var currentAddress = address
@@ -84,10 +84,10 @@ internal class BrowserEditorProvider : FileEditorProvider, DumbAware {
 
 private class BrowserEditor(project: Project, private val tab: BrowserTabFile) : FileEditorBase() {
   private val scope = CoroutineScope(Dispatchers.EDT)
-  private val view = createBrowserView(project, tab.threadId, tab.tabId, tab.currentAddress, tab.agentCreated, tab.local, tab.takenOver, tab.segment, tab.agentIn) {
+  private val view = createBrowserView(project, tab.threadId, tab.tabId, tab.currentAddress, tab.agentCreated, tab.local, tab.takenOver, tab.segment, tab.offered) {
     tab.takenOver = it.takenOver
     tab.segment = it.segment
-    tab.agentIn = it.agentIn
+    tab.offered = it.offered
   }
   /** The agent that the thread has now: the user can change it while the tab is open. */
   private fun agentName(): String =
@@ -140,15 +140,18 @@ private class BrowserEditor(project: Project, private val tab: BrowserTabFile) :
   }
 }
 
-/** Every press creates a separate tab. Only the user can search from its address field. */
+/**
+ * Every press creates a separate tab. Only the user can search from its address field. [offered]: the user pressed something
+ * that offers [address] as a preview; an address that they typed, and a popup of a page, is not offered.
+ */
 internal fun openBrowserTab(
   project: Project, threadId: String, address: String = "", agentCreated: Boolean = false, takenOver: Boolean = false,
-  segment: Int = threadSegment(threadId),
+  segment: Int = threadSegment(threadId), offered: Boolean = false,
 ): BrowserTabFile? {
   ApplicationManager.getApplication().assertIsDispatchThread()
   if (!SystemInfo.isMac || project.isDisposed || !J3Workspace.isWorkspace(project) || !browserEnabled()) return null
   val url = if (address.isEmpty()) "" else browserUrl(address) ?: return null
-  val file = BrowserTabFile(threadId, agentCreated, url, takenOver = takenOver, segment = segment)
+  val file = BrowserTabFile(threadId, agentCreated, url, takenOver = takenOver, segment = segment, offered = if (offered) browserOrigin(url) else null)
   val editors = FileEditorManager.getInstance(project).openFile(file, true)
   return file.takeIf { editors.any { it is BrowserEditor } }
 }

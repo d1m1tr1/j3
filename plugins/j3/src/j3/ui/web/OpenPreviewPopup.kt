@@ -55,7 +55,8 @@ internal suspend fun localPreview(address: String, lookup: suspend (String) -> L
   return answers.isNotEmpty() && answers.all { it.isLoopbackAddress }
 }
 
-internal fun openLocalPreview(project: Project, threadId: String, address: String) {
+/** [offered]: the user pressed something that offers [address]. False for one that they typed: it gives the agent no right. */
+internal fun openLocalPreview(project: Project, threadId: String, address: String, offered: Boolean) {
   val url = browserUrl(address) ?: return
   if (project.isDisposed || ThreadSessions.getInstance().store.get(threadId) == null) return
   if (!browserEnabled()) {
@@ -66,7 +67,13 @@ internal fun openLocalPreview(project: Project, threadId: String, address: Strin
   val tab = manager.openFiles.filterIsInstance<BrowserTabFile>().firstOrNull {
     it.threadId == threadId && !it.agentCreated && it.currentAddress == url
   }
-  if (tab != null) manager.openFile(tab, true) else openBrowserTab(project, threadId, url)
+  if (tab == null) {
+    openBrowserTab(project, threadId, url, offered = offered)
+    return
+  }
+  // A tab whose editor is not made yet takes it from its file.
+  if (offered && !offerPreview(tab.tabId, url)) tab.offered = browserOrigin(url)
+  manager.openFile(tab, true)
 }
 
 private fun mutedLabel() = JLabel().apply {
@@ -96,10 +103,10 @@ internal fun openPreviewPopup(project: Project, threadId: String) {
   val scope = CoroutineScope(Dispatchers.EDT)
   Disposer.register(popup) { scope.cancel() }
 
-  fun choose(address: String, local: Boolean) {
+  fun choose(address: String, local: Boolean, offered: Boolean = false) {
     if (popup.isDisposed || project.isDisposed || store.get(threadId) == null) return
     popup.cancel()
-    if (local) openLocalPreview(project, threadId, address) else BrowserUtil.browse(address)
+    if (local) openLocalPreview(project, threadId, address, offered) else BrowserUtil.browse(address)
   }
 
   var outside: String? = null
@@ -164,7 +171,7 @@ internal fun openPreviewPopup(project: Project, threadId: String) {
             }, BorderLayout.WEST)
             add(mutedLabel().apply { text = detail; horizontalAlignment = JLabel.TRAILING }, BorderLayout.CENTER)
             getAccessibleContext().accessibleName = server.short + " " + detail
-            addActionListener { choose(server.address, true) }
+            addActionListener { choose(server.address, true, offered = true) }
           })
         }
       }

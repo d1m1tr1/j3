@@ -242,16 +242,25 @@ internal class ChromiumPage(
   }
 
   fun changed() {
-    onEdt { events.state(address, title, loading, canBack, canForward, document) }
+    val (address, title) = address to title
+    val (loading, back, forward) = Triple(loading, canBack, canForward)
+    val document = document
+    onEdt { events.state(address, title, loading, back, forward, document) }
   }
 
+  /** One step for the document, its address and who is told: they change on the event thread and on threads of the engine. */
+  private val moving = Any()
+
   fun addressChanged(url: String) {
-    if (url != address) {
-      generation.incrementAndGet()
-      // A history change can replace the address without starting a new load.
-      if (!loading) diagnostics.reset()
+    synchronized(moving) {
+      if (url != address) {
+        generation.incrementAndGet()
+        // A history change can replace the address without starting a new load.
+        if (!loading) diagnostics.reset()
+      }
+      address = url
+      events.moved(url, document)
     }
-    address = url
     changed()
   }
 
@@ -260,7 +269,7 @@ internal class ChromiumPage(
   }
 
   fun newDocument(committed: Boolean = false) {
-    generation.incrementAndGet()
+    synchronized(moving) { events.moved(address, generation.incrementAndGet()) }
     // The main request can return an HTTP error before Chromium commits the document.
     consoleReady = committed
     if (!committed) diagnostics.reset()

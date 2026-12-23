@@ -45,6 +45,9 @@ internal class BrowserAccess(
   @Volatile private var paused = takenOver
   @Volatile private var closed = false
 
+  /** Whether the tab is in the user's hands, also in the moment after the thread changed its agent and before the tab was told. */
+  val users: Boolean get() = paused || segment != segmentNow()
+
   fun allows(thread: String, stamp: Long) = thread == owner && !closed && !paused && stamp == version && segment == segmentNow()
 
   /** What a request of the page that begins now began under: the segment of the tab when an agent drives the page, null when the user does. */
@@ -72,27 +75,8 @@ internal class BrowserAccess(
   }
 }
 
-/**
- * What a tab shows: the document and its address as the engine gave them, in one value. [agentIn] is the segment whose
- * agent brought the tab to this origin; null when the user did. [actor] is the segment whose agent acted here since the
- * user last went to an address: what it started can arrive at any time.
- */
-internal data class Shown(val document: Long = 0, val address: String = "", val agentIn: Int? = null, val actor: Int? = agentIn) {
-  fun goesTo(document: Long, address: String): Shown =
-    copy(document = document, address = address, agentIn = if (this.address.isNotBlank() && browserOrigin(address) == browserOrigin(this.address)) agentIn else actor)
-
-  /** An agent of the segment [segment] acts in the page. */
-  fun actedBy(segment: Int): Shown = copy(actor = segment)
-
-  /** The user goes to [address] by themselves. */
-  fun byUser(address: String): Shown = copy(agentIn = if (browserOrigin(address) == browserOrigin(this.address)) null else agentIn, actor = null)
-
-  /** Whether it counts as opened by the user, for the agent of the segment [now]: not when an agent before brought the tab there. */
-  fun isUsers(now: Int): Boolean = agentIn == null || agentIn == now
-}
-
 /** What the file of a tab keeps, so that the tab opens again as it was. */
-internal data class BrowserKept(val takenOver: Boolean, val segment: Int, val agentIn: Int?)
+internal data class BrowserKept(val takenOver: Boolean, val segment: Int, val offered: String?)
 
 /** Whether a tab opens in the user's hands: it was so before, or it is of an agent that the thread has no more. */
 internal fun startsTakenOver(takenOver: Boolean, segment: Int, now: Int): Boolean = takenOver || segment != now
@@ -142,40 +126,50 @@ internal fun browserAgentChanged(thread: String) {
 
 internal fun createBrowserView(
   project: Project, threadId: String, tabId: String, address: String, agentCreated: Boolean, local: LocalHtml? = null,
-  takenOver: Boolean = false, segment: Int = threadSegment(threadId), agentIn: Int? = null, keeps: (BrowserKept) -> Unit = {},
-): BrowserView {
-  val engine = engines.extensionList.firstOrNull()
-  val tab = LiveTab(project, threadId, tabId, agentCreated, engine, local, startsTakenOver(takenOver, segment, threadSegment(threadId)), segment, agentIn, keeps)
+  takenOver: Boolean = false, segment: Int = threadSegment(threadId), offered: String? = null,
+  engine: WebEngine? = engines.extensionList.firstOrNull(), segmentNow: () -> Int = { threadSegment(threadId) }, keeps: (BrowserKept) -> Unit = {},
+): LiveTab {
+  val tab = LiveTab(project, threadId, tabId, agentCreated, engine, local, startsTakenOver(takenOver, segment, segmentNow()), segment, segmentNow, offered, keeps)
   tab.start(address)
   return tab
 }
 
-private class LiveTab(
+/** One tab with its page of the engine. Made by [createBrowserView]. */
+internal class LiveTab(
   val project: Project, val owner: String, val id: String, val agentCreated: Boolean, val engine: WebEngine?, private val local: LocalHtml?,
-  takenOver: Boolean, segment: Int, agentIn: Int?, private val keeps: (BrowserKept) -> Unit,
+  takenOver: Boolean, segment: Int, private val segmentNow: () -> Int, offered: String?, private val keeps: (BrowserKept) -> Unit,
 ) : BrowserView, WebEvents {
   override val state = MutableStateFlow(BrowserState(control = if (takenOver) BrowserControl.USER else BrowserControl.NONE))
   private var page: WebPage? = null
-  private val access = BrowserAccess(owner, takenOver, segment) { threadSegment(owner) }
+  private val access = BrowserAccess(owner, takenOver, segment, segmentNow)
   private val serial = Mutex()
-  @Volatile private var document = 0L
-  @Volatile var shown = Shown(agentIn = agentIn)
+  @Volatile var shown = Shown(offered = offered)
     private set
+  private val document: Long get() = shown.document
 
-  /** Changes [shown] in one step: the engine, the agent and the user do. */
-  private fun show(change: (Shown) -> Shown) {
-    val kept = synchronized(access) {
-      val before = shown
-      shown = change(before)
-      shown.agentIn != before.agentIn
-    }
-    if (kept) keep()
+  /** Changes [shown] in one step, and what the file keeps of it with it: the engine and the user do. */
+  private fun show(change: (Shown) -> Shown) = synchronized(access) {
+    val before = shown
+    shown = change(before)
+    if (shown.offered != before.offered) keep()
   }
 
   /** Whether the page runs under an agent: one drives the tab, or made it and the user did not take it over. */
   private fun agentDrives() = state.value.control.let { it == BrowserControl.AGENT || (agentCreated && it != BrowserControl.USER) }
-  private fun keep(takenOver: Boolean = state.value.control == BrowserControl.USER) = keeps(BrowserKept(takenOver, access.segment, shown.agentIn))
+  private fun keep(takenOver: Boolean = state.value.control == BrowserControl.USER) =
+    synchronized(access) { keeps(BrowserKept(takenOver, access.segment, shown.offered)) }
+
+  /** Whether this tab lets the agent of its thread use [address] without a question. */
+  fun isPreview(address: String): Boolean = !closed &&
+    isPreviewOf(address, shown, if (access.users) BrowserControl.USER else state.value.control, agentCreated, isWebTab, state.value.unavailable)
+
+  /** The user pressed the offer of [address], which this tab shows or could not load. */
+  fun offer(address: String) {
+    val failed = state.value.let { it.unavailable && browserOrigin(it.address) == browserOrigin(address) }
+    show { if (failed) it.copy(offered = browserOrigin(address)) else it.offeredAt(address) }
+  }
   @Volatile private var closed = false
+  val isLive: Boolean get() = !closed
   override val component: JComponent get() = page?.component ?: JLabel(state.value.notice ?: "Browser unavailable", JLabel.CENTER)
 
   override val localHost = local?.host
@@ -196,7 +190,7 @@ private class LiveTab(
     if (webAddress(address)) page?.navigate(address)
     else if (address.isNotBlank()) navigate(address)
     // The agent changed while this tab was being made: nobody told a tab that was not there yet.
-    if (access.segment != threadSegment(owner) && state.value.control != BrowserControl.USER) takeOver()
+    if (access.segment != segmentNow() && state.value.control != BrowserControl.USER) takeOver()
   }
 
   /** The agent of this tab has the thread no more: it acts here no longer, from this moment. */
@@ -204,13 +198,15 @@ private class LiveTab(
 
   /** What the user sees of [agentGone]. Not for a tab that the user gave to the new agent since. */
   fun takeOverFromGone() {
-    if (!closed && access.segment != threadSegment(owner)) takeOver()
+    if (!closed && access.segment != segmentNow()) takeOver()
+  }
+
+  override fun moved(address: String, document: Long) {
+    if (!closed) show { it.goesTo(document, address) }
   }
 
   override fun state(address: String, title: String, loading: Boolean, back: Boolean, forward: Boolean, document: Long) {
     if (closed) return
-    this.document = document
-    show { it.goesTo(document, address) }
     state.update {
       if (it.unavailable && !loading) it.copy(back = back, forward = forward)
       else it.copy(address = address, title = title, loading = loading, back = back, forward = forward, unavailable = false)
@@ -218,7 +214,9 @@ private class LiveTab(
   }
 
   override fun loadFailed(url: String) {
-    if (!closed && webAddress(url)) state.update { it.copy(address = url, loading = false, unavailable = true) }
+    if (closed || !webAddress(url)) return
+    show { it.failsAt(url) }
+    state.update { it.copy(address = url, loading = false, unavailable = true) }
   }
 
   /**
@@ -268,7 +266,6 @@ private class LiveTab(
 
   override fun navigate(url: String) {
     if (!webAddress(url)) return blocked("Enter a valid HTTP or HTTPS address.")
-    show { it.byUser(url) }
     page?.navigate(url)
   }
   override fun back() { page?.back() }
@@ -297,10 +294,11 @@ private class LiveTab(
   fun available(thread: String): Boolean = access.allows(thread, access.version) &&
     tabs[id] === this && !project.isDisposed && currentFolder()
 
-  suspend fun firstVisit(thread: String, url: String, valid: () -> Boolean): WebReply {
+  /** Opens the first page of a tab that an agent asked for. [preview]: nobody was asked, because of a preview: it must still be there. */
+  suspend fun firstVisit(thread: String, url: String, preview: Boolean, valid: () -> Boolean): WebReply {
     val stamp = access.version
     val target = page ?: return refused()
-    fun allowed() = access.allows(thread, stamp) && available(thread) && valid()
+    fun allowed() = access.allows(thread, stamp) && available(thread) && valid() && (!preview || userPreview(thread, url))
     if (!allowed()) return refused()
     state.update { it.copy(control = BrowserControl.AGENT) }
     return serial.withLock {
@@ -322,7 +320,6 @@ private class LiveTab(
       val target = withContext(Dispatchers.EDT) {
         if (!allowed()) return@withContext null
         state.update { it.copy(control = BrowserControl.AGENT) }
-        if (command.acts()) show { it.actedBy(access.segment) }
         page
       } ?: return@withLock refused()
       val result = target.perform(command, revision, ::allowed)
@@ -346,12 +343,14 @@ private fun siteRefused() = WebReply("The user did not allow agent actions on th
 /** An action changes the page or opens one. A read only looks at it. */
 private fun WebCommand.acts() = this !is WebCommand.Read && this !is WebCommand.Diagnostics && this !is WebCommand.Screenshot
 
-/** True when a tab that the user opened in [thread] shows the loopback origin of [address], and no agent before brought it there. */
-private fun userPreview(thread: String, address: String): Boolean {
-  val origin = browserOrigin(address) ?: return false
-  return loopbackAddress(address) && tabs.values.any {
-    it.owner == thread && !it.agentCreated && it.isWebTab && !it.state.value.unavailable && it.shown.isUsers(threadSegment(thread)) && browserOrigin(it.shown.address) == origin
-  }
+/** True when a tab of [thread] shows the loopback origin of [address] because the user pressed open on it as a preview ([isPreviewOf]). */
+private fun userPreview(thread: String, address: String): Boolean = tabs.values.any { it.owner == thread && it.isPreview(address) }
+
+/** The user pressed the offer of [address], which the tab [tabId] shows already. False when no such tab is live. */
+internal fun offerPreview(tabId: String, address: String): Boolean {
+  val tab = tabs[tabId] ?: return false
+  tab.offer(address)
+  return true
 }
 
 /** The open project that shows [thread] or one of its tabs. Call on the event thread. */
@@ -381,7 +380,8 @@ internal suspend fun browserCall(
   if (operation == "open" && command is WebCommand.Navigate) {
     // The tab is for the agent that asked, also when it is made after a change of agent.
     val segment = threadSegment(thread)
-    if (!gate.allows(command.url, userPreview(thread, command.url))) return siteRefused()
+    val preview = userPreview(thread, command.url)
+    if (!gate.allows(command.url, preview)) return siteRefused()
     return withContext(Dispatchers.EDT) {
       val project = ProjectManager.getInstance().openProjects.firstOrNull { project ->
         !project.isDisposed && FileEditorManager.getInstance(project).openFiles.any { it is ThreadVirtualFile && it.threadId == thread }
@@ -397,7 +397,7 @@ internal suspend fun browserCall(
         return@withContext refused()
       }
       toolTabs += file.tabId
-      tabs[file.tabId]?.firstVisit(thread, command.url, valid) ?: refused()
+      tabs[file.tabId]?.firstVisit(thread, command.url, preview, valid) ?: refused()
     }
   }
   val tab = tabId?.let { tabs[it] }?.takeIf { it.available(thread) } ?: return refused()
