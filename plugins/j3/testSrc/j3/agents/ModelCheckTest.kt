@@ -312,7 +312,7 @@ class ModelCheckTest {
 
   @Test
   fun `the adapters that j3 pins have a version`() {
-    assertEquals(AgentDefinitions.claudePackage.version, adapterVersion("claude"))
+    assertEquals(CLAUDE_ADAPTER_VERSION, adapterVersion("claude"))
     assertEquals(CODEX_ADAPTER.substringAfterLast('@'), adapterVersion("codex"))
     assertNull(adapterVersion("antigravity"))
   }

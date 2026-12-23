@@ -115,7 +115,7 @@ private const val CODEX_ADAPTER_VERSION = "2.17.0"
 
 /** The version of the adapter that j3 pins for the agent [agentId]; null for an agent that j3 starts with no adapter. */
 fun adapterVersion(agentId: String): String? = when (agentId) {
-  "claude" -> AgentDefinitions.claudePackage.version
+  "claude" -> CLAUDE_ADAPTER_VERSION
   "codex" -> CODEX_ADAPTER_VERSION
   else -> null
 }
@@ -136,6 +136,10 @@ fun npmCache(env: Map<String, String>): Path? {
  * The script of the Codex adapter when npx fetched it whole into the cache of [env]: npx's folder for the spec
  * (the first 16 hex digits of its SHA-512), the adapter of the pinned version in it, npm's record of a finished
  * install, and no lock of an install that runs. Null otherwise. Only names and the version are read.
+ *
+ * npx uses this one folder for an adapter with a copy of Codex, as j3 fetched it before, and for one without
+ * (`--omit=optional`), and this does not tell them apart. That is safe only while `CODEX_PATH` is always set
+ * ([programEnv]): then the copy is never started.
  */
 internal fun cachedCodexAdapter(env: Map<String, String>): Path? = try {
   val digest = java.security.MessageDigest.getInstance("SHA-512").digest(CODEX_ADAPTER.toByteArray()).joinToString("") { "%02x".format(it) }
@@ -162,7 +166,8 @@ fun codexFetchNote(env: Map<String, String>): String? = if (cachedCodexAdapter(e
 
 /**
  * How the Codex adapter is started in the environment [env]: once npx has fetched it whole, by node itself, with no
- * npm, no lock of npm and no network; else through npx, which uses what it has without asking the registry again.
+ * npm, no lock of npm and no network; else through npx, which uses what it has without asking the registry again, and
+ * fetches no copy of Codex: that is an optional package of the adapter.
  * Fails with what to do when Node.js is not there.
  */
 fun codexCommand(env: Map<String, String>): List<String> {
@@ -233,23 +238,11 @@ object AgentDefinitions {
    */
   fun envFor(agentId: String): Map<String, String> = j3.settings.withProgram(agentEnv(), j3.settings.programOf(programs, agentId))
 
-  /**
-   * The ACP adapter for Claude Code, as listed in the ACP registry (entry `claude-acp`), its release 0.119.2 of 2026-12-22.
-   * Only the Apple-silicon macOS build is listed here because that is the only platform j3 is built for so far.
-   * The adapter's licence is proprietary: j3 downloads it to the user's machine and never redistributes it.
-   */
-  val claudePackage = AgentPackage(
-    id = "claude-acp",
-    name = "Claude agent",
-    version = "0.119.2",
-    archiveUrl = "https://github.com/agentclientprotocol/claude-agent-acp/releases/download/v0.119.2/claude-agent-acp-darwin-arm64.zip",
-    sha256 = "0a17566de066e66845f328516ac9aa0bb9831c9abc3232efdf8762359d4ef294",
-    command = "./claude-agent-acp",
-    megabytes = 226,
-  )
+  /** The ACP adapter for Claude Code on this computer; null when none is made for it. */
+  val claudePackage: AgentPackage? = claudePackageHere()
 
   /** The install of [claudePackage]: a start that stops waiting for it leaves it running for the next one. */
-  private val claudeInstall = SharedInstall({ AgentInstaller().installed(claudePackage) }, { AgentInstaller().install(claudePackage) })
+  private val claudeInstall = claudePackage?.let { pkg -> SharedInstall({ AgentInstaller().installed(pkg) }, { AgentInstaller().install(pkg) }) }
 
   /** Claude Code, using the sign-in the user already has. The adapter is downloaded the first time it is needed. */
   val claude = AgentDefinition(
@@ -274,13 +267,15 @@ object AgentDefinitions {
     // The adapter as it lies on the disk. A probe downloads nothing.
     probe = ProbeWay.Handshake("its adapter is downloaded when the first thread starts", { held ->
       val ready = AgentPrograms.ready("claude", held, again = false)
-      ProbeStart(ready.env, withContext(Dispatchers.IO) { AgentInstaller().installed(claudePackage)?.let { listOf(it.toString()) } })
+      val pkg = claudePackage ?: throw noClaudeAdapter()
+      ProbeStart(ready.env, withContext(Dispatchers.IO) { AgentInstaller().installed(pkg)?.let { listOf(it.toString()) } })
     }),
   ) { scope ->
     val downloaded = CompletableDeferred<Unit>()
     val process = ProcessAgentConnection(scope) { _, onStatus ->
       // The program first: with none, no adapter is fetched.
       var ready = AgentPrograms.ready("claude")
+      if (claudePackage == null || claudeInstall == null) throw noClaudeAdapter()
       var waited = false
       val command = claudeInstall.command {
         waited = true

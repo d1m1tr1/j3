@@ -159,4 +159,88 @@ class AgentInstallerTest {
     val failure = runCatching { kotlinx.coroutines.withTimeout(10_000) { failing.command {} } }.exceptionOrNull()
     assertEquals("Could not download the Claude agent: timeout", failure?.message)
   }
+
+  /** One entry of a tar archive as the first tar writes it: [type] `0` a file, `5` a folder, `1` and `2` links. */
+  private fun entry(name: String, content: String = "", mode: String = "0000644", type: Char = '0', link: String = "", prefix: String = "", size: Int = content.toByteArray().size): ByteArray {
+    val header = ByteArray(512)
+    fun put(at: Int, text: String) = text.toByteArray().copyInto(header, at)
+    put(0, name); put(100, mode); put(124, "%011o".format(size)); put(156, "$type"); put(157, link); put(257, "ustar"); put(263, "00"); put(345, prefix)
+    put(148, "        ")
+    put(148, "%06o".format(header.sumOf { it.toInt() and 0xFF }) + "\u0000 ")
+    val bytes = content.toByteArray()
+    return header + bytes + ByteArray((512 - bytes.size % 512) % 512)
+  }
+
+  private fun tarGz(vararg entries: ByteArray, end: ByteArray = ByteArray(1024)): ByteArray {
+    val bytes = ByteArrayOutputStream()
+    java.util.zip.GZIPOutputStream(bytes).use { out -> entries.forEach(out::write); out.write(end) }
+    return bytes.toByteArray()
+  }
+
+  private fun tarPkg(archive: ByteArray) = pkg(archive).copy(archiveUrl = "https://example.invalid/agent.tar.gz", leftOut = setOf("claude"))
+
+  @Test
+  fun `the sum is of the whole archive, and the left-out file is not unpacked`() = withTempHome { home ->
+    val archive = zip("claude-agent-acp" to "x", "claude" to "the copy", "lib/claude" to "another file")
+    val pkg = pkg(archive).copy(leftOut = setOf("claude"))
+    AgentInstaller(download = Downloads(archive)).install(pkg)
+    val folder = home.resolve("agents/claude-acp/0.112.0")
+    assertFalse(folder.resolve("claude").exists())
+    assertEquals("another file", Files.readString(folder.resolve("lib/claude")))
+    // An archive without the file is as good.
+    val without = zip("claude-agent-acp" to "x")
+    assertTrue(AgentInstaller(download = Downloads(without)).install(pkg(without).copy(version = "0.113.0", leftOut = setOf("claude"))).exists())
+    // The sum covers what is not unpacked.
+    val changed = zip("claude-agent-acp" to "x", "claude" to "another copy")
+    assertThrows(AgentInstallException::class.java) { AgentInstaller(download = Downloads(changed)).install(pkg.copy(version = "0.114.0")) }
+    assertFalse(home.resolve("agents/claude-acp/0.114.0").exists())
+  }
+
+  @Test
+  fun `N97 - a tar archive is unpacked with its folders and the right to run, and without the left-out file`() = withTempHome { home ->
+    val large = "0123456789".repeat(400)
+    val archive = tarGz(
+      entry("./", type = '5', mode = "0000755"), entry("./claude-agent-acp", large, mode = "0000755"), entry("claude", "the copy", mode = "0000755"),
+      entry("lib/", type = '5', mode = "0000755"), entry("lib/claude", "another file"), entry("notes.txt", "", prefix = "deep/er"),
+    )
+    AgentInstaller(download = Downloads(archive)).install(tarPkg(archive))
+    val folder = home.resolve("agents/claude-acp/0.112.0")
+    assertEquals(large, Files.readString(folder.resolve("claude-agent-acp")))
+    assertTrue(Files.isExecutable(folder.resolve("claude-agent-acp")))
+    assertFalse(folder.resolve("claude").exists())
+    assertEquals("another file", Files.readString(folder.resolve("lib/claude")))
+    assertFalse(Files.isExecutable(folder.resolve("lib/claude")))
+    assertTrue(folder.resolve("deep/er/notes.txt").exists())
+  }
+
+  @Test
+  fun `N97 - a tar archive with a link, or a name that leads out, is refused whole`() = withTempHome { home ->
+    val good = entry("claude-agent-acp", "x", mode = "0000755")
+    val outside = "/evil-j3-test"
+    for ((what, bad) in listOf(
+      "two dots" to entry("../evil", "x"), "two dots in the middle" to entry("lib/../../evil", "x"), "a whole path" to entry(outside, "x"),
+      "two dots of a folder" to entry("../evil", type = '5'), "two dots of the first field" to entry("evil", "x", prefix = ".."),
+      "a link" to entry("lib", type = '2', link = "/tmp"), "a hard link" to entry("lib", type = '1', link = "claude-agent-acp"),
+      "a device" to entry("lib", type = '3'), "a longer name" to entry("././@LongLink", "x", type = 'L'), "the folder itself" to entry(".", "x"),
+    )) {
+      val archive = tarGz(good, bad)
+      val error = assertThrows(AgentInstallException::class.java, { AgentInstaller(download = Downloads(archive)).install(tarPkg(archive)) }, what)
+      assertEquals("The Claude agent archive is not safe to unpack. Nothing was installed.", error.message, what)
+      assertFalse(home.resolve("agents/claude-acp").exists(), what)
+      assertFalse(home.resolve("evil").exists() || home.resolve("agents/evil").exists(), what)
+    }
+  }
+
+  @Test
+  fun `N97 - a tar archive that ends too early or has a damaged header leaves nothing`() = withTempHome { home ->
+    val damaged = entry("lib", "x").also { it[0] = 'L'.code.toByte() }
+    for ((what, archive) in listOf(
+      "in a file" to tarGz(entry("claude-agent-acp", "x", size = 5_000), end = ByteArray(0)), "a damaged header" to tarGz(entry("claude-agent-acp", "x"), damaged),
+      "no tar" to "nothing of the kind".toByteArray(),
+    )) {
+      val error = assertThrows(AgentInstallException::class.java, { AgentInstaller(download = Downloads(archive)).install(tarPkg(archive)) }, what)
+      assertEquals("Could not unpack the Claude agent. Nothing was installed.", error.message, what)
+      assertFalse(home.resolve("agents/claude-acp").exists(), what)
+    }
+  }
 }

@@ -1,5 +1,6 @@
 package j3.agents
 
+import com.intellij.openapi.diagnostic.logger
 import j3.J3Paths
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
@@ -20,17 +21,23 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import java.util.zip.GZIPInputStream
 import java.util.zip.ZipInputStream
 import kotlin.io.path.ExperimentalPathApi
 import kotlin.io.path.deleteRecursively
 import kotlin.io.path.exists
 import kotlin.io.path.inputStream
 
-/** An agent adapter that j3 downloads on first use. [command] is relative to the unpacked archive. */
+/**
+ * An agent adapter that j3 downloads on first use. [command] is relative to the unpacked archive, which is a `.zip` or
+ * a `.tar.gz` by the end of [archiveUrl].
+ */
 data class AgentPackage(
   val id: String, val name: String, val version: String, val archiveUrl: String, val sha256: String, val command: String,
   /** The size of the archive in millions of bytes, for the words of the download. */
   val megabytes: Int = 0,
+  /** The files at the top of the archive that are not unpacked. The checksum is that of the whole archive. */
+  val leftOut: Set<String> = emptySet(),
 )
 
 /**
@@ -78,7 +85,7 @@ class AgentInstaller(
     // Unpack beside the final place and move in one step, so a half-installed agent is never found by installed().
     val staging = Files.createTempDirectory(agentDir, "installing-")
     try {
-      val archive = staging.resolve("archive.zip")
+      val archive = staging.resolve("archive")
       try {
         download(pkg.archiveUrl, archive)
       }
@@ -89,7 +96,13 @@ class AgentInstaller(
         throw AgentInstallException("Download of ${pkg.name} ${pkg.version} failed its integrity check. Nothing was installed.")
       }
       val unpacked = staging.resolve("unpacked")
-      unzip(archive, unpacked, pkg)
+      try {
+        if (pkg.archiveUrl.endsWith(".tar.gz")) untar(archive, unpacked, pkg) else unzip(archive, unpacked, pkg)
+      }
+      catch (e: IOException) {
+        LOG.warn("j3: an adapter was not unpacked (${e.javaClass.simpleName})")
+        throw AgentInstallException("Could not unpack the ${pkg.name}. Nothing was installed.")
+      }
       val command = unpacked.resolve(pkg.command).normalize()
       if (!command.startsWith(unpacked) || !Files.isRegularFile(command)) {
         throw AgentInstallException("The ${pkg.name} archive does not contain ${Path.of(pkg.command).fileName}. Nothing was installed.")
@@ -107,8 +120,15 @@ class AgentInstaller(
   }
 
   private companion object {
+    val LOG = logger<AgentInstaller>()
     val INSTALL_LOCK = Any()
   }
+
+  private fun unsafe(pkg: AgentPackage) = AgentInstallException("The ${pkg.name} archive is not safe to unpack. Nothing was installed.")
+
+  /** Where the entry [name] of an archive goes in [target]; null when that would be outside of it. */
+  private fun inside(target: Path, name: String): Path? =
+    try { target.resolve(name).normalize().takeIf { it.startsWith(target) } } catch (_: java.nio.file.InvalidPathException) { null }
 
   private fun versionDir(pkg: AgentPackage): Path = root.resolve(pkg.id).resolve(pkg.version)
 
@@ -119,9 +139,7 @@ class AgentInstaller(
     ZipInputStream(archive.inputStream()).use { zip ->
       while (true) {
         val entry = zip.nextEntry ?: break
-        if (!target.resolve(entry.name).normalize().startsWith(target)) {
-          throw AgentInstallException("The ${pkg.name} archive is not safe to unpack. Nothing was installed.")
-        }
+        if (inside(target, entry.name) == null) throw unsafe(pkg)
       }
     }
     // Second pass through the zip file system, which keeps the executable bits that the helper programs need.
@@ -132,7 +150,8 @@ class AgentInstaller(
         for (entry in entries) {
           val relative = root.relativize(entry).toString()
           if (relative.isEmpty()) continue
-          val out = target.resolve(relative).normalize()
+          val out = inside(target, relative) ?: throw unsafe(pkg)
+          if (target.relativize(out).toString() in pkg.leftOut) continue
           if (Files.isDirectory(entry)) {
             Files.createDirectories(out)
             continue
@@ -141,6 +160,31 @@ class AgentInstaller(
           Files.copy(entry, out, StandardCopyOption.REPLACE_EXISTING)
           val permissions = runCatching { Files.getPosixFilePermissions(entry) }.getOrNull()
           if (permissions != null && PosixFilePermission.OWNER_EXECUTE in permissions) out.toFile().setExecutable(true)
+        }
+      }
+    }
+  }
+
+  /**
+   * Unpacks the files and folders of a `.tar.gz` ([TarReader]). Any other entry, a link too, refuses the whole archive, and
+   * so does one that would land outside [target]. What was unpacked until then goes with the folder of the install.
+   */
+  private fun untar(archive: Path, target: Path, pkg: AgentPackage) {
+    Files.createDirectories(target)
+    TarReader(GZIPInputStream(archive.inputStream().buffered(), 1 shl 16)).use { tar ->
+      while (true) {
+        val entry = tar.next() ?: break
+        val out = inside(target, entry.name) ?: throw unsafe(pkg)
+        when (entry.kind) {
+          TarKind.FOLDER -> Files.createDirectories(out)
+          TarKind.OTHER -> throw unsafe(pkg)
+          TarKind.FILE -> {
+            if (out == target) throw unsafe(pkg)
+            if (target.relativize(out).toString() in pkg.leftOut) continue
+            Files.createDirectories(out.parent)
+            Files.newOutputStream(out).use(tar::copyTo)
+            if (entry.executable) out.toFile().setExecutable(true)
+          }
         }
       }
     }

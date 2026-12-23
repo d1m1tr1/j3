@@ -69,12 +69,55 @@ class AgentCommandTest {
   }
 
   @Test
-  fun `the pinned Claude adapter is a release, not a preview, and the download text says its size`() {
-    val pkg = AgentDefinitions.claudePackage
+  fun `the pinned Claude adapter is a release, not a preview, and the download text says adapter and its size`() {
+    val pkg = claudePackageFor("Mac OS X", "aarch64")!!
     assertEquals("0.119.2", pkg.version)
     assertEquals("https://github.com/agentclientprotocol/claude-agent-acp/releases/download/v0.119.2/claude-agent-acp-darwin-arm64.zip", pkg.archiveUrl)
     assertEquals("0a17566de066e66845f328516ac9aa0bb9831c9abc3232efdf8762359d4ef294", pkg.sha256)
-    assertEquals("Downloading the Claude agent 0.119.2 (about 226 MB). This happens once for each version.", downloadText(pkg))
+    assertEquals("Downloading the Claude Code adapter 0.119.2 (about 226 MB). This happens once for each version.", downloadText(pkg))
+  }
+
+  @Test
+  fun `N97 - each system and processor has its own adapter, and one with none says so`() {
+    fun made(os: String, arch: String, musl: Boolean = false) = claudePackageFor(os, arch, musl)?.let { Triple(it.archiveUrl.substringAfterLast("claude-agent-acp-"), it.command, it.leftOut) }
+    assertEquals(Triple("darwin-x64.zip", "./claude-agent-acp", setOf("claude")), made("Mac OS X", "x86_64"))
+    assertEquals(Triple("linux-x64.tar.gz", "./claude-agent-acp", setOf("claude")), made("Linux", "amd64"))
+    assertEquals(Triple("linux-arm64.tar.gz", "./claude-agent-acp", setOf("claude")), made("Linux", "aarch64"))
+    assertEquals("linux-x64-musl.tar.gz" to "linux-arm64-musl.tar.gz", made("Linux", "amd64", musl = true)!!.first to made("Linux", "aarch64", musl = true)!!.first)
+    assertEquals(Triple("windows-x64.zip", "./claude-agent-acp.exe", setOf("claude.exe")), made("Windows 11", "amd64"))
+    assertEquals("windows-arm64.zip", made("Windows 11", "aarch64")!!.first)
+    val all = listOf("Mac OS X", "Linux", "Windows 11").flatMap { os -> listOf("aarch64", "amd64").map { claudePackageFor(os, it)!! } } + listOf("aarch64", "amd64").map { claudePackageFor("Linux", it, musl = true)!! }
+    assertEquals(8, all.map { it.sha256 }.toSet().size)
+    assertEquals(true, all.all { it.sha256.matches(Regex("[0-9a-f]{64}")) && it.megabytes in 200..300 && it.version == "0.119.2" })
+    assertNull(made("Linux", "riscv64"))
+    assertNull(made("FreeBSD", "amd64"))
+    assertEquals("The adapter that Claude Code needs is not made for this computer (Linux, riscv64).", noClaudeAdapter("Linux", "riscv64").message)
+  }
+
+  @Test
+  fun `N97 - a Linux with musl is told from one with glibc`(@TempDir dir: Path) {
+    assertEquals(false, isMusl(dir), "nothing is known: the usual one")
+    program(dir.resolve("lib"), "ld-musl-aarch64.so.1")
+    assertEquals(true, isMusl(dir))
+    // Both are there: musl was added to a system of glibc.
+    program(dir.resolve("lib"), "ld-linux-aarch64.so.1")
+    assertEquals(false, isMusl(dir))
+  }
+
+  @Test
+  fun `N90 - an adapter that npx fetched with its copy of Codex is started just as one without, and is told the installed one`(@TempDir dir: Path) {
+    val bin = dir.resolve("bin")
+    val node = program(bin, "node")
+    val codex = program(bin, "codex")
+    for (copy in listOf(true, false)) {
+      val cache = dir.resolve("cache-$copy")
+      val script = fetched(cache)
+      if (copy) program(cache.resolve("_npx/1ffbc09f8df82f1f/node_modules/@openai/codex/bin"), "codex")
+      val env = mapOf("PATH" to bin.toString(), "npm_config_cache" to cache.toString())
+      val found = (findProgram("codex", env, null) as ProgramFound.There).program
+      assertEquals(listOf(node.toString(), script.toString()), codexCommand(env))
+      assertEquals(codex.toString(), programEnv(found, env)["CODEX_PATH"])
+    }
   }
 
   @Test

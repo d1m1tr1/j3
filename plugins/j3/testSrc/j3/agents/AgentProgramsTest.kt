@@ -57,7 +57,7 @@ class AgentProgramsTest {
       "  esac\n" +
       "done\n"
 
-    fun claudeAdapter() = program(J3Paths.agents().resolve("claude-acp/${AgentDefinitions.claudePackage.version}/claude-agent-acp"), adapter)
+    fun claudeAdapter() = program(J3Paths.agents().resolve("claude-acp/${CLAUDE_ADAPTER_VERSION}/claude-agent-acp"), adapter)
 
     /** The adapter as npx leaves it, and a `node` that is the adapter whatever it is given. */
     fun codexAdapter() {
@@ -244,5 +244,17 @@ class AgentProgramsTest {
     }
     assertTrue(asked in 1..2, "$asked")
     delay(1)
+  }
+
+  @Test
+  fun `an adapter that comes without its copy is fetched once the program was found, by npx with no optional package`() = place { scope ->
+    val npx = fakeCli(bin, "npx", "1")
+    fakeCli(bin, "codex", "0.179.0")
+    val said = java.util.concurrent.CopyOnWriteArrayList<String>()
+    val connection = AgentDefinitions.codex.connect(scope)
+    assertTrue(runCatching { connection.start(home, null) { said += it } }.isFailure)
+    connection.close()
+    assertEquals(listOf(CODEX_FETCHING), said.toList())
+    assertEquals(listOf("--prefer-offline -y @agentclientprotocol/codex-acp@2.17.0 CODEX_PATH=$bin/codex CLAUDE_CODE_EXECUTABLE=/the/shell/claude"), fakeCalls(npx.parent, "npx"))
   }
 }
