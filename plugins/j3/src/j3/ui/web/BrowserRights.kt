@@ -24,8 +24,10 @@ internal data class Shown(
     val origin = browserOrigin(address)
     val before = browserOrigin(this.address)
     if (asked != null && origin != null && origin == browserOrigin(asked)) {
-      // The old page can be of the same origin, and move by itself while the asked one is on its way.
-      return if (fresh || before != origin || samePage(asked, address)) next.arrived().copy(offered = origin) else next
+      // The old page can be of the same origin, and write any address of it over its own while the asked one is on its way.
+      // Only another part of the page that is there comes without a new page.
+      val part = samePage(this.address, asked) && samePage(asked, address)
+      return if (fresh || before != origin || part) next.arrived().copy(offered = origin) else next
     }
     if (address == this.address && !fresh) return next
     // The page that is still there moves on its own origin: what the user asked for comes after it.

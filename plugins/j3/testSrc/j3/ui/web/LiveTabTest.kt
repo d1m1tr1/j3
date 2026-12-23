@@ -382,6 +382,9 @@ class LiveTabTest {
     val tab = tab(agentCreated = false, control = BrowserControl.USER, address = shop)
     tab.navigate(shop + "b")
     page.changes(shop + "#old")
+    // The old page writes the address of the asked one over its own.
+    page.changes(shop + "b")
+    assertTrue(tab.state.value.moving)
     tab.stop()
     assertFalse(tab.isPreview(shop))
     answer = { false }
