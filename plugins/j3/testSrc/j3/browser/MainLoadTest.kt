@@ -53,4 +53,22 @@ class MainLoadTest {
     assertFalse(load.isMain(bad), "the page is there: this is a part of it")
     assertEquals(false, MainLoad().isMain(bad))
   }
+
+  @Test
+  fun `the page before that ends its load says nothing of the one that was asked for`() {
+    val load = MainLoad()
+    load.begins("https://tern.example/")
+    load.commits()
+    assertTrue(load.runs(true))
+    load.asked()
+    assertTrue(load.runs(false), "told of the page before")
+    load.tries()
+    assertFalse(load.runs(false), "the new one was refused, or ended")
+    load.asked()
+    assertTrue(load.runs(true), "the same page at another part: the engine begins no new one")
+    assertFalse(load.runs(false))
+    load.asked()
+    load.stopped()
+    assertFalse(load.runs(false))
+  }
 }

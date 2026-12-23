@@ -20,6 +20,8 @@ internal data class BrowserState(
   val loaded: Boolean = true,
   /** The user stopped the way to the last address. */
   val stopped: Boolean = false,
+  /** The tab is on its way to another page, and that is not there yet. */
+  val moving: Boolean = false,
   val notice: String? = null,
   val control: BrowserControl = BrowserControl.NONE,
 )

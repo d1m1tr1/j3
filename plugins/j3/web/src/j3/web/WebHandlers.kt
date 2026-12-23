@@ -106,12 +106,13 @@ private class Popups(private val page: ChromiumPage) : CefLifeSpanHandlerAdapter
 private class Navigation(private val page: ChromiumPage) : CefRequestHandlerAdapter() {
   override fun onBeforeBrowse(browser: CefBrowser, frame: CefFrame, request: CefRequest, gesture: Boolean, redirect: Boolean): Boolean {
     val url = request.url ?: return true
+    if (frame.isMain) page.main.tries()
     if (url == "about:blank" && !page.ready && page.address.isEmpty()) return false
     if (!page.usable() || !page.accepts(url)) {
       if (frame.isMain) page.blocked("This address cannot open in the browser.", url)
       return true
     }
-    if (!page.events.allowsAddress(url, navigation = true)) {
+    if (!page.events.allowsAddress(url, navigation = true, mainPage = frame.isMain, get = request.method == "GET")) {
       if (frame.isMain) page.blocked("This address is on your computer or local network. Allow the agent to use it first.", url)
       return true
     }
@@ -156,7 +157,7 @@ private class Resources(private val page: ChromiumPage, private val generation: 
     val scheme = url.substringBefore(':').lowercase()
     val blocked = if (page.events.localHost != null) !page.accepts(url)
                   else url != "about:blank" && scheme !in setOf("http", "https", "ws", "wss", "blob", "data") ||
-                       scheme in setOf("http", "https", "ws", "wss") && !page.events.allowsAddress(webAddressOf(url), navigation(request))
+                       scheme in setOf("http", "https", "ws", "wss") && !page.events.allowsAddress(webAddressOf(url), navigation(request), mainPage(request), request.method == "GET")
     if (blocked) failure(url, null, "blocked")
     return blocked
   }
@@ -166,7 +167,8 @@ private class Resources(private val page: ChromiumPage, private val generation: 
     val target = newUrl.get() ?: return
     val scheme = target.substringBefore(':').lowercase()
     if (page.events.localHost == null && scheme in setOf("http", "https", "ws", "wss") &&
-        (!page.events.stands(began) || !page.events.allowsAddress(webAddressOf(target), navigation(request)))) {
+        (!page.events.stands(began) ||
+         !page.events.allowsRedirect(request.url.orEmpty(), webAddressOf(target), navigation(request), mainPage(request), request.method == "GET"))) {
       failure(target, null, "blocked")
       newUrl.set(BLOCKED_ADDRESS)
     }
@@ -200,6 +202,8 @@ private const val BLOCKED_ADDRESS = "https://blocked.invalid/"
 
 private fun navigation(request: CefRequest): Boolean =
   request.resourceType == CefRequest.ResourceType.RT_MAIN_FRAME || request.resourceType == CefRequest.ResourceType.RT_SUB_FRAME
+
+private fun mainPage(request: CefRequest): Boolean = request.resourceType == CefRequest.ResourceType.RT_MAIN_FRAME
 
 /** A WebSocket address has the same host rules as a web address. */
 private fun webAddressOf(url: String): String = when {

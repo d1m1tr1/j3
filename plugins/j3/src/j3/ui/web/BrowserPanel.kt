@@ -139,7 +139,8 @@ internal class BrowserPanel(
   private var state = view.state.value
   private var dismissed: String? = null
   private var lastVisit: String? = null
-  private var typing = false
+  /** From the moment that the address has the focus only the user changes its text, until they leave it, press Enter or Esc. */
+  private var editing = false
   private var retryWaits = false
   /** The page that the open card tells of, and what closes the card. */
   private var cardOf: Pair<PageMark, String>? = null
@@ -251,11 +252,15 @@ internal class BrowserPanel(
       override fun removeUpdate(event: DocumentEvent) = edited()
       override fun changedUpdate(event: DocumentEvent) = edited()
       private fun edited() {
-        typing = address.active
+        if (address.active) editing = true
         updateMark()
       }
     })
     address.addFocusListener(object : FocusAdapter() {
+      override fun focusGained(event: FocusEvent) {
+        editing = true
+      }
+
       override fun focusLost(event: FocusEvent) {
         if (event.isTemporary) return
         restoreAddress()
@@ -264,11 +269,17 @@ internal class BrowserPanel(
     })
     address.bind(KeyEvent.VK_ENTER) {
       if (!address.isEditable) return@bind
-      val url = browserAddress(address.text)
-      if (url == null) message("Enter a web address or search words.")
-      else navigate(url)
+      val path = localPath(state.address)
+      when (enterDoes(address.text, path ?: state.address, path != null)) {
+        EnterDoes.REFUSE -> message("Enter a web address or search words.")
+        EnterDoes.RELOAD -> {
+          leaveAddress()
+          view.reload()
+        }
+        EnterDoes.GO, EnterDoes.NEW_TAB -> browserAddress(address.text)?.let(::navigate)
+      }
     }
-    address.bind(KeyEvent.VK_ESCAPE) { restoreAddress(); updateMark(); view.component.requestFocusInWindow() }
+    address.bind(KeyEvent.VK_ESCAPE) { leaveAddress() }
     for (modifier in listOf(KeyEvent.META_DOWN_MASK, KeyEvent.CTRL_DOWN_MASK)) {
       bind(KeyEvent.VK_L, modifier) { address.requestFocusInWindow(); address.selectWhole() }
       bind(KeyEvent.VK_F, modifier) { showFind() }
@@ -292,7 +303,7 @@ internal class BrowserPanel(
     super.doLayout()
   }
 
-  fun canRetry() = !typing && !address.active
+  fun canRetry() = !editing
 
   fun showRetry(waiting: Boolean) {
     retryWaits = waiting
@@ -332,7 +343,7 @@ internal class BrowserPanel(
   /** What the page is, for the icon before the address. */
   private fun updateMark() {
     val path = localPath(state.address)
-    mark.show(pageMark(state, path != null, edited = typing && address.text != (path ?: state.address)))
+    mark.show(pageMark(state, path != null, edited = editing && address.text != (path ?: state.address)))
     mark.words.isVisible = BarPart.MARK_WORDS in parts() && !mark.words.text.isNullOrEmpty()
   }
 
@@ -354,15 +365,23 @@ internal class BrowserPanel(
 
   private fun parts() = barParts((width / JBUIScale.scale(1f)).toInt())
 
+  private fun leaveAddress() {
+    restoreAddress()
+    updateMark()
+    view.component.requestFocusInWindow()
+  }
+
+  /** Puts the address of the page back. */
   private fun restoreAddress() {
-    typing = false
+    editing = false
     val path = localPath(state.address)
     val shown = path ?: state.address
     address.localFile = path
     address.isEditable = path == null
     if (address.text != shown) address.text = shown
     else if (address.active) return
-    typing = false
+    // The text of the page is no text of the user.
+    editing = false
     address.caretPosition = 0
     address.scrollOffset = 0
     address.repaint()
@@ -370,9 +389,8 @@ internal class BrowserPanel(
 
   private fun navigate(url: String) {
     val safe = browserUrl(url) ?: return
-    typing = false
+    leaveAddress()
     view.navigate(safe)
-    view.component.requestFocusInWindow()
   }
 
   private fun message(text: String) {
@@ -385,7 +403,7 @@ internal class BrowserPanel(
     if (next.notice != state.notice) dismissed = null
     browserSaid(state, next)?.let { say(this, it) }
     state = next
-    if (!typing) restoreAddress()
+    if (!editing) restoreAddress()
     updateMark()
     // A card speaks for the page that it was opened on.
     if (cardOf != null && cardOf != mark.mark to next.address) {

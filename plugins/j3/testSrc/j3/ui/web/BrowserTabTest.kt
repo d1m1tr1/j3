@@ -332,6 +332,72 @@ class BrowserTabTest {
     assertEquals(PageMark.SECURE, panel.mark().mark)
   }
 
+  private fun AddressField.press(code: Int) {
+    val key = getInputMap(javax.swing.JComponent.WHEN_FOCUSED).get(javax.swing.KeyStroke.getKeyStroke(code, 0))
+    actionMap.get(key).actionPerformed(java.awt.event.ActionEvent(this, 0, ""))
+  }
+
+  @Test
+  fun `a page change keeps the text of a focused address, and Esc or leaving the field shows the new page's`() = withPanel(ofFile = false) { panel, _, _ ->
+    val field = panel.field()
+    panel.showState(BrowserState(shop))
+    field.focus(true)
+    // Before the first letter too: it is selected, and the next letter would fall into another address.
+    panel.showState(BrowserState(orders))
+    assertEquals(shop, field.text)
+    assertEquals(PageMark.NEW, panel.mark().mark, "the mark of the page would speak for the old text")
+    field.text = "tern.example"
+    // A switch to another window is no leaving.
+    field.focus(false, temporary = true)
+    panel.showState(BrowserState(orders, title = "Orders"))
+    assertEquals("tern.example", field.text)
+    field.focus(true)
+    field.press(java.awt.event.KeyEvent.VK_ESCAPE)
+    assertEquals(orders, field.text)
+    assertEquals(PageMark.THIS_COMPUTER, panel.mark().mark)
+    field.focus(false)
+    field.focus(true)
+    panel.showState(BrowserState(shop))
+    field.focus(false)
+    assertEquals(shop, field.text)
+  }
+
+  @Test
+  fun `Enter in an agent's tab goes there and never takes it over`() = withPanel(ofFile = false) { panel, _, events ->
+    panel.showState(BrowserState(shop, control = BrowserControl.AGENT))
+    val field = panel.field()
+    fun line() = parts(panel).filterIsInstance<javax.swing.JLabel>().any { it.text == "Agent controls this tab · localhost:5173" && it.parent.isVisible }
+    field.focus(true)
+    assertTrue(line())
+    field.text = "localhost:3000/orders"
+    assertTrue(line(), "the line stays while the user types")
+    assertEquals(PageMark.NEW, panel.mark().mark)
+    field.press(java.awt.event.KeyEvent.VK_ENTER)
+    assertEquals(listOf("http://localhost:3000/orders"), events)
+    // The address of the page itself loads it again, also when nothing was typed.
+    field.press(java.awt.event.KeyEvent.VK_ENTER)
+    assertEquals(listOf("http://localhost:3000/orders", "reload"), events)
+    field.focus(true)
+    for (text in listOf("file:///x", "", "javascript:alert(1)")) {
+      field.text = text
+      field.press(java.awt.event.KeyEvent.VK_ENTER)
+      assertEquals(text, field.text, "it can be mended")
+    }
+    assertEquals(2, events.size, "an address that is not valid goes nowhere")
+    assertTrue(parts(panel).filterIsInstance<javax.swing.JLabel>().any { it.text == "Enter a web address or search words." && it.parent.isVisible })
+    field.focus(false)
+  }
+
+  @Test
+  fun `taking over is said once for each change`() = withPanel(ofFile = false) { panel, _, _ ->
+    val page = BrowserState(shop)
+    for (control in listOf(BrowserControl.AGENT, BrowserControl.USER, BrowserControl.USER, BrowserControl.NONE, BrowserControl.USER)) panel.showState(page.copy(control = control, loading = !page.loading))
+    assertEquals(listOf("You control this tab", "You control this tab"), said)
+  }
+
+  private val shop = "http://localhost:5173/shop"
+  private val orders = "http://localhost:3000/orders"
+
   /** The frames B1 and B2 as they are built, for the eye: `bar-light.png` and `bar-dark.png` in the outputs of the test. */
   @Test
   fun `pictures of the bar and the cards`() = withPanel { panel, _, _ ->

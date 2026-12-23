@@ -38,10 +38,14 @@ interface WebEvents {
   /** The certificate of the main page at [url] could not be verified, so it was not opened. Call on the event thread, before [loadFailed] of the same load. */
   fun certificateProblem(url: String) {}
   /**
-   * Called on an engine thread before each request and each redirect. [navigation] is true for a frame navigation and
-   * false for a resource of the page. False blocks the request.
+   * Called on an engine thread before each request. [navigation] is true for a frame navigation and false for a resource of
+   * the page; [mainPage] for a navigation of the main frame, [get] for a plain request without data. False blocks the request.
    */
-  fun allowsAddress(url: String, navigation: Boolean): Boolean = true
+  fun allowsAddress(url: String, navigation: Boolean, mainPage: Boolean, get: Boolean): Boolean = true
+  /** The same for a redirect: the server of [from] leads the request to [to]. Called before [allowsAddress] of [to]. */
+  fun allowsRedirect(from: String, to: String, navigation: Boolean, mainPage: Boolean, get: Boolean): Boolean = allowsAddress(to, navigation, mainPage, get)
+  /** An agent goes somewhere: called right before the main page does. */
+  fun agentGoes() {}
   /**
    * Called on an engine thread when a request, a download or a question of the page begins. What it gives goes to
    * [stands] later: false refuses the redirect or the answer, because the agent that the page ran under is gone.

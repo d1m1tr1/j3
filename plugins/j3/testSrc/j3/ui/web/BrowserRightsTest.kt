@@ -1,12 +1,6 @@
 package j3.ui.web
 
-import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
-import j3.browser.WebCommand
-import j3.browser.WebEngine
-import j3.browser.WebEvents
-import j3.browser.WebPage
-import j3.browser.WebReply
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
@@ -18,7 +12,6 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.util.UUID
-import javax.swing.JPanel
 
 /** A private address counts for the agents of a thread where the user typed or pressed it, while the tab stays there; where a page or an agent went it never does (#94). */
 class BrowserRightsTest {
@@ -102,7 +95,7 @@ class BrowserRightsTest {
   @Test
   fun `what is drawn late changes no right`() {
     val tab = tab(offered = shop)
-    tab.moved("http://localhost:3000/", 2)
+    tab.moved("http://localhost:3000/", 2, fresh = true)
     tab.state("$shop/", "Shop", false, false, false, 1)
     assertFalse(tab.isPreview("$shop/"))
     assertEquals(Shown(2, "http://localhost:3000/", null), tab.shown)
@@ -201,7 +194,7 @@ class BrowserRightsTest {
   fun `the first address of an empty tab is shown while it is on its way, and Stop is kept until the next one`() {
     val tab = tab()
     tab.navigate("https://tern.example/")
-    assertEquals(BrowserState("https://tern.example/", loading = true, loaded = false), tab.state.value)
+    assertEquals(BrowserState("https://tern.example/", loading = true, loaded = false, moving = true), tab.state.value)
     tab.stop()
     assertFalse(tab.state.value.loading, "the engine may not have begun: it says nothing then")
     tab.state("", "", true, false, false, 1)
@@ -259,6 +252,37 @@ class BrowserRightsTest {
     assertFalse(offerPreview("no such tab", "$shop/"))
   }
 
+  private fun passes(url: String, asked: String? = "$shop/shop?a=b", mainPage: Boolean = true, get: Boolean = true) = onItsWay(url, mainPage, get, Shown(asked = asked))
+
+  @Test
+  fun `on its way - exactly the typed address as the main page by GET, and nothing else`() {
+    assertTrue(passes("$shop/shop?a=b"))
+    assertTrue(passes("$shop/shop?a=b", asked = "http://LOCALHOST:5173/shop?a=b#part"), "the engine writes the host small, and the part of a page is no request")
+    assertTrue(passes("$shop/", asked = shop))
+    assertTrue(passes("http://192.168.1.4/", asked = "http://192.168.1.4:80"))
+    assertTrue(passes("http://[::1]:5173/", asked = "http://[0:0:0:0:0:0:0:1]:5173"))
+    assertFalse(passes("$shop/shop?a=b", mainPage = false), "a frame, or a request of a script")
+    assertFalse(passes("$shop/shop?a=b", get = false))
+    for (other in listOf("$shop/shop", "$shop/shop?a=c", "$shop/other?a=b", "https://localhost:5173/shop?a=b", "http://localhost:3000/shop?a=b", "http://127.0.0.1:5173/shop?a=b", "nothing")) {
+      assertFalse(passes(other), other)
+    }
+    assertFalse(passes("$shop/", asked = null))
+  }
+
+  @Test
+  fun `what Enter does`() {
+    val page = "http://localhost:3000/orders"
+    assertEquals(EnterDoes.RELOAD, enterDoes(page, page, file = false))
+    assertEquals(EnterDoes.RELOAD, enterDoes(" $page ", page, file = false))
+    // The text that was there when the agent moved on is another address now.
+    assertEquals(EnterDoes.GO, enterDoes("$shop/shop", page, file = false))
+    assertEquals(EnterDoes.GO, enterDoes("winter coats", page, file = false))
+    for (text in listOf("", "file:///x", "/etc/hosts", "javascript:alert(1)")) assertEquals(EnterDoes.REFUSE, enterDoes(text, page, file = false), text)
+    assertEquals(EnterDoes.NEW_TAB, enterDoes("tern.example/coats", "docs/cart.html", file = true))
+    assertEquals(EnterDoes.RELOAD, enterDoes("docs/cart.html", "docs/cart.html", file = true))
+    assertEquals(EnterDoes.REFUSE, enterDoes("file:///x", "docs/cart.html", file = true))
+  }
+
   @Test
   fun `a page from a file and one that does not answer never count`() {
     val shown = Shown(offered = shop).goesTo(1, "$shop/")
@@ -291,15 +315,12 @@ class BrowserRightsTest {
   }
 
   private val owner = UUID.randomUUID().toString()
-  private val engine = TestEngine()
+  private val engine = TestEngine(live = false)
   private var kept: BrowserKept? = null
   private val open = mutableListOf<LiveTab>()
 
   private fun tab(offered: String? = null, agentCreated: Boolean = false, of: String = owner): LiveTab {
-    val project = java.lang.reflect.Proxy.newProxyInstance(javaClass.classLoader, arrayOf(Project::class.java)) { _, method, _ ->
-      if (method.name == "isDisposed") false else null
-    } as Project
-    return createBrowserView(project, of, UUID.randomUUID().toString(), if (offered == null) "" else "$offered/", agentCreated, offered = offered, engine = engine, segment = 0, segmentNow = { 0 }) { kept = it }
+    return createBrowserView(testProject(), of, UUID.randomUUID().toString(), if (offered == null) "" else "$offered/", agentCreated, offered = offered, engine = engine, segment = 0, segmentNow = { 0 }) { kept = it }
       .also(open::add)
   }
 
@@ -307,43 +328,5 @@ class BrowserRightsTest {
   fun close() {
     open.forEach { if (it.isLive) Disposer.dispose(it) }
     open.clear()
-  }
-
-  private class TestEngine : WebEngine {
-    var events: WebEvents? = null
-    val pages = mutableListOf<TestPage>()
-    override fun open(ownerThread: String, privateProfile: Boolean, events: WebEvents): WebPage {
-      this.events = events
-      return TestPage().also(pages::add)
-    }
-
-    override fun closeThread(ownerThread: String) {}
-  }
-
-  private class TestPage : WebPage {
-    override val component = JPanel()
-    var gate: CompletableDeferred<Unit>? = null
-    val went = mutableListOf<String>()
-    override suspend fun startAgentVisit(url: String, allowed: () -> Boolean): Boolean {
-      gate?.await()
-      if (!allowed()) return false
-      navigate(url)
-      return true
-    }
-
-    var onNavigate: () -> Unit = {}
-    override fun navigate(url: String) {
-      went += url
-      onNavigate()
-    }
-    override fun back() {}
-    override fun forward() {}
-    override fun reload() {}
-    override fun stop() {}
-    override fun find(text: String, forward: Boolean) {}
-    override fun zoom(delta: Int) {}
-    override fun developerTools() {}
-    override suspend fun perform(command: WebCommand, document: Long, allowed: () -> Boolean) = WebReply("done")
-    override fun dispose() {}
   }
 }

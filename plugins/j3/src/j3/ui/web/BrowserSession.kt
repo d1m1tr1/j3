@@ -121,12 +121,23 @@ internal fun browserAgentChanged(thread: String) {
   if (of.isNotEmpty()) com.intellij.openapi.application.ApplicationManager.getApplication()?.invokeLater { for (tab in of) tab.takeOverFromGone() }
 }
 
+/** A tab that is to be opened beside another one, as [openBrowserTab] takes it. */
+internal data class NewTab(val address: String, val agentCreated: Boolean, val takenOver: Boolean, val segment: Int, val offered: Boolean)
+
+/** What a tab asks of the app around it. A seam for tests. */
+internal class TabHost(val talk: () -> j3.talk.TalkService, val open: (NewTab) -> Boolean, val ui: () -> kotlin.coroutines.CoroutineContext)
+
+private fun appHost(project: Project, thread: String) = TabHost(
+  { j3.sessions.ThreadSessions.getInstance().talk },
+  { openBrowserTab(project, thread, it.address, it.agentCreated, it.takenOver, it.segment, it.offered) != null }, { Dispatchers.EDT })
+
 internal fun createBrowserView(
   project: Project, threadId: String, tabId: String, address: String, agentCreated: Boolean, local: LocalHtml? = null,
   takenOver: Boolean = false, segment: Int = threadSegment(threadId), offered: String? = null,
-  engine: WebEngine? = engines.extensionList.firstOrNull(), segmentNow: () -> Int = { threadSegment(threadId) }, keeps: (BrowserKept) -> Unit = {},
+  engine: WebEngine? = engines.extensionList.firstOrNull(), segmentNow: () -> Int = { threadSegment(threadId) }, host: TabHost = appHost(project, threadId),
+  keeps: (BrowserKept) -> Unit = {},
 ): LiveTab {
-  val tab = LiveTab(project, threadId, tabId, agentCreated, engine, local, startsTakenOver(takenOver, segment, segmentNow()), segment, segmentNow, offered, keeps)
+  val tab = LiveTab(project, threadId, tabId, agentCreated, engine, local, startsTakenOver(takenOver, segment, segmentNow()), segment, segmentNow, offered, host, keeps)
   tab.start(address)
   return tab
 }
@@ -134,7 +145,7 @@ internal fun createBrowserView(
 /** One tab with its page of the engine. Made by [createBrowserView]. */
 internal class LiveTab(
   val project: Project, val owner: String, val id: String, val agentCreated: Boolean, val engine: WebEngine?, private val local: LocalHtml?,
-  takenOver: Boolean, segment: Int, private val segmentNow: () -> Int, private val offered: String?, private val keeps: (BrowserKept) -> Unit,
+  takenOver: Boolean, segment: Int, private val segmentNow: () -> Int, private val offered: String?, private val host: TabHost, private val keeps: (BrowserKept) -> Unit,
 ) : BrowserView, WebEvents {
   override val state = MutableStateFlow(BrowserState(control = if (takenOver) BrowserControl.USER else BrowserControl.NONE))
   private var page: WebPage? = null
@@ -149,6 +160,7 @@ internal class LiveTab(
     val before = shown
     shown = change(before)
     if (shown.offered != before.offered || shown.asked != before.asked) keep()
+    if (shown.moving != before.moving) state.update { it.copy(moving = shown.moving) }
   }
 
   /** Whether the page runs under an agent: one drives the tab, or made it and the user did not take it over. */
@@ -164,8 +176,6 @@ internal class LiveTab(
     val failed = state.value.let { it.unavailable && browserOrigin(it.address) == browserOrigin(address) }
     show { if (failed) it.copy(offered = browserOrigin(address)) else it.offeredAt(address) }
   }
-  /** The document that the user's last way to an address began with: what is told of an earlier one says nothing of it. */
-  @Volatile private var askedFrom = 0L
   @Volatile private var closed = false
   val isLive: Boolean get() = !closed
   override val component: JComponent get() = page?.component ?: JLabel(state.value.notice ?: "Browser unavailable", JLabel.CENTER)
@@ -206,7 +216,8 @@ internal class LiveTab(
   override fun state(address: String, title: String, loading: Boolean, back: Boolean, forward: Boolean, document: Long) {
     if (closed) return
     // The page is there, and it is not where the user went: a redirect to another origin, or a load that was cancelled.
-    if (!loading && address.isNotBlank() && document >= askedFrom) show { it.arrived() }
+    // What is told of an earlier document says nothing of the one that is on its way.
+    if (!loading && address.isNotBlank()) show { if (document >= it.document) it.arrived() else it }
     state.update {
       if (it.unavailable && !loading) it.copy(back = back, forward = forward)
       else it.copy(address = address, title = title, loading = loading, back = back, forward = forward, unavailable = false, certificate = false, loaded = true)
@@ -221,21 +232,32 @@ internal class LiveTab(
   }
 
   override fun certificateProblem(url: String) {
-    if (!closed && webAddress(url)) state.update { it.copy(address = url, loading = false, unavailable = true, certificate = true) }
+    if (closed || !webAddress(url)) return
+    show { it.copy(moving = false) }
+    state.update { it.copy(address = url, loading = false, unavailable = true, certificate = true) }
   }
 
   /**
    * A user tab or a local page loads anything that [accepts] passes. An agent tab needs the user's permission for a
-   * private address. A page on a private address that the user allowed can load resources from other private addresses.
+   * private address, but for the one that the user asked for and that is on its way ([onItsWay]). A page on a private address
+   * that the user allowed can load resources from other private addresses.
    */
-  override fun allowsAddress(url: String, navigation: Boolean): Boolean {
-    if (!agentCreated || local != null) return true
-    val talk = j3.sessions.ThreadSessions.getInstance().talk
+  override fun allowsAddress(url: String, navigation: Boolean, mainPage: Boolean, get: Boolean): Boolean {
+    if (!agentCreated || local != null || onItsWay(url, mainPage, get, shown)) return true
+    val talk = host.talk()
     if (talk.browserMayLoad(owner, url, userPreview(owner, url), access.segment)) return true
     if (navigation) return false
     val page = shown.address
     return privateAddress(page) && talk.browserMayLoad(owner, page, userPreview(owner, page), access.segment)
   }
+
+  override fun allowsRedirect(from: String, to: String, navigation: Boolean, mainPage: Boolean, get: Boolean): Boolean {
+    if (onItsWay(from, mainPage, get, shown)) show { it.ledTo(from, to) }
+    return allowsAddress(to, navigation, mainPage, get)
+  }
+
+  /** The last one wins: the user's address does not count later, when a page goes there. */
+  override fun agentGoes() = show { it.arrived() }
 
   override fun began(): Int? = access.began(agentDrives())
   override fun stands(began: Int?): Boolean = access.stands(began)
@@ -252,7 +274,7 @@ internal class LiveTab(
       return
     }
     if (!popupRoom(tabs.values.count { it.owner == owner })) return blocked("This thread has too many tabs. Close one first.")
-    openBrowserTab(project, owner, url, agentCreated, takenOver = control == BrowserControl.USER, segment = access.segment)
+    host.open(NewTab(url, agentCreated, takenOver = control == BrowserControl.USER, access.segment, offered = false))
   }
 
   override fun blocked(reason: String, address: String?) {
@@ -274,11 +296,8 @@ internal class LiveTab(
   /** The user goes to [url]: by the address, a bookmark or the history. */
   override fun navigate(url: String) {
     if (!webAddress(url)) return blocked("Enter a valid HTTP or HTTPS address.")
-    // Nothing that is told before the engine has it can end it.
-    askedFrom = Long.MAX_VALUE
     show { it.goesBy(url) }
     load(url)
-    askedFrom = shown.document
   }
 
   /** Where the tab went last. On the event thread. */
@@ -290,6 +309,7 @@ internal class LiveTab(
     // An empty tab says where it goes: the engine has no address before the page is there.
     state.update { if (it.address.isBlank() && page != null) it.copy(address = url, loading = true, loaded = false, stopped = false) else it.copy(stopped = false) }
     goal = url
+    show { it.copy(moving = page != null) }
     page?.navigate(url)
   }
   override fun back() { page?.back() }
@@ -336,7 +356,11 @@ internal class LiveTab(
     if (!allowed()) return refused()
     state.update { it.copy(control = BrowserControl.AGENT) }
     return serial.withLock {
-      if (target.startAgentVisit(url, ::allowed) && allowed()) WebReply(id) else refused()
+      show { it.copy(moving = true) }
+      val began = target.startAgentVisit(url, ::allowed)
+      // Not begun, and the user did not go somewhere meanwhile.
+      if (!began) show { it.copy(moving = it.asked != null) }
+      if (began && allowed()) WebReply(id) else refused()
     }
   }
 
@@ -351,7 +375,7 @@ internal class LiveTab(
     fun allowed() = access.allows(thread, stamp) && available(thread) && valid() && (!preview || userPreview(thread, target))
     return serial.withLock {
       if (!allowed() || revision != document) return@withLock refused()
-      val target = withContext(Dispatchers.EDT) {
+      val target = withContext(host.ui()) {
         if (!allowed()) return@withContext null
         state.update { it.copy(control = BrowserControl.AGENT) }
         page

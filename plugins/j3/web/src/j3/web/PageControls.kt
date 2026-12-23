@@ -159,6 +159,7 @@ internal class PageControls(private val page: ChromiumPage, private val browser:
         is WebCommand.Navigate -> {
           if (webUri(command.url) == null) return WebReply("Only HTTP and HTTPS addresses can open here.", error = true)
           return guarded {
+            page.events.agentGoes()
             page.navigate(command.url)
             WebReply("Navigation started.")
           }

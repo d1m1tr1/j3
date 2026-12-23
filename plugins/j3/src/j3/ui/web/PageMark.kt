@@ -62,8 +62,9 @@ internal fun markSaid(mark: PageMark): String = browserWord(when (mark) {
 /** The sentence behind the bar for a page that did not answer. */
 internal fun downWords(address: String): String = browserWord("down.text", browserSite(address) ?: browserWord("down.address"))
 
-/** What the screen reader says by itself when the tab goes from [before] to [now]: a page that could not be opened, once for each change. */
+/** What the screen reader says by itself when the tab goes from [before] to [now]: a page that could not be opened, or that the user has the tab. Once for each change. */
 internal fun browserSaid(before: BrowserState, now: BrowserState): String? = when {
+  now.control == BrowserControl.USER && before.control != now.control -> browserWord("control.user")
   !now.unavailable && !now.certificate -> null
   before.address == now.address && before.unavailable == now.unavailable && before.certificate == now.certificate -> null
   now.certificate -> browserWord("said.certificate")

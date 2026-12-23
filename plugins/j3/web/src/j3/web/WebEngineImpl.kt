@@ -306,12 +306,12 @@ internal class ChromiumPage(
 
   override fun navigate(url: String) {
     if (closed) return
-    if (webUri(url) == null) return blocked("Only HTTP and HTTPS addresses can open here.")
+    if (webUri(url) == null) return blocked("Only HTTP and HTTPS addresses can open here.", url)
     if (!ready) {
       pending = url
       return
     }
-    if (!usable()) return blocked("The browser security settings changed. Restart j3.")
+    if (!usable()) return blocked("The browser security settings changed. Restart j3.", url)
     main.asked()
     newDocument()
     browser?.cefBrowser?.loadURL(url)
@@ -329,6 +329,7 @@ internal class ChromiumPage(
 
   override fun stop() {
     pending = null
+    main.stopped()
     if (!closed) browser?.cefBrowser?.stopLoad()
   }
 

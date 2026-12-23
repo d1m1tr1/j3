@@ -68,6 +68,8 @@ private class LocalPages(private val run: String) : AutoCloseable {
   val base = "http://$host$prefix"
   @Volatile var escaped = false
     private set
+  /** The pages of this server that were asked for. */
+  val asked = java.util.concurrent.ConcurrentLinkedQueue<String>()
 
   fun start() {
     server.createContext("/") { request -> request.use { respond(it) } }
@@ -86,9 +88,11 @@ private class LocalPages(private val run: String) : AutoCloseable {
     val marker = request.requestHeaders["Cookie"].orEmpty().flatMap { it.split(';') }.map { it.trim() }
       .firstOrNull { it.startsWith("$cookie=") }?.substringAfter('=')
     val step = path.removePrefix(prefix)
+    asked += step
     if (step == "blocked") escaped = true
     val title = when (step) {
       "link" -> "Link"
+      "loop" -> "Loop"
       "start" -> if (marker == null) "Controls" else "Unexpected"
       "agent" -> if (marker == null) "Private" else "Unexpected"
       "agent-check" -> if (marker == "private") "AgentReady" else "Unexpected"
@@ -102,7 +106,7 @@ private class LocalPages(private val run: String) : AutoCloseable {
     }
     val set = when (step) {
       "start" -> "user"
-      "agent" -> "private"
+      "agent", "loop" -> "private"
       else -> null
     }
     if (set != null) {
@@ -110,16 +114,21 @@ private class LocalPages(private val run: String) : AutoCloseable {
     }
     request.responseHeaders.set("Content-Type", "text/html; charset=utf-8")
     request.responseHeaders.set("Cache-Control", "no-store")
+    // The loop asks the other server all the time, by a script and in a frame.
+    val target = request.requestURI.rawQuery?.takeIf { it.startsWith("http://127.0.0.1:") && '\'' !in it }.orEmpty()
+    val loop = if (step != "loop") "" else """<iframe id="f"></iframe><script>setInterval(() => {
+      fetch('$target').catch(() => 0); document.getElementById('f').src = '$target?' + Math.random() }, 25)</script>"""
     request.responseHeaders.set("Content-Security-Policy",
-                                "default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'")
+                                (if (step == "loop") "connect-src *; frame-src *; " else "") + "default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'")
     val body = """
       <!doctype html><meta charset="utf-8"><title>$title</title>
       ${if (step == "start") DIAGNOSTIC_FIXTURE else ""}
       <style>body{height:4000px}button,input{margin:12px;padding:12px;display:block}</style>
-      <button onclick="${if (step == "link") "location.href='${request.requestURI.rawQuery?.takeIf { it.startsWith("http://127.0.0.1:") && '\'' !in it }.orEmpty()}'" else "document.title='Clicked'"}">Activate</button>
+      <button onclick="${if (step == "link") "location.href='$target'" else "document.title='Clicked'"}">Activate</button>
       <input aria-label="Trial field" oninput="if(this.value==='hello')document.title='Typed'"
         onkeydown="if(event.key==='Enter')document.title='Pressed'">
       <input type="password" value="j3-smoke-password" aria-label="Password">
+      $loop
       <script>window.onscroll=()=>{if(scrollY>0)document.title='Scrolled'}</script>
     """.trimIndent().toByteArray()
     request.sendResponseHeaders(200, body.size.toLong())
@@ -383,6 +392,33 @@ private class SmokeRun(private val project: Project, private val fixture: LocalP
     check(click())
   }
 
+  /** The user goes to another local server in a tab of the agent, whose page asks that server all the time. */
+  private suspend fun shared() = LocalPages("$run-3").use { other ->
+    other.start()
+    step = "shared-open"
+    val opened = browserCall(first, "open", null, WebCommand.Navigate(fixture.base + "loop?" + other.base + "other"), trial(first)) { true }
+    check(!opened.error)
+    val tab = withContext(Dispatchers.EDT) {
+      FileEditorManager.getInstance(project).openFiles.filterIsInstance<BrowserTabFile>().single { it.tabId == opened.text }.also { tabs.add(it) }
+    }
+    waitTitle(tab, "Loop")
+    delay(400)
+    check(other.asked.isEmpty())
+    step = "shared-typed"
+    type(tab, other.base + "agent")
+    waitTitle(tab, "Private")
+    check(other.asked.toList() == listOf("agent"))
+    step = "shared-agent"
+    val button = ref(read(tab), "button Activate")
+    check(!browserCall(first, "click", tab.tabId, WebCommand.Click(button), BrowserGate { _, user -> user }) { true }.error)
+    waitTitle(tab, "Clicked")
+    step = "shared-back"
+    clickToolbar(tab, "Back")
+    waitTitle(tab, "Loop")
+    type(tab, fixture.base + "agent-check")
+    waitTitle(tab, "AgentReady")
+  }
+
   /** Types [address] into the bar of [tab] and presses Enter. */
   private suspend fun type(tab: BrowserTabFile, address: String) = withContext(Dispatchers.EDT) {
     fun find(c: java.awt.Component): javax.swing.text.JTextComponent? =
@@ -463,6 +499,7 @@ private class SmokeRun(private val project: Project, private val fixture: LocalP
     waitTitle(agent, "AgentReady")
     open("other", "Separate", true, second)
     typed()
+    shared()
     // Give Chromium's cookie store time to write before requesting an ordinary app quit.
     delay(1_000)
   }
@@ -490,7 +527,7 @@ internal suspend fun browserSmoke(project: Project, prior: String? = null): Stri
       fixture.start()
       val smoke = SmokeRun(project, fixture, run)
       try {
-        val done = withTimeoutOrNull(51_000) {
+        val done = withTimeoutOrNull(58_000) {
           smoke.run(prior != null)
           true
         }
@@ -501,7 +538,7 @@ internal suspend fun browserSmoke(project: Project, prior: String? = null): Stri
         smoke.close()
       }
     }
-    if (prior == null) "controls=true ownership=true isolation=true stale=true html=true inspector=true diagnostics=true typed=true run=$run"
+    if (prior == null) "controls=true ownership=true isolation=true stale=true html=true inspector=true diagnostics=true typed=true shared=true run=$run"
     else "restored=true private=true"
   }
   catch (e: Exception) {
