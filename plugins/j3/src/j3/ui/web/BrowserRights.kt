@@ -11,8 +11,9 @@ internal data class Shown(val document: Long = 0, val address: String = "", val 
   /**
    * The engine is at [address]. The origin of [asked]: it is [offered] from now on. Another origin than [offered] ends that
    * one; a blank address changes neither, nor does a new document at the address that is shown already.
+   * [fresh]: a new page is there, and not the old one that changed its address.
    */
-  fun goesTo(document: Long, address: String): Shown {
+  fun goesTo(document: Long, address: String, fresh: Boolean = false): Shown {
     val next = copy(document = document, address = address)
     val origin = browserOrigin(address)
     return when {
@@ -20,7 +21,7 @@ internal data class Shown(val document: Long = 0, val address: String = "", val 
       origin != null && origin == asked?.let(::browserOrigin) -> next.copy(offered = origin, asked = null)
       address == this.address -> next
       // The page that is still there moves on its own origin: what the user asked for comes after it.
-      else -> next.copy(offered = offered.takeIf { it == origin }, asked = asked.takeIf { origin != null && origin == browserOrigin(this.address) })
+      else -> next.copy(offered = offered.takeIf { it == origin }, asked = asked.takeIf { !fresh && origin != null && origin == browserOrigin(this.address) })
     }
   }
 

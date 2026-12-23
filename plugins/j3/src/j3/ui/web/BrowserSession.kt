@@ -148,7 +148,7 @@ internal class LiveTab(
   private fun show(change: (Shown) -> Shown) = synchronized(access) {
     val before = shown
     shown = change(before)
-    if (shown.offered != before.offered) keep()
+    if (shown.offered != before.offered || shown.asked != before.asked) keep()
   }
 
   /** Whether the page runs under an agent: one drives the tab, or made it and the user did not take it over. */
@@ -199,8 +199,8 @@ internal class LiveTab(
     if (!closed && access.segment != segmentNow()) takeOver()
   }
 
-  override fun moved(address: String, document: Long) {
-    if (!closed) show { it.goesTo(document, address) }
+  override fun moved(address: String, document: Long, fresh: Boolean) {
+    if (!closed) show { it.goesTo(document, address, fresh) }
   }
 
   override fun state(address: String, title: String, loading: Boolean, back: Boolean, forward: Boolean, document: Long) {

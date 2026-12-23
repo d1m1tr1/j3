@@ -20,8 +20,9 @@ interface WebEvents {
   /**
    * The main page is at [address] now, or a new document of it begins there. Called on the thread where it happens, in order,
    * before the page loads more: what an agent may do follows this and not [state], which only draws.
+   * [fresh]: a new page came, and not the old one that changed its address.
    */
-  fun moved(address: String, document: Long)
+  fun moved(address: String, document: Long, fresh: Boolean = false)
   /** Call on the event thread, with the values of the moment that is told. */
   fun state(address: String, title: String, loading: Boolean, back: Boolean, forward: Boolean, document: Long)
   /**

@@ -251,6 +251,9 @@ internal class ChromiumPage(
   /** One step for the document, its address and who is told: they change on the event thread and on threads of the engine. */
   private val moving = Any()
 
+  /** A new page was committed, and its address is not told yet. */
+  private var arriving = false
+
   fun addressChanged(url: String) {
     synchronized(moving) {
       if (url != address) {
@@ -259,7 +262,8 @@ internal class ChromiumPage(
         if (!loading) diagnostics.reset()
       }
       address = url
-      events.moved(url, document)
+      events.moved(url, document, fresh = arriving)
+      arriving = false
     }
     changed()
   }
@@ -269,7 +273,10 @@ internal class ChromiumPage(
   }
 
   fun newDocument(committed: Boolean = false) {
-    synchronized(moving) { events.moved(address, generation.incrementAndGet()) }
+    synchronized(moving) {
+      arriving = committed
+      events.moved(address, generation.incrementAndGet())
+    }
     // The main request can return an HTTP error before Chromium commits the document.
     consoleReady = committed
     if (!committed) diagnostics.reset()

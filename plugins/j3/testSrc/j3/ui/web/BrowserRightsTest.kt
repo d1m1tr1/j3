@@ -78,6 +78,9 @@ class BrowserRightsTest {
   fun `a typed address that leads elsewhere does not count, one that leads on within its origin does`() {
     val away = Shown().goesBy("https://example.test/").goesTo(1, "http://192.168.1.1/")
     assertFalse(counts("http://192.168.1.1/", away))
+    // The server leads back to a page of the site before, and that one goes there by itself.
+    val back = Shown(address = "https://example.test/").goesBy("$shop/").goesTo(1, "https://example.test/landing", fresh = true)
+    assertFalse(counts("$shop/admin", back.goesTo(2, "$shop/admin", fresh = true)))
     val on = Shown().goesBy("$shop/").goesTo(1, "$shop/login")
     assertTrue(counts("$shop/", on))
   }
@@ -142,7 +145,9 @@ class BrowserRightsTest {
   @Test
   fun `a press that was stopped before the first page gives nothing to a page that goes there later`() {
     val tab = tab(offered = shop)
+    assertEquals(shop, kept?.offered, "a new editor of the tab goes on where the user went")
     tab.stop()
+    assertNull(kept?.offered, "nor does a new editor of the tab")
     tab.navigate("https://example.test/")
     tab.moved("$shop/", 1)
     assertFalse(tab.isPreview("$shop/"))
