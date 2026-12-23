@@ -5730,13 +5730,13 @@ class ThreadSession(
       // Kept the moment the socket is open: a cancellation that ends this wait still finds them, and closes them.
       withContext(Dispatchers.IO) { talk.toolsFor(thread).also { tools = it; talkTools = it } }
       val said: (String) -> Unit = { status -> store.append(threadId, reducer.notice(status, isError = false)) }
+      // The list that the picker shows now. Another thread of the agent can start meanwhile and bring a newer one.
+      val shownBefore = withContext(Dispatchers.IO) { try { knownModels?.of(agent.id, agent.custom?.command)?.models } catch (_: Exception) { null } }.orEmpty()
       // A Stop or a close while the tools were made closed the agent already: it is not started.
       if (ended()) return endedNotice()
       // Without tools, the start as it always was: a connection that wraps another may know only that one.
       val codex = j3.threads.codexForms(agent.id, threadId)
       if (codex) fresh.enableCodexBackground()
-      // What was offered before this start: a pick was made from it. Another thread of the agent can start meanwhile and bring a newer list.
-      val keptBefore = withContext(Dispatchers.IO) { try { knownModels?.of(agent.id, agent.custom?.command) } catch (_: Exception) { null } }
       val info = if (tools == null) fresh.start(Path.of(thread.workDir), thread.sessionId, said) else fresh.start(Path.of(thread.workDir), thread.sessionId, said, tools)
       if (fresh is j3.agents.acp.ProcessAgentConnection) {
         fresh.started?.process?.let { j3.ui.web.PreviewRoots.started(threadId, it, agent = true) }
@@ -5744,6 +5744,8 @@ class ThreadSession(
       if (ended()) return endedNotice()
       resumed = info.resumed
       _models.value = info.models
+      // What was offered before this start: a pick was made from it.
+      val keptBefore = withContext(Dispatchers.IO) { try { knownModels?.of(agent.id, agent.custom?.command) } catch (_: Exception) { null } }
       ownModels.clear()
       agentsModel = info.currentModelId.takeUnless { info.resumed }
       // A resumed session lists the model that it runs, also when a new session would not.
@@ -5774,7 +5776,7 @@ class ThreadSession(
       fun offered(id: String, own: Boolean) =
         own || thread.sessionId != null || keptBefore == null || (info.models + keptBefore.models).any { it.id == id } ||
         // A full ID that the picker showed by the name of its row.
-        listOf(info.models, keptBefore.models).any { j3.agents.listedModel(agent.id, id, it) != id }
+        listOf(info.models, keptBefore.models, shownBefore).any { j3.agents.listedModel(agent.id, id, it) != id }
       // A model the agent refuses is not a failed start: the agent runs the model it started with, and the thread says so.
       val model =
         if (wanted == null || (wanted != info.currentModelId && !offered(wanted, thread.modelUnlisted))) info.currentModelId
