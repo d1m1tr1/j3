@@ -758,6 +758,7 @@ internal class J3AgentsConfigurable(
         AgentUpdatesService.getInstance().start(project, component, row.id, row.name, program, cli.version, facts, wanted) { workingThreads(row.id) }
       }
       AgentButton.OPEN_TERMINAL -> AgentUpdatesService.getInstance().open(component, row.id)
+      AgentButton.HAS_ENDED -> AgentUpdatesService.getInstance().saidEnded(row.id)
       // A press for this agent: its program is started and asked who it is.
       AgentButton.RETRY -> states.refresh(row.id, anew = true, handshake = true)
       AgentButton.LOCATE -> {
@@ -845,6 +846,7 @@ internal class J3AgentsConfigurable(
       val checks by states.checks.collectAsState()
       val ready by states.book.all.collectAsState()
       val signIns by statesService.signIns.collectAsState()
+      val holds by j3.agents.AGENT_GATE.holds.collectAsState()
       val updates by AgentUpdatesService.getInstance().updates.collectAsState()
       val newest by versions.newest.collectAsState()
       // `checked … ago` is said anew each minute while the page is open; nothing is read for it.
@@ -872,7 +874,7 @@ internal class J3AgentsConfigurable(
           val cli = ready[agent.id]?.cli
           val known = newest[agent.id]?.takeIf { cli?.path != null && it.program == cli.path }
           return@pageRows catalogPageRow(
-            entry, agent.name, rowCheck(ready[agent.id], checks[agent.id]), cli, hidden, after = signIns[agent.id], update = updates[agent.id], working = working[agent.id] ?: 0, home = home,
+            entry, agent.name, rowCheck(ready[agent.id], checks[agent.id]), cli, hidden, after = signIns[agent.id], update = updates[agent.id], working = working[agent.id] ?: 0, home = home, requests = (holds[agent.id]?.oneOffs ?: 0) > 0,
             offer = offerOf(cli, newest[agent.id], lookOn), newest = known,
           ).let { row -> row.copy(source = sourceLine(known, lookOn, now, home).takeIf { updates[agent.id] !is UpdateRun.Running }) }
         }

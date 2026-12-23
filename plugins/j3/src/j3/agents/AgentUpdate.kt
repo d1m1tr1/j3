@@ -1,10 +1,6 @@
 package j3.agents
 
 import j3.git.lineOf
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.update
 
 /*
  * Update an agent from Settings › Agents (board `AgentUpdate`), the pure parts. Each CLI updates itself with its own
@@ -41,7 +37,7 @@ fun updateTab(agentName: String): String = "Update " + lineOf(agentName.take(400
 /** The row's words while the update runs. */
 fun updatingWords(agentName: String): String = "Updating… · in the terminal «${updateTab(agentName)}»"
 
-/** What a thread says while it waits for its agent's update before the agent starts. */
+/** What a thread says while its message waits for the update of its agent. */
 fun updatingNotice(agentName: String): String = "Updating " + lineOf(agentName.take(400), 80) + "…"
 
 /**
@@ -59,6 +55,12 @@ fun updateEndWords(before: String?, after: String?, exit: Int?, head: String): S
   else -> "Updated: $before → $after · $head"
 }
 
+/** The row's words while j3 cannot see whether the update has ended. */
+fun unseenWords(): String = versionWord("gate.rowUnseen")
+
+/** The tooltip of `Update` while a one-off request of [agentName] runs, such as a commit message. */
+fun updateWaitsForRequestTip(agentName: String): String = versionWord("gate.requestRuns", lineOf(agentName.take(400), 80))
+
 /** The tooltip of `Update` while [count] threads of the agent [agentName] are working. */
 fun updateWaitsTip(count: Int, agentName: String): String {
   val name = lineOf(agentName.take(400), 80)
@@ -66,81 +68,14 @@ fun updateWaitsTip(count: Int, agentName: String): String {
   else "$count $name threads are working. Update when they have finished, so no turn loses its agent midway."
 }
 
-/** The agents whose update runs now. A thread of such an agent waits for the update's end before its agent starts. */
-class AgentUpdateGate {
-  private val running = MutableStateFlow<Set<String>>(emptySet())
-  private val lock = Any()
-
-  /** By agent, how many updates of it ended: a connection made before the last one runs the old program. */
-  private val ended = java.util.concurrent.ConcurrentHashMap<String, Int>()
-
-  /** By agent, how many threads are starting its program now ([admit]). */
-  private val starting = HashMap<String, Int>()
-
-  /** The agents whose update runs now. */
-  val updating: StateFlow<Set<String>> = running
-
-  fun begin(agentId: String) = synchronized(lock) { running.update { it + agentId } }
-
-  /**
-   * Begins the update of [agentId] unless one runs, a thread is starting its program, or [working] (asked under the
-   * same lock as a thread's admission) says threads of it are working. False: nothing began.
-   */
-  fun tryBegin(agentId: String, working: () -> Int): Boolean = synchronized(lock) {
-    if (agentId in running.value || (starting[agentId] ?: 0) > 0 || working() > 0) return false
-    running.update { it + agentId }
-    true
-  }
-
-  fun end(agentId: String) = synchronized(lock) {
-    if (agentId in running.value) ended.merge(agentId, 1, Int::plus)
-    running.update { it - agentId }
-  }
-
-  /** How many updates of [agentId] ended so far. */
-  fun generation(agentId: String): Int = ended[agentId] ?: 0
-
-  /**
-   * Waits until no update of [agentId] runs ([waits] is told once, first, when one does), then notes a thread that
-   * starts its program until [done] is called: no update begins meanwhile. [stop] ends the wait early: then it
-   * returns false and nothing is noted.
-   */
-  suspend fun admit(agentId: String, waits: () -> Unit, stop: () -> Boolean = { false }): Boolean {
-    var told = false
-    while (true) {
-      synchronized(lock) {
-        if (agentId !in running.value) {
-          starting.merge(agentId, 1, Int::plus)
-          return true
-        }
-      }
-      if (!told) {
-        told = true
-        waits()
-      }
-      if (stop()) return false
-      kotlinx.coroutines.withTimeoutOrNull(200) { running.first { agentId !in it } }
-    }
-  }
-
-  /** The thread that [admit] let through has started its program, or given up. */
-  fun done(agentId: String) = synchronized(lock) {
-    val left = (starting[agentId] ?: 0) - 1
-    if (left > 0) starting[agentId] = left else starting.remove(agentId)
-  }
-
-  fun running(agentId: String): Boolean = agentId in running.value
-
-  /** Returns when no update of [agentId] runs; [waits] is told once, first, when one does. */
-  suspend fun awaitEnd(agentId: String, waits: () -> Unit) {
-    if (!running(agentId)) return
-    waits()
-    running.first { agentId !in it }
+/** What a thread says while its message waits for the change [now] of the program of [agentName]. */
+fun changingNotice(agentName: String, now: Changing): String {
+  val name = lineOf(agentName.take(400), 80)
+  return when (now.change) {
+    ProgramChange.UPDATE -> if (now.phase == UpdatePhase.UNSEEN) versionWord("gate.updateUnseen", name) else updatingNotice(agentName)
+    ProgramChange.INSTALL -> if (now.phase == UpdatePhase.UNSEEN) versionWord("gate.installUnseen") else versionWord("gate.installing", name)
   }
 }
-
-/** The app's one gate: Settings begins and ends an update on it, and a thread's start waits on it. */
-val AGENT_UPDATES: AgentUpdateGate = AgentUpdateGate()
 
 /** The tone of the result line of an update's window: green, red, amber, or the text's own colour. */
 enum class OutcomeTone { GOOD, BAD, WARN, PLAIN }

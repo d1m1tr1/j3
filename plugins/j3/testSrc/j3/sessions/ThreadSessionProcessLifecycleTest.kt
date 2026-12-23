@@ -1,6 +1,5 @@
 package j3.sessions
 
-import j3.agents.AGENT_UPDATES
 import j3.agents.AgentConnection
 import j3.agents.AgentDefinition
 import j3.agents.AgentEvent
@@ -121,8 +120,7 @@ class ThreadSessionProcessLifecycleTest {
     withSession(first) { session, next, items ->
       withTimeout(10_000) { session.send("first") }
       next.canResume = false
-      AGENT_UPDATES.begin("fake-process")
-      AGENT_UPDATES.end("fake-process")
+      closeGate("fake-process").end()
       withTimeout(10_000) { session.send("second") }
       assertTrue(first.closed.isCompleted)
       assertEquals("session-1", next.resumeId)

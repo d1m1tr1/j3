@@ -10,6 +10,7 @@ import j3.agents.replay.ReplayAgent
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.async
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -102,6 +103,29 @@ class OneOffTest {
     assertEquals(1, watched.closed.get())
     assertTrue(empty(root))
     assertFalse(Files.exists(Path.of("/outside/j3-outside.txt")))
+  }
+
+  @Test
+  fun `it waits for an update of its agent, outside its limit, and holds the gate until its process has ended`(@TempDir root: Path) = agentTest { scope ->
+    val ended = java.util.concurrent.CompletableFuture<j3.agents.AgentEnd>()
+    val agent = AgentDefinition("one-off-gate", "Replay", modeIds = AgentDefinitions.replay.modeIds) { s ->
+      val made = Watched(ReplayAgent.connect(s), 0)
+      object : j3.agents.AgentConnection by made {
+        override val ended = ended
+      }
+    }
+    val hold = closeGate(agent.id)
+    val answer = scope.async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { askOnce(agent, "mode", 5_000, root) }
+    assertFalse(answer.isCompleted)
+    assertEquals(0, j3.agents.AGENT_GATE.held(agent.id).oneOffs)
+    hold.end()
+    // The answer is there when the wait for the process is over; the gate is held for as long as it runs.
+    assertEquals(OneOffAnswer.Said("plan"), answer.await())
+    assertEquals(1, j3.agents.AGENT_GATE.held(agent.id).oneOffs)
+    assertEquals(j3.agents.Begun.Held, j3.agents.AGENT_GATE.begin(j3.agents.ProgramChange.UPDATE, agent.id))
+    assertFalse(ended.isCancelled)
+    ended.complete(j3.agents.AgentEnd())
+    closeGate(agent.id).end()
   }
 
   @Test

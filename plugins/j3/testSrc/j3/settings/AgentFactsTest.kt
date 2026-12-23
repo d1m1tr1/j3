@@ -93,7 +93,7 @@ class AgentFactsTest {
     assertEquals(AgentRowFacts("~/.local/bin/claude · signed in", AgentDot.READY, configure), agentRowFacts(CliInfo(path, "not-a-version token", false), AgentState(true, null, true, ""), home), "only a word that is a version is shown")
     assertEquals(AgentRowFacts("Not found on PATH", null, locate), agentRowFacts(CliInfo(null, null, false), AgentState(true, null, true, ""), home))
     assertEquals(AgentRowFacts("Not found at ~/gone/claude", null, locate), agentRowFacts(CliInfo("$home/gone/claude", null, true, gone = true), null, home), "a located program that has since gone")
-    assertEquals(listOf("Sign in in a terminal", "Try again", "Configure", "Locate…", "How to install", "Remove", "How to update", "Update", "Open terminal", "Try again", "Check for updates"), AgentButton.entries.map { it.label })
+    assertEquals(listOf("Sign in in a terminal", "Try again", "Configure", "Locate…", "How to install", "Remove", "How to update", "Update", "Open terminal", "Try again", "Check for updates", "It has ended"), AgentButton.entries.map { it.label })
     assertEquals(AgentRowFacts("opencode acp", AgentDot.READY, listOf(AgentButton.CONFIGURE, AgentButton.REMOVE)), customRowFacts(listOf("opencode", "acp"), null))
     assertEquals(AgentRowFacts("opencode was not found on PATH.", null, listOf(AgentButton.CONFIGURE, AgentButton.REMOVE)), customRowFacts(listOf("opencode", "acp"), "opencode was not found on PATH."))
     assertEquals("signed in", signInPhrase(AgentState(true, null, true, "an account's name would stand here")), "never the handshake's text for an agent that answered")
@@ -238,6 +238,11 @@ class AgentFactsTest {
     // The terminal was closed while the command runs: the row offers it back.
     val hidden = catalogPageRow(entry("antigravity"), "Antigravity", known(true, null, null), cli, emptySet(), update = UpdateRun.Running(terminalShown = false))
     assertTrue(RowAction(AgentButton.OPEN_TERMINAL, "Open terminal", true) in hidden.actions)
+    // j3 cannot see the process: the row says so, and the user can say that it has ended.
+    val unseen = catalogPageRow(entry("antigravity"), "Antigravity", known(true, null, null), cli, emptySet(), update = UpdateRun.Running(terminalShown = true, unseen = true))
+    assertEquals("Updating… · j3 cannot see whether it has ended", unseen.words)
+    assertEquals(listOf(RowAction(AgentButton.OPEN_TERMINAL, "Open terminal", true),
+                        RowAction(AgentButton.HAS_ENDED, "It has ended", true, tip = "Lets the waiting messages go. Press it only when the command in the terminal has ended.")), unseen.actions.takeLast(2))
     // Ended: checked again, with the version it reports now.
     val updated = catalogPageRow(entry("antigravity"), "Antigravity", known(true, null, null), cli.copy(version = "1.5.23"), emptySet(), update = UpdateRun.Ended("1.5.22", 0))
     assertEquals("Updated: 1.5.22 → 1.5.23 · Ready" to j3.agents.RowTone.GOOD, updated.words to updated.tone)
@@ -253,6 +258,16 @@ class AgentFactsTest {
     assertTrue(gone.actions.any { it.button == AgentButton.OPEN_TERMINAL })
     // Asked again: Checking… until the check answers.
     assertEquals(AGENT_CHECKING, catalogPageRow(entry("claude"), "Claude Code", AgentCheck.Checking, null, emptySet(), update = UpdateRun.Ended("2.1.334", 0)).words)
+  }
+
+  @Test
+  fun `N90 - Update is off while a short request of j3 runs, and says so`() {
+    val cli = CliInfo("/x/bin/claude", "2.1.352", located = false, updates = true)
+    fun row(offer: j3.agents.Offer, working: Int = 0) = catalogPageRow(entry("claude"), "Claude Code", known(true, null, true), cli, emptySet(), working = working, requests = true, offer = offer)
+    val tip = "Claude Code is answering a short request of j3. Update when it has ended."
+    assertEquals(RowAction(AgentButton.RUN_UPDATE, "Update", false, tip = tip, enabled = false), row(j3.agents.Offer.Newer("2.1.357")).actions.first())
+    assertEquals(tip to false, row(j3.agents.Offer.NotKnown(j3.agents.NotKnownWhy.NO_PLACE)).actions.first().let { it.tip to it.enabled })
+    assertEquals(j3.agents.updateWaitsTip(1, "Claude Code"), row(j3.agents.Offer.Newer("2.1.357"), working = 1).actions.first().tip)
   }
 
   @Test

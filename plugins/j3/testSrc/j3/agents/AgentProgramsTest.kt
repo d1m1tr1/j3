@@ -130,6 +130,24 @@ class AgentProgramsTest {
   }
 
   @Test
+  fun `an update cuts the read of the usage off, waits for its program, and it is read again`() = place { scope ->
+    val starts = home.resolve("starts")
+    val file = bin.resolve("codex")
+    Files.writeString(file, "#!/bin/sh\n[ \"\$1\" = --version ] && { echo codex-cli 0.179.0; exit 0; }\necho \"\$\$\" >> '$starts'\n[ \$(/usr/bin/wc -l < '$starts') -gt 1 ] && exit 0\nexec /bin/sleep 60\n")
+    file.toFile().setExecutable(true)
+    val gate = AgentGate()
+    val read = scope.async { j3.usage.installedCodexLimits(gate) }
+    fun pids() = if (Files.exists(starts)) Files.readAllLines(starts).map { it.trim().toLong() } else emptyList()
+    while (pids().isEmpty()) delay(10)
+    val hold = (gate.begin(ProgramChange.UPDATE, "codex") as Begun.Yes).hold
+    assertFalse(ProcessHandle.of(pids().single()).map { it.isAlive }.orElse(false))
+    assertEquals(1, pids().size)
+    hold.end()
+    assertNull(read.await())
+    assertEquals(2, pids().size)
+  }
+
+  @Test
   fun `the usage is asked of the installed program, and nothing of a missing or an old one`() = place {
     assertNull(j3.usage.installedCodexLimits())
     val codex = fakeCli(bin, "codex", "0.160.0")

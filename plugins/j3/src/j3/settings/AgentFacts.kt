@@ -151,6 +151,8 @@ enum class AgentButton(val label: String) {
   RETRY("Try again"),
   /** A quiet link that runs the CLI's own update command, as [RUN_UPDATE] does: j3 cannot tell whether there is a newer version. */
   CHECK_FOR_UPDATES("Check for updates"),
+  /** The user says that an update, whose process j3 cannot see, has ended. */
+  HAS_ENDED(j3.agents.versionWord("gate.hasEnded")),
 }
 
 const val AGENT_CHECKING: String = "Checking…"
@@ -243,8 +245,8 @@ data class RowAction(val button: AgentButton, val label: String, val link: Boole
 
 /** Where the update of an agent stands, as its row shows it. */
 sealed interface UpdateRun {
-  /** The update's command runs; [terminalShown]: its terminal is open. */
-  data class Running(val terminalShown: Boolean) : UpdateRun
+  /** The update's command runs; [terminalShown]: its terminal is open. [unseen]: j3 cannot see whether it has ended. */
+  data class Running(val terminalShown: Boolean, val unseen: Boolean = false) : UpdateRun
 
   /** The terminal's program ended with [exit] (null: not known); [before] is the version before it. */
   data class Ended(val before: String?, val exit: Int?) : UpdateRun
@@ -325,6 +327,8 @@ fun catalogPageRow(
   update: UpdateRun? = null,
   /** How many threads of the agent are working: Update waits for them. */
   working: Int = 0,
+  /** Whether a one-off request of the agent runs: Update waits for it too. */
+  requests: Boolean = false,
   /** The user's folder, written `~` in the path of a located program. */
   home: String = "",
   /** What the row offers from the newest version j3 knows; null: no look gave an answer yet. */
@@ -348,6 +352,7 @@ fun catalogPageRow(
   val endWords = ended?.takeIf { failed || offer == null }?.let { j3.agents.updateEndWords(it.before, cli?.version, it.exit, j3.agents.rowWords(state!!, name, home).substringBefore(" · ")) }
   val said = offer?.takeIf { running == null && endWords == null && hasProgram(state) }?.let { j3.agents.offerWords(it, name, newest?.place, newest?.claude, home) }
   val words = when {
+    running?.unseen == true -> j3.agents.unseenWords()
     running != null -> j3.agents.updatingWords(name)
     endWords != null -> endWords
     else -> j3.agents.rowWords(state!!, name, home) + (if (stillNot) " · still not signed in" else "") + (said?.words?.let { " · $it" } ?: "")
@@ -365,28 +370,34 @@ fun catalogPageRow(
   val shownProgram = (program ?: cli?.path)?.let { if (cli?.located == true) shortPath(it, home) else it.substringAfterLast('/') }
   val updateButton = (program ?: cli?.path)?.takeIf { updating }?.let { path ->
     val shown = if (cli?.located == true) shortPath(path, home) else path.substringAfterLast('/')
-    val waits = working > 0 && running == null
+    val waits = (working > 0 || requests) && running == null
     RowAction(
-      AgentButton.RUN_UPDATE, j3.agents.UPDATE_LABEL, false, tip = if (waits) j3.agents.updateWaitsTip(working, name) else j3.agents.updateTip(shown),
+      AgentButton.RUN_UPDATE, j3.agents.UPDATE_LABEL, false, tip = if (waits) waitsTip(working, name) else j3.agents.updateTip(shown),
       // An outlined button: the bold "… is available" carries the news, and a view has one primary at most.
       enabled = running == null && !waits,
     )
   }
   // Not known: the quiet link runs the same command, and says that j3 cannot tell.
   val check = program?.takeIf { updateButton == null && offer is j3.agents.Offer.NotKnown }?.let {
-    RowAction(AgentButton.CHECK_FOR_UPDATES, AgentButton.CHECK_FOR_UPDATES.label, true, tip = if (working > 0) j3.agents.updateWaitsTip(working, name) else j3.agents.checkForUpdatesTip(name, shownProgram ?: it),
-      enabled = working == 0)
+    RowAction(AgentButton.CHECK_FOR_UPDATES, AgentButton.CHECK_FOR_UPDATES.label, true, tip = if (working > 0 || requests) waitsTip(working, name) else j3.agents.checkForUpdatesTip(name, shownProgram ?: it),
+      enabled = working == 0 && !requests)
   }
   val actions = when {
     failed -> listOfNotNull(updateButton, RowAction(AgentButton.OPEN_TERMINAL, "Open terminal", true))
     else -> listOfNotNull(updateButton, check) +
             controls.filter { updateButton == null || it != j3.agents.RowControl.UPDATE }.map { RowAction(buttonOf(it), it.label, it.link) } +
-            listOfNotNull(RowAction(AgentButton.OPEN_TERMINAL, "Open terminal", true).takeIf { running?.terminalShown == false })
+            listOfNotNull(
+              RowAction(AgentButton.OPEN_TERMINAL, "Open terminal", true).takeIf { running != null && (running.unseen || !running.terminalShown) },
+              RowAction(AgentButton.HAS_ENDED, AgentButton.HAS_ENDED.label, true, tip = j3.agents.versionWord("gate.hasEndedTip")).takeIf { running?.unseen == true },
+            )
   }
   val switchable = runs(state) || state == j3.agents.AgentRowState.NeedsSignIn
   val switch = if (!canSwitch || state is j3.agents.AgentRowState.NotSupported) null else PickerSwitch(switchable && entry.id !in hidden, switchable)
   return AgentsPageRow(entry.id, name, mark, words, tone, actions, switch, strong = said?.strong, wordsTip = said?.tip, extraLine = said?.extraLine)
 }
+
+/** What `Update` waits for, under the pointer: [working] threads of the agent [name], else its one-off request. */
+private fun waitsTip(working: Int, name: String): String = if (working > 0) j3.agents.updateWaitsTip(working, name) else j3.agents.updateWaitsForRequestTip(name)
 
 /** Whether a row in [state] stands for a program that is there: only such a program can update itself. */
 private fun hasProgram(state: j3.agents.AgentRowState?): Boolean =

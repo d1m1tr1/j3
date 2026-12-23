@@ -212,6 +212,36 @@ class ModelCheckTest {
   }
 
   @Test
+  fun `an update cuts a check off, waits for its process, and the check runs again after it`() = withTempHome { home ->
+    agentTest { background ->
+      val gate = AgentGate()
+      val runs = AtomicInteger()
+      val started = kotlinx.coroutines.CompletableDeferred<Unit>()
+      val ended = java.util.concurrent.CompletableFuture<AgentEnd>()
+      val kept = KnownModels(home.resolve("agent-models.json"))
+      val checks = ModelChecks(background, kept, version = { "1.0" }, now = { 5L }, folder = { home.resolve("model-check") }, gate = gate, check = { _, place ->
+        if (runs.incrementAndGet() > 1) Known(listOf(ModelChoice("new", "New")), emptyList(), null)
+        else checkModels({ scope ->
+          val agent = ReplayAgent.connect(scope)
+          object : AgentConnection by agent {
+            override val ended = ended
+            override suspend fun sessionOptions(cwd: Path, meta: JsonObject?): SessionOptions { started.complete(Unit); kotlinx.coroutines.awaitCancellation() }
+            override fun close() { agent.close(); ended.complete(AgentEnd()) }
+          }
+        }, background, place)
+      })
+      val job = checks.request("codex")!!
+      started.await()
+      val hold = (gate.begin(ProgramChange.UPDATE, "codex") as Begun.Yes).hold
+      assertTrue(ended.isDone, "the update began after the end of the process")
+      assertEquals(1, runs.get())
+      hold.end()
+      job.join()
+      assertEquals(listOf("new"), kept.of("codex", null)?.models?.map { it.id })
+    }
+  }
+
+  @Test
   fun `a check that learned nothing writes no mark and keeps the list`() = withTempHome { home ->
     agentTest { background ->
       val kept = KnownModels(home.resolve("agent-models.json"))

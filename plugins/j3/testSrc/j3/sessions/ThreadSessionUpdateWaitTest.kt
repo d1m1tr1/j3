@@ -1,64 +1,265 @@
 package j3.sessions
 
-import j3.agents.AGENT_UPDATES
+import j3.agents.AGENT_GATE
+import j3.agents.AgentDefinition
 import j3.agents.AgentDefinitions
+import j3.agents.AgentGate
+import j3.agents.Begun
+import j3.agents.GateHeld
+import j3.agents.ProgramChange
 import j3.agents.agentTest
+import j3.threads.ThreadState
 import j3.threads.ThreadStore
 import j3.threads.TranscriptItem
 import j3.withTempHome
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import java.nio.file.Path
 
+/** Closes the gate of the agent [id], as an update or an install does. */
+internal suspend fun closeGate(id: String, change: ProgramChange = ProgramChange.UPDATE): AgentGate.UpdateHold = when (val begun = AGENT_GATE.begin(change, id)) {
+  is Begun.Yes -> begun.hold
+  else -> error("The gate of $id is held: ${AGENT_GATE.held(id)}")
+}
+
+/** A message and the gate of its agent (#90, Task 8). */
 class ThreadSessionUpdateWaitTest {
+  private class Fixture(val store: ThreadStore, val id: String, val session: ThreadSession, val agents: SwitchAgents) {
+    fun items() = store.transcript(id)
+    fun notices() = items().filterIsInstance<TranscriptItem.Notice>().map { it.text }
+    fun sent() = agents.claimed.map { it.second }
+    val agentId get() = store.get(id)!!.agentId
+    suspend fun await(what: String, condition: () -> Boolean) = withTimeout(10_000) {
+      while (!condition()) delay(5)
+    }.also { check(condition()) { what } }
+    suspend fun idle() = await("idle") { !session.busy }
+    suspend fun says(text: String) { session.submit(text); idle() }
+  }
+
+  /** The gate is one for the app: each test has agents with ids of their own. */
+  private fun fixture(scope: CoroutineScope): Fixture {
+    val agents = SwitchAgents()
+    val store = ThreadStore()
+    val id = store.create("/tmp", agents.claude.id, null, "New thread").id
+    return Fixture(store, id, ThreadSession(id, store, agents.claude, scope, currentAgent = agents::byId, claudeConfig = { Path.of("/nonexistent-j3-test-config") }), agents)
+  }
+
   @Test
   fun `P15D - a thread started while its agent updates waits with Updating, then starts the agent`() = withTempHome {
     agentTest { background ->
       val store = ThreadStore()
       val id = store.create("/tmp", AgentDefinitions.replay.id, null, "New thread").id
       val session = ThreadSession(id, store, AgentDefinitions.replay, background)
-      AGENT_UPDATES.begin(AgentDefinitions.replay.id)
+      val hold = closeGate(AgentDefinitions.replay.id)
       try {
         val turn = async { session.send("count") }
-        delay(1_000)
+        fun notices() = store.transcript(id).filterIsInstance<TranscriptItem.Notice>().map { it.text }
+        withTimeout(10_000) { while (notices().isEmpty()) delay(5) }
         assertFalse(turn.isCompleted, "the turn waits for the update")
-        assertEquals(listOf("Updating Replay…"), store.transcript(id).filterIsInstance<TranscriptItem.Notice>().map { it.text })
+        assertEquals(listOf("Updating Replay…"), notices())
         assertEquals(emptyList<String>(), store.transcript(id).filterIsInstance<TranscriptItem.AgentMessage>().map { it.text })
-        AGENT_UPDATES.end(AgentDefinitions.replay.id)
+        hold.end()
         turn.await()
         assertEquals(listOf("1"), store.transcript(id).filterIsInstance<TranscriptItem.AgentMessage>().map { it.text })
+        assertEquals(listOf("Updating Replay…"), notices(), "said once")
       }
       finally {
-        AGENT_UPDATES.end(AgentDefinitions.replay.id)
+        hold.end()
       }
     }
   }
 
   @Test
-  fun `Codex - an idle thread whose agent updates starts the new program on its next turn, and Stop ends the wait`() = withTempHome {
-    agentTest { background ->
-      val store = ThreadStore()
-      val id = store.create("/tmp", AgentDefinitions.replay.id, null, "New thread").id
-      val session = ThreadSession(id, store, AgentDefinitions.replay, background)
-      session.send("count")
-      AGENT_UPDATES.begin(AgentDefinitions.replay.id)
+  fun `a message on a connection that stays waits too, and says when j3 cannot see the update`() = withTempHome {
+    agentTest { scope ->
+      val f = fixture(scope)
+      f.says("first")
+      val agent = f.agents.made.single()
+      val hold = closeGate(f.agentId)
       try {
-        val turn = async { session.send("count") }
-        delay(800)
-        assertFalse(turn.isCompleted, "the live connection is not used while the update runs")
-        assertEquals(listOf("Updating Replay…"), store.transcript(id).filterIsInstance<TranscriptItem.Notice>().map { it.text }.filter { it.startsWith("Updating") })
-        session.stop()
-        turn.await()
-        assertEquals("Stopped.", store.transcript(id).filterIsInstance<TranscriptItem.Notice>().last().text)
+        f.session.submit("second")
+        f.await("it waits") { f.notices().isNotEmpty() }
+        hold.unseen()
+        f.await("it says so") { f.notices().size == 2 }
+        assertEquals(listOf("Updating Claude Code…", "j3 cannot see whether the update of Claude Code has ended. Messages to Claude Code wait until then."), f.notices())
+        assertEquals(listOf("first"), agent.offered.toList())
+      }
+      finally { hold.end() }
+      f.idle()
+      assertEquals(listOf("first", "second"), f.sent())
+      assertEquals(GateHeld(), AGENT_GATE.held(f.agentId))
+    }
+  }
+
+  @Test
+  fun `an install is waited for as an update is`() = withTempHome {
+    agentTest { scope ->
+      val f = fixture(scope)
+      val hold = closeGate(f.agentId, ProgramChange.INSTALL)
+      f.session.submit("first")
+      f.await("it waits") { f.notices().isNotEmpty() }
+      assertEquals(listOf("Installing Claude Code…"), f.notices())
+      hold.end()
+      f.idle()
+      assertEquals(listOf("first"), f.sent())
+    }
+  }
+
+  @Test
+  fun `a Stop while a message waits ends the wait only - the agent that is there is not cancelled and not let go`() = withTempHome {
+    agentTest { scope ->
+      val f = fixture(scope)
+      f.says("first")
+      val agent = f.agents.made.single()
+      val hold = closeGate(f.agentId)
+      try {
+        f.session.submit("second")
+        f.await("it waits") { f.notices().isNotEmpty() }
+        f.session.stop()
+        f.idle()
+        assertEquals("Stopped.", f.notices().last())
+        assertEquals(0, agent.cancels.get())
+        assertFalse(agent.closed)
+        assertEquals(listOf("first"), f.sent())
+        // A close ends a wait as well.
+        f.session.submit("third")
+        f.await("it waits again") { f.notices().count { it.startsWith("Updating") } == 2 }
+        f.session.close()
+        f.idle()
+        assertTrue(f.notices().last().startsWith("The session was closed"), f.notices().last())
+      }
+      finally { hold.end() }
+      assertEquals(listOf("first"), f.sent())
+      assertEquals(GateHeld(), AGENT_GATE.held(f.agentId))
+    }
+  }
+
+  @Test
+  fun `a message that is steered while the turn waits goes to the queue`() = withTempHome {
+    agentTest { scope ->
+      val f = fixture(scope)
+      f.says("first")
+      val agent = f.agents.made.single()
+      val hold = closeGate(f.agentId)
+      try {
+        f.session.submit("second")
+        f.await("it waits") { f.notices().isNotEmpty() }
+        f.session.steer(j3.agents.Message("third")).join()
+        assertEquals(emptyList<String>(), agent.steered.toList())
+        assertEquals(listOf("third"), f.session.queued.value.map { it.text })
+      }
+      finally { hold.end() }
+      f.idle()
+      assertEquals(listOf("first", "second", "third"), f.sent())
+    }
+  }
+
+  @Test
+  fun `the gate is held until the turn has ended, and let go by each way out`() = withTempHome {
+    agentTest { scope ->
+      val f = fixture(scope)
+      fun turns() = AGENT_GATE.held(f.agentId).turns
+      suspend fun over(what: String) {
+        f.idle()
+        f.await("$what lets the gate go") { turns() == 0 }
+      }
+      f.agents.next = SwitchAgents.Plan().also { it.holds = { true } }
+      f.session.submit("held")
+      f.await("the turn is held") { f.agents.made.lastOrNull()?.holding?.isCompleted == true }
+      assertEquals(1, turns())
+      assertEquals(Begun.Held, AGENT_GATE.begin(ProgramChange.UPDATE, f.agentId))
+      f.agents.made.last().finish()
+      over("the end of a turn")
+      // The agent dies, does not start, is stopped, and starts with a failure nobody knows.
+      f.agents.made.last().exited.complete(1)
+      f.agents.next = SwitchAgents.Plan().also { it.onStart = { error("no start") } }
+      f.says("fails")
+      over("a start that fails")
+      val starts = CompletableDeferred<Unit>()
+      val closed = CompletableDeferred<Unit>()
+      f.agents.next = SwitchAgents.Plan().also { it.onStart = { starts.complete(Unit); closed.await(); error("closed") } }
+      f.session.submit("stopped")
+      starts.await()
+      assertEquals(1, turns())
+      f.session.stop()
+      closed.complete(Unit)
+      over("a Stop")
+      // j3 ends in the middle of a turn.
+      val app = CoroutineScope(scope.coroutineContext + kotlinx.coroutines.SupervisorJob())
+      val g = fixture(app)
+      g.agents.next = SwitchAgents.Plan().also { it.holds = { true } }
+      g.session.submit("cut off")
+      g.await("the turn is held") { g.agents.made.lastOrNull()?.holding?.isCompleted == true }
+      assertEquals(1, turns())
+      app.cancel()
+      over("a turn that is cut off")
+    }
+  }
+
+  @Test
+  fun `an agent that was let go in its turn holds the gate until its processes are gone`() = withTempHome {
+    agentTest { scope ->
+      val f = fixture(scope)
+      f.agents.next = SwitchAgents.Plan().also { it.endsAtClose = false; it.onStart = { error("no start") } }
+      f.says("fails")
+      assertEquals(1, AGENT_GATE.held(f.agentId).turns)
+      f.agents.made.single().ended.complete(j3.agents.AgentEnd())
+      assertEquals(0, AGENT_GATE.held(f.agentId).turns)
+    }
+  }
+
+  @Test
+  fun `an agent that is another one after the wait is asked at its own gate`() = withTempHome {
+    agentTest { scope ->
+      val f = fixture(scope)
+      val claude = closeGate("claude-test")
+      val codex = closeGate("codex-test")
+      try {
+        f.session.submit("first")
+        f.await("it waits") { f.notices().isNotEmpty() }
+        f.store.update(f.id) { it.copy(agentId = "codex-test") }
+        claude.end()
+        f.await("it waits at the other gate") { f.notices().size == 2 }
+        assertEquals("Updating Codex…", f.notices().last())
+        assertEquals(0, AGENT_GATE.held("claude-test").turns)
       }
       finally {
-        AGENT_UPDATES.end(AgentDefinitions.replay.id)
+        claude.end()
+        codex.end()
       }
-      // After the update the next turn starts the agent anew: Replay is asked to take its session up again.
-      session.send("count")
-      assertEquals("2", store.transcript(id).filterIsInstance<TranscriptItem.AgentMessage>().last().text)
+      f.idle()
+      assertEquals(listOf("codex-test" to "first"), f.agents.claimed.toList())
+    }
+  }
+
+  @Test
+  fun `a turn that the agent opens by itself during an update goes on`() = withTempHome {
+    agentTest { background ->
+      val f = ThreadSessionOwnTurnTest.fixture(background, folder = "/tmp")
+      try {
+        f.session.send("go")
+        val hold = closeGate(j3.agents.gateId(f.store.get(f.id)!!.agentId))
+        try {
+          val own = f.agent().wake()
+          own.send(j3.agents.AgentEvent.MessageChunk("by itself"))
+          f.await("the own turn") { "t1-o1-m1" in f.keys() }
+          own.finish()
+          f.awaitIdle()
+        }
+        finally { hold.end() }
+      }
+      finally {
+        f.session.close()
+      }
     }
   }
 }

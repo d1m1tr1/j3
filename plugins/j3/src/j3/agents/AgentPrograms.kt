@@ -239,6 +239,8 @@ class AgentProgramFinder(
   private val env: () -> Map<String, String>, private val stored: suspend () -> List<AgentProgram> = { emptyList() }, private val askAgain: suspend () -> Unit = {},
   private val read: suspend (InstalledProgram, Map<String, String>) -> String? = { program, now -> readVersion(program, now) },
   private val book: () -> ReadinessBook? = { null }, private val home: String = System.getProperty("user.home"),
+  /** An update cuts a read of a version off, and it runs again after it. */
+  private val gate: AgentGate = AGENT_GATE,
 ) {
   /** The versions of the programs that are stored or stand on the PATH. One that a page only holds is read each time. */
   val versions: ProgramVersions = ProgramVersions({ read(it, env()) }, System::currentTimeMillis)
@@ -287,7 +289,9 @@ class AgentProgramFinder(
   /** What is installed now, and its version, for a decision about an agent that runs. It fails for no program, and does not ask the login shell again. */
   suspend fun installed(agentId: String): Pair<ProgramFound, String?> = withContext(Dispatchers.IO) { look(agentId, null, again = false) }
 
-  private suspend fun look(agentId: String, page: List<AgentProgram>?, again: Boolean): Pair<ProgramFound, String?> {
+  private suspend fun look(agentId: String, page: List<AgentProgram>?, again: Boolean): Pair<ProgramFound, String?> = gate.check(gateId(agentId)) { lookNow(agentId, page, again) }
+
+  private suspend fun lookNow(agentId: String, page: List<AgentProgram>?, again: Boolean): Pair<ProgramFound, String?> {
     val book = if (page == null) book() else null
     val ticket = book?.ticket()
     val found = find(agentId, page, again)
@@ -297,7 +301,9 @@ class AgentProgramFinder(
   }
 
   /** The program of [agentId] for a row, with its version and whether it can update itself ([AgentProbe.cli]); null for an agent with no program that j3 knows. */
-  suspend fun cli(agentId: String, page: List<AgentProgram>?): CliInfo? {
+  suspend fun cli(agentId: String, page: List<AgentProgram>?): CliInfo? = gate.check(gateId(agentId)) { cliNow(agentId, page) }
+
+  private suspend fun cliNow(agentId: String, page: List<AgentProgram>?): CliInfo? {
     if (find(agentId, page, again = true) == ProgramFound.Missing && j3.settings.cliName(agentId) == null) return null
     val before = versions.begin()
     val found = AgentProbe().cli(agentId, env(), programOf(page ?: stored(), agentId))

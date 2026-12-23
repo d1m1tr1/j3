@@ -162,6 +162,8 @@ private suspend fun <T : Any> connected(connect: suspend (CoroutineScope) -> Age
     connection?.let { made ->
       withContext(NonCancellable + Dispatchers.IO) {
         made.close()
+        // Told also when it does not end in that time: no update begins before it has.
+        trackEnd(made.ended)
         try { made.ended?.get(5, java.util.concurrent.TimeUnit.SECONDS) } catch (_: Exception) {}
       }
     }
@@ -189,6 +191,8 @@ class ModelChecks(
   private val list: suspend (String) -> List<ModelChoice>? = { null },
   /** The version of the adapter that j3 starts the agent through; null when there is none. */
   private val adapter: (String) -> String? = { null },
+  /** An update of the agent cuts a check off, and the check runs again after it. */
+  private val gate: AgentGate = AGENT_GATE,
 ) {
   /** Per agent: the time from which a check is due again, after a short list. In memory only, for this run. */
   private val relistAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
@@ -209,27 +213,31 @@ class ModelChecks(
     }
     return scope.launch(Dispatchers.IO) {
       try {
-        val at = now()
-        val agentVersion = try { version(agentId) } catch (_: Exception) { null }
-        val last = try { known.lastCheck(agentId) } catch (_: Exception) { null }
-        val adapterVersion = adapter(agentId)
-        if (!modelCheckDue(last, agentVersion, at, again, relistAt[agentId], adapterVersion)) return@launch
-        if (listsModelsByCommand(agentId)) {
-          listed(agentId, at, agentVersion)
-          return@launch
-        }
-        val place = ready(folder()) ?: return@launch
-        val found = check(agentId, place) ?: return@launch
-        // Models that the file cannot keep are no models: a list of only such models is not learned. Only a list of none is none.
-        if (found.models.isNotEmpty() && known.keepable(found.models).isEmpty()) return@launch
-        // What the agent answered is its list now, also none: a list kept before is not offered any more.
-        known.put(agentId, null, found.models, found.efforts, found.current)
-        known.checked(agentId, at, agentVersion, listedNone = found.models.isEmpty(), adapter = adapterVersion)
+        gate.check(gateId(agentId)) { run(agentId, again) }
       }
       finally {
         _running.update { it - agentId }
       }
     }
+  }
+
+  private suspend fun run(agentId: String, again: Boolean) {
+    val at = now()
+    val agentVersion = try { version(agentId) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+    val last = try { known.lastCheck(agentId) } catch (_: Exception) { null }
+    val adapterVersion = adapter(agentId)
+    if (!modelCheckDue(last, agentVersion, at, again, relistAt[agentId], adapterVersion)) return
+    if (listsModelsByCommand(agentId)) {
+      listed(agentId, at, agentVersion)
+      return
+    }
+    val place = ready(folder()) ?: return
+    val found = check(agentId, place) ?: return
+    // Models that the file cannot keep are no models: a list of only such models is not learned. Only a list of none is none.
+    if (found.models.isNotEmpty() && known.keepable(found.models).isEmpty()) return
+    // What the agent answered is its list now, also none: a list kept before is not offered any more.
+    known.put(agentId, null, found.models, found.efforts, found.current)
+    known.checked(agentId, at, agentVersion, listedNone = found.models.isEmpty(), adapter = adapterVersion)
   }
 
   /**

@@ -754,6 +754,9 @@ class ThreadSession(
     private set
   @Volatile private var stopRequested = false
 
+  /** The turn that runs has not passed the gate of its agent yet: the agent has nothing of it, and a Stop leaves the agent alone. Guarded by [gate]. */
+  private var beforeGate = false
+
   /** Completed by a Stop: ends the wait of a turn for a folder that a clean-up has. Null when no turn is about to start an agent. */
   @Volatile private var folderWait: CompletableDeferred<Unit>? = null
 
@@ -2023,7 +2026,7 @@ class ThreadSession(
       // What was selected in files goes in front of the words, as for a message that starts a turn.
       withTimeoutOrNull(steerTimeoutMs) { connection.steer(Message(withQuotes(quotesOf(message.text, message.quotes), withSelections(selectionsOf(message.text, message.selections, message.selectionsFolder), message.text)), message.attachments)) {
         switchSeams.reached(SwitchStep.CLAIMING)
-        synchronized(gate) { !retired && switching == null && seen == (stops to reservations) && modeDue !== connection && openingSegment() == null && this@ThreadSession.connection === connection }.also { if (it) went.set(true) }
+        synchronized(gate) { !retired && switching == null && seen == (stops to reservations) && !beforeGate && modeDue !== connection && openingSegment() == null && this@ThreadSession.connection === connection }.also { if (it) went.set(true) }
       } } ?: if (went.get()) SteerOutcome.UNKNOWN else SteerOutcome.NO_RUNNING_TURN
     }
     catch (_: CancellationException) {
@@ -2272,7 +2275,7 @@ class ThreadSession(
   private fun mayGive(): Boolean {
     // What was meant for an agent before is passed over, as by the worker.
     val next = pending.firstOrNull { !forAnother(it) } ?: return false
-    return !retired && switching == null && openingSegment() == null && running.get() && !stopRequested && !preempt && !heldForUser && _canSteer.value && givingNow() == null &&
+    return !retired && switching == null && openingSegment() == null && running.get() && !beforeGate && !stopRequested && !preempt && !heldForUser && _canSteer.value && givingNow() == null &&
            (modeDue == null || modeDue !== connection) && !next.immediate && !next.takenBack && next.refusedIn != turnNumber && next.message.from == null && !next.message.text.trimStart().startsWith("/")
   }
 
@@ -2489,6 +2492,9 @@ class ThreadSession(
     var handed = false
     var broken: String? = null
 
+    /** The gate of the agent, held until this turn has ended. */
+    var pass: j3.agents.AgentGate.Pass? = null
+
     /** The connection this turn talks to, kept for the end of the turn: a failure drops the session's own reference. */
     var turnConnection: AgentConnection? = null
 
@@ -2577,7 +2583,10 @@ class ThreadSession(
     // Whether to stop is decided where the turn was picked, under the gate; resetting it here could erase a Stop
     // pressed in the moment between picking the turn and starting it.
     agentSpokeAt = null
-    running.set(true)
+    synchronized(gate) {
+      beforeGate = true
+      running.set(true)
+    }
     val before = store.transcript(threadId)
     val turn = nextTurn(before)
     val reducer = TranscriptReducer(turn, agentId = askingAgent())
@@ -2610,8 +2619,11 @@ class ThreadSession(
         beforeTurnEnds?.invoke()
         // Under the gate a thread's stop checks [running] and marks the Stop under: the stop comes wholly before
         // this, and the turn ends STOPPED, or after it, and finds no turn that runs.
-        synchronized(gate) { running.set(false) }
-        endTurn(run)
+        synchronized(gate) {
+          running.set(false)
+          beforeGate = false
+        }
+        try { endTurn(run) } finally { leaveGate(run) }
       }
     }
     return sent && run.taken?.endedNormally == true && !stopRequested
@@ -2753,6 +2765,7 @@ class ThreadSession(
       store.append(threadId, reducer.notice("Stopped.", isError = false))
       return false
     }
+    if (!passGate(run)) return false
     val connectionBefore = connection
     // What an earlier start left is not this one's.
     startWaits = null
@@ -2768,6 +2781,41 @@ class ThreadSession(
       return false
     }
     return true
+  }
+
+  /**
+   * Waits for an update or an install of the thread's agent, and holds its gate for this turn. A Stop and a close end the
+   * wait, and leave an agent that is there as it is: false then, and the thread says why.
+   */
+  private suspend fun passGate(run: TurnRun): Boolean {
+    val reducer = run.reducer
+    val closesBefore = closes.get()
+    fun agentsGate() = j3.agents.gateId(store.get(threadId)?.agentId ?: agent.id)
+    fun ends() = stopRequested || closes.get() != closesBefore
+    while (true) {
+      val id = agentsGate()
+      val name = agentNow(id)?.name ?: agent.name
+      val pass = j3.agents.AGENT_GATE.enter(id, j3.agents.GateUse.TURN, waits = { store.append(threadId, reducer.notice(j3.agents.changingNotice(name, it), isError = false)) }, stop = ::ends)
+      // One step with a Stop and a close: they came first, or they find a turn that has its agent.
+      val goes = pass != null && synchronized(gate) { (!ends()).also { if (it) beforeGate = false } }
+      if (!goes) {
+        pass?.leave(null)
+        if (stopRequested) stoppedBeforeStart(reducer) else closedBeforeStart(reducer)
+        return false
+      }
+      run.pass = pass
+      if (agentsGate() == id) return true
+      // The agent of the thread is another one since: it has a gate of its own.
+      synchronized(gate) { beforeGate = true }
+      run.pass = null
+      pass?.leave(null)
+    }
+  }
+
+  /** The turn has ended. An agent that was let go in it holds the gate until its processes are gone. */
+  private fun leaveGate(run: TurnRun) {
+    val pass = run.pass ?: return
+    pass.leave(synchronized(gate) { letGo.lastOrNull { !hasEnded(it) }?.ended })
   }
 
   /** Makes what the agent is sent: the message with the conversation, the notes and the rules that are due. False when it cannot go as it is. */
@@ -5179,7 +5227,15 @@ class ThreadSession(
   }
 
   /** For the dev commands: starts the thread's agent as its first turn would, and sends nothing. The connection, or null when it did not start. */
-  internal suspend fun startForDev(): AgentConnection? = connect(TranscriptReducer(nextTurn(store.transcript(threadId))), approvedFor = null)
+  internal suspend fun startForDev(): AgentConnection? {
+    val pass = j3.agents.AGENT_GATE.enter(j3.agents.gateId(agent.id), j3.agents.GateUse.TURN) ?: return null
+    try {
+      return connect(TranscriptReducer(nextTurn(store.transcript(threadId))), approvedFor = null)
+    }
+    finally {
+      pass.leave(null)
+    }
+  }
 
   /** Remembers the model on the thread and, if the agent is already running, switches it now. */
   suspend fun selectModel(modelId: String, forAgent: String? = null) {
@@ -5454,6 +5510,8 @@ class ThreadSession(
         pendingSetup?.let { (key, answer) -> if (answer.complete(null)) markResolved(key, null, automatic = false) }
       }
       if (running.get()) {
+        // The turn waits for its agent's update, or has not come that far: the agent has nothing of it, and its work goes on.
+        if (synchronized(gate) { beforeGate }) return
         // An agent that is still starting has nothing to cancel: its start is ended.
         val connection = connection ?: return endStart()
         // Questions are closed before the agent is cancelled, not when its turn is over: an answer given while the
@@ -5827,8 +5885,8 @@ class ThreadSession(
     if (connection != null && connectionFolder != thread.workDir) retire()
     // An agent belongs to the segment that it was started for: it takes no message of a later one, also when it is of the same agent.
     if (connection != null && connectionSegment != thread.segment) retire()
-    // An update of the agent's CLI runs, or ended since this agent started: the next turn starts the new program.
-    if (connection != null && (j3.agents.AGENT_UPDATES.running(agent.id) || connectionGeneration != j3.agents.AGENT_UPDATES.generation(agent.id))) retire()
+    // An update of the agent's CLI ended since this agent started: the next turn starts the new program.
+    if (connection != null && connectionGeneration != j3.agents.AGENT_GATE.generation(j3.agents.gateId(agent.id))) retire()
     // One that is told to go back to the mode of its review is waited for.
     connection?.let { backInMode(it) }
     // Replace an agent that exited between turns. Never retry a prompt that may have reached it.
@@ -5862,7 +5920,7 @@ class ThreadSession(
           if (closes.get() != closesBefore) return closedBeforeStart(reducer, waitedForFolder = true)
           // A clean-up that had the folder can have taken it from the thread: the thread is read again.
           val now = store.get(threadId) ?: return null
-          if (now.workDir == before.workDir) return start(now, reducer)
+          if (now.workDir == before.workDir) return startAdmitted(now, reducer, closes.get())
           before = now
         }
         finally {
@@ -5890,22 +5948,6 @@ class ThreadSession(
     else "The session was closed before the agent started. Nothing was sent."
     if (store.get(threadId) != null) store.append(threadId, reducer.notice(text, isError = true))
     return null
-  }
-
-  /** Starts an agent for [thread] in its folder. On failure writes an error notice and returns null. */
-  private suspend fun start(thread: j3.threads.J3Thread, reducer: TranscriptReducer): AgentConnection? {
-    // An update of the agent's own CLI runs in a terminal: the agent starts once it has ended, with the new version.
-    // Stop and a close end the wait; no update begins while this start runs.
-    val closesAtWait = closes.get()
-    val admitted = j3.agents.AGENT_UPDATES.admit(agent.id, waits = { store.append(threadId, reducer.notice(j3.agents.updatingNotice(agent.name), isError = false)) },
-                                                 stop = { stopRequested || closes.get() != closesAtWait })
-    if (!admitted) return if (stopRequested) stoppedBeforeStart(reducer) else closedBeforeStart(reducer)
-    try {
-      return startAdmitted(thread, reducer, closesAtWait)
-    }
-    finally {
-      j3.agents.AGENT_UPDATES.done(agent.id)
-    }
   }
 
   /**
@@ -5951,7 +5993,7 @@ class ThreadSession(
       effortPickedAtStart = false
       store.get(threadId)?.takeIf { it.agentId == asked.agentId }?.let { now -> asked.copy(modelId = now.modelId, modelUnlisted = now.modelUnlisted, effortId = now.effortId) } ?: asked
     }
-    connectionGeneration = j3.agents.AGENT_UPDATES.generation(agent.id)
+    connectionGeneration = j3.agents.AGENT_GATE.generation(j3.agents.gateId(agent.id))
     val fresh = try {
       agent.connect(scope)
     }

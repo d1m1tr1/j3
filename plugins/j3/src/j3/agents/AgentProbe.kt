@@ -3,6 +3,9 @@ package j3.agents
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
@@ -11,6 +14,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 import kotlin.io.path.deleteRecursively
@@ -217,9 +221,9 @@ class AgentProbe(private val limitMs: Long = 20_000) {
   /**
    * What [argv] prints, the first [read] bytes in whole words; null for a program that did not start and for one that
    * did not answer in [limitMs]. With [whole], also null when it printed more than [read] bytes, or did not end with 0
-   * within the same [limitMs].
+   * within the same [limitMs]. A cancellation of the caller stops the program at once.
    */
-  private fun printed(argv: List<String>, env: Map<String, String>, folder: Path, limitMs: Long, read: Int, withErrors: Boolean, whole: Boolean = false): String? {
+  private suspend fun printed(argv: List<String>, env: Map<String, String>, folder: Path, limitMs: Long, read: Int, withErrors: Boolean, whole: Boolean = false): String? {
     val (launch, grouped) = j3.git.inOwnGroup(argv)
     val builder = ProcessBuilder(launch).directory(folder.toFile())
     if (withErrors) builder.redirectErrorStream(true) else builder.redirectError(ProcessBuilder.Redirect.DISCARD)
@@ -260,10 +264,12 @@ class AgentProbe(private val limitMs: Long = 20_000) {
       }
     }
     var inTime = false
+    var end = AgentEnd(unsure = true)
     val until = System.nanoTime() + limitMs * 1_000_000
+    val job = currentCoroutineContext().job
     try {
-      reader.join(limitMs)
-      inTime = !reader.isAlive
+      while (reader.isAlive && job.isActive && System.nanoTime() < until) reader.join(minOf(CANCEL_LOOK_MS, (until - System.nanoTime()) / 1_000_000 + 1))
+      inTime = !reader.isAlive && job.isActive
       // With [whole], the end of the program is in the same limit as its output: an end that comes later is no answer.
       // Its exit value is read before it is stopped below.
       if (inTime && whole) {
@@ -281,10 +287,20 @@ class AgentProbe(private val limitMs: Long = 20_000) {
       watcher.interrupt()
       stop(family)
       // What the program left in its group when it ended by itself: only what was seen while it ran, or began with it.
-      family.killGroup()
+      val group = family.killGroup()
+      end = endOf(family, group)
     }
+    // An update waits for it.
+    trackEnd(CompletableFuture.completedFuture(end))
+    currentCoroutineContext().ensureActive()
     // What a program printed after its time was up, as it was stopped, is no answer.
     return if (inTime) output.get() else null
+  }
+
+  /** What is left of [family] after its stop. Its [group] says so for what the program left behind; null when that was not listed. */
+  private fun endOf(family: j3.git.Family, group: j3.git.GroupEnd? = null): AgentEnd {
+    val left = (family.held() + group?.left.orEmpty() + family.process.toHandle()).distinctBy { it.pid() }.filter { it.isAlive }
+    return AgentEnd(left, unsure = group != null && family.leadsGroup && !(group.empty || group.whole))
   }
 
   /** What is found of [way]'s program without starting it in its agent mode: what is wrong with it ([said]), or the [command] a handshake starts. */
@@ -407,6 +423,7 @@ class AgentProbe(private val limitMs: Long = 20_000) {
       watcher.interrupt()
       watcher.join(EXIT_NOTICED_MS)
       stop(family)
+      withContext(NonCancellable) { trackEnd(CompletableFuture.completedFuture(endOf(family))) }
       // Its pipe is closed now: the read ends.
       reader?.join(EXIT_NOTICED_MS)
     }
@@ -464,6 +481,9 @@ class AgentProbe(private val limitMs: Long = 20_000) {
     const val FIRST_LOOK_MS = 5L
     const val LOOK_MAX_MS = 200L
     const val EXIT_NOTICED_MS = 1_000L
+
+    /** How often a wait for what a program prints asks whether its caller is still there. */
+    const val CANCEL_LOOK_MS = 50L
     const val MAX_LINE_BYTES = 1_000_000
     const val MAX_BYTES = 4_000_000L
     const val MAX_LINES = 2_000

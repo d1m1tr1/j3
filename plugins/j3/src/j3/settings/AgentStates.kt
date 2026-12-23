@@ -2,12 +2,14 @@ package j3.settings
 
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
+import j3.agents.AGENT_GATE
 import j3.agents.AgentDefinition
 import j3.agents.AgentDefinitions
 import j3.agents.AgentProbe
 import j3.agents.AgentState
 import j3.agents.ProgramFound
 import j3.agents.ReadinessBook
+import j3.agents.gateId
 import j3.agents.minimumOf
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -229,8 +231,9 @@ class AgentStatesService(private val scope: CoroutineScope) {
   private fun stored(): List<AgentProgram> = J3SettingsService.getInstance().values.value.agentPrograms
 
   private fun statesOf(held: List<AgentProgram>?, book: ReadinessBook): AgentStates = AgentStates(
-    scope, { AgentProbe().probe(it, held) }, cli = { j3.agents.AgentPrograms.finder.cli(it.id, held) },
-    look = { AgentProbe().look(it, held) }, held = held, book = book,
+    // An update cuts a check off, and it runs again after it.
+    scope, { AGENT_GATE.check(gateId(it.id)) { _ -> AgentProbe().probe(it, held) } }, cli = { j3.agents.AgentPrograms.finder.cli(it.id, held) },
+    look = { AGENT_GATE.check(gateId(it.id)) { _ -> AgentProbe().look(it, held) } }, held = held, book = book,
   )
 
   /**

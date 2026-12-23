@@ -3,19 +3,25 @@ package j3.usage
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.logger
+import j3.agents.AGENT_GATE
+import j3.agents.AgentEnd
+import j3.agents.AgentGate
 import j3.agents.AgentPrograms
 import j3.agents.ProgramProblem
+import j3.agents.gateId
 import j3.sessions.ThreadSessions
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -50,17 +56,21 @@ fun awaitGone(handles: List<ProcessHandle>, timeoutMs: Long): Boolean {
 }
 
 /** The limits of the installed Codex ([readCodexLimits]). Nothing is started when it is missing or too old. */
-suspend fun installedCodexLimits(): List<UsageLimit>? = withContext(Dispatchers.IO) {
-  val ready = try { AgentPrograms.ready("codex") } catch (_: ProgramProblem) { return@withContext null }
-  readCodexLimits(ready.program.path, ready.env)
+suspend fun installedCodexLimits(gate: AgentGate = AGENT_GATE): List<UsageLimit>? = gate.check(gateId("codex")) { track ->
+  try {
+    val ready = AgentPrograms.ready("codex")
+    // An update cuts it off: the read is interrupted, and ends its program first.
+    runInterruptible(Dispatchers.IO) { readCodexLimits(ready.program.path, ready.env, ended = { track(java.util.concurrent.CompletableFuture.completedFuture(it)) }) }
+  }
+  catch (_: ProgramProblem) { null }
 }
 
 /**
  * Asks the Codex at [codex] for the account's limits the way its own programs do: `codex app-server`, one question, and the process
  * is stopped. It uses the sign-in Codex already has, and no prompt is sent. Null when Codex is not there, not signed
- * in, or does not answer in time.
+ * in, or does not answer in time. [ended] is told what of it still runs at the end.
  */
-fun readCodexLimits(codex: String, env: Map<String, String>, timeoutMs: Long = 15_000): List<UsageLimit>? {
+fun readCodexLimits(codex: String, env: Map<String, String>, timeoutMs: Long = 15_000, ended: (AgentEnd) -> Unit = {}): List<UsageLimit>? {
   val builder = ProcessBuilder(codex, "app-server").redirectError(ProcessBuilder.Redirect.DISCARD)
   builder.environment().putAll(env)
   val process = try {
@@ -117,6 +127,7 @@ fun readCodexLimits(codex: String, env: Map<String, String>, timeoutMs: Long = 1
       all.filter { it.isAlive }.forEach { runCatching { it.destroyForcibly() } }
       awaitGone(all.toList(), 2_000)
     }
+    ended(AgentEnd(all.filter { it.isAlive }))
     // Only now the pipes, and the raw ones: closing the BufferedReader can wait for ever on the thread that sits in
     // readLine() on it. With every process dead that thread sees the end of the stream by itself.
     runCatching { process.inputStream.close() }
@@ -166,12 +177,14 @@ class AccountUsageService(private val scope: CoroutineScope) {
   suspend fun refreshCodex(wanted: () -> Boolean = { true }) {
     reading.withLock {
       if (!wanted()) return
-      withContext(kotlinx.coroutines.NonCancellable) {
-        askedAt = System.currentTimeMillis()
+      askedAt = System.currentTimeMillis()
+      // On the scope of the app: an ask that waits for an update ends with j3, and with nobody else.
+      val ask = scope.async {
         val limits = installedCodexLimits()
         if (limits == null && codex != null) LOG.info("j3 usage: Codex gave no limits")
         codex = afterCodexRead(codex, limits, System.currentTimeMillis() / 1000)
       }
+      withContext(kotlinx.coroutines.NonCancellable) { ask.await() }
     }
     publish()
   }

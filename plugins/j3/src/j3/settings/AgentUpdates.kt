@@ -2,6 +2,9 @@ package j3.settings
 
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.EDT
+import com.intellij.openapi.application.ModalityState
+import com.intellij.openapi.application.asContextElement
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.project.Project
@@ -14,11 +17,19 @@ import j3.ui.kit.KitColor
 import j3.ui.kit.KitSpace
 import j3.ui.kit.KitSwing
 import j3.ui.kit.KitSwingType
-import j3.agents.AGENT_UPDATES
+import j3.agents.AGENT_GATE
 import j3.agents.AgentDefinitions
+import j3.agents.AgentGate
+import j3.agents.Begun
+import j3.agents.ProgramChange
+import j3.agents.UpdatePhase
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.jetbrains.plugins.terminal.LocalTerminalDirectRunner
 import org.jetbrains.plugins.terminal.ShellTerminalWidget
 import org.jetbrains.plugins.terminal.shellStartupOptions
@@ -32,7 +43,7 @@ import javax.swing.JPanel
 
 private val LOG = com.intellij.openapi.diagnostic.logger<AgentUpdatesService>()
 
-/** How long a terminal's program may take to start before its update counts as ended. */
+/** How long a terminal may take to show the process of its command. After that j3 says that it cannot see it. */
 private const val NO_CONNECTOR_MS = 15_000L
 
 /** Keep enough room for the CLI's prompts, in the user's UI scale. */
@@ -86,21 +97,33 @@ internal fun outcomeHtml(outcome: j3.agents.Outcome, dark: Boolean): String {
  * The updates of the agents' CLIs (board `AgentUpdate`): each runs `<program> update` as the program of a terminal
  * `Update <agent>`, in a window over the window it was asked from, as a sign-in does ([SignInTerminal]). j3 types
  * nothing into it and reads nothing from it. The terminal outlives its window: closing the window does not stop an
- * update midway, and `Open terminal` shows it again. When its program ends, the agent's row is checked again.
+ * update midway, and `Open terminal` shows it again. The gate of the agent is closed until its program has ended and
+ * the version was read. When j3 cannot see the program, only the user can say so ([saidEnded]).
  */
 @Service(Service.Level.APP)
-class AgentUpdatesService : Disposable {
+class AgentUpdatesService(private val scope: CoroutineScope) : Disposable {
   private val _updates = MutableStateFlow<Map<String, UpdateRun>>(emptyMap())
 
   /** By agent id: where its update stands since the page last opened. */
   val updates: StateFlow<Map<String, UpdateRun>> = _updates
 
-  /** The terminal of each agent's last update, kept until the next one or until the app ends. */
-  private val runs = HashMap<String, UpdateTerminal>()
+  /** The last update of an agent: its [terminal] and its [run]. Kept until the next one or until the app ends. On the UI thread. */
+  private class Kept(val terminal: UpdateTerminal, val run: ProgramRun<String>)
+
+  private val runs = HashMap<String, Kept>()
+
+  init {
+    // The row says what the gate knows: whether the process of the update is seen.
+    scope.launch {
+      AGENT_GATE.changing.collect { changing ->
+        _updates.update { now -> now.mapValues { (id, run) -> if (run is UpdateRun.Running) run.copy(unseen = changing[id]?.phase == UpdatePhase.UNSEEN) else run } }
+      }
+    }
+  }
 
   /**
    * Starts the update of [agentId], whose CLI is [program] (as the row found it), at version [before]. Nothing
-   * starts while its update runs, or while [working] threads of it are working. On the UI thread.
+   * starts while its update runs, while a one-off request of it runs, or while [working] threads of it are working.
    */
   internal fun start(
     project: Project?, parent: Component?, agentId: String, agentName: String, program: String, before: String?,
@@ -108,51 +131,57 @@ class AgentUpdatesService : Disposable {
     facts: List<Pair<String, String>> = emptyList(), wanted: String? = null, working: () -> Int,
   ) {
     val start = signInStart(j3.agents.updateArgv(program), AgentDefinitions.envFor(agentId), System.getProperty("user.home")) ?: return
-    // Under the lock a thread's start is let through with: never while a thread of the agent works or starts it.
-    if (!AGENT_UPDATES.tryBegin(agentId, working)) return
-    runs.remove(agentId)?.let { Disposer.dispose(it) }
-    quietTerminalStarts()
-    val terminal = UpdateTerminal(project, agentName, start, facts) { exit ->
-      // The version after the end is read off the UI thread, 5 s at most; the words say what it found.
-      val after = if (exit == 0) kotlinx.coroutines.runBlocking { j3.agents.AgentProbe().version(agentId, AgentDefinitions.envFor(agentId), program) } else null
-      j3.agents.updateOutcome(agentName, exit, before, after, wanted)
+    scope.launch {
+      val hold = (AGENT_GATE.begin(ProgramChange.UPDATE, agentId, working) as? Begun.Yes)?.hold ?: return@launch
+      withContext(Dispatchers.EDT + ModalityState.any().asContextElement()) { run(project, parent, agentId, agentName, program, before, start, facts, wanted, hold) }
     }
-    Disposer.register(this, terminal)
-    runs[agentId] = terminal
-    _updates.update { it + (agentId to UpdateRun.Running(terminalShown = true)) }
-    terminal.ended = { exit ->
+  }
+
+  /** Runs the command of an update under its [hold]. On the UI thread. */
+  private fun run(
+    project: Project?, parent: Component?, agentId: String, agentName: String, program: String, before: String?, start: SignInStart, facts: List<Pair<String, String>>,
+    wanted: String?, hold: AgentGate.UpdateHold,
+  ) {
+    runs.remove(agentId)?.let { Disposer.dispose(it.terminal) }
+    quietTerminalStarts()
+    lateinit var terminal: UpdateTerminal
+    val run = ProgramRun(scope, hold, look = {
       // Also after one that failed: a script's file does not change with what it starts.
       j3.agents.AgentPrograms.versions.forget(agentId)
+      val (found, version) = j3.agents.AgentPrograms.installed(agentId)
+      if ((found as? j3.agents.ProgramFound.There)?.program?.path == program) version else j3.agents.AgentProbe().version(agentId, AgentDefinitions.envFor(agentId), program)
+    }) { end, after ->
+      val exit = end.exit(before, after)
       ApplicationManager.getApplication().invokeLater({
-        if (runs[agentId] === terminal) {
+        // What the user said to have ended is said as that: j3 saw no failure.
+        terminal.says(j3.agents.updateOutcome(agentName, if (end == CommandEnd.SaidEnded) 0 else exit, before, after, wanted))
+        if (runs[agentId]?.terminal === terminal) {
           _updates.update { it + (agentId to UpdateRun.Ended(before, exit)) }
           val service = AgentStatesService.getInstance()
           service.askAnew(agentId)
           // The new program's place is asked anew: the row says what is true after the update.
           AgentVersionsService.getInstance().lookAfterUpdate(service.states, agentId)
         }
-        AGENT_UPDATES.end(agentId)
-      }, com.intellij.openapi.application.ModalityState.any())
+      }, ModalityState.any())
     }
+    terminal = UpdateTerminal(project, agentName, start, facts, run)
+    Disposer.register(this, terminal)
+    runs[agentId] = Kept(terminal, run)
+    _updates.update { it + (agentId to UpdateRun.Running(terminalShown = true)) }
     terminal.shown = { open ->
-      _updates.update { now -> (now[agentId] as? UpdateRun.Running)?.let { now + (agentId to UpdateRun.Running(open)) } ?: now }
+      _updates.update { now -> (now[agentId] as? UpdateRun.Running)?.let { now + (agentId to it.copy(terminalShown = open)) } ?: now }
     }
-    try {
-      terminal.show(parent)
-    }
-    catch (e: Exception) {
-      // The terminal did not open: the row says the update did not finish, and nothing waits for it.
-      Disposer.dispose(terminal)
-      runs.remove(agentId)
-      _updates.update { it + (agentId to UpdateRun.Ended(before, null)) }
-      AGENT_UPDATES.end(agentId)
-      LOG.warn("j3 agent update: the terminal did not open (${e.javaClass.simpleName})")
-    }
+    terminal.opens(parent)
   }
 
   /** Shows the terminal of [agentId]'s last update again; nothing when there is none. On the UI thread. */
   internal fun open(parent: Component?, agentId: String) {
-    runs[agentId]?.show(parent)
+    runs[agentId]?.terminal?.show(parent)
+  }
+
+  /** `It has ended`: the user saw in the terminal that the command of [agentId]'s update is over. On the UI thread. */
+  fun saidEnded(agentId: String) {
+    runs[agentId]?.run?.ends(CommandEnd.SaidEnded)
   }
 
   /** The page opened: what an update that ended said is said no more. */
@@ -161,7 +190,7 @@ class AgentUpdatesService : Disposable {
   }
 
   /** For the dev check: the terminal of [agentId]'s last update. */
-  internal fun terminalOf(agentId: String): UpdateTerminal? = runs[agentId]
+  internal fun terminalOf(agentId: String): UpdateTerminal? = runs[agentId]?.terminal
 
   override fun dispose() {
     runs.clear()
@@ -173,32 +202,32 @@ class AgentUpdatesService : Disposable {
 }
 
 /**
- * The terminal of one update: its program started once, its window made each time it is shown. [ended] is told
- * the exit code once, when the program has ended; [shown] whether its window is open.
+ * The terminal of one update: its program started once, its window made each time it is shown. [run] is told the end of
+ * the program, and whether j3 can see it; [shown] whether its window is open.
  */
 internal class UpdateTerminal(
   private val project: Project?, private val agentName: String, private val start: SignInStart,
   /** The rows of facts over the terminal, fixed when the window opens. */
   private val facts: List<Pair<String, String>> = emptyList(),
-  /** The result in words once the program ended with its exit code. It reads the version: never on the UI thread. */
-  private val outcome: (Int?) -> j3.agents.Outcome = { j3.agents.updateOutcome(agentName, it, null, null, null) },
+  private val run: ProgramRun<*>,
 ) : Disposable {
-  @Volatile var ended: (Int?) -> Unit = {}
   @Volatile var shown: (Boolean) -> Unit = {}
 
   /** The exit code once the program ended; null while it runs. */
   @Volatile var exit: Int? = null
     private set
 
-  @Volatile var done: Boolean = false
-    private set
-
   /** The result in words once it was said; null before. For the dev check. */
   @Volatile var result: j3.agents.Outcome? = null
     private set
 
+  private val watch = CommandWatch(sees = run::sees) { end ->
+    exit = (end as? CommandEnd.Exit)?.code
+    if (run.ends(end) != null) ApplicationManager.getApplication().invokeLater({ if (result == null) strip.text = CHECKING_VERSION }, ModalityState.any())
+  }
+
   // The result is said again in the colours of a new theme.
-  private val strip = object : JLabel(UPDATE_STRIP) {
+  private val strip: JLabel = object : JLabel(UPDATE_STRIP) {
     override fun updateUI() {
       super.updateUI()
       styleTerminalStrip(finished = result != null)
@@ -214,37 +243,30 @@ internal class UpdateTerminal(
   var window: UpdateWindow? = null
     private set
 
-  private fun widget(): TerminalWidget = widget ?: run {
+  private fun widget(): TerminalWidget? = widget ?: run {
+    // The runner had the command and gave no terminal: it does not get it a second time.
+    if (watch.isGiven) return null
     val runner = LocalTerminalDirectRunner.createTerminalRunner(project ?: ProjectManager.getInstance().defaultProject)
-    val made = runner.startShellTerminalWidget(this, shellStartupOptions(start.folder) { it.shellCommand(start.argv).envVariables(start.env) }, true)
+    val options = shellStartupOptions(start.folder) { it.shellCommand(start.argv).envVariables(start.env) }
+    // From here the command can run, whatever fails: also a program that could not be started gives no connector, and says so only in the terminal.
+    watch.given()
+    com.intellij.util.concurrency.AppExecutorUtil.getAppScheduledExecutorService().schedule(watch::late, NO_CONNECTOR_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
+    val made = runner.startShellTerminalWidget(this, options, true)
     widget = made
-    // A program that could not be started gives no connector, and says so only in the terminal: the end is said all the same.
-    com.intellij.util.concurrency.AppExecutorUtil.getAppScheduledExecutorService().schedule({
-      if (!done && made.ttyConnector == null) finish(null)
-    }, NO_CONNECTOR_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
-    made.ttyConnectorAccessor.executeWithTtyConnector { connector ->
-      val process = ShellTerminalWidget.getProcessTtyConnector(connector)?.process
-      if (process == null) finish(null)
-      else process.onExit().whenComplete { gone, _ -> finish(runCatching { gone?.exitValue() }.getOrNull()) }
-    }
+    made.ttyConnectorAccessor.executeWithTtyConnector { connector -> watch.connected(ShellTerminalWidget.getProcessTtyConnector(connector)?.process) }
     made
   }
 
-  @Synchronized
-  private fun finish(code: Int?) {
-    if (done) return
-    exit = code
-    done = true
-    ApplicationManager.getApplication().invokeLater({ strip.text = CHECKING_VERSION }, com.intellij.openapi.application.ModalityState.any())
-    ApplicationManager.getApplication().executeOnPooledThread {
-      val said = runCatching { outcome(code) }.getOrElse { j3.agents.updateOutcome(agentName, code, null, null, null) }
-      ApplicationManager.getApplication().invokeLater({
-        strip.text = outcomeHtml(said, !com.intellij.ui.JBColor.isBright())
-        strip.styleTerminalStrip(finished = true)
-        said.let { result = it }
-      }, com.intellij.openapi.application.ModalityState.any())
-    }
-    ended(code)
+  /** The [outcome] of the update, under the terminal. On the UI thread. */
+  fun says(outcome: j3.agents.Outcome) {
+    result = outcome
+    strip.text = outcomeHtml(outcome, !com.intellij.ui.JBColor.isBright())
+    strip.styleTerminalStrip(finished = true)
+  }
+
+  /** Starts the command in a window over [parent]. On the UI thread. */
+  fun opens(parent: Component?) {
+    watch.opens { show(parent) }?.let { LOG.warn("j3 agent update: the terminal did not open (${it.javaClass.simpleName})") }
   }
 
   /** Opens the window over [parent], or brings it to the front when it is open. On the UI thread; returns at once. */
@@ -253,7 +275,7 @@ internal class UpdateTerminal(
       open.window?.toFront()
       return
     }
-    val made = UpdateWindow(project, parent, j3.agents.updateTab(agentName), widget().component, strip, facts)
+    val made = UpdateWindow(project, parent, j3.agents.updateTab(agentName), widget()?.component ?: JPanel(), strip, facts)
     window = made
     shown(true)
     Disposer.register(made.disposable) {
@@ -261,7 +283,7 @@ internal class UpdateTerminal(
       shown(false)
     }
     // Shown after this returns: the row and the page go on behind it.
-    ApplicationManager.getApplication().invokeLater({ made.show() }, com.intellij.openapi.application.ModalityState.any())
+    ApplicationManager.getApplication().invokeLater({ made.show() }, ModalityState.any())
   }
 
   override fun dispose() {

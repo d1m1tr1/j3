@@ -8,7 +8,7 @@ import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.application.asContextElement
 import com.intellij.openapi.project.Project
 import j3.J3Paths
-import j3.agents.AGENT_UPDATES
+import j3.agents.AGENT_GATE
 import j3.agents.AgentDefinitions
 import j3.settings.AgentCheck
 import j3.settings.AgentProgram
@@ -169,18 +169,18 @@ internal suspend fun p15AgentUpdate(project: Project, remember: (String) -> Unit
     // A Replay thread started while a Replay update runs: it waits, and says what for.
     val replay = withContext(Dispatchers.IO) { sessions.store.create(home.toString(), AgentDefinitions.replay.id, null, "Starts during an update") }
     remember(replay.id)
-    AGENT_UPDATES.begin(AgentDefinitions.replay.id)
+    val hold = (AGENT_GATE.begin(j3.agents.ProgramChange.UPDATE, AgentDefinitions.replay.id) as? j3.agents.Begun.Yes)?.hold ?: return "$one: a turn of Replay runs"
     val waited = try {
       sessions.get(replay.id).start("count")
       delay(1_500)
       val notice = sessions.store.transcript(replay.id).filterIsInstance<TranscriptItem.Notice>().map { it.text }
       val answeredMeanwhile = sessions.store.transcript(replay.id).any { it is TranscriptItem.AgentMessage }
-      AGENT_UPDATES.end(AgentDefinitions.replay.id)
+      hold.end()
       val answered = withTimeoutOrNull(15_000) { while (sessions.store.transcript(replay.id).none { it is TranscriptItem.AgentMessage }) delay(100); true } ?: false
       "notices=$notice answeredMeanwhile=$answeredMeanwhile answeredAfter=$answered"
     }
     finally {
-      AGENT_UPDATES.end(AgentDefinitions.replay.id)
+      hold.end()
     }
     return "$one rows1=$rows1 | pressed=$pressed $two row2=[$rows2] $terminal agyEnded=$agyEnded $terminalEnd exit=$exitShown | codex=$codex/$codexEnded claude=$claude/$claudeEnded " +
            "$claudeTerminal $three rows3=$rows3 reopened=$reopened | $four row4=[$rows4] | thread: $waited"

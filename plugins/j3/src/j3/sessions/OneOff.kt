@@ -1,10 +1,14 @@
 package j3.sessions
 
+import j3.agents.AGENT_GATE
 import j3.agents.AgentConnection
 import j3.agents.AgentDefinition
 import j3.agents.AgentEvent
+import j3.agents.GateUse
 import j3.agents.SessionInfo
 import j3.agents.customModeIds
+import j3.agents.gateId
+import j3.agents.said
 import j3.git.shownLine
 import j3.permissions.PermissionMode
 import kotlinx.coroutines.CancellationException
@@ -14,7 +18,6 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.takeWhile
-import kotlinx.coroutines.future.await
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.nio.file.Files
@@ -75,15 +78,26 @@ internal fun askingMode(agent: AgentDefinition, info: SessionInfo): String? =
 suspend fun askOnce(
   agent: AgentDefinition, prompt: String, limitMs: Long = 60_000, tempRoot: Path = Path.of(System.getProperty("java.io.tmpdir")),
 ): OneOffAnswer = withContext(Dispatchers.IO) {
+  // An update of the agent's program is waited for, and is no part of the limit. None begins before the agent of this request has ended.
+  val pass = AGENT_GATE.enter(gateId(agent.id), GateUse.ONE_OFF) ?: return@withContext OneOffAnswer.Failed(ONE_OFF_NOT_STARTED)
+  val run = Run()
+  try {
+    askOnce(run, agent, prompt, limitMs, tempRoot)
+  }
+  finally {
+    pass.leave(run.ended)
+  }
+}
+
+private suspend fun askOnce(run: Run, agent: AgentDefinition, prompt: String, limitMs: Long, tempRoot: Path): OneOffAnswer {
   val folder = try {
     Files.createTempDirectory(tempRoot, "j3-ask-", *j3.ownerOnly(tempRoot, folder = true))
   }
   catch (_: Exception) {
-    return@withContext OneOffAnswer.Failed(ONE_OFF_NO_FOLDER)
+    return OneOffAnswer.Failed(ONE_OFF_NO_FOLDER)
   }
   val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
-  val run = Run()
-  try {
+  return try {
     withTimeoutOrNull(limitMs) { run.ask(agent, prompt, folder, scope) } ?: OneOffAnswer.Failed(noAnswerIn(limitMs))
   }
   catch (e: CancellationException) {
@@ -106,6 +120,9 @@ suspend fun askOnce(
 private class Run {
   @Volatile private var connection: AgentConnection? = null
   @Volatile private var turnOpen = false
+
+  /** The end of the processes of the agent; null when it has none. */
+  val ended: java.util.concurrent.CompletableFuture<j3.agents.AgentEnd>? get() = connection?.ended
 
   suspend fun ask(agent: AgentDefinition, prompt: String, folder: Path, scope: CoroutineScope): OneOffAnswer {
     val connection = agent.connect(scope)
@@ -148,7 +165,7 @@ private class Run {
     val connection = connection ?: return
     if (turnOpen) try { withTimeoutOrNull(END_WAIT_MS) { connection.cancel() } } catch (_: Exception) {}
     try { connection.close() } catch (_: Exception) {}
-    try { connection.ended?.let { ended -> withTimeoutOrNull(END_WAIT_MS) { ended.await() } } } catch (_: Exception) {}
+    try { connection.ended?.let { ended -> withTimeoutOrNull(END_WAIT_MS) { ended.said() } } } catch (_: Exception) {}
   }
 }
 

@@ -90,43 +90,12 @@ class AgentUpdateTest {
   }
 
   @Test
-  fun `a thread that starts while its agent updates waits for the end, and says so once`() = agentTest { _ ->
-    val gate = AgentUpdateGate()
-    assertFalse(gate.running("claude"))
-    gate.begin("claude")
-    assertTrue(gate.running("claude"))
-    val said = ArrayList<String>()
-    val waiting = async { gate.awaitEnd("claude") { said += "waits" }; "went on" }
-    delay(200)
-    assertFalse(waiting.isCompleted)
-    // Another agent does not wait.
-    gate.awaitEnd("codex") { said += "codex waits" }
-    gate.end("claude")
-    assertEquals("went on", waiting.await())
-    assertEquals(listOf("waits"), said)
-  }
-
-  @Test
-  fun `Codex - an update and a thread's start never run together, and stop ends the wait`() = agentTest { _ ->
-    val gate = AgentUpdateGate()
-    // A thread is starting the agent: no update begins.
-    assertTrue(gate.admit("claude", waits = {}))
-    assertFalse(gate.tryBegin("claude") { 0 })
-    gate.done("claude")
-    // Threads are working: none begins either; else it does, once.
-    assertFalse(gate.tryBegin("claude") { 2 })
-    assertTrue(gate.tryBegin("claude") { 0 })
-    assertFalse(gate.tryBegin("claude") { 0 })
-    // A start meanwhile waits; stopped, it gives up.
-    var stop = false
-    val waiting = async { gate.admit("claude", waits = {}, stop = { stop }) }
-    delay(300)
-    assertFalse(waiting.isCompleted)
-    stop = true
-    assertFalse(waiting.await())
-    assertEquals(0, gate.generation("claude"))
-    gate.end("claude")
-    assertEquals(1, gate.generation("claude"), "a connection made before this runs the old program")
+  fun `a thread says what its message waits for`() {
+    fun said(change: ProgramChange, phase: UpdatePhase) = changingNotice("Claude Code", Changing(change, phase))
+    assertEquals("Updating Claude Code…", said(ProgramChange.UPDATE, UpdatePhase.RUNNING))
+    assertEquals("j3 cannot see whether the update of Claude Code has ended. Messages to Claude Code wait until then.", said(ProgramChange.UPDATE, UpdatePhase.UNSEEN))
+    assertEquals("Installing Claude Code…", said(ProgramChange.INSTALL, UpdatePhase.RUNNING))
+    assertEquals("j3 cannot see whether the installation has ended.", said(ProgramChange.INSTALL, UpdatePhase.UNSEEN))
   }
 
   @Test
