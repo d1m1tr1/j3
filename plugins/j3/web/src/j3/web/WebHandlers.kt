@@ -301,7 +301,7 @@ private class PageMenu(private val page: ChromiumPage) : CefContextMenuHandlerAd
     }
     fun web(url: String?) = url?.takeIf { webUri(it) != null }
     val picture = params.mediaType == CefContextMenuParams.MediaType.CM_MEDIATYPE_IMAGE
-    page.rightClick(frame?.identifier ?: return) { id, document ->
+    page.rightClick(frame?.identifier ?: return, params.sourceUrl.orEmpty()) { id, document ->
       WebSpot(params.xCoord, params.yCoord, web(params.linkUrl), if (picture) web(params.sourceUrl) else null, picture && params.hasImageContents(),
               params.selectionText.orEmpty().take(j3.sessions.QUOTE_MAX_CHARS + 2), params.isEditable, can, document, id)
     }

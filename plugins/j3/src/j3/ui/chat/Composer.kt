@@ -523,7 +523,7 @@ fun Composer(
         draftShown.await()
         boxAfterSent(input.text.toString(), text)?.let { show(it) }
       }
-      if (request.words.isNotEmpty()) {
+      if (request.words.isNotEmpty() || request.insert != null) {
         try { draftShown.await() }
         catch (e: kotlinx.coroutines.CancellationException) {
           // This box went away before it had them: the next one takes them.
@@ -531,14 +531,13 @@ fun Composer(
           ComposerRequests.keepDropped(model.threadId, request.drop)
           throw e
         }
-        for (text in request.words) input.edit {
-          val (next, caret) = j3.ui.right.insertIntoDraft(toString(), selection.end, text)
-          replace(0, length, next)
-          selection = TextRange(caret)
-        }
+      }
+      for (text in request.words) input.edit {
+        val (next, caret) = j3.ui.right.insertIntoDraft(toString(), selection.end, text)
+        replace(0, length, next)
+        selection = TextRange(caret)
       }
       request.insert?.let { text ->
-        draftShown.await()
         input.edit {
           val (next, caret) = j3.ui.right.insertIntoDraft(toString(), selection.end, text)
           replace(0, length, next)

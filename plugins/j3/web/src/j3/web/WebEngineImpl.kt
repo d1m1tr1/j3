@@ -246,15 +246,15 @@ internal class ChromiumPage(
   /** The picture under the right click of that id, with what the engine knows it by. */
   @Volatile private var pictureNode: Pair<Long, PictureNode>? = null
 
-  /** The user made a right click in the frame [frame]; [make] reads what is there. On the engine's thread. */
-  fun rightClick(frame: String, make: (id: Long, document: Long) -> WebSpot) {
+  /** The user made a right click in the frame [frame]; [make] reads what is there, [source] is the address of a picture. On the engine's thread. */
+  fun rightClick(frame: String, source: String, make: (id: Long, document: Long) -> WebSpot) {
     if (!usable()) return
     val made = make(spots.incrementAndGet(), document)
     spot = made to frame
     if (!made.hasPicture) return onEdt { events.menu(made) }
     // It can be cut out only when it is found by its place: not in a frame of another site, and not while the engine is busy.
     scope.launch {
-      val found = async { controls?.pictureAt(made.document, made.x, made.y) }
+      val found = async { controls?.pictureAt(made.document, made.x, made.y, source) }
       val node = withTimeoutOrNull(PICTURE_WAIT_MS) { found.await() }
       if (closed || spot?.first !== made) return@launch
       pictureNode = node?.let { made.id to it }

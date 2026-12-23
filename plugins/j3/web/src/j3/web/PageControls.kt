@@ -66,8 +66,8 @@ internal fun outline(tree: JsonObject, token: String): Outline {
 
 private class Revoked : Exception()
 
-/** A picture of a page: its number as the engine counts the parts of the page, and what it shows, by its [source]. */
-internal data class PictureNode(val node: Int, val source: List<String>)
+/** A picture of a page: its number as the engine counts the parts of the page, and the address of what it showed when it was clicked. */
+internal class PictureNode(val node: Int, val source: String)
 
 /** One serialized command stream per page. No user-provided method, script or protocol argument is accepted. */
 internal class PageControls(private val page: ChromiumPage, private val browser: CefBrowser) {
@@ -94,8 +94,8 @@ internal class PageControls(private val page: ChromiumPage, private val browser:
   /** For the user: what is in sight of the page [document], also while parts of it load. Null when that is not possible now. */
   suspend fun screenshot(document: Long): ByteArray? = forUser(document) { shot(USER_PICTURE) }
 
-  /** The picture at [x], [y] of the view, null when there is none, or when it is in a frame of another site. */
-  suspend fun pictureAt(document: Long, x: Int, y: Int): PictureNode? = forUser(document) { pictureAt(x, y) }
+  /** The picture at [x], [y] of the view that shows [source]; null when there is none any more, or when it is in a frame of another site. */
+  suspend fun pictureAt(document: Long, x: Int, y: Int, source: String): PictureNode? = forUser(document) { pictureAt(x, y, source) }
 
   /** What is in sight of [picture], as the page shows it. */
   suspend fun picture(document: Long, picture: PictureNode): ByteArray? = forUser(document) { picture(picture) }
@@ -142,22 +142,27 @@ internal class PageControls(private val page: ChromiumPage, private val browser:
     private suspend fun sight(): JsonObject = send("Page.getLayoutMetrics")["cssVisualViewport"] as? JsonObject ?: throw Revoked()
     private fun JsonObject.number(key: String): Double = (get(key) as? JsonPrimitive)?.doubleOrNull?.takeIf(Double::isFinite) ?: throw Revoked()
 
-    /** The picture [node] as it is now; null for another part of a page. */
-    private suspend fun described(node: Int): PictureNode? {
-      val part = send("DOM.describeNode", buildJsonObject { put("backendNodeId", node) })["node"] as? JsonObject ?: return null
-      if ((part["nodeName"] as? JsonPrimitive)?.content?.uppercase() !in setOf("IMG", "IMAGE", "INPUT", "CANVAS")) return null
-      val marks = (part["attributes"] as? JsonArray).orEmpty().map { (it as? JsonPrimitive)?.content.orEmpty() }.chunked(2)
-      return PictureNode(node, marks.filter { it[0] in setOf("src", "srcset", "href", "xlink:href") }.flatten())
+    /** The address of what the picture [node] shows now, of all that it can choose from. A constant question of j3's: nothing of a caller is in it. */
+    private suspend fun sourceOf(node: Int): String? {
+      val target = (send("DOM.resolveNode", buildJsonObject { put("backendNodeId", node) })["object"] as? JsonObject)?.get("objectId") as? JsonPrimitive ?: return null
+      val answer = send("Runtime.callFunctionOn", buildJsonObject {
+        put("objectId", target)
+        put("returnByValue", true)
+        put("functionDeclaration", "function() { return String(this.currentSrc || this.src || '') }")
+      }, USER_PICTURE)
+      send("Runtime.releaseObject", buildJsonObject { put("objectId", target) })
+      return ((answer["result"] as? JsonObject)?.get("value") as? JsonPrimitive)?.content
     }
 
-    suspend fun pictureAt(x: Int, y: Int): PictureNode? {
+    suspend fun pictureAt(x: Int, y: Int, source: String): PictureNode? {
       val sight = sight()
       // The engine looks for a place of the page, and the click has one of the view.
       val hit = send("DOM.getNodeForLocation", buildJsonObject {
         put("x", (x / sight.number("zoom") + sight.number("pageX")).toInt())
         put("y", (y / sight.number("zoom") + sight.number("pageY")).toInt())
       })
-      return described((hit["backendNodeId"] as? JsonPrimitive)?.intOrNull ?: return null)
+      val node = (hit["backendNodeId"] as? JsonPrimitive)?.intOrNull ?: return null
+      return if (sourceOf(node) == source) PictureNode(node, source) else null
     }
 
     private suspend fun corners(node: Int): List<Double>? {
@@ -173,7 +178,7 @@ internal class PageControls(private val page: ChromiumPage, private val browser:
       val clip = pictureClip(corners, view) ?: return null
       val shot = shot(USER_PICTURE)
       // It moved, or shows another picture by now: the cut would be of something else.
-      return if (corners(node) == corners && described(node) == picture) cutPicture(shot, clip, view) else null
+      return if (corners(node) == corners && sourceOf(node) == picture.source) cutPicture(shot, clip, view) else null
     }
 
     suspend fun execute(command: WebCommand): WebReply {

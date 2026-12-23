@@ -266,4 +266,23 @@ class ComposerSentUiTest {
     mainClock.autoAdvance = true
     waitForIdle()
   }
+
+  @Test
+  fun `links and a picture of a page go into the box that is there, beside what was typed, and nothing is sent`() = box { model, _, home ->
+    type("Use this")
+    val shot = Files.write(Files.createTempDirectory("j3-page").resolve("tern.example.png"), java.util.Base64.getDecoder().decode(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
+    ComposerRequests.keepWords(model.threadId, "https://a.example/")
+    ComposerRequests.keepWords(model.threadId, "https://b.example/")
+    ComposerRequests.keepDropped(model.threadId, listOf(shot))
+    await("the links are there") { "https://b.example/" in typed() }
+    assertEquals(listOf("Use", "this", "https://a.example/", "https://b.example/"), typed().trim().split(Regex("\\s+")))
+    await("the picture is there") { onAllNodes(hasText("tern.example.png", substring = true)).fetchSemanticsNodes().isNotEmpty() || onAllNodes(androidx.compose.ui.test.hasContentDescription("tern.example.png", substring = true)).fetchSemanticsNodes().isNotEmpty() }
+    waitForIdle()
+    assertEquals(0, sent)
+    assertTrue(model.state.value.items.none { it is TranscriptItem.UserMessage })
+    Files.deleteIfExists(shot)
+    Files.deleteIfExists(shot.parent)
+    assertTrue(Files.exists(home))
+  }
 }
