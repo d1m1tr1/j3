@@ -208,7 +208,7 @@ class AgentUpdatesService(private val scope: CoroutineScope) : Disposable {
 
   /** `It has ended`: the user saw in the terminal that the command of [agentId]'s update is over. On the UI thread. */
   fun saidEnded(agentId: String) {
-    runs[agentId]?.run?.ends(CommandEnd.SaidEnded)
+    runs[agentId]?.run?.saidEnded()
   }
 
   /** The page opened: what an update that ended said is said no more. */
@@ -271,9 +271,12 @@ internal class UpdateTerminal(
   var window: UpdateWindow? = null
     private set
 
+  /** The terminal was asked for: once, whatever came of it. A window that is opened later never starts the command. */
+  private var tried = false
+
   private fun widget(): TerminalWidget? = widget ?: run {
-    // The runner had the command and gave no terminal: it does not get it a second time.
-    if (watch.isGiven) return null
+    if (tried) return null
+    tried = true
     val runner = LocalTerminalDirectRunner.createTerminalRunner(project ?: ProjectManager.getInstance().defaultProject)
     val options = shellStartupOptions(start.folder) { it.shellCommand(start.argv).envVariables(start.env) }
     // From here the command can run, whatever fails: also a program that could not be started gives no connector, and says so only in the terminal.

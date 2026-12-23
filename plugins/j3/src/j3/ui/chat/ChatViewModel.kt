@@ -1824,14 +1824,6 @@ class ChatViewModel(
     signIns.open(agent.id, agent.name)
   }
 
-  /** `Update` in the line over the box: for the program and the version that the line names, and for no other. */
-  fun updateAgent() {
-    val problem = session.switchProblem.value ?: return
-    val program = problem.updates ?: return
-    val agent = signIns.find(problem.agentId) ?: return
-    updates.press(j3.settings.UpdateOffer(agent.id, agent.name, program, problem.version))
-  }
-
   /** Asks again about the agent that the thread was changed to, because its command was changed after the pick. */
   fun pickAgain() {
     val id = store.get(threadId)?.agentId ?: return

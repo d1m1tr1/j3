@@ -1006,6 +1006,9 @@ class ThreadSession(
   /** The number of the last change of agent that was made. Guarded by [gate]. */
   private var lastChange = -1L
 
+  /** Whether the agent still has to get the conversation: a message that is steered cannot carry it, and waits for a turn. */
+  private fun conversationDue(): Boolean = store.get(threadId)?.handoffDue == true
+
   /**
    * The segment that runs when its agent has taken no message yet: only the user's own message starts it. Null for
    * any other. Reads the thread from the store's map, which takes no lock.
@@ -2036,7 +2039,7 @@ class ThreadSession(
       // What was selected in files goes in front of the words, as for a message that starts a turn.
       withTimeoutOrNull(steerTimeoutMs) { connection.steer(Message(withQuotes(quotesOf(message.text, message.quotes), withSelections(selectionsOf(message.text, message.selections, message.selectionsFolder), message.text)), message.attachments)) {
         switchSeams.reached(SwitchStep.CLAIMING)
-        synchronized(gate) { !retired && switching == null && seen == (stops to reservations) && !noAgentYet && modeDue !== connection && openingSegment() == null && this@ThreadSession.connection === connection }.also { if (it) went.set(true) }
+        synchronized(gate) { !retired && switching == null && seen == (stops to reservations) && !noAgentYet && modeDue !== connection && openingSegment() == null && !conversationDue() && this@ThreadSession.connection === connection }.also { if (it) went.set(true) }
       } } ?: if (went.get()) SteerOutcome.UNKNOWN else SteerOutcome.NO_RUNNING_TURN
     }
     catch (_: CancellationException) {
@@ -2285,7 +2288,7 @@ class ThreadSession(
   private fun mayGive(): Boolean {
     // What was meant for an agent before is passed over, as by the worker.
     val next = pending.firstOrNull { !forAnother(it) } ?: return false
-    return !retired && switching == null && openingSegment() == null && running.get() && !noAgentYet && !stopRequested && !preempt && !heldForUser && _canSteer.value && givingNow() == null &&
+    return !retired && switching == null && openingSegment() == null && !conversationDue() && running.get() && !noAgentYet && !stopRequested && !preempt && !heldForUser && _canSteer.value && givingNow() == null &&
            (modeDue == null || modeDue !== connection) && !next.immediate && !next.takenBack && next.refusedIn != turnNumber && next.message.from == null && !next.message.text.trimStart().startsWith("/")
   }
 
@@ -2833,7 +2836,7 @@ class ThreadSession(
   /** The turn has ended. An agent that was let go in it holds the gate until its processes are gone. */
   private fun leaveGate(run: TurnRun) {
     val pass = run.pass ?: return
-    pass.leave(synchronized(gate) { letGo.lastOrNull { !hasEnded(it) }?.ended })
+    pass.leave(synchronized(gate) { letGo.lastOrNull { it.ended?.isDone == false }?.ended })
   }
 
   /** Makes what the agent is sent: the message with the conversation, the notes and the rules that are due. False when it cannot go as it is. */
@@ -6225,7 +6228,7 @@ class ThreadSession(
         return null
       }
       restartStep?.invoke(RestartStep.STORING)
-      if (!stored(made, thread)) return endedNotice()
+      if (!stored(made, thread, closesBefore)) return endedNotice()
       restartStep?.invoke(RestartStep.STORED)
       // Not before: an agent that refused its mode, or that nobody waits for, never takes a message.
       modeDue = null
@@ -6274,11 +6277,11 @@ class ThreadSession(
 
   /**
    * Gives the thread the session [made], which can be used now, in one write: a crash finds the earlier one or this one
-   * whole. When the agent did not take up the session of [before], the conversation is due with it. False when the agent
-   * is not the session's any more: then the thread keeps what it had.
+   * whole. When the agent did not take up the session of [before], the conversation is due with it. False when a Stop or a
+   * close ([closesBefore]) came first, or the agent is not the session's any more: then the thread keeps what it had.
    */
-  private suspend fun stored(made: NewSession, before: j3.threads.J3Thread): Boolean = pickOrder.withLock {
-    if (connection !== made.connection) return false
+  private suspend fun stored(made: NewSession, before: j3.threads.J3Thread, closesBefore: Int): Boolean = pickOrder.withLock {
+    if (!synchronized(gate) { connection === made.connection && !stopRequested && closes.get() == closesBefore }) return false
     val lost = before.sessionId != null && !made.info.resumed
     store.update(threadId) {
       // What a session cost and how full its context was belongs to that session. Account limits do not. In the write

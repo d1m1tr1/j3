@@ -367,6 +367,19 @@ class AgentFactsTest {
     assertTrue(row(off.copy(version = "2.1.352")).actions.none { it.button in never })
     val failed = row(off.copy(version = "2.1.352"), UpdateRun.Ended("2.1.352", 1))
     assertEquals(listOf(AgentButton.OPEN_TERMINAL), failed.actions.map { it.button })
+    // Failed and still too old: the way that is left stays, with the reason.
+    val stuck = row(off, UpdateRun.Ended("2.1.290", 1))
+    assertEquals("The update did not finish (exit 1) · see the terminal · updates are turned off for Claude Code", stuck.words)
+    assertEquals(listOf(AgentButton.UPDATE, AgentButton.OPEN_TERMINAL), stuck.actions.map { it.button })
+  }
+
+  @Test
+  fun `N90 - a row holds the program and the version that it shows, for the press`() {
+    val program = j3.agents.InstalledProgram("claude", "/x/bin/claude", "/x/bin/claude", j3.agents.FileMark("/x/bin/claude", 1, 1), located = false, script = true)
+    val row = catalogPageRow(entry("claude"), "Claude Code", known(true, null, true), claudeCli.copy(path = program.path, program = program), emptySet(), offer = j3.agents.Offer.Newer("2.1.345"),
+                             newest = newest(latest, "2.1.345").copy(program = program.path))
+    assertEquals(UpdateOffer("claude", "Claude Code", program, claudeCli.version, "2.1.345"), row.update)
+    assertNull(catalogPageRow(entry("claude"), "Claude Code", known(true, null, true), claudeCli.copy(program = program, updates = false), emptySet()).update)
   }
 
   @Test

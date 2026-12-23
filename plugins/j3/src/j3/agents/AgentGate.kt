@@ -76,6 +76,9 @@ class AgentGate(private val checkEndMs: Long = 10_000) {
     /** Runs what the owner of the change does itself, such as reading the version. A [check] in it does not wait for this change. */
     suspend fun <T> read(block: suspend () -> T): T
 
+    /** Waits until the processes that [read] started have ended. False when one still runs after a while, or when that is not certain. */
+    suspend fun isQuiet(): Boolean
+
     /** j3 cannot see the process of the change. */
     fun unseen()
 
@@ -178,7 +181,11 @@ class AgentGate(private val checkEndMs: Long = 10_000) {
    * with the processes that it told by `track` or [trackEnd]; after the change it runs again.
    */
   suspend fun <T> check(agentId: String, block: suspend (track: (CompletableFuture<AgentEnd>?) -> Unit) -> T): T {
-    if (currentCoroutineContext()[Owner]?.holds(this, agentId) == true) return block {}
+    if (currentCoroutineContext()[Owner]?.holds(this, agentId) == true) {
+      // The owner's own: it does not wait for itself, and its processes are waited for as those of each check.
+      val own = { end: CompletableFuture<AgentEnd>? -> if (end != null && !isOver(end)) synchronized(lock) { door(agentId).left += end } }
+      return withContext(Tracked(own)) { block(own) }
+    }
     while (true) {
       currentCoroutineContext().ensureActive()
       val seen = moved.value
@@ -270,6 +277,8 @@ class AgentGate(private val checkEndMs: Long = 10_000) {
     fun holds(gate: AgentGate, id: String): Boolean = gate === this@AgentGate && id == agentId && synchronized(lock) { door(agentId).hold === this }
 
     override suspend fun <T> read(block: suspend () -> T): T = withContext(Owner { gate, id -> holds(gate, id) }) { block() }
+
+    override suspend fun isQuiet(): Boolean = leftEnds(agentId, System.nanoTime() + checkEndMs * 1_000_000)
 
     override fun unseen() = phase(UpdatePhase.UNSEEN)
 

@@ -202,6 +202,21 @@ class AgentGateTest {
   }
 
   @Test
+  fun `a process that the owner of a change left running is told, and holds the next change back`() = agentTest {
+    val gate = AgentGate(checkEndMs = 200)
+    val hold = gate.closes()
+    val left = CompletableFuture<AgentEnd>()
+    hold.read { gate.check("claude") { trackEnd(CompletableFuture.completedFuture(AgentEnd())) } }
+    assertTrue(hold.isQuiet())
+    hold.read { gate.check("claude") { track -> track(left) } }
+    assertFalse(hold.isQuiet())
+    hold.end()
+    assertEquals(Begun.Busy, gate.begin(ProgramChange.UPDATE, "claude"))
+    left.complete(AgentEnd())
+    gate.closes().end()
+  }
+
+  @Test
   fun `a check whose caller is gone does not run again, and one that fails says so`() = agentTest { scope ->
     val gate = AgentGate()
     val hold = gate.closes()

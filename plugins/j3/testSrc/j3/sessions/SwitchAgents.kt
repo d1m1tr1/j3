@@ -26,7 +26,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * Two agents for the tests of a change of agent: [claude], with a Plan mode, and [codex], without one. Each connection
  * of them is kept in [made] with controls of its own. What the next connections do is set with [next] before they start.
  */
-internal class SwitchAgents(private val claudeId: String = "claude-test") {
+internal class SwitchAgents(private val claudeId: String = "claude-test", private val codexId: String = "codex-test") {
   /** What the connections that are made from now on do. */
   class Plan {
     /** Runs in the start. It can wait, and it can throw what a start fails with. */
@@ -77,8 +77,8 @@ internal class SwitchAgents(private val claudeId: String = "claude-test") {
     claudeId, "Claude Code", modeIds = mapOf(PermissionMode.PLAN to "plan", PermissionMode.SUPERVISED to "default", PermissionMode.AUTO to "auto"),
   ) { Connection(claudeId, next).also { made += it } }
 
-  val codex = AgentDefinition("codex-test", "Codex", modeIds = mapOf(PermissionMode.SUPERVISED to "read-only", PermissionMode.AUTO to "agent")) {
-    Connection("codex-test", next).also { made += it }
+  val codex = AgentDefinition(codexId, "Codex", modeIds = mapOf(PermissionMode.SUPERVISED to "read-only", PermissionMode.AUTO to "agent")) {
+    Connection(codexId, next).also { made += it }
   }
 
   fun byId(id: String): AgentDefinition? = listOf(claude, codex).firstOrNull { it.id == id }

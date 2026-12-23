@@ -575,7 +575,8 @@ class ThreadSessionQueueTest {
           override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit) = SessionInfo("s", emptyList(), null)
           override fun prompt(text: String): Flow<AgentEvent> = flow {
             if (text == "first") { prompted.complete(Unit); release.await() }
-            emit(AgentEvent.MessageChunk("answer to $text"))
+            // The agent that takes the place of the deaf one gets the conversation before the message.
+            emit(AgentEvent.MessageChunk("answer to ${text.lines().last()}"))
             emit(AgentEvent.TurnEnded("end_turn"))
           }
           override suspend fun answerPermission(requestId: String, choiceId: String?) {}

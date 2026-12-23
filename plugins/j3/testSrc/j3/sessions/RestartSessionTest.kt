@@ -9,7 +9,9 @@ import j3.usage.ThreadUsage
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotEquals
@@ -47,6 +49,7 @@ class RestartSessionTest {
       "it does not take the mode" to { f -> f.next { it.models = models; it.efforts = efforts; it.resumes = { false }; it.takesMode = { false } } },
       "a Stop" to { f -> f.next { it.onStart = { f.session.stop(); error("closed") } } },
       "a close" to { f -> f.next { it.onStart = { f.session.close(); error("closed") } } },
+      "a Stop when the mode is set" to { f -> f.next { it.models = models; it.resumes = { false }; it.takesMode = { kotlinx.coroutines.runBlocking { withTimeoutOrNull(300) { f.session.stop() } }; true } } },
       "a close when the mode is set" to { f -> f.next { it.models = models; it.resumes = { false }; it.takesMode = { f.session.close(); true } } },
     )
     for ((what, way) in ways) {
@@ -79,7 +82,8 @@ class RestartSessionTest {
       val turn = scope.launch { f.session.send("second") }
       held.await()
       val store = ThreadStore(filesAtCrash(j3.J3Paths.threads(), home.resolve("crash-$step")))
-      turn.cancel()
+      // Its last writes are over before another store opens the same threads.
+      turn.cancelAndJoin()
       if (step == RestartStep.STORING) assertEquals(before, kept(store, f.id))
       else {
         val now = kept(store, f.id)
@@ -126,6 +130,22 @@ class RestartSessionTest {
     assertTrue(carries(f.made.last().prompts.last()))
     assertEquals(listOf(told), f.notices())
     assertFalse(f.thread.handoffDue)
+  }
+
+  @Test
+  fun `a message that is steered while the conversation is due waits for a turn that can carry it`() = restartTest { scope, home ->
+    val f = restartThread(scope, home)
+    f.made.single().exited.complete(1)
+    f.program.version = "2.1.357"
+    f.next { it.resumes = { false }; it.holds = { text -> "from a thread" in text } }
+    f.session.deliverFromThread(j3.talk.ThreadFacts("other", "Other", "Codex", "/tmp", j3.threads.ThreadState.IDLE, null, false), "from a thread", {})
+    f.await("the other thread's turn runs") { f.made.size == 2 && f.made.last().holding.isCompleted }
+    f.session.steer(j3.agents.Message("mine")).join()
+    assertEquals(emptyList<String>(), f.made.last().steered.toList())
+    f.made.last().finish()
+    f.idle()
+    assertTrue(carries(f.made.last().prompts.last()))
+    assertEquals(listOf(told), f.notices())
   }
 
   @Test

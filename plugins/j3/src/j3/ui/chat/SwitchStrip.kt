@@ -45,8 +45,8 @@ enum class SwitchLink { SIGN_IN, TRY_AGAIN, BACK, INSTALL, SETTINGS, UPDATE, HOW
  * dot when it [warns] of a failure, the [text] and the [links]. [backTo] is the agent that `Back to …` names.
  */
 data class SwitchLine(val agentId: String, val agentName: String, val warns: Boolean, val text: String, val links: List<SwitchLink>, val backTo: String? = null, val tip: String? = null, val queued: String? = null,
-                      /** The program that `Update` is for. */
-                      val updates: j3.agents.InstalledProgram? = null)
+                      /** The program and the version that the line names: `Update` is for these. */
+                      val update: j3.settings.UpdateOffer? = null)
 
 /**
  * The line of a [thread] whose agent did not start: its program is missing or too old, or it failed. [replies] says
@@ -72,7 +72,7 @@ private fun notStartedLine(thread: J3Thread, agentName: String, problem: SwitchP
   val where = if (kept) switchWord(if (problem.inQueue) "strip.queued" else "strip.kept") else versionWord(if (problem.inQueue) "strip.queue" else "strip.box")
   val back = thread.previous?.takeIf { thread.opening }
   return SwitchLine(thread.agentId, agentName, true, "$what $where", links + listOfNotNull(back?.let { SwitchLink.BACK }), back?.agentName,
-                    problem.detail.takeIf { problem.kind == SwitchProblem.Kind.START }, queued = problem.messageId, updates = problem.updates)
+                    problem.detail.takeIf { problem.kind == SwitchProblem.Kind.START }, queued = problem.messageId, update = problem.updates?.let { j3.settings.UpdateOffer(j3.agents.gateId(thread.agentId), agentName, it, problem.version) })
 }
 
 /**

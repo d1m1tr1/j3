@@ -6,7 +6,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
-import java.util.concurrent.atomic.AtomicBoolean
 
 /*
  * One run of a command that changes the program of an agent, in a terminal (spec 2026-12-23, "The end of an update"). No
@@ -44,16 +43,26 @@ internal class ProgramRun<T : Any>(
   private val scope: CoroutineScope, private val hold: AgentGate.UpdateHold, private val look: suspend (CommandEnd) -> T?, private val limitMs: Long = AFTER_LIMIT_MS,
   private val told: (CommandEnd, T?) -> Unit,
 ) {
-  private val over = AtomicBoolean()
+  private var over = false
+  private var unseen = false
 
   /** j3 cannot see the process, or [sees] it again. Nothing after the end. */
+  @Synchronized
   fun sees(sees: Boolean) {
-    if (!over.get()) if (sees) hold.seen() else hold.unseen()
+    if (over) return
+    unseen = !sees
+    if (sees) hold.seen() else hold.unseen()
   }
 
+  /** The user says that it has ended: that counts only while j3 cannot see it, also when the press was on its way. */
+  @Synchronized
+  fun saidEnded(): Job? = if (unseen) ends(CommandEnd.SaidEnded) else null
+
   /** Null when the run had its end before. */
+  @Synchronized
   fun ends(end: CommandEnd): Job? {
-    if (!over.compareAndSet(false, true)) return null
+    if (over) return null
+    over = true
     return scope.launch {
       var found: T? = null
       try {
@@ -75,9 +84,6 @@ internal class ProgramRun<T : Any>(
 internal class CommandWatch(private val sees: (Boolean) -> Unit, private val ends: (CommandEnd) -> Unit) {
   @Volatile private var given = false
   @Volatile private var found = false
-
-  /** Whether the runner has the command: it must not get it a second time. */
-  val isGiven: Boolean get() = given
 
   /** Called right before the runner gets the command. */
   fun given() { given = true }

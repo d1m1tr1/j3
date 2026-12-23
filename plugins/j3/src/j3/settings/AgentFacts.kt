@@ -273,6 +273,8 @@ data class AgentsPageRow(
   val extraLine: String? = null,
   /** The dim line of where the newest version came from. Null: none. */
   val source: SourceLine? = null,
+  /** The program and the version that the row shows: a press of Update is for these. Null: no program that can update itself. */
+  val update: UpdateOffer? = null,
 )
 
 private fun buttonOf(control: j3.agents.RowControl): AgentButton = when (control) {
@@ -349,6 +351,8 @@ fun catalogPageRow(
   }
   val program = cli?.path?.takeIf { cli.updates && hasProgram(state) }
   val stillNot = after == SignedIn.NO && state == j3.agents.AgentRowState.NeedsSignIn
+  // With updates turned off nothing here starts the command.
+  val off = cli?.updatesOff != null || offer == j3.agents.Offer.TurnedOff
   // A failed update is said also when the check finds no program after it: the terminal says why.
   val ended = (update as? UpdateRun.Ended)?.takeIf { state != null && (hasProgram(state) || it.exit != 0) }
   val failed = ended != null && ended.exit != 0
@@ -358,7 +362,7 @@ fun catalogPageRow(
   val words = when {
     running?.unseen == true -> j3.agents.unseenWords()
     running != null -> j3.agents.updatingWords(name)
-    endWords != null -> endWords
+    endWords != null -> endWords + (if (off) offWords(name) else "")
     else -> j3.agents.rowWords(state!!, name, home) + (if (stillNot) " · still not signed in" else "") + (said?.words?.let { " · $it" } ?: "")
   }
   val tone = when {
@@ -370,8 +374,6 @@ fun catalogPageRow(
   val controls = state?.let { j3.agents.rowControls(it, canSignIn = signInArgv(entry.id, null) != null) }.orEmpty()
   val tooOld = state is j3.agents.AgentRowState.TooOld || state is j3.agents.AgentRowState.NoAcpMode
   // Update only for a newer version known for this install, a program too old for j3, a failed update, and while one runs.
-  // Never with updates turned off: nothing here starts the command then.
-  val off = cli?.updatesOff != null || offer == j3.agents.Offer.TurnedOff
   val updating = (program != null && !off && (tooOld || failed || offer is j3.agents.Offer.Newer)) || running != null
   val shownProgram = (program ?: cli?.path)?.let { if (cli?.located == true) shortPath(it, home) else it.substringAfterLast('/') }
   val updateButton = (program ?: cli?.path)?.takeIf { updating }?.let { path ->
@@ -388,8 +390,10 @@ fun catalogPageRow(
     RowAction(AgentButton.CHECK_FOR_UPDATES, AgentButton.CHECK_FOR_UPDATES.label, true, tip = if (working > 0 || requests) waitsTip(working, name) else refusedTip(refused, name) ?: j3.agents.checkForUpdatesTip(name, shownProgram ?: it),
       enabled = working == 0 && !requests)
   }
+  // The way that is left for a program that is too old and does not update itself.
+  val howTo = controls.firstOrNull { it == j3.agents.RowControl.UPDATE }?.takeIf { tooOld && updateButton == null }?.let { RowAction(buttonOf(it), it.label, it.link) }
   val actions = when {
-    failed -> listOfNotNull(updateButton, RowAction(AgentButton.OPEN_TERMINAL, "Open terminal", true))
+    failed -> listOfNotNull(updateButton, howTo, RowAction(AgentButton.OPEN_TERMINAL, "Open terminal", true))
     else -> listOfNotNull(updateButton, check) +
             controls.filter { updateButton == null || it != j3.agents.RowControl.UPDATE }.map { RowAction(buttonOf(it), it.label, it.link) } +
             listOfNotNull(
@@ -399,8 +403,12 @@ fun catalogPageRow(
   }
   val switchable = runs(state) || state == j3.agents.AgentRowState.NeedsSignIn
   val switch = if (!canSwitch || state is j3.agents.AgentRowState.NotSupported) null else PickerSwitch(switchable && entry.id !in hidden, switchable)
-  return AgentsPageRow(entry.id, name, mark, words, tone, actions, switch, strong = said?.strong, wordsTip = said?.tip, extraLine = said?.extraLine)
+  return AgentsPageRow(entry.id, name, mark, words, tone, actions, switch, strong = said?.strong, wordsTip = said?.tip, extraLine = said?.extraLine,
+                       update = cli?.program?.takeIf { cli.updates }?.let { shown -> UpdateOffer(entry.id, name, shown, cli.version, newest?.version?.takeIf { newest.place != null && !newest.failed && newest.program == shown.path }) })
 }
+
+/** What a failed update says after its words when updates are turned off since. */
+private fun offWords(name: String): String = j3.agents.offerWords(j3.agents.Offer.TurnedOff, name, null, null, "").words?.let { " · $it" }.orEmpty()
 
 /** What `Update` waits for, under the pointer: [working] threads of the agent [name], else its one-off request. */
 private fun waitsTip(working: Int, name: String): String = if (working > 0) j3.agents.updateWaitsTip(working, name) else j3.agents.updateWaitsForRequestTip(name)

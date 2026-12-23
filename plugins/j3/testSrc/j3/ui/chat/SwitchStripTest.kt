@@ -145,7 +145,7 @@ class SwitchStripTest {
     val program = j3.agents.InstalledProgram("claude", "/x/bin/claude", "/x/bin/claude", j3.agents.FileMark("/x/bin/claude", 1, 1), located = false, script = true)
     val said = switchLine(plain.copy(agentId = "claude"), "Claude Code", SwitchProblem(Kind.TOO_OLD, "claude", "Claude Code 2.1.290 is too old for j3, which needs 2.1.331.", version = "2.1.290", updates = program),
                           0, signsIn = true, idle = true, cut = false)!!
-    assertEquals(listOf(SwitchLink.UPDATE) to program, said.links to said.updates)
+    assertEquals(listOf(SwitchLink.UPDATE) to j3.settings.UpdateOffer("claude", "Claude Code", program, "2.1.290"), said.links to said.update)
     fun press(held: j3.agents.GateHeld = j3.agents.GateHeld(), refused: j3.settings.UpdateStart? = null) = updatePress(program, "Claude Code", held, refused)
     assertEquals(UpdatePress("Runs: claude update", true), press())
     assertEquals(UpdatePress(j3.agents.updateWaitsTip(1, "Claude Code"), false), press(j3.agents.GateHeld(turns = 1)))

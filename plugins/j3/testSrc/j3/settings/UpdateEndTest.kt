@@ -80,7 +80,6 @@ class UpdateEndTest {
   fun `one that fails after the runner had the command is not seen, and the gate stays closed`() = agentTest { scope ->
     val f = fixture(scope)
     assertNotNull(f.watch.opens { f.watch.given(); error("no window") })
-    assertTrue(f.watch.isGiven)
     assertEquals(UpdatePhase.UNSEEN, f.phase())
     assertTrue(f.told.isEmpty())
     // Its process shows up all the same, and ends.
@@ -122,7 +121,7 @@ class UpdateEndTest {
     val process = Told()
     f.watch.given()
     f.watch.late()
-    assertNotNull(f.run.ends(CommandEnd.SaidEnded))
+    assertNotNull(f.run.saidEnded())
     f.ended()
     assertNull(f.phase())
     val next = (f.gate.begin(ProgramChange.UPDATE, "claude") as Begun.Yes).hold
@@ -137,13 +136,29 @@ class UpdateEndTest {
   }
 
   @Test
+  fun `a press of It has ended that comes after the process was found ends nothing`() = agentTest { scope ->
+    val f = fixture(scope)
+    assertNull(f.run.saidEnded(), "j3 sees it, as far as anybody knows")
+    f.watch.given()
+    f.watch.late()
+    val process = Told()
+    f.watch.connected(process)
+    assertNull(f.run.saidEnded())
+    assertEquals(UpdatePhase.RUNNING, f.phase())
+    process.exits(0)
+    f.ended()
+    assertEquals(CommandEnd.Exit(0), f.told.single().first)
+  }
+
+  @Test
   fun `the exit and the press at once make one end`() = agentTest { scope ->
     repeat(50) {
       val f = fixture(scope)
       val process = Told()
       f.watch.given()
       f.watch.connected(process)
-      val press = scope.launch { f.run.ends(CommandEnd.SaidEnded) }
+      f.watch.connected(null)
+      val press = scope.launch { f.run.saidEnded() }
       process.exits(0)
       press.join()
       f.ended()

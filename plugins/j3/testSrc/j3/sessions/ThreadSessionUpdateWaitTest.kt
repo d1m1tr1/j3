@@ -45,9 +45,12 @@ class ThreadSessionUpdateWaitTest {
     suspend fun says(text: String) { session.submit(text); idle() }
   }
 
+  private companion object { val tests = java.util.concurrent.atomic.AtomicInteger() }
+
   /** The gate is one for the app: each test has agents with ids of their own. */
   private fun fixture(scope: CoroutineScope): Fixture {
-    val agents = SwitchAgents()
+    val number = tests.incrementAndGet()
+    val agents = SwitchAgents("claude-wait-$number", "codex-wait-$number")
     val store = ThreadStore()
     val id = store.create("/tmp", agents.claude.id, null, "New thread").id
     return Fixture(store, id, ThreadSession(id, store, agents.claude, scope, currentAgent = agents::byId, claudeConfig = { Path.of("/nonexistent-j3-test-config") }), agents)
@@ -199,9 +202,9 @@ class ThreadSessionUpdateWaitTest {
       g.agents.next = SwitchAgents.Plan().also { it.holds = { true } }
       g.session.submit("cut off")
       g.await("the turn is held") { g.agents.made.lastOrNull()?.holding?.isCompleted == true }
-      assertEquals(1, turns())
+      assertEquals(1, AGENT_GATE.held(g.agentId).turns)
       app.cancel()
-      over("a turn that is cut off")
+      g.await("a turn that is cut off lets the gate go") { AGENT_GATE.held(g.agentId).turns == 0 }
     }
   }
 
@@ -212,8 +215,13 @@ class ThreadSessionUpdateWaitTest {
       f.agents.next = SwitchAgents.Plan().also { it.endsAtClose = false; it.onStart = { error("no start") } }
       f.says("fails")
       assertEquals(1, AGENT_GATE.held(f.agentId).turns)
-      f.agents.made.single().ended.complete(j3.agents.AgentEnd())
+      f.agents.made.single().ended.complete(j3.agents.AgentEnd(unsure = true))
       assertEquals(0, AGENT_GATE.held(f.agentId).turns)
+      // Its end is not certain: that holds one change back, and not one after each later turn.
+      assertEquals(Begun.Busy, AGENT_GATE.begin(ProgramChange.UPDATE, f.agentId))
+      f.agents.next = SwitchAgents.Plan()
+      f.says("works")
+      closeGate(f.agentId).end()
     }
   }
 
@@ -221,23 +229,23 @@ class ThreadSessionUpdateWaitTest {
   fun `an agent that is another one after the wait is asked at its own gate`() = withTempHome {
     agentTest { scope ->
       val f = fixture(scope)
-      val claude = closeGate("claude-test")
-      val codex = closeGate("codex-test")
+      val claude = closeGate(f.agents.claude.id)
+      val codex = closeGate(f.agents.codex.id)
       try {
         f.session.submit("first")
         f.await("it waits") { f.notices().isNotEmpty() }
-        f.store.update(f.id) { it.copy(agentId = "codex-test") }
+        f.store.update(f.id) { it.copy(agentId = f.agents.codex.id) }
         claude.end()
         f.await("it waits at the other gate") { f.notices().size == 2 }
         assertEquals("Updating Codex…", f.notices().last())
-        assertEquals(0, AGENT_GATE.held("claude-test").turns)
+        assertEquals(0, AGENT_GATE.held(f.agents.claude.id).turns)
       }
       finally {
         claude.end()
         codex.end()
       }
       f.idle()
-      assertEquals(listOf("codex-test" to "first"), f.agents.claimed.toList())
+      assertEquals(listOf(f.agents.codex.id to "first"), f.agents.claimed.toList())
     }
   }
 

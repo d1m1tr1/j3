@@ -748,12 +748,10 @@ internal class J3AgentsConfigurable(
       AgentButton.REMOVE -> if (custom != null) set(model.edited.copy(custom = model.edited.custom.filterNot { it === custom }))
       AgentButton.INSTALL, AgentButton.UPDATE -> installPage(row.id)?.let { com.intellij.ide.BrowserUtil.browse(it) }
       AgentButton.RUN_UPDATE, AgentButton.CHECK_FOR_UPDATES -> {
-        // The program the row found and named in the button's tip: the one that updates itself.
-        val cli = states.book.all.value[row.id]?.cli?.takeIf { it.updates } ?: return
-        val program = cli.program ?: return
-        // What j3 knew at the press: the facts over the terminal, and the version the place named.
-        val known = versions.newest.value[row.id]?.takeIf { it.program == program.path && J3SettingsService.getInstance().values.value.agentVersionLook }
-        val offer = UpdateOffer(row.id, row.name, program, cli.version, known?.version?.takeIf { known.place != null && !known.failed })
+        // The program and the version of the row as it was drawn, not what is known by now.
+        val offer = row.update ?: return
+        // The facts over the terminal say where the version came from.
+        val known = versions.newest.value[row.id]?.takeIf { it.program == offer.program.path && (offer.wanted == null || it.version == offer.wanted) && J3SettingsService.getInstance().values.value.agentVersionLook }
         AgentUpdatesService.getInstance().press(project, component, offer, states.held, known)
       }
       AgentButton.OPEN_TERMINAL -> AgentUpdatesService.getInstance().open(component, row.id)

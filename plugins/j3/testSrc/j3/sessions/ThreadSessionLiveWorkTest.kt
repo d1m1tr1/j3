@@ -1375,7 +1375,8 @@ class ThreadSessionLiveWorkTest {
     agentTest { background ->
       val (config, _) = config(home)
       val f = fixture(background, config) { text ->
-        listOf(AgentEvent.MessageChunk("Said to $text."), if (text == "fail") AgentEvent.Failed("It broke.") else AgentEvent.TurnEnded("end_turn"))
+        // After a failure the agent starts anew, and the conversation stands before the message.
+        listOf(AgentEvent.MessageChunk("Said to ${text.lines().last()}."), if (text == "fail") AgentEvent.Failed("It broke.") else AgentEvent.TurnEnded("end_turn"))
       }
       f.session.send("one")
       f.session.send("fail")

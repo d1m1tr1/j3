@@ -210,7 +210,7 @@ class ThreadSessionTest {
   }
 
   @Test
-  fun `when resume is not possible the thread says so and carries on`() = withTempHome {
+  fun `when resume is not possible the conversation goes with the message, and the thread says so`() = withTempHome {
     agentTest { background ->
       val f = fixture(background)
       f.session.send("count")
@@ -219,7 +219,7 @@ class ThreadSessionTest {
       f.session.close()
       f.session.send("count")
       assertEquals("1", f.lastAnswer())
-      assertEquals(listOf("The agent was restarted and does not remember the earlier messages in this thread."), f.notices())
+      assertEquals(listOf("Replay started a new session. The conversation so far went with your message."), f.notices())
       assertEquals(before, f.store.transcript(f.id).take(before.size))
     }
   }
@@ -503,14 +503,15 @@ class ThreadSessionTest {
   }
 
   @Test
-  fun `a thread with history that gets a fresh agent says the agent does not remember`() = withTempHome {
+  fun `a thread with history whose fresh agent fails owes it the conversation still, and does not say that it went`() = withTempHome {
     agentTest { background ->
       val agent = AgentDefinition("fake", "Fake") { FakeConnection(null, listOf(AgentEvent.Failed("boom"))) }
       val f = fixture(background, agent)
       f.session.send("one")
       f.session.send("two")
       val notices = f.store.transcript(f.id).filterIsInstance<TranscriptItem.Notice>().map { it.text }
-      assertEquals(listOf("boom", "The agent was restarted and does not remember the earlier messages in this thread.", "boom"), notices)
+      assertEquals(listOf("boom", "boom"), notices)
+      assertTrue(f.store.get(f.id)!!.handoffDue)
     }
   }
 
