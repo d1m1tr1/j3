@@ -262,7 +262,10 @@ fun catalogRowState(entry: j3.agents.AgentCatalogEntry, check: AgentCheck?, cli:
   val path = program ?: if (state.found) "" else null
   // A program that is there and did not answer the handshake as an agent does has failed; one without an ACP mode is not supported.
   val failed = j3.agents.handshakeFailed(state) && state.detail != j3.agents.NO_ACP_MODE && state.detail != j3.agents.HELP_CHECK_FAILED
-  return j3.agents.catalogState(entry, path, state.copy(found = state.found && !failed, version = cli?.version ?: state.version))
+  // Threads of a built-in agent run the copy in its adapter, and the version of a check is the adapter's: neither makes
+  // the agent too old. #90, Run 2 (Task 5) takes this out, with the installed program and its own version.
+  val judged = if (entry.builtIn) entry.copy(minVersion = null) else entry
+  return j3.agents.catalogState(judged, path, state.copy(found = state.found && !failed, version = cli?.version ?: state.version))
 }
 
 private fun runs(state: j3.agents.AgentRowState?): Boolean = state is j3.agents.AgentRowState.Ready || state is j3.agents.AgentRowState.Found

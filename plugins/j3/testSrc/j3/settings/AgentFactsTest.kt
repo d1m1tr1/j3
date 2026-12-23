@@ -404,4 +404,14 @@ class AgentFactsTest {
     assertEquals(j3.ui.chat.SET_UP, j3.ui.chat.signInText(known(true, null, null, j3.agents.NO_ACP_MODE)))
     assertEquals(j3.ui.chat.SET_UP, j3.ui.chat.signInText(known(true, null, null, "did not answer in time")))
   }
+
+  @Test
+  fun `N90 - while threads run the copy of an adapter, no row and no picker calls Claude Code or Codex too old`() {
+    // The version of a check is the adapter's, and says nothing of the program.
+    val checks = mapOf("claude" to known(true, "0.119.2", true), "codex" to known(true, "0.17.0", true))
+    assertEquals(listOf("claude", "codex"), pickerChoices(listOf("claude" to "Claude Code", "codex" to "Codex"), checks, emptySet(), chosen = null).first.map { it.first })
+    // An older installed program does not keep a thread from running.
+    val row = catalogPageRow(entry("claude"), "Claude Code", known(true, "0.119.2", true), claudeCli.copy(version = "2.1.290"), emptySet())
+    assertEquals("Ready · 2.1.290 · signed in", row.words)
+  }
 }

@@ -46,7 +46,8 @@ class AgentCatalogTest {
         assertFalse(carriesSecret(it.commands.first()), it.id)
       }
       else if (!it.builtIn) assertNull(it.loginCommand, "no sign-in is offered for an agent that cannot be started: ${it.id}")
-      assertNull(it.minVersion, "no vendor's page names a version that is needed: ${it.id}")
+      // The numbers that the pinned adapters name; no vendor's page names one for another agent.
+      assertEquals(mapOf("claude" to "2.1.327", "codex" to "0.166.0")[it.id], it.minVersion, it.id)
       assertTrue(Regex("\\d{4}-\\d{2}-\\d{2}").matches(it.checkedOn), it.id)
     }
     assertEquals(AgentMark("O", 0x5FAD65, 0x1E1F22), catalogMark(opencode))
@@ -71,24 +72,8 @@ class AgentCatalogTest {
     assertEquals(AgentRowState.NotSupported("2026-12-01"), catalogState(cursor, null, null))
     assertEquals(AgentRowState.NotSupported("2026-12-01"), catalogState(entry("grok"), "/x/grok", AgentState(true, "1.0", true, "")), "the user's word: Grok Build is not supported")
     assertEquals("antigravity", AGENT_CATALOG.filter { it.commands.isNotEmpty() }.last().id, "Antigravity, nice to have, comes last")
-    assertEquals(AgentRowState.Ready("2.1.4"), catalogState(entry("claude"), "/x/claude", AgentState(true, "2.1.4", true, "")), "a built-in agent has j3's own way to start it")
-  }
-
-  @Test
-  fun versionAtLeast() {
-    assertTrue(versionAtLeast("0.10.0", "0.9"))
-    assertTrue(versionAtLeast("1.0.0-beta.1", "1.0.0"), "the number decides")
-    assertFalse(versionAtLeast("0.3.1", "0.4"))
-    assertTrue(versionAtLeast("0.4", "0.4.0"))
-    assertTrue(versionAtLeast("v2.1", "2.0.9"))
-    assertFalse(versionAtLeast("2", "2.0.1"))
-    assertTrue(versionAtLeast("2026.10.08", "2026.9.30"))
-    assertFalse(versionAtLeast("", "0.4"))
-    assertFalse(versionAtLeast("latest", "0.4"))
-    assertTrue(versionAtLeast("0.1", ""), "nothing is asked for")
-    assertTrue(versionAtLeast("0.1", "soon"))
-    assertFalse(versionAtLeast("99999999999999999999.1", "1"), "a number beyond sense is no version")
-    assertFalse(versionAtLeast("1.".repeat(1_000_000), "1"))
+    assertEquals(AgentRowState.Ready("2.1.352"), catalogState(entry("claude"), "/x/claude", AgentState(true, "2.1.352", true, "")), "a built-in agent has j3's own way to start it")
+    assertEquals(AgentRowState.TooOld("2.1.4", "2.1.327"), catalogState(entry("claude"), "/x/claude", AgentState(true, "2.1.4", true, "")))
   }
 
   @Test

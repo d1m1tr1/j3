@@ -22,7 +22,7 @@ import j3.settings.installPage
  * first word is looked for on `PATH`; empty when none is confirmed. [loginCommand] is the argv of the vendor's
  * sign-in, run in a terminal the user sees; null when none is confirmed. [docsSource] is the vendor's page the
  * commands were read from on [checkedOn]. [installUrl] is the vendor's page on installing; empty when none was
- * read. [minVersion] is the oldest version that will do, when a vendor's page names one. A [builtIn] agent is
+ * read. [minVersion] is the oldest version that will do, when a vendor's page or the pinned adapter names one. A [builtIn] agent is
  * started by j3's own definition and has no command here.
  */
 data class AgentCatalogEntry(
@@ -47,11 +47,12 @@ private const val CHECKED = "2026-12-01"
  *   confirmed by a real handshake on the user's machine.
  * - Cursor: no command. Every page of its documentation that was asked for on that day answered with a redirect
  *   to another vendor's pages, so nothing could be read from Cursor itself.
- * No page names a version that is needed.
+ * No page names a version that is needed. Those of Claude Code and Codex are the lowest that the pinned adapters name
+ * (`minimumClaudeCodeVersion`, `minimumCodexVersion`): they are set again with each new pin.
  */
 val AGENT_CATALOG: List<AgentCatalogEntry> = listOf(
-  AgentCatalogEntry("claude", "Claude", "C", 0xE08855, emptyList(), null, installPage("claude").orEmpty(), "", CHECKED, null, builtIn = true),
-  AgentCatalogEntry("codex", "Codex", "X", 0x6B9BFA, emptyList(), null, installPage("codex").orEmpty(), "", CHECKED, null, builtIn = true),
+  AgentCatalogEntry("claude", "Claude", "C", 0xE08855, emptyList(), null, installPage("claude").orEmpty(), "", CHECKED, "2.1.327", builtIn = true),
+  AgentCatalogEntry("codex", "Codex", "X", 0x6B9BFA, emptyList(), null, installPage("codex").orEmpty(), "", CHECKED, "0.166.0", builtIn = true),
   AgentCatalogEntry(
     "opencode", "OpenCode", "O", 0x5FAD65, listOf(listOf("opencode", "acp")), listOf("opencode", "auth", "login"),
     "https://opencode.ai/docs/", "https://opencode.ai/docs/acp/", CHECKED, null,
@@ -127,47 +128,12 @@ fun catalogState(entry: AgentCatalogEntry, path: String?, probe: AgentState?): A
   if (!probe.found) return AgentRowState.Failed(probe.detail)
   val version = version(probe.version)
   val min = entry.minVersion
-  if (version != null && min != null && !versionAtLeast(version, min)) return AgentRowState.TooOld(version, min)
+  if (version != null && min != null && !accepted(version, min)) return AgentRowState.TooOld(version, min)
   return when (probe.signedIn) {
     true -> AgentRowState.Ready(version)
     false -> AgentRowState.NeedsSignIn
     null -> AgentRowState.Found(version)
   }
-}
-
-private const val VERSION_READ = 64
-private const val PART_DIGITS = 9
-
-/** The numbers a version starts with (`1.0.0-beta.1` → 1, 0, 0; a leading `v` aside); null when it starts with none, or one of them or the whole word is beyond sense. */
-private fun numbers(version: String): List<Long>? {
-  if (version.length > VERSION_READ) return null
-  val text = version.trim().removePrefix("v")
-  val out = ArrayList<Long>()
-  var i = 0
-  while (i < text.length) {
-    val start = i
-    while (i < text.length && text[i] in '0'..'9') i++
-    if (i == start || i - start > PART_DIGITS) return if (i == start && out.isNotEmpty()) out else null
-    out += text.substring(start, i).toLong()
-    if (i < text.length && text[i] == '.') i++ else break
-  }
-  return out.ifEmpty { null }
-}
-
-/**
- * Whether [version] is [min] or newer: the numbers decide, part by part, a missing part counting as 0; what
- * follows the numbers (`-beta.1`) is not looked at. False for a version without numbers; true when [min] has none:
- * nothing is asked for then.
- */
-fun versionAtLeast(version: String, min: String): Boolean {
-  val wanted = numbers(min) ?: return true
-  val have = numbers(version) ?: return false
-  for (k in 0 until maxOf(wanted.size, have.size)) {
-    val a = have.getOrElse(k) { 0 }
-    val b = wanted.getOrElse(k) { 0 }
-    if (a != b) return a > b
-  }
-  return true
 }
 
 private const val NOT_AN_AGENT = "Did not answer as an agent does"

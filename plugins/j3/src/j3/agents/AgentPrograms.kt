@@ -1,0 +1,85 @@
+package j3.agents
+
+import com.intellij.diagnostic.rethrowControlFlowException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.ConcurrentHashMap
+
+/*
+ * The version of the installed program of each agent, and whether j3 takes it (spec 2026-12-23, "One snapshot of what
+ * is ready"). A version is read by `--version`, and kept while the file of the program is the same.
+ */
+
+/** How long `--version` may take. */
+const val VERSION_LIMIT_MS: Long = 5_000
+
+/** How long the version of a script counts: what it starts can be updated without its file. */
+private const val SCRIPT_AGAIN_MS = 24 * 3_600_000L
+
+/** True when [version] is no version, or [minimum] is null. By [compareVersions]. */
+fun accepted(version: String?, minimum: String?): Boolean {
+  if (version == null || minimum == null) return true
+  return (compareVersions(version, minimum) ?: return true) >= 0
+}
+
+/** What [program] says its version is, in the environment [env]; null when it says none within [limitMs]. */
+suspend fun readVersion(program: InstalledProgram, env: Map<String, String>, limitMs: Long = VERSION_LIMIT_MS): String? =
+  AgentProbe().version(program.agentId, programEnv(program, env), program.path, limitMs)
+
+/**
+ * The version of the installed program of each agent, [read] once and kept while its file is the same ([FileMark]). One
+ * that could not be read is not kept: it is asked again at the next need. [now] is in milliseconds.
+ */
+class ProgramVersions(private val read: suspend (InstalledProgram) -> String?, private val now: () -> Long) {
+  private class Kept(val mark: FileMark, val version: String, val readAt: Long)
+
+  private val kept = ConcurrentHashMap<String, Kept>()
+  /** By agent: one program is started at a time. */
+  private val reading = ConcurrentHashMap<String, Mutex>()
+  /** By agent: goes up with [put] and [forget], so that a read that began before them is not kept. Guarded by itself. */
+  private val changes = HashMap<String, Int>()
+
+  /** The kept version while the [FileMark] is the same, else read now. Null: not readable. */
+  suspend fun of(program: InstalledProgram): String? {
+    keptOf(program)?.let { return it.version }
+    return lockOf(program).withLock {
+      // Whoever was before can have read it.
+      keptOf(program)?.version ?: readNow(program)
+    }
+  }
+
+  /** For a script whose last read is 24 h old: reads again. Called beside a message, never before it. */
+  suspend fun refreshIfDue(program: InstalledProgram) {
+    if (!isDue(program)) return
+    lockOf(program).withLock { if (isDue(program)) readNow(program) }
+  }
+
+  /** Puts in what the owner of an update read itself. */
+  fun put(program: InstalledProgram, version: String?): Unit = synchronized(changes) {
+    changes.merge(program.agentId, 1, Int::plus)
+    if (version == null) kept.remove(program.agentId) else kept[program.agentId] = Kept(program.mark, version, now())
+  }
+
+  fun forget(agentId: String): Unit = synchronized(changes) {
+    changes.merge(agentId, 1, Int::plus)
+    kept.remove(agentId)
+  }
+
+  private fun lockOf(program: InstalledProgram): Mutex = reading.computeIfAbsent(program.agentId) { Mutex() }
+
+  private fun keptOf(program: InstalledProgram): Kept? = kept[program.agentId]?.takeIf { it.mark == program.mark }
+
+  /** Also when the clock was set back since: how long ago the read was is not known then. */
+  private fun isDue(program: InstalledProgram): Boolean = program.script && keptOf(program)?.let { now() - it.readAt !in 0 until SCRIPT_AGAIN_MS } == true
+
+  /** Reads the version and keeps it. A daily read that says nothing leaves the version that is kept, for one more day. */
+  private suspend fun readNow(program: InstalledProgram): String? {
+    val before = synchronized(changes) { changes[program.agentId] }
+    val said = try { read(program) } catch (e: Exception) { rethrowControlFlowException(e); null }
+    synchronized(changes) {
+      if (changes[program.agentId] != before) return keptOf(program)?.version ?: said
+      (said ?: keptOf(program)?.version)?.let { kept[program.agentId] = Kept(program.mark, it, now()) }
+    }
+    return said
+  }
+}
