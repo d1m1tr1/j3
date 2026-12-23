@@ -1,6 +1,8 @@
 package j3.ui.web
 
 import com.intellij.openapi.Disposable
+import j3.browser.WebEdit
+import j3.browser.WebSpot
 import kotlinx.coroutines.flow.StateFlow
 import javax.swing.JComponent
 
@@ -47,6 +49,14 @@ internal interface BrowserView : Disposable {
   fun zoom(delta: Int)
   /** A new tab of the user in the same thread. */
   fun newTab()
+  /** Called for a right click in the page. */
+  var onMenu: ((WebSpot) -> Unit)?
+  /** Whether the page of [spot] is still there; says so when it is not. What follows does nothing then, and gives false. */
+  fun still(spot: WebSpot): Boolean
+  /** Opens [url], which was under [spot], beside this tab. */
+  fun openInTab(url: String, spot: WebSpot): Boolean
+  fun edit(edit: WebEdit, spot: WebSpot): Boolean
+  fun savePicture(spot: WebSpot): Boolean
   /** Closes this tab. */
   fun close()
   fun developerTools()

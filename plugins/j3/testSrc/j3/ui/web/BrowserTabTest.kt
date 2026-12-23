@@ -1,5 +1,7 @@
 package j3.ui.web
 
+import j3.browser.WebEdit
+import j3.browser.WebSpot
 import j3.threads.ThreadState
 import j3.ui.RowAct
 import j3.ui.rowMenu
@@ -52,6 +54,11 @@ class BrowserTabTest {
       override fun back() { events += "back" }
       override fun forward() { events += "forward" }
       override fun developerTools() { events += "tools" }
+      override var onMenu: ((WebSpot) -> Unit)? = null
+      override fun still(spot: WebSpot) = (spot.document == 1L).also { if (!it) events += "changed" }
+      override fun openInTab(url: String, spot: WebSpot) = still(spot).also { if (it) events += "tab $url" }
+      override fun edit(edit: WebEdit, spot: WebSpot) = still(spot).also { if (it) events += "$edit" }
+      override fun savePicture(spot: WebSpot) = still(spot).also { if (it) events += "save ${spot.picture}" }
       override fun newTab() { events += "new" }
       override fun close() { events += "close" }
       override fun zoom(delta: Int) { state.value = state.value.copy(zoom = zoomAfter(state.value.zoom, delta)) }
@@ -197,6 +204,29 @@ class BrowserTabTest {
     assertEquals(100, flow.value.zoom, "a press on the number")
     click(px(20))
     assertEquals(100, flow.value.zoom, "its name does nothing")
+  }
+
+  private fun spot(document: Long = 1) =
+    WebSpot(10, 10, "https://tern.example/b", "https://tern.example/p.png", true, "example.com", false, WebEdit.entries.toSet(), document, 7)
+
+  @Test
+  fun `the rows of a right click act on what was under it`() = withPanel(ofFile = false) { panel, _, events ->
+    panel.showState(BrowserState(shop, back = true))
+    fun press(spot: WebSpot, words: String) = panel.pageMenu(spot).rows().single { it.text == words }.doClick(0)
+    press(spot(), "Open link in new tab")
+    press(spot(), "Open picture in new tab")
+    press(spot(), "Save picture…")
+    val text = spot().copy(link = null, picture = null, hasPicture = false)
+    press(text, "Copy")
+    press(text, "Search the web for “example.com”")
+    press(text.copy(field = true), "Select all")
+    press(text.copy(selection = ""), "Back")
+    assertEquals(listOf("tab https://tern.example/b", "tab https://tern.example/p.png", "save https://tern.example/p.png", "COPY", "tab https://www.google.com/search?q=example.com", "SELECT_ALL", "back"), events)
+    events.size.let { before ->
+      press(spot(document = 0), "Copy link address")
+      press(text.copy(selection = "", document = 0), "Back")
+      assertEquals(listOf("changed", "changed"), events.drop(before))
+    }
   }
 
   @Test
@@ -614,6 +644,21 @@ class BrowserTabTest {
     val narrow = menu(MenuFacts(BrowserState(shop, back = true), false, true, barParts(256), null, true, true))
     (narrow.components.last() as javax.swing.JMenuItem).isArmed = true
     draw(narrow, 368, 16, 328, narrow.preferredSize.height)
+  }
+
+  /** The frame B5 as it is built. */
+  @Test
+  fun `pictures of a right click`() = pictures("click", 700) { draw ->
+    val facts = MenuFacts(BrowserState(shop, back = true), false, false, barParts(672), false, true, true)
+    val none = spot().copy(link = null, picture = null, hasPicture = false, selection = "")
+    var y = 16
+    for ((left, right) in listOf(none to spot().copy(picture = null, hasPicture = false), none.copy(field = true, can = setOf(WebEdit.PASTE, WebEdit.SELECT_ALL)) to none.copy(selection = "winter coats"),
+                                 spot().copy(link = null) to spot())) {
+      val high = listOf(left to 24, right to 368).maxOf { (spot, x) ->
+        browserMenuView(pageMenu(spot, facts)) {}.let { menu -> menu.preferredSize.height.also { draw(menu, x, y, 328, it) } }
+      }
+      y += high + 16
+    }
   }
 
   /** The frame B3 as it is built. */

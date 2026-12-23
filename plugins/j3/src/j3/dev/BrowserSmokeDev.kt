@@ -93,6 +93,7 @@ private class LocalPages(private val run: String) : AutoCloseable {
     val title = when (step) {
       "link" -> "Link"
       "loop" -> "Loop"
+      "menu" -> "Menu"
       "start" -> if (marker == null) "Controls" else "Unexpected"
       "agent" -> if (marker == null) "Private" else "Unexpected"
       "agent-check" -> if (marker == "private") "AgentReady" else "Unexpected"
@@ -114,6 +115,10 @@ private class LocalPages(private val run: String) : AutoCloseable {
     }
     request.responseHeaders.set("Content-Type", "text/html; charset=utf-8")
     request.responseHeaders.set("Cache-Control", "no-store")
+    // Each at a place of its own, for a right click there.
+    val places = if (step != "menu") "" else """<style>.at{position:absolute;left:20px;margin:0;padding:4px;height:16px;width:160px;background:#fff}</style>
+      <a class="at" style="top:300px" href="other">link</a><input class="at" style="top:340px" value="words" onselect="document.title='Selected'">
+      <input class="at" style="top:380px" type="password" value="j3-smoke-password">"""
     // The loop asks the other server all the time, in a frame. A script of a private page that was allowed can ask it, as before.
     val target = request.requestURI.rawQuery?.takeIf { it.startsWith("http://127.0.0.1:") && '\'' !in it }.orEmpty()
     val loop = if (step != "loop") "" else """<iframe id="f"></iframe><script>setInterval(() => {
@@ -129,6 +134,7 @@ private class LocalPages(private val run: String) : AutoCloseable {
         onkeydown="if(event.key==='Enter')document.title='Pressed'">
       <input type="password" value="j3-smoke-password" aria-label="Password">
       $loop
+      $places
       <script>window.onscroll=()=>{if(scrollY>0)document.title='Scrolled'}</script>
     """.trimIndent().toByteArray()
     request.sendResponseHeaders(200, body.size.toLong())
@@ -419,6 +425,41 @@ private class SmokeRun(private val project: Project, private val fixture: LocalP
     waitTitle(tab, "AgentReady")
   }
 
+  /** A right click of the user on a link, a field and a password: what the menu is told, and an edit that reaches the field. No menu is opened, and nothing goes to the clipboard. */
+  private suspend fun menus() {
+    val tab = open("menu", "Menu")
+    step = "menu-spots"
+    delay(400)
+    suspend fun click(y: Int): j3.browser.WebSpot = withContext(Dispatchers.EDT) {
+      val view = checkNotNull(j3.ui.web.browserViewOf(tab.tabId))
+      val shown = view.onMenu
+      val spots = ArrayList<j3.browser.WebSpot>()
+      view.onMenu = { spots += it }
+      try {
+        val target = checkNotNull(javax.swing.SwingUtilities.getDeepestComponentAt(view.component, 40, y))
+        val at = javax.swing.SwingUtilities.convertPoint(view.component, 40, y, target)
+        for (id in listOf(java.awt.event.MouseEvent.MOUSE_PRESSED, java.awt.event.MouseEvent.MOUSE_RELEASED)) {
+          target.dispatchEvent(java.awt.event.MouseEvent(target, id, System.currentTimeMillis(), java.awt.event.InputEvent.BUTTON3_DOWN_MASK, at.x, at.y, 1,
+                                                         id == java.awt.event.MouseEvent.MOUSE_PRESSED, java.awt.event.MouseEvent.BUTTON3))
+        }
+        withTimeoutOrNull(3_000) { while (spots.isEmpty()) delay(50) }
+        delay(200)
+        spots.single()
+      }
+      finally {
+        view.onMenu = shown
+      }
+    }
+    check(click(308).let { it.link == fixture.base + "other" && !it.field && it.picture == null })
+    step = "menu-password"
+    check(click(388).let { it.field && j3.browser.WebEdit.COPY !in it.can && j3.browser.WebEdit.CUT !in it.can })
+    step = "menu-field"
+    val field = click(348)
+    check(field.field && j3.browser.WebEdit.COPY in field.can)
+    check(withContext(Dispatchers.EDT) { checkNotNull(j3.ui.web.browserViewOf(tab.tabId)).edit(j3.browser.WebEdit.SELECT_ALL, field) })
+    waitTitle(tab, "Selected")
+  }
+
   /** Types [address] into the bar of [tab] and presses Enter. */
   private suspend fun type(tab: BrowserTabFile, address: String) = withContext(Dispatchers.EDT) {
     fun find(c: java.awt.Component): javax.swing.text.JTextComponent? =
@@ -500,6 +541,7 @@ private class SmokeRun(private val project: Project, private val fixture: LocalP
     open("other", "Separate", true, second)
     typed()
     shared()
+    menus()
     // Give Chromium's cookie store time to write before requesting an ordinary app quit.
     delay(1_000)
   }
@@ -527,7 +569,7 @@ internal suspend fun browserSmoke(project: Project, prior: String? = null): Stri
       fixture.start()
       val smoke = SmokeRun(project, fixture, run)
       try {
-        val done = withTimeoutOrNull(58_000) {
+        val done = withTimeoutOrNull(65_000) {
           smoke.run(prior != null)
           true
         }
@@ -538,7 +580,7 @@ internal suspend fun browserSmoke(project: Project, prior: String? = null): Stri
         smoke.close()
       }
     }
-    if (prior == null) "controls=true ownership=true isolation=true stale=true html=true inspector=true diagnostics=true typed=true shared=true run=$run"
+    if (prior == null) "controls=true ownership=true isolation=true stale=true html=true inspector=true diagnostics=true typed=true shared=true menus=true run=$run"
     else "restored=true private=true"
   }
   catch (e: Exception) {

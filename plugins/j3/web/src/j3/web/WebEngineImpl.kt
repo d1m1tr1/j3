@@ -18,10 +18,12 @@ import com.jetbrains.cef.JCefAppConfig
 import j3.browser.BrowserDiagnostics
 import j3.browser.MainLoad
 import j3.browser.WebCommand
+import j3.browser.WebEdit
 import j3.browser.WebEngine
 import j3.browser.WebEvents
 import j3.browser.WebPage
 import j3.browser.WebReply
+import j3.browser.WebSpot
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -34,6 +36,7 @@ import org.cef.CefApp
 import org.cef.CefClient
 import org.cef.browser.CefBrowser
 import org.cef.browser.CefBrowserOsrWithHandler
+import org.cef.browser.CefFrame
 import org.cef.browser.CefRequestContext
 import org.cef.handler.CefRequestContextHandlerAdapter
 import org.cef.network.CefCookieManager
@@ -230,6 +233,41 @@ internal class ChromiumPage(
     component.revalidate()
     component.repaint()
     if (!CefClient.isNativeBrowserCreationStarted(cef)) view.createImmediately()
+  }
+
+  /** The last right click, and the frame that it was in. */
+  @Volatile private var spot: Pair<WebSpot, String>? = null
+  private val spots = AtomicLong()
+
+  /** The user made a right click in the frame [frame]; [make] reads what is there. On the engine's thread. */
+  fun rightClick(frame: String, make: (id: Long, document: Long) -> WebSpot) {
+    if (!usable()) return
+    val made = make(spots.incrementAndGet(), document)
+    spot = made to frame
+    // A picture can be cut out only after it was found: see [picture].
+    onEdt { events.menu(made.copy(hasPicture = false)) }
+  }
+
+  /** The frame of the right click [id]; null when the page, or the last click, is another one. */
+  private fun frameOf(id: Long): CefFrame? {
+    val (made, frame) = spot ?: return null
+    if (!usable() || made.id != id || made.document != document) return null
+    return browser?.cefBrowser?.getFrameByIdentifier(frame)?.takeIf { it.isValid }
+  }
+
+  override fun edit(edit: WebEdit, spot: Long): Boolean {
+    val frame = frameOf(spot) ?: return false
+    when (edit) {
+      WebEdit.CUT -> frame.cut()
+      WebEdit.COPY -> frame.copy()
+      WebEdit.PASTE -> frame.paste()
+      WebEdit.SELECT_ALL -> frame.selectAll()
+    }
+    return true
+  }
+
+  override fun download(url: String, document: Long) {
+    if (usable() && document == this.document && webUri(url) != null) browser?.cefBrowser?.startDownload(url)
   }
 
   /** Supply a request context without installing the default IntelliJ URL and certificate handlers. */

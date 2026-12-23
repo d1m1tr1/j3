@@ -13,6 +13,17 @@ interface WebEngine {
 
 class WebResource(val bytes: ByteArray, val mime: String)
 
+enum class WebEdit { CUT, COPY, PASTE, SELECT_ALL }
+
+/**
+ * What is under a right click at [x], [y] of the page's component. [link] and [picture] are addresses with http or https only,
+ * else null. [hasPicture]: there is a picture that can be cut out of what the page shows. [can]: what the page lets do there.
+ * All of it is of the page, so none of it is to be trusted. [id] names the spot for [WebPage].
+ */
+data class WebSpot(
+  val x: Int, val y: Int, val link: String?, val picture: String?, val hasPicture: Boolean, val selection: String, val field: Boolean, val can: Set<WebEdit>, val document: Long, val id: Long,
+)
+
 interface WebEvents {
   val localHost: String? get() = null
   /** Only the local page of this tab can answer. Call on a worker thread. */
@@ -52,6 +63,8 @@ interface WebEvents {
    */
   fun began(): Int? = null
   fun stands(began: Int?): Boolean = true
+  /** The user made a right click in the page. Call on the event thread. */
+  fun menu(spot: WebSpot) {}
   /** Answer on the event thread. Discard the callback to deny. */
   fun download(address: String, name: String, answer: (Boolean) -> Unit) = answer(false)
   fun permission(address: String, permission: String, answer: (Boolean) -> Unit) = answer(false)
@@ -69,6 +82,10 @@ interface WebPage : Disposable {
   fun find(text: String, forward: Boolean)
   fun zoomTo(percent: Int)
   fun developerTools()
+  /** Does [edit] in the frame of the right click [spot], whoever has the focus now. False when that frame, or the page, is another one. */
+  fun edit(edit: WebEdit, spot: Long): Boolean
+  /** Saves [url] as a download of the page [document]: the user is asked as for each one. */
+  fun download(url: String, document: Long)
   /** Clear the page history on both sides of manual control. */
   fun diagnosticsEnabled(enabled: Boolean) {}
   /** The caller must check the session, tab and control generation in [allowed], including after suspension. */

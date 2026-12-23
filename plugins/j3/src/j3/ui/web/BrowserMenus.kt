@@ -1,5 +1,7 @@
 package j3.ui.web
 
+import j3.browser.WebEdit
+import j3.browser.WebSpot
 import j3.ui.web.BrowserAct.*
 
 /** What a row of a menu of the browser does. */
@@ -56,6 +58,49 @@ private fun address(facts: MenuFacts): List<BrowserRow> {
 private fun forMessage(facts: MenuFacts, row: BrowserRow) = if (facts.takesMessages) row else row.copy(enabled = false, tip = browserWord("messages.none"))
 
 private fun addShot(facts: MenuFacts) = forMessage(facts, row(ADD_SHOT, "menu.shot.add", "add-message", on = there(facts)))
+
+/** The rows of a right click on [spot], in the groups of B5. */
+internal fun pageMenu(spot: WebSpot, facts: MenuFacts): List<List<BrowserRow>> {
+  val picture = spot.picture != null || spot.hasPicture
+  val rows = when {
+    spot.field -> listOf(listOf(edit(spot, WebEdit.CUT), edit(spot, WebEdit.COPY), edit(spot, WebEdit.PASTE)), listOf(edit(spot, WebEdit.SELECT_ALL)))
+    // Before the selection: a right click selects the word under it, also that of a link.
+    spot.link != null || picture -> (if (spot.link == null) emptyList() else listOf(
+      listOf(row(LINK_TAB, "menu.link.tab", "plus"), row(LINK_SYSTEM, "menu.link.system", "system")),
+      listOf(row(COPY_LINK, "menu.link.copy", "copy"), forMessage(facts, row(ADD_LINK, "menu.link.add", "add-message"))),
+    )) + if (!picture) emptyList() else listOf(
+      if (spot.picture == null) emptyList() else listOf(row(PICTURE_TAB, "menu.picture.tab", "plus"), row(SAVE_PICTURE, "menu.picture.save", "save")),
+      listOfNotNull(
+        row(COPY_PICTURE, "menu.picture.copy", "copy").takeIf { spot.hasPicture }, row(COPY_PICTURE_ADDRESS, "menu.picture.address", "link").takeIf { spot.picture != null },
+        forMessage(facts, row(ADD_PICTURE, "menu.picture.add", "add-message")).takeIf { spot.hasPicture }),
+    )
+    spot.selection.isNotBlank() -> listOf(
+      listOf(edit(spot, WebEdit.COPY), forMessage(facts, row(ADD_TEXT, "menu.text.add", "add-message"))),
+      listOf(BrowserRow(SEARCH_WEB, browserWord("menu.search", searchLabel(spot.selection)), "search")))
+    else -> listOf(ways(facts) + reload(facts), address(facts), if (facts.shots) listOf(addShot(facts)) else emptyList(), listOf(find(facts), row(TOOLS, "tools", "tools")))
+  }
+  val tools = if (rows.last().any { it.act == TOOLS }) emptyList() else listOf(listOf(row(TOOLS, "tools", "tools")))
+  return (rows + tools).filter { it.isNotEmpty() }
+}
+
+private fun edit(spot: WebSpot, edit: WebEdit): BrowserRow = when (edit) {
+  WebEdit.CUT -> row(CUT, "menu.cut", "cut", "⌘X", WebEdit.CUT in spot.can)
+  // What is selected in the page itself can always be copied.
+  WebEdit.COPY -> row(COPY, "menu.copy", "copy", "⌘C", !spot.field || WebEdit.COPY in spot.can)
+  WebEdit.PASTE -> row(PASTE, "menu.paste", "paste", "⌘V", WebEdit.PASTE in spot.can)
+  WebEdit.SELECT_ALL -> row(SELECT_ALL, "menu.all", "select-all", "⌘A", WebEdit.SELECT_ALL in spot.can)
+}
+
+/** [words] of a page on one plain line, and only the start of them. */
+private fun searchLabel(words: String): String {
+  val line = oneLine(words)
+  return if (line.length <= SEARCH_LABEL) line else line.take(SEARCH_LABEL).dropLastWhile(Char::isHighSurrogate) + "…"
+}
+
+private const val SEARCH_LABEL = 24
+
+/** [words] of a page without line ends, marks of direction and runs of blanks. */
+internal fun oneLine(words: String): String = j3.threads.plainLine(words).trim().replace(Regex("\\s+"), " ")
 
 internal val ZOOM_STEPS = listOf(50, 67, 75, 80, 90, 100, 110, 125, 150, 200, 300)
 

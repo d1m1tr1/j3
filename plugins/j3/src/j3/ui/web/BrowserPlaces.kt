@@ -37,8 +37,15 @@ internal fun browserAddress(text: String): String? {
     return browserUrl((if (local) "http://" else "https://") + value)
   }
   if (':' in site || value.contains('/') || value.contains('=') || value.contains('@')) return null
-  return "https://www.google.com/search?q=" + URLEncoder.encode(value, Charsets.UTF_8)
+  return browserSearch(value)
 }
+
+/** The address of a search for [words], also when they look like an address. */
+internal fun browserSearch(words: String): String =
+  "https://www.google.com/search?q=" + URLEncoder.encode(oneLine(words).take(SEARCH_CHARS).dropLastWhile(Char::isHighSurrogate), Charsets.UTF_8)
+
+/** The most of a selection that is searched for: written for an address it still fits in one. */
+private const val SEARCH_CHARS = 800
 
 internal fun browserSite(address: String): String? = browserUrl(address)?.let { URI(it).rawAuthority }
 

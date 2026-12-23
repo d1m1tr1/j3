@@ -2,6 +2,7 @@ package j3.ui.web
 
 import com.intellij.openapi.project.Project
 import j3.browser.WebCommand
+import j3.browser.WebEdit
 import j3.browser.WebEngine
 import j3.browser.WebEvents
 import j3.browser.WebPage
@@ -79,6 +80,14 @@ internal class TestPage(private val events: WebEvents, private val live: Boolean
   var zoomed = 100
   override fun zoomTo(percent: Int) { zoomed = percent }
   override fun developerTools() {}
+  val edits = mutableListOf<String>()
+  var frameGone = false
+  override fun edit(edit: WebEdit, spot: Long): Boolean {
+    if (frameGone) return false
+    edits += "$edit $spot"
+    return true
+  }
+  override fun download(url: String, document: Long) { edits += url }
   override suspend fun perform(command: WebCommand, document: Long, allowed: () -> Boolean): WebReply {
     if (!allowed() || document != this.document) return WebReply("stale", error = true)
     done += command

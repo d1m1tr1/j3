@@ -1,5 +1,7 @@
 package j3.ui.web
 
+import j3.browser.WebEdit
+import j3.browser.WebSpot
 import j3.ui.web.BrowserAct.*
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -71,9 +73,81 @@ class BrowserMenusTest {
     assertTrue(down.row(RELOAD).enabled && down.row(COPY_ADDRESS).enabled)
   }
 
+  private fun spot(link: String? = null, picture: String? = null, hasPicture: Boolean = picture != null, selection: String = "", field: Boolean = false, can: Set<WebEdit> = emptySet()) =
+    WebSpot(10, 10, link, picture, hasPicture, selection, field, can, document = 1, id = 1)
+  private val link = "https://tern.example/other"
+  private val picture = "https://tern.example/coat.png"
+
+  @Test
+  fun `the rows for the page, a link, a picture, a picture in a link, a text and a field`() {
+    val links = listOf(listOf(LINK_TAB, LINK_SYSTEM), listOf(COPY_LINK, ADD_LINK))
+    val pictures = listOf(listOf(PICTURE_TAB, SAVE_PICTURE), listOf(COPY_PICTURE, COPY_PICTURE_ADDRESS, ADD_PICTURE))
+    val tools = listOf(TOOLS)
+    val field = listOf(listOf(CUT, COPY, PASTE), listOf(SELECT_ALL), tools)
+    fun acts(spot: WebSpot, facts: MenuFacts = facts()) = pageMenu(spot, facts).acts()
+    assertEquals(listOf(listOf(BACK, FORWARD, RELOAD), listOf(COPY_ADDRESS, SYSTEM_BROWSER), listOf(ADD_SHOT), listOf(FIND, TOOLS)), acts(spot()))
+    assertEquals(listOf(COPY_PATH, SYSTEM_BROWSER), acts(spot(), facts(file = true))[1])
+    assertEquals(links + listOf(tools), acts(spot(link = link)))
+    // A right click selects the word under it.
+    assertEquals(links + listOf(tools), acts(spot(link = link, selection = "other")))
+    assertEquals(pictures + listOf(tools), acts(spot(picture = picture)))
+    assertEquals(links + pictures + listOf(tools), acts(spot(link = link, picture = picture)))
+    assertEquals(listOf(listOf(COPY, ADD_TEXT), listOf(SEARCH_WEB), tools), acts(spot(selection = "winter coats")))
+    assertEquals(field, acts(spot(field = true)))
+    assertEquals(field, acts(spot(field = true, selection = "words")), "a field offers no message")
+    assertEquals(4, acts(spot(selection = " \n ")).size, "blanks are no text")
+  }
+
+  @Test
+  fun `a picture without an address of the web has no row that opens or copies the address`() {
+    // A javascript, data or blob address comes as none.
+    assertEquals(listOf(listOf(COPY_PICTURE, ADD_PICTURE), listOf(TOOLS)), pageMenu(spot(hasPicture = true), facts()).acts())
+    // One that cannot be cut out, as in a frame of another site.
+    assertEquals(listOf(listOf(PICTURE_TAB, SAVE_PICTURE), listOf(COPY_PICTURE_ADDRESS), listOf(TOOLS)), pageMenu(spot(picture = picture, hasPicture = false), facts()).acts())
+  }
+
+  @Test
+  fun `Cut and Copy follow what the page allows`() {
+    fun on(can: Set<WebEdit>) = pageMenu(spot(field = true, can = can), facts()).flatten().filter { it.enabled }.map { it.act }
+    assertEquals(listOf(CUT, COPY, PASTE, SELECT_ALL, TOOLS), on(WebEdit.entries.toSet()))
+    assertEquals(listOf(PASTE, SELECT_ALL, TOOLS), on(setOf(WebEdit.PASTE, WebEdit.SELECT_ALL)), "a password")
+  }
+
+  @Test
+  fun `what goes to the message is off for a thread that takes none`() {
+    for ((spot, act) in listOf(spot() to ADD_SHOT, spot(link = link) to ADD_LINK, spot(picture = picture) to ADD_PICTURE, spot(selection = "x") to ADD_TEXT)) {
+      assertTrue(pageMenu(spot, facts()).row(act).enabled)
+      val row = pageMenu(spot, facts(takesMessages = false)).row(act)
+      assertFalse(row.enabled)
+      assertEquals("This thread takes no messages.", row.tip)
+    }
+  }
+
+  @Test
+  fun `the words of a right click are the board's`() {
+    fun words(spot: WebSpot) = pageMenu(spot, facts()).flatten().map { it.words }
+    assertEquals(
+      listOf("Open link in new tab", "Open link in system browser", "Copy link address", "Add link to message", "Open picture in new tab", "Save picture…", "Copy picture", "Copy picture address",
+             "Add picture to message", "Developer tools"), words(spot(link = link, picture = picture)))
+    assertEquals(listOf("Copy", "Add to message", "Search the web for “winter coats”", "Developer tools"), words(spot(selection = "winter\n  coats")))
+    assertEquals(listOf("Cut", "Copy", "Paste", "Select all", "Developer tools"), words(spot(field = true)))
+    val long = pageMenu(spot(selection = "a line\nthat is far too long for a menu \u202Eabc"), facts()).row(SEARCH_WEB).words
+    assertEquals("Search the web for “a line that is far too l…”", long)
+    assertEquals(listOf("⌘X", "⌘C", "⌘V", "⌘A", ""), pageMenu(spot(field = true), facts()).flatten().map { it.key })
+  }
+
+  @Test
+  fun `a search is always a search`() {
+    assertEquals("https://www.google.com/search?q=example.com", browserSearch("example.com"))
+    assertEquals("https://www.google.com/search?q=two+%26+three", browserSearch(" two &\n three "))
+    assertTrue(browserSearch("ї".repeat(5000)).length <= 8192)
+    assertEquals(browserSearch("two & three"), browserAddress("two & three"))
+  }
+
   @Test
   fun `every row has an icon of the repository, light and dark`() {
-    val rows = listOf(facts(width = 256), facts(bookmarked = true), facts(file = true)).flatMap { browserMenu(it).flatten() }
+    val rows = listOf(facts(width = 256), facts(bookmarked = true), facts(file = true)).flatMap { browserMenu(it).flatten() } +
+               listOf(spot(), spot(link = link, picture = picture), spot(selection = "x"), spot(field = true)).flatMap { pageMenu(it, facts()).flatten() }
     for (row in rows) for (name in listOf("${row.icon}.svg", "${row.icon}_dark.svg")) {
       assertNotNull(javaClass.getResource("/icons/j3/browser/$name"), "${row.act} $name")
     }

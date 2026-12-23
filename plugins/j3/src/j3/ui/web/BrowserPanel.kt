@@ -11,6 +11,8 @@ import com.intellij.ui.scale.JBUIScale
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
 import j3.J3Paths
+import j3.browser.WebEdit
+import j3.browser.WebSpot
 import j3.ui.kit.KitSizes
 import j3.ui.kit.KitSpace
 import j3.ui.kit.KitColor
@@ -301,6 +303,7 @@ internal class BrowserPanel(
       bind(KeyEvent.VK_EQUALS, modifier) { view.zoom(1) }
       bind(KeyEvent.VK_0, modifier) { view.zoom(0) }
     }
+    view.onMenu = ::showPageMenu
     showState(state)
   }
 
@@ -532,10 +535,8 @@ internal class BrowserPanel(
   internal fun menu(saved: BrowserEntries?): JPopupMenu {
     val kept = saved ?: BrowserEntries()
     val url = savedAddress(state.address)
-    val facts = MenuFacts(
-      state, ofFile && localPath(state.address) != null, privateTab, parts(), if (url == null || saved == null) null else url in kept.bookmarks, takesMessages(), shots = false,
-      hasBookmarks = kept.bookmarks.isNotEmpty(), hasHistory = kept.history.isNotEmpty(),
-    )
+    val facts = facts().copy(
+      bookmarked = if (url == null || saved == null) null else url in kept.bookmarks, hasBookmarks = kept.bookmarks.isNotEmpty(), hasHistory = kept.history.isNotEmpty())
     return browserMenuView(browserMenu(facts), { view.state.value.zoom }, view::zoom, lists = { act ->
       when (act) {
         BrowserAct.BOOKMARKS -> grouped(kept.bookmarks.map { address ->
@@ -548,6 +549,41 @@ internal class BrowserPanel(
     }, run = ::run)
   }
 
+  /** The rows of a right click on [spot]. */
+  internal fun pageMenu(spot: WebSpot): JPopupMenu = browserMenuView(pageMenu(spot, facts())) { act ->
+    if (view.still(spot)) run(act, spot)
+    else {
+      // Said again for each press, also after it was dismissed.
+      dismissed = null
+      message(browserWord("page.changed"))
+    }
+  }
+
+  private fun facts() = MenuFacts(state, localPath(state.address) != null, privateTab, parts(), bookmarked = null, takesMessages(), shots = false)
+
+  private fun showPageMenu(spot: WebSpot) {
+    if (view.component.isShowing) pageMenu(spot).show(view.component, spot.x, spot.y)
+  }
+
+  private fun run(act: BrowserAct, spot: WebSpot) {
+    when (act) {
+      BrowserAct.LINK_TAB -> spot.link?.let { view.openInTab(it, spot) }
+      BrowserAct.LINK_SYSTEM -> spot.link?.let(::openInSystem)
+      BrowserAct.COPY_LINK -> spot.link?.let(::copy)
+      BrowserAct.PICTURE_TAB -> spot.picture?.let { view.openInTab(it, spot) }
+      BrowserAct.SAVE_PICTURE -> view.savePicture(spot)
+      BrowserAct.COPY_PICTURE_ADDRESS -> spot.picture?.let(::copy)
+      BrowserAct.SEARCH_WEB -> view.openInTab(browserSearch(spot.selection), spot)
+      BrowserAct.CUT -> view.edit(WebEdit.CUT, spot)
+      BrowserAct.COPY -> view.edit(WebEdit.COPY, spot)
+      BrowserAct.PASTE -> view.edit(WebEdit.PASTE, spot)
+      BrowserAct.SELECT_ALL -> view.edit(WebEdit.SELECT_ALL, spot)
+      else -> run(act)
+    }
+  }
+
+  private fun copy(text: String) = CopyPasteManager.getInstance().setContents(java.awt.datatransfer.StringSelection(text))
+
   /** At most twelve rows at once; the rest stands under "More". */
   private fun grouped(rows: List<JMenuItem>): List<JMenuItem> =
     if (rows.size <= 12) rows else rows.take(12) + menuList(browserWord("menu.more"), null, grouped(rows.drop(12)))
@@ -558,7 +594,7 @@ internal class BrowserPanel(
       BrowserAct.FORWARD -> view.forward()
       BrowserAct.NEW_TAB -> view.newTab()
       BrowserAct.RELOAD -> view.reload()
-      BrowserAct.COPY_ADDRESS, BrowserAct.COPY_PATH -> shownAddress()?.let { CopyPasteManager.getInstance().setContents(java.awt.datatransfer.StringSelection(it)) }
+      BrowserAct.COPY_ADDRESS, BrowserAct.COPY_PATH -> shownAddress()?.let(::copy)
       BrowserAct.SYSTEM_BROWSER -> openInSystem()
       BrowserAct.BOOKMARK -> state.address.let { url -> changePlaces { bookmark(url, false) } }
       BrowserAct.UNBOOKMARK -> savedAddress(state.address)?.let { url -> changePlaces { removeBookmark(url) } }

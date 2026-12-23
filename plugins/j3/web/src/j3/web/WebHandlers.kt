@@ -1,12 +1,15 @@
 package j3.web
 
 import com.intellij.ui.jcef.JBCefClient
+import j3.browser.WebEdit
+import j3.browser.WebSpot
 import org.cef.CefSettings
 import org.cef.browser.CefBrowser
 import org.cef.browser.CefFrame
 import org.cef.callback.CefBeforeDownloadCallback
 import org.cef.callback.CefCallback
 import org.cef.callback.CefContextMenuParams
+import org.cef.callback.CefContextMenuParams.EditStateFlags
 import org.cef.callback.CefDownloadItem
 import org.cef.callback.CefDownloadItemCallback
 import org.cef.callback.CefJSDialogCallback
@@ -40,7 +43,7 @@ internal fun installHandlers(page: ChromiumPage, client: JBCefClient, cef: CefBr
   client.addDisplayHandler(Display(page), cef)
   client.addDownloadHandler(Downloads(page), cef)
   client.addJSDialogHandler(ScriptDialogs(), cef)
-  client.addContextMenuHandler(RestrictedMenu(), cef)
+  client.addContextMenuHandler(PageMenu(page), cef)
   client.addDragHandler({ _, data, _ -> data == null || data.isFile }, cef)
   client.addDialogHandler({ _, _, _, _, _, _, _, callback ->
     callback.Cancel()
@@ -285,9 +288,23 @@ private class Downloads(private val page: ChromiumPage) : CefDownloadHandlerAdap
   }
 }
 
-private class RestrictedMenu : CefContextMenuHandlerAdapter() {
+/** The engine's own menu stays empty: j3 draws one. What is under the pointer is read here; the engine takes [CefContextMenuParams] back after it. */
+private class PageMenu(private val page: ChromiumPage) : CefContextMenuHandlerAdapter() {
   override fun onBeforeContextMenu(browser: CefBrowser, frame: CefFrame?, params: CefContextMenuParams, model: CefMenuModel) {
     model.clear()
+    val flags = params.editStateFlags
+    val can = buildSet {
+      if (flags and EditStateFlags.CM_EDITFLAG_CAN_CUT != 0) add(WebEdit.CUT)
+      if (flags and EditStateFlags.CM_EDITFLAG_CAN_COPY != 0) add(WebEdit.COPY)
+      if (flags and EditStateFlags.CM_EDITFLAG_CAN_PASTE != 0) add(WebEdit.PASTE)
+      if (flags and EditStateFlags.CM_EDITFLAG_CAN_SELECT_ALL != 0) add(WebEdit.SELECT_ALL)
+    }
+    fun web(url: String?) = url?.takeIf { webUri(it) != null }
+    val picture = params.mediaType == CefContextMenuParams.MediaType.CM_MEDIATYPE_IMAGE
+    page.rightClick(frame?.identifier ?: return) { id, document ->
+      WebSpot(params.xCoord, params.yCoord, web(params.linkUrl), if (picture) web(params.sourceUrl) else null, picture && params.hasImageContents(),
+              params.selectionText.orEmpty().take(j3.sessions.QUOTE_MAX_CHARS + 2), params.isEditable, can, document, id)
+    }
   }
 }
 

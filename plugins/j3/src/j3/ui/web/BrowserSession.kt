@@ -7,10 +7,12 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ProjectManager
 import com.intellij.openapi.util.Disposer
 import j3.browser.WebCommand
+import j3.browser.WebEdit
 import j3.browser.WebEngine
 import j3.browser.WebEvents
 import j3.browser.WebPage
 import j3.browser.WebReply
+import j3.browser.WebSpot
 import j3.talk.AtResume
 import j3.talk.BrowserGate
 import j3.ui.chat.ThreadVirtualFile
@@ -354,6 +356,32 @@ internal class LiveTab(
     state.update { it.copy(zoom = next) }
     page?.zoomTo(next)
   }
+  override var onMenu: ((WebSpot) -> Unit)? = null
+  override fun menu(spot: WebSpot) {
+    if (closed || spot.document != document) return
+    // The host of a page from a file is j3's own, and leads nowhere outside of its tab.
+    fun outside(url: String?) = url?.takeIf { webAddress(it) && (local == null || !it.startsWith("https://${local.host}/")) }
+    onMenu?.invoke(spot.copy(link = outside(spot.link), picture = outside(spot.picture)))
+  }
+
+  override fun still(spot: WebSpot): Boolean = (!closed && spot.document == document).also { if (!it) pageChanged() }
+  private fun pageChanged() = blocked(browserWord("page.changed"))
+
+  override fun openInTab(url: String, spot: WebSpot): Boolean {
+    if (!still(spot) || !webAddress(url)) return false
+    openBeside(NewTab(url, agentCreated, takenOver = state.value.control == BrowserControl.USER, access.segment, offered = false))
+    return true
+  }
+
+  override fun edit(edit: WebEdit, spot: WebSpot): Boolean =
+    still(spot) && (page?.edit(edit, spot.id) == true).also { if (!it) pageChanged() }
+
+  override fun savePicture(spot: WebSpot): Boolean {
+    val url = spot.picture ?: return false
+    if (!still(spot)) return false
+    page?.download(url, spot.document)
+    return true
+  }
   override fun newTab() = openBeside(NewTab("", agentCreated = false, takenOver = false, segmentNow(), offered = false))
   override fun close() = host.close(id)
   override fun developerTools() { page?.developerTools() }
@@ -468,6 +496,9 @@ private fun WebCommand.acts() = this !is WebCommand.Read && this !is WebCommand.
 
 /** True when a tab of [thread] shows the private origin of [address] because the user typed or pressed it ([isPreviewOf]). */
 private fun userPreview(thread: String, address: String): Boolean = tabs.values.any { it.owner == thread && it.isPreview(address) }
+
+/** The view of the open tab [tabId]. */
+internal fun browserViewOf(tabId: String): BrowserView? = tabs[tabId]
 
 /** The user pressed the offer of [address], which the tab [tabId] shows already. False when no such tab is live. */
 internal fun offerPreview(tabId: String, address: String): Boolean {

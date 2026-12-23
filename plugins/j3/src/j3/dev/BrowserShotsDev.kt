@@ -7,6 +7,8 @@ import com.intellij.openapi.application.PathManager
 import j3.ui.kit.KitSwing
 import com.intellij.util.ui.UIUtil
 import j3.J3Paths
+import j3.browser.WebEdit
+import j3.browser.WebSpot
 import j3.ui.J3_DARK
 import j3.ui.J3_LIGHT
 import j3.ui.web.BrowserControl
@@ -98,6 +100,11 @@ private class ShopView(initial: BrowserState, columns: Int) : BrowserView {
   override fun stop() {}
   override fun find(text: String, forward: Boolean) {}
   override fun zoom(delta: Int) {}
+  override var onMenu: ((WebSpot) -> Unit)? = null
+  override fun still(spot: WebSpot) = true
+  override fun openInTab(url: String, spot: WebSpot) = true
+  override fun edit(edit: WebEdit, spot: WebSpot) = true
+  override fun savePicture(spot: WebSpot) = true
   override fun newTab() {}
   override fun close() {}
   override fun developerTools() {}

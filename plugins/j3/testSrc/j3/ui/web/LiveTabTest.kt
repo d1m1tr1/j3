@@ -2,6 +2,8 @@ package j3.ui.web
 
 import com.intellij.openapi.util.Disposer
 import j3.browser.WebCommand
+import j3.browser.WebEdit
+import j3.browser.WebSpot
 import j3.talk.BrowserGate
 import j3.talk.Level
 import j3.talk.TalkService
@@ -453,6 +455,54 @@ class LiveTabTest {
     assertEquals(125, page.zoomed)
     tab.zoom(0)
     assertEquals(100, page.zoomed)
+  }
+
+  private fun spot(link: String? = null, picture: String? = null) = WebSpot(5, 5, link, picture, picture != null, "", false, WebEdit.entries.toSet(), page.document, id = 7)
+
+  @Test
+  fun `a link opens beside the tab with its profile, and in the user's hands only from a tab that is`() = tabs {
+    for (agentCreated in listOf(true, false)) for (control in BrowserControl.entries) {
+      val tab = tab(agentCreated, control)
+      opened.clear()
+      tab.openInTab("https://tern.example/b", spot())
+      assertEquals(listOf(NewTab("https://tern.example/b", agentCreated, takenOver = control == BrowserControl.USER, segment = 0, offered = false)), opened)
+      Disposer.dispose(tab)
+    }
+  }
+
+  @Test
+  fun `a row does nothing after the page changed, and says so`() = tabs {
+    val tab = tab()
+    val spot = spot(link = "https://tern.example/b", picture = "https://tern.example/p.png")
+    assertTrue(tab.edit(WebEdit.PASTE, spot))
+    assertTrue(tab.savePicture(spot))
+    assertEquals(listOf("PASTE 7", "https://tern.example/p.png"), page.edits)
+    page.frameGone = true
+    assertFalse(tab.edit(WebEdit.PASTE, spot), "the frame of the click went")
+    assertEquals("The page changed.", tab.state.value.notice)
+    page.frameGone = false
+    page.arrives("https://tern.example/c")
+    for (row in listOf<() -> Boolean>({ tab.edit(WebEdit.CUT, spot) }, { tab.savePicture(spot) }, { tab.openInTab("https://tern.example/b", spot) }, { tab.still(spot) })) assertFalse(row())
+    assertEquals(2, page.edits.size)
+    assertTrue(opened.isEmpty())
+  }
+
+  @Test
+  fun `the private host of a file is no link and no picture of the menu`() = tabs {
+    val tab = fileTab(BrowserControl.NONE)
+    var seen: WebSpot? = null
+    tab.onMenu = { seen = it }
+    val inside = page.address
+    tab.menu(spot(link = inside, picture = inside))
+    assertEquals(null to null, seen?.link to seen?.picture)
+    assertTrue(seen?.hasPicture == true)
+    tab.menu(spot(link = "https://tern.example/b"))
+    assertEquals("https://tern.example/b", seen?.link)
+    val old = spot()
+    page.arrives(inside)
+    seen = null
+    tab.menu(old)
+    assertEquals(null, seen, "the page went before the menu was there")
   }
 
   @Test
