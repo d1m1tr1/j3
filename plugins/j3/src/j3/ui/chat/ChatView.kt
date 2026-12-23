@@ -422,19 +422,20 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
         take(request)
       }
     }
+    val sentWhenAsked = remember(findQuery, findOpen) { sends.intValue }
     LaunchedEffect(state.items, findQuery, findOpen) {
       val query = if (findOpen) findQuery else ""
       val found = if (query.isBlank()) emptyList() else withContext(Dispatchers.Default) { findInThread(state.items, query) }
       val newQuery = query != searched
       searched = query
       matches = found
+      val lost = findCurrent !in found.indices
       when {
         found.isEmpty() -> findCurrent = -1
-        // Something else is being looked for: start again from its first match, wherever the last one was.
-        newQuery -> { findCurrent = -1; go(forward = true) }
-        // The same search over a conversation that has grown or shrunk: stay where the user is, unless that place is gone.
-        // At its end the conversation is followed: a match in the reply is marked and does not take it away.
-        findCurrent !in found.indices -> if (follow.on) findCurrent = nextMatch(found.size, -1, true) else { findCurrent = -1; go(forward = true) }
+        // Something else is being looked for, or the place that was held is gone: start again from the first match.
+        showsMatch(newQuery, sends.intValue != sentWhenAsked, lost, follow.on) -> { findCurrent = -1; go(forward = true) }
+        newQuery || lost -> findCurrent = nextMatch(found.size, -1, true)
+        // The same search over a conversation that has grown or shrunk: stay where the user is.
       }
     }
     if (findOpen) {
@@ -449,7 +450,8 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
       stepRequest = null
       revealing?.cancel()
     }
-    LaunchedEffect(growth, liveKeys) {
+    // The cards at the end of a turn are blocks without an item of their own.
+    LaunchedEffect(growth, state.blocks.size, liveKeys) {
       if (follow.on && state.blocks.isNotEmpty()) list.scrollToItem(state.blocks.lastIndex, Int.MAX_VALUE / 2)
     }
     Box(Modifier.weight(1f).fillMaxWidth().onGloballyPositioned { sight.view = it.boundsInWindow().let { bounds -> bounds.top.toInt() to bounds.bottom.toInt() } }) {

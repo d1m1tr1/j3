@@ -55,6 +55,14 @@ fun findSummary(query: String, matches: List<FindMatch>, current: Int): String =
 }
 
 /**
+ * Whether the conversation goes to a match by itself when a search is over. With a [newQuery]: unless the user sent
+ * something since they typed it ([sentSince]). With the same one, when the match in front is gone ([lost]): not while the
+ * conversation follows its end ([follows]).
+ */
+internal fun showsMatch(newQuery: Boolean, sentSince: Boolean, lost: Boolean, follows: Boolean): Boolean =
+  if (newQuery) !sentSince else lost && !follows
+
+/**
  * The match to go to from [current], round and round. [current] may be out of range: the conversation changes while
  * the agent writes, and the place held is brought back inside before moving. -1 when there is nothing to go to.
  */
