@@ -77,6 +77,14 @@ class LiveRootTest {
   )
 
   @Test
+  fun `lsof is found where macOS or Linux keeps it, and the first place stands when there is none`() {
+    val linux = temp.resolve("lsof").also { Files.createFile(it); it.toFile().setExecutable(true) }.toString()
+    val none = temp.resolve("none").toString()
+    assertEquals(linux, lsofProgram(listOf(none, linux)))
+    assertEquals(none, lsofProgram(listOf(none, none + "2")))
+  }
+
+  @Test
   fun `with no change of its file the root of A is A's own sleep`() {
     val agent = startAgent()
     try {

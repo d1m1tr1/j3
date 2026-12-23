@@ -354,7 +354,7 @@ object RealProcesses : ProcessTable {
 
   private fun listWriters(path: Path, parse: (String) -> Set<Long>): Observed<Set<Long>> {
     val lister = try {
-      ProcessBuilder("/usr/sbin/lsof", "-nP", "-Fpa", "--", path.toString()).redirectErrorStream(true).start()
+      ProcessBuilder(lsofProgram(), "-nP", "-Fpa", "--", path.toString()).redirectErrorStream(true).start()
     }
     catch (_: IOException) {
       return Observed.Failed
@@ -389,6 +389,13 @@ object RealProcesses : ProcessTable {
   private const val LSOF_LIMIT_MS = 2_000L
   private const val LSOF_MAX_BYTES = 256 * 1024
 }
+
+/** Where the systems keep `lsof`: macOS first, then Linux. Fixed places, so that no `PATH` can name another program. */
+private val LSOF_PLACES = listOf("/usr/sbin/lsof", "/usr/bin/lsof")
+
+/** The `lsof` of this system: the first of [places] that can be run. The first place when there is none, and its start then fails. */
+internal fun lsofProgram(places: List<String> = LSOF_PLACES): String =
+  places.firstOrNull { java.nio.file.Files.isExecutable(Path.of(it)) } ?: places.first()
 
 /** The pids of `lsof -Fpa` output that hold a descriptor open for writing (`aw` or `au`). */
 fun lsofWriters(text: String): Set<Long> {

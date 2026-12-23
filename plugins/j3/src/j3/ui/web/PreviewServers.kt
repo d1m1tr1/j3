@@ -144,7 +144,7 @@ private fun processTree(roots: List<PreviewRoot>): ProcessTree {
 private suspend fun listeners(): List<Listener>? = coroutineScope {
   val user = System.getProperty("user.name") ?: return@coroutineScope null
   if (!user.matches(Regex("[A-Za-z0-9_.][A-Za-z0-9_.-]{0,254}"))) return@coroutineScope null
-  val process = ProcessBuilder("/usr/sbin/lsof", "-nP", "-a", "-u", user, "-iTCP", "-sTCP:LISTEN", "-Fpcn")
+  val process = ProcessBuilder(j3.sessions.lsofProgram(), "-nP", "-a", "-u", user, "-iTCP", "-sTCP:LISTEN", "-Fpcn")
     .redirectError(ProcessBuilder.Redirect.DISCARD).start()
   try {
     val limit = 1_048_576
