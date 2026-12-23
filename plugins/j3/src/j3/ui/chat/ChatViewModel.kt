@@ -1288,9 +1288,10 @@ class ChatViewModel(
    * [closeDraft] for a box that goes away before it showed the draft. It holds what it got back with its tab and
    * what was typed since, never the draft's files: those stay, as [boxAfterRead] keeps them. The draft's files are
    * those of the newest draft: one that another view of the thread handed over since, with a file taken out, counts.
+   * One step under the lock, as [closeDraft]: a message that comes back now is in the box that goes, or finds its write.
    */
   @OptIn(DelicateCoroutinesApi::class)
-  fun closeUnshown(text: String, attachments: List<Attachment> = emptyList()): Job? {
+  fun closeUnshown(text: String, attachments: List<Attachment> = emptyList()): Job? = synchronized(draftLock) {
     if (synchronized(draftLock) { unsavedDraft == null && draftSeen == null }) return closeDraft(text, attachments)
     // A paste on its way is kept as text, and a first message that came back goes in front, as for any box that goes.
     val waiting = pendingPastes.toList()

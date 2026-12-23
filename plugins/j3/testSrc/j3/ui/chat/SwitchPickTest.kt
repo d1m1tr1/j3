@@ -372,6 +372,51 @@ class SwitchPickTest {
   }
 
   @Test
+  fun `N90 - a message stays in the chat until the box that took it with it has written the draft`() = withTempHome {
+    agentTest { scope ->
+      lateinit var model: ChatViewModel
+      val taken = java.util.concurrent.CountDownLatch(1)
+      val writes = java.util.concurrent.CountDownLatch(1)
+      // The box is asked for its files after it took the message, and before it hands its draft over.
+      val files = object : AbstractList<j3.agents.Attachment>() {
+        override val size: Int get() { taken.countDown(); writes.await(); return 0 }
+        override fun get(index: Int): j3.agents.Attachment = throw IndexOutOfBoundsException()
+      }
+      val closes = java.util.concurrent.atomic.AtomicBoolean()
+      val drafts = object : Drafts() {
+        override fun readChecked(threadId: String): Draft? = super.readChecked(threadId).also {
+          if (closes.compareAndSet(true, false)) {
+            kotlin.concurrent.thread(isDaemon = true) { model.closeUnshown("typed since", files) }
+            taken.await()
+          }
+        }
+      }
+      val f = fixture(scope, talked = false, drafts = drafts)
+      model = f.model
+      val starts = CompletableDeferred<Unit>()
+      val fails = CompletableDeferred<Unit>()
+      f.agents.next.onStart = { starts.complete(Unit); fails.await(); throw j3.agents.ProgramProblem.notInstalled("claude-test", "Claude Code") }
+      assertTrue(f.model.send("go on"))
+      f.model.boxEmptied()
+      starts.await()
+      f.model.closed()
+      closes.set(true)
+      fails.complete(Unit)
+      try {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { taken.await() }
+        delay(300)
+        assertTrue(f.session.busy && f.store.transcript(f.id).any { (it as? TranscriptItem.UserMessage)?.text == "go on" }, "it is in the chat while it is in no draft")
+      }
+      finally {
+        writes.countDown()
+      }
+      f.await("the turn is over") { !f.session.busy }
+      DraftWrites.await(f.id)
+      assertEquals("go on\n\ntyped since", Drafts().readChecked(f.id)?.text)
+    }
+  }
+
+  @Test
   fun `N90 - a message that got no reply makes no conversation that is kept`() = withTempHome {
     agentTest { scope ->
       val f = fixture(scope, talked = false)
