@@ -39,7 +39,6 @@ import javax.swing.Icon
 import javax.swing.JButton
 import javax.swing.JComponent
 import javax.swing.JLabel
-import javax.swing.JMenu
 import javax.swing.JMenuItem
 import javax.swing.JPanel
 import javax.swing.JPopupMenu
@@ -135,6 +134,10 @@ internal class BrowserPanel(
   private val say: (JPanel, String) -> Unit = { from, words -> com.intellij.util.ui.accessibility.AccessibleAnnouncerUtil.announce(from, words, false) },
   /** The tab is of a file of the thread. An address of the web can look like one and is none. */
   private val ofFile: Boolean = false,
+  /** Whether the thread of the tab takes something for its next message. */
+  private val takesMessages: () -> Boolean = { false },
+  /** The folder of the bookmarks and the history. */
+  home: () -> java.nio.file.Path = J3Paths::home,
 ) : JPanel(BorderLayout()) {
   private var state = view.state.value
   private var dismissed: String? = null
@@ -223,7 +226,7 @@ internal class BrowserPanel(
   private val system = JButton(browserWord("open.system")).apply { addActionListener { openInSystem() } }
   private val downMark = JLabel()
   private val placesLock = Mutex()
-  private val places by lazy { BrowserPlaces(J3Paths.home()) }
+  private val places by lazy { BrowserPlaces(home()) }
 
   init {
     // A tab that is not shown still counts toward the least width of its editor window: a long label of a card that
@@ -525,50 +528,45 @@ internal class BrowserPanel(
     }
   }
 
-  /** The rows of the three dots, with what left the bar first. [saved]: null when the tab keeps nothing. */
-  internal fun menu(saved: BrowserEntries?): JPopupMenu = JPopupMenu().also { menu ->
-    fun item(words: String, action: () -> Unit) = JMenuItem(words).apply { addActionListener { action() } }
-    for (button in listOf(back, forward, reload, external, tools)) {
-      if (!button.isVisible) menu.add(item(button.toolTipText) { button.doClick(0) }.apply { isEnabled = button.isEnabled })
-    }
-    menu.add(item("Copy Address") {
-      shownAddress()?.let { CopyPasteManager.getInstance().setContents(java.awt.datatransfer.StringSelection(it)) }
-    }.apply { isEnabled = browserUrl(this@BrowserPanel.state.address) != null })
-    menu.add(item("Find on Page…") { showFind() })
-    menu.add(item("Zoom In") { view.zoom(1) })
-    menu.add(item("Zoom Out") { view.zoom(-1) })
-    menu.add(item("Actual Size") { view.zoom(0) })
-    if (saved != null) {
-      menu.addSeparator()
-      savedAddress(state.address)?.let { url ->
-        if (url in saved.bookmarks) menu.add(item("Remove Bookmark") { changePlaces { removeBookmark(url) } })
-        else menu.add(item("Bookmark This Page") { changePlaces { bookmark(url, false) } })
+  /** The rows of the three dots. [saved]: null when the tab keeps nothing, or when it could not be read. */
+  internal fun menu(saved: BrowserEntries?): JPopupMenu {
+    val kept = saved ?: BrowserEntries()
+    val url = savedAddress(state.address)
+    val facts = MenuFacts(
+      state, ofFile && localPath(state.address) != null, privateTab, parts(), if (url == null || saved == null) null else url in kept.bookmarks, takesMessages(), shots = false,
+      hasBookmarks = kept.bookmarks.isNotEmpty(), hasHistory = kept.history.isNotEmpty(),
+    )
+    return browserMenuView(browserMenu(facts), { view.state.value.zoom }, view::zoom, lists = { act ->
+      when (act) {
+        BrowserAct.BOOKMARKS -> grouped(kept.bookmarks.map { address ->
+          menuList(address, null, listOf(
+            menuRow(browserWord("menu.open")) { navigate(address) }, menuRow(browserWord("menu.unbookmark")) { changePlaces { removeBookmark(address) } }))
+        })
+        BrowserAct.HISTORY -> grouped(kept.history.map { address -> menuRow(address) { navigate(address) } }) + menuRow(browserWord("menu.history.clear")) { changePlaces { clearHistory() } }
+        else -> null
       }
-      fun list(words: String, urls: List<String>, bookmarks: Boolean) {
-        val entry = JMenu(words)
-        var group = entry
-        for ((index, url) in urls.withIndex()) {
-          if (index > 0 && index % 12 == 0) {
-            val next = JMenu("More")
-            group.add(next)
-            group = next
-          }
-          if (!bookmarks) group.add(item(url) { navigate(url) })
-          else group.add(JMenu(url).apply {
-            add(item("Open") { navigate(url) })
-            add(item("Remove Bookmark") { changePlaces { removeBookmark(url) } })
-          })
-        }
-        if (urls.isEmpty()) entry.isEnabled = false
-        else if (!bookmarks) {
-          entry.addSeparator()
-          entry.add(item("Clear History") { changePlaces { clearHistory() } })
-        }
-        menu.add(entry)
-      }
-      list("Bookmarks", saved.bookmarks, true)
-      list("History", saved.history, false)
+    }, run = ::run)
+  }
+
+  /** At most twelve rows at once; the rest stands under "More". */
+  private fun grouped(rows: List<JMenuItem>): List<JMenuItem> =
+    if (rows.size <= 12) rows else rows.take(12) + menuList(browserWord("menu.more"), null, grouped(rows.drop(12)))
+
+  private fun run(act: BrowserAct) {
+    when (act) {
+      BrowserAct.BACK -> view.back()
+      BrowserAct.FORWARD -> view.forward()
+      BrowserAct.NEW_TAB -> view.newTab()
+      BrowserAct.RELOAD -> view.reload()
+      BrowserAct.COPY_ADDRESS, BrowserAct.COPY_PATH -> shownAddress()?.let { CopyPasteManager.getInstance().setContents(java.awt.datatransfer.StringSelection(it)) }
+      BrowserAct.SYSTEM_BROWSER -> openInSystem()
+      BrowserAct.BOOKMARK -> state.address.let { url -> changePlaces { bookmark(url, false) } }
+      BrowserAct.UNBOOKMARK -> savedAddress(state.address)?.let { url -> changePlaces { removeBookmark(url) } }
+      BrowserAct.FIND -> showFind()
+      BrowserAct.TOOLS -> view.developerTools()
+      BrowserAct.CLEAR_DATA -> clearData()
+      BrowserAct.CLOSE -> view.close()
+      else -> Unit
     }
-    if (!privateTab) menu.add(item("Clear Browsing Data…") { clearData() })
   }
 }

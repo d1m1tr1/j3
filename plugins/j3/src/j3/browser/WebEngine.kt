@@ -67,7 +67,7 @@ interface WebPage : Disposable {
   fun reload()
   fun stop()
   fun find(text: String, forward: Boolean)
-  fun zoom(delta: Int)
+  fun zoomTo(percent: Int)
   fun developerTools()
   /** Clear the page history on both sides of manual control. */
   fun diagnosticsEnabled(enabled: Boolean) {}

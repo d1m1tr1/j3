@@ -49,16 +49,18 @@ class BrowserTabTest {
         events += "resume"
         answer?.await()
       }
-      override fun back() {}
-      override fun forward() {}
-      override fun developerTools() {}
-      override fun zoom(delta: Int) {}
+      override fun back() { events += "back" }
+      override fun forward() { events += "forward" }
+      override fun developerTools() { events += "tools" }
+      override fun newTab() { events += "new" }
+      override fun close() { events += "close" }
+      override fun zoom(delta: Int) { state.value = state.value.copy(zoom = zoomAfter(state.value.zoom, delta)) }
       override fun find(text: String, forward: Boolean) {}
       override fun dispose() {}
     }
     try {
-      test(BrowserPanel(view, true, scope, showFile = { events += "file $it" }, motion = { null },
-                        showCard = { card, _ -> cards += card; { events += "close" } }, say = { _, words -> said += words }, ofFile = ofFile), view.state, events)
+      test(BrowserPanel(view, ofFile, scope, showFile = { events += "file $it" }, motion = { null },
+                        showCard = { card, _ -> cards += card; { events += "close" } }, say = { _, words -> said += words }, ofFile = ofFile, home = { folder }), view.state, events)
     }
     finally {
       scope.cancel()
@@ -143,18 +145,76 @@ class BrowserTabTest {
   @Test
   fun `each part leaves the bar at its width, and what left is in the menu`() = withPanel { panel, _, _ ->
     panel.showState(BrowserState(address = longAddress))
-    fun shown() = listOf("Back", "Forward", "Reload", "Open in system browser", "Developer tools").filter { panel.button(it).isVisible }
-    fun rows() = panel.menu(null).components.filterIsInstance<javax.swing.JMenuItem>().map { it.text }
-    for ((width, names) in listOf(
-      560 to listOf("Back", "Forward", "Reload", "Open in system browser", "Developer tools"), 439 to listOf("Back", "Forward", "Reload"),
-      339 to listOf("Reload"), 299 to emptyList(),
-    )) {
+    val all = listOf("Back", "Forward", "Reload", "Open in system browser", "Developer tools")
+    for ((width, names) in listOf(560 to all, 439 to all.take(3), 339 to listOf("Reload"), 299 to emptyList())) {
       panel.sized(width)
-      assertEquals(names, shown(), "$width")
-      val rest = listOf("Back", "Forward", "Reload", "Open in system browser", "Developer tools") - names.toSet()
-      assertEquals(rest, rows().filter { it in rest }, "$width")
-      assertTrue(rows().none { it in names }, "$width")
+      assertEquals(names, all.filter { panel.button(it).isVisible }, "$width")
+      val rows = panel.menu(null).rows().map { it.text }
+      assertTrue(rows.containsAll(all - names.toSet()), "$width")
+      assertEquals(width < 340, "Back" in rows, "$width")
     }
+  }
+
+  private fun java.awt.Container.rows() = components.filterIsInstance<javax.swing.JMenuItem>()
+  private fun BrowserPanel.row(words: String, saved: BrowserEntries? = null) = menu(saved).rows().single { it.text == words }
+
+  @Test
+  fun `the rows of the menu do what they say in this tab`() = withPanel(ofFile = false) { panel, _, events ->
+    panel.showState(BrowserState(shop, back = true))
+    panel.sized(256)
+    for (words in listOf("Back", "New tab", "Reload", "Developer tools", "Close tab")) panel.row(words).doClick(0)
+    assertEquals(listOf("back", "new", "reload", "tools", "close"), events)
+    assertFalse(panel.row("Forward").isEnabled)
+  }
+
+  @Test
+  fun `the zoom row stays open, and its keys and those of the bar change one number`() = withPanel(ofFile = false) { panel, flow, _ ->
+    fun show() = panel.showState(flow.value)
+    flow.value = BrowserState(shop)
+    show()
+    val row = panel.row("Zoom") as ZoomRow
+    fun key(code: Int) = java.awt.event.KeyEvent(row, java.awt.event.KeyEvent.KEY_PRESSED, 0, 0, code, java.awt.event.KeyEvent.CHAR_UNDEFINED)
+    val manager = javax.swing.MenuSelectionManager.defaultManager()
+    fun press(code: Int) = key(code).also { row.processKeyEvent(it, arrayOf(row), manager) }.isConsumed
+    assertFalse(press(java.awt.event.KeyEvent.VK_RIGHT), "another row is chosen")
+    row.isArmed = true
+    assertTrue(press(java.awt.event.KeyEvent.VK_RIGHT))
+    assertEquals(110, flow.value.zoom)
+    assertEquals("Zoom 110 percent", row.accessibleContext.accessibleName)
+    val plus = javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_EQUALS, java.awt.event.InputEvent.META_DOWN_MASK)
+    panel.actionMap.get(panel.getInputMap(javax.swing.JComponent.WHEN_ANCESTOR_OF_FOCUSED_COMPONENT).get(plus)).actionPerformed(java.awt.event.ActionEvent(panel, 0, ""))
+    assertEquals(125, flow.value.zoom)
+    press(java.awt.event.KeyEvent.VK_LEFT)
+    assertEquals(110, flow.value.zoom)
+    assertTrue(press(java.awt.event.KeyEvent.VK_ENTER))
+    assertEquals(100, flow.value.zoom)
+    assertFalse(press(java.awt.event.KeyEvent.VK_DOWN), "the arrows still leave the row")
+    row.setSize(px(328), row.preferredSize.height)
+    fun click(x: Int) = row.dispatchEvent(java.awt.event.MouseEvent(row, java.awt.event.MouseEvent.MOUSE_RELEASED, 0, 0, x, 8, 1, false, java.awt.event.MouseEvent.BUTTON1))
+    click(row.width - px(16))
+    assertEquals(110, flow.value.zoom)
+    click(row.width - px(44))
+    assertEquals(100, flow.value.zoom, "a press on the number")
+    click(px(20))
+    assertEquals(100, flow.value.zoom, "its name does nothing")
+  }
+
+  @Test
+  fun `bookmarks and history open lists, in groups of twelve`() = withPanel(ofFile = false) { panel, _, events ->
+    panel.showState(BrowserState(shop))
+    panel.sized(672)
+    val saved = BrowserEntries(history = (1..14).map { "https://tern.example/$it" }, bookmarks = listOf(shop))
+    assertEquals("Remove bookmark", panel.menu(saved).rows()[4].text)
+    val history = panel.row("History", saved) as javax.swing.JMenu
+    val rows = history.popupMenu.rows()
+    assertEquals(12, rows.count { it.text.startsWith("https://") })
+    assertEquals(listOf("More", "Clear history"), rows.drop(12).map { it.text })
+    assertEquals(2, (rows[12] as javax.swing.JMenu).popupMenu.rows().size)
+    rows[2].doClick(0)
+    assertEquals(listOf("https://tern.example/3"), events)
+    val bookmark = (panel.row("Bookmarks", saved) as javax.swing.JMenu).popupMenu.rows().single() as javax.swing.JMenu
+    assertEquals(listOf("Open", "Remove bookmark"), bookmark.popupMenu.rows().map { it.text })
+    assertFalse(panel.row("Bookmarks", BrowserEntries()).isEnabled || panel.row("History", BrowserEntries()).isEnabled)
   }
 
   @Test
@@ -542,6 +602,18 @@ class BrowserTabTest {
         draw(card, if (state.certificate) 24 else 368, y, card.preferredSize.width, card.preferredSize.height)
       }
     }
+  }
+
+  /** The frame B4 as it is built. */
+  @Test
+  fun `pictures of the menus`() = pictures("menus", 480) { draw ->
+    fun menu(facts: MenuFacts) = browserMenuView(browserMenu(facts), lists = { if (it == BrowserAct.BOOKMARKS || it == BrowserAct.HISTORY) emptyList() else null }) {}
+    val own = menu(MenuFacts(BrowserState(shop), false, false, barParts(672), false, true, true, true, true))
+    (own.components[4] as javax.swing.JMenuItem).isArmed = true
+    draw(own, 24, 16, 328, own.preferredSize.height)
+    val narrow = menu(MenuFacts(BrowserState(shop, back = true), false, true, barParts(256), null, true, true))
+    (narrow.components.last() as javax.swing.JMenuItem).isArmed = true
+    draw(narrow, 368, 16, 328, narrow.preferredSize.height)
   }
 
   /** The frame B3 as it is built. */

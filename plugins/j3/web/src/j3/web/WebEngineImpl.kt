@@ -288,6 +288,7 @@ internal class ChromiumPage(
     loading = true
     title = ""
     changed()
+    if (committed) onEdt(::keepZoom)
   }
 
   /** [address]: the main page was not let there. */
@@ -335,10 +336,18 @@ internal class ChromiumPage(
     if (!closed) browser?.cefBrowser?.stopLoad()
   }
 
-  override fun zoom(delta: Int) {
-    if (!usable()) return
-    val view = browser ?: return
-    view.zoomLevel = if (delta == 0) 1.0 else (view.zoomLevel * if (delta > 0) 1.2 else 1 / 1.2).coerceIn(0.25, 5.0)
+  /** The zoom of this tab; null while nobody changed it. */
+  private var zoom: Int? = null
+
+  override fun zoomTo(percent: Int) {
+    zoom = percent
+    keepZoom()
+  }
+
+  /** The engine keeps the zoom by the site: a page of another one gets that of the tab. */
+  private fun keepZoom() {
+    val percent = zoom ?: return
+    if (usable()) browser?.zoomLevel = percent / 100.0
   }
 
   override fun find(text: String, forward: Boolean) {

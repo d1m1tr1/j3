@@ -23,6 +23,8 @@ internal data class BrowserState(
   /** The tab is on its way to another page, and that is not there yet. */
   val moving: Boolean = false,
   val notice: String? = null,
+  /** In percent, one of [ZOOM_STEPS]. */
+  val zoom: Int = 100,
   val control: BrowserControl = BrowserControl.NONE,
 )
 
@@ -41,7 +43,12 @@ internal interface BrowserView : Disposable {
   fun reload()
   fun stop()
   fun find(text: String, forward: Boolean = true)
+  /** One step up or down by the sign of [delta]; 0 is 100 %. */
   fun zoom(delta: Int)
+  /** A new tab of the user in the same thread. */
+  fun newTab()
+  /** Closes this tab. */
+  fun close()
   fun developerTools()
   fun takeOver()
   /** Gives the tab back to the agent. Asks first where the page went to a private address by itself. */

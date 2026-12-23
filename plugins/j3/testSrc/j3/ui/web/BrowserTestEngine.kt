@@ -76,7 +76,8 @@ internal class TestPage(private val events: WebEvents, private val live: Boolean
   override fun reload() { if (live) begins() }
   override fun stop() {}
   override fun find(text: String, forward: Boolean) {}
-  override fun zoom(delta: Int) {}
+  var zoomed = 100
+  override fun zoomTo(percent: Int) { zoomed = percent }
   override fun developerTools() {}
   override suspend fun perform(command: WebCommand, document: Long, allowed: () -> Boolean): WebReply {
     if (!allowed() || document != this.document) return WebReply("stale", error = true)

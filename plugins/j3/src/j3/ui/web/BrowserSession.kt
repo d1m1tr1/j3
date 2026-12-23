@@ -127,11 +127,16 @@ internal fun browserAgentChanged(thread: String) {
 internal data class NewTab(val address: String, val agentCreated: Boolean, val takenOver: Boolean, val segment: Int, val offered: Boolean)
 
 /** What a tab asks of the app around it. A seam for tests. */
-internal class TabHost(val talk: () -> j3.talk.TalkService, val open: (NewTab) -> Boolean, val ui: () -> kotlin.coroutines.CoroutineContext)
+internal class TabHost(
+  val talk: () -> j3.talk.TalkService, val open: (NewTab) -> Boolean, val ui: () -> kotlin.coroutines.CoroutineContext, val close: (tabId: String) -> Unit = {},
+)
 
 private fun appHost(project: Project, thread: String) = TabHost(
   { j3.sessions.ThreadSessions.getInstance().talk },
-  { openBrowserTab(project, thread, it.address, it.agentCreated, it.takenOver, it.segment, it.offered) != null }, { Dispatchers.EDT })
+  { openBrowserTab(project, thread, it.address, it.agentCreated, it.takenOver, it.segment, it.offered) != null }, { Dispatchers.EDT },
+  { id ->
+    if (!project.isDisposed) FileEditorManager.getInstance(project).run { openFiles.firstOrNull { it is BrowserTabFile && it.tabId == id }?.let(::closeFile) }
+  })
 
 internal fun createBrowserView(
   project: Project, threadId: String, tabId: String, address: String, agentCreated: Boolean, local: LocalHtml? = null,
@@ -279,8 +284,7 @@ internal class LiveTab(
       if (url.startsWith("https://${local.host}/")) load(url)
       return
     }
-    if (!popupRoom(tabs.values.count { it.owner == owner })) return blocked("This thread has too many tabs. Close one first.")
-    host.open(NewTab(url, agentCreated, takenOver = control == BrowserControl.USER, access.segment, offered = false))
+    openBeside(NewTab(url, agentCreated, takenOver = control == BrowserControl.USER, access.segment, offered = false))
   }
 
   override fun blocked(reason: String, address: String?) {
@@ -308,9 +312,11 @@ internal class LiveTab(
   }
 
   /** A page from a file cannot leave its file: [url] gets a tab of its own, of the user and with their sign-ins. */
-  private fun beside(url: String) {
+  private fun beside(url: String) = openBeside(NewTab(url, agentCreated = false, takenOver = state.value.control == BrowserControl.USER, access.segment, offered = true))
+
+  private fun openBeside(tab: NewTab) {
     if (!popupRoom(tabs.values.count { it.owner == owner })) return blocked("This thread has too many tabs. Close one first.")
-    host.open(NewTab(url, agentCreated = false, takenOver = state.value.control == BrowserControl.USER, access.segment, offered = true))
+    host.open(tab)
   }
 
   /** Where the tab went last. On the event thread. */
@@ -343,7 +349,13 @@ internal class LiveTab(
     page?.stop()
   }
   override fun find(text: String, forward: Boolean) { page?.find(text, forward) }
-  override fun zoom(delta: Int) { page?.zoom(delta) }
+  override fun zoom(delta: Int) {
+    val next = zoomAfter(state.value.zoom, delta)
+    state.update { it.copy(zoom = next) }
+    page?.zoomTo(next)
+  }
+  override fun newTab() = openBeside(NewTab("", agentCreated = false, takenOver = false, segmentNow(), offered = false))
+  override fun close() = host.close(id)
   override fun developerTools() { page?.developerTools() }
   override fun takeOver() {
     access.takeOver()

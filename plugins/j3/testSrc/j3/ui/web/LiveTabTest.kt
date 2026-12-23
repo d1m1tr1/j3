@@ -35,6 +35,7 @@ class LiveTabTest {
     fun launch(start: CoroutineStart, block: suspend () -> Unit) = scope.launch(start = start) { block() }
     var answer: suspend () -> Boolean = { true }
     val opened = mutableListOf<NewTab>()
+    val closed = mutableListOf<String>()
   }
 
   private fun tabs(test: suspend Tabs.() -> Unit) = withHome(home.toString()) {
@@ -50,7 +51,7 @@ class LiveTabTest {
   }
 
   private fun Tabs.tab(agentCreated: Boolean = true, control: BrowserControl = BrowserControl.NONE, address: String = "https://tern.example/"): LiveTab {
-    val host = TabHost(talk = { talk }, open = { opened += it; true }, ui = { EmptyCoroutineContext })
+    val host = TabHost(talk = { talk }, open = { opened += it; true }, ui = { EmptyCoroutineContext }, close = { closed += it })
     val tab = createBrowserView(testProject(), thread, UUID.randomUUID().toString(), "", agentCreated, takenOver = control == BrowserControl.USER,
                                 engine = engine, segment = store.get(thread)!!.segment, segmentNow = { store.get(thread)!!.segment }, host = host).also(open::add)
     page.arrives(address)
@@ -437,6 +438,21 @@ class LiveTabTest {
     page.tells(loading = false)
     assertFalse(tab.state.value.moving)
     assertFalse(wanted(tab.state.value, "https://tern.example/file.zip").loading)
+  }
+
+  @Test
+  fun `New tab is one of the user in the same thread, Close closes this one only, and zoom goes in steps`() = tabs {
+    val tab = tab(control = BrowserControl.USER)
+    tab.newTab()
+    assertEquals(listOf(NewTab("", agentCreated = false, takenOver = false, segment = 0, offered = false)), opened)
+    tab.close()
+    assertEquals(listOf(tab.id), closed)
+    tab.zoom(1)
+    tab.zoom(1)
+    assertEquals(125, tab.state.value.zoom)
+    assertEquals(125, page.zoomed)
+    tab.zoom(0)
+    assertEquals(100, page.zoomed)
   }
 
   @Test

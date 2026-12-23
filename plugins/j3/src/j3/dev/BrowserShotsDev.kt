@@ -98,6 +98,8 @@ private class ShopView(initial: BrowserState, columns: Int) : BrowserView {
   override fun stop() {}
   override fun find(text: String, forward: Boolean) {}
   override fun zoom(delta: Int) {}
+  override fun newTab() {}
+  override fun close() {}
   override fun developerTools() {}
   override fun takeOver() {}
   override suspend fun resume() {}
