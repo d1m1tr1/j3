@@ -169,6 +169,7 @@ data class CallWindow(val from: Long, val to: Long) {
 /**
  * How much earlier than the first sight of its call a command's process may begin (j3 can read the call late), and
  * how much later than its start, in milliseconds. None later: the agent starts the process before it tells j3 of it.
+ * Linux counts a start from a boot time in whole seconds, so it reads up to a second early there: the first covers that.
  */
 const val ROOT_SLACK_BEFORE_MS = 2_000L
 const val ROOT_SLACK_AFTER_MS = 0L

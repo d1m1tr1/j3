@@ -50,8 +50,8 @@ class LiveRootTest {
       val a = waitFor("A") { sleepUnder(p, null) }
       val toA = System.currentTimeMillis()
       val id = identityOf(RealProcesses.of(p.pid()) ?: error("no agent")) ?: error("no start")
-      // B begins well after A's time.
-      Thread.sleep(400)
+      // B begins well after A's time, also with the slack that j3 gives a call.
+      Thread.sleep(ROOT_SLACK_BEFORE_MS + 500)
       val fromB = System.currentTimeMillis()
       Files.writeString(go, "\n")
       val b = waitFor("B") { sleepUnder(p, a) }
@@ -73,7 +73,7 @@ class LiveRootTest {
   }
 
   private fun rootOfA(table: ProcessTable, agent: Agent) = rootOfCommand(
-    table, agent.id, pathA.toString(), "a", "s-1", agent.windowA, listOf(agent.windowB), System.currentTimeMillis() + 1_000, before = 100, after = 100,
+    table, agent.id, pathA.toString(), "a", "s-1", agent.windowA, listOf(agent.windowB), System.currentTimeMillis() + 1_000,
   )
 
   @Test
@@ -152,10 +152,10 @@ class LiveRootTest {
       while (sleeps().size < 3) { check(System.currentTimeMillis() < until) { "the sleeps did not start" }; Thread.sleep(10) }
       val window = CallWindow(from, System.currentTimeMillis())
       val agent = identityOf(RealProcesses.of(p.pid()) ?: error("no agent")) ?: error("no start")
-      val tops = (newTops(RealProcesses, agent, window, 100, 100) as Observed.Complete).value
+      val tops = (newTops(RealProcesses, agent, window, ROOT_SLACK_BEFORE_MS, ROOT_SLACK_AFTER_MS) as Observed.Complete).value
       assertEquals(3, tops.size)
       val own = (RealProcesses.stdoutWriters(pathA) as Observed.Complete).value.single()
-      val found = rootOfCommand(RealProcesses, agent, pathA.toString(), "a", "s-1", window, emptyList(), System.currentTimeMillis() + 1_000, before = 100, after = 100)
+      val found = rootOfCommand(RealProcesses, agent, pathA.toString(), "a", "s-1", window, emptyList(), System.currentTimeMillis() + 1_000)
       val root = (found as Observed.Complete).value ?: error("no root")
       assertEquals(own, root.pid)
       val forbidden = forbiddenPids(RealProcesses, agent)
