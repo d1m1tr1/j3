@@ -241,3 +241,48 @@ internal class AddressBox(private val field: AddressField, mark: JComponent) : J
     }
   }
 }
+
+/** The button at the end of a line under the bar: its words in an edge, 24 high. */
+internal class LineButton(small: Font, press: () -> Unit) : JButton() {
+  init {
+    font = small
+    foreground = KitSwing.color(KitColor.Ink)
+    isOpaque = false
+    isContentAreaFilled = false
+    isFocusPainted = false
+    isRolloverEnabled = true
+    border = KitSwing.horizontalInsets(KitSpace.s2)
+    addActionListener { press() }
+  }
+
+  /** The look is drawn here: a button of the theme is higher than the line. */
+  override fun updateUI() = setUI(javax.swing.plaf.basic.BasicButtonUI())
+
+  override fun getPreferredSize() = getFontMetrics(font).let { metrics ->
+    Dimension(metrics.stringWidth(text.orEmpty()) + KitSwing.space(2 * KitSpace.s2 + 2), maxOf(KitSwing.space(KitSpace.s6), metrics.height + KitSwing.space(KitSpace.s1)))
+  }
+
+  override fun paintComponent(g: Graphics) {
+    val copy = g.create() as Graphics2D
+    try {
+      com.intellij.util.ui.GraphicsUtil.setupAntialiasing(copy)
+      copy.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+      copy.setRenderingHint(RenderingHints.KEY_STROKE_CONTROL, RenderingHints.VALUE_STROKE_PURE)
+      val stroke = KitSwing.space(if (isFocusOwner) 2 else 1).toDouble()
+      val arc = KitSwing.space(KitRadius.control) * 2.0
+      val edge = RoundRectangle2D.Double(stroke / 2, stroke / 2, width - stroke, height - stroke, arc, arc)
+      copy.color = KitSwing.color(if (isEnabled && (model.isRollover || model.isPressed)) KitColor.SurfaceControl else KitColor.SurfaceIsland)
+      copy.fill(edge)
+      copy.color = KitSwing.color(if (isFocusOwner) KitColor.FocusRing else KitColor.BorderStrong)
+      copy.stroke = BasicStroke(stroke.toFloat())
+      copy.draw(edge)
+      copy.font = font
+      copy.color = KitSwing.color(if (isEnabled) KitColor.Ink else KitColor.InkSubtle)
+      val metrics = copy.fontMetrics
+      copy.drawString(text.orEmpty(), (width - metrics.stringWidth(text.orEmpty())) / 2, (height - metrics.height) / 2 + metrics.ascent)
+    }
+    finally {
+      copy.dispose()
+    }
+  }
+}

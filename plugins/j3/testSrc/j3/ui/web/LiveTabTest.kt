@@ -309,6 +309,46 @@ class LiveTabTest {
     assertFalse(talk.browserMayLoad(thread, orders, userPreview = false))
   }
 
+  private fun Tabs.fileTab(control: BrowserControl): LiveTab {
+    val file = java.nio.file.Files.writeString(home.resolve("cart.html"), "<p>x")
+    val local = checkNotNull(LocalHtml.from(file, home.toString()))
+    val host = TabHost(talk = { talk }, open = { opened += it; true }, ui = { EmptyCoroutineContext })
+    return createBrowserView(testProject(), thread, UUID.randomUUID().toString(), local.url, false, local, takenOver = control == BrowserControl.USER,
+                             engine = engine, segment = 0, segmentNow = { 0 }, host = host).also(open::add).also { page.arrives(local.url) }
+  }
+
+  @Test
+  fun `a new address over a page from a file opens beside it, in the user's hands only when the first was`() = tabs {
+    for (control in listOf(BrowserControl.NONE, BrowserControl.USER)) {
+      val tab = fileTab(control)
+      val file = page
+      opened.clear()
+      tab.navigate(shop)
+      assertEquals(listOf(NewTab(shop, agentCreated = false, takenOver = control == BrowserControl.USER, segment = 0, offered = true)), opened)
+      assertEquals(1, file.went.size, "the first keeps its file")
+      assertFalse(tab.state.value.moving)
+      assertEquals(control, tab.state.value.control)
+      tab.navigate("nothing")
+      assertEquals(1, opened.size)
+      Disposer.dispose(tab)
+    }
+    // What the new one is made with: the address counts as typed.
+    val beside = createBrowserView(testProject(), thread, UUID.randomUUID().toString(), shop, false, takenOver = true, offered = browserOrigin(shop), engine = engine,
+                                   segment = 0, segmentNow = { 0 }, host = TabHost({ talk }, { true }, { EmptyCoroutineContext })).also(open::add)
+    page.arrives(shop)
+    beside.resume()
+    assertTrue(beside.readable() && asked.isEmpty())
+  }
+
+  @Test
+  fun `with as many tabs as a thread can have a page from a file opens none`() = tabs {
+    val tab = fileTab(BrowserControl.NONE)
+    repeat(TABS_PER_THREAD - 1) { tab() }
+    tab.navigate(shop)
+    assertTrue(opened.isEmpty())
+    assertEquals("This thread has too many tabs. Close one first.", tab.state.value.notice)
+  }
+
   @Test
   fun `the last one wins, and only what the user asked for and got counts`() = tabs {
     val tab = tab(control = BrowserControl.AGENT)

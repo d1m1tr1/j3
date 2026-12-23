@@ -298,8 +298,15 @@ internal class LiveTab(
   /** The user goes to [url]: by the address, a bookmark or the history. */
   override fun navigate(url: String) {
     if (!webAddress(url)) return blocked("Enter a valid HTTP or HTTPS address.")
+    if (local != null) return beside(url)
     show { it.goesBy(url) }
     load(url)
+  }
+
+  /** A page from a file cannot leave its file: [url] gets a tab of its own, of the user and with their sign-ins. */
+  private fun beside(url: String) {
+    if (!popupRoom(tabs.values.count { it.owner == owner })) return blocked("This thread has too many tabs. Close one first.")
+    host.open(NewTab(url, agentCreated = false, takenOver = state.value.control == BrowserControl.USER, access.segment, offered = true))
   }
 
   /** Where the tab went last. On the event thread. */

@@ -417,6 +417,57 @@ class BrowserTabTest {
   }
 
   @Test
+  fun `the path of a file can be edited, and Enter on another address goes there from it`() = withPanel { panel, _, events ->
+    val file = BrowserState(host + "docs/my%20reports/cart.html", control = BrowserControl.USER)
+    panel.showState(file)
+    val field = panel.field()
+    val path = "docs/my reports/cart.html"
+    val beside = "↵ opens a new tab. This one keeps the file."
+    fun lines() = parts(panel).filterIsInstance<javax.swing.JLabel>().filter { it.parent.isVisible }.mapNotNull { it.text }
+    fun resume() = parts(panel).filterIsInstance<JButton>().single { it.text == "Resume" }
+    assertTrue(field.isEditable)
+    field.focus(true)
+    assertTrue("You control this tab" in lines() && beside !in lines())
+    field.text = "localhost:3000/orders"
+    assertTrue(beside in lines() && "You control this tab" !in lines() && !resume().isVisible)
+    field.text = path
+    assertTrue(beside !in lines() && resume().isVisible)
+    field.press(java.awt.event.KeyEvent.VK_ENTER)
+    field.focus(true)
+    field.text = "localhost:3000/orders"
+    field.press(java.awt.event.KeyEvent.VK_ENTER)
+    assertEquals(listOf("reload", "http://localhost:3000/orders"), events)
+    assertEquals(path, field.text, "the first tab has its path back")
+    assertEquals(path, panel.shownAddress())
+    assertTrue(beside !in lines() && "You control this tab" in lines())
+    field.focus(false)
+    // An agent's file tab, and one that nobody drives.
+    panel.showState(file.copy(control = BrowserControl.NONE))
+    field.focus(true)
+    field.text = "tern.example/coats"
+    assertTrue(beside in lines())
+    field.focus(false)
+    assertTrue(beside !in lines())
+  }
+
+  @Test
+  fun `the private host of a file is in no text, title or tooltip`() = withPanel { panel, _, _ ->
+    val file = Files.writeString(folder.resolve("cart.html"), "<p>x")
+    val local = checkNotNull(LocalHtml.from(file, folder.toString()))
+    assertEquals("cart.html", tabTitle("", local.url, local))
+    assertEquals("other.html", tabTitle("", "https://${local.host}/sub/other.html", local))
+    assertEquals("Cart", tabTitle("Cart", local.url, local))
+    assertEquals("tern.example", tabTitle("", "https://tern.example/a", null))
+    for (state in listOf(BrowserState(local.url, control = BrowserControl.USER), BrowserState(local.url, unavailable = true))) {
+      panel.showState(state)
+      val words = parts(panel).flatMap { listOf((it as? javax.swing.JLabel)?.text, (it as? javax.swing.text.JTextComponent)?.text, (it as? javax.swing.JComponent)?.toolTipText, it.accessibleContext?.accessibleName) }
+      assertTrue((words + said).filterNotNull().none { "j3-local" in it }, "$words $said")
+    }
+  }
+
+  private val host = "https://0f0f.j3-local.invalid/"
+
+  @Test
   fun `taking over is said once for each change`() = withPanel(ofFile = false) { panel, _, _ ->
     val page = BrowserState(shop)
     for (control in listOf(BrowserControl.AGENT, BrowserControl.USER, BrowserControl.USER, BrowserControl.NONE, BrowserControl.USER)) panel.showState(page.copy(control = control, loading = !page.loading))
@@ -426,22 +477,20 @@ class BrowserTabTest {
   private val shop = "http://localhost:5173/shop"
   private val orders = "http://localhost:3000/orders"
 
-  /** The frames B1 and B2 as they are built, for the eye: `bar-light.png` and `bar-dark.png` in the outputs of the test. */
-  @Test
-  fun `pictures of the bar and the cards`() = withPanel { panel, _, _ ->
-    val out = System.getenv("TEST_UNDECLARED_OUTPUTS_DIR") ?: return@withPanel
+  /** Draws parts one below the other in both themes, for the eye: [name]-light.png and [name]-dark.png in the outputs of the test. */
+  private fun pictures(name: String, high: Int, draw: ((java.awt.Container, x: Int, y: Int, width: Int, height: Int) -> Unit) -> Unit) {
+    val out = System.getenv("TEST_UNDECLARED_OUTPUTS_DIR") ?: return
     val before = com.intellij.ui.JBColor.isBright()
     com.intellij.openapi.util.IconLoader.activate()
     try {
       for (dark in listOf(false, true)) {
         com.intellij.ui.JBColor.setDark(dark)
         com.intellij.openapi.util.IconLoader.setUseDarkIcons(dark)
-        val image = java.awt.image.BufferedImage(720, 850, java.awt.image.BufferedImage.TYPE_INT_RGB)
+        val image = java.awt.image.BufferedImage(720, high, java.awt.image.BufferedImage.TYPE_INT_RGB)
         val g = image.createGraphics()
         g.color = java.awt.Color(if (dark) 0x131416 else 0xF2F3F5)
-        g.fillRect(0, 0, 720, 850)
-        var y = 8
-        fun draw(part: java.awt.Container, x: Int, width: Int, height: Int) {
+        g.fillRect(0, 0, 720, high)
+        draw { part, x, y, width, height ->
           part.setSize(width, height)
           fun layout(root: java.awt.Container) {
             root.doLayout()
@@ -452,36 +501,71 @@ class BrowserTabTest {
           part.printAll(own)
           own.dispose()
         }
-        val local = "http://127.0.0.1:8765/2026-12-23-message-suggestions/MessageSuggestions.html"
-        for ((width, state) in listOf(
-          672 to BrowserState(local), 480 to BrowserState(local, back = true), 400 to BrowserState(local), 256 to BrowserState(local),
-          672 to BrowserState("https://tern.example/coats/winter?size=m&colour=sand", loading = true), 480 to BrowserState("http://old.tern.example/stock"),
-          480 to BrowserState("https://0f0f.j3-local.invalid/docs/reports/2026-12-23/cart-report.html"), 480 to BrowserState(),
-        )) {
-          panel.showState(state)
-          draw(panel, 24, width, 40)
-          y += 46
-        }
-        for (state in listOf(BrowserState(local, unavailable = true), BrowserState("https://shop.tern.example/", unavailable = true, certificate = true))) {
-          panel.showState(state)
-          panel.showRetry(true)
-          draw(panel, 24, 480, 150)
-          y += 156
-        }
-        for (state in listOf(BrowserState("https://shop.tern.example/", unavailable = true, certificate = true), BrowserState("https://0f0f.j3-local.invalid/docs/reports/2026-12-23/cart-report.html"))) {
-          panel.showState(state)
-          panel.mark().button.doClick(0)
-          val card = cards.last()
-          draw(card, if (state.certificate) 24 else 368, card.preferredSize.width, card.preferredSize.height)
-        }
         g.dispose()
-        javax.imageio.ImageIO.write(image, "png", Path.of(out).resolve(if (dark) "bar-dark.png" else "bar-light.png").toFile())
+        javax.imageio.ImageIO.write(image, "png", Path.of(out).resolve("$name-${if (dark) "dark" else "light"}.png").toFile())
       }
     }
     finally {
       com.intellij.openapi.util.IconLoader.setUseDarkIcons(!before)
       com.intellij.openapi.util.IconLoader.deactivate()
       com.intellij.ui.JBColor.setDark(!before)
+    }
+  }
+
+  private val local = "http://127.0.0.1:8765/2026-12-23-message-suggestions/MessageSuggestions.html"
+  private val report = host + "docs/reports/2026-12-23/cart-report.html"
+
+  /** The frames B1 and B2 as they are built. */
+  @Test
+  fun `pictures of the bar and the cards`() = withPanel { panel, _, _ ->
+    pictures("bar", 850) { draw ->
+      var y = 8
+      for ((width, state) in listOf(
+        672 to BrowserState(local), 480 to BrowserState(local, back = true), 400 to BrowserState(local), 256 to BrowserState(local),
+        672 to BrowserState("https://tern.example/coats/winter?size=m&colour=sand", loading = true), 480 to BrowserState("http://old.tern.example/stock"),
+        480 to BrowserState(report), 480 to BrowserState(),
+      )) {
+        panel.showState(state)
+        draw(panel, 24, y, width, 40)
+        y += 46
+      }
+      for (state in listOf(BrowserState(local, unavailable = true), BrowserState("https://shop.tern.example/", unavailable = true, certificate = true))) {
+        panel.showState(state)
+        panel.showRetry(true)
+        draw(panel, 24, y, 480, 150)
+        y += 156
+      }
+      for (state in listOf(BrowserState("https://shop.tern.example/", unavailable = true, certificate = true), BrowserState(report))) {
+        panel.showState(state)
+        panel.mark().button.doClick(0)
+        val card = cards.last()
+        draw(card, if (state.certificate) 24 else 368, y, card.preferredSize.width, card.preferredSize.height)
+      }
+    }
+  }
+
+  /** The frame B3 as it is built. */
+  @Test
+  fun `pictures of the lines under the bar`() = withPanel { panel, _, _ ->
+    pictures("lines", 420) { draw ->
+      val field = panel.field()
+      panel.showState(BrowserState(shop, control = BrowserControl.AGENT))
+      draw(panel, 24, 8, 672, 78)
+      field.focus(true)
+      field.text = "localhost:3000/orders"
+      field.caret.isVisible = true
+      draw(panel, 24, 94, 672, 78)
+      field.focus(false)
+      panel.showState(BrowserState(orders, control = BrowserControl.USER))
+      draw(panel, 24, 180, 672, 78)
+      panel.showState(BrowserState(orders, control = BrowserControl.USER, moving = true))
+      draw(panel, 24, 266, 672, 78)
+      panel.showState(BrowserState(report))
+      draw(panel, 24, 352, 328, 40)
+      field.focus(true)
+      field.text = "tern.example/coats"
+      draw(panel, 368, 340, 328, 78)
+      field.focus(false)
     }
   }
 

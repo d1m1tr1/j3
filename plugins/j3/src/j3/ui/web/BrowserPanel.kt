@@ -162,8 +162,12 @@ internal class BrowserPanel(
     add(noticeText, BorderLayout.CENTER)
     add(button("Dismiss", AllIcons.General.Close) { dismissed = state.notice; isVisible = false }, BorderLayout.EAST)
   }
-  private val controlText = label("")
-  private val controlButton = button("Take over", null, true) {
+  private val controlText = label("").apply {
+    foreground = KitColor.Ink.swing()
+    // As high as the button: the line has one height also without it.
+    border = JBUI.Borders.empty(KitSpace.s1, 0)
+  }
+  private val controlButton = LineButton(smallFont()) {
     when (view.state.value.control) {
       BrowserControl.AGENT -> view.takeOver()
       BrowserControl.USER -> giveBack()
@@ -173,6 +177,9 @@ internal class BrowserPanel(
   /** Resume was pressed, and its question is open. */
   private var resuming = false
   private val control = strip().apply {
+    border = BorderFactory.createCompoundBorder(
+      BorderFactory.createMatteBorder(0, 0, px(1), 0, KitColor.Border.swing()), JBUI.Borders.empty(KitSpace.s1, KitSpace.s3, KitSpace.s1, KitSpace.s2),
+    )
     add(controlText, BorderLayout.CENTER)
     add(controlButton, BorderLayout.EAST)
   }
@@ -255,6 +262,7 @@ internal class BrowserPanel(
       override fun changedUpdate(event: DocumentEvent) = edited()
       private fun edited() {
         if (address.active) editing = true
+        showControl()
         updateMark()
       }
     })
@@ -267,10 +275,10 @@ internal class BrowserPanel(
         if (event.isTemporary) return
         restoreAddress()
         updateMark()
+        showControl()
       }
     })
     address.bind(KeyEvent.VK_ENTER) {
-      if (!address.isEditable) return@bind
       val path = localPath(state.address)
       when (enterDoes(address.text, path ?: state.address, path != null)) {
         EnterDoes.REFUSE -> message("Enter a web address or search words.")
@@ -334,9 +342,16 @@ internal class BrowserPanel(
     }
   }
 
-  /** The line of who has the tab. */
+  /** The line of who has the tab, or what Enter does while the user changes the address of a page from a file. */
   private fun showControl() {
-    control.isVisible = state.control != BrowserControl.NONE
+    val path = localPath(state.address)
+    val beside = editing && path != null && address.text != path
+    control.isVisible = beside || state.control != BrowserControl.NONE
+    controlButton.isVisible = !beside
+    if (beside) {
+      controlText.text = browserWord("file.enter")
+      return
+    }
     val agent = state.control == BrowserControl.AGENT
     val site = browserSite(state.address)?.takeIf { external.isEnabled }?.let { " · $it" }.orEmpty()
     controlText.text = (if (agent) "${agentName()} controls this tab" else browserWord("control.user")) + site
@@ -361,6 +376,9 @@ internal class BrowserPanel(
   /** The path in the thread's folder of the page of a file; null for any other. Its private host is never shown. */
   private fun localPath(url: String): String? =
     url.takeIf { ofFile }?.let(::browserUrl)?.let { java.net.URI(it) }?.takeIf { localHtmlHost(it.host) }?.let { it.path.orEmpty().removePrefix("/").ifEmpty { "/" } }
+
+  /** [state] with the path of a file in place of its address, for what is said of it. */
+  private fun named(state: BrowserState) = localPath(state.address)?.let { state.copy(address = it) } ?: state
 
   /** The address as it is copied: the page that is shown, or the one on its way to an empty tab; the path of a file. */
   internal fun shownAddress(): String? = browserUrl(state.address)?.let { localPath(it) ?: it }
@@ -397,6 +415,7 @@ internal class BrowserPanel(
   private fun leaveAddress() {
     restoreAddress()
     updateMark()
+    showControl()
     view.component.requestFocusInWindow()
   }
 
@@ -406,7 +425,6 @@ internal class BrowserPanel(
     val path = localPath(state.address)
     val shown = path ?: state.address
     address.localFile = path
-    address.isEditable = path == null
     if (address.text != shown) address.text = shown
     else if (address.active) return
     // The text of the page is no text of the user.
@@ -430,7 +448,7 @@ internal class BrowserPanel(
 
   fun showState(next: BrowserState) {
     if (next.notice != state.notice) dismissed = null
-    browserSaid(state, next)?.let { say(this, it) }
+    browserSaid(named(state), named(next))?.let { say(this, it) }
     state = next
     if (!editing) restoreAddress()
     updateMark()
@@ -449,7 +467,7 @@ internal class BrowserPanel(
     notice.isVisible = !next.notice.isNullOrBlank() && next.notice != dismissed
     noticeText.text = next.notice.orEmpty()
     showControl()
-    downText.text = if (next.certificate) pageCard(PageMark.CERTIFICATE, next.address, null, privateTab)?.text else downWords(next.address)
+    downText.text = if (next.certificate) pageCard(PageMark.CERTIFICATE, next.address, null, privateTab)?.text else downWords(named(next).address)
     downMark.icon = BrowserIcons.of(if (next.certificate) "certificate" else "no-answer-quiet")
     retry.isVisible = !next.certificate
     system.isVisible = next.certificate

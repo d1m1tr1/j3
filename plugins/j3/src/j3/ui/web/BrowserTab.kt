@@ -122,8 +122,7 @@ private class BrowserEditor(private val project: Project, private val tab: Brows
       view.state.collect { state ->
         if (project.isDisposed || isDisposed) return@collect
         browserUrl(state.address)?.let { tab.currentAddress = it }
-        val fallback = tab.local?.file?.fileName?.toString().orEmpty().takeIf { tab.currentAddress == tab.local?.url }
-        val title = browserTitle(state.title.ifBlank { fallback.orEmpty() }, tab.currentAddress)
+        val title = tabTitle(state.title, tab.currentAddress, tab.local)
         if (tab.caption != title) {
           tab.caption = title
           FileEditorManager.getInstance(project).updateFilePresentation(tab)
@@ -143,6 +142,12 @@ private class BrowserEditor(private val project: Project, private val tab: Brows
     Disposer.dispose(view)
     super.dispose()
   }
+}
+
+/** The title of a tab: that of its page, or its site; for a page of [local] the name of its file, and never its private host. */
+internal fun tabTitle(title: String, address: String, local: LocalHtml?): String {
+  val file = local?.takeIf { title.isBlank() }?.fileAt(browserUrl(address)?.let { java.net.URI(it).path }.orEmpty().removePrefix("/"))
+  return browserTitle(file?.fileName?.toString() ?: title, address)
 }
 
 /**
