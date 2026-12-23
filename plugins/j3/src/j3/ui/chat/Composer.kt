@@ -259,6 +259,8 @@ fun Composer(
   agents: AgentPickerActions = AgentPickerActions(),
   /** A click of the chip of the selection: its tab comes forward at the lines. */
   showSelection: () -> Unit = {},
+  /** What the box held left it: as a message, sent, queued or steered, or as the answer to a question. On the UI thread. */
+  onSent: () -> Unit = {},
 ) {
   val input = rememberTextFieldState()
   // The suggested next message of the turn that ended: view state, and gone with the next turn. Nothing of it is stored.
@@ -392,9 +394,12 @@ fun Composer(
         scope.launch {
           try {
             // Emptied only when the agent has the answer, and only if the box still holds what left.
-            if (model.answerInWords(asked.key, words)) boxAfterSent(input.text.toString(), typed)?.let {
-              input.clearText()
-              model.boxEmptied()
+            if (model.answerInWords(asked.key, words)) {
+              onSent()
+              boxAfterSent(input.text.toString(), typed)?.let {
+                input.clearText()
+                model.boxEmptied()
+              }
             }
             else refusal = "Not answered: the question waits no longer. What you typed is still here."
           }
@@ -447,6 +452,7 @@ fun Composer(
           refusal = if (state.settled) SETTLED_REFUSAL else NOT_TAKEN_REFUSAL
           return@launch
         }
+        onSent()
         // Emptied only if it still holds what left: words typed while the message left stay.
         boxAfterSent(input.text.toString(), leaving)?.let {
           input.clearText()

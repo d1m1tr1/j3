@@ -55,6 +55,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
@@ -249,8 +250,12 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
   }
   // One box for the form and for the conversation: what it holds, and a message on its way out of it, stay when the
   // form gives way with the first message.
+  // How often the box sent something: the conversation then shows its end. Above the form, which the first message ends.
+  val sends = remember(model) { androidx.compose.runtime.mutableIntStateOf(0) }
   val box = remember(model) {
-    androidx.compose.runtime.movableContentOf<BoxArgs> { args -> Composer(args.state, model, chooseFiles, args.approvalSeenSince, args.startAfterClone, args.form, tab.addProject, tab.agents, tab.showSelection) }
+    androidx.compose.runtime.movableContentOf<BoxArgs> { args ->
+      Composer(args.state, model, chooseFiles, args.approvalSeenSince, args.startAfterClone, args.form, tab.addProject, tab.agents, tab.showSelection, onSent = { sends.intValue++ })
+    }
   }
   // A drop on the form or anywhere on the conversation goes into the box.
   val drops = remember(model) { j3.ui.BoxDrops() }
@@ -325,7 +330,9 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
         opened.forEach { toggled[it] = true }
       }
     }
-    var follow by remember { mutableStateOf(true) }
+    val follow = remember(list) { ListFollow(list) }
+    // The way to a line that was asked for: a message that is sent ends it.
+    var revealing by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     // The running turn's clock. Counted here, once a second, and only while a turn runs.
     var elapsed by remember { mutableStateOf<Long?>(null) }
     LaunchedEffect(state.turnStartedAt) {
@@ -377,8 +384,8 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
         val target = behind[key]?.takeIf { it.codex }?.itemKey ?: key
         for (opened in keysToOpen(rows, target)) toggled[opened] = true
       }
-      follow = false
-      scope.launch {
+      follow.leave()
+      revealing = scope.launch {
         list.glideToItem(index) { glides }
         if (revealed == key) stepRequest = StepRequest(key)
       }
@@ -426,7 +433,8 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
         // Something else is being looked for: start again from its first match, wherever the last one was.
         newQuery -> { findCurrent = -1; go(forward = true) }
         // The same search over a conversation that has grown or shrunk: stay where the user is, unless that place is gone.
-        findCurrent !in found.indices -> { findCurrent = -1; go(forward = true) }
+        // At its end the conversation is followed: a match in the reply is marked and does not take it away.
+        findCurrent !in found.indices -> if (follow.on) findCurrent = nextMatch(found.size, -1, true) else { findCurrent = -1; go(forward = true) }
       }
     }
     if (findOpen) {
@@ -434,11 +442,15 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
         findOpen = false
       }
     }
-    LaunchedEffect(list.isScrollInProgress) {
-      if (!list.isScrollInProgress) follow = !list.canScrollForward
+    val blocksNow by androidx.compose.runtime.rememberUpdatedState(state.blocks)
+    SentShowsEnd(sends.intValue, follow, { blocksNow.lastIndex }) {
+      wanted = null
+      revealed = null
+      stepRequest = null
+      revealing?.cancel()
     }
     LaunchedEffect(growth, liveKeys) {
-      if (follow && state.blocks.isNotEmpty()) list.scrollToItem(state.blocks.lastIndex, Int.MAX_VALUE / 2)
+      if (follow.on && state.blocks.isNotEmpty()) list.scrollToItem(state.blocks.lastIndex, Int.MAX_VALUE / 2)
     }
     Box(Modifier.weight(1f).fillMaxWidth().onGloballyPositioned { sight.view = it.boundsInWindow().let { bounds -> bounds.top.toInt() to bounds.bottom.toInt() } }) {
       if (state.readProblem != null && state.items.isEmpty()) {
@@ -449,7 +461,7 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
              color = Kit.colors.inkMuted, modifier = Modifier.align(Alignment.Center))
       }
       KitSelectionContainer {
-        LazyColumn(Modifier.fillMaxSize(), state = list, verticalArrangement = Arrangement.spacedBy(S.s4)) {
+        LazyColumn(Modifier.fillMaxSize().nestedScroll(follow.scrolls), state = list, verticalArrangement = Arrangement.spacedBy(S.s4)) {
           items(state.blocks, key = { it.key }) { block ->
             // The block holding the match in front is outlined; marking the words inside it is not done.
             val found = currentKey != null && when (block) {
@@ -498,8 +510,7 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
             .border(KitSpace.stroke, Kit.colors.border, CircleShape)
             .clickable {
               revealed = null
-              follow = true
-              scope.launch { if (state.blocks.isNotEmpty()) list.scrollToItem(state.blocks.lastIndex, Int.MAX_VALUE / 2) }
+              scope.launch { follow.toEnd(state.blocks.lastIndex) }
             }
             .padding(horizontal = S.s3, vertical = S.s1),
         )
