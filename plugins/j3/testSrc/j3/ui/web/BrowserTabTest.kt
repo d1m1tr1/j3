@@ -35,7 +35,7 @@ class BrowserTabTest {
     assertTrue(second.agentCreated)
   }
 
-  private fun withPanel(test: (BrowserPanel, MutableStateFlow<BrowserState>, List<String>) -> Unit) = SwingUtilities.invokeAndWait {
+  private fun withPanel(ofFile: Boolean = true, test: (BrowserPanel, MutableStateFlow<BrowserState>, List<String>) -> Unit) = SwingUtilities.invokeAndWait {
     val scope = CoroutineScope(Dispatchers.Unconfined)
     val events = mutableListOf<String>()
     val view = object : BrowserView {
@@ -55,7 +55,7 @@ class BrowserTabTest {
     }
     try {
       test(BrowserPanel(view, true, scope, showFile = { events += "file $it" }, motion = { null },
-                        showCard = { card, _ -> cards += card; { events += "close" } }, say = { _, words -> said += words }), view.state, events)
+                        showCard = { card, _ -> cards += card; { events += "close" } }, say = { _, words -> said += words }, ofFile = ofFile), view.state, events)
     }
     finally {
       scope.cancel()
@@ -218,6 +218,20 @@ class BrowserTabTest {
     val some = checkNotNull(field.selectedText)
     assertTrue(some.length < longAddress.length && some in longAddress)
     field.focus(false)
+  }
+
+  @Test
+  fun `an address of the web that looks like a page from a file is none`() = withPanel(ofFile = false) { panel, _, _ ->
+    panel.showState(BrowserState(address = "https://x.j3-local.invalid/report.html"))
+    assertEquals("https://x.j3-local.invalid/report.html", panel.field().text)
+    assertTrue(panel.field().isEditable)
+    assertEquals(PageMark.NEW, panel.mark().mark)
+  }
+
+  @Test
+  fun `the menu copies the address that is shown while the first page is on its way`() = withPanel { panel, _, _ ->
+    panel.showState(wanted(BrowserState(), "https://tern.example/a"))
+    assertEquals("https://tern.example/a", panel.shownAddress())
   }
 
   private fun BrowserPanel.mark() = parts(this).filterIsInstance<MarkButton>().single()

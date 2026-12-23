@@ -133,6 +133,8 @@ internal class BrowserPanel(
   /** Shows a card under the icon, and gives back what closes it. A seam for tests, as is [say]. */
   private val showCard: (PageCardView, JComponent) -> (() -> Unit) = ::showPageCard,
   private val say: (JPanel, String) -> Unit = { from, words -> com.intellij.util.ui.accessibility.AccessibleAnnouncerUtil.announce(from, words, false) },
+  /** The tab is of a file of the thread. An address of the web can look like one and is none. */
+  private val ofFile: Boolean = false,
 ) : JPanel(BorderLayout()) {
   private var state = view.state.value
   private var dismissed: String? = null
@@ -318,9 +320,12 @@ internal class BrowserPanel(
 
   /** The path in the thread's folder of the page of a file; null for any other. Its private host is never shown. */
   private fun localPath(url: String): String? =
-    browserUrl(url)?.let { java.net.URI(it) }?.takeIf { localHtmlHost(it.host) }?.let { it.path.orEmpty().removePrefix("/").ifEmpty { "/" } }
+    url.takeIf { ofFile }?.let(::browserUrl)?.let { java.net.URI(it) }?.takeIf { localHtmlHost(it.host) }?.let { it.path.orEmpty().removePrefix("/").ifEmpty { "/" } }
 
-  private fun openInSystem(address: String = view.state.value.address) {
+  /** The address as it is copied: the page that is shown, or the one on its way to an empty tab; the path of a file. */
+  internal fun shownAddress(): String? = browserUrl(state.address)?.let { localPath(it) ?: it }
+
+  private fun openInSystem(address: String = state.address) {
     browserUrl(address)?.takeUnless { localPath(it) != null }?.let { BrowserUtil.browse(it) }
   }
 
@@ -468,7 +473,7 @@ internal class BrowserPanel(
       if (!button.isVisible) menu.add(item(button.toolTipText) { button.doClick(0) }.apply { isEnabled = button.isEnabled })
     }
     menu.add(item("Copy Address") {
-      browserUrl(view.state.value.address)?.let { CopyPasteManager.getInstance().setContents(java.awt.datatransfer.StringSelection(localPath(it) ?: it)) }
+      shownAddress()?.let { CopyPasteManager.getInstance().setContents(java.awt.datatransfer.StringSelection(it)) }
     }.apply { isEnabled = browserUrl(this@BrowserPanel.state.address) != null })
     menu.add(item("Find on Page…") { showFind() })
     menu.add(item("Zoom In") { view.zoom(1) })

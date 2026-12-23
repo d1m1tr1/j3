@@ -100,7 +100,7 @@ private class BrowserEditor(private val project: Project, private val tab: Brows
       if (!project.isDisposed && !window.isDisposed) (window.contentManager.selectedContent?.component as? j3.ui.right.FilesTab)?.locate(file)
     }
   }
-  private val panel = BrowserPanel(view, tab.agentCreated || tab.local != null, scope, project, ::agentName, ::showInFiles)
+  private val panel = BrowserPanel(view, tab.agentCreated || tab.local != null, scope, project, ::agentName, ::showInFiles, ofFile = tab.local != null)
 
   init {
     if (!tab.agentCreated && tab.local == null) scope.launch {

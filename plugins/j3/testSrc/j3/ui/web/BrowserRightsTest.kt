@@ -207,6 +207,9 @@ class BrowserRightsTest {
     tab.state("", "", true, false, false, 1)
     tab.state("", "", false, false, false, 1)
     assertTrue(tab.state.value.stopped)
+    // Nothing is there that the engine could load again: Reload goes where the tab was going.
+    tab.reload()
+    assertEquals(listOf("https://tern.example/", "https://tern.example/"), engine.pages.last().went)
     tab.navigate("https://tern.example/b")
     assertFalse(tab.state.value.stopped)
     // A page that is there keeps its address until the next one comes.

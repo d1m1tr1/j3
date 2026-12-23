@@ -281,18 +281,27 @@ internal class LiveTab(
     askedFrom = shown.document
   }
 
+  /** Where the tab went last. On the event thread. */
+  private var goal = ""
+
   /** Goes to [url] without the user having asked for it: the address of the page itself. */
   private fun load(url: String) {
     if (!webAddress(url)) return blocked("Enter a valid HTTP or HTTPS address.")
     // An empty tab says where it goes: the engine has no address before the page is there.
     state.update { if (it.address.isBlank() && page != null) it.copy(address = url, loading = true, loaded = false, stopped = false) else it.copy(stopped = false) }
+    goal = url
     page?.navigate(url)
   }
   override fun back() { page?.back() }
   override fun forward() { page?.forward() }
   override fun reload() {
     val current = state.value
-    if (current.unavailable && webAddress(current.address)) load(current.address) else page?.reload()
+    when {
+      current.unavailable && webAddress(current.address) -> load(current.address)
+      // Stopped before its first page: the engine has nothing to load again.
+      shown.address.isBlank() && goal.isNotEmpty() -> load(goal)
+      else -> page?.reload()
+    }
   }
   override fun stop() {
     show { it.arrived() }
