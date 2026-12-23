@@ -96,3 +96,10 @@ internal fun enterDoes(text: String, page: String, file: Boolean): EnterDoes = w
   file -> EnterDoes.NEW_TAB
   else -> EnterDoes.GO
 }
+
+/** Whether Resume must ask before the agent gets the page. [address] is where the tab is, or where it failed to go. [mayUse]: the user typed, pressed or allowed it. */
+internal fun resumeAsks(address: String, web: Boolean, mayUse: Boolean): Boolean =
+  web && address.isNotBlank() && privateAddress(address) && !mayUse
+
+/** What was there when Resume was pressed: when it differs after the answer, nothing is given. */
+internal data class ResumeMark(val document: Long, val origin: String?, val version: Long, val segment: Int)

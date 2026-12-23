@@ -53,7 +53,7 @@ class BrowserRightsTest {
     tab.takeOver()
     assertTrue(tab.isPreview("$shop/"))
     assertFalse(tab.available(owner), "the tab itself is the user's")
-    tab.resume()
+    runBlocking { tab.resume() }
     assertTrue(tab.isPreview("$shop/"))
   }
 
@@ -267,6 +267,17 @@ class BrowserRightsTest {
       assertFalse(passes(other), other)
     }
     assertFalse(passes("$shop/", asked = null))
+  }
+
+  @Test
+  fun `Resume asks only for a private address that the agent may not use yet`() {
+    fun asks(address: String, web: Boolean = true, mayUse: Boolean = false) = resumeAsks(address, web, mayUse)
+    assertTrue(asks("$shop/"))
+    assertTrue(asks("http://192.168.1.4/"))
+    assertFalse(asks("$shop/", mayUse = true), "typed, pressed or allowed")
+    assertFalse(asks("https://tern.example/"))
+    assertFalse(asks("https://0f.j3-local.invalid/a.html", web = false), "a page from a file")
+    assertFalse(asks(""), "nothing is there")
   }
 
   @Test

@@ -11,10 +11,12 @@ import j3.browser.WebEngine
 import j3.browser.WebEvents
 import j3.browser.WebPage
 import j3.browser.WebReply
+import j3.talk.AtResume
 import j3.talk.BrowserGate
 import j3.ui.chat.ThreadVirtualFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -338,11 +340,51 @@ internal class LiveTab(
     page?.diagnosticsEnabled(false)
     state.update { it.copy(control = BrowserControl.USER) }
   }
-  override fun resume() {
-    page?.diagnosticsEnabled(true)
-    access.resume()
-    keep(takenOver = false)
-    state.update { it.copy(control = BrowserControl.NONE) }
+
+  /** Where the tab is, or where it failed to go: what Resume gives. */
+  private fun stands(): Pair<String, ResumeMark> = synchronized(access) {
+    val address = state.value.let { if (it.unavailable) it.address else shown.address }
+    address to ResumeMark(shown.document, browserOrigin(address), access.version, segmentNow())
+  }
+
+  /** Whether the agent of [segment] may use [address] without a question: the user typed, pressed or allowed it. */
+  private fun mayUse(address: String, segment: Int) =
+    shown.offered != null && shown.offered == browserOrigin(address) || userPreview(owner, address) || host.talk().browserMayLoad(owner, address, false, segment)
+
+  private var resuming = false
+
+  override suspend fun resume() {
+    if (resuming || closed) return
+    resuming = true
+    try {
+      if (state.value.notice == browserWord("resume.changed")) state.update { it.copy(notice = null) }
+      // What counts is where the page arrives.
+      state.first { !it.moving || closed }
+      if (closed || state.value.control != BrowserControl.USER) return
+      val (address, before) = stands()
+      // One step with the look: the page cannot leave between the two.
+      fun give(): Boolean = synchronized(access) {
+        if (closed || shown.moving || stands().second != before) return@synchronized false
+        access.resume()
+        state.update { it.copy(control = BrowserControl.NONE) }
+        keep(takenOver = false)
+        true
+      }
+      val asks = resumeAsks(address, isWebTab, mayUse(address, before.segment))
+      val outcome = when {
+        asks -> host.talk().allowAtResume(owner, address, before.segment, ::give)
+        give() -> AtResume.GIVEN
+        else -> AtResume.CHANGED
+      }
+      when (outcome) {
+        AtResume.GIVEN -> page?.diagnosticsEnabled(true)
+        AtResume.CHANGED -> if (!closed) state.update { it.copy(notice = browserWord("resume.changed")) }
+        AtResume.DENIED -> Unit
+      }
+    }
+    finally {
+      resuming = false
+    }
   }
 
   fun available(thread: String): Boolean = access.allows(thread, access.version) &&

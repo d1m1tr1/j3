@@ -45,7 +45,10 @@ class BrowserTabTest {
       override fun reload() { events += "reload" }
       override fun stop() { events += "stop" }
       override fun takeOver() { events += "take" }
-      override fun resume() { events += "resume" }
+      override suspend fun resume() {
+        events += "resume"
+        answer?.await()
+      }
       override fun back() {}
       override fun forward() {}
       override fun developerTools() {}
@@ -62,6 +65,8 @@ class BrowserTabTest {
     }
   }
 
+  /** The answer that Resume waits for; null when nothing is asked. */
+  private var answer: kotlinx.coroutines.CompletableDeferred<Unit>? = null
   private val cards = mutableListOf<PageCardView>()
   private val said = mutableListOf<String>()
 
@@ -386,6 +391,29 @@ class BrowserTabTest {
     assertEquals(2, events.size, "an address that is not valid goes nowhere")
     assertTrue(parts(panel).filterIsInstance<javax.swing.JLabel>().any { it.text == "Enter a web address or search words." && it.parent.isVisible })
     field.focus(false)
+  }
+
+  @Test
+  fun `Resume is dim while a page is on its way and while its question is open, and a no leaves it`() = withPanel(ofFile = false) { panel, flow, events ->
+    val mine = BrowserState(shop, control = BrowserControl.USER)
+    fun resume() = parts(panel).filterIsInstance<JButton>().single { it.text == "Resume" }
+    flow.value = mine
+    panel.showState(mine.copy(moving = true))
+    assertFalse(resume().isEnabled)
+    panel.showState(mine)
+    assertTrue(resume().isEnabled)
+    assertEquals("Give the tab back. Agent can then read and use this page, also where you signed in.", resume().toolTipText)
+    answer = kotlinx.coroutines.CompletableDeferred()
+    resume().doClick(0)
+    assertFalse(resume().isEnabled)
+    panel.showState(mine.copy(title = "Shop"))
+    assertFalse(resume().isEnabled)
+    resume().doClick(0)
+    assertEquals(listOf("resume"), events)
+    answer?.complete(Unit)
+    assertTrue(resume().isEnabled && resume().parent.isVisible)
+    panel.showState(mine.copy(control = BrowserControl.AGENT, moving = true))
+    assertTrue(parts(panel).filterIsInstance<JButton>().single { it.text == "Take over" }.isEnabled, "the user can always stop the agent")
   }
 
   @Test

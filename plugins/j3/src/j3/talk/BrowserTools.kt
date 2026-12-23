@@ -28,6 +28,10 @@ internal val browserReadToolNames = setOf("browser_list", "browser_read", "brows
 fun interface BrowserGate {
   suspend fun allows(address: String, userPreview: Boolean): Boolean
 }
+
+/** What came of a Resume that asked: the tab is given, the user said no, or something changed while the question was open. */
+internal enum class AtResume { GIVEN, DENIED, CHANGED }
+
 private val keys = listOf(
   "Enter", "Backspace", "Tab", "Escape", "Space", "ArrowLeft", "ArrowUp", "ArrowRight", "ArrowDown",
   "Home", "End", "Delete", "PageUp", "PageDown",

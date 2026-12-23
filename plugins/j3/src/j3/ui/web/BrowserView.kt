@@ -44,5 +44,6 @@ internal interface BrowserView : Disposable {
   fun zoom(delta: Int)
   fun developerTools()
   fun takeOver()
-  fun resume()
+  /** Gives the tab back to the agent. Asks first where the page went to a private address by itself. */
+  suspend fun resume()
 }

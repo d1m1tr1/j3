@@ -7,6 +7,8 @@ import j3.talk.Level
 import j3.talk.TalkService
 import j3.threads.ThreadStore
 import j3.withHome
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -29,6 +31,8 @@ class LiveTabTest {
 
   private class Tabs(val store: ThreadStore, val thread: String, val talk: TalkService) {
     val asked = mutableListOf<String>()
+    lateinit var scope: kotlinx.coroutines.CoroutineScope
+    fun launch(start: CoroutineStart, block: suspend () -> Unit) = scope.launch(start = start) { block() }
     var answer: suspend () -> Boolean = { true }
     val opened = mutableListOf<NewTab>()
   }
@@ -41,7 +45,7 @@ class LiveTabTest {
                 browserEnabled = { true }, browserTurn = { 1L },
                 browserConfirm = { _, site, private -> tabs.asked += if (private) site else "public $site"; tabs.answer() }).use { talk ->
       tabs = Tabs(store, thread, talk)
-      runBlocking { tabs.test() }
+      runBlocking { tabs.scope = this; tabs.test() }
     }
   }
 
@@ -166,6 +170,143 @@ class LiveTabTest {
     assertFalse(tab.acts(WebCommand.Read).error)
     assertFalse(tab.acts(WebCommand.Click("new")).error)
     assertEquals(BrowserControl.AGENT, tab.state.value.control)
+  }
+
+  private fun LiveTab.readable() = available(owner)
+  private val changed = "The page changed. Press Resume again."
+
+  @Test
+  fun `Resume asks nothing for a page of the web, a typed address and an allowed one`() = tabs {
+    val tab = tab(control = BrowserControl.USER)
+    tab.resume()
+    assertEquals(BrowserControl.NONE, tab.state.value.control)
+    assertTrue(tab.readable())
+    tab.takeOver()
+    tab.navigate(shop)
+    page.arrives(shop)
+    tab.resume()
+    assertTrue(tab.readable())
+    // The server of a typed address that does not answer is still the user's.
+    tab.takeOver()
+    tab.navigate(orders)
+    tab.loadFailed(orders)
+    tab.resume()
+    assertTrue(tab.readable())
+    talk.allowBrowserSite(thread, "http://localhost:9000/")
+    tab.takeOver()
+    page.arrives("http://localhost:9000/x")
+    tab.resume()
+    assertTrue(tab.readable())
+    assertTrue(asked.isEmpty())
+  }
+
+  @Test
+  fun `Resume asks where a page went by itself, and the agent reads only after a yes`() = tabs {
+    val tab = tab(agentCreated = false, control = BrowserControl.USER)
+    page.arrives(orders)
+    answer = {
+      assertFalse(tab.readable())
+      assertTrue(tab.acts(WebCommand.Read).error)
+      false
+    }
+    tab.resume()
+    assertEquals(listOf("http://localhost:3000"), asked)
+    assertEquals(BrowserControl.USER, tab.state.value.control)
+    assertFalse(tab.readable())
+    assertEquals(null, tab.state.value.notice, "a no needs no words")
+    answer = { true }
+    tab.resume()
+    assertTrue(tab.readable())
+    assertFalse(tab.acts(WebCommand.Read).error)
+    assertEquals(2, asked.size)
+    // The yes is kept as each permission is.
+    tab.takeOver()
+    tab.resume()
+    assertEquals(2, asked.size)
+    // A page that did not load there: the agent would have the tab when it comes back.
+    tab.takeOver()
+    tab.loadFailed("http://localhost:9000/")
+    answer = { false }
+    tab.resume()
+    assertEquals("http://localhost:9000", asked.last())
+    assertFalse(tab.readable())
+  }
+
+  @Test
+  fun `Resume asks for a typed address that the tab left and to which the page came back`() = tabs {
+    val tab = tab(agentCreated = false, control = BrowserControl.USER)
+    tab.navigate(shop)
+    page.arrives(shop)
+    page.arrives("https://other.example/")
+    page.arrives(shop)
+    tab.resume()
+    assertEquals(listOf("http://localhost:5173"), asked)
+  }
+
+  @Test
+  fun `Resume waits for the page that is on its way`() = tabs {
+    val tab = tab(control = BrowserControl.USER)
+    fun begin() = launch(start = CoroutineStart.UNDISPATCHED) { tab.resume() }
+    tab.navigate(shop)
+    var press = begin()
+    assertFalse(tab.readable())
+    page.arrives(shop)
+    press.join()
+    assertTrue(tab.readable())
+    assertTrue(asked.isEmpty(), "it arrived where the user typed")
+    tab.takeOver()
+    tab.navigate("https://tern.example/away")
+    press = begin()
+    page.arrives(orders)
+    press.join()
+    assertEquals(listOf("http://localhost:3000"), asked, "the question names the place where it arrived")
+    assertTrue(tab.readable())
+  }
+
+  @Test
+  fun `when something changes while the question is open nothing is given, and the line says so`() = tabs {
+    val changes = mapOf<String, suspend (LiveTab) -> Unit>(
+      "another path" to { page.changes(orders + "b") },
+      "a reload" to { page.arrives(orders) },
+      "away and back" to { page.arrives("https://tern.example/"); page.arrives(orders) },
+      "on its way" to { page.begins() },
+      "the control" to { it.takeOver() },
+      "another agent" to { store.update(thread) { t -> t.copy(segment = t.segment + 1) }; talk.agentChanged(thread) },
+      "another program" to { talk.programChanged(thread) },
+    )
+    for ((name, change) in changes) {
+      val tab = tab(agentCreated = false, control = BrowserControl.USER, address = orders)
+      asked.clear()
+      answer = { change(tab); true }
+      tab.resume()
+      assertEquals(1, asked.size, name)
+      assertFalse(tab.readable(), name)
+      assertEquals(BrowserControl.USER, tab.state.value.control, name)
+      assertEquals(changed, tab.state.value.notice, name)
+      assertFalse(talk.browserMayLoad(thread, orders, userPreview = false), name)
+      page.arrives(orders)
+      answer = { true }
+      tab.resume()
+      assertEquals(2, asked.size, name)
+      assertTrue(tab.readable(), name)
+      assertEquals(null, tab.state.value.notice, "$name: the line goes with the next press")
+      talk.programChanged(thread)
+      Disposer.dispose(tab)
+    }
+  }
+
+  @Test
+  fun `a closed tab gives nothing, and a second press while the question is open asks nothing`() = tabs {
+    val tab = tab(agentCreated = false, control = BrowserControl.USER, address = orders)
+    answer = {
+      tab.resume()
+      Disposer.dispose(tab)
+      true
+    }
+    tab.resume()
+    assertEquals(1, asked.size)
+    assertFalse(tab.readable())
+    assertFalse(talk.browserMayLoad(thread, orders, userPreview = false))
   }
 
   @Test

@@ -166,10 +166,12 @@ internal class BrowserPanel(
   private val controlButton = button("Take over", null, true) {
     when (view.state.value.control) {
       BrowserControl.AGENT -> view.takeOver()
-      BrowserControl.USER -> view.resume()
+      BrowserControl.USER -> giveBack()
       BrowserControl.NONE -> Unit
     }
   }
+  /** Resume was pressed, and its question is open. */
+  private var resuming = false
   private val control = strip().apply {
     add(controlText, BorderLayout.CENTER)
     add(controlButton, BorderLayout.EAST)
@@ -317,6 +319,33 @@ internal class BrowserPanel(
     else -> view.component
   }
 
+  private fun giveBack() {
+    if (resuming) return
+    resuming = true
+    showControl()
+    scope.launch {
+      try {
+        view.resume()
+      }
+      finally {
+        resuming = false
+        showControl()
+      }
+    }
+  }
+
+  /** The line of who has the tab. */
+  private fun showControl() {
+    control.isVisible = state.control != BrowserControl.NONE
+    val agent = state.control == BrowserControl.AGENT
+    val site = browserSite(state.address)?.takeIf { external.isEnabled }?.let { " · $it" }.orEmpty()
+    controlText.text = (if (agent) "${agentName()} controls this tab" else browserWord("control.user")) + site
+    controlButton.text = if (agent) "Take over" else "Resume"
+    controlButton.getAccessibleContext().accessibleName = controlButton.text
+    controlButton.toolTipText = if (agent) controlButton.text else browserWord("control.resume.tip", agentName())
+    controlButton.isEnabled = agent || !state.moving && !resuming
+  }
+
   private fun showFind() {
     findBar.isVisible = true
     findText.requestFocusInWindow()
@@ -419,13 +448,7 @@ internal class BrowserPanel(
     reload.isEnabled = next.address.isNotBlank() || next.loading
     notice.isVisible = !next.notice.isNullOrBlank() && next.notice != dismissed
     noticeText.text = next.notice.orEmpty()
-    control.isVisible = next.control != BrowserControl.NONE
-    val agent = next.control == BrowserControl.AGENT
-    val site = browserSite(next.address)?.takeIf { external.isEnabled }?.let { " · $it" }.orEmpty()
-    controlText.text = (if (agent) "${agentName()} controls this tab" else "You control this tab") + site
-    controlButton.text = if (agent) "Take over" else "Resume"
-    controlButton.getAccessibleContext().accessibleName = controlButton.text
-    controlButton.toolTipText = controlButton.text
+    showControl()
     downText.text = if (next.certificate) pageCard(PageMark.CERTIFICATE, next.address, null, privateTab)?.text else downWords(next.address)
     downMark.icon = BrowserIcons.of(if (next.certificate) "certificate" else "no-answer-quiet")
     retry.isVisible = !next.certificate

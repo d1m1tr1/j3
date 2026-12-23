@@ -409,6 +409,48 @@ class BrowserToolsTest {
     assertTrue(asked.isEmpty())
   }
 
+  private val shop = "http://localhost:3000/"
+
+  private fun Acts.resume(talk: TalkService, give: () -> Boolean = { true }) = kotlinx.coroutines.runBlocking { talk.allowAtResume(thread.id, shop, store.get(thread.id)!!.segment, give) }
+
+  @Test
+  fun `Resume asks without a running turn, and a yes is not asked again by the agent`() = acts { talk, gate ->
+    store.update(thread.id) { it.copy(state = ThreadState.IDLE, turnStartedAt = null, permissionMode = PermissionMode.AUTO) }
+    assertEquals(AtResume.GIVEN, resume(talk))
+    assertEquals(listOf("http://localhost:3000" to true), asked)
+    assertEquals(AtResume.GIVEN, resume(talk))
+    store.update(thread.id) { it.copy(state = ThreadState.WORKING, turnStartedAt = 100L) }
+    address = shop
+    assertTrue("done click" in call(talk, gate, "click", actions[2].second))
+    assertEquals(1, asked.size)
+  }
+
+  @Test
+  fun `a no at Resume keeps nothing, nor does a yes that gives nothing`() = acts { talk, _ ->
+    answer = { false }
+    assertEquals(AtResume.DENIED, resume(talk) { error("nothing is given") })
+    assertFalse(talk.browserMayLoad(thread.id, shop, userPreview = false))
+    answer = { true }
+    assertEquals(AtResume.CHANGED, resume(talk) { false })
+    assertFalse(talk.browserMayLoad(thread.id, shop, userPreview = false))
+    assertEquals(2, asked.size)
+  }
+
+  @Test
+  fun `a yes at Resume after another agent or another program took the thread keeps nothing`() = acts { talk, _ ->
+    answer = { changeAgent(talk); true }
+    assertEquals(AtResume.CHANGED, resume(talk) { error("nothing is given") })
+    assertFalse(talk.browserMayLoad(thread.id, shop, userPreview = false))
+    assertFalse(talk.browserMayLoad(thread.id, shop, userPreview = false, segment = 0))
+    answer = { talk.programChanged(thread.id); true }
+    assertEquals(AtResume.CHANGED, resume(talk) { error("nothing is given") })
+    assertFalse(talk.browserMayLoad(thread.id, shop, userPreview = false))
+    answer = { true }
+    assertEquals(AtResume.GIVEN, resume(talk))
+    changeAgent(talk)
+    assertFalse(talk.browserMayLoad(thread.id, shop, userPreview = false), "what the agent before got")
+  }
+
   @Test
   fun `a mode change closes an open ask`() = acts { talk, gate ->
     var cancelled = false

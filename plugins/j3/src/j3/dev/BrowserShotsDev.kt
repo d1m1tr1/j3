@@ -100,7 +100,7 @@ private class ShopView(initial: BrowserState, columns: Int) : BrowserView {
   override fun zoom(delta: Int) {}
   override fun developerTools() {}
   override fun takeOver() {}
-  override fun resume() {}
+  override suspend fun resume() {}
   override fun dispose() {}
 }
 
