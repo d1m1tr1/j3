@@ -8,10 +8,12 @@ import j3.agents.SessionInfo
 import j3.agents.agentTest
 import j3.threads.ThreadStore
 import j3.withTempHome
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
+import java.nio.file.Path
 
 class ThreadSessionPickTest {
   @Test
@@ -85,6 +87,31 @@ class ThreadSessionPickTest {
       // A pick made later is kept only when the agent takes it.
       session.selectModel("m2")
       assertEquals("m1", store.get(id)!!.modelId)
+    }
+  }
+
+  @Test
+  fun `a full ID that the picker showed by its name goes to the agent, also when its new list has a newer model there`() = withTempHome { home ->
+    agentTest { background ->
+      val known = j3.agents.KnownModels(home.resolve("agent-models.json"))
+      known.put("claude", null, listOf(j3.agents.ModelChoice("opus", "Opus 5.6")), emptyList(), current = "opus")
+      val told = java.util.concurrent.CopyOnWriteArrayList<String>()
+      val agent = object : AgentConnection {
+        override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit) =
+          SessionInfo("s", listOf(j3.agents.ModelChoice("sonnet", "Sonnet 5.6"), j3.agents.ModelChoice("opus", "Opus 5.7")), "sonnet")
+        override fun prompt(text: String): Flow<AgentEvent> = kotlinx.coroutines.flow.flowOf(AgentEvent.TurnEnded("end_turn"))
+        override suspend fun answerPermission(requestId: String, choiceId: String?) {}
+        override suspend fun selectModel(modelId: String) { told += modelId }
+        override suspend fun selectEffort(effortId: String) {}
+        override suspend fun selectMode(modeId: String) = true
+        override suspend fun cancel() {}
+        override fun close() {}
+      }
+      val store = ThreadStore()
+      val id = store.create("/tmp", "claude", "claude-opus-5-6", "New thread").id
+      ThreadSession(id, store, AgentDefinition("claude", "Claude Code") { agent }, background, knownModels = known).send("go")
+      assertEquals(listOf("claude-opus-5-6"), told.toList())
+      assertEquals("claude-opus-5-6", store.get(id)!!.modelId)
     }
   }
 }

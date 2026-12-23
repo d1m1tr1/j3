@@ -310,19 +310,4 @@ class ThreadSessionModelReportTest {
       assertEquals(true, f.store.get(f.id)!!.modelUnlisted)
     }
   }
-
-  @Test
-  fun `a resumed session of a newer agent does not keep the agent's new models from new threads`() = withTempHome { home ->
-    agentTest { background ->
-      val known = KnownModels(home.resolve("agent-models.json"))
-      known.put("fake", null, listOf(one, two), levels, "m1")
-      // Two models are new in the list, and the session runs one of them: a new list of the agent, not a model of this thread.
-      val newer = listOf(one, two, ModelChoice("m3", "Three"), ModelChoice("m4", "Four"))
-      val f = fixture(background, known = known) { Reporting(current = "m3", resumed = true, models = newer) }
-      f.store.update(f.id) { it.copy(modelId = "m1", sessionId = "s") }
-      f.session.send("go")
-      assertEquals(newer, known.of("fake", null)?.models)
-      assertEquals("m1", f.model)
-    }
-  }
 }

@@ -115,7 +115,7 @@ class AcpCodexAdapterTest {
   fun `a command is taken out of its shell only when it is one quoted word`() {
     for ((given, shown) in listOf(
       "/bin/zsh -lc 'npm test'" to "npm test",
-      "bash -lc \"npm test\"" to "npm test",
+      "/usr/bin/bash -lc \"npm test\"" to "npm test",
       "/bin/bash -c ls" to "ls",
       "/bin/zsh -lc \"echo \\\"a\\\" \\\$HOME\"" to "echo \"a\" \$HOME",
       "/bin/zsh -lc 'it'\"'\"'s'" to "it's",
@@ -125,7 +125,7 @@ class AcpCodexAdapterTest {
     for (kept in listOf(
       "npm test", "/bin/zsh -lc", "/bin/zsh -lc ''", "/bin/zsh -lc 'a' b", "/bin/zsh -lc 'a' && rm x", "/bin/zsh -lc 'a'; rm x", "/bin/zsh -lc 'a", "/bin/zsh -lc \"a",
       "/bin/zsh -lc \"\$(rm x)\"", "/bin/zsh -lc \"`rm x`\"", "/bin/zsh -lc \$X", "/bin/zsh -lc a*", "/bin/zsh -x 'a'", "/bin/fish -lc 'a'", "zshx -lc 'a'", "X=1 bash -lc 'a'", "/bin/zsh -lc a\\",
-      "/bin/zsh -lc 'a'\nrm x",
+      "/bin/zsh -lc 'a'\nrm x", "/bin/zsh -lc \"rm 'report\\\n.txt'\"", "/tmp/project/bash -lc 'a'", "bash -lc 'a'", "./zsh -lc 'a'", "/bin/../tmp/zsh -lc 'a'",
     )) assertEquals(kept, withoutShell(kept))
   }
 
