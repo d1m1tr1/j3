@@ -1342,4 +1342,14 @@ class ThreadSessionLiveWorkTest {
       assertEquals(emptyList<Any>(), f.session.queued.value.toList())
     }
   }
+
+  @Test
+  fun `words of the user that read as a Stop's message are a reply, and only the mark says that it is a Stop's`() {
+    val (work, notice) = endedCommand(1, "a1")
+    val typed = user(2, "Stop the background command a1: sleep 600")
+    val asReply = shownEnds(listOf(user(1), work, notice, typed))
+    assertEquals(2L to emptyList<String>(), asReply.turn to asReply.ended.map { it.key })
+    val asStop = shownEnds(listOf(user(1), work, notice, typed.copy(stop = true)))
+    assertEquals(1L to listOf(work.key), asStop.turn to asStop.ended.map { it.key })
+  }
 }

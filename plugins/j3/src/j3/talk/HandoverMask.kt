@@ -77,7 +77,7 @@ private fun openTicks(before: String): Int {
 
 private val TICKS = Regex("`+")
 
-/** What may follow the end of code that stands in a sentence. */
+/** What may follow the end of code that stands in a sentence: only signs that end a part of it, as they stay with the backtick. */
 private const val AFTER_CODE = "[.,;:!?)]*"
 private val TO_THE_END = Regex(AFTER_CODE)
 private val TO_A_SPACE = Regex("$AFTER_CODE(?:\\s|$)")
