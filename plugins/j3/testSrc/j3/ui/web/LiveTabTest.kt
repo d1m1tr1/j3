@@ -350,6 +350,68 @@ class LiveTabTest {
   }
 
   @Test
+  fun `an allowed private page of the agent gets nothing of the address that the user typed before it is there`() = tabs {
+    talk.allowBrowserSite(thread, orders)
+    val tab = tab(address = orders)
+    assertTrue(tab.allowsAddress(shop + "api", navigation = false, mainPage = false, get = true), "as today")
+    tab.navigate(shop)
+    assertFalse(tab.allowsAddress(shop + "api", navigation = false, mainPage = false, get = true))
+    assertTrue(tab.allowsAddress("http://localhost:9000/api", navigation = false, mainPage = false, get = true))
+    page.arrives(shop, whole = false)
+    assertTrue(tab.allowsAddress(shop + "api", navigation = false, mainPage = false, get = true))
+  }
+
+  @Test
+  fun `another path of the same origin is on its way until it is there`() = tabs {
+    val tab = tab(address = shop)
+    tab.navigate(shop + "b")
+    assertTrue(tab.state.value.moving)
+    page.changes(shop + "#old")
+    assertTrue(tab.state.value.moving, "the old page moved by itself")
+    page.arrives(shop + "b", whole = false)
+    assertFalse(tab.state.value.moving)
+    assertTrue(tab.isPreview(shop))
+    // Another part of the page that is there: the engine begins no new one.
+    tab.navigate(shop + "b#part")
+    page.changes(shop + "b#part")
+    assertFalse(tab.state.value.moving)
+  }
+
+  @Test
+  fun `a typed server that did not answer opens in a tab of the agent when it is there`() = tabs {
+    fun LiveTab.opens() = allowsAddress(shop, navigation = true, mainPage = true, get = true)
+    val tab = tab()
+    tab.navigate(shop)
+    tab.loadFailed(shop)
+    page.tells(loading = false)
+    assertFalse(tab.state.value.moving)
+    assertTrue(tab.opens(), "the engine tries again by itself")
+    tab.reload()
+    page.tells(loading = true)
+    assertTrue(tab.opens(), "Try again")
+    assertTrue(tab.state.value.moving)
+    page.arrives(shop)
+    assertTrue(tab.isPreview(shop))
+    page.arrives("https://tern.example/")
+    assertFalse(tab.opens())
+    // Where a page went by itself, a new try gives nothing.
+    tab.loadFailed(shop)
+    tab.reload()
+    assertFalse(tab.opens())
+  }
+
+  @Test
+  fun `a first address that brings no page ends its way`() = tabs {
+    val host = TabHost(talk = { talk }, open = { true }, ui = { EmptyCoroutineContext })
+    val tab = createBrowserView(testProject(), thread, UUID.randomUUID().toString(), "", false, takenOver = true, engine = engine, segment = 0, segmentNow = { 0 }, host = host).also(open::add)
+    tab.navigate("https://tern.example/file.zip")
+    assertTrue(tab.state.value.moving)
+    page.tells(loading = false)
+    assertFalse(tab.state.value.moving)
+    assertFalse(wanted(tab.state.value, "https://tern.example/file.zip").loading)
+  }
+
+  @Test
   fun `the last one wins, and only what the user asked for and got counts`() = tabs {
     val tab = tab(control = BrowserControl.AGENT)
     tab.navigate(shop)

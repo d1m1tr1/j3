@@ -245,6 +245,8 @@ internal class ChromiumPage(
   }
 
   fun changed() {
+    // The empty page of the start says nothing of the address that waits for the engine.
+    if (!ready) return
     val (address, title) = address to title
     val (loading, back, forward) = Triple(loading, canBack, canForward)
     val document = document

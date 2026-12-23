@@ -3,42 +3,48 @@ package j3.ui.web
 /**
  * What a tab shows, in one value. [offered]: the origin that the user typed or pressed; null when they did not, or when the
  * tab left it. [asked]: the address that they typed or pressed and that is on its way. [moving]: a page is on its way, by
- * whomever, and it is not there yet.
+ * whomever, and it is not there yet. [failed]: [asked] did not load; it stays asked for, for the next try.
  */
 internal data class Shown(
   val document: Long = 0, val address: String = "", val offered: String? = null, val asked: String? = null, val moving: Boolean = false,
+  val failed: Boolean = false,
 ) {
   /** The user goes to [address]. It counts when the tab arrives there. */
-  fun goesBy(address: String): Shown = copy(asked = address, moving = true)
+  fun goesBy(address: String): Shown = copy(asked = address, moving = true, failed = false)
 
   /**
    * The engine is at [address]. The origin of [asked]: it is [offered] from now on. Another origin than [offered] ends that
-   * one; a blank address changes neither, nor does a new document at the address that is shown already.
+   * one; a blank address changes neither, nor does a new document at the address that is shown already: the next page begins.
    * [fresh]: a new page is there, and not the old one that changed its address.
    */
   fun goesTo(document: Long, address: String, fresh: Boolean = false): Shown {
-    // A new document under the address of the old page: the next page begins.
-    val begins = address == this.address && address.isNotBlank() && document > this.document
-    val next = copy(document = document, address = address, moving = !fresh && (moving || begins))
+    val next = copy(document = document, address = address, moving = moving && !fresh)
+    if (address.isBlank()) return next
+    if (address == this.address && !fresh && document > this.document) return next.copy(moving = true)
     val origin = browserOrigin(address)
-    return when {
-      address.isBlank() -> next
-      origin != null && origin == asked?.let(::browserOrigin) -> next.copy(offered = origin, asked = null, moving = false)
-      address == this.address && !fresh -> next
-      // The page that is still there moves on its own origin: what the user asked for comes after it.
-      else -> next.copy(offered = offered.takeIf { it == origin }, asked = asked.takeIf { !fresh && origin != null && origin == browserOrigin(this.address) })
+    val before = browserOrigin(this.address)
+    if (asked != null && origin != null && origin == browserOrigin(asked)) {
+      // The old page can be of the same origin, and move by itself while the asked one is on its way.
+      return if (fresh || before != origin || samePage(asked, address)) next.arrived().copy(offered = origin) else next.copy(offered = origin)
     }
+    if (address == this.address && !fresh) return next
+    // The page that is still there moves on its own origin: what the user asked for comes after it.
+    val waits = !fresh && origin != null && origin == before
+    return (if (waits) next else next.copy(asked = null, failed = false)).copy(offered = offered.takeIf { it == origin })
   }
 
   /** The page at [address] did not load. The origin of [asked] counts as reached, so that a server that comes back is still the user's. */
   fun failsAt(address: String): Shown = browserOrigin(address).let { origin ->
-    if (origin != null && origin == asked?.let(::browserOrigin)) copy(offered = origin, asked = null, moving = false)
+    if (origin != null && origin == asked?.let(::browserOrigin)) copy(offered = origin, moving = false, failed = true)
     // What the user asked for since is still on its way.
-    else copy(offered = offered.takeIf { it == origin }, moving = moving && asked != null)
+    else copy(offered = offered.takeIf { it == origin }, moving = moving && asked != null && !failed, asked = asked.takeIf { !failed }, failed = false)
   }
 
+  /** Nothing loads any more: a page that did not answer waits for the next try. */
+  fun ended(): Shown = if (failed) copy(moving = false) else arrived()
+
   /** Nothing is on its way any more. */
-  fun arrived(): Shown = copy(asked = null, moving = false)
+  fun arrived(): Shown = copy(asked = null, moving = false, failed = false)
 
   /** The page was not let to [address]: it is not on its way any more. */
   fun refusedAt(address: String): Shown =
@@ -68,12 +74,25 @@ internal fun isPreviewOf(address: String, shown: Shown, web: Boolean, unavailabl
   return privateAddress(address) && web && !unavailable && shown.offered == origin && browserOrigin(shown.address) == origin
 }
 
+/** [path] without `.` and `..`, as the engine asks for it. An empty part stays: it is another path. */
+private fun withoutDots(path: String): String {
+  val parts = path.removePrefix("/").split('/')
+  val kept = ArrayList<String>()
+  for ((index, part) in parts.withIndex()) {
+    val dots = part.replace("%2e", ".", ignoreCase = true)
+    if (dots == "..") kept.removeLastOrNull()
+    if (dots != "." && dots != "..") kept += part
+    else if (index == parts.lastIndex) kept += ""
+  }
+  return kept.joinToString("/", prefix = "/")
+}
+
 /** Whether both are the same request: the host in every spelling, an empty path as `/`, and without the part of the page. */
 private fun samePage(one: String, other: String): Boolean {
   fun request(address: String): Triple<String, String, String?>? {
     val uri = java.net.URI(browserUrl(address) ?: return null)
     // The engine writes an apostrophe in a query by its number.
-    return Triple(browserOrigin(address) ?: return null, uri.normalize().rawPath.orEmpty().ifEmpty { "/" }, uri.rawQuery?.replace("'", "%27"))
+    return Triple(browserOrigin(address) ?: return null, withoutDots(uri.rawPath.orEmpty()), uri.rawQuery?.replace("'", "%27"))
   }
   return request(one)?.let { it == request(other) } == true
 }

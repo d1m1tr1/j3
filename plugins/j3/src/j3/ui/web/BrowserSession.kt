@@ -219,10 +219,12 @@ internal class LiveTab(
     if (closed) return
     // The page is there, and it is not where the user went: a redirect to another origin, or a load that was cancelled.
     // What is told of an earlier document says nothing of the one that is on its way.
-    if (!loading && address.isNotBlank()) show { if (document >= it.document) it.arrived() else it }
+    if (!loading) show { if (document >= it.document) it.ended() else it }
     state.update {
       if (it.unavailable && !loading) it.copy(back = back, forward = forward)
-      else it.copy(address = address, title = title, loading = loading, back = back, forward = forward, unavailable = false, certificate = false, loaded = true)
+      else it.copy(address = address, title = title, loading = loading, back = back, forward = forward, unavailable = false, certificate = false, loaded = true,
+                   // The first way of an empty tab ended without a page, as with a download.
+                   stopped = it.stopped || !loading && address.isBlank())
     }
   }
 
@@ -249,7 +251,9 @@ internal class LiveTab(
     val talk = host.talk()
     if (talk.browserMayLoad(owner, url, userPreview(owner, url), access.segment)) return true
     if (navigation) return false
-    val page = shown.address
+    val (page, asked) = shown.let { it.address to it.asked }
+    // The old page gets nothing of the address that the user asked for before it is there.
+    if (asked != null && browserOrigin(asked) == browserOrigin(url)) return false
     return privateAddress(page) && talk.browserMayLoad(owner, page, userPreview(owner, page), access.segment)
   }
 

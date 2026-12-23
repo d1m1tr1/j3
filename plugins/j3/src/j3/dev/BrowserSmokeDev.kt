@@ -114,12 +114,12 @@ private class LocalPages(private val run: String) : AutoCloseable {
     }
     request.responseHeaders.set("Content-Type", "text/html; charset=utf-8")
     request.responseHeaders.set("Cache-Control", "no-store")
-    // The loop asks the other server all the time, by a script and in a frame.
+    // The loop asks the other server all the time, in a frame. A script of a private page that was allowed can ask it, as before.
     val target = request.requestURI.rawQuery?.takeIf { it.startsWith("http://127.0.0.1:") && '\'' !in it }.orEmpty()
     val loop = if (step != "loop") "" else """<iframe id="f"></iframe><script>setInterval(() => {
-      fetch('$target').catch(() => 0); document.getElementById('f').src = '$target?' + Math.random() }, 25)</script>"""
+      document.getElementById('f').src = '$target?' + Math.random() }, 25)</script>"""
     request.responseHeaders.set("Content-Security-Policy",
-                                (if (step == "loop") "connect-src *; frame-src *; " else "") + "default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'")
+                                (if (step == "loop") "frame-src *; " else "") + "default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'")
     val body = """
       <!doctype html><meta charset="utf-8"><title>$title</title>
       ${if (step == "start") DIAGNOSTIC_FIXTURE else ""}

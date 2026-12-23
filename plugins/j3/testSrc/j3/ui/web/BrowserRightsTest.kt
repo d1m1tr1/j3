@@ -64,7 +64,7 @@ class BrowserRightsTest {
     assertFalse(counts("http://localhost:3000/", gone) || counts("$shop/", gone))
     assertFalse(counts("$shop/", gone.goesTo(3, "$shop/")), "Back does not bring it back")
     assertTrue(counts("$shop/", gone.goesBy("$shop/").goesTo(3, "$shop/")), "typing it again does")
-    assertTrue(counts("$shop/", gone.goesTo(3, "$shop/").goesBy("$shop/").goesTo(4, "$shop/")), "also when it is shown already")
+    assertTrue(counts("$shop/", gone.goesTo(3, "$shop/").goesBy("$shop/").goesTo(4, "$shop/", fresh = true)), "also when it is shown already")
   }
 
   @Test
@@ -267,6 +267,10 @@ class BrowserRightsTest {
       assertFalse(passes(other), other)
     }
     assertFalse(passes("$shop/", asked = null))
+    // An empty part of a path is a part of it; the engine takes out only the dots.
+    assertFalse(passes("$shop/a//b", asked = "$shop/a/b"))
+    assertTrue(passes("$shop/a//b", asked = "$shop/a//./x/../b"))
+    assertTrue(passes("$shop/", asked = "$shop/a/.."))
   }
 
   @Test

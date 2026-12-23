@@ -110,7 +110,7 @@ class BrowserAccessTest {
     assertFalse(brought.goesTo(3, "http://localhost:5000/").counts())
     // The user goes there by the address: from now on it is their preview, for the next agent too.
     assertTrue(brought.goesBy("http://localhost:5000/").goesTo(3, "http://localhost:5000/").counts())
-    assertTrue(brought.goesBy("http://localhost:4000/").goesTo(3, "http://localhost:4000/").counts())
+    assertTrue(brought.goesBy("http://localhost:4000/").goesTo(3, "http://localhost:4000/", fresh = true).counts())
     // A tab that opens again keeps what the user opened.
     assertTrue(Shown(offered = users.offered).goesTo(1, "http://localhost:3000/").counts())
   }
