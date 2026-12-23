@@ -378,6 +378,31 @@ class LiveTabTest {
   }
 
   @Test
+  fun `a typed path that was stopped gives nothing to the page of that origin which moved meanwhile`() = tabs {
+    val tab = tab(agentCreated = false, control = BrowserControl.USER, address = shop)
+    tab.navigate(shop + "b")
+    page.changes(shop + "#old")
+    tab.stop()
+    assertFalse(tab.isPreview(shop))
+    answer = { false }
+    tab.resume()
+    assertEquals(listOf("http://localhost:5173"), asked)
+  }
+
+  @Test
+  fun `the page of a typed server that came back loads its parts at once`() = tabs {
+    val tab = tab()
+    tab.navigate(shop)
+    tab.loadFailed(shop)
+    page.tells(loading = false)
+    // The engine's own try, before the event thread hears of it.
+    page.begins()
+    tab.moved(shop, page.document + 1, fresh = true)
+    assertTrue(tab.state.value.unavailable)
+    assertTrue(tab.allowsAddress(shop + "app.js", navigation = false, mainPage = false, get = true))
+  }
+
+  @Test
   fun `a typed server that did not answer opens in a tab of the agent when it is there`() = tabs {
     fun LiveTab.opens() = allowsAddress(shop, navigation = true, mainPage = true, get = true)
     val tab = tab()

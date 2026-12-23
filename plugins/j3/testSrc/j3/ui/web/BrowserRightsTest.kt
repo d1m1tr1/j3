@@ -244,7 +244,7 @@ class BrowserRightsTest {
     tab.reload()
     assertEquals(listOf("$shop/"), engine.pages.last().went)
     tab.state("$shop/", "", true, false, false, 2)
-    tab.moved("$shop/", 2)
+    tab.moved("$shop/", 2, fresh = true)
     assertFalse(tab.isPreview("$shop/"))
     // The offer of what the tab shows already is a press of the user.
     assertTrue(offerPreview(tab.id, "$shop/"))

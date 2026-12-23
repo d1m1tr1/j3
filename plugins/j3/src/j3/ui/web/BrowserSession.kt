@@ -171,7 +171,7 @@ internal class LiveTab(
     synchronized(access) { keeps(BrowserKept(takenOver, access.segment, shown.offered ?: shown.asked?.let(::browserOrigin))) }
 
   /** Whether this tab lets the agents of its thread use [address] without the question for a private address. */
-  fun isPreview(address: String): Boolean = !closed && isPreviewOf(address, shown, isWebTab, state.value.unavailable)
+  fun isPreview(address: String): Boolean = !closed && shown.let { isPreviewOf(address, it, isWebTab, it.failed) }
 
   /** The user pressed the offer of [address], which this tab shows or could not load. */
   fun offer(address: String) {

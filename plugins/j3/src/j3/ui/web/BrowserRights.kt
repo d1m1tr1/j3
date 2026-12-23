@@ -3,7 +3,7 @@ package j3.ui.web
 /**
  * What a tab shows, in one value. [offered]: the origin that the user typed or pressed; null when they did not, or when the
  * tab left it. [asked]: the address that they typed or pressed and that is on its way. [moving]: a page is on its way, by
- * whomever, and it is not there yet. [failed]: [asked] did not load; it stays asked for, for the next try.
+ * whomever, and it is not there yet. [failed]: the last page did not load; what was [asked] stays so for the next try.
  */
 internal data class Shown(
   val document: Long = 0, val address: String = "", val offered: String? = null, val asked: String? = null, val moving: Boolean = false,
@@ -18,26 +18,26 @@ internal data class Shown(
    * [fresh]: a new page is there, and not the old one that changed its address.
    */
   fun goesTo(document: Long, address: String, fresh: Boolean = false): Shown {
-    val next = copy(document = document, address = address, moving = moving && !fresh)
+    val next = copy(document = document, address = address, moving = moving && !fresh, failed = failed && !fresh)
     if (address.isBlank()) return next
     if (address == this.address && !fresh && document > this.document) return next.copy(moving = true)
     val origin = browserOrigin(address)
     val before = browserOrigin(this.address)
     if (asked != null && origin != null && origin == browserOrigin(asked)) {
       // The old page can be of the same origin, and move by itself while the asked one is on its way.
-      return if (fresh || before != origin || samePage(asked, address)) next.arrived().copy(offered = origin) else next.copy(offered = origin)
+      return if (fresh || before != origin || samePage(asked, address)) next.arrived().copy(offered = origin) else next
     }
     if (address == this.address && !fresh) return next
     // The page that is still there moves on its own origin: what the user asked for comes after it.
     val waits = !fresh && origin != null && origin == before
-    return (if (waits) next else next.copy(asked = null, failed = false)).copy(offered = offered.takeIf { it == origin })
+    return (if (waits) next else next.copy(asked = null)).copy(offered = offered.takeIf { it == origin })
   }
 
   /** The page at [address] did not load. The origin of [asked] counts as reached, so that a server that comes back is still the user's. */
   fun failsAt(address: String): Shown = browserOrigin(address).let { origin ->
     if (origin != null && origin == asked?.let(::browserOrigin)) copy(offered = origin, moving = false, failed = true)
     // What the user asked for since is still on its way.
-    else copy(offered = offered.takeIf { it == origin }, moving = moving && asked != null && !failed, asked = asked.takeIf { !failed }, failed = false)
+    else copy(offered = offered.takeIf { it == origin }, moving = moving && asked != null && !failed, asked = asked.takeIf { !failed }, failed = true)
   }
 
   /** Nothing loads any more: a page that did not answer waits for the next try. */
