@@ -14,6 +14,7 @@ import j3.J3Paths
 import j3.ui.kit.KitSizes
 import j3.ui.kit.KitSpace
 import j3.ui.kit.KitColor
+import j3.ui.kit.KitSwing
 import j3.ui.kit.kitType
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -222,7 +223,7 @@ internal class BrowserPanel(
     }.apply {
       background = KitColor.SurfaceIsland.swing()
       border = BorderFactory.createCompoundBorder(
-        BorderFactory.createMatteBorder(0, 0, px(1), 0, KitColor.Border.swing()), JBUI.Borders.empty(0, KitSpace.s2),
+        BorderFactory.createMatteBorder(0, 0, px(1), 0, KitColor.Border.swing()), KitSwing.horizontalInsets(KitSpace.s2),
       )
       add(ways, BorderLayout.WEST)
       add(middle(addressBox, fill = true), BorderLayout.CENTER)

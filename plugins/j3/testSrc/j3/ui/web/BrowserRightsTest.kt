@@ -203,6 +203,7 @@ class BrowserRightsTest {
     tab.navigate("https://tern.example/")
     assertEquals(BrowserState("https://tern.example/", loading = true, loaded = false), tab.state.value)
     tab.stop()
+    assertFalse(tab.state.value.loading, "the engine may not have begun: it says nothing then")
     tab.state("", "", true, false, false, 1)
     tab.state("", "", false, false, false, 1)
     assertTrue(tab.state.value.stopped)

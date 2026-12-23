@@ -10,7 +10,8 @@ internal fun pageMark(state: BrowserState, file: Boolean, edited: Boolean): Page
   state.certificate -> PageMark.CERTIFICATE
   state.loading -> PageMark.LOADING
   state.unavailable -> PageMark.NO_ANSWER
-  !state.loaded -> PageMark.NEW
+  // j3 answers for its own host by itself: there is no server and no certificate.
+  !state.loaded || browserUrl(state.address)?.let { localHtmlHost("." + java.net.URI(it).host) } == true -> PageMark.NEW
   loopbackAddress(state.address) -> PageMark.THIS_COMPUTER
   state.address.startsWith("https://", ignoreCase = true) -> PageMark.SECURE
   else -> PageMark.NOT_SECURE

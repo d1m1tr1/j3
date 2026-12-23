@@ -33,6 +33,8 @@ class PageMarkTest {
     assertEquals(PageMark.NEW, mark("https://x.j3-local.invalid/a.html", file = true, edited = true))
     assertEquals(PageMark.NEW, mark("https://tern.example/", loaded = false))
     assertEquals(PageMark.LOADING, mark("https://tern.example/", loaded = false, loading = true))
+    // j3 answers for this host by itself, in any tab: no certificate was there.
+    for (own in listOf("https://j3-local.invalid/", "https://x.j3-local.invalid/a")) assertEquals(PageMark.NEW, mark(own), own)
   }
 
   @Test

@@ -296,7 +296,8 @@ internal class LiveTab(
   }
   override fun stop() {
     show { it.arrived() }
-    state.update { it.copy(stopped = true) }
+    // Before the first page the engine may say nothing of it.
+    state.update { it.copy(stopped = true, loading = it.loading && it.loaded) }
     page?.stop()
   }
   override fun find(text: String, forward: Boolean) { page?.find(text, forward) }

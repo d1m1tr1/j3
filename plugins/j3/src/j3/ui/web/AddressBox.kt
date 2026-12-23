@@ -213,7 +213,7 @@ internal class MarkButton(small: Font, private val motion: () -> SwingMotion?, p
 internal class AddressBox(private val field: AddressField, mark: JComponent) : JPanel(BorderLayout(KitSwing.space(KitSpace.s1), 0)) {
   init {
     isOpaque = false
-    border = JBUI.Borders.empty(1, KitSpace.s0_5, 1, KitSpace.s2)
+    border = JBUI.Borders.empty(KitSpace.s0_5, KitSpace.s0_5, KitSpace.s0_5, KitSpace.s2)
     add(mark, BorderLayout.WEST)
     add(field, BorderLayout.CENTER)
     field.addFocusListener(object : FocusAdapter() {
