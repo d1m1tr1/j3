@@ -104,7 +104,8 @@ private class ShopView(initial: BrowserState, columns: Int) : BrowserView {
   override fun still(spot: WebSpot) = true
   override fun openInTab(url: String, spot: WebSpot) = true
   override fun edit(edit: WebEdit, spot: WebSpot) = true
-  override suspend fun screenshot(): ByteArray? = null
+  override val document = 0L
+  override suspend fun screenshot(document: Long): ByteArray? = null
   override suspend fun picture(spot: WebSpot): ByteArray? = null
   override fun savePicture(spot: WebSpot) = true
   override fun newTab() {}

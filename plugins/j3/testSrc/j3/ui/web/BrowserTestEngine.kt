@@ -82,6 +82,7 @@ internal class TestPage(private val events: WebEvents, private val live: Boolean
   override fun developerTools() {}
   val edits = mutableListOf<String>()
   var frameGone = false
+  override fun holds(spot: Long) = !frameGone
   override fun edit(edit: WebEdit, spot: Long): Boolean {
     if (frameGone) return false
     edits += "$edit $spot"

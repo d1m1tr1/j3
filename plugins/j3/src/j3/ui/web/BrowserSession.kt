@@ -162,7 +162,7 @@ internal class LiveTab(
   private val serial = Mutex()
   @Volatile var shown = Shown()
     private set
-  private val document: Long get() = shown.document
+  override val document: Long get() = shown.document
 
   /** Changes [shown] in one step, and what the file keeps of it with it: the engine and the user do. */
   private fun show(change: (Shown) -> Shown) = synchronized(access) {
@@ -364,12 +364,13 @@ internal class LiveTab(
     onMenu?.invoke(spot.copy(link = outside(spot.link), picture = outside(spot.picture)))
   }
 
-  override fun still(spot: WebSpot): Boolean = (!closed && spot.document == document).also { if (!it) pageChanged() }
+  override fun still(spot: WebSpot): Boolean = (!closed && spot.document == document && page?.holds(spot.id) == true).also { if (!it) pageChanged() }
   private fun pageChanged() = blocked(browserWord("page.changed"))
 
   override fun openInTab(url: String, spot: WebSpot): Boolean {
     if (!still(spot) || !webAddress(url)) return false
-    openBeside(NewTab(url, agentCreated, takenOver = state.value.control == BrowserControl.USER, access.segment, offered = false))
+    // The profile of the tab: a page from a file has a private one, and its links are not followed with the user's sign-ins.
+    openBeside(NewTab(url, agentCreated || local != null, takenOver = state.value.control == BrowserControl.USER, access.segment, offered = false))
     return true
   }
 
@@ -377,10 +378,8 @@ internal class LiveTab(
     still(spot) && (page?.edit(edit, spot.id) == true).also { if (!it) pageChanged() }
 
   /** The user's own press: it asks no right of the agent, and passes none. */
-  override suspend fun screenshot(): ByteArray? {
-    val before = document
-    return page?.screenshot(before)?.takeIf { !closed && document == before }
-  }
+  override suspend fun screenshot(document: Long): ByteArray? =
+    if (closed || document != this.document) null else page?.screenshot(document)?.takeIf { !closed && document == this.document }
 
   override suspend fun picture(spot: WebSpot): ByteArray? =
     if (closed || spot.document != document) null else page?.picture(spot.id)?.takeIf { !closed && document == spot.document }

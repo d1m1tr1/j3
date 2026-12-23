@@ -82,6 +82,8 @@ interface WebPage : Disposable {
   fun find(text: String, forward: Boolean)
   fun zoomTo(percent: Int)
   fun developerTools()
+  /** Whether the page and the frame of the right click [spot] are still there. */
+  fun holds(spot: Long): Boolean
   /** Does [edit] in the frame of the right click [spot], whoever has the focus now. False when that frame, or the page, is another one. */
   fun edit(edit: WebEdit, spot: Long): Boolean
   /** For the user: the part of the page that is in sight, as a PNG. Null when it is not the page [document], or not possible now. */

@@ -243,8 +243,8 @@ internal class ChromiumPage(
   @Volatile private var spot: Pair<WebSpot, String>? = null
   private val spots = AtomicLong()
 
-  /** The picture under the right click of that id, as the engine numbers the parts of a page. */
-  @Volatile private var pictureNode: Pair<Long, Int>? = null
+  /** The picture under the right click of that id, with what the engine knows it by. */
+  @Volatile private var pictureNode: Pair<Long, PictureNode>? = null
 
   /** The user made a right click in the frame [frame]; [make] reads what is there. On the engine's thread. */
   fun rightClick(frame: String, make: (id: Long, document: Long) -> WebSpot) {
@@ -268,6 +268,8 @@ internal class ChromiumPage(
     if (!usable() || made.id != id || made.document != document) return null
     return browser?.cefBrowser?.getFrameByIdentifier(frame)?.takeIf { it.isValid }
   }
+
+  override fun holds(spot: Long): Boolean = frameOf(spot) != null
 
   override fun edit(edit: WebEdit, spot: Long): Boolean {
     val frame = frameOf(spot) ?: return false

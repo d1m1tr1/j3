@@ -59,7 +59,8 @@ class BrowserTabTest {
       override fun openInTab(url: String, spot: WebSpot) = still(spot).also { if (it) events += "tab $url" }
       override fun edit(edit: WebEdit, spot: WebSpot) = still(spot).also { if (it) events += "$edit" }
       override fun savePicture(spot: WebSpot) = still(spot).also { if (it) events += "save ${spot.picture}" }
-      override suspend fun screenshot() = shot
+      override var document = 1L
+      override suspend fun screenshot(document: Long) = shot.takeIf { document == this.document }.also { shots = { this.document++ } }
       override suspend fun picture(spot: WebSpot) = shot?.plus(4)
       override fun newTab() { events += "new" }
       override fun close() { events += "close" }
@@ -78,6 +79,8 @@ class BrowserTabTest {
 
   /** The answer that Resume waits for; null when nothing is asked. */
   private var answer: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+  /** Gives the page of the view another number. */
+  private var shots: () -> Unit = {}
   private var shot: ByteArray? = byteArrayOf(1, 2, 3)
   private val copied = mutableListOf<Int>()
   private var thread: j3.threads.J3Thread? = j3.threads.J3Thread("t", "Hello", "/x", "codex", null, ThreadState.IDLE, null, 0, 0)
@@ -255,6 +258,14 @@ class BrowserTabTest {
     shot = null
     panel.row("Copy screenshot").doClick(0)
     assertTrue("j3 could not take the picture. Try again." in lines())
+    // The page goes while the menu is open.
+    shot = byteArrayOf(1)
+    val open = panel.menu(BrowserEntries(bookmarks = listOf(shop))).rows()
+    shots()
+    panel.showState(BrowserState(orders))
+    open.single { it.text == "Add screenshot to message" }.doClick(0)
+    assertTrue("The page changed." in lines())
+    open.single { it.text == "Remove bookmark" }.doClick(0)
     press(spot(document = 0).copy(selection = "x"), "Add link to message")
     assertTrue(added.isEmpty() && copied.size == 1)
     thread = null

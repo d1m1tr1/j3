@@ -388,7 +388,7 @@ internal class BrowserPanel(
   private fun named(state: BrowserState) = localPath(state.address)?.let { state.copy(address = it) } ?: state
 
   /** The address as it is copied: the page that is shown, or the one on its way to an empty tab; the path of a file. */
-  internal fun shownAddress(): String? = browserUrl(state.address)?.let { localPath(it) ?: it }
+  internal fun shownAddress(state: BrowserState = this.state): String? = browserUrl(state.address)?.let { localPath(it) ?: it }
 
   private fun openInSystem(address: String = state.address) {
     browserUrl(address)?.takeUnless { localPath(it) != null }?.let { BrowserUtil.browse(it) }
@@ -547,17 +547,12 @@ internal class BrowserPanel(
         BrowserAct.HISTORY -> grouped(kept.history.map { address -> menuRow(address) { navigate(address) } }) + menuRow(browserWord("menu.history.clear")) { changePlaces { clearHistory() } }
         else -> null
       }
-    }, run = ::run)
+    }, run = At(state, view.document).let { at -> { act -> run(act, at) } })
   }
 
   /** The rows of a right click on [spot]. */
   internal fun pageMenu(spot: WebSpot): JPopupMenu = browserMenuView(pageMenu(spot, facts())) { act ->
-    if (view.still(spot)) run(act, spot)
-    else {
-      // Said again for each press, also after it was dismissed.
-      dismissed = null
-      message(browserWord("page.changed"))
-    }
+    if (view.still(spot)) run(act, spot) else pageChanged()
   }
 
   private fun facts() = MenuFacts(state, localPath(state.address) != null, privateTab, parts(), bookmarked = null, messages?.takes() == true, shots = true)
@@ -566,6 +561,15 @@ internal class BrowserPanel(
     if (view.component.isShowing) pageMenu(spot).show(view.component, spot.x, spot.y)
   }
 
+  /** Said again for each press, also after it was dismissed. */
+  private fun pageChanged() {
+    dismissed = null
+    message(browserWord("page.changed"))
+  }
+
+  /** The page on which a menu was opened: its rows are about that one. */
+  private class At(val state: BrowserState, val document: Long)
+
   private fun run(act: BrowserAct, spot: WebSpot) {
     when (act) {
       BrowserAct.LINK_TAB -> spot.link?.let { view.openInTab(it, spot) }
@@ -573,8 +577,8 @@ internal class BrowserPanel(
       BrowserAct.COPY_LINK -> spot.link?.let(::copy)
       BrowserAct.PICTURE_TAB -> spot.picture?.let { view.openInTab(it, spot) }
       BrowserAct.SAVE_PICTURE -> view.savePicture(spot)
-      BrowserAct.COPY_PICTURE -> shoot({ view.picture(spot) }, copyPicture)
-      BrowserAct.ADD_PICTURE -> addPicture { view.picture(spot) }
+      BrowserAct.COPY_PICTURE -> shoot(spot.document, { view.picture(spot) }, copyPicture)
+      BrowserAct.ADD_PICTURE -> addPicture(At(state, spot.document)) { view.picture(spot) }
       BrowserAct.COPY_PICTURE_ADDRESS -> spot.picture?.let(::copy)
       BrowserAct.SEARCH_WEB -> view.openInTab(browserSearch(spot.selection), spot)
       BrowserAct.ADD_LINK -> spot.link?.let { said(messages?.link(it)) }
@@ -583,7 +587,7 @@ internal class BrowserPanel(
       BrowserAct.COPY -> view.edit(WebEdit.COPY, spot)
       BrowserAct.PASTE -> view.edit(WebEdit.PASTE, spot)
       BrowserAct.SELECT_ALL -> view.edit(WebEdit.SELECT_ALL, spot)
-      else -> run(act)
+      else -> run(act, At(state, spot.document))
     }
   }
 
@@ -592,11 +596,11 @@ internal class BrowserPanel(
     if (added == false && messages?.takes() == false) message(browserWord("messages.none"))
   }
 
-  /** Makes a picture and hands it to [use]. */
-  private fun shoot(take: suspend () -> ByteArray?, use: suspend (ByteArray) -> Unit) {
+  /** Makes a picture of the page [document] and hands it to [use]. */
+  private fun shoot(document: Long, take: suspend () -> ByteArray?, use: suspend (ByteArray) -> Unit) {
     scope.launch {
       val png = take()
-      if (png == null) message(browserWord("shot.failed"))
+      if (png == null) if (view.document != document) pageChanged() else message(browserWord("shot.failed"))
       else try {
         use(png)
       }
@@ -606,9 +610,9 @@ internal class BrowserPanel(
     }
   }
 
-  private fun addPicture(take: suspend () -> ByteArray?) {
-    val address = named(state).address
-    shoot(take) { said(messages?.picture(it, address)) }
+  private fun addPicture(at: At, take: suspend () -> ByteArray?) {
+    val address = named(at.state).address
+    shoot(at.document, take) { said(messages?.picture(it, address)) }
   }
 
   private fun copy(text: String) = CopyPasteManager.getInstance().setContents(java.awt.datatransfer.StringSelection(text))
@@ -617,19 +621,19 @@ internal class BrowserPanel(
   private fun grouped(rows: List<JMenuItem>): List<JMenuItem> =
     if (rows.size <= 12) rows else rows.take(12) + menuList(browserWord("menu.more"), null, grouped(rows.drop(12)))
 
-  private fun run(act: BrowserAct) {
+  private fun run(act: BrowserAct, at: At) {
     when (act) {
       BrowserAct.BACK -> view.back()
       BrowserAct.FORWARD -> view.forward()
       BrowserAct.NEW_TAB -> view.newTab()
       BrowserAct.RELOAD -> view.reload()
-      BrowserAct.COPY_ADDRESS, BrowserAct.COPY_PATH -> shownAddress()?.let(::copy)
-      BrowserAct.SYSTEM_BROWSER -> openInSystem()
-      BrowserAct.BOOKMARK -> state.address.let { url -> changePlaces { bookmark(url, false) } }
-      BrowserAct.UNBOOKMARK -> savedAddress(state.address)?.let { url -> changePlaces { removeBookmark(url) } }
+      BrowserAct.COPY_ADDRESS, BrowserAct.COPY_PATH -> shownAddress(at.state)?.let(::copy)
+      BrowserAct.SYSTEM_BROWSER -> openInSystem(at.state.address)
+      BrowserAct.BOOKMARK -> at.state.address.let { url -> changePlaces { bookmark(url, false) } }
+      BrowserAct.UNBOOKMARK -> savedAddress(at.state.address)?.let { url -> changePlaces { removeBookmark(url) } }
       BrowserAct.FIND -> showFind()
-      BrowserAct.COPY_SHOT -> shoot(view::screenshot, copyPicture)
-      BrowserAct.ADD_SHOT -> addPicture(view::screenshot)
+      BrowserAct.COPY_SHOT -> shoot(at.document, { view.screenshot(at.document) }, copyPicture)
+      BrowserAct.ADD_SHOT -> addPicture(at) { view.screenshot(at.document) }
       BrowserAct.TOOLS -> view.developerTools()
       BrowserAct.CLEAR_DATA -> clearData()
       BrowserAct.CLOSE -> view.close()

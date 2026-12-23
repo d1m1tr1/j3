@@ -472,6 +472,13 @@ class LiveTabTest {
   }
 
   @Test
+  fun `a link of a page from a file opens with a private profile too`() = tabs {
+    val tab = fileTab(BrowserControl.USER)
+    tab.openInTab("https://tern.example/b", spot())
+    assertEquals(listOf(NewTab("https://tern.example/b", agentCreated = true, takenOver = true, segment = 0, offered = false)), opened)
+  }
+
+  @Test
   fun `a row does nothing after the page changed, and says so`() = tabs {
     val tab = tab()
     val spot = spot(link = "https://tern.example/b", picture = "https://tern.example/p.png")
@@ -480,6 +487,7 @@ class LiveTabTest {
     assertEquals(listOf("PASTE 7", "https://tern.example/p.png"), page.edits)
     page.frameGone = true
     assertFalse(tab.edit(WebEdit.PASTE, spot), "the frame of the click went")
+    assertFalse(tab.openInTab("https://tern.example/b", spot) || tab.still(spot))
     assertEquals("The page changed.", tab.state.value.notice)
     page.frameGone = false
     page.arrives("https://tern.example/c")
@@ -509,16 +517,17 @@ class LiveTabTest {
   @Test
   fun `a screenshot works while the user has the tab, and a page that changed gives none`() = tabs {
     val tab = tab(control = BrowserControl.USER)
-    assertArrayEquals(byteArrayOf(1, 2), tab.screenshot())
+    assertArrayEquals(byteArrayOf(1, 2), tab.screenshot(tab.document))
+    assertEquals(null, tab.screenshot(tab.document - 1), "of the page on which the menu was opened")
     assertArrayEquals(byteArrayOf(7), tab.picture(spot(picture = "https://tern.example/p.png")))
     assertEquals(null, tab.picture(spot().copy(id = 8)), "it was taken out of the page")
     val old = spot(picture = "https://tern.example/p.png")
     page.onShot = { page.changes("https://tern.example/b") }
     assertEquals(null, tab.picture(old))
     assertEquals(null, tab.picture(old), "of the page before")
-    assertEquals(null, tab.screenshot())
+    assertEquals(null, tab.screenshot(tab.document))
     page.onShot = { Disposer.dispose(tab) }
-    assertEquals(null, tab.screenshot())
+    assertEquals(null, tab.screenshot(tab.document))
   }
 
   @Test

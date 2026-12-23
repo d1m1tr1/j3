@@ -528,6 +528,7 @@ fun Composer(
         catch (e: kotlinx.coroutines.CancellationException) {
           // This box went away before it had them: the next one takes them.
           for (text in request.words) ComposerRequests.keepWords(model.threadId, text)
+          ComposerRequests.keepDropped(model.threadId, request.drop)
           throw e
         }
         for (text in request.words) input.edit {

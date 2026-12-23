@@ -481,7 +481,7 @@ private class SmokeRun(private val project: Project, private val fixture: LocalP
       check(listOf(cut.getRGB(3, 3), cut.getRGB(right, 3), cut.getRGB(3, down), cut.getRGB(right, down)).map { it and 0xFFFFFF } == COLOURS)
     }
     step = "menu-screenshot"
-    check((withContext(Dispatchers.EDT) { checkNotNull(j3.ui.web.browserViewOf(tab.tabId)).screenshot() }?.size ?: 0) > 8)
+    check((withContext(Dispatchers.EDT) { checkNotNull(j3.ui.web.browserViewOf(tab.tabId)).run { screenshot(document) } }?.size ?: 0) > 8)
   }
 
   /** Types [address] into the bar of [tab] and presses Enter. */
