@@ -58,6 +58,9 @@ internal class CodexBackground {
   private val runningCommands = mutableMapOf<String, Long>()
   private val retiredCommands = linkedMapOf<String, Long>()
   private val endedChildren = linkedSetOf<String>()
+
+  /** No command and no child that went to the background runs. */
+  val nothingRuns: Boolean get() = runningChildren.isEmpty() && runningCommands.isEmpty()
   private val consumedCalls = linkedSetOf<String>()
 
   /** Read a tool event before its normal route. A matched activity can have a new call id. */

@@ -115,19 +115,14 @@ class ThreadSessionProcessLifecycleTest {
   }
 
   @Test
-  fun `a CLI update that loses the previous session shows the restart notice once`() {
+  fun `an update alone restarts nothing - the version of this agent is not known`() {
     val first = FakeProcess()
-    withSession(first) { session, next, items ->
+    withSession(first) { session, _, _ ->
       withTimeout(10_000) { session.send("first") }
-      next.canResume = false
       closeGate("fake-process").end()
       withTimeout(10_000) { session.send("second") }
-      assertTrue(first.closed.isCompleted)
-      assertEquals("session-1", next.resumeId)
-      withTimeout(10_000) { session.send("third") }
-      assertEquals(listOf("second", "third"), next.prompts)
-      val notice = j3.agents.restartNotice("fake-process", "Fake process")
-      assertEquals(1, items().count { it is TranscriptItem.Notice && it.text == notice })
+      assertFalse(first.closed.isCompleted)
+      assertEquals(listOf("first", "second"), first.prompts)
     }
   }
 

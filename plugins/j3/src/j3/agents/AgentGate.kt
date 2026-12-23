@@ -284,17 +284,10 @@ class AgentGate(private val checkEndMs: Long = 10_000) {
     override fun end(): Unit = synchronized(lock) {
       if (door(agentId).hold !== this) return
       door(agentId).hold = null
-      ended.merge(agentId, 1, Int::plus)
       _changing.value -= agentId
       move()
     }
   }
-
-  /** By agent, how many changes ended. */
-  private val ended = java.util.concurrent.ConcurrentHashMap<String, Int>()
-
-  /** Goes up with each change of [agentId] that ended. */
-  fun generation(agentId: String): Int = ended[agentId] ?: 0
 
   /** In the context of what the owner of a change does itself. */
   private class Owner(val holds: (AgentGate, String) -> Boolean) : AbstractCoroutineContextElement(Owner) {

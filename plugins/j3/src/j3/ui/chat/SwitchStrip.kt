@@ -61,6 +61,7 @@ private fun notStartedLine(thread: J3Thread, agentName: String, problem: SwitchP
       if (problem.updatesOff) problem.detail.orEmpty() + " " + versionWord("start.updatesOff", agentName) to listOf(SwitchLink.HOW_TO_UPDATE) else problem.detail.orEmpty() to settings
     SwitchProblem.Kind.TIME -> switchWord("start.time", agentName, problem.detail.orEmpty()) to if (thread.opening) again else again + settings
     SwitchProblem.Kind.START -> (problem.version?.let { versionWord("start.didNotStart", agentName, it) } ?: switchWord("start.failed", agentName)) to if (thread.opening) again else again + settings
+    SwitchProblem.Kind.OLD_AGENT -> switchWord("start.old", problem.detail.orEmpty()) to again
     else -> problem.detail.orEmpty() to settings
   }
   val kept = thread.opening || (replies && problem.kind == SwitchProblem.Kind.NOT_INSTALLED)
@@ -92,7 +93,6 @@ internal fun switchLine(thread: J3Thread, agentName: String, problem: SwitchProb
     val what = when (problem.kind) {
       SwitchProblem.Kind.SIGN_IN -> switchWord("start.signIn", agentName)
       SwitchProblem.Kind.MODE -> problem.detail ?: switchWord("start.failed", agentName)
-      SwitchProblem.Kind.OLD_AGENT -> switchWord("start.old", problem.detail.orEmpty())
       SwitchProblem.Kind.CHANGED -> switchWord("strip.changed", agentName)
       else -> error("A failed start has a line of its own")
     }

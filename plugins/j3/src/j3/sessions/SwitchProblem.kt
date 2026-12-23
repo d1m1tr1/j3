@@ -22,7 +22,7 @@ data class SwitchProblem(val kind: Kind, val agentId: String, val detail: String
     /** It has no mode that keeps what the thread holds it to, or did not take it: [detail] is the sentence. */
     MODE,
 
-    /** The agent before it still runs: [detail] is the name of that one. */
+    /** The agent before it still runs, also the older version of the same agent: [detail] is the name of that one. */
     OLD_AGENT,
 
     /** Its command was changed in Settings after the user picked it, before its first message or at any time after it. */
@@ -38,7 +38,7 @@ data class SwitchProblem(val kind: Kind, val agentId: String, val detail: String
     TOO_OLD;
 
     /** The agent did not start, for a reason that is not the sign-in or the mode. The message comes back in every thread then. */
-    val ofStart: Boolean get() = ofProgram || this == START || this == TIME
+    val ofStart: Boolean get() = ofProgram || this == START || this == TIME || this == OLD_AGENT
 
     /** There was no program to start. A message of the queue then waits in its place, also after a change of agent. */
     val ofProgram: Boolean get() = this == NOT_INSTALLED || this == LOCATED_GONE || this == TOO_OLD

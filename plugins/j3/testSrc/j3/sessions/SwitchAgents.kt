@@ -26,7 +26,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * Two agents for the tests of a change of agent: [claude], with a Plan mode, and [codex], without one. Each connection
  * of them is kept in [made] with controls of its own. What the next connections do is set with [next] before they start.
  */
-internal class SwitchAgents {
+internal class SwitchAgents(private val claudeId: String = "claude-test") {
   /** What the connections that are made from now on do. */
   class Plan {
     /** Runs in the start. It can wait, and it can throw what a start fails with. */
@@ -59,6 +59,11 @@ internal class SwitchAgents {
     @Volatile var modes: List<String> = emptyList()
     @Volatile var models: List<ModelChoice> = emptyList()
     @Volatile var canSteer = true
+    /** The version of the program that it is started with, and whether it says that it can take up a session. */
+    @Volatile var version: String? = null
+    @Volatile var canResume = true
+    /** Whether the agent is quiet when it is asked to close for that; it is asked at that moment. */
+    @Volatile var quiet: () -> Boolean = { true }
     /** Runs when the agent is told a model. It can throw what the agent refuses it with. */
     @Volatile var onModel: (String) -> Unit = {}
   }
@@ -68,8 +73,8 @@ internal class SwitchAgents {
   private val sessions = AtomicInteger()
 
   val claude = AgentDefinition(
-    "claude-test", "Claude Code", modeIds = mapOf(PermissionMode.PLAN to "plan", PermissionMode.SUPERVISED to "default", PermissionMode.AUTO to "auto"),
-  ) { Connection("claude-test", next).also { made += it } }
+    claudeId, "Claude Code", modeIds = mapOf(PermissionMode.PLAN to "plan", PermissionMode.SUPERVISED to "default", PermissionMode.AUTO to "auto"),
+  ) { Connection(claudeId, next).also { made += it } }
 
   val codex = AgentDefinition("codex-test", "Codex", modeIds = mapOf(PermissionMode.SUPERVISED to "read-only", PermissionMode.AUTO to "agent")) {
     Connection("codex-test", next).also { made += it }
@@ -122,13 +127,30 @@ internal class SwitchAgents {
       if (signals) this.signals.trySend(Unit)
     }
 
+    private val steps = Channel<AgentEvent>(Channel.UNLIMITED)
+    override val backgroundSteps: Flow<AgentEvent> = steps.receiveAsFlow()
+    /** An event of the background work that comes with no turn. */
+    fun step(event: AgentEvent) { steps.trySend(event) }
+
+    /** How often the agent was asked to close if it is quiet, and whether it did. */
+    val asksToClose = CopyOnWriteArrayList<Boolean>()
+
+    override fun closeIfIdle(): Boolean {
+      // As the real one: an own turn that nobody took keeps it.
+      val quiet = !closed && waiting.isEmpty() && plan.quiet()
+      asksToClose += quiet
+      if (quiet) close()
+      return quiet
+    }
+
     override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit): SessionInfo {
       askedToResume = resumeSessionId
       plan.onStart()
       val resumed = resumeSessionId != null && plan.resumes(resumeSessionId)
-      val id = if (resumed) resumeSessionId!! else plan.session?.takeIf { agentId == "claude-test" } ?: "$agentId-${sessions.incrementAndGet()}"
+      val id = if (resumed) resumeSessionId!! else plan.session?.takeIf { agentId == claudeId } ?: "$agentId-${sessions.incrementAndGet()}"
       session = id
-      return SessionInfo(id, plan.models, null, resumed = resumed, canSteer = plan.canSteer, modeIds = plan.modes, currentModeId = plan.modes.firstOrNull())
+      return SessionInfo(id, plan.models, null, resumed = resumed, canSteer = plan.canSteer, modeIds = plan.modes, currentModeId = plan.modes.firstOrNull(),
+                         programVersion = plan.version, canResume = plan.canResume)
     }
 
     override fun prompt(text: String): Flow<AgentEvent> = prompt(Message(text), Dispatch.ALWAYS)

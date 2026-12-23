@@ -240,10 +240,10 @@ class AgentProgramFinder(
   private val read: suspend (InstalledProgram, Map<String, String>) -> String? = { program, now -> readVersion(program, now) },
   private val book: () -> ReadinessBook? = { null }, private val home: String = System.getProperty("user.home"),
   /** An update cuts a read of a version off, and it runs again after it. */
-  private val gate: AgentGate = AGENT_GATE,
+  private val gate: AgentGate = AGENT_GATE, now: () -> Long = System::currentTimeMillis,
 ) {
   /** The versions of the programs that are stored or stand on the PATH. One that a page only holds is read each time. */
-  val versions: ProgramVersions = ProgramVersions({ read(it, env()) }, System::currentTimeMillis)
+  val versions: ProgramVersions = ProgramVersions({ read(it, env()) }, now)
 
   private val asking = Mutex()
   private val asks = AtomicLong()
@@ -289,6 +289,9 @@ class AgentProgramFinder(
   /** What is installed now, and its version, for a decision about an agent that runs. It fails for no program, and does not ask the login shell again. */
   suspend fun installed(agentId: String): Pair<ProgramFound, String?> = withContext(Dispatchers.IO) { look(agentId, null, again = false) }
 
+  /** Reads the version of a script once more when its last read is a day old. For the next message: whoever sends one does not wait for it. */
+  suspend fun refreshIfDue(agentId: String): Unit = gate.check(gateId(agentId)) { (find(agentId, null, again = false) as? ProgramFound.There)?.let { versions.refreshIfDue(it.program) } }
+
   private suspend fun look(agentId: String, page: List<AgentProgram>?, again: Boolean): Pair<ProgramFound, String?> = gate.check(gateId(agentId)) { lookNow(agentId, page, again) }
 
   private suspend fun lookNow(agentId: String, page: List<AgentProgram>?, again: Boolean): Pair<ProgramFound, String?> {
@@ -333,4 +336,7 @@ object AgentPrograms {
 
   /** As [AgentProgramFinder.installed]. */
   suspend fun installed(agentId: String): Pair<ProgramFound, String?> = finder.installed(agentId)
+
+  /** As [AgentProgramFinder.refreshIfDue]. */
+  suspend fun refreshIfDue(agentId: String): Unit = finder.refreshIfDue(agentId)
 }

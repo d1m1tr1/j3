@@ -487,12 +487,47 @@ internal fun steeringParams(sessionId: String, message: Message): JsonObject? {
   }
 }
 
+/** How long an agent must have said nothing before it is closed as idle. */
+internal const val QUIET_MS = 500L
+
+/** How long what an agent wrote may take to reach the reader of its pipe. */
+private const val PIPE_LOOK_MS = 20L
+
+/** What the reader of an agent's output did last: whether it waits for more, and since when nothing came. */
+class PipeWatch {
+  @Volatile private var waits = false
+  @Volatile private var heardAt = System.nanoTime()
+  @Volatile private var whole = true
+
+  /** [input], and this knows what is read of it. One reader. */
+  fun over(input: java.io.InputStream): java.io.InputStream = object : java.io.FilterInputStream(input) {
+    private inline fun reading(read: () -> Int): Int {
+      waits = true
+      try { return read() } finally { waits = false }
+    }
+
+    private fun came(last: Int) {
+      heardAt = System.nanoTime()
+      whole = last == '\n'.code
+    }
+
+    override fun read(): Int = reading { `in`.read().also { if (it >= 0) came(it) } }
+
+    override fun read(b: ByteArray, off: Int, len: Int): Int = reading { `in`.read(b, off, len).also { if (it > 0) came(b[off + it - 1].toInt()) } }
+  }
+
+  /** The reader took all that came, the last line of it was whole, and nothing came for [ms]. */
+  fun isQuiet(ms: Long): Boolean = waits && whole && System.nanoTime() - heardAt >= ms * 1_000_000
+}
+
 /**
  * [AgentConnection] over the Agent Client Protocol. The only place in j3 that knows the protocol library's types.
  * [transport] is called once, on [start], with the scope the connection lives in.
  */
 class AcpAgentConnection(
   parentScope: CoroutineScope,
+  /** What the reader of the agent's output knows of it; null for an agent with no process. */
+  private val pipe: PipeWatch? = null,
   private val transport: (CoroutineScope) -> Transport,
 ) : AgentConnection {
   private val scope = CoroutineScope(parentScope.coroutineContext + SupervisorJob(parentScope.coroutineContext.job))
@@ -604,6 +639,7 @@ class AcpAgentConnection(
 
   /** Keep the order of a batch. Only the matched background calls bypass the SDK's prompt and own turn. */
   private fun frameReceived(frame: TransportFrame): TransportFrame? {
+    heardAt = System.nanoTime()
     messages(frame).forEach(models::received)
     fun consumed(message: com.agentclientprotocol.rpc.JsonRpcMessage): Boolean {
       if (message is com.agentclientprotocol.rpc.JsonRpcResponse) {
@@ -646,6 +682,10 @@ class AcpAgentConnection(
       frameReceived(it)?.let(handler)
     }
   }
+
+  /** When the agent said something last, as [System.nanoTime] gives it. */
+  @Volatile
+  private var heardAt = System.nanoTime()
 
   /** For tests: whether the result of the open prompt came over the wire. */
   internal val promptResulted: Boolean get() = synchronized(turnLock) { promptOnWire == PromptOnWire.RESULTED }
@@ -1228,7 +1268,8 @@ class AcpAgentConnection(
     val current = if (withList) session.currentModel.value.value else modelOption?.currentValue?.value
     val currentEffort = effort?.currentValue?.value
     models.started(session.sessionId.value, j3.agents.ModelsListed(offered, current, efforts, currentEffort), modelOption?.id, effort?.id, session.configOptionsSupported, withList)
-    return SessionInfo(session.sessionId.value, offered, current, efforts, currentEffort, resumed, takes, canSteer, modeIds(session), currentModeId(session), modeNames(session))
+    return SessionInfo(session.sessionId.value, offered, current, efforts, currentEffort, resumed, takes, canSteer, modeIds(session), currentModeId(session), modeNames(session),
+                       canResume = agent.capabilities.sessionCapabilities.resume != null)
   }
 
   /** The ids of the modes the session offers in its mode list: the ones [selectMode] can switch to. */
@@ -1517,18 +1558,49 @@ class AcpAgentConnection(
     }
   }
 
-  override fun close() {
-    synchronized(turnLock) {
-      closed = true
-      codex?.close()
-      own?.let { endOwnTurn(it, "closed", null) }
-      // The turns that no caller took stay for [takeOwnTurn]: each has its end now, and its events are work of
-      // the agent. A turn that waited for the end of a prompt is newer than each turn of the list.
-      while (true) ownWaiting.addLast(heldTurns.removeFirstOrNull() ?: break)
-      while (ownWaiting.size > OWN_WAITING_MAX) ownWaiting.removeFirst()
-      backgroundCalls.clear()
-      backgroundStepCalls.clear()
+  /** Whether nothing of the agent is open, waits or is on its way. To be called with [turnLock] held. */
+  private fun isQuiet(): Boolean =
+    !closed && session != null && turn == null && !promptOpen && own == null && ownWaiting.isEmpty() && heldTurns.isEmpty() && backgroundCalls.isEmpty() &&
+    codex?.quiet != false && pendingPermissions.isEmpty() && pendingQuestions.isEmpty() &&
+    System.nanoTime() - heardAt >= QUIET_MS * 1_000_000 && pipe?.isQuiet(QUIET_MS) != false
+
+  override fun closeIfIdle(): Boolean {
+    if (!synchronized(turnLock) { isQuiet() }) return false
+    // What the agent had written by then is with the reader after this, and the second look sees it.
+    try {
+      Thread.sleep(PIPE_LOOK_MS)
     }
+    catch (_: InterruptedException) {
+      Thread.currentThread().interrupt()
+      return false
+    }
+    synchronized(turnLock) {
+      if (!isQuiet()) return false
+      endTurns()
+    }
+    closeRest()
+    return true
+  }
+
+  override fun close() {
+    synchronized(turnLock) { endTurns() }
+    closeRest()
+  }
+
+  /** No own turn opens from here on, and the open one ends. To be called with [turnLock] held. */
+  private fun endTurns() {
+    closed = true
+    codex?.close()
+    own?.let { endOwnTurn(it, "closed", null) }
+    // The turns that no caller took stay for [takeOwnTurn]: each has its end now, and its events are work of
+    // the agent. A turn that waited for the end of a prompt is newer than each turn of the list.
+    while (true) ownWaiting.addLast(heldTurns.removeFirstOrNull() ?: break)
+    while (ownWaiting.size > OWN_WAITING_MAX) ownWaiting.removeFirst()
+    backgroundCalls.clear()
+    backgroundStepCalls.clear()
+  }
+
+  private fun closeRest() {
     ownOpened.close()
     backgroundStepsChannel.close()
     try {

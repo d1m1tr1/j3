@@ -754,8 +754,14 @@ class ThreadSession(
     private set
   @Volatile private var stopRequested = false
 
-  /** The turn that runs has not passed the gate of its agent yet: the agent has nothing of it, and a Stop leaves the agent alone. Guarded by [gate]. */
-  private var beforeGate = false
+  /**
+   * The turn that runs has no agent yet: it waits at the gate, or it is not decided whether the agent stays. The agent of
+   * the session has nothing of the turn: a Stop leaves it alone, and it gets no steered message. Guarded by [gate].
+   */
+  private var noAgentYet = false
+
+  /** The agent that makes room for another version of its program: the new one starts when this one has ended. Guarded by [gate]. */
+  private var replaced: AgentConnection? = null
 
   /** Completed by a Stop: ends the wait of a turn for a folder that a clean-up has. Null when no turn is about to start an agent. */
   @Volatile private var folderWait: CompletableDeferred<Unit>? = null
@@ -1278,6 +1284,9 @@ class ThreadSession(
   /** The seams for tests of a handover and of a change of agent. */
   internal val switchSeams = SwitchSeams()
 
+  /** For tests: called at each step of a start for a new version. */
+  @Volatile internal var restartStep: (suspend (RestartStep) -> Unit)? = null
+
   /** A seam for tests: runs in the worker after a turn is completely over and before the next message is picked. */
   internal var betweenTurns: (suspend () -> Unit)? = null
 
@@ -1584,7 +1593,7 @@ class ThreadSession(
     val name: String, val ended: java.util.concurrent.CompletableFuture<j3.agents.AgentEnd>?, val exited: kotlinx.coroutines.Deferred<Int>?, val stopping: List<Job>,
   )
 
-  /** The agents that changes let go of and that may still run. No agent of the thread starts beside one. Guarded by [gate]. */
+  /** The agents that changes, of the agent or of its version, let go of and that may still run. No agent of the thread starts beside one. Guarded by [gate]. */
   private val closings = ArrayList<Closing>()
 
   /** The agents of the thread that were let go for any reason and may still run: a change of agent waits for them too. Guarded by [gate]. */
@@ -2026,7 +2035,7 @@ class ThreadSession(
       // What was selected in files goes in front of the words, as for a message that starts a turn.
       withTimeoutOrNull(steerTimeoutMs) { connection.steer(Message(withQuotes(quotesOf(message.text, message.quotes), withSelections(selectionsOf(message.text, message.selections, message.selectionsFolder), message.text)), message.attachments)) {
         switchSeams.reached(SwitchStep.CLAIMING)
-        synchronized(gate) { !retired && switching == null && seen == (stops to reservations) && !beforeGate && modeDue !== connection && openingSegment() == null && this@ThreadSession.connection === connection }.also { if (it) went.set(true) }
+        synchronized(gate) { !retired && switching == null && seen == (stops to reservations) && !noAgentYet && modeDue !== connection && openingSegment() == null && this@ThreadSession.connection === connection }.also { if (it) went.set(true) }
       } } ?: if (went.get()) SteerOutcome.UNKNOWN else SteerOutcome.NO_RUNNING_TURN
     }
     catch (_: CancellationException) {
@@ -2275,7 +2284,7 @@ class ThreadSession(
   private fun mayGive(): Boolean {
     // What was meant for an agent before is passed over, as by the worker.
     val next = pending.firstOrNull { !forAnother(it) } ?: return false
-    return !retired && switching == null && openingSegment() == null && running.get() && !beforeGate && !stopRequested && !preempt && !heldForUser && _canSteer.value && givingNow() == null &&
+    return !retired && switching == null && openingSegment() == null && running.get() && !noAgentYet && !stopRequested && !preempt && !heldForUser && _canSteer.value && givingNow() == null &&
            (modeDue == null || modeDue !== connection) && !next.immediate && !next.takenBack && next.refusedIn != turnNumber && next.message.from == null && !next.message.text.trimStart().startsWith("/")
   }
 
@@ -2584,7 +2593,7 @@ class ThreadSession(
     // pressed in the moment between picking the turn and starting it.
     agentSpokeAt = null
     synchronized(gate) {
-      beforeGate = true
+      noAgentYet = true
       running.set(true)
     }
     val before = store.transcript(threadId)
@@ -2621,7 +2630,7 @@ class ThreadSession(
         // this, and the turn ends STOPPED, or after it, and finds no turn that runs.
         synchronized(gate) {
           running.set(false)
-          beforeGate = false
+          noAgentYet = false
         }
         try { endTurn(run) } finally { leaveGate(run) }
       }
@@ -2769,12 +2778,16 @@ class ThreadSession(
     val connectionBefore = connection
     // What an earlier start left is not this one's.
     startWaits = null
-    val connection = connectFor(run.stopFor, reducer, run.message.approvedFor) ?: return false.also {
+    val carries = run.origin == MessageOrigin.USER && !run.command
+    val connection = connectFor(run.stopFor, reducer, run.message.approvedFor, carries) ?: return false.also {
       run.waitsFor = startWaits
       startWaits = null
     }
     run.anew = connection !== connectionBefore && !run.first
     run.turnConnection = connection
+    // A Stop comes before this and is seen below, or finds a turn that has its agent.
+    synchronized(gate) { noAgentYet = false }
+    if (synchronized(gate) { startedWith.first } != null) lookBeside(agent.id)
     if (stopRequested) {
       // Stopped while the agent was still starting (or being downloaded): nothing has been sent to it yet.
       store.append(threadId, reducer.notice("Stopped.", isError = false))
@@ -2796,9 +2809,7 @@ class ThreadSession(
       val id = agentsGate()
       val name = agentNow(id)?.name ?: agent.name
       val pass = j3.agents.AGENT_GATE.enter(id, j3.agents.GateUse.TURN, waits = { store.append(threadId, reducer.notice(j3.agents.changingNotice(name, it), isError = false)) }, stop = ::ends)
-      // One step with a Stop and a close: they came first, or they find a turn that has its agent.
-      val goes = pass != null && synchronized(gate) { (!ends()).also { if (it) beforeGate = false } }
-      if (!goes) {
+      if (pass == null || ends()) {
         pass?.leave(null)
         if (stopRequested) stoppedBeforeStart(reducer) else closedBeforeStart(reducer)
         return false
@@ -2806,9 +2817,16 @@ class ThreadSession(
       run.pass = pass
       if (agentsGate() == id) return true
       // The agent of the thread is another one since: it has a gate of its own.
-      synchronized(gate) { beforeGate = true }
       run.pass = null
-      pass?.leave(null)
+      pass.leave(null)
+    }
+  }
+
+  /** The program behind a launcher can change without its file: it is looked at once a day, beside a message, for the next one. */
+  private fun lookBeside(agentId: String) {
+    scope.launch(Dispatchers.IO) {
+      try { j3.agents.AgentPrograms.refreshIfDue(agentId) }
+      catch (e: Exception) { rethrowControlFlowException(e) }
     }
   }
 
@@ -3214,9 +3232,9 @@ class ThreadSession(
    * [connect] for a message. A Stop's message, which is for [stopFor], starts no agent and goes to no other one: null
    * then, and the message is let go.
    */
-  private suspend fun connectFor(stopFor: Any?, reducer: TranscriptReducer, approvedFor: j3.threads.AgentIdentity?): AgentConnection? {
+  private suspend fun connectFor(stopFor: Any?, reducer: TranscriptReducer, approvedFor: j3.threads.AgentIdentity?, carries: Boolean): AgentConnection? {
     if (stillAsked(stopFor)) {
-      val made = connect(reducer, approvedFor, starts = stopFor !is AgentConnection)
+      val made = connect(reducer, approvedFor, starts = stopFor !is AgentConnection, carries = carries && stopFor == null)
       if (made == null && stopFor !is AgentConnection) return null
       if (stopFor !is AgentConnection || made === stopFor) return made
     }
@@ -5511,7 +5529,7 @@ class ThreadSession(
       }
       if (running.get()) {
         // The turn waits for its agent's update, or has not come that far: the agent has nothing of it, and its work goes on.
-        if (synchronized(gate) { beforeGate }) return
+        if (synchronized(gate) { noAgentYet }) return
         // An agent that is still starting has nothing to cancel: its start is ended.
         val connection = connection ?: return endStart()
         // Questions are closed before the agent is cancelled, not when its turn is over: an answer given while the
@@ -5849,8 +5867,9 @@ class ThreadSession(
    * The existing connection, or a newly started one. On failure writes an error notice and returns null. It is for a
    * message that was approved for [approvedFor], when that is given: another agent is not started for it.
    * With [starts] false no agent is started at all: null, and nothing is said, when the existing one cannot take it.
+   * [carries]: the message can carry the conversation, so another version of the agent may start for it ([makesRoom]).
    */
-  private suspend fun connect(reducer: TranscriptReducer, approvedFor: j3.threads.AgentIdentity?, starts: Boolean = true): AgentConnection? {
+  private suspend fun connect(reducer: TranscriptReducer, approvedFor: j3.threads.AgentIdentity?, starts: Boolean = true, carries: Boolean = false): AgentConnection? {
     val closesBefore = closes.get()
     suspend fun retire() {
       connection?.let { awaitCodexExit(it) }
@@ -5885,15 +5904,17 @@ class ThreadSession(
     if (connection != null && connectionFolder != thread.workDir) retire()
     // An agent belongs to the segment that it was started for: it takes no message of a later one, also when it is of the same agent.
     if (connection != null && connectionSegment != thread.segment) retire()
-    // An update of the agent's CLI ended since this agent started: the next turn starts the new program.
-    if (connection != null && connectionGeneration != j3.agents.AGENT_GATE.generation(j3.agents.gateId(agent.id))) retire()
     // One that is told to go back to the mode of its review is waited for.
     connection?.let { backInMode(it) }
     // Replace an agent that exited between turns. Never retry a prompt that may have reached it.
     connection?.let {
       // Nor one that left the mode of its review.
-      if (it.exited?.isCompleted != true && modeDue !== it) return it
-      retire()
+      if (it.exited?.isCompleted != true && modeDue !== it) {
+        if (!starts || !carries || !makesRoom(it, closesBefore)) return it
+        try { dropConnection() } finally { synchronized(gate) { replaced = null } }
+        if (closes.get() != closesBefore) return closedBeforeStart(reducer)
+      }
+      else retire()
     }
     if (!starts) return null
     // Never beside the agent before: both would work in the same folder, and a session must not be opened twice.
@@ -5932,6 +5953,35 @@ class ThreadSession(
       folderWait = null
     }
   }
+
+  /**
+   * Whether the agent [kept] is closed now, because another version of its program is installed ([restartsForVersion]). Until
+   * the last step it stays the agent of the thread, and all that it says counts. The last look at its work and its close
+   * are one step under [transcriptOrder]: what it began, or said, before that keeps it, and it takes the message.
+   */
+  private suspend fun makesRoom(kept: AgentConnection, closesBefore: Int): Boolean {
+    val (running, canResume) = synchronized(gate) { startedWith.takeIf { connection === kept } } ?: return false
+    if (running == null || !canResume) return false
+    val installed = try { j3.agents.AgentPrograms.installed(agent.id).second } catch (e: Exception) { rethrowControlFlowException(e); null }
+    val takes = j3.agents.accepted(installed, j3.agents.minimumOf(agent.id))
+    if (!anotherVersion(running, installed) || !takes) return false
+    restartStep?.invoke(RestartStep.MARKED)
+    // What the agent told of its background work is read first. When that takes long, the agent stays.
+    withTimeoutOrNull(UPDATES_READ_MS) { kept.awaitCodexUpdates() } ?: return false
+    return synchronized(transcriptOrder) {
+      val facts = RestartFacts(running, installed, takes, canResume, _liveWork.value.live.size, isUnsettled(kept), fromUser = true, command = false)
+      if (!restartsForVersion(facts)) return false
+      // A Stop, a close, a deletion or a change of agent since: nothing is started for this message.
+      val still = synchronized(gate) { (connection === kept && !stopRequested && closes.get() == closesBefore && !retired && switching == null).also { if (it) replaced = kept } }
+      if (!still) return false
+      kept.closeIfIdle().also { if (!it) synchronized(gate) { replaced = null } }
+    }
+  }
+
+  /** Whether a start or an end of work of [agent] is still to come, or a turn of its own. To be called under [transcriptOrder]. */
+  private fun isUnsettled(agent: AgentConnection): Boolean =
+    synchronized(gate) { ownDue || ownAside.isNotEmpty() } || ownOpen != null || followedTasks.isNotEmpty() || _liveWork.value.pendingDone != null ||
+    agentStepsEarly.isNotEmpty() || agentReportsEarly.values.any { it == ownerOf(agent) }
 
   /** The turn was stopped before its agent was started: says so, and gives no connection. */
   private fun stoppedBeforeStart(reducer: TranscriptReducer): AgentConnection? {
@@ -5974,8 +6024,8 @@ class ThreadSession(
   /** The segment of the thread that the connection was started for. */
   @Volatile private var connectionSegment = 0
 
-  /** The update generation of the agent the connection was started with: one made before an update runs the old program. */
-  @Volatile private var connectionGeneration = 0
+  /** The version of the program that the connection was started with, and whether its agent can take up a session. Guarded by [gate]. */
+  private var startedWith: Pair<String?, Boolean> = null to false
 
   /** j3's messaging tools of the connection, while it has them: released with it. */
   @Volatile private var talkTools: j3.agents.AgentTools? = null
@@ -5993,7 +6043,6 @@ class ThreadSession(
       effortPickedAtStart = false
       store.get(threadId)?.takeIf { it.agentId == asked.agentId }?.let { now -> asked.copy(modelId = now.modelId, modelUnlisted = now.modelUnlisted, effortId = now.effortId) } ?: asked
     }
-    connectionGeneration = j3.agents.AGENT_GATE.generation(j3.agents.gateId(agent.id))
     val fresh = try {
       agent.connect(scope)
     }
@@ -6003,7 +6052,10 @@ class ThreadSession(
       return didNotStart(e, thread, reducer)
     }
     // The session's before anything suspends: a Stop, a close and a cancellation find it from here on.
-    synchronized(gate) { starting = Starting(fresh, thread.workDir) }
+    synchronized(gate) {
+      starting = Starting(fresh, thread.workDir)
+      noAgentYet = false
+    }
     // The messaging tools, when the thread's project lets threads message each other: the socket opens first.
     var tools: j3.agents.AgentTools? = null
     // Set when the caller gets the agent: from then on it is the session's connection, and not let go here.
@@ -6097,6 +6149,7 @@ class ThreadSession(
             starting = null
             connectionFolder = thread.workDir
             connectionSegment = thread.segment
+            startedWith = info.programVersion to info.canResume
             modeDue = fresh
             connection = fresh
           }
@@ -6999,7 +7052,7 @@ class ThreadSession(
       val closing = Closing(this.agent.name, agent.ended, agent.exited, emptyList())
       letGo.removeAll(::hasEnded)
       letGo += closing
-      if (switching != null) closings += closing
+      if (switching != null || agent === replaced) closings += closing
     }
     true
   }
@@ -7108,6 +7161,9 @@ class ThreadSession(
 
     /** Allow a slow prompt reader to release the updates that were already in the pipe at exit. */
     const val CODEX_DRAIN_MS = 30_000L
+
+    /** How long a restart for a new version waits until what the agent told of its background work was read. */
+    const val UPDATES_READ_MS = 1_000L
 
     /** How many calls of ended background subagents the session keeps, to drop their late steps. */
     const val ENDED_AGENTS_MAX = 200

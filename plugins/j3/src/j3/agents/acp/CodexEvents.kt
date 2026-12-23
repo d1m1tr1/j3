@@ -38,6 +38,9 @@ internal class CodexEvents {
   private val available = Channel<Unit>(Channel.CONFLATED)
   private var draining: CompletableDeferred<Unit>? = null
 
+  /** No task runs, and no update waits for its reader or its rows. */
+  val quiet: Boolean get() = tracker.nothingRuns && starts.isEmpty() && pendingStarts == null && synchronized(deliveries) { deliveries.isEmpty() && draining == null }
+
   suspend fun awaitUpdates() {
     synchronized(deliveries) { draining }?.await()
   }

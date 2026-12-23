@@ -70,7 +70,7 @@ internal const val AGENT_LINE_TOO_LONG = "The agent sent a line longer than 64 M
  */
 fun startAgentProcess(
   scope: CoroutineScope, command: List<String>, cwd: Path, env: Map<String, String>, onStarted: (StartedAgent) -> Unit = {},
-  lineMaxBytes: Int = AGENT_LINE_MAX_BYTES, onLineTooLong: () -> Unit = {}, onExit: (Int) -> Unit,
+  lineMaxBytes: Int = AGENT_LINE_MAX_BYTES, onLineTooLong: () -> Unit = {}, pipe: PipeWatch? = null, onExit: (Int) -> Unit,
 ): Transport {
   if (!Files.isDirectory(cwd)) throw j3.agents.AgentStartProblem("Could not start the agent: the folder $cwd does not exist.")
   // In a process group of its own: the group holds what the agent started, also a helper that is no longer its
@@ -119,7 +119,7 @@ fun startAgentProcess(
 
   val wire = scope.coroutineContext[ProcessWire]
   val lines: Flow<String> = callbackFlow {
-    val reader = process.inputStream
+    val reader = pipe?.over(process.inputStream) ?: process.inputStream
     launch(Dispatchers.IO) {
       try {
         val bounded = BoundedLines(reader, lineMaxBytes, Long.MAX_VALUE, Int.MAX_VALUE)
@@ -472,8 +472,9 @@ class ProcessAgentConnection(
     }
     if (closed) throw j3.agents.AgentStartProblem(CLOSED_BEFORE_START)
     programVersion = resolved.version
-    val connection = AcpAgentConnection(scope) { connectionScope ->
-      startAgentProcess(connectionScope, resolved.command, cwd, resolved.env, { started = it }, lineMaxBytes, { lineTooLong = true }) { exit.complete(it) }
+    val pipe = PipeWatch()
+    val connection = AcpAgentConnection(scope, pipe) { connectionScope ->
+      startAgentProcess(connectionScope, resolved.command, cwd, resolved.env, { started = it }, lineMaxBytes, { lineTooLong = true }, pipe) { exit.complete(it) }
     }
     if (codex) connection.enableCodexBackground()
     delegate = connection
@@ -587,6 +588,12 @@ class ProcessAgentConnection(
 
   override suspend fun cancel() {
     delegate?.cancel()
+  }
+
+  override fun closeIfIdle(): Boolean {
+    if (delegate?.closeIfIdle() != true) return false
+    closing.complete(Unit)
+    return true
   }
 
   override fun close() {

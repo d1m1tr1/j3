@@ -265,6 +265,8 @@ data class SessionInfo(
   val modeNames: Map<String, String> = emptyMap(),
   /** The version of the installed program that this start runs; null when it is not known. */
   val programVersion: String? = null,
+  /** The agent says that it can take up an earlier session. */
+  val canResume: Boolean = false,
 )
 
 /**
@@ -528,6 +530,14 @@ interface AgentConnection {
   fun backgroundAgentEnded(callId: String, last: (Long) -> Unit = {}) {}
 
   suspend fun cancel()
+
+  /**
+   * [close], when the agent is quiet: no prompt and no own turn is open or waits, no background call is open, and nothing
+   * that it wrote is unread. The look and the close are one step. False: nothing was changed, and the agent takes the
+   * next prompt. It takes no lock of a caller and calls nothing of one. A connection that cannot tell says false.
+   */
+  fun closeIfIdle(): Boolean = false
+
   fun close()
 }
 
