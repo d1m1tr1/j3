@@ -21,7 +21,7 @@ internal data class ChildActivity(val id: String, val name: String, val kind: St
 
 internal fun codexCall(id: String, title: String?, kind: String?, status: ToolStatus?, rawInput: JsonElement?, fresh: Boolean = false): SeenCall =
   SeenCall(id, title, kind, status, codexCollab(title, kind, rawInput),
-           if (kind == null || kind == "other") codexActivity(title, rawInput) else null, toolCommand(rawInput), fresh)
+           if (kind == null || kind == "other") codexActivity(title, rawInput) else null, toolCommand(rawInput)?.let(::withoutShell), fresh)
 
 private val childId = Regex("[a-zA-Z0-9_-]{1,64}")
 private val collaboration = setOf("spawnAgent", "wait", "sendInput", "resumeAgent", "closeAgent")

@@ -308,6 +308,19 @@ internal fun errorForLog(e: Throwable): String {
   return e.javaClass.simpleName.ifEmpty { "an error" } + if (code == null) "" else " (code $code)"
 }
 
+/** The most characters of what an agent says of a failure in the data of its error. */
+private const val FAILURE_KEPT = 500
+
+/**
+ * What the agent says of the failure [e] in the data of its error, when the error itself says only "Internal error":
+ * Codex ends a turn that failed so (since 2.17.0). Null when it says nothing more.
+ */
+internal fun saidOfFailure(e: Throwable): String? {
+  val error = e as? com.agentclientprotocol.protocol.JsonRpcException ?: return null
+  if (error.message != "Internal error") return null
+  return ((error.data as? JsonObject)?.get("message") as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.take(FAILURE_KEPT)?.takeIf { it.isNotEmpty() }
+}
+
 /** The ids of the modes of the agents j3 knows. They are j3's own words, written in its source. */
 private val KNOWN_MODES = setOf(
   "default", "acceptEdits", "auto", "plan", "bypassPermissions", "read-only", "workspace-write", "agent", "agent-full-access", "ask", "edits", "full",
@@ -1111,6 +1124,16 @@ class AcpAgentConnection(
   internal var implementation: Pair<String, String>? = null
     private set
 
+  private val isCodex: Boolean get() = implementation?.first == CODEX_IMPLEMENTATION
+
+  /**
+   * Whether the session was told a mode. Codex reads the mode that it reports at the start of a session from the
+   * sandbox of the user's configuration, or of the earlier session, and keeps the approvals of that configuration until
+   * it is told a mode (since 2.17.0). So it is told also the mode that it reports.
+   */
+  @Volatile
+  private var modeTold = false
+
   override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit): SessionInfo = start(cwd, resumeSessionId, onStatus, null)
 
   override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit, tools: j3.agents.AgentTools?): SessionInfo =
@@ -1364,7 +1387,7 @@ class AcpAgentConnection(
     catch (e: Throwable) {
       // The agent asks for a sign-in: the thread offers one. The agent's own words are not shown for it.
       val failure = if (j3.agents.needsSignIn(e)) AgentEvent.Failed(j3.agents.SIGN_IN_NEEDED, signIn = true)
-                    else AgentEvent.Failed(e.message ?: e.javaClass.simpleName)
+                    else AgentEvent.Failed(saidOfFailure(e) ?: e.message ?: e.javaClass.simpleName)
       finish(failure)
     }
     finally {
@@ -1419,9 +1442,10 @@ class AcpAgentConnection(
     // Not the library's own record: that one follows mode updates only, and some agents never send one.
     val (known, saidBefore) = synchronized(modeRecord) { knownMode to modeAnnouncementCount }
     val before = known ?: session.currentMode.value.value
-    if (before == modeId) return true
+    if (before == modeId && (modeTold || !isCodex)) return true
     try {
       session.setMode(SessionModeId(modeId))
+      modeTold = true
       // The agent said something about its mode while the switch was on its way: which of the two came last is not
       // known, so what the agent said stays on record and the next switch to this mode goes out again.
       synchronized(modeRecord) { if (modeAnnouncementCount == saidBefore) knownMode = modeId }
@@ -1618,6 +1642,9 @@ class AcpAgentConnection(
     }
   }
 
+  /** [toolCommand], for Codex without the shell that it runs each command in ([withoutShell]). */
+  private fun commandOf(rawInput: JsonElement?): String? = toolCommand(rawInput)?.let { if (isCodex) withoutShell(it) else it }
+
   private fun map(update: SessionUpdate): List<AgentEvent> = when (update) {
     is SessionUpdate.AgentMessageChunk -> text(update.content)?.let { listOf(AgentEvent.MessageChunk(it)) } ?: emptyList()
     is SessionUpdate.UsageUpdate -> {
@@ -1638,7 +1665,7 @@ class AcpAgentConnection(
       val started = AgentEvent.ToolCallStarted(
         id, update.title, update.kind?.name?.lowercase() ?: "other", paths(update.locations, update.content),
         toolName = claudeMeta(update._meta, "toolName"), parent = claudeMeta(update._meta, "parentToolUseId"),
-        subject = toolSubject(update.rawInput), command = toolCommand(update.rawInput),
+        subject = toolSubject(update.rawInput), command = commandOf(update.rawInput),
         description = toolDescription(update.rawInput), report = handbackReport(claudeMeta(update._meta, "toolName"), update.rawInput),
         stopsTask = stopInputId(update.rawInput), stopsField = stopInput(update.rawInput)?.first,
       )
@@ -1657,7 +1684,7 @@ class AcpAgentConnection(
       AgentEvent.ToolCallUpdated(update.toolCallId.value, status(update.status), update.title, output(update.content), diff(update.content),
                                  paths(update.locations, update.content), kind = update.kind?.name?.lowercase(),
                                  toolName = claudeMeta(update._meta, "toolName"), parent = claudeMeta(update._meta, "parentToolUseId"),
-                                 exitCode = exitCode(update.rawOutput), subject = toolSubject(update.rawInput), command = toolCommand(update.rawInput),
+                                 exitCode = exitCode(update.rawOutput), subject = toolSubject(update.rawInput), command = commandOf(update.rawInput),
                                  description = toolDescription(update.rawInput), report = handbackReport(claudeMeta(update._meta, "toolName"), update.rawInput),
                                  backgroundAsked = backgroundAsked(update.rawInput, update._meta),
                                  background = backgroundStart(update.rawOutput, output(update.content)) ?: subagentStart(update._meta, output(update.content)),
@@ -1791,7 +1818,7 @@ class AcpAgentConnection(
         requestId, toolCallId, toolCall.title ?: j3.agents.PERMISSION_UNTITLED, choices,
         toolKind = toolCall.kind?.name?.lowercase(),
         paths = paths(toolCall.locations, toolCall.content),
-        command = toolCommand(toolCall.rawInput),
+        command = commandOf(toolCall.rawInput),
       ))
       // Nobody can see the request: its turn ended.
       if (!shown) return RequestPermissionResponse(RequestPermissionOutcome.Cancelled)
