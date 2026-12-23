@@ -332,6 +332,19 @@ class SwitchPickTest {
   }
 
   @Test
+  fun `N90 - a tab that closes keeps the message that came back, beside a paste that is on its way`() = withTempHome {
+    agentTest { scope ->
+      val f = fixture(scope, talked = false)
+      f.agents.next.onStart = { throw j3.agents.ProgramProblem.notInstalled("claude-test", "Claude Code") }
+      assertTrue(f.model.send("go on"))
+      f.await("it is back") { f.model.state.value.switchLine?.warns == true }
+      f.model.pastePending("pasted")
+      f.model.closeDraft("typed")!!.join()
+      assertEquals("go on\n\ntyped\npasted", Drafts().readChecked(f.id)?.text)
+    }
+  }
+
+  @Test
   fun `N90 - a message that got no reply makes no conversation that is kept`() = withTempHome {
     agentTest { scope ->
       val f = fixture(scope, talked = false)

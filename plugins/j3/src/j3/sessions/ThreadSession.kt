@@ -974,6 +974,9 @@ class ThreadSession(
   private var workerActive = false
   /** Set by send-now: the next selection goes ahead although the running turn was stopped to make room for it. */
   private var preempt = false
+
+  /** The message that [preempt] is about. Guarded by [gate]. */
+  private var pressed: Pending? = null
   /** Counts turns, so a stop meant for one turn is not applied to the next. */
   @Volatile private var turnNumber = 0L
   /** Names the worker that holds [workerActive], so a late release cannot take the claim away from a newer worker. */
@@ -1824,8 +1827,8 @@ class ThreadSession(
       val waits = workerActive || switching != null || takenBack || (origin != MessageOrigin.USER && openingSegment() != null)
       val token = if (waits) null else claim()
       // The user says something new: what an earlier Stop held back goes after it, as each message that waits.
-      val released = if (!takenBack && origin == MessageOrigin.USER) pending.filter { it.takenBack } else emptyList()
-      released.forEach { it.takenBack = false }
+      // An automatic one waits until these words have gone ([userSent]).
+      if (!takenBack && origin == MessageOrigin.USER) pending.forEach { if (it.origin != MessageOrigin.AUTO) it.takenBack = false }
       val opens = openingSegment()
       if (token != null) pending.addFirst(Pending(message, onAccepted, onDropped, immediate = true, onWaiting = onWaiting, onNotStarted = onNotStarted, onHeld = onHeld, origin = origin, sentNow = origin == MessageOrigin.USER && !steered).also { it.releasedFor = opens })
       else pending.addLast(Pending(message, onAccepted, onDropped, onNotStarted = onNotStarted, onHeld = onHeld, origin = origin).also {
@@ -1836,9 +1839,11 @@ class ThreadSession(
         }
       })
       // An automatic one goes on after the user's words, not before them.
-      val auto = released.filter { it.origin == MessageOrigin.AUTO }
-      pending.removeAll(auto)
-      pending.addAll(auto)
+      if (!takenBack && origin == MessageOrigin.USER) {
+        val auto = pending.filter { it.origin == MessageOrigin.AUTO }
+        pending.removeAll(auto)
+        pending.addAll(auto)
+      }
       publishQueued()
       token
     }
@@ -1917,11 +1922,22 @@ class ThreadSession(
 
   fun queue(message: Message): QueuedMessage = submit(message)?.message ?: QueuedMessage("", message.text, message.attachments, message.selections, message.selectionsFolder, message.runCard, message.quotes)
 
+  /** [message] left the queue unsent: a `Send now` on it is over, and sends no other one. Call under [gate]. */
+  private fun notPressed(message: Pending) {
+    if (message !== pressed) return
+    pressed = null
+    preempt = false
+  }
+
+  /** The user's words went to the agent: an automatic message that was kept goes on after them. */
+  private fun userSent() = synchronized(gate) { for (message in pending) if (message.origin == MessageOrigin.AUTO) message.takenBack = false }
+
   /** Takes the waiting message [id] out of the queue. True when it was still waiting: then it never reaches the agent. */
   fun removeQueued(id: String): Boolean {
     val removed = synchronized(gate) {
       val removed = pending.filter { it.message.id == id }
       pending.removeAll(removed)
+      removed.forEach(::notPressed)
       publishQueued()
       removed
     }
@@ -1980,7 +1996,7 @@ class ThreadSession(
       if (submit(message, onAccepted, onDropped, onWaiting, onNotStarted, from = null, waitsAfter = seen, steered = true)?.waiting == true) onWaiting()
       return
     }
-    intoTurn(message, seen, onAccepted) {
+    intoTurn(message, seen, { onAccepted(); userSent() }) {
       // The agent does not have it: only then is it safe to send it the ordinary way.
       // A message that is refused is told to its sender by [submit] itself. After a Stop that took it back it waits.
       val submitted = submit(message, onAccepted, onDropped, onWaiting, onNotStarted, from = null, waitsAfter = seen, steered = true)
@@ -2059,7 +2075,7 @@ class ThreadSession(
       // thread's agent either: put into the box, its words would go out as the user's.
       val index = pending.indexOfFirst { it.message.id == id && !it.immediate && it.message.from == null }
       if (index < 0) return null
-      pending.removeAt(index).also { publishQueued() }
+      pending.removeAt(index).also { notPressed(it); publishQueued() }
     }
     taken.onDropped()
     return taken.message
@@ -2119,6 +2135,7 @@ class ThreadSession(
             if (_canSteer.value && next.message.from == null) given = Given(next, stops to reservations, CompletableDeferred(), pressed = true).also { giving = it.over } else stays = true
           else -> {
             preempt = true
+            this.pressed = next
             stopRequested = true
             stopTurn = turnNumber
           }
@@ -2198,6 +2215,7 @@ class ThreadSession(
     // A message that carries the result of a card: the card is sent for good only now, when the agent has it.
     next.message.runCard?.let { j3.threads.RunYourselfCards.of(store).handedToAgent(threadId, it.card, it.run) }
     next.onAccepted()
+    if (next.origin == MessageOrigin.USER) userSent()
   }
 
   /** Says once in the conversation why the message [id] was not sent now. */
@@ -2373,21 +2391,21 @@ class ThreadSession(
         // goes back to the head of the queue, or its sender is told it was dropped: one of the three, always.
         var accepted = false
         var held = false
-        // Its senders are told once the thread is as it was: what they write of it stays.
         val tellHeld = ArrayList<() -> Unit>()
-        fun hold() {
+        /** With [tellLater] its sender is told when the turn is over: the thread is made as it was first, and what the sender writes of it stays. */
+        fun hold(tellLater: Boolean = false) {
           held = true
-          tellHeld += synchronized(gate) {
+          val tell = synchronized(gate) {
             // Its schedule is used up, and was asked whether it may go: it waits as a message of its own, until the user acts.
             val waits = if (next.origin == MessageOrigin.AUTO) Pending(next.message, next.onAccepted, next.onDropped, origin = next.origin).also { it.takenBack = true } else next
             // Behind the one that the user pressed `Send now` on meanwhile.
-            pending.add(if (preempt && pending.isNotEmpty()) 1 else 0, waits)
+            pending.add(if (preempt && pending.firstOrNull().let { it != null && it === pressed }) 1 else 0, waits)
             next.releasedFor = null
             // A change of agent that was given up leaves it for the user, too.
             if (switchedIn == turnNumber) next.takenBack = true
             next.nowWaiting().also { publishQueued() }
           }
-          tellHeld += next.onHeld
+          for (each in listOf(tell, next.onHeld)) if (tellLater) tellHeld += each else try { each() } catch (_: Exception) {}
         }
         try {
           val problem = if (next.message.attachments.isEmpty()) null else try {
@@ -2406,7 +2424,7 @@ class ThreadSession(
             lastEndedNormally = false
             continue
           }
-          lastEndedNormally = runTurn(next.message, next.origin, onHeld = { hold() }, onlyIf = next.onlyIf, onNotStarted = next.onNotStarted, sentNow = next.sentNow) {
+          lastEndedNormally = runTurn(next.message, next.origin, onHeld = { hold(it) }, onlyIf = next.onlyIf, onNotStarted = next.onNotStarted, sentNow = next.sentNow) {
             accepted = true
             handedOver(next)
           }
@@ -2441,7 +2459,7 @@ class ThreadSession(
    * it alone, and by the end of the turn ([endTurn]).
    */
   private class TurnRun(
-    val message: QueuedMessage, val origin: MessageOrigin, val onHeld: () -> Unit, val onlyIf: ((j3.threads.J3Thread) -> Boolean)?, val onNotStarted: ((String) -> Unit)?,
+    val message: QueuedMessage, val origin: MessageOrigin, val onHeld: (tellLater: Boolean) -> Unit, val onlyIf: ((j3.threads.J3Thread) -> Boolean)?, val onNotStarted: ((String) -> Unit)?,
     /** As [Pending.sentNow]. */
     val sentNow: Boolean, val onAccepted: () -> Unit,
     /** The conversation before this turn. */
@@ -2551,7 +2569,7 @@ class ThreadSession(
    * attachment gone, an agent that takes no images): nothing went to the agent and the message is to be kept.
    */
   private suspend fun runTurn(
-    message: QueuedMessage, origin: MessageOrigin, onHeld: () -> Unit, onlyIf: ((j3.threads.J3Thread) -> Boolean)? = null, onNotStarted: ((String) -> Unit)? = null, sentNow: Boolean = false, onAccepted: () -> Unit,
+    message: QueuedMessage, origin: MessageOrigin, onHeld: (tellLater: Boolean) -> Unit, onlyIf: ((j3.threads.J3Thread) -> Boolean)? = null, onNotStarted: ((String) -> Unit)? = null, sentNow: Boolean = false, onAccepted: () -> Unit,
   ): Boolean {
     // The sweep of the session's start decides first what of an earlier run still lives: a reply that ends before
     // it would write its end time with work that is restored after it (#79 Call 4).
@@ -2648,7 +2666,7 @@ class ThreadSession(
         return false
       }
       // Not sent and not dropped: it waits in the queue, where the user can edit or remove it.
-      run.onHeld()
+      run.onHeld(false)
       if (target != null) _switchProblem.value = target.problem?.copy(inQueue = true)
       store.append(threadId, TranscriptItem.Notice("settled-${System.nanoTime()}", notSent(target?.words ?: "this thread is settled."), isError = true))
       store.flush(threadId)
@@ -2841,7 +2859,7 @@ class ThreadSession(
       // Back in the queue first, then out of the transcript: the message is always in one of the two. Nothing
       // went to the agent, so it is not recorded as said; it is written again when it does go out.
       run.backInQueue = true
-      run.onHeld()
+      run.onHeld(false)
       store.remove(threadId, "t$turn-u")
       store.append(threadId, TranscriptItem.Notice("attach-${System.nanoTime()}", notSent(refusal), isError = true))
       return false
@@ -2854,7 +2872,7 @@ class ThreadSession(
         run.diskRefused = true
         run.backInQueue = true
         if (notesResult?.made == true) other?.context?.takeBackNotes(store, threadId)
-        run.onHeld()
+        run.onHeld(false)
         store.remove(threadId, row)
         try { store.append(threadId, TranscriptItem.Notice("handover-${System.nanoTime()}", notSent(HANDOVER_NOT_SAVED), isError = true)) }
         catch (_: java.io.IOException) {}
@@ -3112,15 +3130,15 @@ class ThreadSession(
       val failed = run.waitsFor?.problem?.takeIf { it.kind.ofStart && !old.opening && !switches }
       val back = run.onNotStarted?.takeIf { opened || (failed != null && run.sentNow) }
       // One of j3's own is kept when its agent did not start. What a change of agent took back was for the one before.
-      val held = run.onHeld.takeIf { origin != MessageOrigin.CONTROL && (origin != MessageOrigin.AUTO || (run.waitsFor != null && !switches)) }
+      val kept = origin != MessageOrigin.CONTROL && (origin != MessageOrigin.AUTO || (run.waitsFor != null && !switches))
       // Given back first, and then taken out of the chat: it is always in one of the two.
-      takeBackStart(turn, old, run.liveBefore, run.taken?.ownNotices.orEmpty(), if (back != null) ({ back(run.waitsFor?.words.orEmpty()) }) else held, if (failed != null) run.ofFolder else emptySet())
+      takeBackStart(turn, old, run.liveBefore, run.taken?.ownNotices.orEmpty(), if (back != null) ({ back(run.waitsFor?.words.orEmpty()) }) else if (kept) ({ run.onHeld(true) }) else null, if (failed != null) run.ofFolder else emptySet())
       // What was said of the files in the snapshot is gone from the chat: the next try says it.
       run.unnamedBefore?.let { unnamedSaid = it }
       // The commit that the work is measured from is looked up anew when the thread starts.
       if (failed != null && run.first) store.update(threadId) { if (it.worktreePath == null) it.copy(baseCommit = old.baseCommit) else it }
       if (back != null) _switchProblem.value = run.waitsFor?.problem
-      else if (failed != null) { if (held != null) _switchProblem.value = failed.copy(inQueue = true, messageId = run.message.id) }
+      else if (failed != null) { if (kept) _switchProblem.value = failed.copy(inQueue = true, messageId = run.message.id) }
       else run.waitsFor?.takeIf { origin != MessageOrigin.CONTROL }?.let {
         if (it.problem?.kind == SwitchProblem.Kind.CHANGED) _switchProblem.value = it.problem.copy(inQueue = true)
         store.append(threadId, TranscriptItem.Notice("start-${System.nanoTime()}", notSent(it.words), isError = true))

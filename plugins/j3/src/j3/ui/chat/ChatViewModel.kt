@@ -1131,9 +1131,10 @@ class ChatViewModel(
       draftMark = handover
       leftBox = null
       boxSeen = null
+      // In one step with the draft: a box that closes now finds the message in both, or in neither ([closeDraft]).
+      backs += back
       Triple(++draftNumber, merged, handover)
     }
-    backs += back
     writeDraft(number, merged, handover)
     ComposerRequests.back(threadId, back, owner = this)
     if (firstStepsWent && firstSteps != null) scope.launch(rowQueue) {
@@ -1259,23 +1260,21 @@ class ChatViewModel(
    * still waiting, or a draft it never noted. A box that only shows what it read or already saved writes nothing, so a
    * second tab on the same thread cannot bring back a draft the first tab sent or replaced. Null when nothing is written.
    */
-  fun closeDraft(text: String, attachments: List<Attachment> = emptyList()): Job? {
+  fun closeDraft(text: String, attachments: List<Attachment> = emptyList()): Job? = synchronized(draftLock) {
     // A paste that is still on its way into the box would be lost with the box: it is kept as text of the draft.
     val waiting = pendingPastes.toList()
-    if (waiting.isNotEmpty()) return flushDraft((listOf(text).filter { it.isNotEmpty() } + waiting).joinToString("\n"), attachments)
-    // A first message that came back and is not in the box yet goes with the box: it is kept in front of the draft.
+    // A message that came back and is not in the box yet goes with the box: it is kept in front of the draft.
     val returned = backs.toList()
-    if (returned.isNotEmpty()) {
+    if (waiting.isNotEmpty() || returned.isNotEmpty()) {
       backs.clear()
-      val kept = returned.fold(Draft(text, attachments)) { box, back -> backInBox(box, back) }
+      val typed = if (waiting.isEmpty()) text else (listOf(text).filter { it.isNotEmpty() } + waiting).joinToString("\n")
+      val kept = returned.fold(Draft(typed, attachments)) { box, back -> backInBox(box, back) }
       return flushDraft(kept.text, kept.attachments)
     }
     val draft = Draft(text, attachments)
     // The box was not emptied yet for the message that left with a press: that message is not a draft.
-    if (synchronized(draftLock) { leftBox == draft }) return null
-    val needed = synchronized(draftLock) {
-      unsavedDraft != null || (draft != draftSeen && (draftSeen != null || text.isNotEmpty() || attachments.isNotEmpty()))
-    }
+    if (leftBox == draft) return null
+    val needed = unsavedDraft != null || (draft != draftSeen && (draftSeen != null || text.isNotEmpty() || attachments.isNotEmpty()))
     return if (needed) flushDraft(text, attachments) else null
   }
 
