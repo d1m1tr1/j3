@@ -1840,7 +1840,7 @@ class ThreadSession(
       })
       // An automatic one goes on after the user's words, not before them.
       if (!takenBack && origin == MessageOrigin.USER) {
-        val auto = pending.filter { it.origin == MessageOrigin.AUTO }
+        val auto = pending.filter { it.origin == MessageOrigin.AUTO && it.takenBack }
         pending.removeAll(auto)
         pending.addAll(auto)
       }

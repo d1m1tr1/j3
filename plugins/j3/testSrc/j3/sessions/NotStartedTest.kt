@@ -291,6 +291,27 @@ class NotStartedTest {
   }
 
   @Test
+  fun `Send now on an automatic message holds against what the user sends right after it`() = withTempHome {
+    agentTest { scope ->
+      val (f, schedule) = limited(scope)
+      f.fails { throw failures.getValue(Kind.NOT_INSTALLED)() }
+      schedule.tick()
+      f.idle()
+      f.works()
+      f.agents.next.answer = { if ("It has ended." in it) listOf(AgentEvent.MessageChunk("so")) else listOf(AgentEvent.TurnEnded("end_turn")) }
+      f.agents.next.holds = { "It has ended." in it }
+      f.session.deliverFromThread(j3.talk.ThreadFacts("other", "Plan the release", "Codex", "/tmp", ThreadState.IDLE, null, false), "It has ended.", onDropped = {}, note = true)
+      f.await("the note's turn runs") { f.agents.made.last().holding.isCompleted }
+      f.submit("a")
+      f.await("it waits") { f.queue() == listOf("a", CONTINUE) }
+      f.session.beforeTurnEnds = { f.session.beforeTurnEnds = null; f.submit("b") }
+      f.session.sendNow(f.session.queued.value.last().id).join()
+      f.await("all went") { f.sent().size == 5 }
+      assertEquals(listOf(CONTINUE, "a", "b"), f.sent().takeLast(3))
+    }
+  }
+
+  @Test
   fun `an automatic message stays when the user takes back what was to go before it`() = withTempHome {
     agentTest { scope ->
       val (f, schedule) = limited(scope)

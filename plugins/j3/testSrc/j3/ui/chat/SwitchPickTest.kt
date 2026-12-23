@@ -34,7 +34,7 @@ class SwitchPickTest {
     }
   }
 
-  private suspend fun fixture(scope: CoroutineScope, talked: Boolean = true, extra: List<AgentDefinition> = emptyList(), mine: (() -> AgentDefinition)? = null, known: j3.agents.KnownModels? = null, answer: suspend (SwitchAsking) -> Unit = { it.press(it.question.value!!); it.over.await() }): Fixture {
+  private suspend fun fixture(scope: CoroutineScope, talked: Boolean = true, extra: List<AgentDefinition> = emptyList(), mine: (() -> AgentDefinition)? = null, known: j3.agents.KnownModels? = null, drafts: Drafts = Drafts(), answer: suspend (SwitchAsking) -> Unit = { it.press(it.question.value!!); it.over.await() }): Fixture {
     val store = ThreadStore()
     val agents = SwitchAgents()
     fun all() = listOf(agents.claude, agents.codex) + extra + listOfNotNull(mine?.invoke())
@@ -48,7 +48,7 @@ class SwitchPickTest {
     val listening = CompletableDeferred<Unit>()
     scope.launch { ComposerRequests.requests.onSubscription { listening.complete(Unit) }.collect { if (it.threadId == id) requests += ComposerRequests.takeLeft(id) ?: it } }
     listening.await()
-    val model = ChatViewModel(id, store, session, "Claude Code", agents.claude.modes, scope, allAgents = ::all, known = known, signIns = j3.settings.SignIns(::find, { true }, { id, name -> signedIn += "$id $name" }), askSwitch = SwitchAsker { asking, _ -> asked += asking.question.value!!.title; answer(asking) }).loaded()
+    val model = ChatViewModel(id, store, session, "Claude Code", agents.claude.modes, scope, allAgents = ::all, known = known, drafts = drafts, signIns = j3.settings.SignIns(::find, { true }, { id, name -> signedIn += "$id $name" }), askSwitch = SwitchAsker { asking, _ -> asked += asking.question.value!!.title; answer(asking) }).loaded()
     // The picker shows its rows once the thread was read.
     withTimeout(10_000) { while (model.state.value.newThread?.locked != talked) delay(5) }
     return Fixture(store, id, session, model, agents, asked, requests, signedIn)
@@ -341,6 +341,33 @@ class SwitchPickTest {
       f.model.pastePending("pasted")
       f.model.closeDraft("typed")!!.join()
       assertEquals("go on\n\ntyped\npasted", Drafts().readChecked(f.id)?.text)
+    }
+  }
+
+  @Test
+  fun `N90 - a message that comes back while its tab closes is in the draft once`() = withTempHome {
+    agentTest { scope ->
+      lateinit var model: ChatViewModel
+      var closes = false
+      // The box goes in the moment in which the message that came back is put into the draft of the disk.
+      val drafts = object : Drafts() {
+        override fun readChecked(threadId: String): Draft? = super.readChecked(threadId).also { if (closes) { closes = false; model.closeDraft("typed since") } }
+      }
+      val f = fixture(scope, talked = false, drafts = drafts)
+      model = f.model
+      val starts = CompletableDeferred<Unit>()
+      val fails = CompletableDeferred<Unit>()
+      f.agents.next.onStart = { starts.complete(Unit); fails.await(); throw j3.agents.ProgramProblem.notInstalled("claude-test", "Claude Code") }
+      assertTrue(f.model.send("go on"))
+      f.model.boxEmptied()
+      starts.await()
+      f.model.closed()
+      closes = true
+      fails.complete(Unit)
+      f.await("the turn is over") { !f.session.busy }
+      DraftWrites.await(f.id)
+      assertFalse(closes)
+      assertEquals("go on\n\ntyped since", Drafts().readChecked(f.id)?.text)
     }
   }
 

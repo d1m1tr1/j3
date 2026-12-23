@@ -1114,10 +1114,16 @@ class ChatViewModel(
       synchronized(draftWriteLock) {
         val onDisk = DraftWrites.written(threadId)
         val read = drafts.readChecked(threadId) ?: Draft()
-        // A draft another view handed over that is not on the disk yet is newer than the disk's.
-        val (handover, merged) = DraftWrites.handOver(threadId) { newest -> backInBox(newest?.takeIf { it.first > onDisk }?.second ?: read, back) }!!
-        DraftWrites.writeInOrder(threadId, handover) { store.ifExists(threadId) { drafts.write(threadId, merged.text, merged.attachments) } }
+        // The box can go away in this moment and take the message with it ([closeDraft]): it is in that draft then.
+        val merged = synchronized(draftLock) {
+          if (backs.none { it === back }) null
+          // A draft another view handed over that is not on the disk yet is newer than the disk's.
+          else DraftWrites.handOver(threadId) { newest -> backInBox(newest?.takeIf { it.first > onDisk }?.second ?: read, back) }
+        }
+        merged?.let { (handover, draft) -> DraftWrites.writeInOrder(threadId, handover) { store.ifExists(threadId) { drafts.write(threadId, draft.text, draft.attachments) } } }
       }
+      // The write of the box that took it: the message is on the disk before it leaves the chat.
+      kotlinx.coroutines.runBlocking { DraftWrites.await(threadId) }
       ComposerRequests.back(threadId, back)
       return
     }
