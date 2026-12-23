@@ -175,7 +175,7 @@ fun codexCommand(env: Map<String, String>): List<String> {
   cachedCodexAdapter(env)?.let { script -> if (node != null) return listOf(node, script.toString()) }
   val npx = resolveCommand("npx", env["PATH"])
             ?: throw AgentStartProblem(NODE_NEEDED)
-  return listOf(npx, "--prefer-offline", "-y", CODEX_ADAPTER)
+  return listOf(npx, "--prefer-offline", "--omit=optional", "-y", CODEX_ADAPTER)
 }
 
 /** What a check says of a Codex that is there while its adapter is not on the disk yet: a check fetches nothing. */
@@ -272,7 +272,7 @@ object AgentDefinitions {
     }),
   ) { scope ->
     val downloaded = CompletableDeferred<Unit>()
-    val process = ProcessAgentConnection(scope) { _, onStatus ->
+    val process = ProcessAgentConnection(scope, onSession = AdapterCleanup::afterSession) { _, onStatus ->
       // The program first: with none, no adapter is fetched.
       var ready = AgentPrograms.ready("claude")
       if (claudePackage == null || claudeInstall == null) throw noClaudeAdapter()

@@ -65,7 +65,7 @@ class AgentCommandTest {
   @Test
   fun `the codex command runs the pinned adapter through npx`(@TempDir dir: Path) {
     val npx = program(dir, "npx")
-    assertEquals(listOf(npx.toString(), "--prefer-offline", "-y", "@agentclientprotocol/codex-acp@2.17.0"), codexCommand(mapOf("PATH" to dir.toString())))
+    assertEquals(listOf(npx.toString(), "--prefer-offline", "--omit=optional", "-y", "@agentclientprotocol/codex-acp@2.17.0"), codexCommand(mapOf("PATH" to dir.toString())))
   }
 
   @Test
@@ -169,7 +169,7 @@ class AgentCommandTest {
     program(bin, "node")
     val cache = dir.resolve("cache")
     val env = mapOf("PATH" to bin.toString(), "npm_config_cache" to cache.toString())
-    val viaNpx = listOf(npx.toString(), "--prefer-offline", "-y", "@agentclientprotocol/codex-acp@2.17.0")
+    val viaNpx = listOf(npx.toString(), "--prefer-offline", "--omit=optional", "-y", "@agentclientprotocol/codex-acp@2.17.0")
     assertEquals(viaNpx, codexCommand(env))
     assertEquals("Getting the Codex adapter…", codexFetchNote(env))
     fetched(cache, version = "2.12.1")

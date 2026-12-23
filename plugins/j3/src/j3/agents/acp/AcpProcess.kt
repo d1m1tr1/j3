@@ -318,12 +318,14 @@ private const val EXIT_NOTICED_MS = 1_000L
 class ProcessAgentConnection(
   private val scope: CoroutineScope,
   private val lineMaxBytes: Int = AGENT_LINE_MAX_BYTES,
+  /** Told each time the agent opened a session. */
+  private val onSession: () -> Unit = {},
   /** What is started, resolved at the start and not when the connection is made. */
   private val resolve: suspend (cwd: Path, onStatus: (String) -> Unit) -> AgentLaunch,
 ) : AgentConnection {
   /** An agent whose environment is known ahead, and whose version is not. */
   constructor(scope: CoroutineScope, env: Map<String, String>, lineMaxBytes: Int = AGENT_LINE_MAX_BYTES, command: suspend (cwd: Path, onStatus: (String) -> Unit) -> List<String>) :
-    this(scope, lineMaxBytes, { cwd, onStatus -> AgentLaunch(command(cwd, onStatus), env, null) })
+    this(scope, lineMaxBytes, {}, { cwd, onStatus -> AgentLaunch(command(cwd, onStatus), env, null) })
 
   /** Of the program that this start found; also when the start fails after that. */
   @Volatile
@@ -424,7 +426,7 @@ class ProcessAgentConnection(
 
   override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit, tools: j3.agents.AgentTools?): SessionInfo {
     val connection = launch(cwd, onStatus)
-    return whileRunning { connection.start(cwd, resumeSessionId, {}, tools) }.copy(programVersion = programVersion)
+    return whileRunning { connection.start(cwd, resumeSessionId, {}, tools) }.copy(programVersion = programVersion).also { onSession() }
   }
 
   /**

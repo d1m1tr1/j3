@@ -255,6 +255,6 @@ class AgentProgramsTest {
     assertTrue(runCatching { connection.start(home, null) { said += it } }.isFailure)
     connection.close()
     assertEquals(listOf(CODEX_FETCHING), said.toList())
-    assertEquals(listOf("--prefer-offline -y @agentclientprotocol/codex-acp@2.17.0 CODEX_PATH=$bin/codex CLAUDE_CODE_EXECUTABLE=/the/shell/claude"), fakeCalls(npx.parent, "npx"))
+    assertEquals(listOf("--prefer-offline --omit=optional -y @agentclientprotocol/codex-acp@2.17.0 CODEX_PATH=$bin/codex CLAUDE_CODE_EXECUTABLE=/the/shell/claude"), fakeCalls(npx.parent, "npx"))
   }
 }
