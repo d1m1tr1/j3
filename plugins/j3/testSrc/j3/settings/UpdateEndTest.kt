@@ -143,6 +143,10 @@ class UpdateEndTest {
     f.watch.late()
     val process = Told()
     f.watch.connected(process)
+    // Neither the timer nor a window that fails hides a process that was found.
+    f.watch.late()
+    f.watch.connected(null)
+    f.watch.opens { error("no window") }
     assertNull(f.run.saidEnded())
     assertEquals(UpdatePhase.RUNNING, f.phase())
     process.exits(0)
@@ -157,7 +161,7 @@ class UpdateEndTest {
       val process = Told()
       f.watch.given()
       f.watch.connected(process)
-      f.watch.connected(null)
+      f.run.sees(false)
       val press = scope.launch { f.run.saidEnded() }
       process.exits(0)
       press.join()

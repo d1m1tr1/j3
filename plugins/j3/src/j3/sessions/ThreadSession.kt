@@ -1594,7 +1594,10 @@ class ThreadSession(
    */
   private class Closing(
     val name: String, val ended: java.util.concurrent.CompletableFuture<j3.agents.AgentEnd>?, val exited: kotlinx.coroutines.Deferred<Int>?, val stopping: List<Job>,
-  )
+  ) {
+    /** The gate of the agent waits for its end, or did. Guarded by the gate of the session. */
+    var toldGate = false
+  }
 
   /** The agents that changes, of the agent or of its version, let go of and that may still run. No agent of the thread starts beside one. Guarded by [gate]. */
   private val closings = ArrayList<Closing>()
@@ -2505,6 +2508,9 @@ class ThreadSession(
     var handed = false
     var broken: String? = null
 
+    /** The agent opened a turn of its own while the message waited for an update: that turn goes first, and the message after it. */
+    var yields = false
+
     /** The gate of the agent, held until this turn has ended. */
     var pass: j3.agents.AgentGate.Pass? = null
 
@@ -2639,6 +2645,8 @@ class ThreadSession(
         try { endTurn(run) } finally { leaveGate(run) }
       }
     }
+    // The message is the first of the queue again, and goes when the agent's own turn is over.
+    if (run.yields) return !stopRequested
     return sent && run.taken?.endedNormally == true && !stopRequested
   }
 
@@ -2808,10 +2816,21 @@ class ThreadSession(
     val reducer = run.reducer
     fun agentsGate() = j3.agents.gateId(store.get(threadId)?.agentId ?: agent.id)
     fun ends() = stopRequested || closes.get() != run.closesBefore
+    // The user can be asked something in a turn of the agent's own, and an update can take long.
+    val canYield = run.origin != MessageOrigin.CONTROL && run.origin != MessageOrigin.AUTO
+    var waited = false
+    fun ownFirst() = canYield && waited && synchronized(gate) { ownDue && connection != null }
     while (true) {
       val id = agentsGate()
       val name = agentNow(id)?.name ?: agent.name
-      val pass = j3.agents.AGENT_GATE.enter(id, j3.agents.GateUse.TURN, waits = { store.append(threadId, reducer.notice(j3.agents.changingNotice(name, it), isError = false)) }, stop = ::ends)
+      val pass = j3.agents.AGENT_GATE.enter(id, j3.agents.GateUse.TURN, waits = {
+        waited = true
+        store.append(threadId, reducer.notice(j3.agents.changingNotice(name, it), isError = false))
+      }, stop = { ends() || ownFirst() })
+      if (pass == null && !ends()) {
+        run.yields = true
+        return false
+      }
       if (pass == null || ends()) {
         pass?.leave(null)
         if (stopRequested) stoppedBeforeStart(reducer) else closedBeforeStart(reducer)
@@ -2836,7 +2855,13 @@ class ThreadSession(
   /** The turn has ended. An agent that was let go in it holds the gate until its processes are gone. */
   private fun leaveGate(run: TurnRun) {
     val pass = run.pass ?: return
-    pass.leave(synchronized(gate) { letGo.lastOrNull { it.ended?.isDone == false }?.ended })
+    // Each once: also one whose stop is over already and left a process, or could not tell.
+    val ends = synchronized(gate) { letGo.filter { !it.toldGate && !hasEnded(it) }.onEach { it.toldGate = true }.mapNotNull { it.ended } }
+    if (ends.isEmpty()) return pass.leave(null)
+    pass.leave(java.util.concurrent.CompletableFuture.allOf(*ends.toTypedArray()).handle { _, _ ->
+      val said = ends.map { try { it.getNow(null) } catch (_: Exception) { null } ?: j3.agents.AgentEnd(unsure = true) }
+      j3.agents.AgentEnd(said.flatMap { it.notEnded }, said.any { it.unsure })
+    })
   }
 
   /** Makes what the agent is sent: the message with the conversation, the notes and the rules that are due. False when it cannot go as it is. */
@@ -3196,7 +3221,7 @@ class ThreadSession(
     val signIn = run.sent && run.taken?.signInRefused == true && !worked.get()
     val refused = inTurn && old?.opening == true && origin == MessageOrigin.USER && (!run.sent || signIn)
     val opened = refused && !switches
-    val takenBack = inTurn && ((!run.sent && (run.waitsFor != null || switches)) || refused)
+    val takenBack = inTurn && ((!run.sent && (run.waitsFor != null || switches || run.yields)) || refused)
     if (takenBack && old != null) {
       if (opened) {
         // A Stop and a close are the user's: they need no reason.
@@ -6281,14 +6306,18 @@ class ThreadSession(
    * close ([closesBefore]) came first, or the agent is not the session's any more: then the thread keeps what it had.
    */
   private suspend fun stored(made: NewSession, before: j3.threads.J3Thread, closesBefore: Int): Boolean = pickOrder.withLock {
-    if (!synchronized(gate) { connection === made.connection && !stopRequested && closes.get() == closesBefore }) return false
     val lost = before.sessionId != null && !made.info.resumed
+    var takes = false
     store.update(threadId) {
+      // One step with the write, which can wait for the store.
+      takes = connection === made.connection && !stopRequested && closes.get() == closesBefore
+      if (!takes) return@update it
       // What a session cost and how full its context was belongs to that session. Account limits do not. In the write
       // that has the new session: a crash between two would count the old one twice when it is resumed after all.
       it.copy(sessionId = made.info.sessionId, usage = if (made.info.resumed) it.usage else it.usage?.afterSession(), modelId = made.model, modelUnlisted = made.modelUnlisted,
               effortId = made.effort, handoffDue = it.handoffDue || lost)
     }
+    if (!takes) return false
     if (lost) sessionLost = true
     newSession = null
     true

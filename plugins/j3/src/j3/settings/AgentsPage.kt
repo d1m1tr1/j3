@@ -752,7 +752,10 @@ internal class J3AgentsConfigurable(
         val offer = row.update ?: return
         // The facts over the terminal say where the version came from.
         val known = versions.newest.value[row.id]?.takeIf { it.program == offer.program.path && (offer.wanted == null || it.version == offer.wanted) && J3SettingsService.getInstance().values.value.agentVersionLook }
-        AgentUpdatesService.getInstance().press(project, component, offer, states.held, known)
+        AgentUpdatesService.getInstance().press(
+          // What the page changed, over what is stored by now: another window can have changed the rest.
+          project, component, offer, own.value?.let { editedPrograms(service.values.value.agentPrograms, model.shown.programs, model.edited.programs) }, known,
+        )
       }
       AgentButton.OPEN_TERMINAL -> AgentUpdatesService.getInstance().open(component, row.id)
       AgentButton.HAS_ENDED -> AgentUpdatesService.getInstance().saidEnded(row.id)

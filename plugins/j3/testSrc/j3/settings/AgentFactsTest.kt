@@ -374,6 +374,13 @@ class AgentFactsTest {
   }
 
   @Test
+  fun `N90 - the end of an update is said of the program that was updated, and of no other`() {
+    fun words(program: String) = catalogPageRow(entry("claude"), "Claude Code", known(true, null, true), claudeCli, emptySet(), update = UpdateRun.Ended("2.1.341", 1, program)).words
+    assertEquals("The update did not finish (exit 1) · see the terminal", words(claudeCli.path!!))
+    assertEquals("Ready · 2.1.341 · signed in", words("/another/claude"))
+  }
+
+  @Test
   fun `N90 - a row holds the program and the version that it shows, for the press`() {
     val program = j3.agents.InstalledProgram("claude", "/x/bin/claude", "/x/bin/claude", j3.agents.FileMark("/x/bin/claude", 1, 1), located = false, script = true)
     val row = catalogPageRow(entry("claude"), "Claude Code", known(true, null, true), claudeCli.copy(path = program.path, program = program), emptySet(), offer = j3.agents.Offer.Newer("2.1.345"),

@@ -251,7 +251,7 @@ sealed interface UpdateRun {
   data class Running(val terminalShown: Boolean, val unseen: Boolean = false) : UpdateRun
 
   /** The terminal's program ended with [exit] (null: not known); [before] is the version before it. */
-  data class Ended(val before: String?, val exit: Int?) : UpdateRun
+  data class Ended(val before: String?, val exit: Int?, /** The path of the program that was updated; null: not said. */ val program: String? = null) : UpdateRun
 }
 
 /** The `Show in pickers` switch of a row: [on], and whether it can be pressed ([enabled]). */
@@ -354,7 +354,7 @@ fun catalogPageRow(
   // With updates turned off nothing here starts the command.
   val off = cli?.updatesOff != null || offer == j3.agents.Offer.TurnedOff
   // A failed update is said also when the check finds no program after it: the terminal says why.
-  val ended = (update as? UpdateRun.Ended)?.takeIf { state != null && (hasProgram(state) || it.exit != 0) }
+  val ended = (update as? UpdateRun.Ended)?.takeIf { state != null && (hasProgram(state) || it.exit != 0) && (it.program == null || cli?.path == null || it.program == cli.path) }
   val failed = ended != null && ended.exit != 0
   // After an update that ended well, the new look says what is true; the end words stand until it answered.
   val endWords = ended?.takeIf { failed || offer == null }?.let { j3.agents.updateEndWords(it.before, cli?.version, it.exit, j3.agents.rowWords(state!!, name, home).substringBefore(" · ")) }

@@ -63,9 +63,10 @@ internal suspend fun beginUpdate(offer: UpdateOffer, finder: AgentProgramFinder,
       when {
         now?.program == null || now.gone || now.program.path != offer.program.path || now.program.mark.realPath != offer.program.mark.realPath || now.version != offer.version -> UpdateStart.Changed
         !now.updates -> UpdateStart.NoCommand
-        finder.updatesOff(offer.agentId) != null -> UpdateStart.TurnedOff
         // What the look itself started has ended too.
         !hold.isQuiet() -> UpdateStart.Busy
+        // Last: the waits before it can be long.
+        finder.updatesOff(offer.agentId) != null -> UpdateStart.TurnedOff
         else -> null
       }
     }

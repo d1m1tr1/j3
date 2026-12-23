@@ -82,11 +82,16 @@ internal class ProgramRun<T : Any>(
  * but the process.
  */
 internal class CommandWatch(private val sees: (Boolean) -> Unit, private val ends: (CommandEnd) -> Unit) {
-  @Volatile private var given = false
-  @Volatile private var found = false
+  // Guarded by this: a process that was found once stays found, whatever a timer or a window says after it.
+  private var given = false
+  private var found = false
 
   /** Called right before the runner gets the command. */
+  @Synchronized
   fun given() { given = true }
+
+  @Synchronized
+  private fun unseen() { if (!found) sees(false) }
 
   /** Runs [open], which shows the terminal. The failure of it, null for none. */
   fun opens(open: () -> Unit): Exception? = try {
@@ -94,20 +99,20 @@ internal class CommandWatch(private val sees: (Boolean) -> Unit, private val end
     null
   }
   catch (e: Exception) {
-    if (given) sees(false) else ends(CommandEnd.NeverStarted)
+    if (synchronized(this) { given }) unseen() else ends(CommandEnd.NeverStarted)
     e
   }
 
   /** The terminal has a connector, with the [process] of the command when it tells one. */
   fun connected(process: Process?) {
-    if (process == null) return sees(false)
-    found = true
-    sees(true)
+    if (process == null) return unseen()
+    synchronized(this) {
+      found = true
+      sees(true)
+    }
     process.onExit().whenComplete { gone, _ -> ends(CommandEnd.Exit(runCatching { gone?.exitValue() }.getOrNull())) }
   }
 
   /** The time that a terminal has to show its process is over. */
-  fun late() {
-    if (!found) sees(false)
-  }
+  fun late() = unseen()
 }

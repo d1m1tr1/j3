@@ -250,6 +250,32 @@ class ThreadSessionUpdateWaitTest {
   }
 
   @Test
+  fun `a turn of the agent's own goes before a message that waits for the update, and the message goes after it once`() = withTempHome {
+    agentTest { background ->
+      val f = ThreadSessionOwnTurnTest.fixture(background, folder = "/tmp", agentId = "own-gate")
+      try {
+        f.session.send("go")
+        val hold = closeGate("own-gate")
+        try {
+          f.session.submit("second")
+          f.await("it waits") { f.notices().any { it.text.startsWith("Updating") } }
+          val own = f.agent().wake()
+          own.send(j3.agents.AgentEvent.MessageChunk("by itself"))
+          f.await("the own turn is read during the update") { f.items().any { it is TranscriptItem.AgentMessage && it.text == "by itself" } }
+          assertEquals(listOf("second"), f.session.queued.value.map { it.text })
+          own.finish()
+          f.await("the message waits again") { f.session.queued.value.isEmpty() && f.notices().count { it.text.startsWith("Updating") } == 1 }
+        }
+        finally { hold.end() }
+        f.awaitIdle()
+        assertEquals(listOf("go", "second"), f.items().filterIsInstance<TranscriptItem.UserMessage>().map { it.text })
+        assertEquals(GateHeld(), AGENT_GATE.held("own-gate"))
+      }
+      finally { f.session.close() }
+    }
+  }
+
+  @Test
   fun `a turn that the agent opens by itself during an update goes on`() = withTempHome {
     agentTest { background ->
       val f = ThreadSessionOwnTurnTest.fixture(background, folder = "/tmp")

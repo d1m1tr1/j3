@@ -184,7 +184,7 @@ class AgentUpdatesService(private val scope: CoroutineScope) : Disposable {
         // What the user said to have ended is said as that: j3 saw no failure.
         terminal.says(j3.agents.updateOutcome(agentName, if (end == CommandEnd.SaidEnded) 0 else exit, before, after, wanted))
         if (runs[agentId]?.terminal === terminal) {
-          _updates.update { it + (agentId to UpdateRun.Ended(before, exit)) }
+          _updates.update { it + (agentId to UpdateRun.Ended(before, exit, offer.program.path)) }
           lookAgain(agentId)
           // The new program's place is asked anew: the row says what is true after the update.
           AgentVersionsService.getInstance().lookAfterUpdate(AgentStatesService.getInstance().states, agentId)
