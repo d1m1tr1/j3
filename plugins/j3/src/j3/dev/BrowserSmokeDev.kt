@@ -339,7 +339,7 @@ private class SmokeRun(private val project: Project, private val fixture: LocalP
   private suspend fun inspector(tab: BrowserTabFile) {
     step = "developer-tools"
     suspend fun click() = withContext(Dispatchers.EDT) {
-      clickToolbar(tab, "Developer Tools")
+      clickToolbar(tab, "Developer tools")
       check(java.awt.Window.getWindows().none { it is javax.swing.JDialog && it.isShowing && it.title == "Developer Tools" })
     }
     click()

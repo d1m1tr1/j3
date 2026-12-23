@@ -18,7 +18,6 @@ import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermission
 import javax.swing.JButton
 import javax.swing.JPanel
-import javax.swing.JTextArea
 import javax.swing.SwingUtilities
 
 class BrowserTabTest {
@@ -79,39 +78,131 @@ class BrowserTabTest {
     assertTrue(header.height >= 20)
   }
 
-  @Test
-  fun compactBarKeepsRoomForTheAddressAndMoreAtEveryWidth() = withPanel { panel, _, _ ->
-    fun px(n: Int) = com.intellij.util.ui.JBUI.scale(n)
+  private fun px(n: Int) = com.intellij.util.ui.JBUI.scale(n)
+
+  private fun BrowserPanel.sized(width: Int) {
     fun layout(root: java.awt.Container) {
       root.doLayout()
       root.components.filterIsInstance<java.awt.Container>().forEach(::layout)
     }
-    fun size(width: Int) {
-      panel.setSize(px(width), px(570))
-      repeat(3) { layout(panel) }
+    setSize(px(width), px(570))
+    repeat(3) { layout(this) }
+  }
+
+  private fun BrowserPanel.field() = parts(this).filterIsInstance<AddressField>().single()
+  private fun BrowserPanel.box() = parts(this).filterIsInstance<AddressBox>().single()
+  private fun BrowserPanel.button(name: String) = parts(this).filterIsInstance<JButton>().single { it.toolTipText == name }
+
+  /** A test has no window that can have the focus: the field hears what it would hear from one. */
+  private fun AddressField.focus(on: Boolean, temporary: Boolean = false, cause: java.awt.event.FocusEvent.Cause = java.awt.event.FocusEvent.Cause.ACTIVATION) {
+    val event = java.awt.event.FocusEvent(this, if (on) java.awt.event.FocusEvent.FOCUS_GAINED else java.awt.event.FocusEvent.FOCUS_LOST, temporary, null, cause)
+    for (listener in focusListeners) if (on) listener.focusGained(event) else listener.focusLost(event)
+  }
+
+  private val longAddress = "http://127.0.0.1:8765/2026-12-23-message-suggestions/MessageSuggestions.html"
+
+  @Test
+  fun `the bar has the same height for a short and a long address at every width`() = withPanel { panel, _, _ ->
+    val more = panel.button("More browser actions")
+    for (url in listOf("http://localhost:5173", longAddress, "https://example.org/" + "x".repeat(4000))) {
+      panel.showState(BrowserState(address = url))
+      for (width in listOf(664, 480, 400, 256)) {
+        panel.sized(width)
+        assertEquals(px(28), panel.box().height, "$width")
+        assertEquals(px(40), panel.box().parent.parent.height, "$width")
+        assertTrue(panel.field().height <= px(28) && panel.field().width > 0)
+        val edge = SwingUtilities.convertPoint(more, more.width, 0, panel).x
+        assertTrue(more.isVisible && more.width == px(28) && more.height == px(28) && edge <= panel.width)
+      }
     }
-    val controls = parts(panel)
-    fun button(name: String) = controls.filterIsInstance<JButton>().single { it.toolTipText == name }
-    val address = controls.filterIsInstance<JTextArea>().single()
-    val field = SwingUtilities.getAncestorOfClass(javax.swing.JScrollPane::class.java, address).parent
-    val more = button("More browser actions")
-    panel.showState(BrowserState(address = "http://127.0.0.1:57078", control = BrowserControl.AGENT))
-    size(664)
-    assertEquals(px(37), field.parent.height)
-    assertEquals(px(26), field.height)
-    for (name in listOf("Back", "Forward", "Reload")) assertEquals(px(28), button(name).width)
-    assertTrue(field.width >= px(200), "Address width " + field.width)
-    assertTrue(address.width >= address.getFontMetrics(address.font).stringWidth(address.text))
-    panel.showState(BrowserState(address = "http://localhost:5173/shop/summer/new"))
-    size(360)
-    assertTrue(field.height > px(26), "Show the second line of the address")
-    for (width in listOf(370, 270, 210, 180, 664)) {
-      size(width)
-      val edge = SwingUtilities.convertPoint(more, more.width, 0, panel).x
-      assertTrue(more.isVisible && more.width == px(28) && edge <= panel.width)
-      assertTrue(field.width >= px(100), "Address width " + field.width + " at " + width)
-      assertTrue(address.width > 0)
+  }
+
+  @Test
+  fun `each part leaves the bar at its width, and what left is in the menu`() = withPanel { panel, _, _ ->
+    panel.showState(BrowserState(address = longAddress))
+    fun shown() = listOf("Back", "Forward", "Reload", "Open in system browser", "Developer tools").filter { panel.button(it).isVisible }
+    fun rows() = panel.menu(null).components.filterIsInstance<javax.swing.JMenuItem>().map { it.text }
+    for ((width, names) in listOf(
+      560 to listOf("Back", "Forward", "Reload", "Open in system browser", "Developer tools"), 439 to listOf("Back", "Forward", "Reload"),
+      339 to listOf("Reload"), 299 to emptyList(),
+    )) {
+      panel.sized(width)
+      assertEquals(names, shown(), "$width")
+      val rest = listOf("Back", "Forward", "Reload", "Open in system browser", "Developer tools") - names.toSet()
+      assertEquals(rest, rows().filter { it in rest }, "$width")
+      assertTrue(rows().none { it in names }, "$width")
     }
+  }
+
+  @Test
+  fun `a host with its port is whole at 256`() = withPanel { panel, _, _ ->
+    panel.showState(BrowserState(address = longAddress))
+    panel.sized(256)
+    // The badge of the thread comes into the bar later: its 24 and the gap are not used up.
+    val drawn = panel.field().drawn(panel.field().width - px(32))
+    assertEquals("127.0.0.1:8765", drawn.strong)
+  }
+
+  @Test
+  fun `the field has the whole address while it draws less, also for the screen reader`() = withPanel { panel, _, _ ->
+    panel.showState(BrowserState(address = longAddress))
+    panel.sized(400)
+    val field = panel.field()
+    assertEquals(longAddress, field.text)
+    assertTrue(field.drawn().after.endsWith("…"))
+    val spoken = field.accessibleContext
+    assertEquals("Address", spoken.accessibleName)
+    val words = checkNotNull(spoken.accessibleText)
+    assertEquals(longAddress, (0 until words.charCount).joinToString("") { words.getAtIndex(javax.accessibility.AccessibleText.CHARACTER, it) })
+  }
+
+  @Test
+  fun `the address key selects all and shows the start`() = withPanel { panel, _, _ ->
+    panel.showState(BrowserState(address = longAddress))
+    panel.sized(400)
+    val field = panel.field()
+    val key = javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_L, java.awt.event.InputEvent.META_DOWN_MASK)
+    val action = panel.getInputMap(javax.swing.JComponent.WHEN_ANCESTOR_OF_FOCUSED_COMPONENT).get(key)
+    panel.actionMap.get(action).actionPerformed(java.awt.event.ActionEvent(field, 0, ""))
+    assertEquals(longAddress, field.selectedText)
+    assertEquals(0, field.caretPosition)
+    assertEquals(0, field.scrollOffset)
+  }
+
+  @Test
+  fun `a click selects all, a drag does not`() = withPanel { panel, _, _ ->
+    panel.showState(BrowserState(address = longAddress))
+    panel.sized(664)
+    val field = panel.field()
+    fun mouse(id: Int, x: Int) = field.dispatchEvent(java.awt.event.MouseEvent(
+      field, id, 0, java.awt.event.InputEvent.BUTTON1_DOWN_MASK, x, 8, 1, false, java.awt.event.MouseEvent.BUTTON1))
+    fun click(from: Int, to: Int = from) {
+      mouse(java.awt.event.MouseEvent.MOUSE_PRESSED, from)
+      // The press brings the focus.
+      if (!field.active) field.focus(true, cause = java.awt.event.FocusEvent.Cause.MOUSE_EVENT)
+      if (to != from) mouse(java.awt.event.MouseEvent.MOUSE_DRAGGED, to)
+      mouse(java.awt.event.MouseEvent.MOUSE_RELEASED, to)
+    }
+    click(px(40))
+    assertEquals(longAddress, field.selectedText)
+    assertEquals(0, field.caretPosition)
+    // With the focus already there, a click puts the caret.
+    click(px(40))
+    assertNull(field.selectedText)
+    field.focus(false)
+    click(px(10), px(60))
+    val some = checkNotNull(field.selectedText)
+    assertTrue(some.length < longAddress.length && some in longAddress)
+    field.focus(false)
+  }
+
+  @Test
+  fun `a page from a file shows its path and never its private host`() = withPanel { panel, _, _ ->
+    panel.showState(BrowserState(address = "https://0f0f.j3-local.invalid/docs/my%20reports/cart.html"))
+    panel.sized(664)
+    val field = panel.field()
+    assertEquals("docs/my reports/cart.html", field.text)
+    assertEquals(AddressText("docs/my reports/", "cart.html", ""), field.drawn())
   }
 
   @Test
@@ -124,12 +215,12 @@ class BrowserTabTest {
         panel.showState(state)
       }
       show(BrowserState(address = url, loading = true, control = BrowserControl.AGENT))
-      assertEquals(url, components.filterIsInstance<JTextArea>().single().text)
+      assertEquals(url, components.filterIsInstance<javax.swing.JTextField>().single { it.accessibleContext.accessibleName == "Address" }.text)
       press("Stop loading")
       press("Take over")
       show(BrowserState(address = url, control = BrowserControl.USER, unavailable = true))
       press("Resume")
-      press("Try Again")
+      press("Try again")
       assertEquals(listOf("stop", "take", "resume", "reload"), events)
   }
 
