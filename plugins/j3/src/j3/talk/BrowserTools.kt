@@ -23,7 +23,7 @@ internal val browserReadToolNames = setOf("browser_list", "browser_read", "brows
 
 /**
  * The check before an agent action on a page. [address] is the page that the action changes or opens. [userPreview] is
- * true when a tab of the same thread shows the same loopback origin because the user pressed open on it as a preview.
+ * true when a tab of the same thread shows the same private origin because the user typed or pressed it.
  */
 fun interface BrowserGate {
   suspend fun allows(address: String, userPreview: Boolean): Boolean

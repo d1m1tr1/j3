@@ -100,17 +100,18 @@ class BrowserAccessTest {
   }
 
   @Test fun anAddressThatAnAgentBroughtIntoTheUsersTabIsNoPreviewForTheNextAgent() {
-    fun Shown.counts() = isPreviewOf(address, this, BrowserControl.NONE, agentCreated = false, web = true, unavailable = false)
-    val users = Shown(offered = "http://localhost:3000").goesTo(1, "http://localhost:3000/")
+    fun Shown.counts() = isPreviewOf(address, this, web = true, unavailable = false)
+    val users = Shown().goesBy("http://localhost:3000/").goesTo(1, "http://localhost:3000/")
     assertTrue(users.counts())
     // An agent takes the tab to another port, and the page goes on there: for that agent it is no preview either.
     val brought = users.goesTo(2, "http://localhost:4000/")
     assertFalse(brought.counts())
     assertFalse(brought.goesTo(3, "http://localhost:4000/next").counts())
-    // The user goes there by the address. This replaces a decision of #82: what they type is not their preview.
     assertFalse(brought.goesTo(3, "http://localhost:5000/").counts())
-    assertFalse(brought.goesTo(3, "http://localhost:3000/").counts())
-    // A tab that opens again keeps what the user pressed.
+    // The user goes there by the address: from now on it is their preview, for the next agent too.
+    assertTrue(brought.goesBy("http://localhost:5000/").goesTo(3, "http://localhost:5000/").counts())
+    assertTrue(brought.goesBy("http://localhost:4000/").goesTo(3, "http://localhost:4000/").counts())
+    // A tab that opens again keeps what the user opened.
     assertTrue(Shown(offered = users.offered).goesTo(1, "http://localhost:3000/").counts())
   }
 

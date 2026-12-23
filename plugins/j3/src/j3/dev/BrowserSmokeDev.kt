@@ -88,6 +88,7 @@ private class LocalPages(private val run: String) : AutoCloseable {
     val step = path.removePrefix(prefix)
     if (step == "blocked") escaped = true
     val title = when (step) {
+      "link" -> "Link"
       "start" -> if (marker == null) "Controls" else "Unexpected"
       "agent" -> if (marker == null) "Private" else "Unexpected"
       "agent-check" -> if (marker == "private") "AgentReady" else "Unexpected"
@@ -115,7 +116,7 @@ private class LocalPages(private val run: String) : AutoCloseable {
       <!doctype html><meta charset="utf-8"><title>$title</title>
       ${if (step == "start") DIAGNOSTIC_FIXTURE else ""}
       <style>body{height:4000px}button,input{margin:12px;padding:12px;display:block}</style>
-      <button onclick="document.title='Clicked'">Activate</button>
+      <button onclick="${if (step == "link") "location.href='${request.requestURI.rawQuery?.takeIf { it.startsWith("http://127.0.0.1:") && '\'' !in it }.orEmpty()}'" else "document.title='Clicked'"}">Activate</button>
       <input aria-label="Trial field" oninput="if(this.value==='hello')document.title='Typed'"
         onkeydown="if(event.key==='Enter')document.title='Pressed'">
       <input type="password" value="j3-smoke-password" aria-label="Password">
@@ -126,7 +127,7 @@ private class LocalPages(private val run: String) : AutoCloseable {
   }
 }
 
-private class SmokeRun(private val project: Project, private val fixture: LocalPages) {
+private class SmokeRun(private val project: Project, private val fixture: LocalPages, private val run: String) {
   private val tabs = mutableListOf<BrowserTabFile>()
   private val first = UUID.randomUUID().toString()
   private val second = UUID.randomUUID().toString()
@@ -355,21 +356,41 @@ private class SmokeRun(private val project: Project, private val fixture: LocalP
     while (inspectors().isNotEmpty()) delay(100)
   }
 
-  /** The user goes to the fixture by its address: an agent has to ask there. The offer of the same address, pressed, says yes. */
-  private suspend fun typed() {
+  /** Where the user goes by the address needs no question for the agent; where a page went by itself does, until the user types it again. */
+  private suspend fun typed() = LocalPages("$run-2").use { other ->
+    other.start()
     val tab = open("user", "SignedIn")
     suspend fun click(): Boolean {
       val button = ref(read(tab), "button Activate")
       var preview: Boolean? = null
-      step = "typed-click"
       val reply = browserCall(first, "click", tab.tabId, WebCommand.Click(button), BrowserGate { _, user -> preview = user; true }) { true }
-      check(!reply.error)
+      // A press that leaves the page is answered as stale.
+      check(!reply.error || tab.caption == "Link" || tab.caption == "Separate")
       return checkNotNull(preview)
     }
-    check(!click())
-    step = "typed-offer"
-    withContext(Dispatchers.EDT) { j3.ui.web.openLocalPreview(project, first, tab.currentAddress, offered = true) }
+    step = "typed-address"
+    type(tab, fixture.base + "link?" + other.base + "other")
+    waitTitle(tab, "Link")
     check(click())
+    step = "typed-link"
+    // The press of the agent followed the link of the page to the second server.
+    waitTitle(tab, "Separate")
+    check(!click())
+    waitTitle(tab, "Clicked")
+    step = "typed-again"
+    type(tab, other.base + "other")
+    waitTitle(tab, "Separate")
+    check(click())
+  }
+
+  /** Types [address] into the bar of [tab] and presses Enter. */
+  private suspend fun type(tab: BrowserTabFile, address: String) = withContext(Dispatchers.EDT) {
+    fun find(c: java.awt.Component): javax.swing.text.JTextComponent? =
+      (c as? javax.swing.text.JTextComponent)?.takeIf { it.isShowing && it.isEditable } ?: (c as? java.awt.Container)?.components?.firstNotNullOfOrNull(::find)
+    val field = checkNotNull(find(FileEditorManager.getInstance(project).getEditors(tab).first().component))
+    field.text = address
+    val enter = javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_ENTER, 0)
+    field.actionMap.get(field.getInputMap(javax.swing.JComponent.WHEN_FOCUSED).get(enter)).actionPerformed(java.awt.event.ActionEvent(field, 0, ""))
   }
 
   suspend fun run(restart: Boolean) {
@@ -467,7 +488,7 @@ internal suspend fun browserSmoke(project: Project, prior: String? = null): Stri
     step = "fixture"
     LocalPages(run).use { fixture ->
       fixture.start()
-      val smoke = SmokeRun(project, fixture)
+      val smoke = SmokeRun(project, fixture, run)
       try {
         val done = withTimeoutOrNull(51_000) {
           smoke.run(prior != null)

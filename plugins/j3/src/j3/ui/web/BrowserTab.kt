@@ -53,7 +53,7 @@ internal class BrowserTabFile(
   @Volatile var takenOver: Boolean = false,
   /** The segment of the thread whose agent this tab is for: the user's Resume gives it to the agent of that moment. */
   @Volatile var segment: Int = 0,
-  /** The origin that the user pressed open as a preview in this tab, while the tab stays there: see [Shown]. */
+  /** The origin that the user typed or pressed in this tab, while the tab stays there: see [Shown]. */
   @Volatile var offered: String? = null,
 ) : LightVirtualFile("browser-$tabId", BrowserFileType, "") {
   @Volatile var caption = browserTitle(local?.file?.fileName?.toString().orEmpty(), address)
@@ -141,8 +141,8 @@ private class BrowserEditor(project: Project, private val tab: BrowserTabFile) :
 }
 
 /**
- * Every press creates a separate tab. Only the user can search from its address field. [offered]: the user pressed something
- * that offers [address] as a preview; an address that they typed, and a popup of a page, is not offered.
+ * Every press creates a separate tab. Only the user can search from its address field. [offered]: the user
+ * typed [address] or pressed something that offers it; a popup of a page is not theirs.
  */
 internal fun openBrowserTab(
   project: Project, threadId: String, address: String = "", agentCreated: Boolean = false, takenOver: Boolean = false,

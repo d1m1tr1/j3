@@ -45,9 +45,6 @@ internal class BrowserAccess(
   @Volatile private var paused = takenOver
   @Volatile private var closed = false
 
-  /** Whether the tab is in the user's hands, also in the moment after the thread changed its agent and before the tab was told. */
-  val users: Boolean get() = paused || segment != segmentNow()
-
   fun allows(thread: String, stamp: Long) = thread == owner && !closed && !paused && stamp == version && segment == segmentNow()
 
   /** What a request of the page that begins now began under: the segment of the tab when an agent drives the page, null when the user does. */
@@ -159,15 +156,16 @@ internal class LiveTab(
   private fun keep(takenOver: Boolean = state.value.control == BrowserControl.USER) =
     synchronized(access) { keeps(BrowserKept(takenOver, access.segment, shown.offered)) }
 
-  /** Whether this tab lets the agent of its thread use [address] without a question. */
-  fun isPreview(address: String): Boolean = !closed &&
-    isPreviewOf(address, shown, if (access.users) BrowserControl.USER else state.value.control, agentCreated, isWebTab, state.value.unavailable)
+  /** Whether this tab lets the agents of its thread use [address] without the question for a private address. */
+  fun isPreview(address: String): Boolean = !closed && isPreviewOf(address, shown, isWebTab, state.value.unavailable)
 
   /** The user pressed the offer of [address], which this tab shows or could not load. */
   fun offer(address: String) {
     val failed = state.value.let { it.unavailable && browserOrigin(it.address) == browserOrigin(address) }
     show { if (failed) it.copy(offered = browserOrigin(address)) else it.offeredAt(address) }
   }
+  /** The document that the user's last way to an address began with: what is told of an earlier one says nothing of it. */
+  @Volatile private var askedFrom = 0L
   @Volatile private var closed = false
   val isLive: Boolean get() = !closed
   override val component: JComponent get() = page?.component ?: JLabel(state.value.notice ?: "Browser unavailable", JLabel.CENTER)
@@ -187,8 +185,7 @@ internal class LiveTab(
     }
     check(tabs.putIfAbsent(id, this) == null)
     if (state.value.control == BrowserControl.USER) page?.diagnosticsEnabled(false)
-    if (webAddress(address)) page?.navigate(address)
-    else if (address.isNotBlank()) navigate(address)
+    if (address.isNotBlank()) load(address)
     // The agent changed while this tab was being made: nobody told a tab that was not there yet.
     if (access.segment != segmentNow() && state.value.control != BrowserControl.USER) takeOver()
   }
@@ -207,6 +204,8 @@ internal class LiveTab(
 
   override fun state(address: String, title: String, loading: Boolean, back: Boolean, forward: Boolean, document: Long) {
     if (closed) return
+    // The page is there, and it is not where the user went: a redirect to another origin, or a load that was cancelled.
+    if (!loading && address.isNotBlank() && document >= askedFrom) show { it.arrived() }
     state.update {
       if (it.unavailable && !loading) it.copy(back = back, forward = forward)
       else it.copy(address = address, title = title, loading = loading, back = back, forward = forward, unavailable = false)
@@ -243,7 +242,7 @@ internal class LiveTab(
     if (ticket != access.version) return blocked("The tab changed control. Open the link again.")
     val control = state.value.control
     if (local != null) {
-      if (url.startsWith("https://${local.host}/")) navigate(url)
+      if (url.startsWith("https://${local.host}/")) load(url)
       return
     }
     if (!popupRoom(tabs.values.count { it.owner == owner })) return blocked("This thread has too many tabs. Close one first.")
@@ -251,7 +250,9 @@ internal class LiveTab(
   }
 
   override fun blocked(reason: String) {
-    if (!closed) state.update { it.copy(notice = reason) }
+    if (closed) return
+    show { it.arrived() }
+    state.update { it.copy(notice = reason) }
   }
 
   override fun download(address: String, name: String, answer: (Boolean) -> Unit) {
@@ -264,17 +265,30 @@ internal class LiveTab(
     answer(!closed && webAddress(address) && confirmBrowserPermission(project, address, permission) && !closed && document == before)
   }
 
+  /** The user goes to [url]: by the address, a bookmark or the history. */
   override fun navigate(url: String) {
     if (!webAddress(url)) return blocked("Enter a valid HTTP or HTTPS address.")
-    page?.navigate(url)
+    // Nothing that is told before the engine has it can end it.
+    askedFrom = Long.MAX_VALUE
+    show { it.goesBy(url) }
+    load(url)
+    askedFrom = shown.document
+  }
+
+  /** Goes to [url] without the user having asked for it: the address of the page itself. */
+  private fun load(url: String) {
+    if (webAddress(url)) page?.navigate(url) else blocked("Enter a valid HTTP or HTTPS address.")
   }
   override fun back() { page?.back() }
   override fun forward() { page?.forward() }
   override fun reload() {
     val current = state.value
-    if (current.unavailable && webAddress(current.address)) navigate(current.address) else page?.reload()
+    if (current.unavailable && webAddress(current.address)) load(current.address) else page?.reload()
   }
-  override fun stop() { page?.stop() }
+  override fun stop() {
+    show { it.arrived() }
+    page?.stop()
+  }
   override fun find(text: String, forward: Boolean) { page?.find(text, forward) }
   override fun zoom(delta: Int) { page?.zoom(delta) }
   override fun developerTools() { page?.developerTools() }
@@ -320,6 +334,8 @@ internal class LiveTab(
       val target = withContext(Dispatchers.EDT) {
         if (!allowed()) return@withContext null
         state.update { it.copy(control = BrowserControl.AGENT) }
+        // The last one who goes somewhere wins: what the user asked for before does not come any more.
+        if (command is WebCommand.Navigate) show { it.arrived() }
         page
       } ?: return@withLock refused()
       val result = target.perform(command, revision, ::allowed)
@@ -343,7 +359,7 @@ private fun siteRefused() = WebReply("The user did not allow agent actions on th
 /** An action changes the page or opens one. A read only looks at it. */
 private fun WebCommand.acts() = this !is WebCommand.Read && this !is WebCommand.Diagnostics && this !is WebCommand.Screenshot
 
-/** True when a tab of [thread] shows the loopback origin of [address] because the user pressed open on it as a preview ([isPreviewOf]). */
+/** True when a tab of [thread] shows the private origin of [address] because the user typed or pressed it ([isPreviewOf]). */
 private fun userPreview(thread: String, address: String): Boolean = tabs.values.any { it.owner == thread && it.isPreview(address) }
 
 /** The user pressed the offer of [address], which the tab [tabId] shows already. False when no such tab is live. */

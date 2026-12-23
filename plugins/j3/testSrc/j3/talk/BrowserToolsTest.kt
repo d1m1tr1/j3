@@ -307,10 +307,24 @@ class BrowserToolsTest {
     answer = { false }
     assertTrue(BROWSER_SITE_DENIED in call(talk, gate, "click", actions[2].second))
     assertEquals(listOf("http://localhost:3000" to true), asked)
+    // Typed by the user in a tab of the thread, and where a page went by itself.
     address = "http://192.168.1.1/"
     preview = true
+    assertTrue("done click" in call(talk, gate, "click", actions[2].second))
+    assertEquals(1, asked.size)
+    preview = false
+    assertTrue(BROWSER_SITE_DENIED in call(talk, gate, "click", actions[2].second))
+    assertEquals("http://192.168.1.1" to true, asked.last())
     assertTrue(BROWSER_SITE_DENIED in call(talk, gate, "open", """{"url":"http://169.254.169.254/latest"}"""))
     assertEquals("http://169.254.169.254" to true, asked.last())
+  }
+
+  @Test
+  fun `Supervised asks once for a private address that the user typed`() = acts { talk, gate ->
+    address = "http://192.168.1.1/"
+    preview = true
+    repeat(2) { assertTrue("done click" in call(talk, gate, "click", actions[2].second)) }
+    assertEquals(listOf("http://192.168.1.1" to false), asked)
   }
 
   @Test
@@ -330,7 +344,8 @@ class BrowserToolsTest {
     assertTrue(talk.browserMayLoad(thread.id, "https://example.test/", userPreview = false))
     assertFalse(talk.browserMayLoad(thread.id, "http://169.254.169.254/latest", userPreview = false))
     assertTrue(talk.browserMayLoad(thread.id, "http://localhost:3000/", userPreview = true))
-    assertFalse(talk.browserMayLoad(thread.id, "http://192.168.1.1/", userPreview = true))
+    assertTrue(talk.browserMayLoad(thread.id, "http://192.168.1.1/", userPreview = true))
+    assertFalse(talk.browserMayLoad(thread.id, "http://192.168.1.1/", userPreview = false))
     assertTrue("done open" in call(talk, gate, "open", """{"url":"http://192.168.1.1/a"}"""))
     assertTrue(talk.browserMayLoad(thread.id, "http://192.168.1.1/b", userPreview = false))
     assertFalse(talk.browserMayLoad("other", "http://192.168.1.1/b", userPreview = false))

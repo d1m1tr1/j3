@@ -662,8 +662,7 @@ class TalkService(
    * is the one that the tab is for: a tab that the user took over from the agent before keeps what was allowed there.
    */
   internal fun browserMayLoad(thread: String, address: String, userPreview: Boolean, segment: Int = segmentOf(thread)): Boolean {
-    if (!j3.ui.web.privateAddress(address)) return true
-    if (userPreview && j3.ui.web.loopbackAddress(address)) return true
+    if (userPreview || !j3.ui.web.privateAddress(address)) return true
     val origin = j3.ui.web.browserOrigin(address) ?: return false
     return browserSites[thread to segment]?.contains(origin) == true
   }
@@ -707,11 +706,11 @@ class TalkService(
 
   /**
    * Supervised asks before the first action on each origin in a thread. Every mode asks before the first action on a
-   * private address, except a loopback preview that the user pressed open.
+   * private address, except one that the user typed or pressed in a tab of the thread.
    */
   private suspend fun siteAllowed(thread: String, segment: Int, address: String, userPreview: Boolean, mode: PermissionMode, valid: () -> Boolean): Boolean {
     val origin = j3.ui.web.browserOrigin(address) ?: return false
-    val private = j3.ui.web.privateAddress(address) && !(userPreview && j3.ui.web.loopbackAddress(address))
+    val private = !userPreview && j3.ui.web.privateAddress(address)
     if (!private && mode != PermissionMode.SUPERVISED) return true
     if (browserSites[thread to segment]?.contains(origin) == true) return true
     // One question at a time per thread. A second call for the same origin then uses the first answer.

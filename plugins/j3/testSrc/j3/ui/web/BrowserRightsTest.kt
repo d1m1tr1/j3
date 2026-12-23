@@ -20,97 +20,66 @@ import org.junit.jupiter.api.Test
 import java.util.UUID
 import javax.swing.JPanel
 
-/** An address that the user types gives an agent no right; one that they pressed open does, while the tab stays there (#94). */
+/** A private address counts for the agents of a thread where the user typed or pressed it, while the tab stays there; where a page or an agent went it never does (#94). */
 class BrowserRightsTest {
   private val shop = "http://localhost:5173"
 
-  private fun counts(
-    address: String, shown: Shown, control: BrowserControl = BrowserControl.NONE, agentCreated: Boolean = false, web: Boolean = true, unavailable: Boolean = false,
-  ) = isPreviewOf(address, shown, control, agentCreated, web, unavailable)
+  private fun counts(address: String, shown: Shown, web: Boolean = true, unavailable: Boolean = false) = isPreviewOf(address, shown, web, unavailable)
 
   @Test
-  fun `a pressed preview counts, on its origin only`() {
-    val shown = Shown(offered = shop).goesTo(1, "$shop/a")
-    assertTrue(counts("$shop/a", shown) && counts("$shop/b", shown))
-    assertTrue(counts("$shop/b", shown, BrowserControl.AGENT))
-    for (other in listOf("http://localhost:3000/", "https://localhost:5173/a", "http://127.0.0.1:5173/a", "https://example.test/")) {
-      assertFalse(counts(other, shown), other)
+  fun `a typed and a pressed address count, on that origin only`() {
+    val typed = Shown().goesBy("$shop/a").goesTo(1, "$shop/a")
+    val pressed = Shown(offered = shop).goesTo(1, "$shop/a")
+    for (shown in listOf(typed, pressed, Shown().goesTo(1, "$shop/a").offeredAt("$shop/a"))) {
+      assertTrue(counts("$shop/a", shown) && counts("$shop/b", shown))
+      for (other in listOf("http://localhost:3000/", "https://localhost:5173/a", "http://127.0.0.1:5173/a", "https://example.test/")) {
+        assertFalse(counts(other, shown), other)
+      }
     }
-    val public = Shown(offered = "https://example.test").goesTo(1, "https://example.test/")
-    assertFalse(counts("https://example.test/", public), "only a server of this computer is a preview")
-  }
-
-  @Test
-  fun `a typed address never counts`() {
-    val shown = Shown().goesTo(1, "http://localhost:3000/")
-    for (control in BrowserControl.entries) assertFalse(counts("http://localhost:3000/", shown, control), control.name)
-  }
-
-  @Test
-  fun `an address typed over a preview ends it, and typing the first one again does not bring it back`() {
-    val first = Shown(offered = shop).goesTo(1, "$shop/")
-    assertTrue(counts("$shop/", first.goesTo(2, "$shop/cart")), "on its origin the tab stays the preview")
-    val typed = first.goesTo(2, "http://localhost:3000/")
-    assertFalse(counts("http://localhost:3000/", typed))
-    val back = typed.goesTo(3, "$shop/")
-    assertFalse(counts("$shop/", back))
-  }
-
-  @Test
-  fun `a link, a redirect and an agent that leave the origin end it too`() {
-    val first = Shown(offered = shop).goesTo(1, "$shop/")
-    for (elsewhere in listOf("https://example.test/", "http://127.0.0.1:5173/", "https://localhost:5173/")) {
-      assertNull(first.goesTo(2, elsewhere).offered, elsewhere)
-    }
-    // A redirect of the first page: the preview never was where the user pressed.
-    assertNull(Shown(offered = shop).goesTo(1, "http://localhost:9000/").offered)
-  }
-
-  @Test
-  fun `the first page of a tab that has no address yet keeps it`() {
     val waiting = Shown(offered = shop).goesTo(1, "")
-    assertEquals(shop, waiting.offered)
     assertFalse(counts("$shop/", waiting), "nothing is shown yet")
     assertTrue(counts("$shop/", waiting.goesTo(2, "$shop/")))
   }
 
   @Test
-  fun `taken over it does not count, after Resume on the same origin it does`() {
-    val tab = tab(offered = shop)
-    tab.moved("$shop/", 1)
-    assertTrue(tab.isPreview("$shop/"))
-    tab.takeOver()
-    assertFalse(tab.isPreview("$shop/"))
-    tab.resume()
-    assertTrue(tab.isPreview("$shop/"))
-    tab.takeOver()
-    tab.moved("http://localhost:3000/", 2)
-    tab.moved("$shop/", 3)
-    tab.resume()
-    assertFalse(tab.isPreview("$shop/"))
+  fun `a typed address of the local network counts, a public one is no preview`() {
+    fun typed(address: String) = counts(address, Shown().goesBy(address).goesTo(1, address))
+    assertTrue(typed("http://192.168.1.1/"))
+    assertTrue(typed("http://nas.lan/"))
+    assertFalse(typed("https://example.test/"))
   }
 
   @Test
-  fun `an agent's tab, a page from a file and one that does not answer never count`() {
-    val shown = Shown(offered = shop).goesTo(1, "$shop/")
-    assertFalse(counts("$shop/", shown, agentCreated = true))
-    assertFalse(counts("$shop/", shown, web = false))
-    assertFalse(counts("$shop/", shown, unavailable = true))
+  fun `it counts in a tab that an agent made, and while the user has the tab`() {
+    val tab = tab(agentCreated = true)
+    tab.navigate("$shop/")
+    assertEquals(listOf("$shop/"), engine.pages.last().went)
+    assertFalse(tab.isPreview("$shop/"), "it is on its way")
+    tab.moved("$shop/", 1)
+    assertTrue(tab.isPreview("$shop/"))
+    tab.takeOver()
+    assertTrue(tab.isPreview("$shop/"))
+    assertFalse(tab.available(owner), "the tab itself is the user's")
+    tab.resume()
+    assertTrue(tab.isPreview("$shop/"))
   }
 
   @Test
-  fun `pressing the offer of an address that was typed before makes it count`() {
-    val tab = tab()
-    tab.moved("$shop/", 1)
-    assertFalse(tab.isPreview("$shop/"))
-    assertTrue(offerPreview(tab.id, "$shop/"))
-    assertTrue(tab.isPreview("$shop/"))
-    assertEquals(shop, kept?.offered)
-    // The tab went on before the press was heard: that place was not offered.
-    assertNull(Shown().goesTo(1, "http://localhost:3000/").offeredAt("$shop/").offered)
-    // It is on its way there.
-    assertEquals(shop, Shown().offeredAt("$shop/").offered)
-    assertFalse(offerPreview("no such tab", "$shop/"))
+  fun `a link, a redirect, a script and an agent that go to another private origin give nothing there, and end the one before`() {
+    val first = Shown().goesBy("$shop/").goesTo(1, "$shop/")
+    val gone = first.goesTo(2, "http://localhost:3000/")
+    assertFalse(counts("http://localhost:3000/", gone) || counts("$shop/", gone))
+    assertFalse(counts("$shop/", gone.goesTo(3, "$shop/")), "Back does not bring it back")
+    assertTrue(counts("$shop/", gone.goesBy("$shop/").goesTo(3, "$shop/")), "typing it again does")
+    assertTrue(counts("$shop/", gone.goesTo(3, "$shop/").goesBy("$shop/").goesTo(4, "$shop/")), "also when it is shown already")
+  }
+
+  @Test
+  fun `a typed address that leads elsewhere does not count, one that leads on within its origin does`() {
+    val away = Shown().goesBy("https://example.test/").goesTo(1, "http://192.168.1.1/")
+    assertFalse(counts("http://192.168.1.1/", away))
+    val on = Shown().goesBy("$shop/").goesTo(1, "$shop/login")
+    assertTrue(counts("$shop/", on))
   }
 
   @Test
@@ -134,37 +103,86 @@ class BrowserRightsTest {
     assertEquals(Shown(2, "http://localhost:3000/", null), tab.shown)
   }
 
-  @Test
-  fun `a page of another origin that failed ends it, the same origin that failed and came back keeps it`() {
-    val tab = tab(offered = shop)
-    tab.moved("$shop/", 1)
-    tab.loadFailed("$shop/cart")
-    assertFalse(tab.isPreview("$shop/"))
-    tab.moved("$shop/cart", 2)
-    tab.state("$shop/cart", "", true, false, false, 2)
-    assertTrue(tab.isPreview("$shop/"))
-    tab.loadFailed("http://localhost:3000/")
-    tab.state("$shop/", "", true, false, false, 3)
-    assertFalse(tab.isPreview("$shop/"))
-  }
+  /** As the engine does: a new document begins at the address that is still shown. */
+  private fun begins(tab: LiveTab): Long = (tab.shown.document + 1).also { tab.moved(tab.shown.address, it) }
 
   @Test
-  fun `the offer of a page that did not load counts once it answers`() {
+  fun `the old page moves on its own origin while the typed one is on its way, it still counts on arrival`() {
     val tab = tab()
     tab.moved("https://example.test/", 1)
-    tab.loadFailed("$shop/")
-    offerPreview(tab.id, "$shop/")
-    // A new try begins while the address is the one before.
-    tab.moved("https://example.test/", 2)
-    tab.moved("$shop/", 3)
-    tab.state("$shop/", "", true, false, false, 3)
-    assertTrue(tab.isPreview("$shop/"))
+    engine.pages.last().onNavigate = { begins(tab) }
+    tab.navigate("$shop/a")
+    // Told late, of the load that was cut off by this one.
+    tab.state("https://example.test/", "", false, false, false, 1)
+    tab.moved("https://example.test/#x", 3)
+    tab.moved("$shop/a", 4)
+    assertTrue(tab.isPreview("$shop/b"))
+    assertEquals(shop, kept?.offered)
   }
 
   @Test
-  fun `browser_open is refused when the preview closed, left or was taken over while the engine started`() {
-    fun open(preview: Boolean, meanwhile: (LiveTab) -> Unit): Boolean = runBlocking {
-      val seen = tab(offered = shop)
+  fun `Stop, a cancelled load and a redirect away end what was on its way`() {
+    val ends = mapOf<String, (LiveTab) -> Unit>(
+      "Stop" to { it.stop() },
+      "a cancelled load" to { it.state("https://example.test/", "", false, false, false, it.shown.document) },
+      "a refusal" to { it.blocked("This address cannot open in the browser.") },
+      "a redirect away" to { it.moved("https://other.test/", it.shown.document + 1) },
+    )
+    for ((name, end) in ends) {
+      val tab = tab()
+      tab.moved("https://example.test/", 1)
+      engine.pages.last().onNavigate = { begins(tab) }
+      tab.navigate("$shop/")
+      end(tab)
+      tab.moved("$shop/", tab.shown.document + 1)
+      assertFalse(tab.isPreview("$shop/"), name)
+    }
+  }
+
+  @Test
+  fun `a server that did not answer and came back still counts`() {
+    val tab = tab()
+    tab.moved("https://example.test/", 1)
+    engine.pages.last().onNavigate = { begins(tab) }
+    tab.navigate("$shop/")
+    tab.loadFailed("$shop/")
+    tab.state("https://example.test/", "", false, false, false, tab.shown.document)
+    assertFalse(tab.isPreview("$shop/"))
+    tab.reload()
+    tab.state("https://example.test/", "", true, false, false, tab.shown.document)
+    tab.moved("$shop/", tab.shown.document + 1)
+    assertTrue(tab.isPreview("$shop/"))
+    tab.loadFailed("http://localhost:3000/")
+    assertNull(tab.shown.offered, "a page of another origin that failed ends it")
+  }
+
+  @Test
+  fun `Reload of an address where a page went does not make it count`() {
+    val tab = tab()
+    tab.moved("$shop/", 1)
+    tab.loadFailed("$shop/")
+    tab.reload()
+    assertEquals(listOf("$shop/"), engine.pages.last().went)
+    tab.state("$shop/", "", true, false, false, 2)
+    tab.moved("$shop/", 2)
+    assertFalse(tab.isPreview("$shop/"))
+    // The offer of what the tab shows already is a press of the user.
+    assertTrue(offerPreview(tab.id, "$shop/"))
+    assertTrue(tab.isPreview("$shop/"))
+    assertFalse(offerPreview("no such tab", "$shop/"))
+  }
+
+  @Test
+  fun `a page from a file and one that does not answer never count`() {
+    val shown = Shown(offered = shop).goesTo(1, "$shop/")
+    assertFalse(counts("$shop/", shown, web = false))
+    assertFalse(counts("$shop/", shown, unavailable = true))
+  }
+
+  @Test
+  fun `browser_open is refused when the tab closed or left while the engine started, and another thread's tab gives nothing`() {
+    fun open(preview: Boolean = true, of: String = owner, meanwhile: (LiveTab) -> Unit): Boolean = runBlocking {
+      val seen = tab(offered = shop, of = of)
       seen.moved("$shop/", 1)
       val agents = tab(agentCreated = true)
       val page = engine.pages.last()
@@ -177,10 +195,11 @@ class BrowserRightsTest {
       close()
       opened
     }
-    assertTrue(open(preview = true) {})
-    assertFalse(open(preview = true) { Disposer.dispose(it) })
-    assertFalse(open(preview = true) { it.moved("http://localhost:3000/", 2) })
-    assertFalse(open(preview = true) { it.takeOver() })
+    assertTrue(open {})
+    assertFalse(open { Disposer.dispose(it) })
+    assertFalse(open { it.moved("http://localhost:3000/", 2) })
+    assertTrue(open { it.takeOver() }, "it counts while the user has the tab")
+    assertFalse(open(of = "another thread") {})
     assertTrue(open(preview = false) { Disposer.dispose(it) }, "the user was asked and said yes")
   }
 
@@ -189,11 +208,11 @@ class BrowserRightsTest {
   private var kept: BrowserKept? = null
   private val open = mutableListOf<LiveTab>()
 
-  private fun tab(offered: String? = null, agentCreated: Boolean = false): LiveTab {
+  private fun tab(offered: String? = null, agentCreated: Boolean = false, of: String = owner): LiveTab {
     val project = java.lang.reflect.Proxy.newProxyInstance(javaClass.classLoader, arrayOf(Project::class.java)) { _, method, _ ->
       if (method.name == "isDisposed") false else null
     } as Project
-    return createBrowserView(project, owner, UUID.randomUUID().toString(), "", agentCreated, offered = offered, engine = engine, segment = 0, segmentNow = { 0 }) { kept = it }
+    return createBrowserView(project, of, UUID.randomUUID().toString(), "", agentCreated, offered = offered, engine = engine, segment = 0, segmentNow = { 0 }) { kept = it }
       .also(open::add)
   }
 
@@ -225,7 +244,11 @@ class BrowserRightsTest {
       return true
     }
 
-    override fun navigate(url: String) { went += url }
+    var onNavigate: () -> Unit = {}
+    override fun navigate(url: String) {
+      went += url
+      onNavigate()
+    }
     override fun back() {}
     override fun forward() {}
     override fun reload() {}
