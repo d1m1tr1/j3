@@ -75,8 +75,10 @@ class ProgramVersions(private val read: suspend (InstalledProgram) -> String?, p
   private val reading = ConcurrentHashMap<String, Mutex>()
   /** By agent: goes up with [put] and [forget], so that a read that began before them is not kept. Guarded by itself. */
   private val changes = HashMap<String, Int>()
-  /** By agent: goes up with each write, a read that is kept too. Guarded by [changes]. */
-  private val writes = HashMap<String, Int>()
+  /** Numbers the reads and the writes in the order in which they begin. Guarded by [changes]. */
+  private var order = 0L
+  /** By agent: the number of what was written last. What began before it is not kept. Guarded by [changes]. */
+  private val last = HashMap<String, Long>()
 
   /** The kept version while the [FileMark] is the same, else read now. Null: not readable. */
   suspend fun of(program: InstalledProgram): String? {
@@ -97,21 +99,27 @@ class ProgramVersions(private val read: suspend (InstalledProgram) -> String?, p
     lockOf(program).withLock { if (isDue(program)) readNow(program, before) }
   }
 
-  /** The number of writes for [agentId] so far, for a [put] of what is read from now on. */
-  fun writesOf(agentId: String): Int = synchronized(changes) { writes[agentId] ?: 0 }
+  /** The number of a read that begins now, for the [put] of what it says. */
+  fun begin(): Long = synchronized(changes) { ++order }
 
-  /** Puts in what the owner of an update read itself; with [since], only when nothing was written after that number ([writesOf]). */
-  fun put(program: InstalledProgram, version: String?, since: Int? = null): Unit = synchronized(changes) {
-    if (since != null && since != (writes[program.agentId] ?: 0)) return
+  /** Puts in what the owner of an update read itself; what a read said that began as [began] ([begin]) only when nothing that began later was written. */
+  fun put(program: InstalledProgram, version: String?, began: Long? = null): Unit = synchronized(changes) {
+    if (!isLatest(program.agentId, began ?: ++order)) return
     changes.merge(program.agentId, 1, Int::plus)
-    writes.merge(program.agentId, 1, Int::plus)
     if (version == null) kept.remove(program.agentId) else kept[program.agentId] = Kept(program.mark, version, now())
   }
 
   fun forget(agentId: String): Unit = synchronized(changes) {
     changes.merge(agentId, 1, Int::plus)
-    writes.merge(agentId, 1, Int::plus)
+    last[agentId] = ++order
     kept.remove(agentId)
+  }
+
+  /** Whether what began as [began] is the newest for [agentId], and notes it then. Under [changes]. */
+  private fun isLatest(agentId: String, began: Long): Boolean {
+    if (began < (last[agentId] ?: 0)) return false
+    last[agentId] = began
+    return true
   }
 
   private fun lockOf(program: InstalledProgram): Mutex = reading.computeIfAbsent(program.agentId) { Mutex() }
@@ -126,10 +134,11 @@ class ProgramVersions(private val read: suspend (InstalledProgram) -> String?, p
    * it was asked for. A daily read that says nothing leaves the version that is kept, for one more day.
    */
   private suspend fun readNow(program: InstalledProgram, before: Int?): String? {
+    val began = begin()
     val said = try { read(program) } catch (e: Exception) { rethrowControlFlowException(e); null }
     synchronized(changes) {
       if (changes[program.agentId] != before) return keptOf(program)?.version ?: said
-      writes.merge(program.agentId, 1, Int::plus)
+      if (!isLatest(program.agentId, began)) return keptOf(program)?.version ?: said
       (said ?: keptOf(program)?.version)?.let { kept[program.agentId] = Kept(program.mark, it, now()) }
     }
     return said
@@ -290,10 +299,10 @@ class AgentProgramFinder(
   /** The program of [agentId] for a row, with its version and whether it can update itself ([AgentProbe.cli]); null for an agent with no program that j3 knows. */
   suspend fun cli(agentId: String, page: List<AgentProgram>?): CliInfo? {
     if (find(agentId, page, again = true) == ProgramFound.Missing && j3.settings.cliName(agentId) == null) return null
-    val before = versions.writesOf(agentId)
+    val before = versions.begin()
     val found = AgentProbe().cli(agentId, env(), programOf(page ?: stored(), agentId))
     // Read this moment: the next start need not read it again. Not over what an update or another look put in meanwhile.
-    if (page == null && found?.version != null) found.program?.let { versions.put(it, found.version, since = before) }
+    if (page == null && found?.version != null) found.program?.let { versions.put(it, found.version, began = before) }
     return found
   }
 }

@@ -22,7 +22,7 @@ private const val GOING = "removing-"
 private fun isLeftover(name: String): Boolean {
   if (!name.startsWith(GOING)) return false
   val version = name.removePrefix(GOING).substringBeforeLast('-', "")
-  return isVersion(version) && name.substringAfterLast('-').let { it.length >= 10 && it.all(Char::isDigit) }
+  return isVersion(version) && name.substringAfterLast('-').let { it.length == 19 && it.all(Char::isDigit) }
 }
 
 private fun isVersion(name: String): Boolean = '.' in name && VERSION.matches(name)

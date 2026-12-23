@@ -212,4 +212,25 @@ class ProgramVersionsTest {
     assertNull(readVersion(found, env, limitMs = 300))
     assertTrue((System.nanoTime() - began) / 1_000_000 < 10_000)
   }
+
+  @Test
+  fun `of two reads the one that began later is kept, whichever ends first`() = kotlinx.coroutines.runBlocking {
+    val program = InstalledProgram("codex", "/x/codex", "/x/codex", FileMark("/x/codex", 1, 1), located = false, script = true)
+    val slow = kotlinx.coroutines.CompletableDeferred<String>()
+    val started = kotlinx.coroutines.CompletableDeferred<Unit>()
+    val versions = ProgramVersions({ started.complete(Unit); slow.await() }, { 0 })
+    val first = versions.begin()
+    val old = launchedOf(versions, program)
+    started.await()
+    val later = versions.begin()
+    slow.complete("0.160.0")
+    assertEquals("0.160.0", old.await())
+    versions.put(program, "0.179.0", began = later)
+    assertEquals("0.179.0", versions.of(program))
+    versions.put(program, "0.150.0", began = first)
+    assertEquals("0.179.0", versions.of(program))
+  }
+
+  private fun kotlinx.coroutines.CoroutineScope.launchedOf(versions: ProgramVersions, program: InstalledProgram) =
+    async(kotlinx.coroutines.Dispatchers.Default) { versions.of(program) }
 }
