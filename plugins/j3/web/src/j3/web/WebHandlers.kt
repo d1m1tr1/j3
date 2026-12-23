@@ -108,11 +108,11 @@ private class Navigation(private val page: ChromiumPage) : CefRequestHandlerAdap
     val url = request.url ?: return true
     if (url == "about:blank" && !page.ready && page.address.isEmpty()) return false
     if (!page.usable() || !page.accepts(url)) {
-      if (frame.isMain) page.blocked("This address cannot open in the browser.")
+      if (frame.isMain) page.blocked("This address cannot open in the browser.", url)
       return true
     }
     if (!page.events.allowsAddress(url, navigation = true)) {
-      if (frame.isMain) page.blocked("This address is on your computer or local network. Allow the agent to use it first.")
+      if (frame.isMain) page.blocked("This address is on your computer or local network. Allow the agent to use it first.", url)
       return true
     }
     if (frame.isMain) page.newDocument()

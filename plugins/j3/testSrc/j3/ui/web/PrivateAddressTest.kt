@@ -47,6 +47,8 @@ class PrivateAddressTest {
     assertEquals("http://[::1]:3000", browserOrigin("http://[::1]:3000/"))
     assertEquals("https://example.com", browserOrigin("https://example.com:443/a"))
     assertEquals("http://example.com", browserOrigin("http://example.com.:80/a"))
+    assertEquals("http://[::1]", browserOrigin("http://[0:0:0:0:0:0:0:1]/"))
+    assertEquals("https://[2001:4860:4860::8888]", browserOrigin("https://[2001:4860:4860:0:0:0:0:8888]/"))
     assertNull(browserOrigin("javascript:alert(1)"))
   }
 

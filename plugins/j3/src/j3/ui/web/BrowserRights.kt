@@ -33,9 +33,17 @@ internal data class Shown(val document: Long = 0, val address: String = "", val 
   /** Nothing is on its way any more. */
   fun arrived(): Shown = copy(asked = null)
 
+  /** The page was not let to [address]: it is not on its way any more. */
+  fun refusedAt(address: String): Shown =
+    if (asked != null && browserOrigin(asked) == browserOrigin(address)) arrived() else this
+
   /** The user pressed the offer of [address] and this tab shows it already, or is on its way to its first page. */
   fun offeredAt(address: String): Shown = browserOrigin(address).let { origin ->
-    if (this.address.isBlank() || browserOrigin(this.address) == origin) copy(offered = origin) else this
+    when {
+      this.address.isBlank() -> goesBy(address)
+      browserOrigin(this.address) == origin -> copy(offered = origin)
+      else -> this
+    }
   }
 }
 

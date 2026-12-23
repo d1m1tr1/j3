@@ -31,7 +31,8 @@ interface WebEvents {
   fun popupTicket(gesture: Boolean?): Long? = null
   /** Call on the event thread with the ticket of [popupTicket]. A change of control since then refuses the popup. */
   fun popup(url: String, ticket: Long)
-  fun blocked(reason: String)
+  /** Something was refused, with the [reason] for the user. [address]: the main page did not go there. */
+  fun blocked(reason: String, address: String? = null)
   fun loadFailed(url: String)
   /**
    * Called on an engine thread before each request and each redirect. [navigation] is true for a frame navigation and

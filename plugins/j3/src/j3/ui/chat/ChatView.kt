@@ -429,12 +429,13 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
       val newQuery = query != searched
       searched = query
       matches = found
-      val lost = findCurrent !in found.indices
+      // With no match in front there is nothing to lose: one that a reply brings is marked, and moves nothing.
+      val lost = findCurrent >= found.size
       when {
         found.isEmpty() -> findCurrent = -1
         // Something else is being looked for, or the place that was held is gone: start again from the first match.
         showsMatch(newQuery, sends.intValue != sentWhenAsked, lost, follow.on) -> { findCurrent = -1; go(forward = true) }
-        newQuery || lost -> findCurrent = nextMatch(found.size, -1, true)
+        findCurrent !in found.indices || newQuery -> findCurrent = nextMatch(found.size, -1, true)
         // The same search over a conversation that has grown or shrunk: stay where the user is.
       }
     }

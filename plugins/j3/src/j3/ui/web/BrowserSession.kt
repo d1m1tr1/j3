@@ -134,13 +134,13 @@ internal fun createBrowserView(
 /** One tab with its page of the engine. Made by [createBrowserView]. */
 internal class LiveTab(
   val project: Project, val owner: String, val id: String, val agentCreated: Boolean, val engine: WebEngine?, private val local: LocalHtml?,
-  takenOver: Boolean, segment: Int, private val segmentNow: () -> Int, offered: String?, private val keeps: (BrowserKept) -> Unit,
+  takenOver: Boolean, segment: Int, private val segmentNow: () -> Int, private val offered: String?, private val keeps: (BrowserKept) -> Unit,
 ) : BrowserView, WebEvents {
   override val state = MutableStateFlow(BrowserState(control = if (takenOver) BrowserControl.USER else BrowserControl.NONE))
   private var page: WebPage? = null
   private val access = BrowserAccess(owner, takenOver, segment, segmentNow)
   private val serial = Mutex()
-  @Volatile var shown = Shown(offered = offered)
+  @Volatile var shown = Shown()
     private set
   private val document: Long get() = shown.document
 
@@ -154,7 +154,7 @@ internal class LiveTab(
   /** Whether the page runs under an agent: one drives the tab, or made it and the user did not take it over. */
   private fun agentDrives() = state.value.control.let { it == BrowserControl.AGENT || (agentCreated && it != BrowserControl.USER) }
   private fun keep(takenOver: Boolean = state.value.control == BrowserControl.USER) =
-    synchronized(access) { keeps(BrowserKept(takenOver, access.segment, shown.offered)) }
+    synchronized(access) { keeps(BrowserKept(takenOver, access.segment, shown.offered ?: shown.asked?.let(::browserOrigin))) }
 
   /** Whether this tab lets the agents of its thread use [address] without the question for a private address. */
   fun isPreview(address: String): Boolean = !closed && isPreviewOf(address, shown, isWebTab, state.value.unavailable)
@@ -185,7 +185,8 @@ internal class LiveTab(
     }
     check(tabs.putIfAbsent(id, this) == null)
     if (state.value.control == BrowserControl.USER) page?.diagnosticsEnabled(false)
-    if (address.isNotBlank()) load(address)
+    // What the user opened counts when the tab is there, as with an address that they type.
+    if (offered != null && browserOrigin(address) == offered) navigate(address) else if (address.isNotBlank()) load(address)
     // The agent changed while this tab was being made: nobody told a tab that was not there yet.
     if (access.segment != segmentNow() && state.value.control != BrowserControl.USER) takeOver()
   }
@@ -249,9 +250,9 @@ internal class LiveTab(
     openBrowserTab(project, owner, url, agentCreated, takenOver = control == BrowserControl.USER, segment = access.segment)
   }
 
-  override fun blocked(reason: String) {
+  override fun blocked(reason: String, address: String?) {
     if (closed) return
-    show { it.arrived() }
+    if (address != null) show { it.refusedAt(address) }
     state.update { it.copy(notice = reason) }
   }
 
@@ -334,8 +335,6 @@ internal class LiveTab(
       val target = withContext(Dispatchers.EDT) {
         if (!allowed()) return@withContext null
         state.update { it.copy(control = BrowserControl.AGENT) }
-        // The last one who goes somewhere wins: what the user asked for before does not come any more.
-        if (command is WebCommand.Navigate) show { it.arrived() }
         page
       } ?: return@withLock refused()
       val result = target.perform(command, revision, ::allowed)

@@ -125,7 +125,7 @@ class BrowserRightsTest {
     val ends = mapOf<String, (LiveTab) -> Unit>(
       "Stop" to { it.stop() },
       "a cancelled load" to { it.state("https://example.test/", "", false, false, false, it.shown.document) },
-      "a refusal" to { it.blocked("This address cannot open in the browser.") },
+      "a refusal" to { it.blocked("This address cannot open in the browser.", "$shop/") },
       "a redirect away" to { it.moved("https://other.test/", it.shown.document + 1) },
     )
     for ((name, end) in ends) {
@@ -136,6 +136,40 @@ class BrowserRightsTest {
       end(tab)
       tab.moved("$shop/", tab.shown.document + 1)
       assertFalse(tab.isPreview("$shop/"), name)
+    }
+  }
+
+  @Test
+  fun `a press that was stopped before the first page gives nothing to a page that goes there later`() {
+    val tab = tab(offered = shop)
+    tab.stop()
+    tab.navigate("https://example.test/")
+    tab.moved("$shop/", 1)
+    assertFalse(tab.isPreview("$shop/"))
+  }
+
+  @Test
+  fun `a notice of the page before does not end what is on its way, a refusal of that address does`() {
+    fun counts(end: (LiveTab) -> Unit): Boolean {
+      val tab = tab()
+      tab.moved("https://example.test/", 1)
+      tab.navigate("$shop/")
+      end(tab)
+      tab.moved("$shop/", 2)
+      return tab.isPreview("$shop/")
+    }
+    assertTrue(counts { it.blocked("Only HTTP and HTTPS links can open a new tab.") })
+    assertTrue(counts { it.blocked("This address cannot open in the browser.", "http://localhost:3000/") })
+    assertFalse(counts { it.blocked("This address cannot open in the browser.", "$shop/") })
+  }
+
+  @Test
+  fun `the engine writes a number of this computer its own way, and it still counts`() {
+    for ((typed, shown) in listOf(
+      "http://[0:0:0:0:0:0:0:1]:5173/" to "http://[::1]:5173/", "http://[fd00:0:0:1:0:0:0:1]/" to "http://[fd00:0:0:1::1]/",
+      "http://[::ffff:127.0.0.1]/" to "http://[::ffff:7f00:1]/",
+    )) {
+      assertTrue(counts(shown, Shown().goesBy(typed).goesTo(1, shown)), typed)
     }
   }
 
@@ -212,7 +246,7 @@ class BrowserRightsTest {
     val project = java.lang.reflect.Proxy.newProxyInstance(javaClass.classLoader, arrayOf(Project::class.java)) { _, method, _ ->
       if (method.name == "isDisposed") false else null
     } as Project
-    return createBrowserView(project, of, UUID.randomUUID().toString(), "", agentCreated, offered = offered, engine = engine, segment = 0, segmentNow = { 0 }) { kept = it }
+    return createBrowserView(project, of, UUID.randomUUID().toString(), if (offered == null) "" else "$offered/", agentCreated, offered = offered, engine = engine, segment = 0, segmentNow = { 0 }) { kept = it }
       .also(open::add)
   }
 

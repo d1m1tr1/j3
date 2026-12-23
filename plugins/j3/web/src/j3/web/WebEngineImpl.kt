@@ -278,7 +278,8 @@ internal class ChromiumPage(
     changed()
   }
 
-  fun blocked(reason: String) = onEdt { events.blocked(reason) }
+  /** [address]: the main page was not let there. */
+  fun blocked(reason: String, address: String? = null) = onEdt { events.blocked(reason, address) }
 
   fun usable(): Boolean = ready && !closed && runtimeSafe()
 
