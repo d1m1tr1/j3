@@ -86,9 +86,12 @@ fun goneNotice(title: String): String = "\"${title(title)}\" is no longer there.
  */
 fun readyToReview(state: j3.agents.AgentState?): Boolean = state != null && state.found && !j3.agents.handshakeFailed(state) && state.signedIn != false
 
-/** The agents of [ids] that may review by themselves, by what is known of each ([book]): the program is there and accepted, and it answered as [readyToReview] says. */
-fun readyReviewers(ids: List<String>, book: Map<String, j3.agents.Readiness>): List<String> =
-  ids.filter { id -> book[id]?.let { it.state == j3.agents.ReadyState.CHECKED && readyToReview(it.check) } == true }
+/**
+ * The agents of [ids] that may review, by what is known of each ([book]): the program is there and accepted, and it
+ * answered as [readyToReview] says. None that the user turned [off].
+ */
+fun readyReviewers(ids: List<String>, book: Map<String, j3.agents.Readiness>, off: Set<String> = emptySet()): List<String> =
+  ids.filter { id -> id !in off && book[id]?.let { it.state == j3.agents.ReadyState.CHECKED && readyToReview(it.check) } == true }
 
 /** The agents of [ids] that were not checked yet: only the user's own choice of a reviewer is taken from them. */
 fun notCheckedYet(ids: List<String>, book: Map<String, j3.agents.Readiness>): Set<String> =

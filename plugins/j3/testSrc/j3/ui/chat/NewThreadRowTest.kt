@@ -5,6 +5,8 @@ import j3.threads.ThreadState
 import j3.ui.ProjectChoice
 import j3.ui.SCRATCH_PROJECT
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class NewThreadRowTest {
@@ -154,6 +156,20 @@ class NewThreadRowTest {
     // Chosen, or the last thread's: it stays, though it is missing.
     assertEquals("claude" to true, first(listOf(noClaude, ready("gemini", "0.60.0")), chosen = "claude"))
     assertEquals("codex" to true, first(listOf(ready("claude", "2.1.357")), threads = listOf(thread(project = "/a", agent = "codex", createdAt = 1))))
+  }
+
+  @Test
+  fun `N90 - the first accepted agent is known only once each one before it was looked at`() {
+    val order = listOf("claude", "codex", "gemini", "replay")
+    fun known(vararg ready: j3.agents.Readiness, hidden: Set<String> = emptySet()) = firstIsKnown(order, ready.associateBy { it.agentId }, hidden)
+    val codex = ready("codex", "0.179.0")
+    assertFalse(known(codex), "a slow Claude Code can still be the first")
+    assertTrue(known(codex, hidden = setOf("claude")))
+    assertTrue(known(codex, ready("claude", null, j3.agents.ProgramFound.Missing)))
+    assertFalse(known(ready("claude", "2.1.357").copy(check = null)), "whether it is an agent is still asked")
+    assertTrue(known(ready("claude", "2.1.357")))
+    assertFalse(known(ready("claude", "2.1.290"), ready("codex", "0.160.0")))
+    assertTrue(known(ready("claude", "2.1.290"), ready("codex", "0.160.0"), ready("gemini", null, j3.agents.ProgramFound.Missing)))
   }
 
   private val modes = mapOf(

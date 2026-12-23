@@ -23,6 +23,7 @@ class ReviewRunTest {
     )
     assertEquals(listOf("gemini"), readyReviewers(ids, book), "OpenCode was not checked, and Copilot was not asked")
     assertEquals(setOf("opencode"), notCheckedYet(ids, book))
+    assertEquals(emptyList<String>(), readyReviewers(ids, book, off = setOf("gemini")), "turned off")
     fun reviewer(chosen: String?) = reviewerFor("antigravity", chosen, readyReviewers(ids, book), notCheckedYet(ids, book))
     assertEquals("gemini", reviewer(null))
     assertEquals("gemini", reviewer("claude"))

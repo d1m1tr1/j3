@@ -11,6 +11,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -144,5 +145,48 @@ class ReadinessTest {
     page.refresh(handshake = true)
     delay(100)
     assertEquals(count, pages.asked.size)
+  }
+
+  @Test
+  fun `a check of the program before does not come back once another one was located`() = scoped { scope ->
+    val slow = CompletableDeferred<Unit>()
+    var located = "/old/claude"
+    val states = AgentStates(scope, { answered }, { listOf(claude) }, cli = {
+      val path = located
+      if (path == "/old/claude") slow.await()
+      CliInfo(path, "2.1.357", true, gone = path == "/new/claude")
+    })
+    states.refresh()
+    delay(50)
+    // Apply stores another program, which is gone.
+    located = "/new/claude"
+    states.book.forget("claude")
+    states.refresh(anew = true)
+    val seen = CopyOnWriteArrayList<ProgramFound?>()
+    val watch = scope.launch { states.book.all.collect { seen += it["claude"]?.found } }
+    slow.complete(Unit)
+    states.book.all.first { it["claude"]?.state == ReadyState.LOCATED_GONE }
+    states.known("claude")
+    watch.cancel()
+    assertTrue(seen.none { it is ProgramFound.There }, "$seen")
+  }
+
+  @Test
+  fun `what a handshake said of the sign-in is not said of another file at the same path`() = scoped { scope ->
+    var size = 1L
+    val states = AgentStates(scope, { answered }, { listOf(claude) }, look = { AgentState(true, null, null, SIGN_IN_NOT_CHECKED) },
+                             cli = { CliInfo("/bin/claude", "2.1.357", false, program = program("/bin/claude", size)) })
+    states.refresh(handshake = true)
+    states.book.all.first { it["claude"]?.check?.signedIn == true }
+    states.known("claude")
+    states.refresh()
+    states.checks.first { it["claude"] is AgentCheck.Checking }
+    states.known("claude")
+    assertEquals(true, states.book.all.value["claude"]?.check?.signedIn, "the same file")
+    size = 2
+    states.refresh()
+    states.book.all.first { it["claude"]?.check?.signedIn == null && it["claude"]?.check != null }
+    states.known("claude")
+    assertNull(states.book.all.value["claude"]?.check?.signedIn)
   }
 }

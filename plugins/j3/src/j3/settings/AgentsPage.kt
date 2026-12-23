@@ -919,10 +919,12 @@ internal class J3AgentsConfigurable(
   override fun isModified(): Boolean = model.isModified
 
   override fun apply() {
+    val before = service.values.value.agentPrograms
     model.apply()
     showStored()
+    val now = service.values.value.agentPrograms
     // The agents of the settings are the agents now: each is looked for.
-    statesService.states.refresh(anew = true)
+    statesService.programsChanged((before + now).map { it.id }.distinct().filter { programOf(before, it) != programOf(now, it) })
   }
 
   override fun reset() {

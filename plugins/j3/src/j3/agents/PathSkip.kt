@@ -27,15 +27,12 @@ fun skippedPathEntry(entry: String, home: String = System.getProperty("user.home
  * is looked in also when [skippedPathEntry] would pass over it: the user named the program in it.
  */
 object LocatedFolders {
-  private val folders = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+  @Volatile
+  private var folders: Set<String> = emptySet()
 
-  fun add(folder: String) {
-    folders += normalPath(folder)
-  }
-
-  /** Takes the folders of the stored [programs]. */
+  /** Takes the folders of the stored [programs], and no others from now on. */
   fun use(programs: List<j3.settings.AgentProgram>) {
-    if (!ON_WINDOWS) for (each in programs) if (each.path.startsWith("/")) add(j3.settings.programFolder(each.path, windows = false))
+    folders = programs.filter { it.path.startsWith("/") }.mapTo(HashSet()) { normalPath(j3.settings.programFolder(it.path, windows = false)) }
   }
 
   operator fun contains(folder: String): Boolean = normalPath(folder) in folders

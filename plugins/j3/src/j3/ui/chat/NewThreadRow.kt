@@ -150,7 +150,7 @@ fun newThreadDefaults(
   val last = threads.maxByOrNull { it.createdAt }
   val asChosen = wanted.agentId?.takeIf { it in agentIds }
   val listed = AgentDefinitions.all().map { it.id }.filter { it in agentIds }
-  val picked = asChosen ?: last?.agentId?.takeIf { it in agentIds } ?: listed.firstOrNull { it !in hidden && it != AgentDefinitions.replay.id && isAccepted(ready[it]) }
+  val picked = asChosen ?: last?.agentId?.takeIf { it in agentIds } ?: thoseOn(listed, hidden).firstOrNull { isAccepted(ready[it]) }
   val agent = picked ?: listed.first()
   val lastProject = last?.projectPath?.trimEnd('/')?.takeIf { !isScratch(it) }
   val project = when (inFront) {
@@ -174,20 +174,36 @@ fun newThreadDefaults(
   )
 }
 
+/** The agents of [listed] that are the user's to run and not turned off, in their order. */
+private fun thoseOn(listed: List<String>, hidden: Set<String>): List<String> = listed.filter { it !in hidden && it != AgentDefinitions.replay.id }
+
+/** Whether [ready] tells the first accepted agent of [listed]: each one before it was looked at, and so was it; or all were. */
+internal fun firstIsKnown(listed: List<String>, ready: Map<String, j3.agents.Readiness>, hidden: Set<String>): Boolean {
+  for (id in thoseOn(listed, hidden)) {
+    val known = ready[id] ?: return false
+    // Its program was found, and whether it is an agent is still asked.
+    if (known.state == j3.agents.ReadyState.NOT_CHECKED || (known.state == j3.agents.ReadyState.CHECKED && known.check == null)) return false
+    if (isAccepted(known)) return true
+  }
+  return true
+}
+
 /** Whether the agent was looked for, and is there with a version that j3 takes and as an agent. Whether it is signed in does not count. */
 private fun isAccepted(ready: j3.agents.Readiness?): Boolean =
   ready?.state == j3.agents.ReadyState.CHECKED && j3.settings.canStart(ready) && ready.check?.let { j3.agents.handshakeFailed(it) } != true
 
 /**
  * [newThreadDefaults] by the settings, once their file was read, and by what j3 knows of the agents. While nothing was
- * ever chosen the agents are looked for first, for a few seconds at most. Not on the UI thread.
+ * ever chosen the agents are looked for first, for some seconds at most. Not on the UI thread.
  */
 suspend fun newThreadStart(threads: List<J3Thread>, inFront: String?): NewThreadStart {
   // Once the settings file was read: a thread must not start on the defaults by accident.
   val values = j3.settings.J3SettingsService.getInstance().loadedValues()
   val states = j3.settings.AgentStatesService.getInstance()
-  val ready = if (values.defaults.agentId == null && threads.isEmpty()) states.looked() else states.book.all.value
-  return newThreadDefaults(threads, inFront, AgentDefinitions.all().map { it.id }.toSet(), chosen = values.defaults, ready = ready, hidden = values.hiddenAgents.toSet())
+  val ids = AgentDefinitions.all().map { it.id }
+  val hidden = values.hiddenAgents.toSet()
+  val ready = if (values.defaults.agentId == null && threads.isEmpty()) states.looked { firstIsKnown(ids, it, hidden) } else states.book.all.value
+  return newThreadDefaults(threads, inFront, ids.toSet(), chosen = values.defaults, ready = ready, hidden = hidden)
 }
 
 /**

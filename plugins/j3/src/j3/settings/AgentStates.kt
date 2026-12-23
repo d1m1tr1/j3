@@ -6,6 +6,7 @@ import j3.agents.AgentDefinition
 import j3.agents.AgentDefinitions
 import j3.agents.AgentProbe
 import j3.agents.AgentState
+import j3.agents.ProgramFound
 import j3.agents.ReadinessBook
 import j3.agents.minimumOf
 import kotlinx.coroutines.CancellationException
@@ -62,7 +63,10 @@ class AgentStates(
   private val times = HashMap<String, Int>()
 
   /** What a handshake found out of each agent in this run, with the agent as it was set up then: a later look keeps it while the program is there. */
-  private val shaken = HashMap<String, Pair<AgentDefinition, AgentState>>()
+  private val shaken = HashMap<String, Shaken>()
+
+  /** What a handshake found out: [state] of the agent as it was set up then ([of]), run by [program]. */
+  private class Shaken(val of: AgentDefinition, val program: ProgramFound?, val state: AgentState)
 
   /** The question that runs for each agent. */
   private val running = HashMap<String, Asking>()
@@ -127,7 +131,8 @@ class AgentStates(
     // Kept only for the agent as it is set up now: one that went, or was set up anew meanwhile, gets no entry from this look.
     val program = found?.found(definition.id)
     if (found != null && program != null) taken {
-      if (agents().none { it === definition }) return@taken
+      // Asked anew with another program meanwhile: this one is not the agent's any more.
+      if (agents().none { it === definition } || asking.time != (times[definition.id] ?: 0)) return@taken
       _clis.update { it + (definition.id to found) }
       book.found(definition.id, program, found.version, minimumOf(definition.id), found.updates, ticket)
     }
@@ -155,9 +160,10 @@ class AgentStates(
         anew != null -> current
         // The same agent as it was asked about.
         current === definition -> {
-          if (asking.handshake && asking.time == (times[definition.id] ?: 0)) shaken[definition.id] = definition to state
-          // A look that finds the program as a handshake of this run left it says nothing newer of its sign-in: what the handshake found out stays.
-          val kept = shaken[definition.id]?.takeIf { (of, _) -> !asking.handshake && of === definition && state == LOOKED_FOUND }?.second
+          if (asking.handshake && asking.time == (times[definition.id] ?: 0)) shaken[definition.id] = Shaken(definition, program, state)
+          // A look that finds the program as a handshake of this run left it says nothing newer of its sign-in: what the handshake
+          // found out stays. Another file, also at the same path, can be of another installation.
+          val kept = shaken[definition.id]?.takeIf { !asking.handshake && it.of === definition && it.program == program && state == LOOKED_FOUND }?.state
           if (!asking.handshake && kept == null) shaken.remove(definition.id)
           taken {
             _checks.update { it + (definition.id to AgentCheck.Known(kept ?: state)) }
@@ -240,11 +246,19 @@ class AgentStatesService(private val scope: CoroutineScope) {
     return made
   }
 
-  /** What is known of each agent, once those that were never looked for were, for [limitMs] at most. It starts none in its agent mode. */
-  suspend fun looked(limitMs: Long = 3_000): Map<String, j3.agents.Readiness> {
+  /**
+   * What is known of each agent, once [enough] is, for [limitMs] at most: the agents that were never looked for are
+   * looked for first. It starts none in its agent mode.
+   */
+  suspend fun looked(limitMs: Long = 15_000, enough: (Map<String, j3.agents.Readiness>) -> Boolean): Map<String, j3.agents.Readiness> {
     states.refresh(unasked = true)
-    withTimeoutOrNull(limitMs) { states.checks.first { known -> AgentDefinitions.all().all { known[it.id] is AgentCheck.Known } } }
-    return book.all.value
+    return withTimeoutOrNull(limitMs) { book.all.first(enough) } ?: book.all.value
+  }
+
+  /** The user located other programs for the agents [ids]: what was known of the ones before says nothing of these. */
+  fun programsChanged(ids: Collection<String>) {
+    ids.forEach(book::forget)
+    states.refresh(anew = true)
   }
 
   /** The program of [agentId] can be another one or signed in now, by an act of the user's: it is asked, for the app and for each page. */

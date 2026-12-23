@@ -358,8 +358,10 @@ internal class ThreadPanelController(private val project: Project, private val s
     if (threadAgent == replay.id) return replay
     val ids = j3.agents.AgentDefinitions.all().map { it.id } - replay.id
     val book = j3.settings.AgentStatesService.getInstance().book.all.value
-    val chosen = j3.settings.J3SettingsService.getInstance().values.value.reviewerAgent
-    return j3.review.reviewerFor(threadAgent, chosen, j3.review.readyReviewers(ids, book), j3.review.notCheckedYet(ids, book))?.let { j3.agents.AgentDefinitions.byId(it) }
+    val settings = j3.settings.J3SettingsService.getInstance().values.value
+    // The one the user chose to review, and the thread's own, count also when they are turned off for new threads.
+    val off = settings.hiddenAgents.toSet() - setOfNotNull(settings.reviewerAgent, threadAgent)
+    return j3.review.reviewerFor(threadAgent, settings.reviewerAgent, j3.review.readyReviewers(ids, book, off), j3.review.notCheckedYet(ids, book))?.let { j3.agents.AgentDefinitions.byId(it) }
   }
 
   /** The Review button for [threadId] with [files] in the scope the list shows, said in [scopeWords]; and the review that is open, when one is. */
