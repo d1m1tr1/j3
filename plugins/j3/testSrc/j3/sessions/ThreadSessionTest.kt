@@ -542,7 +542,7 @@ class ThreadSessionTest {
       f.session.send("go")
       assertEquals(emptyList<TranscriptItem>(), f.store.transcript(f.id))
       assertEquals(listOf("go"), f.session.queued.value.map { it.text })
-      assertEquals(SwitchProblem(SwitchProblem.Kind.START, "fake", inQueue = true), f.session.switchProblem.value)
+      assertEquals(SwitchProblem(SwitchProblem.Kind.START, "fake", inQueue = true, messageId = f.session.queued.value.single().id), f.session.switchProblem.value)
       assertEquals(ThreadState.IDLE, f.store.get(f.id)!!.state)
     }
   }

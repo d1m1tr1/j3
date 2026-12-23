@@ -2455,7 +2455,7 @@ class ChatViewModel(
       switchLine = if (thread == null || missing != null) null else switchLine(
         thread, agent?.name ?: agentName, session.switchProblem.value, session.queued.value.count { it.from == null }, signIns.offered(agent?.id ?: thread.agentId),
         idle = !running && thread.state != ThreadState.SETTLED, cut = items.any { it is TranscriptItem.Cut },
-        replies = items.any { startsTurn(it) }, queued = session.queued.value.isNotEmpty(),
+        replies = items.any { startsTurn(it) }, queued = session.queued.value.mapTo(HashSet()) { it.id },
       ),
       answers = if (thread == null) null else agent?.let { j3.sessions.identityOf(it).copy(id = thread.agentId) },
       approvedForOther = if (thread == null) emptyMap() else approvals(thread, agent, agents),

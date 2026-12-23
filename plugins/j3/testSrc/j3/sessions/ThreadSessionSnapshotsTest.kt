@@ -208,6 +208,30 @@ class ThreadSessionSnapshotsTest {
   }
 
   @Test
+  fun `what a thread said of the files in a snapshot is said again after an agent that did not start`() = checkpointTest { home ->
+    agentTest { background ->
+      val real = home.toRealPath()
+      val project = j3.worktrees.gitRepo(real.resolve("src").resolve("postplan"))
+      val store = j3.threads.ThreadStore()
+      val agents = SwitchAgents()
+      val id = store.create(project.toString(), agents.claude.id, null, "New thread").id
+      val session = ThreadSession(id, store, agents.claude, background, checkpoints = {
+        j3.checkpoints.Checkpoints(id, java.nio.file.Path.of(it)).also { snapshots -> snapshots.holdsEveryName = true }
+      }, currentAgent = agents::byId, claudeConfig = { java.nio.file.Path.of("/nonexistent-j3-test-config") })
+      val blob = j3.git.runGit(project.toString(), "rev-parse", "HEAD:README.md").output
+      val entry = "100644 $blob\tbad".toByteArray() + 0xff.toByte() + ".txt".toByteArray() + 0
+      assertTrue(j3.git.runGit(project.toString(), "update-index", "-z", "--index-info", stdin = entry).ok)
+      fun said() = store.transcript(id).filterIsInstance<TranscriptItem.Notice>().map { it.key }
+      agents.next.onStart = { throw j3.agents.ProgramProblem.notInstalled(agents.claude.id, "Claude Code") }
+      session.send("go on")
+      assertEquals(emptyList<String>(), said())
+      agents.next = SwitchAgents.Plan()
+      session.sendNow(session.queued.value.single().id).join()
+      assertEquals(listOf("t1-unnamed"), said())
+    }
+  }
+
+  @Test
   fun `a file with a name that is no text that a turn made is said to be missing after that turn`() = checkpointTest { home ->
     agentTest { background ->
       val real = home.toRealPath()

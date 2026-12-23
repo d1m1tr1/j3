@@ -732,10 +732,10 @@ fun Composer(
     ResourceLines(model.threadId) { id -> model.titleOf(id) }
     // Who answers next after a change of agent, and the way back.
     state.switchLine?.let { line ->
-      SwitchStrip(line, canTry = state.mustPickAgain || line.queued || input.text.isNotBlank() || attachments.isNotEmpty() || state.comments.isNotEmpty() || state.quotes.isNotEmpty()) { link ->
+      SwitchStrip(line, canTry = state.mustPickAgain || line.queued != null || input.text.isNotBlank() || attachments.isNotEmpty() || state.comments.isNotEmpty() || state.quotes.isNotEmpty()) { link ->
         when (link) {
           SwitchLink.SIGN_IN -> model.signInNew()
-          SwitchLink.TRY_AGAIN -> if (state.mustPickAgain) model.pickAgain() else if (line.queued) state.queued.firstOrNull()?.let { model.sendNow(it.id) } else send()
+          SwitchLink.TRY_AGAIN -> if (state.mustPickAgain) model.pickAgain() else line.queued?.let { model.sendNow(it) } ?: send()
           SwitchLink.BACK -> model.switchBack()
           SwitchLink.SETTINGS -> agents.setUp()
           SwitchLink.INSTALL, SwitchLink.HOW_TO_UPDATE -> j3.settings.installPage(line.agentId)?.let { com.intellij.ide.BrowserUtil.browse(it) }

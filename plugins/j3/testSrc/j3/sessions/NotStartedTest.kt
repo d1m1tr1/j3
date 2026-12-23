@@ -152,7 +152,7 @@ class NotStartedTest {
       assertEquals(listOf("second", "third"), f.queue())
       assertEquals(emptyList<String>(), f.back.toList())
       assertEquals(listOf("first"), f.users())
-      assertEquals(SwitchProblem(Kind.NOT_INSTALLED, "claude-test", "Claude Code was not found on this computer.", inQueue = true), f.problem())
+      assertEquals(SwitchProblem(Kind.NOT_INSTALLED, "claude-test", "Claude Code was not found on this computer.", inQueue = true, messageId = f.session.queued.value.first().id), f.problem())
       assertTrue(f.items().none { it is TranscriptItem.Notice && it.isError }, "${f.items()}")
       // It stays one of the queue at the next try.
       f.session.sendNow(f.session.queued.value.first().id).join()

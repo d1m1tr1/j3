@@ -2512,6 +2512,9 @@ class ThreadSession(
     /** Of [recordMessage]: the rows that say how the folder of the thread was made. They stay when the message comes back. */
     var ofFolder: Set<String> = emptySet()
 
+    /** Of [recordMessage]: how many files without a readable name the thread had said before; null when nothing was said. */
+    var unnamedBefore: Int? = null
+
     // Of [recordMessage]: whom a Stop's message is for, and what goes with the words.
     var stopFor: Any? = null
     var selections: List<SelectionPayload> = emptyList()
@@ -2712,6 +2715,7 @@ class ThreadSession(
     // again with the number of its snapshot.
     snapshotBefore(turn)?.let { taken ->
       (store.transcript(threadId).lastOrNull { it.key == "t$turn-u" } as? TranscriptItem.UserMessage)?.let { store.append(threadId, it.copy(checkpoint = taken.snapshot.index)) }
+      run.unnamedBefore = unnamedSaid
       sayUnnamed(taken, "t$turn-unnamed")
     }
     return true
@@ -3105,10 +3109,12 @@ class ThreadSession(
       val held = run.onHeld.takeIf { origin != MessageOrigin.CONTROL && (origin != MessageOrigin.AUTO || (run.waitsFor != null && !switches)) }
       // Given back first, and then taken out of the chat: it is always in one of the two.
       takeBackStart(turn, old, run.liveBefore, run.taken?.ownNotices.orEmpty(), if (back != null) ({ back(run.waitsFor?.words.orEmpty()) }) else held, if (failed != null) run.ofFolder else emptySet())
+      // What was said of the files in the snapshot is gone from the chat: the next try says it.
+      run.unnamedBefore?.let { unnamedSaid = it }
       // The commit that the work is measured from is looked up anew when the thread starts.
       if (failed != null && run.first) store.update(threadId) { if (it.worktreePath == null) it.copy(baseCommit = old.baseCommit) else it }
       if (back != null) _switchProblem.value = run.waitsFor?.problem
-      else if (failed != null) { if (held != null) _switchProblem.value = failed.copy(inQueue = true) }
+      else if (failed != null) { if (held != null) _switchProblem.value = failed.copy(inQueue = true, messageId = run.message.id) }
       else run.waitsFor?.takeIf { origin != MessageOrigin.CONTROL }?.let {
         if (it.problem?.kind == SwitchProblem.Kind.CHANGED) _switchProblem.value = it.problem.copy(inQueue = true)
         store.append(threadId, TranscriptItem.Notice("start-${System.nanoTime()}", notSent(it.words), isError = true))

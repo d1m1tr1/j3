@@ -158,6 +158,28 @@ class ProgramVersionsTest {
   }
 
   @Test
+  fun `an update that ends between the look at the day and the read is not written over`() = runBlocking {
+    val script = program(script = true)
+    lateinit var kept: ProgramVersions
+    // The day is looked at twice: before the read of another caller is waited for, and after.
+    var looks = 0
+    kept = ProgramVersions({ "2.1.352" }, { if (--looks == 0) kept.put(script, "2.1.357"); time })
+    kept.of(script)
+    time += day
+    looks = 2
+    kept.refreshIfDue(script)
+    assertEquals("2.1.357", kept.of(script))
+  }
+
+  @Test
+  fun `the version is that of the file which an adapter is given`(@TempDir dir: Path) = runBlocking {
+    val link = fakeCli(dir.resolve("a"), "claude", "2.1.400")
+    val given = fakeCli(dir.resolve("b"), "claude", "2.1.290")
+    val found = InstalledProgram("claude", link.toString(), given.toString(), FileMark(given.toString(), 1, 1), located = false, script = false)
+    assertEquals("2.1.290", readVersion(found, mapOf("PATH" to "/usr/bin")))
+  }
+
+  @Test
   fun `a program that does not answer in time gives null, and is asked again at the next start`(@TempDir dir: Path) = runBlocking {
     says = null
     assertNull(versions.of(program()))

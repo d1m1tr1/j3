@@ -3,10 +3,11 @@ package j3.sessions
 /**
  * Why the agent [agentId] took no message: the one to which the user changed the thread, or, for a kind that is
  * [Kind.ofStart], the agent of any thread. The message is back in the box, and the conversation is kept. [detail] is in
- * the words of j3 with every known secret masked. The words of an agent or of its adapter are never in it. With [inQueue] the message is in the queue, and not in the box.
- * [updatesOff]: the program is too old, and its updates are turned off.
+ * the words of j3 with every known secret masked. The words of an agent or of its adapter are never in it. With [inQueue] the
+ * message is in the queue, and not in the box.
+ * [updatesOff]: the program is too old, and its updates are turned off. [messageId]: the message of the queue that did not go.
  */
-data class SwitchProblem(val kind: Kind, val agentId: String, val detail: String? = null, val inQueue: Boolean = false, val updatesOff: Boolean = false) {
+data class SwitchProblem(val kind: Kind, val agentId: String, val detail: String? = null, val inQueue: Boolean = false, val updatesOff: Boolean = false, val messageId: String? = null) {
   enum class Kind {
     /** It is not signed in. */
     SIGN_IN,

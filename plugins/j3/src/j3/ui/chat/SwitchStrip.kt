@@ -43,7 +43,7 @@ enum class SwitchLink { SIGN_IN, TRY_AGAIN, BACK, INSTALL, SETTINGS, HOW_TO_UPDA
  * The line over the box after a change to the agent [agentName] (board `SwitchAgent`, S3 and S5): its badge, or an amber
  * dot when it [warns] of a failure, the [text] and the [links]. [backTo] is the agent that `Back to …` names.
  */
-data class SwitchLine(val agentId: String, val agentName: String, val warns: Boolean, val text: String, val links: List<SwitchLink>, val backTo: String? = null, val tip: String? = null, val queued: Boolean = false)
+data class SwitchLine(val agentId: String, val agentName: String, val warns: Boolean, val text: String, val links: List<SwitchLink>, val backTo: String? = null, val tip: String? = null, val queued: String? = null)
 
 /**
  * The line of a [thread] whose agent did not start: its program is missing or too old, or it failed. [replies] says
@@ -67,19 +67,19 @@ private fun notStartedLine(thread: J3Thread, agentName: String, problem: SwitchP
   val where = if (kept) switchWord(if (problem.inQueue) "strip.queued" else "strip.kept") else versionWord(if (problem.inQueue) "strip.queue" else "strip.box")
   val back = thread.previous?.takeIf { thread.opening }
   return SwitchLine(thread.agentId, agentName, true, "$what $where", links + listOfNotNull(back?.let { SwitchLink.BACK }), back?.agentName,
-                    problem.detail.takeIf { problem.kind == SwitchProblem.Kind.START }, queued = problem.inQueue)
+                    problem.detail.takeIf { problem.kind == SwitchProblem.Kind.START }, queued = problem.messageId)
 }
 
 /**
  * What stands over the box of [thread], whose agent is [agentName]; null for nothing. [problem] is why the agent took no
  * message, [waiting] how many messages of the user wait, [signsIn] whether j3 can open the agent's sign-in, [idle] whether
- * no message is on its way, and [cut] whether a rewind is on show. [replies]: the thread has messages. [queued]: a message waits in its queue.
+ * no message is on its way, and [cut] whether a rewind is on show. [replies]: the thread has messages. [queued]: the ids of the messages that wait.
  *
  * It says that nothing was sent only while that is certain: no message went, and none is on its way.
  */
-internal fun switchLine(thread: J3Thread, agentName: String, problem: SwitchProblem?, waiting: Int, signsIn: Boolean, idle: Boolean, cut: Boolean, replies: Boolean = false, queued: Boolean = true): SwitchLine? {
+internal fun switchLine(thread: J3Thread, agentName: String, problem: SwitchProblem?, waiting: Int, signsIn: Boolean, idle: Boolean, cut: Boolean, replies: Boolean = false, queued: Set<String> = emptySet()): SwitchLine? {
   if (!idle) return null
-  if (problem != null && problem.kind.ofStart && problem.agentId == thread.agentId && (queued || !problem.inQueue)) return notStartedLine(thread, agentName, problem, replies)
+  if (problem != null && problem.kind.ofStart && problem.agentId == thread.agentId && (problem.messageId == null || problem.messageId in queued)) return notStartedLine(thread, agentName, problem, replies)
   // Another program stands under the id of the agent: it is said for as long as the segment lasts.
   if (!thread.opening && problem?.kind != SwitchProblem.Kind.CHANGED) {
     // A rewind closed the session: the next one gets what is on show. A thread with one agent says it in the chat.

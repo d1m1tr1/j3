@@ -111,9 +111,9 @@ class SwitchStripTest {
   private val gemini = plain.copy(agentId = "gemini")
 
   /** The words and the links of the line over the box of [thread], whose agent [name] did not start. */
-  private fun notStarted(kind: Kind, name: String = "Claude Code", thread: J3Thread = claude, detail: String? = null, replies: Boolean = true, inQueue: Boolean = false, updatesOff: Boolean = false, queued: Boolean = true) =
-    switchLine(thread, name, SwitchProblem(kind, thread.agentId, detail, inQueue, updatesOff), waiting = 0, signsIn = true, idle = true, cut = false, replies = replies, queued = queued)
-      ?.let { assertTrue(it.warns); assertEquals(inQueue, it.queued); it.text to it.links }
+  private fun notStarted(kind: Kind, name: String = "Claude Code", thread: J3Thread = claude, detail: String? = null, replies: Boolean = true, inQueue: Boolean = false, updatesOff: Boolean = false, queued: Set<String> = setOf("m1", "m2")) =
+    switchLine(thread, name, SwitchProblem(kind, thread.agentId, detail, inQueue, updatesOff, messageId = "m1".takeIf { inQueue }), waiting = 0, signsIn = true, idle = true, cut = false, replies = replies, queued = queued)
+      ?.let { assertTrue(it.warns); assertEquals("m1".takeIf { inQueue }, it.queued); it.text to it.links }
 
   @Test
   fun `N90 - no program - each thread says it in its words, with the way to install it and to Settings`() {
@@ -139,8 +139,8 @@ class SwitchStripTest {
   }
 
   @Test
-  fun `N90 - the line goes with the last message of the queue, and with the agent it is about`() {
-    assertNull(notStarted(Kind.START, inQueue = true, queued = false))
+  fun `N90 - the line goes with its message, also when another one waits, and with the agent it is about`() {
+    assertNull(notStarted(Kind.START, inQueue = true, queued = setOf("m2")))
     assertNull(switchLine(gemini, "Gemini CLI", SwitchProblem(Kind.NOT_INSTALLED, "claude"), 0, signsIn = true, idle = true, cut = false))
   }
 
