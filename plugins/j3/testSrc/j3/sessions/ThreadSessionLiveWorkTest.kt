@@ -1352,4 +1352,21 @@ class ThreadSessionLiveWorkTest {
     val asStop = shownEnds(listOf(user(1), work, notice, typed.copy(stop = true)))
     assertEquals(1L to listOf(work.key), asStop.turn to asStop.ended.map { it.key })
   }
+
+  @Test
+  fun `after a rewind the last words are of the last reply that is shown, and Undo brings the others back`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, _) = config(home)
+      val f = fixture(background, config) { text -> listOf(AgentEvent.MessageChunk("Said to $text."), AgentEvent.TurnEnded("end_turn")) }
+      f.session.send("one")
+      f.session.send("two")
+      assertEquals("Said to two.", f.thread().lastSaid)
+      f.session.rewind("t2-u", restoreFiles = false)
+      assertEquals("Said to one.", f.thread().lastSaid)
+      f.session.undoRewind(f.items().filterIsInstance<TranscriptItem.Cut>().single().key)
+      assertEquals("Said to two.", f.thread().lastSaid)
+      f.session.rewind("t1-u", restoreFiles = false)
+      assertEquals(null, f.thread().lastSaid)
+    }
+  }
 }

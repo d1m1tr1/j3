@@ -3710,6 +3710,7 @@ class ThreadSession(
     store.flush(threadId)
     // Details shows only the work of the turns that are still shown.
     showEnds(again = true)
+    showLastWords()
     message.text
   }
 
@@ -3746,6 +3747,7 @@ class ThreadSession(
     store.remove(threadId, "$cutKey-undo")
     store.flush(threadId)
     showEnds(again = true)
+    showLastWords()
     true
   } ?: false
 
@@ -6202,6 +6204,14 @@ class ThreadSession(
     if (store.get(threadId)?.let { it.live != _liveWork.value.counts } == true) synchronized(transcriptOrder) {
       store.update(threadId) { if (it.live == _liveWork.value.counts) it else it.copy(live = _liveWork.value.counts) }
     }
+  }
+
+  /** The agent's last words, for the row and Details, are of the last reply that is shown: after a rewind and after its Undo. */
+  private fun showLastWords() {
+    val items = visibleItems(store.transcript(threadId))
+    val turn = items.lastOrNull { j3.ui.chat.startsTurn(it) && !(it is TranscriptItem.UserMessage && it.stop) }?.let { j3.threads.turnNumberOf(it.key) }
+    val said = turn?.let { j3.ui.lastSaidOf(items, it, TurnOutcome.DONE) }
+    store.update(threadId) { if (it.outcome != TurnOutcome.DONE || it.lastSaid == said) it else it.copy(lastSaid = said) }
   }
 
   /**
