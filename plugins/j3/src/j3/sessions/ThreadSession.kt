@@ -926,6 +926,13 @@ class ThreadSession(
     /** Called each time the message goes back to the queue unsent: a thread settled meanwhile, an attachment gone. */
     val onHeld: () -> Unit = {},
     val origin: MessageOrigin = MessageOrigin.USER,
+    /**
+     * The user pressed, and it started at once. False for a message that was put behind a turn, came from another
+     * thread, or fell back from steering, and from then on: it belongs to the queue, also at a second try. Guarded by the gate.
+     */
+    var sentNow: Boolean = false,
+    /** The press that sent it was the one that a look for a new version of the agent is made for. */
+    val looked: Boolean = false,
   ) {
     /** The number of the last turn that the message did not get into: j3 does not try that turn again by itself. Guarded by the gate. */
     var refusedIn = 0L
@@ -946,6 +953,7 @@ class ThreadSession(
     fun nowWaiting(): () -> Unit {
       if (!immediate) return {}
       immediate = false
+      sentNow = false
       return onWaiting
     }
   }
@@ -1294,6 +1302,8 @@ class ThreadSession(
     if (thread == null || thread.sessionId != null || store.transcript(threadId).any { it is TranscriptItem.UserMessage }) false
     else {
       takeAgent(definition)
+      // What was said was about the agent before.
+      _switchProblem.value = null
       true
     }
   } ?: false
@@ -1789,6 +1799,8 @@ class ThreadSession(
     forChange: Long? = null,
     /** [changeMark] as it was when the user pressed: after another change of agent the message is not taken, and stays with its sender. */
     pressedAt: Long? = null,
+    /** It was to go into a running turn, and the agent did not take it. */
+    steered: Boolean = false,
   ): Submitted? {
     if (message.text.isBlank() && message.attachments.isEmpty() && message.quotes.isEmpty()) return null
     if (onlyOtherProjects(message)) {
@@ -1814,7 +1826,7 @@ class ThreadSession(
       // The user says something new: what an earlier Stop held back goes after it, as each message that waits.
       if (!takenBack && origin == MessageOrigin.USER) pending.forEach { it.takenBack = false }
       val opens = openingSegment()
-      if (token != null) pending.addFirst(Pending(message, onAccepted, onDropped, immediate = true, onWaiting = onWaiting, onNotStarted = onNotStarted, onHeld = onHeld, origin = origin).also { it.releasedFor = opens })
+      if (token != null) pending.addFirst(Pending(message, onAccepted, onDropped, immediate = true, onWaiting = onWaiting, onNotStarted = onNotStarted, onHeld = onHeld, origin = origin, sentNow = origin == MessageOrigin.USER && !steered).also { it.releasedFor = opens })
       else pending.addLast(Pending(message, onAccepted, onDropped, onNotStarted = onNotStarted, onHeld = onHeld, origin = origin).also {
         it.takenBack = takenBack
         if (origin == MessageOrigin.USER && !takenBack) {
@@ -1888,7 +1900,7 @@ class ThreadSession(
       check(!retired) { "The thread is being deleted." }
       check(!workerActive) { "A turn is already running." }
       check(switching == null) { "The agent is being changed." }
-      pending.addFirst(Pending(QueuedMessage(UUID.randomUUID().toString(), message.text, message.attachments, message.selections, message.selectionsFolder, message.runCard, message.quotes), onAccepted, immediate = true).also { it.releasedFor = openingSegment() })
+      pending.addFirst(Pending(QueuedMessage(UUID.randomUUID().toString(), message.text, message.attachments, message.selections, message.selectionsFolder, message.runCard, message.quotes), onAccepted, immediate = true, sentNow = true).also { it.releasedFor = openingSegment() })
       publishQueued()
       claim()
     }
@@ -1955,18 +1967,18 @@ class ThreadSession(
     }
     // Typed after the user confirmed a change of agent: it is for the new one, and waits for it.
     if (changing) {
-      if (submit(message, onAccepted, onDropped, onWaiting, onNotStarted, from = null, forChange = seen.second)?.waiting == true) onWaiting()
+      if (submit(message, onAccepted, onDropped, onWaiting, onNotStarted, from = null, forChange = seen.second, steered = true)?.waiting == true) onWaiting()
       return
     }
     // Pressed for an agent that the thread has no more: it goes into no turn of another one, and waits for the user.
     if (synchronized(gate) { reservations != seen.second }) {
-      if (submit(message, onAccepted, onDropped, onWaiting, onNotStarted, from = null, waitsAfter = seen)?.waiting == true) onWaiting()
+      if (submit(message, onAccepted, onDropped, onWaiting, onNotStarted, from = null, waitsAfter = seen, steered = true)?.waiting == true) onWaiting()
       return
     }
     intoTurn(message, seen, onAccepted) {
       // The agent does not have it: only then is it safe to send it the ordinary way.
       // A message that is refused is told to its sender by [submit] itself. After a Stop that took it back it waits.
-      val submitted = submit(message, onAccepted, onDropped, onWaiting, onNotStarted, from = null, waitsAfter = seen)
+      val submitted = submit(message, onAccepted, onDropped, onWaiting, onNotStarted, from = null, waitsAfter = seen, steered = true)
       if (submitted?.waiting == true) onWaiting()
     }
   }
@@ -2356,17 +2368,20 @@ class ThreadSession(
         // goes back to the head of the queue, or its sender is told it was dropped: one of the three, always.
         var accepted = false
         var held = false
+        // Its senders are told once the thread is as it was: what they write of it stays.
+        val tellHeld = ArrayList<() -> Unit>()
         fun hold() {
           held = true
-          val tell = synchronized(gate) {
-            pending.addFirst(next)
+          tellHeld += synchronized(gate) {
+            // Its schedule is used up, and was asked whether it may go: it waits as a message of its own, until the user acts.
+            if (next.origin == MessageOrigin.AUTO) pending.addFirst(Pending(next.message, next.onAccepted, next.onDropped, origin = next.origin).also { it.takenBack = true })
+            else pending.addFirst(next)
             next.releasedFor = null
             // A change of agent that was given up leaves it for the user, too.
             if (switchedIn == turnNumber) next.takenBack = true
             next.nowWaiting().also { publishQueued() }
           }
-          try { tell() } catch (_: Exception) {}
-          try { next.onHeld() } catch (_: Exception) {}
+          tellHeld += next.onHeld
         }
         try {
           val problem = if (next.message.attachments.isEmpty()) null else try {
@@ -2385,7 +2400,7 @@ class ThreadSession(
             lastEndedNormally = false
             continue
           }
-          lastEndedNormally = runTurn(next.message, next.origin, onHeld = { hold() }, onlyIf = next.onlyIf, onNotStarted = next.onNotStarted) {
+          lastEndedNormally = runTurn(next.message, next.origin, onHeld = { hold() }, onlyIf = next.onlyIf, onNotStarted = next.onNotStarted, sentNow = next.sentNow) {
             accepted = true
             handedOver(next)
           }
@@ -2394,6 +2409,7 @@ class ThreadSession(
           // The turn ended before the agent got the message: whoever sent it gets back what it was holding for it.
           // Not for a message that went back to the queue: that one is still on its way.
           if (!accepted && !held) next.onDropped()
+          for (tell in tellHeld) try { tell() } catch (_: Exception) {}
         }
       }
     }
@@ -2419,7 +2435,9 @@ class ThreadSession(
    * it alone, and by the end of the turn ([endTurn]).
    */
   private class TurnRun(
-    val message: QueuedMessage, val origin: MessageOrigin, val onHeld: () -> Unit, val onlyIf: ((j3.threads.J3Thread) -> Boolean)?, val onNotStarted: ((String) -> Unit)?, val onAccepted: () -> Unit,
+    val message: QueuedMessage, val origin: MessageOrigin, val onHeld: () -> Unit, val onlyIf: ((j3.threads.J3Thread) -> Boolean)?, val onNotStarted: ((String) -> Unit)?,
+    /** As [Pending.sentNow]. */
+    val sentNow: Boolean, val onAccepted: () -> Unit,
     /** The conversation before this turn. */
     val before: List<TranscriptItem>,
     /** Counted by the messages that started a turn: a steered one went into a turn that was already there. */
@@ -2491,6 +2509,9 @@ class ThreadSession(
     var other: Continued? = null
     var made: WorktreeMade? = null
 
+    /** Of [recordMessage]: the rows that say how the folder of the thread was made. They stay when the message comes back. */
+    var ofFolder: Set<String> = emptySet()
+
     // Of [recordMessage]: whom a Stop's message is for, and what goes with the words.
     var stopFor: Any? = null
     var selections: List<SelectionPayload> = emptyList()
@@ -2521,7 +2542,7 @@ class ThreadSession(
    * attachment gone, an agent that takes no images): nothing went to the agent and the message is to be kept.
    */
   private suspend fun runTurn(
-    message: QueuedMessage, origin: MessageOrigin, onHeld: () -> Unit, onlyIf: ((j3.threads.J3Thread) -> Boolean)? = null, onNotStarted: ((String) -> Unit)? = null, onAccepted: () -> Unit,
+    message: QueuedMessage, origin: MessageOrigin, onHeld: () -> Unit, onlyIf: ((j3.threads.J3Thread) -> Boolean)? = null, onNotStarted: ((String) -> Unit)? = null, sentNow: Boolean = false, onAccepted: () -> Unit,
   ): Boolean {
     // The sweep of the session's start decides first what of an earlier run still lives: a reply that ends before
     // it would write its end time with work that is restored after it (#79 Call 4).
@@ -2536,7 +2557,7 @@ class ThreadSession(
     steered = false
     // The agent that the user confirmed has another command since: it is not started with the conversation before the user confirms that one.
     val target = store.get(threadId)?.let { t -> changedTarget(t, agentNow(t.agentId))?.let { Unstarted(switchWord("start.changed", it), SwitchProblem(SwitchProblem.Kind.CHANGED, t.agentId)) } }
-    val run = TurnRun(message, origin, onHeld, onlyIf, onNotStarted, onAccepted, before, turn, reducer, target, closes.get())
+    val run = TurnRun(message, origin, onHeld, onlyIf, onNotStarted, sentNow, onAccepted, before, turn, reducer, target, closes.get())
     val sent: Boolean
     try {
       sent = beginTurn(run) && recordMessage(run) && connectTurn(run) && composeMessage(run) && sendMessage(run)
@@ -2683,7 +2704,9 @@ class ThreadSession(
       store.append(threadId, reducer.notice(continueGone(other.title), isError = true))
       return false
     }
+    val rows = store.transcript(threadId).mapTo(HashSet()) { it.key }
     if (!prepareWorkspace(turn, first, reducer, run.made)) return false
+    if (run.made != null) run.ofFolder = store.transcript(threadId).mapNotNullTo(HashSet()) { item -> item.key.takeIf { it !in rows } }
     run.snapshots = true
     // The folder as it is before the agent hears of the message. The message is on show already and is written
     // again with the number of its snapshot.
@@ -2703,6 +2726,8 @@ class ThreadSession(
       return false
     }
     val connectionBefore = connection
+    // What an earlier start left is not this one's.
+    startWaits = null
     val connection = connectFor(run.stopFor, reducer, run.message.approvedFor) ?: return false.also {
       run.waitsFor = startWaits
       startWaits = null
@@ -3073,10 +3098,17 @@ class ThreadSession(
         else if (run.waitsFor == null && !stopRequested && closes.get() == run.closesBefore) run.waitsFor = unstarted(SwitchProblem.Kind.START, startNotice(turn))
       }
       if (refused && signIn) letRefusedGo(old)
-      val back = run.onNotStarted?.takeIf { opened }
+      // An agent that did not start, in a thread that did not change it: said in the line over the box, not in the chat.
+      val failed = run.waitsFor?.problem?.takeIf { it.kind.ofStart && !old.opening && !switches }
+      val back = run.onNotStarted?.takeIf { opened || (failed != null && run.sentNow) }
+      // One of j3's own is kept when its agent did not start. What a change of agent took back was for the one before.
+      val held = run.onHeld.takeIf { origin != MessageOrigin.CONTROL && (origin != MessageOrigin.AUTO || (run.waitsFor != null && !switches)) }
       // Given back first, and then taken out of the chat: it is always in one of the two.
-      takeBackStart(turn, old, run.liveBefore, run.taken?.ownNotices.orEmpty(), if (back != null) ({ back(run.waitsFor?.words.orEmpty()) }) else run.onHeld.takeIf { origin != MessageOrigin.CONTROL && origin != MessageOrigin.AUTO })
+      takeBackStart(turn, old, run.liveBefore, run.taken?.ownNotices.orEmpty(), if (back != null) ({ back(run.waitsFor?.words.orEmpty()) }) else held, if (failed != null) run.ofFolder else emptySet())
+      // The commit that the work is measured from is looked up anew when the thread starts.
+      if (failed != null && run.first) store.update(threadId) { if (it.worktreePath == null) it.copy(baseCommit = old.baseCommit) else it }
       if (back != null) _switchProblem.value = run.waitsFor?.problem
+      else if (failed != null) { if (held != null) _switchProblem.value = failed.copy(inQueue = true) }
       else run.waitsFor?.takeIf { origin != MessageOrigin.CONTROL }?.let {
         if (it.problem?.kind == SwitchProblem.Kind.CHANGED) _switchProblem.value = it.problem.copy(inQueue = true)
         store.append(threadId, TranscriptItem.Notice("start-${System.nanoTime()}", notSent(it.words), isError = true))
@@ -3125,7 +3157,7 @@ class ThreadSession(
       SwitchProblem.Kind.OLD_AGENT -> switchWord("start.old", shown.orEmpty())
       SwitchProblem.Kind.CHANGED -> switchWord("start.changed", agent.name)
       SwitchProblem.Kind.MODE -> shown.orEmpty()
-      SwitchProblem.Kind.START -> shown ?: switchWord("start.failed", agent.name)
+      SwitchProblem.Kind.START, SwitchProblem.Kind.NOT_INSTALLED, SwitchProblem.Kind.LOCATED_GONE, SwitchProblem.Kind.TOO_OLD -> shown ?: switchWord("start.failed", agent.name)
     }
     return Unstarted(words, SwitchProblem(kind, store.get(threadId)?.agentId ?: agent.id, shown))
   }
@@ -3133,6 +3165,11 @@ class ThreadSession(
   /** Why the start of the agent failed as [e]. The words of an agent or its adapter are not kept: they can hold anything. */
   private fun unstarted(e: Throwable): Unstarted = when {
     j3.agents.needsSignIn(e) -> unstarted(SwitchProblem.Kind.SIGN_IN)
+    e is j3.agents.ProgramProblem -> unstarted(when (e.kind) {
+      j3.agents.ProgramProblem.Kind.NOT_INSTALLED -> SwitchProblem.Kind.NOT_INSTALLED
+      j3.agents.ProgramProblem.Kind.LOCATED_GONE -> SwitchProblem.Kind.LOCATED_GONE
+      j3.agents.ProgramProblem.Kind.TOO_OLD -> SwitchProblem.Kind.TOO_OLD
+    }, e.message)
     e is j3.agents.StartTooLong -> unstarted(SwitchProblem.Kind.TIME, e.within)
     else -> unstarted(SwitchProblem.Kind.START, (e as? j3.agents.AgentStartProblem)?.message)
   }
@@ -3162,8 +3199,9 @@ class ThreadSession(
    * Undoes the start of the turn [turn], whose message never went to the agent: the thread is as it was in [old], and
    * the message leaves the conversation with every notice of its start. It goes back to the queue first ([onHeld]), so
    * that it is always in one of the two; null for a message of j3's own, which is not kept. No end is told to anybody.
+   * The rows [ofFolder] stay: what they say of the thread's folder is still so.
    */
-  private fun takeBackStart(turn: Int, old: j3.threads.J3Thread, live: LiveWorkState?, ownNotices: Set<String>, onHeld: (() -> Unit)?) {
+  private fun takeBackStart(turn: Int, old: j3.threads.J3Thread, live: LiveWorkState?, ownNotices: Set<String>, onHeld: (() -> Unit)?, ofFolder: Set<String>) {
     onHeld?.invoke()
     subagentTurn = null
     subagentsSeen = false
@@ -3171,7 +3209,7 @@ class ThreadSession(
     for (item in store.transcript(threadId)) {
       // What the agent did by itself in that moment is its work, and stays.
       val ofStart = item is TranscriptItem.UserMessage || item is TranscriptItem.FromThread || item is TranscriptItem.Notice
-      if (ofStart && item.key.startsWith("t$turn-") && item.key !in ownNotices) store.remove(threadId, item.key)
+      if (ofStart && item.key.startsWith("t$turn-") && item.key !in ownNotices && item.key !in ofFolder) store.remove(threadId, item.key)
     }
     synchronized(transcriptOrder) {
       live?.let { live(LiveSignal.TurnWithdrawn(turn.toLong(), it)) }
@@ -5838,6 +5876,24 @@ class ThreadSession(
     }
   }
 
+  /**
+   * The agent of [thread] failed to start as [e]: the message goes back with the reason, and no connection is given. One
+   * that asks for a sign-in says so in the chat, with the way to sign in, unless the user changed to it. So does an
+   * agent that j3 does not know.
+   */
+  private fun didNotStart(e: Throwable, thread: j3.threads.J3Thread, reducer: TranscriptReducer): AgentConnection? {
+    // The kind of the failure only: its words can be an agent's.
+    LOG.warn("j3: the agent ${agent.id} did not start (${e.javaClass.simpleName})")
+    val inChat = when {
+      thread.opening -> null
+      j3.agents.needsSignIn(e) -> AgentEvent.Failed(j3.agents.SIGN_IN_NEEDED, signIn = true)
+      e is j3.agents.AgentNotSetUp -> AgentEvent.Failed(e.message.orEmpty())
+      else -> null
+    }
+    if (inChat != null) reducer.apply(inChat)?.let { store.append(threadId, it) } else startWaits = unstarted(e)
+    return null
+  }
+
   /** The published agent that is not in the thread's mode yet: it takes no message, a steered one either. */
   @Volatile private var modeDue: AgentConnection? = null
 
@@ -5870,9 +5926,7 @@ class ThreadSession(
     catch (e: Exception) {
       rethrowControlFlowException(e)
       // An agent that cannot even be set up is reported like one that fails to start.
-      if (thread.opening) startWaits = unstarted(e)
-      else reducer.apply(AgentEvent.Failed(e.message ?: "The agent could not be started."))?.let { store.append(threadId, it) }
-      return null
+      return didNotStart(e, thread, reducer)
     }
     // The session's before anything suspends: a Stop, a close and a cancellation find it from here on.
     synchronized(gate) { starting = Starting(fresh, thread.workDir) }
@@ -6027,15 +6081,7 @@ class ThreadSession(
       rethrowControlFlowException(e)
       // A start that a Stop or a close ended fails as a closed agent does: the thread says why it ended instead.
       if (ended()) return endedNotice()
-      if (thread.opening) {
-        startWaits = unstarted(e)
-        return null
-      }
-      // What the agent said of its failed start is shown, never the secret of its tools, nor any value of the variable.
-      val said = e.message?.let { j3.talk.withoutSecrets(it, tools?.secrets?.invoke().orEmpty()) }
-      val failed = if (j3.agents.needsSignIn(e)) AgentEvent.Failed(j3.agents.SIGN_IN_NEEDED, signIn = true) else AgentEvent.Failed(said ?: "The agent could not be started.")
-      reducer.apply(failed)?.let { store.append(threadId, it) }
-      return null
+      return didNotStart(e, thread, reducer)
     }
     finally {
       if (!handedOver) {

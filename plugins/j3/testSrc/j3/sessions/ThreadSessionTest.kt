@@ -535,17 +535,14 @@ class ThreadSessionTest {
   }
 
   @Test
-  fun `an agent that cannot start leaves one error notice and no stack trace`() = withTempHome {
+  fun `an agent that cannot start leaves its message in the queue, and none of its words`() = withTempHome {
     agentTest { background ->
-      val message = "Claude agent is not installed. Open Settings > j3 to install it."
-      val agent = AgentDefinition("fake", "Fake") { FakeConnection(IllegalStateException(message), emptyList()) }
+      val agent = AgentDefinition("fake", "Fake") { FakeConnection(IllegalStateException("at com.example.Agent: no"), emptyList()) }
       val f = fixture(background, agent)
       f.session.send("go")
-      val transcript = f.store.transcript(f.id).withoutTimes()
-      assertEquals(listOf(TranscriptItem.UserMessage("t1-u", "go", agentId = f.store.get(f.id)?.agentId, outcome = TurnOutcome.FAILED), TranscriptItem.Notice("t1-n1", message, true)), transcript)
-      val notice = (transcript.last() as TranscriptItem.Notice).text
-      assertFalse(notice.contains("\tat "))
-      assertFalse(notice.contains("Exception"))
+      assertEquals(emptyList<TranscriptItem>(), f.store.transcript(f.id))
+      assertEquals(listOf("go"), f.session.queued.value.map { it.text })
+      assertEquals(SwitchProblem(SwitchProblem.Kind.START, "fake", inQueue = true), f.session.switchProblem.value)
       assertEquals(ThreadState.IDLE, f.store.get(f.id)!!.state)
     }
   }

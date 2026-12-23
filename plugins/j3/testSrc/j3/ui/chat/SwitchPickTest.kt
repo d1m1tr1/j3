@@ -315,6 +315,23 @@ class SwitchPickTest {
   }
 
   @Test
+  fun `N90 - the first message whose agent is not installed is the draft again, with the reason over the box`() = withTempHome {
+    agentTest { scope ->
+      val f = fixture(scope, talked = false)
+      f.agents.next.onStart = { throw j3.agents.ProgramProblem.notInstalled("claude-test", "Claude Code") }
+      assertTrue(f.model.send("go on"))
+      f.await("it is back") { f.model.state.value.switchLine?.warns == true }
+      assertEquals("Claude Code was not found on this computer. Your message is back in the box.", f.model.state.value.switchLine!!.text)
+      assertEquals("go on", Drafts().readChecked(f.id)?.text)
+      assertTrue(f.model.state.value.items.isEmpty() && f.model.state.value.queued.isEmpty())
+      f.agents.next = SwitchAgents.Plan()
+      assertTrue(f.model.send("go on"))
+      f.await("it went") { f.agents.claimed.map { it.second } == listOf("go on") }
+      f.await("the line is gone") { f.model.state.value.switchLine == null }
+    }
+  }
+
+  @Test
   fun `an agent whose command changed after the pick can be confirmed again`() = withTempHome {
     agentTest { scope ->
       var command = "/opt/one"

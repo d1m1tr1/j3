@@ -111,16 +111,17 @@ class AgentShapesTest {
   }
 
   @Test
-  fun `exit during initialize - the turn fails with a notice and the thread is not left working`() = withTempHome {
+  fun `exit during initialize - the message waits with the reason and the thread is not left working`() = withTempHome {
     agentTest { background ->
       val f = fixture(background, ReplayShape.EXIT_DURING_INITIALIZE)
       f.session.send("count")
-      assertEquals(1, f.errors().size, "one notice says the agent did not start: ${f.errors()}")
+      assertEquals(SwitchProblem.Kind.START to true, f.session.switchProblem.value?.let { it.kind to it.inQueue })
+      assertEquals(emptyList<String>() to listOf("count"), f.errors() to f.session.queued.value.map { it.text })
       assertNull(f.answer())
       assertFalse(f.store.get(f.id)?.state == ThreadState.WORKING)
       // The next message tries again, and fails the same way, without an error of j3's own.
       f.session.send("count")
-      assertEquals(2, f.errors().size)
+      assertEquals(emptyList<String>() to 2, f.errors() to f.session.queued.value.size)
     }
   }
 

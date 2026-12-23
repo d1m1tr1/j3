@@ -22,7 +22,10 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import j3.agents.RowControl
+import j3.agents.versionWord
 import j3.sessions.SwitchProblem
+import j3.settings.installPage
 import j3.sessions.switchWord
 import j3.threads.J3Thread
 import j3.ui.kit.AgentBadge
@@ -34,23 +37,49 @@ import j3.ui.kit.KitSpace.dp as S
 import j3.ui.kit.KitTooltip
 
 /** What the user can press in the line over the box after a change of agent. */
-enum class SwitchLink { SIGN_IN, TRY_AGAIN, BACK }
+enum class SwitchLink { SIGN_IN, TRY_AGAIN, BACK, INSTALL, SETTINGS, HOW_TO_UPDATE }
 
 /**
  * The line over the box after a change to the agent [agentName] (board `SwitchAgent`, S3 and S5): its badge, or an amber
  * dot when it [warns] of a failure, the [text] and the [links]. [backTo] is the agent that `Back to …` names.
  */
-data class SwitchLine(val agentId: String, val agentName: String, val warns: Boolean, val text: String, val links: List<SwitchLink>, val backTo: String? = null, val tip: String? = null)
+data class SwitchLine(val agentId: String, val agentName: String, val warns: Boolean, val text: String, val links: List<SwitchLink>, val backTo: String? = null, val tip: String? = null, val queued: Boolean = false)
+
+/**
+ * The line of a [thread] whose agent did not start: its program is missing or too old, or it failed. [replies] says
+ * whether the thread has messages that were answered.
+ */
+private fun notStartedLine(thread: J3Thread, agentName: String, problem: SwitchProblem, replies: Boolean): SwitchLine {
+  // Threads of these two ran a copy of the agent until now: the user can have none installed, and did nothing wrong.
+  val hadCopy = thread.agentId == "claude" || thread.agentId == "codex"
+  val again = listOf(SwitchLink.TRY_AGAIN)
+  val settings = listOf(SwitchLink.SETTINGS)
+  val (what, links) = when (problem.kind) {
+    SwitchProblem.Kind.NOT_INSTALLED -> versionWord(if (replies && hadCopy) "start.notInstalledNow" else "start.notInstalled", agentName) to
+      listOfNotNull(SwitchLink.INSTALL.takeIf { installPage(thread.agentId) != null }) + settings
+    SwitchProblem.Kind.TOO_OLD ->
+      if (problem.updatesOff) problem.detail.orEmpty() + " " + versionWord("start.updatesOff", agentName) to listOf(SwitchLink.HOW_TO_UPDATE) else problem.detail.orEmpty() to settings
+    SwitchProblem.Kind.TIME -> switchWord("start.time", agentName, problem.detail.orEmpty()) to if (thread.opening) again else again + settings
+    SwitchProblem.Kind.START -> switchWord("start.failed", agentName) to if (thread.opening) again else again + settings
+    else -> problem.detail.orEmpty() to settings
+  }
+  val kept = thread.opening || (replies && problem.kind == SwitchProblem.Kind.NOT_INSTALLED)
+  val where = if (kept) switchWord(if (problem.inQueue) "strip.queued" else "strip.kept") else versionWord(if (problem.inQueue) "strip.queue" else "strip.box")
+  val back = thread.previous?.takeIf { thread.opening }
+  return SwitchLine(thread.agentId, agentName, true, "$what $where", links + listOfNotNull(back?.let { SwitchLink.BACK }), back?.agentName,
+                    problem.detail.takeIf { problem.kind == SwitchProblem.Kind.START }, queued = problem.inQueue)
+}
 
 /**
  * What stands over the box of [thread], whose agent is [agentName]; null for nothing. [problem] is why the agent took no
  * message, [waiting] how many messages of the user wait, [signsIn] whether j3 can open the agent's sign-in, [idle] whether
- * no message is on its way, and [cut] whether a rewind is on show.
+ * no message is on its way, and [cut] whether a rewind is on show. [replies]: the thread has messages. [queued]: a message waits in its queue.
  *
  * It says that nothing was sent only while that is certain: no message went, and none is on its way.
  */
-internal fun switchLine(thread: J3Thread, agentName: String, problem: SwitchProblem?, waiting: Int, signsIn: Boolean, idle: Boolean, cut: Boolean): SwitchLine? {
+internal fun switchLine(thread: J3Thread, agentName: String, problem: SwitchProblem?, waiting: Int, signsIn: Boolean, idle: Boolean, cut: Boolean, replies: Boolean = false, queued: Boolean = true): SwitchLine? {
   if (!idle) return null
+  if (problem != null && problem.kind.ofStart && problem.agentId == thread.agentId && (queued || !problem.inQueue)) return notStartedLine(thread, agentName, problem, replies)
   // Another program stands under the id of the agent: it is said for as long as the segment lasts.
   if (!thread.opening && problem?.kind != SwitchProblem.Kind.CHANGED) {
     // A rewind closed the session: the next one gets what is on show. A thread with one agent says it in the chat.
@@ -59,17 +88,16 @@ internal fun switchLine(thread: J3Thread, agentName: String, problem: SwitchProb
   }
   val back = thread.previous
   val backLink = listOfNotNull(if (back != null) SwitchLink.BACK else null)
-  if (problem != null) {
+  if (problem != null && !problem.kind.ofStart) {
     val what = when (problem.kind) {
       SwitchProblem.Kind.SIGN_IN -> switchWord("start.signIn", agentName)
-      SwitchProblem.Kind.TIME -> switchWord("start.time", agentName, problem.detail.orEmpty())
-      SwitchProblem.Kind.START -> switchWord("start.failed", agentName)
       SwitchProblem.Kind.MODE -> problem.detail ?: switchWord("start.failed", agentName)
       SwitchProblem.Kind.OLD_AGENT -> switchWord("start.old", problem.detail.orEmpty())
       SwitchProblem.Kind.CHANGED -> switchWord("strip.changed", agentName)
+      else -> error("A failed start has a line of its own")
     }
     val links = listOfNotNull(if (problem.kind == SwitchProblem.Kind.SIGN_IN && signsIn) SwitchLink.SIGN_IN else null, SwitchLink.TRY_AGAIN) + backLink
-    return SwitchLine(thread.agentId, agentName, true, "$what ${switchWord(if (problem.inQueue) "strip.queued" else "strip.kept")}", links, back?.agentName, problem.detail.takeIf { problem.kind == SwitchProblem.Kind.START })
+    return SwitchLine(thread.agentId, agentName, true, "$what ${switchWord(if (problem.inQueue) "strip.queued" else "strip.kept")}", links, back?.agentName)
   }
   val text = listOfNotNull(
     switchWord("strip.answers", agentName), if (waiting > 0) switchWord("strip.waiting", waiting) else null,
@@ -133,6 +161,9 @@ private fun linkWords(link: SwitchLink, line: SwitchLine): String = when (link) 
   SwitchLink.SIGN_IN -> j3.settings.SIGN_IN_BUTTON
   SwitchLink.TRY_AGAIN -> TRY_AGAIN
   SwitchLink.BACK -> switchWord("strip.back", line.backTo.orEmpty())
+  SwitchLink.INSTALL -> RowControl.INSTALL.label
+  SwitchLink.SETTINGS -> versionWord("strip.settings")
+  SwitchLink.HOW_TO_UPDATE -> RowControl.UPDATE.label
 }
 
 @Composable

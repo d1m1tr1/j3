@@ -236,7 +236,7 @@ fun missingAgentNotice(agentId: String): String = "This thread's agent \"$agentI
  * thread wants to talk: an agent that was set up meanwhile answers.
  */
 fun missingAgent(id: String, find: () -> AgentDefinition?): AgentDefinition = AgentDefinition(id, id, learnsModes = true) { scope ->
-  find()?.connect?.invoke(scope) ?: throw AgentStartProblem(missingAgentNotice(id))
+  find()?.connect?.invoke(scope) ?: throw AgentNotSetUp(missingAgentNotice(id))
 }
 
 /** How long an agent the user added may take to open its session. */

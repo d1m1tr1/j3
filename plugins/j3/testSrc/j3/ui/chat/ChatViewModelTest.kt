@@ -791,8 +791,10 @@ class ChatViewModelTest {
       comments.add(id, "a.txt", 3, 3, "x", "fix this")
       model.await { it.comments.isNotEmpty() }
       model.send("go")
-      model.await { s -> !s.running && s.items.any { it is TranscriptItem.Notice } }
+      // The message is back in the box, with the reason over it.
+      model.await { s -> !s.running && s.switchLine?.warns == true }
       assertEquals(1, comments.list(id).size)
+      model.await { it.comments.size == 1 }
     }
   }
 

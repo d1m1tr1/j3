@@ -1,11 +1,12 @@
 package j3.sessions
 
 /**
- * Why the agent [agentId], to which the user changed the thread, took no message. The message is back in the box, and
- * the conversation is still due. [detail] is in the words of j3 with every known secret masked. The words of an agent
- * or of its adapter are never in it. With [inQueue] the message is in the queue, and not in the box.
+ * Why the agent [agentId] took no message: the one to which the user changed the thread, or, for a kind that is
+ * [Kind.ofStart], the agent of any thread. The message is back in the box, and the conversation is kept. [detail] is in
+ * the words of j3 with every known secret masked. The words of an agent or of its adapter are never in it. With [inQueue] the message is in the queue, and not in the box.
+ * [updatesOff]: the program is too old, and its updates are turned off.
  */
-data class SwitchProblem(val kind: Kind, val agentId: String, val detail: String? = null, val inQueue: Boolean = false) {
+data class SwitchProblem(val kind: Kind, val agentId: String, val detail: String? = null, val inQueue: Boolean = false, val updatesOff: Boolean = false) {
   enum class Kind {
     /** It is not signed in. */
     SIGN_IN,
@@ -24,5 +25,17 @@ data class SwitchProblem(val kind: Kind, val agentId: String, val detail: String
 
     /** Its command was changed in Settings after the user picked it, before its first message or at any time after it. */
     CHANGED,
+
+    /** Its program is not installed. */
+    NOT_INSTALLED,
+
+    /** The program that the user located is gone: [detail] is the sentence, with its path. */
+    LOCATED_GONE,
+
+    /** Its program is too old for j3: [detail] is the sentence, with both versions. */
+    TOO_OLD;
+
+    /** The agent did not start, for a reason that is not the sign-in or the mode. The message comes back in every thread then. */
+    val ofStart: Boolean get() = this == NOT_INSTALLED || this == LOCATED_GONE || this == TOO_OLD || this == START || this == TIME
   }
 }

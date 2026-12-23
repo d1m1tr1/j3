@@ -107,6 +107,58 @@ class SwitchStripTest {
     assertEquals(listOf(SwitchLink.TRY_AGAIN), line(waits.copy(previous = null), SwitchProblem(Kind.TIME, "codex", "120 s"))!!.links)
   }
 
+  private val claude = plain.copy(agentId = "claude")
+  private val gemini = plain.copy(agentId = "gemini")
+
+  /** The words and the links of the line over the box of [thread], whose agent [name] did not start. */
+  private fun notStarted(kind: Kind, name: String = "Claude Code", thread: J3Thread = claude, detail: String? = null, replies: Boolean = true, inQueue: Boolean = false, updatesOff: Boolean = false, queued: Boolean = true) =
+    switchLine(thread, name, SwitchProblem(kind, thread.agentId, detail, inQueue, updatesOff), waiting = 0, signsIn = true, idle = true, cut = false, replies = replies, queued = queued)
+      ?.let { assertTrue(it.warns); assertEquals(inQueue, it.queued); it.text to it.links }
+
+  @Test
+  fun `N90 - no program - each thread says it in its words, with the way to install it and to Settings`() {
+    val links = listOf(SwitchLink.INSTALL, SwitchLink.SETTINGS)
+    assertEquals("Claude Code was not found on this computer. Your message is back in the box." to links, notStarted(Kind.NOT_INSTALLED, replies = false))
+    assertEquals("j3 now runs the Claude Code installed on this computer, and did not find one. Your message is back in the box. The conversation is kept." to links, notStarted(Kind.NOT_INSTALLED))
+    assertEquals("j3 now runs the Codex installed on this computer, and did not find one. Your message is in the queue. The conversation is kept." to links, notStarted(Kind.NOT_INSTALLED, "Codex", plain, inQueue = true))
+    assertEquals("Gemini CLI was not found on this computer. Your message is back in the box. The conversation is kept." to links, notStarted(Kind.NOT_INSTALLED, "Gemini CLI", gemini))
+    // The page of an agent that the user added is not known.
+    assertEquals(listOf(SwitchLink.SETTINGS), notStarted(Kind.NOT_INSTALLED, "Mine", plain.copy(agentId = "custom:mine"))!!.second)
+  }
+
+  @Test
+  fun `N90 - a located program that is gone, one that is too old and one that did not start`() {
+    val gone = j3.agents.ProgramProblem.locatedGone("claude", "Claude Code", "/Users/me/bin/claude", "/Users/me").message
+    assertEquals("Claude Code was not found at ~/bin/claude. Your message is back in the box." to listOf(SwitchLink.SETTINGS), notStarted(Kind.LOCATED_GONE, detail = gone))
+    val old = j3.agents.ProgramProblem.tooOld("claude", "Claude Code", "2.1.290", "2.1.331").message
+    assertEquals("Claude Code 2.1.290 is too old for j3, which needs 2.1.331. Your message is back in the box." to listOf(SwitchLink.SETTINGS), notStarted(Kind.TOO_OLD, detail = old))
+    assertEquals("Claude Code 2.1.290 is too old for j3, which needs 2.1.331. Updates are turned off for Claude Code. Your message is in the queue." to listOf(SwitchLink.HOW_TO_UPDATE), notStarted(Kind.TOO_OLD, detail = old, updatesOff = true, inQueue = true))
+    val again = listOf(SwitchLink.TRY_AGAIN, SwitchLink.SETTINGS)
+    assertEquals("Claude Code could not start. Your message is back in the box." to again, notStarted(Kind.START, detail = "Claude Code needs Node.js."))
+    assertEquals("Claude Code did not start within 120 s. Your message is in the queue." to again, notStarted(Kind.TIME, detail = "120 s", inQueue = true))
+  }
+
+  @Test
+  fun `N90 - the line goes with the last message of the queue, and with the agent it is about`() {
+    assertNull(notStarted(Kind.START, inQueue = true, queued = false))
+    assertNull(switchLine(gemini, "Gemini CLI", SwitchProblem(Kind.NOT_INSTALLED, "claude"), 0, signsIn = true, idle = true, cut = false))
+  }
+
+  @Test
+  fun `N90 - after a change of agent the way back stays beside the links of the program`() {
+    val said = line(problem = SwitchProblem(Kind.NOT_INSTALLED, "codex"))!!
+    assertEquals("Codex was not found on this computer. Your message is back in the box. The conversation is kept." to listOf(SwitchLink.INSTALL, SwitchLink.SETTINGS, SwitchLink.BACK), said.text to said.links)
+  }
+
+  @Test
+  fun `N90 - the links of the program can be pressed with an empty box`() = runComposeUiTest {
+    val pressed = ArrayList<SwitchLink>()
+    show(line(problem = SwitchProblem(Kind.NOT_INSTALLED, "codex"))!!, 624, canTry = false, pressed = pressed)
+    onNodeWithText("How to install").performClick()
+    onNodeWithText("Open Settings").performClick()
+    runOnIdle { assertEquals(listOf(SwitchLink.INSTALL, SwitchLink.SETTINGS), pressed) }
+  }
+
   @Test
   fun `after a rewind a thread with two agents says what the new session gets`() {
     val back = plain.copy(segment = 1, handoffDue = true, segments = listOf(AgentSegment(0, AgentIdentity("claude"), "Claude Code")))

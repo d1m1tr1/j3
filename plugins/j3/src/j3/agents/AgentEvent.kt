@@ -543,6 +543,9 @@ fun needsSignIn(e: Throwable): Boolean {
 /** Why an agent did not start, in the words of j3: it holds nothing that the agent or its adapter said. */
 open class AgentStartProblem(message: String) : IllegalStateException(message)
 
+/** The agent of a thread is not among the agents that j3 knows: there is none to start. */
+class AgentNotSetUp(message: String) : AgentStartProblem(message)
+
 /** An agent did not start in the time that it had, [within]. */
 class StartTooLong(message: String, val within: String) : AgentStartProblem(message)
 

@@ -1,14 +1,39 @@
 package j3.agents
 
 import com.intellij.diagnostic.rethrowControlFlowException
+import j3.settings.shortPath
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.text.MessageFormat
+import java.util.ResourceBundle
 import java.util.concurrent.ConcurrentHashMap
 
 /*
  * The version of the installed program of each agent, and whether j3 takes it (spec 2026-12-23, "One snapshot of what
  * is ready"). A version is read by `--version`, and kept while the file of the program is the same.
  */
+
+private val versionWords by lazy { ResourceBundle.getBundle("messages.J3Versions") }
+
+/** The text [key] about the versions of the agents, with [args]. An apostrophe is written twice in a text that has parts. */
+internal fun versionWord(key: String, vararg args: Any): String =
+  if (args.isEmpty()) versionWords.getString(key) else MessageFormat.format(versionWords.getString(key), *args)
+
+/** Why no start of the agent [agentId] was tried. The message is a sentence of j3's, which says nothing of where the user's message is. */
+class ProgramProblem(val kind: Kind, val agentId: String, message: String) : AgentStartProblem(message) {
+  enum class Kind { NOT_INSTALLED, LOCATED_GONE, TOO_OLD }
+
+  companion object {
+    fun notInstalled(agentId: String, name: String): ProgramProblem = ProgramProblem(Kind.NOT_INSTALLED, agentId, versionWord("start.notInstalled", name))
+
+    /** The program that the user located at [path] is gone. [home] is written `~`. */
+    fun locatedGone(agentId: String, name: String, path: String, home: String): ProgramProblem =
+      ProgramProblem(Kind.LOCATED_GONE, agentId, versionWord("start.locatedGone", name, shortPath(path, home)))
+
+    fun tooOld(agentId: String, name: String, version: String, minimum: String): ProgramProblem =
+      ProgramProblem(Kind.TOO_OLD, agentId, versionWord("start.tooOld", name, version, minimum))
+  }
+}
 
 /** How long `--version` may take. */
 const val VERSION_LIMIT_MS: Long = 5_000
