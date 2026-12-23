@@ -304,6 +304,19 @@ fun withProgramOf(programs: List<AgentProgram>, agentId: String, path: String?):
 fun editedPrograms(stored: List<AgentProgram>, opened: List<AgentProgram>, held: List<AgentProgram>): List<AgentProgram> =
   (opened + held).map { it.id }.distinct().filter { programOf(opened, it) != programOf(held, it) }.fold(stored) { now, id -> withProgramOf(now, id, programOf(held, id)) }
 
+/** As [editedPrograms], for the agents of the user. One that the page added under an id that another window took meanwhile gets an id of its own. */
+fun editedCustom(stored: List<CustomAgent>, opened: List<CustomAgent>, held: List<CustomAgent>): List<CustomAgent> {
+  fun of(agents: List<CustomAgent>, id: String) = agents.firstOrNull { it.id == id }
+  return (opened + held).map { it.id }.distinct().filter { of(opened, it) != of(held, it) }.fold(stored) { now, id ->
+    val entry = of(held, id)
+    when {
+      entry == null -> now.filterNot { it.id == id }
+      of(opened, id) == null && of(now, id).let { it != null && it != entry } -> now + entry.copy(id = customAgentId(entry.name, now.map { it.id }.toSet()))
+      else -> editedAgents(now, entry)
+    }
+  }
+}
+
 /** What the form of a custom agent gives: the agent, or why it is not kept. */
 sealed interface AgentEntry {
   data class Ok(val agent: CustomAgent) : AgentEntry

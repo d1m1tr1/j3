@@ -253,8 +253,8 @@ class AgentInstallerTest {
     assertNull(installer.installed(pkg(arm)), "the j3 home came from another computer")
     assertEquals("arm64", Files.readString(installer.install(pkg(arm))))
     assertTrue(installer.installed(pkg(arm)) != null)
-    // One that an earlier j3 unpacked does not say what it is: j3 had only one kind then.
+    // One that does not say which archive it came from can be for any computer.
     Files.delete(home.resolve("agents/claude-acp/0.112.0/.j3-archive"))
-    assertTrue(installer.installed(pkg(arm)) != null)
+    assertNull(installer.installed(pkg(arm)))
   }
 }

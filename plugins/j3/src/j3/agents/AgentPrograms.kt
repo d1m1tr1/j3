@@ -75,6 +75,8 @@ class ProgramVersions(private val read: suspend (InstalledProgram) -> String?, p
   private val reading = ConcurrentHashMap<String, Mutex>()
   /** By agent: goes up with [put] and [forget], so that a read that began before them is not kept. Guarded by itself. */
   private val changes = HashMap<String, Int>()
+  /** By agent: goes up with each write, a read that is kept too. Guarded by [changes]. */
+  private val writes = HashMap<String, Int>()
 
   /** The kept version while the [FileMark] is the same, else read now. Null: not readable. */
   suspend fun of(program: InstalledProgram): String? {
@@ -95,18 +97,20 @@ class ProgramVersions(private val read: suspend (InstalledProgram) -> String?, p
     lockOf(program).withLock { if (isDue(program)) readNow(program, before) }
   }
 
-  /** The number of changes of [agentId] so far, for a [put] of what is read from now on. */
-  fun changesOf(agentId: String): Int = synchronized(changes) { changes[agentId] ?: 0 }
+  /** The number of writes for [agentId] so far, for a [put] of what is read from now on. */
+  fun writesOf(agentId: String): Int = synchronized(changes) { writes[agentId] ?: 0 }
 
-  /** Puts in what the owner of an update read itself; with [since], only when nothing changed after that number ([changesOf]). */
+  /** Puts in what the owner of an update read itself; with [since], only when nothing was written after that number ([writesOf]). */
   fun put(program: InstalledProgram, version: String?, since: Int? = null): Unit = synchronized(changes) {
-    if (since != null && since != (changes[program.agentId] ?: 0)) return
+    if (since != null && since != (writes[program.agentId] ?: 0)) return
     changes.merge(program.agentId, 1, Int::plus)
+    writes.merge(program.agentId, 1, Int::plus)
     if (version == null) kept.remove(program.agentId) else kept[program.agentId] = Kept(program.mark, version, now())
   }
 
   fun forget(agentId: String): Unit = synchronized(changes) {
     changes.merge(agentId, 1, Int::plus)
+    writes.merge(agentId, 1, Int::plus)
     kept.remove(agentId)
   }
 
@@ -125,6 +129,7 @@ class ProgramVersions(private val read: suspend (InstalledProgram) -> String?, p
     val said = try { read(program) } catch (e: Exception) { rethrowControlFlowException(e); null }
     synchronized(changes) {
       if (changes[program.agentId] != before) return keptOf(program)?.version ?: said
+      writes.merge(program.agentId, 1, Int::plus)
       (said ?: keptOf(program)?.version)?.let { kept[program.agentId] = Kept(program.mark, it, now()) }
     }
     return said
@@ -285,7 +290,7 @@ class AgentProgramFinder(
   /** The program of [agentId] for a row, with its version and whether it can update itself ([AgentProbe.cli]); null for an agent with no program that j3 knows. */
   suspend fun cli(agentId: String, page: List<AgentProgram>?): CliInfo? {
     if (find(agentId, page, again = true) == ProgramFound.Missing && j3.settings.cliName(agentId) == null) return null
-    val before = versions.changesOf(agentId)
+    val before = versions.writesOf(agentId)
     val found = AgentProbe().cli(agentId, env(), programOf(page ?: stored(), agentId))
     // Read this moment: the next start need not read it again. Not over what an update or another look put in meanwhile.
     if (page == null && found?.version != null) found.program?.let { versions.put(it, found.version, since = before) }

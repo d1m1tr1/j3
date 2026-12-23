@@ -57,7 +57,10 @@ class AgentProgramsTest {
       "  esac\n" +
       "done\n"
 
-    fun claudeAdapter() = program(J3Paths.agents().resolve("claude-acp/${CLAUDE_ADAPTER_VERSION}/claude-agent-acp"), adapter)
+    fun claudeAdapter() {
+      val command = program(J3Paths.agents().resolve("claude-acp/$CLAUDE_ADAPTER_VERSION/claude-agent-acp"), adapter)
+      Files.writeString(command.resolveSibling(".j3-archive"), claudePackageHere()!!.sha256)
+    }
 
     /** The adapter as npx leaves it, and a `node` that is the adapter whatever it is given. */
     fun codexAdapter() {
@@ -260,6 +263,12 @@ class AgentProgramsTest {
 
   @Test
   fun `a look that ends late does not put an older version back`() = place {
+    for (updatedByJ3 in listOf(true, false)) lateLook(updatedByJ3)
+  }
+
+  private suspend fun Place.lateLook(updatedByJ3: Boolean) {
+    finder.versions.forget("codex")
+    Files.deleteIfExists(seen)
     val slow = home.resolve("help")
     // A script that starts the real program: its file stays the same when that one is updated.
     val codex = bin.resolve("codex")
@@ -271,7 +280,7 @@ class AgentProgramsTest {
       val late = async(Dispatchers.IO) { finder.cli("codex", null) }
       while (seen().isEmpty()) delay(10)
       Files.writeString(home.resolve("version"), "0.179.0")
-      finder.versions.forget("codex")
+      if (updatedByJ3) finder.versions.forget("codex")
       assertEquals("0.179.0", finder.ready("codex").version)
       Files.delete(slow)
       assertEquals("0.160.0", late.await()?.version)

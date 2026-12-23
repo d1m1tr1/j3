@@ -72,13 +72,13 @@ class AgentInstaller(
 ) {
   /**
    * The executable of an installed package, or null when it is not installed. One of the same version that was unpacked
-   * from another archive, for another processor, is not this one: a home can come from another computer.
+   * from another archive, or does not say from which, is not this one: a home can come from another computer.
    */
-  fun installed(pkg: AgentPackage): Path? = commandPath(pkg).takeIf { Files.isExecutable(it) && madeOf(versionDir(pkg)).let { sum -> sum == null || sum.equals(pkg.sha256, ignoreCase = true) } }
+  fun installed(pkg: AgentPackage): Path? = commandPath(pkg).takeIf { Files.isExecutable(it) && madeOf(versionDir(pkg)).equals(pkg.sha256, ignoreCase = true) }
 
-  /** The sum of the archive that [folder] was unpacked from; null when it does not say: an earlier j3 knew only one archive. */
+  /** The sum of the archive that [folder] was unpacked from; null when it does not say. */
   private fun madeOf(folder: Path): String? = try {
-    Files.readString(folder.resolve(MADE_OF)).trim().takeIf { it.isNotEmpty() }
+    Files.readString(folder.resolve(MADE_OF)).trim()
   }
   catch (_: IOException) {
     null

@@ -15,6 +15,7 @@ class AdapterCleanupTest {
     val folder = Files.createDirectories(root.resolve("claude-acp").resolve(name))
     Files.writeString(folder.resolve("claude"), "the copy")
     if (command) Files.writeString(folder.resolve("claude-agent-acp"), "x").toFile().setExecutable(true)
+    Files.writeString(folder.resolve(".j3-archive"), "00")
     return folder
   }
 
@@ -61,11 +62,11 @@ class AdapterCleanupTest {
     Files.createSymbolicLink(version(root, "0.112.0").resolve("lib"), other)
     Files.createDirectories(root.resolve("claude-acp/installing-123"))
     Files.createDirectories(root.resolve("claude-acp/notes"))
-    Files.createDirectories(root.resolve("claude-acp/removing-backup"))
+    for (name in listOf("removing-backup", "removing-1.backup-2026", "removing-1.2-3")) Files.createDirectories(root.resolve("claude-acp").resolve(name))
     Files.writeString(root.resolve("claude-acp/0.101.0"), "a file")
     Files.createDirectories(root.resolve("other-agent/0.1.0"))
     assertEquals(listOf("0.112.0"), removeOldAdapters(root, pkg) { emptyList() })
-    assertEquals(setOf("0.119.2", "0.100.0", "installing-123", "notes", "removing-backup", "0.101.0"), names(root))
+    assertEquals(setOf("0.119.2", "0.100.0", "installing-123", "notes", "removing-backup", "removing-1.backup-2026", "removing-1.2-3", "0.101.0"), names(root))
     assertTrue(Files.exists(outside) && Files.exists(root.resolve("other-agent/0.1.0")))
   }
 

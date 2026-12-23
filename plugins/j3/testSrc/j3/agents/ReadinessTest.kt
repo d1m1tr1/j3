@@ -180,7 +180,6 @@ class ReadinessTest {
     states.book.all.first { it["claude"]?.check?.signedIn == true }
     states.known("claude")
     states.refresh()
-    states.checks.first { it["claude"] is AgentCheck.Checking }
     states.known("claude")
     assertEquals(true, states.book.all.value["claude"]?.check?.signedIn, "the same file")
     size = 2

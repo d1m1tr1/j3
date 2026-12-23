@@ -691,10 +691,12 @@ internal class J3AgentsConfigurable(
     lookWith(model.edited.programs)
   }
 
-  /** Writes what the page changed, and leaves a program that was stored meanwhile as it is. */
+  /** Writes what the page changed, and leaves a program and an agent that were stored meanwhile as they are. */
   private fun storeEdited(held: AgentsEdited) {
-    val opened = model.shown.programs
-    service.change { it.copy(customAgents = held.custom, agentPrograms = editedPrograms(it.agentPrograms, opened, held.programs)) }
+    val opened = model.shown
+    service.change {
+      it.copy(customAgents = editedCustom(it.customAgents, opened.custom, held.custom), agentPrograms = editedPrograms(it.agentPrograms, opened.programs, held.programs))
+    }
   }
 
   /**
@@ -921,6 +923,9 @@ internal class J3AgentsConfigurable(
   override fun apply() {
     val before = service.values.value.agentPrograms
     model.apply()
+    // What is stored now can hold more than the page did: another window's changes.
+    model.reset()
+    edited.value = model.edited
     showStored()
     val now = service.values.value.agentPrograms
     // The agents of the settings are the agents now: each is looked for.

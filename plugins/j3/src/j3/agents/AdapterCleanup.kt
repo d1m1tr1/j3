@@ -18,8 +18,14 @@ private val LOG = logger<AgentInstaller>()
 /** What a folder is called while it is deleted: never a version, so nothing takes what is left of it for an adapter. */
 private const val GOING = "removing-"
 
-/** The names that [removeOldAdapters] gives: a version and a number after it. Any other name is somebody else's. */
-private val LEFT = Regex(Regex.escape(GOING) + "\\d[\\w.-]*\\.[\\w.-]*-\\d+")
+/** Whether [name] is one that [removeOldAdapters] gives: a version, and the time in nanoseconds after it. Any other name is somebody else's. */
+private fun isLeftover(name: String): Boolean {
+  if (!name.startsWith(GOING)) return false
+  val version = name.removePrefix(GOING).substringBeforeLast('-', "")
+  return isVersion(version) && name.substringAfterLast('-').let { it.length >= 10 && it.all(Char::isDigit) }
+}
+
+private fun isVersion(name: String): Boolean = '.' in name && VERSION.matches(name)
 
 /**
  * Deletes the folders of other versions of [pkg] than its own under [root], and gives those versions. Nothing goes
@@ -36,8 +42,8 @@ fun removeOldAdapters(root: Path, pkg: AgentPackage, running: () -> List<String>
     val folder = root.toRealPath().resolve(pkg.id)
     if (!Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) return emptyList()
     val there = Files.newDirectoryStream(folder).use { it.toList() }.filter { Files.isDirectory(it, LinkOption.NOFOLLOW_LINKS) }
-    for (left in there) if (LEFT.matches(left.fileName.toString())) delete(left)
-    val old = there.filter { it.fileName.toString().let { name -> name != pkg.version && '.' in name && VERSION.matches(name) } }
+    for (left in there) if (isLeftover(left.fileName.toString())) delete(left)
+    val old = there.filter { it.fileName.toString().let { name -> name != pkg.version && isVersion(name) } }
     if (old.isEmpty()) return emptyList()
     val commands = running() ?: return emptyList()
     for (each in old) {
@@ -47,7 +53,7 @@ fun removeOldAdapters(root: Path, pkg: AgentPackage, running: () -> List<String>
       if (commands.any { command -> places.any { it in command } }) continue
       if (each.toRealPath() != each) continue
       // Out of the way in one step: half a folder is never found by its version.
-      val going = Files.move(each, folder.resolve(GOING + version + "-" + System.nanoTime()), StandardCopyOption.ATOMIC_MOVE)
+      val going = Files.move(each, folder.resolve(GOING + version + "-" + "%019d".format(System.nanoTime().coerceAtLeast(0))), StandardCopyOption.ATOMIC_MOVE)
       gone += version
       delete(going)
     }

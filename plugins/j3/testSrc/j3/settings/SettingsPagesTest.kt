@@ -325,6 +325,20 @@ class SettingsPagesTest {
   }
 
   @Test
+  fun `N90 - Apply leaves the agents that another window added, changed or took out`() {
+    val a = CustomAgent("custom:a", "A", listOf("a"))
+    val b = CustomAgent("custom:b", "B", listOf("b"))
+    val c = CustomAgent("custom:c", "C", listOf("c"))
+    // The page changed nothing of them: a program was located on it.
+    assertEquals(listOf(a, c), editedCustom(listOf(a, c), listOf(a, b), listOf(a, b)))
+    // It changed A and added C, and took B out; meanwhile B was changed and D was added.
+    val d = CustomAgent("custom:d", "D", listOf("d"))
+    assertEquals(listOf(a.copy(name = "A2"), d, c), editedCustom(listOf(a, b.copy(name = "B2"), d), listOf(a, b), listOf(a.copy(name = "A2"), c)))
+    // Both windows added one with the same id: both are kept.
+    assertEquals(listOf(a, CustomAgent("custom:a-2", "A", listOf("another"))), editedCustom(listOf(a), emptyList(), listOf(a.copy(command = listOf("another")))))
+  }
+
+  @Test
   fun `N90 - Apply writes only what the page changed`() {
     val claude = AgentProgram("claude", "/a/claude")
     val codex = AgentProgram("codex", "/a/codex")
