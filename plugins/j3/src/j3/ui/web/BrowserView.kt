@@ -18,9 +18,16 @@ internal data class BrowserState(
   val certificate: Boolean = false,
   /** False while [address] is only where the tab wants to go, and nothing of it was loaded. */
   val loaded: Boolean = true,
+  /** The user stopped the way to the last address. */
+  val stopped: Boolean = false,
   val notice: String? = null,
   val control: BrowserControl = BrowserControl.NONE,
 )
+
+/** What a tab shows whose engine has no address yet: the one that it wants ([address]), as a page on its way. */
+internal fun wanted(state: BrowserState, address: String): BrowserState =
+  if (state.address.isNotBlank() || address.isBlank()) state
+  else state.copy(address = address, loading = !state.unavailable && !state.stopped && state.notice == null, loaded = false)
 
 /** One view per editor. Call all actions on the event thread. An empty find text clears the highlights. */
 internal interface BrowserView : Disposable {

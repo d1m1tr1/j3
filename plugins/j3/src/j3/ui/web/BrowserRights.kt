@@ -19,7 +19,7 @@ internal data class Shown(val document: Long = 0, val address: String = "", val 
     return when {
       address.isBlank() -> next
       origin != null && origin == asked?.let(::browserOrigin) -> next.copy(offered = origin, asked = null)
-      address == this.address -> next
+      address == this.address && !fresh -> next
       // The page that is still there moves on its own origin: what the user asked for comes after it.
       else -> next.copy(offered = offered.takeIf { it == origin }, asked = asked.takeIf { !fresh && origin != null && origin == browserOrigin(this.address) })
     }

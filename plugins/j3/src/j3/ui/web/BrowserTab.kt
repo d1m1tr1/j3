@@ -92,9 +92,9 @@ private class BrowserEditor(private val project: Project, private val tab: Brows
   /** The agent that the thread has now: the user can change it while the tab is open. */
   private fun agentName(): String =
     j3.sessions.ThreadSessions.getInstance().store.get(tab.threadId)?.agentId?.let(j3.agents.AgentDefinitions::byId)?.name ?: "Agent"
-  /** The file of the page in the Files window. */
-  private fun showInFiles() {
-    val file = tab.local?.file?.toString() ?: return
+  /** The file at [path], as the address says it, in the Files window. */
+  private fun showInFiles(path: String) {
+    val file = tab.local?.fileAt(path)?.toString() ?: return
     val window = com.intellij.openapi.wm.ToolWindowManager.getInstance(project).getToolWindow(j3.ui.windows.J3Window.FILES.id) ?: return
     window.activate {
       if (!project.isDisposed && !window.isDisposed) (window.contentManager.selectedContent?.component as? j3.ui.right.FilesTab)?.locate(file)
@@ -128,10 +128,7 @@ private class BrowserEditor(private val project: Project, private val tab: Brows
           tab.caption = title
           FileEditorManager.getInstance(project).updateFilePresentation(tab)
         }
-        panel.showState(if (state.address.isBlank() && tab.currentAddress.isNotBlank()) {
-          state.copy(address = tab.currentAddress, loading = !state.unavailable && state.notice == null, loaded = false)
-        }
-        else state)
+        panel.showState(wanted(state, tab.currentAddress))
       }
     }
   }

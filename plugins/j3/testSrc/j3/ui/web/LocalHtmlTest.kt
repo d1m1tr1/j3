@@ -55,6 +55,16 @@ class LocalHtmlTest {
   }
 
   @Test
+  fun theFileOfAnAddressStaysInsideTheFolderOfThePage() {
+    val root = Files.createDirectory(dir.resolve("site"))
+    val file = Files.writeString(Files.createDirectories(root.resolve("docs/a")).resolve("one.html"), "page")
+    val page = checkNotNull(LocalHtml.from(file, root.toString()))
+    assertEquals(file, page.fileAt("docs/a/one.html"))
+    assertEquals(root.resolve("docs/two.html"), page.fileAt("docs/two.html"))
+    for (path in listOf("../outside.html", "docs/../../outside.html", "/etc/hosts", "/", "", "a\u0000b")) assertEquals(file, page.fileAt(path), path)
+  }
+
+  @Test
   fun nestedBoardLoadsSharedStylesOnlyInsideItsCheckout() {
     val root = Files.createDirectory(dir.resolve("project"))
     val board = Files.createDirectories(root.resolve("docs/board #1"))

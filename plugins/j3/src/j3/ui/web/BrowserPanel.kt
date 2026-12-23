@@ -126,8 +126,8 @@ internal class BrowserPanel(
   private val scope: CoroutineScope,
   private val project: Project? = null,
   private val agentName: () -> String = { "Agent" },
-  /** Shows the file of the page in the Files window. */
-  private val showFile: () -> Unit = {},
+  /** Shows the file at a path of the page's origin in the Files window. */
+  private val showFile: (String) -> Unit = {},
   motion: () -> j3.ui.kit.SwingMotion? = j3.ui.MotionService::swingOrNull,
   /** Shows a card under the icon, and gives back what closes it. A seam for tests, as is [say]. */
   private val showCard: (PageCardView, JComponent) -> (() -> Unit) = ::showPageCard,
@@ -138,6 +138,9 @@ internal class BrowserPanel(
   private var lastVisit: String? = null
   private var typing = false
   private var retryWaits = false
+  /** The page that the open card tells of, and what closes the card. */
+  private var cardOf: Pair<PageMark, String>? = null
+  private var closeCard: () -> Unit = {}
   private val address = AddressField(UIUtil.getLabelFont())
   private val mark = MarkButton(smallFont(), motion, ::pressMark)
   private val addressBox = AddressBox(address, mark)
@@ -314,10 +317,10 @@ internal class BrowserPanel(
 
   /** The path in the thread's folder of the page of a file; null for any other. Its private host is never shown. */
   private fun localPath(url: String): String? =
-    browserUrl(url)?.let { java.net.URI(it) }?.takeIf { localHtmlHost(it.host) }?.path.orEmpty().removePrefix("/").ifEmpty { null }
+    browserUrl(url)?.let { java.net.URI(it) }?.takeIf { localHtmlHost(it.host) }?.let { it.path.orEmpty().removePrefix("/").ifEmpty { "/" } }
 
-  private fun openInSystem() {
-    browserUrl(view.state.value.address)?.takeUnless { localPath(it) != null }?.let { BrowserUtil.browse(it) }
+  private fun openInSystem(address: String = view.state.value.address) {
+    browserUrl(address)?.takeUnless { localPath(it) != null }?.let { BrowserUtil.browse(it) }
   }
 
   /** What the page is, for the icon before the address. */
@@ -330,12 +333,14 @@ internal class BrowserPanel(
   private fun pressMark() {
     val shown = mark.mark ?: return
     val card = pageCard(shown, state.address, localPath(state.address), privateTab) ?: return
-    var close = {}
-    close = showCard(PageCardView(card, BrowserIcons.of(shown), UIUtil.getLabelFont(), smallFont()) { link ->
-      close()
+    val address = state.address
+    cardOf = shown to address
+    closeCard = showCard(PageCardView(card, BrowserIcons.of(shown), UIUtil.getLabelFont(), smallFont()) { link ->
+      cardOf = null
+      closeCard()
       when (link) {
-        CardLink.SYSTEM_BROWSER -> openInSystem()
-        CardLink.SHOW_IN_FILES -> showFile()
+        CardLink.SYSTEM_BROWSER -> openInSystem(address)
+        CardLink.SHOW_IN_FILES -> localPath(address)?.let(showFile)
         CardLink.TRY_AGAIN -> view.reload()
       }
     }, mark.button)
@@ -376,6 +381,11 @@ internal class BrowserPanel(
     state = next
     if (!typing) restoreAddress()
     updateMark()
+    // A card speaks for the page that it was opened on.
+    if (cardOf != null && cardOf != mark.mark to next.address) {
+      cardOf = null
+      closeCard()
+    }
     back.isEnabled = next.back
     forward.isEnabled = next.forward
     external.isEnabled = browserUrl(next.address)?.let { !localHtmlHost(java.net.URI(it).host) } == true

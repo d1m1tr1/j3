@@ -72,6 +72,13 @@ internal class LocalHtml private constructor(
     }
   }
 
+  /** The file that the page at [path] of this origin is from, by the folder that the user knows; the first page for a path that leaves it. */
+  fun fileAt(path: String): Path {
+    val top = pagePath.fold(file) { at, _ -> at.parent }
+    val named = try { top.resolve(path).normalize() } catch (_: java.nio.file.InvalidPathException) { return file }
+    return if (named.startsWith(top) && named != top) named else file
+  }
+
   /** Called on IO. Resolve each component relative to the open directory, without following links. */
   fun read(address: String): WebResource? {
     val uri = try { URI(address) } catch (_: URISyntaxException) { return null }

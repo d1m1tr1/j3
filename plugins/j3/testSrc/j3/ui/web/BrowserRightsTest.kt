@@ -81,6 +81,8 @@ class BrowserRightsTest {
     // The server leads back to a page of the site before, and that one goes there by itself.
     val back = Shown(address = "https://example.test/").goesBy("$shop/").goesTo(1, "https://example.test/landing", fresh = true)
     assertFalse(counts("$shop/admin", back.goesTo(2, "$shop/admin", fresh = true)))
+    val same = Shown(address = "https://example.test/").goesBy("$shop/").goesTo(1, "https://example.test/", fresh = true)
+    assertNull(same.asked, "also when it is the same page")
     val on = Shown().goesBy("$shop/").goesTo(1, "$shop/login")
     assertTrue(counts("$shop/", on))
   }
@@ -94,7 +96,7 @@ class BrowserRightsTest {
     events.moved("$shop/", 3)
     assertFalse(tab.isPreview("$shop/"))
     assertNull(kept?.offered)
-    assertEquals("", tab.state.value.address, "nothing was drawn meanwhile")
+    assertEquals("$shop/", tab.state.value.address, "nothing else was drawn meanwhile")
   }
 
   @Test
@@ -193,6 +195,25 @@ class BrowserRightsTest {
     assertTrue(tab.isPreview("$shop/"))
     tab.loadFailed("http://localhost:3000/")
     assertNull(tab.shown.offered, "a page of another origin that failed ends it")
+  }
+
+  @Test
+  fun `the first address of an empty tab is shown while it is on its way, and Stop is kept until the next one`() {
+    val tab = tab()
+    tab.navigate("https://tern.example/")
+    assertEquals(BrowserState("https://tern.example/", loading = true, loaded = false), tab.state.value)
+    tab.stop()
+    tab.state("", "", true, false, false, 1)
+    tab.state("", "", false, false, false, 1)
+    assertTrue(tab.state.value.stopped)
+    tab.navigate("https://tern.example/b")
+    assertFalse(tab.state.value.stopped)
+    // A page that is there keeps its address until the next one comes.
+    tab.moved("https://tern.example/b", 2)
+    tab.state("https://tern.example/b", "", false, false, false, 2)
+    tab.navigate("https://other.example/")
+    assertEquals("https://tern.example/b", tab.state.value.address)
+    assertTrue(tab.state.value.loaded)
   }
 
   @Test

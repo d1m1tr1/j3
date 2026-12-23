@@ -54,7 +54,7 @@ class BrowserTabTest {
       override fun dispose() {}
     }
     try {
-      test(BrowserPanel(view, true, scope, showFile = { events += "file" }, motion = { null },
+      test(BrowserPanel(view, true, scope, showFile = { events += "file $it" }, motion = { null },
                         showCard = { card, _ -> cards += card; { events += "close" } }, say = { _, words -> said += words }), view.state, events)
     }
     finally {
@@ -64,6 +64,20 @@ class BrowserTabTest {
 
   private val cards = mutableListOf<PageCardView>()
   private val said = mutableListOf<String>()
+
+  @Test
+  fun `a tab on its way to its first address shows it, and Stop ends the ring`() {
+    val waiting = wanted(BrowserState(), "https://tern.example/")
+    assertEquals(BrowserState("https://tern.example/", loading = true, loaded = false), waiting)
+    assertEquals(PageMark.LOADING, pageMark(waiting, file = false, edited = false))
+    val stopped = wanted(BrowserState(stopped = true), "https://tern.example/")
+    assertFalse(stopped.loading)
+    assertEquals(PageMark.NEW, pageMark(stopped, file = false, edited = false))
+    assertFalse(wanted(BrowserState(notice = "x"), "https://tern.example/").loading)
+    val there = BrowserState("https://tern.example/a")
+    assertEquals(there, wanted(there, "https://tern.example/"))
+    assertEquals(BrowserState(), wanted(BrowserState(), ""))
+  }
 
   private fun parts(root: java.awt.Container): List<java.awt.Component> =
     root.components.flatMap { listOf(it) + if (it is java.awt.Container) parts(it) else emptyList() }
@@ -256,7 +270,20 @@ class BrowserTabTest {
     press(java.awt.event.KeyEvent.VK_SPACE)
     assertTrue(cards.last().link != null)
     cards.last().follow()
-    assertEquals(listOf("close", "file", "close", "reload"), events)
+    assertEquals(listOf("close", "close", "file a/b.html", "close", "reload"), events)
+  }
+
+  @Test
+  fun `a card closes when its page is not there any more`() = withPanel { panel, _, events ->
+    val bad = BrowserState("https://shop.tern.example/", unavailable = true, certificate = true)
+    panel.showState(bad)
+    panel.mark().button.doClick(0)
+    panel.showState(bad.copy(back = true))
+    assertTrue(events.isEmpty())
+    panel.showState(BrowserState("https://other.example/"))
+    assertEquals(listOf("close"), events)
+    panel.showState(BrowserState("https://other.example/b"))
+    assertEquals(listOf("close"), events)
   }
 
   @Test
@@ -357,6 +384,10 @@ class BrowserTabTest {
     val field = panel.field()
     assertEquals("docs/my reports/cart.html", field.text)
     assertEquals(AddressText("docs/my reports/", "cart.html", ""), field.drawn())
+    // The page wrote its own address over: it is still a file, and no page of the web.
+    panel.showState(BrowserState(address = "https://0f0f.j3-local.invalid/"))
+    assertEquals("/", field.text)
+    assertEquals(PageMark.FILE, panel.mark().mark)
   }
 
   @Test

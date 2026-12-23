@@ -209,7 +209,7 @@ internal class LiveTab(
     if (!loading && address.isNotBlank() && document >= askedFrom) show { it.arrived() }
     state.update {
       if (it.unavailable && !loading) it.copy(back = back, forward = forward)
-      else it.copy(address = address, title = title, loading = loading, back = back, forward = forward, unavailable = false, certificate = false)
+      else it.copy(address = address, title = title, loading = loading, back = back, forward = forward, unavailable = false, certificate = false, loaded = true)
     }
   }
 
@@ -283,7 +283,10 @@ internal class LiveTab(
 
   /** Goes to [url] without the user having asked for it: the address of the page itself. */
   private fun load(url: String) {
-    if (webAddress(url)) page?.navigate(url) else blocked("Enter a valid HTTP or HTTPS address.")
+    if (!webAddress(url)) return blocked("Enter a valid HTTP or HTTPS address.")
+    // An empty tab says where it goes: the engine has no address before the page is there.
+    state.update { if (it.address.isBlank() && page != null) it.copy(address = url, loading = true, loaded = false, stopped = false) else it.copy(stopped = false) }
+    page?.navigate(url)
   }
   override fun back() { page?.back() }
   override fun forward() { page?.forward() }
@@ -293,6 +296,7 @@ internal class LiveTab(
   }
   override fun stop() {
     show { it.arrived() }
+    state.update { it.copy(stopped = true) }
     page?.stop()
   }
   override fun find(text: String, forward: Boolean) { page?.find(text, forward) }

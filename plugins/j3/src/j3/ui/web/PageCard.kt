@@ -111,5 +111,5 @@ internal fun showPageCard(card: PageCardView, anchor: JComponent): () -> Unit {
   val popup = JBPopupFactory.getInstance().createComponentPopupBuilder(card, card.link ?: card)
     .setRequestFocus(true).setFocusable(true).setCancelKeyEnabled(true).setCancelOnClickOutside(true).createPopup()
   popup.show(RelativePoint(anchor, Point(0, anchor.height + KitSwing.space(KitSpace.s1))))
-  return popup::cancel
+  return { if (!popup.isDisposed) popup.cancel() }
 }
