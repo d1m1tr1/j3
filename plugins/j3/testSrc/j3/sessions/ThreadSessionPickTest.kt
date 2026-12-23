@@ -97,8 +97,12 @@ class ThreadSessionPickTest {
       known.put("claude", null, listOf(j3.agents.ModelChoice("opus", "Opus 5.6")), emptyList(), current = "opus")
       val told = java.util.concurrent.CopyOnWriteArrayList<String>()
       val agent = object : AgentConnection {
-        override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit) =
-          SessionInfo("s", listOf(j3.agents.ModelChoice("sonnet", "Sonnet 5.6"), j3.agents.ModelChoice("opus", "Opus 5.7")), "sonnet")
+        override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit): SessionInfo {
+          val newer = listOf(ModelChoice("sonnet", "Sonnet 5.6"), ModelChoice("opus", "Opus 5.7"))
+          // Another thread of the agent started meanwhile, and its list is the kept one now.
+          known.put("claude", null, newer, emptyList(), current = "sonnet")
+          return SessionInfo("s", newer, "sonnet")
+        }
         override fun prompt(text: String): Flow<AgentEvent> = kotlinx.coroutines.flow.flowOf(AgentEvent.TurnEnded("end_turn"))
         override suspend fun answerPermission(requestId: String, choiceId: String?) {}
         override suspend fun selectModel(modelId: String) { told += modelId }

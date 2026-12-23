@@ -5735,6 +5735,8 @@ class ThreadSession(
       // Without tools, the start as it always was: a connection that wraps another may know only that one.
       val codex = j3.threads.codexForms(agent.id, threadId)
       if (codex) fresh.enableCodexBackground()
+      // What was offered before this start: a pick was made from it. Another thread of the agent can start meanwhile and bring a newer list.
+      val keptBefore = withContext(Dispatchers.IO) { try { knownModels?.of(agent.id, agent.custom?.command) } catch (_: Exception) { null } }
       val info = if (tools == null) fresh.start(Path.of(thread.workDir), thread.sessionId, said) else fresh.start(Path.of(thread.workDir), thread.sessionId, said, tools)
       if (fresh is j3.agents.acp.ProcessAgentConnection) {
         fresh.started?.process?.let { j3.ui.web.PreviewRoots.started(threadId, it, agent = true) }
@@ -5742,8 +5744,6 @@ class ThreadSession(
       if (ended()) return endedNotice()
       resumed = info.resumed
       _models.value = info.models
-      // What was offered before this start: a pick was made from it.
-      val keptBefore = withContext(Dispatchers.IO) { try { knownModels?.of(agent.id, agent.custom?.command) } catch (_: Exception) { null } }
       ownModels.clear()
       agentsModel = info.currentModelId.takeUnless { info.resumed }
       // A resumed session lists the model that it runs, also when a new session would not.
