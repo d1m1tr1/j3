@@ -160,11 +160,12 @@ internal class SwitchAgents(private val claudeId: String = "claude-test", privat
       offered += message.text
       for (event in plan.before) emit(event)
       if (!dispatch.claim()) return@flow
+      // Before anybody can see that the message is here: an end that the test gives from then on is this turn's.
+      val end = if (plan.holds(message.text)) CompletableDeferred<AgentEvent>().also { open = it } else null
       prompts += message.text
       claimed += agentId to message.text
       for (event in plan.answer(message.text)) emit(event)
-      if (plan.holds(message.text)) {
-        val end = CompletableDeferred<AgentEvent>().also { open = it }
+      if (end != null) {
         holding.complete(Unit)
         emit(end.await())
       }
