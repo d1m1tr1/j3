@@ -86,4 +86,31 @@ class LoginPathTest {
     assertEquals("/usr/local/bin:/usr/bin", agentPath("/usr/local/bin:/usr/bin", null, home) { it == "/usr/local/bin" })
     assertEquals("/usr/bin", agentPath("/usr/bin", null, home) { false })
   }
+
+  @Test
+  fun `askAgain finds a folder that is new on the login PATH`(@TempDir folder: Path) = kotlinx.coroutines.runBlocking {
+    val said = folder.resolve("said")
+    Files.writeString(said, "/login/bin")
+    val stand = shell(folder, "PATH=`/bin/cat '$said'`\nexport PATH\nexec /bin/sh -c \"\$3\" \"\$4\"")
+    val asked = AskedPath { readLoginPath(stand) }
+    asked.start()
+    assertEquals("/login/bin", asked.get())
+    Files.writeString(said, "/login/bin:/new/bin")
+    assertEquals("/login/bin", asked.get(), "asked once")
+    asked.askAgain()
+    assertEquals("/login/bin:/new/bin", asked.get())
+  }
+
+  @Test
+  fun `askAgain keeps the old answer when the shell fails`() = kotlinx.coroutines.runBlocking {
+    val answers = ArrayDeque<() -> String?>(listOf({ "/login/bin" }, { null }, { throw java.io.IOException("no") }))
+    val asked = AskedPath { answers.removeFirst()() }
+    asked.start()
+    assertEquals("/login/bin", asked.get())
+    asked.askAgain()
+    assertEquals("/login/bin", asked.get())
+    asked.askAgain()
+    assertEquals("/login/bin", asked.get())
+    assertEquals(0, answers.size)
+  }
 }

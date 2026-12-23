@@ -1,5 +1,9 @@
 package j3.agents
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -119,29 +123,64 @@ fun loginShell(env: Map<String, String>, windows: Boolean, mac: Boolean): String
   else -> env["SHELL"]?.takeIf { it.startsWith("/") } ?: if (mac) "/bin/zsh" else "/bin/sh"
 }
 
+/** An answer of the login shell ([ask]) that is kept: asked once ([start]), and again only by [askAgain]. */
+internal class AskedPath(private val ask: () -> String?) {
+  @Volatile private var answer = CompletableFuture<String?>()
+  private val started = java.util.concurrent.atomic.AtomicBoolean()
+  private val again = Mutex()
+
+  val isDone: Boolean get() = answer.isDone
+
+  /** Asks on a thread of its own, once. Later calls do nothing. */
+  fun start() {
+    if (!started.compareAndSet(false, true)) return
+    val first = answer
+    thread(isDaemon = true, name = "j3-login-path-start") { first.complete(try { ask() } catch (_: Exception) { null }) }
+  }
+
+  /** The answer, waited for [LOGIN_PATH_LIMIT_MS] and a little more at most; null when there is none. */
+  fun get(): String? = try {
+    answer.get(LOGIN_PATH_LIMIT_MS + 2_000, TimeUnit.MILLISECONDS)
+  }
+  catch (_: InterruptedException) {
+    Thread.currentThread().interrupt()
+    null
+  }
+  catch (_: Exception) {
+    null
+  }
+
+  /** Asks once more, and keeps the new answer; the old one when there is none now. One at a time. */
+  suspend fun askAgain(): Unit = again.withLock {
+    start()
+    runInterruptible(Dispatchers.IO) {
+      // The first answer is there before it is replaced: it never comes after the new one.
+      get()
+      try { ask() } catch (_: IOException) { null }?.let { answer = CompletableFuture.completedFuture(it) }
+    }
+  }
+}
+
 /**
  * The login shell's PATH, asked once per app start on a thread of its own ([start]); [env] waits for the answer,
  * [LOGIN_PATH_LIMIT_MS] at most, and goes on without it. Tests never ask the shell.
  */
 object LoginPath {
-  private val answer = CompletableFuture<String?>()
-  private val started = java.util.concurrent.atomic.AtomicBoolean()
-
-  /** Asks the login shell, once. Later calls do nothing. */
-  fun start() {
-    if (!started.compareAndSet(false, true)) return
+  private val asked = AskedPath {
     // Tests and a j3 without its app never run the user's shell.
     val app = com.intellij.openapi.application.ApplicationManager.getApplication()
-    if (app == null || app.isUnitTestMode) {
-      answer.complete(null)
-      return
-    }
-    thread(isDaemon = true, name = "j3-login-path-start") {
+    if (app == null || app.isUnitTestMode) null
+    else {
       val mac = System.getProperty("os.name").orEmpty().startsWith("Mac", ignoreCase = true)
-      val shell = loginShell(System.getenv(), ON_WINDOWS, mac)
-      answer.complete(try { shell?.let { readLoginPath(it) } } catch (_: Exception) { null })
+      loginShell(System.getenv(), ON_WINDOWS, mac)?.let { readLoginPath(it) }
     }
   }
+
+  /** Asks the login shell, once. Later calls do nothing. */
+  fun start(): Unit = asked.start()
+
+  /** Asks the login shell once more, for a program that was not found: a new folder can be on its PATH since. The old answer stays when the shell gives none. */
+  suspend fun askAgain(): Unit = asked.askAgain()
 
   /**
    * The login PATH, or null when there is none. Off the UI thread it waits for the answer, [LOGIN_PATH_LIMIT_MS] and
@@ -150,8 +189,7 @@ object LoginPath {
   fun path(): String? {
     start()
     val ui = com.intellij.openapi.application.ApplicationManager.getApplication()?.isDispatchThread == true
-    if (ui && !answer.isDone) return null
-    return try { answer.get(LOGIN_PATH_LIMIT_MS + 2_000, TimeUnit.MILLISECONDS) } catch (_: Exception) { null }
+    return if (ui && !asked.isDone) null else asked.get()
   }
 
   /** [base] with the agents' PATH ([withAgentPath]). */
