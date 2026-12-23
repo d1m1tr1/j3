@@ -573,6 +573,8 @@ internal class BrowserPanel(
       BrowserAct.COPY_LINK -> spot.link?.let(::copy)
       BrowserAct.PICTURE_TAB -> spot.picture?.let { view.openInTab(it, spot) }
       BrowserAct.SAVE_PICTURE -> view.savePicture(spot)
+      BrowserAct.COPY_PICTURE -> shoot({ view.picture(spot) }, copyPicture)
+      BrowserAct.ADD_PICTURE -> addPicture { view.picture(spot) }
       BrowserAct.COPY_PICTURE_ADDRESS -> spot.picture?.let(::copy)
       BrowserAct.SEARCH_WEB -> view.openInTab(browserSearch(spot.selection), spot)
       BrowserAct.ADD_LINK -> spot.link?.let { said(messages?.link(it)) }

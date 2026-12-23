@@ -2,8 +2,11 @@ package j3.web
 
 import com.intellij.diagnostic.rethrowControlFlowException
 import com.intellij.openapi.application.EDT
+import j3.browser.Clip
 import j3.browser.WebCommand
 import j3.browser.WebReply
+import j3.browser.cutPicture
+import j3.browser.pictureClip
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -86,9 +89,17 @@ internal class PageControls(private val page: ChromiumPage, private val browser:
   }
 
   /** For the user: what is in sight of the page [document], also while parts of it load. Null when that is not possible now. */
-  suspend fun screenshot(document: Long): ByteArray? = lock.withLock {
+  suspend fun screenshot(document: Long): ByteArray? = forUser(document) { shot(USER_PICTURE) }
+
+  /** The picture at [x], [y] of the view, by its number; null when there is none, or when it is in a frame of another site. */
+  suspend fun pictureAt(document: Long, x: Int, y: Int): Int? = forUser(document) { pictureAt(x, y) }
+
+  /** What is in sight of the picture [node], as the page shows it. */
+  suspend fun picture(document: Long, node: Int): ByteArray? = forUser(document) { picture(node) }
+
+  private suspend fun <T> forUser(document: Long, action: suspend Operation.() -> T?): T? = lock.withLock {
     try {
-      withContext(Dispatchers.IO) { Operation(document, { true }, byUser = true).picture(USER_PICTURE) }
+      withContext(Dispatchers.IO) { Operation(document, { true }, byUser = true).action() }
     }
     catch (_: Revoked) {
       null
@@ -116,12 +127,43 @@ internal class PageControls(private val page: ChromiumPage, private val browser:
       return Json.parseToJsonElement(data) as JsonObject
     }
 
-    suspend fun picture(most: Int): ByteArray {
+    suspend fun shot(most: Int): ByteArray {
       // In the reply three bytes are four letters.
       val reply = send("Page.captureScreenshot", buildJsonObject { put("format", "png"); put("captureBeyondViewport", false) }, maxOf(MAX_REPLY, most / 3 * 4 + 1024))
       val data = Base64.getDecoder().decode((reply["data"] as JsonPrimitive).content)
       check(data.size in 8..most && data.take(8) == PNG)
       return data
+    }
+
+    /** What is in sight, in px of the page, with its place in the page and its zoom. */
+    private suspend fun sight(): JsonObject = send("Page.getLayoutMetrics")["cssVisualViewport"] as? JsonObject ?: throw Revoked()
+    private fun JsonObject.number(key: String): Double = (get(key) as? JsonPrimitive)?.doubleOrNull?.takeIf(Double::isFinite) ?: throw Revoked()
+
+    suspend fun pictureAt(x: Int, y: Int): Int? {
+      val sight = sight()
+      // The engine looks for a place of the page, and the click has one of the view.
+      val hit = send("DOM.getNodeForLocation", buildJsonObject {
+        put("x", (x / sight.number("zoom") + sight.number("pageX")).toInt())
+        put("y", (y / sight.number("zoom") + sight.number("pageY")).toInt())
+      })
+      val node = (hit["backendNodeId"] as? JsonPrimitive)?.intOrNull ?: return null
+      val name = ((send("DOM.describeNode", buildJsonObject { put("backendNodeId", node) })["node"] as? JsonObject)?.get("nodeName") as? JsonPrimitive)?.content
+      return node.takeIf { name?.uppercase() in setOf("IMG", "IMAGE", "INPUT", "CANVAS") }
+    }
+
+    private suspend fun corners(node: Int): List<Double>? {
+      val quads = send("DOM.getContentQuads", buildJsonObject { put("backendNodeId", node) })["quads"] as? JsonArray
+      return (quads?.firstOrNull() as? JsonArray)?.map { (it as? JsonPrimitive)?.doubleOrNull ?: return null }
+    }
+
+    suspend fun picture(node: Int): ByteArray? {
+      val sight = sight()
+      val view = Clip(0.0, 0.0, sight.number("clientWidth"), sight.number("clientHeight"))
+      val corners = corners(node) ?: return null
+      val clip = pictureClip(corners, view) ?: return null
+      val shot = shot(USER_PICTURE)
+      // It moved while the screenshot was made: the cut would be of something else.
+      return if (corners(node) == corners) cutPicture(shot, clip, view) else null
     }
 
     suspend fun execute(command: WebCommand): WebReply {
@@ -145,7 +187,7 @@ internal class PageControls(private val page: ChromiumPage, private val browser:
           val report = page.diagnostics.snapshot(generation, width, height) ?: throw Revoked()
           WebReply(report)
         }
-        WebCommand.Screenshot -> WebReply("Current page", picture(AGENT_PICTURE))
+        WebCommand.Screenshot -> WebReply("Current page", shot(AGENT_PICTURE))
         is WebCommand.Click -> click(command.ref)
         is WebCommand.Type -> {
           if (command.text.length !in 1..8_192) return WebReply("Type between 1 and 8192 characters.", error = true)

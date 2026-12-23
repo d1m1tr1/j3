@@ -382,6 +382,9 @@ internal class LiveTab(
     return page?.screenshot(before)?.takeIf { !closed && document == before }
   }
 
+  override suspend fun picture(spot: WebSpot): ByteArray? =
+    if (closed || spot.document != document) null else page?.picture(spot.id)?.takeIf { !closed && document == spot.document }
+
   override fun savePicture(spot: WebSpot): Boolean {
     val url = spot.picture ?: return false
     if (!still(spot)) return false

@@ -86,6 +86,8 @@ interface WebPage : Disposable {
   fun edit(edit: WebEdit, spot: Long): Boolean
   /** For the user: the part of the page that is in sight, as a PNG. Null when it is not the page [document], or not possible now. */
   suspend fun screenshot(document: Long): ByteArray?
+  /** The picture under the right click [spot] as the page shows it: what of it is in sight. Null as with [screenshot]. */
+  suspend fun picture(spot: Long): ByteArray?
   /** Saves [url] as a download of the page [document]: the user is asked as for each one. */
   fun download(url: String, document: Long)
   /** Clear the page history on both sides of manual control. */

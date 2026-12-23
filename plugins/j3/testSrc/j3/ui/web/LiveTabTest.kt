@@ -510,7 +510,12 @@ class LiveTabTest {
   fun `a screenshot works while the user has the tab, and a page that changed gives none`() = tabs {
     val tab = tab(control = BrowserControl.USER)
     assertArrayEquals(byteArrayOf(1, 2), tab.screenshot())
+    assertArrayEquals(byteArrayOf(7), tab.picture(spot(picture = "https://tern.example/p.png")))
+    assertEquals(null, tab.picture(spot().copy(id = 8)), "it was taken out of the page")
+    val old = spot(picture = "https://tern.example/p.png")
     page.onShot = { page.changes("https://tern.example/b") }
+    assertEquals(null, tab.picture(old))
+    assertEquals(null, tab.picture(old), "of the page before")
     assertEquals(null, tab.screenshot())
     page.onShot = { Disposer.dispose(tab) }
     assertEquals(null, tab.screenshot())

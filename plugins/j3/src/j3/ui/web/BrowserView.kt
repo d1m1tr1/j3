@@ -58,6 +58,7 @@ internal interface BrowserView : Disposable {
   fun edit(edit: WebEdit, spot: WebSpot): Boolean
   /** The part of the page that is in sight, as a PNG; null when it cannot be taken, or when the page changed meanwhile. */
   suspend fun screenshot(): ByteArray?
+  suspend fun picture(spot: WebSpot): ByteArray?
   fun savePicture(spot: WebSpot): Boolean
   /** Closes this tab. */
   fun close()

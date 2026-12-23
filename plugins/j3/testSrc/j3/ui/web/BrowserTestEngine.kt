@@ -88,6 +88,10 @@ internal class TestPage(private val events: WebEvents, private val live: Boolean
     return true
   }
   var onShot: () -> Unit = {}
+  override suspend fun picture(spot: Long): ByteArray? {
+    onShot()
+    return byteArrayOf(7).takeIf { spot == 7L }
+  }
   override suspend fun screenshot(document: Long): ByteArray? {
     if (document != this.document) return null
     onShot()

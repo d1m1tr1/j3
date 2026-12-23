@@ -60,6 +60,14 @@ private fun smokeHome(): Boolean {
          Registry.`is`("ide.browser.jcef.component.update.disable", false)
 }
 
+private val COLOURS = listOf(0xFF0000, 0x00FF00, 0x0000FF, 0xFFFF00)
+
+private fun fourColours(): ByteArray {
+  val image = java.awt.image.BufferedImage(120, 60, java.awt.image.BufferedImage.TYPE_INT_RGB)
+  for (x in 0 until 120) for (y in 0 until 60) image.setRGB(x, y, COLOURS[x / 60 + y / 30 * 2])
+  return java.io.ByteArrayOutputStream().also { javax.imageio.ImageIO.write(image, "png", it) }.toByteArray()
+}
+
 /** Make no outgoing connection. A random path and a fresh cookie name isolate each check on loopback. */
 private class LocalPages(private val run: String) : AutoCloseable {
   private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
@@ -118,13 +126,14 @@ private class LocalPages(private val run: String) : AutoCloseable {
     // Each at a place of its own, for a right click there.
     val places = if (step != "menu") "" else """<style>.at{position:absolute;left:20px;margin:0;padding:4px;height:16px;width:160px;background:#fff}</style>
       <a class="at" style="top:300px" href="other">link</a><input class="at" style="top:340px" value="words" onselect="document.title='Selected'">
-      <input class="at" style="top:380px" type="password" value="j3-smoke-password">"""
+      <input class="at" style="top:380px" type="password" value="j3-smoke-password">
+      <img class="at" style="top:440px;padding:0;height:60px;width:120px" src="data:image/png;base64,${java.util.Base64.getEncoder().encodeToString(fourColours())}">"""
     // The loop asks the other server all the time, in a frame. A script of a private page that was allowed can ask it, as before.
     val target = request.requestURI.rawQuery?.takeIf { it.startsWith("http://127.0.0.1:") && '\'' !in it }.orEmpty()
     val loop = if (step != "loop") "" else """<iframe id="f"></iframe><script>setInterval(() => {
       document.getElementById('f').src = '$target?' + Math.random() }, 25)</script>"""
     request.responseHeaders.set("Content-Security-Policy",
-                                (if (step == "loop") "frame-src *; " else "") + "default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'")
+                                (if (step == "loop") "frame-src *; " else if (step == "menu") "img-src data:; " else "") + "default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'")
     val body = """
       <!doctype html><meta charset="utf-8"><title>$title</title>
       ${if (step == "start") DIAGNOSTIC_FIXTURE else ""}
@@ -458,6 +467,21 @@ private class SmokeRun(private val project: Project, private val fixture: LocalP
     check(field.field && j3.browser.WebEdit.COPY in field.can)
     check(withContext(Dispatchers.EDT) { checkNotNull(j3.ui.web.browserViewOf(tab.tabId)).edit(j3.browser.WebEdit.SELECT_ALL, field) })
     waitTitle(tab, "Selected")
+    for (zoomed in listOf(false, true)) {
+      step = "menu-picture-zoom=$zoomed"
+      if (zoomed) {
+        withContext(Dispatchers.EDT) { checkNotNull(j3.ui.web.browserViewOf(tab.tabId)).zoom(1) }
+        delay(500)
+      }
+      val picture = click(if (zoomed) 506 else 460)
+      check(picture.hasPicture && picture.picture == null)
+      val png = checkNotNull(withContext(Dispatchers.EDT) { checkNotNull(j3.ui.web.browserViewOf(tab.tabId)).picture(picture) })
+      val cut = javax.imageio.ImageIO.read(png.inputStream())
+      val (right, down) = cut.width - 4 to cut.height - 4
+      check(listOf(cut.getRGB(3, 3), cut.getRGB(right, 3), cut.getRGB(3, down), cut.getRGB(right, down)).map { it and 0xFFFFFF } == COLOURS)
+    }
+    step = "menu-screenshot"
+    check((withContext(Dispatchers.EDT) { checkNotNull(j3.ui.web.browserViewOf(tab.tabId)).screenshot() }?.size ?: 0) > 8)
   }
 
   /** Types [address] into the bar of [tab] and presses Enter. */

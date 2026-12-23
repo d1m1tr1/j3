@@ -60,6 +60,7 @@ class BrowserTabTest {
       override fun edit(edit: WebEdit, spot: WebSpot) = still(spot).also { if (it) events += "$edit" }
       override fun savePicture(spot: WebSpot) = still(spot).also { if (it) events += "save ${spot.picture}" }
       override suspend fun screenshot() = shot
+      override suspend fun picture(spot: WebSpot) = shot?.plus(4)
       override fun newTab() { events += "new" }
       override fun close() { events += "close" }
       override fun zoom(delta: Int) { state.value = state.value.copy(zoom = zoomAfter(state.value.zoom, delta)) }
@@ -247,6 +248,10 @@ class BrowserTabTest {
     panel.row("Copy screenshot").doClick(0)
     assertEquals(listOf(3), copied)
     fun lines() = parts(panel).filterIsInstance<javax.swing.JLabel>().filter { it.parent.isVisible }.mapNotNull { it.text }
+    press(spot(), "Copy picture")
+    assertEquals(listOf(3, 4), copied)
+    copied.clear()
+    copied += 0
     shot = null
     panel.row("Copy screenshot").doClick(0)
     assertTrue("j3 could not take the picture. Try again." in lines())

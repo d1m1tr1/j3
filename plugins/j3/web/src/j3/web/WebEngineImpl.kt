@@ -27,6 +27,7 @@ import j3.browser.WebSpot
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -143,6 +144,9 @@ class WebEngineImpl : WebEngine {
   }
 }
 
+/** How long the menu of a picture waits for the place of the picture. */
+private const val PICTURE_WAIT_MS = 600L
+
 internal class ChromiumPage(
   val owner: String,
   private val isolated: Boolean,
@@ -239,13 +243,23 @@ internal class ChromiumPage(
   @Volatile private var spot: Pair<WebSpot, String>? = null
   private val spots = AtomicLong()
 
+  /** The picture under the right click of that id, as the engine numbers the parts of a page. */
+  @Volatile private var pictureNode: Pair<Long, Int>? = null
+
   /** The user made a right click in the frame [frame]; [make] reads what is there. On the engine's thread. */
   fun rightClick(frame: String, make: (id: Long, document: Long) -> WebSpot) {
     if (!usable()) return
     val made = make(spots.incrementAndGet(), document)
     spot = made to frame
-    // A picture can be cut out only after it was found: see [picture].
-    onEdt { events.menu(made.copy(hasPicture = false)) }
+    if (!made.hasPicture) return onEdt { events.menu(made) }
+    // It can be cut out only when it is found by its place: not in a frame of another site, and not while the engine is busy.
+    scope.launch {
+      val found = async { controls?.pictureAt(made.document, made.x, made.y) }
+      val node = withTimeoutOrNull(PICTURE_WAIT_MS) { found.await() }
+      if (closed || spot?.first !== made) return@launch
+      pictureNode = node?.let { made.id to it }
+      events.menu(made.copy(hasPicture = node != null))
+    }
   }
 
   /** The frame of the right click [id]; null when the page, or the last click, is another one. */
@@ -267,6 +281,12 @@ internal class ChromiumPage(
   }
 
   override suspend fun screenshot(document: Long): ByteArray? = controls?.screenshot(document)
+
+  override suspend fun picture(spot: Long): ByteArray? {
+    val (id, node) = pictureNode ?: return null
+    if (id != spot || frameOf(spot) == null) return null
+    return controls?.picture(document, node)
+  }
 
   override fun download(url: String, document: Long) {
     if (usable() && document == this.document && webUri(url) != null) browser?.cefBrowser?.startDownload(url)
