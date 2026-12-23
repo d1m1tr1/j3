@@ -64,11 +64,11 @@ private suspend fun draw(component: java.awt.Component, file: Path): String = wi
 /**
  * `p15 agent-update` (board `AgentUpdate`, sections 1–4): fake `claude`, `codex` and `agy` in the dev home (each
  * lists `update` in its help and changes the version it reports when it updates; `claude`'s update fails, `codex`'s
- * finds nothing newer), held as the programs of Settings › Agents. The page is drawn (1), Antigravity's Update is
+ * finds nothing newer), as the programs of Settings › Agents. The page is drawn (1), Antigravity's Update is
  * pressed and the row and the terminal are drawn while it runs (2), Codex's and Claude's are pressed in turn, and
  * the page is drawn once all three ended (3). Then two Claude Code threads are marked working and the row is drawn
  * (4); a Replay thread started while a Replay update runs says what it waits for. No real CLI is updated, no agent
- * is sent a prompt, and the fakes, the held programs and the marks are taken back at the end.
+ * is sent a prompt, and the fakes and the marks are taken back at the end.
  */
 internal suspend fun p15AgentUpdate(project: Project, remember: (String) -> Unit): String {
   val home = J3Paths.home()
@@ -84,7 +84,9 @@ internal suspend fun p15AgentUpdate(project: Project, remember: (String) -> Unit
     )
   }
   val statesService = AgentStatesService.getInstance()
-  val states = statesService.states
+  // The fakes are the programs of these states alone, which the page shows in place of the app's.
+  val states = statesService.forPage(fakes.map { (id, path) -> AgentProgram(id, path.toString()) })
+  j3.settings.AgentsPageDev.states = states
   val updates = AgentUpdatesService.getInstance()
   val sessions = j3.sessions.ThreadSessions.getInstance()
   val marked = ArrayList<String>()
@@ -104,7 +106,7 @@ internal suspend fun p15AgentUpdate(project: Project, remember: (String) -> Unit
   fun row(id: String): j3.settings.AgentsPageRow {
     val entry = j3.agents.AGENT_CATALOG.first { it.id == id }
     return j3.settings.catalogPageRow(
-      entry, AgentDefinitions.byId(id)?.name ?: entry.name, states.checks.value[id], states.clis.value[id], emptySet(),
+      entry, AgentDefinitions.byId(id)?.name ?: entry.name, j3.settings.rowCheck(states.book.all.value[id], states.checks.value[id]), states.clis.value[id], emptySet(),
       update = updates.updates.value[id], working = j3.settings.workingByAgent()[id] ?: 0, home = System.getProperty("user.home"),
     )
   }
@@ -120,7 +122,6 @@ internal suspend fun p15AgentUpdate(project: Project, remember: (String) -> Unit
   suspend fun ended(id: String): Boolean = withTimeoutOrNull(30_000) { while (updates.updates.value[id] !is j3.settings.UpdateRun.Ended) delay(200); true } ?: false
   suspend fun closeTerminal(id: String) = withContext(ANY_EDT) { updates.terminalOf(id)?.window?.close(com.intellij.openapi.ui.DialogWrapper.CANCEL_EXIT_CODE) }
   try {
-    statesService.held = fakes.map { (id, path) -> AgentProgram(id, path.toString()) }
     states.refresh(anew = true)
     settle()
     val one = page("p15-update-1-rows.png")
@@ -188,8 +189,8 @@ internal suspend fun p15AgentUpdate(project: Project, remember: (String) -> Unit
     for (id in listOf("antigravity", "codex", "claude")) closeTerminal(id)
     for (id in marked) sessions.store.update(id) { t -> t.copy(state = ThreadState.IDLE) }
     withContext(Dispatchers.EDT) { dialog.close(com.intellij.openapi.ui.DialogWrapper.CANCEL_EXIT_CODE) }
-    statesService.held = null
-    states.refresh(anew = true)
+    j3.settings.AgentsPageDev.states = null
+    states.close()
     withContext(Dispatchers.IO) { dir.toFile().deleteRecursively() }
   }
 }
@@ -238,11 +239,11 @@ internal suspend fun p15FilesStates(pictures: Path): String = withContext(ANY_ED
 
 /**
  * `p15 agent-versions` (board `Updates`, frames 1, 2 and 4 to 9): fake `claude` under the dev home's
- * `.local/share/claude/versions/`, fake `codex` under its `lib/node_modules/@openai/codex/`, and fake `agy`, held as the
+ * `.local/share/claude/versions/`, fake `codex` under its `lib/node_modules/@openai/codex/`, and fake `agy`, as the
  * programs of Settings › Agents. [j3.settings.AgentVersionsDev] gives the answers of each frame by address in place of
  * the network, and Claude's user and managed settings are files of the dev home. Each frame is drawn in J3 Light and
  * J3 Dark (`p15-versions-<frame>-<light|dark>.png`); the windows of an update that ended (frames 4 and 8) too. The line
- * says each row's words and buttons, and whether a real fetch ran: it must be 0. Fakes, files and held programs are
+ * says each row's words and buttons, and whether a real fetch ran: it must be 0. Fakes and files are
  * taken back at the end.
  */
 internal suspend fun p15AgentVersions(project: Project): String {
@@ -275,7 +276,6 @@ internal suspend fun p15AgentVersions(project: Project): String {
     if (managedText == null) Files.deleteIfExists(file) else Files.writeString(file, managedText)
   }
   val statesService = AgentStatesService.getInstance()
-  val states = statesService.states
   val versions = j3.settings.AgentVersionsService.getInstance()
   val updates = AgentUpdatesService.getInstance()
   val service = j3.settings.J3SettingsService.getInstance()
@@ -284,20 +284,20 @@ internal suspend fun p15AgentVersions(project: Project): String {
   val said = ArrayList<String>()
   val pictures = ArrayList<String>()
   var dialog: j3.settings.J3SettingsDialog? = null
-  var held: List<AgentProgram> = emptyList()
+  // The fakes are the programs of these states alone, which the page shows in place of the app's.
+  val states = statesService.forPage(listOf("claude" to claudeDir.resolve("claude"), "codex" to codexDir.resolve("codex"), "antigravity" to dir.resolve("agy"))
+                                       .map { (id, path) -> AgentProgram(id, path.toString()) })
   fun row(id: String): String {
     val entry = j3.agents.AGENT_CATALOG.first { it.id == id }
     val cli = states.clis.value[id]
     val on = service.values.value.agentVersionLook
     val known = versions.versions.newest.value[id]?.takeIf { cli?.path != null && it.program == cli.path }
-    val r = j3.settings.catalogPageRow(entry, AgentDefinitions.byId(id)?.name ?: entry.name, states.checks.value[id], cli, emptySet(), home = System.getProperty("user.home"),
+    val r = j3.settings.catalogPageRow(entry, AgentDefinitions.byId(id)?.name ?: entry.name, j3.settings.rowCheck(states.book.all.value[id], states.checks.value[id]), cli, emptySet(), home = System.getProperty("user.home"),
                                        offer = j3.settings.offerOf(cli, known, on), newest = known)
     val source = j3.settings.sourceLine(known, on, System.currentTimeMillis(), System.getProperty("user.home"))?.let { it.before + (it.place ?: "") + it.after }
     return "$id='${r.words}'${r.extraLine?.let { "+'$it'" } ?: ""} ${r.actions.map { it.label + (if (it.primary) "(blue)" else "") }}${source?.let { " src='$it'" } ?: ""}"
   }
   suspend fun again() {
-    // A change of theme makes the page anew, and the page drops what it held: the fakes are held again each time.
-    statesService.held = held
     states.refresh(anew = true)
     versions.lookWhenChecked(states, ids, anew = true)
     delay(800)
@@ -337,11 +337,10 @@ internal suspend fun p15AgentVersions(project: Project): String {
     dev.home = home.toString()
     dev.managedDir = managed.toString()
     dev.answers = mapOf(latest to "2.1.345\n", stable to "2.1.341\n", codexNpm to """{"version":"0.177.1"}""")
-    val fakes = fakes("2.1.341", "2.1.345")
+    fakes("2.1.341", "2.1.345")
     settings(null, null)
     service.change { it.copy(agentVersionLook = true) }
-    held = fakes.map { (id, path) -> AgentProgram(id, path.toString()) }
-    statesService.held = held
+    j3.settings.AgentsPageDev.states = states
     dialog = withContext(Dispatchers.EDT) { j3.settings.J3SettingsDialog(project, j3.settings.SettingsPage.AGENTS).also { it.window.pack() } }
     again()
     frame("1")
@@ -392,12 +391,12 @@ internal suspend fun p15AgentVersions(project: Project): String {
     withContext(ANY_EDT) { updates.terminalOf("claude")?.window?.close(com.intellij.openapi.ui.DialogWrapper.CANCEL_EXIT_CODE) }
     dialog?.let { d -> withContext(Dispatchers.EDT) { d.close(com.intellij.openapi.ui.DialogWrapper.CANCEL_EXIT_CODE) } }
     service.change { it.copy(agentVersionLook = lookBefore) }
-    statesService.held = null
+    j3.settings.AgentsPageDev.states = null
+    states.close()
     dev.answers = null
     dev.home = null
     dev.managedDir = null
     versions.versions.forget()
-    states.refresh(anew = true)
     withContext(Dispatchers.IO) {
       dir.toFile().deleteRecursively()
       managed.toFile().deleteRecursively()

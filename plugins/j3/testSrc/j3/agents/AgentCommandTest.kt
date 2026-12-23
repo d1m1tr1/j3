@@ -186,6 +186,13 @@ class AgentCommandTest {
     val home = dir.resolve("me")
     val located = program(home.resolve("Documents/tools"), "agy")
     val env = j3.settings.withProgram(mapOf("PATH" to "/usr/bin"), located.toString(), windows = false)
-    assertEquals(located.toString(), resolveCommand("agy", env["PATH"], windows = false, home = home.toString()))
+    fun found() = resolveCommand("agy", env["PATH"], windows = false, home = home.toString())
+    // A page of the settings that only holds it leaves nothing behind. It is looked for by its own path.
+    assertNull(found())
+    assertEquals(located.toString(), ((findProgram("antigravity", env, located.toString()) as ProgramFound.There).program.path))
+    assertNull(found())
+    // Stored: its folder is looked in.
+    LocatedFolders.use(listOf(j3.settings.AgentProgram("antigravity", located.toString())))
+    assertEquals(located.toString(), found())
   }
 }

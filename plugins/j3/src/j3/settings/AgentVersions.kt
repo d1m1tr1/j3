@@ -74,6 +74,13 @@ class AgentVersions(
   private val looks = HashMap<String, Long>()
   private var counter = 0L
 
+  /** One more of these for a page of the settings with programs of its own. It begins with the answers that are kept here, and tells nothing back. */
+  fun forPage(): AgentVersions {
+    val made = AgentVersions(scope, fetch, now, on, facts, ready)
+    synchronized(lock) { made.kept.putAll(kept) }
+    return made
+  }
+
   /** Counts the switch-offs: an answer asked before one is neither kept nor shown. */
   private var era = 0L
 
@@ -231,9 +238,12 @@ class AgentVersionsService(private val scope: CoroutineScope) {
    * Once the checks of the agents [ids] that [states] runs have ended (each at most 2 min, each looked for when its own ended), looks for them with the
    * programs found ([anew]: no kept answer). Returns at once: the page never waits.
    */
-  fun lookWhenChecked(states: AgentStates, ids: Collection<String>, anew: Boolean = false) {
-    scope.launch { versions.lookAsChecked(states.checks, { states.clis.value }, ids, anew) }
+  fun lookWhenChecked(states: AgentStates, ids: Collection<String>, anew: Boolean = false, into: AgentVersions = versions) {
+    scope.launch { into.lookAsChecked(states.checks, { states.clis.value }, ids, anew) }
   }
+
+  /** The newest versions for a page of the settings with programs of its own: what they say stays there. */
+  fun forPage(): AgentVersions = versions.forPage()
 
   /** After the update of [agentId] ended: once its check ended, its place is asked anew with the program found then. */
   fun lookAfterUpdate(states: AgentStates, agentId: String) {

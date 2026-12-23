@@ -90,13 +90,19 @@ fun chosen(choices: List<ModelChoice>, id: String?): ModelChoice? = if (id == nu
  * is not signed in; `checking…` until j3 has asked; null for an agent that was found and whose sign-in was not
  * found out: j3 does not claim what it did not check.
  */
-fun signInText(check: j3.settings.AgentCheck?): String? = when (check) {
-  null, j3.settings.AgentCheck.Checking -> "checking…"
-  is j3.settings.AgentCheck.Known -> when {
-    !check.state.found || j3.agents.handshakeFailed(check.state) || check.state.signedIn == false -> SET_UP
-    check.state.signedIn == true -> "signed in"
-    else -> null
+fun signInText(ready: j3.agents.Readiness?): String? = when (ready?.state) {
+  null, j3.agents.ReadyState.NOT_CHECKED -> "checking…"
+  j3.agents.ReadyState.CHECKED -> {
+    val said = ready.check
+    when {
+      said == null -> null
+      !said.found || j3.agents.handshakeFailed(said) || said.signedIn == false -> SET_UP
+      said.signedIn == true -> "signed in"
+      else -> null
+    }
   }
+  // Not installed, or too old: there is something to do before it can run.
+  else -> SET_UP
 }
 
 /** The right of an agent's row: [text], and a tick after it for the agent that is [chosen]. */
@@ -159,11 +165,11 @@ internal object PickerPosition : PopupPositionProvider {
 }
 
 /**
- * What the picker needs from outside its thread: what j3 knows of each agent ([checks], by agent id), a way to ask
+ * What the picker needs from outside its thread: what j3 knows of each agent ([ready], by agent id), a way to ask
  * again ([refresh], a handshake that sends no prompt), and the way to the Agents page of the settings ([setUp]).
  */
 class AgentPickerActions(
-  val checks: kotlinx.coroutines.flow.StateFlow<Map<String, j3.settings.AgentCheck>> = kotlinx.coroutines.flow.MutableStateFlow(emptyMap()),
+  val ready: kotlinx.coroutines.flow.StateFlow<Map<String, j3.agents.Readiness>> = kotlinx.coroutines.flow.MutableStateFlow(emptyMap()),
   val refresh: () -> Unit = {},
   val setUp: () -> Unit = {},
   /** The agents the user turned off in `Show in pickers`: the picker leaves them out. */
@@ -219,10 +225,10 @@ fun ModelPicker(state: ChatState, model: ChatViewModel, open: Boolean, form: Boo
       },
     ) {
       j3.ui.CloseWhenAppLeft { close() }
-      val checks by actions.checks.collectAsState()
+      val ready by actions.ready.collectAsState()
       // A pick is of the agent whose list is drawn: one made on a list that a change of agent has not redrawn yet is dropped.
       val shownAgent = state.newThread?.agentId
-      PickerSections(state, checks, hidden = remember { actions.hidden() }, onAgent = { if (model.pickAgent(it, PickKey.now())) close() },
+      PickerSections(state, ready, hidden = remember { actions.hidden() }, onAgent = { if (model.pickAgent(it, PickKey.now())) close() },
                      onModel = { if (shownAgent != null) model.selectModel(it, forAgent = shownAgent) else model.selectModel(it) },
                      onEffort = { if (shownAgent != null) model.selectEffort(it, forAgent = shownAgent) else model.selectEffort(it) },
                      onSetUp = {
@@ -241,7 +247,7 @@ fun ModelPicker(state: ChatState, model: ChatViewModel, open: Boolean, form: Boo
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun PickerSections(
-  state: ChatState, checks: Map<String, j3.settings.AgentCheck>, onAgent: (String) -> Unit, onModel: (String) -> Unit, onEffort: (String) -> Unit, onSetUp: () -> Unit,
+  state: ChatState, ready: Map<String, j3.agents.Readiness>, onAgent: (String) -> Unit, onModel: (String) -> Unit, onEffort: (String) -> Unit, onSetUp: () -> Unit,
   /** The agents the user turned off in `Show in pickers`. */
   hidden: Set<String> = emptySet(),
   /** The thread the sections are noted for, for a dev run; null for none. */
@@ -276,13 +282,13 @@ internal fun PickerSections(
     if (row != null) {
       // The agents that can run and are shown, and the one chosen whatever j3 knows of it (boards `Agents` and
       // `SwitchAgent`); the others are under More agents….
-      val (listed, more) = j3.settings.pickerChoices(row.agents, checks, hidden, row.agentId)
+      val (listed, more) = j3.settings.pickerChoices(row.agents, ready, hidden, row.agentId)
       // The agent of the thread is listed also when it is gone from Settings.
       val own = listOf(row.agentId to state.agentName).filter { (id, _) -> listed.none { it.first == id } }
       for ((id, name) in own + listed) {
         val chosen = id == row.agentId
         // Only an agent that cannot run is listed with this: the chosen one.
-        val sign = signInText(checks[id]).takeIf { it == SET_UP }
+        val sign = signInText(ready[id]).takeIf { it == SET_UP }
         val why = state.refusedAgents[id].takeIf { !chosen }
         agents += name + "|" + (why ?: agentRowRight(sign, chosen))
         PickerRow(name, chosen, quiet = sign == SET_UP, agentId = id, why = why, onPick = { onAgent(id) }) {
@@ -295,7 +301,7 @@ internal fun PickerSections(
       }
       if (more) {
         // `More agents…` opens Settings › Agents; beside it, how many need a sign-in.
-        val hint = j3.settings.pickerHint(row.agents.map { it.first }, checks)
+        val hint = j3.settings.pickerHint(row.agents.map { it.first }, ready)
         agents += j3.agents.MORE_AGENTS + "|" + hint.orEmpty()
         Box(Modifier.fillMaxWidth().padding(vertical = S.s1).height(KitSpace.stroke).background(Kit.colors.borderStrong))
         PickerRow(j3.agents.MORE_AGENTS, false, onPick = onSetUp) {

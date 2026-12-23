@@ -16,7 +16,6 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.wm.ToolWindow
 import com.intellij.openapi.wm.ToolWindowFactory
-import j3.agents.AgentDefinitions
 import j3.projects.ADD_PROJECT_WAYS
 import j3.projects.CloneNotice
 import j3.projects.CloneTarget
@@ -42,7 +41,7 @@ import kotlinx.coroutines.withContext
 import j3.ui.chat.ThreadFiles
 import j3.ui.chat.ThreadVirtualFile
 import j3.ui.chat.checkedDefaults
-import j3.ui.chat.newThreadDefaults
+import j3.ui.chat.newThreadStart
 import j3.workspace.J3Workspace
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -852,8 +851,7 @@ internal class ThreadsController(private val project: Project, private val scope
 
   /** An empty thread in [folder] with what a new thread starts with; in this checkout. Not on the UI thread. */
   private suspend fun createThreadIn(folder: String): j3.threads.J3Thread {
-    val chosen = j3.settings.J3SettingsService.getInstance().loadedValues().defaults
-    val defaults = newThreadDefaults(threads(), folder, AgentDefinitions.all().map { it.id }.toSet(), chosen = chosen)
+    val defaults = newThreadStart(threads(), folder)
     return sessions.store.create(folder, defaults.agentId, defaults.modelId, "New thread", effortId = defaults.effortId, permissionMode = defaults.permissionMode, modeBeforePlan = defaults.modeBeforePlan)
   }
 
@@ -1316,8 +1314,7 @@ internal class ThreadsController(private val project: Project, private val scope
       val source = sessions.store.get(sourceId) ?: return@launch
       val folder = source.projectPath.trimEnd('/').ifEmpty { "/" }
       if (Scratch.isScratch(folder) || !java.nio.file.Files.isDirectory(java.nio.file.Path.of(folder))) return@launch
-      val chosen = j3.settings.J3SettingsService.getInstance().loadedValues().defaults
-      val defaults = newThreadDefaults(sessions.store.list(), folder, AgentDefinitions.all().map { it.id }.toSet(), chosen = chosen)
+      val defaults = newThreadStart(sessions.store.list(), folder)
       // Whether the branch is there; null when git could not be asked: the folder is no repository now, or the look failed.
       val exists = source.branch?.let { name ->
         runCatching { WorktreeManager().branchThere(folder, name) }.getOrNull()
@@ -1345,11 +1342,9 @@ internal class ThreadsController(private val project: Project, private val scope
     inFront: String?, visibleThreadId: String? = null, made: (String) -> Unit = {}, then: (String) -> Unit = {},
   ) {
     scope.launch(Dispatchers.IO) {
-      // Once the settings file was read: a thread must not start on the defaults by accident.
-      val chosen = j3.settings.J3SettingsService.getInstance().loadedValues().defaults
       val available = threads()
       val target = j3.ui.chat.newThreadProject(inFront, visibleThreadId, available)
-      val defaults = newThreadDefaults(available, target, AgentDefinitions.all().map { it.id }.toSet(), chosen = chosen)
+      val defaults = newThreadStart(available, target)
       // A project whose folder is gone cannot hold a new thread; such a thread starts with no project.
       val folder = defaults.project?.takeIf { java.nio.file.Files.isDirectory(java.nio.file.Path.of(it)) && !Scratch.isScratch(it) }
       val created = if (folder == null) {

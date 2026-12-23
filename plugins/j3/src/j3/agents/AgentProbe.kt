@@ -21,15 +21,15 @@ import kotlin.io.path.deleteRecursively
  */
 data class AgentState(val found: Boolean, val version: String?, val signedIn: Boolean?, val detail: String)
 
-/** [state] in one line: `Found · signed in`, `adapter 0.112.0 · sign-in not checked`, `Not installed`. */
-fun agentStateLine(state: AgentState): String {
+/** [state] in one line, with the [version] of the agent's own program: `Found · signed in`, `Found · 2.1.357 · sign-in not checked`, `Not installed`. */
+fun agentStateLine(state: AgentState, version: String? = null): String {
   if (!state.found) return "Not installed"
   val sign = when (state.signedIn) {
     true -> "signed in"
     false -> "not signed in"
     null -> state.detail.ifEmpty { SIGN_IN_NOT_CHECKED }
   }
-  return "${state.version?.let { "adapter $it" } ?: "Found"} · $sign"
+  return listOfNotNull("Found", version, sign).joinToString(" · ")
 }
 
 const val SIGN_IN_NOT_CHECKED = "sign-in not checked"
@@ -51,12 +51,13 @@ sealed interface ProbeWay {
 
   /**
    * The agent's program is started and asked who it is. [command] gives the program and its arguments in the
-   * environment [env], or null when the agent is not on this machine. It installs and downloads nothing, and it
+   * environment [env], or null when the agent is not on this machine. [env] is asked at each check, with the programs
+   * that a page of the settings holds (null: the stored ones count). It installs and downloads nothing, and it
    * names no program that fetches what it runs (`npx`, `uvx`): a check starts only what lies on the disk, and an
    * adapter that is not there yet is fetched when a thread starts. [missing] is what the user is told then.
    */
   class Handshake(
-    val env: () -> Map<String, String>, val missing: String, val command: suspend (env: Map<String, String>) -> List<String>?,
+    val env: suspend (held: List<j3.settings.AgentProgram>?) -> Map<String, String>, val missing: String, val command: suspend (env: Map<String, String>) -> List<String>?,
     /** Whether the agent counts as found when [command] gives nothing: its own program is there, and j3 fetches its adapter later. */
     val foundWithout: (env: Map<String, String>) -> Boolean = { false },
     /**
@@ -87,13 +88,10 @@ sealed interface ProbeWay {
  * an error. Such words could hold a key.
  */
 class AgentProbe(private val limitMs: Long = 20_000) {
-  /**
-   * [located] is the program a page of the settings holds for the agent and has not stored yet: its folder is
-   * first on the `PATH` of this handshake, as it will be for the agent once the page is applied.
-   */
-  suspend fun probe(definition: AgentDefinition, located: String? = null): AgentState = when (val way = definition.probe) {
+  /** [held] are the located programs of a page of the settings that has not stored them: they stand in for the stored ones in this handshake alone. */
+  suspend fun probe(definition: AgentDefinition, held: List<j3.settings.AgentProgram>? = null): AgentState = when (val way = definition.probe) {
     ProbeWay.BuiltIn -> AgentState(true, null, null, "part of j3")
-    is ProbeWay.Handshake -> handshake(way, located)
+    is ProbeWay.Handshake -> handshake(way, held)
     is ProbeWay.Program -> withContext(Dispatchers.IO) {
       val problem = way.problem()
       if (problem == null) AgentState(true, null, null, "not started until a thread uses it") else AgentState(false, null, null, problem)
@@ -106,9 +104,9 @@ class AgentProbe(private val limitMs: Long = 20_000) {
    * go online as it starts, and nobody asked for that by opening a page. The sign-in is then not checked. The
    * handshake is [probe]'s, after a press of the user's about that agent.
    */
-  suspend fun look(definition: AgentDefinition, located: String? = null): AgentState = when (val way = definition.probe) {
-    ProbeWay.BuiltIn, is ProbeWay.Program -> probe(definition, located)
-    is ProbeWay.Handshake -> withContext(Dispatchers.IO) { looked(way, j3.settings.withProgram(way.env(), located)).said ?: AgentState(true, null, null, SIGN_IN_NOT_CHECKED) }
+  suspend fun look(definition: AgentDefinition, held: List<j3.settings.AgentProgram>? = null): AgentState = when (val way = definition.probe) {
+    ProbeWay.BuiltIn, is ProbeWay.Program -> probe(definition, held)
+    is ProbeWay.Handshake -> withContext(Dispatchers.IO) { looked(way, way.env(held)).said ?: AgentState(true, null, null, SIGN_IN_NOT_CHECKED) }
   }
 
   /**
@@ -119,17 +117,21 @@ class AgentProbe(private val limitMs: Long = 20_000) {
    * `--help` the same way, and only whether that lists an update command is kept ([offersUpdate]). It is sent nothing and opens no session.
    */
   suspend fun cli(agentId: String, env: Map<String, String>, located: String?, limitMs: Long = 5_000): j3.settings.CliInfo? = withContext(Dispatchers.IO) {
-    val name = j3.settings.cliName(agentId) ?: return@withContext null
-    val path = located ?: resolveCommand(name, env["PATH"] ?: System.getenv("PATH")) ?: return@withContext j3.settings.CliInfo(null, null, located = false)
-    // A program that has gone, or is no executable file, is never started: the row says so.
-    if (j3.settings.programProblem(path) != null) return@withContext j3.settings.CliInfo(path, null, located != null)
+    if (j3.settings.cliName(agentId) == null) return@withContext null
+    val program = when (val found = findProgram(agentId, env, located)) {
+      ProgramFound.Missing -> return@withContext j3.settings.CliInfo(null, null, located = false)
+      // A program that has gone, or is no executable file, is never started: the row says so.
+      is ProgramFound.LocatedGone -> return@withContext j3.settings.CliInfo(found.path, null, located = true, gone = true)
+      is ProgramFound.There -> found.program
+    }
+    val path = program.path
     val folder = Files.createTempDirectory("j3-probe")
     try {
       val version = printed(listOf(path, "--version"), env, folder, limitMs, CLI_OUTPUT_READ, withErrors = false)?.let { j3.settings.versionIn(it) }
       // Asked only of a program that answered with its version. A help that failed or did not come in time lists
       // nothing: no button, never a guessed command.
       val updates = version != null && offersUpdate(printed(listOf(path, "--help"), env, folder, limitMs, HELP_READ, withErrors = true))
-      j3.settings.CliInfo(path, version, located != null, updates)
+      j3.settings.CliInfo(path, version, program.located, updates, program = program)
     }
     finally {
       @OptIn(kotlin.io.path.ExperimentalPathApi::class)
@@ -305,8 +307,8 @@ class AgentProbe(private val limitMs: Long = 20_000) {
     return Looked(null, command)
   }
 
-  private suspend fun handshake(way: ProbeWay.Handshake, located: String? = null): AgentState = withContext(Dispatchers.IO) {
-    val env = j3.settings.withProgram(way.env(), located)
+  private suspend fun handshake(way: ProbeWay.Handshake, held: List<j3.settings.AgentProgram>?): AgentState = withContext(Dispatchers.IO) {
+    val env = way.env(held)
     val until = System.nanoTime() + limitMs * 1_000_000
     val found = looked(way, env)
     found.said?.let { return@withContext it }

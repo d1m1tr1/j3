@@ -220,30 +220,24 @@ class SettingsPagesTest {
     // Configure has Check Again, which asks the program itself, and the sign-in in a terminal.
     assertEquals(listOf(AgentButton.CONFIGURE), row.actions.map { it.button })
     // The welcome page offers the sign-in for an agent that did not say it is signed in, and its use.
-    assertEquals(listOf(j3.welcome.WelcomeAction.SIGN_IN, j3.welcome.WelcomeAction.USE), j3.welcome.welcomeActions("codex", looked))
-    assertEquals(WelcomeAgentRow("codex", "Codex", AgentDot.READY, "Found · sign-in not checked"), welcomeAgentRow("codex", "Codex", looked))
+    val ready = j3.agents.Readiness("codex", CliInfo("/opt/bin/codex", "2.1.4", located = false).found("codex"), "2.1.4", null, looked.state)
+    assertEquals(listOf(j3.welcome.WelcomeAction.SIGN_IN, j3.welcome.WelcomeAction.USE), j3.welcome.welcomeActions("codex", ready))
+    assertEquals(WelcomeAgentRow("codex", "Codex", AgentDot.READY, "Found · 2.1.4 · sign-in not checked"), welcomeAgentRow("codex", "Codex", ready))
     // A picker claims nothing of a sign-in that was not checked.
-    assertNull(j3.ui.chat.signInText(looked))
+    assertNull(j3.ui.chat.signInText(ready))
   }
-
-  @Test
-  fun `part 20 - a check fetches nothing - an agent is being checked or is known, and a found agent whose adapter comes later says so`() {
-    val later = AgentCheck.Known(AgentState(true, null, null, j3.agents.CODEX_ADAPTER_LATER))
-    assertEquals(WelcomeAgentRow("codex", "Codex", AgentDot.READY, "Found · its adapter is fetched when the first thread starts"), welcomeAgentRow("codex", "Codex", later))
-  }
-
 
   @Test
   fun `the welcome page's row of an agent says what is known - checking, ready, not signed in, not found with the reason`() {
     // The row the Agents page had before phase 10, which the welcome page keeps: the same cases under its new name.
     assertEquals(WelcomeAgentRow("a", "A", AgentDot.OFF, "Checking…"), welcomeAgentRow("a", "A", null))
-    assertEquals(WelcomeAgentRow("a", "A", AgentDot.OFF, "Checking…"), welcomeAgentRow("a", "A", AgentCheck.Checking))
-    assertEquals(WelcomeAgentRow("a", "A", AgentDot.READY, "adapter 1.2 · signed in"), welcomeAgentRow("a", "A", AgentCheck.Known(AgentState(true, "1.2", true, ""))))
-    assertEquals(WelcomeAgentRow("a", "A", AgentDot.ATTENTION, "Found · not signed in"), welcomeAgentRow("a", "A", AgentCheck.Known(AgentState(true, null, false, ""))))
-    assertEquals(WelcomeAgentRow("a", "A", AgentDot.READY, "Found · sign-in not checked"), welcomeAgentRow("a", "A", AgentCheck.Known(AgentState(true, null, null, ""))))
+    assertEquals(WelcomeAgentRow("a", "A", AgentDot.OFF, "Checking…"), welcomeAgentRow("a", "A", j3.agents.Readiness("a", null, null, null, null)))
+    assertEquals(WelcomeAgentRow("a", "A", AgentDot.READY, "Found · signed in"), welcomeAgentRow("a", "A", j3.agents.Readiness("a", null, null, null, AgentState(true, "1.2", true, ""))))
+    assertEquals(WelcomeAgentRow("a", "A", AgentDot.ATTENTION, "Found · not signed in"), welcomeAgentRow("a", "A", j3.agents.Readiness("a", null, null, null, AgentState(true, null, false, ""))))
+    assertEquals(WelcomeAgentRow("a", "A", AgentDot.READY, "Found · sign-in not checked"), welcomeAgentRow("a", "A", j3.agents.Readiness("a", null, null, null, AgentState(true, null, null, ""))))
     assertEquals(
       WelcomeAgentRow("a", "A", AgentDot.OFF, "Not installed", "It is downloaded with the first thread."),
-      welcomeAgentRow("a", "A", AgentCheck.Known(AgentState(false, null, null, "It is downloaded with the first thread."))),
+      welcomeAgentRow("a", "A", j3.agents.Readiness("a", null, null, null, AgentState(false, null, null, "It is downloaded with the first thread."))),
     )
   }
 
@@ -271,7 +265,7 @@ class SettingsPagesTest {
     assertEquals("2.4.1 · ~/bin/claude · the adapter did not start", agentRow(claude, known(false, null, "a program's own words"), found, home).line)
     val locate = listOf(AgentButton.LOCATE, AgentButton.INSTALL)
     assertEquals(AgentRowView("claude", "Claude Code", mark, "Not found on PATH", null, locate), agentRow(claude, known(true, true), CliInfo(null, null, false), home))
-    assertEquals(AgentRowView("claude", "Claude Code", mark, "Not found at ~/gone/claude", null, locate), agentRow(claude, known(true, true), CliInfo("$home/gone/claude", null, true), home))
+    assertEquals(AgentRowView("claude", "Claude Code", mark, "Not found at ~/gone/claude", null, locate), agentRow(claude, known(true, true), CliInfo("$home/gone/claude", null, true, gone = true), home))
     // An agent the user added: its command in the monospace face, or what is wrong with its program.
     val own = AgentShown("custom:opencode", "OpenCode", command = listOf("opencode", "acp"))
     val ownMark = agentMark("custom:opencode", "OpenCode")
@@ -331,21 +325,18 @@ class SettingsPagesTest {
   }
 
   @Test
-  fun `Codex on c29bd89be3 - a check runs with the program the page holds, and with none when the page took the stored one out`(@org.junit.jupiter.api.io.TempDir dir: java.nio.file.Path) {
-    fun program(folder: String) = java.nio.file.Files.createDirectories(dir.resolve(folder)).resolve("codex").also {
-      java.nio.file.Files.writeString(it, "#!/bin/sh\n")
-      it.toFile().setExecutable(true)
-    }.toString()
-    val old = program("old")
-    val other = program("other")
-    val base = mapOf("PATH" to "/new/bin:/usr/bin")
-    val stored = listOf(AgentProgram("codex", old))
-    // No page holds anything: the stored program's folder is first.
-    assertEquals("${dir.resolve("old")}:/new/bin:/usr/bin", probeEnv(base, stored, null, "codex")["PATH"])
-    // The page holds another program, or none: the stored one's folder is not on the PATH of the check at all.
-    assertEquals("${dir.resolve("other")}:/new/bin:/usr/bin", probeEnv(base, stored, listOf(AgentProgram("codex", other)), "codex")["PATH"])
-    assertEquals("/new/bin:/usr/bin", probeEnv(base, stored, emptyList(), "codex")["PATH"])
-    assertEquals("/new/bin:/usr/bin", probeEnv(base, stored, null, "claude")["PATH"])
+  fun `N90 - Apply writes only what the page changed`() {
+    val claude = AgentProgram("claude", "/a/claude")
+    val codex = AgentProgram("codex", "/a/codex")
+    val other = AgentProgram("codex", "/b/codex")
+    // The page opened with both, and changed Claude's. Meanwhile Codex's was taken out, or another one was stored.
+    val held = listOf(AgentProgram("claude", "/new/claude"), codex)
+    assertEquals(listOf(AgentProgram("claude", "/new/claude")), editedPrograms(listOf(claude), listOf(claude, codex), held))
+    assertEquals(listOf(AgentProgram("claude", "/new/claude"), other), editedPrograms(listOf(claude, other), listOf(claude, codex), held))
+    // Taken out and put in on the page.
+    assertEquals(listOf(other), editedPrograms(listOf(claude, other), listOf(claude, codex), listOf(codex)))
+    assertEquals(listOf(claude, codex), editedPrograms(listOf(claude), listOf(claude), listOf(claude, codex)))
+    assertEquals(listOf(other), editedPrograms(listOf(other), listOf(codex), listOf(codex)), "nothing was changed")
   }
 
   @Test

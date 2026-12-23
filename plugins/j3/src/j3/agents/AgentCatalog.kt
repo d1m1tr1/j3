@@ -87,6 +87,9 @@ sealed interface AgentRowState {
   /** The program is not on `PATH`. */
   data object NotInstalled : AgentRowState
 
+  /** The program that the user located at [path] is gone. */
+  data class LocatedGone(val path: String) : AgentRowState
+
   /** The program is there; whether it is signed in was not found out (or it was not asked yet). */
   data class Found(val version: String?) : AgentRowState
 
@@ -142,15 +145,16 @@ private const val NOT_AN_AGENT = "Did not answer as an agent does"
  * The words of a row, as the Agents board writes them: `Ready · 2.1.4 · signed in`, `Needs sign-in`, `Too old:
  * 0.3.1, needs 0.4`, `Not found on PATH`, `Did not answer as an agent does`, `Not supported yet: has no ACP mode ·
  * checked 2026-12-01`. A program that failed gets that one sentence whatever it said; a version is shown only
- * when it is a version.
+ * when it is a version. [home] is the user's folder, written `~` in the path of a program that is gone.
  */
-fun rowWords(state: AgentRowState, name: String = "the agent"): String = when (state) {
+fun rowWords(state: AgentRowState, name: String = "the agent", home: String = ""): String = when (state) {
   is AgentRowState.Ready -> listOfNotNull("Ready", version(state.version), SIGNED_IN).joinToString(" · ")
   // The Update board writes a program that answered as an agent `Ready`, its sign-in not checked.
   is AgentRowState.Found -> listOfNotNull("Ready", version(state.version), SIGN_IN_UNCHECKED).joinToString(" · ")
   AgentRowState.NeedsSignIn -> "Needs sign-in"
   is AgentRowState.TooOld -> "Too old" + (version(state.version)?.let { ": $it" } ?: "") + (version(state.min)?.let { ", needs $it" } ?: "")
   AgentRowState.NotInstalled -> "Not found on PATH"
+  is AgentRowState.LocatedGone -> "Not found at " + j3.settings.shortPath(state.path, home)
   is AgentRowState.Failed -> NOT_AN_AGENT
   is AgentRowState.NoAcpMode -> "Installed " + (version(state.version) ?: "version") + " has no ACP mode · an update of " + lineOf(name.take(400), 60) + " adds it"
   is AgentRowState.NotSupported -> "Not supported yet: has no ACP mode · checked " + lineOf(state.checkedOn.take(40), 10)
@@ -163,7 +167,7 @@ enum class RowTone { GOOD, ATTENTION, DIM, BAD }
 fun rowTone(state: AgentRowState): RowTone = when (state) {
   is AgentRowState.Ready, is AgentRowState.Found -> RowTone.GOOD
   AgentRowState.NeedsSignIn, is AgentRowState.TooOld, is AgentRowState.NoAcpMode -> RowTone.ATTENTION
-  AgentRowState.NotInstalled, is AgentRowState.NotSupported -> RowTone.DIM
+  AgentRowState.NotInstalled, is AgentRowState.LocatedGone, is AgentRowState.NotSupported -> RowTone.DIM
   is AgentRowState.Failed, is AgentRowState.HelpCheckFailed -> RowTone.BAD
 }
 
@@ -178,7 +182,7 @@ fun rowControls(state: AgentRowState, canSignIn: Boolean): List<RowControl> = wh
   is AgentRowState.Ready, is AgentRowState.Found -> listOf(RowControl.CONFIGURE)
   AgentRowState.NeedsSignIn -> if (canSignIn) listOf(RowControl.SIGN_IN) else emptyList()
   is AgentRowState.TooOld, is AgentRowState.NoAcpMode -> listOf(RowControl.UPDATE)
-  AgentRowState.NotInstalled -> listOf(RowControl.LOCATE, RowControl.INSTALL)
+  AgentRowState.NotInstalled, is AgentRowState.LocatedGone -> listOf(RowControl.LOCATE, RowControl.INSTALL)
   is AgentRowState.Failed, is AgentRowState.HelpCheckFailed -> listOf(RowControl.RETRY)
   is AgentRowState.NotSupported -> emptyList()
 }
@@ -275,7 +279,7 @@ fun restartNotice(agentId: String, name: String): String =
  * the user's: it has no [AgentDefinition.custom]. Null for an entry without a command and for a built-in agent,
  * which has j3's own definition.
  */
-fun catalogDefinition(entry: AgentCatalogEntry, probeEnv: (() -> Map<String, String>)? = null, env: () -> Map<String, String>): AgentDefinition? {
+fun catalogDefinition(entry: AgentCatalogEntry, probeEnv: (suspend (List<j3.settings.AgentProgram>?) -> Map<String, String>)? = null, env: () -> Map<String, String>): AgentDefinition? {
   val command = entry.commands.firstOrNull()
   if (entry.builtIn || command.isNullOrEmpty()) return null
   // A thread starts it only when its help names its ACP words, as a check does: never with words it could take for a prompt.
@@ -290,7 +294,7 @@ fun catalogDefinition(entry: AgentCatalogEntry, probeEnv: (() -> Map<String, Str
   return AgentDefinition(
     entry.id, entry.name, learnsModes = true,
     probe = ProbeWay.Handshake(
-      probeEnv ?: env, "${entry.name} was not found on your PATH.",
+      probeEnv ?: { env() }, "${entry.name} was not found on your PATH.",
       { found -> resolveCommand(command.first(), found["PATH"])?.let { listOf(it) + command.drop(1) } },
       offers = { found, argv -> AgentProbe().helpOf(argv, found)?.let { offersAcp(command, it) } },
     ),

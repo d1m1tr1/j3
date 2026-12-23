@@ -22,7 +22,8 @@ fun skippedPathEntry(entry: String, home: String = System.getProperty("user.home
 }
 
 /**
- * The folders of the programs that the user located by their full paths ([j3.settings.withProgram]). Such a folder
+ * The folders of the programs that the user located by their full paths, as the settings store them
+ * ([AgentDefinitions.programs]): never one that a page of the settings only holds. Such a folder
  * is looked in also when [skippedPathEntry] would pass over it: the user named the program in it.
  */
 object LocatedFolders {
@@ -30,6 +31,11 @@ object LocatedFolders {
 
   fun add(folder: String) {
     folders += normalPath(folder)
+  }
+
+  /** Takes the folders of the stored [programs]. */
+  fun use(programs: List<j3.settings.AgentProgram>) {
+    if (!ON_WINDOWS) for (each in programs) if (each.path.startsWith("/")) add(j3.settings.programFolder(each.path, windows = false))
   }
 
   operator fun contains(folder: String): Boolean = normalPath(folder) in folders

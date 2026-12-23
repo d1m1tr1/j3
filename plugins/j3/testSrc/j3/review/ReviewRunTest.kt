@@ -12,6 +12,25 @@ class ReviewRunTest {
     ReviewAsk("t1", title, scope, base, files, folder)
 
   @Test
+  fun `N90 - a reviewer that is missing or too old is not chosen, and one that was not checked yet only by the user`() {
+    val answered = j3.agents.AgentState(true, null, null, "")
+    fun there(id: String) = j3.agents.ProgramFound.There(j3.agents.InstalledProgram(id, "/x/$id", "/x/$id", j3.agents.FileMark("/x/$id", 1, 1), located = false, script = false))
+    fun ready(id: String, found: j3.agents.ProgramFound?, version: String?, check: j3.agents.AgentState?) = id to j3.agents.Readiness(id, found, version, j3.agents.minimumOf(id), check)
+    val ids = listOf("claude", "codex", "gemini", "opencode", "copilot")
+    val book = mapOf(
+      ready("claude", j3.agents.ProgramFound.Missing, null, answered), ready("codex", there("codex"), "0.160.0", answered), ready("gemini", there("gemini"), "0.60.0", answered),
+      ready("copilot", there("copilot"), "1.0", null),
+    )
+    assertEquals(listOf("gemini"), readyReviewers(ids, book), "OpenCode was not checked, and Copilot was not asked")
+    assertEquals(setOf("opencode"), notCheckedYet(ids, book))
+    fun reviewer(chosen: String?) = reviewerFor("antigravity", chosen, readyReviewers(ids, book), notCheckedYet(ids, book))
+    assertEquals("gemini", reviewer(null))
+    assertEquals("gemini", reviewer("claude"))
+    assertEquals("gemini", reviewer("codex"))
+    assertEquals("opencode", reviewer("opencode"))
+  }
+
+  @Test
   fun reviewerFor() {
     assertEquals("codex", reviewerFor("claude", null, listOf("claude", "codex")))
     assertEquals("claude", reviewerFor("claude", "codex", listOf("claude")))

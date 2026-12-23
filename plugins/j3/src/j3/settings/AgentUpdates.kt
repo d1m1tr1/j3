@@ -124,10 +124,10 @@ class AgentUpdatesService : Disposable {
       ApplicationManager.getApplication().invokeLater({
         if (runs[agentId] === terminal) {
           _updates.update { it + (agentId to UpdateRun.Ended(before, exit)) }
-          val states = AgentStatesService.getInstance().states
-          states.refresh(agentId, anew = true, handshake = true)
+          val service = AgentStatesService.getInstance()
+          service.askAnew(agentId)
           // The new program's place is asked anew: the row says what is true after the update.
-          AgentVersionsService.getInstance().lookAfterUpdate(states, agentId)
+          AgentVersionsService.getInstance().lookAfterUpdate(service.states, agentId)
         }
         AGENT_UPDATES.end(agentId)
       }, com.intellij.openapi.application.ModalityState.any())

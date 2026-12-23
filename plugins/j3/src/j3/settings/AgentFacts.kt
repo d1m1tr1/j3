@@ -1,6 +1,11 @@
 package j3.settings
 
 import j3.agents.AgentState
+import j3.agents.FileMark
+import j3.agents.InstalledProgram
+import j3.agents.ProgramFound
+import j3.agents.Readiness
+import j3.agents.ReadyState
 import j3.agents.VERSION
 import j3.git.lineOf
 import java.io.File
@@ -17,8 +22,35 @@ import java.nio.file.Path
 /**
  * The vendor's program of an agent as j3 found it: where ([path]; null when not found), its [version] when it
  * printed one, whether the user [located] it, and whether its own help lists an update command ([updates]).
+ * [gone]: the user located it at [path], and it is not there any more or cannot be started. [program] is its file.
  */
-data class CliInfo(val path: String?, val version: String?, val located: Boolean, val updates: Boolean = false)
+data class CliInfo(
+  val path: String?, val version: String?, val located: Boolean, val updates: Boolean = false, val gone: Boolean = false, val program: InstalledProgram? = null,
+)
+
+/** This as a program of [agentId] that was looked for. */
+internal fun CliInfo.found(agentId: String): ProgramFound = when {
+  path == null -> ProgramFound.Missing
+  gone -> ProgramFound.LocatedGone(path)
+  else -> ProgramFound.There(program ?: InstalledProgram(agentId, path, path, FileMark(path, 0, 0), located, script = true))
+}
+
+/** The program that [this] knows, as a row shows it; null while it was not looked for. */
+internal val Readiness.cli: CliInfo?
+  get() = when (val found = found) {
+    null -> null
+    ProgramFound.Missing -> CliInfo(null, null, located = false)
+    is ProgramFound.LocatedGone -> CliInfo(found.path, null, located = true, gone = true)
+    is ProgramFound.There -> CliInfo(found.program.path, version, found.program.located, updates, program = found.program)
+  }
+
+/** What a row makes of [readiness] while [asking] says whether the agent is asked now: `Checking…` then, and before anything is known. */
+internal fun rowCheck(readiness: Readiness?, asking: AgentCheck?): AgentCheck? = when {
+  asking == AgentCheck.Checking -> AgentCheck.Checking
+  readiness == null || readiness.state == ReadyState.NOT_CHECKED -> null
+  // Its program was found by a start, and nobody asked the agent.
+  else -> AgentCheck.Known(readiness.check ?: AgentState(true, null, null, j3.agents.SIGN_IN_NOT_CHECKED))
+}
 
 /** The name of the vendor's program of a built-in agent, a catalogue agent's the first word of its command; null for any other. */
 fun cliName(agentId: String): String? = when (agentId) {
@@ -155,7 +187,7 @@ fun agentRowFacts(cli: CliInfo?, state: AgentState?, home: String): AgentRowFact
   if (cli == null) return AgentRowFacts(AGENT_CHECKING, null, emptyList())
   val path = cli.path
   if (path == null) return AgentRowFacts("Not found on PATH", null, listOf(AgentButton.LOCATE, AgentButton.INSTALL))
-  if (cli.located && programProblem(path) != null) return AgentRowFacts("Not found at ${shortPath(path, home)}", null, listOf(AgentButton.LOCATE, AgentButton.INSTALL))
+  if (cli.gone) return AgentRowFacts("Not found at ${shortPath(path, home)}", null, listOf(AgentButton.LOCATE, AgentButton.INSTALL))
   val line = listOfNotNull(cli.version?.takeIf { VERSION.matches(it) }, shortPath(path, home), signInPhrase(state)).joinToString(" · ")
   val status = if (state != null && (!state.found || j3.agents.handshakeFailed(state))) null else if (state?.signedIn == false) AgentDot.ATTENTION else AgentDot.READY
   return AgentRowFacts(line, status, listOf(AgentButton.CONFIGURE))
@@ -180,8 +212,6 @@ fun installPage(agentId: String): String? = when (agentId) {
  */
 fun withProgram(env: Map<String, String>, located: String?, windows: Boolean = j3.agents.ON_WINDOWS): Map<String, String> {
   if (located == null || programProblem(located, windows) != null) return env
-  // The user named the program: its folder is looked in, wherever it is ([j3.agents.skippedPathEntry]).
-  if (!windows) j3.agents.LocatedFolders.add(programFolder(located, windows))
   return programFolderFirst(env, programFolder(located, windows), windows)
 }
 
@@ -252,20 +282,32 @@ private fun buttonOf(control: j3.agents.RowControl): AgentButton = when (control
 
 /**
  * The state of [entry]'s row from its check ([check]) and its program ([cli]); null while the agent is asked. An
- * entry without a command is not supported whatever was asked. The version is the program's own when it printed
- * one, else the handshake's. A located program that is gone counts as not found.
+ * entry without a command is not supported whatever was asked. The agent is there only when its program is: a check
+ * alone, which can be of the adapter, says nothing of that.
  */
 fun catalogRowState(entry: j3.agents.AgentCatalogEntry, check: AgentCheck?, cli: CliInfo?): j3.agents.AgentRowState? {
   if (entry.commands.isEmpty() && !entry.builtIn) return j3.agents.AgentRowState.NotSupported(entry.checkedOn)
   val state = (check as? AgentCheck.Known)?.state ?: return null
-  val program = cli?.path?.takeIf { !(cli.located && programProblem(it) != null) }
-  val path = program ?: if (state.found) "" else null
-  // A program that is there and did not answer the handshake as an agent does has failed; one without an ACP mode is not supported.
-  val failed = j3.agents.handshakeFailed(state) && state.detail != j3.agents.NO_ACP_MODE && state.detail != j3.agents.HELP_CHECK_FAILED
-  // Threads of a built-in agent run the copy in its adapter, and the version of a check is the adapter's: neither makes
-  // the agent too old. #90, Run 2 (Task 5) takes this out, with the installed program and its own version.
-  val judged = if (entry.builtIn) entry.copy(minVersion = null) else entry
-  return j3.agents.catalogState(judged, path, state.copy(found = state.found && !failed, version = cli?.version ?: state.version))
+  return readyRowState(entry, Readiness(entry.id, (cli ?: CliInfo(null, null, false)).found(entry.id), cli?.version, entry.minVersion, state))
+}
+
+/** The state of [entry]'s row from what is known of the agent, asked in the order of [ReadyState]. One that was not checked yet counts as found. */
+fun readyRowState(entry: j3.agents.AgentCatalogEntry, ready: Readiness): j3.agents.AgentRowState {
+  if (entry.commands.isEmpty() && !entry.builtIn) return j3.agents.AgentRowState.NotSupported(entry.checkedOn)
+  return when (ready.state) {
+    ReadyState.NOT_CHECKED -> j3.agents.AgentRowState.Found(null)
+    ReadyState.NOT_INSTALLED -> j3.agents.AgentRowState.NotInstalled
+    ReadyState.LOCATED_GONE -> j3.agents.AgentRowState.LocatedGone((ready.found as ProgramFound.LocatedGone).path)
+    ReadyState.TOO_OLD -> j3.agents.AgentRowState.TooOld(ready.version.orEmpty(), ready.minimum.orEmpty())
+    ReadyState.CHECKED -> {
+      val state = ready.check ?: AgentState(true, null, null, j3.agents.SIGN_IN_NOT_CHECKED)
+      // A program that is there and did not answer the handshake as an agent does has failed; one without an ACP mode is not supported.
+      val failed = j3.agents.handshakeFailed(state) && state.detail != j3.agents.NO_ACP_MODE && state.detail != j3.agents.HELP_CHECK_FAILED
+      // The version that a check of a built-in agent gives is its adapter's.
+      val version = ready.version ?: state.version.takeIf { !entry.builtIn }
+      j3.agents.catalogState(entry, (ready.found as? ProgramFound.There)?.program?.path.orEmpty(), state.copy(found = state.found && !failed, version = version))
+    }
+  }
 }
 
 private fun runs(state: j3.agents.AgentRowState?): Boolean = state is j3.agents.AgentRowState.Ready || state is j3.agents.AgentRowState.Found
@@ -303,12 +345,12 @@ fun catalogPageRow(
   val ended = (update as? UpdateRun.Ended)?.takeIf { state != null && (hasProgram(state) || it.exit != 0) }
   val failed = ended != null && ended.exit != 0
   // After an update that ended well, the new look says what is true; the end words stand until it answered.
-  val endWords = ended?.takeIf { failed || offer == null }?.let { j3.agents.updateEndWords(it.before, cli?.version, it.exit, j3.agents.rowWords(state!!, name).substringBefore(" · ")) }
+  val endWords = ended?.takeIf { failed || offer == null }?.let { j3.agents.updateEndWords(it.before, cli?.version, it.exit, j3.agents.rowWords(state!!, name, home).substringBefore(" · ")) }
   val said = offer?.takeIf { running == null && endWords == null && hasProgram(state) }?.let { j3.agents.offerWords(it, name, newest?.place, newest?.claude, home) }
   val words = when {
     running != null -> j3.agents.updatingWords(name)
     endWords != null -> endWords
-    else -> j3.agents.rowWords(state!!, name) + (if (stillNot) " · still not signed in" else "") + (said?.words?.let { " · $it" } ?: "")
+    else -> j3.agents.rowWords(state!!, name, home) + (if (stillNot) " · still not signed in" else "") + (said?.words?.let { " · $it" } ?: "")
   }
   val tone = when {
     running != null -> j3.agents.RowTone.DIM
@@ -348,35 +390,45 @@ fun catalogPageRow(
 
 /** Whether a row in [state] stands for a program that is there: only such a program can update itself. */
 private fun hasProgram(state: j3.agents.AgentRowState?): Boolean =
-  state != null && state != j3.agents.AgentRowState.NotInstalled && state !is j3.agents.AgentRowState.NotSupported
+  state != null && state != j3.agents.AgentRowState.NotInstalled && state !is j3.agents.AgentRowState.LocatedGone && state !is j3.agents.AgentRowState.NotSupported
 
-/** The state of each agent of [ids] for the pickers: a catalogue agent's row state, Claude and Codex found while unasked; any other agent (Replay, the user's) can run. */
-private fun pickerStates(ids: List<String>, checks: Map<String, AgentCheck>): Map<String, j3.agents.AgentRowState> = ids.mapNotNull { id ->
+/**
+ * The state of each agent of [ids] for the pickers, by the [book]. One that was not checked yet can be picked: the
+ * start checks for itself. An agent with no row of the catalogue (Replay, the user's) can run unless it was not found.
+ */
+private fun pickerStates(ids: List<String>, book: Map<String, Readiness>): Map<String, j3.agents.AgentRowState> = ids.associateWith { id ->
   val entry = j3.agents.AGENT_CATALOG.firstOrNull { it.id == id }
-  val state = when {
+  val ready = book[id] ?: Readiness(id, null, null, null, null)
+  when {
     // An agent the user added runs when its program was found; Replay is j3's own.
-    entry == null -> if ((checks[id] as? AgentCheck.Known)?.state?.found == false) j3.agents.AgentRowState.NotInstalled else j3.agents.AgentRowState.Ready(null)
-    else -> catalogRowState(entry, checks[id], null) ?: j3.agents.AgentRowState.Found(null).takeIf { entry.builtIn }
+    entry == null -> if (ready.check?.found == false) j3.agents.AgentRowState.NotInstalled else j3.agents.AgentRowState.Ready(null)
+    else -> readyRowState(entry, ready)
   }
-  state?.let { id to it }
-}.toMap()
+}
+
+/** Whether a thread of the agent can be started, as far as j3 knows: its program is there and accepted, or was not looked for yet. */
+fun canStart(ready: Readiness?): Boolean = when (ready?.state) {
+  null, ReadyState.NOT_CHECKED -> true
+  ReadyState.CHECKED -> ready.check?.found != false
+  else -> false
+}
 
 /**
  * The agents of a picker, as the Agents board draws it, of [all] (id and name, in their order): those that can run
  * and are not [hidden], and the [chosen] one whatever it is; and whether `More agents…` is drawn under them: when
  * an agent exists that is not listed, the catalogue's agents without a command among them.
  */
-fun pickerChoices(all: List<Pair<String, String>>, checks: Map<String, AgentCheck>, hidden: Set<String>, chosen: String?): Pair<List<Pair<String, String>>, Boolean> {
+fun pickerChoices(all: List<Pair<String, String>>, book: Map<String, Readiness>, hidden: Set<String>, chosen: String?): Pair<List<Pair<String, String>>, Boolean> {
   val ids = all.map { it.first }
   val order = ids + j3.agents.AGENT_CATALOG.map { it.id }.filter { it !in ids }
-  val (listed, more) = j3.agents.pickerAgents(pickerStates(ids, checks), ids.toSet() - hidden, order)
+  val (listed, more) = j3.agents.pickerAgents(pickerStates(ids, book), ids.toSet() - hidden, order)
   val kept = listed.toSet() + listOfNotNull(chosen)
   return all.filter { it.first in kept } to more
 }
 
 /** What stands beside `More agents…`: how many of the agents of [ids] need a sign-in; null for none. */
-fun pickerHint(ids: List<String>, checks: Map<String, AgentCheck>): String? =
-  j3.agents.moreAgentsHint(pickerStates(ids, checks).filterKeys { id -> j3.agents.AGENT_CATALOG.any { it.id == id } })
+fun pickerHint(ids: List<String>, book: Map<String, Readiness>): String? =
+  j3.agents.moreAgentsHint(pickerStates(ids, book).filterKeys { id -> j3.agents.AGENT_CATALOG.any { it.id == id } })
 
 /** The order of the catalogue's rows on the Agents board (`docs/design/2026-12-01-phase-11/Agents`); the pickers keep the catalogue's. */
 val AGENTS_BOARD_ORDER: List<String> = listOf("claude", "codex", "opencode", "gemini", "cursor", "copilot", "grok", "antigravity")

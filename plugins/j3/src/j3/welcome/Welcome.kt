@@ -1,6 +1,7 @@
 package j3.welcome
 
-import j3.settings.AgentCheck
+import j3.agents.Readiness
+import j3.agents.ReadyState
 
 const val WELCOME_TITLE = "Welcome to j3"
 const val WELCOME_TEXT = "j3 runs the coding agents you already have. It uses their sign-ins and never sees your keys."
@@ -36,20 +37,28 @@ fun signInLine(signIn: SignIn, located: String?, exists: (String) -> Boolean = {
   return "'" + located.replace("'", "'\\''") + "'" + if (rest.isEmpty()) "" else " $rest"
 }
 
-enum class WelcomeAction(val label: String) { SIGN_IN("Sign in…"), USE("Use"), INSTALL("How to install") }
+enum class WelcomeAction(val label: String) { SIGN_IN("Sign in…"), USE("Use"), INSTALL("How to install"), UPDATE("How to update") }
 
 /**
- * What the row of an agent offers. Nothing while the agent is checked. Signing in is offered for an agent that was
- * found and did not say that it is signed in. "Use" makes the agent the one new threads start with.
+ * What the row of an agent offers, by what is known of it ([ready]). Nothing while the agent is checked. Signing in is
+ * offered for an agent that was found and did not say that it is signed in. "Use" makes the agent the one new threads
+ * start with.
  */
-fun welcomeActions(agentId: String, check: AgentCheck?): List<WelcomeAction> {
-  val state = (check as? AgentCheck.Known)?.state ?: return emptyList()
-  // A program that did not answer as an agent does cannot be used or signed in to from here: its row says why.
-  if (j3.agents.handshakeFailed(state)) return emptyList()
-  // An agent that is not on this machine cannot be used yet: its vendor's page says how to install it.
-  if (!state.found && j3.settings.installPage(agentId) != null) return listOf(WelcomeAction.INSTALL)
-  val signIn = state.found && state.signedIn != true && signInOf(agentId) != null
-  return listOfNotNull(WelcomeAction.SIGN_IN.takeIf { signIn }, WelcomeAction.USE)
+fun welcomeActions(agentId: String, ready: Readiness?): List<WelcomeAction> {
+  val page = j3.settings.installPage(agentId) != null
+  return when (ready?.state) {
+    null, ReadyState.NOT_CHECKED -> emptyList()
+    // An agent that is not on this machine cannot be used yet: its vendor's page says how to install it.
+    ReadyState.NOT_INSTALLED, ReadyState.LOCATED_GONE -> listOfNotNull(WelcomeAction.INSTALL.takeIf { page })
+    ReadyState.TOO_OLD -> listOfNotNull(WelcomeAction.UPDATE.takeIf { page })
+    ReadyState.CHECKED -> {
+      val state = ready.check
+      // A program that did not answer as an agent does cannot be used or signed in to from here: its row says why.
+      if (state != null && (j3.agents.handshakeFailed(state) || (!state.found && ready.found != null))) return emptyList()
+      val signIn = state?.found != false && state?.signedIn != true && signInOf(agentId) != null
+      listOfNotNull(WelcomeAction.SIGN_IN.takeIf { signIn }, WelcomeAction.USE)
+    }
+  }
 }
 
 /** The agents of the welcome page: the user's own programs. The agent that plays recorded turns is not one. */

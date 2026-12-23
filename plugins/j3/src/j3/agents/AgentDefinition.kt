@@ -223,6 +223,10 @@ object AgentDefinitions {
   /** The vendors' programs the user located, as the settings hold them now ([j3.settings.AgentProgram]). */
   @Volatile
   var programs: List<j3.settings.AgentProgram> = emptyList()
+    set(value) {
+      LocatedFolders.use(value)
+      field = value
+    }
 
   /**
    * The environment the agent [agentId] is probed and run in: the login shell's, so that the agent finds the same
@@ -231,16 +235,13 @@ object AgentDefinitions {
    */
   fun envFor(agentId: String): Map<String, String> = j3.settings.withProgram(agentEnv(), j3.settings.programOf(programs, agentId))
 
-  /** The located programs a page of the settings holds and has not stored yet; null while no page holds any. Only a check of an agent looks at them. */
-  @Volatile
-  var heldPrograms: List<j3.settings.AgentProgram>? = null
-
   /**
-   * The environment the agent [agentId] is checked in ([j3.settings.probeEnv]): as [envFor], but with the program a
-   * page of the settings holds in place of the stored one, so that the handshake and the look for the vendor's
-   * program are of one installation. A thread never runs in it.
+   * The environment the agent [agentId] is checked in: as [envFor], but with the programs [held] of a page of the
+   * settings in place of the stored ones, so that the handshake and the look for the vendor's program are of one
+   * installation. A thread never runs in it.
    */
-  fun probeEnvFor(agentId: String): Map<String, String> = j3.settings.probeEnv(agentEnv(), programs, heldPrograms, agentId)
+  fun envFor(agentId: String, held: List<j3.settings.AgentProgram>?): Map<String, String> =
+    j3.settings.withProgram(agentEnv(), j3.settings.programOf(held ?: programs, agentId))
 
   /**
    * The ACP adapter for Claude Code, as listed in the ACP registry (entry `claude-acp`), its release 0.119.2 of 2026-12-22.
@@ -282,7 +283,7 @@ object AgentDefinitions {
     ),
     // The adapter as it lies on the disk. A probe downloads nothing.
     probe = ProbeWay.Handshake(
-      { probeEnvFor("claude") }, "its adapter is downloaded when the first thread starts",
+      { held -> envFor("claude", held) }, "its adapter is downloaded when the first thread starts",
       { withContext(Dispatchers.IO) { AgentInstaller().installed(claudePackage)?.let { listOf(it.toString()) } } },
       // Claude Code itself is there: the adapter is j3's to fetch, so the agent is not "not installed".
       foundWithout = { env -> resolveCommand("claude", env["PATH"]) != null },
@@ -316,7 +317,7 @@ object AgentDefinitions {
     planOptionsAsBefore = setOf("implement_plan"),
     // The adapter as it lies on the disk, as Claude's: a check runs no npx and fetches nothing.
     probe = ProbeWay.Handshake(
-      { probeEnvFor("codex") }, CODEX_ADAPTER_LATER, { env -> codexProbeCommand(env) },
+      { held -> envFor("codex", held) }, CODEX_ADAPTER_LATER, { env -> codexProbeCommand(env) },
       // Codex itself is there: its adapter comes with the first thread, so the agent is not "not installed".
       foundWithout = { env -> resolveCommand("codex", env["PATH"]) != null },
     ),
@@ -339,7 +340,7 @@ object AgentDefinitions {
    * Antigravity), in its order: each checked by a handshake once its `--help` names its ACP words, and started as an
    * agent the user added is ([catalogDefinition]).
    */
-  private val catalogued: List<AgentDefinition> = AGENT_CATALOG.mapNotNull { entry -> catalogDefinition(entry, { probeEnvFor(entry.id) }) { envFor(entry.id) } }
+  private val catalogued: List<AgentDefinition> = AGENT_CATALOG.mapNotNull { entry -> catalogDefinition(entry, { held -> envFor(entry.id, held) }) { envFor(entry.id) } }
 
   private val builtIn = listOf(claude, codex) + catalogued + replay
 

@@ -131,7 +131,7 @@ internal fun WelcomeCard(rows: List<Pair<WelcomeAgentRow, List<WelcomeAction>>>,
               when {
                 action == WelcomeAction.USE && usedAgent == row.id -> Text("New threads use it", color = colors.inkMuted, style = Kit.type.body)
                 action == WelcomeAction.USE -> KitButton(action.label, { actions.use(row.id) })
-                action == WelcomeAction.INSTALL -> KitButton(action.label, { actions.install(row.id) })
+                action == WelcomeAction.INSTALL || action == WelcomeAction.UPDATE -> KitButton(action.label, { actions.install(row.id) })
                 else -> KitButton(action.label, { actions.signIn(row.id) })
               }
             }
@@ -156,12 +156,13 @@ private fun EmptyArea(project: Project) {
   val welcome = WelcomeService.getInstance()
   val sessions = ThreadSessions.getInstance()
   val states = AgentStatesService.getInstance().states
+  val book = AgentStatesService.getInstance().book
   val values by settings.values.collectAsState()
   val forced by welcome.forced.collectAsState()
   val loaded by welcome.loaded.collectAsState()
   val revision by sessions.store.revision.collectAsState()
   val agentsRevision by AgentDefinitions.revision.collectAsState()
-  val checks by states.checks.collectAsState()
+  val ready by book.all.collectAsState()
   val removedFolders by j3.workspaces.WorkspacesService.getInstance().removed.collectAsState()
   val threads = remember(revision, removedFolders) { j3.projects.visibleThreads(sessions.store.list(), removedFolders).size }
   var signInNote by remember { mutableStateOf<String?>(null) }
@@ -182,7 +183,7 @@ private fun EmptyArea(project: Project) {
     if (!shown) Text(NO_THREAD_OPEN, color = Kit.colors.inkMuted, style = Kit.type.body)
     else {
       val controller = project.service<ThreadsController>()
-      val rows = agentsRevision.let { welcomeAgents(AgentDefinitions.all().map { it.id to it.name }) }.map { (id, name) -> welcomeAgentRow(id, name, checks[id]) to welcomeActions(id, checks[id]) }
+      val rows = agentsRevision.let { welcomeAgents(AgentDefinitions.all().map { it.id to it.name }) }.map { (id, name) -> welcomeAgentRow(id, name, ready[id]) to welcomeActions(id, ready[id]) }
       Box(Modifier.verticalScroll(rememberScrollState())) {
         WelcomeCard(
           rows, values.defaults.agentId, signInNote,

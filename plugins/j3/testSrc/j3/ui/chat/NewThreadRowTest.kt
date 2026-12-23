@@ -125,9 +125,35 @@ class NewThreadRowTest {
     assertEquals(NewThreadStart(null, "replay", false, null, permissionMode = j3.permissions.PermissionMode.AUTO), newThreadDefaults(all, SCRATCH_PROJECT, known, isScratch = { false }))
     // The last thread had no project: neither has this one, in a folder of its own.
     assertEquals(NewThreadStart(null, "replay", false, null, permissionMode = j3.permissions.PermissionMode.AUTO), newThreadDefaults(all, null, known, isScratch = { it == "/code/site" }))
-    assertEquals(NewThreadStart(null, "claude", false, null, permissionMode = j3.permissions.PermissionMode.AUTO), newThreadDefaults(emptyList(), null, known, isScratch = { false }))
+    assertEquals(NewThreadStart(null, "claude", false, null, permissionMode = j3.permissions.PermissionMode.AUTO, agentChosen = false), newThreadDefaults(emptyList(), null, known, isScratch = { false }))
     // An agent that no longer exists is not carried over.
     assertEquals("claude", newThreadDefaults(all, null, setOf("claude"), isScratch = { false }).agentId)
+  }
+
+  private fun ready(id: String, version: String?, found: j3.agents.ProgramFound? = null): j3.agents.Readiness {
+    val program = j3.agents.ProgramFound.There(j3.agents.InstalledProgram(id, "/x/$id", "/x/$id", j3.agents.FileMark("/x/$id", 1, 1), located = false, script = false))
+    return j3.agents.Readiness(id, found ?: program, version, j3.agents.minimumOf(id), j3.agents.AgentState(true, null, false, ""))
+  }
+
+  @Test
+  fun `N90 - with nothing chosen and no thread, new threads start with the first accepted agent that is on`() {
+    val known = setOf("claude", "codex", "gemini", "replay")
+    fun first(ready: List<j3.agents.Readiness>, hidden: Set<String> = emptySet(), threads: List<J3Thread> = emptyList(), chosen: String? = null) =
+      newThreadDefaults(threads, null, known, isScratch = { false }, chosen = j3.settings.NewThreadDefaults(agentId = chosen), ready = ready.associateBy { it.agentId }, hidden = hidden)
+        .let { it.agentId to it.agentChosen }
+    val noClaude = ready("claude", null, j3.agents.ProgramFound.Missing)
+    // An empty computer: the first one stands in, and nobody chose it.
+    assertEquals("claude" to false, first(emptyList()))
+    assertEquals("claude" to false, first(listOf(noClaude, ready("codex", "0.160.0"))), "missing, and too old")
+    // One accepted. That it is not signed in does not count.
+    assertEquals("gemini" to true, first(listOf(noClaude, ready("codex", "0.160.0"), ready("gemini", "0.60.0"))))
+    assertEquals("claude" to true, first(listOf(ready("gemini", "0.60.0"), ready("claude", "2.1.357"))), "the order is the list's")
+    // Turned off.
+    assertEquals("gemini" to true, first(listOf(ready("claude", "2.1.357"), ready("gemini", "0.60.0")), hidden = setOf("claude")))
+    assertEquals("claude" to false, first(listOf(ready("claude", "2.1.357")), hidden = setOf("claude")))
+    // Chosen, or the last thread's: it stays, though it is missing.
+    assertEquals("claude" to true, first(listOf(noClaude, ready("gemini", "0.60.0")), chosen = "claude"))
+    assertEquals("codex" to true, first(listOf(ready("claude", "2.1.357")), threads = listOf(thread(project = "/a", agent = "codex", createdAt = 1))))
   }
 
   private val modes = mapOf(

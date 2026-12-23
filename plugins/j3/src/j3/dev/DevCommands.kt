@@ -249,7 +249,7 @@ internal class DevCommands : ProjectActivity {
             val welcome = j3.welcome.WelcomeService.getInstance()
             welcome.forced.value = true
             delay(6000)
-            val checks = j3.settings.AgentStatesService.getInstance().states.checks.value
+            val checks = j3.settings.AgentStatesService.getInstance().book.all.value
             val rows = j3.welcome.welcomeAgents(AgentDefinitions.all().map { it.id to it.name }).map { (id, name) ->
               val row = j3.settings.welcomeAgentRow(id, name, checks[id])
               "${row.name}: ${row.line} ${j3.welcome.welcomeActions(id, checks[id]).map { it.label }}"
@@ -10000,7 +10000,7 @@ internal class DevCommands : ProjectActivity {
     val clis = states.clis.value
     val hidden = j3.settings.J3SettingsService.getInstance().values.value.hiddenAgents.toSet()
     val rows = j3.agents.AGENT_CATALOG.map { entry ->
-      val row = j3.settings.catalogPageRow(entry, AgentDefinitions.byId(entry.id)?.name ?: entry.name, checks[entry.id], clis[entry.id], hidden)
+      val row = j3.settings.catalogPageRow(entry, AgentDefinitions.byId(entry.id)?.name ?: entry.name, j3.settings.rowCheck(states.book.all.value[entry.id], checks[entry.id]), clis[entry.id], hidden)
       "${row.id}='${row.words}' ${row.tone} ${row.actions.map { it.label }} switch=${row.switch?.let { "${it.on}/${it.enabled}" } ?: "none"}"
     }
     // The picker of a new thread, as it opens: its agent section drawn on its own.
@@ -10011,7 +10011,7 @@ internal class DevCommands : ProjectActivity {
     )
     val window = withContext(Dispatchers.EDT) {
       javax.swing.JWindow().also { holder ->
-        holder.contentPane.add(j3.ui.j3ComposePanel { j3.ui.chat.PickerSections(chat, checks, {}, {}, {}, {}, hidden = hidden, seenAs = "p15-agents") })
+        holder.contentPane.add(j3.ui.j3ComposePanel { j3.ui.chat.PickerSections(chat, states.book.all.value, {}, {}, {}, {}, hidden = hidden, seenAs = "p15-agents") })
         holder.setSize(320, 260)
         holder.addNotify()
       }
@@ -10294,7 +10294,7 @@ internal class DevCommands : ProjectActivity {
     val page = p10SettingsFrame(project, "agents")
     val after = Files.exists(J3Paths.home().resolve("p10a-settings-agents.png"))
     if (after) withContext(Dispatchers.IO) { Files.copy(J3Paths.home().resolve("p10a-settings-agents.png"), J3Paths.home().resolve("p12-sign-in-after.png"), java.nio.file.StandardCopyOption.REPLACE_EXISTING) }
-    val codex = (j3.settings.AgentStatesService.getInstance().states.checks.value["codex"] as? j3.settings.AgentCheck.Known)?.state?.signedIn
+    val codex = j3.settings.AgentStatesService.getInstance().book.all.value["codex"]?.check?.signedIn
     return "$shown endedOnClose=$ended codexSignedIn=$codex page[${page.take(80)}] pictures=p12-sign-in.png,p12-sign-in-after.png:$after"
   }
 

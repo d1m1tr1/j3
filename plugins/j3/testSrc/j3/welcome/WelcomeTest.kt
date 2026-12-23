@@ -1,7 +1,6 @@
 package j3.welcome
 
 import j3.agents.AgentState
-import j3.settings.AgentCheck
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
@@ -31,17 +30,21 @@ class WelcomeTest {
 
   @Test
   fun `a row offers nothing while it is checked, sign-in when the agent did not say it is signed in, and use`() {
-    fun known(found: Boolean, signedIn: Boolean?) = AgentCheck.Known(AgentState(found, null, signedIn, ""))
+    fun known(id: String, found: Boolean, signedIn: Boolean?): j3.agents.Readiness {
+      val program = if (j3.settings.cliName(id) == null) null else if (!found) j3.agents.ProgramFound.Missing
+                    else j3.agents.ProgramFound.There(j3.agents.InstalledProgram(id, "/x/$id", "/x/$id", j3.agents.FileMark("/x/$id", 1, 1), located = false, script = false))
+      return j3.agents.Readiness(id, program, null, null, AgentState(found, null, signedIn, ""))
+    }
     assertEquals(emptyList<WelcomeAction>(), welcomeActions("codex", null))
-    assertEquals(emptyList<WelcomeAction>(), welcomeActions("codex", AgentCheck.Checking))
-    assertEquals(listOf(WelcomeAction.USE), welcomeActions("codex", known(true, true)))
-    assertEquals(listOf(WelcomeAction.SIGN_IN, WelcomeAction.USE), welcomeActions("codex", known(true, false)))
-    assertEquals(listOf(WelcomeAction.SIGN_IN, WelcomeAction.USE), welcomeActions("claude", known(true, null)))
+    assertEquals(emptyList<WelcomeAction>(), welcomeActions("codex", j3.agents.Readiness("codex", null, null, null, null)))
+    assertEquals(listOf(WelcomeAction.USE), welcomeActions("codex", known("codex", true, true)))
+    assertEquals(listOf(WelcomeAction.SIGN_IN, WelcomeAction.USE), welcomeActions("codex", known("codex", true, false)))
+    assertEquals(listOf(WelcomeAction.SIGN_IN, WelcomeAction.USE), welcomeActions("claude", known("claude", true, null)))
     // Not found: there is nothing to sign in to yet, and nothing to use: the vendor's page says how to install it.
-    assertEquals(listOf(WelcomeAction.INSTALL), welcomeActions("claude", known(false, null)))
-    assertEquals(listOf(WelcomeAction.INSTALL), welcomeActions("antigravity", known(false, null)))
-    assertEquals(listOf(WelcomeAction.SIGN_IN, WelcomeAction.USE), welcomeActions("antigravity", known(true, false)))
-    assertEquals(listOf(WelcomeAction.USE), welcomeActions("custom:mine", known(true, null)))
+    assertEquals(listOf(WelcomeAction.INSTALL), welcomeActions("claude", known("claude", false, null)))
+    assertEquals(listOf(WelcomeAction.INSTALL), welcomeActions("antigravity", known("antigravity", false, null)))
+    assertEquals(listOf(WelcomeAction.SIGN_IN, WelcomeAction.USE), welcomeActions("antigravity", known("antigravity", true, false)))
+    assertEquals(listOf(WelcomeAction.USE), welcomeActions("custom:mine", known("custom:mine", true, null)))
   }
 
   @Test

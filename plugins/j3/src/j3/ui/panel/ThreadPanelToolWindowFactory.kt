@@ -300,8 +300,7 @@ internal class ThreadPanelController(private val project: Project, private val s
   fun generateReady(threadId: String): Boolean {
     val thread = sessions.store.get(threadId) ?: return false
     if (generateAgent(thread) == null) return false
-    val check = j3.settings.AgentStatesService.getInstance().states.checks.value[thread.agentId] as? j3.settings.AgentCheck.Known ?: return true
-    return check.state.found
+    return j3.settings.canStart(j3.settings.AgentStatesService.getInstance().book.all.value[thread.agentId])
   }
 
   /**
@@ -322,7 +321,7 @@ internal class ThreadPanelController(private val project: Project, private val s
       var outcome: j3.ui.right.GenerateOutcome = j3.ui.right.GenerateOutcome.Failed(j3.sessions.ONE_OFF_NOT_STARTED)
       try {
         val folder = if (root == null) thread.workDir else namedRepo(thread, root)
-        val signedIn = (j3.settings.AgentStatesService.getInstance().states.checks.value[thread.agentId] as? j3.settings.AgentCheck.Known)?.state?.signedIn
+        val signedIn = j3.settings.AgentStatesService.getInstance().book.all.value[thread.agentId]?.check?.signedIn
         outcome = when {
           folder == null -> j3.ui.right.GenerateOutcome.Failed("this repository is not among those of the thread any more")
           signedIn == false -> j3.ui.right.GenerateOutcome.Failed(j3.git.GENERATE_NOT_SIGNED_IN)
@@ -352,20 +351,15 @@ internal class ThreadPanelController(private val project: Project, private val s
     _generates.update { if (it[threadId] !== view) it else if (put) it - threadId else it + (threadId to view.copy(fill = false)) }
   }
 
-  /**
-   * The agents that may review a thread of [threadAgent]: found and not known to be signed out. The Replay agent
-   * reviews only a Replay thread, and then it is the only one: no real agent is ever started from a dev thread.
-   */
   /** The agent that reviews for a thread of [threadAgent]: the one chosen in Settings, else a ready one; null for none. */
-  fun reviewerFor(threadAgent: String): j3.agents.AgentDefinition? =
-    j3.review.reviewerFor(threadAgent, j3.settings.J3SettingsService.getInstance().values.value.reviewerAgent, reviewers(threadAgent))?.let { j3.agents.AgentDefinitions.byId(it) }
-
-  private fun reviewers(threadAgent: String): List<String> {
-    if (threadAgent == j3.agents.AgentDefinitions.replay.id) return listOf(threadAgent)
-    val checks = j3.settings.AgentStatesService.getInstance().states.checks.value
-    return j3.agents.AgentDefinitions.all().map { it.id }.filter { id ->
-      id != j3.agents.AgentDefinitions.replay.id && j3.review.readyToReview((checks[id] as? j3.settings.AgentCheck.Known)?.state)
-    }
+  fun reviewerFor(threadAgent: String): j3.agents.AgentDefinition? {
+    // The Replay agent reviews only a Replay thread, and then it is the only one: no real agent is ever started from a dev thread.
+    val replay = j3.agents.AgentDefinitions.replay
+    if (threadAgent == replay.id) return replay
+    val ids = j3.agents.AgentDefinitions.all().map { it.id } - replay.id
+    val book = j3.settings.AgentStatesService.getInstance().book.all.value
+    val chosen = j3.settings.J3SettingsService.getInstance().values.value.reviewerAgent
+    return j3.review.reviewerFor(threadAgent, chosen, j3.review.readyReviewers(ids, book), j3.review.notCheckedYet(ids, book))?.let { j3.agents.AgentDefinitions.byId(it) }
   }
 
   /** The Review button for [threadId] with [files] in the scope the list shows, said in [scopeWords]; and the review that is open, when one is. */
@@ -373,8 +367,8 @@ internal class ThreadPanelController(private val project: Project, private val s
     val thread = sessions.store.get(threadId) ?: return j3.review.ReviewButton(false, j3.review.REVIEW_NOTHING)
     j3.review.reviewOffered(scope, thread.isReview).second?.let { return j3.review.ReviewButton(false, it) }
     val open = j3.review.openReview(sessions.store.list(), threadId)
-    val reviewer = j3.review.reviewerFor(thread.agentId, j3.settings.J3SettingsService.getInstance().values.value.reviewerAgent, reviewers(thread.agentId))
-    return j3.review.reviewButton(files, reviewer, reviewer?.let { j3.agents.AgentDefinitions.byId(it)?.name }, scopeWords, open != null)
+    val reviewer = reviewerFor(thread.agentId)
+    return j3.review.reviewButton(files, reviewer?.id, reviewer?.name, scopeWords, open != null)
   }
 
   /**
@@ -384,8 +378,7 @@ internal class ThreadPanelController(private val project: Project, private val s
   fun review(threadId: String, scope: j3.ui.right.ChangeScope, base: String?, files: Int, scopeWords: String) {
     this.scope.launch(Dispatchers.IO) {
       val thread = sessions.store.get(threadId) ?: return@launch
-      val reviewer = j3.review.reviewerFor(thread.agentId, j3.settings.J3SettingsService.getInstance().values.value.reviewerAgent, reviewers(thread.agentId))
-        ?.let { j3.agents.AgentDefinitions.byId(it) }
+      val reviewer = reviewerFor(thread.agentId)
       val open = j3.review.openReview(sessions.store.list(), threadId)
       val id = when {
         open != null -> open.id

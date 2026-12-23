@@ -88,7 +88,7 @@ class ModelPickerTest {
     assertEquals(0 to 0, pickerPosition(anchorLeft = 10, anchorTop = 150, anchorBottom = 180, popupWidth = 3000, popupHeight = 700, windowWidth = 1000, windowHeight = 800))
   }
 
-  private fun known(found: Boolean, signedIn: Boolean?) = j3.settings.AgentCheck.Known(j3.agents.AgentState(found, null, signedIn, ""))
+  private fun known(found: Boolean, signedIn: Boolean?) = j3.agents.Readiness("a", null, null, null, j3.agents.AgentState(found, null, signedIn, ""))
 
   @Test
   fun `the right of an agent's row says what j3 knows of its sign-in, and nothing it did not check`() {
@@ -97,7 +97,7 @@ class ModelPickerTest {
     assertEquals("set up…", signInText(known(found = false, signedIn = true)))
     assertEquals("set up…", signInText(known(found = true, signedIn = false)))
     assertEquals("checking…", signInText(null))
-    assertEquals("checking…", signInText(j3.settings.AgentCheck.Checking))
+    assertEquals("checking…", signInText(j3.agents.Readiness("a", null, null, null, null)))
     // Found, and the sign-in was not found out: j3 does not claim what it did not check.
     assertEquals(null, signInText(known(found = true, signedIn = null)))
     assertEquals(SET_UP, signInText(known(found = false, signedIn = null)))

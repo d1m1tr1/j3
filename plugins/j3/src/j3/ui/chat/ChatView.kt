@@ -181,7 +181,7 @@ fun chatPanel(model: ChatViewModel, project: Project, threadId: String): JCompon
       addProject = { way -> project.service<j3.ui.ThreadsController>().addProjectBy(way) },
       // Each agent as j3 last found it out, looked at when the picker opens: no handshake, no prompt.
       agents = AgentPickerActions(
-        checks = j3.settings.AgentStatesService.getInstance().states.checks,
+        ready = j3.settings.AgentStatesService.getInstance().book.all,
         // Only the agents never asked: many threads, one probe per agent.
         refresh = { j3.settings.AgentStatesService.getInstance().states.refresh(unasked = true) },
         setUp = { j3.settings.showJ3Settings(project, j3.settings.SettingsPage.AGENTS) },

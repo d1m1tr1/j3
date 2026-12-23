@@ -6,13 +6,20 @@ import j3.agents.AgentDefinition
 import j3.agents.AgentDefinitions
 import j3.agents.AgentProbe
 import j3.agents.AgentState
+import j3.agents.ReadinessBook
+import j3.agents.minimumOf
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * What j3 last found out about each agent. An agent is looked at when a page that shows it opens ([look]: its
@@ -28,7 +35,14 @@ class AgentStates(
   private val cli: suspend (AgentDefinition) -> CliInfo? = { null },
   /** What a page that opens finds out: nothing of the agent is started in its agent mode. */
   private val look: suspend (AgentDefinition) -> AgentState = probe,
+  /** The located programs that are looked for: those of a page of the settings that has not stored them; null: the stored ones. */
+  val held: List<AgentProgram>? = null,
+  /** Where the answers go. A page of the settings with programs of its own has a book of its own. */
+  val book: ReadinessBook = ReadinessBook(),
 ) {
+  /** Ends with [close]: no answer that comes later is taken. */
+  private val alive = SupervisorJob(scope.coroutineContext[Job])
+
   private val _clis = MutableStateFlow<Map<String, CliInfo>>(emptyMap())
 
   /** The vendor's program of each agent that has one, as it was last found; by agent id. */
@@ -60,8 +74,10 @@ class AgentStates(
    * With [handshake] the agent's program is started and asked who it is: only for a press of the user's about that agent.
    */
   fun refresh(only: String? = null, anew: Boolean = false, unasked: Boolean = false, handshake: Boolean = false) {
+    if (!alive.isActive) return
     val now = agents()
     val ids = now.map { it.id }.toSet()
+    (book.all.value.keys - ids).forEach(book::forget)
     _checks.update { known -> known.filterKeys { it in ids } }
     _clis.update { known -> known.filterKeys { it in ids } }
     for (definition in now) {
@@ -91,12 +107,13 @@ class AgentStates(
       running[definition.id] = asking
       _checks.update { it + (definition.id to AgentCheck.Checking) }
       // The marker is taken back by the question it belongs to and by no other, also when the question never ran.
-      scope.launch(Dispatchers.IO) { ask(asking) }.invokeOnCompletion { synchronized(lock) { running.remove(definition.id, asking) } }
+      scope.launch(Dispatchers.IO + alive) { ask(asking) }.invokeOnCompletion { synchronized(lock) { running.remove(definition.id, asking) } }
     }
   }
 
   private suspend fun ask(asking: Asking) {
     val definition = asking.definition
+    val ticket = book.ticket()
     // The vendor's program first: it is found in a moment, and the row needs it with the handshake's answer.
     val found = try {
       cli(definition)
@@ -108,7 +125,12 @@ class AgentStates(
       null
     }
     // Kept only for the agent as it is set up now: one that went, or was set up anew meanwhile, gets no entry from this look.
-    if (found != null && agents().any { it === definition }) _clis.update { it + (definition.id to found) }
+    val program = found?.found(definition.id)
+    if (found != null && program != null) taken {
+      if (agents().none { it === definition }) return@taken
+      _clis.update { it + (definition.id to found) }
+      book.found(definition.id, program, found.version, minimumOf(definition.id), found.updates, ticket)
+    }
     val state = try {
       if (asking.handshake) probe(definition) else look(definition)
     }
@@ -137,7 +159,10 @@ class AgentStates(
           // A look that finds the program as a handshake of this run left it says nothing newer of its sign-in: what the handshake found out stays.
           val kept = shaken[definition.id]?.takeIf { (of, _) -> !asking.handshake && of === definition && state == LOOKED_FOUND }?.second
           if (!asking.handshake && kept == null) shaken.remove(definition.id)
-          _checks.update { it + (definition.id to AgentCheck.Known(kept ?: state)) }
+          taken {
+            _checks.update { it + (definition.id to AgentCheck.Known(kept ?: state)) }
+            book.checked(definition.id, kept ?: state, ticket, program)
+          }
           null
         }
         // Set up anew meanwhile, with another command: the answer is about the old one. The new one is asked.
@@ -145,6 +170,34 @@ class AgentStates(
       }
     }
     if (next != null) start(next, handshake = onceMore)
+  }
+
+  /** Runs [write] unless this was closed: one step with [close]. */
+  private fun taken(write: () -> Unit) = synchronized(lock) { if (alive.isActive) write() }
+
+  /** Nothing is asked any more, and what still runs is stopped. */
+  fun close() {
+    synchronized(lock) { alive.cancel() }
+    ended()
+  }
+
+  /** Told once this was closed. */
+  internal var ended: () -> Unit = {}
+
+  /**
+   * Takes over what [other] knows of each agent whose program is the same here: the page need not ask it again. [stored]
+   * are the programs of the settings.
+   */
+  fun takeFrom(other: AgentStates, stored: List<AgentProgram>) {
+    fun same(id: String) = programOf(held ?: stored, id) == programOf(other.held ?: stored, id)
+    val (checks, clis, theirs) = synchronized(other.lock) { Triple(other._checks.value, other._clis.value, HashMap(other.shaken)) }
+    synchronized(lock) {
+      val known = checks.filter { (id, check) -> check is AgentCheck.Known && same(id) }
+      _checks.update { known + it }
+      _clis.update { clis.filterKeys { id -> id in known } + it }
+      for ((id, said) in theirs) if (id in known) shaken.putIfAbsent(id, said)
+      for (id in known.keys) other.book.all.value[id]?.let(book::put)
+    }
   }
 
   /** Forgets what a handshake found out of the agent [id]: it is set up with another program now. Under [lock]. */
@@ -157,22 +210,47 @@ class AgentStates(
 /** What a look says of a program that is there and has an agent mode: its sign-in was not asked. */
 private val LOOKED_FOUND = AgentState(true, null, null, j3.agents.SIGN_IN_NOT_CHECKED)
 
-/** The app's one [AgentStates]. */
+/** The app's [AgentStates], and those of the pages of the settings that hold a program they have not stored. */
 @Service(Service.Level.APP)
-class AgentStatesService(scope: CoroutineScope) {
-  /**
-   * The located programs a page of the settings holds and has not stored yet: an agent is looked for with these
-   * while the page is open. Null for none: then with the ones of the settings.
-   */
-  @Volatile
-  var held: List<AgentProgram>? = null
-    set(value) {
-      field = value
-      // The handshake of a check runs with the same programs as the look for the vendor's program.
-      j3.agents.AgentDefinitions.heldPrograms = value
-    }
+class AgentStatesService(private val scope: CoroutineScope) {
+  /** What is ready, for all of j3: rows, pickers, reviews and new threads read it. */
+  val book: ReadinessBook = ReadinessBook()
 
-  private fun located(agentId: String): String? = programOf(held ?: J3SettingsService.getInstance().values.value.agentPrograms, agentId)
+  val states: AgentStates = statesOf(null, book)
+
+  private val pages = CopyOnWriteArrayList<AgentStates>()
+
+  private fun stored(): List<AgentProgram> = J3SettingsService.getInstance().values.value.agentPrograms
+
+  private fun statesOf(held: List<AgentProgram>?, book: ReadinessBook): AgentStates = AgentStates(
+    scope, { AgentProbe().probe(it, held) }, cli = { AgentProbe().cli(it.id, j3.agents.agentEnv(), programOf(held ?: stored(), it.id)) },
+    look = { AgentProbe().look(it, held) }, held = held, book = book,
+  )
+
+  /**
+   * The states for a page of the settings that holds the programs [held] and has not stored them. It begins with what
+   * [from] knows of the agents whose program is the same. The page ends it with [AgentStates.close]; nothing of it
+   * goes to [book].
+   */
+  fun forPage(held: List<AgentProgram>, from: AgentStates = states): AgentStates {
+    val made = statesOf(held, ReadinessBook())
+    made.takeFrom(from, stored())
+    made.ended = { pages -= made }
+    pages += made
+    return made
+  }
+
+  /** What is known of each agent, once those that were never looked for were, for [limitMs] at most. It starts none in its agent mode. */
+  suspend fun looked(limitMs: Long = 3_000): Map<String, j3.agents.Readiness> {
+    states.refresh(unasked = true)
+    withTimeoutOrNull(limitMs) { states.checks.first { known -> AgentDefinitions.all().all { known[it.id] is AgentCheck.Known } } }
+    return book.all.value
+  }
+
+  /** The program of [agentId] can be another one or signed in now, by an act of the user's: it is asked, for the app and for each page. */
+  fun askAnew(agentId: String) {
+    for (each in listOf(states) + pages) each.refresh(agentId, anew = true, handshake = true)
+  }
 
   private val _signIns = kotlinx.coroutines.flow.MutableStateFlow<Map<String, SignedIn>>(emptyMap())
 
@@ -182,11 +260,6 @@ class AgentStatesService(scope: CoroutineScope) {
   fun signedInBefore(agentId: String, before: SignedIn) {
     _signIns.update { it + (agentId to before) }
   }
-
-  val states = AgentStates(
-    scope, { AgentProbe().probe(it) }, cli = { AgentProbe().cli(it.id, j3.agents.agentEnv(), located(it.id)) },
-    look = { AgentProbe().look(it) },
-  )
 
   companion object {
     fun getInstance(): AgentStatesService = service()

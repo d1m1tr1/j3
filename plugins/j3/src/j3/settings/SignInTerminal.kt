@@ -39,7 +39,7 @@ internal object SignInTerminal {
       return
     }
     val states = AgentStatesService.getInstance()
-    val before = signedIn((states.states.checks.value[agentId] as? AgentCheck.Known)?.state?.signedIn)
+    val before = signedIn(states.book.all.value[agentId]?.check?.signedIn)
     quietTerminalStarts()
     val window = SignInWindow(project, parent, agentName, start, signInHint(agentKindOf(agentId)))
     window.show()
@@ -47,7 +47,7 @@ internal object SignInTerminal {
     // The terminal's program ends with the window, a moment later: the agent is asked once it has.
     com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread {
       awaitEnd({ window.widget?.ttyConnector?.isConnected == true }, END_WAIT_MS, 100)
-      states.states.refresh(agentId, anew = true, handshake = true)
+      states.askAnew(agentId)
     }
   }
 

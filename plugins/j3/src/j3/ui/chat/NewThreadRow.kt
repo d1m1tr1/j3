@@ -115,6 +115,8 @@ data class NewThreadStart(
   val modelId: String? = null, val effortId: String? = null, val permissionMode: PermissionMode = PermissionMode.SUPERVISED,
   /** For a thread that starts in Plan mode: the mode it goes on with after the plan. */
   val modeBeforePlan: PermissionMode? = null,
+  /** False when [agentId] only stands in: nobody chose an agent, and none that is on can run. */
+  val agentChosen: Boolean = true,
 )
 
 /** A specific filter wins. In All projects, use the visible thread before the last created thread. */
@@ -134,16 +136,22 @@ internal fun newThreadProject(
  * model and effort of the settings are of the agent of the settings and go with no other. A mode the agent does not
  * have ([modesOf]) gives Supervised. A start in Plan mode ([j3.settings.NewThreadDefaults.startInPlan]) is the mode
  * Plan with the chosen mode kept for after it.
+ *
+ * With no agent chosen and no thread yet it is the first one, in the order of the list, that is accepted by what is
+ * known of each ([ready]) and not turned off ([hidden]). An agent that was chosen stays, also when it is missing.
  */
 fun newThreadDefaults(
   threads: List<J3Thread>, inFront: String?, agentIds: Set<String>, isScratch: (String) -> Boolean = Scratch::isScratch,
   chosen: j3.settings.NewThreadDefaults = j3.settings.NewThreadDefaults(),
   modesOf: (agentId: String) -> List<PermissionMode> = { AgentDefinitions.byId(it)?.modes.orEmpty() },
+  ready: Map<String, j3.agents.Readiness> = emptyMap(), hidden: Set<String> = emptySet(),
 ): NewThreadStart {
   val wanted = j3.settings.migrated(chosen)
   val last = threads.maxByOrNull { it.createdAt }
   val asChosen = wanted.agentId?.takeIf { it in agentIds }
-  val agent = asChosen ?: last?.agentId?.takeIf { it in agentIds } ?: AgentDefinitions.all().first { it.id in agentIds }.id
+  val listed = AgentDefinitions.all().map { it.id }.filter { it in agentIds }
+  val picked = asChosen ?: last?.agentId?.takeIf { it in agentIds } ?: listed.firstOrNull { it !in hidden && it != AgentDefinitions.replay.id && isAccepted(ready[it]) }
+  val agent = picked ?: listed.first()
   val lastProject = last?.projectPath?.trimEnd('/')?.takeIf { !isScratch(it) }
   val project = when (inFront) {
     SCRATCH_PROJECT -> null
@@ -162,8 +170,24 @@ fun newThreadDefaults(
   return NewThreadStart(
     project, agent, worktree, if (worktree && same) last?.baseBranch?.takeIf { !last.baseRecorded } else null,
     modelId = wanted.modelId.takeIf { asChosen != null }, effortId = wanted.effortId.takeIf { asChosen != null },
-    permissionMode = if (plan) PermissionMode.PLAN else mode, modeBeforePlan = mode.takeIf { plan },
+    permissionMode = if (plan) PermissionMode.PLAN else mode, modeBeforePlan = mode.takeIf { plan }, agentChosen = picked != null,
   )
+}
+
+/** Whether the agent was looked for, and is there with a version that j3 takes and as an agent. Whether it is signed in does not count. */
+private fun isAccepted(ready: j3.agents.Readiness?): Boolean =
+  ready?.state == j3.agents.ReadyState.CHECKED && j3.settings.canStart(ready) && ready.check?.let { j3.agents.handshakeFailed(it) } != true
+
+/**
+ * [newThreadDefaults] by the settings, once their file was read, and by what j3 knows of the agents. While nothing was
+ * ever chosen the agents are looked for first, for a few seconds at most. Not on the UI thread.
+ */
+suspend fun newThreadStart(threads: List<J3Thread>, inFront: String?): NewThreadStart {
+  // Once the settings file was read: a thread must not start on the defaults by accident.
+  val values = j3.settings.J3SettingsService.getInstance().loadedValues()
+  val states = j3.settings.AgentStatesService.getInstance()
+  val ready = if (values.defaults.agentId == null && threads.isEmpty()) states.looked() else states.book.all.value
+  return newThreadDefaults(threads, inFront, AgentDefinitions.all().map { it.id }.toSet(), chosen = values.defaults, ready = ready, hidden = values.hiddenAgents.toSet())
 }
 
 /**

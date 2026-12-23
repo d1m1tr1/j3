@@ -1,6 +1,7 @@
 package j3.settings
 
 import j3.agents.AgentState
+import j3.agents.ReadyState
 import j3.agents.agentStateLine
 import j3.agents.customAgentId
 import j3.agents.customAgentProblem
@@ -19,7 +20,8 @@ import j3.worktrees.worktreesRoot
  */
 class PageModel<T>(private val read: () -> T, private val ready: () -> Boolean = { true }, private val write: (T) -> Unit) {
   /** What the page showed before the user changed anything. */
-  private var shown: T = read()
+  var shown: T = read()
+    private set
 
   private var held: T = shown
 
@@ -183,19 +185,29 @@ sealed interface AgentCheck {
 
 enum class AgentDot(val meaning: String) { READY("Ready"), ATTENTION("Needs sign-in"), OFF("Not found") }
 
-/** An agent as a row of the welcome page. [note] says more about an agent that was not found. */
+/** An agent as a row of the welcome page. [note] says more about an agent that cannot be used. */
 data class WelcomeAgentRow(val id: String, val name: String, val dot: AgentDot, val line: String, val note: String? = null)
 
-fun welcomeAgentRow(id: String, name: String, check: AgentCheck?): WelcomeAgentRow = when (check) {
-  null, AgentCheck.Checking -> WelcomeAgentRow(id, name, AgentDot.OFF, "Checking…")
-  is AgentCheck.Known -> {
-    val state = check.state
+/** The row of the agent [id] on the welcome page, by what is known of it ([ready]; null: nothing yet). */
+fun welcomeAgentRow(id: String, name: String, ready: j3.agents.Readiness?): WelcomeAgentRow = when (ready?.state) {
+  null, ReadyState.NOT_CHECKED -> WelcomeAgentRow(id, name, AgentDot.OFF, AGENT_CHECKING)
+  // Nothing under it: the button says what can be done.
+  ReadyState.NOT_INSTALLED, ReadyState.LOCATED_GONE -> WelcomeAgentRow(id, name, AgentDot.OFF, "Not installed")
+  ReadyState.TOO_OLD -> WelcomeAgentRow(id, name, AgentDot.ATTENTION, j3.agents.rowWords(j3.agents.AgentRowState.TooOld(ready.version.orEmpty(), ready.minimum.orEmpty())))
+  ReadyState.CHECKED -> {
+    val state = ready.check ?: AgentState(true, null, null, j3.agents.SIGN_IN_NOT_CHECKED)
     val dot = when {
       !state.found || j3.agents.handshakeFailed(state) -> AgentDot.OFF
       state.signedIn == false -> AgentDot.ATTENTION
       else -> AgentDot.READY
     }
-    WelcomeAgentRow(id, name, dot, agentStateLine(state), state.detail.takeIf { !state.found && it.isNotBlank() })
+    when {
+      // Its program is there: what could not be started is the way to it.
+      !state.found && ready.found != null -> WelcomeAgentRow(id, name, dot, "Found · $ADAPTER_NOT_STARTED", state.detail.takeIf { it.isNotBlank() })
+      // An adapter that is fetched later is nothing that the user has to know here.
+      ready.found != null && !j3.agents.handshakeFailed(state) -> WelcomeAgentRow(id, name, dot, agentStateLine(state.copy(detail = ""), ready.version))
+      else -> WelcomeAgentRow(id, name, dot, agentStateLine(state, ready.version), state.detail.takeIf { !state.found && it.isNotBlank() })
+    }
   }
 }
 
@@ -275,14 +287,6 @@ private const val CUSTOM_ID = "custom:"
 /** The entry among [held] that the row with the id [rowId] stands for ([agentsShown]); null for the row of a built-in agent. */
 fun customOf(held: List<CustomAgent>, rowId: String): CustomAgent? = shownCustom(held).firstOrNull { it.first == rowId }?.second
 
-/**
- * The environment an agent is checked in: [base] with the folder of its located program first on `PATH`
- * ([withProgram]). The program is the one a page of the settings [held] and has not stored yet, when a page holds
- * any (also none for this agent: the page took it out), else the [stored] one.
- */
-fun probeEnv(base: Map<String, String>, stored: List<AgentProgram>, held: List<AgentProgram>?, agentId: String): Map<String, String> =
-  withProgram(base, programOf(held ?: stored, agentId))
-
 /** The path of the program the user located for the agent [agentId] among [programs]; null for none. */
 fun programOf(programs: List<AgentProgram>, agentId: String): String? = programs.firstOrNull { it.id == agentId }?.path
 
@@ -292,6 +296,13 @@ fun withProgramOf(programs: List<AgentProgram>, agentId: String, path: String?):
   val entry = AgentProgram(agentId, wanted)
   return if (programs.any { it.id == agentId }) programs.map { if (it.id == agentId) entry else it } else programs + entry
 }
+
+/**
+ * What a page of the settings stores when it is applied: the programs [stored] now, with those agents changed that the
+ * user changed on the page, from what it [opened] with to what it holds ([held]).
+ */
+fun editedPrograms(stored: List<AgentProgram>, opened: List<AgentProgram>, held: List<AgentProgram>): List<AgentProgram> =
+  (opened + held).map { it.id }.distinct().filter { programOf(opened, it) != programOf(held, it) }.fold(stored) { now, id -> withProgramOf(now, id, programOf(held, id)) }
 
 /** What the form of a custom agent gives: the agent, or why it is not kept. */
 sealed interface AgentEntry {

@@ -14,10 +14,12 @@ data class ReviewAsk(val threadId: String, val title: String, val scope: ChangeS
 
 /**
  * The agent that reviews a thread of [threadAgent]: the [chosen] one when it is [ready]; else the first ready agent
- * that is not the thread's; else the thread's own; null with none ready.
+ * that is not the thread's; else the thread's own; null with none ready. The [chosen] one counts also while it was
+ * [notChecked] yet: the start checks for itself. No other one is taken from those.
  */
-fun reviewerFor(threadAgent: String, chosen: String?, ready: List<String>): String? {
+fun reviewerFor(threadAgent: String, chosen: String?, ready: List<String>, notChecked: Set<String> = emptySet()): String? {
   val agents = ready.filter { it.isNotBlank() }
+  if (chosen != null && chosen.isNotBlank() && chosen in notChecked) return chosen
   if (chosen != null && chosen in agents) return chosen
   return agents.firstOrNull { it != threadAgent } ?: threadAgent.takeIf { it in agents }
 }
@@ -83,3 +85,11 @@ fun goneNotice(title: String): String = "\"${title(title)}\" is no longer there.
  * or one that did not answer, never does) and is not known to be signed out.
  */
 fun readyToReview(state: j3.agents.AgentState?): Boolean = state != null && state.found && !j3.agents.handshakeFailed(state) && state.signedIn != false
+
+/** The agents of [ids] that may review by themselves, by what is known of each ([book]): the program is there and accepted, and it answered as [readyToReview] says. */
+fun readyReviewers(ids: List<String>, book: Map<String, j3.agents.Readiness>): List<String> =
+  ids.filter { id -> book[id]?.let { it.state == j3.agents.ReadyState.CHECKED && readyToReview(it.check) } == true }
+
+/** The agents of [ids] that were not checked yet: only the user's own choice of a reviewer is taken from them. */
+fun notCheckedYet(ids: List<String>, book: Map<String, j3.agents.Readiness>): Set<String> =
+  ids.filterTo(HashSet()) { id -> book[id].let { it == null || it.state == j3.agents.ReadyState.NOT_CHECKED } }

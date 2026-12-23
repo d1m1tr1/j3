@@ -77,13 +77,9 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
       store, session = ::getOrNull,
       offered = {
         val hidden = j3.settings.J3SettingsService.getInstance().values.value.hiddenAgents.toSet()
-        j3.settings.pickerChoices(AgentDefinitions.all().map { it.id to it.name }, j3.settings.AgentStatesService.getInstance().states.checks.value, hidden, null).first
+        j3.settings.pickerChoices(AgentDefinitions.all().map { it.id to it.name }, j3.settings.AgentStatesService.getInstance().book.all.value, hidden, null).first
       },
-      defaults = { project ->
-        // Once the settings file was read: a thread must not start on the defaults by accident.
-        val chosen = kotlinx.coroutines.runBlocking { j3.settings.J3SettingsService.getInstance().loadedValues().defaults }
-        j3.ui.chat.newThreadDefaults(store.list(), project, AgentDefinitions.all().map { it.id }.toSet(), chosen = chosen)
-      },
+      defaults = { project -> kotlinx.coroutines.runBlocking { j3.ui.chat.newThreadStart(store.list(), project) } },
     ),
     // `stop_thread`: the running turn of a thread that the caller started, stopped without a question.
     stopper = { id -> getOrNull(id)?.stopRunningTurn() ?: false },

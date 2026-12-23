@@ -663,9 +663,16 @@ internal class J3AgentsConfigurable(
 ) : SearchableConfigurable, com.intellij.openapi.options.Configurable.NoScroll {
   private val service = J3SettingsService.getInstance()
   private val statesService = AgentStatesService.getInstance()
-  private val states = statesService.states
-  private val model = PageModel({ service.values.value.let { AgentsEdited(it.customAgents, it.agentPrograms) } }, { service.isLoaded }) { held ->
-    service.change { it.copy(customAgents = held.custom, agentPrograms = held.programs) }
+
+  /** The states of the page alone, while it holds a program that is not stored; null while the app's are shown. */
+  private val own = mutableStateOf<AgentStates?>(null)
+  private val states: AgentStates get() = own.value ?: AgentsPageDev.states ?: statesService.states
+
+  /** The newest versions for [own]: what the app knows is of the stored programs. */
+  private val ownVersions = mutableStateOf<AgentVersions?>(null)
+  private val versions: AgentVersions get() = ownVersions.value ?: AgentVersionsService.getInstance().versions
+  private val model: PageModel<AgentsEdited> = PageModel({ service.values.value.let { AgentsEdited(it.customAgents, it.agentPrograms) } }, { service.isLoaded }) { held ->
+    storeEdited(held)
   }
   private val edited = mutableStateOf(model.edited)
   private val warnings = mutableStateOf(0)
@@ -681,8 +688,38 @@ internal class J3AgentsConfigurable(
   private fun set(held: AgentsEdited) {
     model.edited = held
     edited.value = model.edited
-    // The programs the page holds are the ones an agent is looked for with, while the page is open.
-    statesService.held = model.edited.programs.takeIf { model.isModified }
+    lookWith(model.edited.programs)
+  }
+
+  /** Writes what the page changed, and leaves a program that was stored meanwhile as it is. */
+  private fun storeEdited(held: AgentsEdited) {
+    val opened = model.shown.programs
+    service.change { it.copy(customAgents = held.custom, agentPrograms = editedPrograms(it.agentPrograms, opened, held.programs)) }
+  }
+
+  /**
+   * The page looks for its agents with [programs]. With the stored ones the app's states are shown. With any other the
+   * page has states of its own, which end with it: no thread, no picker and no other page sees what they say.
+   */
+  private fun lookWith(programs: List<AgentProgram>) {
+    val stored = service.values.value.agentPrograms
+    val wanted = editedPrograms(stored, model.shown.programs, programs)
+    if (wanted.toSet() == stored.toSet()) return showStored()
+    if (own.value?.held?.toSet() == wanted.toSet()) return
+    val before = own.value
+    val made = statesService.forPage(wanted, from = before ?: statesService.states)
+    if (ownVersions.value == null) ownVersions.value = AgentVersionsService.getInstance().forPage()
+    own.value = made
+    before?.close()
+    // Those whose program is another one now, or whose question ran.
+    made.refresh(unasked = true)
+  }
+
+  /** The page shows what the app knows. What its own states found is dropped with them. */
+  private fun showStored() {
+    own.value?.close()
+    own.value = null
+    ownVersions.value = null
   }
 
   private fun form(agent: CustomAgent?) {
@@ -694,10 +731,12 @@ internal class J3AgentsConfigurable(
   /** Takes [path] as the program of the agent [id] (null for the one on `PATH`): a held edit, and the agent is asked again at once with it. */
   private fun locate(id: String, path: String?) {
     set(model.edited.copy(programs = withProgramOf(model.edited.programs, id, path)))
-    states.refresh(id, anew = true)
+    states.refresh(id)
     // The place of the new program is asked once its check ended.
-    AgentVersionsService.getInstance().lookWhenChecked(states, listOf(id))
+    lookForVersions(listOf(id))
   }
+
+  private fun lookForVersions(ids: Collection<String>, anew: Boolean = false) = AgentVersionsService.getInstance().lookWhenChecked(states, ids, anew, versions)
 
   private fun press(row: AgentsPageRow, button: AgentButton) {
     // The entry the row stands for, by the id the row has ([agentsShown]): never an entry for a built-in agent's row.
@@ -708,10 +747,10 @@ internal class J3AgentsConfigurable(
       AgentButton.INSTALL, AgentButton.UPDATE -> installPage(row.id)?.let { com.intellij.ide.BrowserUtil.browse(it) }
       AgentButton.RUN_UPDATE, AgentButton.CHECK_FOR_UPDATES -> {
         // The program the row found and named in the button's tip: the one that updates itself.
-        val cli = states.clis.value[row.id]?.takeIf { it.updates } ?: return
+        val cli = states.book.all.value[row.id]?.cli?.takeIf { it.updates } ?: return
         val program = cli.path ?: return
         // What j3 knew when the window opened: the facts over its terminal, and the version the place named.
-        val known = AgentVersionsService.getInstance().versions.newest.value[row.id]?.takeIf { it.program == program && J3SettingsService.getInstance().values.value.agentVersionLook }
+        val known = versions.newest.value[row.id]?.takeIf { it.program == program && J3SettingsService.getInstance().values.value.agentVersionLook }
         val facts = j3.agents.updateFacts(row.name, program, System.getProperty("user.home"), cli.version, known)
         val wanted = known?.version?.takeIf { known.place != null && !known.failed }
         AgentUpdatesService.getInstance().start(project, component, row.id, row.name, program, cli.version, facts, wanted) { workingThreads(row.id) }
@@ -729,14 +768,14 @@ internal class J3AgentsConfigurable(
       AgentButton.CONFIGURE -> {
         if (custom != null) return form(custom)
         if (cliName(row.id) == null) return
-        val state = (states.checks.value[row.id] as? AgentCheck.Known)?.state
-        val found = states.clis.value[row.id]?.takeIf { !it.located }?.path?.let { shortPath(it, System.getProperty("user.home")) }
+        val state = states.book.all.value[row.id]?.check
+        val found = states.book.all.value[row.id]?.cli?.takeIf { !it.located }?.path?.let { shortPath(it, System.getProperty("user.home")) }
         val signIn = row.id.takeIf { state?.signedIn != true && SignInTerminal.offered(it) }
         val dialog = ConfigureAgentDialog(
           component, row.name, programOf(model.edited.programs, row.id), found,
           check = { typed ->
             // Checked with what the field holds now; held only when the dialog is accepted.
-            statesService.held = withProgramOf(model.edited.programs, row.id, typed)
+            lookWith(withProgramOf(model.edited.programs, row.id, typed))
             states.refresh(row.id, anew = true, handshake = true)
             // Its models too, at once (part 46), only of an agent whose check leaves no history. A check starts the
             // stored program: only when the field holds that one, so that no list is kept for another program.
@@ -750,8 +789,7 @@ internal class J3AgentsConfigurable(
         if (dialog.showAndGet()) locate(row.id, dialog.located)
         else {
           // What Check Again looked with is not held: the agent is asked with the page's own programs again.
-          statesService.held = model.edited.programs.takeIf { model.isModified }
-          states.refresh(row.id, anew = true)
+          lookWith(model.edited.programs)
         }
       }
     }
@@ -772,7 +810,7 @@ internal class J3AgentsConfigurable(
       states.refresh()
       AgentUpdatesService.getInstance().forgetEnded()
       // The places of the agents are asked once their programs are known; the page does not wait for them.
-      AgentVersionsService.getInstance().lookWhenChecked(states, j3.agents.AGENT_CATALOG.map { it.id })
+      lookForVersions(j3.agents.AGENT_CATALOG.map { it.id })
     }
     val actions = AgentsPageActions(
       press = ::press, add = { form(null) },
@@ -785,13 +823,16 @@ internal class J3AgentsConfigurable(
       checkAgain = {
         // A new version on the disk changes the answer: the programs are looked at again, then the places asked anew.
         states.refresh(anew = true)
-        AgentVersionsService.getInstance().lookWhenChecked(states, j3.agents.AGENT_CATALOG.map { it.id }, anew = true)
+        lookForVersions(j3.agents.AGENT_CATALOG.map { it.id }, anew = true)
       },
       // Stored at the press, as the fetch of Settings › Git: off asks nobody from now on and forgets what was said.
       flipLook = { on ->
         service.change { it.copy(agentVersionLook = on) }
-        val versions = AgentVersionsService.getInstance()
-        if (on) versions.lookWhenChecked(states, j3.agents.AGENT_CATALOG.map { it.id }) else versions.versions.forget()
+        if (on) lookForVersions(j3.agents.AGENT_CATALOG.map { it.id })
+        else {
+          AgentVersionsService.getInstance().versions.forget()
+          ownVersions.value?.forget()
+        }
       },
       // Stored at the press. It starts nothing: Check for Updates reads it at each press.
       flipJ3Look = { on -> service.change { it.copy(j3VersionLook = on) } },
@@ -800,10 +841,10 @@ internal class J3AgentsConfigurable(
     val home = System.getProperty("user.home")
     return j3.ui.j3ComposePanel {
       val checks by states.checks.collectAsState()
-      val clis by states.clis.collectAsState()
+      val ready by states.book.all.collectAsState()
       val signIns by statesService.signIns.collectAsState()
       val updates by AgentUpdatesService.getInstance().updates.collectAsState()
-      val newest by AgentVersionsService.getInstance().versions.newest.collectAsState()
+      val newest by versions.newest.collectAsState()
       // `checked … ago` is said anew each minute while the page is open; nothing is read for it.
       val now by androidx.compose.runtime.produceState(System.currentTimeMillis()) {
         while (true) {
@@ -826,20 +867,22 @@ internal class J3AgentsConfigurable(
       val rows = pageRows(shown, j3.agents.AGENT_CATALOG) { agent ->
         val entry = j3.agents.AGENT_CATALOG.firstOrNull { it.id == agent.id && agent.command == null }
         if (entry != null) {
-          val cli = clis[agent.id]
+          val cli = ready[agent.id]?.cli
           val known = newest[agent.id]?.takeIf { cli?.path != null && it.program == cli.path }
           return@pageRows catalogPageRow(
-            entry, agent.name, checks[agent.id], cli, hidden, after = signIns[agent.id], update = updates[agent.id], working = working[agent.id] ?: 0, home = home,
+            entry, agent.name, rowCheck(ready[agent.id], checks[agent.id]), cli, hidden, after = signIns[agent.id], update = updates[agent.id], working = working[agent.id] ?: 0, home = home,
             offer = offerOf(cli, newest[agent.id], lookOn), newest = known,
           ).let { row -> row.copy(source = sourceLine(known, lookOn, now, home).takeIf { updates[agent.id] !is UpdateRun.Running }) }
         }
         // An agent of the page that is not set up yet was never asked about: its program is looked for when the page is applied.
         val check = checks[agent.id] ?: AgentCheck.Known(j3.agents.AgentState(true, null, null, "")).takeIf { agent.command != null }
-        pageRowOf(agentRow(agent, check, clis[agent.id], home, after = signIns[agent.id]), hidden)
+        pageRowOf(agentRow(agent, check, ready[agent.id]?.cli, home, after = signIns[agent.id]), hidden)
       }
       // Stored at the press: a choice of who reviews starts nothing, and a review starts only on a press of Review.
+      // The choice is stored at once, so it is of what the app knows, not of what the page holds.
+      val appReady by statesService.book.all.collectAsState()
       // The agents that can run, as the pickers list them, and the one picked whatever it is.
-      val reviewers = pickerChoices(AgentDefinitions.all().filter { it.custom == null }.map { it.id to it.name }, checks, hidden, stored.reviewerAgent).first
+      val reviewers = pickerChoices(AgentDefinitions.all().filter { it.custom == null }.map { it.id to it.name }, appReady, hidden, stored.reviewerAgent).first
       val reviewer = Triple(reviewerChoices(reviewers), stored.reviewerAgent) { id: String? ->
         J3SettingsService.getInstance().change { it.copy(reviewerAgent = id) }
       }
@@ -877,28 +920,21 @@ internal class J3AgentsConfigurable(
 
   override fun apply() {
     model.apply()
-    statesService.held = null
+    showStored()
     // The agents of the settings are the agents now: each is looked for.
-    states.refresh(anew = true)
-  }
-
-  /** What the page held and did not store is dropped: the agents that were looked for with it are asked again with what is stored. */
-  private fun dropHeld() {
-    if (statesService.held == null) return
-    statesService.held = null
-    states.refresh(anew = true)
+    statesService.states.refresh(anew = true)
   }
 
   override fun reset() {
     model.reset()
     edited.value = model.edited
-    dropHeld()
+    showStored()
   }
 
   override fun disposeUIResources() {
     open = false
     component = null
-    dropHeld()
+    showStored()
   }
 }
 
@@ -907,6 +943,11 @@ internal fun workingByAgent(): Map<String, Int> =
   j3.sessions.ThreadSessions.getInstance().store.list().filter { it.state == j3.threads.ThreadState.WORKING || it.state == j3.threads.ThreadState.WAITING }
     // A thread of an agent the user added that is a catalogue agent counts as that agent's: it runs its program.
     .groupingBy { j3.agents.AgentDefinitions.byId(it.agentId)?.id ?: it.agentId }.eachCount()
+
+/** For dev runs: the states that the page shows in place of the app's, with the fake programs of the run. */
+internal object AgentsPageDev {
+  @Volatile var states: AgentStates? = null
+}
 
 /** For dev runs: the height the agents of the page last said they need, and the panel they are drawn in. */
 internal object AgentsPageSeen {

@@ -15,7 +15,6 @@ import j3.J3Paths
 import j3.agents.AgentState
 import j3.agents.ModelChoice
 import j3.permissions.PermissionMode
-import j3.settings.AgentCheck
 import j3.ui.LocalShown
 import j3.ui.Shown
 import j3.ui.chat.ChatState
@@ -37,7 +36,7 @@ private const val CHANGED_MODEL_WIDTH = 560
 internal suspend fun modelShotsDev(): String {
   val agents = listOf("claude" to "Claude Code", "codex" to "Codex", "antigravity" to "Antigravity")
   // Each agent as one that runs and is signed in: the picker lists them as the board does.
-  val checks = agents.associate { it.first to (AgentCheck.Known(AgentState(true, "1", true, "")) as AgentCheck) }
+  val checks = agents.associate { it.first to readyForShots(it.first, signedIn = true) }
   val codex = listOf("gpt-6.2-sol" to "GPT-6.2 Sol", "gpt-6.2-astra" to "GPT-6.2 Astra", "gpt-6.1-terra" to "GPT-6.1 Terra", "gpt-6.1-sol" to "GPT-6.1 Sol", "gpt-6-astra" to "GPT-6 Astra")
     .map { ModelChoice(it.first, it.second) }
   val claude = listOf("default" to "Default (recommended)", "opus" to "Opus 5.5", "fable" to "Fable 5.2", "sonnet" to "Sonnet 5.5").map { ModelChoice(it.first, it.second) }
@@ -98,4 +97,11 @@ internal suspend fun modelShotsDev(): String {
     sizes += "$theme=${sheet.width}x${sheet.height}"
   }
   return "pictures=$sizes"
+}
+
+/** The agent [agentId] as one whose program is there and answered, for a picture or a test. No such program is looked for. */
+internal fun readyForShots(agentId: String, signedIn: Boolean?): j3.agents.Readiness {
+  val path = "/usr/local/bin/$agentId"
+  val program = j3.agents.InstalledProgram(agentId, path, path, j3.agents.FileMark(path, 0, 0), located = false, script = false)
+  return j3.agents.Readiness(agentId, j3.agents.ProgramFound.There(program), null, null, AgentState(true, null, signedIn, ""))
 }

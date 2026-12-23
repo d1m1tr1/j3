@@ -25,10 +25,8 @@ import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.runComposeUiTest
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
-import j3.agents.AgentState
 import j3.agents.ModelChoice
 import j3.permissions.PermissionMode
-import j3.settings.AgentCheck
 import j3.ui.kit.KitMode
 import j3.ui.kit.LocalKit
 import j3.ui.kit.awaitSwingTimers
@@ -55,7 +53,7 @@ class AgentRowsUiTest {
   fun settle() = awaitSwingTimers()
 
   private val why = "Codex has no Plan mode. Leave Plan to switch."
-  private val checks = mapOf("claude" to true, "codex" to true, "opencode" to false).mapValues { (_, signed) -> AgentCheck.Known(AgentState(true, "1", signed, "")) as AgentCheck }
+  private val checks = mapOf("claude" to true, "codex" to true, "opencode" to false).mapValues { (id, signed) -> j3.dev.readyForShots(id, signed) }
 
   private fun ComposeUiTest.show(picks: MutableList<String>, refused: Map<String, String> = emptyMap(), hidden: Set<String> = emptySet(), chosen: String = "claude") {
     val kit = kitValues(KitMode.Light)

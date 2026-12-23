@@ -36,8 +36,9 @@ class AgentProbeTest {
     assertEquals("Found · signed in", agentStateLine(AgentState(true, null, true, "")))
     assertEquals("Found · not signed in", agentStateLine(AgentState(true, null, false, "")))
     assertEquals("Not installed", agentStateLine(AgentState(false, null, null, "npx was not found")))
-    assertEquals("adapter 0.112.0 · signed in", agentStateLine(AgentState(true, "0.112.0", true, "")))
-    assertEquals("adapter 0.112.0 · sign-in not checked", agentStateLine(AgentState(true, "0.112.0", null, "sign-in not checked")))
+    // The version of the answer can be the adapter's: only the program's own is said.
+    assertEquals("Found · signed in", agentStateLine(AgentState(true, "0.112.0", true, "")))
+    assertEquals("Found · 2.1.357 · sign-in not checked", agentStateLine(AgentState(true, "0.112.0", null, "sign-in not checked"), "2.1.357"))
     assertEquals("Found · sign-in not checked", agentStateLine(AgentState(true, null, null, "")))
     // What went wrong stands where the sign-in would.
     assertEquals("Found · exited before it answered (code 3)", agentStateLine(AgentState(true, null, null, "exited before it answered (code 3)")))
@@ -46,7 +47,7 @@ class AgentProbeTest {
   private fun program(folder: Path, name: String, text: String): Path =
     Files.writeString(Files.createDirectories(folder).resolve(name), text).also { it.toFile().setExecutable(true) }
 
-  private fun cli(agentId: String, env: Map<String, String>, located: String?): j3.settings.CliInfo? = runBlocking { withTimeout(30_000) { AgentProbe().cli(agentId, env, located) } }
+  private fun cli(agentId: String, env: Map<String, String>, located: String?): j3.settings.CliInfo? = runBlocking { withTimeout(30_000) { AgentProbe().cli(agentId, env, located)?.copy(program = null) } }
 
   @Test
   fun `the vendor's program is found on PATH and asked for its version, of which only a version-shaped word is kept`(@TempDir dir: Path) {
@@ -71,10 +72,10 @@ class AgentProbeTest {
     val env = mapOf("PATH" to "$bin:/usr/bin:/bin")
     assertEquals(j3.settings.CliInfo(other.toString(), "3.0.0-beta.2", located = true), cli("claude", env, other.toString()))
     val gone = dir.resolve("gone/claude").toString()
-    assertEquals(j3.settings.CliInfo(gone, null, located = true), cli("claude", env, gone))
+    assertEquals(j3.settings.CliInfo(gone, null, located = true, gone = true), cli("claude", env, gone))
     // Not an executable file: located, and never started.
     val plain = Files.writeString(dir.resolve("plain"), "echo 9.9.9\n").toString()
-    assertEquals(j3.settings.CliInfo(plain, null, located = true), cli("claude", env, plain))
+    assertEquals(j3.settings.CliInfo(plain, null, located = true, gone = true), cli("claude", env, plain))
   }
 
   @Test
@@ -91,8 +92,10 @@ class AgentProbeTest {
   fun `Codex on b0788fc268 - the handshake of a check runs with the folder of the program that is held first on PATH`(@TempDir dir: Path) {
     val held = program(dir.resolve("held"), "claude", "#!/bin/sh\n")
     var seen: String? = null
-    val definition = agent { env -> seen = env["PATH"]; null }
-    runBlocking { withTimeout(30_000) { AgentProbe().probe(definition, located = held.toString()) } }
+    val definition = AgentDefinition("claude", "Fake", probe = ProbeWay.Handshake(
+      { programs -> j3.settings.withProgram(mapOf("PATH" to "/usr/bin:/bin"), j3.settings.programOf(programs.orEmpty(), "claude")) }, "Fake is not on this machine.",
+      { env -> seen = env["PATH"]; null })) { error("a probe makes no connection") }
+    runBlocking { withTimeout(30_000) { AgentProbe().probe(definition, held = listOf(j3.settings.AgentProgram("claude", held.toString()))) } }
     assertEquals("${dir.resolve("held")}:/usr/bin:/bin", seen)
     runBlocking { withTimeout(30_000) { AgentProbe().probe(definition) } }
     assertEquals("/usr/bin:/bin", seen)
@@ -178,7 +181,7 @@ class AgentProbeTest {
     val pids = dir.resolve("pids")
     val slow = program(dir.resolve("bin"), "claude", "#!/bin/sh\necho $$ >> '$pids'\nsleep 60 &\necho $! >> '$pids'\nwait\n")
     val began = System.nanoTime()
-    val info = runBlocking { withTimeout(30_000) { AgentProbe().cli("claude", mapOf("PATH" to "/usr/bin:/bin"), slow.toString(), limitMs = 3_000) } }
+    val info = runBlocking { withTimeout(30_000) { AgentProbe().cli("claude", mapOf("PATH" to "/usr/bin:/bin"), slow.toString(), limitMs = 3_000)?.copy(program = null) } }
     assertEquals(j3.settings.CliInfo(slow.toString(), null, located = true), info)
     // Both were there to be stopped: the program and what it started.
     assertEquals(2, pids(pids))

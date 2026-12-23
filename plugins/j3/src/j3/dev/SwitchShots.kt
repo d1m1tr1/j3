@@ -12,14 +12,12 @@ import androidx.compose.ui.unit.dp
 import com.intellij.openapi.application.EDT
 import j3.J3Paths
 import j3.agents.AgentDefinition
-import j3.agents.AgentState
 import j3.agents.ModelChoice
 import j3.permissions.PermissionMode
 import j3.sessions.SwitchCommand
 import j3.sessions.SwitchSeen
 import j3.sessions.SwitchSent
 import j3.sessions.switchWord
-import j3.settings.AgentCheck
 import j3.threads.AgentIdentity
 import j3.threads.AgentSegment
 import j3.threads.J3Thread
@@ -83,7 +81,7 @@ private fun switchShots(): List<SwitchShot> = pickerShots() + questionShots() + 
 /** S1: the picker in a thread with messages. */
 private fun pickerShots(): List<SwitchShot> {
   val agents = listOf("claude" to "Claude Code", "codex" to "Codex")
-  val checks = (agents.associate { it.first to true } + ("opencode" to false)).mapValues { (_, signed) -> AgentCheck.Known(AgentState(true, "1", signed, "")) as AgentCheck }
+  val checks = (agents.associate { it.first to true } + ("opencode" to false)).mapValues { (id, signed) -> readyForShots(id, signed) }
   val models = listOf("opus" to "Opus 5.5", "sonnet" to "Sonnet 4.6", "haiku" to "Haiku 4.5").map { ModelChoice(it.first, it.second) }
   val efforts = listOf("low" to "Low", "medium" to "Medium", "high" to "High").map { ModelChoice(it.first, it.second) }
   fun shot(variant: String, refused: Map<String, String> = emptyMap(), added: Boolean = false, focused: Boolean = false, typed: String = ""): SwitchShot {

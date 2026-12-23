@@ -92,7 +92,7 @@ class AgentFactsTest {
     assertEquals(AgentRowFacts("2.4.1 · ~/.local/bin/claude", AgentDot.READY, configure), agentRowFacts(CliInfo(path, "2.4.1", false), null, home), "the handshake still runs")
     assertEquals(AgentRowFacts("~/.local/bin/claude · signed in", AgentDot.READY, configure), agentRowFacts(CliInfo(path, "not-a-version token", false), AgentState(true, null, true, ""), home), "only a word that is a version is shown")
     assertEquals(AgentRowFacts("Not found on PATH", null, locate), agentRowFacts(CliInfo(null, null, false), AgentState(true, null, true, ""), home))
-    assertEquals(AgentRowFacts("Not found at ~/gone/claude", null, locate), agentRowFacts(CliInfo("$home/gone/claude", null, true), null, home), "a located program that has since gone")
+    assertEquals(AgentRowFacts("Not found at ~/gone/claude", null, locate), agentRowFacts(CliInfo("$home/gone/claude", null, true, gone = true), null, home), "a located program that has since gone")
     assertEquals(listOf("Sign in in a terminal", "Try again", "Configure", "Locate…", "How to install", "Remove", "How to update", "Update", "Open terminal", "Try again", "Check for updates"), AgentButton.entries.map { it.label })
     assertEquals(AgentRowFacts("opencode acp", AgentDot.READY, listOf(AgentButton.CONFIGURE, AgentButton.REMOVE)), customRowFacts(listOf("opencode", "acp"), null))
     assertEquals(AgentRowFacts("opencode was not found on PATH.", null, listOf(AgentButton.CONFIGURE, AgentButton.REMOVE)), customRowFacts(listOf("opencode", "acp"), "opencode was not found on PATH."))
@@ -155,20 +155,27 @@ class AgentFactsTest {
     assertEquals(false, j3.agents.handshakeFailed(AgentState(false, null, null, "did not answer in time")))
     assertEquals(AgentRowFacts("1.2.6 · ~/.local/bin/agy · did not answer as an agent does", null, listOf(AgentButton.CONFIGURE)),
                  agentRowFacts(CliInfo(path, "1.2.6", false), exited, home))
-    assertEquals(WelcomeAgentRow("antigravity", "Antigravity", AgentDot.OFF, "Found · exited before it answered (code 2)"),
-                 welcomeAgentRow("antigravity", "Antigravity", AgentCheck.Known(exited)))
-    assertEquals(emptyList<j3.welcome.WelcomeAction>(), j3.welcome.welcomeActions("antigravity", AgentCheck.Known(exited)))
+    assertEquals(WelcomeAgentRow("antigravity", "Antigravity", AgentDot.OFF, "Found · 1.2.6 · exited before it answered (code 2)"),
+                 welcomeAgentRow("antigravity", "Antigravity", ready("antigravity", AgentCheck.Known(exited), version = "1.2.6")))
+    assertEquals(emptyList<j3.welcome.WelcomeAction>(), j3.welcome.welcomeActions("antigravity", ready("antigravity", AgentCheck.Known(exited))))
   }
 
   private fun entry(id: String) = j3.agents.AGENT_CATALOG.first { it.id == id }
   private fun known(found: Boolean, version: String?, signedIn: Boolean?, detail: String = "") = AgentCheck.Known(AgentState(found, version, signedIn, detail))
 
+  /** What is known of the agent [id] whose program is there with [version], or is missing when its [check] found nothing. */
+  private fun ready(id: String, check: AgentCheck.Known, version: String? = null, there: Boolean = check.state.found): j3.agents.Readiness {
+    val found = if (cliName(id) == null) null else CliInfo("/x/bin/$id".takeIf { there }, version, located = false).found(id)
+    return j3.agents.Readiness(id, found, version, j3.agents.minimumOf(id), check.state)
+  }
+  private fun book(vararg checks: Pair<String, AgentCheck.Known>) = checks.associate { (id, check) -> id to ready(id, check) }
+
   @Test
   fun `P15C - each catalogue row says what the Agents board says, with its controls and its switch`() {
-    val cli = CliInfo("/x/bin/claude", "2.1.4", located = false)
+    val cli = CliInfo("/x/bin/claude", "2.1.340", located = false)
     // Ready: the program's version, signed in, Configure, the switch on.
     assertEquals(
-      AgentsPageRow("claude", "Claude Code", j3.agents.catalogMark(entry("claude")), "Ready · 2.1.4 · signed in", j3.agents.RowTone.GOOD,
+      AgentsPageRow("claude", "Claude Code", j3.agents.catalogMark(entry("claude")), "Ready · 2.1.340 · signed in", j3.agents.RowTone.GOOD,
                     listOf(RowAction(AgentButton.CONFIGURE, "Configure", false)), PickerSwitch(on = true, enabled = true)),
       catalogPageRow(entry("claude"), "Claude Code", known(true, "0.112.0", true), cli, hidden = emptySet()),
     )
@@ -198,8 +205,8 @@ class AgentFactsTest {
     val asking = catalogPageRow(entry("codex"), "Codex", AgentCheck.Checking, null, emptySet())
     assertEquals(Triple(AGENT_CHECKING, j3.agents.RowTone.DIM, emptyList<RowAction>()), Triple(asking.words, asking.tone, asking.actions))
     // Found, its sign-in not checked: green, Configure.
-    val found = catalogPageRow(entry("codex"), "Codex", known(true, null, null, "sign-in not checked"), CliInfo("/x/codex", "0.160.0", false), emptySet())
-    assertEquals("Ready · 0.160.0 · sign-in not checked" to j3.agents.RowTone.GOOD, found.words to found.tone)
+    val found = catalogPageRow(entry("codex"), "Codex", known(true, null, null, "sign-in not checked"), CliInfo("/x/codex", "0.166.0", false), emptySet())
+    assertEquals("Ready · 0.166.0 · sign-in not checked" to j3.agents.RowTone.GOOD, found.words to found.tone)
   }
 
   private val update = RowAction(AgentButton.RUN_UPDATE, "Update", false, tip = "Runs: claude update")
@@ -235,8 +242,8 @@ class AgentFactsTest {
     val updated = catalogPageRow(entry("antigravity"), "Antigravity", known(true, null, null), cli.copy(version = "1.5.23"), emptySet(), update = UpdateRun.Ended("1.5.22", 0))
     assertEquals("Updated: 1.5.22 → 1.5.23 · Ready" to j3.agents.RowTone.GOOD, updated.words to updated.tone)
     assertEquals(listOf(AgentButton.CONFIGURE), updated.actions.map { it.button })
-    val same = catalogPageRow(entry("codex"), "Codex", known(true, null, true), CliInfo("/x/codex", "0.48", false, updates = true), emptySet(), update = UpdateRun.Ended("0.48", 0))
-    assertEquals("Already the newest it knows of · 0.48" to j3.agents.RowTone.GOOD, same.words to same.tone)
+    val same = catalogPageRow(entry("codex"), "Codex", known(true, null, true), CliInfo("/x/codex", "0.170", false, updates = true), emptySet(), update = UpdateRun.Ended("0.170", 0))
+    assertEquals("Already the newest it knows of · 0.170" to j3.agents.RowTone.GOOD, same.words to same.tone)
     val failed = catalogPageRow(entry("claude"), "Claude Code", known(true, null, true), CliInfo("/x/claude", "2.1.334", false, updates = true), emptySet(), update = UpdateRun.Ended("2.1.334", 1))
     assertEquals("The update did not finish (exit 1) · see the terminal" to j3.agents.RowTone.BAD, failed.words to failed.tone)
     assertEquals(listOf(update, RowAction(AgentButton.OPEN_TERMINAL, "Open terminal", true)), failed.actions)
@@ -370,7 +377,7 @@ class AgentFactsTest {
   @Test
   fun `P15C - the pickers list the agents that can run and are shown, then More agents…`() {
     val ids = listOf("claude" to "Claude Code", "codex" to "Codex", "opencode" to "OpenCode", "gemini" to "Gemini CLI", "replay" to "Replay")
-    val checks = mapOf(
+    val checks = book(
       "claude" to known(true, null, true), "codex" to known(true, null, null), "opencode" to known(true, null, false),
       "gemini" to known(false, null, null, "not found"),
     )
@@ -378,8 +385,8 @@ class AgentFactsTest {
     assertEquals(listOf("claude", "codex", "replay") to true, pickerChoices(ids, checks, hidden = emptySet(), chosen = "claude").let { it.first.map { a -> a.first } to it.second })
     // Hidden: not listed. The chosen agent is listed whatever it is.
     assertEquals(listOf("claude", "opencode", "replay"), pickerChoices(ids, checks, hidden = setOf("codex"), chosen = "opencode").first.map { it.first })
-    // Nothing asked yet: Claude and Codex are listed, the others wait for their check.
-    assertEquals(listOf("claude", "codex", "replay"), pickerChoices(ids, emptyMap(), emptySet(), chosen = "claude").first.map { it.first })
+    // Nothing asked yet: each is listed, and the start checks for itself.
+    assertEquals(ids.map { it.first }, pickerChoices(ids, emptyMap(), emptySet(), chosen = "claude").first.map { it.first })
     // The hint beside More agents…
     assertEquals("1 needs sign-in", pickerHint(ids.map { it.first }, checks))
     assertNull(pickerHint(ids.map { it.first }, emptyMap()))
@@ -399,19 +406,68 @@ class AgentFactsTest {
   @Test
   fun `P15C Codex - an agent the user added that is not found is not in the pickers, and a chosen one that failed says set up`() {
     val ids = listOf("claude" to "Claude Code", "custom:gone" to "Gone", "custom:here" to "Here")
-    val checks = mapOf("claude" to known(true, null, true), "custom:gone" to known(false, null, null, "not found"), "custom:here" to known(true, null, null, "not started"))
+    val checks = book("claude" to known(true, null, true), "custom:gone" to known(false, null, null, "not found"), "custom:here" to known(true, null, null, "not started"))
     assertEquals(listOf("claude", "custom:here"), pickerChoices(ids, checks, emptySet(), chosen = "claude").first.map { it.first })
-    assertEquals(j3.ui.chat.SET_UP, j3.ui.chat.signInText(known(true, null, null, j3.agents.NO_ACP_MODE)))
-    assertEquals(j3.ui.chat.SET_UP, j3.ui.chat.signInText(known(true, null, null, "did not answer in time")))
+    assertEquals(j3.ui.chat.SET_UP, j3.ui.chat.signInText(ready("claude", known(true, null, null, j3.agents.NO_ACP_MODE))))
+    assertEquals(j3.ui.chat.SET_UP, j3.ui.chat.signInText(ready("claude", known(true, null, null, "did not answer in time"))))
   }
 
   @Test
-  fun `N90 - while threads run the copy of an adapter, no row and no picker calls Claude Code or Codex too old`() {
-    // The version of a check is the adapter's, and says nothing of the program.
-    val checks = mapOf("claude" to known(true, "0.119.2", true), "codex" to known(true, "0.17.0", true))
-    assertEquals(listOf("claude", "codex"), pickerChoices(listOf("claude" to "Claude Code", "codex" to "Codex"), checks, emptySet(), chosen = null).first.map { it.first })
-    // An older installed program does not keep a thread from running.
-    val row = catalogPageRow(entry("claude"), "Claude Code", known(true, "0.119.2", true), claudeCli.copy(version = "2.1.290"), emptySet())
-    assertEquals("Ready · 2.1.290 · signed in", row.words)
+  fun `N90 - an agent is there only when its program is, and its adapter's version is never shown`() {
+    // The adapter answered, and the program is not there.
+    val adapter = known(true, "0.119.2", true)
+    val gone = catalogPageRow(entry("claude"), "Claude Code", adapter, CliInfo(null, null, false), emptySet())
+    assertEquals("Not found on PATH", gone.words)
+    assertEquals(listOf(AgentButton.LOCATE, AgentButton.INSTALL), gone.actions.map { it.button })
+    assertEquals(PickerSwitch(on = false, enabled = false), gone.switch)
+    val missing = ready("claude", adapter, there = false)
+    assertEquals(WelcomeAgentRow("claude", "Claude Code", AgentDot.OFF, "Not installed"), welcomeAgentRow("claude", "Claude Code", missing))
+    assertEquals(listOf(j3.welcome.WelcomeAction.INSTALL), j3.welcome.welcomeActions("claude", missing))
+    assertEquals(emptyList<Pair<String, String>>(), pickerChoices(listOf("claude" to "Claude Code"), mapOf("claude" to missing), emptySet(), null).first)
+    // The program printed no version: none is said, and the adapter's is not put in its place.
+    assertEquals("Ready · signed in", catalogPageRow(entry("claude"), "Claude Code", adapter, claudeCli.copy(version = null), emptySet()).words)
+    assertEquals("Found · signed in", welcomeAgentRow("claude", "Claude Code", ready("claude", adapter)).line)
+    // Its adapter is not on the disk yet: the agent can be used.
+    val later = known(true, null, null, "its adapter is downloaded when the first thread starts")
+    assertEquals(PickerSwitch(on = true, enabled = true), catalogPageRow(entry("claude"), "Claude Code", later, claudeCli, emptySet()).switch)
+    assertEquals("Found · 2.1.357 · sign-in not checked", welcomeAgentRow("claude", "Claude Code", ready("claude", later, "2.1.357")).line)
+  }
+
+  @Test
+  fun `N90 - too old is said before a failed handshake, and an unreadable version goes on to it`() {
+    val failed = known(true, null, null, "did not answer in time")
+    val old = catalogPageRow(entry("claude"), "Claude Code", failed, claudeCli.copy(version = "2.1.290"), emptySet())
+    assertEquals("Too old: 2.1.290, needs 2.1.327", old.words)
+    assertEquals(PickerSwitch(on = false, enabled = false), old.switch)
+    assertEquals("Did not answer as an agent does", catalogPageRow(entry("claude"), "Claude Code", failed, claudeCli.copy(version = null), emptySet()).words)
+    val codex = ready("codex", known(true, null, true), "0.160.0")
+    assertEquals(WelcomeAgentRow("codex", "Codex", AgentDot.ATTENTION, "Too old: 0.160.0, needs 0.166.0"), welcomeAgentRow("codex", "Codex", codex))
+    assertEquals(listOf(j3.welcome.WelcomeAction.UPDATE), j3.welcome.welcomeActions("codex", codex))
+    assertEquals(j3.ui.chat.SET_UP, j3.ui.chat.signInText(codex))
+  }
+
+  @Test
+  fun `N90 - a located program that is gone names its path`() {
+    val gone = catalogPageRow(entry("claude"), "Claude Code", known(true, null, true), CliInfo("$home/bin/claude", null, located = true, gone = true), emptySet(), home = home)
+    assertEquals("Not found at ~/bin/claude", gone.words)
+    assertEquals(PickerSwitch(on = false, enabled = false), gone.switch)
+  }
+
+  @Test
+  fun `N90 - an agent that is found is on with nothing stored, and one that was turned off stays off when its program comes back`() {
+    val there = known(true, null, true)
+    fun switch(cli: CliInfo, hidden: Set<String>) = catalogPageRow(entry("claude"), "Claude Code", there, cli, hidden).switch
+    assertEquals(PickerSwitch(on = true, enabled = true), switch(claudeCli, emptySet()))
+    val off = setOf("claude")
+    // Off by the user, gone, back, and updated.
+    for (cli in listOf(claudeCli, CliInfo(null, null, false), claudeCli, claudeCli.copy(version = "2.1.400"))) assertEquals(false, switch(cli, off)?.on)
+  }
+
+  @Test
+  fun `N90 - a start that found the program is on the row, though nobody asked the agent`() {
+    val found = ready("claude", known(true, null, null), "2.1.357").copy(check = null)
+    assertEquals("Ready · 2.1.357 · sign-in not checked", catalogPageRow(entry("claude"), "Claude Code", rowCheck(found, null), found.cli, emptySet()).words)
+    assertEquals(AgentCheck.Checking, rowCheck(found, AgentCheck.Checking))
+    assertNull(rowCheck(null, null))
   }
 }

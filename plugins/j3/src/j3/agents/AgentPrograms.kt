@@ -2,6 +2,8 @@ package j3.agents
 
 import com.intellij.diagnostic.rethrowControlFlowException
 import j3.settings.shortPath
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.text.MessageFormat
@@ -113,5 +115,83 @@ class ProgramVersions(private val read: suspend (InstalledProgram) -> String?, p
       (said ?: keptOf(program)?.version)?.let { kept[program.agentId] = Kept(program.mark, it, now()) }
     }
     return said
+  }
+}
+
+/** How far j3 knows an agent, in the order in which it is asked (spec 2026-12-23, "One snapshot of what is ready"). */
+enum class ReadyState { NOT_CHECKED, NOT_INSTALLED, LOCATED_GONE, TOO_OLD, CHECKED }
+
+/**
+ * What j3 knows of the agent [agentId] at one moment: its program ([found]; null while it was not looked for, and for
+ * an agent with no program that j3 knows), that program's own [version], the lowest one that j3 takes ([minimum]), and
+ * what the agent said ([check]; null: not asked). [updates]: the program's help lists an update command.
+ */
+data class Readiness(val agentId: String, val found: ProgramFound?, val version: String?, val minimum: String?, val check: AgentState?, val updates: Boolean = false) {
+  val state: ReadyState
+    get() = when {
+      found == null && check == null -> ReadyState.NOT_CHECKED
+      found == ProgramFound.Missing -> ReadyState.NOT_INSTALLED
+      found is ProgramFound.LocatedGone -> ReadyState.LOCATED_GONE
+      !accepted(version, minimum) -> ReadyState.TOO_OLD
+      else -> ReadyState.CHECKED
+    }
+}
+
+/** The lowest version of the agent [agentId] that j3 takes; null for none. */
+fun minimumOf(agentId: String): String? = AGENT_CATALOG.firstOrNull { it.id == agentId }?.minVersion
+
+/**
+ * What is known of each agent, for all that ask whether one is ready. Whoever writes takes a [ticket] before it looks
+ * at the disk: of two looks the one that began later counts, whichever ends last.
+ */
+class ReadinessBook {
+  private val _all = MutableStateFlow<Map<String, Readiness>>(emptyMap())
+
+  /** By agent id. An agent that was never looked for is not in it. */
+  val all: StateFlow<Map<String, Readiness>> = _all
+
+  private class Written(var found: Long = 0, var check: Long = 0)
+  private val written = HashMap<String, Written>()
+  private var last = 0L
+
+  @Synchronized
+  fun ticket(): Long = ++last
+
+  /**
+   * The program of [agentId] was looked for: [found], with its [version]. What the agent said stays while its program is
+   * the same one. [updates]: whether its help lists an update; null when that was not asked.
+   */
+  @Synchronized
+  fun found(agentId: String, found: ProgramFound, version: String?, minimum: String?, updates: Boolean? = null, ticket: Long = ticket()) {
+    val order = written.getOrPut(agentId) { Written() }
+    if (ticket < order.found) return
+    order.found = ticket
+    val before = _all.value[agentId]?.takeIf { it.found == found }
+    _all.value += agentId to Readiness(agentId, found, version, minimum, before?.check, updates ?: before?.updates ?: false)
+  }
+
+  /** The agent [agentId] was asked, with the program [of] (null: it has none that j3 knows), and said [check]. An answer of another program than the one that is known now is dropped. */
+  @Synchronized
+  fun checked(agentId: String, check: AgentState, ticket: Long, of: ProgramFound?) {
+    val order = written.getOrPut(agentId) { Written() }
+    val now = _all.value[agentId]
+    if (ticket < order.check || now?.found != of) return
+    order.check = ticket
+    _all.value += agentId to (now?.copy(check = check) ?: Readiness(agentId, null, null, minimumOf(agentId), check))
+  }
+
+  /** Puts in all that is known of an agent at once, as another book has it. */
+  @Synchronized
+  fun put(readiness: Readiness) {
+    val now = ticket()
+    written.getOrPut(readiness.agentId) { Written() }.let { it.found = now; it.check = now }
+    _all.value += readiness.agentId to readiness
+  }
+
+  @Synchronized
+  fun forget(agentId: String) {
+    // The order stays: a look that began before does not bring the agent back.
+    written.getOrPut(agentId) { Written() }.let { it.found = ticket(); it.check = it.found }
+    _all.value -= agentId
   }
 }
