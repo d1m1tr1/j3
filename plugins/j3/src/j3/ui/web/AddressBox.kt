@@ -1,9 +1,13 @@
 package j3.ui.web
 
+import com.intellij.openapi.util.IconLoader
+import com.intellij.util.ui.JBUI
 import j3.ui.kit.KitColor
 import j3.ui.kit.KitRadius
 import j3.ui.kit.KitSpace
 import j3.ui.kit.KitSwing
+import j3.ui.kit.SwingMotion
+import j3.ui.kit.liveRing
 import java.awt.BasicStroke
 import java.awt.BorderLayout
 import java.awt.Dimension
@@ -13,12 +17,18 @@ import java.awt.Graphics2D
 import java.awt.RenderingHints
 import java.awt.event.FocusAdapter
 import java.awt.event.FocusEvent
+import java.awt.event.KeyEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import java.awt.geom.RoundRectangle2D
+import javax.swing.AbstractAction
+import javax.swing.Icon
+import javax.swing.JButton
 import javax.swing.JComponent
+import javax.swing.JLabel
 import javax.swing.JPanel
 import javax.swing.JTextField
+import javax.swing.KeyStroke
 import javax.swing.SwingUtilities
 import javax.swing.plaf.basic.BasicTextFieldUI
 
@@ -124,11 +134,86 @@ internal class AddressField(font: Font) : JTextField() {
   }
 }
 
+/** j3's line icons of the browser, by the names of `icons/j3/browser`. */
+internal object BrowserIcons {
+  private val loaded = java.util.concurrent.ConcurrentHashMap<String, Icon>()
+
+  fun of(name: String): Icon = loaded.computeIfAbsent(name) { IconLoader.getIcon("/icons/j3/browser/$it.svg", BrowserIcons::class.java) }
+
+  /** The icon of [mark]; null while a page loads: the ring stands there. */
+  fun of(mark: PageMark): Icon? = when (mark) {
+    PageMark.NEW -> "search"
+    PageMark.FILE -> "file"
+    PageMark.CERTIFICATE -> "certificate"
+    PageMark.LOADING -> null
+    PageMark.NO_ANSWER -> "no-answer"
+    PageMark.THIS_COMPUTER -> "computer"
+    PageMark.SECURE -> "lock"
+    PageMark.NOT_SECURE -> "open-lock"
+  }?.let(::of)
+}
+
+/** What the page is: the icon, a button that opens its card, and the words of a warning beside it. */
+internal class MarkButton(small: Font, private val motion: () -> SwingMotion?, press: () -> Unit) : JPanel(BorderLayout()) {
+  val button = object : JButton() {
+    override fun getPreferredSize() = Dimension(KitSwing.space(24), KitSwing.space(22))
+    override fun getMinimumSize() = preferredSize
+  }
+  val words = JLabel().apply {
+    putClientProperty("html.disable", true)
+    font = small
+    border = JBUI.Borders.emptyRight(KitSpace.s1)
+  }
+  var mark: PageMark? = null
+    private set
+
+  init {
+    isOpaque = false
+    button.apply {
+      isOpaque = false
+      isContentAreaFilled = false
+      isRolloverEnabled = true
+      border = JBUI.Borders.empty()
+      putClientProperty("JButton.buttonType", "toolBarButton")
+      addActionListener { press() }
+      bindKey(KeyEvent.VK_ENTER, press)
+      bindKey(KeyEvent.VK_SPACE, press)
+    }
+    add(button, BorderLayout.WEST)
+    add(words, BorderLayout.CENTER)
+    show(PageMark.NEW)
+  }
+
+  private fun JButton.bindKey(code: Int, press: () -> Unit) {
+    val key = KeyStroke.getKeyStroke(code, 0)
+    getInputMap(WHEN_FOCUSED).put(key, key)
+    actionMap.put(key, object : AbstractAction() {
+      override fun actionPerformed(event: java.awt.event.ActionEvent) = press()
+    })
+  }
+
+  fun show(next: PageMark) {
+    if (next == mark) return
+    mark = next
+    // The ring takes the place of the icon; any other mark ends it.
+    val ring = liveRing(button, next == PageMark.LOADING, motion())
+    button.icon = ring ?: BrowserIcons.of(next)
+    button.toolTipText = markSaid(next)
+    button.accessibleContext.accessibleName = markSaid(next)
+    words.text = markWords(next).orEmpty()
+    words.foreground = KitSwing.color(if (next == PageMark.NOT_SECURE) KitColor.Warning else KitColor.Danger)
+    // The button beside the words has the name of both.
+    words.accessibleContext.accessibleName = ""
+    revalidate()
+    repaint()
+  }
+}
+
 /** The edge around the [field], with [mark] before it. */
 internal class AddressBox(private val field: AddressField, mark: JComponent) : JPanel(BorderLayout(KitSwing.space(KitSpace.s1), 0)) {
   init {
     isOpaque = false
-    border = com.intellij.util.ui.JBUI.Borders.empty(1, KitSpace.s0_5, 1, KitSpace.s2)
+    border = JBUI.Borders.empty(1, KitSpace.s0_5, 1, KitSpace.s2)
     add(mark, BorderLayout.WEST)
     add(field, BorderLayout.CENTER)
     field.addFocusListener(object : FocusAdapter() {

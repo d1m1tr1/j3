@@ -34,7 +34,6 @@ import java.awt.event.KeyEvent
 import java.io.IOException
 import javax.swing.AbstractAction
 import javax.swing.BorderFactory
-import javax.swing.Box
 import javax.swing.Icon
 import javax.swing.JButton
 import javax.swing.JComponent
@@ -44,9 +43,13 @@ import javax.swing.JMenuItem
 import javax.swing.JPanel
 import javax.swing.JPopupMenu
 import javax.swing.JTextField
+import javax.swing.JTextPane
 import javax.swing.KeyStroke
+import javax.swing.SwingConstants
 import javax.swing.event.DocumentEvent
 import javax.swing.event.DocumentListener
+import javax.swing.text.SimpleAttributeSet
+import javax.swing.text.StyleConstants
 
 private fun KitColor.swing() = JBColor(light, dark)
 private fun px(value: Int) = JBUI.scale(value)
@@ -108,25 +111,6 @@ private fun middle(part: JComponent, fill: Boolean = false) = JPanel(GridBagLayo
   })
 }
 
-/** What stands before the address: the dot of the state and the lock. */
-private class Marks : JPanel(BorderLayout(px(6), 0)) {
-  val lock = JLabel(AllIcons.Nodes.Locked)
-  val dot = object : JComponent() {
-    override fun getPreferredSize() = Dimension(px(7), px(16))
-    override fun paintComponent(g: Graphics) {
-      g.color = foreground
-      g.fillOval(0, (height - px(7)) / 2, px(7), px(7))
-    }
-  }
-
-  init {
-    isOpaque = false
-    border = JBUI.Borders.emptyLeft(KitSpace.s1_5)
-    add(dot, BorderLayout.WEST)
-    add(lock, BorderLayout.CENTER)
-  }
-}
-
 private fun JComponent.bind(code: Int, modifiers: Int = 0, action: () -> Unit) {
   val key = KeyStroke.getKeyStroke(code, modifiers)
   getInputMap(JComponent.WHEN_ANCESTOR_OF_FOCUSED_COMPONENT).put(key, key)
@@ -142,22 +126,29 @@ internal class BrowserPanel(
   private val scope: CoroutineScope,
   private val project: Project? = null,
   private val agentName: () -> String = { "Agent" },
+  /** Shows the file of the page in the Files window. */
+  private val showFile: () -> Unit = {},
+  motion: () -> j3.ui.kit.SwingMotion? = j3.ui.MotionService::swingOrNull,
+  /** Shows a card under the icon, and gives back what closes it. A seam for tests, as is [say]. */
+  private val showCard: (PageCardView, JComponent) -> (() -> Unit) = ::showPageCard,
+  private val say: (JPanel, String) -> Unit = { from, words -> com.intellij.util.ui.accessibility.AccessibleAnnouncerUtil.announce(from, words, false) },
 ) : JPanel(BorderLayout()) {
   private var state = view.state.value
   private var dismissed: String? = null
   private var lastVisit: String? = null
   private var typing = false
+  private var retryWaits = false
   private val address = AddressField(UIUtil.getLabelFont())
-  private val marks = Marks()
-  private val addressBox = AddressBox(address, marks)
-  private val back = button("Back", AllIcons.General.ArrowLeft) { view.back() }
-  private val forward = button("Forward", AllIcons.General.ArrowRight) { view.forward() }
-  private val reload = button("Reload", AllIcons.General.Refresh) { if (state.loading) view.stop() else view.reload() }
-  private val external = button(browserWord("open.system"), j3.ui.MenuIcons.of("open")) {
-    browserUrl(view.state.value.address)?.let { BrowserUtil.browse(it) }
-  }
-  private val tools = button(browserWord("tools"), AllIcons.Actions.ShowCode) { view.developerTools() }
-  private val more = button("More browser actions", AllIcons.Actions.More) { showMenu() }
+  private val mark = MarkButton(smallFont(), motion, ::pressMark)
+  private val addressBox = AddressBox(address, mark)
+  private val back = button("Back", BrowserIcons.of("back")) { view.back() }
+  private val forward = button("Forward", BrowserIcons.of("forward")) { view.forward() }
+  private val reload = button("Reload", BrowserIcons.of("reload")) { if (state.loading) view.stop() else view.reload() }
+  private val external = button(browserWord("open.system"), BrowserIcons.of("system")) { openInSystem() }
+  private val tools = button(browserWord("tools"), BrowserIcons.of("tools")) { view.developerTools() }
+  private val more = button("More browser actions", BrowserIcons.of("more")) { showMenu() }
+  /** What stands before the address: with nothing in it, it takes no room. */
+  private val ways = middle(row().apply { add(back); add(forward); add(reload) })
   private val noticeText = label("")
   private val notice = strip().apply {
     add(JLabel(AllIcons.General.Error), BorderLayout.WEST)
@@ -192,11 +183,29 @@ internal class BrowserPanel(
       add(button("Close find", AllIcons.General.Close) { hideFind() })
     }, BorderLayout.EAST)
   }
-  private val downText = label("").apply { foreground = KitColor.Ink.swing() }
+  /** The sentence behind the bar, over as many lines as the tab needs. */
+  private val downText = object : JTextPane() {
+    override fun getPreferredSize(): Dimension {
+      val words = getFontMetrics(font).stringWidth(text) + px(2)
+      val room = minOf(words, px(360), this@BrowserPanel.width - px(2 * KitSpace.s4)).coerceAtLeast(px(80))
+      setSize(room, Short.MAX_VALUE.toInt())
+      return Dimension(room, super.getPreferredSize().height)
+    }
+  }.apply {
+    isEditable = false
+    isFocusable = false
+    isOpaque = false
+    border = null
+    font = UIUtil.getLabelFont()
+    foreground = KitColor.Ink.swing()
+    styledDocument.setParagraphAttributes(0, 1, SimpleAttributeSet().apply { StyleConstants.setAlignment(this, StyleConstants.ALIGN_CENTER) }, false)
+  }
   private val retryHint = label("j3 will try again when this thread’s server returns.").apply { isVisible = false }
   private val cards = CardLayout()
   private val pages = JPanel(cards)
   private val retry = JButton(browserWord("down.retry")).apply { addActionListener { view.reload() } }
+  private val system = JButton(browserWord("open.system")).apply { addActionListener { openInSystem() } }
+  private val downMark = JLabel()
   private val placesLock = Mutex()
   private val places by lazy { BrowserPlaces(J3Paths.home()) }
 
@@ -212,7 +221,7 @@ internal class BrowserPanel(
       border = BorderFactory.createCompoundBorder(
         BorderFactory.createMatteBorder(0, 0, px(1), 0, KitColor.Border.swing()), JBUI.Borders.empty(0, KitSpace.s2),
       )
-      add(middle(row().apply { add(back); add(forward); add(reload) }), BorderLayout.WEST)
+      add(ways, BorderLayout.WEST)
       add(middle(addressBox, fill = true), BorderLayout.CENTER)
       add(middle(row().apply { add(external); add(tools); add(more) }), BorderLayout.EAST)
     }
@@ -224,12 +233,8 @@ internal class BrowserPanel(
     }, BorderLayout.NORTH)
     val unavailable = JPanel(GridBagLayout()).apply {
       background = KitColor.SurfaceSunken.swing()
-      val stack = Box.createVerticalBox()
-      for (part in listOf(JLabel(AllIcons.Webreferences.Server), downText, retryHint, retry)) {
-        part.alignmentX = CENTER_ALIGNMENT
-        stack.add(part)
-        stack.add(Box.createVerticalStrut(px(10)))
-      }
+      val stack = JPanel(VerticalLayout(px(10), SwingConstants.CENTER)).apply { isOpaque = false }
+      for (part in listOf(downMark, downText, retryHint, retry, system)) stack.add(part)
       add(stack)
     }
     pages.add(view.component, "page")
@@ -241,11 +246,14 @@ internal class BrowserPanel(
       override fun changedUpdate(event: DocumentEvent) = edited()
       private fun edited() {
         typing = address.active
+        updateMark()
       }
     })
     address.addFocusListener(object : FocusAdapter() {
       override fun focusLost(event: FocusEvent) {
-        if (!event.isTemporary) restoreAddress()
+        if (event.isTemporary) return
+        restoreAddress()
+        updateMark()
       }
     })
     address.bind(KeyEvent.VK_ENTER) {
@@ -254,7 +262,7 @@ internal class BrowserPanel(
       if (url == null) message("Enter a web address or search words.")
       else navigate(url)
     }
-    address.bind(KeyEvent.VK_ESCAPE) { restoreAddress(); view.component.requestFocusInWindow() }
+    address.bind(KeyEvent.VK_ESCAPE) { restoreAddress(); updateMark(); view.component.requestFocusInWindow() }
     for (modifier in listOf(KeyEvent.META_DOWN_MASK, KeyEvent.CTRL_DOWN_MASK)) {
       bind(KeyEvent.VK_L, modifier) { address.requestFocusInWindow(); address.selectWhole() }
       bind(KeyEvent.VK_F, modifier) { showFind() }
@@ -267,22 +275,26 @@ internal class BrowserPanel(
   }
 
   override fun doLayout() {
-    val parts = barParts((width / JBUIScale.scale(1f)).toInt())
+    val parts = parts()
     back.isVisible = BarPart.BACK in parts
     forward.isVisible = BarPart.FORWARD in parts
     reload.isVisible = BarPart.RELOAD in parts
+    ways.isVisible = reload.isVisible
     external.isVisible = BarPart.OPEN in parts
     tools.isVisible = BarPart.TOOLS in parts
+    mark.words.isVisible = BarPart.MARK_WORDS in parts && !mark.words.text.isNullOrEmpty()
     super.doLayout()
   }
 
   fun canRetry() = !typing && !address.active
 
   fun showRetry(waiting: Boolean) {
-    retryHint.isVisible = waiting
+    retryWaits = waiting
+    retryHint.isVisible = waiting && !state.certificate
   }
 
   fun focusTarget(): JComponent = when {
+    state.certificate -> system
     state.unavailable -> retry
     state.address.isBlank() -> address
     else -> view.component
@@ -303,6 +315,33 @@ internal class BrowserPanel(
   /** The path in the thread's folder of the page of a file; null for any other. Its private host is never shown. */
   private fun localPath(url: String): String? =
     browserUrl(url)?.let { java.net.URI(it) }?.takeIf { localHtmlHost(it.host) }?.path.orEmpty().removePrefix("/").ifEmpty { null }
+
+  private fun openInSystem() {
+    browserUrl(view.state.value.address)?.takeUnless { localPath(it) != null }?.let { BrowserUtil.browse(it) }
+  }
+
+  /** What the page is, for the icon before the address. */
+  private fun updateMark() {
+    val path = localPath(state.address)
+    mark.show(pageMark(state, path != null, edited = typing && address.text != (path ?: state.address)))
+    mark.words.isVisible = BarPart.MARK_WORDS in parts() && !mark.words.text.isNullOrEmpty()
+  }
+
+  private fun pressMark() {
+    val shown = mark.mark ?: return
+    val card = pageCard(shown, state.address, localPath(state.address), privateTab) ?: return
+    var close = {}
+    close = showCard(PageCardView(card, BrowserIcons.of(shown), UIUtil.getLabelFont(), smallFont()) { link ->
+      close()
+      when (link) {
+        CardLink.SYSTEM_BROWSER -> openInSystem()
+        CardLink.SHOW_IN_FILES -> showFile()
+        CardLink.TRY_AGAIN -> view.reload()
+      }
+    }, mark.button)
+  }
+
+  private fun parts() = barParts((width / JBUIScale.scale(1f)).toInt())
 
   private fun restoreAddress() {
     typing = false
@@ -333,25 +372,17 @@ internal class BrowserPanel(
 
   fun showState(next: BrowserState) {
     if (next.notice != state.notice) dismissed = null
+    browserSaid(state, next)?.let { say(this, it) }
     state = next
     if (!typing) restoreAddress()
+    updateMark()
     back.isEnabled = next.back
     forward.isEnabled = next.forward
     external.isEnabled = browserUrl(next.address)?.let { !localHtmlHost(java.net.URI(it).host) } == true
-    reload.icon = if (next.loading) AllIcons.General.Close else AllIcons.General.Refresh
+    reload.icon = BrowserIcons.of(if (next.loading) "stop" else "reload")
     reload.toolTipText = if (next.loading) "Stop loading" else "Reload"
     reload.getAccessibleContext().accessibleName = reload.toolTipText
     reload.isEnabled = next.address.isNotBlank() || next.loading
-    marks.lock.isVisible = external.isEnabled && next.address.startsWith("https://", true)
-    val (color, status) = when {
-      next.unavailable -> KitColor.Danger to "Unavailable"
-      next.loading -> KitColor.Warning to "Loading"
-      next.address.isBlank() -> KitColor.InkSubtle to "New tab"
-      else -> KitColor.Success to "Loaded"
-    }
-    marks.dot.foreground = color.swing()
-    marks.dot.toolTipText = status
-    address.getAccessibleContext().accessibleDescription = status
     notice.isVisible = !next.notice.isNullOrBlank() && next.notice != dismissed
     noticeText.text = next.notice.orEmpty()
     control.isVisible = next.control != BrowserControl.NONE
@@ -361,7 +392,11 @@ internal class BrowserPanel(
     controlButton.text = if (agent) "Take over" else "Resume"
     controlButton.getAccessibleContext().accessibleName = controlButton.text
     controlButton.toolTipText = controlButton.text
-    downText.text = "The server at " + (browserSite(next.address) ?: "this address") + " does not answer"
+    downText.text = if (next.certificate) pageCard(PageMark.CERTIFICATE, next.address, null, privateTab)?.text else downWords(next.address)
+    downMark.icon = BrowserIcons.of(if (next.certificate) "certificate" else "no-answer-quiet")
+    retry.isVisible = !next.certificate
+    system.isVisible = next.certificate
+    retryHint.isVisible = retryWaits && !next.certificate
     cards.show(pages, if (next.unavailable) "down" else "page")
     revalidate()
     if (!privateTab && !next.loading && !next.unavailable) {

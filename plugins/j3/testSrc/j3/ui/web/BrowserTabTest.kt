@@ -54,12 +54,16 @@ class BrowserTabTest {
       override fun dispose() {}
     }
     try {
-      test(BrowserPanel(view, true, scope), view.state, events)
+      test(BrowserPanel(view, true, scope, showFile = { events += "file" }, motion = { null },
+                        showCard = { card, _ -> cards += card; { events += "close" } }, say = { _, words -> said += words }), view.state, events)
     }
     finally {
       scope.cancel()
     }
   }
+
+  private val cards = mutableListOf<PageCardView>()
+  private val said = mutableListOf<String>()
 
   private fun parts(root: java.awt.Container): List<java.awt.Component> =
     root.components.flatMap { listOf(it) + if (it is java.awt.Container) parts(it) else emptyList() }
@@ -135,6 +139,12 @@ class BrowserTabTest {
   }
 
   @Test
+  fun `the address begins at the edge of the bar when no button is before it`() = withPanel { panel, _, _ ->
+    panel.sized(256)
+    assertEquals(px(8), SwingUtilities.convertPoint(panel.box(), 0, 0, panel).x)
+  }
+
+  @Test
   fun `a host with its port is whole at 256`() = withPanel { panel, _, _ ->
     panel.showState(BrowserState(address = longAddress))
     panel.sized(256)
@@ -194,6 +204,150 @@ class BrowserTabTest {
     val some = checkNotNull(field.selectedText)
     assertTrue(some.length < longAddress.length && some in longAddress)
     field.focus(false)
+  }
+
+  private fun BrowserPanel.mark() = parts(this).filterIsInstance<MarkButton>().single()
+
+  @Test
+  fun `the words before the host are there from 340 on, the icon always`() = withPanel { panel, _, _ ->
+    val marks = mapOf(
+      BrowserState("http://old.tern.example/stock") to "Not secure", BrowserState("https://shop.tern.example/", unavailable = true, certificate = true) to "Certificate problem",
+      BrowserState("http://localhost:5173/shop", unavailable = true) to "No answer",
+    )
+    for ((state, words) in marks) {
+      panel.showState(state)
+      for ((width, there) in listOf(664 to true, 340 to true, 339 to false, 256 to false)) {
+        panel.sized(width)
+        assertEquals(there, panel.mark().words.isVisible, "$words at $width")
+        assertEquals(words, panel.mark().words.text)
+        assertTrue(panel.mark().button.isVisible && panel.mark().button.width == px(24) && panel.mark().button.icon != null)
+      }
+    }
+    panel.showState(BrowserState("https://tern.example/"))
+    panel.sized(664)
+    assertFalse(panel.mark().words.isVisible)
+  }
+
+  @Test
+  fun `the icon is a button with a name, and Enter and Space open the card`() = withPanel { panel, _, events ->
+    fun name(state: BrowserState): String {
+      panel.showState(state)
+      return panel.mark().button.accessibleContext.accessibleName
+    }
+    assertEquals("Search or enter an address", name(BrowserState()))
+    assertEquals("Loading", name(BrowserState("https://tern.example/", loading = true)))
+    fun press(code: Int) = panel.mark().button.let { button ->
+      button.actionMap.get(button.getInputMap(javax.swing.JComponent.WHEN_FOCUSED).get(javax.swing.KeyStroke.getKeyStroke(code, 0)))
+        .actionPerformed(java.awt.event.ActionEvent(button, 0, ""))
+    }
+    press(java.awt.event.KeyEvent.VK_ENTER)
+    assertTrue(cards.isEmpty(), "nothing to tell while a page loads")
+    assertEquals("Secure", name(BrowserState("https://tern.example/")))
+    press(java.awt.event.KeyEvent.VK_ENTER)
+    press(java.awt.event.KeyEvent.VK_SPACE)
+    panel.mark().button.doClick(0)
+    assertEquals(listOf("Secure", "Secure", "Secure"), cards.map { it.accessibleContext.accessibleName })
+    assertNull(cards.last().link)
+    name(BrowserState("https://0f0f.j3-local.invalid/a/b.html"))
+    press(java.awt.event.KeyEvent.VK_SPACE)
+    assertTrue(cards.last().link != null)
+    cards.last().follow()
+    name(BrowserState("http://localhost:5173/", unavailable = true))
+    press(java.awt.event.KeyEvent.VK_SPACE)
+    assertTrue(cards.last().link != null)
+    cards.last().follow()
+    assertEquals(listOf("close", "file", "close", "reload"), events)
+  }
+
+  @Test
+  fun `a certificate problem has its sentence and no new try, and each problem is said once`() = withPanel { panel, _, _ ->
+    fun shown(name: String) = parts(panel).filterIsInstance<JButton>().single { it.text == name }.isVisible
+    val bad = BrowserState("https://shop.tern.example/", unavailable = true, certificate = true)
+    panel.showState(bad)
+    panel.showState(bad.copy(back = true))
+    panel.showRetry(true)
+    val words = parts(panel).filter { it.isVisible }.mapNotNull { (it as? javax.swing.JLabel)?.text ?: (it as? javax.swing.JTextPane)?.text }
+    assertTrue("The certificate of shop.tern.example could not be verified, so j3 did not open the page." in words, "$words")
+    assertTrue(words.none { "try again" in it })
+    assertTrue(shown("Open in system browser") && !shown("Try again"))
+    panel.showState(BrowserState("http://localhost:5173/", unavailable = true))
+    assertTrue(shown("Try again") && !shown("Open in system browser"))
+    assertEquals(listOf("Certificate problem, the page was not opened", "The server at localhost:5173 does not answer"), said)
+  }
+
+  @Test
+  fun `an edited text has the search mark, and the address of the page brings its own back`() = withPanel { panel, _, _ ->
+    panel.showState(BrowserState("https://tern.example/"))
+    val field = panel.field()
+    field.focus(true)
+    assertEquals(PageMark.SECURE, panel.mark().mark)
+    field.text = "tern.example/coats"
+    assertEquals(PageMark.NEW, panel.mark().mark)
+    panel.showState(BrowserState("https://tern.example/", title = "Tern"))
+    assertEquals("tern.example/coats", field.text)
+    assertEquals(PageMark.NEW, panel.mark().mark)
+    field.focus(false)
+    assertEquals("https://tern.example/", field.text)
+    assertEquals(PageMark.SECURE, panel.mark().mark)
+  }
+
+  /** The frames B1 and B2 as they are built, for the eye: `bar-light.png` and `bar-dark.png` in the outputs of the test. */
+  @Test
+  fun `pictures of the bar and the cards`() = withPanel { panel, _, _ ->
+    val out = System.getenv("TEST_UNDECLARED_OUTPUTS_DIR") ?: return@withPanel
+    val before = com.intellij.ui.JBColor.isBright()
+    com.intellij.openapi.util.IconLoader.activate()
+    try {
+      for (dark in listOf(false, true)) {
+        com.intellij.ui.JBColor.setDark(dark)
+        com.intellij.openapi.util.IconLoader.setUseDarkIcons(dark)
+        val image = java.awt.image.BufferedImage(720, 850, java.awt.image.BufferedImage.TYPE_INT_RGB)
+        val g = image.createGraphics()
+        g.color = java.awt.Color(if (dark) 0x131416 else 0xF2F3F5)
+        g.fillRect(0, 0, 720, 850)
+        var y = 8
+        fun draw(part: java.awt.Container, x: Int, width: Int, height: Int) {
+          part.setSize(width, height)
+          fun layout(root: java.awt.Container) {
+            root.doLayout()
+            root.components.filterIsInstance<java.awt.Container>().forEach(::layout)
+          }
+          repeat(3) { layout(part) }
+          val own = g.create(x, y, width, height) as java.awt.Graphics2D
+          part.printAll(own)
+          own.dispose()
+        }
+        val local = "http://127.0.0.1:8765/2026-12-23-message-suggestions/MessageSuggestions.html"
+        for ((width, state) in listOf(
+          672 to BrowserState(local), 480 to BrowserState(local, back = true), 400 to BrowserState(local), 256 to BrowserState(local),
+          672 to BrowserState("https://tern.example/coats/winter?size=m&colour=sand", loading = true), 480 to BrowserState("http://old.tern.example/stock"),
+          480 to BrowserState("https://0f0f.j3-local.invalid/docs/reports/2026-12-23/cart-report.html"), 480 to BrowserState(),
+        )) {
+          panel.showState(state)
+          draw(panel, 24, width, 40)
+          y += 46
+        }
+        for (state in listOf(BrowserState(local, unavailable = true), BrowserState("https://shop.tern.example/", unavailable = true, certificate = true))) {
+          panel.showState(state)
+          panel.showRetry(true)
+          draw(panel, 24, 480, 150)
+          y += 156
+        }
+        for (state in listOf(BrowserState("https://shop.tern.example/", unavailable = true, certificate = true), BrowserState("https://0f0f.j3-local.invalid/docs/reports/2026-12-23/cart-report.html"))) {
+          panel.showState(state)
+          panel.mark().button.doClick(0)
+          val card = cards.last()
+          draw(card, if (state.certificate) 24 else 368, card.preferredSize.width, card.preferredSize.height)
+        }
+        g.dispose()
+        javax.imageio.ImageIO.write(image, "png", Path.of(out).resolve(if (dark) "bar-dark.png" else "bar-light.png").toFile())
+      }
+    }
+    finally {
+      com.intellij.openapi.util.IconLoader.setUseDarkIcons(!before)
+      com.intellij.openapi.util.IconLoader.deactivate()
+      com.intellij.ui.JBColor.setDark(!before)
+    }
   }
 
   @Test

@@ -12,7 +12,12 @@ internal data class BrowserState(
   val back: Boolean = false,
   val forward: Boolean = false,
   val loading: Boolean = false,
+  /** The page at [address] could not be loaded. */
   val unavailable: Boolean = false,
+  /** It could not, because the engine refused its certificate. */
+  val certificate: Boolean = false,
+  /** False while [address] is only where the tab wants to go, and nothing of it was loaded. */
+  val loaded: Boolean = true,
   val notice: String? = null,
   val control: BrowserControl = BrowserControl.NONE,
 )

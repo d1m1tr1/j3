@@ -209,14 +209,19 @@ internal class LiveTab(
     if (!loading && address.isNotBlank() && document >= askedFrom) show { it.arrived() }
     state.update {
       if (it.unavailable && !loading) it.copy(back = back, forward = forward)
-      else it.copy(address = address, title = title, loading = loading, back = back, forward = forward, unavailable = false)
+      else it.copy(address = address, title = title, loading = loading, back = back, forward = forward, unavailable = false, certificate = false)
     }
   }
 
   override fun loadFailed(url: String) {
     if (closed || !webAddress(url)) return
     show { it.failsAt(url) }
-    state.update { it.copy(address = url, loading = false, unavailable = true) }
+    // The same load ends with an error of its own: the certificate says more.
+    state.update { it.copy(address = url, loading = false, unavailable = true, certificate = it.certificate && it.address == url) }
+  }
+
+  override fun certificateProblem(url: String) {
+    if (!closed && webAddress(url)) state.update { it.copy(address = url, loading = false, unavailable = true, certificate = true) }
   }
 
   /**

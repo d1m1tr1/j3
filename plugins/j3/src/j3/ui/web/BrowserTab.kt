@@ -82,7 +82,7 @@ internal class BrowserEditorProvider : FileEditorProvider, DumbAware {
   override fun getPolicy() = FileEditorPolicy.HIDE_OTHER_EDITORS
 }
 
-private class BrowserEditor(project: Project, private val tab: BrowserTabFile) : FileEditorBase() {
+private class BrowserEditor(private val project: Project, private val tab: BrowserTabFile) : FileEditorBase() {
   private val scope = CoroutineScope(Dispatchers.EDT)
   private val view = createBrowserView(project, tab.threadId, tab.tabId, tab.currentAddress, tab.agentCreated, tab.local, tab.takenOver, tab.segment, tab.offered) {
     tab.takenOver = it.takenOver
@@ -92,7 +92,15 @@ private class BrowserEditor(project: Project, private val tab: BrowserTabFile) :
   /** The agent that the thread has now: the user can change it while the tab is open. */
   private fun agentName(): String =
     j3.sessions.ThreadSessions.getInstance().store.get(tab.threadId)?.agentId?.let(j3.agents.AgentDefinitions::byId)?.name ?: "Agent"
-  private val panel = BrowserPanel(view, tab.agentCreated || tab.local != null, scope, project, ::agentName)
+  /** The file of the page in the Files window. */
+  private fun showInFiles() {
+    val file = tab.local?.file?.toString() ?: return
+    val window = com.intellij.openapi.wm.ToolWindowManager.getInstance(project).getToolWindow(j3.ui.windows.J3Window.FILES.id) ?: return
+    window.activate {
+      if (!project.isDisposed && !window.isDisposed) (window.contentManager.selectedContent?.component as? j3.ui.right.FilesTab)?.locate(file)
+    }
+  }
+  private val panel = BrowserPanel(view, tab.agentCreated || tab.local != null, scope, project, ::agentName, ::showInFiles)
 
   init {
     if (!tab.agentCreated && tab.local == null) scope.launch {
@@ -121,7 +129,7 @@ private class BrowserEditor(project: Project, private val tab: BrowserTabFile) :
           FileEditorManager.getInstance(project).updateFilePresentation(tab)
         }
         panel.showState(if (state.address.isBlank() && tab.currentAddress.isNotBlank()) {
-          state.copy(address = tab.currentAddress, loading = !state.unavailable && state.notice == null)
+          state.copy(address = tab.currentAddress, loading = !state.unavailable && state.notice == null, loaded = false)
         }
         else state)
       }

@@ -16,6 +16,7 @@ import com.intellij.ui.jcef.JBCefOSRHandlerFactory
 import com.intellij.util.system.CpuArch
 import com.jetbrains.cef.JCefAppConfig
 import j3.browser.BrowserDiagnostics
+import j3.browser.MainLoad
 import j3.browser.WebCommand
 import j3.browser.WebEngine
 import j3.browser.WebEvents
@@ -31,6 +32,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.cef.CefApp
 import org.cef.CefClient
+import org.cef.browser.CefBrowser
 import org.cef.browser.CefBrowserOsrWithHandler
 import org.cef.browser.CefRequestContext
 import org.cef.handler.CefRequestContextHandlerAdapter
@@ -155,6 +157,7 @@ internal class ChromiumPage(
   @Volatile var consoleReady = false
     private set
   private val generation = AtomicLong()
+  val main = MainLoad()
   val document: Long get() = generation.get()
   @Volatile var closed = false
     private set
@@ -309,13 +312,21 @@ internal class ChromiumPage(
       return
     }
     if (!usable()) return blocked("The browser security settings changed. Restart j3.")
+    main.asked()
     newDocument()
     browser?.cefBrowser?.loadURL(url)
   }
 
-  override fun back() { if (usable() && canBack) browser?.cefBrowser?.goBack() }
-  override fun forward() { if (usable() && canForward) browser?.cefBrowser?.goForward() }
-  override fun reload() { if (usable()) browser?.cefBrowser?.reload() }
+  override fun back() = moves(canBack) { it.goBack() }
+  override fun forward() = moves(canForward) { it.goForward() }
+  override fun reload() = moves(true) { it.reload() }
+
+  private fun moves(can: Boolean, how: (CefBrowser) -> Unit) {
+    if (!usable() || !can) return
+    main.asked()
+    browser?.cefBrowser?.let(how)
+  }
+
   override fun stop() {
     pending = null
     if (!closed) browser?.cefBrowser?.stopLoad()

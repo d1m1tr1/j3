@@ -196,6 +196,29 @@ class BrowserRightsTest {
   }
 
   @Test
+  fun `loading, then a certificate problem, then a load error keeps the problem, and the next page clears it`() {
+    val tab = tab()
+    val bad = "https://shop.tern.example/"
+    tab.state("https://tern.example/", "", true, false, false, 1)
+    tab.certificateProblem(bad)
+    tab.loadFailed(bad)
+    tab.state("https://tern.example/", "", false, true, false, 1)
+    val now = tab.state.value
+    assertEquals(PageMark.CERTIFICATE, pageMark(now, file = false, edited = false))
+    assertEquals(bad, now.address)
+    assertTrue(now.unavailable && now.back && !now.loading && now.notice == null)
+    // A part of a page only has the notice of today.
+    tab.state("https://tern.example/", "", true, false, false, 2)
+    tab.state("https://tern.example/", "", false, false, false, 2)
+    tab.blocked("The site's certificate could not be verified.")
+    assertEquals(PageMark.SECURE, pageMark(tab.state.value, file = false, edited = false))
+    // Another load that fails is no problem of a certificate.
+    tab.certificateProblem(bad)
+    tab.loadFailed("http://localhost:5173/")
+    assertEquals(PageMark.NO_ANSWER, pageMark(tab.state.value, file = false, edited = false))
+  }
+
+  @Test
   fun `Reload of an address where a page went does not make it count`() {
     val tab = tab()
     tab.moved("$shop/", 1)

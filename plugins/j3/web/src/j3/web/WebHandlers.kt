@@ -115,7 +115,7 @@ private class Navigation(private val page: ChromiumPage) : CefRequestHandlerAdap
       if (frame.isMain) page.blocked("This address is on your computer or local network. Allow the agent to use it first.", url)
       return true
     }
-    if (frame.isMain) page.newDocument()
+    if (frame.isMain && page.main.begins(url)) page.newDocument()
     return false
   }
 
@@ -133,7 +133,8 @@ private class Navigation(private val page: ChromiumPage) : CefRequestHandlerAdap
     browser: CefBrowser, error: CefLoadHandler.ErrorCode, url: String?, info: CefSSLInfo?, callback: CefCallback,
   ): Boolean {
     callback.cancel()
-    page.blocked("The site's certificate could not be verified.")
+    if (url != null && page.main.isMain(url)) page.onEdt { page.events.certificateProblem(url) }
+    else page.blocked("The site's certificate could not be verified.")
     return true
   }
 }
@@ -209,7 +210,7 @@ private fun webAddressOf(url: String): String = when {
 
 private class Loading(private val page: ChromiumPage) : CefLoadHandlerAdapter() {
   override fun onLoadingStateChange(browser: CefBrowser, loading: Boolean, back: Boolean, forward: Boolean) {
-    page.loading = loading
+    page.loading = page.main.runs(loading)
     page.canBack = back
     page.canForward = forward
     if (!loading) page.flushSignIns()
@@ -217,13 +218,18 @@ private class Loading(private val page: ChromiumPage) : CefLoadHandlerAdapter() 
   }
 
   override fun onLoadStart(browser: CefBrowser, frame: CefFrame, type: CefRequest.TransitionType?) {
-    if (frame.isMain) page.newDocument(committed = true)
+    if (!frame.isMain) return
+    page.main.commits()
+    page.newDocument(committed = true)
   }
 
   override fun onLoadError(browser: CefBrowser, frame: CefFrame?, error: CefLoadHandler.ErrorCode, text: String?, url: String?) {
     if (frame?.isMain == true && error != CefLoadHandler.ErrorCode.ERR_ABORTED) {
       page.loading = false
-      if (url != null && webUri(url) != null) page.onEdt { page.events.loadFailed(url) }
+      if (url != null && webUri(url) != null) {
+        page.main.failed(url)
+        page.onEdt { page.events.loadFailed(url) }
+      }
       else page.blocked("The page could not load. Check its address and try again.")
     }
   }

@@ -35,6 +35,8 @@ interface WebEvents {
   /** Something was refused, with the [reason] for the user. [address]: the main page did not go there. */
   fun blocked(reason: String, address: String? = null)
   fun loadFailed(url: String)
+  /** The certificate of the main page at [url] could not be verified, so it was not opened. Call on the event thread, before [loadFailed] of the same load. */
+  fun certificateProblem(url: String) {}
   /**
    * Called on an engine thread before each request and each redirect. [navigation] is true for a frame navigation and
    * false for a resource of the page. False blocks the request.
