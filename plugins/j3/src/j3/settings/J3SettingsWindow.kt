@@ -283,7 +283,7 @@ internal class J3GeneralConfigurable : J3Page<NewThreadDefaults>(
     val threads = com.intellij.openapi.application.ApplicationManager.getApplication().getServiceIfCreated(ThreadSessions::class.java)?.store?.list().orEmpty()
     val names = modelNames
     val pair = defaults.agentId to defaults.modelId.takeIf { defaults.agentId != null }
-    agentModel.offer(agentModelChoices(AgentDefinitions.all().map { it.id to it.name }, threads, pair) { agent, model -> names[agent]?.get(model) }, pair)
+    agentModel.offer(agentModelChoices(AgentDefinitions.all().map { it.id to it.name }, threads, pair) { agent, model -> names[agent]?.let { of -> of[j3.agents.listedModel(agent, model, of.map { (id, label) -> j3.agents.ModelChoice(id, label) })] } }, pair)
     effort.offer(usedChoices(threads, defaults.agentId, defaults.effortId) { it.effortId }, defaults.effortId)
     // A mode never chosen is shown as it acts: Auto.
     mode.show(DEFAULT_MODE_TABS.map { j3.ui.TabWord(it.label) }, DEFAULT_MODE_TABS.indexOf(migrated(defaults).permissionMode))

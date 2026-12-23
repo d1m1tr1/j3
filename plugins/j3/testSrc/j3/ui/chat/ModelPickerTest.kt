@@ -34,6 +34,25 @@ class ModelPickerTest {
   }
 
   @Test
+  fun `the full ID of a Claude model is the row with its name`() {
+    val five = ModelChoice("claude-opus-5-5", "Opus 5.5")
+    val alias = ModelChoice("opus", "Opus 5.6")
+    val haiku = ModelChoice("haiku", "Haiku 5")
+    val list = listOf(alias, five, haiku)
+    assertEquals("opus", j3.agents.listedModel("claude", "claude-opus-5-6", list))
+    assertEquals("haiku", j3.agents.listedModel("claude", "claude-haiku-5-20270101", list))
+    // An ID in the list is its own row, whatever its name.
+    assertEquals("claude-opus-5-5", j3.agents.listedModel("claude", "claude-opus-5-5", list))
+    // Another version, another context window, a name of two rows, another agent: the ID stays.
+    for (id in listOf("claude-opus-5-7", "claude-opus-5", "claude-opus-5-6[1m]", "claude-opus-5-60", "opus-5-6", "opus")) {
+      assertEquals(id, j3.agents.listedModel("claude", id, if (id == "opus") listOf(five) else list), id)
+    }
+    assertEquals("claude-opus-5-6", j3.agents.listedModel("claude", "claude-opus-5-6", list + ModelChoice("x", "Opus 5.6")))
+    assertEquals("claude-opus-5-6", j3.agents.listedModel("copilot", "claude-opus-5-6", list))
+    assertEquals(null, j3.agents.listedModel("claude", null, list))
+  }
+
+  @Test
   fun `a long model name is shown as it is`() {
     val long = ModelChoice("x", "GPT-5.2 Codex Max (preview, extended context window)")
     assertEquals("Codex · GPT-5.2 Codex Max (preview, extended context window) · High", pickerLabel("Codex", long, high))

@@ -4893,9 +4893,8 @@ class ThreadSession(
         val changed = (listed.models != null && listed.models != _models.value) || (listed.efforts != null && listed.efforts != _efforts.value)
         // A new row for the model that runs, alone or with its id as its name: the agent added it for this session
         // (`/model` with an id). A model of the agent that is taken for one joins the list at the next new session.
-        val added = listed.models.orEmpty().filter { row -> _models.value.none { it.id == row.id } }
-        val running = added.firstOrNull { it.id == listed.currentModelId }
-        if (running != null && _models.value.isNotEmpty() && (added.size == 1 || running.label == running.id)) ownModels += running.id
+        val running = listed.models?.firstOrNull { it.id == listed.currentModelId }?.id?.takeIf { id -> _models.value.none { it.id == id } }
+        if (running != null && _models.value.isNotEmpty() && ownRow(running, listed.models, _models.value)) ownModels += running
         listed.models?.let { _models.value = it }
         listed.efforts?.let { _efforts.value = it }
         // As they are for this agent: another one can have the session before the list is kept.
@@ -4921,6 +4920,16 @@ class ThreadSession(
    * or the user typed them. They are not offered for new threads.
    */
   private val ownModels: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+  /**
+   * Whether [id], which runs and is not in the list [before], is a model of this thread alone in the list [now]: the
+   * only new row, or one with its id as its name. With more new rows it is a newer list of the agent.
+   */
+  private fun ownRow(id: String, now: List<ModelChoice>, before: List<ModelChoice>): Boolean {
+    val added = now.filter { row -> before.none { it.id == row.id } }
+    val row = added.firstOrNull { it.id == id } ?: return true
+    return added.size == 1 || row.label == row.id
+  }
 
   /** The model that the agent took by itself in a new session; null for a session that was resumed. */
   @Volatile private var agentsModel: String? = null
@@ -5748,7 +5757,7 @@ class ThreadSession(
       agentsModel = info.currentModelId.takeUnless { info.resumed }
       // A resumed session lists the model that it runs, also when a new session would not.
       info.currentModelId?.takeIf { id ->
-        keptBefore?.models?.none { it.id == id } != false && ((thread.modelUnlisted && id == thread.modelId) || (info.resumed && !keptBefore?.models.isNullOrEmpty()))
+        keptBefore?.models?.none { it.id == id } != false && ((thread.modelUnlisted && id == thread.modelId) || (info.resumed && !keptBefore?.models.isNullOrEmpty() && ownRow(id, info.models, keptBefore?.models.orEmpty())))
       }?.let { ownModels += it }
       // Kept for the picker of a thread of this agent that has not started. Ids and names only.
       keepListed(agent.id, agent.custom?.command, info.models, info.efforts, info.currentModelId, info.currentEffortId, chosenByAgent = !info.resumed)
@@ -5772,7 +5781,7 @@ class ThreadSession(
       // the thread alone, and one that was on offer until this start, go to the agent too. Any other is one that
       // the picker named as gone, with what runs instead.
       fun offered(id: String, own: Boolean) =
-        own || thread.sessionId != null || keptBefore == null || (info.models + keptBefore.models).any { it.id == id }
+        own || thread.sessionId != null || keptBefore == null || (info.models + keptBefore.models).any { it.id == id } || j3.agents.listedModel(agent.id, id, info.models) != id
       // A model the agent refuses is not a failed start: the agent runs the model it started with, and the thread says so.
       val model =
         if (wanted == null || (wanted != info.currentModelId && !offered(wanted, thread.modelUnlisted))) info.currentModelId

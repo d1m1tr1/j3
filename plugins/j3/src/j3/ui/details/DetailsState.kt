@@ -748,7 +748,7 @@ fun threadRows(
   /** The agents of a thread that had more than one; null for one agent. */
   agents: ThreadAgents? = null,
 ): List<FactRow> {
-  val model = listOfNotNull(thread.modelId?.let { id -> choices.models.firstOrNull { it.id == id }?.label?.takeIf { it.isNotBlank() } ?: id },
+  val model = listOfNotNull(j3.agents.listedModel(thread.agentId, thread.modelId, choices.models)?.let { id -> choices.models.firstOrNull { it.id == id }?.label?.takeIf { it.isNotBlank() } ?: id },
                             thread.effortId?.let { id -> choices.efforts.firstOrNull { it.id == id }?.label?.takeIf { it.isNotBlank() } ?: id }).joinToString(" · ")
   val planning = thread.permissionMode == PermissionMode.PLAN
   val since = startedText(thread.createdAt, nowMs, 0, zone)

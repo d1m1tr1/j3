@@ -278,3 +278,18 @@ class KnownModels(private val file: Path = J3Paths.home().resolve("agent-models.
       .take(MAX_CHOICES).toList()
   }
 }
+
+/** The full ID of a Claude model: its family, its version and, for some, a date (`claude-opus-5-6`). An ID with more, as `[1m]`, names something else. */
+private val CLAUDE_ID = Regex("claude-([a-z]+)-([0-9]{1,2})(?:-([0-9]{1,2}))?(?:-[0-9]{8})?")
+
+/**
+ * The id of the row of [models] that the model [modelId] of the agent [agentId] is; [modelId] itself when no other row
+ * is it. Claude Code lists its newest models by an alias with the name of the model (`opus`, "Opus 5.6") and takes the
+ * full ID for that alias. The list does not give the full ID, so the name decides, and only a name of one row.
+ */
+fun listedModel(agentId: String, modelId: String?, models: List<ModelChoice>): String? {
+  if (modelId == null || agentId != "claude" || models.any { it.id == modelId }) return modelId
+  val (family, major, minor) = CLAUDE_ID.matchEntire(modelId)?.destructured ?: return modelId
+  val name = "$family $major" + if (minor.isEmpty()) "" else ".$minor"
+  return models.filter { it.label.equals(name, ignoreCase = true) }.singleOrNull()?.id ?: modelId
+}

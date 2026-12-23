@@ -1436,6 +1436,24 @@ class ChatViewModelTest {
   }
 
   @Test
+  fun `a thread set to a full ID of Claude shows the name and ticks the row that the agent takes it for`() = withTempHome { home ->
+    agentTest { background ->
+      val kept = j3.agents.KnownModels(home.resolve("agent-models.json"))
+      kept.put("claude", null, listOf(j3.agents.ModelChoice("opus", "Opus 5.6"), j3.agents.ModelChoice("claude-opus-5-5", "Opus 5.5")), emptyList(), current = "opus")
+      val claude = AgentDefinition("claude", "Claude Code") { error("never started") }
+      val store = ThreadStore()
+      val id = store.create("/tmp", "claude", "claude-opus-5-6", "New thread").id
+      val model = ChatViewModel(id, store, ThreadSession(id, store, claude, background, knownModels = kept), "Claude Code", emptyList(), background, agents = listOf(claude), known = kept)
+      val shown = model.await { it.models.isNotEmpty() }
+      assertEquals("Opus 5.6", chosen(shown.models, shown.modelId)?.label)
+      assertEquals(listOf("opus", "claude-opus-5-5"), shown.models.map { it.id })
+      assertEquals(null, shown.gonePick)
+      // The thread keeps what the user set until the agent says what it runs.
+      assertEquals("claude-opus-5-6", store.get(id)!!.modelId)
+    }
+  }
+
+  @Test
   fun `a model that the agent reports and does not list is the thread's, in the picker and on the button, also after j3 starts again`() = withTempHome { home ->
     agentTest { background ->
       val kept = j3.agents.KnownModels(home.resolve("agent-models.json"))
