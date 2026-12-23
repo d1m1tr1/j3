@@ -213,7 +213,7 @@ sealed interface LiveSignal {
 /**
  * [state] after [signal], by the fixed rules of #79 Call 3: the first end wins; an end by the liveness check waits
  * for one more record round and may still be corrected by the record or the agent's tool; a stopping entry ends as
- * stopped when j3 sent a signal or the end says so; an end never goes back to running, and a stop goes back only by
+ * stopped when j3 sent a signal, its process is found gone or the end says so; an end never goes back to running, and a stop goes back only by
  * its own failure or withdrawal. Every signal has a result in every state. No clock: each time comes in the signal.
  */
 fun apply(state: LiveWorkState, signal: LiveSignal): LiveWorkState = when (signal) {
@@ -331,8 +331,9 @@ private fun entryAfter(entry: LiveEntry, signal: LiveSignal): LiveEntry? = when 
     signal.identity == null || entry.identity == null || signal.identity != entry.identity -> null
     // No successful record read after the observation: no proof of an end yet.
     signal.afterRound == null || signal.afterRound <= signal.seenAtRound -> null
-    else -> stoppingOr(entry, LiveState.ENDED, null, signal.at, EndedBy.CHECK).let { ended ->
-      if (ended.endedBy == EndedBy.CHECK) ended.copy(correctable = true) else ended
+    // One that the user stops ends as stopped. With no signal of j3 the record can still tell another end, or the exit code.
+    else -> stoppingOr(entry, if (entry.state == LiveState.STOPPING) LiveState.STOPPED else LiveState.ENDED, null, signal.at, EndedBy.CHECK).let { ended ->
+      if (ended.endedBy == EndedBy.CHECK || ended.endedBy == EndedBy.STOP_AGENT) ended.copy(correctable = true) else ended
     }
   }
   // A stop with the close of the agent takes over from one that only asked that agent.
@@ -355,7 +356,7 @@ private fun entryAfter(entry: LiveEntry, signal: LiveSignal): LiveEntry? = when 
 /**
  * [entry], live, ended in [state]. A stopping entry ends STOPPED when j3 sent a signal (the last step that was done)
  * or when the end itself says stopped (the agent ended it); otherwise it ends in the end's own state: a command
- * that ended by itself before the agent got the request reads ended.
+ * whose record says that it ended by itself before the agent got the request reads ended.
  */
 private fun stoppingOr(entry: LiveEntry, state: LiveState, exit: Int?, at: Long, by: EndedBy): LiveEntry {
   val (end, endedBy) = if (entry.state == LiveState.STOPPING) when {
@@ -369,9 +370,12 @@ private fun stoppingOr(entry: LiveEntry, state: LiveState, exit: Int?, at: Long,
   return entry.copy(state = end, exit = exit, endedAt = at, endedBy = endedBy, lastSignalAt = at)
 }
 
-/** [entry], ended by the check, corrected by a later end: state, exit and cause; its end time and notice key are kept. */
+/**
+ * [entry], whose process was found gone, corrected by a later end: state, exit and cause; its end
+ * time and notice key are kept. One that the user stopped stays the user's stop when the later end says stopped too.
+ */
 private fun corrected(entry: LiveEntry, state: LiveState, exit: Int?, by: EndedBy): LiveEntry =
-  entry.copy(state = state, exit = exit, endedBy = by, correctable = false)
+  entry.copy(state = state, exit = exit, endedBy = if (state == LiveState.STOPPED && entry.endedBy == EndedBy.STOP_AGENT) EndedBy.STOP_AGENT else by, correctable = false)
 
 /** The live state of an end that the transcript names: finished is [LiveState.ENDED]; running has no end and gives [LiveState.RUNNING]. */
 fun liveStateOf(state: j3.threads.BackgroundState): LiveState = when (state) {

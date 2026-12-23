@@ -211,17 +211,19 @@ fun newTops(table: ProcessTable, agent: ProcIdentity, window: CallWindow, before
  * Whether a process between the agent [agent] and [root] began in the time of one of the calls [others]: [root] is then
  * what that call's command started, also when j3 does not know that command's process. The times are
  * made wider by [before] and [after], as for the root: j3 can read a call late. An agent whose own process began that
- * close to a call gives no root either: it only gets the ask.
+ * close to a call gives no root either: it only gets the ask. True also when the parents do not lead to the agent: a
+ * parent can exit meanwhile, and what cannot be traced to the agent can be another command's.
  */
 private fun startedByAnother(table: ProcessTable, agent: ProcIdentity, root: ProcIdentity, others: List<CallWindow>, before: Long, after: Long): Boolean {
   var at = freshHandle(table, root)?.parent()
   var steps = 0
-  while (at != null && at.pid != agent.pid && steps++ < ANCESTORS_MAX) {
+  while (at != null && steps++ < ANCESTORS_MAX) {
     val start = at.start ?: return true
+    if (at.pid == agent.pid) return start != agent.start
     if (others.any { it.holds(start, before, after) }) return true
     at = at.parent()
   }
-  return false
+  return true
 }
 
 /**
@@ -233,7 +235,7 @@ private fun startedByAnother(table: ProcessTable, agent: ProcIdentity, root: Pro
  *   with two, there is no root.
  * - That process began in none of [others], the times of the agent's other calls that started background work. So a
  *   process of another command is never the root, also when the command's own process has ended.
- *   Nor did a process between it and the agent begin in one of them ([startedByAnother]).
+ *   Nor did a process between it and the agent begin in one of them, and its parents lead to the agent ([startedByAnother]).
  * - Its standard output is the output file: a hook or a server of the agent writes to the agent, not to a file.
  * - The output file is evidence only: [rootOfTask] must name the same process. A file that a command replaced, or a
  *   second name of another command's file, names another process, and so gives no root.

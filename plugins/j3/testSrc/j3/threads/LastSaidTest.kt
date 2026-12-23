@@ -54,4 +54,17 @@ class LastSaidTest {
     // A turn whose message is not there says nothing rather than an earlier turn's words.
     assertNull(lastSaidOf(turn(1, "Turn one said this."), 2, TurnOutcome.DONE))
   }
+
+  @Test
+  fun `how a turn ended is what its message says, and in an older file what its time and its notices say`() {
+    val message = TranscriptItem.UserMessage("t1-u", "Go", seconds = 3)
+    fun of(vararg items: TranscriptItem) = outcomeOfTurn(items.toList(), 1)
+    assertEquals(TurnOutcome.LIMITED, of(message.copy(outcome = TurnOutcome.LIMITED)))
+    assertEquals(TurnOutcome.DONE, of(message))
+    assertEquals(TurnOutcome.DONE, of(message, TranscriptItem.Notice("restore-1", "Not restored.", isError = true)))
+    assertNull(of(message, TranscriptItem.Notice("t1-n1", "It broke.", isError = true)))
+    assertNull(of(message, TranscriptItem.Notice("t1-n1", "Stopped.", isError = false)))
+    // j3 was closed while the turn ran: it has no time.
+    assertNull(of(message.copy(seconds = null)))
+  }
 }

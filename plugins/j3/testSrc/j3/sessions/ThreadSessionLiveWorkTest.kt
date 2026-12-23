@@ -1369,4 +1369,40 @@ class ThreadSessionLiveWorkTest {
       assertEquals(null, f.thread().lastSaid)
     }
   }
+
+  @Test
+  fun `after a rewind to a turn that did not end well there are no last words, as before that rewind`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, _) = config(home)
+      val f = fixture(background, config) { text ->
+        listOf(AgentEvent.MessageChunk("Said to $text."), if (text == "fail") AgentEvent.Failed("It broke.") else AgentEvent.TurnEnded("end_turn"))
+      }
+      f.session.send("one")
+      f.session.send("fail")
+      assertEquals(null, f.thread().lastSaid)
+      f.session.send("three")
+      assertEquals("Said to three.", f.thread().lastSaid)
+      f.session.rewind("t3-u", restoreFiles = false)
+      assertEquals(null, f.thread().lastSaid)
+      // The failed turn is cut away too: the words of the turn before it, which ended well.
+      f.session.rewind("t2-u", restoreFiles = false)
+      assertEquals("Said to one.", f.thread().lastSaid)
+      f.session.undoRewind(f.items().filterIsInstance<TranscriptItem.Cut>().last().key)
+      assertEquals(null, f.thread().lastSaid)
+    }
+  }
+
+  @Test
+  fun `cutting a failed last turn away brings the last words of the turn before it`() = withTempHome { home ->
+    agentTest { background ->
+      val (config, _) = config(home)
+      val f = fixture(background, config) { text ->
+        listOf(AgentEvent.MessageChunk("Said to $text."), if (text == "fail") AgentEvent.Failed("It broke.") else AgentEvent.TurnEnded("end_turn"))
+      }
+      f.session.send("one")
+      f.session.send("fail")
+      f.session.rewind("t2-u", restoreFiles = false)
+      assertEquals("Said to one.", f.thread().lastSaid)
+    }
+  }
 }

@@ -373,6 +373,28 @@ class LiveProcessesTest {
   }
 
   @Test
+  fun `a process that can no longer be traced to the agent is no root`() {
+    // B's shell (40) exits after the look under the agent: its child (41), which began in A's time, is an orphan
+    // when its parents are looked at.
+    val t = table().apply { add(40, 20, 220); add(41, 40, 320); writersOf = { Observed.Complete(setOf(41L)) } }
+    t.procs.getValue(30).living = false
+    t.procs.getValue(31).living = false
+    for (parent in listOf<Long?>(null, 1L)) {
+      var listed = 0
+      t.procs.getValue(41).parentPid = 40
+      val orphaned = object : ProcessTable by t {
+        override fun of(pid: Long): ProcHandle? {
+          // The agent (20) is looked up for the look under it; the writer after that is looked up for its parents.
+          if (pid == 20L) listed++
+          if (pid == 41L && listed > 0) t.procs.getValue(41).parentPid = parent
+          return t.of(pid)
+        }
+      }
+      assertEquals(Observed.Ambiguous, rootOfCommand(orphaned, t.id(20), pathA, "b1", "s-1", windowA, listOf(CallWindow(215, 225)), 1_000, before = 0, after = 0), "$parent")
+    }
+  }
+
+  @Test
   fun `a parent that began a little before its late call was seen still belongs to that call`() {
     val t = table().apply { add(40, 20, 8_000); add(41, 40, 20_100); writersOf = { Observed.Complete(setOf(41L)) } }
     fun root(others: List<CallWindow>) = rootOfCommand(t, t.id(20), pathA, "b1", "s-1", CallWindow(20_000, 20_200), others, 30_000)

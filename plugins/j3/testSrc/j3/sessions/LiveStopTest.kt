@@ -389,7 +389,7 @@ class LiveStopTest {
   }
 
   @Test
-  fun `a root gone with no signal of j3 is left to the check`() = runTest {
+  fun `a root gone with no signal of j3 ends the attempt as stopped, whether the record can be read or not`() = runTest {
     val t = table()
     val h = harness(entry(identity = t.id(30)), t = t)
     h.stop.press(listOf("bg-a"))
@@ -397,8 +397,13 @@ class LiveStopTest {
     for (pid in listOf(30L, 31L, 32L)) t.procs.getValue(pid).living = false
     at(9_000)
     assertEquals(emptyList<String>(), t.signals)
-    // No proof from a signal of j3: still stopping, until the check reads the record.
-    assertEquals(LiveState.STOPPING, h.of().state)
+    // The check read no record: the process that is gone is the proof, and a record that is read later still corrects it.
+    assertEquals(LiveState.STOPPED, h.of().state)
+    assertEquals(EndedBy.STOP_AGENT, h.of().endedBy)
+    val stopped = h.of()
+    assertEquals(stopped.copy(exit = 137, correctable = false), apply(h.state, LiveSignal.RecordEnded("bg-a", owner, LiveState.STOPPED, 137, 9_500)).entries.single())
+    val failed = apply(h.state, LiveSignal.RecordEnded("bg-a", owner, LiveState.FAILED, 2, 9_500)).entries.single()
+    assertEquals(LiveState.FAILED to EndedBy.RECORD, failed.state to failed.endedBy)
   }
 
   @Test

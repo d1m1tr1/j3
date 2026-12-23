@@ -188,6 +188,14 @@ class LiveWorkTest {
   }
 
   @Test
+  fun `a stopping entry whose process the check finds gone before any signal reads STOPPED, until a record says another end`() {
+    val s = stopping().with(LiveSignal.ProcessGone("bg-a", owner, pid, 300, 1, 2))
+    assertEquals(LiveState.STOPPED to EndedBy.STOP_AGENT, s.of().state to s.of().endedBy)
+    assertTrue(s.of().correctable)
+    assertEquals(LiveState.ENDED, s.with(LiveSignal.RecordEnded("bg-a", owner, LiveState.ENDED, 0, 900)).of().state)
+  }
+
+  @Test
   fun `a stop failure without authority or with an agent that did not end it reads RUNNING with the failure`() {
     for (failure in listOf(StopFailure.NO_AUTHORITY, StopFailure.AGENT_DID_NOT_END)) {
       val s = stopping().with(LiveSignal.StopFailed("bg-a", owner, 7, failure, 400))

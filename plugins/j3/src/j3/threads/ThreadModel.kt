@@ -296,6 +296,8 @@ sealed interface TranscriptItem {
     val handover: SentHandover? = null,
     /** The message of a Stop to the agent: its turn is no reply of the user's. */
     val stop: Boolean = false,
+    /** How the turn that this message started ended; null while it runs, and in an older file: see [outcomeOfTurn]. */
+    val outcome: TurnOutcome? = null,
   ) : TranscriptItem
 
   @Serializable @SerialName("AgentMessage")
@@ -472,6 +474,8 @@ sealed interface TranscriptItem {
     val note: Boolean = false,
     /** The id of the agent that got this message, as in [UserMessage]. */
     val agentId: String? = null,
+    /** How the turn ended, as in [UserMessage]. */
+    val outcome: TurnOutcome? = null,
   ) : TranscriptItem
 
   /**
@@ -579,6 +583,19 @@ fun visibleItems(items: List<TranscriptItem>): List<TranscriptItem> {
     shown += item
   }
   return shown
+}
+
+/**
+ * How the turn [turn] of [items] ended, as its message says it. In a file of an older j3 it does not: a turn with a time
+ * and no notice of an error or a stop ended done. Null when that cannot be told.
+ */
+fun outcomeOfTurn(items: List<TranscriptItem>, turn: Int): TurnOutcome? {
+  val message = items.lastOrNull { it.key == "t$turn-u" }
+  if (message is TranscriptItem.FromThread) return message.outcome
+  if (message !is TranscriptItem.UserMessage) return null
+  if (message.outcome != null) return message.outcome
+  val cut = items.any { it is TranscriptItem.Notice && it.key.startsWith("t$turn-") && (it.isError || it.text == "Stopped.") }
+  return if (message.seconds != null && !cut) TurnOutcome.DONE else null
 }
 
 /**

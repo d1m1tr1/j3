@@ -47,7 +47,8 @@ fun stopMessageOf(entries: List<LiveEntry>): String = entries.joinToString("\n")
  *    and the members retained under it ([signalMember]: never the agent, j3, their ancestors, pid 1, another
  *    user's process or one that is not the root's);
  * 4. [killMs] later SIGKILL goes to those members that still live, also when the entry already reads stopped;
- * 5. [lookMs] later: a root that is gone with its members ends the entry ([gone]: stopped by the last signal); one
+ * 5. [lookMs] later: a root that is gone with its members ends the entry ([gone]: stopped by the last
+ *    signal, or by the agent when j3 sent none); one
  *    that still lives goes back to Running with [StopFailure.OUTLIVED]; an entry with no authority that still runs
  *    goes back with [StopFailure.NO_AUTHORITY], or [StopFailure.AGENT_DID_NOT_END] for a subagent or a Codex command.
  * Each step reads the current attempt first: a stale step does nothing. The agent's exit does not cancel an attempt.
@@ -69,7 +70,7 @@ class LiveStop(
   private val agentOf: (Owner) -> ProcIdentity?,
   private val retained: (String) -> Set<ProcIdentity>,
   private val apply: (LiveSignal) -> Unit,
-  /** The root of [entry] is gone after this attempt's signals, with its members: the entry ends. */
+  /** The root of [entry] is gone at the end of this attempt, with its members: the entry ends as stopped. */
   private val gone: (entry: LiveEntry) -> Unit,
   /**
    * Held while a step sends its signals and records them, and by whoever applies a "process gone" of the same
@@ -208,7 +209,6 @@ class LiveStop(
         t.members = t.members + retainedMembers(table, t.root, t.members, forbidden)
         var sent = false
         for (member in t.members) if (freshHandle(table, member) != null && signalMember(table, member, t.root, t.members, forbidden, force = true) == SignalResult.SENT) sent = true
-        if (sent) t.sent = true
         if (sent && e?.state == LiveState.STOPPING && e.stop?.id == id) apply(LiveSignal.StopStepDone(e.key, e.owner, id, StopStep.KILL, now()))
       }
     }
@@ -227,10 +227,9 @@ class LiveStop(
         val lives = (listOf(t.root) + t.members).firstOrNull { mayLive(it) }
         when {
           lives != null -> apply(LiveSignal.StopFailed(e.key, e.owner, id, StopFailure.OUTLIVED, now(), pid = lives.pid))
-          // Gone after j3's own signals: that is the proof of its end.
-          t.sent -> gone(e)
-          // Gone with no signal of j3: the liveness check ends it, after a read of the record.
-          else -> {}
+          // Gone: that is the proof of its end, also with no signal of j3 and when the record cannot be read. The
+          // attempt ends here in any case.
+          else -> gone(e)
         }
       }
     }

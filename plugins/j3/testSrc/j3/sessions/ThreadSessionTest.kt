@@ -248,7 +248,7 @@ class ThreadSessionTest {
       f.session.send("go")
       assertEquals(
         listOf(
-          TranscriptItem.UserMessage("t1-u", "go", agentId = f.store.get(f.id)?.agentId),
+          TranscriptItem.UserMessage("t1-u", "go", agentId = f.store.get(f.id)?.agentId, outcome = TurnOutcome.DONE),
           TranscriptItem.Notice("t1-n1", "Downloading the Fake agent…", false),
           TranscriptItem.AgentMessage("t1-m1", "hi"),
         ),
@@ -306,7 +306,7 @@ class ThreadSessionTest {
       f.session.stop()
       turn.join()
       assertTrue(prompts.isEmpty())
-      assertEquals(listOf(TranscriptItem.UserMessage("t1-u", "go", agentId = f.store.get(f.id)?.agentId), TranscriptItem.Notice("t1-n1", "Stopped.", false)), f.store.transcript(f.id).withoutTimes())
+      assertEquals(listOf(TranscriptItem.UserMessage("t1-u", "go", agentId = f.store.get(f.id)?.agentId, outcome = TurnOutcome.STOPPED), TranscriptItem.Notice("t1-n1", "Stopped.", false)), f.store.transcript(f.id).withoutTimes())
       assertEquals(ThreadState.IDLE, f.store.get(f.id)!!.state)
     }
   }
@@ -325,7 +325,7 @@ class ThreadSessionTest {
       assertEquals(listOf<Any?>(ThreadState.IDLE, TurnOutcome.STOPPED), listOf(thread.state, thread.outcome))
       assertFalse(f.session.connected)
       assertEquals(emptyList<String>(), connection.prompts.toList())
-      val stopped = listOf(TranscriptItem.UserMessage("t1-u", "go", agentId = f.store.get(f.id)?.agentId), TranscriptItem.Notice("t1-n1", "Stopped.", false))
+      val stopped = listOf(TranscriptItem.UserMessage("t1-u", "go", agentId = f.store.get(f.id)?.agentId, outcome = TurnOutcome.STOPPED), TranscriptItem.Notice("t1-n1", "Stopped.", false))
       assertEquals(stopped, f.store.transcript(f.id).withoutTimes())
     }
   }
@@ -524,7 +524,7 @@ class ThreadSessionTest {
       f.session.send("go")
       assertEquals(
         listOf(
-          TranscriptItem.UserMessage("t1-u", "go", agentId = f.store.get(f.id)?.agentId),
+          TranscriptItem.UserMessage("t1-u", "go", agentId = f.store.get(f.id)?.agentId, outcome = TurnOutcome.FAILED),
           TranscriptItem.AgentMessage("t1-m1", "partial"),
           TranscriptItem.Notice("t1-n1", "Agent process exited (code 1)", true),
         ),
@@ -542,7 +542,7 @@ class ThreadSessionTest {
       val f = fixture(background, agent)
       f.session.send("go")
       val transcript = f.store.transcript(f.id).withoutTimes()
-      assertEquals(listOf(TranscriptItem.UserMessage("t1-u", "go", agentId = f.store.get(f.id)?.agentId), TranscriptItem.Notice("t1-n1", message, true)), transcript)
+      assertEquals(listOf(TranscriptItem.UserMessage("t1-u", "go", agentId = f.store.get(f.id)?.agentId, outcome = TurnOutcome.FAILED), TranscriptItem.Notice("t1-n1", message, true)), transcript)
       val notice = (transcript.last() as TranscriptItem.Notice).text
       assertFalse(notice.contains("\tat "))
       assertFalse(notice.contains("Exception"))

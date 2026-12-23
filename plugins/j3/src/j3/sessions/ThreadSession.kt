@@ -3450,18 +3450,24 @@ class ThreadSession(
       else -> TurnOutcome.DONE
     }
     val thread = store.get(threadId) ?: return
-    // How long the turn took goes on the message that started it: the same row, written again.
+    // How long the turn took and how it ended go on the message that started it: the same row, written again.
     val started = thread.turnStartedAt
-    val user = items.lastOrNull { it.key == "t$turn-u" } as? TranscriptItem.UserMessage
-    if (started != null && user != null) {
+    val message = when (val item = items.lastOrNull { it.key == "t$turn-u" }) {
+      is TranscriptItem.UserMessage -> {
+        val took = started?.let { ((System.currentTimeMillis() - it) / 1000).coerceAtLeast(0) }
+        item.copy(seconds = if (took == null) item.seconds else if (part > 0) (item.seconds ?: 0) + took else took, outcome = outcome)
+      }
+      is TranscriptItem.FromThread -> item.copy(outcome = outcome)
+      else -> null
+    }
+    if (message != null) {
       // A nicety: if it cannot be written, the thread still has to be put back to idle below.
       try {
-        val took = ((System.currentTimeMillis() - started) / 1000).coerceAtLeast(0)
-        store.append(threadId, user.copy(seconds = if (part > 0) (user.seconds ?: 0) + took else took))
+        store.append(threadId, message)
         store.flush(threadId)
       }
       catch (e: Exception) {
-        com.intellij.openapi.diagnostic.Logger.getInstance(ThreadSession::class.java).warn("j3: the duration of turn $turn could not be saved", e)
+        com.intellij.openapi.diagnostic.Logger.getInstance(ThreadSession::class.java).warn("j3: the duration and the end of turn $turn could not be saved", e)
       }
     }
     val turnPrefix = subagentTurn
@@ -6206,12 +6212,15 @@ class ThreadSession(
     }
   }
 
-  /** The agent's last words, for the row and Details, are of the last reply that is shown: after a rewind and after its Undo. */
+  /**
+   * The agent's last words, for the row and Details, are of the last turn that is shown: after a rewind and after its
+   * Undo. As at the end of a turn, one that did not end well has none.
+   */
   private fun showLastWords() {
     val items = visibleItems(store.transcript(threadId))
     val turn = items.lastOrNull { j3.ui.chat.startsTurn(it) && !(it is TranscriptItem.UserMessage && it.stop) }?.let { j3.threads.turnNumberOf(it.key) }
-    val said = turn?.let { j3.ui.lastSaidOf(items, it, TurnOutcome.DONE) }
-    store.update(threadId) { if (it.outcome != TurnOutcome.DONE || it.lastSaid == said) it else it.copy(lastSaid = said) }
+    val said = turn?.let { j3.threads.outcomeOfTurn(items, it) }?.let { j3.ui.lastSaidOf(items, turn, it) }
+    store.update(threadId) { if (it.lastSaid == said) it else it.copy(lastSaid = said) }
   }
 
   /**
