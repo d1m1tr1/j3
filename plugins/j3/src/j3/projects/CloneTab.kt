@@ -84,6 +84,9 @@ class CloneTabs {
   /** The tab of [threadId] closed: its press of `Start after clone` is taken back. The press of another tab stays. */
   fun revokeStart(folder: String, threadId: String) = change(folder.trimEnd('/')) { if (it.startBy == threadId) it.copy(startAfter = false, startBy = null) else it }
 
+  /** Takes back every press of `Start after clone` that [threadId] made, in whichever folder. */
+  fun revokeStarts(threadId: String) = _state.value.keys.toList().forEach { revokeStart(it, threadId) }
+
   /**
    * Whether the thread of the finished clone into [folder] is to start now: true once, for the tab that pressed,
    * when the clone is done and `Start after clone` was on. A second tab of the same folder gets false. Whether the

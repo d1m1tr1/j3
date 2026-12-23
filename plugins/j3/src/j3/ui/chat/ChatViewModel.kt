@@ -2202,7 +2202,8 @@ class ChatViewModel(
   fun closed() {
     isClosed = true
     gate.close()
-    cloneFolder?.let { cloneTabs.revokeStart(it, threadId) }
+    // By the thread and not by its folder: this view may not have heard yet which folder that is.
+    cloneTabs.revokeStarts(threadId)
   }
 
   /** The prompt as this view knows it now, and which writing of it that is: one reading. Null when this view has seen none. */

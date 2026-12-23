@@ -19,6 +19,17 @@ class CloneTabTest {
   }
 
   @Test
+  fun `a closed tab takes back its own press in every folder, and no press of another tab`() {
+    val tabs = CloneTabs()
+    for ((folder, by) in listOf("/p/a" to "t-a", "/p/b" to "t-b", "/p/c" to "t-a")) {
+      tabs.begin(folder, "file:///s")
+      tabs.setStartAfter(folder, true, by)
+    }
+    tabs.revokeStarts("t-a")
+    assertEquals(listOf(false, true, false), listOf("/p/a", "/p/b", "/p/c").map { tabs.of(it)!!.startAfter })
+  }
+
+  @Test
   fun `start after clone is off until pressed, and off again after a failure`() {
     val tabs = CloneTabs()
     tabs.begin("/p/x", "file:///s")

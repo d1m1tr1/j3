@@ -347,14 +347,14 @@ object RealProcesses : ProcessTable {
   override fun of(pid: Long): ProcHandle? = ProcessHandle.of(pid).orElse(null)?.takeIf { it.isAlive }?.let(::Real)
   override fun self(): ProcHandle = Real(ProcessHandle.current())
 
-  /** `lsof -nP -Fpa -- <path>`, at most [LSOF_LIMIT_MS]; a process counts that has a descriptor open for writing. */
+  /** `lsof -nP -Fpfa -- <path>` (Linux names the descriptor only when it is asked for), at most [LSOF_LIMIT_MS]; a process counts that has a descriptor open for writing. */
   override fun writers(path: Path): Observed<Set<Long>> = listWriters(path, ::lsofWriters)
 
   override fun stdoutWriters(path: Path): Observed<Set<Long>> = listWriters(path, ::lsofStdoutWriters)
 
   private fun listWriters(path: Path, parse: (String) -> Set<Long>): Observed<Set<Long>> {
     val lister = try {
-      ProcessBuilder(lsofProgram(), "-nP", "-Fpa", "--", path.toString()).redirectErrorStream(true).start()
+      ProcessBuilder(lsofProgram(), "-nP", "-Fpfa", "--", path.toString()).redirectErrorStream(true).start()
     }
     catch (_: IOException) {
       return Observed.Failed
@@ -397,7 +397,7 @@ private val LSOF_PLACES = listOf("/usr/sbin/lsof", "/usr/bin/lsof")
 internal fun lsofProgram(places: List<String> = LSOF_PLACES): String =
   places.firstOrNull { java.nio.file.Files.isExecutable(Path.of(it)) } ?: places.first()
 
-/** The pids of `lsof -Fpa` output that hold a descriptor open for writing (`aw` or `au`). */
+/** The pids of `lsof -Fpfa` output that hold a descriptor open for writing (`aw` or `au`). */
 fun lsofWriters(text: String): Set<Long> {
   val out = HashSet<Long>()
   var pid: Long? = null
@@ -410,7 +410,7 @@ fun lsofWriters(text: String): Set<Long> {
   return out
 }
 
-/** The pids of `lsof -Fpa` output whose descriptor 1 is open for writing (`aw` or `au`). */
+/** The pids of `lsof -Fpfa` output whose descriptor 1 is open for writing (`aw` or `au`). */
 fun lsofStdoutWriters(text: String): Set<Long> {
   val out = HashSet<Long>()
   var pid: Long? = null
