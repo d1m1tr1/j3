@@ -18,6 +18,9 @@ private val LOG = logger<AgentInstaller>()
 /** What a folder is called while it is deleted: never a version, so nothing takes what is left of it for an adapter. */
 private const val GOING = "removing-"
 
+/** The names that [removeOldAdapters] gives: a version and a number after it. Any other name is somebody else's. */
+private val LEFT = Regex(Regex.escape(GOING) + "\\d[\\w.-]*\\.[\\w.-]*-\\d+")
+
 /**
  * Deletes the folders of other versions of [pkg] than its own under [root], and gives those versions. Nothing goes
  * before the version of [pkg] is there whole, and none that a process runs from: [running] gives the commands of the
@@ -33,7 +36,7 @@ fun removeOldAdapters(root: Path, pkg: AgentPackage, running: () -> List<String>
     val folder = root.toRealPath().resolve(pkg.id)
     if (!Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) return emptyList()
     val there = Files.newDirectoryStream(folder).use { it.toList() }.filter { Files.isDirectory(it, LinkOption.NOFOLLOW_LINKS) }
-    for (left in there) if (left.fileName.toString().startsWith(GOING)) delete(left)
+    for (left in there) if (LEFT.matches(left.fileName.toString())) delete(left)
     val old = there.filter { it.fileName.toString().let { name -> name != pkg.version && '.' in name && VERSION.matches(name) } }
     if (old.isEmpty()) return emptyList()
     val commands = running() ?: return emptyList()

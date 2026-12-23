@@ -243,4 +243,18 @@ class AgentInstallerTest {
       assertFalse(home.resolve("agents/claude-acp").exists(), what)
     }
   }
+
+  @Test
+  fun `N97 - an adapter for another processor does not stand in for this one's`() = withTempHome { home ->
+    val intel = zip("claude-agent-acp" to "x64")
+    val arm = zip("claude-agent-acp" to "arm64")
+    AgentInstaller(download = Downloads(intel)).install(pkg(intel))
+    val installer = AgentInstaller(download = Downloads(arm))
+    assertNull(installer.installed(pkg(arm)), "the j3 home came from another computer")
+    assertEquals("arm64", Files.readString(installer.install(pkg(arm))))
+    assertTrue(installer.installed(pkg(arm)) != null)
+    // One that an earlier j3 unpacked does not say what it is: j3 had only one kind then.
+    Files.delete(home.resolve("agents/claude-acp/0.112.0/.j3-archive"))
+    assertTrue(installer.installed(pkg(arm)) != null)
+  }
 }

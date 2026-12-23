@@ -70,8 +70,19 @@ class AgentInstaller(
   private val root: Path = J3Paths.agents(),
   private val download: (url: String, target: Path) -> Unit = ::httpDownload,
 ) {
-  /** The executable of an installed package, or null when it is not installed. */
-  fun installed(pkg: AgentPackage): Path? = commandPath(pkg).takeIf { Files.isExecutable(it) }
+  /**
+   * The executable of an installed package, or null when it is not installed. One of the same version that was unpacked
+   * from another archive, for another processor, is not this one: a home can come from another computer.
+   */
+  fun installed(pkg: AgentPackage): Path? = commandPath(pkg).takeIf { Files.isExecutable(it) && madeOf(versionDir(pkg)).let { sum -> sum == null || sum.equals(pkg.sha256, ignoreCase = true) } }
+
+  /** The sum of the archive that [folder] was unpacked from; null when it does not say: an earlier j3 knew only one archive. */
+  private fun madeOf(folder: Path): String? = try {
+    Files.readString(folder.resolve(MADE_OF)).trim().takeIf { it.isNotEmpty() }
+  }
+  catch (_: IOException) {
+    null
+  }
 
   /** One install at a time in the whole app: two threads that both need the agent must not download it twice or undo each other. */
   fun install(pkg: AgentPackage): Path = synchronized(INSTALL_LOCK) { installLocked(pkg) }
@@ -108,6 +119,7 @@ class AgentInstaller(
         throw AgentInstallException("The ${pkg.name} archive does not contain ${Path.of(pkg.command).fileName}. Nothing was installed.")
       }
       command.toFile().setExecutable(true)
+      Files.writeString(unpacked.resolve(MADE_OF), pkg.sha256)
       val target = versionDir(pkg)
       target.deleteRecursively()
       Files.move(unpacked, target, StandardCopyOption.ATOMIC_MOVE)
@@ -122,6 +134,9 @@ class AgentInstaller(
   private companion object {
     val LOG = logger<AgentInstaller>()
     val INSTALL_LOCK = Any()
+
+    /** The file of j3's in the folder of an adapter. */
+    const val MADE_OF = ".j3-archive"
   }
 
   private fun unsafe(pkg: AgentPackage) = AgentInstallException("The ${pkg.name} archive is not safe to unpack. Nothing was installed.")

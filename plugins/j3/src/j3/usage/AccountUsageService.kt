@@ -51,7 +51,7 @@ fun awaitGone(handles: List<ProcessHandle>, timeoutMs: Long): Boolean {
 
 /** The limits of the installed Codex ([readCodexLimits]). Nothing is started when it is missing or too old. */
 suspend fun installedCodexLimits(): List<UsageLimit>? = withContext(Dispatchers.IO) {
-  val ready = try { AgentPrograms.ready("codex", again = false) } catch (_: ProgramProblem) { return@withContext null }
+  val ready = try { AgentPrograms.ready("codex") } catch (_: ProgramProblem) { return@withContext null }
   readCodexLimits(ready.program.path, ready.env)
 }
 

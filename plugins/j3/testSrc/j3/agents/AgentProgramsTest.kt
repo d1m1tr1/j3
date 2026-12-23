@@ -137,8 +137,8 @@ class AgentProgramsTest {
     stored = listOf(AgentProgram("codex", "$located"))
     j3.usage.installedCodexLimits()
     assertEquals("app-server CODEX_PATH=$located CLAUDE_CODE_EXECUTABLE=/the/shell/claude", fakeCalls(home.resolve("other"), "codex").last())
-    // Nobody pressed for it: the login shell is not asked again.
-    assertEquals(0, asked)
+    // Once for the one that was missing: it can stand in a new folder.
+    assertEquals(1, asked)
   }
 
   @Test
@@ -256,5 +256,26 @@ class AgentProgramsTest {
     connection.close()
     assertEquals(listOf(CODEX_FETCHING), said.toList())
     assertEquals(listOf("--prefer-offline --omit=optional -y @agentclientprotocol/codex-acp@2.17.0 CODEX_PATH=$bin/codex CLAUDE_CODE_EXECUTABLE=/the/shell/claude"), fakeCalls(npx.parent, "npx"))
+  }
+
+  @Test
+  fun `a look that ends late does not put an older version back`() = place {
+    val slow = home.resolve("help")
+    // A script that starts the real program: its file stays the same when that one is updated.
+    val codex = bin.resolve("codex")
+    Files.writeString(home.resolve("version"), "0.160.0")
+    Files.writeString(codex, "#!/bin/sh\n[ \"$1\" = --version ] && exec /bin/cat '$home/version'\necho x >> '$seen'\nwhile [ -e '$slow' ]; do /bin/sleep 0.05; done\n")
+    codex.toFile().setExecutable(true)
+    Files.writeString(slow, "")
+    coroutineScope {
+      val late = async(Dispatchers.IO) { finder.cli("codex", null) }
+      while (seen().isEmpty()) delay(10)
+      Files.writeString(home.resolve("version"), "0.179.0")
+      finder.versions.forget("codex")
+      assertEquals("0.179.0", finder.ready("codex").version)
+      Files.delete(slow)
+      assertEquals("0.160.0", late.await()?.version)
+    }
+    assertEquals("0.179.0", finder.ready("codex").version)
   }
 }

@@ -95,8 +95,12 @@ class ProgramVersions(private val read: suspend (InstalledProgram) -> String?, p
     lockOf(program).withLock { if (isDue(program)) readNow(program, before) }
   }
 
-  /** Puts in what the owner of an update read itself. */
-  fun put(program: InstalledProgram, version: String?): Unit = synchronized(changes) {
+  /** The number of changes of [agentId] so far, for a [put] of what is read from now on. */
+  fun changesOf(agentId: String): Int = synchronized(changes) { changes[agentId] ?: 0 }
+
+  /** Puts in what the owner of an update read itself; with [since], only when nothing changed after that number ([changesOf]). */
+  fun put(program: InstalledProgram, version: String?, since: Int? = null): Unit = synchronized(changes) {
+    if (since != null && since != (changes[program.agentId] ?: 0)) return
     changes.merge(program.agentId, 1, Int::plus)
     if (version == null) kept.remove(program.agentId) else kept[program.agentId] = Kept(program.mark, version, now())
   }
@@ -281,9 +285,10 @@ class AgentProgramFinder(
   /** The program of [agentId] for a row, with its version and whether it can update itself ([AgentProbe.cli]); null for an agent with no program that j3 knows. */
   suspend fun cli(agentId: String, page: List<AgentProgram>?): CliInfo? {
     if (find(agentId, page, again = true) == ProgramFound.Missing && j3.settings.cliName(agentId) == null) return null
+    val before = versions.changesOf(agentId)
     val found = AgentProbe().cli(agentId, env(), programOf(page ?: stored(), agentId))
-    // Read this moment: the next start need not read it again.
-    if (page == null && found?.version != null) found.program?.let { versions.put(it, found.version) }
+    // Read this moment: the next start need not read it again. Not over what an update or another look put in meanwhile.
+    if (page == null && found?.version != null) found.program?.let { versions.put(it, found.version, since = before) }
     return found
   }
 }

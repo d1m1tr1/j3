@@ -61,10 +61,11 @@ class AdapterCleanupTest {
     Files.createSymbolicLink(version(root, "0.112.0").resolve("lib"), other)
     Files.createDirectories(root.resolve("claude-acp/installing-123"))
     Files.createDirectories(root.resolve("claude-acp/notes"))
+    Files.createDirectories(root.resolve("claude-acp/removing-backup"))
     Files.writeString(root.resolve("claude-acp/0.101.0"), "a file")
     Files.createDirectories(root.resolve("other-agent/0.1.0"))
     assertEquals(listOf("0.112.0"), removeOldAdapters(root, pkg) { emptyList() })
-    assertEquals(setOf("0.119.2", "0.100.0", "installing-123", "notes", "0.101.0"), names(root))
+    assertEquals(setOf("0.119.2", "0.100.0", "installing-123", "notes", "removing-backup", "0.101.0"), names(root))
     assertTrue(Files.exists(outside) && Files.exists(root.resolve("other-agent/0.1.0")))
   }
 
