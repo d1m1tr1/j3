@@ -266,6 +266,8 @@ internal class ChromiumPage(
     return true
   }
 
+  override suspend fun screenshot(document: Long): ByteArray? = controls?.screenshot(document)
+
   override fun download(url: String, document: Long) {
     if (usable() && document == this.document && webUri(url) != null) browser?.cefBrowser?.startDownload(url)
   }

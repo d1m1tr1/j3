@@ -87,6 +87,12 @@ internal class TestPage(private val events: WebEvents, private val live: Boolean
     edits += "$edit $spot"
     return true
   }
+  var onShot: () -> Unit = {}
+  override suspend fun screenshot(document: Long): ByteArray? {
+    if (document != this.document) return null
+    onShot()
+    return byteArrayOf(1, 2)
+  }
   override fun download(url: String, document: Long) { edits += url }
   override suspend fun perform(command: WebCommand, document: Long, allowed: () -> Boolean): WebReply {
     if (!allowed() || document != this.document) return WebReply("stale", error = true)

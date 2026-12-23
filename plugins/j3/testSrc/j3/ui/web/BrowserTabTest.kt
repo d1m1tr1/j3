@@ -59,6 +59,7 @@ class BrowserTabTest {
       override fun openInTab(url: String, spot: WebSpot) = still(spot).also { if (it) events += "tab $url" }
       override fun edit(edit: WebEdit, spot: WebSpot) = still(spot).also { if (it) events += "$edit" }
       override fun savePicture(spot: WebSpot) = still(spot).also { if (it) events += "save ${spot.picture}" }
+      override suspend fun screenshot() = shot
       override fun newTab() { events += "new" }
       override fun close() { events += "close" }
       override fun zoom(delta: Int) { state.value = state.value.copy(zoom = zoomAfter(state.value.zoom, delta)) }
@@ -67,7 +68,7 @@ class BrowserTabTest {
     }
     try {
       test(BrowserPanel(view, ofFile, scope, showFile = { events += "file $it" }, motion = { null },
-                        showCard = { card, _ -> cards += card; { events += "close" } }, say = { _, words -> said += words }, ofFile = ofFile, home = { folder }), view.state, events)
+                        showCard = { card, _ -> cards += card; { events += "close" } }, say = { _, words -> said += words }, ofFile = ofFile, home = { folder }, messages = messages, copyPicture = { copied += it.size }), view.state, events)
     }
     finally {
       scope.cancel()
@@ -76,6 +77,11 @@ class BrowserTabTest {
 
   /** The answer that Resume waits for; null when nothing is asked. */
   private var answer: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+  private var shot: ByteArray? = byteArrayOf(1, 2, 3)
+  private val copied = mutableListOf<Int>()
+  private var thread: j3.threads.J3Thread? = j3.threads.J3Thread("t", "Hello", "/x", "codex", null, ThreadState.IDLE, null, 0, 0)
+  private val added = mutableListOf<String>()
+  private val messages = PageToMessage({ thread }, { added += "quote ${it.title}: ${it.text}"; true }, { added += "link $it" }, { added += "file ${it.fileName}" }) { added += "open" }
   private val cards = mutableListOf<PageCardView>()
   private val said = mutableListOf<String>()
 
@@ -227,6 +233,28 @@ class BrowserTabTest {
       press(text.copy(selection = "", document = 0), "Back")
       assertEquals(listOf("changed", "changed"), events.drop(before))
     }
+  }
+
+  @Test
+  fun `text, a link and a screenshot go into the message, from the page and from the three dots`() = withPanel(ofFile = false) { panel, _, _ ->
+    panel.showState(BrowserState(shop, title = "Shop"))
+    fun press(spot: WebSpot, words: String) = panel.pageMenu(spot).rows().single { it.text == words }.doClick(0)
+    val none = spot().copy(link = null, picture = null, hasPicture = false, selection = "")
+    press(none.copy(selection = "Free repairs."), "Add to message")
+    press(spot(), "Add link to message")
+    assertEquals(listOf("quote Shop · localhost:5173: Free repairs.", "open", "link https://tern.example/b", "open"), added)
+    added.clear()
+    panel.row("Copy screenshot").doClick(0)
+    assertEquals(listOf(3), copied)
+    fun lines() = parts(panel).filterIsInstance<javax.swing.JLabel>().filter { it.parent.isVisible }.mapNotNull { it.text }
+    shot = null
+    panel.row("Copy screenshot").doClick(0)
+    assertTrue("j3 could not take the picture. Try again." in lines())
+    press(spot(document = 0).copy(selection = "x"), "Add link to message")
+    assertTrue(added.isEmpty() && copied.size == 1)
+    thread = null
+    assertFalse(panel.row("Add screenshot to message").isEnabled)
+    assertTrue(panel.row("Copy screenshot").isEnabled)
   }
 
   @Test

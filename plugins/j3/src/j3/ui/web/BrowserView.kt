@@ -56,6 +56,8 @@ internal interface BrowserView : Disposable {
   /** Opens [url], which was under [spot], beside this tab. */
   fun openInTab(url: String, spot: WebSpot): Boolean
   fun edit(edit: WebEdit, spot: WebSpot): Boolean
+  /** The part of the page that is in sight, as a PNG; null when it cannot be taken, or when the page changed meanwhile. */
+  suspend fun screenshot(): ByteArray?
   fun savePicture(spot: WebSpot): Boolean
   /** Closes this tab. */
   fun close()

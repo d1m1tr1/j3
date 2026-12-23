@@ -136,8 +136,9 @@ internal class BrowserPanel(
   private val say: (JPanel, String) -> Unit = { from, words -> com.intellij.util.ui.accessibility.AccessibleAnnouncerUtil.announce(from, words, false) },
   /** The tab is of a file of the thread. An address of the web can look like one and is none. */
   private val ofFile: Boolean = false,
-  /** Whether the thread of the tab takes something for its next message. */
-  private val takesMessages: () -> Boolean = { false },
+  /** What takes something of the page for the next message of the tab's thread. */
+  private val messages: PageToMessage? = null,
+  private val copyPicture: suspend (ByteArray) -> Unit = ::copyPicture,
   /** The folder of the bookmarks and the history. */
   home: () -> java.nio.file.Path = J3Paths::home,
 ) : JPanel(BorderLayout()) {
@@ -559,7 +560,7 @@ internal class BrowserPanel(
     }
   }
 
-  private fun facts() = MenuFacts(state, localPath(state.address) != null, privateTab, parts(), bookmarked = null, takesMessages(), shots = false)
+  private fun facts() = MenuFacts(state, localPath(state.address) != null, privateTab, parts(), bookmarked = null, messages?.takes() == true, shots = true)
 
   private fun showPageMenu(spot: WebSpot) {
     if (view.component.isShowing) pageMenu(spot).show(view.component, spot.x, spot.y)
@@ -574,12 +575,38 @@ internal class BrowserPanel(
       BrowserAct.SAVE_PICTURE -> view.savePicture(spot)
       BrowserAct.COPY_PICTURE_ADDRESS -> spot.picture?.let(::copy)
       BrowserAct.SEARCH_WEB -> view.openInTab(browserSearch(spot.selection), spot)
+      BrowserAct.ADD_LINK -> spot.link?.let { said(messages?.link(it)) }
+      BrowserAct.ADD_TEXT -> said(messages?.text(state.title, named(state).address, spot.selection))
       BrowserAct.CUT -> view.edit(WebEdit.CUT, spot)
       BrowserAct.COPY -> view.edit(WebEdit.COPY, spot)
       BrowserAct.PASTE -> view.edit(WebEdit.PASTE, spot)
       BrowserAct.SELECT_ALL -> view.edit(WebEdit.SELECT_ALL, spot)
       else -> run(act)
     }
+  }
+
+  /** [added]: false when the thread of the tab was settled or deleted since the menu opened. */
+  private fun said(added: Boolean?) {
+    if (added == false && messages?.takes() == false) message(browserWord("messages.none"))
+  }
+
+  /** Makes a picture and hands it to [use]. */
+  private fun shoot(take: suspend () -> ByteArray?, use: suspend (ByteArray) -> Unit) {
+    scope.launch {
+      val png = take()
+      if (png == null) message(browserWord("shot.failed"))
+      else try {
+        use(png)
+      }
+      catch (_: IOException) {
+        message(browserWord("shot.failed"))
+      }
+    }
+  }
+
+  private fun addPicture(take: suspend () -> ByteArray?) {
+    val address = named(state).address
+    shoot(take) { said(messages?.picture(it, address)) }
   }
 
   private fun copy(text: String) = CopyPasteManager.getInstance().setContents(java.awt.datatransfer.StringSelection(text))
@@ -599,6 +626,8 @@ internal class BrowserPanel(
       BrowserAct.BOOKMARK -> state.address.let { url -> changePlaces { bookmark(url, false) } }
       BrowserAct.UNBOOKMARK -> savedAddress(state.address)?.let { url -> changePlaces { removeBookmark(url) } }
       BrowserAct.FIND -> showFind()
+      BrowserAct.COPY_SHOT -> shoot(view::screenshot, copyPicture)
+      BrowserAct.ADD_SHOT -> addPicture(view::screenshot)
       BrowserAct.TOOLS -> view.developerTools()
       BrowserAct.CLEAR_DATA -> clearData()
       BrowserAct.CLOSE -> view.close()

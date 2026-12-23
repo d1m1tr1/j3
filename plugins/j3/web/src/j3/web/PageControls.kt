@@ -26,6 +26,10 @@ import java.util.concurrent.TimeUnit
 private const val STALE = "The tab or page changed, or access stopped. Read the page again."
 private const val MAX_OUTLINE = 16_000
 private const val MAX_REPLY = 4_000_000
+/** The most bytes of a picture that an agent gets, and of one that the user makes. */
+private const val AGENT_PICTURE = 3_000_000
+private const val USER_PICTURE = 24_000_000
+private val PNG = listOf<Byte>(-119, 80, 78, 71, 13, 10, 26, 10)
 private val keys = mapOf(
   "Enter" to 13, "Backspace" to 8, "Tab" to 9, "Escape" to 27, "Space" to 32, "ArrowLeft" to 37, "ArrowUp" to 38,
   "ArrowRight" to 39, "ArrowDown" to 40, "Home" to 36, "End" to 35, "Delete" to 46, "PageUp" to 33, "PageDown" to 34,
@@ -81,21 +85,43 @@ internal class PageControls(private val page: ChromiumPage, private val browser:
     }
   }
 
-  private inner class Operation(private val document: Long, private val allowed: () -> Boolean) {
+  /** For the user: what is in sight of the page [document], also while parts of it load. Null when that is not possible now. */
+  suspend fun screenshot(document: Long): ByteArray? = lock.withLock {
+    try {
+      withContext(Dispatchers.IO) { Operation(document, { true }, byUser = true).picture(USER_PICTURE) }
+    }
+    catch (_: Revoked) {
+      null
+    }
+    catch (e: Exception) {
+      rethrowControlFlowException(e)
+      null
+    }
+  }
+
+  private inner class Operation(private val document: Long, private val allowed: () -> Boolean, private val byUser: Boolean = false) {
     /** Check inside the event callback, after any wait in the queue. */
     private suspend fun <T> guarded(action: () -> T): T = withContext(Dispatchers.EDT) {
       currentCoroutineContext().ensureActive()
-      if (!allowed() || !page.usable() || document != page.document || page.loading ||
+      if (!allowed() || !page.usable() || document != page.document || page.loading && !byUser ||
           webUri(page.address) == null || page.address != browser.url) throw Revoked()
       action()
     }
 
-    private suspend fun send(name: String, params: JsonObject = JsonObject(emptyMap())): JsonObject {
+    private suspend fun send(name: String, params: JsonObject = JsonObject(emptyMap()), most: Int = MAX_REPLY): JsonObject {
       val result = guarded { checkNotNull(browser.devToolsClient).executeDevToolsMethod(name, params.toString()) }
       val data = result.get(3, TimeUnit.SECONDS)
       guarded { Unit }
-      check(data.length <= MAX_REPLY)
+      check(data.length <= most)
       return Json.parseToJsonElement(data) as JsonObject
+    }
+
+    suspend fun picture(most: Int): ByteArray {
+      // In the reply three bytes are four letters.
+      val reply = send("Page.captureScreenshot", buildJsonObject { put("format", "png"); put("captureBeyondViewport", false) }, maxOf(MAX_REPLY, most / 3 * 4 + 1024))
+      val data = Base64.getDecoder().decode((reply["data"] as JsonPrimitive).content)
+      check(data.size in 8..most && data.take(8) == PNG)
+      return data
     }
 
     suspend fun execute(command: WebCommand): WebReply {
@@ -119,12 +145,7 @@ internal class PageControls(private val page: ChromiumPage, private val browser:
           val report = page.diagnostics.snapshot(generation, width, height) ?: throw Revoked()
           WebReply(report)
         }
-        WebCommand.Screenshot -> {
-          val reply = send("Page.captureScreenshot", buildJsonObject { put("format", "png"); put("captureBeyondViewport", false) })
-          val data = Base64.getDecoder().decode((reply["data"] as JsonPrimitive).content)
-          check(data.size in 8..3_000_000 && data.take(8) == listOf<Byte>(-119, 80, 78, 71, 13, 10, 26, 10))
-          WebReply("Current page", data)
-        }
+        WebCommand.Screenshot -> WebReply("Current page", picture(AGENT_PICTURE))
         is WebCommand.Click -> click(command.ref)
         is WebCommand.Type -> {
           if (command.text.length !in 1..8_192) return WebReply("Type between 1 and 8192 characters.", error = true)

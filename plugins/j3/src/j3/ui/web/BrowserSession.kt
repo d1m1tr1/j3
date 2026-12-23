@@ -376,6 +376,12 @@ internal class LiveTab(
   override fun edit(edit: WebEdit, spot: WebSpot): Boolean =
     still(spot) && (page?.edit(edit, spot.id) == true).also { if (!it) pageChanged() }
 
+  /** The user's own press: it asks no right of the agent, and passes none. */
+  override suspend fun screenshot(): ByteArray? {
+    val before = document
+    return page?.screenshot(before)?.takeIf { !closed && document == before }
+  }
+
   override fun savePicture(spot: WebSpot): Boolean {
     val url = spot.picture ?: return false
     if (!still(spot)) return false

@@ -13,6 +13,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -503,6 +504,16 @@ class LiveTabTest {
     seen = null
     tab.menu(old)
     assertEquals(null, seen, "the page went before the menu was there")
+  }
+
+  @Test
+  fun `a screenshot works while the user has the tab, and a page that changed gives none`() = tabs {
+    val tab = tab(control = BrowserControl.USER)
+    assertArrayEquals(byteArrayOf(1, 2), tab.screenshot())
+    page.onShot = { page.changes("https://tern.example/b") }
+    assertEquals(null, tab.screenshot())
+    page.onShot = { Disposer.dispose(tab) }
+    assertEquals(null, tab.screenshot())
   }
 
   @Test

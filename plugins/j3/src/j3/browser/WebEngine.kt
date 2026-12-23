@@ -84,6 +84,8 @@ interface WebPage : Disposable {
   fun developerTools()
   /** Does [edit] in the frame of the right click [spot], whoever has the focus now. False when that frame, or the page, is another one. */
   fun edit(edit: WebEdit, spot: Long): Boolean
+  /** For the user: the part of the page that is in sight, as a PNG. Null when it is not the page [document], or not possible now. */
+  suspend fun screenshot(document: Long): ByteArray?
   /** Saves [url] as a download of the page [document]: the user is asked as for each one. */
   fun download(url: String, document: Long)
   /** Clear the page history on both sides of manual control. */
