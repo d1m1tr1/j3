@@ -79,7 +79,7 @@ class AgentShapesTest {
   }
 
   @Test
-  fun `no resume - after a restart a fresh session starts, and the thread says so`() = withTempHome {
+  fun `no resume - after a restart a fresh session starts and gets the conversation, and the thread says so`() = withTempHome {
     agentTest { background ->
       val first = fixture(background, ReplayShape.NO_RESUME)
       first.session.send("count")
@@ -89,7 +89,7 @@ class AgentShapesTest {
       again.session.send("count")
       assertEquals("1", again.answer(), "a fresh session: the agent counts from one")
       assertEquals(emptyList<String>(), again.errors())
-      assertTrue(again.store.transcript(again.id).filterIsInstance<TranscriptItem.Notice>().any { it.text == j3.agents.RESTARTED_NOTICE })
+      assertTrue(again.store.transcript(again.id).filterIsInstance<TranscriptItem.Notice>().any { it.text == "Shape started a new session. The conversation so far went with your message." })
     }
   }
 

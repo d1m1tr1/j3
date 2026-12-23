@@ -636,17 +636,19 @@ class HandoverDeliveryTest {
   }
 
   @Test
-  fun `a thread that never switched gets today's restart notice and no conversation`() = withTempHome {
+  fun `a thread that never switched and whose session is lost gives the conversation too, and says so once`() = withTempHome {
     agentTest { scope ->
       val f = fixture(scope)
       f.session.send("first")
       val agents = SwitchAgents().apply { next.resumes = { false } }
       val again = Fixture(f.store, f.id, session(f.store, f.id, agents, scope), agents)
       again.session.send("second")
-      assertEquals(listOf("second"), again.sent())
-      assertEquals(listOf(j3.agents.restartNotice("claude-test", "Claude Code")), again.notices())
+      assertTrue(carries(again.sent().single()))
+      assertEquals(listOf("Claude Code started a new session. The conversation so far went with your message."), again.notices())
       assertFalse(again.thread.handoffIfNew || again.thread.handoffDue)
-      assertTrue(again.users().all { it.handover == null })
+      again.session.send("third")
+      assertEquals("third", again.sent().last())
+      assertEquals(1, again.notices().size)
     }
   }
 

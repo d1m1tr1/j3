@@ -58,6 +58,7 @@ internal class SwitchAgents(private val claudeId: String = "claude-test") {
     /** The ids of the modes that its session offers. */
     @Volatile var modes: List<String> = emptyList()
     @Volatile var models: List<ModelChoice> = emptyList()
+    @Volatile var efforts: List<ModelChoice> = emptyList()
     @Volatile var canSteer = true
     /** The version of the program that it is started with, and whether it says that it can take up a session. */
     @Volatile var version: String? = null
@@ -149,7 +150,7 @@ internal class SwitchAgents(private val claudeId: String = "claude-test") {
       val resumed = resumeSessionId != null && plan.resumes(resumeSessionId)
       val id = if (resumed) resumeSessionId!! else plan.session?.takeIf { agentId == claudeId } ?: "$agentId-${sessions.incrementAndGet()}"
       session = id
-      return SessionInfo(id, plan.models, null, resumed = resumed, canSteer = plan.canSteer, modeIds = plan.modes, currentModeId = plan.modes.firstOrNull(),
+      return SessionInfo(id, plan.models, null, plan.efforts, resumed = resumed, canSteer = plan.canSteer, modeIds = plan.modes, currentModeId = plan.modes.firstOrNull(),
                          programVersion = plan.version, canResume = plan.canResume)
     }
 

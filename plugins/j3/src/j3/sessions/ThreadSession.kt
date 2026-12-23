@@ -245,7 +245,7 @@ class ThreadSession(
 
   /** The liveness check of this session (#79 Ruling 3, Call 6). */
   private val liveCheck = LiveCheck(
-    processes, entries = { _liveWork.value.entries }, agentOf = { livingAgentOf(it) }, sessionId = { store.get(threadId)?.sessionId },
+    processes, entries = { _liveWork.value.entries }, agentOf = { livingAgentOf(it) }, sessionId = { sessionIdNow() },
     reads = { owner -> followerOf(owner)?.reads ?: 0L }, readRound = { owner -> followerOf(owner)?.round() },
     retained = { synchronized(transcriptOrder) { liveMembers[it].orEmpty() } },
     retain = { key, members -> synchronized(transcriptOrder) { if (_liveWork.value.entries.any { it.key == key }) liveMembers[key] = members } },
@@ -349,7 +349,7 @@ class ThreadSession(
   private var ownersMade = 0L
 
   /** The owner of [agent]. To be called under [transcriptOrder]. */
-  private fun ownerOf(agent: AgentConnection): Owner = owners.getOrPut(agent) { Owner(++ownersMade, store.get(threadId)?.sessionId) }
+  private fun ownerOf(agent: AgentConnection): Owner = owners.getOrPut(agent) { Owner(++ownersMade, sessionIdNow()) }
 
   /**
    * Applies [signal] to the live work. When the counts change, the new state and the thread's counts are set in one
@@ -1651,6 +1651,7 @@ class ThreadSession(
   /** The session is of the agent [definition] from here on, and knows nothing of what the one before listed or can do. */
   internal fun takeAgent(definition: AgentDefinition) {
     agent = definition
+    sessionLost = false
     _reportedModes.value = null
     _models.value = emptyList()
     _efforts.value = emptyList()
@@ -2854,7 +2855,7 @@ class ThreadSession(
     // After a cut the agent starts anew, and the thread said so where it was cut. The conversation that is kept
     // goes with this message as text, once. Not with a command of the agent's own, which must stand at the start:
     // then it goes with the message after. Only with a message of the user's own.
-    // In a thread that changed its agent, a session that could not be resumed is given the conversation as well.
+    // A session that could not be resumed is given the conversation as well: [stored] made it due.
     if (anew && !resumed) store.update(threadId) { if (it.handoffIfNew && !it.handoffDue) it.copy(handoffDue = true) else it }
     val asked = store.get(threadId) ?: return false
     val segment = asked.segment
@@ -2995,6 +2996,11 @@ class ThreadSession(
         val carried = origin == MessageOrigin.USER && (handsOver || !handoffDue)
         store.update(threadId) { now ->
           delivered(now, segment, carried, offered?.attempt).let { if (other != null && it.continues == other.id) it.copy(continues = null, continuesTitle = null) else it }
+        }
+        // The agent did not take its session up, and got the conversation instead: said once, when it has it.
+        if (handsOver && sessionLost) {
+          sessionLost = false
+          if (offered != null) store.append(threadId, reducer.notice(newSessionWords(), isError = false))
         }
         // Both threads keep a line of what went from one to the other, with the way to the other.
         if (other != null) {
@@ -3167,6 +3173,10 @@ class ThreadSession(
     }
     return true
   }
+
+  /** What the chat says when the agent did not take its session up and the conversation went with the message. */
+  private fun newSessionWords(): String = synchronized(gate) { startedWith.first }
+    ?.let { j3.agents.versionWord("chat.newSession", agent.name, it) } ?: j3.agents.versionWord("chat.newSessionOnly", agent.name)
 
   /** Finishes the turn, or undoes its start when the message never went. After the turn counts as running no more. */
   private fun endTurn(run: TurnRun) {
@@ -5263,12 +5273,15 @@ class ThreadSession(
       if (forAgent != null && store.get(threadId)?.agentId != forAgent) return
       // Stored only after the agent took it: the thread shows the model that runs.
       val live = connection
-      if (live != null && !takes("model", modelId, _models.value, store.get(threadId)?.modelId) { live.selectModel(modelId) }) return
+      val starts = newSession?.takeIf { it.connection === live }
+      if (live != null && !takes("model", modelId, _models.value, starts?.model ?: store.get(threadId)?.modelId) { live.selectModel(modelId) }) return
       // Before the start: what the agent listed last time. No list known says nothing of the model.
       val listed = if (live != null) _models.value
                    else withContext(Dispatchers.IO) { try { knownModels?.of(agent.id, agent.custom?.command)?.models } catch (_: Exception) { null } }.orEmpty()
       if (live == null) modelPickedAtStart = true
       else if (unlisted(modelId, listed)) ownModels += modelId
+      // Its session is stored in a moment, with what it runs now.
+      starts?.let { it.model = modelId; it.modelUnlisted = unlisted(modelId, listed) }
       store.update(threadId) { if (forAgent != null && it.agentId != forAgent) it else it.copy(modelId = modelId, modelUnlisted = unlisted(modelId, listed)) }
     }
   }
@@ -5313,8 +5326,10 @@ class ThreadSession(
     pickOrder.withLock {
       if (forAgent != null && store.get(threadId)?.agentId != forAgent) return
       val live = connection
-      if (live != null && !takes("effort", effortId, _efforts.value, store.get(threadId)?.effortId) { live.selectEffort(effortId) }) return
+      val starts = newSession?.takeIf { it.connection === live }
+      if (live != null && !takes("effort", effortId, _efforts.value, starts?.effort ?: store.get(threadId)?.effortId) { live.selectEffort(effortId) }) return
       if (live == null) effortPickedAtStart = true
+      starts?.effort = effortId
       store.update(threadId) { if (forAgent != null && it.agentId != forAgent) it else it.copy(effortId = effortId) }
     }
   }
@@ -6027,6 +6042,21 @@ class ThreadSession(
   /** The version of the program that the connection was started with, and whether its agent can take up a session. Guarded by [gate]. */
   private var startedWith: Pair<String?, Boolean> = null to false
 
+  /**
+   * The session of an agent that starts ([connection]), from the moment the agent opened it until the thread has it: with
+   * the model and the effort that it runs. Nothing of it is stored before it can be used, so a start that fails, or that
+   * j3 does not live to see, leaves the thread its earlier session. Its picks are guarded by [pickOrder].
+   */
+  private class NewSession(val connection: AgentConnection, val info: j3.agents.SessionInfo, var model: String?, var modelUnlisted: Boolean, var effort: String?)
+
+  @Volatile private var newSession: NewSession? = null
+
+  /** The agent session of now: the one that starts, else the thread's. */
+  private fun sessionIdNow(): String? = newSession?.info?.sessionId ?: store.get(threadId)?.sessionId
+
+  /** Set when an earlier session was not taken up, until the chat said that the conversation went with a message instead. */
+  @Volatile private var sessionLost = false
+
   /** j3's messaging tools of the connection, while it has them: released with it. */
   @Volatile private var talkTools: j3.agents.AgentTools? = null
 
@@ -6129,14 +6159,8 @@ class ThreadSession(
         if (wantedEffort == null) info.currentEffortId
         else if (wantedEffort == info.currentEffortId || takes("effort", wantedEffort, info.efforts, info.currentEffortId) { fresh.selectEffort(wantedEffort) }) wantedEffort
         else info.currentEffortId
-      // A model or an effort picked while the agent started is kept: it is newer than what the start read.
-      store.update(threadId) {
-        val picked = it.modelId != thread.modelId
-        // What a session cost and how full its context was belongs to that session. Account limits do not. In the write
-        // that has the new session: a crash between two would count the old one twice when it is resumed after all.
-        it.copy(sessionId = info.sessionId, usage = if (info.resumed) it.usage else it.usage?.afterSession(), modelId = if (picked) it.modelId else model, modelUnlisted = if (picked) it.modelUnlisted else unlisted(model, info.models),
-                effortId = if (it.effortId == thread.effortId) effort else it.effortId)
-      }
+      val made = NewSession(fresh, info, model, unlisted(model, info.models), effort)
+      newSession = made
       // Published before the mode is applied, so a mode picked from now on reaches this connection too.
       // What was picked before the connection was there to tell is told now, in one step with publishing it: a pick
       // made from here on waits, and is told after. A pick the agent does not list gives way to the agent's own.
@@ -6156,33 +6180,26 @@ class ThreadSession(
         }
       }
       if (!published) return endedNotice()
+      // A model or an effort picked while the agent started is kept: it is newer than what the start read.
       store.get(threadId)?.let { now ->
-        val pickedModel = now.modelId
-        if (pickedModel != model || modelPickedAtStart) {
-          if (pickedModel == null || !offered(pickedModel, now.modelUnlisted) || !takes("model", pickedModel, info.models, model) { fresh.selectModel(pickedModel) }) {
-            store.update(threadId) { if (it.modelId == pickedModel) it.copy(modelId = model, modelUnlisted = unlisted(model, info.models)) else it }
-          }
+        val pickedModel = now.modelId?.takeIf { it != thread.modelId || modelPickedAtStart }
+        if (pickedModel != null && offered(pickedModel, now.modelUnlisted) && takes("model", pickedModel, info.models, model) { fresh.selectModel(pickedModel) }) {
+          made.model = pickedModel
+          made.modelUnlisted = now.modelUnlisted
         }
-        val pickedEffort = now.effortId
-        if (pickedEffort != effort || effortPickedAtStart) {
-          if (pickedEffort == null || info.efforts.none { it.id == pickedEffort } || !takes("effort", pickedEffort, info.efforts, effort) { fresh.selectEffort(pickedEffort) }) {
-            store.update(threadId) { if (it.effortId == pickedEffort) it.copy(effortId = effort) else it }
-          }
-        }
+        val pickedEffort = now.effortId?.takeIf { it != thread.effortId || effortPickedAtStart }
+        if (pickedEffort != null && info.efforts.any { it.id == pickedEffort } && takes("effort", pickedEffort, info.efforts, effort) { fresh.selectEffort(pickedEffort) }) made.effort = pickedEffort
       }
       }
       if (!applyMode(fresh, atStart = true)) {
-        // An agent that the user changed to leaves nothing of a session that took no message. A pick made since stays.
-        if (thread.opening) store.update(threadId) {
-          if (it.sessionId != info.sessionId) it
-          else it.copy(sessionId = thread.sessionId, usage = thread.usage, modelId = if (it.modelId == model) thread.modelId else it.modelId,
-                       modelUnlisted = if (it.modelId == model) thread.modelUnlisted else it.modelUnlisted, effortId = if (it.effortId == effort) thread.effortId else it.effortId)
-        }
         // Nothing has been sent yet, so this can still be refused cleanly: an agent left in the mode it started in
         // could act without asking while the thread shows a stricter one.
         dropConnection()
         return null
       }
+      restartStep?.invoke(RestartStep.STORING)
+      if (!stored(made, thread)) return endedNotice()
+      restartStep?.invoke(RestartStep.STORED)
       // Not before: an agent that refused its mode, or that nobody waits for, never takes a message.
       modeDue = null
       // A close since the publish took the agent and closed it: it is not used.
@@ -6211,6 +6228,7 @@ class ThreadSession(
       return didNotStart(e, thread, reducer, fresh.programVersion)
     }
     finally {
+      newSession = null
       if (!handedOver) {
         // Only when the session still has it: an agent that a Stop or a close took is closed already.
         val owned = takeOut(fresh)
@@ -6225,6 +6243,25 @@ class ThreadSession(
         }
       }
     }
+  }
+
+  /**
+   * Gives the thread the session [made], which can be used now, in one write: a crash finds the earlier one or this one
+   * whole. When the agent did not take up the session of [before], the conversation is due with it. False when the agent
+   * is not the session's any more: then the thread keeps what it had.
+   */
+  private suspend fun stored(made: NewSession, before: j3.threads.J3Thread): Boolean = pickOrder.withLock {
+    if (connection !== made.connection) return false
+    val lost = before.sessionId != null && !made.info.resumed
+    store.update(threadId) {
+      // What a session cost and how full its context was belongs to that session. Account limits do not. In the write
+      // that has the new session: a crash between two would count the old one twice when it is resumed after all.
+      it.copy(sessionId = made.info.sessionId, usage = if (made.info.resumed) it.usage else it.usage?.afterSession(), modelId = made.model, modelUnlisted = made.modelUnlisted,
+              effortId = made.effort, handoffDue = it.handoffDue || lost)
+    }
+    if (lost) sessionLost = true
+    newSession = null
+    true
   }
 
   /** An immediate reconnect must give the old process the same chance to deliver its last updates. */

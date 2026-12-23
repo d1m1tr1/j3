@@ -37,4 +37,10 @@ fun restartsForVersion(facts: RestartFacts): Boolean =
 internal enum class RestartStep {
   /** A new version is to start, and what decides it is looked at next. */
   MARKED,
+
+  /** The new session can be used, and the thread still has the old one. */
+  STORING,
+
+  /** The thread has the new one. */
+  STORED,
 }
