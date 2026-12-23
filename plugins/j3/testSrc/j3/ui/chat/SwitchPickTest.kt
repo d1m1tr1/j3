@@ -332,6 +332,20 @@ class SwitchPickTest {
   }
 
   @Test
+  fun `N90 - a message that got no reply makes no conversation that is kept`() = withTempHome {
+    agentTest { scope ->
+      val f = fixture(scope, talked = false)
+      f.agents.next.onStart = { throw com.agentclientprotocol.protocol.JsonRpcException(j3.agents.AUTH_REQUIRED_CODE, "Authentication required") }
+      f.model.send("one")
+      f.await("the sign-in is asked for") { f.model.state.value.items.any { (it as? TranscriptItem.Notice)?.signIn == true } && !f.session.busy }
+      f.agents.next.onStart = { throw j3.agents.ProgramProblem.notInstalled("claude-test", "Claude Code") }
+      f.model.send("two")
+      f.await("it is back") { f.model.state.value.switchLine?.warns == true }
+      assertEquals("Claude Code was not found on this computer. Your message is back in the box.", f.model.state.value.switchLine!!.text)
+    }
+  }
+
+  @Test
   fun `an agent whose command changed after the pick can be confirmed again`() = withTempHome {
     agentTest { scope ->
       var command = "/opt/one"

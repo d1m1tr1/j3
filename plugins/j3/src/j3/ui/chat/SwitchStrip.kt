@@ -47,7 +47,7 @@ data class SwitchLine(val agentId: String, val agentName: String, val warns: Boo
 
 /**
  * The line of a [thread] whose agent did not start: its program is missing or too old, or it failed. [replies] says
- * whether the thread has messages that were answered.
+ * whether an agent has answered in it.
  */
 private fun notStartedLine(thread: J3Thread, agentName: String, problem: SwitchProblem, replies: Boolean): SwitchLine {
   // Threads of these two ran a copy of the agent until now: the user can have none installed, and did nothing wrong.
@@ -73,7 +73,7 @@ private fun notStartedLine(thread: J3Thread, agentName: String, problem: SwitchP
 /**
  * What stands over the box of [thread], whose agent is [agentName]; null for nothing. [problem] is why the agent took no
  * message, [waiting] how many messages of the user wait, [signsIn] whether j3 can open the agent's sign-in, [idle] whether
- * no message is on its way, and [cut] whether a rewind is on show. [replies]: the thread has messages. [queued]: the ids of the messages that wait.
+ * no message is on its way, and [cut] whether a rewind is on show. [replies]: the agent has answered in it. [queued]: the ids of the messages that wait.
  *
  * It says that nothing was sent only while that is certain: no message went, and none is on its way.
  */

@@ -172,6 +172,21 @@ class ProgramVersionsTest {
   }
 
   @Test
+  fun `a read that waited while an update ended does not take the place of the new version`() = runBlocking {
+    val go = CompletableDeferred<Unit>()
+    var read = 0
+    // The first read gives nothing, so the second caller reads again: the old file, after the update.
+    val slow = ProgramVersions({ if (read++ == 0) { go.await(); null } else "2.1.352" }, { time })
+    val asks = List(2) { async { slow.of(program(modified = 1)) } }
+    repeat(20) { yield() }
+    slow.put(program(modified = 2), "2.1.357")
+    go.complete(Unit)
+    asks.forEach { it.await() }
+    assertEquals("2.1.357", slow.of(program(modified = 2)))
+    assertEquals(2, read)
+  }
+
+  @Test
   fun `the version is that of the file which an adapter is given`(@TempDir dir: Path) = runBlocking {
     val link = fakeCli(dir.resolve("a"), "claude", "2.1.400")
     val given = fakeCli(dir.resolve("b"), "claude", "2.1.290")

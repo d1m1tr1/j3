@@ -167,6 +167,33 @@ class NotStartedTest {
   }
 
   @Test
+  fun `Send now on another message goes before the one whose agent has just not started`() = withTempHome {
+    agentTest { scope ->
+      val f = fixture(scope)
+      f.agents.next.answer = { if (it == "first") listOf(AgentEvent.MessageChunk("on it")) else listOf(AgentEvent.TurnEnded("end_turn")) }
+      f.agents.next.holds = { it == "first" }
+      f.submit("first")
+      f.await("the turn runs") { f.agents.made.lastOrNull()?.holding?.isCompleted == true }
+      for (text in listOf("a", "b", "c")) f.submit(text)
+      f.fails { throw failures.getValue(Kind.START)() }
+      f.session.betweenTurns = { f.session.betweenTurns = null; f.ends() }
+      f.session.beforeTurnEnds = {
+        if (f.queue() == listOf("b", "c")) {
+          f.session.beforeTurnEnds = null
+          f.works()
+          f.session.sendNow(f.session.queued.value.last().id)
+          val until = System.currentTimeMillis() + 5_000
+          while (f.queue().first() != "c" && System.currentTimeMillis() < until) Thread.sleep(5)
+        }
+      }
+      f.agents.made.last().finish()
+      f.await("all went") { f.sent().size == 4 }
+      f.idle()
+      assertEquals(listOf("first", "c", "a", "b"), f.sent())
+    }
+  }
+
+  @Test
   fun `a steered message that fell back into the queue stays in the queue`() = withTempHome {
     agentTest { scope ->
       val f = withReply(scope)
@@ -236,6 +263,27 @@ class NotStartedTest {
       f.says("go on")
       assertEquals(listOf("go on", CONTINUE), f.sent().takeLast(2))
       assertEquals(emptyList<String>() to emptyList<String>(), f.queue() to f.dropped.toList())
+    }
+  }
+
+  @Test
+  fun `an automatic message goes after what the user sends while a note's turn runs`() = withTempHome {
+    agentTest { scope ->
+      val (f, schedule) = limited(scope)
+      f.fails { throw failures.getValue(Kind.NOT_INSTALLED)() }
+      schedule.tick()
+      f.idle()
+      f.works()
+      f.agents.next.answer = { if ("It has ended." in it) listOf(AgentEvent.MessageChunk("so")) else listOf(AgentEvent.TurnEnded("end_turn")) }
+      f.agents.next.holds = { "It has ended." in it }
+      f.session.deliverFromThread(j3.talk.ThreadFacts("other", "Plan the release", "Codex", "/tmp", ThreadState.IDLE, null, false), "It has ended.", onDropped = {}, note = true)
+      f.await("the note's turn runs") { f.agents.made.last().holding.isCompleted }
+      f.submit("go on")
+      f.await("it waits") { f.queue().size == 2 }
+      assertEquals(listOf("go on", CONTINUE), f.queue())
+      f.agents.made.last().finish()
+      f.await("both went") { f.sent().size == 4 }
+      assertEquals(listOf("go on", CONTINUE), f.sent().takeLast(2))
     }
   }
 

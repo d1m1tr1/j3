@@ -67,14 +67,21 @@ class ProgramVersions(private val read: suspend (InstalledProgram) -> String?, p
 
   /** The kept version while the [FileMark] is the same, else read now. Null: not readable. */
   suspend fun of(program: InstalledProgram): String? {
-    keptOf(program)?.let { return it.version }
-    return lockOf(program).withLock { readUnless(program) { keptOf(program) != null } }
+    val before = synchronized(changes) {
+      keptOf(program)?.let { return it.version }
+      changes[program.agentId]
+    }
+    // Whoever was before can have read it.
+    return lockOf(program).withLock { keptOf(program)?.version ?: readNow(program, before) }
   }
 
   /** For a script whose last read is 24 h old: reads again. Called beside a message, never before it. */
   suspend fun refreshIfDue(program: InstalledProgram) {
-    if (!isDue(program)) return
-    lockOf(program).withLock { readUnless(program) { !isDue(program) } }
+    val before = synchronized(changes) {
+      if (!isDue(program)) return
+      changes[program.agentId]
+    }
+    lockOf(program).withLock { if (isDue(program)) readNow(program, before) }
   }
 
   /** Puts in what the owner of an update read itself. */
@@ -96,15 +103,10 @@ class ProgramVersions(private val read: suspend (InstalledProgram) -> String?, p
   private fun isDue(program: InstalledProgram): Boolean = program.script && keptOf(program)?.let { now() - it.readAt !in 0 until SCRIPT_AGAIN_MS } == true
 
   /**
-   * The kept version when it is [known], looked at in one step with the number of changes before the read. Else reads
-   * the version and keeps it. A daily read that says nothing leaves the version that is kept, for one more day.
+   * Reads the version and keeps it, unless something was put in or forgotten since [before], the number of changes when
+   * it was asked for. A daily read that says nothing leaves the version that is kept, for one more day.
    */
-  private suspend fun readUnless(program: InstalledProgram, known: () -> Boolean): String? {
-    val before = synchronized(changes) {
-      val number = changes[program.agentId]
-      if (known()) return keptOf(program)?.version
-      number
-    }
+  private suspend fun readNow(program: InstalledProgram, before: Int?): String? {
     val said = try { read(program) } catch (e: Exception) { rethrowControlFlowException(e); null }
     synchronized(changes) {
       if (changes[program.agentId] != before) return keptOf(program)?.version ?: said

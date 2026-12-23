@@ -1824,7 +1824,8 @@ class ThreadSession(
       val waits = workerActive || switching != null || takenBack || (origin != MessageOrigin.USER && openingSegment() != null)
       val token = if (waits) null else claim()
       // The user says something new: what an earlier Stop held back goes after it, as each message that waits.
-      if (!takenBack && origin == MessageOrigin.USER) pending.forEach { it.takenBack = false }
+      val released = if (!takenBack && origin == MessageOrigin.USER) pending.filter { it.takenBack } else emptyList()
+      released.forEach { it.takenBack = false }
       val opens = openingSegment()
       if (token != null) pending.addFirst(Pending(message, onAccepted, onDropped, immediate = true, onWaiting = onWaiting, onNotStarted = onNotStarted, onHeld = onHeld, origin = origin, sentNow = origin == MessageOrigin.USER && !steered).also { it.releasedFor = opens })
       else pending.addLast(Pending(message, onAccepted, onDropped, onNotStarted = onNotStarted, onHeld = onHeld, origin = origin).also {
@@ -1834,6 +1835,10 @@ class ThreadSession(
           it.duringSwitch = switching
         }
       })
+      // An automatic one goes on after the user's words, not before them.
+      val auto = released.filter { it.origin == MessageOrigin.AUTO }
+      pending.removeAll(auto)
+      pending.addAll(auto)
       publishQueued()
       token
     }
@@ -2374,8 +2379,9 @@ class ThreadSession(
           held = true
           tellHeld += synchronized(gate) {
             // Its schedule is used up, and was asked whether it may go: it waits as a message of its own, until the user acts.
-            if (next.origin == MessageOrigin.AUTO) pending.addFirst(Pending(next.message, next.onAccepted, next.onDropped, origin = next.origin).also { it.takenBack = true })
-            else pending.addFirst(next)
+            val waits = if (next.origin == MessageOrigin.AUTO) Pending(next.message, next.onAccepted, next.onDropped, origin = next.origin).also { it.takenBack = true } else next
+            // Behind the one that the user pressed `Send now` on meanwhile.
+            pending.add(if (preempt && pending.isNotEmpty()) 1 else 0, waits)
             next.releasedFor = null
             // A change of agent that was given up leaves it for the user, too.
             if (switchedIn == turnNumber) next.takenBack = true
