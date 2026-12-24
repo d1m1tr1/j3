@@ -63,50 +63,15 @@ class ProcessSessionTitleTest {
     }
   }
 
+  /** A member with a default body that the wrapper does not pass on is dead for every real agent, and a test with a made-up [AgentConnection] cannot see it. No exceptions. */
   @Test
-  fun `every AgentConnection member is overridden in ProcessAgentConnection except the documented allow-list`() {
-    // Members intentionally not overridden on ProcessAgentConnection (with reason for each).
-    val allowedDefaults = setOf(
-      "start", // 3-arg convenience overload delegates to 4-arg start(cwd, resume, onStatus, tools)
-      "prompt", // 1-arg / 2-arg convenience overload delegates to prompt(message, dispatch)
-      "steer", // 1-arg convenience overload delegates to steer(message, dispatch)
-      "check", // stateless attachment check default returns null
-      "answerQuestion", // delegates to deliverQuestion in AgentConnection
-      "deliverQuestion", // only used by agents that ask structured questions
-      "deliverPermission", // only used by agents with RPC permission delivery
-      "selectModel", // handled via session
-      "selectEffort", // handled via session
-      "selectMode", // handled via session
-      "cancel", // handled via delegate
-      "close", // implemented directly
-      "takeOwnTurn", // default null unless overridden
-      "ownTurnSignals", // default emptyFlow unless overridden
-      "backgroundSteps", // default emptyFlow unless overridden
-      "backgroundAgentEnded", // no-op default
-      "modeAnnouncements", // default emptyFlow unless overridden
-      "modelAnnouncements", // default emptyFlow unless overridden
-      "endOfBackground", // default
-      "codexUpdates", // overridden
-      "codexStartsInstalled", // overridden
-      "awaitCodexUpdates", // overridden
-      "enableCodexBackground", // overridden
-      "askForSuggestions", // overridden
-      "asksSuggestions", // overridden
-      "suggestionUpdates", // overridden
-      "programVersion", // overridden
-      "exited", // overridden
-    )
-    val baseMethods = AgentConnection::class.java.declaredMethods
+  fun `ProcessAgentConnection overrides every member of AgentConnection`() {
+    fun members(type: Class<*>) = type.declaredMethods
       .filter { !it.isBridge && !it.isSynthetic && !it.name.contains("$") }
-      .map { it.name to it.parameterTypes.toList() }
+      .map { m -> m.name + m.parameterTypes.joinToString(", ", "(", ")") { it.name } }
       .toSet()
-    val processMethods = ProcessAgentConnection::class.java.declaredMethods
-      .filter { !it.isBridge && !it.isSynthetic && !it.name.contains("$") }
-      .map { it.name to it.parameterTypes.toList() }
-      .toSet()
-    val missing = baseMethods.filter { (name, _) -> name !in allowedDefaults && !processMethods.any { it.first == name && it.second == baseMethods.first { b -> b.first == name }.second } }
-      .map { "${it.first}(${it.second.joinToString { p -> p.simpleName }})" }
-      .sorted()
-    assertTrue(missing.isEmpty(), "AgentConnection members missing override in ProcessAgentConnection: $missing")
+    val declared = members(AgentConnection::class.java)
+    assertTrue(declared.any { it.startsWith("setTitle(") }, "the members were read: $declared")
+    assertEquals(emptyList<String>(), (declared - members(ProcessAgentConnection::class.java)).sorted())
   }
 }

@@ -3713,11 +3713,12 @@ class ThreadSession(
     store.update(threadId) { if (it.segment == old.segment) it.copy(sessionId = null, notesTold = old.notesTold, notesDue = old.notesDue) else it }
   }
 
-  /** [now] with what the start of a turn changed as it was in [old]. A thread that was settled meanwhile stays settled. */
+  /** The title of [quote] as this thread's agent is told it: without the secrets that j3 knows in both threads. A page or a file keeps its own. */
   private fun maskedQuoteTitle(quote: ThreadQuote): String =
     if (quote.plain) quote.title
     else titleWithoutSecrets(quote.title, store.get(quote.fromThread)?.firstPrompt, talk.secretsOf(quote.fromThread) + talk.secretsOf(threadId))
 
+  /** [now] with what the start of a turn changed as it was in [old]. A thread that was settled meanwhile stays settled. */
   private fun beforeTurn(now: j3.threads.J3Thread, old: j3.threads.J3Thread): j3.threads.J3Thread {
     val nowOwn = j3.threads.effectiveOwnName(now)
     val oldOwn = j3.threads.effectiveOwnName(old)
