@@ -173,7 +173,7 @@ class SwitchStripTest {
   fun `N90 - the links of the program can be pressed with an empty box`() = runComposeUiTest {
     val pressed = ArrayList<SwitchLink>()
     show(line(problem = SwitchProblem(Kind.NOT_INSTALLED, "codex"))!!, 624, canTry = false, pressed = pressed)
-    onNodeWithText("How to install").performClick()
+    onNodeWithText("Install…").performClick()
     onNodeWithText("Open Settings").performClick()
     runOnIdle { assertEquals(listOf(SwitchLink.INSTALL, SwitchLink.SETTINGS), pressed) }
   }

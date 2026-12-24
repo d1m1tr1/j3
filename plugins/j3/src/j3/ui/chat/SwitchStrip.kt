@@ -31,6 +31,8 @@ import j3.sessions.switchWord
 import j3.threads.J3Thread
 import j3.ui.kit.AgentBadge
 import j3.ui.kit.BadgeSize
+import j3.ui.kit.IconButton
+import j3.ui.kit.IconButtonSize
 import j3.ui.kit.Kit
 import j3.ui.kit.KitRadius
 import j3.ui.kit.KitSpace
@@ -38,7 +40,7 @@ import j3.ui.kit.KitSpace.dp as S
 import j3.ui.kit.KitTooltip
 
 /** What the user can press in the line over the box after a change of agent. */
-enum class SwitchLink { SIGN_IN, TRY_AGAIN, BACK, INSTALL, SETTINGS, UPDATE, HOW_TO_UPDATE }
+enum class SwitchLink { SIGN_IN, TRY_AGAIN, BACK, INSTALL, SETTINGS, UPDATE, HOW_TO_UPDATE, INSTALL_AGENT }
 
 /**
  * The line over the box after a change to the agent [agentName] (board `SwitchAgent`, S3 and S5): its badge, or an amber
@@ -110,6 +112,9 @@ internal fun switchLine(thread: J3Thread, agentName: String, problem: SwitchProb
   return SwitchLine(thread.agentId, agentName, false, text, backLink, back?.agentName)
 }
 
+/** The line of a new thread that has no agent, after the user pressed Send. */
+internal fun noAgentLine(): SwitchLine = SwitchLine("", "", true, versionWord("strip.noAgent"), listOf(SwitchLink.INSTALL_AGENT))
+
 /** `Update` in the line: what it says under the pointer, and whether it can be pressed. */
 data class UpdatePress(val tip: String?, val enabled: Boolean)
 
@@ -129,39 +134,53 @@ private const val STRIP_WORDS = 230
 /** The size of the dot of a strip that warns. */
 private const val STRIP_DOT = 8
 
+/** A link of a line over the box: its [words], what it says under the pointer ([tip]), and what a press does. */
+internal class StripLinkOf(val words: String, val enabled: Boolean = true, val tip: String? = null, val onClick: () -> Unit)
+
+/** The dot of a line that warns. */
+@Composable
+internal fun StripWarnDot() {
+  val ink = Kit.colors.warning
+  androidx.compose.foundation.Canvas(Modifier.size(STRIP_DOT.dp)) { drawCircle(ink) }
+}
+
 /** The line [line] over the box. [canTry]: there is something in the box that `Try again` can send. */
+@Composable
+internal fun SwitchStrip(line: SwitchLine, canTry: Boolean, update: UpdatePress = UpdatePress(null, true), onLink: (SwitchLink) -> Unit) = BoxStrip(
+  mark = { if (line.warns) StripWarnDot() else AgentBadge(line.agentId, line.agentName, size = BadgeSize.Inline) }, text = line.text, textTip = line.tip,
+  links = line.links.map { link ->
+    val enabled = when (link) {
+      SwitchLink.TRY_AGAIN -> canTry
+      SwitchLink.UPDATE -> update.enabled
+      else -> true
+    }
+    StripLinkOf(linkWords(link, line), enabled, update.tip.takeIf { link == SwitchLink.UPDATE }) { onLink(link) }
+  },
+)
+
+/** The layout of each line over the box: a [mark], the [text], its [links] beside it or under it, and the × that hides it. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun SwitchStrip(line: SwitchLine, canTry: Boolean, update: UpdatePress = UpdatePress(null, true), onLink: (SwitchLink) -> Unit) {
+internal fun BoxStrip(mark: @Composable () -> Unit, text: String, links: List<StripLinkOf>, textTip: String? = null, onHide: (() -> Unit)? = null) {
   val shape = RoundedCornerShape(KitRadius.dp.card)
-  val warnInk = Kit.colors.warning
   Layout(
     modifier = Modifier.fillMaxWidth().border(KitSpace.stroke, Kit.colors.border, shape).padding(horizontal = S.s3, vertical = S.s1_5),
     content = {
       Row(horizontalArrangement = Arrangement.spacedBy(S.s2)) {
-        Box(Modifier.height(S.s4), contentAlignment = Alignment.Center) {
-          if (line.warns) androidx.compose.foundation.Canvas(Modifier.size(STRIP_DOT.dp)) { drawCircle(warnInk) } else AgentBadge(line.agentId, line.agentName, size = BadgeSize.Inline)
-        }
-        KitTooltip(line.tip.orEmpty(), enabled = line.tip != null) {
+        Box(Modifier.height(S.s4), contentAlignment = Alignment.Center) { mark() }
+        KitTooltip(textTip.orEmpty(), enabled = textTip != null) {
           // The words alone are said when they change, and the node stays: a change is said once.
-          BasicText(line.text, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = Kit.type.secondary.copy(color = Kit.colors.ink))
+          BasicText(text, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = Kit.type.secondary.copy(color = Kit.colors.ink))
         }
       }
-      FlowRow(horizontalArrangement = Arrangement.spacedBy(S.s3), verticalArrangement = Arrangement.spacedBy(S.s1)) {
-        for (link in line.links) {
-          val tip = update.tip.takeIf { link == SwitchLink.UPDATE }
-          val enabled = when (link) {
-            SwitchLink.TRY_AGAIN -> canTry
-            SwitchLink.UPDATE -> update.enabled
-            else -> true
-          }
-          KitTooltip(tip.orEmpty(), enabled = tip != null) { StripLink(linkWords(link, line), enabled, tip) { onLink(link) } }
-        }
+      FlowRow(horizontalArrangement = Arrangement.spacedBy(S.s3), verticalArrangement = Arrangement.spacedBy(S.s1), itemVerticalAlignment = Alignment.CenterVertically) {
+        for (link in links) KitTooltip(link.tip.orEmpty(), enabled = link.tip != null) { StripLink(link.words, link.enabled, link.tip, link.onClick) }
+        if (onHide != null) IconButton(HIDE_ICON, versionWord("line.hide"), onHide, size = IconButtonSize.Row)
       }
     },
-  ) { (words, links), constraints ->
+  ) { (words, side), constraints ->
     val gap = S.s3.roundToPx()
-    val linksPlaced = links.measure(constraints.copy(minWidth = 0, minHeight = 0))
+    val linksPlaced = side.measure(constraints.copy(minWidth = 0, minHeight = 0))
     val room = constraints.maxWidth - if (linksPlaced.width == 0) 0 else linksPlaced.width + gap
     val beside = linksPlaced.width == 0 || room >= STRIP_WORDS.dp.roundToPx()
     val wordsPlaced = words.measure(constraints.copy(minWidth = 0, minHeight = 0, maxWidth = if (beside) room else constraints.maxWidth))
@@ -182,14 +201,17 @@ internal fun SwitchStrip(line: SwitchLine, canTry: Boolean, update: UpdatePress 
   }
 }
 
-private fun linkWords(link: SwitchLink, line: SwitchLine): String = when (link) {
+private val HIDE_ICON = listOf("M4 4L12 12M12 4L4 12")
+
+internal fun linkWords(link: SwitchLink, line: SwitchLine): String = when (link) {
   SwitchLink.SIGN_IN -> j3.settings.SIGN_IN_BUTTON
   SwitchLink.TRY_AGAIN -> TRY_AGAIN
   SwitchLink.BACK -> switchWord("strip.back", line.backTo.orEmpty())
-  SwitchLink.INSTALL -> RowControl.INSTALL.label
+  SwitchLink.INSTALL -> if (j3.agents.canInstallHere(j3.agents.gateId(line.agentId))) versionWord("install.button") else RowControl.INSTALL.label
   SwitchLink.SETTINGS -> versionWord("strip.settings")
   SwitchLink.UPDATE -> j3.agents.UPDATE_LABEL
   SwitchLink.HOW_TO_UPDATE -> RowControl.UPDATE.label
+  SwitchLink.INSTALL_AGENT -> versionWord("strip.installAgent")
 }
 
 @Composable

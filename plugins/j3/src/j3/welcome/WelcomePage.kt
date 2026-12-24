@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -19,13 +20,19 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
@@ -35,12 +42,11 @@ import com.intellij.openapi.fileEditor.impl.buildEditorEmptyStateComponentOnUiTh
 import com.intellij.openapi.project.Project
 import j3.agents.AgentDefinitions
 import j3.sessions.ThreadSessions
-import j3.settings.WelcomeAgentRow
+import j3.agents.versionWord
 import j3.settings.AgentDot
 import j3.settings.AgentStatesService
 import j3.settings.J3SettingsService
 import j3.settings.SettingsPage
-import j3.settings.welcomeAgentRow
 import j3.settings.showJ3Settings
 import j3.ui.ThreadsController
 import j3.workspace.J3Workspace
@@ -51,6 +57,8 @@ import j3.ui.kit.DotState
 import j3.ui.kit.StatusDot
 import j3.ui.kit.Kit
 import j3.ui.kit.KitButton
+import j3.ui.kit.KitToggle
+import j3.ui.details.LinkText
 import j3.ui.kit.KitRadius
 import j3.ui.kit.KitSpace
 import j3.ui.kit.KitSpace.dp as S
@@ -77,13 +85,22 @@ internal class WelcomeActions(
   val use: (agentId: String) -> Unit, val signIn: (agentId: String) -> Unit, val addAgent: () -> Unit,
   val install: (agentId: String) -> Unit,
   val addProject: () -> Unit, val startWithoutProject: () -> Unit,
+  /** The maker's page: how to install or to update. */
+  val page: (agentId: String) -> Unit = {},
+  val update: (j3.settings.UpdateOffer) -> Unit = {},
+  val lookAgain: () -> Unit = {},
+  /** Opens the settings where the program of an agent is located. */
+  val locate: () -> Unit = {},
+  /** The switch of an agent in the pickers. */
+  val flip: (agentId: String) -> Unit = {},
 )
 
 /** Keep the name and state together. Actions wrap below them in a narrow editor. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun WelcomeRow(row: WelcomeAgentRow, buttons: @Composable () -> Unit) {
+private fun WelcomeRow(shown: WelcomeInstalled, buttons: @Composable () -> Unit) {
   val colors = Kit.colors
+  val row = shown.row
   val dot = when (row.dot) {
     AgentDot.READY -> DotState.Working
     AgentDot.ATTENTION -> DotState.Waiting
@@ -102,20 +119,53 @@ private fun WelcomeRow(row: WelcomeAgentRow, buttons: @Composable () -> Unit) {
       Row(Modifier.align(Alignment.CenterVertically).padding(end = S.s2), horizontalArrangement = Arrangement.spacedBy(S.s2),
           verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.semantics { contentDescription = row.dot.meaning }) { StatusDot(dot) }
-        if (row.id != "custom") AgentBadge(row.id, row.name)
+        AgentBadge(row.id, row.name)
         Text(row.name, style = Kit.type.bodyStrong, color = colors.ink)
       }
       buttons()
     }
-    Text(row.line, style = Kit.type.body, color = colors.inkMuted)
+    // A program that is too old needs an act of the user: its line has the colour of its dot.
+    Text(row.line, style = Kit.type.body, color = if (shown.switch?.tip != null) colors.warning else colors.inkMuted)
     row.note?.let { Text(it, style = Kit.type.secondary, color = colors.inkMuted) }
+  }
+}
+
+/** The agents that are not there, in one frame: who makes each, which account it needs, and the way to it. */
+@Composable
+private fun OtherAgents(others: List<WelcomeOther>, actions: WelcomeActions) {
+  val shape = RoundedCornerShape(KitRadius.dp.card)
+  Column(Modifier.fillMaxWidth().clip(shape).border(KitSpace.stroke, Kit.colors.border, shape)) {
+    others.forEachIndexed { index, other ->
+      if (index > 0) Box(Modifier.fillMaxWidth().height(KitSpace.stroke).background(Kit.colors.border))
+      Row(Modifier.fillMaxWidth().padding(horizontal = S.s3, vertical = S.s1_5), horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically) {
+          AgentBadge(other.id, other.name)
+          Column {
+            Text(other.name, style = Kit.type.bodyStrong, color = Kit.colors.ink)
+            if (other.line.isNotEmpty()) Text(other.line, style = Kit.type.secondary, color = Kit.colors.inkMuted)
+          }
+        }
+        if (other.installs) KitButton(versionWord("install.button"), { actions.install(other.id) }, said = versionWord("install.button") + " " + other.name)
+        else KitButton(WelcomeAction.INSTALL.label, { actions.page(other.id) }, said = WelcomeAction.INSTALL.label + " " + other.name)
+      }
+    }
+  }
+}
+
+/** The heading of a group, with what stands at its right. */
+@Composable
+private fun GroupHead(words: String, right: @Composable () -> Unit = {}) {
+  Row(Modifier.fillMaxWidth().padding(top = S.s2), verticalAlignment = Alignment.CenterVertically) {
+    Text(words, Modifier.weight(1f).semantics { heading() }, style = Kit.type.secondary, color = Kit.colors.inkMuted)
+    right()
   }
 }
 
 private const val CARD_WIDTH = 560
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun WelcomeCard(rows: List<Pair<WelcomeAgentRow, List<WelcomeAction>>>, usedAgent: String?, signInNote: String?, actions: WelcomeActions) {
+internal fun WelcomeCard(agents: WelcomeAgents, signInNote: String?, actions: WelcomeActions) {
   val colors = Kit.colors
   Column(Modifier.widthIn(max = CARD_WIDTH.dp).padding(S.s4), verticalArrangement = Arrangement.spacedBy(S.s3)) {
     Column(
@@ -123,24 +173,46 @@ internal fun WelcomeCard(rows: List<Pair<WelcomeAgentRow, List<WelcomeAction>>>,
       verticalArrangement = Arrangement.spacedBy(S.s2),
     ) {
       Text(WELCOME_TITLE, style = Kit.type.title, color = colors.ink)
-      Text(WELCOME_TEXT, color = colors.inkMuted, style = Kit.type.body)
-      for ((row, offered) in rows) {
-        WelcomeRow(row) {
-          RowOrStack(gap = S.s1_5, centred = false) {
-            for (action in offered) {
-              when {
-                action == WelcomeAction.USE && usedAgent == row.id -> Text("New threads use it", color = colors.inkMuted, style = Kit.type.body)
-                action == WelcomeAction.USE -> KitButton(action.label, { actions.use(row.id) })
-                action == WelcomeAction.INSTALL || action == WelcomeAction.UPDATE -> KitButton(action.label, { actions.install(row.id) })
-                else -> KitButton(action.label, { actions.signIn(row.id) })
+      Text(if (agents.none) versionWord("welcome.useful") else WELCOME_TEXT, color = colors.inkMuted, style = Kit.type.body)
+      GroupHead(versionWord(if (agents.looking) "group.looking" else if (agents.none) "group.none" else "group.installed")) {
+        if (!agents.looking) LinkText(versionWord("welcome.lookAgain"), small = true, onClick = actions.lookAgain)
+      }
+      if (agents.none) Text(
+        buildAnnotatedString {
+          append(versionWord("welcome.needsOne") + " ")
+          withStyle(SpanStyle(fontWeight = Kit.type.bodyStrong.fontWeight)) { append(versionWord("welcome.pickOne")) }
+          append(" " + versionWord("welcome.addOthers"))
+        }, style = Kit.type.body, color = colors.ink,
+      )
+      for (shown in agents.installed) key(shown.row.id) {
+        WelcomeRow(shown) {
+          RowOrStack(gap = S.s2) {
+            if (shown.used) Text(versionWord("welcome.used"), color = colors.inkMuted, style = Kit.type.body)
+            for (action in shown.offers) {
+              when (action) {
+                WelcomeAction.USE -> if (!shown.used) KitButton(action.label, { actions.use(shown.row.id) })
+                WelcomeAction.INSTALL, WelcomeAction.UPDATE -> KitButton(action.label, { actions.page(shown.row.id) })
+                WelcomeAction.RUN_UPDATE -> KitButton(action.label, { shown.update?.let(actions.update) })
+                WelcomeAction.SIGN_IN -> KitButton(action.label, { actions.signIn(shown.row.id) })
               }
             }
+            if (shown.switch != null) KitToggle(shown.switch.on, { actions.flip(shown.row.id) }, j3.agents.SHOW_IN_PICKERS + " " + shown.row.name, enabled = shown.switch.enabled, whyOff = shown.switch.tip)
           }
         }
       }
-      WelcomeRow(WelcomeAgentRow("custom", "Custom agent", AgentDot.OFF, CUSTOM_AGENT_LINE)) { KitButton("Add…", actions.addAgent) }
+      if (agents.more > 0) Text(versionWord("group.more", "${agents.more}"), color = colors.inkMuted, style = Kit.type.secondary)
+      if (agents.others.isNotEmpty()) {
+        if (!agents.none) GroupHead(versionWord("group.others"))
+        OtherAgents(agents.others, actions)
+      }
+      if (!agents.looking) FlowRow(horizontalArrangement = Arrangement.spacedBy(S.s1)) {
+        Text(versionWord("welcome.locateBefore"), color = colors.inkMuted, style = Kit.type.secondary)
+        LinkText(versionWord("welcome.locate"), small = true, onClick = actions.locate)
+        Text(versionWord("welcome.addBefore"), color = colors.inkMuted, style = Kit.type.secondary)
+        LinkText(versionWord("welcome.add"), small = true, onClick = actions.addAgent)
+      }
       signInNote?.let { Text(it, color = colors.inkMuted, style = Kit.type.body) }
-      RowOrStack(gap = S.s2) {
+      RowOrStack(Modifier.padding(top = S.s1), gap = S.s2) {
         KitButton("Add a project", actions.addProject, kind = ButtonKind.Primary)
         KitButton("Start without a project", actions.startWithoutProject)
       }
@@ -183,15 +255,22 @@ private fun EmptyArea(project: Project) {
     if (!shown) Text(NO_THREAD_OPEN, color = Kit.colors.inkMuted, style = Kit.type.body)
     else {
       val controller = project.service<ThreadsController>()
-      val rows = agentsRevision.let { welcomeAgents(AgentDefinitions.all().map { it.id to it.name }) }.map { (id, name) -> welcomeAgentRow(id, name, ready[id]) to welcomeActions(id, ready[id]) }
+      val names = agentsRevision.let { welcomeAgents(AgentDefinitions.all().map { it.id to it.name }) }
+      val shownAgents = welcomeGroups(names, ready, values.hiddenAgents.toSet(), values.defaults.agentId) { j3.agents.canInstallHere(it) }
+      fun nameOf(id: String) = AgentDefinitions.byId(id)?.name ?: id
       Box(Modifier.verticalScroll(rememberScrollState())) {
         WelcomeCard(
-          rows, values.defaults.agentId, signInNote,
+          shownAgents, signInNote,
           WelcomeActions(
             use = { id -> settings.change { it.copy(defaults = j3.settings.withAgent(it.defaults, id, AgentDefinitions.byId(id)?.modes)) } },
-            signIn = { id -> signInOf(id)?.let { signInNote = it.note; j3.settings.SignInTerminal.open(project, null, id, AgentDefinitions.byId(id)?.name ?: id) } },
+            signIn = { id -> signInOf(id)?.let { signInNote = it.note; j3.settings.SignInTerminal.open(project, null, id, nameOf(id)) } },
             addAgent = { showJ3Settings(project, SettingsPage.AGENTS) },
-            install = { id -> j3.settings.installPage(id)?.let { com.intellij.ide.BrowserUtil.browse(it) } },
+            install = { id -> j3.settings.openInstall(project, null, id) },
+            page = { id -> j3.settings.installPage(id)?.let { com.intellij.ide.BrowserUtil.browse(it) } },
+            update = { offer -> j3.settings.AgentUpdatesService.getInstance().press(project, null, offer) },
+            lookAgain = { states.refresh(anew = true) },
+            locate = { showJ3Settings(project, SettingsPage.AGENTS, j3.settings.AGENTS_TO_INSTALL) },
+            flip = { id -> settings.change { it.copy(hiddenAgents = j3.settings.flipped(it.hiddenAgents, id)) } },
             addProject = { leave(); controller.addProject() },
             startWithoutProject = { leave(); controller.actions.startWithoutProject() },
           ),

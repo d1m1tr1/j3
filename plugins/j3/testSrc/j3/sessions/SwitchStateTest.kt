@@ -248,10 +248,15 @@ class SwitchStateTest {
   }
 
   @Test
+  fun `an agent that the user changed to does not stand in`() {
+    assertFalse(toCodex(thread.copy(agentStandIn = true)).agentStandIn)
+  }
+
+  @Test
   fun `each field of a thread is either changed by a switch or named here as kept`() {
     val changed = setOf(
       "agentId", "modelId", "modelUnlisted", "sessionId", "permissionMode", "effortId", "usage", "outcome", "problem", "question", "modeBeforePlan", "limitedUntil", "continueAt",
-      "continueAskedAt", "limitDismissed", "waitingOn", "handoffDue", "notesTold", "notesDue", "segment", "previous", "opening", "openingAs", "handoffIfNew",
+      "continueAskedAt", "limitDismissed", "waitingOn", "handoffDue", "notesTold", "notesDue", "segment", "previous", "opening", "openingAs", "handoffIfNew", "agentStandIn",
     )
     val kept = setOf(
       "id", "title", "projectPath", "state", "createdAt", "updatedAt", "wantsWorktree", "worktreePath", "branch", "baseCommit", "readAt", "turnStartedAt", "finishedAt", "lastSaid",

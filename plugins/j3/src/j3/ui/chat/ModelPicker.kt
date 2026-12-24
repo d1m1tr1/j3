@@ -132,7 +132,7 @@ fun withOwnModel(models: List<ModelChoice>, modelId: String?, gone: Boolean): Li
 fun keptLine(agentName: String): String = "As $agentName listed them last time."
 
 private val pickerWords by lazy { java.util.ResourceBundle.getBundle("messages.J3ModelPicker") }
-private fun pickerWord(key: String, vararg values: String) = java.text.MessageFormat.format(pickerWords.getString(key), *values)
+internal fun pickerWord(key: String, vararg values: String) = java.text.MessageFormat.format(pickerWords.getString(key), *values)
 
 /** How long a model ID can be: as long as one that [j3.agents.KnownModels] keeps. */
 private const val MODEL_ID_MAX = 200
@@ -282,11 +282,17 @@ internal fun PickerSections(
     if (row != null) {
       // The agents that can run and are shown, and the one chosen whatever j3 knows of it (boards `Agents` and
       // `SwitchAgent`); the others are under More agents….
-      val (listed, more) = j3.settings.pickerChoices(row.agents, ready, hidden, row.agentId)
+      // An agent that only stands in is not listed for it: nobody chose it.
+      val (listed, more) = j3.settings.pickerChoices(row.agents, ready, hidden, row.agentId.takeIf { !state.noAgent })
       // The agent of the thread is listed also when it is gone from Settings.
-      val own = listOf(row.agentId to state.agentName).filter { (id, _) -> listed.none { it.first == id } }
+      val own = if (state.noAgent) emptyList() else listOf(row.agentId to state.agentName).filter { (id, _) -> listed.none { it.first == id } }
+      val none = own.isEmpty() && listed.isEmpty()
+      if (none) {
+        agents += pickerWord("nobodyReady") + "|"
+        Text(pickerWord("nobodyReady"), color = dim, style = Kit.type.body, modifier = Modifier.padding(start = S.s8, top = S.s1, bottom = S.s1))
+      }
       for ((id, name) in own + listed) {
-        val chosen = id == row.agentId
+        val chosen = id == row.agentId && !state.noAgent
         // Only an agent that cannot run is listed with this: the chosen one.
         val sign = signInText(ready[id]).takeIf { it == SET_UP }
         val why = state.refusedAgents[id].takeIf { !chosen }
@@ -301,7 +307,7 @@ internal fun PickerSections(
       }
       if (more) {
         // `More agents…` opens Settings › Agents; beside it, how many need a sign-in.
-        val hint = j3.settings.pickerHint(row.agents.map { it.first }, ready)
+        val hint = j3.settings.pickerHint(row.agents.map { it.first }, ready, none)
         agents += j3.agents.MORE_AGENTS + "|" + hint.orEmpty()
         Box(Modifier.fillMaxWidth().padding(vertical = S.s1).height(KitSpace.stroke).background(Kit.colors.borderStrong))
         PickerRow(j3.agents.MORE_AGENTS, false, onPick = onSetUp) {
@@ -309,6 +315,8 @@ internal fun PickerSections(
         }
       }
     }
+    // Without an agent there is no model to pick.
+    if (state.noAgent) return@Column
     PickerLabel("Model")
     val kept = if (state.modelsKept && state.models.isNotEmpty()) keptLine(state.agentName) else null
     val gone = state.gonePick
@@ -387,9 +395,9 @@ private val LocalByKeys = androidx.compose.runtime.compositionLocalOf<androidx.c
 internal fun ComposerModelButton(state: ChatState, tip: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
   val id = state.newThread?.agentId ?: composerAgentId(state.agentName)
   QuietButton(tip, onClick = onClick, modifier = modifier) {
-    j3.ui.kit.AgentBadge(id, state.agentName, size = j3.ui.kit.BadgeSize.Inline)
+    if (!state.noAgent) j3.ui.kit.AgentBadge(id, state.agentName, size = j3.ui.kit.BadgeSize.Inline)
     Text(
-      state.lastModel ?: modelButtonLabel(state.agentName, chosen(state.models, state.modelId), chosen(state.efforts, state.effortId)),
+      if (state.noAgent) pickerWord("noAgent") else state.lastModel ?: modelButtonLabel(state.agentName, chosen(state.models, state.modelId), chosen(state.efforts, state.effortId)),
       style = Kit.type.body, color = Kit.colors.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
     )
     j3.ui.Chevron(Kit.colors.inkMuted)

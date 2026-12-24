@@ -412,6 +412,8 @@ fun Composer(
     }
     // Nobody would answer: what was typed stays in the box.
     if (state.missingAgent != null) return
+    // Nor here, and the line over the box says how to get one.
+    if (state.noAgent) return model.askForAgent()
     // The folder is still being cloned: the thread starts when it is there, by itself when that was pressed.
     if (clone != null) return
     // No agent is started where there is no folder: what was typed stays in the box.
@@ -754,8 +756,10 @@ fun Composer(
   Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(S.s2)) {
     // A command of this thread that waits for something another thread holds, and what this thread was asked to release.
     ResourceLines(model.threadId) { id -> model.titleOf(id) }
+    // The install of the agent goes first: it is what the line of a failed start asked for.
+    state.installLine?.let { line -> InstallStrip(line, onLink = model::installAction, onHide = model::hideInstall) }
     // Who answers next after a change of agent, and the way back.
-    state.switchLine?.let { line ->
+    state.switchLine?.takeIf { state.installLine == null }?.let { line ->
       val held by j3.agents.AGENT_GATE.holds.collectAsState()
       val refused by model.updates.refused.collectAsState()
       SwitchStrip(line, update = updatePress(line.update?.program, line.agentName, held[j3.agents.gateId(line.agentId)] ?: j3.agents.GateHeld(), refused[line.agentId]), canTry = state.mustPickAgain || line.queued != null || input.text.isNotBlank() || attachments.isNotEmpty() || state.comments.isNotEmpty() || state.quotes.isNotEmpty()) { link ->
@@ -765,7 +769,9 @@ fun Composer(
           SwitchLink.BACK -> model.switchBack()
           SwitchLink.SETTINGS -> agents.setUp()
           SwitchLink.UPDATE -> line.update?.let(model.updates.press)
-          SwitchLink.INSTALL, SwitchLink.HOW_TO_UPDATE -> j3.settings.installPage(line.agentId)?.let { com.intellij.ide.BrowserUtil.browse(it) }
+          SwitchLink.INSTALL_AGENT -> agents.setUp()
+          SwitchLink.INSTALL -> if (j3.agents.canInstallHere(j3.agents.gateId(line.agentId))) model.install(line.agentId) else j3.settings.installPage(line.agentId)?.let { com.intellij.ide.BrowserUtil.browse(it) }
+          SwitchLink.HOW_TO_UPDATE -> j3.settings.installPage(line.agentId)?.let { com.intellij.ide.BrowserUtil.browse(it) }
         }
       }
     }

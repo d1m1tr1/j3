@@ -8,7 +8,6 @@ import com.intellij.openapi.application.asContextElement
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.project.ProjectManager
 import com.intellij.openapi.ui.DialogWrapper
 import com.intellij.openapi.util.Disposer
 import com.intellij.terminal.ui.TerminalWidget
@@ -28,9 +27,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.jetbrains.plugins.terminal.LocalTerminalDirectRunner
-import org.jetbrains.plugins.terminal.ShellTerminalWidget
-import org.jetbrains.plugins.terminal.shellStartupOptions
 import java.awt.BorderLayout
 import java.awt.Component
 import java.awt.Dimension
@@ -38,11 +34,6 @@ import javax.swing.Action
 import javax.swing.JComponent
 import javax.swing.JLabel
 import javax.swing.JPanel
-
-private val LOG = com.intellij.openapi.diagnostic.logger<AgentUpdatesService>()
-
-/** How long a terminal may take to show the process of its command. After that j3 says that it cannot see it. */
-private const val NO_CONNECTOR_MS = 15_000L
 
 /** Keep enough room for the CLI's prompts, in the user's UI scale. */
 internal fun agentTerminalSize(): Dimension = Dimension(KitSwing.space(720), KitSwing.space(420))
@@ -263,30 +254,14 @@ internal class UpdateTerminal(
     }
   }
 
+  private val terminal = ProgramTerminal(project, start, watch)
+
   /** The terminal's widget, made with the first window. */
-  var widget: TerminalWidget? = null
-    private set
+  val widget: TerminalWidget? get() = terminal.widget
 
   /** The window that shows it now; null while none does. */
   var window: UpdateWindow? = null
     private set
-
-  /** The terminal was asked for: once, whatever came of it. A window that is opened later never starts the command. */
-  private var tried = false
-
-  private fun widget(): TerminalWidget? = widget ?: run {
-    if (tried) return null
-    tried = true
-    val runner = LocalTerminalDirectRunner.createTerminalRunner(project ?: ProjectManager.getInstance().defaultProject)
-    val options = shellStartupOptions(start.folder) { it.shellCommand(start.argv).envVariables(start.env) }
-    // From here the command can run, whatever fails: also a program that could not be started gives no connector, and says so only in the terminal.
-    watch.given()
-    com.intellij.util.concurrency.AppExecutorUtil.getAppScheduledExecutorService().schedule(watch::late, NO_CONNECTOR_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
-    val made = runner.startShellTerminalWidget(this, options, true)
-    widget = made
-    made.ttyConnectorAccessor.executeWithTtyConnector { connector -> watch.connected(ShellTerminalWidget.getProcessTtyConnector(connector)?.process) }
-    made
-  }
 
   /** The [outcome] of the update, under the terminal. On the UI thread. */
   fun says(outcome: j3.agents.Outcome) {
@@ -297,7 +272,7 @@ internal class UpdateTerminal(
 
   /** Starts the command in a window over [parent]. On the UI thread. */
   fun opens(parent: Component?) {
-    watch.opens { show(parent) }?.let { LOG.warn("j3 agent update: the terminal did not open (${it.javaClass.simpleName})") }
+    terminal.begin { show(parent) }
   }
 
   /** Opens the window over [parent], or brings it to the front when it is open. On the UI thread; returns at once. */
@@ -306,7 +281,7 @@ internal class UpdateTerminal(
       open.window?.toFront()
       return
     }
-    val made = UpdateWindow(project, parent, j3.agents.updateTab(agentName), widget()?.component ?: JPanel(), strip, facts)
+    val made = UpdateWindow(project, parent, j3.agents.updateTab(agentName), terminal.component ?: JPanel(), strip, facts)
     window = made
     shown(true)
     Disposer.register(made.disposable) {
@@ -315,6 +290,10 @@ internal class UpdateTerminal(
     }
     // Shown after this returns: the row and the page go on behind it.
     ApplicationManager.getApplication().invokeLater({ made.show() }, ModalityState.any())
+  }
+
+  init {
+    Disposer.register(this, terminal)
   }
 
   override fun dispose() {

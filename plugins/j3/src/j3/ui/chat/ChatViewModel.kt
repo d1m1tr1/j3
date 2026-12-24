@@ -131,6 +131,10 @@ data class ChatState(
   val startProblem: String? = null,
   /** What stands over the box after a change of agent; null for nothing. */
   val switchLine: SwitchLine? = null,
+  /** Where the install of the thread's agent stands. It stands in place of [switchLine]; null for nothing. */
+  val installLine: InstallLine? = null,
+  /** The thread is new and no agent can run: the box says `No agent`. What is written stays in the box. */
+  val noAgent: Boolean = false,
   /** The command of the agent was changed after the user picked it: `Try again` asks about it anew. */
   val mustPickAgain: Boolean = false,
   /** Which program the agent of the thread is now; null for one that is gone. */
@@ -311,9 +315,16 @@ class ChatViewModel(
   private val signIns: j3.settings.SignIns = j3.settings.SignIns(),
   /** Starts the update of an agent whose program is too old. */
   internal val updates: j3.settings.UpdatePresses = j3.settings.UpdatePresses(),
+  /** The installs of the agents. */
+  private val installs: ThreadInstalls = ThreadInstalls(),
+  /** What j3 knows of the agents: a thread without one takes the first that is there. */
+  private val agentsThere: AgentsThere = AgentsThere(),
   /** Asks the user before a change of agent, and returns when the question is over. A view that has no window asks nothing, and changes nothing. */
   private val askSwitch: SwitchAsker = SwitchAsker { _, _ -> },
 ) {
+  /** The install that the thread shows. */
+  private val followed = FollowedInstall(store.get(threadId)?.let { installs.runs.value[j3.agents.gateId(it.agentId)] })
+
   /** What [uncommitted] said for the turn that ended at the moment and in the folder of its key; null before it said anything. */
   @Volatile private var uncommittedSaid: Pair<String, Boolean?>? = null
   @Volatile private var uncommittedAsked: String? = null
@@ -837,7 +848,7 @@ class ChatViewModel(
     // A thread that could not be read takes no message: the user has not seen what it holds.
     if (_state.value.readProblem != null) return Passed.NOTHING
     // A thread whose agent is gone takes no message: nobody would answer.
-    if (missingAgentNow()) return Passed.NOTHING
+    if (missingAgentNow() || noAgentNow()) return Passed.NOTHING
     // A thread whose folder a clone is still making takes none: there is no folder to start the agent in.
     if (store.get(threadId)?.let { cloneOf(it.projectPath) } != null) return Passed.NOTHING
     // A settled or deleted thread takes none either: the caller keeps what was typed, and nothing is cleared.
@@ -1754,15 +1765,78 @@ class ChatViewModel(
   }
 
   /** Who answers in an empty thread. The model and effort picked for the agent before do not carry over. */
-  fun setAgent(agentId: String) = changeRow { thread ->
+  fun setAgent(agentId: String) = setAgent(agentId, byItself = false)
+
+  /** As [setAgent]; [byItself]: j3 takes it for a thread that has none, and never over a pick of the user's. */
+  private fun setAgent(agentId: String, byItself: Boolean) = changeRow { thread ->
+    // Looked at again when it is its turn: the user can have picked one, or turned this one off.
+    if (byItself && (!thread.agentStandIn || firstAgentNow() != agentId)) return@changeRow null
     val definition = allAgents().firstOrNull { it.id == agentId }
-    if (definition == null || thread.agentId == agentId) null
+    if (definition == null) null
+    else if (thread.agentId == agentId) {
+      // The agent that stood in is the user's choice from now on, or is there.
+      if (thread.agentStandIn) RowChange({ it.copy(agentStandIn = false) }) else null
+    }
     else RowChange({
       // The session changes hands in the same hold in which the thread says so.
-      if (!session.useAgent(definition)) null
-      else it.copy(agentId = agentId, modelId = null, modelUnlisted = false, effortId = null,
+      if ((byItself && !it.agentStandIn) || !session.useAgent(definition)) null
+      else it.copy(agentId = agentId, agentStandIn = false, modelId = null, modelUnlisted = false, effortId = null,
                    permissionMode = if (it.permissionMode in definition.modes) it.permissionMode else PermissionMode.SUPERVISED)
     })
+  }
+
+  /** Does [action] of the line of an install. Nothing of it sends the message in the box. */
+  internal fun installAction(action: j3.settings.InstallAction, shown: InstallLine? = _state.value.installLine) {
+    // The line as it was drawn: another one can stand there by now.
+    val line = shown ?: return
+    installs.act(action, j3.agents.gateId(line.agentId), line.agentName, line.update)
+  }
+
+  /** `Install…` in the line over the box. */
+  internal fun install(agentId: String) = installs.open(j3.agents.gateId(agentId))
+
+  /** The × of the line of an install. */
+  internal fun hideInstall() {
+    followed.hide()
+    scope.launch(Dispatchers.IO) { refresh() }
+  }
+
+  /** The line of the install of [thread]'s agent, called [name]; null for none. */
+  private fun installLineOf(thread: J3Thread, name: String, running: Boolean): InstallLine? {
+    val id = j3.agents.gateId(thread.agentId)
+    val problem = session.switchProblem.value
+    val install = followed.shown(installs.runs.value[id], needs = problem != null && problem.kind.ofProgram && problem.agentId == thread.agentId, running, id) ?: return null
+    val ready = agentsThere.ready.value[id]
+    val run = install.run
+    // It was updated since.
+    if (run is j3.settings.InstallRun.Installed && run.tooOld && ready?.state == j3.agents.ReadyState.CHECKED && ready.version != run.version) return null
+    val update = j3.settings.updateOf(id, name, install, ready)
+    return installLine(run, thread.agentId, name, j3.agents.minimumOf(id), ready?.check?.signedIn, installs.signInOffered(id), update != null).copy(update = update)
+  }
+
+  /** `Send` was pressed in a thread that has no agent: the line over the box asks for one. */
+  private val asksForAgent = MutableStateFlow(false)
+
+  /** `Send` in a thread that has no agent. What was typed stays in the box. */
+  fun askForAgent() {
+    if (!noAgentNow()) return
+    asksForAgent.value = true
+    scope.launch(Dispatchers.IO) { refresh() }
+  }
+
+  /** Whether the agent of the thread only stands in, and the thread is new. */
+  private fun noAgentNow(): Boolean = store.get(threadId)?.let { it.agentStandIn && !hasMessages(it, store.transcript(threadId)) } == true
+
+  /** What [agentsThere] said last. */
+  @Volatile private var agentsNow: Pair<Map<String, j3.agents.Readiness>, Set<String>> = emptyMap<String, j3.agents.Readiness>() to emptySet()
+
+  private fun firstAgentNow(): String? = agentsNow.let { (ready, hidden) -> firstAccepted(allAgents().map { it.id }, ready, hidden) }
+
+  /** An agent can run now: it answers in a thread that had none. */
+  private fun takeFirstAgent(now: Pair<Map<String, j3.agents.Readiness>, Set<String>>) {
+    agentsNow = now
+    if (!noAgentNow()) return
+    setAgent(firstAgentNow() ?: return, byItself = true)
   }
 
   /** Whether a question about another agent is open, or a change is on its way: one at a time. */
@@ -2372,6 +2446,7 @@ class ChatViewModel(
     val source = if (thread == null || facts == null || row?.locked != false || first != null) null
                  else if (thread.continues != null) store.get(thread.continues)
                  else continueCandidate(look.threads, thread, ::hasBegun, scratch = facts.scratch)
+    val noAgent = thread?.agentStandIn == true && row?.locked != true
     val live = session.liveWork.value
     val background = backgroundRows(all)
     val followed = liveFollowed(live)
@@ -2468,7 +2543,9 @@ class ChatViewModel(
       firstSteps = first,
       notStarted = notStarted,
       startProblem = session.startProblem.value,
-      switchLine = if (thread == null || missing != null) null else switchLine(
+      noAgent = noAgent,
+      installLine = if (thread == null || missing != null || noAgent) null else installLineOf(thread, agent?.name ?: agentName, running),
+      switchLine = if (thread == null || missing != null) null else if (noAgent) noAgentLine().takeIf { asksForAgent.value } else switchLine(
         thread, agent?.name ?: agentName, session.switchProblem.value, session.queued.value.count { it.from == null }, signIns.offered(agent?.id ?: thread.agentId),
         idle = !running && thread.state != ThreadState.SETTLED, cut = items.any { it is TranscriptItem.Cut },
         replies = items.any { it is TranscriptItem.AgentMessage || it is TranscriptItem.ToolCall }, queued = session.queued.value.mapTo(HashSet()) { it.id },
@@ -2525,6 +2602,8 @@ class ChatViewModel(
     scope.launch { session.canSteer.collect { refresh() } }
     scope.launch { session.startProblem.collect { refresh() } }
     scope.launch { session.switchProblem.collect { refresh() } }
+    scope.launch(Dispatchers.IO) { agentsThere.now.collect { takeFirstAgent(it); refresh() } }
+    scope.launch { installs.runs.collect { refresh() } }
     scope.launch { session.buildRefused.collect { refresh() } }
     scope.launch { selections.changes.collect { refresh() } }
     scope.launch { quotes.changes.collect { refresh() } }

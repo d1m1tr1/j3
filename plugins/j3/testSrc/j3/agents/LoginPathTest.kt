@@ -82,8 +82,17 @@ class LoginPathTest {
   @Test
   fun `the agents' PATH also has the folder of Intel Homebrew when it exists`() {
     val home = "/Users/me"
-    assertEquals("/usr/bin:/Users/me/.local/bin:/opt/homebrew/bin:/usr/local/bin", agentPath("/usr/bin", null, home) { true })
+    assertEquals("/usr/bin:/Users/me/.local/bin:/opt/homebrew/bin:/usr/local/bin", agentPath("/usr/bin", null, home) { it != "/Users/me/.opencode/bin" })
     assertEquals("/usr/local/bin:/usr/bin", agentPath("/usr/local/bin:/usr/bin", null, home) { it == "/usr/local/bin" })
+    assertEquals("/usr/bin", agentPath("/usr/bin", null, home) { false })
+  }
+
+  @Test
+  fun `the folder of OpenCode's installer is looked in when it is there`() {
+    // Its installer names the folder in a file that a login shell does not read.
+    val home = "/Users/me"
+    assertEquals("/usr/bin:/Users/me/.local/bin:/Users/me/.opencode/bin", agentPath("/usr/bin", null, home) { it.startsWith("/Users/me/") })
+    assertEquals("/Users/me/.opencode/bin:/usr/bin", agentPath("/Users/me/.opencode/bin:/usr/bin", null, home) { it == "/Users/me/.opencode/bin" })
     assertEquals("/usr/bin", agentPath("/usr/bin", null, home) { false })
   }
 

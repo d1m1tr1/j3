@@ -7,8 +7,11 @@ internal enum class AgentTab(val title: String) {
   UPDATES(settingsPageWord("agents.updates")),
 }
 
+/** Opens Settings › Agents at the agents that are not installed ([showJ3Settings]). */
+internal const val AGENTS_TO_INSTALL: String = "agents.others"
+
 internal fun agentTabFor(id: String): AgentTab = when (id) {
-  "agents" -> AgentTab.SETUP
+  "agents", AGENTS_TO_INSTALL -> AgentTab.SETUP
   "agents.j3versions" -> AgentTab.UPDATES
   else -> AgentTab.DEFAULTS
 }

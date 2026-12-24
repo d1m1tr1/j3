@@ -60,4 +60,73 @@ class WelcomeTest {
     assertEquals(listOf("agy", "acp", "--login"), j3.settings.signInArgv("antigravity", null))
     assertEquals("How to install", WelcomeAction.INSTALL.label)
   }
+
+  private val names = listOf("claude" to "Claude Code", "codex" to "Codex", "opencode" to "OpenCode", "gemini" to "Gemini CLI", "copilot" to "GitHub Copilot CLI", "antigravity" to "Antigravity")
+
+  private fun ready(id: String, version: String?, signedIn: Boolean? = null, updates: Boolean = false, there: Boolean = version != null): j3.agents.Readiness {
+    val path = "/x/$id"
+    val found = if (there) j3.agents.ProgramFound.There(j3.agents.InstalledProgram(id, path, path, j3.agents.FileMark(path, 1, 1), located = false, script = false)) else j3.agents.ProgramFound.Missing
+    return j3.agents.Readiness(id, found, version, j3.agents.minimumOf(id), AgentState(there, null, signedIn, ""), updates)
+  }
+  private fun groups(ready: List<j3.agents.Readiness>, hidden: Set<String> = emptySet(), chosen: String? = null) = welcomeGroups(names, ready.associateBy { it.agentId }, hidden, chosen) { it != "gemini" }
+  private val nothing = names.map { ready(it.first, null) }
+  private fun with(vararg found: j3.agents.Readiness) = nothing.filter { n -> found.none { it.agentId == n.agentId } } + found
+
+  @Test
+  fun `V10 - nothing was found - every agent with its maker and its account, by the alphabet`() {
+    val shown = groups(nothing)
+    assertTrue(shown.none)
+    assertEquals(listOf("Antigravity", "Claude Code", "Codex", "Gemini CLI", "GitHub Copilot CLI", "OpenCode"), shown.others.map { it.name })
+    assertEquals(
+      listOf(
+        "By Google · needs a Google account", "By Anthropic · needs a paid Claude plan or a Console account", "By OpenAI · needs a ChatGPT plan or an API key",
+        "By Google · needs a Gemini Code Assist licence of a company", "By GitHub · needs a Copilot subscription", "By Anomaly · works with the model service you choose",
+      ), shown.others.map { it.line },
+    )
+    assertEquals(listOf("gemini"), shown.others.filter { !it.installs }.map { it.id })
+  }
+
+  @Test
+  fun `V10 - those that were found come first, and new threads use the first accepted one that is on`() {
+    val found = with(ready("claude", "2.1.357"), ready("opencode", "2.6.7", signedIn = false), ready("codex", "0.160.0", updates = true))
+    val shown = groups(found)
+    assertEquals(listOf("claude", "codex", "opencode"), shown.installed.map { it.row.id })
+    val (claude, codex, opencode) = shown.installed
+    assertEquals("Found · 2.1.357 · sign-in not checked", claude.row.line)
+    assertEquals(listOf(WelcomeAction.SIGN_IN, WelcomeAction.USE) to true, claude.offers to claude.used)
+    assertEquals("Found · 2.6.7 · not signed in", opencode.row.line)
+    assertEquals("Too old: 0.160.0, needs 0.166.0", codex.row.line)
+    assertEquals(listOf(WelcomeAction.RUN_UPDATE), codex.offers)
+    assertEquals(j3.settings.PickerSwitch(false, false, "Update Codex first."), codex.switch)
+    assertEquals(listOf("Antigravity", "Gemini CLI", "GitHub Copilot CLI"), shown.others.map { it.name })
+    // The user's choice, also when it is not the first; and one that is off is not taken by itself.
+    assertEquals(listOf("opencode"), groups(found, chosen = "opencode").installed.filter { it.used }.map { it.row.id })
+    val off = groups(found, hidden = setOf("claude"))
+    assertEquals(listOf("opencode"), off.installed.filter { it.used }.map { it.row.id })
+    assertEquals(j3.settings.PickerSwitch(false, true), off.installed.first().switch)
+    // An agent that is off is not one to use.
+    assertEquals(listOf(WelcomeAction.SIGN_IN), off.installed.first().offers)
+    assertEquals(listOf(WelcomeAction.UPDATE), groups(with(ready("codex", "0.160.0"))).installed.single().offers)
+  }
+
+  @Test
+  fun `V10 - while j3 looks the page says so, and what was found is there already`() {
+    val nobody = groups(emptyList())
+    assertTrue(nobody.looking)
+    assertFalse(nobody.none)
+    assertEquals(listOf("Checking…", "Checking…") to 4, nobody.installed.map { it.row.line } to nobody.more)
+    assertTrue(nobody.others.isEmpty())
+    val some = groups(listOf(ready("claude", "2.1.357"), ready("codex", null)))
+    assertEquals(listOf("Found · 2.1.357 · sign-in not checked", "Checking…") to 3, some.installed.map { it.row.line } to some.more)
+    // The program is found, and whether it is an agent is still asked.
+    assertTrue(groups(with(ready("claude", "2.1.357").copy(check = null))).looking)
+  }
+
+  @Test
+  fun `an agent of the user's own stands with the installed ones`() {
+    val all = names + ("custom:a" to "A")
+    val shown = welcomeGroups(all, (nothing + j3.agents.Readiness("custom:a", null, null, null, AgentState(true, null, null, ""))).associateBy { it.agentId }, emptySet(), null) { true }
+    assertEquals(listOf("custom:a"), shown.installed.map { it.row.id })
+    assertTrue(shown.installed.single().used)
+  }
 }
