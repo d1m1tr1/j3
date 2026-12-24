@@ -460,9 +460,10 @@ class AskReviewerTest {
 
   @Test
   fun `Codex on b375cccbd2d1 - what the user asks for in the review is not given to the agent`() = rig { r ->
+    var late: Int? = -1
     r.reviews = { rig, text ->
       if ("report_findings" in text) { rig.opinions.report(rig.review()!!.id, listOf(finding)); emptyList() }
-      else { assertEquals(null, rig.opinions.report(rig.review()!!.id, emptyList())); said("Only for you.") }
+      else { late = rig.opinions.report(rig.review()!!.id, emptyList()); said("Only for you.") }
     }
     r.live = Channel(Channel.UNLIMITED)
     val answer = r.ask() as OpinionAnswer.Asked
@@ -472,9 +473,35 @@ class AskReviewerTest {
     r.await("the second message is there") { r.asked.size == 2 }
     r.live!!.send(AgentEvent.TurnEnded("end_turn"))
     r.given()
+    assertEquals(null, late)
     assertEquals(listOf(finding), r.opinion().findings)
     assertTrue("Only for you" !in r.results().single().text)
     r.await("it is the user's now, and stays open") { r.store.get(answer.review)!!.state == ThreadState.IDLE }
+  }
+
+  @Test
+  fun `Codex on b375cccbd2d1 - a list that is reported to the user's own message is not taken`() = rig { r ->
+    r.live = Channel(Channel.UNLIMITED)
+    r.reviews = { _, _ -> emptyList() }
+    val answer = r.ask() as OpinionAnswer.Asked
+    r.await("it works") { r.asked.isNotEmpty() }
+    assertEquals(1, r.opinions.report(answer.review, listOf(finding)))
+    r.store.append(answer.review, TranscriptItem.UserMessage("t2-u", "And the names?"))
+    assertEquals(null, r.opinions.report(answer.review, emptyList()))
+  }
+
+  @Test
+  fun `Codex on b375cccbd2d1 - a rewind in the moment in which the result is written takes it away`() = rig { r ->
+    var cut = false
+    val racing = SecondOpinions(
+      r.store, r.scope, r::session, fit = { ReviewFit.Can(r.reviewer, identityOf(r.reviewer)) }, known = { null }, secrets = { emptyList() }, changes = { _, _ -> OpinionChanges(1, null, "x") },
+      // Asked for the time of the review, after its line was found.
+      clock = { if (r.review()?.outcome != null && !cut) { cut = true; r.store.append(r.id, TranscriptItem.Cut("cut", "t1-u", 0)) }; System.currentTimeMillis() },
+    ).also { it.ownTurnMs = 50 }
+    val answer = racing.ask(r.id, OpinionAsk(ChangeScope.UNCOMMITTED, null, null)) { true } as OpinionAnswer.Asked
+    r.await("it is settled") { r.store.get(answer.review)!!.state == ThreadState.SETTLED }
+    assertEquals(true, cut)
+    assertEquals(emptyList<Any>(), r.results())
   }
 
   @Test
@@ -496,12 +523,14 @@ class AskReviewerTest {
 
   @Test
   fun `Codex on b375cccbd2d1 - a pick that changes in the moment of the start makes no review`() = rig { r ->
+    var looks = 0
     val racing = SecondOpinions(
       r.store, r.scope, r::session, known = { null }, secrets = { emptyList() }, changes = { _, _ -> OpinionChanges(1, null, "x") },
       // The user clears the pick after it was looked at for the last time.
-      fit = { r.store.setReviewer(r.id, null); ReviewFit.Can(r.reviewer, identityOf(r.reviewer)) },
+      fit = { if (++looks == 2) r.store.setReviewer(r.id, null); ReviewFit.Can(r.reviewer, identityOf(r.reviewer)) },
     )
     assertTrue(racing.ask(r.id, OpinionAsk(ChangeScope.UNCOMMITTED, null, null)) { true } is OpinionAnswer.Not)
+    assertEquals(2, looks)
     assertEquals(null, r.review())
   }
 
@@ -521,7 +550,7 @@ class AskReviewerTest {
   fun `Codex on b375cccbd2d1 - after a restart work that was lost is no end, and a review without its line is settled`() = rig { r ->
     fun left(key: String, due: j3.review.LookDue?): String {
       val review = r.store.create(r.repo.toString(), "rev", null, "Review", review = j3.threads.ReviewMark(j3.review.ReviewOf(r.id, "T", ""), reviewer = AgentIdentity("rev"), asked = j3.review.AskedOpinion(key, "t1-u", listOf(finding))))
-      r.store.append(review.id, TranscriptItem.UserMessage("t1-u", "Review", outcome = j3.threads.TurnOutcome.DONE))
+      r.store.append(review.id, TranscriptItem.UserMessage("t1-u", "Review", seconds = 1, outcome = j3.threads.TurnOutcome.DONE))
       r.store.update(review.id) { it.copy(outcome = j3.threads.TurnOutcome.DONE, lookDue = due) }
       if (key != "gone") r.store.append(r.id, TranscriptItem.Notice(key, "", false, opinion = j3.review.SecondOpinion(OpinionState.RUNS, 0, j3.review.OpinionRequest(null, "", null), "Codex", review.id, 1)))
       return review.id
@@ -529,10 +558,16 @@ class AskReviewerTest {
     val lost = left("a", j3.review.LookDue(1, again = true))
     val whole = left("b", null)
     val orphan = left("gone", null)
+    // One that wrote no list, and in which the user asked for something more: only the answer to j3's own message goes back.
+    val more = left("c", null)
+    r.store.update(more) { it.copy(asked = it.asked!!.copy(findings = null)) }
+    for (item in listOf(TranscriptItem.AgentMessage("t1-m1", "The rounding."), TranscriptItem.UserMessage("t2-u", "Names?", seconds = 1, outcome = j3.threads.TurnOutcome.DONE), TranscriptItem.AgentMessage("t2-m1", "Only for you."))) r.store.append(more, item)
     r.opinions.resume()
+    r.await("the third is given") { r.results().size == 3 }
+    r.results().single { it.id == SecondOpinions.resultId(more) }.text.let { assertTrue("The rounding." in it && "Only for you" !in it, it) }
     r.await("all are settled") { listOf(lost, whole, orphan).all { r.store.get(it)!!.state == ThreadState.SETTLED } }
-    assertEquals(mapOf("a" to OpinionState.UNFINISHED, "b" to OpinionState.DONE), r.lines().associate { it.key to it.opinion!!.state })
-    assertEquals(listOf(lost, whole).map { SecondOpinions.resultId(it) }.toSet(), r.results().map { it.id }.toSet())
+    assertEquals(mapOf("a" to OpinionState.UNFINISHED, "b" to OpinionState.DONE, "c" to OpinionState.DONE), r.lines().associate { it.key to it.opinion!!.state })
+    assertEquals(listOf(lost, whole, more).map { SecondOpinions.resultId(it) }.toSet(), r.results().map { it.id }.toSet())
   }
 
   private companion object {
