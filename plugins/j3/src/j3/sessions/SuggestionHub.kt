@@ -3,8 +3,17 @@ package j3.sessions
 import kotlinx.coroutines.flow.StateFlow
 import java.util.concurrent.ConcurrentHashMap
 
+/** The message box of a thread in one window: whether it is in sight, whether its window has the focus, and whether there is nothing in it. */
+data class BoxView(val shown: Boolean, val focused: Boolean, val empty: Boolean)
+
 /** What the threads of the app share about the suggested next message. [on] is the user's switch. */
-class SuggestionHub(val on: StateFlow<Boolean>) {
+class SuggestionHub(
+  val on: StateFlow<Boolean>,
+  /** j3's own requests, for agents that propose nothing by themselves. Null: none are made. */
+  val requests: SuggestionRequests? = null,
+  /** How long after a reply a request waits. */
+  val pauseMs: Long = SuggestionRequests.PAUSE_MS,
+) {
   /** The agents that proposed something by themselves since j3 started. */
   private val own: MutableSet<String> = ConcurrentHashMap.newKeySet()
 

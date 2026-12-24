@@ -194,6 +194,8 @@ data class Message(
   val runCard: j3.threads.RunRef? = null,
   /** The pieces of other threads that go with the message: the session writes each in front of the text, as quotes under a line that says whose words they are. */
   val quotes: List<j3.sessions.ThreadQuote> = emptyList(),
+  /** What of [text] the user typed, without the review comments that go with it. Kept in memory only. Null when nobody said. */
+  val typed: String? = null,
 )
 
 /** What an agent takes in a message beside text. A link to a file is part of the protocol's base; images are not. */

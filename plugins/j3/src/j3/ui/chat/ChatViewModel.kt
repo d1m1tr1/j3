@@ -1015,6 +1015,12 @@ class ChatViewModel(
   /** The user is done with the suggestions after the reply [number], in this box and in every other of the thread. */
   fun suggestionsDone(number: Long) = session.suggestionsDone(number)
 
+  /** The user took the suggestion [text] into the box. */
+  fun suggestionTaken(text: String) = session.suggestionTaken(text)
+
+  /** The message box [key] of a window is as [view] says; null when it is gone. */
+  fun boxSeen(key: Any, view: j3.sessions.BoxView?) = session.boxSeen(key, view)
+
   /** The blocks that wait in the box now, by their ids. */
   fun quoteIds(): Set<String> = quotes.of(threadId).mapTo(HashSet()) { it.id }
 

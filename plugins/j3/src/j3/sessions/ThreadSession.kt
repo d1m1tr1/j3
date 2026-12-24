@@ -50,6 +50,10 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -97,6 +101,8 @@ data class QueuedMessage(
   val note: Boolean = false,
   /** For a message of another thread's agent: the agent it was meant for. Another agent of this thread is not given it. */
   val approvedFor: j3.threads.AgentIdentity? = null,
+  /** As [Message.typed]. */
+  val typed: String? = null,
 )
 
 /** What the messages that wait are waiting for, as the session knows it. */
@@ -1925,7 +1931,7 @@ class ThreadSession(
     @Suppress("NAME_SHADOWING") val message = QueuedMessage(
       UUID.randomUUID().toString(), message.text, message.attachments, message.selections, message.selectionsFolder, message.runCard, message.quotes, from, note,
       // A note is j3's own, and is for whoever the thread's agent is.
-      approvedFor = if (from != null && !note) receivedFor.get() ?: identityNow() else null,
+      approvedFor = if (from != null && !note) receivedFor.get() ?: identityNow() else null, typed = message.typed,
     )
     val origin = if (from == null) MessageOrigin.USER else if (note) MessageOrigin.NOTE else MessageOrigin.THREAD
     val refused = Any()
@@ -2196,6 +2202,7 @@ class ThreadSession(
         store.append(threadId, TranscriptItem.UserMessage(key, message.text, attachments = message.attachments, steer = true, selections = refs(selectionsOf(message.text, message.selections, message.selectionsFolder)),
                                                            quotes = quotesOf(message.text, message.quotes).map { it.ref }, agentId = asked))
         talk.userSpoke(threadId)
+        typedLast = message.typed
         // Only for a message the agent said it took: one it may not have is not called sent in the other thread.
         if (outcome != SteerOutcome.UNKNOWN) linkQuotes(quotesOf(message.text, message.quotes), key, turn)
         if (outcome == SteerOutcome.UNKNOWN) {
@@ -2343,7 +2350,7 @@ class ThreadSession(
    */
   private suspend fun giveToTurn(given: Given) {
     val next = given.next
-    val message = next.message.let { Message(it.text, it.attachments, it.selections, it.selectionsFolder, it.runCard, it.quotes) }
+    val message = next.message.let { Message(it.text, it.attachments, it.selections, it.selectionsFolder, it.runCard, it.quotes, it.typed) }
     var token: Long? = null
     var waits = false
     // Whether the message has its place: at the agent, or in the queue.
@@ -3521,6 +3528,7 @@ class ThreadSession(
     else {
       store.append(threadId, TranscriptItem.UserMessage(key, message.text, attachments = message.attachments, selections = refs(selections), quotes = quotes.map { it.ref }, agentId = agentId, stop = stop))
       talk.userSpoke(threadId)
+      typedLast = message.typed
     }
   }
 
@@ -4130,19 +4138,97 @@ class ThreadSession(
     replies.proposed(good)
   }
 
+  /** What the user typed in the last message that the agent has; null when nobody said. In memory only. */
+  @Volatile private var typedLast: String? = null
+
+  /** The message boxes of the thread, by a key of each. */
+  private val boxes = MutableStateFlow<Map<Any, BoxView>>(emptyMap())
+
+  /** The box [key] of a window is as [view] says; null when it is gone. */
+  internal fun boxSeen(key: Any, view: BoxView?): Unit = boxes.update { if (view == null) it - key else it + (key to view) }
+
+  /** What a request of j3's proposed last, to know whether the user takes it. */
+  @Volatile private var requested: String? = null
+
+  /** The user took [text] into the box. */
+  internal fun suggestionTaken(text: String) {
+    if (text == requested) store.get(threadId)?.let { suggesting?.requests?.taken(it.agentId) }
+  }
+
+  /**
+   * What a request after the reply of [thread] sends; null when none is made: another agent or program does it, nobody would see
+   * it, something still works in the background, or it is not known what the user typed.
+   */
+  private fun requestAfter(thread: j3.threads.J3Thread): String? {
+    val requests = suggesting?.requests ?: return null
+    if (suggesting.proposes(thread.agentId) || thread.liveWork > 0 || boxes.value.values.none { it.shown && it.focused && it.empty }) return null
+    val typed = typedLast?.takeIf { it.isNotBlank() } ?: return null
+    val items = store.transcript(threadId)
+    val said = items.drop(items.indexOfLast { it is TranscriptItem.UserMessage } + 1).lastOrNull { it is TranscriptItem.AgentMessage } as? TranscriptItem.AgentMessage
+    if (said == null || said.text.isBlank()) return null
+    if (!requests.due(thread.agentId)) {
+      scope.launch { requests.lookAgain(thread.agentId) }
+      return null
+    }
+    return suggestionPrompt(typed, said.text, handoffMask(talk.secretsOf(threadId) + talkTools?.secrets?.invoke().orEmpty()))
+  }
+
+  /** Asks for the next message after the reply [number] of the agent [agentId], once, while somebody can see it. */
+  private fun requestNext(number: Long, agentId: String, prompt: String) {
+    val hub = suggesting ?: return
+    val requests = hub.requests ?: return
+    fun open(focus: Boolean) = hub.on.value && replies.expects(number) && boxes.value.values.any { it.shown && it.empty && (it.focused || !focus) }
+    scope.launch {
+      var good: String? = null
+      try {
+        delay(hub.pauseMs)
+        if (!open(focus = true)) return@launch
+        val answer = coroutineScope {
+          val work = async { requests.ask(agentId, prompt) { open(focus = true) } }
+          // Another window that comes to the front does not end it. All else does.
+          val watch = launch {
+            merge(replies.now, boxes, hub.on).first { !open(focus = false) }
+            work.cancel()
+          }
+          try { work.await() }
+          catch (e: CancellationException) {
+            currentCoroutineContext().ensureActive()
+            null
+          }
+          finally { watch.cancel() }
+        }
+        val user = typedLast
+        val mask = handoffMask(talk.secretsOf(threadId) + talkTools?.secrets?.invoke().orEmpty())
+        good = (answer as? SuggestionAnswer.Said)?.let { suggestionText(it.text, user, mask, asked = true) }
+        if (good != null && open(focus = false)) {
+          requested = good
+          requests.shown(agentId)
+        }
+      }
+      finally {
+        replies.answered(number, good)
+      }
+    }
+  }
+
   /** The user turned the suggestions off: what is offered or on its way is over. */
   internal fun suggestionsOff() = endOffers()
 
   /** The turn is over and written: from here on a next message can be suggested. Not with a message in the queue, also once that is gone. */
   private fun replied(thread: j3.threads.J3Thread?, outcome: TurnOutcome, reason: String?, byUser: Boolean) {
     if (thread == null || suggesting?.on?.value == false) return
+    val ended = EndedReply(0, thread.agentId, outcome, reason, byUser, ownThread = usersThread(thread), plans = thread.permissionMode == PermissionMode.PLAN, folder = thread.workDir)
+    // Read before the lock: it reads the conversation. A message in the queue is asked about first, as this counts the replies.
+    val prompt = if (!offerRules(ended).request || synchronized(gate) { pending.isNotEmpty() }) null else requestAfter(thread)
     synchronized(gate) {
       if (retired || switching != null) return
+      val number = _offers.value
       replies.ended(
-        EndedReply(_offers.value, thread.agentId, outcome, reason, byUser, ownThread = usersThread(thread), plans = thread.permissionMode == PermissionMode.PLAN, folder = thread.workDir),
+        ended.copy(number = number), requests = prompt != null,
         asked = connection != null && connection === askedForSuggestions && suggesting?.waitsFor(thread.agentId) == true,
         blocked = pending.isNotEmpty() || givingNow() != null,
       )
+      if (prompt != null && replies.expects(number)) requestNext(number, thread.agentId, prompt)
     }
   }
 

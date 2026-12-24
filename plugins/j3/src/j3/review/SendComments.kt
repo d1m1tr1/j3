@@ -90,7 +90,7 @@ fun sendTaken(
   val pending = taken.pending
   if (text.isBlank() && pending.isEmpty() && attachments.isEmpty() && quotes.isEmpty()) return Sent.NOTHING
   val ids = taken.ids
-  val message = Message(formatReview(pending, text), attachments, selections, selectionsFolder, runCard, quotes)
+  val message = Message(formatReview(pending, text), attachments, selections, selectionsFolder, runCard, quotes, typed = text)
   // Let go once: another message can have been promised them since.
   val released = java.util.concurrent.atomic.AtomicBoolean()
   val release = { if (released.compareAndSet(false, true)) comments.release(ids) }

@@ -301,6 +301,14 @@ fun Composer(
     }
     else suggesting = suggesting.withAll(state.suggestions)
   }
+  // Whether somebody could see a suggestion here: without that j3 makes no request for one.
+  val boxKey = remember { Any() }
+  val boxView = j3.sessions.BoxView(
+    shown = j3.ui.kit.LocalPanelShowing.current?.value != false, focused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused,
+    empty = input.text.isEmpty() && attachments.isEmpty() && state.comments.isEmpty() && state.quotes.isEmpty() && !sending,
+  )
+  LaunchedEffect(model, boxView) { model.boxSeen(boxKey, boxView) }
+  DisposableEffect(model) { onDispose { model.boxSeen(boxKey, null) } }
   // What was offered here and is over by the user's hand is over in the other windows of the thread, too.
   LaunchedEffect(suggesting.over) { if (suggesting.over && suggesting.all.isNotEmpty()) model.suggestionsDone(suggesting.at) }
   // Whatever attaches something, a file picked, a paste that became a chip, a draft that came back with its files: the suggested message goes for this turn.
@@ -727,7 +735,10 @@ fun Composer(
     val next = input.suggestionKey(key, suggesting, press, menu) ?: return false
     if (press) {
       suggesting = next
-      if (key != Key.Escape) touched()
+      if (key != Key.Escape) {
+        touched()
+        model.suggestionTaken(input.text.toString())
+      }
     }
     return true
   }
