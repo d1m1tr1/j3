@@ -115,16 +115,12 @@ internal class StatusSurface(private val fixed: KitSwingType? = null, private va
       setUI(object : BasicButtonUI() {
         override fun paintText(g: Graphics, c: JComponent, textRect: java.awt.Rectangle, text: String) {
           val button = c as javax.swing.AbstractButton
-          if (button.model.isEnabled) {
-            super.paintText(g, c, textRect, text)
-            return
-          }
           val fm = g.getFontMetrics(button.font)
           val copy = g.create() as Graphics2D
           try {
             copy.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
             copy.font = button.font
-            copy.color = color(STATUS_DISABLED_TEXT_COLOR)
+            copy.color = if (button.model.isEnabled) button.foreground else color(STATUS_DISABLED_TEXT_COLOR)
             copy.drawString(text, textRect.x, textRect.y + fm.ascent)
           }
           finally {
