@@ -70,12 +70,16 @@ internal val PICTURE_PROMPTS: List<String> = listOf("but you are working on it, 
 /** How the first message of the drawing `StartThread` begins (dev command `p25-start`): it picks [ReplayScenarios.reviewFeed]. */
 internal const val REVIEW_FEED_PROMPT = "Please review the price feed for stale quotes."
 
+/** How each message begins that j3 itself tells an agent (`formatDurableText`): the answers to its questions, the end of a wait. */
+private const val TOLD_BY_J3 = "[j3: j3 "
+
 /** Recorded turns. A scenario is picked by the text of the prompt; anything unknown plays [showcase]. */
 internal object ReplayScenarios {
   fun byPrompt(prompt: String): List<ReplayStep> =
     if (prompt.trim().startsWith("run: ")) runCommand("run-1", prompt.trim().removePrefix("run: "), message("Done.", 1))
     // The first message of a review thread: findings in the asked form, made up, and nothing changed.
     else if (prompt.trim().startsWith("Review ") && "This is a review only." in prompt) message(REVIEW_FINDINGS, 3)
+    else if (prompt.trim().startsWith(TOLD_BY_J3)) message("Good, I go on.", 1)
     else if (PICTURE_PROMPTS.any { prompt.trim().startsWith(it) }) message("I see it.", 1)
     else if (prompt.trim().startsWith(REVIEW_FEED_PROMPT)) reviewFeed
     else when (prompt.trim().lowercase()) {

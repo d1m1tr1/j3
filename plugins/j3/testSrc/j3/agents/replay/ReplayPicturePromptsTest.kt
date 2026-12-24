@@ -18,6 +18,14 @@ class ReplayPicturePromptsTest {
   }
 
   @Test
+  fun `what j3 tells the agent gets one short answer and asks nothing`() {
+    for (kind in j3.threads.DurableKind.entries) {
+      val told = j3.threads.formatDurableText(j3.threads.DurableMessage("m1", "The user answered your questions.", kind))
+      assertTrue(ReplayScenarios.byPrompt(told).singleOrNull() is ReplayStep.Send, told)
+    }
+  }
+
+  @Test
   fun `any other message plays the showcase as before`() {
     assertTrue(ReplayScenarios.byPrompt("what do you see").size > 1)
   }
