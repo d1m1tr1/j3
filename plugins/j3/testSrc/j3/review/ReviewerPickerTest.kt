@@ -44,7 +44,7 @@ class ReviewerPickerTest {
     assertEquals("Reviewer" to "Read-only. It runs when you press Review in Changes.", picker.title to picker.hint)
     assertEquals(false, picker.asks)
     assertEquals("This thread's agent. It reviews in a new session.", picker.rows[3].note)
-    assertEquals("Gemini CLI has no mode that asks first, so j3 cannot keep a review read-only.", picker.rows[4].note)
+    assertEquals("j3 has not tested yet whether Gemini CLI asks before it changes a file, so Gemini CLI cannot review.", picker.rows[4].note)
     assertEquals(ReviewerPick(AgentIdentity("codex"), "Codex"), picker.rows[1].pick)
     assertEquals(null, picker.rows[0].pick)
     assertEquals("Start a thread with My agent first. Then j3 knows if it can keep a review read-only.", choices(known = null).rows.single { it.name == "My agent" }.note)

@@ -107,6 +107,7 @@ fun whoCanReview(pick: ReviewerPick, now: AgentDefinition?, ready: Readiness?, k
   return when (keepsToReading(now, known)) {
     true -> ReviewFit.Can(now, identity)
     null -> no(ReviewNo.NOT_SEEN, "no.unseen")
-    false -> no(ReviewNo.NO_ASKING, "no.asks")
+    // Nobody has tried it is not the same as having no such mode.
+    false -> no(ReviewNo.NO_ASKING, if (now.askingUnproven) "no.untested" else "no.asks")
   }
 }

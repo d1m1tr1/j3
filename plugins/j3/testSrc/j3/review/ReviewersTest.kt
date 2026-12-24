@@ -67,7 +67,10 @@ class ReviewersTest {
     val catalogued = AgentDefinitions.all().filter { it.id in setOf("gemini", "opencode", "copilot", "antigravity") }
     assertEquals(4, catalogued.size)
     for (agent in catalogued) {
-      assertEquals(ReviewNo.NO_ASKING, (whoCanReview(pickOf(agent), agent, null, setOf(PermissionMode.PLAN, PermissionMode.SUPERVISED)) as ReviewFit.No).why, agent.id)
+      assertEquals(
+        ReviewFit.No(ReviewNo.NO_ASKING, "j3 has not tested yet whether ${agent.name} asks before it changes a file, so ${agent.name} cannot review."),
+        whoCanReview(pickOf(agent), agent, null, setOf(PermissionMode.PLAN, PermissionMode.SUPERVISED)), agent.id,
+      )
       assertEquals(false, keepsToReading(agent, setOf(PermissionMode.PLAN, PermissionMode.SUPERVISED)), agent.id)
     }
     assertEquals(true, keepsToReading(AgentDefinitions.claude, null))
