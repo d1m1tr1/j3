@@ -939,6 +939,36 @@ open class ThreadStore(
     changed(id)
   }
 
+  /** Keep GitHub issue change records without bumping `updatedAt` (so threads never jump in the list). */
+  fun setIssueChanges(id: String, change: (List<j3.talk.IssueChangeRecord>) -> List<j3.talk.IssueChangeRecord>) {
+    settled(id) {
+      val current = threads[id] ?: return
+      val kept = current.copy(issueChanges = change(current.issueChanges).takeLast(j3.talk.ISSUE_CHANGES_STORED_MAX))
+      if (kept == current) return
+      write(kept)
+      threads[id] = kept
+    }
+    changed(id)
+  }
+
+  /** Update a thread's "Don't ask again" GitHub grant without bumping `updatedAt`. */
+  fun setIssueAutoGrant(id: String, grant: j3.talk.IssueAutoGrant?) {
+    settled(id) {
+      val current = threads[id] ?: return
+      if (current.issueAutoGrant == grant) return
+      val kept = current.copy(issueAutoGrant = grant)
+      write(kept)
+      threads[id] = kept
+    }
+    changed(id)
+  }
+
+  /** Revoke "Don't ask again" GitHub grants for all threads of [projectPath] (e.g. when the project's board changes). */
+  fun clearProjectIssueGrants(projectPath: String) {
+    val ids = threads.values.filter { it.projectPath == projectPath && it.issueAutoGrant != null }.map { it.id }
+    for (id in ids) setIssueAutoGrant(id, null)
+  }
+
   /** Mark Read: the thread is read as of [at], and a wish to be unread when its tab is left ([markUnread]) is taken back. Not counted as the thread's last update. */
   fun markSeen(id: String, at: Long = System.currentTimeMillis()) {
     settled(id) {

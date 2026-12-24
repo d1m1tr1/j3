@@ -193,6 +193,10 @@ data class J3Thread(
   val continueWaiting: Boolean = false,
   /** Active and completed GitHub waits started by `wait_for` (#92). */
   val waits: List<j3.talk.ThreadWait> = emptyList(),
+  /** Bounded GitHub issue change records for idempotency & write-ahead crash recovery (#92). */
+  val issueChanges: List<j3.talk.IssueChangeRecord> = emptyList(),
+  /** Per-thread "Don't ask again" grant for GitHub issue changes (#92). */
+  val issueAutoGrant: j3.talk.IssueAutoGrant? = null,
   /** The pull request of the thread's branch as `gh` last said, for its chip; null when none was read. */
   val pull: j3.pulls.PullRef? = null,
   /** `gh` was asked for the pull request of the thread's branch, of every state, and [pull] is its answer: none says `no PR`. */

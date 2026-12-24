@@ -62,6 +62,12 @@ data class IssueChangeCardState(
       record.number != null -> "The same text may be on #${record.number} already."
       else -> "A similar issue may already exist on GitHub."
     }
+  val labelsNote: String?
+    get() = if (record.act == IssueAct.EDIT && record.labelsPresent) {
+      if (record.labels.isEmpty()) "Removes all labels from this issue."
+      else "Replaces all existing labels on this issue."
+    }
+    else null
   val statusLine: String?
     get() = if (posting) "Posting… · It cannot be stopped now." else record.resultLine
 
