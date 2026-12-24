@@ -80,7 +80,7 @@ fun versionLine(facts: VersionLineFacts): VersionLine? {
   val end = facts.end?.takeIf { it.agentId == facts.agentId }
   return when (end?.kind) {
     // A message that waited for the update went with it: there is nothing to say any more.
-    UpdateEnd.Kind.CHANGED -> if (facts.runs != null && facts.runs == end.after) noticeLine(facts) else endLine(facts, end)
+    UpdateEnd.Kind.CHANGED -> if ((facts.runs != null && facts.runs == end.after) || facts.isAnother(end)) noticeLine(facts) else endLine(facts, end)
     UpdateEnd.Kind.RUNS -> if (facts.unseen()) unseenLine(facts) else runsLine(facts)
     null -> if (facts.waits && facts.unseen()) unseenLine(facts) else noticeLine(facts)
     else -> endLine(facts, end)
@@ -102,6 +102,15 @@ private fun VersionLineFacts.offer(wanted: String?): UpdateOffer? = updateOf(age
 
 /** The same file under the same path. */
 private fun j3.agents.InstalledProgram.isSame(other: j3.agents.InstalledProgram?): Boolean = other != null && path == other.path && mark.realPath == other.mark.realPath
+
+/**
+ * Another program than the one that [end] updated is the installed one by now: it is in another place, or has a version that is neither the old nor
+ * the new one. The old one is still named for a moment after the update, and the file behind a maker's link is another one after it.
+ */
+private fun VersionLineFacts.isAnother(end: UpdateEnd): Boolean {
+  val there = (ready?.found as? j3.agents.ProgramFound.There)?.program ?: return false
+  return (end.program != null && end.program.path != there.path) || (ready.version != null && ready.version != end.after && ready.version != end.before)
+}
 
 private fun VersionLineFacts.press(offer: UpdateOffer?): UpdatePress = updatePress(offer?.program, agentName, held, refused)
 

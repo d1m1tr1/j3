@@ -272,4 +272,17 @@ class VersionLineTest {
     val hold = (gate.begin(ProgramChange.UPDATE, agentId) as Begun.Yes).hold
     hold.end()
   }
+
+  @Test
+  fun `Codex on 31d12e468f3f - the new version is said only while the program that was updated is the installed one`() {
+    val now = "Claude Code is now 2.1.357. This thread uses it from your next message."
+    val changed = end(UpdateEnd.Kind.CHANGED, "2.1.357")
+    fun line(path: String, real: String = path, version: String? = "2.1.357") = versionLine(changed.copy(ready = ready().copy(found = ProgramFound.There(program(path, real)), version = version)))?.text
+    // The version is read again a moment after the line is there; and a maker's link points to another file after its update.
+    assertEquals(listOf(now, now, now), listOf(line("/b/claude", version = "2.1.352"), line("/b/claude", "/versions/2.1.357"), line("/b/claude", version = null)))
+    assertEquals(listOf(null, null), listOf(line("/c/claude"), line("/b/claude", version = "2.1.340")))
+    // What is known of the other one is said in its place.
+    val other = ready(version = "2.1.340").copy(found = ProgramFound.There(program("/c/claude")))
+    assertEquals("Claude Code 2.1.357 is out. You have 2.1.340.", versionLine(changed.copy(ready = other, notice = notice.copy(installed = "2.1.340", program = program("/c/claude"))))?.text)
+  }
 }
