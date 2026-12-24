@@ -4989,11 +4989,15 @@ class ThreadSession(
 
   /** Notes that the agent is in the mode [modeId] of its own now. Only kept for an agent the user added. */
   private fun agentIsIn(modeId: String) {
+    switchingFromAuto = false
     while (true) {
       val before = _reportedModes.value ?: return
       if (before.current == modeId || _reportedModes.compareAndSet(before, before.copy(current = modeId))) return
     }
   }
+
+  /** True while a mode switch started from an automatic mode (`accept-edits`, `auto`, `full`) and has not yet resolved. */
+  @Volatile private var switchingFromAuto = false
 
   /**
    * A switch of the agent to the mode [to] of its own begins. Until it ends nothing says which of the two modes the
@@ -5003,7 +5007,10 @@ class ThreadSession(
     while (true) {
       val before = _reportedModes.value ?: return null
       if (before.current == to || before.current == null) return null
-      if (_reportedModes.compareAndSet(before, before.copy(current = null))) return before
+      if (_reportedModes.compareAndSet(before, before.copy(current = null))) {
+        switchingFromAuto = isAutomaticModeId(before.current)
+        return before
+      }
     }
   }
 
@@ -5012,7 +5019,10 @@ class ThreadSession(
     if (before == null) return
     while (true) {
       val now = _reportedModes.value ?: return
-      if (now.current != null || _reportedModes.compareAndSet(now, now.copy(current = before.current))) return
+      if (now.current != null || _reportedModes.compareAndSet(now, now.copy(current = before.current))) {
+        switchingFromAuto = false
+        return
+      }
     }
   }
 
@@ -5023,11 +5033,16 @@ class ThreadSession(
   private fun whereTheAgentIs(reported: ReportedModes?): String =
     if (reported?.current == null) "It goes by its own permissions." else "It is in ${ownModePhrase(reported.current, reported.names)}."
 
-  /** True when [mode] is Supervised and [reported] places the agent in `accept-edits`, `auto` or `full`. */
+  private fun isAutomaticModeId(modeId: String?): Boolean {
+    val currentKnown = modeId?.let { j3.agents.customModeIds(listOf(it)).keys.singleOrNull() }
+    return currentKnown in setOf(PermissionMode.AUTO_ACCEPT_EDITS, PermissionMode.AUTO, PermissionMode.FULL_ACCESS)
+  }
+
+  /** True when [mode] is Supervised and [reported] places the agent in `accept-edits`, `auto` or `full` (including mid-switch). */
   private fun supervisedInAutomaticMode(mode: PermissionMode, reported: ReportedModes?): Boolean {
     if (mode != PermissionMode.SUPERVISED) return false
-    val currentKnown = reported?.current?.let { j3.agents.customModeIds(listOf(it)).keys.singleOrNull() }
-    return currentKnown in setOf(PermissionMode.AUTO_ACCEPT_EDITS, PermissionMode.AUTO, PermissionMode.FULL_ACCESS)
+    if (reported?.current == null && switchingFromAuto) return true
+    return isAutomaticModeId(reported?.current)
   }
 
   /** Notice shown when a Supervised send is refused because the agent is in `accept-edits`, `auto` or `full`. */
@@ -6008,7 +6023,7 @@ class ThreadSession(
                 this@ThreadSession.connection === it && !stopRequested && agentModeOrder.isLocked) delay(5)
               if (supervisedInAutomaticMode(store.get(threadId)?.permissionMode ?: return@withTimeoutOrNull false, _reportedModes.value) &&
                 this@ThreadSession.connection === it && !stopRequested) {
-                applyMode(it, atStart = false)
+                applyMode(it, atStart = false, quietRefusal = true)
               }
               true
             }

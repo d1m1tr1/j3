@@ -248,6 +248,7 @@ class ThreadSessionCustomModesTest {
       agentA.reached.await()
       val sending = background.launch { fa.session.send("after-switch") }
       delay(30)
+      assertEquals(listOf("start" to "auto"), agentA.prompts.toList(), "must not send while switch from auto is still in flight")
       gateA.complete(Unit)
       picking.join()
       sending.join()
