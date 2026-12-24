@@ -9,6 +9,7 @@ import j3.settings.J3SettingsService
 import j3.settings.programOf
 import j3.settings.shortPath
 import j3.settings.withProgram
+import j3.settings.withProgramOf
 import com.intellij.openapi.application.ApplicationManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -239,6 +240,9 @@ data class ReadyProgram(val program: InstalledProgram, val version: String?, val
 /** What the process of an agent is started with, and the [version] of the installed program behind it (null: not known). */
 class AgentLaunch(val command: List<String>, val env: Map<String, String>, val version: String?)
 
+/** What [AgentProgramFinder.afterInstall] found: the [program] (null: none) with its [version], and the located path that is [gone]. */
+data class Installed(val program: InstalledProgram?, val version: String?, val gone: String?)
+
 /**
  * The one way to the installed program of an agent (spec 2026-12-23, "Which program runs"): each start asks it, and
  * nothing of an earlier look counts. [env] is the environment of the agents, [stored] the programs that the user
@@ -298,6 +302,19 @@ class AgentProgramFinder(
 
   /** What is installed now, and its version, for a decision about an agent that runs. It fails for no program, and does not ask the login shell again. */
   suspend fun installed(agentId: String): Pair<ProgramFound, String?> = withContext(Dispatchers.IO) { look(agentId, null, again = false) }
+
+  /**
+   * Looks for the program of [agentId] after something can have installed it, also in a folder that is new on the login
+   * shell's PATH. When the program that the user located is gone, the first one on the PATH is found all the same, and
+   * [Installed.gone] is the located path: whoever asks decides what becomes of it.
+   */
+  suspend fun afterInstall(agentId: String): Installed = withContext(Dispatchers.IO) {
+    versions.forget(agentId)
+    val (found, version) = look(agentId, null, again = true)
+    if (found !is ProgramFound.LocatedGone) return@withContext Installed((found as? ProgramFound.There)?.program, version, null)
+    val (other, its) = look(agentId, withProgramOf(stored(), agentId, null), again = true)
+    Installed((other as? ProgramFound.There)?.program, its, found.path)
+  }
 
   /** Reads the version of a script once more when its last read is a day old. For the next message: whoever sends one does not wait for it. */
   suspend fun refreshIfDue(agentId: String): Unit = gate.check(gateId(agentId)) { (find(agentId, null, again = false) as? ProgramFound.There)?.let { versions.refreshIfDue(it.program) } }

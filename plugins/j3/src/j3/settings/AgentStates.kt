@@ -272,6 +272,11 @@ class AgentStatesService(private val scope: CoroutineScope) {
     for (each in listOf(states) + pages) each.refresh()
   }
 
+  /** The program of [agentId] can be another one now: it is looked at, for the app and for each page. The agent is not started for that. */
+  fun lookAnew(agentId: String) {
+    for (each in listOf(states) + pages) each.refresh(agentId, anew = true)
+  }
+
   /** The program of [agentId] can be another one or signed in now, by an act of the user's: it is asked, for the app and for each page. */
   fun askAnew(agentId: String) {
     for (each in listOf(states) + pages) each.refresh(agentId, anew = true, handshake = true)

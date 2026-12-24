@@ -95,9 +95,9 @@ sealed interface NotOffered {
 /** The ways to install an agent on this computer, and those that are [left] out. */
 data class Ways(val offered: List<MakerCommand>, val left: List<Pair<MakerCommand, NotOffered>>)
 
-fun waysFor(agentId: String, tools: ToolsHere): Ways {
+fun waysFor(agentId: String, tools: ToolsHere, commands: Map<String, List<MakerCommand>> = MAKER_COMMANDS): Ways {
   val left = ArrayList<Pair<MakerCommand, NotOffered>>()
-  val offered = MAKER_COMMANDS[agentId].orEmpty().filter { command ->
+  val offered = commands[agentId].orEmpty().filter { command ->
     val why = notOffered(command, tools) ?: return@filter true
     left += command to why
     false
@@ -137,8 +137,8 @@ sealed interface InstallOffer {
   data object Nothing : InstallOffer
 }
 
-fun installOffer(agentId: String, tools: ToolsHere): InstallOffer {
-  val ways = waysFor(agentId, tools)
+fun installOffer(agentId: String, tools: ToolsHere, commands: Map<String, List<MakerCommand>> = MAKER_COMMANDS): InstallOffer {
+  val ways = waysFor(agentId, tools, commands)
   return when {
     ways.offered.isNotEmpty() -> InstallOffer.Can(ways)
     // Another system is nothing that the user can add.

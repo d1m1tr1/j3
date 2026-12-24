@@ -35,3 +35,19 @@ fun fakeCli(dir: Path, name: String, version: String, updatesTo: String? = null,
 
 /** What the fake program [name] of [dir] was called with, a line for each call. */
 fun fakeCalls(dir: Path, name: String): List<String> = dir.resolve("$name.calls").let { if (Files.exists(it)) Files.readAllLines(it) else emptyList() }
+
+/**
+ * A command that runs a script of [dir] and nothing else: after [seconds] it copies the fake program [program] (made by
+ * [fakeCli]) into [into], or writes nothing, and ends with [exit]. It notes each run in `installer.calls`.
+ */
+fun fakeInstaller(dir: Path, program: Path?, into: Path, exit: Int = 0, seconds: Double = 0.0): MakerCommand {
+  Files.createDirectories(dir)
+  val script = dir.resolve("installer.sh")
+  Files.writeString(script, buildString {
+    appendLine("echo ran >> ${quoted(dir.resolve("installer.calls").toString())}")
+    appendLine("/bin/sleep $seconds")
+    if (program != null) appendLine("/bin/mkdir -p ${quoted(into.toString())} && /bin/cp -p ${quoted(program.toString())} ${quoted(into.toString())}/")
+    appendLine("exit $exit")
+  })
+  return MakerCommand(MakerWay.NPM, "/bin/sh ${quoted(script.toString())}", "https://example.invalid/")
+}
