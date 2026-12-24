@@ -72,7 +72,7 @@ fun shownModes(agent: AgentDefinition?, fallback: List<PermissionMode>, reported
   // it, greyed until then.
   val hold = answersHold(reported)
   val hasAuto = reported != null && PermissionMode.AUTO in reported.ids
-  val offered = PermissionMode.entries.filter { (it in answered && (hold || it in reported!!.ids)) || (it == PermissionMode.AUTO && hasAuto) || (it != PermissionMode.PLAN && reported != null && it in reported.ids) }
+  val offered = PermissionMode.entries.filter { (it in answered && (hold || it in reported!!.ids)) || (it == PermissionMode.AUTO && hasAuto) || (reported != null && it in reported.ids) }
   val entries = offered.map { ModeEntry(it.label, it) } +
                 listOfNotNull(ModeEntry(PermissionMode.AUTO.label, null, note = "${agent.name} has not said it reviews its own actions").takeIf { !hasAuto && hold })
   val current = reported?.current

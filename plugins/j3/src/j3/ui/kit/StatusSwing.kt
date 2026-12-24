@@ -94,6 +94,8 @@ private class StatusKeys(private val panel: JPanel) : FocusAdapter() {
   }
 }
 
+internal val STATUS_DISABLED_TEXT_COLOR: KitColor = KitColor.InkMuted
+
 /** Swing hosts the platform's file widgets and the index line alongside these kit items. */
 internal class StatusSurface(private val fixed: KitSwingType? = null, private val dark: Boolean? = null) {
   val type get() = fixed ?: KitSwingType()
@@ -110,7 +112,22 @@ internal class StatusSurface(private val fixed: KitSwingType? = null, private va
     text: String, maxWidth: Int, ink: KitColor = KitColor.InkMuted, framed: Boolean = false, onClick: () -> Unit,
   ): JButton = object : JButton(text) {
     override fun updateUI() {
-      setUI(BasicButtonUI())
+      setUI(object : BasicButtonUI() {
+        override fun paintText(g: Graphics, c: JComponent, textRect: java.awt.Rectangle, text: String) {
+          val button = c as javax.swing.AbstractButton
+          val fm = g.getFontMetrics(button.font)
+          val copy = g.create() as Graphics2D
+          try {
+            copy.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
+            copy.font = button.font
+            copy.color = if (button.model.isEnabled) button.foreground else color(STATUS_DISABLED_TEXT_COLOR)
+            copy.drawString(text, textRect.x, textRect.y + fm.ascent)
+          }
+          finally {
+            copy.dispose()
+          }
+        }
+      })
     }
 
     override fun getPreferredSize(): Dimension {
@@ -129,9 +146,13 @@ internal class StatusSurface(private val fixed: KitSwingType? = null, private va
           copy.color = color(KitColor.SurfaceControl)
           copy.fillRoundRect(0, 0, width, height, arc, arc)
         }
-        val focused = hasFocus() || getClientProperty(STATUS_FOCUS) == true
+        val focused = isEnabled && (hasFocus() || getClientProperty(STATUS_FOCUS) == true)
         if (framed || focused) {
-          copy.color = color(if (focused) KitColor.FocusRing else KitColor.BorderStrong)
+          copy.color = color(when {
+            !isEnabled -> KitColor.Border
+            focused -> KitColor.FocusRing
+            else -> KitColor.BorderStrong
+          })
           copy.drawRoundRect(0, 0, width - 1, height - 1, arc, arc)
         }
       }

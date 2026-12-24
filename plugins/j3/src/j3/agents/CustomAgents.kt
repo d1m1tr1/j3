@@ -220,8 +220,9 @@ fun customAgentId(name: String, taken: Set<String>): String {
  */
 fun customModeIds(reported: List<String>): Map<PermissionMode, String> {
   val names = listOf(
+    PermissionMode.PLAN to listOf("plan"),
     PermissionMode.SUPERVISED to listOf("default", "ask"),
-    PermissionMode.AUTO_ACCEPT_EDITS to listOf("acceptEdits"),
+    PermissionMode.AUTO_ACCEPT_EDITS to listOf("acceptEdits", "accept-edits"),
     PermissionMode.AUTO to listOf("auto"),
     PermissionMode.FULL_ACCESS to listOf("bypassPermissions", "full"),
   )

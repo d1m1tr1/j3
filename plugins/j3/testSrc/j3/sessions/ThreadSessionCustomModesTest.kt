@@ -136,16 +136,25 @@ class ThreadSessionCustomModesTest {
   }
 
   @Test
-  fun `a session of an agent that learns its modes does not offer Plan, even when the agent lists a plan mode`() = withTempHome {
+  fun `a session of an agent that learns its modes offers Plan only when the agent lists a plan mode`() = withTempHome {
     agentTest { background ->
-      val agent = ModeAgent(listOf("default", "plan"), "default")
-      val f = fixture(background, custom(agent))
-      f.session.send("hello")
-      val menu = j3.ui.chat.permissionEntries(f.shown())
-      assertFalse(menu.entries.any { it.mode == PermissionMode.PLAN })
-      assertFalse(j3.ui.chat.planAvailable(menu, PermissionMode.SUPERVISED))
-      f.session.selectPermissionMode(PermissionMode.PLAN)
-      assertEquals(PermissionMode.SUPERVISED, f.store.get(f.id)!!.permissionMode)
+      val withPlan = ModeAgent(listOf("default", "plan"), "default")
+      val f1 = fixture(background, custom(withPlan))
+      f1.session.send("hello")
+      val menu1 = j3.ui.chat.permissionEntries(f1.shown())
+      assertTrue(menu1.entries.any { it.mode == PermissionMode.PLAN })
+      assertTrue(j3.ui.chat.planAvailable(menu1, PermissionMode.SUPERVISED))
+      f1.session.selectPermissionMode(PermissionMode.PLAN)
+      assertEquals(PermissionMode.PLAN, f1.store.get(f1.id)!!.permissionMode)
+
+      val withoutPlan = ModeAgent(listOf("default"), "default")
+      val f2 = fixture(background, custom(withoutPlan))
+      f2.session.send("hello")
+      val menu2 = j3.ui.chat.permissionEntries(f2.shown())
+      assertFalse(menu2.entries.any { it.mode == PermissionMode.PLAN })
+      assertFalse(j3.ui.chat.planAvailable(menu2, PermissionMode.SUPERVISED))
+      f2.session.selectPermissionMode(PermissionMode.PLAN)
+      assertEquals(PermissionMode.SUPERVISED, f2.store.get(f2.id)!!.permissionMode)
     }
   }
 
@@ -174,19 +183,20 @@ class ThreadSessionCustomModesTest {
   fun `an agent that reports only a mode without asking is never shown as Supervised`() = withTempHome {
     agentTest { background ->
       val agent = ModeAgent(listOf("full"), "full", names = mapOf("full" to "Full Auto"))
-      val f = fixture(background, custom(agent))
+      val f = fixture(background, custom(agent, agent))
       // Ahead of a session: j3's own answers, and Auto greyed (P15D).
       assertEquals(listOf("Supervised", "Auto-accept edits", "Full access", "Auto"), f.labels())
       f.session.send("hello")
-      assertEquals(ModeEntry("Agent's mode: Full Auto", null), f.inForce())
-      assertFalse("Supervised" in f.labels())
-      assertEquals(listOf("Agent's mode: Full Auto", "Full access"), f.labels())
-      assertTrue(f.notices().any { "has no mode that j3 knows as Supervised" in it && "\"Full Auto\"" in it }, f.notices().toString())
-      // j3's own rule stays the strictest one: it asks about each request the agent sends.
+      // Supervised refuses to send while the agent is in full.
+      assertEquals(emptyList<Pair<String, String?>>(), agent.prompts.toList())
+      assertTrue(f.notices().any { "has no mode that j3 knows as Supervised" in it && "\"Full Auto\"" in it && "Nothing was sent" in it }, f.notices().toString())
       assertEquals(PermissionMode.SUPERVISED, f.store.get(f.id)!!.permissionMode)
-      // A mode the agent has, picked by the user and taken by the agent, is shown as j3's.
+      // Once the user picks Full access, sending connects and shows only what the agent supports.
       f.session.selectPermissionMode(PermissionMode.FULL_ACCESS)
+      f.session.send("hello")
       assertEquals(ModeEntry("Full access", PermissionMode.FULL_ACCESS), f.inForce())
+      assertFalse("Supervised" in f.labels())
+      assertEquals(listOf("Full access"), f.labels())
       // Supervised is not on offer, and asking for it changes nothing.
       f.session.selectPermissionMode(PermissionMode.SUPERVISED)
       assertEquals(PermissionMode.FULL_ACCESS, f.store.get(f.id)!!.permissionMode)
@@ -221,6 +231,24 @@ class ThreadSessionCustomModesTest {
       assertEquals(PermissionMode.FULL_ACCESS, f.store.get(f.id)!!.permissionMode)
       assertTrue(f.notices().none { "has no Full access mode" in it }, f.notices().toString())
       assertEquals(ModeEntry("Full access", PermissionMode.FULL_ACCESS), f.inForce())
+    }
+  }
+
+  @Test
+  fun `a Supervised thread refuses to send when a learning agent has no Supervised mode and is in accept-edits, auto or full`() = withTempHome {
+    agentTest { background ->
+      for (current in listOf("accept-edits", "auto", "full")) {
+        val agent = ModeAgent(listOf("plan", "accept-edits", "auto", "full"), current)
+        val f = fixture(background, custom(agent), PermissionMode.SUPERVISED)
+        f.session.send("hello")
+        assertEquals(emptyList<Pair<String, String?>>(), agent.prompts.toList(), "nothing sent in $current")
+        assertTrue(f.notices().any { "has no mode that j3 knows as Supervised" in it && "Nothing was sent" in it }, "$current: ${f.notices()}")
+      }
+      // Unknown modes keep existing behavior.
+      val unknown = ModeAgent(listOf("careful"), "careful", names = mapOf("careful" to "Careful"))
+      val fu = fixture(background, custom(unknown), PermissionMode.SUPERVISED)
+      fu.session.send("hello")
+      assertEquals(listOf("hello" to "careful"), unknown.prompts.toList())
     }
   }
 

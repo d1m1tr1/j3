@@ -27,6 +27,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
+import kotlin.io.path.deleteRecursively
 
 private val LOG = logger<AccountUsageService>()
 
@@ -148,6 +149,67 @@ fun readCodexLimits(codex: String, env: Map<String, String>, timeoutMs: Long = 1
 
 private const val QUESTION = 2
 
+/** The limits of the installed Antigravity (`agy usage --json`). Nothing is started when it is missing or too old, or when [wanted] turns false while waiting at [gate]. */
+suspend fun installedAntigravityLimits(
+  gate: AgentGate = AGENT_GATE,
+  wanted: () -> Boolean = { true },
+  read: suspend (ended: (AgentEnd) -> Unit) -> List<UsageLimit>? = { ended ->
+    try {
+      val ready = AgentPrograms.ready("antigravity")
+      // An update cuts it off: the read is interrupted, and ends its program first.
+      runInterruptible(Dispatchers.IO) { readAntigravityLimits(ready.program.path, ready.env, ended = ended) }
+    }
+    catch (_: ProgramProblem) { null }
+  },
+): List<UsageLimit>? = gate.check(gateId("antigravity")) { track ->
+  if (!wanted()) return@check null
+  read { track(java.util.concurrent.CompletableFuture.completedFuture(it)) }
+}
+
+/**
+ * Runs `<agy> usage --json` in an empty temp folder with stderr discarded, no prompt, and no conversation entry,
+ * inside its own process group watched by [j3.agents.runInOwnGroup]. Only parsed numbers for known bucket ids are kept;
+ * nothing printed is logged. Returns `null` on failure/timeout, or `emptyList()` for a successful response with no values.
+ */
+fun readAntigravityLimits(agy: String, env: Map<String, String>, timeoutMs: Long = 15_000, ended: (AgentEnd) -> Unit = {}): List<UsageLimit>? {
+  val folder = java.nio.file.Files.createTempDirectory("j3-agy-usage")
+  var end = AgentEnd(unsure = true)
+  return try {
+    val result = j3.agents.runInOwnGroup(
+      argv = listOf(agy, "usage", "--json"),
+      env = env,
+      folder = folder,
+      discardOutput = false,
+      threadName = "j3-agy-usage-family",
+      onEnd = { end = it },
+    ) { process ->
+      val answer = java.util.concurrent.CompletableFuture.supplyAsync {
+        runCatching { process.inputStream.readNBytes(256 * 1024 + 1) }.getOrNull()
+      }
+      val bytes = try {
+        answer.get(timeoutMs, TimeUnit.MILLISECONDS)
+      }
+      catch (_: InterruptedException) {
+        Thread.currentThread().interrupt()
+        null
+      }
+      catch (_: Exception) {
+        null
+      }
+      if (bytes == null || bytes.size > 256 * 1024) return@runInOwnGroup null
+      val ok = runCatching { process.waitFor(2, TimeUnit.SECONDS) && process.exitValue() == 0 }.getOrDefault(false)
+      if (!ok) return@runInOwnGroup null
+      antigravityLimits(bytes.toString(Charsets.UTF_8))
+    }
+    result
+  }
+  finally {
+    ended(end)
+    @OptIn(kotlin.io.path.ExperimentalPathApi::class)
+    try { folder.deleteRecursively() } catch (_: Exception) {}
+  }
+}
+
 /**
  * What j3 knows about each agent's account limits. Claude's come with its turns and are read from its threads.
  * Codex sends none, so it is asked: when the user opens the popup of the bottom bar or presses its `Refresh`, and
@@ -161,9 +223,18 @@ class AccountUsageService(private val scope: CoroutineScope) {
   val usage: StateFlow<List<AgentLimits>> = _usage
 
   @Volatile private var codex: AgentLimits? = null
+  @Volatile private var antigravity: AgentLimits? = null
+  /** Cached off the UI thread so [j3.ui.UsagePopup] knows whether to show Antigravity without blocking the EDT. */
+  @Volatile var antigravityInstalled: Boolean = false
+    private set
   private val reading = Mutex()
+  private val readingAntigravity = Mutex()
 
   init {
+    scope.launch(Dispatchers.IO) {
+      antigravityInstalled = runCatching { AgentPrograms.installed("antigravity").first is j3.agents.ProgramFound.There }.getOrDefault(false)
+      publish()
+    }
     scope.launch(Dispatchers.IO) {
       // Claude's numbers change when a thread does.
       ThreadSessions.getInstance().store.revision.sample(5_000).onStart { emit(0L) }.collect { publish() }
@@ -175,10 +246,23 @@ class AccountUsageService(private val scope: CoroutineScope) {
         refreshCodex { codexAutoAskDue(codexWorking(store.list()), askedAt, System.currentTimeMillis()) }
       }
     }
+    scope.launch(Dispatchers.IO) {
+      val store = ThreadSessions.getInstance().store
+      askWhileWorking(store.revision.sample(2_000).onStart { emit(0L) }.map { antigravityWorking(store.list()) }, CODEX_EVERY_MS, { antigravityAskedAt }, System::currentTimeMillis) {
+        refreshAntigravity(
+          wanted = { codexAutoAskDue(antigravityWorking(store.list()), antigravityAskedAt, System.currentTimeMillis()) },
+          // Rechecked inside the gate right before starting agy, without tripping on antigravityAskedAt.
+          stillWanted = { antigravityWorking(store.list()) },
+        )
+      }
+    }
   }
 
   /** When Codex was last asked, by the user or for a working thread; null for never in this run. */
   @Volatile private var askedAt: Long? = null
+
+  /** When Antigravity was last asked, by the user or for a working thread; null for never in this run. */
+  @Volatile private var antigravityAskedAt: Long? = null
 
   /**
    * Asks Codex again now, when [wanted] still says so once it is this ask's turn. Codex not installed is a read that
@@ -200,13 +284,36 @@ class AccountUsageService(private val scope: CoroutineScope) {
     publish()
   }
 
+  /** Asks Antigravity (`agy usage --json`) again now, when [wanted] still says so once it is this ask's turn and [stillWanted] still says so inside the gate. */
+  suspend fun refreshAntigravity(wanted: () -> Boolean = { true }, stillWanted: () -> Boolean = { true }) {
+    readingAntigravity.withLock {
+      if (!wanted()) return
+      antigravityAskedAt = System.currentTimeMillis()
+      var ran = false
+      val ask = scope.async {
+        antigravityInstalled = runCatching { AgentPrograms.installed("antigravity").first is j3.agents.ProgramFound.There }.getOrDefault(false)
+        val limits = installedAntigravityLimits(wanted = { stillWanted().also { if (it) ran = true } })
+        if (!ran) return@async
+        if (limits == null && antigravity != null) LOG.info("j3 usage: Antigravity gave no limits")
+        antigravity = afterAntigravityRead(antigravity, limits, System.currentTimeMillis() / 1000)
+      }
+      withContext(kotlinx.coroutines.NonCancellable) { ask.await() }
+    }
+    publish()
+  }
+
   /** Asks again, off the caller's thread. The job is over when the answer, or its absence, is on show. */
-  fun refresh(): Job = scope.launch { refreshCodex() }
+  fun refresh(): Job = scope.launch {
+    val c = async { refreshCodex() }
+    val a = async { refreshAntigravity() }
+    c.await()
+    a.await()
+  }
 
   // One at a time: two publishers reading at different moments must not leave the older reading on show.
   @Synchronized
   private fun publish() {
-    _usage.value = listOfNotNull(reportedLimits(ThreadSessions.getInstance().store.list(), "claude", "Claude"), codex)
+    _usage.value = listOfNotNull(reportedLimits(ThreadSessions.getInstance().store.list(), "claude", "Claude"), codex, antigravity)
   }
 
   companion object {

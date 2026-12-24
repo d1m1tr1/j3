@@ -2,7 +2,9 @@ package j3.usage
 
 import j3.threads.J3Thread
 import j3.threads.ThreadState
+import kotlinx.coroutines.async
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class AccountUsageTest {
@@ -252,5 +254,158 @@ class AccountUsageTest {
     assertEquals(false, unsure(null))
     assertEquals(true, unsure(0))
     assertEquals(true, unsure(1))
+  }
+
+  @Test
+  fun `antigravityLimits parses gemini and 3p groups without collisions and treats missing remaining_fraction as null`() {
+    val sample = """
+      {
+        "conversation_id": "",
+        "status": "SUCCESS",
+        "command": {
+          "name": "usage",
+          "data": {
+            "groups": [
+              {
+                "name": "Gemini Models",
+                "buckets": [
+                  {"id": "gemini-weekly", "window": "weekly", "remaining_fraction": 0.89, "reset_time": "2026-12-30T21:41:31Z"},
+                  {"id": "gemini-5h", "window": "5h", "remaining_fraction": 0.58, "reset_time": "2026-12-24T02:41:31Z"}
+                ]
+              },
+              {
+                "name": "Claude and GPT models",
+                "buckets": [
+                  {"id": "3p-weekly", "window": "weekly", "remaining_fraction": 1},
+                  {"id": "3p-5h", "window": "5h", "remaining_fraction": 0, "reset_time": "1970-01-01T00:00:00Z"},
+                  {"id": "secret-account-id", "window": "5h", "remaining_fraction": 0.5, "reset_time": "2026-12-25T00:00:00Z"}
+                ]
+              }
+            ]
+          }
+        }
+      }
+    """.trimIndent()
+    val limits = antigravityLimits(sample)!!
+    // Only the 4 known bucket ids are kept; unknown ids are skipped and never copied into kind.
+    assertEquals(4, limits.size)
+    assertTrue(limits.none { it.kind?.contains("secret-account-id") == true })
+    val weekly = limits.first { it.kind == "seven_day" }
+    assertEquals(11.0, weekly.usedPercent!!, 0.01)
+    assertEquals(null, weekly.status)
+    val five = limits.first { it.kind == "five_hour" }
+    assertEquals(42.0, five.usedPercent!!, 0.01)
+    val unused3p = limits.first { it.kind == "agy_3p_seven_day" }
+    assertEquals(0.0, unused3p.usedPercent!!, 0.01)
+    assertEquals(null, unused3p.resetsAt)
+    val exhausted = limits.first { it.kind == "agy_3p_five_hour" }
+    assertEquals("rejected", exhausted.status)
+    assertEquals(null, exhausted.resetsAt)
+
+    // Non-success, wrong command name, and malformed JSON return null (failed read).
+    assertEquals(null, antigravityLimits("""{"status":"ERROR","command":{"name":"usage","data":{"groups":[]}}}"""))
+    assertEquals(null, antigravityLimits("""{"status":"SUCCESS","command":{"name":"other","data":{"groups":[]}}}"""))
+    assertEquals(null, antigravityLimits("not json"))
+
+    // A successful response with no usable values returns emptyList() so it clears old percentages on screen.
+    assertEquals(emptyList<UsageLimit>(), antigravityLimits("""{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Team"}]}}}"""))
+    assertEquals(emptyList<UsageLimit>(), antigravityLimits("""{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"buckets":[{"id":"gemini-5h"}]}]}}}"""))
+  }
+
+  @Test
+  fun `unused Antigravity 3p pool is hidden from compact bar items and default popup panels`() {
+    val now = 1_700_000_000L
+    val agy = AgentLimits(
+      "Antigravity",
+      listOf(
+        UsageLimit("five_hour", null, 42.0, now + 3600),
+        UsageLimit("seven_day", null, 11.0, now + 86400),
+        UsageLimit("agy_3p_seven_day", null, 0.0, null),
+      ),
+      now,
+    )
+    val items = usageBarItems(listOf(agy), now)
+    assertEquals(1, items.size)
+    assertEquals(listOf(UsageBarPart("5h", "42%", MeterLevel.NORMAL), UsageBarPart("w", "11%", MeterLevel.NORMAL)), items.single().parts)
+    val panel = usagePanels(listOf(agy), listOf("Antigravity"), now).single()
+    assertEquals(listOf("5-hour limit", "Weekly limit"), panel.rows.map { it.label })
+    // Missing remaining_fraction renders as null percent (popup shows –), never 0% or 100%.
+    val unknownPanel = usagePanels(listOf(AgentLimits("Antigravity", listOf(UsageLimit("five_hour", null, null, now + 600)), now)), listOf("Antigravity"), now).single()
+    assertEquals(null, unknownPanel.rows.single().percent)
+    assertEquals("Antigravity did not answer. Is it signed in?", usagePanels(emptyList(), listOf("Antigravity"), now).single().note)
+  }
+
+  @Test
+  fun `readAntigravityLimits reads fake CLI JSON and ignores errors or timeout`() {
+    val dir = java.nio.file.Files.createTempDirectory("j3-agy-test")
+    try {
+      val ok = dir.resolve("agy-ok")
+      java.nio.file.Files.writeString(
+        ok,
+        "#!/bin/sh\n[ \"$1 $2\" = \"usage --json\" ] || exit 9\necho '{\"status\":\"SUCCESS\",\"command\":{\"name\":\"usage\",\"data\":{\"groups\":[{\"buckets\":[{\"id\":\"gemini-5h\",\"remaining_fraction\":0.75}]}]}}}'\n",
+      )
+      ok.toFile().setExecutable(true)
+      val limits = readAntigravityLimits(ok.toString(), emptyMap())
+      assertEquals(listOf(UsageLimit("five_hour", null, 25.0, null)), limits)
+
+      val fail = dir.resolve("agy-fail")
+      java.nio.file.Files.writeString(fail, "#!/bin/sh\necho secret >&2\nexit 1\n")
+      fail.toFile().setExecutable(true)
+      assertEquals(null, readAntigravityLimits(fail.toString(), emptyMap()))
+
+      val slow = dir.resolve("agy-slow")
+      java.nio.file.Files.writeString(slow, "#!/bin/sh\nsleep 10\n")
+      slow.toFile().setExecutable(true)
+      assertEquals(null, readAntigravityLimits(slow.toString(), emptyMap(), timeoutMs = 150))
+
+      // Successful JSON with missing values returns emptyList() (replaces old percentages via afterAntigravityRead).
+      val empty = dir.resolve("agy-empty")
+      java.nio.file.Files.writeString(
+        empty,
+        "#!/bin/sh\necho '{\"status\":\"SUCCESS\",\"command\":{\"name\":\"usage\",\"data\":{\"groups\":[{\"buckets\":[{\"id\":\"gemini-5h\"}]}]}}}'\n",
+      )
+      empty.toFile().setExecutable(true)
+      val emptyResult = readAntigravityLimits(empty.toString(), emptyMap())
+      assertEquals(emptyList<UsageLimit>(), emptyResult)
+      val old = AgentLimits("Antigravity", listOf(UsageLimit("five_hour", "rejected", 100.0, null)), 100L)
+      assertEquals(emptyList<UsageLimit>(), afterAntigravityRead(old, emptyResult, now = 200L)?.limits)
+
+      // Child process that outlives the parent inside its own group is cleaned up/reported.
+      val childPidFile = dir.resolve("child.pid")
+      val orphan = dir.resolve("agy-orphan")
+      java.nio.file.Files.writeString(
+        orphan,
+        "#!/bin/sh\nsleep 30 >/dev/null 2>&1 &\necho \$! > '$childPidFile'\necho '{\"status\":\"SUCCESS\",\"command\":{\"name\":\"usage\",\"data\":{\"groups\":[{\"buckets\":[{\"id\":\"gemini-5h\",\"remaining_fraction\":0.5}]}]}}}'\n",
+      )
+      orphan.toFile().setExecutable(true)
+      val endedRef = java.util.concurrent.atomic.AtomicReference<j3.agents.AgentEnd?>()
+      val orphanLimits = readAntigravityLimits(orphan.toString(), emptyMap(), ended = { endedRef.set(it) })
+      assertEquals(listOf(UsageLimit("five_hour", null, 50.0, null)), orphanLimits)
+      val childPid = java.nio.file.Files.readString(childPidFile).trim().toLong()
+      val childAlive = ProcessHandle.of(childPid).map { it.isAlive }.orElse(false)
+      val reported = endedRef.get()
+      assertTrue(!childAlive || reported?.notEnded?.any { it.pid() == childPid } == true || reported?.unsure == true, "child $childPid escaped gate")
+    }
+    finally {
+      @OptIn(kotlin.io.path.ExperimentalPathApi::class)
+      dir.toFile().deleteRecursively()
+    }
+  }
+
+  @Test
+  fun `installedAntigravityLimits rechecks wanted inside the gate before starting agy`() = kotlinx.coroutines.runBlocking {
+    val gate = j3.agents.AgentGate()
+    val started = java.util.concurrent.atomic.AtomicInteger(0)
+    val want = java.util.concurrent.atomic.AtomicBoolean(true)
+    val begun = gate.begin(j3.agents.ProgramChange.UPDATE, j3.agents.gateId("antigravity"))
+    val hold = (begun as j3.agents.Begun.Yes).hold
+    val check = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).async {
+      installedAntigravityLimits(gate, wanted = { want.get() }, read = { started.incrementAndGet(); emptyList() })
+    }
+    kotlinx.coroutines.delay(20)
+    want.set(false)
+    hold.end()
+    assertEquals(null, check.await())
+    assertEquals(0, started.get())
   }
 }

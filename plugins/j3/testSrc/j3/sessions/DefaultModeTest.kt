@@ -83,4 +83,29 @@ class DefaultModeTest {
       assertEquals(PermissionMode.AUTO_ACCEPT_EDITS, store.get(other)?.permissionMode)
     }
   }
+
+  @Test
+  fun `shownModes offers Plan only when a session reported it`() {
+    val withPlan = ReportedModes(
+      mapOf(
+        PermissionMode.SUPERVISED to "default",
+        PermissionMode.AUTO_ACCEPT_EDITS to "accept-edits",
+        PermissionMode.AUTO to "auto",
+        PermissionMode.PLAN to "plan",
+      ),
+      mapOf("default" to "Default", "accept-edits" to "Accept edits", "auto" to "Auto", "plan" to "Plan"),
+      current = "plan",
+    )
+    val shown = shownModes(learning, learning.modes, withPlan, PermissionMode.PLAN)
+    assertTrue(shown.entries.any { it.mode == PermissionMode.PLAN })
+    assertEquals(PermissionMode.PLAN, shown.entries[shown.selected].mode)
+
+    val withoutPlan = ReportedModes(
+      mapOf(PermissionMode.SUPERVISED to "default"),
+      mapOf("default" to "Default"),
+      current = "default",
+    )
+    val hidden = shownModes(learning, learning.modes, withoutPlan, PermissionMode.SUPERVISED)
+    assertTrue(hidden.entries.none { it.mode == PermissionMode.PLAN })
+  }
 }

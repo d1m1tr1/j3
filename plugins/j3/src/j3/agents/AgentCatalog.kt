@@ -29,6 +29,7 @@ import j3.settings.installPage
 data class AgentCatalogEntry(
   val id: String, val name: String, val mark: String, val colour: Int, val commands: List<List<String>>, val loginCommand: List<String>?,
   val installUrl: String, val docsSource: String, val checkedOn: String, val minVersion: String?, val builtIn: Boolean = false,
+  val usageCommand: String? = null, val statusCommand: List<String>? = null,
 )
 
 private const val CHECKED = "2026-12-01"
@@ -75,6 +76,7 @@ val AGENT_CATALOG: List<AgentCatalogEntry> = listOf(
   AgentCatalogEntry(
     "antigravity", "Antigravity", "A", 0xD571B5, listOf(listOf("agy", "acp")), listOf("agy", "acp", "--login"),
     "https://antigravity.google/docs/install?tab=cli", "https://antigravity.google/docs/cli/acp.md", CHECKED, null,
+    usageCommand = "/usage", statusCommand = listOf("login", "--status"),
   ),
 )
 
@@ -269,9 +271,15 @@ fun helpArgv(command: List<String>): List<String> =
 /** What a thread says when its agent started anew after a restart and did not take its session up again. */
 const val RESTARTED_NOTICE: String = "The agent was restarted and does not remember the earlier messages in this thread."
 
-/** The notice of [RESTARTED_NOTICE]'s moment for the agent [agentId] named [name]: a catalogue agent's says it cannot resume ([cannotResumeNotice]). */
-fun restartNotice(agentId: String, name: String): String =
-  if (AGENT_CATALOG.any { it.id == agentId && !it.builtIn }) cannotResumeNotice(name) else RESTARTED_NOTICE
+/**
+ * The notice of [RESTARTED_NOTICE]'s moment for the agent [agentId] named [name]. When [canResume] is known (the same
+ * fact used by restart checks), it decides the wording; when unknown (null), a catalogue agent's says it cannot resume.
+ */
+fun restartNotice(agentId: String, name: String, canResume: Boolean? = null): String = when (canResume) {
+  true -> RESTARTED_NOTICE
+  false -> cannotResumeNotice(name)
+  null -> if (AGENT_CATALOG.any { it.id == agentId && !it.builtIn }) cannotResumeNotice(name) else RESTARTED_NOTICE
+}
 
 /**
  * [entry] as an agent j3 can start, as Codex is: its installed program is found by [programs] at each check and each
@@ -287,9 +295,14 @@ fun catalogDefinition(entry: AgentCatalogEntry, programs: () -> AgentProgramFind
   // The program as it was found: some start another one by the name they are called with.
   fun argv(ready: ReadyProgram) = listOf(ready.program.path) + command.drop(1)
   return AgentDefinition(
-    entry.id, entry.name, learnsModes = true,
+    entry.id, entry.name, usageCommand = entry.usageCommand, learnsModes = true,
     probe = ProbeWay.Handshake(
-      SIGN_IN_NOT_CHECKED, { held -> programs().ready(entry.id, held, again = false).let { ProbeStart(it.env, argv(it)) } }, offers = { env, argv -> offered(argv, env) },
+      SIGN_IN_NOT_CHECKED,
+      { held -> programs().ready(entry.id, held, again = false).let { ProbeStart(it.env, argv(it)) } },
+      offers = { env, argv -> offered(argv, env) },
+      status = entry.statusCommand?.let { statusArgs ->
+        { env, argv -> AgentProbe().statusOf(listOf(argv.first()) + statusArgs, env) }
+      },
     ),
   ) { scope ->
     val process = ProcessAgentConnection(scope) { _, _ ->

@@ -124,6 +124,19 @@ class SwitchStateTest {
   }
 
   @Test
+  fun `a return to a learning agent that was in Plan keeps Plan instead of falling back to Supervised`() {
+    val inPlan = thread.copy(agentId = added.id, permissionMode = PermissionMode.PLAN, modeBeforePlan = PermissionMode.AUTO_ACCEPT_EDITS)
+    val away = switched(inPlan, added, claude, PermissionMode.SUPERVISED)
+    val back = returned(away, added)
+    assertEquals(PermissionMode.PLAN, back.permissionMode)
+    assertEquals(PermissionMode.AUTO_ACCEPT_EDITS, back.modeBeforePlan)
+    // Also keeps modeBeforePlan when it is Plan.
+    val planAfter = thread.copy(agentId = added.id, permissionMode = PermissionMode.SUPERVISED, modeBeforePlan = PermissionMode.PLAN)
+    val away2 = switched(planAfter, added, claude, PermissionMode.SUPERVISED)
+    assertEquals(PermissionMode.PLAN, returned(away2, added).modeBeforePlan)
+  }
+
+  @Test
   fun `a return keeps a mode that the user picked meanwhile, and gives Supervised when the old agent lacks it`() {
     val waiting = switched(thread.copy(agentId = "codex"), codex, claude, PermissionMode.AUTO)
     assertEquals(PermissionMode.FULL_ACCESS, returned(waiting.copy(permissionMode = PermissionMode.FULL_ACCESS), codex).permissionMode)

@@ -2892,7 +2892,8 @@ class ThreadSession(
     val handoffDue = asked.handoffDue
     val handsOver = handoffDue && origin == MessageOrigin.USER && !command
     if (anew && !resumed && !handoffDue) {
-      store.append(threadId, reducer.notice(j3.agents.restartNotice(agent.id, agent.name), isError = false))
+      val canResume = synchronized(gate) { startedWith?.second }
+      store.append(threadId, reducer.notice(j3.agents.restartNotice(agent.id, agent.name, canResume), isError = false))
     }
     // No secret that j3 knows goes with a conversation: those of its own tools, in this thread and in the one that is continued, too.
     val secrets = talk.secretsOf(threadId) + other?.id?.let(talk::secretsOf).orEmpty()
@@ -5022,6 +5023,18 @@ class ThreadSession(
   private suspend fun withoutAMatchingMode(mode: PermissionMode, revision: Long, atStart: Boolean): Boolean? {
     val reported = _reportedModes.value
     if (mode in j3.agents.J3_ANSWERED_MODES && (mode == PermissionMode.SUPERVISED || answersHold(reported))) {
+      // Never send a Supervised turn while the agent is in a recognized automatic mode (accept-edits, auto, full).
+      val currentKnown = reported?.current?.let { j3.agents.customModeIds(listOf(it)).keys.singleOrNull() }
+      if (atStart && mode == PermissionMode.SUPERVISED && currentKnown in setOf(PermissionMode.AUTO_ACCEPT_EDITS, PermissionMode.AUTO, PermissionMode.FULL_ACCESS)) {
+        if (store.get(threadId)?.opening == true) {
+          startWaits = unstarted(SwitchProblem.Kind.MODE, switchWord("start.noMode", agent.name, mode.label))
+          return false
+        }
+        store.append(threadId, TranscriptItem.Notice(
+          "mode-${System.nanoTime()}", "${agent.name} has no mode that j3 knows as ${mode.label}. ${whereTheAgentIs(reported)} Nothing was sent to it.", isError = true,
+        ))
+        return false
+      }
       // j3's own answers apply the mode. Said once for a session, and only by an agent that has modes.
       val does = if (mode == PermissionMode.SUPERVISED) "j3 asks you about each request the agent sends." else "j3 answers each request the agent sends as ${mode.label} does."
       if (atStart && reported?.current != null) store.append(threadId, TranscriptItem.Notice(
