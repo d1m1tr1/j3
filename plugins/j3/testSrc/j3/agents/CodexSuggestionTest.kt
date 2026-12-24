@@ -84,7 +84,7 @@ class CodexSuggestionTest {
   }
 
   @Test
-  fun `one thing that is not confirmed, and nothing of the talk goes`() = agentTest {
+  fun `one thing that is not confirmed, and nothing of the talk goes`() {
     // Each field that tells of the isolation: with another value, and not there at all.
     val other = mapOf(
       "\"isolatedDynamicTools\":true" to listOf("\"isolatedDynamicTools\":false", "\"isolatedDynamicTools\":\"true\""),
@@ -105,7 +105,8 @@ class CodexSuggestionTest {
       val without = places.map { at -> opened.removeRange(at, at + field.length).replace(",,", ",").replace("{,", "{").replace(",}", "}") }
       (without + places.flatMap { at -> values.map { opened.replaceRange(at, at + field.length, it) } }).map { field to it }
     }
-    for ((from, to) in changes) {
+    // Each has the time limit of a test of its own: it starts a program, and there are many.
+    for ((from, to) in changes) agentTest {
       Json.parseToJsonElement(to)
       assertEquals(SuggestionAnswer.Unavailable, ask(program("thread/start" to to)), "$from -> $to")
       nothingOfTheTalk("$from -> $to")

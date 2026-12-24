@@ -242,7 +242,8 @@ class SuggestionFlowTest {
       val gate = CompletableDeferred<Unit>()
       r.f.agent().promptGate = gate
       r.f.session.submit(Message("Tidy it", typed = "Tidy it"))
-      r.f.await("it runs") { r.f.agent().prompts.size == 2 || r.f.thread().state == j3.threads.ThreadState.WORKING }
+      // The thread works a moment before its message is written: a steered one written in between would be of the reply before.
+      r.f.await("its message is written") { r.f.store.transcript(r.f.id).any { it is j3.threads.TranscriptItem.UserMessage && it.text == "Tidy it" } }
       val steered = when (what) {
         "words not known to be typed" -> j3.threads.TranscriptItem.UserMessage("t2-s1", "src/App.kt:3 val key = 1", steer = true)
         else -> j3.threads.TranscriptItem.FromThread("t2-s1", "other", "Tidy routes", "Codex", "Which key?", note = what == "a note", steer = true)
