@@ -154,8 +154,20 @@ internal val fileToolNames = artifactToolNames + editorToolNames + codeToolNames
 private val strictArguments = setOf(TOOL_LIST_STARTED, TOOL_REPORT, TOOL_UPDATES) + recallTools + workTools +
                               notesToolNames + fileToolNames + browserToolNames
 
-/** Tools marked for immediate loading in MCP `_meta`. Populated only with tools that exist. */
-internal val ALWAYS_LOAD_TOOLS: Set<String> = setOf(TOOL_SHOW_FILE, TOOL_ASK_QUESTIONS, TOOL_WAIT_FOR)
+/**
+ * Gate for tools that require Compose cards/strips (ask_questions, wait_for, stop_waiting).
+ * Kept false until the UI cards (F2, F3) are built so agents never see a tool whose card nobody can see.
+ */
+internal const val FLUENT_CARDS_ENABLED = false
+
+/** Tools marked for immediate loading in MCP `_meta`. Populated only with tools that exist and are enabled. */
+internal val ALWAYS_LOAD_TOOLS: Set<String> = buildSet {
+  add(TOOL_SHOW_FILE)
+  if (FLUENT_CARDS_ENABLED) {
+    add(TOOL_ASK_QUESTIONS)
+    add(TOOL_WAIT_FOR)
+  }
+}
 
 internal const val INSTRUCTIONS_MAX = 600
 
@@ -206,11 +218,11 @@ internal fun toolInstructions(allowed: Set<String>, isReview: Boolean): String {
   )
   val line2 = buildList {
     if (TOOL_SHOW_FILE in allowed) add("Show a page, picture or document of the project.")
-    if (!isReview && TOOL_ASK_QUESTIONS in allowed) add("Ask up to four questions beside a picture.")
+    if (FLUENT_CARDS_ENABLED && !isReview && TOOL_ASK_QUESTIONS in allowed) add("Ask up to four questions beside a picture.")
     if (!isReview && TOOL_ADD_NOTE in allowed) add("Add a line to this thread's notes.")
   }
   val line3 = buildList {
-    if (!isReview && TOOL_WAIT_FOR in allowed) add("Wait for a run, checks or a release on GitHub without polling.")
+    if (FLUENT_CARDS_ENABLED && !isReview && TOOL_WAIT_FOR in allowed) add("Wait for a run, checks or a release on GitHub without polling.")
   }
   if (line2.isNotEmpty()) lines += line2.joinToString(" ")
   if (line3.isNotEmpty()) lines += line3.joinToString(" ")
@@ -227,6 +239,19 @@ private val TOOLS: List<JsonObject> = (listOf(
   tool(TOOL_READ, "Read the last messages of another thread of this project in j3.") {
     putJsonObject("id") { put("type", "string"); put("description", "The id of the thread, from list_threads.") }
     putJsonObject("last") { put("type", "integer"); put("description", "How many of its last messages, 1 to 20.") }
+  },
+  tool(TOOL_ASK_DECISION, "Ask the user one nonblocking design question in this thread. Supply two to four distinct options or omit " +
+                          "them for free text. Continue independent work. Never use for permissions, credentials or approval. " +
+                          "Options cannot read as approvals, such as Allow or Deny.") {
+    putJsonObject("question") { put("type", "string"); put("minLength", 1); put("maxLength", DECISION_QUESTION) }
+    putJsonObject("context") { put("type", "string"); put("minLength", 1); put("maxLength", DECISION_CONTEXT) }
+    putJsonObject("options") {
+      put("type", "array")
+      put("minItems", 2)
+      put("maxItems", DECISION_OPTIONS)
+      put("uniqueItems", true)
+      putJsonObject("items") { put("type", "string"); put("minLength", 1); put("maxLength", DECISION_OPTION) }
+    }
   },
   tool(TOOL_ASK_QUESTIONS, "Ask the user 1 to 4 nonblocking questions in this thread, optionally beside a picture from the folder. " +
                            "Answers allow no action. Replaces ask_decision. Options cannot read as approvals such as Allow, Deny, Post, Save, Move or Continue.") {

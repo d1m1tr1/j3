@@ -372,7 +372,14 @@ class TalkService(
       if (thread?.startedBy == null) remove(TOOL_REPORT)
     }
     if (startsOn(self.project)) addAll(listOf(TOOL_START, TOOL_STOP, TOOL_LIST_STARTED))
-    if (artifactsOn(self)) addAll(fileToolNames)
+    if (artifactsOn(self)) {
+      addAll(fileToolNames)
+      if (!FLUENT_CARDS_ENABLED) remove(TOOL_ASK_QUESTIONS)
+      else remove(TOOL_ASK_DECISION)
+    }
+    if (FLUENT_CARDS_ENABLED && store.get(self.id)?.isReview != true) {
+      addAll(waitToolNames)
+    }
     if (notesOn(self) && store.peekTranscriptOrNull(self.id)?.none { it is TranscriptItem.Cut } == true) {
       addAll(notesToolNames)
       if (thread?.mayEditNotes() == false) {

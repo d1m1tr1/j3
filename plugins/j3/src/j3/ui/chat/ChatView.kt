@@ -825,7 +825,14 @@ internal fun FileNoticeRow(notice: TranscriptItem.Notice, state: j3.talk.ShownFi
     val base = listOfNotNull(path, notice.shownKind).joinToString(" · ")
     if (notice.shownKind == "page" && !pageBrowserOn) "$base · ${chatWords.getString("artifact.opensAsText")}" else base
   }
+  val iconPaths = when (notice.shownKind) {
+    "page" -> listOf("M2 4.5A1.5 1.5 0 0 1 3.5 3h9A1.5 1.5 0 0 1 14 4.5v7a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5v-7Z", "M2 6h12")
+    "picture" -> PICTURE_ICON
+    "document" -> listOf("M4.5 2h5L13 5.5v8a1 1 0 0 1-1 1h-7.5a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1Z", "M9.5 2v3.5H13", "M5.5 8.5h5", "M5.5 11h3.5")
+    else -> null
+  }
   Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically) {
+    if (iconPaths != null) LineIcon(iconPaths, Kit.colors.inkMuted, size = 16f)
     Column(Modifier.weight(1f)) {
       Text(notice.text, color = Kit.colors.ink)
       if (sub != null) Text(sub, color = Kit.colors.inkMuted, style = Kit.type.secondary)
