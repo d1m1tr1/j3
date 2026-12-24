@@ -44,6 +44,62 @@ class AcpCodexBackgroundTest {
   }
 
   @Test
+  fun lateMcpFramesNeverEnterAnotherPromptOrCloseItsBuild() = agentTest {
+    val events = CodexEvents()
+    val id = ToolCallId("same")
+    val marker = buildJsonObject { put("is_mcp_tool_call", true) }
+    val notes = SessionUpdate.ToolCall(id, "notes", ToolKind.EXECUTE, ToolCallStatus.IN_PROGRESS, _meta = marker)
+    val late = SessionUpdate.ToolCallUpdate(id, status = ToolCallStatus.FAILED, _meta = marker)
+    val result = JsonRpcSuccessResponse(RequestId.StringId("p"), buildJsonObject { put("stopReason", "end_turn") })
+    events.note(notes, true)
+    events.result(result)
+    val first = events.takeMissingTools().single()
+    events.installed()
+    assertEquals(true, events.note(late, false))
+    assertEquals(true, events.note(late, true))
+    events.note(notes, true)
+    events.result(result)
+    events.takeMissingTools()
+    events.installed()
+    assertEquals(true, events.note(late, true))
+    val command = buildJsonObject { put("command", "make test") }
+    events.note(SessionUpdate.ToolCall(id, "build", ToolKind.EXECUTE, ToolCallStatus.IN_PROGRESS, rawInput = command), true)
+    assertEquals(true, events.note(late, true))
+    events.result(result)
+    assertEquals("same", events.takeStarts().single().callId)
+    events.installed()
+    events.close()
+    assertEquals(first, events.updates.toList().single().toolResult?.tool)
+  }
+
+  @Test
+  fun aLateMcpResultGoesOnlyToTheHistoryReader() = agentTest { background ->
+    val script = """
+      update '{"sessionUpdate":"tool_call","toolCallId":"notes","title":"Notes","kind":"execute","status":"in_progress"}'
+      update '{"sessionUpdate":"tool_call_update","toolCallId":"notes","_meta":{"is_mcp_tool_call":true}}'
+      result '{"stopReason":"end_turn"}'
+      update '{"sessionUpdate":"tool_call_update","toolCallId":"notes","status":"completed"}'
+      update '{"sessionUpdate":"tool_call_update","toolCallId":"notes","status":"failed"}'
+      read -r line
+    """
+    val connection = processForPrompt(background, script)
+    try {
+      connection.enableCodexBackground()
+      connection.start(folder)
+      val end = connection.prompt("test").toList().last() as AgentEvent.TurnEnded
+      assertEquals(emptyList<Any>(), end.codexStarts)
+      connection.codexStartsInstalled()
+      val late = withTimeoutOrNull(2_000) { connection.codexUpdates.first() }
+      assertEquals(true, late != null)
+      assertNull(late?.commandId)
+      assertNull(withTimeoutOrNull(200) { connection.ownTurnSignals.first() })
+    }
+    finally {
+      connection.close()
+    }
+  }
+
+  @Test
   fun onlyTheBuildAndTheChildSurviveAnUnfinishedNotesCall() = agentTest { background ->
     val script = """
       update '{"sessionUpdate":"tool_call","toolCallId":"exec-notes","title":"mcp.j3.update_notes","kind":"execute",

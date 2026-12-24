@@ -79,6 +79,9 @@ internal class CodexBackground {
       runningCommands.remove(id)?.also { lostCommand = true }
     }
     else null
+    if (call.mcp && (id in runningCommands || id in retiredCommands || executing[id]?.command != null)) {
+      return CodexRoute(consume = true)
+    }
     retiredCommands[id]?.let { return CodexRoute(true, commandId = id, generation = it) }
     val generation = runningCommands[id]
     if (generation != null) {
@@ -154,6 +157,8 @@ internal class CodexBackground {
                else LiveChildren(launched.map { children.getValue(it).start(it) }, finished)
     return CodexRoute(ends = ends, generation = lost ?: 0, live = live)
   }
+
+  fun missingTools(): List<String> = executing.values.filter { it.mcp }.map { it.id }
 
   /** Commit ownership at the prompt result. The reader of the transcript can still be behind. */
   fun finish(stopReason: String, commands: Boolean = true, capacity: Int = MAX_RUNNING): List<CodexStart> {

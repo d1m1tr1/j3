@@ -525,6 +525,7 @@ class ThreadSession(
   /** The exit code can come before or after completion. Keep it with this command of this connection only. */
   private class CodexCommand(val key: String, val toolKey: String, var exit: Int? = null)
   private val codexCommands = LinkedHashMap<String, CodexCommand>()
+  private val missingCodexTools = LinkedHashMap<j3.agents.CodexTool, String>()
 
   /**
    * The ids of the background tasks that the live connection started and that still run. It changes only under
@@ -3715,9 +3716,15 @@ class ThreadSession(
             // Only the wire tracker knows which children it can keep following after the reply.
             for (start in event.codexStarts) liveChildren.remove(codexTaskId(start.task.kind, start.task.taskId))
             for (id in liveChildren) endCodex(connection, id, BackgroundState.GONE)
-            if (event.codexStarts.isNotEmpty()) {
+            if (event.codexStarts.isNotEmpty() || event.missingTools.isNotEmpty()) {
               try {
-                installCodexStarts(connection, reducer, event.codexStarts, event.reason)
+                if (event.missingTools.isNotEmpty()) synchronized(transcriptOrder) {
+                  if (codexOwner === connection && !codexExited) {
+                    for (tool in event.missingTools) missingCodexTools[tool] = reducer.keyOf(tool.id)
+                    while (missingCodexTools.size > ENDED_AGENTS_MAX * 2) missingCodexTools.remove(missingCodexTools.keys.first())
+                  }
+                }
+                if (event.codexStarts.isNotEmpty()) installCodexStarts(connection, reducer, event.codexStarts, event.reason)
               }
               finally {
                 connection.codexStartsInstalled()
@@ -6489,6 +6496,14 @@ class ThreadSession(
   private fun codexUpdate(owner: AgentConnection, update: j3.agents.CodexUpdate) {
     val secrets = synchronized(transcriptOrder) {
       if (codexOwner !== owner || codexExited) return
+      update.toolResult?.let { result ->
+        val key = missingCodexTools.remove(result.tool) ?: return
+        val call = store.transcript(threadId).firstOrNull { it.key == key } as? TranscriptItem.ToolCall ?: return
+        if (call.endedAt != null && !call.interrupted) return
+        if (result.status != ToolStatus.DONE && result.status != ToolStatus.FAILED) return
+        store.append(threadId, call.copy(status = result.status, endedAt = System.currentTimeMillis(), interrupted = false))
+        return
+      }
       talkTools?.secrets?.invoke().orEmpty()
     }
     val command = update.commandId
@@ -7183,6 +7198,7 @@ class ThreadSession(
     synchronized(transcriptOrder) {
       codexOwner = null
       codexCommands.clear()
+      missingCodexTools.clear()
       codexJob?.cancel()
       codexJob = null
       agentStepsEarly.clear()

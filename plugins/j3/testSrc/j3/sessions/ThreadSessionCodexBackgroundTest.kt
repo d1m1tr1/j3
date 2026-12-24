@@ -3,6 +3,8 @@ package j3.sessions
 import j3.agents.AgentConnection
 import j3.agents.AgentDefinition
 import j3.agents.AgentEvent
+import j3.agents.CodexTool
+import j3.agents.CodexToolResult
 import j3.agents.CodexUpdate
 import j3.agents.ToolStatus
 import j3.agents.agentTest
@@ -53,6 +55,7 @@ class ThreadSessionCodexBackgroundTest {
     }
     var runCommand: String? = null
     var live = emptyList<AgentEvent>()
+    var missing = emptyList<CodexTool>()
     var nextStarts: List<CodexStart>? = null
     var enabled = false
     var installed = 0
@@ -94,7 +97,7 @@ class ThreadSessionCodexBackgroundTest {
             add(AgentEvent.ToolCallUpdated("same", ToolStatus.RUNNING, null, null, null))
           }
           addAll(fake.live)
-          add(AgentEvent.TurnEnded(reason, fake.nextStarts ?: starts))
+          add(AgentEvent.TurnEnded(reason, fake.nextStarts ?: starts, fake.missing))
         }
       })
       val agent = AgentDefinition(agentId, "Fake") {
@@ -117,6 +120,61 @@ class ThreadSessionCodexBackgroundTest {
         session.close()
       }
     }
+  }
+
+  @Test
+  fun replayKeepsASilentBuildAndChildAfterTheNotesCallEnds() = trial(listOf(command, child("worker")), agentId = "replay") {
+    CodexFormsDev.replay += id
+    try {
+      fake.live = listOf(
+        AgentEvent.ToolCallStarted("notes", "mcp.j3.update_notes", "execute"),
+        AgentEvent.ToolCallUpdated("notes", ToolStatus.RUNNING, null, null, null),
+      )
+      fake.missing = listOf(CodexTool("notes"))
+      session.send("test")
+      val live = session.liveWork.value
+      val later = live.live.maxOf { it.startedAt } + 62 * 60_000L
+      val details = j3.ui.details.liveGroups(live, turnRuns = false, queued = false, agentAlive = true, openedOnto = true, now = later)
+      val shown = details.background.orEmpty()
+      assertEquals(setOf("command:same", "child:worker"), shown.map { it.entry.taskId }.toSet())
+      assertTrue(shown.all { !it.ended && it.end.single().text == "1h 02m" })
+      assertTrue(shown.single { it.kind == LiveKind.COMMAND }.stop != null)
+      assertEquals(live.counts, store.get(id)!!.live)
+      val notes = items().filterIsInstance<TranscriptItem.ToolCall>().single { it.title == "mcp.j3.update_notes" }
+      assertTrue(notes.interrupted)
+      commandEnd(BackgroundState.FINISHED, 0, "build complete")
+      await { session.followedTasks == setOf("child:worker") }
+      assertEquals(0, rows().single { it.taskId == "command:same" }.exit)
+    }
+    finally {
+      CodexFormsDev.replay -= id
+    }
+  }
+
+  @Test
+  fun aDelayedResultRefinesOnlyTheOriginalToolOnce() = trial(emptyList()) {
+    val first = CodexTool("notes")
+    val second = CodexTool("notes")
+    fake.live = listOf(
+      AgentEvent.ToolCallStarted("notes", "mcp.j3.update_notes", "execute"),
+      AgentEvent.ToolCallUpdated("notes", ToolStatus.RUNNING, null, null, null),
+    )
+    fake.missing = listOf(first)
+    session.send("first")
+    assertTrue(call().interrupted)
+    assertTrue(session.liveWork.value.live.isEmpty())
+    fake.missing = listOf(second)
+    session.send("second")
+    fun calls() = items().filterIsInstance<TranscriptItem.ToolCall>()
+    fake.update(CodexUpdate(emptyList(), toolResult = CodexToolResult(first, ToolStatus.DONE)))
+    fake.update(CodexUpdate(emptyList(), toolResult = CodexToolResult(first, ToolStatus.FAILED)))
+    fake.update(CodexUpdate(emptyList(), toolResult = CodexToolResult(CodexTool("notes"), ToolStatus.DONE)))
+    fake.update(CodexUpdate(emptyList(), toolResult = CodexToolResult(second, ToolStatus.FAILED)))
+    await { calls().size == 2 && calls().none { it.interrupted } }
+    assertEquals(listOf(ToolStatus.DONE, ToolStatus.FAILED), calls().map { it.status })
+    assertTrue(rows().isEmpty() && notices().isEmpty())
+    assertTrue(session.followedTasks.isEmpty())
+    assertTrue(store.get(id)!!.live == session.liveWork.value.counts)
   }
 
   @Test

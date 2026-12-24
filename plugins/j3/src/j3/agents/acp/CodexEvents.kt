@@ -9,6 +9,8 @@ import com.agentclientprotocol.rpc.JsonRpcNotification
 import com.agentclientprotocol.rpc.JsonRpcResponse
 import com.agentclientprotocol.rpc.JsonRpcSuccessResponse
 import com.agentclientprotocol.rpc.MethodName
+import j3.agents.CodexTool
+import j3.agents.CodexToolResult
 import j3.agents.CodexUpdate
 import j3.agents.ToolStatus
 import j3.sessions.TAIL_MAX_BYTES
@@ -31,6 +33,10 @@ private const val DELIVERY_LIMIT = 400
 /** Read only tool notifications from this session. The SDK still receives all unrelated traffic. */
 internal class CodexEvents {
   private val tracker = CodexBackground()
+  /** Keep duplicate reports out of later prompts. After reuse a late result has no unique owner. */
+  private class ClosedTool(var pending: CodexTool?, var reused: Boolean = false)
+  private val closedTools = LinkedHashMap<String, ClosedTool>()
+  private var missing = emptyList<CodexTool>()
   private var starts = emptyList<CodexStart>()
   private var pendingStarts: CompletableDeferred<Unit>? = null
   private data class Delivery(val ready: CompletableDeferred<Unit>?, val update: CodexUpdate)
@@ -78,6 +84,21 @@ internal class CodexEvents {
 
   fun note(update: SessionUpdate, inPrompt: Boolean): Boolean {
     val call = reader.readCall(update) ?: return false
+    val closed = closedTools[call.id]
+    if (closed != null) {
+      if (call.fresh) {
+        closed.reused = true
+        closed.pending = null
+      }
+      else if (!closed.reused) {
+        val pending = closed.pending
+        if (pending != null && (call.status == ToolStatus.DONE || call.status == ToolStatus.FAILED)) {
+          closed.pending = null
+          deliver(CodexUpdate(emptyList(), toolResult = CodexToolResult(pending, call.status)))
+        }
+        return true
+      }
+    }
     val route = tracker.note(call, inPrompt)
     if (route.commandId != null) {
       val (raw, content) = when (update) {
@@ -101,9 +122,17 @@ internal class CodexEvents {
     val reason = (result["stopReason"] as? JsonPrimitive)?.content ?: return
     // Reserve a place for each running task. One notification can end several children.
     val pending = synchronized(deliveries) { deliveries.sumOf { it.update.ends.size } }
+    missing = tracker.missingTools().mapNotNull { id ->
+      val pending = if (closedTools.remove(id) == null) CodexTool(id) else null
+      closedTools[id] = ClosedTool(pending)
+      pending
+    }
+    while (closedTools.size > DELIVERY_LIMIT) closedTools.remove(closedTools.keys.first())
     starts = tracker.finish(reason, capacity = DELIVERY_LIMIT - pending)
-    if (starts.isNotEmpty()) pendingStarts = CompletableDeferred()
+    if (starts.isNotEmpty() || missing.isNotEmpty()) pendingStarts = CompletableDeferred()
   }
+
+  fun takeMissingTools() = missing.also { missing = emptyList() }
 
   fun takeStarts() = starts.also { starts = emptyList() }
 
@@ -137,7 +166,8 @@ internal class CodexEvents {
 
   fun abortPending() {
     tracker.resetTurn()
-    if (starts.isNotEmpty()) {
+    if (starts.isNotEmpty() || missing.isNotEmpty()) {
+      missing = emptyList()
       starts = emptyList()
       installed()
     }
