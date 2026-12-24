@@ -16,13 +16,17 @@ class TabNameFieldTest {
   private val row = JPanel(FlowLayout(FlowLayout.LEFT, 10, 5)).apply { add(tab); add(next) }
   private val over = JLayeredPane().apply { add(row); setSize(800, 100) }
   private val ends = ArrayList<String>()
+  private var showing = true
   private fun field(text: String = "Totals", automatic: String = "Round the totals") =
-    TabNameField(tab, over, Renaming("t", text, automatic, RenamePlace.TAB), { ends += "keep $it" }, { ends += "leave $it" })
+    TabNameField(tab, over, Renaming("t", text, automatic, RenamePlace.TAB), { ends += "keep $it" }, { ends += "leave $it" }, { showing })
 
   private fun lay() {
     row.setBounds(0, 20, 800, 40)
     row.doLayout()
   }
+
+  /** The label was laid out: its listeners hear it later in the app, and here now. */
+  private fun told() = tab.componentListeners.forEach { it.componentResized(java.awt.event.ComponentEvent(tab, java.awt.event.ComponentEvent.COMPONENT_RESIZED)) }
 
   private fun onUi(test: () -> Unit) = SwingUtilities.invokeAndWait { lay(); test() }
 
@@ -33,7 +37,7 @@ class TabNameFieldTest {
     val field = field()
     field.open()
     lay()
-    tab.componentListeners.forEach { it.componentResized(java.awt.event.ComponentEvent(tab, java.awt.event.ComponentEvent.COMPONENT_RESIZED)) }
+    told()
     assertEquals(240 to 20, field.field.width to field.field.height)
     // The words begin where they stood: behind the badge, one edge and one inset into the field.
     val words = SwingUtilities.convertPoint(tab, 16 + tab.iconTextGap, 0, over).x
@@ -85,6 +89,49 @@ class TabNameFieldTest {
     val field = field()
     field.end()
     field.open()
+    assertEquals(listOf(row), over.components.toList())
+    assertEquals(listOf("leave false"), ends)
+  }
+
+  @Test
+  fun `a tab that was closed before the field opened gets none`() = onUi {
+    val field = field()
+    showing = false
+    field.open()
+    assertEquals(listOf(row), over.components.toList())
+    assertEquals(listOf("leave false"), ends)
+  }
+
+  @Test
+  fun `a name that gets shorter meanwhile leaves the field its room`() = onUi {
+    tab.clear()
+    tab.append("Round the totals per order, not per line, and keep the exact line prices for the three tax rates")
+    lay()
+    val field = field()
+    field.open()
+    lay()
+    told()
+    tab.clear()
+    tab.append("Totals")
+    lay()
+    told()
+    lay()
+    told()
+    assertEquals(240, field.field.width)
+    assertTrue(SwingUtilities.convertPoint(next, 0, 0, over).x >= field.field.x + 240, "nothing of the next tab is covered")
+    field.end()
+  }
+
+  @Test
+  fun `where the row of tabs cuts the tab, the field is cut too, and a tab out of sight has none`() = onUi {
+    val field = field()
+    field.open()
+    lay()
+    row.setSize(100, 40)
+    told()
+    assertEquals(100, field.field.x + field.field.width)
+    row.setSize(0, 40)
+    told()
     assertEquals(listOf(row), over.components.toList())
     assertEquals(listOf("leave false"), ends)
   }

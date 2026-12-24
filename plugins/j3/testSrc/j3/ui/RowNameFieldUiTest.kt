@@ -178,6 +178,37 @@ class RowNameFieldUiTest {
   }
 
   @Test
+  fun `a paste over the whole name that ends as the old name did is taken from its start`() = list {
+    begin(text = "Z")
+    field().performTextInput("a".repeat(120) + "Z")
+    assertEquals("a".repeat(120), typed())
+  }
+
+  @Test
+  fun `Rename again on the same row begins again`() = list {
+    begin()
+    field().performTextInput("x")
+    begin()
+    field().assertIsFocused()
+    assertEquals(TITLE, typed())
+    assertEquals(TITLE, renaming?.text)
+  }
+
+  @Test
+  fun `a field that is scrolled out of sight is left`() = list {
+    runOnIdle { threads = threads + List(30) { J3Thread("m$it", "More $it", "/repo/shop", "claude", null, ThreadState.IDLE, "s$it", 0, 0).copy(finishedAt = 1, firstPrompt = "More") } }
+    waitForIdle()
+    begin()
+    onNodeWithTag(THREAD_LIST).performMouseInput { moveTo(center); scroll(3f) }
+    waitForIdle()
+    assertEquals(emptyList<String>(), said.filter { it.startsWith("leave") && renaming != null })
+    onNodeWithTag(THREAD_LIST).performMouseInput { moveTo(center); scroll(200f) }
+    waitForIdle()
+    assertEquals(listOf("leave t"), said)
+    field().assertDoesNotExist()
+  }
+
+  @Test
   fun `the row that has the focus of the list is known, for the key of Rename`() = list {
     onNodeWithText("Plan the release").performClick()
     waitForIdle()

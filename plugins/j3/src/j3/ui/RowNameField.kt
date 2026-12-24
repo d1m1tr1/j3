@@ -51,10 +51,16 @@ private val nameInput = InputTransformation {
   val before = originalText
   val after = asCharSequence()
   if (after.contentEquals(before)) return@InputTransformation
-  var start = 0
-  while (start < before.length && start < after.length && before[start] == after[start]) start++
-  var end = 0
-  while (end < before.length - start && end < after.length - start && before[before.length - 1 - end] == after[after.length - 1 - end]) end++
+  // What was picked, or the place of the caret, is what the new words stand in.
+  var start = originalSelection.min
+  var end = before.length - originalSelection.max
+  if (after.length < start + end || !after.startsWith(before.subSequence(0, start)) || !after.endsWith(before.subSequence(before.length - end, before.length))) {
+    // Another change, such as Backspace: what is new is between the parts that are alike.
+    start = 0
+    while (start < before.length && start < after.length && before[start] == after[start]) start++
+    end = 0
+    while (end < before.length - start && end < after.length - start && before[before.length - 1 - end] == after[after.length - 1 - end]) end++
+  }
   val typed = after.subSequence(start, after.length - end).toString()
   val takes = nameTakes(after.length - typed.length, typed)
   if (takes != typed) {

@@ -1078,15 +1078,11 @@ internal class ThreadsController(private val project: Project, private val scope
   internal var focusedRow: String? = null
     private set
 
-  /** The field on a tab that is open. On the UI thread. */
-  private var tabName: TabNameField? = null
-
   /** Edits the name of the thread [threadId] on its tab, in [window] when it has one there. */
   internal fun renameOnTab(threadId: String, window: com.intellij.openapi.fileEditor.impl.EditorWindow?) {
-    tabName?.end()
     val of = renames.begin(threadId, RenamePlace.TAB) ?: return
-    tabName = openTabName(project, of, window, keep = { name -> tabName = null; renames.keep(of, name) }, leave = { tabName = null; renames.leave(of) })
-    if (tabName == null) renames.leave(of)
+    val field = openTabName(project, of, window, keep = { name -> renames.keep(of, name) }, leave = { renames.leave(of) })
+    if (field == null) renames.leave(of) else renames.closeTab = field::end
   }
 
   /** The thread whose row menu is open, while it is: its row keeps its place in the list. Null for none. */

@@ -619,7 +619,7 @@ private fun ThreadListRow(
         onStarter = actions.open, onOpen = { actions.open(row.threadId) }, onMenu = { actions.menu(row.threadId) }, customActions = custom, state = state,
         onAnswer = onAnswer, answerPressed = answerPressed, onWordDropped = { wordDropped = it },
         dropWords = if (takesDrop) dropWord("thread") else null,
-        nameField = renaming?.let { { Box(Modifier.onGloballyPositioned { at -> fieldAt = at.boundsInRoot().inflate(KitSpace.s1.toFloat()) }) { RowNameField(it, { name -> actions.keepName(it, name) }) { actions.leaveName(it) } } } },
+        nameField = renaming?.let { { Box(Modifier.onGloballyPositioned { at -> fieldAt = at.boundsInRoot().inflate(KitSpace.s1.toFloat()) }) { androidx.compose.runtime.key(it) { RowNameField(it, { name -> actions.keepName(it, name) }) { actions.leaveName(it) } } } } },
       )
     }
     if (takesDrop) KitDropMark(null, RoundedCornerShape(KitRadius.dp.card))

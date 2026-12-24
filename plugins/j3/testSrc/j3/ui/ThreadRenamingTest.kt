@@ -42,7 +42,7 @@ class ThreadRenamingTest {
   fun `Enter keeps the name, an empty field brings the automatic one back, and nothing else of the thread changes`() = rig { store, id, renames, saved, _, _ ->
     val before = store.get(id)!!
     val first = renames.begin(id, RenamePlace.ROW)!!
-    assertEquals(Renaming(id, "Round the totals per order", "Round the totals per order", RenamePlace.ROW), first)
+    assertEquals(listOf(id, "Round the totals per order", "Round the totals per order", RenamePlace.ROW), listOf(first.threadId, first.text, first.automatic, first.place))
     assertEquals(first, renames.now.value)
     renames.keep(first, " Cart\n totals ")!!.join()
     assertNull(renames.now.value)
@@ -74,6 +74,36 @@ class ThreadRenamingTest {
     val second = renames.begin(other, RenamePlace.TAB)!!
     renames.leave(first)
     assertEquals(second, renames.now.value)
+    // Enter in a field that another one has replaced comes too late.
+    assertNull(renames.keep(first, "Too late"))
+    assertEquals(second, renames.now.value)
+  }
+
+  @Test
+  fun `a second edit of the same name is one of its own, and closes the field of a tab first`() = rig { _, id, renames, _, _, _ ->
+    val first = renames.begin(id, RenamePlace.TAB)!!
+    val closed = ArrayList<Renaming?>()
+    renames.closeTab = { closed += renames.now.value }
+    val second = renames.begin(id, RenamePlace.TAB)!!
+    assertEquals(listOf<Renaming?>(first), closed)
+    renames.leave(first)
+    assertEquals(second, renames.now.value)
+    renames.begin(id, RenamePlace.ROW)
+    assertEquals(1, closed.size, "it is closed once")
+  }
+
+  @Test
+  fun `of two names given one after the other the second stays`() = withTempHome {
+    agentTest { background ->
+      val thread = J3Thread("t", "Totals", "/tmp", "claude", null, ThreadState.IDLE, null, 0, 0)
+      val written = java.util.Collections.synchronizedList(ArrayList<String>())
+      val renames = ThreadRenaming(background, { thread }, { _, name -> if (name == "First") Thread.sleep(200); written += name; null }, {}, { _, _ -> })
+      val one = renames.keep(renames.begin("t", RenamePlace.ROW)!!, "First")!!
+      val two = renames.keep(renames.begin("t", RenamePlace.ROW)!!, "Second")!!
+      one.join()
+      two.join()
+      assertEquals(listOf("First", "Second"), written.toList())
+    }
   }
 
   @Test

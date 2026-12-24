@@ -33,6 +33,7 @@ private const val TAB_FIELD_HEIGHT = 20
  */
 internal class TabNameField(
   private val name: SimpleColoredComponent, private val over: JLayeredPane, renaming: Renaming, private val keep: (String) -> Unit, private val leave: (byKey: Boolean) -> Unit,
+  private val showing: () -> Boolean = { name.isShowing },
 ) {
   private val pads: Insets = name.ipad
   private val inset = KitSpace.s1
@@ -64,26 +65,40 @@ internal class TabNameField(
   fun open() {
     // Another field was opened, or the tab went, while this one waited for the focus.
     if (edit.ended) return
-    // The words stand in the field where they stood in the tab.
-    val needs = wordsAt() - JBUI.scale(inset) - 1 + JBUI.scale(TAB_FIELD_WIDTH)
-    val more = (needs - name.preferredSize.width).coerceAtLeast(0)
-    name.ipad = Insets(pads.top, pads.left, pads.bottom, pads.right + more)
-    name.revalidate()
+    if (!showing()) return edit.end(byKey = false)
     over.add(field, JLayeredPane.PALETTE_LAYER)
     // The tab moves with the tabs before it: each part around the label is looked at.
     var at: Component? = name
     while (at != null && at !== over && at !is JBTabsImpl) { at.addComponentListener(moves); watched += at; at = at.parent }
     name.addHierarchyListener(hides)
     place()
+    if (edit.ended) return
     field.selectAll()
     field.requestFocusInWindow()
   }
 
+  /** Gives the label the room that the field needs beside its words, which can change while the field is open. */
+  private fun widen() {
+    // The words stand in the field where they stood in the tab.
+    val needs = wordsAt() - JBUI.scale(inset) - 1 + JBUI.scale(TAB_FIELD_WIDTH)
+    val words = name.preferredSize.width - (name.ipad.right - pads.right)
+    val right = pads.right + (needs - words).coerceAtLeast(0)
+    if (name.ipad.right == right) return
+    name.ipad = Insets(pads.top, pads.left, pads.bottom, right)
+    name.revalidate()
+  }
+
   private fun place() {
     if (edit.ended || name.parent == null) return
-    val at = SwingUtilities.convertPoint(name, Point(wordsAt() - JBUI.scale(inset) - 1, 0), over)
+    widen()
+    // Only what is seen of the tab: a full row of tabs cuts the last one, and lays those out of sight at nothing.
+    val seen = name.visibleRect
+    val from = (wordsAt() - JBUI.scale(inset) - 1).let { if (seen.x > 0) maxOf(it, seen.x) else it }
+    val wide = minOf(JBUI.scale(TAB_FIELD_WIDTH), seen.x + seen.width - from)
+    if (wide <= 0) return edit.end(byKey = false)
+    val at = SwingUtilities.convertPoint(name, Point(from, 0), over)
     val high = JBUI.scale(TAB_FIELD_HEIGHT)
-    field.setBounds(at.x, at.y + (name.height - high) / 2, JBUI.scale(TAB_FIELD_WIDTH), high)
+    field.setBounds(at.x, at.y + (name.height - high) / 2, wide, high)
     over.repaint()
   }
 

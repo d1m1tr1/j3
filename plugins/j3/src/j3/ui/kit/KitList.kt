@@ -49,6 +49,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
@@ -197,7 +198,18 @@ fun KitList(
 
   // The row whose text is edited is the one that the list's focus comes back to.
   val fieldRow = (0 until count).firstOrNull(hasField)
-  LaunchedEffect(fieldRow?.let { key?.invoke(it) ?: it }) { fieldRow?.let(::focus) }
+  val fieldKey = fieldRow?.let { key?.invoke(it) ?: it }
+  LaunchedEffect(fieldKey) {
+    if (fieldRow == null) return@LaunchedEffect
+    focus(fieldRow)
+    fun inSight() = state.scroll.layoutInfo.let { at -> at.visibleItemsInfo.any { (it.key == fieldKey || it.index == fieldKey) && it.offset + it.size > at.viewportStartOffset && it.offset < at.viewportEndOffset } }
+    // A list keeps a row that has the focus, also far out of sight: nobody would see what is typed there, so the list takes the focus back.
+    androidx.compose.runtime.snapshotFlow { inSight() }.let { seen ->
+      seen.first { it }
+      seen.first { !it }
+    }
+    if (where.inList && !where.listSelf) requester.requestFocus()
+  }
 
   fun handle(event: KeyEvent): Boolean {
     byPointer = false

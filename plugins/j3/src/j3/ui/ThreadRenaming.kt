@@ -20,8 +20,11 @@ internal fun renameWord(key: String, vararg parts: Any): String =
 /** Where the name of a thread is edited: in its row of the list, or on its tab. */
 enum class RenamePlace { ROW, TAB }
 
-/** The name of the thread [threadId] is being edited: the field begins with [text], and shows [automatic] while it is empty. */
-data class Renaming(val threadId: String, val text: String, val automatic: String, val place: RenamePlace)
+/**
+ * The name of the thread [threadId] is being edited: the field begins with [text], and shows [automatic] while it is empty. Each edit is one
+ * of its own, also a second one of the same name: no `data class`.
+ */
+class Renaming(val threadId: String, val text: String, val automatic: String, val place: RenamePlace)
 
 /** The field for the name of [thread]: with nothing in it where the thread has no message and no name of its own. */
 internal fun renamingOf(thread: J3Thread, place: RenamePlace): Renaming {
@@ -52,25 +55,38 @@ internal class ThreadRenaming(
   private val _now = MutableStateFlow<Renaming?>(null)
   val now: StateFlow<Renaming?> = _now
 
+  /** Closes the field on a tab that is open, or waits to open. On the UI thread. */
+  var closeTab: (() -> Unit)? = null
+
+  /** The save that was asked for last: the next one waits for it, so of two names of a thread the later one stays. */
+  private var last: Job? = null
+
   /** Opens the field for the thread [threadId], in place of any other one. Null for a thread that is gone. */
-  fun begin(threadId: String, place: RenamePlace): Renaming? = get(threadId)?.let { renamingOf(it, place) }?.also { _now.value = it }
+  fun begin(threadId: String, place: RenamePlace): Renaming? {
+    closeTab.also { closeTab = null }?.invoke()
+    return get(threadId)?.let { renamingOf(it, place) }?.also { _now.value = it }
+  }
 
   /** Closes the field [of] with nothing changed. One that was opened since stays. */
   fun leave(of: Renaming) {
     _now.compareAndSet(of, null)
   }
 
-  /** Closes the field [of] and gives the thread the name [typed]; an empty one brings the automatic name back. Null when there is nothing to save. */
+  /**
+   * Closes the field [of] and gives the thread the name [typed]; an empty one brings the automatic name back. Null when there is nothing to
+   * save, and when another field was opened since. On the UI thread.
+   */
   fun keep(of: Renaming, typed: String): Job? {
-    leave(of)
-    if (typed == of.text) return null
+    if (!_now.compareAndSet(of, null) || typed == of.text) return null
+    val before = last
     return scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+      before?.join()
       try { write(of.threadId, typed)?.let(saved) }
       catch (e: kotlinx.coroutines.CancellationException) { throw e }
       catch (e: Exception) {
         com.intellij.diagnostic.rethrowControlFlowException(e)
         get(of.threadId)?.let { failed(it.id, renameWord("rename.failed", it.title)) }
       }
-    }
+    }.also { last = it }
   }
 }
