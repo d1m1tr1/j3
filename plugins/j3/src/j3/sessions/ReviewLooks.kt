@@ -26,6 +26,8 @@ internal class ReviewLooks(private val threadId: String, private val store: Thre
     val paths = LinkedHashSet<String>()
     var look = FolderLook(from = snapshot?.index)
     var done = false
+    /** Something of it ran at the last look: one more is owed when that has ended. */
+    var owed = false
     /** The message before, whose work still runs: it is the last one again when this one never goes. */
     var previous: Base? = null
   }
@@ -70,7 +72,19 @@ internal class ReviewLooks(private val threadId: String, private val store: Thre
     if (gap != null) base.look = base.look.copy(gap = base.look.gap ?: gap)
     write(turn, base.look)
     base.done = !runs
+    base.owed = runs
     due(if (runs) LookDue(turn, again = true) else null)
+  }
+
+  /** Whether the message of turn [turn] is the last one that is looked at. */
+  fun looksAt(turn: Int): Boolean = base?.turn == turn
+
+  /** What the message of turn [turn] left running has ended: true for the first who comes to look, and only while it is the last message. One end, one look. */
+  @Synchronized
+  fun claim(turn: Int): Boolean {
+    val base = base?.takeIf { it.turn == turn && !it.done && it.owed } ?: return false
+    base.owed = false
+    return true
   }
 
   /** The message of turn [turn] never went to the agent: nothing is looked at for it. The turn before it when something of that one still ran as this one was made ready; it is looked at again. */

@@ -111,6 +111,11 @@ internal class WakingAgent(
     override fun end(reason: String) = finish(by = reason)
   }
 
+  /** What the agent says to a message with files before it is sent: null takes it. */
+  @Volatile var checks: suspend () -> String? = { null }
+
+  override suspend fun check(message: j3.agents.Message): String? = checks()
+
   private val signals = Channel<Unit>(Channel.UNLIMITED)
   private val waiting = ConcurrentLinkedQueue<Woken>()
   private val lock = Any()

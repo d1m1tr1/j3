@@ -3808,7 +3808,8 @@ class ThreadSession(
     val signIn = run.sent && run.taken?.signInRefused == true && !worked.get()
     val refused = inTurn && old?.opening == true && origin == MessageOrigin.USER && (!run.sent || signIn)
     val opened = refused && !switches
-    if (run.noTurn || run.settled || run.notStarted) lookForgets(turn)
+    // A message whose files the agent refuses, or whose context the disk does, waits in the queue again: it never went either.
+    if (run.noTurn || run.settled || run.notStarted || run.backInQueue) lookForgets(turn)
     val takenBack = inTurn && ((!run.sent && (run.waitsFor != null || switches || run.yields)) || refused)
     if (takenBack && old != null) {
       lookForgets(turn)
@@ -4700,8 +4701,18 @@ class ThreadSession(
   /** The message of turn [turn] never went to the agent of a review: the one before it is the last again, with the work that it left running. */
   private fun lookForgets(turn: Int) {
     val before = reviewLooks.forget(turn) ?: return
-    // That work ended while this message was on its way: nobody looked then.
-    if (_liveWork.value.live.isEmpty()) snapshotAfter(before, "after the work of turn $before")
+    // That work ended while this message was on its way: nobody looked then. Or the one who waits for the end is here first.
+    if (_liveWork.value.live.isNotEmpty()) lookWhenOver(before)
+    else if (reviewLooks.claim(before)) snapshotAfter(before, "after the work of turn $before")
+  }
+
+  /** The folder is looked at once more when what the message of turn [turn] left running has ended. */
+  private fun lookWhenOver(turn: Int) {
+    lookLater?.cancel()
+    lookLater = scope.launch {
+      _liveWork.first { it.live.isEmpty() }
+      if (reviewLooks.claim(turn)) snapshotAfter(turn, "after the work of turn $turn")
+    }
   }
 
   /**
@@ -4709,16 +4720,14 @@ class ThreadSession(
    * it is looked at once more when that has ended. How something ended is not known when its agent went while it ran.
    */
   private suspend fun lookAfter(turn: Int, taken: j3.checkpoints.TakeResult) {
+    // Its message never went: the wait for the work of the one before goes on.
+    if (!reviewLooks.looksAt(turn)) return
     val work = _liveWork.value
     val runs = work.live.isNotEmpty()
     val began = reviewLooks.began(turn)
     val unknown = work.entries.any { it.state == LiveState.GONE && (it.endedAt ?: Long.MAX_VALUE) >= began }
     inLookTime({ reviewLooks.look(turn, taken, runs, unknown) }) { reviewLooks.look(turn, j3.checkpoints.TakeResult.TimedOut, runs, unknown) }
-    lookLater?.cancel()
-    lookLater = if (!runs) null else scope.launch {
-      _liveWork.first { it.live.isEmpty() }
-      if (reviewLooks.open == turn) snapshotAfter(turn, "after the work of turn $turn")
-    }
+    if (runs) lookWhenOver(turn) else lookLater?.cancel()
   }
 
   /**

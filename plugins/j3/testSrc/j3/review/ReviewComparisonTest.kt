@@ -267,6 +267,57 @@ class ReviewComparisonTest {
     assertEquals(null, looks.forget(2))
   }
 
+  /** A message with a file that the agent does not take: it waits in the queue again. */
+  private suspend fun Rig.refused(meanwhile: suspend () -> Unit = {}) {
+    f.agent().checks = { meanwhile(); "This agent does not take this file." }
+    val file = Files.writeString(repo.resolveSibling("note.txt"), "x")
+    f.session.submit(j3.agents.Message("and this", listOf(j3.agents.Attachment(file.toString(), "note.txt", j3.agents.AttachmentKind.FILE))), onWaiting = {})
+    f.await("it is refused") { f.items().any { it is TranscriptItem.Notice && it.isError } && !f.session.busy }
+    f.session.awaitSnapshots()
+  }
+
+  private fun Rig.labels() = Checkpoints(f.id, repo).list().map { it.label }
+
+  @Test
+  fun `a next message whose file the agent refuses leaves the work of the one before to be looked at`() = review(turn = { _, _ -> subagentEvents() + ended }) { r ->
+    r.says("review")
+    r.refused()
+    assertEquals(LookDue(1, again = true), r.f.thread().lookDue)
+    r.write("late.txt")
+    r.f.agent().stepsRead(AgentEvent.BackgroundReported(j3.threads.TRIAL_AGENT))
+    r.f.await("it is looked at") { r.f.thread().lookDue == null }
+    r.f.session.awaitSnapshots()
+    assertEquals(listOf("t1-looked" to "Files changed during this review: late.txt. j3 cannot tell who changed them."), r.lines().map { it.key to it.text })
+    assertEquals(1, r.labels().count { it == "after the work of turn 1" })
+  }
+
+  @Test
+  fun `work that ends while a message is refused is looked at once`() = review(turn = { _, _ -> subagentEvents() + ended }) { r ->
+    r.says("review")
+    r.refused {
+      r.write("late.txt")
+      r.f.agent().stepsRead(AgentEvent.BackgroundReported(j3.threads.TRIAL_AGENT))
+      r.f.await("the work has ended") { r.f.thread().liveWork == 0 }
+    }
+    r.f.await("it is looked at") { r.f.thread().lookDue == null }
+    r.f.session.awaitSnapshots()
+    assertEquals(listOf("t1-looked"), r.lines().map { it.key })
+    assertEquals(1, r.labels().count { it == "after the work of turn 1" })
+  }
+
+  @Test
+  fun `one end of the work has one look, whoever comes first`() = review { r ->
+    val looks = j3.sessions.ReviewLooks(r.f.id, r.f.store, { Checkpoints(r.f.id, Path.of(it)) })
+    val checkpoints = Checkpoints(r.f.id, r.repo)
+    looks.begin(1, r.repo.toString(), checkpoints.tryTake("before turn 1"))
+    assertEquals(false, looks.claim(1), "nothing was left running")
+    looks.look(1, checkpoints.tryTake("after turn 1"), runs = true)
+    looks.begin(2, r.repo.toString(), checkpoints.tryTake("before turn 2"))
+    assertEquals(false, looks.claim(1), "another message is on its way")
+    looks.forget(2)
+    assertEquals(listOf(true, false), listOf(looks.claim(1), looks.claim(1)))
+  }
+
   @Test
   fun `work whose end nobody told is said, also when its agent went before the look`() = review(turn = { _, _ -> subagentEvents() + ended }) { r ->
     r.says("review")
