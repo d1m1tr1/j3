@@ -327,6 +327,9 @@ private class InstallWindow(private val project: Project?, parent: Component?, p
   private val installs = AgentInstallsService.getInstance().installs
   private val model = InstallModel(scope, agentId, { again -> installs.offer(agentId, again) }, { shown -> installs.start(project, shown) { place(it) } }, installs.runs, last)
   private val middle = JPanel(BorderLayout())
+
+  /** The number of the install whose terminal is in the window. */
+  private var placed: Long? = null
   private val panels = ArrayList<JComponent>()
 
   private val actions = InstallWindowActions(pick = model::pick, run = model::run, look = { model.look() }, close = { close(CANCEL_EXIT_CODE) }, act = ::act, browse = { BrowserUtil.browse(it) })
@@ -341,7 +344,7 @@ private class InstallWindow(private val project: Project?, parent: Component?, p
     if (model.shown.value is InstallShown.Ran) installs.shown(agentId, true)
     // Also an install that another window began, and one whose window was closed before it had its terminal.
     scope.launch {
-      model.shown.collect { shown -> if (shown is InstallShown.Ran && shown.install.command != null && middle.componentCount == 0) installs.terminal(agentId)?.let(::place) }
+      model.shown.collect { shown -> if (shown is InstallShown.Ran && shown.install.command != null && shown.install.number != placed) installs.terminal(agentId)?.let(::place) }
     }
   }
 
@@ -357,6 +360,7 @@ private class InstallWindow(private val project: Project?, parent: Component?, p
     // A window of the agent that is open by now takes it by itself.
     if (isDisposed) return if (agentId in open) Unit else openInstall(project, null, agentId, last = true)
     val component = terminal.component ?: return
+    placed = installs.runs.value[agentId]?.number
     middle.removeAll()
     component.preferredSize = Dimension(KitSwing.space(INSTALL_WIDTH), KitSwing.space(TERMINAL_HEIGHT))
     middle.add(component, BorderLayout.CENTER)

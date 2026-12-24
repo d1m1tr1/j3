@@ -111,10 +111,10 @@ internal class InstallModel(
     _shown.value = shown
   }
 
-  /** An install of the agent moved: the one that is shown, or one that began while the ways were shown. */
+  /** An install of the agent moved: the one that is shown, or one that began while the ways or the end of another one were shown. */
   @Synchronized
   private fun changed(install: InstallOf) {
-    if (install.number == follows || (follows == null && install.run.isOpen)) follow(install)
+    if (install.number == follows || install.run.isOpen) follow(install)
   }
 
   private fun follow(install: InstallOf) {

@@ -167,4 +167,13 @@ class InstallModelTest {
     window.model.shown.first { it is InstallShown.Ran }
     assertEquals(2, window.started.toSet().size)
   }
+
+  @Test
+  fun `a window that shows the end of an install goes on with the next one`() = agentTest { scope ->
+    val window = Window(scope, last = true, before = InstallOf(1, InstallRun.NotThere(1)))
+    window.says(2, InstallRun.Running(true))
+    window.model.shown.first { (it as? InstallShown.Ran)?.install?.number == 2L }
+    window.says(2, InstallRun.Installed("2.1.357", false, true, 0))
+    window.model.shown.first { (it as? InstallShown.Ran)?.install?.run is InstallRun.Installed }
+  }
 }
