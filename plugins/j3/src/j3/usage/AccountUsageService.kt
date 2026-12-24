@@ -1,5 +1,6 @@
 package j3.usage
 
+import com.intellij.diagnostic.rethrowControlFlowException
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.logger
@@ -68,9 +69,11 @@ suspend fun installedCodexLimits(gate: AgentGate = AGENT_GATE): List<UsageLimit>
 /**
  * Asks the Codex at [codex] for the account's limits the way its own programs do: `codex app-server`, one question, and the process
  * is stopped. It uses the sign-in Codex already has, and no prompt is sent. Null when Codex is not there, not signed
- * in, or does not answer in time. [ended] is told what of it still runs at the end.
+ * in, or does not answer in time. [ended] is told what of it still runs at the end, and whether that is certain.
  */
-fun readCodexLimits(codex: String, env: Map<String, String>, timeoutMs: Long = 15_000, ended: (AgentEnd) -> Unit = {}): List<UsageLimit>? {
+fun readCodexLimits(codex: String, env: Map<String, String>, timeoutMs: Long = 15_000, ended: (AgentEnd) -> Unit = {},
+                    /** The processes that a process started; it throws when the system does not list them. */
+                    startedBy: (Process) -> List<ProcessHandle> = { it.descendants().toList() }): List<UsageLimit>? {
   val builder = ProcessBuilder(codex, "app-server").redirectError(ProcessBuilder.Redirect.DISCARD)
   builder.environment().putAll(env)
   val process = try {
@@ -83,8 +86,16 @@ fun readCodexLimits(codex: String, env: Map<String, String>, timeoutMs: Long = 1
   // found. `codex` is a launcher that starts the real program a moment later, so one look right after the start is
   // usually too early; it is taken again after the questions are written and after the wait.
   val children = LinkedHashSet<ProcessHandle>()
+  // A listing that failed can have missed one: then nobody can tell whether all have ended.
+  var unsure = false
   fun remember() {
-    runCatching { children.addAll(process.descendants().toList()) }
+    try {
+      children.addAll(startedBy(process))
+    }
+    catch (e: Exception) {
+      rethrowControlFlowException(e)
+      unsure = true
+    }
   }
   remember()
   val reader = process.inputStream.bufferedReader()
@@ -127,7 +138,7 @@ fun readCodexLimits(codex: String, env: Map<String, String>, timeoutMs: Long = 1
       all.filter { it.isAlive }.forEach { runCatching { it.destroyForcibly() } }
       awaitGone(all.toList(), 2_000)
     }
-    ended(AgentEnd(all.filter { it.isAlive }))
+    ended(AgentEnd(all.filter { it.isAlive }, unsure))
     // Only now the pipes, and the raw ones: closing the BufferedReader can wait for ever on the thread that sits in
     // readLine() on it. With every process dead that thread sees the end of the stream by itself.
     runCatching { process.inputStream.close() }

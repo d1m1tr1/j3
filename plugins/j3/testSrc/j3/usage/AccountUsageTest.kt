@@ -232,4 +232,25 @@ class AccountUsageTest {
       process.destroyForcibly()
     }
   }
+
+  @Test
+  fun `a listing of the processes that failed leaves the end of the read uncertain`(@org.junit.jupiter.api.io.TempDir dir: java.nio.file.Path) {
+    val codex = dir.resolve("codex")
+    java.nio.file.Files.writeString(codex, "#!/bin/sh\nexit 0\n")
+    codex.toFile().setExecutable(true)
+    /** Whether the end is certain when the listing with the number [fails] fails. */
+    fun unsure(fails: Int?): Boolean {
+      val ends = ArrayList<j3.agents.AgentEnd>()
+      var listings = 0
+      readCodexLimits(codex.toString(), emptyMap(), 5_000, ended = { ends += it }) { process ->
+        if (listings++ == fails) error("no listing")
+        process.descendants().toList()
+      }
+      assertEquals(emptyList<ProcessHandle>(), ends.single().notEnded)
+      return ends.single().unsure
+    }
+    assertEquals(false, unsure(null))
+    assertEquals(true, unsure(0))
+    assertEquals(true, unsure(1))
+  }
 }
