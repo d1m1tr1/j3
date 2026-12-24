@@ -12,6 +12,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.unit.Velocity
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 
 /** Whether the conversation in [list] follows its end. Only a scroll of the user changes it, never one of j3's own. On the UI thread. */
 internal class ListFollow(private val list: LazyListState) {
@@ -58,10 +64,25 @@ internal class ListFollow(private val list: LazyListState) {
 internal fun KeepsEnd(list: LazyListState, follow: ListFollow, last: () -> Int) {
   LaunchedEffect(list, follow) {
     var before = 0
+    var way: Job? = null
     snapshotFlow { list.layoutInfo.viewportSize.height }.collect { height ->
       val lower = height < before
       before = height
-      if (lower && follow.on && last() >= 0) list.scrollToItem(last(), Int.MAX_VALUE / 2)
+      if (!lower) return@collect
+      way?.cancel()
+      // On its own: a wheel that still turns refuses it, and that must not end the look at the height.
+      way = launch {
+        while (follow.on && last() >= 0) {
+          try {
+            list.scrollToItem(last(), Int.MAX_VALUE / 2)
+            break
+          }
+          catch (e: CancellationException) {
+            currentCoroutineContext().ensureActive()
+            snapshotFlow { list.isScrollInProgress }.first { !it }
+          }
+        }
+      }
     }
   }
 }

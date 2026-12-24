@@ -191,4 +191,20 @@ class ListFollowUiTest {
     assertEquals(before, runOnIdle { state.firstVisibleItemIndex to state.firstVisibleItemScrollOffset })
     assertFalse(atEnd())
   }
+
+  @Test
+  fun `a wheel that still turns does not end the keeping of the end`() = list {
+    // The user holds the list for a moment while the room gets less, and follows all the same.
+    val holds = kotlinx.coroutines.CompletableDeferred<Unit>()
+    runOnIdle { scope.launch { state.scroll(androidx.compose.foundation.MutatePriority.UserInput) { holds.await() } } }
+    waitForIdle()
+    runOnIdle { height = 120 }
+    waitForIdle()
+    holds.complete(Unit)
+    waitForIdle()
+    assertTrue(atEnd(), "after the wheel")
+    runOnIdle { height = 60 }
+    waitForIdle()
+    assertTrue(atEnd(), "and the next time")
+  }
 }
