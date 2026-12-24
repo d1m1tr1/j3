@@ -93,12 +93,11 @@ internal class PullReviews(private val project: Project, private val scope: Coro
  * The review thread of [pull] in [slug], of the [reviewer], in [folder]: read-only as every review thread is
  * ([j3.threads.J3Thread.isReview]), titled `Review PR #45: …`. Its id.
  */
-internal fun makePullReview(store: j3.threads.ThreadStore, folder: String, reviewer: j3.agents.AgentDefinition, pull: j3.pulls.Pull, slug: String): String {
-  val mode = j3.review.reviewMode(reviewer)
-  val made = store.create(
+internal fun makePullReview(store: j3.threads.ThreadStore, folder: String, reviewer: j3.agents.AgentDefinition, pull: j3.pulls.Pull, slug: String, known: Set<j3.permissions.PermissionMode>? = null): String {
+  val mode = j3.review.reviewMode(reviewer, known)
+  return store.create(
     folder, reviewer.id, null, j3.pulls.pullReviewTitle(pull.number, pull.title), wantsWorktree = false, permissionMode = mode,
     modeBeforePlan = j3.permissions.PermissionMode.SUPERVISED.takeIf { mode == j3.permissions.PermissionMode.PLAN },
-  )
-  store.update(made.id) { it.copy(reviewOfPull = PullReview(pull.number, slug, pull.url, pull.title)) }
-  return made.id
+    review = j3.threads.ReviewMark(ofPull = PullReview(pull.number, slug, pull.url, pull.title), reviewer = j3.sessions.identityOf(reviewer)),
+  ).id
 }

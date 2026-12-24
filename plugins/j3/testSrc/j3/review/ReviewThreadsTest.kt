@@ -24,6 +24,8 @@ class ReviewThreadsTest {
     val reviewed = store.create("/repo/j3", "claude", null, "Fix paste into composer")
     val ask = ReviewAsk(reviewed.id, reviewed.title, ChangeScope.BRANCH, "main", 18, reviewed.workDir)
     val sent = ArrayList<Pair<String, String>>()
+    val seen = ArrayList<Boolean>()
+    store.onThread = { _, now -> if (now.id != reviewed.id) seen += now.isReview }
     val first = startReview(store, ask, AgentDefinitions.replay, "Branch vs main") { id, prompt -> sent += id to prompt }!!
     assertTrue(first.made)
     val review = store.get(first.threadId)!!
@@ -32,6 +34,11 @@ class ReviewThreadsTest {
     assertNull(review.worktreePath)
     assertFalse(review.wantsWorktree)
     assertEquals(ReviewOf(reviewed.id, "Fix paste into composer", "Branch vs main · 18 files"), review.reviewOf)
+    // One write: nobody ever sees it as an ordinary thread. It is the program that was picked.
+    assertEquals(review.createdAt, review.updatedAt)
+    assertEquals(j3.threads.AgentIdentity("replay"), review.openingAs)
+    assertEquals(emptyList<Boolean>(), seen, "no second write")
+    assertNull(review.reviewer)
     assertEquals(listOf(first.threadId to reviewPrompt(ask)), sent)
     val again = startReview(store, ask, AgentDefinitions.replay, "Branch vs main") { id, prompt -> sent += id to prompt }!!
     assertEquals(ReviewStarted(first.threadId, made = false), again)
@@ -44,9 +51,9 @@ class ReviewThreadsTest {
 
   @Test
   fun `a reviewer with a Plan mode reviews in Plan, one without in Supervised`() {
-    assertEquals(PermissionMode.PLAN, reviewMode(AgentDefinitions.replay))
+    assertEquals(PermissionMode.PLAN, reviewMode(AgentDefinitions.replay, null))
     val plain = j3.agents.AgentDefinition("plain", "Plain", connect = { error("not started") })
-    assertEquals(PermissionMode.SUPERVISED, reviewMode(plain))
+    assertEquals(PermissionMode.SUPERVISED, reviewMode(plain, null))
   }
 
   @Test

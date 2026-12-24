@@ -34,6 +34,11 @@ class AgentDefinition(
    * belong to that session and its thread. They are never kept here: the threads of an agent share this object.
    */
   val learnsModes: Boolean = false,
+  /**
+   * Nobody has seen yet that this agent asks before it changes something, in the mode in which it should: it takes a prompt to find out. It
+   * counts as one that does not ask, so it reviews nothing ([j3.review.keepsToReading]).
+   */
+  val askingUnproven: Boolean = false,
   /** The entry of the settings this agent was made of; null for a built-in agent. */
   val custom: j3.settings.CustomAgent? = null,
   val connect: (CoroutineScope) -> AgentConnection,

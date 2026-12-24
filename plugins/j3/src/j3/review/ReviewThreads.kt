@@ -17,10 +17,6 @@ data class ReviewOf(val threadId: String, val title: String, val note: String)
 /** The review of [threadId] that is open: a review thread of it that is not settled. Null for none. */
 fun openReview(threads: List<J3Thread>, threadId: String): J3Thread? = threads.firstOrNull { it.reviewOf?.threadId == threadId && it.state != ThreadState.SETTLED }
 
-/** The mode a review thread starts in: the reviewer's Plan where it has one, else Supervised (ruling 11: read-only). */
-fun reviewMode(reviewer: AgentDefinition): PermissionMode =
-  if (PermissionMode.PLAN in reviewer.modeIds) PermissionMode.PLAN else PermissionMode.SUPERVISED
-
 /** `Branch vs main · 18 files`: the head line's words after the title. */
 fun reviewNote(scopeWords: String, files: Int): String = "$scopeWords · ${if (files == 1) "1 file" else "$files files"}"
 
@@ -44,17 +40,20 @@ private val PRESSES = Any()
 fun startReview(
   store: ThreadStore, ask: ReviewAsk, reviewer: AgentDefinition, scopeWords: String, startCommit: String? = null,
   secrets: Collection<String> = emptyList(),
+  /** The modes that the last session of the reviewer named, for an agent whose modes are known from there alone. */
+  known: Set<PermissionMode>? = null,
   send: (threadId: String, prompt: String) -> Unit,
 ): ReviewStarted? {
   val made = synchronized(PRESSES) {
     openReview(store.list(), ask.threadId)?.let { return ReviewStarted(it.id, made = false) }
     val reviewed = store.get(ask.threadId) ?: return null
-    val mode = reviewMode(reviewer)
-    val thread = store.create(
+    val mode = reviewMode(reviewer, known)
+    // One write makes it: nobody sees it as an ordinary thread, also after a crash.
+    store.create(
       ask.folder, reviewer.id, null, reviewTitle(ask.title, firstPrompt = reviewed.firstPrompt, secrets = secrets), wantsWorktree = false, permissionMode = mode,
       modeBeforePlan = PermissionMode.SUPERVISED.takeIf { mode == PermissionMode.PLAN },
+      review = j3.threads.ReviewMark(of = ReviewOf(ask.threadId, ask.title, reviewNote(scopeWords, ask.files)), reviewer = j3.sessions.identityOf(reviewer)),
     )
-    store.update(thread.id) { it.copy(reviewOf = ReviewOf(ask.threadId, ask.title, reviewNote(scopeWords, ask.files))) }
   }
   send(made.id, reviewPromptFor(ask, startCommit, firstPrompt = store.get(ask.threadId)?.firstPrompt, secrets = secrets))
   return ReviewStarted(made.id, made = true)

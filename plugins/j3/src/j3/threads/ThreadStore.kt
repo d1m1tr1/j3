@@ -182,7 +182,9 @@ open class ThreadStore(
     modeBeforePlan: j3.permissions.PermissionMode? = null,
     /** As [J3Thread.agentStandIn]. */
     agentStandIn: Boolean = false,
-  ): J3Thread = createIf(null, { null }, projectPath, agentId, modelId, title, wantsWorktree, effortId, permissionMode, baseBranch, modeBeforePlan, agentStandIn).first!!
+    /** For a review: what makes it one, in its first write. */
+    review: ReviewMark? = null,
+  ): J3Thread = createIf(null, { null }, projectPath, agentId, modelId, title, wantsWorktree, effortId, permissionMode, baseBranch, modeBeforePlan, agentStandIn, review).first!!
 
   /**
    * As [create], in one step with the changes of the thread [about]: [check] looks at it as it is then (null when it
@@ -192,12 +194,13 @@ open class ThreadStore(
     about: String?, check: (J3Thread?) -> String?,
     projectPath: String, agentId: String, modelId: String?, title: String, wantsWorktree: Boolean = false,
     effortId: String? = null, permissionMode: j3.permissions.PermissionMode = j3.permissions.PermissionMode.SUPERVISED, baseBranch: String? = null,
-    modeBeforePlan: j3.permissions.PermissionMode? = null, agentStandIn: Boolean = false,
+    modeBeforePlan: j3.permissions.PermissionMode? = null, agentStandIn: Boolean = false, review: ReviewMark? = null,
   ): Pair<J3Thread?, String?> {
     val now = System.currentTimeMillis()
     val thread = J3Thread(UUID.randomUUID().toString(), title, projectPath, agentId, modelId, ThreadState.IDLE, null, now, now,
                           permissionMode = permissionMode, effortId = effortId, wantsWorktree = wantsWorktree, baseBranch = baseBranch,
-                          modeBeforePlan = modeBeforePlan.takeIf { permissionMode == j3.permissions.PermissionMode.PLAN }, agentStandIn = agentStandIn)
+                          modeBeforePlan = modeBeforePlan.takeIf { permissionMode == j3.permissions.PermissionMode.PLAN }, agentStandIn = agentStandIn,
+                          reviewOf = review?.of, reviewOfPull = review?.ofPull, openingAs = review?.reviewer)
     val refusal = settled(thread.id) {
       check(about?.let { threads[it] })?.let { return@settled it }
       write(thread)
@@ -742,6 +745,22 @@ open class ThreadStore(
       write(next)
       threads[id] = next
       next
+    }
+    if (updated != null) changed(id)
+    return updated
+  }
+
+  /**
+   * Stores who reviews the thread [id]: on the disk first. A disk that refuses throws, and the pick from before stays everywhere. It is no
+   * work in the thread: its times and its place in the list stay. Null when nothing changed, for a thread that is gone and for a review.
+   */
+  fun setReviewer(id: String, pick: ReviewerPick?): J3Thread? {
+    val updated = settled(id) {
+      val current = threads[id]?.takeIf { !it.isReview && it.reviewer != pick } ?: return@settled null
+      current.copy(reviewer = pick).also {
+        write(it)
+        threads[id] = it
+      }
     }
     if (updated != null) changed(id)
     return updated
@@ -1332,3 +1351,6 @@ internal fun deleteCheckpointsOf(thread: J3Thread) {
     if (j3.checkpoints.Checkpoints(thread.id, Path.of(folder)).deleteAll()) return
   }
 }
+
+/** What makes a thread a review: the thread it reviews ([of]) or the pull request ([ofPull]), and the program that was picked for it, [reviewer]. */
+class ReviewMark(val of: j3.review.ReviewOf? = null, val ofPull: j3.pulls.PullReview? = null, val reviewer: AgentIdentity)

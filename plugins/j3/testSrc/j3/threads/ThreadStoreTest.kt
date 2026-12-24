@@ -1835,4 +1835,45 @@ class ThreadStoreTest {
       Files.setPosixFilePermissions(folder, before)
     }
   }
+
+  @Test
+  fun `the reviewer of a thread is on the disk first, moves nothing in the list, and stays when the thread changes its agent`() = withTempHome { home ->
+    val store = ThreadStore()
+    val thread = store.create("/repo", "claude", null, "T")
+    assertNull(thread.reviewer)
+    val codex = ReviewerPick(AgentIdentity("codex"), "Codex")
+    val picked = store.setReviewer(thread.id, codex)!!
+    assertEquals(codex to thread.updatedAt, picked.reviewer to picked.updatedAt)
+    assertNull(store.setReviewer(thread.id, codex), "nothing changed")
+    assertNull(store.setReviewer("gone", codex))
+    assertEquals(codex, ThreadStore().get(thread.id)?.reviewer)
+    val definitions = j3.agents.AgentDefinitions
+    val switched = j3.sessions.switched(picked, definitions.claude, definitions.codex, j3.permissions.PermissionMode.SUPERVISED, emptyList()) { 1L }
+    assertEquals("codex" to codex, switched.agentId to switched.reviewer)
+    // A disk that refuses leaves the pick from before, in memory too.
+    val folder = home.resolve("threads").resolve(thread.id)
+    val open = Files.getPosixFilePermissions(folder)
+    Files.setPosixFilePermissions(folder, java.nio.file.attribute.PosixFilePermissions.fromString("r-x------"))
+    try { org.junit.jupiter.api.assertThrows<java.io.IOException> { store.setReviewer(thread.id, null) } }
+    finally { Files.setPosixFilePermissions(folder, open) }
+    assertEquals(codex, store.get(thread.id)?.reviewer)
+    assertNull(store.setReviewer(thread.id, null)!!.reviewer)
+    // A review is not reviewed again.
+    val review = store.create("/repo", "codex", null, "Review: T", review = ReviewMark(of = j3.review.ReviewOf(thread.id, "T", ""), reviewer = AgentIdentity("codex")))
+    assertNull(store.setReviewer(review.id, codex))
+    assertEquals(true to AgentIdentity("codex"), ThreadStore().get(review.id)!!.let { it.isReview to it.openingAs })
+  }
+
+  @Test
+  fun `picks of two windows go one after the other, and the last one is on the disk`() = withTempHome { _ ->
+    val store = ThreadStore()
+    val id = store.create("/repo", "claude", null, "T").id
+    val names = List(24) { "A$it" }
+    val pool = java.util.concurrent.Executors.newFixedThreadPool(8)
+    try { names.map { name -> pool.submit { store.setReviewer(id, ReviewerPick(AgentIdentity(name), name)) } }.forEach { it.get() } }
+    finally { pool.shutdown() }
+    val last = store.get(id)?.reviewer
+    assertTrue(last?.name in names)
+    assertEquals(last, ThreadStore().get(id)?.reviewer)
+  }
 }

@@ -298,7 +298,7 @@ fun catalogDefinition(entry: AgentCatalogEntry, programs: () -> AgentProgramFind
   // The program as it was found: some start another one by the name they are called with.
   fun argv(ready: ReadyProgram) = listOf(ready.program.path) + command.drop(1)
   return AgentDefinition(
-    entry.id, entry.name, usageCommand = entry.usageCommand, learnsModes = true,
+    entry.id, entry.name, usageCommand = entry.usageCommand, learnsModes = true, askingUnproven = true,
     probe = ProbeWay.Handshake(
       SIGN_IN_NOT_CHECKED,
       { held -> programs().ready(entry.id, held, again = false).let { ProbeStart(it.env, argv(it)) } },

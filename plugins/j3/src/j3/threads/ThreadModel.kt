@@ -42,6 +42,10 @@ enum class TurnOutcome {
 @Serializable
 data class StartedBy(val threadId: String, val title: String)
 
+/** The agent that the user picked to review a thread: which program it is, and its [name], for the time when it is gone from Settings. */
+@Serializable
+data class ReviewerPick(val agent: AgentIdentity, val name: String)
+
 /** One conversation with one agent about one project folder. */
 @OptIn(ExperimentalSerializationApi::class)
 @Serializable
@@ -197,7 +201,8 @@ data class J3Thread(
   val opening: Boolean = false,
   /**
    * The program that the user confirmed for the segment that runs. One that has another command by then is not that
-   * one, and is not started before the user confirms it, too. Null in a thread that never changed its agent.
+   * one, and is not started before the user confirms it, too. In a review it is the program that was picked for it. Null in any other
+   * thread that never changed its agent.
    */
   val openingAs: AgentIdentity? = null,
   /** A session that cannot be resumed is given the conversation with the next message. Never set in a thread that never changed its agent. */
@@ -211,6 +216,8 @@ data class J3Thread(
   val agentStandIn: Boolean = false,
   /** User-given thread name and automatic name to restore when cleared (#99). */
   val ownName: OwnName? = null,
+  /** Who reviews this thread when the user asks for a review (#93); null for nobody, as in every new thread. A review has none. */
+  val reviewer: ReviewerPick? = null,
   /** Masked thread name waiting to be sent to the agent's session via `session/set_title` (#99). */
   val nameToSend: NameToSend? = null,
 ) {
