@@ -61,52 +61,146 @@ internal fun maskKeyBlocks(text: String): String {
 /** An `Authorization:` header whose value starts on the next line. */
 private val authorizationNextLine = Regex("""(?i)\b(authorization\b\s*[:=]?)[ \t]*\r?\n[ \t]*\S[^\n]*""")
 
-/** The end of a name whose value is a secret: `db_password`, `apiKey`, `client_secret`, `AWS_SECRET_ACCESS_KEY`. `token_type` and `passwordPolicy` are none. */
+/** The end of a name whose value is a secret: `db_password`, `apiKey`, `client_secret`, `AWS_SECRET_ACCESS_KEY`. `token_type`, `passwordPolicy` and `designTokens` are none. */
 private const val SECRET_NAME =
-  "[A-Za-z0-9_.-]{0,40}(?:tokens?|secrets?|passwords?|passwd|passphrase|(?:api|private|access|secret)[_-]?key(?:[_-]?base)?|credentials?|[_-]pass|[_-]pwd)(?:[_-]?(?:value|\\d{1,3}))?"
+  "[A-Za-z0-9_.-]{0,40}(?:token|(?:access|refresh|auth|api)[_-]?tokens|secrets?|passwords?|passwd|passphrase|(?:api|private|access|secret)[_-]?key(?:[_-]?base)?|credentials?|[_-]pass|[_-]pwd)(?:[_-]?(?:value|\\d{1,3}))?"
 
-/** A string in quotes, or what is left of one that has no end on its line. */
-private const val STRING = """(?:"(?:\\.|[^"\\\n])*+"?|'(?:\\.|[^'\\\n])*+'?)"""
+/** `"password":` in JSON, YAML and code; `'password' =>`. The value can stand on the next line. */
+private val QUOTED_NAME = Regex("""(?i)(["'])(?:$SECRET_NAME|pass|pwd)\1\s{0,200}(?::|=>?)\s{0,200}""")
 
-/** `"password": "…"` in JSON, YAML and code, also with the value on the next line; `'password' => '…'`. */
-private val QUOTED_NAME = Regex("""(?i)((["'])$SECRET_NAME\2\s{0,200}(?::|=>?)\s{0,200})($STRING|[^\s,}\]"'{\[][^,}\]\n]*)""")
+/** The same inside a string of JSON: `\"password\":`. The backslashes before each quote are as many. */
+private val ESCAPED_NAME = Regex("""(?i)(?<!\\)(\\{1,8})"(?:$SECRET_NAME|pass|pwd)\1"\s{0,20}:\s{0,20}\1"""")
 
-/** The same inside a string of JSON: `\"password\":\"…\"`. */
-private val ESCAPED_NAME = Regex("""(?i)(\\+"$SECRET_NAME\\+"\s{0,20}:\s{0,20}\\+")[^"\\\n]*""")
+/** `{ password:` in code and YAML. */
+private val NAME_IN_BRACES = Regex("""(?i)[{,(]\s{0,20}$SECRET_NAME\s{0,20}:\s{0,20}""")
 
-/** `{ password: '…' }` in code and YAML. With no quotes the value has to look like one: `{ password: string }` is a type. */
-private val NAME_IN_BRACES = Regex("""(?i)([{,(]\s{0,20}$SECRET_NAME\s{0,20}:\s{0,20})($STRING|(?=[^\s,}\]]*\d)[^\s,}\]"'{\[.(]+)""")
+/** `const privateKey =` in code: with a string after it. */
+private val NAME_IN_CODE = Regex("""(?i)(?<![A-Za-z0-9_.-])$SECRET_NAME[ \t]{0,20}:?=[ \t]{0,20}(?=["'])""")
 
-/** A list or a diff before the name: `- password: …`, `+  api_key: …`. */
-private val LISTED_NAME = Regex("""(?im)^([ \t]*(?:[-+][ \t]*){1,3}$SECRET_NAME[ \t]*:[ \t]*)([^\s{\[|>].*)$""")
+/** At the start of a line, also in a list or a diff: `private_key:`, `- password:`, `+  api_key:`. */
+private val NAME_ON_LINE = Regex("""(?im)^[ \t]{0,200}(?:[-+][ \t]{0,20}){0,3}$SECRET_NAME[ \t]{0,20}:[ \t]{1,20}(?=[^\s{\[|>])""")
 
-/** `password: |` with the value on the lines under it, which stand further in. */
-private val BLOCK_VALUE = Regex("""(?im)^([ \t]*)((?:- +)?["']?$SECRET_NAME["']?[ \t]*:[ \t]*[|>][-+0-9]{0,3}[ \t]*)\n((?:\1[ \t]+\S.*(?:\n|$))+)""")
+/** The names of an env file that are not known elsewhere: `DB_PASS=`. */
+private val ENV_NAME = Regex("""(?im)^[ \t]{0,200}(?:export[ \t]{1,20})?[A-Za-z0-9_]{0,40}(?:_PASS|_PWD|PASSPHRASE|PRIVATE_KEY|ACCESS_KEY)[ \t]{0,20}=[ \t]{0,20}(?=\S)""")
 
-/** The names of an env file that say `pass` or a key and are not known elsewhere: `DB_PASS=…`. */
-private val ENV_NAME = Regex("""(?m)^([ \t]*(?:export[ \t]+)?[A-Za-z0-9_]{0,40}(?:_PASS|_PWD|PASSPHRASE|PRIVATE_KEY|ACCESS_KEY)[ \t]*=[ \t]*)(\S.*)$""")
+/** `password: |`: the value is on the lines under it, which stand further in. */
+private val BLOCK_NAME = Regex("""(?i)^([ \t]{0,200})(?:- {1,20})?["']?$SECRET_NAME["']?[ \t]{0,20}:[ \t]{0,20}[|>][-+0-9]{0,3}[ \t]{0,200}\r?$""")
 
-/** What stands for no value, or for a number of tokens. */
-private val NO_SECRET = Regex("""(?i)["']{2}|null|nil|none|true|false|undefined""")
-private val COUNT_OF_TOKENS = Regex("""(?i)tokens["']?\s*(?::|=>?)\s*$""")
+/** What stands for no value. A path is what `pwd` most often says. */
+private val NO_SECRET = Regex("""(?i)["']{2}|null|nil|none|true|false|undefined|["']?[/~][^"']{0,400}["']?""")
+private val COUNT_OF_TOKENS = Regex("""(?i)tokens["']?\s{0,20}(?::|=>?)\s{0,20}$""")
 
-private fun masked(name: String, value: String): String {
-  val bare = value.trim()
-  if (NO_SECRET.matches(bare) || (bare.all { it in '0'..'9' } && COUNT_OF_TOKENS.containsMatchIn(name))) return name + value
-  val quote = value.first().takeIf { it == '"' || it == '\'' } ?: return "$name…"
-  return "$name$quote…$quote"
+/** The end of the string in quotes that begins at [from], behind its last quote; without one, the end of its line. */
+private fun stringEnd(text: String, from: Int): Int {
+  var i = from + 1
+  while (i < text.length && text[i] != '\n') {
+    if (text[i] == '\\' && i + 1 < text.length && text[i + 1] != '\n') i += 2
+    else if (text[i] == text[from]) return i + 1
+    else i++
+  }
+  return i
+}
+
+/** The end of a value with no quotes at [from]: of its line, or with [inside] of its place between commas and brackets. */
+private fun bareEnd(text: String, from: Int, inside: Boolean): Int {
+  var i = from
+  while (i < text.length && text[i] != '\n' && text[i] != '\r' && !(inside && text[i] in ",}])")) i++
+  return i
+}
+
+/** What stands in [text] in place of the value at [from], and where the value ends; null when none is there or it is no secret. */
+private fun maskedValue(text: String, name: String, from: Int, inside: Boolean, bare: (String) -> Boolean): Pair<String, Int>? {
+  val first = text.getOrNull(from) ?: return null
+  if (first == '"' || first == '\'') {
+    val end = stringEnd(text, from)
+    return if (NO_SECRET.matches(text.substring(from, end))) null else "$first…$first" to end
+  }
+  if (first == '[') {
+    // Each string of the list. A list of anything else is no value.
+    val out = StringBuilder("[")
+    var i = from + 1
+    while (i < text.length && text[i] != ']') {
+      if (text[i] == '"' || text[i] == '\'') {
+        out.append(text[i]).append('…').append(text[i])
+        i = stringEnd(text, i)
+      }
+      else if (text[i].isWhitespace() || text[i] == ',') out.append(text[i++])
+      else return null
+    }
+    return if ('…' in out) out.toString() to i else null
+  }
+  if (first == '{') return null
+  val end = bareEnd(text, from, inside)
+  val value = text.substring(from, end).trim()
+  return if (value.isEmpty() || value == "…" || NO_SECRET.matches(value) || !bare(value) || (value.all { it in '0'..'9' } && COUNT_OF_TOKENS.containsMatchIn(name))) null
+         else "…" + text.substring(from, end).takeLastWhile { it.isWhitespace() } to end
+}
+
+/** [text] with the value behind each [name] taken out. */
+private fun maskBehind(text: String, name: Regex, inside: Boolean, bare: (String) -> Boolean = { true }): String {
+  var found = name.find(text) ?: return text
+  val out = StringBuilder(text.length)
+  var at = 0
+  while (true) {
+    val from = found.range.last + 1
+    val value = maskedValue(text, found.value, from, inside, bare)
+    out.append(text, at, from)
+    at = from
+    if (value != null) {
+      out.append(value.first)
+      at = value.second
+    }
+    // A name can stand behind the comma that ended the value before.
+    found = name.find(text, at) ?: break
+  }
+  return out.append(text, at, text.length).toString()
+}
+
+private fun maskEscaped(text: String): String {
+  var found = ESCAPED_NAME.find(text) ?: return text
+  val out = StringBuilder(text.length)
+  var at = 0
+  while (true) {
+    val from = found.range.last + 1
+    val depth = found.groupValues[1].length
+    var i = from
+    var slashes = 0
+    // To the quote with as many backslashes before it as the name has: one with more stands in the value.
+    while (i < text.length && text[i] != '\n' && !(text[i] == '"' && slashes == depth)) {
+      slashes = if (text[i] == '\\') slashes + 1 else 0
+      i++
+    }
+    val end = if (i < text.length && text[i] == '"') i - depth else i
+    out.append(text, at, from)
+    if (end > from) out.append('…')
+    at = maxOf(end, from)
+    found = ESCAPED_NAME.find(text, at) ?: break
+  }
+  return out.append(text, at, text.length).toString()
+}
+
+/** The lines under a `password: |`, each as `…`. */
+private fun maskBlocks(text: String): String {
+  if ('|' !in text && '>' !in text) return text
+  var indent: Int? = null
+  return text.split('\n').joinToString("\n") { line ->
+    val deep = line.length - line.trimStart(' ', '\t').length
+    val open = indent
+    if (open != null && line.isNotBlank() && deep > open) return@joinToString line.take(deep) + "…" + if (line.endsWith('\r')) "\r" else ""
+    if (open == null || line.isNotBlank()) indent = BLOCK_NAME.find(line)?.let { it.groupValues[1].length }
+    line
+  }
 }
 
 /** [text] without the values of what is named like a secret in JSON, YAML, env files and code. The number of lines stays. */
 private fun maskNamed(text: String): String {
-  var out = BLOCK_VALUE.replace(text) { found ->
-    val (indent, name, lines) = found.destructured
-    "$indent$name\n" + lines.removeSuffix("\n").split('\n').joinToString("\n") { "$indent  …" } + if (lines.endsWith("\n")) "\n" else ""
-  }
-  for (known in listOf(QUOTED_NAME, NAME_IN_BRACES)) out = known.replace(out) { masked(it.groupValues[1], it.groupValues.last()) }
-  out = ESCAPED_NAME.replace(out) { it.groupValues[1] + "…" }
-  for (known in listOf(LISTED_NAME, ENV_NAME)) out = known.replace(out) { masked(it.groupValues[1], it.groupValues[2]) }
-  return out
+  var out = maskEscaped(maskBlocks(text))
+  out = maskBehind(out, QUOTED_NAME, inside = true)
+  // With no quotes the value has to look like one: `{ password: string }` is a type, and `options.token` is code.
+  out = maskBehind(out, NAME_IN_BRACES, inside = true) { value -> value.any { it in '0'..'9' } && value.none { it in ".( " } }
+  out = maskBehind(out, NAME_IN_CODE, inside = true)
+  out = maskBehind(out, NAME_ON_LINE, inside = false)
+  return maskBehind(out, ENV_NAME, inside = false)
 }
 
 /**

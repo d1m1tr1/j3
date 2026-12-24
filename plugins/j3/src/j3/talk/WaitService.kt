@@ -426,7 +426,8 @@ internal fun pollWaitsOnce(
     val reasons = HashMap<String, String?>()
     for (wait in thread.waits) {
       if (wait.outcome != null || keyOf(wait) !in due) continue
-      val res = cache.getOrPut(keyOf(wait)) { probe(wait.repo, wait.kind, wait.targetId, wait.boundTo).also { times?.note(wait, it is WaitProbe.NetworkError, now) } }
+      val res = if (maskedLine(wait.targetId) != wait.targetId) WaitProbe.Deleted("The id looked like a secret, so GitHub was not asked.")
+      else cache.getOrPut(keyOf(wait)) { probe(wait.repo, wait.kind, wait.targetId, wait.boundTo).also { times?.note(wait, it is WaitProbe.NetworkError, now) } }
       val timedOut = now >= wait.endsAt
       val away = if (afterStart) (now - (wait.checkedAt ?: now)).takeIf { it >= CLOSED_FROM_MS } ?: 0 else 0
       val looked = wait.copy(checkedAt = now, closedMs = wait.closedMs + away)

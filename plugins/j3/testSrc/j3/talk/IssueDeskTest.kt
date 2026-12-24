@@ -225,6 +225,7 @@ class IssueDeskTest {
   @Test
   fun `a card that is there when j3 ends is closed, and one that was being sent is looked for`() = app {
     comment("Waits")
+    store.setIssueChanges(id) { all -> all.map { it.copy(oldBody = "old") } }
     github.madeAnyway = true
     comment("On its way")
     val sent = thread().issueChanges.last()
@@ -232,6 +233,7 @@ class IssueDeskTest {
     github.comments += "On its way"
     store.flush(id)
     val next = ThreadStore()
+    assertTrue(next.get(id)!!.issueChanges.none { it.oldBody != null && it.status == IssueChangeStatus.CANCELLED })
     val short = java.nio.file.Files.createTempDirectory(java.nio.file.Path.of("/tmp"), "j3id")
     talk(next, short).use { talk ->
       talk.issueDesk.recover()

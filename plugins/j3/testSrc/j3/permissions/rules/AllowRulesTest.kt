@@ -30,7 +30,9 @@ class AllowRulesTest {
     for ((rule, command) in listOf("uv*" to "uv --offline run pytest", "npm*" to "npm --prefix x exec y", "yarn*" to "yarn --cwd a exec b", "poetry*" to "poetry -q run x", "bundle*" to "bundle --verbose exec rake")) {
       assertEquals(RuleVerdict.None, ruleVerdict("execute", command, none, listOf(rule)), command)
     }
-    assertEquals(RuleVerdict.Allow("npm*"), ruleVerdict("execute", "npm test", none, listOf("npm*")))
+    // One word says too little of a program with many subcommands: `npm*` lets `npm publish` go.
+    assertEquals(RuleVerdict.None, ruleVerdict("execute", "npm test", none, listOf("npm*")))
+    assertEquals(RuleVerdict.Allow("npm test*"), ruleVerdict("execute", "npm test", none, listOf("npm test*")))
     assertTrue(noAllowRulePattern("docker exec*"))
     assertTrue(noAllowRulePattern("uv run*"))
     assertFalse(noAllowRulePattern("ls*"))
@@ -227,5 +229,26 @@ class AllowRulesTest {
     )) assertEquals(RuleVerdict.None, ruleVerdict("execute", command, none, listOf(rule)), "$command by $rule")
     for (command in listOf("git branch", "git tag", "git remote -v", "git stash")) assertNull(alwaysRule(command), command)
     assertFalse(isAllowPattern("ls a b*") || isAllowPattern("gh issue list more*"))
+  }
+
+  @Test
+  fun `Codex on 0a59cd81921a - quotes, options, aliases and an option that runs or writes something get no wide rule`() {
+    // The rule is made of the words as the shell hands them on.
+    assertEquals("git stash list*", alwaysRule("git 'stash' list")?.pattern)
+    assertEquals("gh issue list*", alwaysRule("gh issue 'list'")?.pattern)
+    assertEquals("git status*", alwaysRule("git \"status\"")?.pattern)
+    assertEquals(RuleVerdict.Allow("git stash list*"), ruleVerdict("execute", "git 'stash' list", none, listOf("git stash list*")))
+    for (command in listOf(
+      "'git' status", "git", "npm", "npm --version", "npm --prefix p list", "npm --prefix p config set script-shell x", "pnpm -C x add y", "uv --offline pip list",
+      "git rebase --exec 'echo x' HEAD~2", "git rebase -ix 'echo x' HEAD~2", "git diff --output=report.txt HEAD", "git log --output report.txt", "git send-email x", "git subtree push x", "git filter-branch x", "git credential fill",
+      "npm x -- node --version", "npm create vite", "npm init vite", "npm explore a", "pnpm dlx a", "yarn dlx a", "yarn create a", "uvx a", "bunx a", "pnpx a", "pipx run a", "git rerere clear", "git multi-pack-index write",
+    )) assertNull(alwaysRule(command), command)
+    for ((command, rule) in listOf(
+      "git 'stash' drop" to "git*", "git 'stash' drop" to "git stash*", "npm --prefix p config set a b" to "npm*", "git rebase --exec 'echo x' HEAD~2" to "git rebase*", "git diff --output=report.txt" to "git diff*", "npm x -- node a" to "npm x*",
+      "git rerere clear" to "git rerere*", "npm publish" to "npm*",
+    )) assertEquals(RuleVerdict.None, ruleVerdict("execute", command, none, listOf(rule)), "$command by $rule")
+    assertEquals("git rebase*", alwaysRule("git rebase main")?.pattern)
+    assertEquals("git rerere status*", alwaysRule("git rerere status")?.pattern)
+    assertEquals("git log*", alwaysRule("git log --oneline")?.pattern)
   }
 }

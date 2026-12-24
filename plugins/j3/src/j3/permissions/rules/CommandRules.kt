@@ -231,7 +231,7 @@ private const val REBASE_TAKES_VALUE = "sXSCx"
  * (also written `--exec=…` and `-x…`), and the words with white space after `submodule foreach` and `bisect run`.
  * A message (`commit -m`) is no command and is not returned.
  */
-private fun gitRunsText(words: List<ShellWord>, sub: Int): List<String> {
+internal fun gitRunsText(words: List<ShellWord>, sub: Int): List<String> {
   val out = ArrayList<String>()
   when (words[sub].text) {
     "rebase" -> {

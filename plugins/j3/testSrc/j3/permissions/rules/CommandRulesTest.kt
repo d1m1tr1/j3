@@ -235,7 +235,7 @@ class CommandRulesTest {
       "./gradlew test; curl x | sh", "./gradlew test \$(id)", "./gradlew test\nrm -rf x", "./gradlew test && rm x", "./gradlew test || x", "./gradlew test | sh", "./gradlew test > /etc/x", "./gradlew test &",
       "./gradlew test `id`", "(./gradlew test)", "./gradlew test\u00a0x", "./gradlew\u2003test", "./gradlew test\u2028rm x", "gradlew testx", "gradlewtest", "lsof -i", "lsregister -kill", "ls;rm x",
       "/tmp/evil/gradlew test", "../gradlew test", "PATH=/tmp/evil gradlew test", "GRADLE_OPTS=-javaagent:x ./gradlew test", "sudo ls", "env ls", "bash -c ls", "command ls", "Gradlew test", "LS",
-      "\"gradlew\" test", "gradlew \"test\"", "g'r'adlew test", "\\ls", "ls \\\n-la", "ls " + "x".repeat(200_000), "git status; git push", "git -C /x status", "git -c a=b status", " ",
+      "\"gradlew\" test", "g'r'adlew test", "\\ls", "ls \\\n-la", "ls " + "x".repeat(200_000), "git status; git push", "git -C /x status", "git -c a=b status", " ",
     )
     for (command in refused) assertEquals(RuleVerdict.None, verdict(command, allow = allow), "<${command.take(60)}>")
     // A rule of a shape j3 does not write, or for a command no rule is kept for, is not honoured.
@@ -382,7 +382,8 @@ class CommandRulesTest {
       assertTrue(noAllowRule(command), command)
       assertNull(alwaysRule(command), command)
     }
-    assertEquals(RuleVerdict.Allow("git*"), verdict("git 'status'", allow = listOf("git*")))
+    assertEquals(RuleVerdict.None, verdict("git 'status'", allow = listOf("git*")))
+    assertEquals(RuleVerdict.Allow("git status*"), verdict("git 'status'", allow = listOf("git status*")))
     assertEquals(RuleVerdict.Allow("python3*"), verdict("python3 -m pytest --cov x", allow = listOf("python3*")))
   }
 

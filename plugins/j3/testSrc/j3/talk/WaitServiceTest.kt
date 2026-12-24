@@ -299,5 +299,10 @@ class WaitServiceTest {
       assertFalse("0123456789" in reply.toString() || "known" in reply.toString(), reply.toString())
     }
     assertTrue(store.get(id)!!.waits.isEmpty())
+    // One that is stored all the same is not asked for either, and is not repeated.
+    store.note(id) { it.copy(waits = listOf(ThreadWait("w", WaitKind.RELEASE, "ghp_0123456789abcdefghij", "acme/shop", "x", 0L, 600_000L))) }
+    pollWaitsOnce(store, { _, _, _, _ -> error("asked GitHub") }, 60_000L)
+    assertEquals(WaitOutcome.NOT_KNOWN, store.get(id)!!.waits.single().outcome)
+    assertFalse("0123456789" in store.get(id)!!.durableMessages.toString() + store.transcript(id).filterIsInstance<j3.threads.TranscriptItem.Notice>().map { it.text })
   }
 }

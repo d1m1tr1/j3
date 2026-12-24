@@ -239,7 +239,7 @@ private fun recentSendCount(records: List<IssueChangeRecord>, now: Long): Int {
 internal fun closePendingIssueCardsOnRestart(records: List<IssueChangeRecord>): List<IssueChangeRecord> =
   records.map { r ->
     when (r.status) {
-      IssueChangeStatus.PENDING_CARD -> r.copy(status = IssueChangeStatus.CANCELLED, resultLine = issueWord("end.closed"), canTryAgain = false)
+      IssueChangeStatus.PENDING_CARD -> r.copy(status = IssueChangeStatus.CANCELLED, resultLine = issueWord("end.closed"), canTryAgain = false, oldBody = null)
       IssueChangeStatus.SENDING -> r.copy(status = IssueChangeStatus.NOT_KNOWN, resultLine = issueWord("end.unknown.closed"), canTryAgain = false)
       else -> r
     }

@@ -61,7 +61,7 @@ data class PermissionsShown(
 
 const val NO_PROJECT_RULES = "This project's j3.json has no never or ask rules."
 const val NO_ALLOW_RULES = "No command runs without asking. A command's card offers to keep a rule for it."
-const val NO_RULE_KEPT = "j3 no longer keeps a rule for this program."
+const val NO_RULE_KEPT = "j3 no longer uses this rule: it lets too much go."
 const val PROJECT_RULES_HEAD = "THIS PROJECT'S RULES · FROM j3.json, READ-ONLY HERE"
 const val ALLOW_RULES_HEAD = "ALLOWED WITHOUT ASKING · KEPT BY j3 ON THIS MAC, NEVER IN THE REPOSITORY"
 

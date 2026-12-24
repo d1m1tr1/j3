@@ -12,10 +12,13 @@ private val NO_RULE_PROGRAMS = (RUNS_TEXT - "git") + setOf(
   "source", ".", "trap", "alias", "function", "script", "flock", "chroot", "arch", "busybox", "launchctl", "at",
   // Everything they do is on a service, and what reads there is not told by the first words.
   "hub", "gcloud", "az",
+  // They fetch a program and run it.
+  "uvx", "bunx", "pnpx",
 )
 
 /** Programs that run what they are given only with this subcommand: `uv run pytest` runs `pytest`, `uv pip list` does not. The subcommand may follow options. */
-private val NO_RULE_PAIRS = setOf("uv" to "run", "poetry" to "run", "bundle" to "exec", "npm" to "exec", "pnpm" to "exec", "yarn" to "exec")
+private val NO_RULE_PAIRS = setOf("uv" to "run", "poetry" to "run", "bundle" to "exec", "composer" to "exec", "conda" to "run", "pipx" to "run") +
+  listOf("npm", "pnpm", "yarn").flatMap { program -> listOf("exec", "x", "dlx", "create", "init", "innit", "explore").map { program to it } }
 
 /**
  * Programs that work on a service that others see. Of these a rule is kept only for a command that reads, by its group and its verb: `gh issue list*`
@@ -44,6 +47,7 @@ private val GROUPS: Map<String, Map<String, Set<String>?>> = run {
   mapOf(
     "git" to mapOf(
       "stash" to null, "remote" to null, "worktree" to null, "submodule" to setOf("status", "summary"), "notes" to null, "bisect" to setOf("log", "view"), "reflog" to null, "config" to READ_VERBS,
+      "rerere" to setOf("status", "remaining", "diff"), "multi-pack-index" to setOf("verify"), "commit-graph" to setOf("verify"),
       "lfs" to setOf("ls-files", "status", "env"), "bundle" to null, "maintenance" to null, "sparse-checkout" to null, "branch" to emptySet(), "tag" to emptySet(), "symbolic-ref" to emptySet(),
     ),
     "npm" to registry, "pnpm" to registry, "yarn" to registry,
@@ -53,6 +57,9 @@ private val GROUPS: Map<String, Map<String, Set<String>?>> = run {
     "brew" to mapOf("services" to null, "bundle" to setOf("check", "list")), "go" to mapOf("mod" to null, "work" to null, "env" to emptySet()), "conda" to mapOf("env" to null, "config" to emptySet()),
   )
 }
+
+/** The subcommands of git that send, run other text or tell a password. */
+private val GIT_ACTS = setOf("push", "send-email", "send-pack", "http-push", "imap-send", "subtree", "filter-branch", "credential", "hook", "svn", "p4")
 
 /** The verbs that may follow [group] of [program] in a rule; null: any. No group: [NOT_GROUPED]. */
 private val NOT_GROUPED = setOf("")
@@ -96,8 +103,12 @@ fun noAllowRule(command: String): Boolean {
   if ((program in GROUPS || program in SERVICE_READS || interpreter(program)) && scan.segments[0].words.any { it.wild }) return true
   if (program == "git") {
     val (subcommand, _) = gitCommandAt(words, first)
-    if (subcommand != first + 1 || lowerAscii(words.getOrElse(subcommand) { "" }) == "push") return true
+    if (subcommand != first + 1 || subcommand >= words.size || lowerAscii(words[subcommand]) in GIT_ACTS) return true
+    // `rebase --exec` runs a command, and `diff --output=…` writes a file.
+    if (gitRunsText(scan.segments[0].words, subcommand).isNotEmpty() || args.any { it.length >= 5 && (it == "--output" || it.startsWith("--output=") || "--output".startsWith(it)) }) return true
   }
+  // A program with groups of subcommands: one word says too little (`npm*`), and an option before the group hides it.
+  if ((program in GROUPS || program in SERVICE_READS) && args.getOrNull(0)?.startsWith("-") != false) return true
   if (grouped(program, args.getOrNull(0))) {
     // An option before the verb, or none at all: it is not told what the command does.
     val verb = args.getOrNull(1)?.takeIf { bareWord(it) } ?: return true
@@ -114,14 +125,20 @@ fun noAllowRule(command: String): Boolean {
  * written with a path or in quotes (a rule names a program, not a file somewhere).
  */
 fun alwaysRule(command: String): AlwaysRule? {
-  if (!isPlainCommand(command)) return null
-  val words = squeezed(command).split(' ')
+  val words = ruleWords(command) ?: return null
   if (!programWord(words[0].removePrefix("./")) || noAllowRule(command)) return null
   val second = words.getOrNull(1)?.takeIf { bareWord(it) }
   val third = words.getOrNull(2)?.takeIf { second != null && grouped(ruleProgram(words[0]), second) }
   val label = listOfNotNull(words[0], second, third).joinToString(" ")
-  if (label.length + 1 > RULE_CHARS_MAX) return null
-  return AlwaysRule("$label*", label)
+  val pattern = "$label*"
+  return if (isAllowPattern(pattern)) AlwaysRule(pattern, label) else null
+}
+
+/** The words of the plain [command] as the shell hands them on: `git 'stash' list` is `git stash list`. Null for another one, and for a program in quotes. */
+private fun ruleWords(command: String): List<String>? {
+  if (!isPlainCommand(command)) return null
+  val words = scanShell(command).segments.singleOrNull()?.words?.map { it.text }?.takeIf { it.isNotEmpty() } ?: return null
+  return words.takeIf { it[0] == squeezed(command).substringBefore(' ') }
 }
 
 /** The name by which the program of a rule's first [word] is known here. */
@@ -149,9 +166,8 @@ fun noAllowRulePattern(pattern: String): Boolean = isAllowPattern(pattern) && no
  */
 fun allowCovers(pattern: String, command: String): Boolean {
   if (!isAllowPattern(pattern)) return false
-  val words = pattern.substring(0, pattern.length - 1)
-  val text = squeezed(command)
-  val said = text.split(' ')
-  if (grouped(ruleProgram(said[0]), said.getOrNull(1)) && words.split(' ').size < 3) return false
-  return text == words || text.startsWith("$words ")
+  val words = pattern.substring(0, pattern.length - 1).split(' ')
+  val said = ruleWords(command) ?: return false
+  if (grouped(ruleProgram(said[0]), said.getOrNull(1)) && words.size < 3) return false
+  return said.take(words.size) == words
 }
