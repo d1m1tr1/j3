@@ -419,9 +419,12 @@ private class InstallWindow(private val project: Project?, parent: Component?, p
 
   /** A part is as high as what it says. [pixels] are of the Compose root. */
   private fun fit(panel: JComponent, pixels: Int) {
-    val height = j3.ui.hostHeight(pixels, com.intellij.ui.scale.JBUIScale.sysScale(panel))
+    // A part that says nothing keeps one point: with none it is never drawn again, also when it has something to say.
+    val height = j3.ui.hostHeight(pixels, com.intellij.ui.scale.JBUIScale.sysScale(panel)).coerceAtLeast(1)
     if (panel.preferredSize.height == height) return
     panel.preferredSize = Dimension(KitSwing.space(INSTALL_WIDTH), height)
+    // A new preferred size alone does not reach the containers around it: they keep the one that they had counted.
+    panel.invalidate()
     repack()
   }
 
