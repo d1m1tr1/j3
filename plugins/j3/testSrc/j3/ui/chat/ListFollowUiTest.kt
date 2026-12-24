@@ -11,6 +11,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -24,11 +25,13 @@ import androidx.compose.ui.unit.dp
 import j3.ui.kit.glideToItem
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
+import java.util.concurrent.ConcurrentHashMap
 
 /** Whether the conversation follows its end, with the real wheel over a list that grows as a reply does (#95). */
 @OptIn(ExperimentalTestApi::class)
@@ -46,7 +49,7 @@ class ListFollowUiTest {
   private var rows by mutableIntStateOf(60)
   private lateinit var scope: CoroutineScope
 
-  private fun list(first: Int = 60, test: ComposeUiTest.() -> Unit) = runComposeUiTest {
+  private fun list(first: Int = 60, test: ComposeUiTest.() -> Unit) = runComposeUiTest(effectContext = StandardTestDispatcher()) {
     rows = first
     setContent {
       scope = rememberCoroutineScope()
@@ -99,6 +102,26 @@ class ListFollowUiTest {
     assertTrue(atEnd())
     more()
     assertTrue(atEnd())
+  }
+
+  /**
+   * Compose ends a wheel turn by a real time limit, on a thread of its own. A dispatcher that goes on where it is woken lets the wheel
+   * live there, and the next turn is measured on two threads: "performMeasureAndLayout called during measure layout".
+   * The app's own dispatcher always goes to the UI thread.
+   */
+  @Test
+  fun `the wheel ends on a thread of the test`() = list {
+    val elsewhere = ConcurrentHashMap.newKeySet<String>()
+    val own = setOf(Thread.currentThread(), runOnUiThread { Thread.currentThread() })
+    val writes = Snapshot.registerGlobalWriteObserver { if (Thread.currentThread() !in own) elsewhere += Thread.currentThread().name }
+    try {
+      wheel(-3f)
+      waitUntil(timeoutMillis = 10_000) { !state.isScrollInProgress }
+    }
+    finally {
+      writes.dispose()
+    }
+    assertEquals(emptySet<String>(), elsewhere)
   }
 
   @Test

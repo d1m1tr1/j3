@@ -144,7 +144,7 @@ class AgentsPageUiTest {
   }
 
   @Test
-  fun eachTabKeepsItsOwnScrollPosition() = runComposeUiTest {
+  fun eachTabKeepsItsOwnScrollPosition() = runComposeUiTest(effectContext = kotlinx.coroutines.test.StandardTestDispatcher()) {
     val kit = kitValues(KitMode.Dark)
     var tab by mutableStateOf(AgentTab.ACCESS)
     val projects = (1..6).map { TalkRow("/projects/$it", "Project $it", Level.ASK) }
