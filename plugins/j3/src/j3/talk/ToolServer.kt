@@ -171,9 +171,9 @@ internal const val FLUENT_CARDS_ENABLED = true
 
 /**
  * Gate for GitHub issue & board tools (issue_list, issue_read, issue_change).
- * Kept false until the UI cards (F5, F6) and Settings › Git row are built.
+ * Their cards F5 and F6 and the rows in Settings › Git are built.
  */
-internal const val FLUENT_ISSUES_ENABLED = false
+internal const val FLUENT_ISSUES_ENABLED = true
 
 /** Tools marked for immediate loading in MCP `_meta`. Populated only with tools that exist and are enabled. */
 internal val ALWAYS_LOAD_TOOLS: Set<String> = buildSet {
