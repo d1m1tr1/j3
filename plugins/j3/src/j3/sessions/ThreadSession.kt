@@ -4892,7 +4892,8 @@ class ThreadSession(
       announced != null && claimed != null && announced != claimed -> "other"
       else -> claimed ?: announced ?: "other"
     }
-    val request = PermissionRequest(kind, (tool?.paths.orEmpty() + event.paths).distinct(), item.choices)
+    val choices = if (thread.isReview && kind == SWITCH_MODE) planChoicesInReview(item.choices) else item.choices
+    val request = PermissionRequest(kind, (tool?.paths.orEmpty() + event.paths).distinct(), choices)
     // The command as the request names it, else as its tool call was announced. Matched against the rules of the
     // project's own j3.json, read now, and j3's allow rules for the project (ruling 4: never a worktree's copy).
     val command = j3.permissions.rules.requestCommand(event.command, tool?.command)
@@ -4900,7 +4901,7 @@ class ThreadSession(
     val ruleKind = if (announced.isExecute() || claimed.isExecute() || command != null) "execute" else kind
     val verdict = rulesVerdict(thread, ruleKind, command)
     @Suppress("NAME_SHADOWING") val item = item.copy(
-      kind = request.toolKind, paths = request.paths, kindMismatch = announced != null && claimed != null && announced != claimed,
+      choices = choices, kind = request.toolKind, paths = request.paths, kindMismatch = announced != null && claimed != null && announced != claimed,
       command = j3.permissions.rules.keptCommand(command),
     )
     // A request about a tool call nobody announced can be anything, a plan review included: the agent may say what
@@ -5029,6 +5030,10 @@ class ThreadSession(
       store.append(threadId, TranscriptItem.Notice("changed-$permissionKey", j3.threads.REQUEST_CHANGED, isError = false))
       return
     }
+    // In a review the answer is looked at once more where it goes: one that is not offered, or not any more, is no answer.
+    @Suppress("NAME_SHADOWING") val choiceId = choiceId?.takeIf { id ->
+      !isPlanReview(open.request.toolKind) || store.get(threadId)?.isReview != true || planChoicesInReview(open.request.choices).any { it.id == id && it.id != REVIEW_REFUSES }
+    }
     if (refused) {
       // Stop was pressed, or the turn the request came in is over: nothing is sent and nothing is recorded as
       // given. The request is shown as dismissed; the agent hears of it through the cancel of its turn.
@@ -5047,7 +5052,8 @@ class ThreadSession(
       afterClaim?.invoke()
       // The plan as it is approved, and the folder the thread works in now: taken before the agent hears of the
       // answer, so that nothing it does with it, and nothing the thread is given after, is what gets written.
-      if (accepted != null && savesPlans) approved = planToSave(permissionKey)
+      // A review changes no file, so its plan stays in the chat.
+      if (accepted != null && savesPlans && store.get(threadId)?.isReview != true) approved = planToSave(permissionKey)
       if (accepted != null) provisional = planAccepted(accepted, open.turn, modeSeen)
       // Writing the mode can wait for others. A Stop pressed meanwhile is the last word: nothing is sent.
       // This look at Stop, under the lock Stop sets its flag under, is where the answer is decided on. A Stop that
@@ -5084,6 +5090,16 @@ class ThreadSession(
         }
       }
     }
+  }
+
+  /**
+   * Of the answers [choices] to a plan, those that a review offers: the ones that refuse, and the ones after which the agent goes on in its
+   * mode that asks first. An answer that j3 does not know allows more. With none that refuses, one of j3's own stands for it.
+   */
+  private fun planChoicesInReview(choices: List<PermissionChoice>): List<PermissionChoice> {
+    val asks = modeIdsNow()[PermissionMode.SUPERVISED] != null
+    val kept = choices.filter { !it.allows || (asks && (agent.planOptionModes[it.id] == PermissionMode.SUPERVISED || it.id in agent.planOptionsAsBefore)) }
+    return if (kept.any { !it.allows }) kept else kept + PermissionChoice(REVIEW_REFUSES, j3.review.reviewerWord("plan.refuse"), allows = false)
   }
 
   /** A seam for tests: whether an approved plan is written to a file. */
@@ -5181,7 +5197,8 @@ class ThreadSession(
           else -> "other"
         }
         val paths = (open.request.paths + tool.paths).distinct()
-        val after = shown.copy(kind = kind, paths = paths, kindMismatch = shown.kindMismatch || (kind == "other" && asked != "other"))
+        val choices = if (kind == SWITCH_MODE && store.get(threadId)?.isReview == true) planChoicesInReview(shown.choices) else shown.choices
+        val after = shown.copy(choices = choices, kind = kind, paths = paths, kindMismatch = shown.kindMismatch || (kind == "other" && asked != "other"))
         val content = j3.threads.requestContent(after, tool)
         // A command that changed under its request was judged by no rule: it stays the user's, whatever the mode,
         // and an answer given to the command shown before is refused.
@@ -5189,7 +5206,7 @@ class ThreadSession(
         val commandChanged = command != open.command
         val revision = j3.threads.revisionAfter(open.revision, open.content, content).let { if (commandChanged && it == open.revision) it + 1 else it }
         if (revision == open.revision) continue
-        val request = open.request.copy(toolKind = kind, paths = paths)
+        val request = open.request.copy(toolKind = kind, paths = paths, choices = choices)
         val verdict = if (!commandChanged) open.verdict else j3.permissions.rules.RuleVerdict.Ask("")
         // Replaced only when it is still this one: a request that was taken for an answer in this moment is not put back.
         if (openPermissions.replace(key, open, OpenPermission(open.requestId, request, open.turn, content, revision, verdict, command))) {
@@ -8014,6 +8031,8 @@ class ThreadSession(
     const val NOT_WHILE_A_TURN_RUNS = "Not while a turn runs."
     /** How many files a notice names of the ones a restore left as they are. */
     private const val SKIPPED_NAMED = 5
+    /** The answer of j3's own that refuses the plan of a review, for an agent that offers none: the agent is told that nobody answered. */
+    private const val REVIEW_REFUSES = "j3-refuse"
   }
 }
 
