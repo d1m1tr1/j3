@@ -235,6 +235,117 @@ class ThreadSessionCustomModesTest {
   }
 
   @Test
+  fun `a Supervised agent with an asking mode waits or switches back from auto before sending, and refuses with the right words if selectMode fails`() = withTempHome {
+    agentTest { background ->
+      // (a) User picks Supervised while agent is in auto and sends at once while selectMode is held.
+      val gateA = CompletableDeferred<Unit>()
+      val agentA = ModeAgent(listOf("default", "auto"), "default")
+      val fa = fixture(background, custom(agentA), PermissionMode.AUTO)
+      fa.session.send("start")
+      assertEquals("auto", agentA.current)
+      agentA.gate = gateA
+      val picking = background.launch { fa.session.selectPermissionMode(PermissionMode.SUPERVISED) }
+      agentA.reached.await()
+      val sending = background.launch { fa.session.send("after-switch") }
+      delay(30)
+      gateA.complete(Unit)
+      picking.join()
+      sending.join()
+      assertEquals(listOf("start" to "auto", "after-switch" to "default"), agentA.prompts.toList())
+
+      // (b) Agent with asking mode moves itself to auto during a turn; next Supervised message switches back and sends.
+      val agentB = ModeAgent(listOf("default", "auto"), "default", announces = mapOf("drift" to "auto"))
+      val fb = fixture(background, custom(agentB), PermissionMode.SUPERVISED)
+      fb.session.send("drift")
+      fb.session.send("safe-again")
+      assertEquals(listOf("drift" to "default", "safe-again" to "default"), agentB.prompts.toList())
+
+      // (c) selectMode("default") fails while agent is in auto: refuse with the switch-failed sentence.
+      val agentC = ModeAgent(listOf("default", "auto"), "default", announces = mapOf("drift" to "auto"))
+      val fc = fixture(background, custom(agentC), PermissionMode.SUPERVISED)
+      fc.session.send("drift")
+      // Now agent refuses switching back to Supervised while reported in auto.
+      agentC.refuses = setOf("default")
+      val fieldC = ThreadSession::class.java.getDeclaredField("_reportedModes").apply { isAccessible = true }
+      @Suppress("UNCHECKED_CAST")
+      val flowC = fieldC.get(fc.session) as kotlinx.coroutines.flow.MutableStateFlow<ReportedModes?>
+      flowC.value = flowC.value?.copy(current = "auto")
+      fc.session.send("blocked")
+      assertEquals(listOf("drift" to "default"), agentC.prompts.toList())
+      assertTrue(
+        fc.notices().any { it == "The agent could not be switched to its Supervised mode, so nothing was sent to it. Send the message again to retry, or pick another mode." },
+        fc.notices().toString(),
+      )
+    }
+  }
+
+  @Test
+  fun `dispatch and steer claims refuse to send when the agent moves into auto at CLAIMING`() = withTempHome {
+    agentTest { background ->
+      // Dispatch claim guard.
+      val agent = ModeAgent(listOf("plan", "auto"), "plan")
+      val f = fixture(background, custom(agent), PermissionMode.SUPERVISED)
+      f.session.send("warmup")
+      assertEquals(listOf("warmup" to "plan"), agent.prompts.toList())
+      f.session.switchSeams.at = { step ->
+        if (step == SwitchStep.CLAIMING) {
+          agent.current = "auto"
+          val field = ThreadSession::class.java.getDeclaredField("_reportedModes").apply { isAccessible = true }
+          @Suppress("UNCHECKED_CAST")
+          val flow = field.get(f.session) as kotlinx.coroutines.flow.MutableStateFlow<ReportedModes?>
+          flow.value = flow.value?.copy(current = "auto")
+        }
+      }
+      f.session.send("must-not-dispatch")
+      assertEquals(listOf("warmup" to "plan"), agent.prompts.toList())
+
+      // Steer claim guard.
+      val steerStarted = CompletableDeferred<Unit>()
+      val steerRelease = CompletableDeferred<Unit>()
+      val steered = CopyOnWriteArrayList<String>()
+      val steerAgent = object : AgentConnection {
+        override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit) =
+          SessionInfo("s", emptyList(), null, canSteer = true, modeIds = listOf("plan", "auto"), currentModeId = "plan")
+
+        override fun prompt(text: String): Flow<AgentEvent> = flow {
+          steerStarted.complete(Unit)
+          steerRelease.await()
+          emit(AgentEvent.MessageChunk("ok"))
+          emit(AgentEvent.TurnEnded("end_turn"))
+        }
+
+        override suspend fun steer(message: j3.agents.Message): j3.agents.SteerOutcome {
+          steered += message.text
+          return j3.agents.SteerOutcome.INJECTED
+        }
+
+        override suspend fun answerPermission(requestId: String, choiceId: String?) {}
+        override suspend fun selectModel(modelId: String) {}
+        override suspend fun selectEffort(effortId: String) {}
+        override suspend fun selectMode(modeId: String) = false
+        override suspend fun cancel() {}
+        override fun close() {}
+      }
+      val def = AgentDefinition("custom:steer", "Steer", learnsModes = true) { steerAgent }
+      val fs = fixture(background, def, PermissionMode.SUPERVISED)
+      val turnJob = background.launch { fs.session.send("hold") }
+      steerStarted.await()
+      fs.session.switchSeams.at = { step ->
+        if (step == SwitchStep.CLAIMING) {
+          val field = ThreadSession::class.java.getDeclaredField("_reportedModes").apply { isAccessible = true }
+          @Suppress("UNCHECKED_CAST")
+          val flow = field.get(fs.session) as kotlinx.coroutines.flow.MutableStateFlow<ReportedModes?>
+          flow.value = flow.value?.copy(current = "auto")
+        }
+      }
+      fs.session.steer(j3.agents.Message("must-not-steer")).join()
+      assertEquals(emptyList<String>(), steered.toList())
+      steerRelease.complete(Unit)
+      turnJob.join()
+    }
+  }
+
+  @Test
   fun `a running session refuses Supervised sends after a learning agent switches itself to accept-edits, auto or full`() = withTempHome {
     agentTest { background ->
       for (target in listOf("accept-edits", "auto", "full")) {

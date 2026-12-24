@@ -3113,7 +3113,7 @@ class ThreadSession(
       val goes = synchronized(gate) { turnNumber == number && !stopRequested && !retired && switching == null && this.connection === connection && modeDue !== connection && !autoBlocked }
       // The agent left the mode of its review since: the message waits for its next start.
       if (!goes && autoBlocked) {
-        val words = "${agent.name} has no mode that j3 knows as Supervised. ${whereTheAgentIs(_reportedModes.value)} Nothing was sent to it."
+        val words = supervisedBlockedWords(_reportedModes.value)
         run.waitsFor = Unstarted(words)
         store.append(threadId, TranscriptItem.Notice("mode-${System.nanoTime()}", words, isError = true))
       }
@@ -5023,6 +5023,20 @@ class ThreadSession(
   private fun whereTheAgentIs(reported: ReportedModes?): String =
     if (reported?.current == null) "It goes by its own permissions." else "It is in ${ownModePhrase(reported.current, reported.names)}."
 
+  /** True when [mode] is Supervised and [reported] places the agent in `accept-edits`, `auto` or `full`. */
+  private fun supervisedInAutomaticMode(mode: PermissionMode, reported: ReportedModes?): Boolean {
+    if (mode != PermissionMode.SUPERVISED) return false
+    val currentKnown = reported?.current?.let { j3.agents.customModeIds(listOf(it)).keys.singleOrNull() }
+    return currentKnown in setOf(PermissionMode.AUTO_ACCEPT_EDITS, PermissionMode.AUTO, PermissionMode.FULL_ACCESS)
+  }
+
+  /** Notice shown when a Supervised send is refused because the agent is in `accept-edits`, `auto` or `full`. */
+  private fun supervisedBlockedWords(reported: ReportedModes?): String =
+    if (reported != null && PermissionMode.SUPERVISED in reported.ids)
+      "The agent could not be switched to its Supervised mode, so nothing was sent to it. Send the message again to retry, or pick another mode."
+    else
+      "${agent.name} has no mode that j3 knows as Supervised. ${whereTheAgentIs(reported)} Nothing was sent to it."
+
   /**
    * The thread of an agent the user added holds [mode], and the session has no mode of that meaning. Call under
    * [agentModeOrder]. Null when the mode was written again meanwhile.
@@ -5031,18 +5045,12 @@ class ThreadSession(
    * agent's own mode. A looser mode does not stay, and at the start nothing is sent: the user picked it for an agent
    * that had it.
    */
-  private fun supervisedInAutomaticMode(mode: PermissionMode, reported: ReportedModes?): Boolean {
-    if (mode != PermissionMode.SUPERVISED) return false
-    val currentKnown = reported?.current?.let { j3.agents.customModeIds(listOf(it)).keys.singleOrNull() }
-    return currentKnown in setOf(PermissionMode.AUTO_ACCEPT_EDITS, PermissionMode.AUTO, PermissionMode.FULL_ACCESS)
-  }
-
   private suspend fun withoutAMatchingMode(mode: PermissionMode, revision: Long, atStart: Boolean): Boolean? {
     val reported = _reportedModes.value
     if (mode in j3.agents.J3_ANSWERED_MODES && (mode == PermissionMode.SUPERVISED || answersHold(reported))) {
       // Never send a Supervised turn while the agent is in a recognized automatic mode (accept-edits, auto, full).
       if (supervisedInAutomaticMode(mode, reported)) {
-        val words = "${agent.name} has no mode that j3 knows as ${mode.label}. ${whereTheAgentIs(reported)} Nothing was sent to it."
+        val words = supervisedBlockedWords(reported)
         if (atStart && store.get(threadId)?.opening == true) {
           startWaits = unstarted(SwitchProblem.Kind.MODE, switchWord("start.noMode", agent.name, mode.label))
           return false
@@ -5993,11 +6001,30 @@ class ThreadSession(
       if (it.exited?.isCompleted != true && modeDue !== it) {
         // Refuse Supervised sends on an already-running learning agent that moved itself into accept-edits, auto or full.
         if (starts && agent.learnsModes && supervisedInAutomaticMode(thread.permissionMode, _reportedModes.value)) {
-          val reported = _reportedModes.value
-          val words = "${agent.name} has no mode that j3 knows as ${thread.permissionMode.label}. ${whereTheAgentIs(reported)} Nothing was sent to it."
-          store.append(threadId, TranscriptItem.Notice("mode-${System.nanoTime()}", words, isError = true))
-          startWaits = unstarted(SwitchProblem.Kind.MODE, words)
-          return null
+          val hasAsking = _reportedModes.value?.let { r -> PermissionMode.SUPERVISED in r.ids } == true
+          if (hasAsking) {
+            val settled = withTimeoutOrNull(modeWaitMs) {
+              while (supervisedInAutomaticMode(store.get(threadId)?.permissionMode ?: return@withTimeoutOrNull false, _reportedModes.value) &&
+                this@ThreadSession.connection === it && !stopRequested && agentModeOrder.isLocked) delay(5)
+              if (supervisedInAutomaticMode(store.get(threadId)?.permissionMode ?: return@withTimeoutOrNull false, _reportedModes.value) &&
+                this@ThreadSession.connection === it && !stopRequested) {
+                applyMode(it, atStart = false)
+              }
+              true
+            }
+            if (settled != true || supervisedInAutomaticMode(store.get(threadId)?.permissionMode ?: thread.permissionMode, _reportedModes.value)) {
+              val words = supervisedBlockedWords(_reportedModes.value)
+              store.append(threadId, TranscriptItem.Notice("mode-${System.nanoTime()}", words, isError = true))
+              startWaits = unstarted(SwitchProblem.Kind.MODE, words)
+              return null
+            }
+          }
+          else {
+            val words = supervisedBlockedWords(_reportedModes.value)
+            store.append(threadId, TranscriptItem.Notice("mode-${System.nanoTime()}", words, isError = true))
+            startWaits = unstarted(SwitchProblem.Kind.MODE, words)
+            return null
+          }
         }
         if (!starts || !carries || !makesRoom(it, closesBefore)) return it
         try { dropConnection() } finally { synchronized(gate) { replaced = null } }
