@@ -701,6 +701,82 @@ open class ThreadStore(
   }
 
   /**
+   * Renames thread [id] disk-first without changing `updatedAt`, list order, read mark, state, or `continueAt` (#99).
+   * Blank/whitespace [rawName] restores the automatic name. Returns the updated thread, or `null` if unchanged or gone.
+   * Throws on disk write failure without mutating memory.
+   */
+  fun setTitle(id: String, rawName: String, secrets: Collection<String> = emptyList()): J3Thread? {
+    val updated = settled(id) {
+      val current = threads[id] ?: return@settled null
+      val existingOwn = effectiveOwnName(current)
+      val cleaned = cleanTitle(rawName)
+      val next: J3Thread = if (cleaned == null) {
+        if (existingOwn == null) return@settled null
+        val restored = existingOwn.automatic
+        val nextNum = (current.nameToSend?.number ?: 0L) + 1L
+        val send = maskedSessionName(restored, current.firstPrompt, secrets)
+          ?.takeIf { restored.isNotBlank() && restored != "New thread" && !current.isReview }
+          ?.let { NameToSend(it, nextNum, restored) }
+        current.copy(title = restored, ownName = null, nameToSend = send)
+      }
+      else {
+        if (existingOwn != null && current.title == cleaned) return@settled null
+        if (existingOwn == null && current.title == cleaned) {
+          val own = OwnName(shown = cleaned, automatic = current.title)
+          val changed = current.copy(ownName = own)
+          write(changed)
+          threads[id] = changed
+          return@settled changed
+        }
+        val auto = existingOwn?.automatic ?: current.title
+        val nextNum = (current.nameToSend?.number ?: 0L) + 1L
+        val send = maskedSessionName(cleaned, current.firstPrompt, secrets)?.let { NameToSend(it, nextNum, cleaned) }
+        current.copy(title = cleaned, ownName = OwnName(shown = cleaned, automatic = auto), nameToSend = send)
+      }
+      write(next)
+      threads[id] = next
+      next
+    }
+    if (updated != null) changed(id)
+    return updated
+  }
+
+  /**
+   * Queues [nameToSend] on thread [id] disk-first without changing `updatedAt` or turn state (#99).
+   */
+  fun setNameToSend(id: String, text: String, secrets: Collection<String> = emptyList()): NameToSend? {
+    val queued = settled(id) {
+      val current = threads[id] ?: return@settled null
+      val masked = maskedSessionName(text, current.firstPrompt, secrets) ?: return@settled null
+      val nextNum = (current.nameToSend?.number ?: 0L) + 1L
+      val entry = NameToSend(masked, nextNum, current.title)
+      val next = current.copy(nameToSend = entry)
+      write(next)
+      threads[id] = next
+      entry
+    }
+    if (queued != null) changed(id)
+    return queued
+  }
+
+  /**
+   * Clears [J3Thread.nameToSend] disk-first only if its [number], [sessionId], and [agentId] still match (#99).
+   */
+  fun clearNameToSendIfMatch(id: String, number: Long, sessionId: String?, agentId: String): Boolean {
+    val cleared = settled(id) {
+      val current = threads[id] ?: return@settled false
+      val due = current.nameToSend ?: return@settled false
+      if (due.number != number || current.sessionId != sessionId || current.agentId != agentId) return@settled false
+      val next = current.copy(nameToSend = null)
+      write(next)
+      threads[id] = next
+      true
+    }
+    if (cleared) changed(id)
+    return cleared
+  }
+
+  /**
    * Notes the pull request of the thread's branch as `gh` said it ([pull]). Like a pin, it is about what the list
    * shows, not a change to the thread: not its last update. Nothing is written when it is as it was.
    */

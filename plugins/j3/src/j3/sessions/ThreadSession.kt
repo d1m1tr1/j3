@@ -2689,8 +2689,21 @@ class ThreadSession(
         return@update it
       }
       run.was = it
+      val autoTitle = if (first && !it.isReview && from == null) {
+        text.trim().lineSequence().first().ifBlank { message.attachments.firstOrNull()?.name ?: message.quotes.firstOrNull()?.let { q -> quoteHead(q.title, q.turn, q.plain) } ?: "" }.take(TITLE_LENGTH)
+      }
+      else null
+      val existingOwn = j3.threads.effectiveOwnName(it)
+      val nextTitle = if (existingOwn != null) it.title else (autoTitle ?: it.title)
+      val nextOwn = if (existingOwn != null && autoTitle != null) existingOwn.copy(automatic = autoTitle) else it.ownName
+      val nextNameToSend = if (first && !it.isReview && from == null && existingOwn == null && autoTitle != null && text.isNotBlank()) {
+        j3.threads.maskedSessionName(autoTitle, text.take(j3.threads.FIRST_PROMPT_MAX_CHARS), emptyList())?.let { masked ->
+          j3.threads.NameToSend(masked, (it.nameToSend?.number ?: 0L) + 1L, nextTitle)
+        }
+      }
+      else it.nameToSend
       it.copy(
-        state = ThreadState.WORKING, title = if (first && !it.isReview && from == null) text.trim().lineSequence().first().ifBlank { message.attachments.firstOrNull()?.name ?: message.quotes.firstOrNull()?.let { quoteHead(it.title, it.turn, it.plain) } ?: "" }.take(TITLE_LENGTH) else it.title,
+        state = ThreadState.WORKING, title = nextTitle, ownName = nextOwn, nameToSend = nextNameToSend,
         turnStartedAt = System.currentTimeMillis(), outcome = null, problem = null, question = false,
         subagents = it.subagents.filter { child -> child.liveChild }, subagentsRan = 0,
         // A new turn is the user acting: what was noted about a limit that ended the last one is over.
@@ -3344,12 +3357,19 @@ class ThreadSession(
   }
 
   /** [now] with what the start of a turn changed as it was in [old]. A thread that was settled meanwhile stays settled. */
-  private fun beforeTurn(now: j3.threads.J3Thread, old: j3.threads.J3Thread): j3.threads.J3Thread = now.copy(
-    state = if (now.state == ThreadState.SETTLED) ThreadState.SETTLED else old.state, title = old.title, turnStartedAt = old.turnStartedAt,
-    outcome = old.outcome, problem = old.problem, question = old.question, subagents = old.subagents.filter { !it.liveChild } + now.subagents.filter { it.liveChild }, subagentsRan = old.subagentsRan,
-    limitedUntil = old.limitedUntil, continueAt = old.continueAt, continueAskedAt = old.continueAskedAt, limitDismissed = old.limitDismissed,
-    firstPrompt = old.firstPrompt,
-  )
+  private fun beforeTurn(now: j3.threads.J3Thread, old: j3.threads.J3Thread): j3.threads.J3Thread {
+    val nowOwn = j3.threads.effectiveOwnName(now)
+    val oldOwn = j3.threads.effectiveOwnName(old)
+    val restoredTitle = if (nowOwn != null) now.title else old.title
+    val restoredOwn = if (nowOwn != null) nowOwn.copy(automatic = oldOwn?.automatic ?: old.title) else old.ownName
+    val restoredSend = if (nowOwn != null) now.nameToSend else old.nameToSend
+    return now.copy(
+      state = if (now.state == ThreadState.SETTLED) ThreadState.SETTLED else old.state, title = restoredTitle, ownName = restoredOwn, nameToSend = restoredSend, turnStartedAt = old.turnStartedAt,
+      outcome = old.outcome, problem = old.problem, question = old.question, subagents = old.subagents.filter { !it.liveChild } + now.subagents.filter { it.liveChild }, subagentsRan = old.subagentsRan,
+      limitedUntil = old.limitedUntil, continueAt = old.continueAt, continueAskedAt = old.continueAskedAt, limitDismissed = old.limitDismissed,
+      firstPrompt = old.firstPrompt,
+    )
+  }
 
   /**
    * Undoes the start of the turn [turn], whose message never went to the agent: the thread is as it was in [old], and

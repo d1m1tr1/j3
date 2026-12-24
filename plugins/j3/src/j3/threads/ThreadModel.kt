@@ -209,6 +209,10 @@ data class J3Thread(
   val handoffSettled: String? = null,
   /** [agentId] only stands in: the thread was made when no agent could run, and nobody chose one. Until one is there, or was picked. */
   val agentStandIn: Boolean = false,
+  /** User-given thread name and automatic name to restore when cleared (#99). */
+  val ownName: OwnName? = null,
+  /** Masked thread name waiting to be sent to the agent's session via `session/set_title` (#99). */
+  val nameToSend: NameToSend? = null,
 ) {
   /** How many background subagents of the thread run now: [live]'s subagents. */
   val backgroundAgents: Int get() = live.subagents
