@@ -18,7 +18,7 @@ import java.util.UUID
 
 internal const val TOOL_ASK_DECISION = "ask_decision"
 internal const val TOOL_LIST_DECISIONS = "list_decisions"
-internal val decisionTools = setOf(TOOL_ASK_DECISION, TOOL_LIST_DECISIONS)
+internal val decisionTools = setOf(TOOL_ASK_DECISION, TOOL_ASK_QUESTIONS, TOOL_LIST_DECISIONS)
 internal const val DECISION_QUESTION = 300
 internal const val DECISION_CONTEXT = 600
 internal const val DECISION_OPTION = 100
@@ -30,16 +30,25 @@ private val decisionId = Regex("[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}")
 /** An option that starts as an approval does, after an optional yes or no. */
 private val approvalStart = Regex(
   """(?i)^\W*(?:(?:yes|no|ok|okay|sure)\W+)?(?:(?:always|never)\s+(?:allow|deny)|allow|deny|don't\s+allow|do\s+not\s+allow|""" +
-  """disallow|approve|reject|grant|permit|authori[sz]e|accept|send\s+once)\b""",
+  """disallow|approve|reject|grant|permit|authori[sz]e|accept|send\s+once|""" +
+  """post|save|move|close\s+issue|reopen\s+issue|continue|don't\s+ask\s+again|do\s+not\s+ask\s+again)\b""",
 )
 
 /** The whole words of other j3 cards. On a decision they could look like the answer to a request. */
-private val cardWords = setOf("run", "skip", "start", "don't start", "keep planning", "send once")
+private val cardWords = setOf(
+  "run", "skip", "start", "don't start", "keep planning", "send once",
+  "post", "save", "move", "close issue", "reopen issue", "continue", "don't ask again", "do not ask again",
+)
+
+private val actionQuestion = Regex("""(?i)\b(?:allow|approve|post|run|delete|install)\b""")
 
 /** A decision grants nothing, so its choices must not look like the buttons of a permission card. */
-internal fun approvalOption(option: String): Boolean {
+internal fun approvalOption(option: String, question: String? = null): Boolean {
   val plain = option.replace('’', '\'').replace('‘', '\'').replace(Regex("\\s+"), " ")
-  return approvalStart.containsMatchIn(plain) || plain.trim().trimEnd('.', '!').lowercase() in cardWords
+  val trimmed = plain.trim().trimEnd('.', '!').lowercase()
+  if (approvalStart.containsMatchIn(plain) || trimmed in cardWords) return true
+  if (question != null && (trimmed == "yes" || trimmed == "no") && actionQuestion.containsMatchIn(question)) return true
+  return false
 }
 
 private fun clean(value: String, mask: (String) -> String): String =

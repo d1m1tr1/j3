@@ -438,9 +438,12 @@ class TalkService(
     if (name in decisionTools) {
       val items = store.peekTranscriptOrNull(self.id) ?: return denied()
       if (name == TOOL_LIST_DECISIONS) {
-        val page = listDecisions(args, items, mask)
+        val page = listAllDecisionsJson(args, items, mask)
                    ?: return toolResult("Supply one visible decision id or a valid before cursor, or omit both.", true)
         return if (valid()) toolResult(page.toString(), false) else denied()
+      }
+      if (name == TOOL_ASK_QUESTIONS) {
+        return askQuestionsCall(store, self.id, args, mask, clock()) { valid(checkRevision = false) }
       }
       val request = decisionRequest(args, items, clock(), mask)
                     ?: return toolResult("Supply a short question. Omit options or give two to four distinct, single-line choices. Choices cannot read as approvals, such as Allow or Deny.", true)

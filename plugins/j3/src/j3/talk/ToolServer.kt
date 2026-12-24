@@ -155,12 +155,12 @@ private val strictArguments = setOf(TOOL_LIST_STARTED, TOOL_REPORT, TOOL_UPDATES
                               notesToolNames + fileToolNames + browserToolNames
 
 /** Tools marked for immediate loading in MCP `_meta`. Populated only with tools that exist. */
-internal val ALWAYS_LOAD_TOOLS: Set<String> = setOf(TOOL_SHOW_FILE)
+internal val ALWAYS_LOAD_TOOLS: Set<String> = setOf(TOOL_SHOW_FILE, TOOL_ASK_QUESTIONS)
 
 internal const val INSTRUCTIONS_MAX = 600
 
 private val readOnlyTools: Set<String> = setOf(
-  TOOL_LIST, TOOL_READ, TOOL_ASK_DECISION, TOOL_LIST_DECISIONS, TOOL_REVIEW_CONTEXT, TOOL_CHECK_RESULTS,
+  TOOL_LIST, TOOL_READ, TOOL_ASK_DECISION, TOOL_ASK_QUESTIONS, TOOL_LIST_DECISIONS, TOOL_REVIEW_CONTEXT, TOOL_CHECK_RESULTS,
   TOOL_EDITOR_CONTEXT, TOOL_FIND_SYMBOL, TOOL_FIND_USAGES, TOOL_FILE_DIAGNOSTICS, TOOL_SHOW_LOCATION,
   TOOL_LIST_ARTIFACTS, TOOL_READ_ARTIFACT, TOOL_COMPARE_PREVIEWS, TOOL_SHOW_ARTIFACT, TOOL_SHOW_FILE, TOOL_READ_NOTES,
   TOOL_LIST_RUNS, TOOL_RUN_RESULT, TOOL_TURN_DIFF, TOOL_SCOPE, TOOL_CONTEXT, TOOL_HISTORY,
@@ -206,6 +206,7 @@ internal fun toolInstructions(allowed: Set<String>, isReview: Boolean): String {
   )
   val line2 = buildList {
     if (TOOL_SHOW_FILE in allowed) add("Show a page, picture or document of the project.")
+    if (!isReview && TOOL_ASK_QUESTIONS in allowed) add("Ask up to four questions beside a picture.")
     if (!isReview && TOOL_ADD_NOTE in allowed) add("Add a line to this thread's notes.")
   }
   if (line2.isNotEmpty()) lines += line2.joinToString(" ")
@@ -223,18 +224,29 @@ private val TOOLS: List<JsonObject> = (listOf(
     putJsonObject("id") { put("type", "string"); put("description", "The id of the thread, from list_threads.") }
     putJsonObject("last") { put("type", "integer"); put("description", "How many of its last messages, 1 to 20.") }
   },
-  tool(TOOL_ASK_DECISION, "Ask the user one nonblocking design question in this thread. Supply two to four distinct options or omit " +
-                          "them for free text. Continue independent work. Never use for permissions, credentials or approval. " +
-                          "Options cannot read as approvals, such as Allow or Deny.") {
-    putJsonObject("question") { put("type", "string"); put("minLength", 1); put("maxLength", DECISION_QUESTION) }
-    putJsonObject("context") { put("type", "string"); put("minLength", 1); put("maxLength", DECISION_CONTEXT) }
-    putJsonObject("options") {
+  tool(TOOL_ASK_QUESTIONS, "Ask the user 1 to 4 nonblocking questions in this thread, optionally beside a picture from the folder. " +
+                           "Answers allow no action. Replaces ask_decision. Options cannot read as approvals such as Allow, Deny, Post, Save, Move or Continue.") {
+    putJsonObject("questions") {
       put("type", "array")
-      put("minItems", 2)
-      put("maxItems", DECISION_OPTIONS)
-      put("uniqueItems", true)
-      putJsonObject("items") { put("type", "string"); put("minLength", 1); put("maxLength", DECISION_OPTION) }
+      put("minItems", QUESTIONS_MIN)
+      put("maxItems", QUESTIONS_MAX)
+      putJsonObject("items") {
+        put("type", "object")
+        put("additionalProperties", false)
+        putJsonArray("required") { add("question") }
+        putJsonObject("properties") {
+          putJsonObject("question") { put("type", "string"); put("minLength", 1); put("maxLength", QUESTION_MAX_CHARS) }
+          putJsonObject("context") { put("type", "string"); put("minLength", 1); put("maxLength", QUESTION_CONTEXT_MAX_CHARS) }
+          putJsonObject("options") {
+            put("type", "array")
+            put("maxItems", 4)
+            putJsonObject("items") { put("type", "string"); put("minLength", 1); put("maxLength", QUESTION_OPTION_MAX_CHARS) }
+          }
+        }
+      }
     }
+    putJsonObject("picture") { put("type", "string"); put("minLength", 1); put("maxLength", 1024) }
+    putJsonObject("request_id") { put("type", "string"); put("pattern", "^[A-Za-z0-9_-]{1,64}$") }
   },
   tool(TOOL_LIST_DECISIONS, "Read this thread’s choices, newest first. Pass id for one decision or next_before as before for older ones. " +
                             "Only the user can answer or dismiss. Silence and dismissal do not select an option. No result grants permission.") {
@@ -416,6 +428,10 @@ private fun tool(name: String, description: String, properties: kotlinx.serializ
       TOOL_REVIEW_CONTEXT, TOOL_CHECK_RESULTS, TOOL_EDITOR_CONTEXT, TOOL_LIST_RUNS -> put("additionalProperties", false)
       TOOL_ASK_DECISION -> {
         putJsonArray("required") { add("question") }
+        put("additionalProperties", false)
+      }
+      TOOL_ASK_QUESTIONS -> {
+        putJsonArray("required") { add("questions") }
         put("additionalProperties", false)
       }
       TOOL_LIST_DECISIONS -> {

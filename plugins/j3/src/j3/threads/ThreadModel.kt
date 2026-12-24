@@ -469,6 +469,9 @@ sealed interface TranscriptItem {
     /** An open choice and its later reply use separate transcript rows. */
     val decision: ThreadDecision? = null,
     val decisionReply: DecisionReply? = null,
+    /** Multi-question set from `ask_questions` and its atomic reply (#92). */
+    val questionSet: QuestionSet? = null,
+    val questionSetReply: QuestionSetReply? = null,
   ) : TranscriptItem
 
   /**
