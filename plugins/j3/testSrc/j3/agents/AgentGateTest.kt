@@ -29,6 +29,22 @@ class AgentGateTest {
     (begin(change, agentId) as Begun.Yes).hold
 
   @Test
+  fun `a change that waits for a check is about to happen, though it did not begin`() = agentTest { scope ->
+    val gate = AgentGate()
+    val ends = CompletableDeferred<Unit>()
+    val runs = CompletableDeferred<Unit>()
+    scope.launch { gate.check("claude") { runs.complete(Unit); try { ends.await() } finally { kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { ends.await() } } } }
+    runs.await()
+    assertEquals(emptySet<String>(), gate.aboutToChange())
+    val begins = scope.async { gate.begin(ProgramChange.UPDATE, "claude") }
+    kotlinx.coroutines.withTimeout(5_000) { while (gate.aboutToChange() != setOf("claude")) delay(5) }
+    assertTrue(gate.changing.value.isEmpty())
+    ends.complete(Unit)
+    (begins.await() as Begun.Yes).hold.end()
+    assertEquals(emptySet<String>(), gate.aboutToChange())
+  }
+
+  @Test
   fun `a change does not begin while a turn or a one-off request holds the gate, and begins after it`() = agentTest {
     for (use in GateUse.entries) {
       val gate = AgentGate()

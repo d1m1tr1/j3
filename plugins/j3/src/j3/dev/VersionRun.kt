@@ -257,12 +257,9 @@ internal suspend fun versionsRun(project: Project, say: (String) -> Unit): Strin
   }
 
   val installed = InstallRun.Installed(VERSION, tooOld = false, on = true, exit = 0)
-  val refused = withContext(ANY_EDT) { service.standIn(computer.installs) }
-  if (refused != null) {
-    withContext(NonCancellable) { cleared() }
-    return "refused, nothing was opened or pressed: $refused"
-  }
   try {
+    // In the try: when this is cancelled in the moment after it, the stand-in is taken away all the same.
+    withContext(ANY_EDT) { service.standIn(computer.installs) }?.let { return "refused, nothing was opened or pressed: $it" }
     step("run by the keyboard", FakeInstall("succeeds", leaves = true, exit = 0, seconds = 12), installed) {
       val window = opened()
       val before = picture("ways")
@@ -320,14 +317,8 @@ internal suspend fun versionsRun(project: Project, say: (String) -> Unit): Strin
   }
   finally {
     withContext(NonCancellable) {
-      // First the window, then the stand-in: a window that opens again on the way is of the stand-in too.
-      try {
-        close()
-      }
-      finally {
-        withContext(ANY_EDT) { service.standInEnds() }
-        cleared()
-      }
+      withContext(ANY_EDT) { service.standInEnds(computer.installs) }
+      cleared()
     }
   }
   return "wrong=$wrong steps=5 folderGone=${!Files.exists(dir)}; fake installers only, no maker's command, no agent got a message"

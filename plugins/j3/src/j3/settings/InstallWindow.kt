@@ -326,6 +326,11 @@ internal fun openInstallWindow(agentId: String): Pair<java.awt.Window, AgentInst
 /** As above, also for a window that is not on show yet. */
 internal fun installsOfWindow(agentId: String): AgentInstalls? = open[agentId]?.installs
 
+/** Closes the windows whose Run goes to [installs], also one that is not on show yet. On the UI thread. */
+internal fun closeInstallWindows(installs: AgentInstalls) {
+  for (window in open.values.filter { it.installs === installs }) window.close(DialogWrapper.CANCEL_EXIT_CODE)
+}
+
 /** The agents whose window Install is open, or is about to be. On the UI thread. */
 internal fun openInstallWindows(): Set<String> = open.keys.toSet()
 

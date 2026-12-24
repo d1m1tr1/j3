@@ -4914,7 +4914,8 @@ class ThreadSession(
       if (this.connection !== connection) return true
       modeTold = ModeTold(mode, switched, revision)
       // The mode was written again meanwhile: what the agent said about the older one no longer counts.
-      if (modeLock.withLock { modeRevision != revision }) continue
+      // Also not when the agent was let go while this waited for the lock.
+      if (modeLock.withLock { if (this.connection !== connection) return true; modeRevision != revision }) continue
       // Who asked for the mode puts the thread back themselves and says so ([answerAndBuild]).
       if (!switched && quietRefusal) return false
       // Not for Supervised itself: there is no stricter mode to fall back to, and the notice below says what holds.
@@ -5097,7 +5098,8 @@ class ThreadSession(
   private suspend fun answerWhatTheModeCovers(connection: AgentConnection) = answerGate.withLock {
     for (key in ArrayList(openPermissions.keys)) {
       // Looked at before each answer: a Stop pressed while an earlier one went out ends this.
-      if (stopRequested || !running.get()) return@withLock
+      // So does an agent that the session let go: nothing is answered in its name.
+      if (stopRequested || !running.get() || this.connection !== connection) return@withLock
       val thread = store.get(threadId) ?: return@withLock
       val mode = thread.permissionMode
       // The rules are read again: a rule written, or a j3.json broken, while the request waited counts. A request a

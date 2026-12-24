@@ -127,6 +127,9 @@ class AgentGate(private val checkEndMs: Long = 10_000) {
   /** What holds the gates now. An agent whose gate nobody holds is not in it. */
   val holds: StateFlow<Map<String, GateHeld>> = _holds
 
+  /** The agents whose program is being changed, or is about to be: a change that still waits for the checks is one of [changing] only later. */
+  fun aboutToChange(): Set<String> = synchronized(lock) { doors.filterValues { it.closing || it.hold != null }.keys.toSet() }
+
   fun held(agentId: String): GateHeld = _holds.value[agentId] ?: GateHeld()
 
   private fun door(agentId: String): Door = doors.getOrPut(agentId) { Door() }

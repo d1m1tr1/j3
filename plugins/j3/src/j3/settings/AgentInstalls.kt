@@ -332,12 +332,17 @@ class AgentInstallsService(scope: CoroutineScope) : Disposable {
    * and then nothing changed. In one step on the UI thread, where every window Install opens.
    */
   internal fun standIn(fake: AgentInstalls): String? {
-    val why = if (standIn != null) "another stand-in is there" else standInRefused(openInstallWindows(), own.runs.value.keys, AGENT_GATE.changing.value.keys)
+    val why = if (standIn != null) "another stand-in is there" else standInRefused(openInstallWindows(), own.runs.value.keys, AGENT_GATE.aboutToChange())
     if (why == null) standIn = fake
     return why
   }
 
-  internal fun standInEnds() { standIn = null }
+  /** The end of [fake], when it is there: its windows close, and the user's installs are back. In one step on the UI thread, so that no window is left with it. */
+  internal fun standInEnds(fake: AgentInstalls) {
+    if (standIn !== fake) return
+    closeInstallWindows(fake)
+    standIn = null
+  }
 
   internal val installs: AgentInstalls get() = standIn ?: own
 
