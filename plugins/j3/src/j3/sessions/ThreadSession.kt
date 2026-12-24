@@ -3596,6 +3596,34 @@ class ThreadSession(
   private fun newSessionWords(): String = synchronized(gate) { startedWith.first }
     ?.let { j3.agents.versionWord("chat.newSession", agent.name, it) } ?: j3.agents.versionWord("chat.newSessionOnly", agent.name)
 
+  /**
+   * Persist and enqueue a durable j3 message (#92) through the single queue exit (`mayGive()`).
+   * Returns true when accepted for delivery (or already handed over / held for `Continue`); false when rejected (settled/archived).
+   */
+  internal fun enqueueDurable(message: j3.threads.DurableMessage): Boolean {
+    var result: j3.threads.DurableEnqueueResult? = null
+    store.update(threadId) { current ->
+      val r = j3.threads.scheduleDurableMessage(current, message)
+      result = r
+      r.thread
+    }
+    val outcome = result ?: return false
+    if (!outcome.shouldDeliverNow) return true
+    val current = store.get(threadId) ?: return false
+    val text = j3.threads.formatDurableText(message)
+    val sender = j3.talk.ThreadFacts(threadId, "j3", "j3", current.projectPath, current.state, current.branch, current.archivedAt != null)
+    val waiting = deliverFromThread(
+      from = sender,
+      text = text,
+      onDropped = {},
+      note = true,
+      onAccepted = {
+        store.update(threadId) { j3.threads.markDurableHandedOver(it, setOf(message.id)) }
+      },
+    )
+    return waiting != null
+  }
+
   /** Finishes the turn, or undoes its start when the message never went. After the turn counts as running no more. */
   private fun endTurn(run: TurnRun) {
     val origin = run.origin
@@ -3660,6 +3688,7 @@ class ThreadSession(
     else {
       store.append(threadId, TranscriptItem.UserMessage(key, message.text, attachments = message.attachments, selections = refs(selections), quotes = quotes.map { it.ref }, agentId = agentId, stop = stop))
       talk.userSpoke(threadId)
+      store.update(threadId) { j3.threads.resetAutoContinueOnUserAction(it) }
       typedLast = message.typed?.let { key to it }
     }
   }

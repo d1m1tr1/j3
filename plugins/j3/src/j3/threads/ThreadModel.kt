@@ -181,6 +181,12 @@ data class J3Thread(
   val archivedAt: Long? = null,
   /** A file the agent wrote or a turn changed: documents and pictures captured at turn end (#100). */
   val turnArtifacts: List<TurnArtifactRecord> = emptyList(),
+  /** Durable id-tracked messages from j3 (answers, waits, GitHub outcomes, reviews) (#92). */
+  val durableMessages: List<DurableMessage> = emptyList(),
+  /** Sequential automatic wait/review continuations delivered since the user last acted (#92). */
+  val autoContinueCount: Int = 0,
+  /** True when the 4th automatic continuation is held for the user to press `Continue` (#92). */
+  val continueWaiting: Boolean = false,
   /** The pull request of the thread's branch as `gh` last said, for its chip; null when none was read. */
   val pull: j3.pulls.PullRef? = null,
   /** `gh` was asked for the pull request of the thread's branch, of every state, and [pull] is its answer: none says `no PR`. */
