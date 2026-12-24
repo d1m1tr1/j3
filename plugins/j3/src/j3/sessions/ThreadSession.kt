@@ -865,6 +865,17 @@ class ThreadSession(
   /** The snapshot that is being taken after a turn. Whatever needs the folder as that turn left it waits for it. */
   @Volatile private var afterSnapshot: Job? = null
 
+  /** The looks at the folder of a review, before and after what each message set going. Used by [snapshotBefore] and [snapshotAfter], one after the other. */
+  private val reviewLooks = ReviewLooks(threadId, store, checkpoints)
+
+  init {
+    // j3 was closed before it could look at the folder after a message of this review: said before anything else is looked at.
+    if (store.get(threadId)?.lookDue != null) afterSnapshot = scope.launch(Dispatchers.IO) { reviewLooks.closedMeanwhile() }
+  }
+
+  /** Waits for the end of the work that a message of a review left in the background. */
+  @Volatile private var lookLater: Job? = null
+
   /** How long the snapshot before a turn may take. A turn whose snapshot takes longer goes on without one. */
   internal var snapshotLimitMs = 60_000L
 
@@ -3047,7 +3058,9 @@ class ThreadSession(
     run.snapshots = true
     // The folder as it is before the agent hears of the message. The message is on show already and is written
     // again with the number of its snapshot.
-    snapshotBefore(turn)?.let { taken ->
+    val before = snapshotBefore(turn)
+    if (store.get(threadId)?.isReview == true) lookBefore(turn, before)
+    (before as? j3.checkpoints.TakeResult.Done)?.taken?.let { taken ->
       (store.transcript(threadId).lastOrNull { it.key == "t$turn-u" } as? TranscriptItem.UserMessage)?.let { store.append(threadId, it.copy(checkpoint = taken.snapshot.index)) }
       run.unnamedBefore = unnamedSaid
       sayUnnamed(taken, "t$turn-unnamed")
@@ -3607,8 +3620,10 @@ class ThreadSession(
     val signIn = run.sent && run.taken?.signInRefused == true && !worked.get()
     val refused = inTurn && old?.opening == true && origin == MessageOrigin.USER && (!run.sent || signIn)
     val opened = refused && !switches
+    if (run.noTurn || run.settled || run.notStarted) reviewLooks.forget(turn)
     val takenBack = inTurn && ((!run.sent && (run.waitsFor != null || switches || run.yields)) || refused)
     if (takenBack && old != null) {
+      reviewLooks.forget(turn)
       if (opened) {
         // A Stop and a close are the user's: they need no reason.
         if (signIn) run.waitsFor = unstarted(SwitchProblem.Kind.SIGN_IN)
@@ -3835,6 +3850,8 @@ class ThreadSession(
           turnStartedAt = own.startedAt, outcome = null, problem = null, question = false, subagents = it.subagents.filter { child -> child.liveChild }, subagentsRan = 0,
         )
       }
+      // It is of the last message of a review: the folder is looked at once more after it.
+      if (store.get(threadId)?.isReview == true) reviewLooks.reopen(turn)
       subagentTurn = "t$turn-o$part-"
       // A turn of the agent's own: it runs, and it is no reply of the user.
       synchronized(transcriptOrder) { live(LiveSignal.TurnStarted(ownGeneration(turn, part), own.startedAt, control = true)) }
@@ -4451,19 +4468,55 @@ class ThreadSession(
     unnamedSaid = taken.unnamed
   }
 
-  /** The snapshot before turn [turn]. It comes after the snapshot that follows the turn before. Null when none was taken. */
-  private suspend fun snapshotBefore(turn: Int): Checkpoints.Taken? {
+  /** The snapshot before turn [turn], or why there is none. It comes after the snapshot that follows the turn before. */
+  private suspend fun snapshotBefore(turn: Int): j3.checkpoints.TakeResult {
     afterSnapshot?.join()
-    val folder = snapshotFolder() ?: return null
+    return takeSnapshot(snapshotFolder(), "before turn $turn")
+  }
+
+  /** A snapshot of [folder] in the time that each one has, or why there is none. */
+  private suspend fun takeSnapshot(folder: String?, label: String): j3.checkpoints.TakeResult {
+    if (folder == null) return j3.checkpoints.TakeResult.Unavailable
     return try {
-      withTimeoutOrNull(snapshotLimitMs) { withContext(Dispatchers.IO) { kotlinx.coroutines.runInterruptible { checkpoints(folder).take("before turn $turn") } } }
+      withTimeoutOrNull(snapshotLimitMs) { withContext(Dispatchers.IO) { kotlinx.coroutines.runInterruptible { checkpoints(folder).tryTake(label) } } } ?: j3.checkpoints.TakeResult.TimedOut
     }
     catch (e: CancellationException) {
       throw e
     }
     catch (e: Exception) {
-      com.intellij.openapi.diagnostic.Logger.getInstance(ThreadSession::class.java).warn("j3: no snapshot before turn $turn of thread $threadId", e)
-      null
+      LOG.warn("j3: no snapshot $label of thread $threadId", e)
+      j3.checkpoints.TakeResult.Failed
+    }
+  }
+
+  /** The message of turn [turn] goes to the agent of a review now. What the message before it left running is looked at for the last time: from here on it is in the time of this one. */
+  private suspend fun lookBefore(turn: Int, taken: j3.checkpoints.TakeResult) {
+    lookLater?.cancel()
+    lookLater = null
+    withContext(Dispatchers.IO) {
+      reviewLooks.open?.let { reviewLooks.look(it, taken, runs = false) }
+      reviewLooks.begin(turn, snapshotFolder(), taken)
+    }
+  }
+
+  /**
+   * After what the message of turn [turn] set going so far, the folder of a review is looked at. While something of it runs in the background,
+   * it is looked at once more when that has ended. [unknown]: how that ended is not known.
+   */
+  private suspend fun lookAfter(turn: Int, taken: j3.checkpoints.TakeResult, unknown: Boolean = false) {
+    val runs = _liveWork.value.live.isNotEmpty()
+    withContext(Dispatchers.IO) { reviewLooks.look(turn, taken, runs, unknown) }
+    lookLater?.cancel()
+    lookLater = if (!runs) null else scope.launch {
+      val followed = HashSet(_liveWork.value.live.map { it.key })
+      var gone = false
+      _liveWork.first { now ->
+        now.live.forEach { followed += it.key }
+        // An entry whose end nobody told, or that left the list while it ran.
+        gone = gone || now.entries.any { it.key in followed && it.state == LiveState.GONE }
+        now.live.isEmpty()
+      }
+      if (reviewLooks.open == turn) snapshotAfter(turn, "after the work of turn $turn", unknown = gone)
     }
   }
 
@@ -4473,8 +4526,10 @@ class ThreadSession(
    * session's scope ends: a turn that was cut off because the scope ended still gets its snapshot. It has the time limit
    * of every snapshot instead.
    */
-  private fun snapshotAfter(turn: Int) {
-    val folder = snapshotFolder() ?: return
+  private fun snapshotAfter(turn: Int, label: String = "after turn $turn", unknown: Boolean = false) {
+    val folder = snapshotFolder()
+    val review = store.get(threadId)?.isReview == true
+    if (folder == null && !review) return
     val earlier = afterSnapshot
     // A job of the session's scope, so whoever waits for the scope to end waits for this too. It starts although
     // the scope is over, and is not cut short.
@@ -4484,18 +4539,22 @@ class ThreadSession(
         // A thread that is being deleted, or is gone, gets no more snapshots.
         if (synchronized(gate) { retired } || store.get(threadId) == null) return@withContext
         try {
-          val taken = withTimeoutOrNull(snapshotLimitMs) {
+          val taken = takeSnapshot(folder, label)
+          // A file the turn made is said to be missing now: no later turn may come to say it.
+          (taken as? j3.checkpoints.TakeResult.Done)?.let { if (!synchronized(gate) { retired } && store.get(threadId) != null) sayUnnamed(it.taken, "t$turn-unnamed-after") }
+          if (taken == j3.checkpoints.TakeResult.TimedOut) LOG.warn("j3: the snapshot $label of thread $threadId took longer than $snapshotLimitMs ms and was stopped")
+          // Before the old ones go: the line names the snapshots that it needs.
+          if (review) lookAfter(turn, taken, unknown)
+          if (folder != null) withTimeoutOrNull(snapshotLimitMs) {
             kotlinx.coroutines.runInterruptible {
               val snapshots = checkpoints(folder)
-              // A file the turn made is said to be missing now: no later turn may come to say it.
-              snapshots.take("after turn $turn")?.let { if (!synchronized(gate) { retired } && store.get(threadId) != null) sayUnnamed(it, "t$turn-unnamed-after") }
               snapshots.prune(referredCheckpoints())
+              if (review) snapshots.list().mapTo(HashSet()) { it.index }.takeIf { it.isNotEmpty() }?.let(reviewLooks::pruned)
             }
           }
-          if (taken == null) LOG.warn("j3: the snapshot after turn $turn of thread $threadId took longer than $snapshotLimitMs ms and was stopped")
         }
         catch (e: Exception) {
-          LOG.warn("j3: no snapshot after turn $turn of thread $threadId", e)
+          LOG.warn("j3: no snapshot $label of thread $threadId", e)
         }
       }
     }
@@ -4809,6 +4868,8 @@ class ThreadSession(
   private fun referredCheckpoints(): Set<Int> {
     val items = store.transcript(threadId)
     val referred = items.mapNotNullTo(HashSet()) { (it as? TranscriptItem.UserMessage)?.checkpoint }
+    // The two sides of a line that says what changed during a review.
+    referred += reviewLooks.referred(items)
     // The way back from a cut, for as long as the cut can be undone.
     for (item in items) if (item is TranscriptItem.Cut && item.safetyCheckpoint != null && cutIsLast(items, item.key)) referred += item.safetyCheckpoint
     return referred

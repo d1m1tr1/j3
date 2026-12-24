@@ -218,6 +218,8 @@ data class J3Thread(
   val ownName: OwnName? = null,
   /** Who reviews this thread when the user asks for a review (#93); null for nobody, as in every new thread. A review has none. */
   val reviewer: ReviewerPick? = null,
+  /** In a review: the turn after whose message j3 still has to look at the folder. Null when nothing is left to look at. */
+  val lookDue: j3.review.LookDue? = null,
   /** Masked thread name waiting to be sent to the agent's session via `session/set_title` (#99). */
   val nameToSend: NameToSend? = null,
 ) {
@@ -448,6 +450,8 @@ sealed interface TranscriptItem {
     /** An open choice and its later reply use separate transcript rows. */
     val decision: ThreadDecision? = null,
     val decisionReply: DecisionReply? = null,
+    /** In a review: what j3 found in the folder after a message. */
+    val look: j3.review.FolderLook? = null,
   ) : TranscriptItem
 
   /**

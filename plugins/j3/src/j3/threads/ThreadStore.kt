@@ -754,10 +754,16 @@ open class ThreadStore(
    * Stores who reviews the thread [id]: on the disk first. A disk that refuses throws, and the pick from before stays everywhere. It is no
    * work in the thread: its times and its place in the list stay. Null when nothing changed, for a thread that is gone and for a review.
    */
-  fun setReviewer(id: String, pick: ReviewerPick?): J3Thread? {
+  fun setReviewer(id: String, pick: ReviewerPick?): J3Thread? = quietly(id) { if (it.isReview) it else it.copy(reviewer = pick) }
+
+  /** Notes after which message of the review [id] j3 still has to look at the folder ([J3Thread.lookDue]). As [setReviewer]. */
+  internal fun setLookDue(id: String, due: j3.review.LookDue?): J3Thread? = quietly(id) { it.copy(lookDue = due) }
+
+  /** Changes the thread [id] on the disk and then in memory, or not at all, with its times as they are. Null when [change] changes nothing. */
+  private fun quietly(id: String, change: (J3Thread) -> J3Thread): J3Thread? {
     val updated = settled(id) {
-      val current = threads[id]?.takeIf { !it.isReview && it.reviewer != pick } ?: return@settled null
-      current.copy(reviewer = pick).also {
+      val current = threads[id] ?: return@settled null
+      change(current).takeIf { it != current }?.also {
         write(it)
         threads[id] = it
       }

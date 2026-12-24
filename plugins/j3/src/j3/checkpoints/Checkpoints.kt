@@ -46,6 +46,27 @@ fun notInSnapshot(count: Int): String =
 /** The bytes of a name that is no text, as a key: each byte one character. */
 private fun nameKey(name: ByteArray) = String(name, Charsets.ISO_8859_1)
 
+/** A snapshot that was asked for, or why there is none. */
+sealed interface TakeResult {
+  class Done(val taken: Checkpoints.Taken) : TakeResult
+
+  /** The folder has no snapshots: it is not the top of a checkout, or it is the home folder or one above it. */
+  data object Unavailable : TakeResult
+  data object TimedOut : TakeResult
+  data object Failed : TakeResult
+}
+
+/** What differs between two snapshots, or why that is not known. An empty [Done] means that nothing does. */
+sealed interface ComparisonResult {
+  data class Done(val paths: List<String>) : ComparisonResult
+  data object Unavailable : ComparisonResult
+  data object TimedOut : ComparisonResult
+  data object Failed : ComparisonResult
+}
+
+/** Where a folder stands in git: the ref of its [branch], null when none is checked out, and its [commit], null when there is none yet. */
+data class HeadSeen(val branch: String?, val commit: String?)
+
 /** A file as a snapshot has it, for showing. */
 sealed interface SnapshotText {
   data class Text(val text: String) : SnapshotText
@@ -167,6 +188,37 @@ class Checkpoints(
 
   /** As [snapshot], with what the snapshot does not have. */
   fun take(label: String): Taken? = guarded(null) { snapshot(it, label) }
+
+  /** As [take], saying why there is none. */
+  fun tryTake(label: String): TakeResult = guarded<TakeResult>(TakeResult.Unavailable) { settings -> snapshot(settings, label)?.let { TakeResult.Done(it) } ?: TakeResult.Failed }
+
+  /**
+   * The paths that differ between two snapshots, or why that is not known: git failed, took more than [timeoutSeconds], or named more than
+   * [maxBytes] of paths. A file of [from] that is still on the disk was only taken out of git's sight, and does not count. Neither does one
+   * whose name is not valid UTF-8, which no snapshot has.
+   */
+  fun compare(from: Checkpoint, to: Checkpoint, timeoutSeconds: Long = COMPARE_SECONDS, maxBytes: Int = COMPARE_MAX_BYTES): ComparisonResult = guarded<ComparisonResult>(ComparisonResult.Unavailable) { settings ->
+    if (from.commit == to.commit) return@guarded ComparisonResult.Done(emptyList())
+    val began = System.nanoTime()
+    val run = git(settings, "diff-tree", "-r", "-z", "--no-renames", "--no-ext-diff", "--name-status", from.commit, to.commit, maxOutputBytes = maxBytes, timeoutSeconds = timeoutSeconds)
+    if (!run.ok) return@guarded if (System.nanoTime() - began >= timeoutSeconds * 1_000_000_000) ComparisonResult.TimedOut else ComparisonResult.Failed
+    val fields = run.rawFields()
+    if (fields.size % 2 != 0) return@guarded ComparisonResult.Failed
+    ComparisonResult.Done(fields.chunked(2).mapNotNull { (status, name) ->
+      val path = j3.git.textOrNull(name) ?: return@mapNotNull null
+      path.takeUnless { status.decodeToString() == "D" && Files.exists(workDir.resolve(path), LinkOption.NOFOLLOW_LINKS) }
+    })
+  }
+
+  /** The commit and the branch that the folder is at; null when they could not be read. */
+  fun head(): HeadSeen? = guarded(null) { settings ->
+    val branch = git(settings, "symbolic-ref", "--quiet", "HEAD")
+    // It answers 1 when no branch is checked out. Anything else that is no answer is a failure.
+    if (!branch.ok && branch.exit != 1) return@guarded null
+    val commit = git(settings, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+    if (!commit.ok && commit.exit != 1) return@guarded null
+    HeadSeen(branch.output.takeIf { branch.ok }, commit.output.takeIf { commit.ok })
+  }
 
   /** [protect] is the number of a snapshot that stays although it is the oldest: the one a restore is about to use. */
   private fun snapshot(settings: Map<String, String>, label: String, protect: Int? = null): Taken? {
@@ -1047,6 +1099,10 @@ class Checkpoints(
   companion object {
     /** The name of the ref of snapshot [index] of the thread [threadId]; null when the id is not safe in a ref name. */
     fun refOf(threadId: String, index: Int): String? = if (SAFE_ID.matches(threadId) && index >= 0) "refs/j3/$threadId/$index" else null
+
+    /** The limits of a comparison of two snapshots for a review ([compare]). */
+    const val COMPARE_SECONDS = 10L
+    const val COMPARE_MAX_BYTES = 8 * 1024 * 1024
 
     /** How many snapshots a thread keeps. */
     const val MAX_CHECKPOINTS = 50
