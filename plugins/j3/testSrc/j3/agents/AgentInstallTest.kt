@@ -15,7 +15,7 @@ class AgentInstallTest {
   @Test
   fun `Claude's own installer is known by its versions folder`() {
     assertEquals(Install(InstallWay.CLAUDE_INSTALLER), mac("claude", "/Users/me/.local/share/claude/versions/2.1.345"))
-    assertEquals(Install(InstallWay.CLAUDE_INSTALLER), installOf("claude", "/Users/me/.local/share/claude/versions/2.1.345", "/Users/me/", windows = false))
+    assertEquals(Install(InstallWay.CLAUDE_INSTALLER), installOf("claude", "/Users/me/.local/share/claude/versions/2.1.345", "/Users/me/", brewPrefix = null, windows = false))
   }
 
   @Test
@@ -85,10 +85,10 @@ class AgentInstallTest {
   fun `Windows paths are read with back slashes`() {
     val home = "C:\\Users\\me"
     assertEquals(Install(InstallWay.NPM, "@anthropic-ai/claude-code"),
-                 installOf("claude", "C:\\Users\\me\\AppData\\Roaming\\npm\\node_modules\\@anthropic-ai\\claude-code\\cli.js", home, windows = true))
-    assertEquals(Install(InstallWay.CLAUDE_INSTALLER), installOf("claude", "C:\\Users\\me\\.local\\share\\claude\\versions\\2.1.345", home, windows = true))
-    assertNull(installOf("claude", "C:\\Users\\me\\AppData\\Roaming\\npm\\node_modules\\@anthropic-ai\\claude-code-x\\cli.js", home, windows = true))
-    assertNull(installOf("codex", "C:\\Program Files\\Caskroom\\codex\\1\\codex.exe", home, windows = true))
+                 installOf("claude", "C:\\Users\\me\\AppData\\Roaming\\npm\\node_modules\\@anthropic-ai\\claude-code\\cli.js", home, brewPrefix = null, windows = true))
+    assertEquals(Install(InstallWay.CLAUDE_INSTALLER), installOf("claude", "C:\\Users\\me\\.local\\share\\claude\\versions\\2.1.345", home, brewPrefix = null, windows = true))
+    assertNull(installOf("claude", "C:\\Users\\me\\AppData\\Roaming\\npm\\node_modules\\@anthropic-ai\\claude-code-x\\cli.js", home, brewPrefix = null, windows = true))
+    assertNull(installOf("codex", "C:\\Program Files\\Caskroom\\codex\\1\\codex.exe", home, brewPrefix = null, windows = true))
   }
 
   @Test

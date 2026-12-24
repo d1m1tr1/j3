@@ -26,7 +26,7 @@ private val OTHER_MANAGERS: Set<String> = setOf(".pnpm", "pnpm", ".bun", "bun", 
  * The install of [agentId]'s program at [realPath], its real path; null when the path fits none of the known places.
  * On [windows] a `\` counts as a `/`, and letters are compared in one case.
  */
-fun installOf(agentId: String, realPath: String, home: String, brewPrefix: String? = null, windows: Boolean = ON_WINDOWS): Install? {
+fun installOf(agentId: String, realPath: String, home: String, brewPrefix: String?, windows: Boolean): Install? {
   if (agentId != "claude" && agentId != "codex") return null
   val path = slashed(realPath, windows)
   val whole = if (windows) isWholeWindowsPath(realPath) else path.startsWith("/")

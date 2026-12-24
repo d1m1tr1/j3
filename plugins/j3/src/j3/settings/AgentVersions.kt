@@ -269,7 +269,7 @@ private fun agentFacts(agentId: String, cli: CliInfo): Pair<Install?, ClaudeUpda
   val home = AgentVersionsDev.home ?: System.getProperty("user.home")
   val env = j3.agents.AgentDefinitions.envFor(agentId)
   val real = cli.path?.let { j3.agents.realProgram(it) }
-  val install = real?.let { j3.agents.installOf(agentId, it, home, brewPrefix = env["HOMEBREW_PREFIX"]) }
+  val install = real?.let { j3.agents.installOf(agentId, it, home, brewPrefix = env["HOMEBREW_PREFIX"], windows = j3.agents.ON_WINDOWS) }
   val claude = if (agentId == "claude") j3.agents.readClaudeUpdates(home, env, managedDir = AgentVersionsDev.managedDir ?: j3.agents.managedDir(System.getProperty("os.name").orEmpty())) else null
   return install to claude
 }
