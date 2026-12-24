@@ -88,6 +88,18 @@ class AcpCodexBackgroundTest {
   }
 
   @Test
+  fun aMarkerThatComesBeforeTheKindIsKnownCounts() = agentTest {
+    val events = CodexEvents()
+    val id = ToolCallId("between")
+    events.note(SessionUpdate.ToolCall(id, "notes", null, ToolCallStatus.PENDING), true)
+    events.note(SessionUpdate.ToolCallUpdate(id, _meta = markerOfMcp), true)
+    events.note(SessionUpdate.ToolCallUpdate(id, kind = ToolKind.EXECUTE, status = ToolCallStatus.IN_PROGRESS), true)
+    events.result(endOfPrompt)
+    assertEquals(emptyList<Any>(), events.takeStarts(), "an MCP call is no command")
+    events.close()
+  }
+
+  @Test
   fun aCommandThatALaterUpdateShowsToBeAnMcpCallGoesAway() = agentTest {
     val events = CodexEvents()
     val id = ToolCallId("late")
