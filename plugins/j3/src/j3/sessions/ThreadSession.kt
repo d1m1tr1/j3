@@ -3829,10 +3829,10 @@ class ThreadSession(
   private fun newSessionWords(): String = synchronized(gate) { startedWith.first }
     ?.let { j3.agents.versionWord("chat.newSession", agent.name, it) } ?: j3.agents.versionWord("chat.newSessionOnly", agent.name)
 
-  /** The stored messages of j3 that are in the queue or on their way. */
   /** For a test: false when what is written behind a press never runs, as when j3 ends. */
   internal var writesLater = true
 
+  /** The stored messages of j3 that are in the queue or on their way. */
   private val drainingDurable = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
   /** What j3 stored for the agent and an earlier run of j3 did not deliver goes out now: each once, in the order in which it was stored. */
