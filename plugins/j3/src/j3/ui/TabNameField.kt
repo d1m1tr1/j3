@@ -22,7 +22,7 @@ import javax.swing.SwingUtilities
 import javax.swing.text.AttributeSet
 import javax.swing.text.DocumentFilter
 
-/** The size of the field on a tab (board `ThreadName`, N3), in px at 100 %. */
+/** The size of the field on a tab (board `ThreadName`, N3), in px at 100 %. Over a longer name it is as wide as that: nothing of the name looks out. */
 private const val TAB_FIELD_WIDTH = 240
 private const val TAB_FIELD_HEIGHT = 20
 
@@ -50,6 +50,10 @@ internal class TabNameField(
 
   init {
     field.emptyText.text = renaming.automatic
+    // Also with the caret in it: it says what Enter brings back.
+    com.intellij.ui.components.TextComponentEmptyText.setupPlaceholderVisibility(field)
+    // The room beside the words is that of the border alone, so they stand where they stood in the tab.
+    field.putClientProperty("TextFieldWithoutMargins", true)
     field.accessibleContext.accessibleName = renameWord("rename.field.a11y")
     (field.document as javax.swing.text.AbstractDocument).documentFilter = object : DocumentFilter() {
       override fun insertString(by: FilterBypass, offset: Int, text: String?, attributes: AttributeSet?) = replace(by, offset, 0, text, attributes)
@@ -94,7 +98,7 @@ internal class TabNameField(
     // Only what is seen of the tab: a full row of tabs cuts the last one, and lays those out of sight at nothing.
     val seen = name.visibleRect
     val from = (wordsAt() - JBUI.scale(inset) - 1).let { if (seen.x > 0) maxOf(it, seen.x) else it }
-    val wide = minOf(JBUI.scale(TAB_FIELD_WIDTH), seen.x + seen.width - from)
+    val wide = seen.x + seen.width - from
     if (wide <= 0) return edit.end(byKey = false)
     val at = SwingUtilities.convertPoint(name, Point(from, 0), over)
     val high = JBUI.scale(TAB_FIELD_HEIGHT)

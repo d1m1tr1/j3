@@ -72,7 +72,7 @@ class TabNameFieldTest {
   }
 
   @Test
-  fun `a tab whose name is longer than the field gets no wider`() = onUi {
+  fun `a tab whose name is longer than the field gets no wider, and the field covers all of the name`() = onUi {
     tab.clear()
     tab.append("Round the totals per order, not per line, and keep the exact line prices for the three tax rates")
     lay()
@@ -81,7 +81,17 @@ class TabNameFieldTest {
     field.open()
     lay()
     assertEquals(before, next.x)
+    assertEquals(SwingUtilities.convertPoint(tab, tab.width, 0, over).x, field.field.x + field.field.width)
     field.end()
+  }
+
+  @Test
+  fun `an empty field shows the automatic name also while it has the focus`() = onUi {
+    val field = field(text = "").field
+    val shows = field.getClientProperty(com.intellij.ui.components.TextComponentEmptyText.STATUS_VISIBLE_FUNCTION) as? java.util.function.Predicate<Any>
+    assertEquals(true, shows?.test(field))
+    field.text = "x"
+    assertEquals(false, shows?.test(field))
   }
 
   @Test

@@ -111,7 +111,9 @@ class ThreadRenamingTest {
     val fresh = store.create("/tmp", "claude", null, "New thread").id
     val of = renames.begin(fresh, RenamePlace.ROW)!!
     assertEquals("" to "New thread", of.text to of.automatic)
-    renames.keep(of, "Cart totals")!!.join()
+    // One that another thread made has its title before its first message.
+    assertEquals("Check the taxes", renames.begin(store.create("/tmp", "claude", null, "Check the taxes").id, RenamePlace.ROW)!!.text)
+    renames.keep(renames.begin(fresh, RenamePlace.ROW)!!, "Cart totals")!!.join()
     assertEquals("Cart totals" to "New thread", renames.begin(fresh, RenamePlace.ROW)!!.let { it.text to it.automatic })
   }
 

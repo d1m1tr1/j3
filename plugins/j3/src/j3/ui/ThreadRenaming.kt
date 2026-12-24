@@ -26,9 +26,9 @@ enum class RenamePlace { ROW, TAB }
  */
 class Renaming(val threadId: String, val text: String, val automatic: String, val place: RenamePlace)
 
-/** The field for the name of [thread]: with nothing in it where the thread has no message and no name of its own. */
+/** The field for the name of [thread]: with nothing in it where the thread has no message and no name yet. */
 internal fun renamingOf(thread: J3Thread, place: RenamePlace): Renaming {
-  val fresh = effectiveOwnName(thread) == null && !j3.projects.threadStarted(thread)
+  val fresh = effectiveOwnName(thread) == null && !j3.projects.threadStarted(thread) && (thread.title.isBlank() || thread.title == "New thread")
   return Renaming(thread.id, if (fresh) "" else thread.title, automaticNameOf(thread).ifBlank { renameWord("rename.empty.default") }, place)
 }
 
