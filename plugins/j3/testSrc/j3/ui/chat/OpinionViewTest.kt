@@ -21,6 +21,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performFirstLinkClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.pressKey
@@ -140,6 +141,7 @@ class OpinionViewTest {
   @Test
   fun `the links of a finding come under the pointer and with the focus, and do what they say`() = view {
     onNodeWithText("Open the review").performClick()
+    onNode(hasText("src/cart/Totals.kt:48", substring = true)).performFirstLinkClick()
     onNodeWithText("Add to message").assertDoesNotExist()
     val row = onNode(hasContentDescription("High. The tax line still uses the old rounding", substring = true) and hasContentDescription("sure", substring = true))
     row.performMouseInput { moveTo(center) }
@@ -154,7 +156,7 @@ class OpinionViewTest {
     waitForIdle()
     onNodeWithContentDescription("Dismiss. ${medium.title}").performKeyInput { pressKey(Key.Enter) }
     waitForIdle()
-    assertEquals(listOf("open", "add ${high.title}", "dismiss 0 true", "dismiss 1 true"), said)
+    assertEquals(listOf("open", "src/cart/Totals.kt:48", "add ${high.title}", "dismiss 0 true", "dismiss 1 true"), said)
   }
 
   @Test

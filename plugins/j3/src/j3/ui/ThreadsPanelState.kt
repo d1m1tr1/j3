@@ -1486,6 +1486,9 @@ fun reviewsUnder(rows: List<ThreadRow>, reviewOf: Map<String, String>): List<Thr
   return out
 }
 
+/** The [settled] thread without what ends with it: its waits, what j3 had to tell its agent, and the open questions. */
+internal fun endedWithSettle(settled: J3Thread): J3Thread = j3.talk.endWaitsOfSettled(j3.threads.dropDurableOfSettled(settled)).copy(questionsEndedAt = System.currentTimeMillis())
+
 /**
  * Settles the thread [threadId] ([settle]) or brings it back, decided on the thread as it is at the write
  * ([stateAfterSettle]). What a settled thread waited for, what j3 had to tell its agent and the questions of the agent end with it. Returns the thread when it is now in the asked state; null when it is gone or was left as it was.
@@ -1494,7 +1497,7 @@ fun settleInStore(store: j3.threads.ThreadStore, threadId: String, settle: Boole
   val thread = try {
     store.update(threadId) { now ->
       val next = stateAfterSettle(now.state, settle)?.let { now.copy(state = it) } ?: return@update now
-      if (settle) j3.talk.endWaitsOfSettled(j3.threads.dropDurableOfSettled(next)).copy(questionsEndedAt = System.currentTimeMillis()) else next
+      if (settle) endedWithSettle(next) else next
     }
   }
   catch (_: IllegalStateException) {

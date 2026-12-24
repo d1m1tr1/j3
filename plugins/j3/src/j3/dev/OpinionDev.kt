@@ -105,8 +105,29 @@ internal suspend fun opinionPresses(project: Project, repository: String, rememb
   val said = ArrayList<String>()
   suspend fun <T> ui(act: () -> T): T = withContext(Dispatchers.EDT) { act() }
   suspend fun until(what: String, limitMs: Long = 60_000, done: () -> Boolean) { withTimeoutOrNull(limitMs) { while (!done()) delay(20) } ?: run { said += "TOO LONG: $what" } }
-  suspend fun press(name: String): String = ui {
-    java.awt.Window.getWindows().filter { it.isShowing }.firstNotNullOfOrNull { window -> named(window.accessibleContext) { it == name } }?.let { it.accessibleAction.doAccessibleAction(0); "pressed" } ?: "NOT FOUND"
+  /** Only in the tab in front: the one behind it can have a link of the same name. */
+  fun front() = com.intellij.openapi.fileEditor.FileEditorManager.getInstance(project).selectedEditor?.component
+  suspend fun press(name: String): String = ui { named(front()?.accessibleContext) { it == name }?.let { it.accessibleAction.doAccessibleAction(0); "pressed" } ?: "NOT FOUND" }
+  /** A click of the mouse on the place of the first finding, which is a link inside its words: under the title, at the left of the words. */
+  suspend fun clickPlace(): String = ui {
+    fun find(at: javax.accessibility.AccessibleContext?, depth: Int = 0): javax.accessibility.AccessibleContext? {
+      if (at == null || depth > 60) return null
+      if (at.accessibleName.orEmpty().startsWith("High. ") && at.accessibleComponent != null) return at
+      for (index in 0 until at.accessibleChildrenCount) find(at.getAccessibleChild(index)?.accessibleContext, depth + 1)?.let { return it }
+      return null
+    }
+    val row = find(front()?.accessibleContext)?.accessibleComponent ?: return@ui "NO ROW"
+    val on = row.locationOnScreen
+    val x = on.x + com.intellij.util.ui.JBUI.scale(110)
+    val y = on.y + row.size.height - com.intellij.util.ui.JBUI.scale(16)
+    val window = javax.swing.SwingUtilities.getWindowAncestor(front())
+    val inWindow = java.awt.Point(x, y).also { javax.swing.SwingUtilities.convertPointFromScreen(it, window) }
+    val target = javax.swing.SwingUtilities.getDeepestComponentAt(window, inWindow.x, inWindow.y) ?: return@ui "NO TARGET"
+    val at = javax.swing.SwingUtilities.convertPoint(window, inWindow, target)
+    for ((kind, button) in listOf(java.awt.event.MouseEvent.MOUSE_MOVED to 0, java.awt.event.MouseEvent.MOUSE_PRESSED to 1, java.awt.event.MouseEvent.MOUSE_RELEASED to 1, java.awt.event.MouseEvent.MOUSE_CLICKED to 1)) {
+      target.dispatchEvent(java.awt.event.MouseEvent(target, kind, System.currentTimeMillis(), if (kind == java.awt.event.MouseEvent.MOUSE_PRESSED) java.awt.event.InputEvent.BUTTON1_DOWN_MASK else 0, at.x, at.y, if (button == 0) 0 else 1, false, button))
+    }
+    "clicked"
   }
   fun files() = com.intellij.openapi.fileEditor.FileEditorManager.getInstance(project).selectedFiles.map { it.name }
   val laf = LafManager.getInstance()
@@ -144,7 +165,7 @@ internal suspend fun opinionPresses(project: Project, repository: String, rememb
       delay(1_500)
       frame("opinion-$name-strip")
       said += "held=${store.get(id)?.durableMessages?.map { it.state }} review=${store.get(review.id)?.state}"
-      said += "place=${press("Cart.kt:2")}"
+      said += "place=${clickPlace()}"
       until("the file is in front", 10_000) { "Cart.kt" in files() }
       delay(1_000)
       frame("opinion-$name-file")

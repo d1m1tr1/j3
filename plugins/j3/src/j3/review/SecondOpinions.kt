@@ -339,7 +339,7 @@ class SecondOpinions(
       store.update(review) { now ->
         // From here on it is a review like any other: one that is opened again is the user's.
         val free = now.copy(asked = null)
-        if (users || now.state != ThreadState.IDLE) free else free.copy(state = ThreadState.SETTLED)
+        if (users || now.state != ThreadState.IDLE) free else j3.ui.endedWithSettle(free.copy(state = ThreadState.SETTLED))
       }
     }
     catch (_: IllegalStateException) { }

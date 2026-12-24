@@ -150,6 +150,7 @@ class AskReviewerTest {
     r.given()
     val review = r.store.get(answer.review)!!
     assertEquals(ThreadState.SETTLED to "Uncommitted · 4 files", review.state to review.reviewOf!!.note)
+    assertTrue(review.questionsEndedAt != null, "settled as every thread: a question that it left open is over")
     val prompt = r.asked.single()
     assertTrue(prompt.startsWith("Review the uncommitted changes in the folder"), prompt)
     assertTrue("s3cr3t" !in r.lines().single().toString(), "it is not kept with the thread either")
