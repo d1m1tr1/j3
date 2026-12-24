@@ -263,7 +263,20 @@ class TalkService(
   private val browserAgentChanged: (thread: String) -> Unit = {},
   /** Which program an agent is now, by its id: what the user approves is approved for it. */
   private val agentIdentity: (agentId: String) -> j3.threads.AgentIdentity = { j3.threads.AgentIdentity(it) },
+  /** GitHub repository (`owner/repo`) for `wait_for`, null when the project has none on GitHub. */
+  private val waitRepo: (J3Thread) -> String? = { null },
+  /** Probe seam for `wait_for` / `WaitPoller` (fake `gh` in tests). */
+  private val waitProbe: (repo: String, kind: WaitKind, targetId: String, boundTo: String?) -> WaitProbe =
+    { repo, kind, targetId, boundTo -> ghWaitProbe(repo, kind, targetId, boundTo) },
+  /** Called after a wait finishes and schedules a durable message so the session drains it through `mayGive()`. */
+  private val onDurableWaiting: (threadId: String) -> Unit = {},
 ) : TalkHost, TalkLink, AutoCloseable {
+  private val waitPoller = WaitPoller(
+    store = store,
+    probe = { repo, kind, targetId, boundTo -> waitProbe(repo, kind, targetId, boundTo) },
+    clock = clock,
+    onDurableWaiting = onDurableWaiting,
+  ).also { it.wake() }
   private val server = ToolServer(home, this)
   private val lock = Any()
   private val hops = ArrayList<Hop>()
@@ -276,6 +289,7 @@ class TalkService(
 
   private val workClaims = WorkClaims()
   private val permissionRevision = HashMap<String, Long>()
+  private val addNoteRequests = ConcurrentHashMap<String, MutableMap<String, AddNoteRecord>>()
 
   /** Settings calls this after a successful write. Never create a bridge for an existing session. */
   internal fun toolsChanged(project: String) {
@@ -348,7 +362,7 @@ class TalkService(
   }
 
   private fun factsOf(thread: J3Thread): ThreadFacts =
-    ThreadFacts(thread.id, thread.title, agentName(thread.agentId), thread.projectPath, thread.state, thread.branch, thread.archivedAt != null, agentIdentity(thread.agentId))
+    ThreadFacts(thread.id, thread.title, agentName(thread.agentId), thread.projectPath, thread.state, thread.branch, thread.archivedAt != null, agentIdentity(thread.agentId), thread.isReview)
 
   override fun facts(id: String): ThreadFacts? = store.get(id)?.let(::factsOf)
 
@@ -365,15 +379,37 @@ class TalkService(
     starting && !j3.projects.hiddenByRemoval(project, removed()) && startLevels(project) != Level.OFF
 
   override fun tools(self: ThreadFacts): Set<String> = buildSet {
+    val thread = store.get(self.id)
     if (levelOf(self.project) != Level.OFF) {
       addAll(MESSAGING_TOOLS)
-      if (store.get(self.id)?.startedBy == null) remove(TOOL_REPORT)
+      if (thread?.startedBy == null) remove(TOOL_REPORT)
     }
     if (startsOn(self.project)) addAll(listOf(TOOL_START, TOOL_STOP, TOOL_LIST_STARTED))
-    if (artifactsOn(self)) addAll(fileToolNames)
-    if (notesOn(self)) addAll(notesToolNames)
-    if (browserOn(self)) addAll(browserToolNames)
-    if (store.get(self.id)?.isReview == true) retainAll(REVIEW_ALLOWED_TOOLS)
+    if (artifactsOn(self)) {
+      addAll(fileToolNames)
+      if (!FLUENT_CARDS_ENABLED) remove(TOOL_ASK_QUESTIONS)
+      else remove(TOOL_ASK_DECISION)
+    }
+    if (FLUENT_CARDS_ENABLED && store.get(self.id)?.isReview != true) {
+      addAll(waitToolNames)
+    }
+    if (FLUENT_ISSUES_ENABLED) {
+      add(TOOL_ISSUE_LIST)
+      add(TOOL_ISSUE_READ)
+      if (store.get(self.id)?.isReview != true) add(TOOL_ISSUE_CHANGE)
+    }
+    if (notesOn(self) && store.peekTranscriptOrNull(self.id)?.none { it is TranscriptItem.Cut } == true) {
+      addAll(notesToolNames)
+      if (thread?.mayEditNotes() == false) {
+        remove(TOOL_ADD_NOTE)
+        remove(TOOL_UPDATE_NOTES)
+      }
+    }
+    if (browserOn(self)) {
+      val readOnly = thread?.isReview == true || thread?.permissionMode == j3.permissions.PermissionMode.PLAN
+      addAll(if (readOnly) browserReadToolNames else browserToolNames)
+    }
+    if (thread?.isReview == true) retainAll(REVIEW_ALLOWED_TOOLS)
   }
 
   override fun refusedInReview(id: String, tool: String): String? = reviewRefusal(store.get(id)?.isReview == true, tool)
@@ -430,9 +466,13 @@ class TalkService(
     if (name in decisionTools) {
       val items = store.peekTranscriptOrNull(self.id) ?: return denied()
       if (name == TOOL_LIST_DECISIONS) {
-        val page = listDecisions(args, items, mask)
+        val page = listAllDecisionsJson(args, items, mask)
                    ?: return toolResult("Supply one visible decision id or a valid before cursor, or omit both.", true)
         return if (valid()) toolResult(page.toString(), false) else denied()
+      }
+      if (name == TOOL_ASK_QUESTIONS) {
+        if (!FLUENT_CARDS_ENABLED) return denied()
+        return askQuestionsCall(store, self.id, args, mask, clock()) { valid(checkRevision = false) }
       }
       val request = decisionRequest(args, items, clock(), mask)
                     ?: return toolResult("Supply a short question. Omit options or give two to four distinct, single-line choices. Choices cannot read as approvals, such as Allow or Deny.", true)
@@ -467,7 +507,39 @@ class TalkService(
       return if (j3.code.sameRoot(root, identity) && valid()) result else denied()
     }
     if (name in editorToolNames) return editorCall(store, thread, name, args, mask) { valid() }
+    if (name == TOOL_SHOW_FILE) {
+      return showFileCall(store, thread, args, mask, browserOn = { browserEnabled() && j3.ui.web.htmlBrowserEnabled() }) { valid() }
+    }
     return artifactCall(store, thread, name, args, hosts, mask) { valid() }
+  }
+
+  override fun issues(self: ThreadFacts, name: String, args: JsonObject, generation: Long): JsonObject =
+    toolResult("Issues are unavailable for this thread.", true)
+
+  override fun waits(self: ThreadFacts, name: String, args: JsonObject, generation: Long): JsonObject {
+    fun denied() = toolResult("Waiting is unavailable for this thread or turn.", true)
+    if (!FLUENT_CARDS_ENABLED || name !in waitToolNames) return denied()
+    val prompt = browserTurn(self.id) ?: return denied()
+    val thread = store.get(self.id) ?: return denied()
+    val stopped = synchronized(lock) { stops[self.id] }
+    fun valid(): Boolean {
+      if (!server.isCurrent(self.id, generation) || browserTurn(self.id) != prompt || Thread.currentThread().isInterrupted) return false
+      val now = store.get(self.id) ?: return false
+      if (now.projectPath != self.project || now.archivedAt != null || !now.hasRunningTurn() ||
+          now.turnStartedAt != thread.turnStartedAt || now.isReview) return false
+      return synchronized(lock) { live(self.id, generation) && stops[self.id] == stopped }
+    }
+    if (!valid()) return denied()
+    return if (name == TOOL_STOP_WAITING) {
+      stopWaitingCall(store, self.id, args, clock())
+    }
+    else {
+      val items = store.peekTranscriptOrNull(self.id).orEmpty()
+      val sourceKey = j3.threads.visibleItems(items).lastOrNull { j3.ui.chat.startsTurn(it) }?.key
+      val res = waitForCall(store, self.id, args, waitRepo(thread), waitProbe, clock(), sourceKey = sourceKey, valid = ::valid)
+      waitPoller.wake()
+      res
+    }
   }
 
   private fun notesOn(self: ThreadFacts): Boolean =
@@ -490,17 +562,25 @@ class TalkService(
       if (store.peekTranscriptOrNull(self.id)?.none { it is TranscriptItem.Cut } != true) return false
       return synchronized(lock) { live(self.id, generation) && stops[self.id] == stopped }
     }
-    return notesCall(thread, file, name, args, server.maskActiveSecrets(setOf(self.id)), ::valid,
-      busy = { notesBusy(localFile) },
-      approve = { section, text, append ->
-        valid() && runBlocking { withTimeoutOrNull(askLimitMs) { approveNotes(self.id, prompt, section, text, append) } == true }
-      },
-      changed = { section ->
-        val title = java.text.MessageFormat.format(java.util.ResourceBundle.getBundle("messages.J3Chat").getString("notes.edit"), section)
-        store.append(self.id, TranscriptItem.ToolCall("notes-edit-${UUID.randomUUID()}", title, "edit", j3.agents.ToolStatus.DONE,
-                                                     paths = listOf(localFile.toString()), toolName = TOOL_UPDATE_NOTES))
-        notesChanged(localFile)
-      })
+    val mask = server.maskActiveSecrets(setOf(self.id))
+    val busy = { notesBusy(localFile) }
+    val approve: (String, String, Boolean) -> Boolean = { section, text, append ->
+      valid() && runBlocking { withTimeoutOrNull(askLimitMs) { approveNotes(self.id, prompt, section, text, append) } == true }
+    }
+    val changed: (String) -> Unit = { section ->
+      val title = java.text.MessageFormat.format(java.util.ResourceBundle.getBundle("messages.J3Chat").getString("notes.edit"), section)
+      store.append(self.id, TranscriptItem.ToolCall("notes-edit-${UUID.randomUUID()}", title, "edit", j3.agents.ToolStatus.DONE,
+                                                   paths = listOf(localFile.toString()), toolName = name))
+      notesChanged(localFile)
+    }
+    return if (name == TOOL_ADD_NOTE) {
+      // Request IDs belong to the thread (not the socket generation) so retries after a reconnect never duplicate.
+      val requests = addNoteRequests.computeIfAbsent(self.id) { LinkedHashMap() }
+      addNoteCall(thread, file, args, mask, requests, ::valid, busy, approve, changed)
+    }
+    else {
+      notesCall(thread, file, name, args, mask, ::valid, busy, approve, changed)
+    }
   }
 
   override fun work(self: ThreadFacts, name: String, args: JsonObject, generation: Long): JsonObject {
@@ -1579,6 +1659,7 @@ class TalkService(
   }
 
   override fun close() {
+    waitPoller.close()
     // A card that waits is nobody's answer: nothing is sent, and it is marked as gone.
     for ((_, waiting) in asks.values) waiting.cancel(false)
     // The marks told already are still written.

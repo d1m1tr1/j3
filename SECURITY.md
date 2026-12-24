@@ -19,4 +19,4 @@ A problem in the IntelliJ Platform itself belongs upstream, to JetBrains: see th
 - j3 never handles, stores or logs API keys, passwords, tokens, account names, or machine and installation ids.
 - Agents sign in through their own CLIs. j3 opens a terminal with the CLI's own sign-in command and reads nothing back.
 - A cloned repository's `j3.json` can only make j3 stricter, never looser.
-- Nothing is pushed or posted without a button press that names it.
+- Nothing is pushed or posted without a button press that names it, except GitHub issue changes when the thread is in Full access or you chose "Don't ask again in this thread".

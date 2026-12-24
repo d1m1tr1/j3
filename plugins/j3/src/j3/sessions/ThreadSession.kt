@@ -99,6 +99,12 @@ data class QueuedMessage(
   val from: j3.talk.ThreadFacts? = null,
   /** True for j3's note about [from], a thread that this thread started: not a message of that thread's agent. */
   val note: Boolean = false,
+  /** True for a durable j3 message (#92): delivered verbatim with its own envelope, never through `wrapNote`. */
+  val durable: Boolean = false,
+  /** Durable message IDs carried by this queued entry (for reservation, removal, and rewind). */
+  val durableIds: Set<String> = emptySet(),
+  /** Originating transcript keys for durable messages in this queued entry (for rewind cancellation). */
+  val durableSourceKeys: Set<String> = emptySet(),
   /** For a message of another thread's agent: the agent it was meant for. Another agent of this thread is not given it. */
   val approvedFor: j3.threads.AgentIdentity? = null,
   /** As [Message.typed]. */
@@ -1935,16 +1941,53 @@ class ThreadSession(
     steered: Boolean = false,
     /** The message is a suggestion that the user took and did not change: it goes only while that still stands. */
     take: SuggestionTake? = null,
+    /** True for a durable j3 message (#92) using its own untruncated envelope. */
+    durable: Boolean = false,
+    durableIds: Set<String> = emptySet(),
+    durableSourceKeys: Set<String> = emptySet(),
   ): Submitted? {
     if (message.text.isBlank() && message.attachments.isEmpty() && message.quotes.isEmpty()) return null
     if (onlyOtherProjects(message)) {
       onDropped()
       return null
     }
+    // For an ordinary user message, attach waiting passive notes (Cancel, Dismiss, Stop waiting) once.
+    val passiveAttach = if (from == null && !durable) {
+      store.get(threadId)?.let { t ->
+        val notes = j3.threads.waitingPassiveNotes(t).filter { it.id !in drainingDurable }
+        if (notes.isEmpty()) null
+        else {
+          val reserved = notes.filter { drainingDurable.add(it.id) }
+          if (reserved.isEmpty()) null
+          else reserved.mapTo(LinkedHashSet()) { it.id } to reserved.joinToString("\n\n") { j3.threads.formatDurableText(it) }
+        }
+      }
+    }
+    else null
+    val effectiveText = if (passiveAttach != null) "${passiveAttach.second}\n\n${message.text}" else message.text
+    val effectiveIds = if (passiveAttach != null) durableIds + passiveAttach.first else durableIds
+    val effectiveAccepted: () -> Unit = if (passiveAttach != null) {
+      {
+        store.update(threadId) { j3.threads.markDurableHandedOver(it, passiveAttach.first) }
+        drainingDurable.removeAll(passiveAttach.first)
+        onAccepted()
+      }
+    }
+    else onAccepted
+    val effectiveDropped: () -> Unit = if (passiveAttach != null) {
+      {
+        drainingDurable.removeAll(passiveAttach.first)
+        onDropped()
+      }
+    }
+    else onDropped
     @Suppress("NAME_SHADOWING") val message = QueuedMessage(
-      UUID.randomUUID().toString(), message.text, message.attachments, message.selections, message.selectionsFolder, message.runCard, message.quotes, from, note,
+      UUID.randomUUID().toString(), effectiveText, message.attachments, message.selections, message.selectionsFolder, message.runCard, message.quotes, from, note,
+      durable = durable,
+      durableIds = effectiveIds,
+      durableSourceKeys = durableSourceKeys,
       // A note is j3's own, and is for whoever the thread's agent is.
-      approvedFor = if (from != null && !note) receivedFor.get() ?: identityNow() else null, typed = message.typed,
+      approvedFor = if (from != null && !note && !durable) receivedFor.get() ?: identityNow() else null, typed = message.typed,
     )
     val origin = if (from == null) MessageOrigin.USER else if (note) MessageOrigin.NOTE else MessageOrigin.THREAD
     val refused = Any()
@@ -1968,8 +2011,8 @@ class ThreadSession(
       // An automatic one waits until these words have gone ([userSent]).
       if (!takenBack && origin == MessageOrigin.USER) pending.forEach { if (it.origin != MessageOrigin.AUTO) it.takenBack = false }
       val opens = openingSegment()
-      if (token != null) pending.addFirst(Pending(message, onAccepted, onDropped, immediate = true, onWaiting = onWaiting, onNotStarted = onNotStarted, onHeld = onHeld, origin = origin, sentNow = origin == MessageOrigin.USER && !steered).also { it.releasedFor = opens })
-      else pending.addLast(Pending(message, onAccepted, onDropped, onNotStarted = onNotStarted, onHeld = onHeld, origin = origin).also {
+      if (token != null) pending.addFirst(Pending(message, effectiveAccepted, effectiveDropped, immediate = true, onWaiting = onWaiting, onNotStarted = onNotStarted, onHeld = onHeld, origin = origin, sentNow = origin == MessageOrigin.USER && !steered).also { it.releasedFor = opens })
+      else pending.addLast(Pending(message, effectiveAccepted, effectiveDropped, onNotStarted = onNotStarted, onHeld = onHeld, origin = origin).also {
         it.takenBack = takenBack
         if (origin == MessageOrigin.USER && !takenBack) {
           it.releasedFor = opens
@@ -1986,7 +2029,7 @@ class ThreadSession(
       token
     }
     if (token === refused) {
-      onDropped()
+      effectiveDropped()
       return null
     }
     if (token is Long) launchWorker(token) else heldLook.trySend(Unit)
@@ -2074,10 +2117,13 @@ class ThreadSession(
     preempt = false
   }
 
-  /** The user's words went to the agent: an automatic message that was kept goes on after them. */
-  private fun userSent() = synchronized(gate) {
-    for (message in pending) if (message.origin == MessageOrigin.AUTO) message.takenBack = false
-    publishHold()
+  /** The user's words went to the agent: an automatic message that was kept goes on after them, and the auto-continue count resets outside [gate]. */
+  private fun userSent() {
+    synchronized(gate) {
+      for (message in pending) if (message.origin == MessageOrigin.AUTO) message.takenBack = false
+      publishHold()
+    }
+    store.update(threadId) { j3.threads.resetAutoContinueOnUserAction(it) }
   }
 
   /** Takes the waiting message [id] out of the queue. True when it was still waiting: then it never reaches the agent. */
@@ -2088,6 +2134,12 @@ class ThreadSession(
       removed.forEach(::notPressed)
       publishQueued()
       removed
+    }
+    // User-removed durable messages are over (never re-drained at the next drain or restart).
+    val removedDurableIds = removed.flatMapTo(LinkedHashSet()) { it.message.durableIds }
+    if (removedDurableIds.isNotEmpty()) {
+      store.update(threadId) { j3.threads.markDurableHandedOver(it, removedDurableIds, countAuto = false) }
+      drainingDurable.removeAll(removedDurableIds)
     }
     // It will never reach the agent: whoever sent it gets back what it was holding for it.
     for (message in removed) message.onDropped()
@@ -2256,6 +2308,7 @@ class ThreadSession(
 
   /** What the agent is told of [message], which is of another thread: under j3's line that says whose it is. */
   private fun toldFrom(message: QueuedMessage): String {
+    if (message.durable) return message.text
     if (message.note) return j3.talk.wrapNote(message.text)
     val from = checkNotNull(message.from)
     val title = titleWithoutSecrets(from.title, store.get(from.id)?.firstPrompt, talk.secretsOf(from.id) + talk.secretsOf(threadId))
@@ -2814,6 +2867,10 @@ class ThreadSession(
     /** Set when the turn got as far as its folder: only then is there something to take a snapshot of afterwards. */
     var snapshots = false
 
+    /** Before-turn checkpoint index and wall-clock start time for #100 artifact capture (independent of message type). */
+    var beforeCheckpoint: Int? = null
+    var turnStartMs: Long = 0L
+
     /** Set when the first message could not get its worktree: there was no turn, and the thread is as it was before. */
     var notStarted = false
 
@@ -3075,11 +3132,13 @@ class ThreadSession(
     if (!prepareWorkspace(turn, first, reducer, run.made)) return false
     if (run.made != null) run.ofFolder = store.transcript(threadId).mapNotNullTo(HashSet()) { item -> item.key.takeIf { it !in rows } }
     run.snapshots = true
+    run.turnStartMs = System.currentTimeMillis()
     // The folder as it is before the agent hears of the message. The message is on show already and is written
     // again with the number of its snapshot.
     val before = snapshotBefore(turn)
     if (store.get(threadId)?.isReview == true) lookBefore(turn, before)
     (before as? j3.checkpoints.TakeResult.Done)?.taken?.let { taken ->
+      run.beforeCheckpoint = taken.snapshot.index
       (store.transcript(threadId).lastOrNull { it.key == "t$turn-u" } as? TranscriptItem.UserMessage)?.let { store.append(threadId, it.copy(checkpoint = taken.snapshot.index)) }
       run.unnamedBefore = unnamedSaid
       sayUnnamed(taken, "t$turn-unnamed")
@@ -3623,6 +3682,116 @@ class ThreadSession(
   private fun newSessionWords(): String = synchronized(gate) { startedWith.first }
     ?.let { j3.agents.versionWord("chat.newSession", agent.name, it) } ?: j3.agents.versionWord("chat.newSessionOnly", agent.name)
 
+  /**
+   * Persist a durable j3 message (#92) and drain eligible waiting messages through the single queue exit (`mayGive()`).
+   * Returns false when rejected (settled or archived thread).
+   */
+  internal fun enqueueDurable(message: j3.threads.DurableMessage): Boolean {
+    var result: j3.threads.DurableEnqueueResult? = null
+    store.update(threadId) { current ->
+      val r = j3.threads.scheduleDurableMessage(current, message)
+      result = r
+      r.thread
+    }
+    val outcome = result ?: return false
+    if (outcome.rejected) return false
+    if (outcome.shouldDeliverNow) drainDurableMessages()
+    return true
+  }
+
+  private val drainingDurable = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+  /**
+   * Drain the next persisted `WAITING` durable message (plus any waiting passive notes) through `mayGive()`.
+   * Reserves message IDs before submission so concurrent drains cannot send the same message twice.
+   * Marks messages `HANDED_OVER` (and increments `autoContinueCount` for automatic turns) only inside `onAccepted`,
+   * then drains the next waiting message.
+   */
+  internal fun drainDurableMessages(): Boolean {
+    j3.talk.recoverPendingQuestionReplies(store, threadId)
+    val thread = store.get(threadId) ?: return false
+    val next = j3.threads.nextDurableToDrain(thread) ?: return false
+    if (!drainingDurable.add(next.id)) return false
+    val passive = j3.threads.waitingPassiveNotes(thread).filter { drainingDurable.add(it.id) }
+    val passiveIds = passive.mapTo(LinkedHashSet()) { it.id }
+    val body = j3.threads.formatDurableText(next)
+    val fullText = if (passive.isNotEmpty()) passive.joinToString("\n\n") { j3.threads.formatDurableText(it) } + "\n\n" + body else body
+    val deliveredIds = passiveIds + next.id
+    val sourceKeys = (passive.mapNotNull { it.sourceKey } + listOfNotNull(next.sourceKey)).toSet()
+    val sender = j3.talk.ThreadFacts(threadId, "j3", "j3", thread.projectPath, thread.state, thread.branch, thread.archivedAt != null)
+    val submitted = submit(
+      Message(fullText),
+      onAccepted = {
+        store.update(threadId) { j3.threads.markDurableHandedOver(it, deliveredIds) }
+        drainingDurable.removeAll(deliveredIds)
+        drainDurableMessages()
+      },
+      onDropped = { drainingDurable.removeAll(deliveredIds) },
+      from = sender,
+      note = true,
+      durable = true,
+      durableIds = deliveredIds,
+      durableSourceKeys = sourceKeys,
+    )
+    if (submitted == null) drainingDurable.removeAll(deliveredIds)
+    return submitted != null
+  }
+
+  /**
+   * User pressed `Continue` on the hold strip: reserves ALL waiting IDs atomically before resetting the hold,
+   * hands them over as one message without consuming the allowance, and restores both hold and count if dropped.
+   */
+  internal fun continueFromHold(): Boolean {
+    val thread = store.get(threadId) ?: return false
+    val waiting = thread.durableMessages.filter { it.state == j3.threads.DurableState.WAITING }
+    if (waiting.isEmpty()) {
+      store.update(threadId) { j3.threads.resetAutoContinueOnUserAction(it) }
+      return false
+    }
+    val reserved = synchronized(drainingDurable) {
+      val free = waiting.filter { it.id !in drainingDurable }
+      if (free.isEmpty()) emptyList()
+      else free.also { list -> list.forEach { drainingDurable.add(it.id) } }
+    }
+    if (reserved.isEmpty()) return false
+    val ids = reserved.mapTo(LinkedHashSet()) { it.id }
+    val sourceKeys = reserved.mapNotNullTo(LinkedHashSet()) { it.sourceKey }
+    val payload = reserved.joinToString("\n\n") { j3.threads.formatDurableText(it) }
+    val wasHeld = thread.continueWaiting
+    val prevCount = thread.autoContinueCount
+    store.update(threadId) { j3.threads.resetAutoContinueOnUserAction(it) }
+    val sender = j3.talk.ThreadFacts(threadId, "j3", "j3", thread.projectPath, thread.state, thread.branch, thread.archivedAt != null)
+    val submitted = submit(
+      Message(payload),
+      onAccepted = {
+        store.update(threadId) { j3.threads.markDurableHandedOver(it, ids, countAuto = false) }
+        drainingDurable.removeAll(ids)
+      },
+      onDropped = {
+        if (wasHeld) {
+          store.update(threadId) { current ->
+            if (current.durableMessages.any { it.id in ids && it.state == j3.threads.DurableState.WAITING }) {
+              current.copy(continueWaiting = true, autoContinueCount = prevCount)
+            }
+            else current
+          }
+        }
+        drainingDurable.removeAll(ids)
+      },
+      from = sender,
+      note = true,
+      durable = true,
+      durableIds = ids,
+      durableSourceKeys = sourceKeys,
+    )
+    if (submitted == null) {
+      if (wasHeld) store.update(threadId) { it.copy(continueWaiting = true, autoContinueCount = prevCount) }
+      drainingDurable.removeAll(ids)
+      return false
+    }
+    return true
+  }
+
   /** Finishes the turn, or undoes its start when the message never went. After the turn counts as running no more. */
   private fun endTurn(run: TurnRun) {
     val origin = run.origin
@@ -3680,7 +3849,7 @@ class ThreadSession(
       }
       store.flush(threadId)
     }
-    else if (!run.noTurn && !run.settled && !run.notStarted) finishTurn(turn, endedNormally && !stopRequested, run.broken, run.taken?.limits?.values.orEmpty().filter { it.status == REJECTED }, run.snapshots, handed = run.handed, reason = run.taken?.reason, byUser = origin == MessageOrigin.USER)
+    else if (!run.noTurn && !run.settled && !run.notStarted) finishTurn(turn, endedNormally && !stopRequested, run.broken, run.taken?.limits?.values.orEmpty().filter { it.status == REJECTED }, run.snapshots, handed = run.handed, reason = run.taken?.reason, byUser = origin == MessageOrigin.USER, beforeCheckpoint = run.beforeCheckpoint, turnStartMs = run.turnStartMs)
     // A turn that ended by itself answered what other threads asked with it: each is offered that answer, once.
     if (!run.noTurn && !run.settled && !run.notStarted && endedNormally && !stopRequested) offerAnswers(turn)
   }
@@ -3693,6 +3862,7 @@ class ThreadSession(
     else {
       store.append(threadId, TranscriptItem.UserMessage(key, message.text, attachments = message.attachments, selections = refs(selections), quotes = quotes.map { it.ref }, agentId = agentId, stop = stop))
       talk.userSpoke(threadId)
+      store.update(threadId) { j3.threads.resetAutoContinueOnUserAction(it) }
       typedLast = message.typed?.let { key to it }
     }
   }
@@ -4247,7 +4417,8 @@ class ThreadSession(
 
   private fun finishTurn(turn: Int, endedNormally: Boolean, broken: String?, reached: List<j3.usage.UsageLimit>, snapshot: Boolean, part: Int = 0, handed: Boolean = true,
                          /** The agent's own word for the end, and whether a message of the user began the turn: for what is suggested after it. */
-                         reason: String? = null, byUser: Boolean = false) {
+                         reason: String? = null, byUser: Boolean = false,
+                         beforeCheckpoint: Int? = null, turnStartMs: Long = 0L) {
     val items = store.transcript(threadId)
     val error = (if (part > 0) items.filter { it.key.startsWith("t$turn-o$part-") } else items.drop(items.indexOfLast { it.key == "t$turn-u" } + 1))
       .filterIsInstance<TranscriptItem.Notice>().lastOrNull { it.isError }
@@ -4323,7 +4494,9 @@ class ThreadSession(
     // message never reached the agent: its sender is told that the message was not taken ([Pending.onDropped]).
     if (handed) try { talk.turnEnded(threadId, outcome) } catch (_: Exception) {}
     countChangedLines()
-    if (snapshot) snapshotAfter(turn)
+    if (snapshot) snapshotAfter(turn, beforeCheckpoint = beforeCheckpoint, turnStartMs = turnStartMs)
+    // Drain the next waiting durable message (if any) once this turn finishes.
+    if (outcome != TurnOutcome.STOPPED) drainDurableMessages()
   }
 
   /** Whether the user writes in [thread]: it is no review, and no agent of another thread started it. */
@@ -4549,12 +4722,68 @@ class ThreadSession(
   }
 
   /**
+   * Keeps which files turn [turn] left changed in [folder], from the snapshot [beforeCheckpoint] to the one just [taken] (#100). It runs on its
+   * own: neither the snapshot nor the next turn waits for it. A turn with no snapshot of its own before it is never compared with an older one.
+   */
+  private fun captureArtifacts(turn: Int, folder: String, snapshots: Checkpoints, taken: Checkpoints.Taken, beforeCheckpoint: Int?, turnStartMs: Long) {
+    if (beforeCheckpoint == null || beforeCheckpoint == taken.snapshot.index) return
+    val afterSnap = taken.snapshot
+    val turnKey = "t$turn-u"
+    // Run artifact diff capture off the snapshot job so the next turn never waits for it.
+    scope.launch(Dispatchers.IO) {
+      if (synchronized(gate) { retired } || store.get(threadId) == null) return@launch
+      try {
+        val before = snapshots.list().firstOrNull { it.index == beforeCheckpoint } ?: return@launch
+        if (before.commit == afterSnap.commit) return@launch
+        val changed = snapshots.changedPaths(before, afterSnap)
+        val turnEndMs = afterSnap.takenAt
+        val ownItems = store.peekTranscriptOrNull(threadId).orEmpty()
+        val ownStart = ownItems.indexOfLast { it.key == turnKey }
+        val ownEdited = (if (ownStart >= 0) ownItems.subList(ownStart, ownItems.size) else ownItems)
+          .filterIsInstance<TranscriptItem.ToolCall>()
+          .filter { it.kind == "edit" && !it.interrupted && (it.startedAt == null || it.startedAt <= turnEndMs) }
+          .flatMapTo(HashSet()) { listOfNotNull(it.diff?.path) + it.paths }
+        val others = store.list().filter { it.id != threadId && it.workDir == folder }
+        val overlapping = others.filter { other ->
+          other.state == ThreadState.WORKING || other.state == ThreadState.WAITING ||
+            (turnStartMs > 0L && (other.turnFinishedAt ?: 0L) >= turnStartMs)
+        }
+        val otherOnlyEdited = overlapping.flatMapTo(HashSet()) { other ->
+          val oItems = store.peekTranscriptOrNull(other.id).orEmpty()
+          // Include edits whose interval overlaps [turnStartMs, turnEndMs].
+          oItems.filterIsInstance<TranscriptItem.ToolCall>()
+            .filter {
+              it.kind == "edit" && !it.interrupted &&
+                (it.startedAt == null || it.startedAt <= turnEndMs) &&
+                (turnStartMs == 0L || (it.endedAt ?: Long.MAX_VALUE) >= turnStartMs)
+            }
+            .flatMap { listOfNotNull(it.diff?.path) + it.paths }
+        } - ownEdited
+        val secrets = (setOf(threadId) + others.map { it.id }).flatMapTo(HashSet()) { talk.secretsOf(it) }
+        val mask: (String) -> String = { text -> secrets.fold(text) { acc, s -> if (s.isNotEmpty()) acc.replace(s, "[secret]") else acc } }
+        j3.artifacts.captureTurnArtifacts(turn, changed, otherOnlyEdited, folder, mask)
+          ?.copy(turnKey = turnKey)
+          ?.let { record ->
+            store.update(threadId) { current ->
+              val updated = current.turnArtifacts.filterNot { it.turnKey == turnKey || (it.turnKey == null && it.turn == turn) } + record
+              current.copy(turnArtifacts = j3.artifacts.boundTurnArtifacts(updated))
+            }
+          }
+      }
+      catch (e: Exception) {
+        com.intellij.diagnostic.rethrowControlFlowException(e)
+        LOG.warn("j3: no turn artifacts after turn $turn of thread $threadId", e)
+      }
+    }
+  }
+
+  /**
    * Takes the snapshot after turn [turn], on the side: the turn is over and recorded, and nothing of it waits for
    * this. Old snapshots are dropped then, never one a message refers to. It is not cut short when the
    * session's scope ends: a turn that was cut off because the scope ended still gets its snapshot. It has the time limit
    * of every snapshot instead.
    */
-  private fun snapshotAfter(turn: Int, label: String = "after turn $turn") {
+  private fun snapshotAfter(turn: Int, label: String = "after turn $turn", beforeCheckpoint: Int? = null, turnStartMs: Long = 0L) {
     val folder = snapshotFolder()
     val review = store.get(threadId)?.isReview == true
     if (folder == null && !review) return
@@ -4574,6 +4803,9 @@ class ThreadSession(
           if (taken == j3.checkpoints.TakeResult.TimedOut) LOG.warn("j3: the snapshot $label of thread $threadId took longer than $snapshotLimitMs ms and was stopped")
           // Before the old ones go: the line names the snapshots that it needs.
           if (review) lookAfter(turn, taken)
+          if (folder != null && taken is j3.checkpoints.TakeResult.Done) {
+            captureArtifacts(turn, folder, checkpoints(folder), taken.taken, beforeCheckpoint, turnStartMs)
+          }
           // All of it in the time of one snapshot, as before; a little is always left.
           if (folder != null) withTimeoutOrNull((snapshotLimitMs - (System.nanoTime() - began) / 1_000_000).coerceAtLeast(PRUNE_LEAST_MS)) {
             kotlinx.coroutines.runInterruptible {
@@ -4724,6 +4956,21 @@ class ThreadSession(
     // The agent cannot take its conversation back: its session ends here, before the thread says so.
     endAgentSession()
     store.append(threadId, TranscriptItem.Cut(key, messageKey, at, filesRestored = restoreFiles, safetyCheckpoint = safety))
+    // Cancel waiting durable messages and active waits originating from hidden turns.
+    val visibleKeys = j3.threads.visibleItems(store.transcript(threadId)).mapTo(HashSet()) { it.key }
+    val hiddenKeys = items.filter { it.key !in visibleKeys }.mapTo(HashSet()) { it.key }
+    if (hiddenKeys.isNotEmpty()) {
+      // Drop already-queued durable messages originating from hidden turns so they never go out after rewind.
+      val cancelledQueued = synchronized(gate) {
+        val hit = pending.filter { it.message.durableSourceKeys.any { k -> k in hiddenKeys } }
+        pending.removeAll(hit)
+        hit.forEach(::notPressed)
+        if (hit.isNotEmpty()) publishQueued()
+        hit
+      }
+      for (entry in cancelledQueued) drainingDurable.removeAll(entry.message.durableIds)
+      store.update(threadId) { j3.talk.dropRewoundWaits(j3.threads.dropRewoundDurableMessages(it, hiddenKeys), hiddenKeys) }
+    }
     // In a thread that changed its agent the line over the box says it, with the name of the agent.
     if (thread.segments.isEmpty()) store.append(threadId, TranscriptItem.Notice("$key-n", NEW_SESSION_NOTICE, isError = false))
     store.flush(threadId)

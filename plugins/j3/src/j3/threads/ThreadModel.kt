@@ -46,6 +46,22 @@ data class StartedBy(val threadId: String, val title: String)
 @Serializable
 data class ReviewerPick(val agent: AgentIdentity, val name: String)
 
+@Serializable
+data class TurnArtifactFile(
+  val path: String,
+  val kind: String,
+  val changedDuringTurn: Boolean = false,
+  val subagent: Boolean = false,
+)
+
+@Serializable
+data class TurnArtifactRecord(
+  val turn: Int,
+  val files: List<TurnArtifactFile> = emptyList(),
+  val overflowCount: Int? = null,
+  val turnKey: String? = null,
+)
+
 /** One conversation with one agent about one project folder. */
 @OptIn(ExperimentalSerializationApi::class)
 @Serializable
@@ -167,6 +183,16 @@ data class J3Thread(
    * hand: it leaves the list and the searches, and nothing of it is deleted. A thread that works again is not archived.
    */
   val archivedAt: Long? = null,
+  /** A file the agent wrote or a turn changed: documents and pictures captured at turn end (#100). */
+  val turnArtifacts: List<TurnArtifactRecord> = emptyList(),
+  /** Durable id-tracked messages from j3 (answers, waits, GitHub outcomes, reviews) (#92). */
+  val durableMessages: List<DurableMessage> = emptyList(),
+  /** Sequential automatic wait/review continuations delivered since the user last acted (#92). */
+  val autoContinueCount: Int = 0,
+  /** True when the 4th automatic continuation is held for the user to press `Continue` (#92). */
+  val continueWaiting: Boolean = false,
+  /** Active and completed GitHub waits started by `wait_for` (#92). */
+  val waits: List<j3.talk.ThreadWait> = emptyList(),
   /** The pull request of the thread's branch as `gh` last said, for its chip; null when none was read. */
   val pull: j3.pulls.PullRef? = null,
   /** `gh` was asked for the pull request of the thread's branch, of every state, and [pull] is its answer: none says `no PR`. */
@@ -440,6 +466,10 @@ sealed interface TranscriptItem {
     val taskReport: kotlinx.serialization.json.JsonObject? = null,
     /** The ID of a file that the user can open from this thread. */
     val artifactId: String? = null,
+    /** For a file offered with show_file: its checkout-relative path, version stamp and kind (page, picture, document). */
+    val shownPath: String? = null,
+    val shownStamp: String? = null,
+    val shownKind: String? = null,
     /** A location the user can open after j3 checks the file again. */
     val location: SelectionRef? = null,
     val locationRevision: String? = null,
@@ -452,6 +482,9 @@ sealed interface TranscriptItem {
     val decisionReply: DecisionReply? = null,
     /** In a review: what j3 found in the folder after a message. */
     val look: j3.review.FolderLook? = null,
+    /** Multi-question set from `ask_questions` and its atomic reply (#92). */
+    val questionSet: QuestionSet? = null,
+    val questionSetReply: QuestionSetReply? = null,
   ) : TranscriptItem
 
   /**

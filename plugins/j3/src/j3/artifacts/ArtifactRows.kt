@@ -17,7 +17,10 @@ enum class ArtifactKind(val chip: String) { PAGE("Pages"), DOCUMENT("Documents")
 data class NotesFacts(val decisions: Int, val open: Int, val turn: Int)
 
 /** A document or a saved plan: the file's [path] in the thread's folder, its [title], the [turn] that wrote it, for a plan whether it was [approved], and whether the file has since been [removed]. */
-data class FileFacts(val path: String, val title: String, val turn: Int, val approved: Boolean? = null, val removed: Boolean = false)
+data class FileFacts(
+  val path: String, val title: String, val turn: Int, val approved: Boolean? = null, val removed: Boolean = false,
+  val changedDuringTurn: Boolean = false, val subagent: Boolean = false,
+)
 
 /** The result of a test or build run: the counts, the [command], the turn, and how long it took in [seconds] (null: not known); for a result that was not counted its own [words] (`exit 0`); the [mark] of its kind (`Test`, `Build`, `Lint`). */
 data class TestFacts(val passing: Int, val failing: Int, val command: String, val turn: Int, val seconds: Long?, val words: String? = null, val mark: String = "Test")
@@ -37,6 +40,8 @@ data class ArtifactFacts(
   val moreAtLeast: Boolean = false,
   /** The pictures inside its folder ([picturesOf]). */
   val pictures: List<FileFacts> = emptyList(),
+  /** Overflow counts from turns that changed more than [TURN_ARTIFACTS_MAX] documents/pictures (#100). */
+  val overflowTurns: List<Pair<Int, Int>> = emptyList(),
 )
 
 /**
@@ -121,12 +126,18 @@ fun artifactsOf(threads: List<ArtifactFacts>): List<ArtifactRow> {
     fun file(file: FileFacts, kind: ArtifactKind, key: String, mark: String) {
       // A file that was removed says so as its fact: the fact is never cut.
       val removed = if (file.removed) "removed" else ""
+      val tag = when {
+        file.approved == true -> "approved"
+        file.subagent -> "subagent"
+        file.changedDuringTurn -> "changed during this turn"
+        else -> null
+      }
       // A file with a title goes by it, with no tail; one with none goes by its file name, its folder as the tail.
       if (file.title.isBlank() || file.title.trim() == file.path.trim()) {
-        add("$key:${file.path}", kind, mark, nameOf(file.path), tailOf(file.path), turn(file.turn, "approved".takeIf { file.approved == true }), file.turn, file.path, file.removed, fact = removed)
+        add("$key:${file.path}", kind, mark, nameOf(file.path), tailOf(file.path), turn(file.turn, tag), file.turn, file.path, file.removed, fact = removed)
         return
       }
-      add("$key:${file.path}", kind, mark, line(file.title), "", turn(file.turn, "approved".takeIf { file.approved == true }), file.turn, file.path, file.removed, fact = removed)
+      add("$key:${file.path}", kind, mark, line(file.title), "", turn(file.turn, tag), file.turn, file.path, file.removed, fact = removed)
     }
     // A file written in several turns is one row, with its latest turn, where it first stood.
     fun once(files: List<FileFacts>): Collection<FileFacts> {
@@ -146,7 +157,17 @@ fun artifactsOf(threads: List<ArtifactFacts>): List<ArtifactRow> {
     }
     // A picture goes by its path; one that is gone says so as its fact, dim.
     for (picture in once(thread.pictures)) {
-      add("picture:${picture.path}", ArtifactKind.PICTURE, "Picture", nameOf(picture.path), tailOf(picture.path), turn(picture.turn), picture.turn, picture.path, picture.removed, fact = if (picture.removed) "removed" else "")
+      val picTag = when {
+        picture.subagent -> "subagent"
+        picture.changedDuringTurn -> "changed during this turn"
+        else -> null
+      }
+      add("picture:${picture.path}", ArtifactKind.PICTURE, "Picture", nameOf(picture.path), tailOf(picture.path), turn(picture.turn, picTag), picture.turn, picture.path, picture.removed, fact = if (picture.removed) "removed" else "")
+    }
+    for ((overflowTurn, count) in thread.overflowTurns) {
+      add("overflow:$overflowTurn", ArtifactKind.DOCUMENT, "Doc",
+          "More than $TURN_ARTIFACTS_MAX documents and pictures changed in turn ${grouped(overflowTurn)} (${grouped(count)} total). Not listed.",
+          "", turn(overflowTurn), overflowTurn, null, dim = true)
     }
     for ((k, test) in thread.tests.take(PER_THREAD).withIndex()) {
       val words = test.words?.let { line(it, 120) }?.takeIf { it.isNotEmpty() } ?: "${grouped(test.passing)} passing · ${grouped(test.failing)} failing"

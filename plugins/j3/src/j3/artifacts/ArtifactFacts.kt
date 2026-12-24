@@ -30,6 +30,7 @@ import j3.threads.findingsCount
 fun artifactFacts(
   threadId: String, title: String, items: List<TranscriptItem>, scripts: List<ProjectScript>, notes: NotesSummary?, notesTurn: Int?,
   removed: (String) -> Boolean, nowMs: Long, workDir: String? = null,
+  turnArtifacts: List<j3.threads.TurnArtifactRecord> = emptyList(),
 ): ArtifactFacts {
   // The turn each item stands in.
   val turnAt = HashMap<String, Int>()
@@ -43,7 +44,74 @@ fun artifactFacts(
     FileFacts(path, j3.ui.chat.planTitle(draft.text).first ?: path.substringAfterLast('/'), turnAt[draft.key] ?: 0, approved = true, removed = removed(path))
   }
   val planPaths = plans.mapTo(HashSet()) { it.path }
-  val documents = documentsOf(items, workDir).filter { it.path !in planPaths }.map { FileFacts(it.path, it.title, it.turn, removed = removed(it.path)) }
+  val docsByPath = LinkedHashMap<String, FileFacts>()
+  for (doc in documentsOf(items, workDir)) {
+    if (doc.path !in planPaths) docsByPath[doc.path] = FileFacts(doc.path, doc.title, doc.turn, removed = removed(doc.path))
+  }
+  val picsByPath = LinkedHashMap<String, FileFacts>()
+  if (workDir != null) {
+    for (doc in namedDocumentsOf(items, workDir, exists = { !removed(it) })) {
+      if (doc.path in planPaths) continue
+      val prev = docsByPath[doc.path]
+      if (prev == null) docsByPath[doc.path] = doc.copy(removed = removed(doc.path))
+      else docsByPath[doc.path] = prev.copy(turn = maxOf(prev.turn, doc.turn), subagent = prev.subagent || doc.subagent)
+    }
+    for (pic in subagentPicturesOf(items, workDir, exists = { !removed(it) })) {
+      picsByPath[pic.path] = pic.copy(removed = removed(pic.path))
+    }
+  }
+  // Offers from show_file stay listed in Artifacts.
+  for (item in items) {
+    if (item !is TranscriptItem.Notice) continue
+    val path = item.shownPath ?: continue
+    val kind = item.shownKind ?: continue
+    val itemTurn = turnAt[item.key] ?: 0
+    val fact = FileFacts(path, item.text, itemTurn, removed = removed(path))
+    if (kind == "picture") picsByPath.putIfAbsent(path, fact)
+    else if (path !in planPaths) docsByPath.putIfAbsent(path, fact)
+  }
+  // Files written by shell commands, subagents or committed during a turn (#100).
+  val overflowTurns = mutableListOf<Pair<Int, Int>>()
+  val visibleTurn = turn
+  fun mergeSnapshotFact(map: MutableMap<String, FileFacts>, incoming: FileFacts) {
+    val prev = map[incoming.path]
+    if (prev == null) {
+      map[incoming.path] = incoming
+    }
+    else if (incoming.turn > prev.turn) {
+      map[incoming.path] = incoming.copy(
+        title = incoming.title.ifBlank { prev.title },
+      )
+    }
+    else if (incoming.turn == prev.turn) {
+      // A file already known from an own edit or a finished subagent keeps its attribution instead of becoming "changed during this turn".
+      map[incoming.path] = prev.copy(
+        title = prev.title.ifBlank { incoming.title },
+        removed = prev.removed && incoming.removed,
+      )
+    }
+  }
+  for (record in turnArtifacts) {
+    // Derive the displayed turn number from the turn's key in the visible conversation so rewinds stay exact.
+    val recordTurn = if (record.turnKey != null) {
+      turnAt[record.turnKey] ?: continue
+    }
+    else {
+      if (visibleTurn == 0 || record.turn > visibleTurn) continue
+      record.turn
+    }
+    val overflow = record.overflowCount
+    if (overflow != null) {
+      overflowTurns += recordTurn to overflow
+      continue
+    }
+    for (file in record.files) {
+      val fact = FileFacts(file.path, "", recordTurn, removed = removed(file.path), changedDuringTurn = file.changedDuringTurn, subagent = file.subagent)
+      if (file.kind == "picture") mergeSnapshotFact(picsByPath, fact)
+      else if (file.path !in planPaths) mergeSnapshotFact(docsByPath, fact)
+    }
+  }
+  val documents = docsByPath.values.toList()
   val tests = j3.ui.chat.evidenceRows(items, scripts, nowMs, live = false).mapNotNull { row ->
     val evidence = row.evidence?.takeIf { it.state == EvidenceState.ENDED || it.state == EvidenceState.FAILED } ?: return@mapNotNull null
     TestFacts(
@@ -65,6 +133,8 @@ fun artifactFacts(
   return ArtifactFacts(
     threadId, title, notes = notes?.takeIf { !it.empty }?.let { NotesFacts(it.decisions, it.open, notesTurn ?: 0) },
     documents = documents, plans = plans, tests = tests, checks = checks,
+    pictures = picsByPath.values.toList(),
+    overflowTurns = overflowTurns,
   )
 }
 

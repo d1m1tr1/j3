@@ -4,6 +4,42 @@ import kotlinx.serialization.Serializable
 import java.text.MessageFormat
 import java.util.ResourceBundle
 
+/** One question inside an `ask_questions` set (#92). */
+@Serializable
+data class AskedQuestion(
+  val id: String,
+  val question: String,
+  val options: List<String> = emptyList(),
+  val context: String? = null,
+)
+
+/** A non-blocking set of 1–4 questions with an optional copied picture (#92). */
+@Serializable
+data class QuestionSet(
+  val id: String,
+  val questions: List<AskedQuestion>,
+  val pictureCopy: String? = null,
+  val pictureName: String? = null,
+  val askedAt: Long = 0L,
+  val requestId: String? = null,
+)
+
+/** One user answer inside a [QuestionSetReply]. Null answer means unanswered. */
+@Serializable
+data class QuestionAnswer(
+  val questionId: String,
+  val answer: String? = null,
+)
+
+/** Atomic reply or dismissal for a [QuestionSet] (#92). */
+@Serializable
+data class QuestionSetReply(
+  val setId: String,
+  val answers: List<QuestionAnswer> = emptyList(),
+  val at: Long = 0L,
+  val dismissed: Boolean = false,
+)
+
 /** A choice that the user can make while the agent continues its work. */
 @Serializable
 data class ThreadDecision(

@@ -43,6 +43,8 @@ internal class LocalHtml private constructor(
   private val rootKey: Any,
   private val parentKey: Any,
   private val pagePath: List<String>,
+  /** Expected `artifactStamp.revision` for the FIRST load of an offered file; cleared after that load matches. */
+  @Volatile private var firstLoadStamp: String? = null,
 ) {
   val host = UUID.randomUUID().toString() + ".j3-local.invalid"
   val url: String = URI("https", host, pagePath.joinToString("/", prefix = "/"), null).toASCIIString()
@@ -50,7 +52,7 @@ internal class LocalHtml private constructor(
 
   companion object {
     /** The caller has resolved the file under the thread folder. Check the page size before replacing the editor. */
-    fun from(path: Path, folder: String = path.parent.toString()): LocalHtml? {
+    fun from(path: Path, folder: String = path.parent.toString(), expectedStamp: String? = null): LocalHtml? {
       val file = jdkFileSystem().getPath(path.toString())
       if (!file.isAbsolute || !isHtmlPath(file.toString()) || file.fileName.toString().any { it == '\\' || it.isISOControl() }) return null
       return try {
@@ -65,7 +67,8 @@ internal class LocalHtml private constructor(
         val root = if (isolated) directory else checkout
         val parts = if (isolated) listOf(file.fileName.toString()) else relative
         val rootKey = Files.readAttributes(root, BasicFileAttributes::class.java, NOFOLLOW_LINKS).fileKey() ?: return null
-        LocalHtml(file, folder, root, rootKey, parent.fileKey() ?: return null, parts).takeIf { it.url.length <= 8192 }
+        if (expectedStamp != null && j3.talk.artifactStamp(file.fileSystem.getPath(folder).normalize(), file)?.revision != expectedStamp) return null
+        LocalHtml(file, folder, root, rootKey, parent.fileKey() ?: return null, parts, expectedStamp).takeIf { it.url.length <= 8192 }
       }
       catch (_: IOException) { null }
       catch (_: SecurityException) { null }
@@ -93,7 +96,17 @@ internal class LocalHtml private constructor(
       Files.newDirectoryStream(root).use { dir ->
         if (dir !is SecureDirectoryStream<Path>) return null
         if (dir.getFileAttributeView(BasicFileAttributeView::class.java).readAttributes().fileKey() != rootKey) return null
+        val pin = if (parts == pagePath) firstLoadStamp else null
+        if (pin != null) {
+          val nowStamp = j3.talk.artifactStamp(file.fileSystem.getPath(folder).normalize(), file)?.revision
+          if (nowStamp != pin) return null
+        }
         val bytes = load(dir, parts, 0, inPageFolder) ?: return null
+        if (pin != null) {
+          val afterStamp = j3.talk.artifactStamp(file.fileSystem.getPath(folder).normalize(), file)?.revision
+          if (afterStamp != pin) return null
+          firstLoadStamp = null
+        }
         WebResource(bytes, mime)
       }
     }

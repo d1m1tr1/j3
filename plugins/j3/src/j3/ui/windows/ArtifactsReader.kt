@@ -70,15 +70,25 @@ internal class ArtifactsReader(
       j3.actions.ProjectActions.load(j3.ui.chat.commandsFolder(thread.projectPath, thread.worktreePath, has(thread.worktreePath), has(thread.projectPath))).scripts
     }.getOrDefault(emptyList())
     val pages = j3.artifacts.artifactPages(items, hosts)
+    val built = facts(thread, items, scripts, notes, folder, now)
     // A picture is listed only when it lies inside the folder, also through what its path passes: never through a link out of it.
-    val pictures = j3.artifacts.picturesOf(items, thread.workDir).mapNotNull { picture ->
+    val picsByPath = LinkedHashMap<String, j3.artifacts.FileFacts>()
+    for (picture in built.pictures + j3.artifacts.picturesOf(items, thread.workDir)) {
       // Listed only when it was seen to lie inside: a look that failed lists nothing.
-      when (val look = runCatching { j3.ui.right.lookInside(folder, picture.path) }.getOrNull()) {
+      val checked = when (val look = runCatching { j3.ui.right.lookInside(folder, picture.path) }.getOrNull()) {
         is j3.ui.right.Inside.Found -> picture.copy(removed = runCatching { !Files.isRegularFile(look.file.file, LinkOption.NOFOLLOW_LINKS) }.getOrDefault(false))
         else -> null
-      }
+      } ?: continue
+      val prev = picsByPath[checked.path]
+      if (prev == null || checked.turn > prev.turn) picsByPath[checked.path] = checked
+      else if (checked.turn == prev.turn) picsByPath[checked.path] = prev.copy(
+        title = prev.title.ifBlank { checked.title },
+        subagent = prev.subagent || checked.subagent,
+        changedDuringTurn = prev.changedDuringTurn || checked.changedDuringTurn,
+        removed = prev.removed && checked.removed,
+      )
     }
-    return facts(thread, items, scripts, notes, folder, now).copy(pages = pages.pages, moreLinks = pages.more, moreAtLeast = pages.moreAtLeast, pictures = pictures)
+    return built.copy(pages = pages.pages, moreLinks = pages.more, moreAtLeast = pages.moreAtLeast, pictures = picsByPath.values.toList())
   }
 
   private fun facts(thread: J3Thread, items: List<j3.threads.TranscriptItem>, scripts: List<j3.actions.ProjectScript>, notes: Path?, folder: Path, now: Long): ArtifactFacts {
@@ -86,6 +96,7 @@ internal class ArtifactsReader(
       thread.id, thread.title, items, scripts,
       notes = notes?.let { j3.threads.readNotes(it) }?.let { j3.threads.notesSummary(it) }, notesTurn = notes?.let { j3.threads.notesChangedIn(items, it.toString()) },
       removed = { path -> runCatching { j3.threads.lookAt(folder, path).state == DocState.REMOVED }.getOrDefault(false) }, nowMs = now, workDir = thread.workDir,
+      turnArtifacts = thread.turnArtifacts,
     ).copy(folder = thread.workDir)
   }
 

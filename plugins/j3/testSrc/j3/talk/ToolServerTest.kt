@@ -178,10 +178,12 @@ class ToolServerTest {
 
   @Test
   fun `a change during a list lookup follows its complete reply and never blocks Settings`() {
+    val listing = java.util.concurrent.atomic.AtomicBoolean(false)
     val entered = java.util.concurrent.CountDownLatch(1)
     val resume = java.util.concurrent.CountDownLatch(1)
     val changing = object : TalkHost by host {
       override fun tools(self: ThreadFacts): Set<String> {
+        if (!listing.get()) return setOf(TOOL_START)
         if (entered.count == 0L) return setOf(TOOL_SEND)
         entered.countDown()
         check(resume.await(5, java.util.concurrent.TimeUnit.SECONDS))
@@ -191,6 +193,7 @@ class ToolServerTest {
     ToolServer(home, changing).use { live ->
       Client(live.open("a", SECRET)).use { client ->
         client.initialize()
+        listing.set(true)
         client.tell(LIST)
         assertTrue(entered.await(5, java.util.concurrent.TimeUnit.SECONDS))
         try {
@@ -1061,8 +1064,8 @@ class ToolServerTest {
 
   @Test
   fun artifactIdsBelongToOneThreadEvenForTheSameFile() = withArtifactClients { store, thread, file, here, other ->
-    assertEquals(setOf("list_artifacts", "read_artifact", "show_artifact", "compare_previews", "editor_context", "show_location") +
-                 codeToolNames + feedbackTools + decisionTools,
+    assertEquals(setOf("list_artifacts", "read_artifact", "show_artifact", "show_file", "compare_previews", "editor_context", "show_location") +
+                 codeToolNames + feedbackTools + (decisionTools - TOOL_ASK_QUESTIONS),
                  names(here.ask(LIST)).toSet())
     val doc = here.listedDocument()
     assertEquals("Picker", doc.getValue("title").jsonPrimitive.content)
@@ -1643,5 +1646,97 @@ class ToolServerTest {
     }
     assertEquals(REFUSED_OFF, text(answered(off, call(1, "merge_pull_request", "{}"))))
     assertEquals(listOf("merge_pull_request"), asked.toList())
+  }
+
+  @Test
+  fun initializeInstructionsReflectEnabledToolsAndNameNoUnbuiltTools() {
+    val unbuilt = listOf("ask_questions", "wait_for", "stop_waiting", "issue_list", "issue_read", "issue_change", "ask_reviewer", "report_findings")
+    // Default host has messaging tools only (no add_note, no show_file)
+    val base = answered(host, """{"jsonrpc":"2.0","id":1,"method":"initialize"}""")["result"]!!.jsonObject["instructions"]!!.jsonPrimitive.content
+    assertTrue(base.length <= INSTRUCTIONS_MAX)
+    assertTrue(base.lines().size <= 3)
+    assertFalse("notes" in base.lowercase(), base)
+    assertFalse("Show a page" in base, base)
+    for (name in unbuilt) assertFalse(name in base, "must not name $name: $base")
+
+    // With add_note and show_file enabled on a non-review thread
+    val withNotes = object : TalkHost by host {
+      override fun tools(self: ThreadFacts) = setOf(TOOL_LIST, TOOL_ADD_NOTE, TOOL_SHOW_FILE)
+    }
+    val notesInstructions = answered(withNotes, """{"jsonrpc":"2.0","id":1,"method":"initialize"}""")["result"]!!.jsonObject["instructions"]!!.jsonPrimitive.content
+    assertTrue(notesInstructions.length <= INSTRUCTIONS_MAX)
+    assertTrue(notesInstructions.lines().size <= 3)
+    assertTrue("Show a page, picture or document of the project." in notesInstructions, notesInstructions)
+    assertTrue("Add a line to this thread's notes." in notesInstructions, notesInstructions)
+    for (name in unbuilt) assertFalse(name in notesInstructions, "must not name $name: $notesInstructions")
+
+    // Review thread omits add_note sentence even if tool name is present, but keeps show_file
+    val reviewHost = object : TalkHost by host {
+      override fun facts(id: String): ThreadFacts = this@ToolServerTest.facts(id).copy(isReview = true)
+      override fun tools(self: ThreadFacts) = setOf(TOOL_ADD_NOTE, TOOL_SHOW_FILE)
+    }
+    val reviewInstructions = answered(reviewHost, """{"jsonrpc":"2.0","id":1,"method":"initialize"}""")["result"]!!.jsonObject["instructions"]!!.jsonPrimitive.content
+    assertFalse("notes" in reviewInstructions.lowercase(), reviewInstructions)
+    assertTrue("Show a page, picture or document of the project." in reviewInstructions, reviewInstructions)
+    assertEquals(2, reviewInstructions.lines().size)
+  }
+
+  @Test
+  fun toolAnnotationsAndAlwaysLoadOverRealSocket() {
+    val allHost = object : TalkHost by host {
+      override fun tools(self: ThreadFacts) = setOf(
+        TOOL_LIST, TOOL_READ, TOOL_SEND, TOOL_ADD_NOTE, TOOL_READ_NOTES, TOOL_UPDATE_NOTES,
+        TOOL_LIST_ARTIFACTS, TOOL_SHOW_ARTIFACT, TOOL_SHOW_FILE, TOOL_STOP, TOOL_REPORT, TOOL_UPDATES,
+      ) + browserToolNames
+    }
+    val sockServer = ToolServer(home, allHost, proofMs = 500)
+    try {
+      val sock = sockServer.open("a", SECRET)
+      Client(sock).use { client ->
+        val hello = client.ask("""{"jsonrpc":"2.0","id":1,"method":"initialize"}""")
+        val instructions = hello["result"]!!.jsonObject["instructions"]!!.jsonPrimitive.content
+        assertTrue("Show a page, picture or document of the project." in instructions)
+        assertTrue("Add a line to this thread's notes." in instructions)
+        client.tell("""{"jsonrpc":"2.0","method":"notifications/initialized"}""")
+        val tools = client.ask("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}""")["result"]!!.jsonObject["tools"]!!.jsonArray.map { it.jsonObject }
+        assertTrue(tools.isNotEmpty())
+        val byName = tools.associateBy { it["name"]!!.jsonPrimitive.content }
+        // Read-only tools
+        for (name in listOf(TOOL_LIST, TOOL_READ, TOOL_READ_NOTES, TOOL_LIST_ARTIFACTS, TOOL_SHOW_ARTIFACT, TOOL_SHOW_FILE, TOOL_UPDATES, "browser_list", "browser_read", "browser_screenshot", "browser_diagnostics")) {
+          val ann = byName.getValue(name)["annotations"]!!.jsonObject
+          assertEquals(true, ann["readOnlyHint"]?.jsonPrimitive?.boolean, name)
+        }
+        // Destructive tools
+        for (name in listOf(TOOL_UPDATE_NOTES, TOOL_STOP)) {
+          val ann = byName.getValue(name)["annotations"]!!.jsonObject
+          assertEquals(false, ann["readOnlyHint"]?.jsonPrimitive?.boolean, name)
+          assertEquals(true, ann["destructiveHint"]?.jsonPrimitive?.boolean, name)
+        }
+        // Open-world mutating browser tools
+        for (name in browserToolNames - browserReadToolNames) {
+          val ann = byName.getValue(name)["annotations"]!!.jsonObject
+          assertEquals(false, ann["readOnlyHint"]?.jsonPrimitive?.boolean, name)
+          assertEquals(true, ann["openWorldHint"]?.jsonPrimitive?.boolean, name)
+        }
+        // add_note & send_message & report_task are non-read-only, non-destructive, non-open-world
+        for (name in listOf(TOOL_ADD_NOTE, TOOL_SEND, TOOL_REPORT)) {
+          val ann = byName.getValue(name)["annotations"]!!.jsonObject
+          assertEquals(false, ann["readOnlyHint"]?.jsonPrimitive?.boolean, name)
+          assertEquals(false, ann["destructiveHint"]?.jsonPrimitive?.boolean, name)
+          assertEquals(false, ann["openWorldHint"]?.jsonPrimitive?.boolean, name)
+        }
+        // Only show_file is tagged alwaysLoad right now (ask_questions and wait_for do not exist yet)
+        for (tool in tools) {
+          val name = tool["name"]!!.jsonPrimitive.content
+          val meta = tool["_meta"]?.jsonObject
+          val expected = if (name == TOOL_SHOW_FILE) kotlinx.serialization.json.JsonPrimitive(true) else null
+          assertEquals(expected, meta?.get("anthropic/alwaysLoad"), name)
+          assertEquals(expected, meta?.get("antigravity/alwaysLoad"), name)
+        }
+      }
+    }
+    finally {
+      sockServer.close()
+    }
   }
 }

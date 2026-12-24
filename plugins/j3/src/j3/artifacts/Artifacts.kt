@@ -139,22 +139,42 @@ fun insideFolder(path: String, folder: String): String? {
  * The pictures of [items] inside the thread's [folder]: files the agent's edits wrote and paths its messages name,
  * one per path with its latest turn, in the order first met. A path outside the folder is not listed.
  */
-fun picturesOf(items: List<TranscriptItem>, folder: String): List<FileFacts> {
-  val latest = LinkedHashMap<String, Int>()
+fun picturesOf(items: List<TranscriptItem>, folder: String, exists: (String) -> Boolean = { true }): List<FileFacts> {
+  val latest = LinkedHashMap<String, FileFacts>()
+  val edited = HashSet<String>()
+  val fromMessageOnly = HashSet<String>()
   for ((item, turn) in items.zip(turns(items))) {
-    val named = when (item) {
-      is TranscriptItem.AgentMessage -> pictureWords(item.text)
-      is TranscriptItem.ToolCall -> if (item.kind == "edit" && !item.interrupted) (listOfNotNull(item.diff?.path) + item.paths).asSequence().filter { PICTURE_END.containsMatchIn(it) && editPath(it) } else emptySequence()
-      else -> emptySequence()
+    val (named, fromMessage) = when (item) {
+      is TranscriptItem.AgentMessage -> pictureWords(item.text) to true
+      is TranscriptItem.ToolCall -> (if (item.kind == "edit" && !item.interrupted) (listOfNotNull(item.diff?.path) + item.paths).asSequence().filter { PICTURE_END.containsMatchIn(it) && editPath(it) } else emptySequence()) to false
+      else -> emptySequence<String>() to false
     }
     // The limit holds while the paths are read: a message of a hundred thousand names reads no more than it lists.
     // A picture already listed keeps its latest turn; a new one past the limit is not taken. Words are only read here: the disk is asked of the listed ones alone.
     for (path in named) {
       val inside = insideFolder(path, folder) ?: continue
-      if (inside in latest || latest.size < PICTURES_MAX) latest[inside] = turn
+      if (inside in latest || latest.size < PICTURES_MAX) {
+        latest[inside] = FileFacts(inside, "", turn)
+        if (fromMessage) {
+          if (inside !in edited) fromMessageOnly += inside
+        }
+        else {
+          edited += inside
+          fromMessageOnly -= inside
+        }
+      }
     }
   }
-  return latest.map { (path, turn) -> FileFacts(path, "", turn) }
+  for (key in fromMessageOnly.toList()) {
+    if (!exists(key)) latest.remove(key)
+  }
+  val remaining = (PICTURES_MAX - latest.size).coerceAtLeast(0)
+  for (pic in subagentPicturesOf(items, folder, exists).take(remaining)) {
+    val existing = latest[pic.path]
+    if (existing != null) latest[pic.path] = existing.copy(turn = maxOf(existing.turn, pic.turn), subagent = true)
+    else latest[pic.path] = pic
+  }
+  return latest.values.toList()
 }
 
 /**

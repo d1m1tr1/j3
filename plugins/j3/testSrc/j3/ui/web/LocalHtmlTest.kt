@@ -121,4 +121,24 @@ class LocalHtmlTest {
       assertNull(page.read("$root/link/secret.js"))
     }
   }
+
+  @Test
+  fun expectedStampBlocksReplacementBeforeFirstLoadThenAllowsLiveReload() {
+    val folder = Files.createDirectory(dir.resolve("offer"))
+    val file = Files.writeString(folder.resolve("page.html"), "<h1>v1</h1>")
+    val stamp = j3.talk.artifactStamp(folder, file)!!.revision
+    // Wrong stamp rejected at construction.
+    assertNull(LocalHtml.from(file, folder.toString(), expectedStamp = "wrong-stamp"))
+    // Replacement between construction and first load is rejected.
+    val replacedBeforeLoad = checkNotNull(LocalHtml.from(file, folder.toString(), expectedStamp = stamp))
+    val tmp = Files.writeString(folder.resolve("page.v2.html"), "<h1>v2</h1>")
+    Files.move(tmp, file, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+    assertNull(replacedBeforeLoad.read(replacedBeforeLoad.url))
+    // Matching first load succeeds, and subsequent edits live-reload.
+    val stampV2 = j3.talk.artifactStamp(folder, file)!!.revision
+    val matched = checkNotNull(LocalHtml.from(file, folder.toString(), expectedStamp = stampV2))
+    assertEquals("<h1>v2</h1>", matched.read(matched.url)!!.bytes.decodeToString())
+    Files.writeString(file, "<h1>v3</h1>")
+    assertEquals("<h1>v3</h1>", matched.read(matched.url)!!.bytes.decodeToString())
+  }
 }

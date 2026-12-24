@@ -779,19 +779,28 @@ private val LocalArtifactProject = androidx.compose.runtime.staticCompositionLoc
 private fun FileNotice(notice: TranscriptItem.Notice, threadId: String, onOpenDiff: (FileDiff) -> Unit) {
   val project = LocalArtifactProject.current
   val scope = rememberCoroutineScope()
-  var available by remember(project, threadId, notice) { mutableStateOf<Boolean?>(null) }
+  var state by remember(project, threadId, notice) { mutableStateOf<j3.talk.ShownFileState?>(null) }
   LaunchedEffect(project, threadId, notice) {
-    available = project != null && withContext(Dispatchers.IO) {
+    state = if (project == null) j3.talk.ShownFileState.Unavailable
+    else withContext(Dispatchers.IO) {
       val store = j3.sessions.ThreadSessions.getInstance().store
-      if (notice.location != null) j3.talk.shownLocation(store, threadId, notice) != null
-      else j3.talk.shownArtifact(store, threadId, notice) != null
+      if (notice.location != null) {
+        if (j3.talk.shownLocation(store, threadId, notice) != null) j3.talk.ShownFileState.Ok(j3.talk.ShownArtifact("", "", ""))
+        else j3.talk.ShownFileState.Unavailable
+      }
+      else j3.talk.shownFileState(store, threadId, notice)
     }
   }
-  FileNoticeRow(notice, available) {
-    if (project != null && available == true) {
-      available = null
+  FileNoticeRow(notice, state) {
+    if (project != null && state is j3.talk.ShownFileState.Ok) {
+      state = null
       scope.launch(Dispatchers.EDT) {
-        available = if (notice.location != null) openLocation(project, threadId, notice, onOpenDiff) else openArtifact(project, threadId, notice)
+        val ok = if (notice.location != null) openLocation(project, threadId, notice, onOpenDiff) else openArtifact(project, threadId, notice)
+        state = if (ok) j3.talk.ShownFileState.Ok(j3.talk.ShownArtifact("", "", ""))
+        else withContext(Dispatchers.IO) {
+          if (notice.location != null) j3.talk.ShownFileState.Unavailable
+          else j3.talk.shownFileState(j3.sessions.ThreadSessions.getInstance().store, threadId, notice)
+        }
       }
     }
   }
@@ -799,23 +808,52 @@ private fun FileNotice(notice: TranscriptItem.Notice, threadId: String, onOpenDi
 
 @Composable
 internal fun FileNoticeRow(notice: TranscriptItem.Notice, available: Boolean?, onOpen: () -> Unit) {
+  val state = when (available) {
+    true -> j3.talk.ShownFileState.Ok(j3.talk.ShownArtifact("", "", ""))
+    false -> j3.talk.ShownFileState.Unavailable
+    null -> null
+  }
+  FileNoticeRow(notice, state, pageBrowserOn = j3.ui.web.htmlBrowserEnabled(), onOpen = onOpen)
+}
+
+@Composable
+internal fun FileNoticeRow(notice: TranscriptItem.Notice, state: j3.talk.ShownFileState?, pageBrowserOn: Boolean = j3.ui.web.htmlBrowserEnabled(), onOpen: () -> Unit) {
   val kind = when {
     notice.location == null -> "artifact"
     notice.locationView == "diff" -> "diff"
     notice.locationView == "diagram" -> "diagram"
     else -> "location"
   }
+  val sub = notice.shownPath?.let { path ->
+    val base = listOfNotNull(path, notice.shownKind).joinToString(" · ")
+    if (notice.shownKind == "page" && !pageBrowserOn) "$base · ${chatWords.getString("artifact.opensAsText")}" else base
+  }
+  val iconPaths = when (notice.shownKind) {
+    "page" -> listOf("M2 4.5A1.5 1.5 0 0 1 3.5 3h9A1.5 1.5 0 0 1 14 4.5v7a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5v-7Z", "M2 6h12")
+    "picture" -> PICTURE_ICON
+    "document" -> listOf("M4.5 2h5L13 5.5v8a1 1 0 0 1-1 1h-7.5a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1Z", "M9.5 2v3.5H13", "M5.5 8.5h5", "M5.5 11h3.5")
+    else -> null
+  }
   Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically) {
-    Text(notice.text, color = Kit.colors.ink, modifier = Modifier.weight(1f))
-    if (available == false) {
-      val unavailable = if (notice.location != null) "location.unavailable" else "artifact.unavailable"
+    if (iconPaths != null) LineIcon(iconPaths, Kit.colors.inkMuted, size = 16f)
+    Column(Modifier.weight(1f)) {
+      Text(notice.text, color = Kit.colors.ink)
+      if (sub != null) Text(sub, color = Kit.colors.inkMuted, style = Kit.type.secondary)
+    }
+    if (state != null && state !is j3.talk.ShownFileState.Ok) {
+      val unavailable = when {
+        notice.location != null -> "location.unavailable"
+        state is j3.talk.ShownFileState.Missing -> "artifact.missing"
+        state is j3.talk.ShownFileState.Changed -> "artifact.changed"
+        else -> "artifact.unavailable"
+      }
       Text(chatWords.getString(unavailable), color = Kit.colors.inkMuted, style = Kit.type.secondary)
     }
     else DisableSelection {
       KitButton(
         chatWords.getString("$kind.open"),
         said = java.text.MessageFormat.format(chatWords.getString("$kind.openNamed"), notice.text),
-        enabled = available == true,
+        enabled = state is j3.talk.ShownFileState.Ok,
         onClick = onOpen,
       )
     }
@@ -854,6 +892,7 @@ private suspend fun openArtifact(project: Project, threadId: String, notice: Tra
   if (project.isDisposed) return false
   return when (j3.ui.right.openPlaced(
     project, target.folder, target.relative, owner = j3.ui.files.Owner(threadId, target.project, target.folder), html = true,
+    expectedStamp = notice.shownStamp,
     inside = { j3.talk.shownArtifact(store, threadId, notice) == target },
   )) {
     j3.ui.right.Placed.OPENED, j3.ui.right.Placed.AT_TOP -> true

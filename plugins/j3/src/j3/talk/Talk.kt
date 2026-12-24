@@ -45,6 +45,8 @@ data class ThreadFacts(
   val id: String, val title: String, val agent: String, val project: String, val state: ThreadState, val branch: String?, val archived: Boolean,
   /** Which program [agent] is: what is approved for it is approved for no other. The name is for the eye only. Null when nobody said. */
   val identity: j3.threads.AgentIdentity? = null,
+  /** Whether this thread is a read-only review thread. */
+  val isReview: Boolean = false,
 )
 
 /**
