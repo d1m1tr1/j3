@@ -30,7 +30,7 @@ internal interface CommandTerminal : Disposable {
  * the variables win that a project sets for its terminals, also those of a terminal.
  */
 internal fun terminalEnvironment(env: Map<String, String>, mac: Boolean = System.getProperty("os.name").orEmpty().startsWith("Mac", ignoreCase = true)): Map<String, String> = env + mapOf(
-  "TERM" to "xterm-256color", "COLORTERM" to "truecolor", "TERMINAL_EMULATOR" to "JetBrains-JediTerm", "TERM_SESSION_ID" to java.util.UUID.randomUUID().toString(),
+  "TERM" to "xterm-256color", "COLORTERM" to "truecolor", "TERM_SESSION_ID" to java.util.UUID.randomUUID().toString(),
 ) + if (mac && ENCODING.none { it in env }) mapOf("LC_CTYPE" to "UTF-8") else emptyMap()
 
 /** The variables that name an encoding. A Mac app started from the Dock has none of them. */

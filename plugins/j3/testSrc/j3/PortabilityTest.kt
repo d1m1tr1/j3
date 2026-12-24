@@ -47,7 +47,7 @@ class PortabilityTest {
 
   @Test
   fun `the agents' PATH elsewhere is as it was`() {
-    assertEquals("/usr/bin:/Users/me/.local/bin:/opt/homebrew/bin:/usr/local/bin", agentPath("/usr/bin", "relative:/usr/bin", "/Users/me/", windows = false) { true })
+    assertEquals("/usr/bin:/Users/me/.local/bin:/Users/me/.opencode/bin:/opt/homebrew/bin:/usr/local/bin", agentPath("/usr/bin", "relative:/usr/bin", "/Users/me/", windows = false) { true })
   }
 
   @Test

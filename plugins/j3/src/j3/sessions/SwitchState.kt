@@ -70,7 +70,7 @@ internal fun switched(thread: J3Thread, from: AgentDefinition, to: AgentDefiniti
     limited = if (limited) LimitedState(thread.limitedUntil, thread.limitDismissed, thread.problem) else null,
   )
   return fresh(thread).copy(
-    agentId = to.id, segment = thread.segment + 1, previous = back, handoffDue = true, opening = true, openingAs = identityOf(to), handoffIfNew = false,
+    agentId = to.id, segment = thread.segment + 1, previous = back, handoffDue = true, opening = true, openingAs = identityOf(to), handoffIfNew = false, agentStandIn = false,
     permissionMode = mode, modeBeforePlan = null,
     outcome = if (limited) null else thread.outcome, problem = if (limited) null else thread.problem,
   )

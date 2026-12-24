@@ -133,7 +133,7 @@ class AgentInstallsTest {
     val made = terminalEnvironment(given, mac = true)
     assertEquals("/p" to "/mine", made["PATH"] to made["ZDOTDIR"])
     assertEquals(listOf("xterm-256color", "truecolor", "UTF-8"), listOf(made["TERM"], made["COLORTERM"], made["LC_CTYPE"]))
-    assertEquals(setOf("PATH", "ZDOTDIR", "TERM", "COLORTERM", "LC_CTYPE", "TERM_SESSION_ID", "TERMINAL_EMULATOR"), made.keys)
+    assertEquals(setOf("PATH", "ZDOTDIR", "TERM", "COLORTERM", "LC_CTYPE", "TERM_SESSION_ID"), made.keys)
     // The user's own encoding stays.
     assertEquals(null, terminalEnvironment(mapOf("LANG" to "de_DE.UTF-8"), mac = true)["LC_CTYPE"])
     assertEquals(null, terminalEnvironment(emptyMap(), mac = false)["LC_CTYPE"])
