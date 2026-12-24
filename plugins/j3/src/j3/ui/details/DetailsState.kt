@@ -72,6 +72,10 @@ data class FactRow(
   val agent: String? = null,
   /** The link after the value; null for none. */
   val link: FactLink? = null,
+  /** A small arrow stands after the value: its click opens a list. */
+  val arrow: Boolean = false,
+  /** What stands after the value says that something is wrong. */
+  val warns: Boolean = false,
 )
 
 /** What the panel says of a worktree whose folder is gone. */
@@ -754,6 +758,8 @@ fun threadRows(
   agents: ThreadAgents? = null,
   /** The row Version ([versionRow]); null for none. */
   version: FactRow? = null,
+  /** The row Reviewer ([j3.review.reviewerRow]); null for none. */
+  reviewer: FactRow? = null,
 ): List<FactRow> {
   val model = listOfNotNull(j3.agents.listedModel(thread.agentId, thread.modelId, choices.models)?.let { id -> choices.models.firstOrNull { it.id == id }?.label?.takeIf { it.isNotBlank() } ?: id },
                             thread.effortId?.let { id -> choices.efforts.firstOrNull { it.id == id }?.label?.takeIf { it.isNotBlank() } ?: id }).joinToString(" · ")
@@ -768,6 +774,7 @@ fun threadRows(
     // In plan mode the row says `Plan`, and after it the mode the thread comes back to.
     if (planning) FactRow("Mode", PermissionMode.PLAN.label, thread.modeBeforePlan?.let { "· was ${it.label}" }.orEmpty())
     else FactRow("Mode", choices.modeLabel ?: thread.permissionMode.label, "· Normal"),
+    reviewer,
     if (started) FactRow("Started", since) else FactRow("Started", "not yet", style = FactStyle.DIM),
     turns.takeIf { started && it > 0 }?.let { FactRow("Turns", it.toString()) },
     // The colour label, with its swatch; a click opens the swatches.

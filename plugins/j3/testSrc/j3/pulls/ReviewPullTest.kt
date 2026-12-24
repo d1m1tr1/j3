@@ -12,12 +12,11 @@ class ReviewPullTest {
   @Test
   fun `the card on the new-thread form, for the newest open pull request that was read`() {
     val rows = listOf(PullRow(45, "draft", PullTone.DRAFT, "Fix paste", "j3/paste-fix → main", "https://github.com/$slug/pull/45", null), PullRow(44, "open", PullTone.OPEN, "Tidy", "x → main", "https://github.com/$slug/pull/44", null))
-    val card = reviewPullCard(rows, "Codex")!!
+    val card = reviewPullCard(rows)!!
     assertEquals("Review PR #45", card.first.title)
-    assertEquals("Read-only · Codex · findings can be posted as comments, each after you confirm", card.first.line)
+    assertEquals("Read-only · you pick who reviews · findings can be posted as comments, each after you confirm", card.first.line)
     assertEquals(45, card.second)
-    assertNull(reviewPullCard(emptyList(), "Codex"))
-    assertNull(reviewPullCard(rows, null), "no reviewer that is ready: no card")
+    assertNull(reviewPullCard(emptyList()))
   }
 
   @Test
@@ -51,7 +50,7 @@ class ReviewPullTest {
     assertEquals(null, pullReviewRefusal(cardSlug = slug, nowSlug = slug))
     assertEquals("The repository of origin is another one since the list was read. Open Pull requests again.", pullReviewRefusal(cardSlug = slug, nowSlug = "other/repo"))
     assertEquals("The repository of origin is another one since the list was read. Open Pull requests again.", pullReviewRefusal(cardSlug = slug, nowSlug = null))
-    assertEquals(45, reviewPullCard(rows, "Codex")?.second)
+    assertEquals(45, reviewPullCard(rows)?.second)
   }
 
   @Test

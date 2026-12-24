@@ -86,6 +86,19 @@ open class Drafts(private val root: Path = J3Paths.threads()) {
 }
 
 /**
+ * The message [back] did not go to the agent of the thread [threadId], and no view sent it: it is in front of the thread's draft on the disk
+ * before this returns, and in a box of the thread that is drawn. Waits for the disk.
+ */
+internal fun backToBox(store: j3.threads.ThreadStore, threadId: String, back: Draft, drafts: Drafts = Drafts()) {
+  kotlinx.coroutines.runBlocking { DraftWrites.await(threadId) }
+  val mark = DraftWrites.written(threadId)
+  val read = drafts.readDraft(threadId)
+  DraftWrites.handOver(threadId) { newest -> backInBox(newest?.takeIf { it.first > mark }?.second ?: read, back) }
+    ?.let { (number, draft) -> DraftWrites.writeInOrder(threadId, number) { store.ifExists(threadId) { drafts.write(threadId, draft.text, draft.attachments) } } }
+  ComposerRequests.back(threadId, back)
+}
+
+/**
  * The writes of drafts that were scheduled and are not over, by thread. A view writes its draft off the caller's
  * thread, also after its tab closed: whoever removes a thread waits here first.
  */

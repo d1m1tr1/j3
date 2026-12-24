@@ -89,4 +89,19 @@ class ReviewersTest {
     assertEquals(ReviewerPick(AgentIdentity("codex"), "Codex"), pickOf(codex))
     assertEquals(null, j3.threads.J3Thread("t", "T", "/x", "claude", null, j3.threads.ThreadState.IDLE, null, 0, 0).reviewer)
   }
+
+  @Test
+  fun `what an agent is told that asks for its reviewer - in the order of the spec, and never another agent`() {
+    val pick = pickOf(codex)
+    val thread = j3.threads.J3Thread("t", "T", "/x", "claude", null, j3.threads.ThreadState.WORKING, null, 0, 0, reviewer = pick)
+    val review = j3.threads.J3Thread("r", "Review: T", "/x", "codex", null, j3.threads.ThreadState.IDLE, null, 0, 0, reviewOf = ReviewOf("t", "T", ""))
+    val can = whoCanReview(pick, codex, known(), null)
+    val cannot = whoCanReview(pick, codex, known(check = AgentState(true, null, false, "")), null)
+    assertEquals(AskReviewerCheck.InReview, reviewerAskCheck(review.copy(reviewer = pick), can, null))
+    assertEquals(AskReviewerCheck.NoReviewer, reviewerAskCheck(thread.copy(reviewer = null), can, review))
+    assertEquals(AskReviewerCheck.Cannot(ReviewNo.SIGNED_OUT, "Codex is not signed in."), reviewerAskCheck(thread, cannot, review))
+    assertEquals(AskReviewerCheck.AlreadyOpen("r"), reviewerAskCheck(thread, can, review))
+    assertEquals(AskReviewerCheck.Ready(codex, AgentIdentity("codex")), reviewerAskCheck(thread, can, null))
+    assertEquals(AskReviewerCheck.Cannot(ReviewNo.NO_ANSWER, "Codex did not answer."), reviewerAskCheck(thread, null, null), "nobody looked: that is no yes")
+  }
 }

@@ -4758,6 +4758,23 @@ class ThreadSession(
     }
   }
 
+  /** What a look at the folder of this review found, for looking at: its two snapshots and the paths. Null when they are not kept any more; the line loses its link then. */
+  suspend fun compareLook(look: j3.review.FolderLook): SnapshotComparison? {
+    val folder = snapshotFolder() ?: return null
+    return withContext(Dispatchers.IO) {
+      afterSnapshot?.join()
+      val snapshots = checkpoints(folder)
+      val kept = snapshots.list()
+      val from = kept.firstOrNull { it.index == look.from }
+      val to = kept.firstOrNull { it.index == look.to }
+      if (from == null || to == null) {
+        reviewLooks.pruned(kept.mapTo(HashSet()) { it.index })
+        return@withContext null
+      }
+      (snapshots.compare(from, to) as? j3.checkpoints.ComparisonResult.Done)?.let { SnapshotComparison(from, to, it.paths) }
+    }
+  }
+
   /**
    * How many files of the thread's folder differ from snapshot [number]: what putting the files back to it would
    * change. Null when that cannot be told: a turn runs, the thread does not work in a worktree of its own, or the

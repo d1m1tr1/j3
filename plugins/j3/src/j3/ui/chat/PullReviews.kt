@@ -27,22 +27,25 @@ internal class PullReviews(private val project: Project, private val scope: Coro
   private val pulls get() = project.service<PullsService>()
 
   /** The card of the new-thread form of [threadId]: `Review PR #45`, for the newest open pull request read for its project, and what a press does. */
-  fun card(threadId: String): Pair<StartCard, () -> Unit>? {
+  fun card(threadId: String): Pair<StartCard, UnderPress>? {
     val thread = store.get(threadId) ?: return null
     if (j3.threads.Scratch.isScratch(thread.projectPath)) return null
-    val reviewer = project.service<j3.ui.panel.ThreadPanelController>().reviewerFor(thread.agentId) ?: return null
     // The rows and the repository they were read for, from one reading: a number is never put with another repository.
     val (slug, rows) = pulls.openRead(thread.projectPath) ?: return null
-    val (card, number) = j3.pulls.reviewPullCard(rows, reviewer.name) ?: return null
-    return card to { start(threadId, number, slug) }
+    val (card, number) = j3.pulls.reviewPullCard(rows) ?: return null
+    // The card names nobody: each press asks who reviews, and the pick starts the review.
+    return card to { host, bounds ->
+      project.service<j3.ui.panel.ReviewerPicks>().pickForPull(threadId, number, host, bounds) { reviewer, known -> start(threadId, number, slug, reviewer, known) }
+    }
   }
 
   /**
-   * The press of `Review PR #N` on the form of [formId]: the pull request is read (`gh pr view`, `gh pr diff`), a
+   * The agent [reviewer] was picked for `Review PR #N` on the form of [formId]: the pull request is read (`gh pr view`, `gh pr diff`), a
    * review thread of the reviewer is made, linked to it, and [send] gives the reviewer the prompt — the press is the
    * user's ask, as Review's is. A failure is one line in the form's thread.
    */
-  fun start(formId: String, number: Int, cardSlug: String, send: (threadId: String, prompt: String) -> Unit = { id, prompt -> j3.sessions.ThreadSessions.getInstance().get(id).start(prompt) }) {
+  fun start(formId: String, number: Int, cardSlug: String, reviewer: j3.agents.AgentDefinition, known: Set<j3.permissions.PermissionMode>?,
+            send: (threadId: String, prompt: String) -> Unit = { id, prompt -> project.service<j3.ui.panel.ReviewerPicks>().send(id, prompt) }) {
     scope.launch(Dispatchers.IO) {
       val form = store.get(formId) ?: return@launch
       val folder = form.projectPath
@@ -57,8 +60,7 @@ internal class PullReviews(private val project: Project, private val scope: Coro
         is GhResult.Done -> read.output to read.cut
         is GhResult.Problem -> return@launch say(j3.pulls.ghSentence(read.problem))
       }
-      val reviewer = project.service<j3.ui.panel.ThreadPanelController>().reviewerFor(form.agentId) ?: return@launch
-      val made = makePullReview(store, folder, reviewer, pull, slug)
+      val made = makePullReview(store, folder, reviewer, pull, slug, known)
       send(made, j3.pulls.pullReviewPrompt(pull, body, diff, folderAtHead = false, diffCut = diffCut))
       withContext(Dispatchers.EDT) { if (!project.isDisposed) project.service<j3.ui.ThreadsController>().actions.open(made) }
     }

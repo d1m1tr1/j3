@@ -354,46 +354,12 @@ internal class ThreadPanelController(private val project: Project, private val s
     _generates.update { if (it[threadId] !== view) it else if (put) it - threadId else it + (threadId to view.copy(fill = false)) }
   }
 
-  /** The agent that reviews for a thread of [threadAgent]: the one chosen in Settings, else a ready one; null for none. */
-  fun reviewerFor(threadAgent: String): j3.agents.AgentDefinition? {
-    // The Replay agent reviews only a Replay thread, and then it is the only one: no real agent is ever started from a dev thread.
-    val replay = j3.agents.AgentDefinitions.replay
-    if (threadAgent == replay.id) return replay
-    val ids = j3.agents.AgentDefinitions.all().map { it.id } - replay.id
-    val book = j3.settings.AgentStatesService.getInstance().book.all.value
-    val settings = j3.settings.J3SettingsService.getInstance().values.value
-    // The one the user chose to review, and the thread's own, count also when they are turned off for new threads.
-    val off = settings.hiddenAgents.toSet() - setOfNotNull(settings.reviewerAgent, threadAgent)
-    return j3.review.reviewerFor(threadAgent, settings.reviewerAgent, j3.review.readyReviewers(ids, book, off), j3.review.notCheckedYet(ids, book))?.let { j3.agents.AgentDefinitions.byId(it) }
-  }
-
   /** The Review button for [threadId] with [files] in the scope the list shows, said in [scopeWords]; and the review that is open, when one is. */
   fun reviewButton(threadId: String, files: Int, scopeWords: String, scope: j3.ui.right.ChangeScope = j3.ui.right.ChangeScope.UNCOMMITTED): j3.review.ReviewButton {
     val thread = sessions.store.get(threadId) ?: return j3.review.ReviewButton(false, j3.review.REVIEW_NOTHING)
     j3.review.reviewOffered(scope, thread.isReview).second?.let { return j3.review.ReviewButton(false, it) }
     val open = j3.review.openReview(sessions.store.list(), threadId)
-    val reviewer = reviewerFor(thread.agentId)
-    return j3.review.reviewButton(files, reviewer?.id, reviewer?.name, scopeWords, open != null)
-  }
-
-  /**
-   * The user pressed Review for [threadId]: the review that is open comes to the front; else a read-only thread of
-   * the reviewer is made in the same folder and sent the review prompt (ruling 11). Only ever on this press.
-   */
-  fun review(threadId: String, scope: j3.ui.right.ChangeScope, base: String?, files: Int, scopeWords: String) {
-    this.scope.launch(Dispatchers.IO) {
-      val thread = sessions.store.get(threadId) ?: return@launch
-      val reviewer = reviewerFor(thread.agentId)
-      val open = j3.review.openReview(sessions.store.list(), threadId)
-      val id = when {
-        open != null -> open.id
-        reviewer == null || files <= 0 || !j3.review.reviewOffered(scope, thread.isReview).first -> return@launch
-        else -> j3.review.startReview(sessions.store, j3.review.ReviewAsk(threadId, thread.title, scope, base, files, thread.workDir), reviewer, scopeWords, thread.baseCommit, secrets = sessions.talk.secretsOf(threadId)) { made, prompt ->
-          sessions.get(made).start(prompt)
-        }?.threadId ?: return@launch
-      }
-      withContext(Dispatchers.EDT) { if (!project.isDisposed) project.service<j3.ui.ThreadsController>().actions.open(id) }
-    }
+    return j3.review.reviewButton(files, thread.reviewer, project.service<ReviewerPicks>().fitShown(thread), scopeWords, open != null)
   }
 
   /** `Use it`: the generated message that is offered takes the box's place, by the user's press. */
@@ -1037,35 +1003,49 @@ internal class ThreadPanelController(private val project: Project, private val s
     scope.launch(Dispatchers.IO) {
       val compared = ThreadSessions.getInstance().get(thread.id).compareWithNow(number)
       val title = _state.value?.snapshots?.rows?.firstOrNull { it.index == number }?.title ?: "Snapshot #$number"
-      // Both sides from the two snapshots, read by commands tied to the thread's repository: a turn that starts now changes neither.
-      val snapshots = j3.checkpoints.Checkpoints(thread.id, java.nio.file.Path.of(thread.workDir))
-      val sides = compared?.paths?.sorted()?.take(MAX_COMPARED)?.map { path -> path to comparedSides(snapshots.text(compared.from, path), snapshots.text(compared.now, path)) }
-      val left = (compared?.paths?.size ?: 0) - MAX_COMPARED
-      // Each side coloured by a file of the name its language is told by, as a side of the Changes tab is; its type
-      // told here, off the UI thread, since telling one may wait for the grammars to be read.
-      val standIns = sides.orEmpty().associate { (path, texts) ->
-        path to texts?.let { (before, now) ->
-          j3.ui.diff.typedStandIn(j3.ui.chat.colourName(path, j3.ui.chat.firstLineOf(before.ifEmpty { now }))) to
-            j3.ui.diff.typedStandIn(j3.ui.chat.colourName(path, j3.ui.chat.firstLineOf(now.ifEmpty { before })))
-        }
-      }
       refresh()
-      withContext(Dispatchers.EDT) {
-        when {
-          compared == null -> com.intellij.openapi.ui.Messages.showInfoMessage(project, "The snapshot cannot be compared now: a turn runs, or it is no longer kept.", "Compare with Now")
-          sides.isNullOrEmpty() -> com.intellij.openapi.ui.Messages.showInfoMessage(project, "The folder is as it was at “$title”.", "Compare with Now")
-          else -> {
-            val contents = com.intellij.diff.DiffContentFactory.getInstance()
-            val more = if (left > 0) listOf(com.intellij.diff.requests.MessageDiffRequest("$left more files differ and are not shown here.")) else emptyList()
-            val requests = more + sides.map { (path, texts) ->
-              if (texts == null) com.intellij.diff.requests.MessageDiffRequest("$path is binary, too large or a link on one side, so it is not shown as text.")
-              else {
-                val (beforeFile, nowFile) = standIns.getValue(path)!!
-                com.intellij.diff.requests.SimpleDiffRequest(path, contents.create(project, texts.first, beforeFile), contents.create(project, texts.second, nowFile), title, "Now")
-              }
+      showCompared(thread, compared, title, "Now", "Compare with Now", "The snapshot cannot be compared now: a turn runs, or it is no longer kept.")
+    }
+  }
+
+  /** `Show changes` of the line about a review: the folder of the review [threadId] before and after the message that [look] is about. */
+  fun showLook(threadId: String, look: j3.review.FolderLook) {
+    scope.launch(Dispatchers.IO) {
+      val thread = sessions.store.get(threadId) ?: return@launch
+      val compared = sessions.get(threadId).compareLook(look)
+      showCompared(thread, compared, j3.review.reviewerWord("look.before"), j3.review.reviewerWord("look.after"), j3.review.reviewerWord("look.title"), j3.review.reviewerWord("look.gone"))
+    }
+  }
+
+  /** Shows [compared], two snapshots of [thread], file by file: called [title] and [nowTitle]. With nothing to compare it says [gone] in a box called [head]. */
+  private suspend fun showCompared(thread: j3.threads.J3Thread, compared: j3.sessions.SnapshotComparison?, title: String, nowTitle: String, head: String, gone: String) {
+    // Both sides from the two snapshots, read by commands tied to the thread's repository: a turn that starts now changes neither.
+    val snapshots = j3.checkpoints.Checkpoints(thread.id, java.nio.file.Path.of(thread.workDir))
+    val sides = compared?.paths?.sorted()?.take(MAX_COMPARED)?.map { path -> path to comparedSides(snapshots.text(compared.from, path), snapshots.text(compared.now, path)) }
+    val left = (compared?.paths?.size ?: 0) - MAX_COMPARED
+    // Each side coloured by a file of the name its language is told by, as a side of the Changes tab is; its type
+    // told here, off the UI thread, since telling one may wait for the grammars to be read.
+    val standIns = sides.orEmpty().associate { (path, texts) ->
+      path to texts?.let { (before, now) ->
+        j3.ui.diff.typedStandIn(j3.ui.chat.colourName(path, j3.ui.chat.firstLineOf(before.ifEmpty { now }))) to
+          j3.ui.diff.typedStandIn(j3.ui.chat.colourName(path, j3.ui.chat.firstLineOf(now.ifEmpty { before })))
+      }
+    }
+    withContext(Dispatchers.EDT) {
+      when {
+        compared == null -> com.intellij.openapi.ui.Messages.showInfoMessage(project, gone, head)
+        sides.isNullOrEmpty() -> com.intellij.openapi.ui.Messages.showInfoMessage(project, "The folder is as it was at “$title”.", head)
+        else -> {
+          val contents = com.intellij.diff.DiffContentFactory.getInstance()
+          val more = if (left > 0) listOf(com.intellij.diff.requests.MessageDiffRequest("$left more files differ and are not shown here.")) else emptyList()
+          val requests = more + sides.map { (path, texts) ->
+            if (texts == null) com.intellij.diff.requests.MessageDiffRequest("$path is binary, too large or a link on one side, so it is not shown as text.")
+            else {
+              val (beforeFile, nowFile) = standIns.getValue(path)!!
+              com.intellij.diff.requests.SimpleDiffRequest(path, contents.create(project, texts.first, beforeFile), contents.create(project, texts.second, nowFile), title, nowTitle)
             }
-            com.intellij.diff.DiffManager.getInstance().showDiff(project, com.intellij.diff.chains.SimpleDiffRequestChain(requests), com.intellij.diff.DiffDialogHints.DEFAULT)
           }
+          com.intellij.diff.DiffManager.getInstance().showDiff(project, com.intellij.diff.chains.SimpleDiffRequestChain(requests), com.intellij.diff.DiffDialogHints.DEFAULT)
         }
       }
     }

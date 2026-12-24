@@ -101,6 +101,8 @@ internal class DetailsModel(
   private val choices: (J3Thread) -> ThreadChoices = { ThreadChoices() },
   /** What is known of the version that a thread runs; null for a caller that says none. */
   private val version: (J3Thread) -> VersionFacts? = { null },
+  /** Whether the reviewer of a thread can review (reads a file); null for a thread that has none, and for a caller that does not look. */
+  private val reviewer: (J3Thread) -> j3.review.ReviewFit? = { null },
 ) {
   fun facts(ask: DetailsAsk, nowMs: Long = System.currentTimeMillis()): DetailsFacts {
     val state = ask.state
@@ -158,7 +160,8 @@ internal class DetailsModel(
       setup = setup,
       usage = usage(shown.usage, nowMs / 1000, agent?.usageCommand?.takeIf { started }, turns, agents),
       snapshots = snapshots(state.snapshots, messages, worktree != null),
-      thread = threadRows(shown, detailsAgentName(shown.agentId, agent?.name ?: shown.agentId), turns, nowMs, java.time.ZoneId.systemDefault(), started, choices(shown), agents, version(shown)?.let(::versionRow)),
+      thread = threadRows(shown, detailsAgentName(shown.agentId, agent?.name ?: shown.agentId), turns, nowMs, java.time.ZoneId.systemDefault(), started, choices(shown), agents, version(shown)?.let(::versionRow),
+                          j3.review.reviewerRow(shown, reviewer(shown), if (shown.reviewer == null) null else j3.review.runningReview(threads(), shown.id))),
       started = started,
       artifacts = (if (started) artifacts(shown) else null)?.let { detailsArtifacts(it) },
     ))

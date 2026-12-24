@@ -19,7 +19,6 @@ internal fun agentTabFor(id: String): AgentTab = when (id) {
 internal fun agentSearchWords(entries: List<SettingEntry>): List<Pair<AgentTab, String>> = buildList {
   for (tab in AgentTab.entries) add(tab to tab.title)
   add(AgentTab.SETUP to SettingsPage.AGENTS.title)
-  add(AgentTab.SETUP to REVIEWER_SETTING)
   add(AgentTab.ACCESS to j3.talk.TALK_SETTING)
   add(AgentTab.ACCESS to j3.talk.START_SETTING)
   add(AgentTab.UPDATES to LOOK_SETTING)

@@ -445,6 +445,12 @@ internal class ChangesTab(
   /** What a press of Review asks for: the scope, its base, the files and the scope's words, as the list shows them. */
   private var reviewAsk: (() -> Unit)? = null
 
+  /** What Review is drawn for: the thread, the scope and its base; and how many files. */
+  private var reviewFor: Pair<Triple<String, ChangeScope, String?>, Int>? = null
+
+  /** How many files the list shows for the thread [threadId] in [scope] against [base]; null when it shows anything else. */
+  internal fun reviewFilesNow(threadId: String, scope: ChangeScope, base: String?): Int? = reviewFor?.takeIf { it.first == Triple(threadId, scope, base) }?.second
+
   /**
    * What `Review` says now, or null while it is not drawn. It is drawn in the window's header, at the right of the
    * scope, as an icon button ([j3.ui.windows.HeaderIconAction]). Only ever a press starts a review.
@@ -475,6 +481,7 @@ internal class ChangesTab(
   /** Says Review for [threadId] with [files] of [scope] against [base]; not drawn for none ([threadId] null). */
   private fun showReview(threadId: String?, scope: ChangeScope, base: String?, files: Int) {
     val before = reviewShown
+    reviewFor = threadId?.let { Triple(it, scope, base) to files }
     if (threadId == null) {
       reviewShown = null
       reviewAsk = null

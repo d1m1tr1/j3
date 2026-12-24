@@ -31,6 +31,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
@@ -91,6 +93,8 @@ class DetailsActions(
   val openTerminal: () -> Unit = {},
   /** Opens the swatches of the colour labels for the thread. */
   val pickLabel: () -> Unit = {},
+  /** Opens the list of reviewers under the value of the row, whose place in the panel is given. */
+  val pickReviewer: (javax.swing.JComponent?, androidx.compose.ui.geometry.Rect?) -> Unit = { _, _ -> },
   /** `Update` or `How to update` after the version of the thread. */
   val versionLink: (FactLink) -> Unit = {},
   val showFolder: () -> Unit = {},
@@ -197,7 +201,8 @@ private fun Head(block: Block, beside: String?, onToggle: () -> Unit, right: @Co
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun Facts(rows: List<FactRow>, onLink: (FactLink) -> Unit = {}, onAction: (String) -> Unit = {}) {
+internal fun Facts(rows: List<FactRow>, onLink: (FactLink) -> Unit = {}, onAction: (String, javax.swing.JComponent?, androidx.compose.ui.geometry.Rect?) -> Unit = { _, _, _ -> }) {
+  val host = j3.ui.LocalHostPanel.current
   BoxWithConstraints {
     val measure = androidx.compose.ui.text.rememberTextMeasurer()
     val style = Kit.type.secondary
@@ -210,9 +215,11 @@ internal fun Facts(rows: List<FactRow>, onLink: (FactLink) -> Unit = {}, onActio
         FactLine(row.name, stacked) {
           val state = rememberRowShown()
           val action = row.action
+          var bounds by remember { androidx.compose.runtime.mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
           val press = if (action == null) Modifier else Modifier
+            .onGloballyPositioned { bounds = it.boundsInRoot() }
             .kitFocusRing(state.partShown().ring, RoundedCornerShape(KitRadius.dp.control))
-            .kitPress(state, "${row.name}: ${row.value}", Role.Button, true, { onAction(action) })
+            .kitPress(state, "${row.name}: ${row.value}", Role.Button, true, { onAction(action, host(), bounds) })
           Row(Modifier.fillMaxWidth().then(press), horizontalArrangement = Arrangement.spacedBy(S.s1_5), verticalAlignment = Alignment.CenterVertically) {
             row.agent?.let { j3.ui.kit.AgentBadge(it, row.value, size = j3.ui.kit.BadgeSize.Inline) }
             row.dot?.let { Box(Modifier.size(Kit.size.dot.dp).background(Kit.colors.projects[it], CircleShape)) }
@@ -224,9 +231,10 @@ internal fun Facts(rows: List<FactRow>, onLink: (FactLink) -> Unit = {}, onActio
             val muted = Kit.colors.inkMuted
             val value = buildAnnotatedString {
               append(row.value)
-              if (row.dim.isNotEmpty()) withStyle(SpanStyle(color = muted)) { append(" " + row.dim) }
+              if (row.dim.isNotEmpty() && !row.arrow) withStyle(SpanStyle(color = muted)) { append(" " + row.dim) }
             }
-            when (row.style) {
+            if (row.arrow) ArrowValue(row, onLink)
+            else when (row.style) {
               FactStyle.PATH -> FittedPath(row.value, Kit.type.code.copy(color = Kit.colors.ink), row.tip ?: row.value)
               FactStyle.MONO -> Text(value, style = Kit.type.code, color = Kit.colors.ink)
               FactStyle.DIM -> Text(value, style = Kit.type.body, color = muted)
@@ -245,6 +253,17 @@ internal fun Facts(rows: List<FactRow>, onLink: (FactLink) -> Unit = {}, onActio
       }
     }
   }
+}
+
+/** The value of a row whose click opens a list: the value, a small arrow, and what stands after them (board `ThreadReviewer`, R1 and R4). */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ArrowValue(row: FactRow, onLink: (FactLink) -> Unit) = FlowRow(horizontalArrangement = Arrangement.spacedBy(S.s1_5), itemVerticalAlignment = Alignment.CenterVertically) {
+  val muted = Kit.colors.inkMuted
+  Text(row.value, style = Kit.type.body, color = if (row.style == FactStyle.DIM) muted else Kit.colors.ink)
+  j3.ui.kit.FoldChevron(open = true, color = muted, modifier = Modifier.size(j3.ui.kit.TRIGGER_CHEVRON.dp))
+  if (row.dim.isNotEmpty()) Text(row.dim, style = Kit.type.secondary, color = if (row.warns) Kit.colors.warning else muted)
+  row.link?.let { link -> LinkText(link.label, enabled = link.enabled, said = listOfNotNull(link.label, link.tip).joinToString(". ")) { onLink(link) } }
 }
 
 /** The command name and preview share the space after Run or Stop. */
@@ -734,7 +753,10 @@ private fun DetailsPanel(facts: DetailsFacts, folded: Set<String>, actions: Deta
             }) { UsageBody(usage) }
           }
           BlockId.SNAPSHOTS -> facts.snapshots?.let { snapshots -> BlockView(block, first, last, S.s1_5, snapshots.rows.size.toString(), toggle) { SnapshotsBody(snapshots, actions) } }
-          BlockId.THREAD -> BlockView(block, first, last, S.s2, null, toggle) { Facts(facts.thread, onLink = actions.versionLink) { if (it == "label") actions.pickLabel() } }
+          BlockId.THREAD -> BlockView(block, first, last, S.s2, null, toggle) { Facts(facts.thread, onLink = { link -> link.opens?.let(actions.openThread) ?: actions.versionLink(link) }) { action, host, bounds ->
+              if (action == "label") actions.pickLabel()
+              else if (action == j3.review.REVIEWER_ACTION) actions.pickReviewer(host, bounds)
+            } }
           BlockId.PROJECT -> facts.project?.let { project ->
             BlockView(block, first, last, S.s2, null, toggle, right = {
               Row(horizontalArrangement = Arrangement.spacedBy(S.s0_5)) {

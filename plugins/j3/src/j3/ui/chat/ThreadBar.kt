@@ -108,10 +108,15 @@ fun quickActions(actions: ProjectActions?, scratch: Boolean): QuickActions =
 fun commandsFolder(projectPath: String, worktreePath: String?, inWorktree: Boolean, inProject: Boolean): String =
   if (worktreePath == null || (!inWorktree && inProject)) projectPath else worktreePath
 
+/** A press that opens something under the pressed thing: the panel that holds it, and where in its Compose content it is. */
+typealias UnderPress = (host: javax.swing.JComponent?, bounds: androidx.compose.ui.geometry.Rect?) -> Unit
+
 /** What the thread's tab can do outside the conversation. Each is the user's click. */
 class ThreadTabActions(
   /** The card `Review PR #N` of the new-thread form, with what its press does; null when there is none to offer. */
-  val pullReviewCard: () -> Pair<StartCard, () -> Unit>? = { null },
+  val pullReviewCard: () -> Pair<StartCard, UnderPress>? = { null },
+  /** `Show changes` of the line about a review: the folder before and after it. Null where that cannot be shown. */
+  val showLook: ((j3.review.FolderLook) -> Unit)? = null,
   /** `Post comment` under the exact text shown, for this review thread of a pull request. */
   val postComment: (text: String, confirmation: String) -> Unit = { _, _ -> },
   /** `Commit & PR`: the sheet that commits, pushes and creates a pull request, saying all of it before it does it. Null where there is none. */

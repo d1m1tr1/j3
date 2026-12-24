@@ -146,6 +146,7 @@ fun chatPanel(model: ChatViewModel, project: Project, threadId: String): JCompon
       ship = { project.service<j3.ui.right.ShipController>().openFromBar(threadId) },
       showBackground = { j3.ui.windows.DetailsReveal.getInstance(project).request(threadId) },
       pullReviewCard = { project.service<PullReviews>().card(threadId) },
+      showLook = { look -> project.service<j3.ui.panel.ThreadPanelController>().showLook(threadId, look) },
       postComment = { text, confirmation -> project.service<PullReviews>().post(threadId, text, confirmation) },
       // A script runs in a new terminal of the thread, named after it.
       runScript = { script -> project.service<j3.ui.panel.ThreadPanelController>().runScript(threadId, script.name, script.command) },
@@ -286,13 +287,13 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
     }
   }
   androidx.compose.runtime.CompositionLocalProvider(
-    LocalApprovalSight provides sight, LocalOpenLines provides tab.openLines, LocalOpenPicture provides tab.openPicture, LocalSendTo provides tab.sendTo, LocalOpenThread provides tab.openThread, LocalOpenRules provides tab.openRules,
+    LocalApprovalSight provides sight, LocalOpenLines provides tab.openLines, LocalOpenPicture provides tab.openPicture, LocalSendTo provides tab.sendTo, LocalOpenThread provides tab.openThread, LocalShowLook provides tab.showLook, LocalOpenRules provides tab.openRules,
     LocalMarkdownPlace provides place, j3.ui.LocalBoxDrops provides drops,
   ) {
   ProvideChatMarkdown {
   Column(dropPlace) {
   ThreadBar(state, tab)
-  state.reviewOf?.let { ReviewHead(it, state.reviewedThere, state.agentName, model, tab.openThread) }
+  state.reviewOf?.let { ReviewHead(it, state.reviewedThere, state.agentName, state.readOnlyTip, model, tab.openThread) }
   state.reviewOfPull?.let { PullReviewHead(it, state.lastAnswer, tab.postComment) }
   // One readable column in the middle, however wide the window is.
   Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
@@ -644,6 +645,7 @@ private fun ItemView(item: TranscriptItem, model: ChatViewModel, onOpenDiff: (Fi
                                 else if (item.signIn) SignInNotice(item, model)
                                 else if (item.location != null || item.artifactId != null) FileNotice(item, model.threadId, onOpenDiff)
                                 else if (item.opens != null) RuleNotice(item.text)
+                                else if (item.look != null) LookNotice(item.text, item.look)
                                 else if (item.link != null) LinkLine(item.text, item.link)
                                 else if (item.isError) Text(item.text, color = colors.danger)
                                 // A line that has more to say says it under the pointer: the names of the files it counts.
@@ -672,7 +674,7 @@ private fun ItemView(item: TranscriptItem, model: ChatViewModel, onOpenDiff: (Fi
  * "<title>"`, or, with that thread gone, a dim line that says so.
  */
 @Composable
-private fun ReviewHead(review: j3.review.ReviewOf, there: Boolean, reviewer: String, model: ChatViewModel, openThread: (String) -> Unit) {
+private fun ReviewHead(review: j3.review.ReviewOf, there: Boolean, reviewer: String, readOnly: String, model: ChatViewModel, openThread: (String) -> Unit) {
   val (lead, rest) = j3.review.reviewHead(review, reviewer)
   val violet = Kit.colors.prMerged
   val shape = RoundedCornerShape(KitRadius.dp.control)
@@ -686,7 +688,8 @@ private fun ReviewHead(review: j3.review.ReviewOf, there: Boolean, reviewer: Str
         Text("$lead ", maxLines = 1, softWrap = false)
         if (there) Text(review.title, color = Kit.colors.link, maxLines = 1, softWrap = false, modifier = Modifier.clickable { openThread(review.threadId) })
         else Text("\"${review.title}\"", maxLines = 1, softWrap = false)
-        Text(rest, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+        // Under the pointer: what "read-only" promises, and what j3 looks at.
+        Box(Modifier.weight(1f, fill = false)) { KitTooltip(readOnly, enabled = readOnly.isNotEmpty()) { Text(rest, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) } }
       }
       if (there) PillButton(j3.review.sendFindingsLabel(review.title), primary = false, tip = "Puts the reviewer's last answer into that thread's message box. It is not sent.") {
         model.sendFindings(openThread)
@@ -935,6 +938,19 @@ internal fun ChipText(text: String, modifier: Modifier = Modifier, color: androi
 
 /** Brings the tab of another thread forward; null where there are no tabs. */
 val LocalOpenThread = androidx.compose.runtime.staticCompositionLocalOf<((String) -> Unit)?> { null }
+
+/** What j3 found in the folder after a message to a reviewer, whole, with `Show changes` while its two snapshots are kept. */
+@Composable
+private fun LookNotice(text: String, look: j3.review.FolderLook) {
+  val show = LocalShowLook.current
+  Row(horizontalArrangement = Arrangement.spacedBy(S.s2)) {
+    Text(text, color = Kit.colors.inkMuted, modifier = Modifier.weight(1f, fill = false))
+    if (show != null && look.shows) DisableSelection { Text(j3.review.reviewerWord("look.show"), color = Kit.colors.link, maxLines = 1, softWrap = false, modifier = Modifier.clickable(role = androidx.compose.ui.semantics.Role.Button) { show(look) }) }
+  }
+}
+
+/** Shows the folder before and after a message to a reviewer; null where that cannot be shown. */
+internal val LocalShowLook = androidx.compose.runtime.staticCompositionLocalOf<((j3.review.FolderLook) -> Unit)?> { null }
 
 /** A line that links this thread and another, as the board `SendToThread` draws it: the words dim, and `Open` for the other thread. */
 @Composable

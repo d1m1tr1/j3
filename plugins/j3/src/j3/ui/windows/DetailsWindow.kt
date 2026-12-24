@@ -80,6 +80,7 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
             )
           },
           version = { thread -> j3.ui.details.versionFactsNow(thread, sessions.getOrNull(thread.id)) },
+          reviewer = { thread -> project.service<j3.ui.panel.ReviewerPicks>().fit(thread) },
         )
       }
       // The conversation changes many times a second while an agent writes: looked at once a second at most. A clock moves what runs.
@@ -224,6 +225,7 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
           )
         },
         pickLabel = { facts.threadId?.let { project.service<j3.ui.ThreadsController>().pickLabel(it) } },
+        pickReviewer = { host, bounds -> facts.threadId?.let { id -> project.service<j3.ui.panel.ReviewerPicks>().pickForThread(id, host, bounds) { shownDocuments.get().first == id } } },
         showFolder = { state?.folder?.let { revealFolder(java.nio.file.Path.of(it)) } },
         copyPath = { state?.folder?.let { copyText(it) } },
         runCommand = { row ->

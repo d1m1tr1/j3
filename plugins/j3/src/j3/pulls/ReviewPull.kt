@@ -15,13 +15,11 @@ data class PullReview(val number: Int, val slug: String, val url: String, val ti
 
 /**
  * The card `Review PR #45` on the new-thread form: for the first of the open pull requests that were read ([rows],
- * in `gh`'s order, newest first), with the [reviewer] that would review it. Null without either. With the card,
- * the number it is for.
+ * in `gh`'s order, newest first). Null without one. With the card, the number it is for. Who reviews is asked after the press.
  */
-fun reviewPullCard(rows: List<PullRow>, reviewer: String?): Pair<StartCard, Int>? {
+fun reviewPullCard(rows: List<PullRow>): Pair<StartCard, Int>? {
   val row = rows.firstOrNull() ?: return null
-  if (reviewer == null) return null
-  return StartCard("Review PR #${row.number}", "Read-only · ${oneLine(reviewer, 60)} · findings can be posted as comments, each after you confirm", chosen = false) to row.number
+  return StartCard("Review PR #${row.number}", j3.review.reviewerWord("card.pull"), chosen = false) to row.number
 }
 
 /**

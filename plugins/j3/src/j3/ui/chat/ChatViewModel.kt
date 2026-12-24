@@ -194,6 +194,8 @@ data class ChatState(
   /** For a review thread: what it reviews, and whether that thread is still there. */
   val reviewOf: j3.review.ReviewOf? = null,
   val reviewedThere: Boolean = false,
+  /** In a review: what stands under the pointer on `read-only`. */
+  val readOnlyTip: String = "",
   /** The threads that this thread's agent started, by id, as they are now: the started card draws their agent and state. */
   val startedThreads: Map<String, StartedThread> = emptyMap(),
   /** For a review thread of a pull request: which one, and the reviewer's last answer, which `Post comment` shows before it posts it. */
@@ -2506,6 +2508,7 @@ class ChatViewModel(
       decisionQuestions = decisions.associate { it.decision.id to it.decision.question },
       reviewOf = thread?.reviewOf,
       reviewedThere = thread?.reviewOf?.let { store.get(it.threadId) } != null,
+      readOnlyTip = thread?.takeIf { it.isReview }?.let { j3.review.readOnlyTip(it.agentId, j3.agents.AgentDefinitions.byId(it.agentId)?.name ?: it.agentId, it.permissionMode) }.orEmpty(),
       startedThreads = startedThreads(items, store::get) { id -> agents.firstOrNull { it.id == id }?.name },
       reviewOfPull = thread?.reviewOfPull,
       lastAnswer = if (thread?.reviewOfPull == null) null else j3.talk.lastAnswer(items, running),

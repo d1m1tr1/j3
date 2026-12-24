@@ -102,9 +102,8 @@ class AgentsPageUiTest {
           CompositionLocalProvider(LocalKit provides kit, LocalDensity provides Density(1f)) {
             val width = if (narrow) 300 else 620
             Column(Modifier.size(width.dp, 720.dp).testTag("agents").background(kit.colors.surfaceIsland).padding(12.dp)) {
-              val reviewers = if (narrow) rows.map { it.id to it.name } + ("custom" to "Custom") else listOf("other" to "Other")
               AgentsPageContent(
-                rows, 0, actions, editable, reviewer = Triple(reviewerChoices(reviewers), null, { calls += "review $it" }),
+                rows, 0, actions, editable,
                 talk = listOf(TalkRow("j3", "j3", Level.ASK)), pickTalk = { _, setting, level -> calls += "$setting $level" },
                 look = true, j3Look = false, suggest = suggest, stillAsks = stillAsks, tab = tab,
               )
@@ -140,9 +139,11 @@ class AgentsPageUiTest {
     capturePanel("agents", "$name-access", 620, 720, "settings")
     onNodeWithText("j3").assertExists()
     runOnIdle { tab = AgentTab.SETUP }
-    onNodeWithText("Other").performClick()
+    // Who reviews is picked for each thread (#93): the page has no row for it.
+    onNodeWithText("Reviewer").assertDoesNotExist()
+    onNodeWithText("Automatic", substring = true).assertDoesNotExist()
     runOnIdle {
-      assertEquals(listOf("check", "codex RUN_UPDATE", "codex", "agents false", "j3 true", "suggest false", "review other"), calls)
+      assertEquals(listOf("check", "codex RUN_UPDATE", "codex", "agents false", "j3 true", "suggest false"), calls)
       narrow = true
     }
     capturePanel("agents", "$name-narrow", 300, 720, "settings")
@@ -193,7 +194,7 @@ class AgentsPageUiTest {
   @Test
   fun searchRoutesToTheMatchingTab() {
     for ((term, tab) in listOf(
-      "reviewer" to AgentTab.SETUP, "effort" to AgentTab.DEFAULTS, "message each other" to AgentTab.ACCESS,
+      "effort" to AgentTab.DEFAULTS, "message each other" to AgentTab.ACCESS,
       "updates" to AgentTab.UPDATES, "new threads" to AgentTab.DEFAULTS, "check for updates" to AgentTab.UPDATES,
       "suggestion" to AgentTab.UPDATES, "predict" to AgentTab.UPDATES, "tab" to AgentTab.UPDATES, "next prompt" to AgentTab.UPDATES,
     )) {
@@ -201,6 +202,8 @@ class AgentsPageUiTest {
       assertEquals(tab, agentSearchTab(term))
     }
     assertEquals(null, agentSearchTab("  "))
+    // Who reviews is no setting any more (#93).
+    assertEquals(null, agentSearchTab("reviewer"))
     assertEquals(AgentTab.UPDATES, agentTabFor("agents.j3versions"))
     assertEquals(AgentTab.DEFAULTS, agentTabFor("agents.mode"))
   }

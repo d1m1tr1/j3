@@ -984,4 +984,15 @@ class J3SettingsTest {
     Files.writeString(file, """{"version":1}""")
     assertEquals(true, J3Settings().also { it.load() }.values.value.suggestNextMessage)
   }
+
+  @Test
+  fun `the one reviewer of an earlier j3 is not read and leaves the file at the next write`() = withTempHome { home ->
+    val file = home.resolve("settings.json")
+    Files.writeString(file, """{"version":1,"reviewerAgent":"codex","welcomed":true,"other":1}""")
+    val settings = J3Settings().also { it.load() }
+    assertEquals(SettingsValues(welcomed = true), settings.values.value)
+    settings.updateAll { it.copy(windowKeys = !it.windowKeys) }
+    val text = Files.readString(file)
+    assertEquals(false to true, ("reviewerAgent" in text) to ("\"other\"" in text), text)
+  }
 }

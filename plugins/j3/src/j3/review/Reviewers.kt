@@ -49,6 +49,36 @@ fun reviewMode(reviewer: AgentDefinition, known: Set<PermissionMode>?): Permissi
   else -> PermissionMode.SUPERVISED
 }
 
+/** What j3 answers when the agent of a thread asks for its reviewer (#92): the review [Ready] can start, or why none does. */
+sealed interface AskReviewerCheck {
+  /** The thread that asks is a review: it is not reviewed again, and starts nothing. */
+  data object InReview : AskReviewerCheck
+
+  /** The user has picked nobody for this thread. The agent cannot pick or change one. */
+  data object NoReviewer : AskReviewerCheck
+
+  /** The picked one cannot review: [words] say why, as the picker has it. */
+  data class Cannot(val why: ReviewNo, val words: String) : AskReviewerCheck
+
+  /** The review [threadId] of this thread is open: nothing new starts. */
+  data class AlreadyOpen(val threadId: String) : AskReviewerCheck
+  data class Ready(val agent: AgentDefinition, val identity: AgentIdentity) : AskReviewerCheck
+}
+
+/**
+ * Whether a review of the thread [caller] can start because its own agent asks. [fit] is [whoCanReview] for its reviewer, null when that was not
+ * looked at, and [open] its review that is open ([openReview]). Asked at the call and once more right before the start. It starts nothing.
+ */
+fun reviewerAskCheck(caller: j3.threads.J3Thread, fit: ReviewFit?, open: j3.threads.J3Thread?): AskReviewerCheck = when {
+  caller.isReview -> AskReviewerCheck.InReview
+  caller.reviewer == null -> AskReviewerCheck.NoReviewer
+  fit is ReviewFit.No -> AskReviewerCheck.Cannot(fit.why, fit.words)
+  open != null -> AskReviewerCheck.AlreadyOpen(open.id)
+  fit is ReviewFit.Can -> AskReviewerCheck.Ready(fit.agent, fit.identity)
+  // Nobody looked: that is no yes.
+  else -> AskReviewerCheck.Cannot(ReviewNo.NO_ANSWER, reviewerWord("no.answer", caller.reviewer.name))
+}
+
 /**
  * Whether the agent of [pick] can review. [now] is the agent of that id as Settings have it, null when it is gone; [ready] what j3 knows of its
  * program and its sign-in; [known] as in [keepsToReading]. The first thing that is wrong is the reason. What was not checked yet is none: the

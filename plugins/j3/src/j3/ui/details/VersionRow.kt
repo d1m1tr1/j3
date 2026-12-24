@@ -29,7 +29,9 @@ import kotlinx.coroutines.flow.merge
  */
 
 /** A link after a fact. [update]: what `Update` is for, as it was drawn; null for a link that opens the agent's page. */
-data class FactLink(val label: String, val agentId: String, val update: UpdateOffer? = null, val enabled: Boolean = true, val tip: String? = null)
+data class FactLink(val label: String, val agentId: String, val update: UpdateOffer? = null, val enabled: Boolean = true, val tip: String? = null,
+                    /** The thread that the link opens; null for a link of another kind. */
+                    val opens: String? = null)
 
 /** What the row is made of. */
 data class VersionFacts(

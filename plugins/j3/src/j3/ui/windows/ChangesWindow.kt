@@ -17,6 +17,9 @@ internal class ChangesWindowFactory : ToolWindowFactory, DumbAware {
 
   override fun createToolWindowContent(project: Project, toolWindow: ToolWindow) {
     val controller = project.service<ThreadPanelController>()
+    // Made below: the list of reviewers opens under the icon of Review, for what the list of files shows then.
+    var reviewIcon: HeaderIconAction? = null
+    var shownChanges: ChangesTab? = null
     val changes = ChangesTab(
       project, controller.state, controller.right, controller.refreshing,
       ChangesTabActions(
@@ -30,11 +33,14 @@ internal class ChangesWindowFactory : ToolWindowFactory, DumbAware {
         selectionShown = { id, selection -> project.service<j3.ui.right.ShipController>().shown(id, selection) },
         openDiff = controller::openDiffTab,
         generate = { id, selection, root -> controller.generate(id, selection, root) }, useGenerated = controller::useGenerated, fillGenerated = { id, root, paths -> controller.fillGenerated(id, root, paths) },
-        reviewButton = { id, files, words, scope -> controller.reviewButton(id, files, words, scope) }, review = { id, scope, base, files, words -> controller.review(id, scope, base, files, words) }, dismissGenerated = controller::dismissGenerated,
+        reviewButton = { id, files, words, scope -> controller.reviewButton(id, files, words, scope) }, review = { id, scope, base, files, words ->
+          project.service<j3.ui.panel.ReviewerPicks>().review(id, scope, base, files, words, { reviewIcon?.anchor() }, { shownChanges?.reviewFilesNow(id, scope, base) })
+        }, dismissGenerated = controller::dismissGenerated,
       ),
       pushes = controller.pushes.states, commits = controller.commits.states, amends = controller.amends, merges = controller.merges.states,
       generates = controller.generates, agentReady = controller::generateReady,
     )
+    shownChanges = changes
     val content = toolWindow.contentManager.factory.createContent(changes, "", false)
     // The panel ends with its content, also when the content goes before the tool window does.
     content.setDisposer(changes)
@@ -46,6 +52,7 @@ internal class ChangesWindowFactory : ToolWindowFactory, DumbAware {
     val totals = TotalsAction({ changes.headerTotals }) { changes.headerTurning }
     val read = HeaderIconAction(changes::readLook) { changes.refresh() }
     val review = HeaderIconAction(changes::reviewLook) { changes.askReview() }
+    reviewIcon = review
     val more = HeaderIconAction(changes::moreLook) { changes.showMore(it) }
     changes.moreAnchor = more::anchor
     changes.onReview = {

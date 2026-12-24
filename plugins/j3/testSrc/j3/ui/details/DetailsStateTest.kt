@@ -932,4 +932,12 @@ class DetailsStateTest {
     val rows = threadRows(thread().copy(createdAt = 0, label = "purple"), agentName = "Claude", turns = 0, nowMs = 0, zone = java.time.ZoneOffset.UTC, started = false)
     assertEquals(FactRow("Label", "Purple", label = "Purple", action = "label"), rows.last())
   }
+
+  @Test
+  fun `the row Reviewer stands after Mode, and there is none for a caller that says none`() {
+    val row = FactRow("Reviewer", "None")
+    val rows = threadRows(thread().copy(createdAt = 0), "Claude", 3, 3_600_000, java.time.ZoneOffset.UTC, started = true, reviewer = row).map { it.name }
+    assertEquals("Reviewer", rows[rows.indexOf("Mode") + 1])
+    assertEquals(rows - "Reviewer", threadRows(thread().copy(createdAt = 0), "Claude", 3, 3_600_000, java.time.ZoneOffset.UTC, started = true).map { it.name })
+  }
 }

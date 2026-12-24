@@ -249,7 +249,6 @@ internal fun AgentsPageContent(
   /** Told the height the content needs, in pixels of the Compose root, whenever it changes. */
   measured: (Int) -> Unit = {},
   /** `Reviewer`: the choices by id (null: Automatic) and name, the one picked, and what a press picks. Null: no such row. */
-  reviewer: Triple<List<Pair<String?, String>>, String?, (String?) -> Unit>? = null,
   /** `Threads may message each other`, one row per project, and what a press sets. Empty: no such rows. */
   talk: List<TalkRow> = emptyList(),
   pickTalk: (TalkRow, TalkSetting, j3.talk.Level) -> Unit = { _, _, _ -> },
@@ -283,7 +282,7 @@ internal fun AgentsPageContent(
         verticalArrangement = Arrangement.spacedBy(S.s3),
       ) {
         when (tab) {
-          AgentTab.SETUP -> AgentSetup(rows, dropped, actions, editable, look != null, pathSkip, reviewer, toOthers)
+          AgentTab.SETUP -> AgentSetup(rows, dropped, actions, editable, look != null, pathSkip, toOthers)
           AgentTab.UPDATES -> SettingsCard {
             if (look != null) {
               VersionSwitch(LOOK_SETTING, switchNote(j3.agents.NEWEST_HOSTS, j3.agents.THIS_MACHINE), look, editable) { actions.flipLook(!look) }
@@ -320,7 +319,7 @@ private fun SettingsDividerLine() = Box(Modifier.fillMaxWidth().height(KitSpace.
 @Composable
 private fun AgentSetup(
   rows: List<AgentsPageRow>, dropped: Int, actions: AgentsPageActions, editable: Boolean, canCheck: Boolean, pathSkip: String?,
-  reviewer: Triple<List<Pair<String?, String>>, String?, (String?) -> Unit>?, toOthers: Boolean,
+  toOthers: Boolean,
 ) {
   val (installed, others) = grouped(rows)
   if (dropped > 0) WarningRow(droppedAgentWarning(dropped)) { actions.dismiss() }
@@ -361,7 +360,6 @@ private fun AgentSetup(
   }
   pathSkip?.let { PathSkipLine(it) }
   PageButton("Add agent…", enabled = editable, press = actions.add)
-  reviewer?.let { (choices, picked, pick) -> ReviewerRow(choices, picked, editable, pick) }
 }
 
 @Composable
@@ -518,8 +516,6 @@ private fun TalkControl(title: String, note: String, chosen: j3.talk.Level, warn
   warning?.let { Text(it, color = Kit.colors.warning, style = Kit.type.secondary, modifier = Modifier.padding(top = S.s1)) }
 }
 
-const val REVIEWER_SETTING = "Reviewer"
-const val REVIEWER_NOTE = "Runs only when you press Review. Automatic picks a ready agent other than the thread's own."
 
 /** Leave the description room alongside the controls. Never squeeze the last option out of the group. */
 @Composable
@@ -555,21 +551,6 @@ private fun AgentChoices(title: String, labels: List<String>, selected: Int, ena
           val items = labels.mapIndexed { index, label -> MenuItem(label) { pick(index) } }
           KitMenu(listOf(items), close, Modifier.verticalScroll(rememberScrollState()))
         }
-      }
-    }
-  }
-}
-
-/** The choices of `Reviewer`: Automatic, then each agent j3 has but the Replay agent, by id and name. */
-fun reviewerChoices(agents: List<Pair<String, String>>): List<Pair<String?, String>> =
-  listOf<Pair<String?, String>>(null to "Automatic") + agents.filter { it.first != "replay" }.map { it.first to it.second }
-
-@Composable
-private fun ReviewerRow(choices: List<Pair<String?, String>>, picked: String?, editable: Boolean, pick: (String?) -> Unit) {
-  SettingsCard {
-    SettingsRow(REVIEWER_SETTING, REVIEWER_NOTE) {
-      AgentChoices(REVIEWER_SETTING, choices.map { it.second }, choices.indexOfFirst { it.first == picked }, editable) {
-        pick(choices[it].first)
       }
     }
   }
@@ -941,14 +922,6 @@ internal class J3AgentsConfigurable(
         val check = checks[agent.id] ?: AgentCheck.Known(j3.agents.AgentState(true, null, null, "")).takeIf { agent.command != null }
         pageRowOf(agentRow(agent, check, ready[agent.id]?.cli, home, after = signIns[agent.id]), hidden)
       }
-      // Stored at the press: a choice of who reviews starts nothing, and a review starts only on a press of Review.
-      // The choice is stored at once, so it is of what the app knows, not of what the page holds.
-      val appReady by statesService.book.all.collectAsState()
-      // The agents that can run, as the pickers list them, and the one picked whatever it is.
-      val reviewers = pickerChoices(AgentDefinitions.all().filter { it.custom == null }.map { it.id to it.name }, appReady, hidden, stored.reviewerAgent).first
-      val reviewer = Triple(reviewerChoices(reviewers), stored.reviewerAgent) { id: String? ->
-        J3SettingsService.getInstance().change { it.copy(reviewerAgent = id) }
-      }
       // Read off the UI thread when the page opens, and again after each press, stored in the order of the presses: what the file holds is what is shown.
       val talkScope = androidx.compose.runtime.rememberCoroutineScope()
       val talk = androidx.compose.runtime.remember {
@@ -967,7 +940,7 @@ internal class J3AgentsConfigurable(
       }.value
       AgentsPageContent(
         rows, warnings.value, actions, editable = loaded.value, measured = { AgentsPageSeen.measured = it },
-        reviewer = reviewer, talk = talkRows, pathSkip = pathSkip, look = lookOn, j3Look = stored.j3VersionLook,
+        talk = talkRows, pathSkip = pathSkip, look = lookOn, j3Look = stored.j3VersionLook,
         suggest = stored.suggestNextMessage, stillAsks = asking.values.any { it == AgentDefinitions.claude.id },
         pickTalk = talk::pick, tab = tab, toOthers = toOthers,
       )

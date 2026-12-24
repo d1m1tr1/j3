@@ -102,8 +102,6 @@ data class SettingsValues(
   val onLimit: OnLimit = OnLimit.PAUSE,
   /** Settings › Plugins may ask the plugin marketplace for its list. Off until the user turns it on: then j3 asks no plugin server. */
   val pluginMarketplace: Boolean = false,
-  /** The agent that reviews on a press of Review; null for Automatic: a ready agent other than the thread's own. */
-  val reviewerAgent: String? = null,
   /** The agents the user turned off in `Show in pickers` (Settings › Agents), by id: the pickers leave them out. Ids only. */
   val hiddenAgents: List<String> = emptyList(),
   /** Settings › Git and pull requests › Create pull requests as drafts: the sheet's Draft box starts ticked. */
@@ -224,6 +222,9 @@ class J3Settings(
     return JsonObject(whole + ("defaults" to moved))
   }
 
+  /** [whole] without the one reviewer for all threads that an earlier j3 kept: each thread has its own now, and the next write takes it out (#93). */
+  private fun withoutReviewer(whole: JsonObject): JsonObject = if (REVIEWER_FOR_ALL in whole) JsonObject(whole - REVIEWER_FOR_ALL) else whole
+
   /** [whole] with the suggestions off when it has a value for them that is not `true`, such as `null`: only a missing one is the default, on. */
   private fun withClearNo(whole: JsonObject): JsonObject {
     val said = whole[SUGGESTS] ?: return whole
@@ -275,7 +276,7 @@ class J3Settings(
       }
       // A default mode Plan of an older j3 is read as Supervised that starts in Plan ([migrated]), in what is kept of
       // the file too: the next write puts the migrated defaults there, and a Normal mode chosen later is not undone.
-      else migratedFile(withoutNames(withClearNo(whole))).let { Loaded(withoutKeyed(it), json.decodeFromJsonElement(SettingsValues.serializer(), it), hashOf(bytes)) }
+      else migratedFile(withoutNames(withClearNo(withoutReviewer(whole)))).let { Loaded(withoutKeyed(it), json.decodeFromJsonElement(SettingsValues.serializer(), it), hashOf(bytes)) }
     }
     catch (_: Exception) {
       null
@@ -484,6 +485,7 @@ class J3Settings(
 /** The field an earlier j3 wrote the names of the agents it took out into. It is never written, and leaves the file at the next write. */
 private const val DROPPED_NAMES = "droppedAgents"
 private const val SUGGESTS = "suggestNextMessage"
+private const val REVIEWER_FOR_ALL = "reviewerAgent"
 private const val DROPPED_COUNT = "droppedAgentCount"
 
 /** Where a [file] that cannot be read is put first. */

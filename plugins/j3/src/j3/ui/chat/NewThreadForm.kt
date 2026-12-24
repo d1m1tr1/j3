@@ -21,6 +21,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -322,23 +324,25 @@ internal object StartFromSeen {
  * else: nothing is sent to an agent before Start. With no card the heading is not drawn.
  */
 @Composable
-internal fun StartFrom(state: ChatState, model: ChatViewModel, pullCard: () -> Pair<StartCard, () -> Unit>? = { null }) {
+internal fun StartFrom(state: ChatState, model: ChatViewModel, pullCard: () -> Pair<StartCard, UnderPress>? = { null }) {
   // One card to continue a thread, `Review PR #N` for the newest open pull request read for the project, and up to two prompts used before.
   val pull = androidx.compose.runtime.remember(state) { pullCard() }
-  val cards = listOfNotNull(state.continueCard?.let { it to { model.toggleContinue(state.continueSource); Unit } }, pull) + state.recent.map { (card, text) -> card to { model.useRecent(text) } }
+  val host = j3.ui.LocalHostPanel.current
+  var pullAt by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+  val cards = listOfNotNull(state.continueCard?.let { it to { model.toggleContinue(state.continueSource); Unit } }, pull?.let { (card, press) -> card to { press(host(), pullAt) } }) + state.recent.map { (card, text) -> card to { model.useRecent(text) } }
   androidx.compose.runtime.SideEffect { StartFromSeen.at[model.threadId] = cards.map { it.first } }
   if (cards.isEmpty()) return
-  StartFromCards(cards)
+  StartFromCards(cards) { card, bounds -> if (card === pull?.first) pullAt = bounds }
 }
 
 /** The heading and the cards of `Start from`, as board 4 draws them. */
 @Composable
-internal fun StartFromCards(cards: List<Pair<StartCard, () -> Unit>>) {
+internal fun StartFromCards(cards: List<Pair<StartCard, () -> Unit>>, placed: (StartCard, androidx.compose.ui.geometry.Rect) -> Unit = { _, _ -> }) {
   Column(verticalArrangement = Arrangement.spacedBy(S.s2)) {
     Text("Start from", style = Kit.type.secondary, color = Kit.colors.inkMuted)
     for ((card, press) in cards) {
       val shape = RoundedCornerShape(KitRadius.dp.popup)
-      Column(Modifier.fillMaxWidth().clip(shape).border(KitSpace.stroke, if (card.chosen) Kit.colors.accent else Kit.colors.border, shape).clickable(onClick = press)
+      Column(Modifier.fillMaxWidth().onGloballyPositioned { placed(card, it.boundsInRoot()) }.clip(shape).border(KitSpace.stroke, if (card.chosen) Kit.colors.accent else Kit.colors.border, shape).clickable(onClick = press)
                .padding(horizontal = S.s2, vertical = S.s2)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
           Text(card.title, style = Kit.type.bodyStrong, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
