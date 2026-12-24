@@ -98,7 +98,7 @@ class InstallWindowUiTest {
   fun `the command, its page and what it does are shown, and another way is picked`() = runComposeUiTest {
     show("Codex", choose("codex", all.copy(npm = false, node = null)))
     for (text in listOf(
-      "curl -fsSL https://chatgpt.com/codex/install.sh | sh", "· read on 2026-12-23", "npm, because it was not found", "The command. j3 downloads nothing and adds nothing to it.",
+      "curl -fsSL https://chatgpt.com/codex/install.sh | sh", "· read on ${j3.agents.COMMANDS_READ_ON}", "npm, because it was not found", "The command. j3 downloads nothing and adds nothing to it.",
       "Downloads a script from chatgpt.com and runs it at once. You do not see the script first. It can add a line to your shell's settings.",
       "At the end it asks “Start Codex now?”. Answer n: j3 goes on by itself.",
     )) onNodeWithText(text).assertExists()

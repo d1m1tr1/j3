@@ -100,8 +100,8 @@ internal fun OpinionView(opinion: SecondOpinion, actions: OpinionActions, frozen
 /** A line of the conversation with a mark before it: the words wrap beside the mark. */
 @Composable
 private fun MarkedLine(mark: @Composable () -> Unit, words: @Composable () -> Unit) {
-  Row(Modifier.fillMaxWidth().heightIn(min = 24.dp), horizontalArrangement = Arrangement.spacedBy(S.s2)) {
-    Box(Modifier.size(MARK.dp, 24.dp), contentAlignment = Alignment.Center) { mark() }
+  Row(Modifier.fillMaxWidth().heightIn(min = S.s6), horizontalArrangement = Arrangement.spacedBy(S.s2)) {
+    Box(Modifier.size(MARK.dp, S.s6), contentAlignment = Alignment.Center) { mark() }
     Box(Modifier.weight(1f).padding(vertical = S.s0_5)) { words() }
   }
 }
@@ -119,8 +119,8 @@ private fun OpinionHead(opinion: SecondOpinion, actions: OpinionActions, frozenA
   val time = if (runs && !opinion.waits) " · " + shortElapsed((now - opinion.at) / 1000) else ""
   // The time is not read out each second: a screen reader hears of the start and the end.
   val spoken = reviewerWord("opinion.head") + ". " + said
-  Row(Modifier.fillMaxWidth().heightIn(min = 24.dp), horizontalArrangement = Arrangement.spacedBy(S.s2)) {
-    Box(Modifier.size(MARK.dp, 24.dp), contentAlignment = Alignment.Center) { OpinionMark(opinion) }
+  Row(Modifier.fillMaxWidth().heightIn(min = S.s6), horizontalArrangement = Arrangement.spacedBy(S.s2)) {
+    Box(Modifier.size(MARK.dp, S.s6), contentAlignment = Alignment.Center) { OpinionMark(opinion) }
     Text(
       buildAnnotatedString {
         withStyle(SpanStyle(color = Kit.colors.ink)) { append(reviewerWord("opinion.head")) }

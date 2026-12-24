@@ -118,8 +118,10 @@ internal suspend fun opinionPresses(project: Project, repository: String, rememb
     }
     val row = find(front()?.accessibleContext)?.accessibleComponent ?: return@ui "NO ROW"
     val on = row.locationOnScreen
-    val x = on.x + com.intellij.util.ui.JBUI.scale(110)
-    val y = on.y + row.size.height - com.intellij.util.ui.JBUI.scale(16)
+    // Where the words of a finding begin, behind the column of its severity.
+    val placeAt = 110
+    val x = on.x + com.intellij.util.ui.JBUI.scale(placeAt)
+    val y = on.y + row.size.height - com.intellij.util.ui.JBUI.scale(j3.ui.kit.KitSpace.s4)
     val window = javax.swing.SwingUtilities.getWindowAncestor(front())
     // Under the glass pane, which hands on only what the system sends.
     val content = (window as javax.swing.RootPaneContainer).contentPane
