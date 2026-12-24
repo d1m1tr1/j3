@@ -1275,7 +1275,7 @@ class TalkService(
     catch (_: IllegalStateException) {
       return false
     }
-    if (marked && noting.add(id)) note(thread) { canRead -> notTakenNoteText(thread.title, thread.id, canRead) }
+    if (marked && noting.add(id)) note(thread) { canRead -> notTakenNoteText(titleFor(facts(thread.id) ?: ThreadFacts(thread.id, thread.title, "", thread.projectPath, thread.state, thread.branch, thread.archivedAt != null), thread.startedBy?.threadId ?: ""), thread.id, canRead) }
     return marked
   }
 
@@ -1302,7 +1302,7 @@ class TalkService(
     }
     if (!noting.add(threadId)) return
     val first = thread.firstOutcome ?: outcome
-    note(thread) { canRead -> noteText(thread.title, thread.id, first, canRead) }
+    note(thread) { canRead -> noteText(titleFor(facts(thread.id) ?: ThreadFacts(thread.id, thread.title, "", thread.projectPath, thread.state, thread.branch, thread.archivedAt != null), thread.startedBy?.threadId ?: ""), thread.id, first, canRead) }
   }
 
   /**
@@ -1329,7 +1329,8 @@ class TalkService(
         false -> {}
       }
       note(thread) { canRead ->
-        if (thread.problem == FIRST_NOT_TAKEN) notTakenNoteText(thread.title, thread.id, canRead) else noteText(thread.title, thread.id, outcome, canRead)
+        val safeTitle = titleFor(facts(thread.id) ?: ThreadFacts(thread.id, thread.title, "", thread.projectPath, thread.state, thread.branch, thread.archivedAt != null), starter)
+        if (thread.problem == FIRST_NOT_TAKEN) notTakenNoteText(safeTitle, thread.id, canRead) else noteText(safeTitle, thread.id, outcome, canRead)
       }
     }
   }

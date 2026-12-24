@@ -8,7 +8,7 @@ class ReviewPromptMaskTest {
   @Test
   fun `reviewPrompt and reviewTitle mask secrets including ones cut at 60 chars`() {
     val secret = "sk-ant-api03-1234567890abcdefghijklmnopqrstuvwxyz"
-    val fullPrompt = "Check $secret now"
+    val fullPrompt = "Please inspect the configuration value $secret right now and verify"
     val cutTitle = fullPrompt.take(60)
     val ask = ReviewAsk("t1", cutTitle, ChangeScope.UNCOMMITTED, null, 1, "/repo")
     val prompt = reviewPrompt(ask, firstPrompt = fullPrompt, secrets = listOf(secret))

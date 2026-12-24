@@ -46,15 +46,15 @@ fun startReview(
 ): ReviewStarted? {
   val made = synchronized(PRESSES) {
     openReview(store.list(), ask.threadId)?.let { return ReviewStarted(it.id, made = false) }
-    store.get(ask.threadId) ?: return null
+    val reviewed = store.get(ask.threadId) ?: return null
     val mode = reviewMode(reviewer)
     val thread = store.create(
-      ask.folder, reviewer.id, null, reviewTitle(ask.title), wantsWorktree = false, permissionMode = mode,
+      ask.folder, reviewer.id, null, reviewTitle(ask.title, firstPrompt = reviewed.firstPrompt), wantsWorktree = false, permissionMode = mode,
       modeBeforePlan = PermissionMode.SUPERVISED.takeIf { mode == PermissionMode.PLAN },
     )
     store.update(thread.id) { it.copy(reviewOf = ReviewOf(ask.threadId, ask.title, reviewNote(scopeWords, ask.files))) }
   }
-  send(made.id, reviewPromptFor(ask, startCommit))
+  send(made.id, reviewPromptFor(ask, startCommit, firstPrompt = store.get(ask.threadId)?.firstPrompt))
   return ReviewStarted(made.id, made = true)
 }
 
@@ -75,8 +75,8 @@ fun reviewOffered(scope: j3.ui.right.ChangeScope, isReview: Boolean): Pair<Boole
 private val COMMIT_ID = Regex("[0-9a-f]{7,64}")
 
 /** [reviewPrompt], and for the changes since the start the commit the thread started at, when it is a commit's id. */
-fun reviewPromptFor(ask: ReviewAsk, startCommit: String?): String {
-  val prompt = reviewPrompt(ask)
+fun reviewPromptFor(ask: ReviewAsk, startCommit: String?, firstPrompt: String? = null, secrets: Collection<String> = emptyList()): String {
+  val prompt = reviewPrompt(ask, firstPrompt, secrets)
   val commit = startCommit?.takeIf { ask.scope == j3.ui.right.ChangeScope.SINCE_START && COMMIT_ID.matches(it) } ?: return prompt
   return "$prompt\nThe thread started at commit $commit: compare the folder with it."
 }

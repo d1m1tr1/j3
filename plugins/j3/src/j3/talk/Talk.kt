@@ -129,7 +129,7 @@ fun mayDeliver(level: Level, sender: ThreadFacts, receiver: ThreadFacts, counts:
   sender.id == receiver.id -> Delivery.Refuse(REFUSED_SELF)
   sender.project != receiver.project -> Delivery.Refuse(REFUSED_OTHER_PROJECT)
   level == Level.OFF -> Delivery.Refuse(REFUSED_OFF)
-  receiver.archived || receiver.state == ThreadState.SETTLED -> Delivery.Refuse(notDelivered(receiver.title))
+  receiver.archived || receiver.state == ThreadState.SETTLED -> Delivery.Refuse(notDelivered(j3.sessions.titleWithoutSecrets(receiver.title, null, emptyList())))
   counts.thisTurn >= TURN_LIMIT -> Delivery.Refuse(REFUSED_TURN)
   counts.lastHour >= HOUR_LIMIT -> Delivery.Refuse(REFUSED_HOUR)
   counts.chain >= CHAIN_LIMIT -> Delivery.Paused

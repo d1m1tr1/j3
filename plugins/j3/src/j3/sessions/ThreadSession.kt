@@ -2619,7 +2619,12 @@ class ThreadSession(
     val reducer = TranscriptReducer(turn, agentId = askingAgent())
     steered = false
     // The agent that the user confirmed has another command since: it is not started with the conversation before the user confirms that one.
-    val target = store.get(threadId)?.let { t -> changedTarget(t, agentNow(t.agentId))?.let { Unstarted(switchWord("start.changed", it), SwitchProblem(SwitchProblem.Kind.CHANGED, t.agentId)) } }
+    val target = store.get(threadId)?.let { t ->
+      changedTarget(t, agentNow(t.agentId))?.let {
+        talk.programChanged(threadId)
+        Unstarted(switchWord("start.changed", it), SwitchProblem(SwitchProblem.Kind.CHANGED, t.agentId))
+      }
+    }
     val run = TurnRun(message, origin, onHeld, onlyIf, onNotStarted, sentNow, onAccepted, before, turn, reducer, target, closes.get())
     val sent: Boolean
     try {
