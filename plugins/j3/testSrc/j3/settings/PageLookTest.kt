@@ -121,4 +121,26 @@ class PageLookTest {
     }
     finally { j3.agents.AgentPrograms.forTest = null }
   }
+
+  @Test
+  fun `an Apply for one agent takes no other agent its checked sign-in, in the app's states either`(@org.junit.jupiter.api.io.TempDir dir: java.nio.file.Path) = agentTest { scope ->
+    j3.agents.fakeCli(dir, "claude", "2.1.357")
+    j3.agents.fakeCli(dir, "codex", "0.179.0")
+    val finder = j3.agents.AgentProgramFinder({ mapOf("PATH" to "$dir") }, home = "$dir")
+    j3.agents.AgentPrograms.forTest = finder
+    try {
+      val service = AgentStatesService(scope).also { it.stored = { emptyList() } }
+      val asked = AgentStates(scope, { AgentState(true, null, true, "") }, cli = { finder.cli(it.id, null) })
+      for (id in listOf("claude", "codex")) {
+        asked.refresh(id, handshake = true)
+        asked.checks.first { it[id] is AgentCheck.Known }
+      }
+      service.states.takeFrom(asked, emptyList())
+      suspend fun signedIn(id: String) = (service.states.checks.first { it[id] is AgentCheck.Known }.getValue(id) as AgentCheck.Known).state.signedIn
+      assertEquals(true to true, signedIn("claude") to signedIn("codex"))
+      service.programsChanged(listOf("codex"))
+      assertEquals(true to null, signedIn("claude") to signedIn("codex"))
+    }
+    finally { j3.agents.AgentPrograms.forTest = null }
+  }
 }
