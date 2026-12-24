@@ -538,10 +538,11 @@ class TalkService(
     if (!valid()) return denied()
     val repo = waitRepo(thread)
     val readRunner: (List<String>) -> Pair<GhCommandOutput?, GhFailure> = { ghArgs -> issueRunner(ghArgs, null) }
+    fun configuredBoard(t: J3Thread): ProjectBoardChoice? =
+      projectBoardChoice(t.projectPath)?.takeIf { !it.none && !it.boardId.isNullOrBlank() }
     fun boardMetaFor(t: J3Thread, num: Int?): Pair<IssueBoardMeta?, GhFailure> {
-      val choice = projectBoardChoice(t.projectPath)
-      val configured = choice != null && !choice.none && !choice.boardId.isNullOrBlank()
-      return if (configured && !repo.isNullOrBlank() && num != null) {
+      val choice = configuredBoard(t)
+      return if (choice != null && !repo.isNullOrBlank() && num != null) {
         fetchIssueBoardMeta(repo, num, choice, issueRunner)
       }
       else {
@@ -551,7 +552,19 @@ class TalkService(
     return when (name) {
       TOOL_ISSUE_LIST -> {
         val mask = server.maskActiveSecrets(setOf(self.id))
-        issueListCall(repo, args, mask, readRunner, columnFor = { n -> boardMetaFor(thread, n).first?.column }, valid = ::valid)
+        val choice = configuredBoard(thread)
+        issueListCall(
+          repo = repo,
+          args = args,
+          mask = mask,
+          runner = readRunner,
+          columnFor = if (choice == null) { n -> issueBoardMeta(thread, n).column } else null,
+          columnsFor = if (choice != null && !repo.isNullOrBlank()) {
+            { nums -> fetchIssuesBoardColumns(repo, nums, choice, issueRunner).first }
+          }
+          else null,
+          valid = ::valid,
+        )
       }
       TOOL_ISSUE_READ -> {
         val mask = server.maskActiveSecrets(setOf(self.id))

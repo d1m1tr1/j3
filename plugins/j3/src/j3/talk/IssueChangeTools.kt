@@ -365,8 +365,17 @@ internal fun revalidateBeforeSend(
   if (liveContext.accountHash != record.accountHash) return "Not posted. The signed-in GitHub account changed."
   if (!record.isPublic && liveContext.isPublic) return "Not posted. ${record.repo} is public now."
   if (record.boardId != null && liveContext.boardId != record.boardId) return "Not posted. The project's board changed."
-  if (record.expectedVersion != null && (liveContext.currentVersion == null || liveContext.currentVersion != record.expectedVersion)) {
-    return "Not saved. #${record.number} was changed on GitHub after the agent read it."
+  if (record.expectedVersion != null) {
+    val live = liveContext.currentVersion
+    val matches = when {
+      live == null -> false
+      record.act == IssueAct.MOVE -> live == record.expectedVersion
+      record.expectedVersion.length >= 32 && live.length >= 32 -> live.take(16) == record.expectedVersion.take(16)
+      else -> live == record.expectedVersion
+    }
+    if (!matches) {
+      return "Not saved. #${record.number} was changed on GitHub after the agent read it."
+    }
   }
   return null
 }

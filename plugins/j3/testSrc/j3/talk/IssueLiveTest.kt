@@ -899,4 +899,85 @@ class IssueLiveTest {
       talkHome.toFile().deleteRecursively()
     }
   }
+
+  @Test
+  fun boardDiscovery_filtersDedupesToleratesPartialFailureAndBatchesColumnsAndTwoPartVersion() {
+    // 1. fetchGitHubBoards queries repo, org, and viewer; filters closed/read-only; dedupes; tolerates one failure.
+    val (boards, bFail) = fetchGitHubBoards("acme/shop") { _, stdin ->
+      when {
+        stdin?.contains("repository(") == true -> GhCommandOutput(
+          0,
+          """{"data":{"repository":{"projectsV2":{"nodes":[
+            {"id":"PVT_LINKED","title":"Linked","closed":false,"viewerCanUpdate":true,"owner":{"login":"acme"},"items":{"totalCount":2},"fields":{"nodes":[{"name":"Status","options":[{"name":"Todo"}]}]}},
+            {"id":"PVT_CLOSED","title":"Closed","closed":true,"viewerCanUpdate":true,"owner":{"login":"acme"},"items":{"totalCount":0},"fields":{"nodes":[]}},
+            {"id":"PVT_RO","title":"ReadOnly","closed":false,"viewerCanUpdate":false,"owner":{"login":"acme"},"items":{"totalCount":0},"fields":{"nodes":[]}}
+          ]}}}}""",
+          "",
+        ) to GhFailure.NONE
+        stdin?.contains("organization(") == true -> null to GhFailure.NOT_FOUND
+        stdin?.contains("viewer {") == true -> GhCommandOutput(
+          0,
+          """{"data":{"viewer":{"projectsV2":{"nodes":[
+            {"id":"PVT_LINKED","title":"Linked dup","closed":false,"viewerCanUpdate":true,"owner":{"login":"acme"},"items":{"totalCount":2},"fields":{"nodes":[]}},
+            {"id":"PVT_VIEWER","title":"Personal","closed":false,"viewerCanUpdate":true,"owner":{"login":"me"},"items":{"totalCount":3},"fields":{"nodes":[]}}
+          ]}}}}""",
+          "",
+        ) to GhFailure.NONE
+        else -> null to GhFailure.OTHER
+      }
+    }
+    assertEquals(GhFailure.NONE, bFail)
+    assertEquals(listOf("PVT_LINKED", "PVT_VIEWER"), boards.map { it.id })
+    assertTrue(boards[0].linkedToRepo)
+    assertFalse(boards[1].linkedToRepo)
+
+    // 2. hasNextPage=true with missing item/Status returns GhFailure.OTHER instead of pretending absent.
+    val (missingItem, missItemFail) = fetchIssueBoardMeta("acme/shop", 5, ProjectBoardChoice("PVT_A", "Main")) { _, _ ->
+      GhCommandOutput(
+        0,
+        """{"data":{"repository":{"issue":{"id":"I_5","projectItems":{"pageInfo":{"hasNextPage":true},"nodes":[]}}},"node":{"fields":{"pageInfo":{"hasNextPage":false},"nodes":[{"id":"F1","name":"Status","options":[{"id":"O1","name":"Todo"}]}]}}}}""",
+        "",
+      ) to GhFailure.NONE
+    }
+    assertNull(missingItem)
+    assertEquals(GhFailure.OTHER, missItemFail)
+
+    val (missingStatus, missStatusFail) = fetchIssueBoardMeta("acme/shop", 5, ProjectBoardChoice("PVT_A", "Main")) { _, _ ->
+      GhCommandOutput(
+        0,
+        """{"data":{"repository":{"issue":{"id":"I_5","projectItems":{"pageInfo":{"hasNextPage":false},"nodes":[]}}},"node":{"fields":{"pageInfo":{"hasNextPage":true},"nodes":[]}}}}""",
+        "",
+      ) to GhFailure.NONE
+    }
+    assertNull(missingStatus)
+    assertEquals(GhFailure.OTHER, missStatusFail)
+
+    // 3. issue_list reads columns in ONE batch GraphQL query (0 when no board chosen).
+    var graphqlCalls = 0
+    val batchRunner: (List<String>, String?) -> Pair<GhCommandOutput?, GhFailure> = { _, stdin ->
+      graphqlCalls++
+      assertTrue(stdin?.contains("i_1: issue(number: 1)") == true && stdin.contains("i_2: issue(number: 2)"))
+      GhCommandOutput(
+        0,
+        """{"data":{"repository":{"i_1":{"projectItems":{"nodes":[{"project":{"id":"PVT_A"},"fieldValueByName":{"name":"Todo"}}]}},"i_2":{"projectItems":{"nodes":[{"project":{"id":"PVT_A"},"fieldValueByName":{"name":"Doing"}}]}}}}}""",
+        "",
+      ) to GhFailure.NONE
+    }
+    val (noBoardCols, _) = fetchIssuesBoardColumns("acme/shop", listOf(1, 2), null, batchRunner)
+    assertTrue(noBoardCols.isEmpty())
+    assertEquals(0, graphqlCalls)
+    val (cols, cFail) = fetchIssuesBoardColumns("acme/shop", listOf(1, 2), ProjectBoardChoice("PVT_A", "Main"), batchRunner)
+    assertEquals(GhFailure.NONE, cFail)
+    assertEquals(mapOf(1 to "Todo", 2 to "Doing"), cols)
+    assertEquals(1, graphqlCalls)
+
+    // 4. Two-part version: read with board -> board becomes unreadable -> EDIT succeeds, while MOVE still compares both parts.
+    val verWithBoard = issueVersion("2026-12-24T12:00:00Z", "PVT_A", "ITEM_1", "FLD_1", "Todo")
+    val verNoBoard = issueVersion("2026-12-24T12:00:00Z")
+    assertEquals(32, verWithBoard.length)
+    val editRec = IssueChangeRecord("e1", "re1", IssueAct.EDIT, "acme/shop", "100", "a1", false, number = 5, title = "New", expectedVersion = verWithBoard)
+    val moveRec = IssueChangeRecord("m1", "rm1", IssueAct.MOVE, "acme/shop", "100", "a1", false, number = 5, boardId = "PVT_A", toColumn = "Doing", expectedVersion = verWithBoard)
+    assertNull(revalidateBeforeSend(editRec, PermissionMode.FULL_ACCESS, IssueRepoContext("acme/shop", "100", "a1", false, currentVersion = verNoBoard), userPressedCard = false))
+    assertNotNull(revalidateBeforeSend(moveRec, PermissionMode.FULL_ACCESS, IssueRepoContext("acme/shop", "100", "a1", false, currentVersion = verNoBoard), userPressedCard = false))
+  }
 }

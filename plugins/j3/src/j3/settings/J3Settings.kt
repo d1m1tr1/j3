@@ -490,7 +490,7 @@ class J3Settings(
   fun setProjectBoard(
     projectPath: String,
     choice: j3.talk.ProjectBoardChoice?,
-    onChanged: (String) -> Unit = {},
+    onChanged: (String) -> Unit,
   ) {
     var didChange = false
     updateAll { current ->

@@ -5,6 +5,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
@@ -141,62 +142,17 @@ private fun splitOwnerRepo(repo: String): Pair<String, String>? {
   return parts[0] to parts[1]
 }
 
-/**
- * Read-only GraphQL query listing GitHub Projects v2 boards linked to [repo].
- * Never mutates GitHub state.
- */
-internal fun fetchGitHubBoards(
-  repo: String,
-  runner: (args: List<String>, stdin: String?) -> Pair<GhCommandOutput?, GhFailure>,
-): Pair<List<GitHubBoardOption>, GhFailure> {
-  val (owner, name) = splitOwnerRepo(repo) ?: return emptyList<GitHubBoardOption>() to GhFailure.OTHER
-  val query = """
-    query(${"$"}owner: String!, ${"$"}name: String!) {
-      repository(owner: ${"$"}owner, name: ${"$"}name) {
-        projectsV2(first: $BOARDS_MAX) {
-          nodes {
-            id
-            title
-            owner { ... on Organization { login } ... on User { login } }
-            items { totalCount }
-            fields(first: 20) {
-              nodes {
-                ... on ProjectV2SingleSelectField {
-                  name
-                  options { name }
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-  """.trimIndent()
-  val payload = buildJsonObject {
-    put("query", query)
-    put("variables", buildJsonObject {
-      put("owner", owner)
-      put("name", name)
-    })
-  }.toString()
-  val (res, fail) = runner(listOf("api", "--hostname", "github.com", "graphql", "--input", "-"), payload)
-  if (res == null || fail != GhFailure.NONE) return emptyList<GitHubBoardOption>() to fail
-  val root = try { BOARD_JSON.parseToJsonElement(res.stdout).jsonObject } catch (_: Exception) {
-    return emptyList<GitHubBoardOption>() to GhFailure.OTHER
-  }
-  if ("errors" in root) {
-    return emptyList<GitHubBoardOption>() to classifyGhFailure(root["errors"].toString())
-  }
-  val nodes = (root["data"] as? JsonObject)
-    ?.get("repository")?.let { it as? JsonObject }
-    ?.get("projectsV2")?.let { it as? JsonObject }
-    ?.get("nodes") as? JsonArray
-    ?: return emptyList<GitHubBoardOption>() to GhFailure.OTHER
-  val boards = nodes.mapNotNull { el ->
+private const val BOARD_FIELDS_PAGE = 100
+private const val BOARD_ITEMS_PAGE = 100
+
+private fun parseBoardNodes(nodes: JsonArray, fallbackOwner: String, linkedToRepo: Boolean): List<GitHubBoardOption> =
+  nodes.mapNotNull { el ->
     val node = el as? JsonObject ?: return@mapNotNull null
+    if (node["closed"]?.jsonPrimitive?.booleanOrNull == true) return@mapNotNull null
+    if (node["viewerCanUpdate"]?.jsonPrimitive?.booleanOrNull == false) return@mapNotNull null
     val id = node["id"]?.jsonPrimitive?.content ?: return@mapNotNull null
     val title = node["title"]?.jsonPrimitive?.content ?: return@mapNotNull null
-    val boardOwner = (node["owner"] as? JsonObject)?.get("login")?.jsonPrimitive?.content ?: owner
+    val boardOwner = (node["owner"] as? JsonObject)?.get("login")?.jsonPrimitive?.content ?: fallbackOwner
     val cardCount = (node["items"] as? JsonObject)?.get("totalCount")?.jsonPrimitive?.intOrNull ?: 0
     val statusField = ((node["fields"] as? JsonObject)?.get("nodes") as? JsonArray)
       ?.mapNotNull { it as? JsonObject }
@@ -209,17 +165,147 @@ internal fun fetchGitHubBoards(
       title = title,
       owner = boardOwner,
       cardCount = cardCount,
-      linkedToRepo = true,
+      linkedToRepo = linkedToRepo,
       columns = cols,
       hasStatusField = cols.isNotEmpty(),
     )
   }
-  return orderBoards(boards) to GhFailure.NONE
+
+private fun boardSelection(): String = """
+  nodes {
+    id
+    title
+    closed
+    viewerCanUpdate
+    owner { ... on Organization { login } ... on User { login } }
+    items { totalCount }
+    fields(first: $BOARD_FIELDS_PAGE) {
+      nodes {
+        ... on ProjectV2SingleSelectField {
+          name
+          options { name }
+        }
+      }
+    }
+  }
+""".trimIndent()
+
+/**
+ * Read-only GraphQL queries listing open, writable GitHub Projects v2 boards from:
+ * 1) `repository.projectsV2` (`linkedToRepo = true`),
+ * 2) `organization(login: $owner).projectsV2` (`linkedToRepo = false`),
+ * 3) `viewer.projectsV2` (`linkedToRepo = false`).
+ * One source failing does not hide the others; duplicate board IDs keep `linkedToRepo = true`.
+ */
+internal fun fetchGitHubBoards(
+  repo: String,
+  runner: (args: List<String>, stdin: String?) -> Pair<GhCommandOutput?, GhFailure>,
+): Pair<List<GitHubBoardOption>, GhFailure> {
+  val (owner, name) = splitOwnerRepo(repo) ?: return emptyList<GitHubBoardOption>() to GhFailure.OTHER
+  val sel = boardSelection()
+  val sources = listOf(
+    Triple(
+      buildJsonObject {
+        put("query", "query(\$owner: String!, \$name: String!) { repository(owner: \$owner, name: \$name) { projectsV2(first: $BOARDS_MAX) { $sel } } }")
+        put("variables", buildJsonObject { put("owner", owner); put("name", name) })
+      }.toString(),
+      true,
+    ) { data: JsonObject -> ((data["repository"] as? JsonObject)?.get("projectsV2") as? JsonObject)?.get("nodes") as? JsonArray },
+    Triple(
+      buildJsonObject {
+        put("query", "query(\$owner: String!) { organization(login: \$owner) { projectsV2(first: $BOARDS_MAX) { $sel } } }")
+        put("variables", buildJsonObject { put("owner", owner) })
+      }.toString(),
+      false,
+    ) { data: JsonObject -> ((data["organization"] as? JsonObject)?.get("projectsV2") as? JsonObject)?.get("nodes") as? JsonArray },
+    Triple(
+      buildJsonObject {
+        put("query", "query { viewer { projectsV2(first: $BOARDS_MAX) { $sel } } }")
+      }.toString(),
+      false,
+    ) { data: JsonObject -> ((data["viewer"] as? JsonObject)?.get("projectsV2") as? JsonObject)?.get("nodes") as? JsonArray },
+  )
+
+  val byId = LinkedHashMap<String, GitHubBoardOption>()
+  var anySucceeded = false
+  var lastFailure = GhFailure.OTHER
+  for ((payload, linked, extract) in sources) {
+    val (res, fail) = runner(listOf("api", "--hostname", "github.com", "graphql", "--input", "-"), payload)
+    if (res == null || fail != GhFailure.NONE) {
+      lastFailure = if (fail == GhFailure.NONE) GhFailure.OTHER else fail
+      continue
+    }
+    val root = runCatching { BOARD_JSON.parseToJsonElement(res.stdout).jsonObject }.getOrNull()
+    if (root == null) {
+      lastFailure = GhFailure.OTHER
+      continue
+    }
+    if ("errors" in root) {
+      lastFailure = classifyGhFailure(root["errors"].toString())
+      continue
+    }
+    val data = root["data"] as? JsonObject
+    val nodes = data?.let(extract)
+    if (nodes == null) {
+      lastFailure = GhFailure.OTHER
+      continue
+    }
+    anySucceeded = true
+    for (board in parseBoardNodes(nodes, owner, linked)) {
+      val existing = byId[board.id]
+      if (existing == null || (!existing.linkedToRepo && board.linkedToRepo)) {
+        byId[board.id] = board
+      }
+    }
+  }
+  if (!anySucceeded) return emptyList<GitHubBoardOption>() to lastFailure
+  return orderBoards(byId.values.toList()) to GhFailure.NONE
+}
+
+/**
+ * Batch read-only GraphQL query loading Status columns for all [numbers] on one `issue_list` page.
+ * Makes no GraphQL call when no board is chosen or [numbers] is empty.
+ */
+internal fun fetchIssuesBoardColumns(
+  repo: String,
+  numbers: List<Int>,
+  choice: ProjectBoardChoice?,
+  runner: (args: List<String>, stdin: String?) -> Pair<GhCommandOutput?, GhFailure>,
+): Pair<Map<Int, String>, GhFailure> {
+  if (choice == null || choice.none || choice.boardId.isNullOrBlank() || numbers.isEmpty()) {
+    return emptyMap<Int, String>() to GhFailure.NONE
+  }
+  val boardId = choice.boardId
+  val (owner, name) = splitOwnerRepo(repo) ?: return emptyMap<Int, String>() to GhFailure.OTHER
+  val aliases = numbers.distinct().joinToString("\n") { num ->
+    """i_$num: issue(number: $num) { projectItems(first: $BOARD_ITEMS_PAGE) { nodes { project { id } fieldValueByName(name: "Status") { ... on ProjectV2ItemFieldSingleSelectValue { name } } } } }"""
+  }
+  val payload = buildJsonObject {
+    put("query", "query(\$owner: String!, \$name: String!) { repository(owner: \$owner, name: \$name) { $aliases } }")
+    put("variables", buildJsonObject { put("owner", owner); put("name", name) })
+  }.toString()
+  val (res, fail) = runner(listOf("api", "--hostname", "github.com", "graphql", "--input", "-"), payload)
+  if (res == null || fail != GhFailure.NONE) return emptyMap<Int, String>() to fail
+  val root = runCatching { BOARD_JSON.parseToJsonElement(res.stdout).jsonObject }.getOrNull()
+    ?: return emptyMap<Int, String>() to GhFailure.OTHER
+  if ("errors" in root) return emptyMap<Int, String>() to classifyGhFailure(root["errors"].toString())
+  val repoNode = (root["data"] as? JsonObject)?.get("repository") as? JsonObject
+    ?: return emptyMap<Int, String>() to GhFailure.OTHER
+  val columns = LinkedHashMap<Int, String>()
+  for (num in numbers.distinct()) {
+    val items = ((repoNode["i_$num"] as? JsonObject)?.get("projectItems") as? JsonObject)?.get("nodes") as? JsonArray ?: continue
+    val item = items.mapNotNull { it as? JsonObject }
+      .firstOrNull { (it["project"] as? JsonObject)?.get("id")?.jsonPrimitive?.content == boardId }
+      ?: continue
+    val col = (item["fieldValueByName"] as? JsonObject)?.get("name")?.jsonPrimitive?.content ?: continue
+    columns[num] = col
+  }
+  return columns to GhFailure.NONE
 }
 
 /**
  * Read-only GraphQL query loading the configured board's Status field/columns and issue #[number]'s card position.
- * Returns an empty [IssueBoardMeta] when no board is configured.
+ * Uses `first: 100` with `pageInfo { hasNextPage }` and fails with [GhFailure.OTHER] if a page boundary hides the target.
  */
 internal fun fetchIssueBoardMeta(
   repo: String,
@@ -237,7 +323,8 @@ internal fun fetchIssueBoardMeta(
       repository(owner: ${"$"}owner, name: ${"$"}name) {
         issue(number: ${"$"}number) {
           id
-          projectItems(first: 20) {
+          projectItems(first: $BOARD_ITEMS_PAGE) {
+            pageInfo { hasNextPage }
             nodes {
               id
               project { id }
@@ -250,7 +337,8 @@ internal fun fetchIssueBoardMeta(
       }
       node(id: ${"$"}boardId) {
         ... on ProjectV2 {
-          fields(first: 20) {
+          fields(first: $BOARD_FIELDS_PAGE) {
+            pageInfo { hasNextPage }
             nodes {
               ... on ProjectV2SingleSelectField {
                 id
@@ -284,17 +372,27 @@ internal fun fetchIssueBoardMeta(
   val repoNode = data["repository"] as? JsonObject ?: return null to GhFailure.OTHER
   val issue = repoNode["issue"] as? JsonObject ?: return null to GhFailure.NOT_FOUND
   val issueNodeId = issue["id"]?.jsonPrimitive?.content
-  val projectItems = (issue["projectItems"] as? JsonObject)?.get("nodes") as? JsonArray ?: return null to GhFailure.OTHER
+  val itemsConn = issue["projectItems"] as? JsonObject ?: return null to GhFailure.OTHER
+  val projectItems = itemsConn["nodes"] as? JsonArray ?: return null to GhFailure.OTHER
+  val itemsHasNext = (itemsConn["pageInfo"] as? JsonObject)?.get("hasNextPage")?.jsonPrimitive?.booleanOrNull == true
   val itemNode = projectItems
     .mapNotNull { it as? JsonObject }
     .firstOrNull { (it["project"] as? JsonObject)?.get("id")?.jsonPrimitive?.content == boardId }
+  if (itemNode == null && itemsHasNext) {
+    return null to GhFailure.OTHER
+  }
   val cardId = itemNode?.get("id")?.jsonPrimitive?.content
   val column = (itemNode?.get("fieldValueByName") as? JsonObject)?.get("name")?.jsonPrimitive?.content
 
-  val statusField = ((data["node"] as? JsonObject)?.get("fields") as? JsonObject)
-    ?.get("nodes")?.let { it as? JsonArray }
-    ?.mapNotNull { it as? JsonObject }
-    ?.firstOrNull { (it["name"] as? JsonPrimitive)?.content.equals("Status", ignoreCase = true) }
+  val fieldsConn = (data["node"] as? JsonObject)?.get("fields") as? JsonObject ?: return null to GhFailure.OTHER
+  val fieldNodes = fieldsConn["nodes"] as? JsonArray ?: return null to GhFailure.OTHER
+  val fieldsHasNext = (fieldsConn["pageInfo"] as? JsonObject)?.get("hasNextPage")?.jsonPrimitive?.booleanOrNull == true
+  val statusField = fieldNodes
+    .mapNotNull { it as? JsonObject }
+    .firstOrNull { (it["name"] as? JsonPrimitive)?.content.equals("Status", ignoreCase = true) }
+  if (statusField == null && fieldsHasNext) {
+    return null to GhFailure.OTHER
+  }
   val fieldId = statusField?.get("id")?.jsonPrimitive?.content
   val optionNodes = (statusField?.get("options") as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
   val allColumns = optionNodes.mapNotNull { it["name"]?.jsonPrimitive?.content }

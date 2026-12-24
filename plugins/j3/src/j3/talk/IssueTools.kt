@@ -150,14 +150,26 @@ internal fun classifyGhFailure(stderr: String): GhFailure {
 internal fun sha256Hex(value: String): String =
   HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8)))
 
-/** Compute an opaque issue version token from `updatedAt` and optional board/card/field/column state. */
+/** Issue-only half of [issueVersion] (16 hex chars), used by edit/close/reopen so unreadable boards do not block them. */
+internal fun issueVersionPart(updatedAt: String): String =
+  sha256Hex("issue\u0000$updatedAt").take(16)
+
+/** Board-only half of [issueVersion] (16 hex chars), additionally checked by `move`. */
+internal fun boardVersionPart(
+  boardId: String? = null,
+  cardId: String? = null,
+  fieldId: String? = null,
+  column: String? = null,
+): String = sha256Hex("board\u0000${boardId.orEmpty()}\u0000${cardId.orEmpty()}\u0000${fieldId.orEmpty()}\u0000${column.orEmpty()}").take(16)
+
+/** Compute a two-part opaque issue version token: 16 hex chars for `updatedAt` + 16 hex chars for board state. */
 internal fun issueVersion(
   updatedAt: String,
   boardId: String? = null,
   cardId: String? = null,
   fieldId: String? = null,
   column: String? = null,
-): String = sha256Hex("$updatedAt\u0000${boardId.orEmpty()}\u0000${cardId.orEmpty()}\u0000${fieldId.orEmpty()}\u0000${column.orEmpty()}").take(24)
+): String = issueVersionPart(updatedAt) + boardVersionPart(boardId, cardId, fieldId, column)
 
 private fun maskIssueText(text: String, mask: (String) -> String): String =
   safeLine(maskSecrets(maskBearer(withoutSecrets(mask(text), emptyList()))))
@@ -181,6 +193,7 @@ internal fun issueListCall(
   mask: (String) -> String,
   runner: (List<String>) -> Pair<GhCommandOutput?, GhFailure>,
   columnFor: ((Int) -> String?)? = null,
+  columnsFor: ((List<Int>) -> Map<Int, String>)? = null,
   valid: () -> Boolean,
 ): JsonObject {
   fun err(msg: String) = toolResult(msg, true)
@@ -236,9 +249,11 @@ internal fun issueListCall(
     title.contains(query, ignoreCase = true) || body.contains(query, ignoreCase = true)
   }
   val columnFilter = (args["column"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+  val pageNumbers = filtered.mapNotNull { it["number"]?.jsonPrimitive?.intOrNull }
+  val batchCols = if (columnsFor != null && pageNumbers.isNotEmpty()) columnsFor(pageNumbers) else emptyMap()
   val rows = filtered.mapNotNull { obj ->
     val num = obj["number"]?.jsonPrimitive?.intOrNull ?: return@mapNotNull null
-    val col = columnFor?.invoke(num)
+    val col = batchCols[num] ?: columnFor?.invoke(num)
     if (columnFilter != null && !columnFilter.equals(col, ignoreCase = true)) return@mapNotNull null
     Triple(obj, num, col)
   }
