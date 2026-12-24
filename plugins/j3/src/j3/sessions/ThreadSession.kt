@@ -2151,7 +2151,7 @@ class ThreadSession(
           opens != null -> {}
           // A turn that is being stopped already takes its subagents with it: the message goes after it, as ever.
           held && running.get() && !stopRequested && !next.immediate ->
-            if (_canSteer.value && next.message.from == null) given = Given(next, stops to reservations, CompletableDeferred(), pressed = true).also { giving = it.over } else stays = true
+            if (_canSteer.value && next.message.from == null && next.origin != MessageOrigin.CONTROL) given = Given(next, stops to reservations, CompletableDeferred(), pressed = true).also { giving = it.over } else stays = true
           else -> {
             preempt = true
             this.pressed = next

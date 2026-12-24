@@ -325,6 +325,9 @@ class ThreadSessionUpdateWaitTest {
           delay(300)
           assertEquals(emptyList<String>(), f.agent().steered.toList())
           assertEquals(listOf("Stop the command"), f.session.queued.value.map { it.text })
+          // Nor with a press of Send now.
+          f.session.sendNow(f.session.queued.value.single().id).join()
+          assertEquals(emptyList<String>(), f.agent().steered.toList())
           assertEquals(0 to 0, given.get() to dropped.get())
           own.finish()
           f.await("the message waits again") { f.notices().count { it.text.startsWith("Updating") } == 1 && f.items().any { it is TranscriptItem.UserMessage && it.stop } }
