@@ -315,6 +315,7 @@ internal class WakingAgent(
   override suspend fun selectModel(modelId: String) {}
   override suspend fun selectEffort(effortId: String) {}
   override suspend fun selectMode(modeId: String) = true
+  override suspend fun confirmsMode(modeId: String) = true
 
   override suspend fun cancel() {
     cancels.incrementAndGet()
@@ -361,7 +362,7 @@ class ThreadSessionOwnTurnTest {
       val store = ThreadStore()
       val id = store.create(folder, agentId, null, "New thread").id
       val made = CopyOnWriteArrayList<WakingAgent>()
-      val agent = AgentDefinition(agentId, "Scripted") { (if (turn == null) WakingAgent(steers) else WakingAgent(steers, turn)).also { starts(it); made += it } }
+      val agent = AgentDefinition(agentId, "Scripted", modeIds = mapOf(j3.permissions.PermissionMode.SUPERVISED to "ask")) { (if (turn == null) WakingAgent(steers) else WakingAgent(steers, turn)).also { starts(it); made += it } }
       // Without a config folder of the test, the record is looked for where there is none.
       val session = ThreadSession(id, store, agent, scope, claudeConfig = { config ?: Path.of("/nonexistent-j3-test-config") }, suggesting = suggesting)
       return Fixture(store, id, session, made)

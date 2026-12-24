@@ -88,7 +88,8 @@ internal fun switchLine(thread: J3Thread, agentName: String, problem: SwitchProb
   if (!idle) return null
   if (problem != null && problem.kind.ofStart && problem.agentId == thread.agentId && (problem.messageId == null || problem.messageId in queued)) return notStartedLine(thread, agentName, problem, replies)
   // Another program stands under the id of the agent: it is said for as long as the segment lasts.
-  if (!thread.opening && problem?.kind != SwitchProblem.Kind.CHANGED) {
+  // So is a review whose agent cannot be kept to reading: nothing goes there until that is another one.
+  if (!thread.opening && problem?.kind != SwitchProblem.Kind.CHANGED && !(thread.isReview && problem?.kind == SwitchProblem.Kind.MODE)) {
     // A rewind closed the session: the next one gets what is on show. A thread with one agent says it in the chat.
     if (!thread.handoffDue || !cut || thread.segments.isEmpty()) return null
     return SwitchLine(thread.agentId, agentName, false, switchWord("strip.rewound", agentName), emptyList())

@@ -567,8 +567,9 @@ class SwitchStartTest {
       modes = emptyList()
       f.says("go on")
       assertEquals(1, f.sent().size)
-      assertEquals("Not sent: This review is read-only. j3 cannot make My agent keep that. The message is in the queue: edit it or remove it.", f.notices().last())
-      assertEquals(listOf("go on"), f.session.queued.value.map { it.text })
+      // Sent now by the user: it is back in the box, and the line over it says why (#93).
+      assertEquals("This review is read-only. j3 cannot make My agent keep that.", f.problem()?.detail)
+      assertEquals(listOf("go on") to emptyList<String>(), f.back.toList() to f.session.queued.value.map { it.text })
     }
   }
 }

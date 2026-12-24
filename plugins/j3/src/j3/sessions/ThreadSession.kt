@@ -2160,8 +2160,9 @@ class ThreadSession(
       // What was selected in files goes in front of the words, as for a message that starts a turn.
       withTimeoutOrNull(steerTimeoutMs) { connection.steer(if (sent != null) Message(toldFrom(sent)) else Message(withQuotes(quotesOf(message.text, message.quotes), withSelections(selectionsOf(message.text, message.selections, message.selectionsFolder), message.text), ::maskedQuoteTitle), message.attachments)) {
         switchSeams.reached(SwitchStep.CLAIMING)
+        val reads = readsOnly(connection)
         synchronized(gate) {
-          !retired && switching == null && seen == (stops to reservations) && !noAgentYet && modeDue !== connection && openingSegment() == null && !conversationDue() && this@ThreadSession.connection === connection &&
+          reads && !retired && switching == null && seen == (stops to reservations) && !noAgentYet && modeDue !== connection && openingSegment() == null && !conversationDue() && this@ThreadSession.connection === connection &&
             !(agent.learnsModes && store.get(threadId)?.permissionMode?.let { supervisedInAutomaticMode(it, _reportedModes.value) } == true) &&
             // The settings can name another program by now than the one that runs: the message goes to neither in place of the other.
             (sent?.approvedFor == null || (sent.approvedFor == identityNow() && sent.approvedFor == identityOfRunning())) && may()
@@ -3480,10 +3481,10 @@ class ThreadSession(
     sentToAgent?.invoke(outgoing.text)
     val dispatch = Dispatch {
       switchSeams.reached(SwitchStep.CLAIMING)
-      val inMode = backInMode(connection)
+      val inMode = backInMode(connection) && readsOnly(connection)
       val autoBlocked = agent.learnsModes && store.get(threadId)?.permissionMode?.let { supervisedInAutomaticMode(it, _reportedModes.value) } == true
       // One step with a Stop and a close: they came first, and nothing goes, or the message went before them.
-      val goes = synchronized(gate) { turnNumber == number && !stopRequested && !retired && switching == null && this.connection === connection && modeDue !== connection && !autoBlocked }
+      val goes = synchronized(gate) { turnNumber == number && !stopRequested && !retired && switching == null && this.connection === connection && modeDue !== connection && inMode && !autoBlocked }
       // The agent left the mode of its review since: the message waits for its next start.
       if (!goes && autoBlocked) {
         // Said once, with the message that goes back to the queue ([endTurn]).
@@ -3616,7 +3617,11 @@ class ThreadSession(
       if (refused && signIn) letRefusedGo(old)
       // An agent that did not start, in a thread that did not change it: said in the line over the box, not in the chat.
       // After a change of agent, one of the queue that met no program waits in its place too.
-      val failed = run.waitsFor?.problem?.takeIf { it.kind.ofStart && !switches && (!old.opening || (it.kind.ofProgram && !run.sentNow)) }
+      // So is one that cannot be kept to the reading of its review, or that is another program than the one that was picked for it.
+      val review = store.get(threadId)?.isReview == true
+      val failed = run.waitsFor?.problem?.takeIf {
+        (it.kind.ofStart || (review && (it.kind == SwitchProblem.Kind.MODE || it.kind == SwitchProblem.Kind.CHANGED))) && !switches && (!old.opening || (it.kind.ofProgram && !run.sentNow))
+      }
       val back = run.onNotStarted?.takeIf { if (failed == null) opened else run.sentNow }
       // One of j3's own is kept when it made room for a turn of the agent's own, and an automatic one when its agent did not
       // start. What a change of agent took back was for the one before.
@@ -5402,7 +5407,11 @@ class ThreadSession(
   /** Writes [mode] as the thread's. Gives the writing, null when nothing was written: an agent the user added takes only a mode its session has. */
   private suspend fun writeMode(mode: PermissionMode): Long? = modeLock.withLock {
     // A review thread is read-only: it plans or asks for everything, and takes no other mode.
-    if (store.get(threadId)?.isReview == true && mode != PermissionMode.PLAN && mode != PermissionMode.SUPERVISED) return@withLock null
+    if (store.get(threadId)?.isReview == true) {
+      if (mode != PermissionMode.PLAN && mode != PermissionMode.SUPERVISED) return@withLock null
+      // And only one that its agent has itself: j3's own answers do not keep a review.
+      if ((!agent.learnsModes || _reportedModes.value != null) && mode !in modeIdsNow()) return@withLock null
+    }
     // Ahead of a session only a mode is taken back.
     if (agent.learnsModes) {
       val reported = _reportedModes.value
@@ -5462,7 +5471,8 @@ class ThreadSession(
       val before = switchStarts(agentMode)
       val loose = synchronized(gate) { looseModes }
       val switched = try {
-        connection.selectMode(agentMode)
+        // In a review the agent has to say itself that it is in the mode: that it took the request is not enough.
+        connection.selectMode(agentMode) && (store.get(threadId)?.isReview != true || connection.confirmsMode(agentMode))
       }
       catch (e: CancellationException) {
         switchEnded(connection, before)
@@ -5504,8 +5514,8 @@ class ThreadSession(
         startWaits = unstarted(SwitchProblem.Kind.MODE, switchWord("start.mode", agent.name, mode.label))
         return false
       }
-      // After a change of agent j3's own answers are no way through for a review: the agent is stopped.
-      if (!switched && !atStart && store.get(threadId)?.let { it.isReview && it.segment > 0 } == true) {
+      // j3's own answers are no way through for a review: the agent is stopped.
+      if (!switched && !atStart && store.get(threadId)?.isReview == true) {
         store.append(threadId, TranscriptItem.Notice("mode-${System.nanoTime()}", switchWord("review.left", agent.name), isError = true))
         stopReviewer(connection)
         return false
@@ -5546,16 +5556,17 @@ class ThreadSession(
 
   /**
    * Whether [thread] goes on only with an agent that has the thread's mode itself: j3's own answers are no way
-   * through. Only in a thread that changed its agent: Plan and a review at each start, Supervised for an agent that has
-   * taken no message yet.
+   * through. Every review, at each start. In a thread that changed its agent: Plan at each start, Supervised for an agent
+   * that has taken no message yet.
    */
   private fun needsMode(thread: j3.threads.J3Thread): Boolean =
-    thread.segment > 0 && (thread.isReview || thread.permissionMode == PermissionMode.PLAN || (thread.opening && thread.permissionMode == PermissionMode.SUPERVISED))
+    thread.isReview || thread.segment > 0 && (thread.permissionMode == PermissionMode.PLAN || (thread.opening && thread.permissionMode == PermissionMode.SUPERVISED))
 
   /** Why the session of the agent cannot keep the mode of [thread], which it has to ([needsMode]); null when it can. */
   private fun missingMode(thread: j3.threads.J3Thread): Unstarted? {
-    if (!needsMode(thread) || modeIdsNow()[thread.permissionMode] != null) return null
-    val why = if (thread.permissionMode == PermissionMode.PLAN) "fit.plan" else if (thread.isReview) "fit.review" else "fit.asks"
+    val unproven = thread.isReview && agent.askingUnproven
+    if (!needsMode(thread) || (modeIdsNow()[thread.permissionMode] != null && !unproven)) return null
+    val why = if (unproven) "fit.review" else if (thread.permissionMode == PermissionMode.PLAN) "fit.plan" else if (thread.isReview) "fit.review" else "fit.asks"
     return unstarted(SwitchProblem.Kind.MODE, switchWord(why, agent.name))
   }
 
@@ -5775,15 +5786,25 @@ class ThreadSession(
 
   /**
    * [connection] said that it is in another mode than the thread's. The agent of a review takes no message from here
-   * until it is back ([modeDue]). Only after a change of agent, as [needsMode].
+   * until it is back ([modeDue]).
    */
   private fun outOfMode(connection: AgentConnection) {
-    if (store.get(threadId)?.let { it.isReview && it.segment > 0 } != true) return
+    if (store.get(threadId)?.isReview != true) return
     synchronized(gate) {
       if (this.connection !== connection) return
       looseModes++
       modeDue = connection
     }
+  }
+
+  /**
+   * Whether a message may go to the agent of [connection]: in a review only while the agent itself says that it is in the mode of the
+   * thread. Asked right before each message goes, whatever way it came.
+   */
+  private suspend fun readsOnly(connection: AgentConnection): Boolean {
+    val thread = store.get(threadId)?.takeIf { it.isReview } ?: return true
+    if (agent.askingUnproven) return false
+    return connection.confirmsMode(modeIdsNow()[thread.permissionMode] ?: return false)
   }
 
   /** How long a message waits for an agent that is told to go back to its mode, in milliseconds. */
@@ -7007,7 +7028,7 @@ class ThreadSession(
       if (!takes) return@updateFlushed it
       // What a session cost and how full its context was belongs to that session. Account limits do not. In the write
       // that has the new session: a crash between two would count the old one twice when it is resumed after all.
-      val nextOpeningAs = if (it.openingAs == null && agent.custom != null) identityOf(agent) else it.openingAs
+      val nextOpeningAs = if (it.openingAs == null && (agent.custom != null || it.isReview)) identityOf(agent) else it.openingAs
       val nextNameToSend = if (lost && it.nameToSend == null) {
         j3.threads.nameFor(it, talk.secretsOf(threadId))?.let { m -> j3.threads.NameToSend(m, store.nextTitleNumber(threadId, it), it.title) }
       }

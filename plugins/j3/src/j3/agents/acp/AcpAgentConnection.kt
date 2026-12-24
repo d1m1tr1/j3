@@ -1165,6 +1165,9 @@ class AcpAgentConnection(
   /** The agent's mode as j3 last set it or the agent last announced it; null before the session exists. */
   private var knownMode: String? = null
 
+  /** The mode that the agent itself said last that it is in: at the start of the session, or in an update. Never what j3 asked for. */
+  private val saidMode = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+
   /** Counts what the agent said about its mode, so a switch can tell that the agent spoke while it was on its way. */
   private var modeAnnouncementCount = 0L
 
@@ -1285,7 +1288,11 @@ class AcpAgentConnection(
       client.newSession(parameters) { _, _ -> Operations() }
     }
     this.session = session
-    if (session.modesSupported) synchronized(modeRecord) { knownMode = session.currentMode.value.value }
+    if (session.modesSupported) synchronized(modeRecord) {
+      knownMode = session.currentMode.value.value
+      // What it said since the session was made is newer.
+      if (modeAnnouncementCount == 0L) saidMode.value = session.currentMode.value.value
+    }
     val effort = selectOption(session, SessionConfigOptionCategory.THOUGHT_LEVEL, "effort")
     val efforts = choices(effort)
     // An agent may offer both a model list and a "model" option (Codex does, and its list repeats every model once
@@ -1574,6 +1581,8 @@ class AcpAgentConnection(
     return true
   }
 
+  override suspend fun confirmsMode(modeId: String): Boolean = withTimeoutOrNull(MODE_CONFIRM_MS) { saidMode.first { it == modeId } } != null
+
   /** The agent's select option of this [category], or failing that the one with this [id]. */
   private fun selectOption(session: ClientSession, category: SessionConfigOptionCategory, id: String): SessionConfigOption.Select? {
     val selects = selects(session)
@@ -1692,6 +1701,7 @@ class AcpAgentConnection(
     } ?: return null
     return synchronized(modeRecord) {
       modeAnnouncementCount++
+      saidMode.value = modeId
       if (knownMode == modeId) null else AgentEvent.ModeChanged(modeId).also { knownMode = modeId }
     }
   }

@@ -106,7 +106,7 @@ object ReplayAgent {
   /** For tests: the mode Replay was in when the answer to its question arrived, by session. */
   internal val questionModes = ConcurrentHashMap<String, String>()
 
-  /** For tests: records the mode switches a session is asked for, and holds each one until it is released. */
+  /** For tests: records the mode switches a session is asked for, and holds each one until it is released. The session does not say which mode it is in then. */
   internal class ModeProbe {
     val asked = java.util.concurrent.CopyOnWriteArrayList<String>()
     val reached = kotlinx.coroutines.CompletableDeferred<Unit>()
@@ -310,6 +310,8 @@ private class ReplaySession(
       probe.refusal?.let { error(it) }
     }
     mode = modeId.value
+    // The real ones say themselves which mode they are in now (tried on 2026-12-24), and a review waits for that.
+    if (!ReplayAgent.modeProbes.containsKey(sessionId.value)) currentCoroutineContext().client.notify(SessionUpdate.CurrentModeUpdate(modeId))
     return SetSessionModeResponse()
   }
 

@@ -14,6 +14,7 @@ import j3.permissions.PermissionMode
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.receiveAsFlow
 import java.nio.file.Path
@@ -55,6 +56,8 @@ internal class SwitchAgents(private val claudeId: String = "claude-test", privat
     @Volatile var before: List<AgentEvent> = emptyList()
     /** Whether the agent takes a mode it is told. */
     @Volatile var takesMode: (String) -> Boolean = { true }
+    /** Whether the agent says itself that it is in a mode that it took. */
+    @Volatile var confirms: (String) -> Boolean = { true }
     /** The ids of the modes that its session offers. */
     @Volatile var modes: List<String> = emptyList()
     @Volatile var models: List<ModelChoice> = emptyList()
@@ -115,7 +118,13 @@ internal class SwitchAgents(private val claudeId: String = "claude-test", privat
 
     private val modeSaid = Channel<AgentEvent.ModeChanged>(Channel.UNLIMITED)
     override val modeAnnouncements: Flow<AgentEvent.ModeChanged> = modeSaid.receiveAsFlow()
-    fun saysMode(id: String) { modeSaid.trySend(AgentEvent.ModeChanged(id)) }
+    /** The mode that the agent said last that it is in. */
+    private val ownWord = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+    fun saysMode(id: String) {
+      ownWord.value = id
+      modeSaid.trySend(AgentEvent.ModeChanged(id))
+    }
+    override suspend fun confirmsMode(modeId: String): Boolean = kotlinx.coroutines.withTimeoutOrNull(300) { ownWord.first { it == modeId } } != null
 
     private val waiting = ConcurrentLinkedQueue<OwnTurn>()
     private val signals = Channel<Unit>(Channel.UNLIMITED)
@@ -150,6 +159,7 @@ internal class SwitchAgents(private val claudeId: String = "claude-test", privat
       val resumed = resumeSessionId != null && plan.resumes(resumeSessionId)
       val id = if (resumed) resumeSessionId!! else plan.session?.takeIf { agentId == claudeId } ?: "$agentId-${sessions.incrementAndGet()}"
       session = id
+      ownWord.value = plan.modes.firstOrNull()
       return SessionInfo(id, plan.models, null, plan.efforts, resumed = resumed, canSteer = plan.canSteer, modeIds = plan.modes, currentModeId = plan.modes.firstOrNull(),
                          programVersion = plan.version, canResume = plan.canResume)
     }
@@ -186,7 +196,7 @@ internal class SwitchAgents(private val claudeId: String = "claude-test", privat
     override suspend fun selectEffort(effortId: String) {}
     override suspend fun selectMode(modeId: String): Boolean {
       modes += modeId
-      return plan.takesMode(modeId)
+      return plan.takesMode(modeId).also { if (it && plan.confirms(modeId)) ownWord.value = modeId }
     }
     override suspend fun cancel() {
       cancels.incrementAndGet()

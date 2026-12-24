@@ -523,6 +523,12 @@ interface AgentConnection {
   suspend fun selectMode(modeId: String): Boolean
 
   /**
+   * Whether the agent itself says that it is in its mode [modeId]: by what it said last, or within a few seconds. That it took a request for
+   * the mode is not enough. False for a connection that cannot tell.
+   */
+  suspend fun confirmsMode(modeId: String): Boolean = false
+
+  /**
    * The modes the agent says it went into while no turn was running. What it says during a turn comes through
    * [prompt]. One collector at a time.
    */

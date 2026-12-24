@@ -42,8 +42,35 @@ class AcpModeAnnouncementTest {
 
   private fun connected(test: suspend kotlinx.coroutines.CoroutineScope.(AcpAgentConnection) -> Unit) = agentTest { background ->
     val c = ReplayAgent.connect(background) as AcpAgentConnection
-    c.start(Path.of("/tmp"))
-    try { test(c) } finally { c.close() }
+    // One that does not say itself which mode it was put in.
+    val sessionId = c.start(Path.of("/tmp")).sessionId
+    ReplayAgent.modeProbes[sessionId] = ReplayAgent.ModeProbe().also { it.release.complete(Unit) }
+    try { test(c) } finally {
+      ReplayAgent.modeProbes.remove(sessionId)
+      c.close()
+    }
+  }
+
+  @Test
+  fun `the agent's own word is told apart from what j3 asked for`() = agentTest { background ->
+    val c = ReplayAgent.connect(background) as AcpAgentConnection
+    val sessionId = c.start(Path.of("/tmp")).sessionId
+    try {
+      // What it named at the start of the session is its word.
+      assertEquals(true, c.confirmsMode("auto"))
+      assertEquals(true, c.selectMode("plan") && c.confirmsMode("plan"))
+      // It takes the next one and says nothing: that is no word, and its last one stands.
+      ReplayAgent.modeProbes[sessionId] = ReplayAgent.ModeProbe().also { it.release.complete(Unit) }
+      assertEquals(true, c.selectMode("ask"))
+      assertEquals(false, c.confirmsMode("ask"))
+      // By its option, as Claude Code and Codex say it.
+      c.notified(modeOption("ask"))
+      assertEquals(listOf(true, false), listOf(c.confirmsMode("ask"), c.confirmsMode("plan")))
+    }
+    finally {
+      ReplayAgent.modeProbes.remove(sessionId)
+      c.close()
+    }
   }
 
   @Test
