@@ -299,6 +299,7 @@ class ThreadSessionCustomModesTest {
       }
       f.session.send("must-not-dispatch")
       assertEquals(listOf("warmup" to "plan"), agent.prompts.toList())
+      assertEquals(1, f.notices().count { "Nothing was sent" in it }, "one notice is enough: ${f.notices()}")
 
       // Steer claim guard.
       val steerStarted = CompletableDeferred<Unit>()
@@ -522,5 +523,56 @@ class ThreadSessionCustomModesTest {
     assertEquals("Agent's mode: full", ownModeLabel("full", emptyMap()))
     assertEquals("Agent's mode: " + "a".repeat(40) + "…", ownModeLabel("x", mapOf("x" to "a".repeat(90))))
     assertEquals("Agent's mode: two lines", ownModeLabel("x", mapOf("x" to "two\nlines")))
+  }
+
+  @Test
+  fun `one value says which mode the agent is in and which one it is leaving`() {
+    val modes = ReportedModes(mapOf(PermissionMode.SUPERVISED to "default"), emptyMap(), "default")
+    for (automatic in listOf("accept-edits", "auto", "full")) {
+      assertTrue(supervisedInAutomaticMode(PermissionMode.SUPERVISED, modes.copy(current = automatic)))
+      // The switch is on its way, and the agent can still be where it was.
+      assertTrue(supervisedInAutomaticMode(PermissionMode.SUPERVISED, modes.copy(current = null, leaving = automatic)))
+      assertEquals(false, supervisedInAutomaticMode(PermissionMode.AUTO, modes.copy(current = automatic)))
+    }
+    for (other in listOf(modes, modes.copy(current = null), modes.copy(current = null, leaving = "plan"), modes.copy(current = "default", leaving = "auto"), null)) {
+      assertEquals(false, supervisedInAutomaticMode(PermissionMode.SUPERVISED, other), "$other")
+    }
+  }
+
+  @Test
+  fun `an agent that is closed in the middle of a switch leaves nothing to the next one`() = withTempHome {
+    agentTest { background ->
+      val first = ModeAgent(listOf("default", "auto"), "auto")
+      val second = ModeAgent(emptyList(), null)
+      val f = fixture(background, custom(first, second), PermissionMode.AUTO)
+      f.session.send("start")
+      val gate = CompletableDeferred<Unit>()
+      first.gate = gate
+      val picking = background.launch { f.session.selectPermissionMode(PermissionMode.SUPERVISED) }
+      first.reached.await()
+      assertEquals("auto", f.session.reportedModes.value?.leaving)
+      f.session.close()
+      first.refuses = setOf("default")
+      gate.complete(Unit)
+      picking.join()
+      f.store.update(f.id) { it.copy(permissionMode = PermissionMode.SUPERVISED) }
+      f.session.send("hello")
+      // With the conversation in front: the next agent has a session of its own.
+      assertTrue(second.prompts.single().first.trimEnd().endsWith("hello"), "${second.prompts} ${f.notices()}")
+    }
+  }
+
+  @Test
+  fun `a switch that failed and one that was taken both end the leaving`() = withTempHome {
+    agentTest { background ->
+      val agent = ModeAgent(listOf("default", "auto"), "auto", refuses = setOf("default"))
+      val f = fixture(background, custom(agent), PermissionMode.AUTO)
+      f.session.send("start")
+      f.session.selectPermissionMode(PermissionMode.SUPERVISED)
+      assertEquals("auto" to null, f.session.reportedModes.value.let { it?.current to it?.leaving })
+      agent.refuses = emptySet()
+      f.session.selectPermissionMode(PermissionMode.SUPERVISED)
+      assertEquals("default" to null, f.session.reportedModes.value.let { it?.current to it?.leaving })
+    }
   }
 }

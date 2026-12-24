@@ -15,7 +15,16 @@ data class ReportedModes(
   val names: Map<String, String>,
   /** The mode the agent is in, as it last said or as j3 last put it; null when the agent has no modes. */
   val current: String?,
+  /** While j3 switches the agent, and [current] is null: the mode that it is leaving. One value says both, so that nobody reads one without the other. */
+  val leaving: String? = null,
 )
+
+/** Whether the mode [id] of an agent's own acts without asking: `accept-edits`, `auto` or `full`. */
+internal fun isAutomaticMode(id: String?): Boolean =
+  id?.let { j3.agents.customModeIds(listOf(it)).keys.singleOrNull() } in setOf(PermissionMode.AUTO_ACCEPT_EDITS, PermissionMode.AUTO, PermissionMode.FULL_ACCESS)
+
+/** True when [mode] is Supervised and the agent is in an automatic mode by [reported], or is only leaving one: then no message goes to it. */
+internal fun supervisedInAutomaticMode(mode: PermissionMode, reported: ReportedModes?): Boolean = mode == PermissionMode.SUPERVISED && isAutomaticMode(reported?.current ?: reported?.leaving)
 
 /** One line of the mode menu. [mode] is null for the line that only says where the agent is: it cannot be picked. */
 data class ModeEntry(
