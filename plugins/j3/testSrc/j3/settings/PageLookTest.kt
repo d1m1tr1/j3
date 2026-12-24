@@ -84,4 +84,19 @@ class PageLookTest {
     page.look.showStored()
     assertNull(page.look.own)
   }
+
+  @Test
+  fun `what Apply changed is looked at anew by the open pages too`(@org.junit.jupiter.api.io.TempDir dir: java.nio.file.Path) = agentTest { scope ->
+    // Nothing is installed for this test: no program is started.
+    j3.agents.AgentPrograms.forTest = j3.agents.AgentProgramFinder({ mapOf("PATH" to "$dir") }, home = "$dir")
+    try {
+      val service = AgentStatesService(scope).also { it.stored = { emptyList() } }
+      val page = service.forPage(listOf(AgentProgram("codex", "$dir/codex")))
+      assertTrue(page.checks.value.isEmpty())
+      service.programsChanged(emptyList())
+      assertTrue("claude" in page.checks.value, "${page.checks.value.keys}")
+      page.close()
+    }
+    finally { j3.agents.AgentPrograms.forTest = null }
+  }
 }

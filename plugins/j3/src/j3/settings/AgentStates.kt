@@ -228,7 +228,8 @@ class AgentStatesService(private val scope: CoroutineScope) {
 
   private val pages = CopyOnWriteArrayList<AgentStates>()
 
-  private fun stored(): List<AgentProgram> = J3SettingsService.getInstance().values.value.agentPrograms
+  /** The programs of the settings. A place for a test, which has no settings of the app. */
+  internal var stored: () -> List<AgentProgram> = { J3SettingsService.getInstance().values.value.agentPrograms }
 
   private fun statesOf(held: List<AgentProgram>?, book: ReadinessBook): AgentStates = AgentStates(
     // An update cuts a check off, and it runs again after it.
@@ -258,10 +259,13 @@ class AgentStatesService(private val scope: CoroutineScope) {
     return withTimeoutOrNull(limitMs) { book.all.first(enough) } ?: book.all.value
   }
 
-  /** The user located other programs for the agents [ids]: what was known of the ones before says nothing of these. */
+  /**
+   * The agents were stored anew, with other programs for [ids]: what was known of the ones before says nothing of these.
+   * The open pages look again too: an agent of the user's own can have another command.
+   */
   fun programsChanged(ids: Collection<String>) {
     ids.forEach(book::forget)
-    states.refresh(anew = true)
+    for (each in listOf(states) + pages) each.refresh(anew = true)
   }
 
   /** The program of [agentId] can be another one or signed in now, by an act of the user's: it is asked, for the app and for each page. */
