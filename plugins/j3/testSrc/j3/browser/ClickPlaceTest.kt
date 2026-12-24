@@ -18,7 +18,7 @@ class ClickPlaceTest {
   private val cover = 9
 
   /** A button of 140 by 30 whose corner is at 40, 2000 of a page that is scrolled to [pageX], [pageY]. [on]: what lies on top there. */
-  private inner class Page(val pageX: Double = 0.0, val pageY: Double = 1815.0, val on: Int = button, val quads: String? = null) {
+  private inner class Page(val pageX: Double = 0.0, val pageY: Double = 1815.0, val on: Int = button, val quads: String? = null, val inside: String = "\"nodeName\":\"SPAN\"", val name: String = "BUTTON") {
     val asked = mutableListOf<String>()
     fun answer(method: String, params: JsonObject): JsonObject {
       asked += method
@@ -35,7 +35,7 @@ class ClickPlaceTest {
           assertEquals(button, of("backendNodeId"))
           // Without "pierce" the engine leaves out what a component keeps for itself.
           if (params["pierce"] != JsonPrimitive(true)) """{"node":{"backendNodeId":$button,"children":[{"backendNodeId":70},{"backendNodeId":71}]}}"""
-          else """{"node":{"backendNodeId":$button,"children":[{"backendNodeId":70},{"backendNodeId":71,"shadowRoots":[{"backendNodeId":72,"children":[{"backendNodeId":$words}]}]}]}}"""
+          else """{"node":{"backendNodeId":$button,"nodeName":"$name","children":[{"backendNodeId":70},{"backendNodeId":71,$inside,"shadowRoots":[{"backendNodeId":72,"children":[{"backendNodeId":$words}]}]}]}}"""
         }
         else -> error(method)
       }
@@ -55,6 +55,15 @@ class ClickPlaceTest {
   @Test
   fun `a button whose words are an element of their own is not covered by them`() {
     assertEquals(ClickPlace(110, 200), Page(on = words).place())
+  }
+
+  @Test
+  fun `another control inside of the element is not pressed in its place`() {
+    for (inside in listOf("BUTTON", "A", "INPUT", "SELECT", "TEXTAREA", "SUMMARY", "IFRAME")) assertNull(Page(on = words, inside = "\"nodeName\":\"$inside\"", name = "DIV").place(), inside)
+    for (role in listOf("button", "Link", "checkbox", "menuitem")) assertNull(Page(on = words, inside = "\"nodeName\":\"DIV\",\"attributes\":[\"class\",\"a\",\"role\",\"$role\"]", name = "DIV").place(), role)
+    assertNull(Page(on = words, inside = "\"nodeName\":\"DIV\",\"attributes\":[\"contenteditable\",\"\"]", name = "DIV").place())
+    assertEquals(ClickPlace(110, 200), Page(on = words, inside = "\"nodeName\":\"svg\",\"attributes\":[\"role\",\"img\"]").place())
+    assertEquals(ClickPlace(110, 200), Page(on = words, inside = "\"nodeName\":\"INPUT\"", name = "LABEL").place(), "a label presses its own field")
   }
 
   @Test

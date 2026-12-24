@@ -14,11 +14,33 @@ data class ClickPlace(val x: Int, val y: Int)
 private fun JsonObject.number(key: String): Double? = (get(key) as? JsonPrimitive)?.doubleOrNull?.takeIf(Double::isFinite)
 private fun JsonObject.id(): Int? = (get("backendNodeId") as? JsonPrimitive)?.intOrNull
 
-/** Whether [id] is this node of the engine or is inside it, also in a part that a component keeps for itself. */
+private val CONTROLS = setOf("A", "AREA", "AUDIO", "BUTTON", "EMBED", "IFRAME", "INPUT", "LABEL", "OBJECT", "OPTION", "SELECT", "SUMMARY", "TEXTAREA", "VIDEO")
+private val CONTROL_ROLES = setOf(
+  "button", "checkbox", "combobox", "link", "listbox", "menuitem", "menuitemcheckbox", "menuitemradio", "option", "radio", "searchbox", "slider", "spinbutton",
+  "switch", "tab", "textbox", "treeitem",
+)
+
+private fun JsonObject.name(): String = (get("nodeName") as? JsonPrimitive)?.content.orEmpty()
+
+/** Whether a press on this node of the engine does something of its own. The attributes are names and values in turn. */
+private fun JsonObject.isControl(): Boolean {
+  if (name().uppercase() in CONTROLS) return true
+  val attributes = (get("attributes") as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }?.chunked(2).orEmpty()
+  return attributes.any { (key, value) ->
+    key == "role" && value.trim().lowercase() in CONTROL_ROLES || key == "contenteditable" && !value.equals("false", ignoreCase = true)
+  }
+}
+
+/**
+ * Whether [id] is a part of this node of the engine that a press takes for the node itself: inside it, also where a component keeps
+ * it for itself, with no other control on the way. A label may be pressed on its own field.
+ */
 private fun JsonObject.holds(id: Int): Boolean {
+  val label = name().equals("LABEL", ignoreCase = true)
   val open = ArrayDeque(listOf(this))
   while (open.isNotEmpty()) {
     val node = open.removeLast()
+    if (node !== this && !label && node.isControl()) continue
     if (node.id() == id) return true
     for (key in listOf("children", "shadowRoots")) (node[key] as? JsonArray)?.mapNotNullTo(open) { it as? JsonObject }
   }
@@ -26,8 +48,8 @@ private fun JsonObject.holds(id: Int): Boolean {
 }
 
 /**
- * Brings [node] of a page into sight and gives the middle of it, for a click. Null when it has no box, or when another element lies
- * on top there. [ask] sends one command to the engine: it gives boxes in px of the view, and wants a place of the page to say what is there.
+ * Brings [node] of a page into sight and gives the middle of it, for a click. Null when it has no box, or when another element, or
+ * another control inside of it, lies on top there. [ask] sends one command to the engine: it gives boxes in px of the view, and wants a place of the page to say what is there.
  */
 suspend fun clickPlace(node: Int, ask: suspend (method: String, params: JsonObject) -> JsonObject): ClickPlace? {
   val target = buildJsonObject { put("backendNodeId", node) }
