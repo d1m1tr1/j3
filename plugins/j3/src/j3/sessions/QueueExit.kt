@@ -7,6 +7,9 @@ import java.util.ResourceBundle
 
 private val words by lazy { ResourceBundle.getBundle("messages.J3Chat") }
 
+/** The sentence [key] of the conversation and its queue. */
+internal fun chatWord(key: String): String = words.getString(key)
+
 internal val queueWarning: String get() = words.getString("queue.warning")
 
 internal data class QueueQuestion(val title: String, val message: String, val keep: String, val discard: String)

@@ -64,7 +64,7 @@ private val TURN = Regex("^(?:setup-)?t(\\d+)(?:-|$)")
 /** The agent that started turn [item], as the turn stores it; null for a row that starts no turn, and in an older file. */
 private fun storedAgent(item: TranscriptItem): String? = when (item) {
   is TranscriptItem.UserMessage -> item.agentId.takeUnless { item.steer }
-  is TranscriptItem.FromThread -> item.agentId
+  is TranscriptItem.FromThread -> item.agentId.takeUnless { item.steer }
   else -> null
 }
 

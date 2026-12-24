@@ -478,6 +478,8 @@ sealed interface TranscriptItem {
     val agentId: String? = null,
     /** How the turn ended, as in [UserMessage]. */
     val outcome: TurnOutcome? = null,
+    /** It went into a turn that ran, as in [UserMessage], and started none. */
+    val steer: Boolean = false,
   ) : TranscriptItem
 
   /**

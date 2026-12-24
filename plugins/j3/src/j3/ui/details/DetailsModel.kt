@@ -135,7 +135,7 @@ internal class DetailsModel(
       val turn = MESSAGE_KEY.find(item.key)?.groupValues?.get(1)?.toIntOrNull() ?: continue
       when (item) {
         is TranscriptItem.UserMessage -> messages[turn] = item.text.take(400)
-        is TranscriptItem.FromThread -> messages[turn] = item.text.take(400)
+        is TranscriptItem.FromThread -> if (!item.steer) messages[turn] = item.text.take(400)
         else -> {}
       }
     }

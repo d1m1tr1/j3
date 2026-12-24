@@ -40,7 +40,7 @@ import org.jetbrains.jewel.ui.component.Text
  * Whether [item] is a message that started a turn: the user's, or one of another thread's agent. A steered message
  * went into a turn and starts none. Each reader that counts turns, or looks for the start of one, uses this rule.
  */
-fun startsTurn(item: TranscriptItem): Boolean = (item is TranscriptItem.UserMessage && !item.steer) || item is TranscriptItem.FromThread
+fun startsTurn(item: TranscriptItem): Boolean = (item is TranscriptItem.UserMessage && !item.steer) || (item is TranscriptItem.FromThread && !item.steer)
 
 /** The turn a thread is in: how many of [items] started one. */
 fun turnOf(items: List<TranscriptItem>): Int = items.count { startsTurn(it) }

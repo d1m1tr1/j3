@@ -305,6 +305,34 @@ class ThreadSessionUpdateWaitTest {
   }
 
   @Test
+  fun `an automatic message that made room does not go into the own turn that subagents hold, and starts its turn after it`() = withTempHome {
+    agentTest { background ->
+      val f = ThreadSessionOwnTurnTest.fixture(background, folder = "/tmp", agentId = "own-held", steers = true)
+      f.session.heldQuietMs = 10
+      f.session.heldPollMs = 10
+      try {
+        f.session.send("go")
+        val hold = closeGate("own-held")
+        try {
+          assertTrue(f.session.submitIfIdle("continue"))
+          f.await("it waits") { f.notices().any { it.text.startsWith("Updating") } }
+          val own = f.agent().wake()
+          own.send(*OPEN_SUBAGENT.toTypedArray(), j3.agents.AgentEvent.MessageChunk("by itself"))
+          f.await("the own turn is read during the update") { f.items().any { it is TranscriptItem.AgentMessage && it.text == "by itself" } }
+          delay(300)
+          assertEquals(emptyList<String>(), f.agent().steered.toList())
+          assertEquals(listOf("continue"), f.session.queued.value.map { it.text })
+          own.finish()
+        }
+        finally { hold.end() }
+        f.awaitIdle()
+        assertEquals(listOf("go" to false, "continue" to false), f.items().filterIsInstance<TranscriptItem.UserMessage>().map { it.text to it.steer })
+      }
+      finally { f.session.close() }
+    }
+  }
+
+  @Test
   fun `a Stop's message makes room too, does not go into the turn that subagents hold, and stays the message of that Stop`() = withTempHome {
     agentTest { background ->
       val f = ThreadSessionOwnTurnTest.fixture(background, folder = "/tmp", agentId = "own-stop", steers = true)
