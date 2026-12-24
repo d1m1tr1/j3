@@ -30,7 +30,7 @@ import javax.imageio.ImageIO
  */
 
 /** On the UI thread, also while a modal window is open: the update's window is one. */
-private val ANY_EDT = Dispatchers.EDT + ModalityState.any().asContextElement()
+internal val ANY_EDT = Dispatchers.EDT + ModalityState.any().asContextElement()
 
 /**
  * A fake CLI of the dev home: its `--help` lists `update`, its `--version` says the version in a file beside it, and
@@ -51,7 +51,7 @@ private fun fakeUpdateCli(dir: Path, name: String, before: String, after: String
   return program
 }
 
-private suspend fun draw(component: java.awt.Component, file: Path): String = withContext(ANY_EDT) {
+internal suspend fun draw(component: java.awt.Component, file: Path): String = withContext(ANY_EDT) {
   com.intellij.util.ui.UIUtil.uiTraverser(component).forEach { it.doLayout() }
   val image = BufferedImage(component.width.coerceAtLeast(1), component.height.coerceAtLeast(1), BufferedImage.TYPE_INT_RGB)
   val graphics = image.createGraphics()
@@ -290,7 +290,7 @@ internal suspend fun p15AgentVersions(project: Project): String {
     val entry = j3.agents.AGENT_CATALOG.first { it.id == id }
     val cli = states.clis.value[id]
     val on = service.values.value.agentVersionLook
-    val known = versions.versions.newest.value[id]?.takeIf { cli?.path != null && it.program == cli.path }
+    val known = versions.versions.newest.value[id]?.takeIf { it.isOf(cli) }
     val r = j3.settings.catalogPageRow(entry, AgentDefinitions.byId(id)?.name ?: entry.name, j3.settings.rowCheck(states.book.all.value[id], states.checks.value[id]), cli, emptySet(), home = System.getProperty("user.home"),
                                        offer = j3.settings.offerOf(cli, known, on), newest = known)
     val source = j3.settings.sourceLine(known, on, System.currentTimeMillis(), System.getProperty("user.home"))?.let { it.before + (it.place ?: "") + it.after }
@@ -407,7 +407,7 @@ internal suspend fun p15AgentVersions(project: Project): String {
 }
 
 /** As [inBothThemes], in any modality: a modal window stays open meanwhile. */
-private suspend fun themesAnyModality(draw: suspend (String) -> Unit) {
+internal suspend fun themesAnyModality(draw: suspend (String) -> Unit) {
   val laf = com.intellij.ide.ui.LafManager.getInstance()
   val before = withContext(ANY_EDT) { laf.currentUIThemeLookAndFeel }
   try {
