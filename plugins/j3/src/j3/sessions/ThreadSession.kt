@@ -4989,11 +4989,12 @@ class ThreadSession(
 
   /** Notes that the agent is in the mode [modeId] of its own now. Only kept for an agent the user added. */
   private fun agentIsIn(modeId: String) {
-    switchingFromAuto = false
     while (true) {
       val before = _reportedModes.value ?: return
-      if (before.current == modeId || _reportedModes.compareAndSet(before, before.copy(current = modeId))) return
+      if (before.current == modeId || _reportedModes.compareAndSet(before, before.copy(current = modeId))) break
     }
+    // After the mode is known: until then a Supervised message is held.
+    switchingFromAuto = false
   }
 
   /** True while a mode switch started from an automatic mode (`accept-edits`, `auto`, `full`) and has not yet resolved. */
@@ -5007,10 +5008,9 @@ class ThreadSession(
     while (true) {
       val before = _reportedModes.value ?: return null
       if (before.current == to || before.current == null) return null
-      if (_reportedModes.compareAndSet(before, before.copy(current = null))) {
-        switchingFromAuto = isAutomaticModeId(before.current)
-        return before
-      }
+      // Before the mode is unknown, so that no Supervised message goes out between the two.
+      switchingFromAuto = isAutomaticModeId(before.current)
+      if (_reportedModes.compareAndSet(before, before.copy(current = null))) return before
     }
   }
 
