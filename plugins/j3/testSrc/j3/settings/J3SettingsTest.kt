@@ -906,4 +906,46 @@ class J3SettingsTest {
     J3Settings().also { it.load() }.updateAll { it.copy(suggestNextMessage = true, welcomed = true) }
     assertEquals(true, J3Settings().also { it.load() }.values.value.suggestNextMessage)
   }
+
+  @Test
+  fun `a file that nobody can look at is no first start - nothing is suggested, and it is not written over`() = withTempHome { home ->
+    val folder = Files.createDirectory(home.resolve("closed"))
+    val file = folder.resolve("settings.json")
+    val text = """{"version":1,"suggestNextMessage":false}"""
+    Files.writeString(file, text)
+    val open = Files.getPosixFilePermissions(folder)
+    val settings = J3Settings(file)
+    try {
+      Files.setPosixFilePermissions(folder, emptySet())
+      settings.load()
+      assertEquals(false, settings.values.value.suggestNextMessage)
+    }
+    finally {
+      Files.setPosixFilePermissions(folder, open)
+    }
+    settings.updateAll { it.copy(welcomed = true) }
+    assertEquals(text, Files.readString(file))
+    // The same for the file that was put aside: whether there is one is not known.
+    assertEquals(false, J3Settings(file).also { it.load() }.values.value.suggestNextMessage)
+  }
+
+  @Test
+  fun `a value of the suggestions that is there and is not true is a no, also when it comes into the file later`() = withTempHome { home ->
+    val file = home.resolve("settings.json")
+    for (value in listOf("null", "0", "\"true\"", "[]", "{}", "false")) {
+      Files.writeString(file, """{"version":1,"welcomed":true,"suggestNextMessage":$value}""")
+      val settings = J3Settings().also { it.load() }
+      assertEquals(true to false, settings.values.value.let { it.welcomed to it.suggestNextMessage }, value)
+      settings.updateAll { it.copy(suggestNextMessage = true) }
+      assertEquals(true, J3Settings().also { it.load() }.values.value.suggestNextMessage, value)
+      // Another j3, or the user, writes it while this one runs.
+      Files.writeString(file, """{"version":1,"welcomed":true,"suggestNextMessage":$value}""")
+      settings.updateAll { it.copy(windowKeys = !it.windowKeys) }
+      assertEquals(false, settings.values.value.suggestNextMessage, "later $value")
+    }
+    Files.writeString(file, """{"version":1,"suggestNextMessage":true}""")
+    assertEquals(true, J3Settings().also { it.load() }.values.value.suggestNextMessage)
+    Files.writeString(file, """{"version":1}""")
+    assertEquals(true, J3Settings().also { it.load() }.values.value.suggestNextMessage)
+  }
 }

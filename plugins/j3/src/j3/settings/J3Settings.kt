@@ -191,7 +191,8 @@ class J3Settings(
 
   fun load() {
     synchronized(DISK) {
-      val loaded = if (!Files.exists(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)) null else readFile()
+      // Only `notExists` says that there is none: a file in a folder that refuses a look at it is there for all j3 knows, and is no first start.
+      val loaded = if (Files.notExists(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)) null else readFile()
       read = loaded?.whole
       readHash = loaded?.hash
       synchronized(lock) {
@@ -207,7 +208,7 @@ class J3Settings(
         // The file has the user's choices, and nobody can read them: what would send words of theirs somewhere counts as refused, until
         // they say yes on the page, which shows it as off.
         // The file that was moved aside says so in the next start, when there is no other: nothing may have been saved since.
-        else if (before != null && (keptAside || blocked || loaded == null && Files.exists(asideOf(file), java.nio.file.LinkOption.NOFOLLOW_LINKS))) put(before.fold(SettingsValues(suggestNextMessage = false)) { values, change -> change(values) })
+        else if (before != null && (keptAside || blocked || loaded == null && !Files.notExists(asideOf(file), java.nio.file.LinkOption.NOFOLLOW_LINKS))) put(before.fold(SettingsValues(suggestNextMessage = false)) { values, change -> change(values) })
       }
     }
   }
@@ -220,6 +221,12 @@ class J3Settings(
     if ((defaults["permissionMode"] as? JsonPrimitive)?.takeIf { it.isString }?.content != PermissionMode.PLAN.name) return whole
     val moved = JsonObject(defaults + ("permissionMode" to JsonPrimitive(PermissionMode.SUPERVISED.name)) + ("startInPlan" to JsonPrimitive(true)))
     return JsonObject(whole + ("defaults" to moved))
+  }
+
+  /** [whole] with the suggestions off when it has a value for them that is not `true`, such as `null`: only a missing one is the default, on. */
+  private fun withClearNo(whole: JsonObject): JsonObject {
+    val said = whole[SUGGESTS] ?: return whole
+    return if (said == JsonPrimitive(true)) whole else JsonObject(whole + (SUGGESTS to JsonPrimitive(false)))
   }
 
   private fun hashOf(bytes: ByteArray): String = java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
@@ -267,7 +274,7 @@ class J3Settings(
       }
       // A default mode Plan of an older j3 is read as Supervised that starts in Plan ([migrated]), in what is kept of
       // the file too: the next write puts the migrated defaults there, and a Normal mode chosen later is not undone.
-      else migratedFile(withoutNames(whole)).let { Loaded(withoutKeyed(it), json.decodeFromJsonElement(SettingsValues.serializer(), it), hashOf(bytes)) }
+      else migratedFile(withoutNames(withClearNo(whole))).let { Loaded(withoutKeyed(it), json.decodeFromJsonElement(SettingsValues.serializer(), it), hashOf(bytes)) }
     }
     catch (_: Exception) {
       null
@@ -468,6 +475,7 @@ class J3Settings(
 
 /** The field an earlier j3 wrote the names of the agents it took out into. It is never written, and leaves the file at the next write. */
 private const val DROPPED_NAMES = "droppedAgents"
+private const val SUGGESTS = "suggestNextMessage"
 private const val DROPPED_COUNT = "droppedAgentCount"
 
 /** Where a [file] that cannot be read is put first. */
