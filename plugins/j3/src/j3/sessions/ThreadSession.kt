@@ -2042,7 +2042,10 @@ class ThreadSession(
       // What was selected in files goes in front of the words, as for a message that starts a turn.
       withTimeoutOrNull(steerTimeoutMs) { connection.steer(Message(withQuotes(quotesOf(message.text, message.quotes), withSelections(selectionsOf(message.text, message.selections, message.selectionsFolder), message.text)), message.attachments)) {
         switchSeams.reached(SwitchStep.CLAIMING)
-        synchronized(gate) { !retired && switching == null && seen == (stops to reservations) && !noAgentYet && modeDue !== connection && openingSegment() == null && !conversationDue() && this@ThreadSession.connection === connection }.also { if (it) went.set(true) }
+        synchronized(gate) {
+          !retired && switching == null && seen == (stops to reservations) && !noAgentYet && modeDue !== connection && openingSegment() == null && !conversationDue() && this@ThreadSession.connection === connection &&
+            !(agent.learnsModes && store.get(threadId)?.permissionMode?.let { supervisedInAutomaticMode(it, _reportedModes.value) } == true)
+        }.also { if (it) went.set(true) }
       } } ?: if (went.get()) SteerOutcome.UNKNOWN else SteerOutcome.NO_RUNNING_TURN
     }
     catch (_: CancellationException) {
@@ -3105,10 +3108,16 @@ class ThreadSession(
     val dispatch = Dispatch {
       switchSeams.reached(SwitchStep.CLAIMING)
       val inMode = backInMode(connection)
+      val autoBlocked = agent.learnsModes && store.get(threadId)?.permissionMode?.let { supervisedInAutomaticMode(it, _reportedModes.value) } == true
       // One step with a Stop and a close: they came first, and nothing goes, or the message went before them.
-      val goes = synchronized(gate) { turnNumber == number && !stopRequested && !retired && switching == null && this.connection === connection && modeDue !== connection }
+      val goes = synchronized(gate) { turnNumber == number && !stopRequested && !retired && switching == null && this.connection === connection && modeDue !== connection && !autoBlocked }
       // The agent left the mode of its review since: the message waits for its next start.
-      if (!goes && (!inMode || modeDue === connection)) {
+      if (!goes && autoBlocked) {
+        val words = "${agent.name} has no mode that j3 knows as Supervised. ${whereTheAgentIs(_reportedModes.value)} Nothing was sent to it."
+        run.waitsFor = Unstarted(words)
+        store.append(threadId, TranscriptItem.Notice("mode-${System.nanoTime()}", words, isError = true))
+      }
+      else if (!goes && (!inMode || modeDue === connection)) {
         run.waitsFor = Unstarted(switchWord("review.left", agent.name))
         stopReviewer(connection)
       }
@@ -4830,7 +4839,9 @@ class ThreadSession(
     if (agent.learnsModes) {
       val reported = _reportedModes.value
       val answered = mode in j3.agents.J3_ANSWERED_MODES && answersHold(reported)
-      if (!answered && (reported == null || mode !in reported.ids)) return@withLock null
+      val keptAuto = reported == null && mode == PermissionMode.AUTO &&
+        knownModels?.let { kept -> try { kept.modesOf(agent.id, agent.custom?.command)?.contains(PermissionMode.AUTO) } catch (_: Exception) { null } } == true
+      if (!answered && !keptAuto && (reported == null || mode !in reported.ids)) return@withLock null
     }
     modeRevision++
     store.update(threadId) { it.copy(permissionMode = mode, modeBeforePlan = beforePlan(it, mode)) }
@@ -5978,16 +5989,16 @@ class ThreadSession(
     connection?.let { backInMode(it) }
     // Replace an agent that exited between turns. Never retry a prompt that may have reached it.
     connection?.let {
-      // Refuse Supervised sends on an already-running learning agent that moved itself into accept-edits, auto or full.
-      if (starts && agent.learnsModes && supervisedInAutomaticMode(thread.permissionMode, _reportedModes.value)) {
-        val reported = _reportedModes.value
-        val words = "${agent.name} has no mode that j3 knows as ${thread.permissionMode.label}. ${whereTheAgentIs(reported)} Nothing was sent to it."
-        store.append(threadId, TranscriptItem.Notice("mode-${System.nanoTime()}", words, isError = true))
-        startWaits = unstarted(SwitchProblem.Kind.MODE, words)
-        return null
-      }
       // Nor one that left the mode of its review.
       if (it.exited?.isCompleted != true && modeDue !== it) {
+        // Refuse Supervised sends on an already-running learning agent that moved itself into accept-edits, auto or full.
+        if (starts && agent.learnsModes && supervisedInAutomaticMode(thread.permissionMode, _reportedModes.value)) {
+          val reported = _reportedModes.value
+          val words = "${agent.name} has no mode that j3 knows as ${thread.permissionMode.label}. ${whereTheAgentIs(reported)} Nothing was sent to it."
+          store.append(threadId, TranscriptItem.Notice("mode-${System.nanoTime()}", words, isError = true))
+          startWaits = unstarted(SwitchProblem.Kind.MODE, words)
+          return null
+        }
         if (!starts || !carries || !makesRoom(it, closesBefore)) return it
         try { dropConnection() } finally { synchronized(gate) { replaced = null } }
       }

@@ -2428,9 +2428,8 @@ class ChatViewModel(
         modes,
         session.reportedModes.value,
         thread?.permissionMode ?: PermissionMode.SUPERVISED,
-        known = agent?.takeIf { it.learnsModes }?.let { def ->
+        known = if (session.reportedModes.value != null) null else agent?.takeIf { it.learnsModes }?.let { def ->
           agentModes[def.id]?.takeIf { (cmd, _) -> cmd == def.custom?.command }?.second
-            ?: known?.let { kept -> try { kept.modesOf(def.id, def.custom?.command) } catch (_: Exception) { null } }
         },
       ),
       efforts = efforts,

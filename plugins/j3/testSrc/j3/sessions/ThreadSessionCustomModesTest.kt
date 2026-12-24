@@ -275,6 +275,9 @@ class ThreadSessionCustomModesTest {
       val menu = shownModes(definition, emptyList(), session.reportedModes.value, store.get(id)!!.permissionMode, known = kept)
       assertTrue(menu.entries.any { it.mode == PermissionMode.AUTO }, "Auto must be pickable: ${menu.entries}")
       assertEquals(PermissionMode.SUPERVISED, store.get(id)!!.permissionMode)
+      // Selecting Auto succeeds when no session runs and known modes include Auto.
+      session.selectPermissionMode(PermissionMode.AUTO)
+      assertEquals(PermissionMode.AUTO, store.get(id)!!.permissionMode)
     }
   }
 
