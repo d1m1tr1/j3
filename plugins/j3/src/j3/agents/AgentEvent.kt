@@ -381,6 +381,15 @@ interface AgentConnection {
   /** Call before start for a Codex session. The connection sends the same greeting in either case. */
   fun enableCodexBackground() {}
 
+  /**
+   * Call before start: the agent may propose the user's next message after a reply. Only for a thread that the user writes in,
+   * as an agent can make a paid request of its own for each reply.
+   */
+  fun askForSuggestions() {}
+
+  /** What the agent proposes for its last reply, each list in place of the one before. The texts are as they came. One collector at a time. */
+  val suggestionUpdates: Flow<List<String>> get() = kotlinx.coroutines.flow.emptyFlow()
+
   /** Collect after start. The stream belongs to this connection alone. */
   val codexUpdates: Flow<CodexUpdate> get() = kotlinx.coroutines.flow.emptyFlow()
 

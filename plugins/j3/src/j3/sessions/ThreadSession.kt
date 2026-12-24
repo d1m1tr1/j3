@@ -202,6 +202,8 @@ class ThreadSession(
   private val claudeConfig: () -> Path = { claudeConfigDir(j3.agents.agentEnv(), Path.of(System.getProperty("user.home"))) },
   /** The processes of the system, for the liveness check and Stop (#79 Call 5). A test gives a table of its own. */
   private val processes: ProcessTable = RealProcesses,
+  /** What the threads share about the suggested next message. Null: no agent is asked for one, and j3 has its fixed sentences. */
+  private val suggesting: SuggestionHub? = null,
 ) {
   /** Who answers in this thread. Fixed from the first message on; before that [useAgent] can change it. */
   @Volatile private var agent: AgentDefinition = agent
@@ -819,6 +821,12 @@ class ThreadSession(
 
   /** Listens to what the current connection says about the agent's mode between turns. Ends with the connection. */
   @Volatile private var announcements: Job? = null
+
+  /** Reads what the agent proposes as the next message. */
+  @Volatile private var proposals: Job? = null
+
+  /** The connection whose agent was asked for that at its start. */
+  @Volatile private var askedForSuggestions: AgentConnection? = null
 
   /** Collects the lists of models that the agent sends after its start: the newest is shown and kept. */
   @Volatile private var listings: Job? = null
@@ -1579,7 +1587,7 @@ class ThreadSession(
       if (stopping.isNotEmpty()) synchronized(gate) { closings += Closing(agent.name, null, null, stopping) }
       // Those that listen to the old agent are cancelled with the connection, and waited for a moment. Each asks also
       // at its own effect whether the agent is still the session's.
-      val listeners = listOfNotNull(announcements, listings, ownSignals, agentStepsJob, codexJob, followerStart)
+      val listeners = listOfNotNull(announcements, proposals, listings, ownSignals, agentStepsJob, codexJob, followerStart)
       dropConnection()
       withTimeoutOrNull(ASIDE_WAIT_MS) { listeners.forEach { it.join() } }
       settleAside()
@@ -4109,13 +4117,30 @@ class ThreadSession(
     if (snapshot) snapshotAfter(turn)
   }
 
+  /** Whether the user writes in [thread]: it is no review, and no agent of another thread started it. */
+  private fun usersThread(thread: j3.threads.J3Thread): Boolean = !thread.isReview && thread.startedBy == null
+
+  /** The agent of [from] proposes [texts] after its last reply, in place of what it proposed before. What does not pass the checks is not there. */
+  private fun agentProposed(from: AgentConnection, texts: List<String>) {
+    if (connection !== from || suggesting?.on?.value != true) return
+    val user = (store.transcript(threadId).lastOrNull { it is TranscriptItem.UserMessage } as? TranscriptItem.UserMessage)?.text
+    val mask = handoffMask(talk.secretsOf(threadId) + talkTools?.secrets?.invoke().orEmpty())
+    val good = texts.asSequence().mapNotNull { suggestionText(it, user, mask) }.distinctBy { it.lowercase() }.take(SUGGESTIONS_KEPT).toList()
+    if (good.isNotEmpty()) suggesting.proposedItself(store.get(threadId)?.agentId ?: agent.id)
+    replies.proposed(good)
+  }
+
+  /** The user turned the suggestions off: what is offered or on its way is over. */
+  internal fun suggestionsOff() = endOffers()
+
   /** The turn is over and written: from here on a next message can be suggested. Not with a message in the queue, also once that is gone. */
   private fun replied(thread: j3.threads.J3Thread?, outcome: TurnOutcome, reason: String?, byUser: Boolean) {
-    if (thread == null) return
+    if (thread == null || suggesting?.on?.value == false) return
     synchronized(gate) {
       if (retired || switching != null) return
       replies.ended(
-        EndedReply(_offers.value, thread.agentId, outcome, reason, byUser, ownThread = !thread.isReview && thread.startedBy == null, plans = thread.permissionMode == PermissionMode.PLAN, folder = thread.workDir),
+        EndedReply(_offers.value, thread.agentId, outcome, reason, byUser, ownThread = usersThread(thread), plans = thread.permissionMode == PermissionMode.PLAN, folder = thread.workDir),
+        asked = connection != null && connection === askedForSuggestions && suggesting?.waitsFor(thread.agentId) == true,
         blocked = pending.isNotEmpty() || givingNow() != null,
       )
     }
@@ -6519,6 +6544,9 @@ class ThreadSession(
       // Without tools, the start as it always was: a connection that wraps another may know only that one.
       val codex = j3.threads.codexForms(agent.id, threadId)
       if (codex) fresh.enableCodexBackground()
+      // Not in a review, nor in a thread that an agent started: nobody writes there, and each proposal can cost a request.
+      val suggests = suggesting?.on?.value == true && usersThread(thread)
+      if (suggests) fresh.askForSuggestions()
       val info = if (tools == null) fresh.start(Path.of(thread.workDir), thread.sessionId, said) else fresh.start(Path.of(thread.workDir), thread.sessionId, said, tools)
       if (fresh is j3.agents.acp.ProcessAgentConnection) {
         fresh.started?.process?.let { j3.ui.web.PreviewRoots.started(threadId, it, agent = true) }
@@ -6616,6 +6644,8 @@ class ThreadSession(
       // A close since the publish took the agent and closed it: it is not used.
       if (connection !== fresh) return endedNotice()
       // From here on: what the agent says about its mode before j3 put it in the thread's mode is not news.
+      askedForSuggestions = fresh.takeIf { suggests }
+      if (suggests) proposals = scope.launch { fresh.suggestionUpdates.collect { agentProposed(fresh, it) } }
       announcements = scope.launch { fresh.modeAnnouncements.collect { modeAnnouncedBetweenTurns(fresh, it.modeId) } }
       listings = scope.launch { fresh.modelAnnouncements.collect { modelsListed(fresh, it) } }
       ownQuietMs?.let { (fresh as? j3.agents.acp.AcpAgentConnection)?.ownQuietMs = it }
@@ -7448,6 +7478,8 @@ class ThreadSession(
   private fun dropConnection(only: AgentConnection? = null) {
     announcements?.cancel()
     announcements = null
+    proposals?.cancel()
+    proposals = null
     listings?.cancel()
     listings = null
     ownSignals?.cancel()

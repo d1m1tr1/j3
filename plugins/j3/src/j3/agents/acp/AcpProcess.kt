@@ -352,6 +352,13 @@ class ProcessAgentConnection(
 
   override fun enableCodexBackground() { codex = true }
 
+  @Volatile private var suggests = false
+
+  override fun askForSuggestions() { suggests = true }
+
+  /** Of the started agent. Empty for a connection that was not started when this is collected. */
+  override val suggestionUpdates: Flow<List<String>> = kotlinx.coroutines.flow.flow { delegate?.suggestionUpdates?.let { emitAll(it) } }
+
   override val codexUpdates: Flow<j3.agents.CodexUpdate> = kotlinx.coroutines.flow.flow {
     delegate?.codexUpdates?.let { emitAll(it) }
   }
@@ -485,6 +492,7 @@ class ProcessAgentConnection(
       startAgentProcess(connectionScope, resolved.command, cwd, resolved.env, { started = it }, lineMaxBytes, { lineTooLong = true }, pipe) { exit.complete(it) }
     }
     if (codex) connection.enableCodexBackground()
+    if (suggests) connection.askForSuggestions()
     delegate = connection
     // A close that came before the delegate was set did not close it.
     if (closed) {

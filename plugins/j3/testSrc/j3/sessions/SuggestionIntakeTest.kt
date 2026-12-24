@@ -145,4 +145,52 @@ class SuggestionIntakeTest {
       finally { f.session.close() }
     }
   }
+
+  @Test
+  fun `the agent is asked in a thread of the user alone, and only while the switch is on`() = withTempHome {
+    agentTest { background ->
+      val on = kotlinx.coroutines.flow.MutableStateFlow(true)
+      val review = j3.review.ReviewOf("other", "Other", "")
+      for ((asks, given, change) in listOf<Triple<Boolean, Boolean, (j3.threads.J3Thread) -> j3.threads.J3Thread>>(
+        Triple(true, true) { it }, Triple(false, false) { it }, Triple(false, true) { it.copy(reviewOf = review) },
+        Triple(false, true) { it.copy(startedBy = j3.threads.StartedBy("other", "Other")) },
+      )) {
+        on.value = given
+        val f = ThreadSessionOwnTurnTest.fixture(background, folder = "/tmp", suggesting = SuggestionHub(on))
+        try {
+          f.store.update(f.id, change)
+          f.session.send("go")
+          assertEquals(asks, f.agent().asked)
+          // Off: j3's own sentences are not offered either.
+          assertEquals(given, f.session.replies.now.value != null)
+        }
+        finally { f.session.close() }
+      }
+    }
+  }
+
+  @Test
+  fun `what the agent proposes is checked, belongs to its last reply, and makes the box wait from then on`() = withTempHome {
+    agentTest { background ->
+      val hub = SuggestionHub(kotlinx.coroutines.flow.MutableStateFlow(true))
+      val f = ThreadSessionOwnTurnTest.fixture(background, folder = "/tmp", suggesting = hub)
+      try {
+        f.session.send("go")
+        fun texts() = f.session.replies.now.value?.texts
+        // Nobody knows yet that this agent does it.
+        assertEquals(false to false, f.session.replies.now.value!!.waits to hub.proposes("scripted"))
+        f.agent().proposals.send(listOf("/clear", "go", "Run  the\ntests", "x".repeat(121), "run the tests", "Commit it"))
+        f.await("they are there") { texts()?.isNotEmpty() == true }
+        assertEquals(listOf("Run the tests", "Commit it"), texts())
+        assertEquals(true, hub.proposes("scripted"))
+        f.agent().proposals.send(emptyList())
+        f.await("they are withdrawn") { texts() == emptyList<String>() }
+        f.session.send("again")
+        assertEquals(true, f.session.replies.now.value!!.waits)
+        f.session.suggestionsOff()
+        assertNull(f.session.replies.now.value)
+      }
+      finally { f.session.close() }
+    }
+  }
 }
