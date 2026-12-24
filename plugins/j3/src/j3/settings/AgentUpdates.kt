@@ -145,7 +145,7 @@ class AgentUpdatesService(private val scope: CoroutineScope) : Disposable {
       withContext(kotlinx.coroutines.NonCancellable + Dispatchers.EDT + ModalityState.any().asContextElement()) {
         runs = true
         run(project, parent, offer, start, facts, hold)
-        AgentNoticesService.getInstance().notices.updateBegins(j3.agents.gateId(id), threadId, offer.version, offer.wanted)
+        AgentNoticesService.getInstance().notices.updateBegins(j3.agents.gateId(id), threadId, offer.version, offer.wanted, offer.program)
       }
       return UpdateStart.Started
     }

@@ -50,7 +50,7 @@ class VersionLineTest {
     Readiness(id, ProgramFound.There(InstalledProgram(id, "/b/$id", "/b/$id", FileMark("/b/$id", 1, 1), false, false)), version, null, AgentState(true, null, true, ""), updates)
   private val notice = VersionNotice("claude", "2.1.357", "2.1.352", "t", stable = false)
   private val out = VersionLineFacts("claude", "Claude Code", "t", notice, ready = ready())
-  private fun end(kind: UpdateEnd.Kind, after: String? = null, exit: Int? = 0, wanted: String? = "2.1.357") = VersionLineFacts("claude", "Claude Code", "t", end = UpdateEnd("claude", "2.1.352", wanted, kind, after, exit), ready = ready())
+  private fun end(kind: UpdateEnd.Kind, after: String? = null, exit: Int? = 0, wanted: String? = "2.1.357") = VersionLineFacts("claude", "Claude Code", "t", end = UpdateEnd("claude", "2.1.352", wanted, kind, after, exit, (ready().found as ProgramFound.There).program), ready = ready())
   private fun said(facts: VersionLineFacts) = versionLine(facts)?.let { listOf(it.mark, it.text, it.links, it.hide) }
 
   @Test
@@ -110,6 +110,8 @@ class VersionLineTest {
     assertEquals("The update did not finish. The terminal says why.", versionLine(end(UpdateEnd.Kind.FAILED, exit = null).copy(notice = notice))?.text)
     assertFalse(versionLine(failed.copy(held = GateHeld(1)))!!.press.enabled)
     assertEquals(listOf(VersionLink.OPEN_TERMINAL), versionLine(failed.copy(ready = null))?.links)
+    // Another program was located since.
+    assertEquals(listOf(VersionLink.OPEN_TERMINAL), versionLine(failed.copy(ready = ready("other").copy(agentId = "claude")))?.links)
     assertEquals(listOf(InstallMark.WARN, "The command ended, but Claude Code is still 2.1.352, not 2.1.357.", listOf(VersionLink.OPEN_TERMINAL), VersionHide.END), said(end(UpdateEnd.Kind.SAME, "2.1.352")))
     assertEquals("The command ended, but Claude Code is still 2.1.352.", versionLine(end(UpdateEnd.Kind.SAME, "2.1.352", wanted = null))?.text)
     assertEquals(listOf(InstallMark.WARN, "The command ended, but j3 could not read the version of Claude Code.", listOf(VersionLink.OPEN_TERMINAL), VersionHide.END), said(end(UpdateEnd.Kind.NOT_READ)))
@@ -121,11 +123,12 @@ class VersionLineTest {
   }
 
   @Test
-  fun `a refused model with a newer version, in the thread where it was typed, and nothing more without one`() {
+  fun `a refused model with a newer version, in the thread that has the notice, and nothing more without one`() {
     val refused = RefusedModel("claude", "claude-opus-5-6", "Opus 5.5")
     val expected = listOf(InstallMark.WARN, "Claude Code did not accept claude-opus-5-6. It goes on with Opus 5.5. Claude Code 2.1.357 is out. You have 2.1.352.", listOf(VersionLink.UPDATE), VersionHide.NOTICE)
     assertEquals(expected, said(out.copy(refusedModel = refused)))
-    assertEquals(expected, said(out.copy(refusedModel = refused, threadId = "another")))
+    // Codex on f26fe9f5ed9f: one thread says that a version is out, and a × in another would take it from that one.
+    assertNull(versionLine(out.copy(refusedModel = refused, threadId = "another")))
     assertEquals("Claude Code did not accept claude-opus-5-6. Claude Code 2.1.357 is out. You have 2.1.352.", versionLine(out.copy(refusedModel = refused.copy(runs = null)))?.text)
     assertNull(versionLine(out.copy(refusedModel = refused, notice = null)))
     assertEquals(InstallMark.BADGE, versionLine(out.copy(refusedModel = refused.copy(agentId = "codex")))?.mark)
@@ -149,7 +152,7 @@ class VersionLineTest {
 
   private companion object { val tests = java.util.concurrent.atomic.AtomicInteger() }
 
-  private inner class Fixture(scope: CoroutineScope, home: Path) {
+  private inner class Fixture(val scope: CoroutineScope, home: Path) {
     val n = tests.incrementAndGet()
     val agents = SwitchAgents("claude-version-$n", "codex-version-$n")
     val agentId = agents.claude.id
@@ -224,6 +227,24 @@ class VersionLineTest {
     await("it is out") { text != null }
     store.update(id) { it.copy(state = ThreadState.SETTLED) }
     await("settled") { text == null }
+  }
+
+  @Test
+  fun `Codex on f26fe9f5ed9f - a view that opens during a turn does not bring a new notice into it`() = thread {
+    agents.next = SwitchAgents.Plan().also { it.holds = { true } }
+    model.send("hello")
+    await("it runs") { agents.made.singleOrNull()?.holding?.isCompleted == true && model.state.value.running }
+    notices.sent(agentId, id)
+    out()
+    withTimeout(5_000) { while (notices.notices.value.isEmpty()) delay(5) }
+    repeat(20) {
+      val other = ChatViewModel(id, store, session, "Claude Code", agents.claude.modes, scope, allAgents = { listOf(agents.claude, agents.codex) }, versions = versions).loaded()
+      delay(20)
+      assertNull(other.versionLine.value)
+      other.closed()
+    }
+    agents.made.single().finish()
+    await("the turn is over") { text == "Claude Code 2.1.357 is out. You have 2.1.352." }
   }
 
   @Test

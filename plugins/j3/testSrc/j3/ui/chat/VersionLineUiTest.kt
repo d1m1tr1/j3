@@ -95,7 +95,7 @@ class VersionLineUiTest {
   @Test
   fun `the lines at 720 and at 320, with their links`() {
     val lines = listOf(
-      out, out.copy(held = GateHeld(2)), runs, runs.copy(end = UpdateEnd("claude", "2.1.352", "2.1.357", UpdateEnd.Kind.FAILED, exit = 1)),
+      out, out.copy(held = GateHeld(2)), runs, runs.copy(end = UpdateEnd("claude", "2.1.352", "2.1.357", UpdateEnd.Kind.FAILED, exit = 1, program = (ready().found as ProgramFound.There).program)),
       out.copy(refusedModel = RefusedModel("claude", "claude-opus-5-6", "Opus 5.5")),
     ).map { versionLine(it)!! }
     for (mode in listOf(KitMode.Light, KitMode.Dark)) for ((width, height) in listOf(720 to 260, 320 to 420)) runComposeUiTest {

@@ -11,6 +11,7 @@ import j3.agents.AgentPrograms
 import j3.agents.AgentProgramFinder
 import j3.agents.gateId
 import j3.sessions.ThreadSessions
+import j3.settings.AgentCheck
 import j3.settings.AgentNoticesService
 import j3.settings.AgentStatesService
 import j3.settings.AgentUpdatesService
@@ -116,6 +117,8 @@ internal suspend fun versionsThreads(project: Project, remember: (String) -> Uni
   val dir = withContext(Dispatchers.IO) { Files.createTempDirectory(J3Paths.home(), "versions-threads").toRealPath() }
   val fake = withContext(Dispatchers.IO) { FakeOpenCode(dir) }
   if (AgentPrograms.forTest != null || AgentVersionsDev.answers != null) return "refused: another run has its programs in the app"
+  // Put back at the end as it was: no look at the user's program is begun for that.
+  val readyBefore = states.book.all.value[AGENT]
   val lookBefore = settings.values.value.agentVersionLook
   val fetchesBefore = AgentVersionsDev.realFetches.get()
   var wrong = 0
@@ -189,18 +192,23 @@ internal suspend fun versionsThreads(project: Project, remember: (String) -> Uni
       tab.sendForDev("first")
       waitForThis("the answer") { answers(id) == listOf("Answer of 2.6.0.") }
       idle(id)
+      // The start found the folder, after the press: the next message has a program to look for.
+      tab.sendForDev("again")
+      waitForThis("the next answer") { answers(id).size == 2 }
+      idle(id)
       line(tab, "$NAME 2.6.7 is out. You have 2.6.0.")
       shot(tab, "out")
       tab.sendForDev("second")
-      waitForThis("the second answer") { answers(id).size == 2 }
+      waitForThis("the second answer") { answers(id).size == 3 }
       idle(id)
       delay(500)
       listOf("requests=${requests()}".takeIf { requests() != 1 }, "links=${tab.versionLineForDev?.links}".takeIf { tab.versionLineForDev?.links != listOf(VersionLink.UPDATE) })
     }
     step("Update waits while another thread works") {
       val (other, second) = open("Another thread")
+      val prompts = fake.lines("agent.log").count { it == "prompt" }
       second.sendForDev("hold")
-      waitForThis("the other thread works") { fake.lines("agent.log").count { it == "prompt" } == 3 }
+      waitForThis("the other thread works") { fake.lines("agent.log").count { it == "prompt" } > prompts }
       line(tab, "$NAME 2.6.7 is out. You have 2.6.0. Update waits for 1 working thread.")
       val dim = tab.versionLineForDev?.press?.enabled == false
       val offer = tab.versionLineForDev?.update ?: error("no offer")
@@ -279,6 +287,9 @@ internal suspend fun versionsThreads(project: Project, remember: (String) -> Uni
       }
       withContext(Dispatchers.IO) { sessions.awaitEnded(10_000) }
       settings.change { it.copy(agentVersionLook = lookBefore) }
+      // A check that runs still is of the fake, and ends with it.
+      withTimeoutOrNull(30_000) { while (states.states.checks.value[AGENT] is AgentCheck.Checking) delay(100) }
+      AgentPrograms.versions.forget(AGENT)
       AgentPrograms.forTest = null
       AgentVersionsDev.answers = null
       AgentVersionsDev.home = null
@@ -287,8 +298,7 @@ internal suspend fun versionsThreads(project: Project, remember: (String) -> Uni
       // What takes the answers from the disk runs beside this: it is of the store of the run.
       delay(300)
       notices.looksForDev = null
-      AgentPrograms.versions.forget(AGENT)
-      states.lookAnew(AGENT)
+      if (readyBefore != null) states.book.put(readyBefore) else states.book.forget(AGENT)
       withContext(Dispatchers.IO) { dir.toFile().deleteRecursively() }
     }
   }

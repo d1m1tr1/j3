@@ -113,7 +113,8 @@ private fun endLine(facts: VersionLineFacts, end: UpdateEnd): VersionLine {
     }
     return VersionLine(facts.agentId, name, InstallMark.BADGE, versionWord("line.now", name, end.after.orEmpty()) + " " + whenUsed, emptyList(), VersionHide.END)
   }
-  val again = if (end.kind == UpdateEnd.Kind.FAILED) facts.offer(end.wanted) else null
+  // Another program that was located since is not the one that failed.
+  val again = if (end.kind == UpdateEnd.Kind.FAILED) facts.offer(end.wanted)?.takeIf { it.program.path == end.program?.path } else null
   val text = when (end.kind) {
     UpdateEnd.Kind.FAILED -> (end.exit?.let { versionWord("update.failed", "$it") } ?: versionWord("update.failedNoCode")) + " " + versionWord("line.terminalSays")
     UpdateEnd.Kind.SAME -> end.wanted?.let { versionWord("update.same", name, end.after.orEmpty(), it) } ?: versionWord("update.sameOnly", name, end.after.orEmpty())
@@ -124,9 +125,8 @@ private fun endLine(facts: VersionLineFacts, end: UpdateEnd): VersionLine {
 
 private fun noticeLine(facts: VersionLineFacts): VersionLine? {
   val notice = facts.notice ?: return null
-  // The thread whose model was refused says so, also when another one has the notice.
+  if (notice.threadId != facts.threadId) return null
   val refused = facts.refusedModel?.takeIf { it.agentId == facts.agentId }
-  if (notice.threadId != facts.threadId && refused == null) return null
   // Nothing new comes in the middle of a reply.
   if (facts.running && facts.seen != notice.version) return null
   val offer = facts.offer(notice.version)

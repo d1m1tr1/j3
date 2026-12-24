@@ -1840,12 +1840,16 @@ class ChatViewModel(
 
   @Synchronized
   private fun lookAtVersions(from: ThreadVersions) {
-    val line = versionLineNow(from)
-    if (!_state.value.running) versionSeen = line?.version
+    // Until the thread was read nobody knows whether a turn runs.
+    if (_state.value.loading) return
+    // The store knows of a turn a moment before the view shows it. Its end changes what the view shows, so it is looked at again then.
+    val running = _state.value.running || store.get(threadId)?.state.let { it == ThreadState.WORKING || it == ThreadState.WAITING }
+    val line = versionLineNow(from, running)
+    if (!running) versionSeen = line?.version
     _versionLine.value = line
   }
 
-  private fun versionLineNow(from: ThreadVersions): VersionLine? {
+  private fun versionLineNow(from: ThreadVersions, running: Boolean): VersionLine? {
     val shown = _state.value
     val thread = store.get(threadId) ?: return null
     if (thread.state == ThreadState.SETTLED || thread.archivedAt != null || shown.noAgent || shown.missingAgent != null || shown.installLine != null || shown.switchLine != null) return null
@@ -1853,7 +1857,7 @@ class ChatViewModel(
     val changing = from.gate.changing.value[id]
     return versionLine(VersionLineFacts(
       id, shown.agentName, threadId, from.notices.notices.value[id], from.notices.ends.value[threadId], from.updates.value[id], changing,
-      waits = session.waitsForProgram.value, shown.running, versionSeen, from.gate.held(id), from.refused.value[id], from.ready.value[id], session.refusedModel.value,
+      waits = session.waitsForProgram.value, running, versionSeen, from.gate.held(id), from.refused.value[id], from.ready.value[id], session.refusedModel.value,
       session.ranVersion.value?.version?.takeIf { session.agentConnected() },
       j3.ui.details.whenItComes(session.ranVersion.value, session.agentConnected(), session.liveWork.value.live, session.waitsForWork()),
     ))
@@ -1868,7 +1872,7 @@ class ChatViewModel(
   internal fun hideVersion(line: VersionLine) {
     val notices = versions?.notices ?: return
     when (line.hide) {
-      VersionHide.NOTICE -> notices.hide(line.agentId)
+      VersionHide.NOTICE -> line.version?.let { notices.hide(line.agentId, it) }
       VersionHide.END -> notices.hideEnd(threadId)
       null -> {}
     }

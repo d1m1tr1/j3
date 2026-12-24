@@ -251,7 +251,7 @@ private fun versionLineShots(): List<VersionShot> {
   val notice = VersionNotice("claude", "2.1.357", "2.1.352", "t", stable = false)
   val out = VersionLineFacts("claude", "Claude Code", "t", notice, ready = ready("claude", "2.1.352"))
   fun end(kind: UpdateEnd.Kind, after: String? = null, exit: Int? = 0) =
-    out.copy(notice = null, end = UpdateEnd("claude", "2.1.352", "2.1.357", kind, after, exit), run = UpdateRun.Running(terminalShown = false).takeIf { kind == UpdateEnd.Kind.RUNS })
+    out.copy(notice = null, end = UpdateEnd("claude", "2.1.352", "2.1.357", kind, after, exit, fakeProgram("claude")), run = UpdateRun.Running(terminalShown = false).takeIf { kind == UpdateEnd.Kind.RUNS })
   val changed = end(UpdateEnd.Kind.CHANGED, "2.1.357")
   val scenes = listOf(
     "v1-lines" to listOf(out, out.copy(notice = notice.copy(stable = true))),

@@ -52,6 +52,7 @@ class LookAtSendTest {
 
     fun press(agentId: String = "claude", threadId: String = "a") {
       sent.incrementAndGet()
+      notices.viewOpened(threadId, this)
       messages.sent(agentId, threadId)
     }
 
