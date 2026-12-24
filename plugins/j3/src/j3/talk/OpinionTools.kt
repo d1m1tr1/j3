@@ -23,11 +23,8 @@ internal const val TOOL_ASK_REVIEWER = "ask_reviewer"
 internal const val TOOL_REPORT_FINDINGS = "report_findings"
 internal val opinionToolNames = setOf(TOOL_ASK_REVIEWER, TOOL_REPORT_FINDINGS)
 
-/**
- * Gate for the second opinion ([TOOL_ASK_REVIEWER], [TOOL_REPORT_FINDINGS]). Off until the strip with `Continue` (F3) is there too: the result
- * counts to the three times that an agent goes on by itself, and after them only that button or a message of the user gives it on.
- */
-internal const val SECOND_OPINION_ENABLED = false
+/** Gate for the second opinion ([TOOL_ASK_REVIEWER], [TOOL_REPORT_FINDINGS]) and for what the picker of a reviewer says of it. */
+internal const val SECOND_OPINION_ENABLED = true
 
 internal const val OPINION_FOCUS_MAX = 1_000
 internal const val OPINION_UNAVAILABLE = "A second opinion is unavailable for this thread or turn."

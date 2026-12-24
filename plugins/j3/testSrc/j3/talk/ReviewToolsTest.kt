@@ -96,4 +96,12 @@ class ReviewToolsTest {
     assertEquals(listOf("send ${r.review.id} look again"), r.did.toList())
     assertTrue(r.listed(r.thread.id).containsAll(setOf(TOOL_SEND, TOOL_START, TOOL_STOP, "browser_click")))
   }
+
+  @Test
+  fun `the overview names the second opinion where the tool is, and never in a review`() {
+    assertTrue("Get a second opinion from this thread's reviewer." in toolInstructions(setOf(TOOL_ASK_REVIEWER), isReview = false))
+    assertTrue("second opinion" !in toolInstructions(setOf(TOOL_SHOW_FILE), isReview = false))
+    assertTrue("second opinion" !in toolInstructions(setOf(TOOL_REPORT_FINDINGS), isReview = true))
+    assertTrue(toolInstructions(TOOL_NAMES.toSet(), isReview = false).length < INSTRUCTIONS_MAX, "nothing is cut")
+  }
 }

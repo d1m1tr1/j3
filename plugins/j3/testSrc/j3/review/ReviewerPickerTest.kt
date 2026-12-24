@@ -38,6 +38,14 @@ class ReviewerPickerTest {
   private fun ReviewerChoices.listed() = rows.map { (if (it.enabled) it.name else "(${it.name})") + if (it.chosen) "*" else "" }
 
   @Test
+  fun `the hint says that the agent can ask, only in a thread and only while it can`() {
+    fun hint(what: PickFor, asks: Boolean) = reviewerChoices(what, "claude", null, agents, emptySet(), allReady, { null }, agentAsks = asks).hint
+    assertEquals("Read-only. It runs when you press Review in Changes, or when this thread's agent asks for it.", hint(PickFor.Thread, true))
+    assertEquals("Read-only. It runs when you press Review in Changes.", hint(PickFor.Thread, false))
+    assertEquals("The review starts when you pick. The pick is kept for this thread.", hint(PickFor.Changes(2), true))
+  }
+
+  @Test
   fun `the picker of Details - None first, the thread's own after the others, then those that cannot be kept to reading`() {
     val picker = choices()
     assertEquals(listOf("None*", "Codex", "My agent", "Claude Code", "(Gemini CLI)"), picker.listed())
