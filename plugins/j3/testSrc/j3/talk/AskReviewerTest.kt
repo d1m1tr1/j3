@@ -574,6 +574,57 @@ class AskReviewerTest {
   }
 
   @Test
+  fun `Codex on cc40635c0aad - to settle the asking thread ends the request for good, also when it is opened again at once`() = rig { r ->
+    r.reviews = { _, _ -> emptyList() }
+    r.live = Channel(Channel.UNLIMITED)
+    val answer = r.ask() as OpinionAnswer.Asked
+    r.await("the reviewer works") { r.asked.isNotEmpty() }
+    delay(5)
+    j3.ui.settleInStore(r.store, r.id, true)
+    j3.ui.settleInStore(r.store, r.id, false)
+    r.await("the review is let go") { r.store.get(answer.review)!!.let { it.state == ThreadState.SETTLED && it.asked == null } }
+    delay(300)
+    assertEquals(emptyList<Any>(), r.results())
+    assertEquals(emptyList<String>(), r.told.toList())
+    // The line does not go on counting.
+    assertEquals(OpinionState.UNFINISHED to "You settled this thread.", r.opinion().state to r.opinion().why)
+    assertEquals(null, j3.ui.threadNow(r.thread(), r.store.transcript(r.id)))
+    // And another one can be asked for.
+    r.live = null
+    assertTrue(r.ask() is OpinionAnswer.Asked)
+  }
+
+  @Test
+  fun `a review in which the user wrote goes on when the asking thread is settled, as an ordinary one`() = rig { r ->
+    r.reviews = { _, _ -> emptyList() }
+    r.live = Channel(Channel.UNLIMITED)
+    val answer = r.ask() as OpinionAnswer.Asked
+    r.await("the reviewer works") { r.asked.isNotEmpty() }
+    r.store.append(answer.review, TranscriptItem.UserMessage("t1-s1", "Look at the names too", steer = true))
+    delay(5)
+    j3.ui.settleInStore(r.store, r.id, true)
+    r.await("it is the user's") { r.store.get(answer.review)!!.asked == null }
+    delay(200)
+    assertEquals(ThreadState.WORKING, r.store.get(answer.review)!!.state, "it was not stopped")
+    r.live!!.send(AgentEvent.TurnEnded("end_turn"))
+    r.await("it has ended") { r.store.get(answer.review)!!.state == ThreadState.IDLE }
+    assertEquals(emptyList<Any>(), r.results())
+  }
+
+  @Test
+  fun `to settle in the moment in which the result is written takes it away`() = rig { r ->
+    var settled = false
+    val racing = SecondOpinions(
+      r.store, r.scope, r::session, fit = { ReviewFit.Can(r.reviewer, identityOf(r.reviewer)) }, known = { null }, secrets = { emptyList() }, changes = { _, _ -> OpinionChanges(1, null, "x") },
+      clock = { if (r.review()?.outcome != null && !settled) { settled = true; j3.ui.settleInStore(r.store, r.id, true); j3.ui.settleInStore(r.store, r.id, false) }; System.currentTimeMillis() },
+    ).also { it.ownTurnMs = 50 }
+    val answer = racing.ask(r.id, OpinionAsk(ChangeScope.UNCOMMITTED, null, null)) { true } as OpinionAnswer.Asked
+    r.await("it is settled") { r.store.get(answer.review)!!.state == ThreadState.SETTLED }
+    assertEquals(true, settled)
+    assertEquals(emptyList<Any>(), r.results())
+  }
+
+  @Test
   fun `a result that waited when j3 was closed comes after the start, once`() = rig { r ->
     r.gone = true
     r.ask()

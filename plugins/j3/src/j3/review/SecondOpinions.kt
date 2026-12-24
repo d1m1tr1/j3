@@ -206,9 +206,13 @@ class SecondOpinions(
     }
   }
 
-  private fun lineOf(review: J3Thread): TranscriptItem.Notice? {
-    val asker = review.reviewOf?.threadId?.takeIf { store.get(it) != null } ?: return null
-    return visibleItems(store.transcript(asker)).firstOrNull { it.key == review.asked?.key } as? TranscriptItem.Notice
+  /** The line of the asking thread for [review] while its request stands; null when a rewind took it away, and when the user settled the thread since, also if it is open again. */
+  private fun lineOf(review: J3Thread): TranscriptItem.Notice? = review.reviewOf?.threadId?.let(store::get)?.let { standing(it, review.asked?.key) }
+
+  private fun standing(asker: J3Thread, key: String?): TranscriptItem.Notice? {
+    val line = visibleItems(store.transcript(asker.id)).firstOrNull { it.key == key } as? TranscriptItem.Notice ?: return null
+    // To settle ends what the agent asked for until then, as its questions and its waits.
+    return line.takeIf { asker.state != ThreadState.SETTLED && asker.archivedAt == null && asker.questionsEndedAt.let { it == null || it < (line.opinion?.at ?: 0) } }
   }
 
   /** The first message of the review, which is j3's own, as it is now. */
@@ -217,7 +221,7 @@ class SecondOpinions(
   /**
    * Waits until the review has said all that it says to j3's own message: its turn is over, and so are the work that the turn left running, a turn
    * that the agent began with it, and the last look at the folder. A later message, as one of the user, ends that time too. False when nobody
-   * waits for it any more: its thread is gone, or a rewind took the request away.
+   * waits for it any more: its thread is gone or was settled, or a rewind took the request away.
    */
   private suspend fun awaitEnd(review: String): Boolean {
     var there = true
@@ -264,10 +268,20 @@ class SecondOpinions(
     }
   }
 
-  /** Nobody waits for the review any more: what runs of it is stopped, and it is settled. */
+  /** Nobody waits for the review any more: what runs of it is stopped, and it is settled. One that the user wrote in goes on, as any review of theirs. */
   private suspend fun letGo(review: String) {
+    endLine(review)
+    if (try { userWroteIn(store.transcript(review)) } catch (_: IllegalStateException) { true }) return settle(review)
     if (session(review)?.stopRunningTurn() == true) withTimeoutOrNull(lookWaitMs) { while (store.get(review)?.runs() == true) delay(LOOK_MS) }
     settle(review)
+  }
+
+  /** The line of a request that ended with its thread does not go on counting. */
+  private fun endLine(review: String) {
+    val thread = store.get(review) ?: return
+    val asker = thread.reviewOf?.threadId?.let(store::get) ?: return
+    val opinion = (visibleItems(store.transcript(asker.id)).firstOrNull { it.key == thread.asked?.key } as? TranscriptItem.Notice)?.opinion ?: return
+    if (opinion.state == OpinionState.RUNS) write(thread, opinion.copy(state = OpinionState.UNFINISHED, waits = false, why = reviewerWord("unfinished.settled"), seconds = ((clock() - opinion.at) / 1000).coerceAtLeast(0)))
   }
 
   private fun J3Thread.runs() = state == ThreadState.WORKING || state == ThreadState.WAITING
@@ -299,13 +313,13 @@ class SecondOpinions(
     write(thread, opinion)
     store.flush(asker)
     val result = DurableMessage(resultId(review), mask(opinionResult(opinion, started, answer)), DurableKind.AUTO_CONTINUATION, createdAt = clock(), sourceKey = asked.sourceKey)
-    // The look whether the request still stands and the writing are one step: a rewind comes before it, and nothing is written, or after it, and
+    // The look whether the request still stands and the writing are one step: a rewind or a settle comes before it, and nothing is written, or after it, and
     // takes the message away. Once by its id, also when j3 is closed before the next line. From here on the way of it is the session's.
     var stands = false
     try {
       // No event of the thread: the turn that it starts moves the thread in the list.
       store.note(asker) { now ->
-        stands = visibleItems(store.transcript(asker)).any { it.key == asked.key }
+        stands = standing(now, asked.key) != null
         if (stands) scheduleDurableMessage(now, result).thread else now
       }
     }
