@@ -3,6 +3,7 @@ package j3.sessions
 import j3.threads.NameToSend
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
@@ -44,7 +45,13 @@ internal class TitleQueue(
           send(next)
         }
         catch (e: CancellationException) {
-          synchronized(lock) { sending = false }
+          val restart = synchronized(lock) {
+            if (pending != null && scope.isActive) true else {
+              sending = false
+              false
+            }
+          }
+          if (restart) drain()
           throw e
         }
         catch (_: Exception) {
@@ -55,7 +62,13 @@ internal class TitleQueue(
             onSent(next)
           }
           catch (e: CancellationException) {
-            synchronized(lock) { sending = false }
+            val restart = synchronized(lock) {
+              if (pending != null && scope.isActive) true else {
+                sending = false
+                false
+              }
+            }
+            if (restart) drain()
             throw e
           }
           catch (_: Exception) {

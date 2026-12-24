@@ -192,7 +192,8 @@ class ThreadSessionTitleTest {
       val late = AgentDefinition("custom:late", "Late", learnsModes = true) {
         object : AgentConnection {
           override val canSetTitle: Boolean = true
-          override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit) = SessionInfo("s2", emptyList(), null)
+          override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit) =
+          SessionInfo("s2", emptyList(), null, modeIds = listOf("default"), currentModeId = "default")
           override fun prompt(text: String): Flow<AgentEvent> = flow {
             emit(AgentEvent.MessageChunk("hi"))
             emit(AgentEvent.TurnEnded("end_turn"))
@@ -245,6 +246,106 @@ class ThreadSessionTitleTest {
       delay(50)
       assertEquals(1, hangingCalls.get(), "hanging agent must get only 1 setTitle request")
       hangGate.complete(Unit)
+    }
+  }
+
+  @Test
+  fun `TitleQueue restarts drain after CancellationException when a newer entry waits and scope is active`() = runBlocking {
+    val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+    val sent = CopyOnWriteArrayList<String>()
+    val firstStarted = CompletableDeferred<Unit>()
+    val done = CompletableDeferred<Unit>()
+    val queue = TitleQueue(
+      scope,
+      send = { entry ->
+        sent += entry.text
+        if (entry.number == 1L) {
+          firstStarted.complete(Unit)
+          throw kotlinx.coroutines.CancellationException("cancelled")
+        }
+        done.complete(Unit)
+        true
+      },
+      onSent = {},
+    )
+    try {
+      queue.offer(NameToSend("First", 1, "First"))
+      firstStarted.await()
+      queue.offer(NameToSend("Second", 2, "Second"))
+      done.await()
+      assertEquals(listOf("First", "Second"), sent.toList())
+    }
+    finally {
+      scope.cancel()
+    }
+  }
+
+  @Test
+  fun `hung connection 1 never blocks connection 2 and a late reply from connection 1 clears nothing of connection 2`() = withTempHome {
+    agentTest { bg ->
+      val store = ThreadStore()
+      val c1Started = CompletableDeferred<Unit>()
+      val c1Release = CompletableDeferred<Unit>()
+      val c2Calls = CopyOnWriteArrayList<String>()
+      val firstConn = object : AgentConnection {
+        override val canSetTitle: Boolean = true
+        override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit) = SessionInfo("s1", emptyList(), null)
+        override fun prompt(text: String): Flow<AgentEvent> = flow {
+          emit(AgentEvent.MessageChunk("one"))
+          emit(AgentEvent.TurnEnded("end_turn"))
+        }
+        override suspend fun setTitle(title: String): Boolean {
+          c1Started.complete(Unit)
+          c1Release.await()
+          return true
+        }
+        override suspend fun answerPermission(requestId: String, choiceId: String?) {}
+        override suspend fun selectModel(modelId: String) {}
+        override suspend fun selectEffort(effortId: String) {}
+        override suspend fun selectMode(modeId: String) = true
+        override suspend fun cancel() {}
+        override fun close() {}
+      }
+      val secondConn = object : AgentConnection {
+        override val canSetTitle: Boolean = true
+        override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit) =
+          SessionInfo("s2", emptyList(), null, modeIds = listOf("default"), currentModeId = "default")
+        override fun prompt(text: String): Flow<AgentEvent> = flow {
+          emit(AgentEvent.MessageChunk("two"))
+          emit(AgentEvent.TurnEnded("end_turn"))
+        }
+        override suspend fun setTitle(title: String): Boolean {
+          c2Calls += title
+          return false
+        }
+        override suspend fun answerPermission(requestId: String, choiceId: String?) {}
+        override suspend fun selectModel(modelId: String) {}
+        override suspend fun selectEffort(effortId: String) {}
+        override suspend fun selectMode(modeId: String) = true
+        override suspend fun cancel() {}
+        override fun close() {}
+      }
+      val queue = java.util.concurrent.ConcurrentLinkedQueue<AgentConnection>(listOf(firstConn, secondConn))
+      val def = AgentDefinition("custom:swap", "Swap", learnsModes = true) { queue.poll() ?: error("no conn") }
+      val t = store.create("/tmp", def.id, null, "New thread")
+      val v2 = AgentDefinition("custom:swap2", "Swap2", learnsModes = true) { secondConn }
+      val session = ThreadSession(t.id, store, def, bg, currentAgent = { if (it == v2.id) v2 else def })
+      session.send("First message")
+      c1Started.await()
+
+      // Switch to a new connection while conn 1's setTitle is still hung.
+      val seen = session.switchSeen(v2)!!
+      assertEquals(SwitchResult.Done, session.switchAgent(v2, seen))
+      session.send("Second message")
+      delay(40)
+      assertTrue(c2Calls.isNotEmpty(), "connection 2 must not be blocked by hung connection 1")
+      val pendingFor2 = store.get(t.id)!!.nameToSend
+      assertTrue(pendingFor2 != null, "connection 2 refused, so its nameToSend must stay")
+
+      // Late success from connection 1 must NOT clear connection 2's pending nameToSend.
+      c1Release.complete(Unit)
+      delay(40)
+      assertEquals(pendingFor2, store.get(t.id)!!.nameToSend)
     }
   }
 

@@ -2807,14 +2807,56 @@ class ThreadSession(
 
   private class TitleSend(val entry: j3.threads.NameToSend, val sessionId: String?, val agentId: String)
 
-  /** Per-connection state for `session/set_title` (#99); reset whenever a new connection starts so nothing leaks across agents. */
-  private class TitleConnState(val connection: AgentConnection) {
+  /** Per-connection state and single-flight queue for `session/set_title` (#99); nothing leaks across connections. */
+  private inner class TitleConnState(val connection: AgentConnection) {
     val lock = Any()
     var sentThisTurn = false
     var refused: j3.threads.NameToSend? = null
     var turnEndedNormally = false
     var retried = false
     var lastSend: TitleSend? = null
+
+    val queue: TitleQueue = TitleQueue(
+      scope,
+      send = { entry ->
+        if (this@ThreadSession.connection !== connection || !connection.canSetTitle) return@TitleQueue false
+        val snapshot = store.get(threadId) ?: return@TitleQueue false
+        if (j3.threads.effectiveNameToSend(snapshot)?.number != entry.number) return@TitleQueue false
+        synchronized(lock) { lastSend = TitleSend(entry, snapshot.sessionId, snapshot.agentId) }
+        val ok = connection.setTitle(entry.text)
+        if (!ok) {
+          val retryNow = synchronized(lock) {
+            if (this@ThreadSession.connection !== connection) false
+            else if (turnEndedNormally && !retried) {
+              retried = true
+              refused = null
+              true
+            }
+            else {
+              refused = entry
+              false
+            }
+          }
+          if (retryNow) {
+            val current = store.get(threadId)?.let { j3.threads.effectiveNameToSend(it) }
+            if (current != null && current.number == entry.number && this@ThreadSession.connection === connection) {
+              queue.offer(current)
+            }
+          }
+        }
+        else {
+          synchronized(lock) {
+            if (refused?.number == entry.number) refused = null
+          }
+        }
+        ok
+      },
+      onSent = { entry ->
+        if (this@ThreadSession.connection !== connection) return@TitleQueue
+        val sentFor = synchronized(lock) { lastSend?.takeIf { it.entry.number == entry.number } } ?: return@TitleQueue
+        store.clearNameToSendIfMatch(threadId, entry.number, sentFor.sessionId, sentFor.agentId)
+      },
+    )
   }
 
   @Volatile private var titleState: TitleConnState? = null
@@ -2825,51 +2867,11 @@ class ThreadSession(
     return TitleConnState(conn).also { titleState = it }
   }
 
-  private val titleQueue = TitleQueue(
-    scope,
-    send = { entry ->
-      val conn = connection ?: return@TitleQueue false
-      val snapshot = store.get(threadId) ?: return@TitleQueue false
-      if (!conn.canSetTitle) return@TitleQueue false
-      if (j3.threads.effectiveNameToSend(snapshot)?.number != entry.number) return@TitleQueue false
-      val state = titleStateFor(conn)
-      synchronized(state.lock) { state.lastSend = TitleSend(entry, snapshot.sessionId, snapshot.agentId) }
-      val ok = conn.setTitle(entry.text)
-      if (!ok) {
-        val retryNow = synchronized(state.lock) {
-          if (state.connection !== connection) false
-          else if (state.turnEndedNormally && !state.retried) {
-            state.retried = true
-            state.refused = null
-            true
-          }
-          else {
-            state.refused = entry
-            false
-          }
-        }
-        if (retryNow) {
-          val current = store.get(threadId)?.let { j3.threads.effectiveNameToSend(it) }
-          if (current != null && current.number == entry.number) sendTitleIfActive(current)
-        }
-      }
-      else {
-        synchronized(state.lock) {
-          if (state.refused?.number == entry.number) state.refused = null
-        }
-      }
-      ok
-    },
-    onSent = { entry ->
-      val state = titleState ?: return@TitleQueue
-      val sentFor = synchronized(state.lock) { state.lastSend?.takeIf { it.entry.number == entry.number } } ?: return@TitleQueue
-      store.clearNameToSendIfMatch(threadId, entry.number, sentFor.sessionId, sentFor.agentId)
-    },
-  )
-
   /** Sends [entry] to the active agent connection if it supports session titles (#99). Never starts an agent. */
   internal fun sendTitleIfActive(entry: j3.threads.NameToSend) {
-    if (connection?.canSetTitle == true) titleQueue.offer(entry)
+    val conn = connection ?: return
+    if (!conn.canSetTitle) return
+    titleStateFor(conn).queue.offer(entry)
   }
 
   /** Sends a pending name at most once per turn, on the first non-failure event (or good end). */

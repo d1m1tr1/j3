@@ -215,6 +215,7 @@ internal fun startedThreads(
   messaging: Boolean,
   facts: (J3Thread) -> ThreadFacts,
   canStop: (String) -> Boolean,
+  titleOf: (J3Thread) -> String,
 ): String = buildJsonObject {
   put(TOOL_READ, messaging)
   put(TOOL_SEND, messaging)
@@ -224,7 +225,7 @@ internal fun startedThreads(
       val allowed = stopRefusal(self, of, child.startedBy?.threadId, child.hasRunningTurn()) == null
       add(buildJsonObject {
         put("id", child.id)
-        put("title", oneLine(j3.sessions.titleWithoutSecrets(child.title, child.firstPrompt, emptyList()), GIVEN_TITLE_MAX))
+        put("title", oneLine(titleOf(child), GIVEN_TITLE_MAX))
         put("state", child.state.name.lowercase())
         put("lastOutcome", child.outcome?.let { JsonPrimitive(it.name.lowercase()) } ?: JsonNull)
         put("agent", oneLine(of.agent, NAME_MAX))

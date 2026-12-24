@@ -28,4 +28,27 @@ class TalkTitleMaskTest {
     } as ToolReply.Text
     assertFalse(listed.text.contains("sess-secret"), "secret leaked in list_threads: ${listed.text}")
   }
+
+  @Test
+  fun `startedThreads masks a child title containing a session secret from child or parent`() {
+    val childSecret = "child-only-secret-not-token-shaped-112233"
+    val parentSecret = "parent-only-secret-not-token-shaped-445566"
+    val self = ThreadFacts("p1", "Parent", "Claude", "/repo", ThreadState.IDLE, "main", archived = false)
+    val child = j3.threads.J3Thread(
+      "c1", "Use $childSecret and $parentSecret", "/repo", "claude", null,
+      state = ThreadState.IDLE, sessionId = null, createdAt = 1, updatedAt = 2,
+      startedBy = j3.threads.StartedBy("p1", "Parent"),
+    )
+    val facts = ThreadFacts(child.id, child.title, "Claude", "/repo", ThreadState.IDLE, null, archived = false)
+    val report = startedThreads(
+      self,
+      listOf(child),
+      messaging = true,
+      facts = { facts },
+      canStop = { false },
+      titleOf = { c -> titleWithoutSecrets(c.title, c.firstPrompt, listOf(childSecret, parentSecret)) },
+    )
+    assertFalse(report.contains("child-only-secret"), "child secret leaked: $report")
+    assertFalse(report.contains("parent-only-secret"), "parent secret leaked: $report")
+  }
 }

@@ -1203,7 +1203,9 @@ class TalkService(
     if (self.project.isBlank() || isScratch(self.project)) return toolResult(REFUSED_NO_PROJECT, true)
     // Removal is project-wide. Filter on the exact project and the stored parent before looking up an agent or a session.
     val children = store.list().asSequence().filter { it.directChildOf(self) }.take(STARTED_LIST_MAX + 1).toList()
-    val report = startedThreads(self, children, levelOf(self.project) != Level.OFF, ::factsOf, canStop)
+    val report = startedThreads(self, children, levelOf(self.project) != Level.OFF, ::factsOf, canStop) { child ->
+      titleFor(factsOf(child), self.id)
+    }
     if (children.any { store.get(it.id)?.directChildOf(self) != true }) return closed()
     refusal()?.let { return toolResult(it, true) }
     if (!server.isCurrent(self.id, generation) || browserTurn(self.id) != turn) return closed()
