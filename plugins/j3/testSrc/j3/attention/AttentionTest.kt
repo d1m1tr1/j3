@@ -8,6 +8,7 @@ import j3.threads.J3Thread
 import j3.threads.ThreadState
 import j3.threads.TranscriptItem
 import j3.threads.TurnOutcome
+import kotlinx.coroutines.asCoroutineDispatcher
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
@@ -31,6 +32,16 @@ class AttentionTest {
     for (after in listOf(thread(), working(), waiting(), waiting(question = true), ended(TurnOutcome.DONE), ended(TurnOutcome.FAILED), ended(TurnOutcome.LIMITED))) {
       assertEquals(emptyList<AttentionEvent>(), attentionEvents(null, after, nowMs = now))
     }
+  }
+
+  @Test
+  fun `whether j3 is in front is asked on the thread of the windows`() {
+    val ui = java.util.concurrent.Executors.newSingleThreadExecutor { Thread(it, "the windows") }
+    try {
+      val asked = kotlinx.coroutines.runBlocking { askedOn(ui.asCoroutineDispatcher()) { Thread.currentThread().name } }
+      assertTrue(asked.startsWith("the windows"), asked)
+    }
+    finally { ui.shutdown() }
   }
 
   @Test

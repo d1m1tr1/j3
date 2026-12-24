@@ -7,6 +7,8 @@ import com.intellij.notification.NotificationType
 import com.intellij.openapi.application.ApplicationActivationListener
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.EDT
+import com.intellij.openapi.application.ModalityState
+import com.intellij.openapi.application.asContextElement
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.logger
@@ -157,14 +159,17 @@ internal class AttentionService(private val scope: CoroutineScope) {
     val threads = j3.projects.visibleThreads(store.list(), j3.workspaces.WorkspacesService.getInstance().removedFolders())
     val visible = visible()
     val now = System.currentTimeMillis()
+    val active = appActive()
     val events = tracker.changed(threads, { openAsks(store.transcript(it.id)) }, now)
-    for (event in events) deliver(event, visible)
-    showBadge(badgeCount(threads, visible, ApplicationManager.getApplication().isActive, now))
+    for (event in events) deliver(event, visible, active)
+    showBadge(badgeCount(threads, visible, active, now))
   }
 
-  private suspend fun deliver(event: AttentionEvent, visible: Set<String>) {
+  /** Whether j3 is the app in front. The windows say it, so it is asked on the UI thread, under a modal dialog too. */
+  private suspend fun appActive(): Boolean = askedOn(Dispatchers.EDT + ModalityState.any().asContextElement()) { ApplicationManager.getApplication().isActive }
+
+  private suspend fun deliver(event: AttentionEvent, visible: Set<String>, active: Boolean) {
     val settings = J3SettingsService.getInstance().loaded()
-    val active = ApplicationManager.getApplication().isActive
     val channel = if (shouldNotify(event, visible, active, settings)) attentionChannel(active) else null
     _delivered.update { (it + AttentionDelivery(event, channel)).takeLast(KEPT) }
     // The thread's title stays out of the log.
@@ -245,3 +250,6 @@ internal class AttentionService(private val scope: CoroutineScope) {
     private const val KEPT = 20
   }
 }
+
+/** What [ask] says when it runs in [ui], whatever thread the caller is on. */
+internal suspend fun <T> askedOn(ui: kotlin.coroutines.CoroutineContext, ask: () -> T): T = withContext(ui) { ask() }
