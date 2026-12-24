@@ -165,6 +165,15 @@ internal suspend fun browserPass(project: Project, picture: suspend (String) -> 
           said += "name='${tabLabel.accessibleContext.accessibleName}'"
           val splitters = FileEditorManagerEx.getInstanceEx(project).splitters
           said += "markWidth=${mark(far)?.run { "$width of $preferredSize drawn=${drawn(getFontMetrics(font))}" }}"
+          val panel = manager.getEditors(far).first().component
+          val policy = panel.focusTraversalPolicy
+          val stops = ArrayList<String>()
+          var part: java.awt.Component? = policy.getFirstComponent(panel)
+          while (part != null && javax.swing.SwingUtilities.isDescendingFrom(part, panel) && stops.size < 12) {
+            stops += part.accessibleContext?.accessibleName.orEmpty().ifEmpty { part.javaClass.name.substringAfterLast('.') + "/" + part.parent?.javaClass?.name?.substringAfterLast('.') }
+            part = policy.getComponentAfter(panel, part).takeIf { it !== policy.getFirstComponent(panel) }
+          }
+          said += "tabOrder=" + stops.joinToString(" > ")
           said += "lines=${project.service<ThreadTabLines>().lines(splitters).size}"
         }
         picture("browser-pass-works")
@@ -298,7 +307,10 @@ internal suspend fun tooltipEdge(): String = withContext(Dispatchers.EDT) {
       delay(100)
     }
     ImageIO.write(last, "png", J3Paths.home().resolve("dev-tooltip-edge.png").toFile())
-    "shown=$shown of 40 changes=$changes underPointer=${last.getRGB(at.x, at.y) != empty.getRGB(at.x, at.y)}"
+    // The last line of the window with ink of the tooltip: its shadow alone is fainter, and takes no pointer.
+    fun far(one: Int, two: Int) = (0..16 step 8).sumOf { kotlin.math.abs((one shr it and 255) - (two shr it and 255)) }
+    val lowest = (0 until last.height).lastOrNull { y -> (0 until last.width).any { x -> far(last.getRGB(x, y), empty.getRGB(x, y)) > 90 } } ?: -1
+    "shown=$shown of 40 changes=$changes pointer=${at.y} tooltipEnds=$lowest"
   }
   finally {
     window.dispose()
