@@ -813,6 +813,27 @@ class ThreadSessionLiveWorkTest {
   }
 
   @Test
+  fun aRestoredCodexToolWithNoProcessSettlesOnceAndKeepsTheBuild() = withTempHome {
+    agentTest { background ->
+      val table = processTable()
+      val notes = leftCommand(task = "command:notes").copy(command = "mcp.j3.update_notes", codex = true, outputPath = "")
+      val call = TranscriptItem.ToolCall(notes.toolKey, notes.command, "execute", j3.agents.ToolStatus.RUNNING)
+      val build = leftCommand(30, table.id(30).start.toString(), "build")
+      val (store, id) = leftStore(LiveCounts(commands = 2), call, notes, build)
+      val session = leftSession(store, id, background, table)
+      session.swept.join()
+      session.sweepBackground()
+      val items = store.transcript(id)
+      assertEquals("gone", items.filterIsInstance<TranscriptItem.Background>().single { it.key == notes.key }.state)
+      assertTrue(items.filterIsInstance<TranscriptItem.ToolCall>().single().interrupted)
+      assertEquals(1, items.filterIsInstance<TranscriptItem.CommandEnded>().size)
+      assertEquals(build.key, session.liveWork.value.live.single().key)
+      assertEquals(LiveCounts(commands = 1, since = build.startedAt), store.get(id)!!.live)
+      session.close()
+    }
+  }
+
+  @Test
   fun `at start every other running item ends GONE, says ended with session, writes no finishedAt and tells nothing`() = withTempHome {
     agentTest { background ->
       val table = processTable()

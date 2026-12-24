@@ -145,6 +145,29 @@ class ThreadSessionBackgroundTest {
   }
 
   @Test
+  fun anUnfinishedOrdinaryAcpCallEndsWithItsPrompt() = withTempHome {
+    agentTest { background ->
+      for (reason in listOf("end_turn", "cancelled")) {
+        val f = fixture(background) {
+          listOf(
+            AgentEvent.ToolCallStarted("notes", "mcp.j3.update_notes", "execute"),
+            AgentEvent.ToolCallUpdated("notes", ToolStatus.RUNNING, null, null, null),
+            AgentEvent.TurnEnded(reason),
+          )
+        }
+        try {
+          f.session.send("test")
+          assertTrue(f.items().filterIsInstance<TranscriptItem.ToolCall>().single().interrupted)
+          assertTrue(f.background().isEmpty() && f.session.liveWork.value.live.isEmpty())
+        }
+        finally {
+          f.session.close()
+        }
+      }
+    }
+  }
+
+  @Test
   fun `the recorded line makes the item finished, and adds the notice after the last item of the turn`() = withTempHome { home ->
     agentTest { background ->
       val (config, record) = config(home)
