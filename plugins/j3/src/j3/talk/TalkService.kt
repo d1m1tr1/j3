@@ -277,8 +277,8 @@ class TalkService(
   private val projectBoardChoice: (projectPath: String) -> ProjectBoardChoice? = { null },
   /** Stores the board of a project, or that it has none. */
   private val saveProjectBoard: (projectPath: String, ProjectBoardChoice?) -> Unit = { _, _ -> },
-  /** Injectable test gate; production always uses [FLUENT_ISSUES_ENABLED] (false until F5/F6 cards ship). */
-  private val issuesEnabled: Boolean = FLUENT_ISSUES_ENABLED,
+  /** Whether this service offers the tools for issues; a test says it by itself. */
+  private val issuesEnabled: Boolean = FLUENT_ISSUES_ENABLED && artifactsEnabled,
   /** Called after a wait finishes and schedules a durable message so the session drains it through `mayGive()`. */
   private val onDurableWaiting: (threadId: String) -> Unit = {},
 ) : TalkHost, TalkLink, AutoCloseable {
@@ -412,7 +412,7 @@ class TalkService(
       else remove(TOOL_ASK_DECISION)
     }
     if (waitsOn(self)) addAll(waitToolNames)
-    if (issuesEnabled) {
+    if (issuesOn(self)) {
       add(TOOL_ISSUE_LIST)
       add(TOOL_ISSUE_READ)
       if (store.get(self.id)?.isReview != true) add(TOOL_ISSUE_CHANGE)
@@ -461,6 +461,9 @@ class TalkService(
 
   /** As j3's other tools for its own thread, and not in a review: it starts turns. */
   private fun waitsOn(self: ThreadFacts): Boolean = FLUENT_CARDS_ENABLED && artifactsOn(self) && store.get(self.id)?.isReview != true
+
+  /** Not in an archived thread, and not in a project that was taken out of j3. In a review they only read. */
+  private fun issuesOn(self: ThreadFacts): Boolean = issuesEnabled && !self.archived && !j3.projects.hiddenByRemoval(self.project, removed())
 
   private fun fileUnavailable(name: String): String = when (name) {
     in artifactToolNames -> ARTIFACT_UNAVAILABLE
@@ -540,7 +543,7 @@ class TalkService(
 
   override fun issues(self: ThreadFacts, name: String, args: JsonObject, generation: Long): JsonObject {
     fun denied(msg: String = "Issues are unavailable for this thread.") = toolResult(msg, true)
-    if (!issuesEnabled || name !in issueToolNames) return denied()
+    if (!issuesOn(self) || name !in issueToolNames) return denied()
     val prompt = browserTurn(self.id) ?: return denied()
     val thread = store.get(self.id) ?: return denied()
     val stopped = synchronized(lock) { stops[self.id] }
@@ -1112,7 +1115,7 @@ class TalkService(
   override fun toolsFor(thread: J3Thread): j3.agents.AgentTools? {
     val self = factsOf(thread)
     if (levelOf(thread.projectPath) == Level.OFF && !startsOn(thread.projectPath) &&
-        !browserOn(self) && !notesOn(self) && !artifactsOn(self) && !issuesEnabled) return null
+        !browserOn(self) && !notesOn(self) && !artifactsOn(self) && !issuesOn(self)) return null
     return Lease(thread.id).open()
   }
 

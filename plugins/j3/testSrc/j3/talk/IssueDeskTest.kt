@@ -275,6 +275,16 @@ class IssueDeskTest {
   }
 
   @Test
+  fun `the tools are not there in an archived thread, and a review only reads`() = app {
+    val facts = talk.facts(id)!!
+    assertEquals(issueToolNames, talk.tools(facts) intersect issueToolNames)
+    assertTrue((talk.tools(facts.copy(archived = true)) intersect issueToolNames).isEmpty())
+    store.update(id) { it.copy(reviewOf = j3.review.ReviewOf("x", "T", "")) }
+    assertEquals(setOf(TOOL_ISSUE_LIST, TOOL_ISSUE_READ), talk.tools(facts) intersect issueToolNames)
+    assertTrue(refused(comment()))
+  }
+
+  @Test
   fun `three can wait, a settled thread and a rewind end what waits, and a press after that sends nothing`() = app {
     repeat(3) { comment("text $it") }
     assertTrue(refused(comment("one more")))
