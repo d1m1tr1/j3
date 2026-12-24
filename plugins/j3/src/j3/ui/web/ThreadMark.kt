@@ -25,8 +25,10 @@ import java.awt.Color
 import java.awt.Component
 import java.awt.Dimension
 import java.awt.Font
+import java.awt.FontMetrics
 import java.awt.Graphics
 import java.awt.Graphics2D
+import java.awt.Rectangle
 import java.awt.RenderingHints
 import java.awt.geom.Area
 import java.awt.geom.Ellipse2D
@@ -147,6 +149,20 @@ internal class ThreadButton(font: Font, press: () -> Unit) : JButton() {
 
   override fun getMinimumSize(): Dimension = preferredSize
 
+  /** The words as they are drawn with [metrics]: all of them when the button has the width that it asked for, whatever the scale of the screen makes of their width. */
+  fun drawn(metrics: FontMetrics): String {
+    val room = width - 2 * side - image.iconWidth - gap
+    if (getFontMetrics(font).stringWidth(words) <= room) return words
+    val none = Rectangle()
+    return SwingUtilities.layoutCompoundLabel(metrics, words, null, 0, SwingUtilities.LEFT, 0, SwingUtilities.LEFT, Rectangle(0, 0, room, height), none, Rectangle(), 0)
+  }
+
+  /** The control of the bar in the height that this got: the parts of the bar stand in the middle of it. */
+  private val top: Int get() = (height - KitSwing.space(BAR_CONTROL)) / 2
+
+  /** Where the words stand: on the line of the address. */
+  fun line(metrics: FontMetrics): Int = top + KitSwing.space(KitSpace.s0_5) + (KitSwing.space(BAR_CONTROL - 2 * KitSpace.s0_5) - metrics.height) / 2 + metrics.ascent
+
   override fun paintComponent(g: Graphics) {
     val copy = g.create() as Graphics2D
     try {
@@ -154,7 +170,7 @@ internal class ThreadButton(font: Font, press: () -> Unit) : JButton() {
       copy.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
       copy.setRenderingHint(RenderingHints.KEY_STROKE_CONTROL, RenderingHints.VALUE_STROKE_PURE)
       val high = minOf(height, preferredSize.height)
-      val top = (height - high) / 2
+      val top = top + (KitSwing.space(BAR_CONTROL) - high) / 2
       val over = isEnabled && (model.isRollover || model.isPressed)
       val other = mark?.other == true
       val stroke = KitSwing.space(if (isFocusOwner) 2 else 1).toDouble()
@@ -170,16 +186,11 @@ internal class ThreadButton(font: Font, press: () -> Unit) : JButton() {
         copy.draw(edge)
       }
       val icon = image
-      icon.paintIcon(this, copy, side, (height - icon.iconHeight) / 2)
+      icon.paintIcon(this, copy, side, top + (high - icon.iconHeight) / 2)
       if (short) return
       copy.font = font
       copy.color = KitSwing.color(if (mark == null) KitColor.InkSubtle else if (over || other) KitColor.Ink else KitColor.InkMuted)
-      val metrics = copy.fontMetrics
-      val x = side + icon.iconWidth + gap
-      val none = java.awt.Rectangle()
-      copy.drawString(
-        SwingUtilities.layoutCompoundLabel(metrics, words, null, 0, SwingUtilities.LEFT, 0, SwingUtilities.LEFT, java.awt.Rectangle(x, 0, width - side - x, height), none, java.awt.Rectangle(), 0),
-        x, (height - metrics.height) / 2 + metrics.ascent)
+      copy.drawString(drawn(copy.fontMetrics), side + icon.iconWidth + gap, line(copy.fontMetrics))
     }
     finally {
       copy.dispose()

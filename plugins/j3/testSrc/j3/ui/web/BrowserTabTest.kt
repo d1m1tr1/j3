@@ -689,6 +689,78 @@ class BrowserTabTest {
     }
   }
 
+  /** [part] in the size that it has, drawn [scale] times as large, on the ground of the bar. */
+  private fun drawn(part: java.awt.Component, scale: Int): java.awt.image.BufferedImage {
+    val image = java.awt.image.BufferedImage(part.width * scale, part.height * scale, java.awt.image.BufferedImage.TYPE_INT_RGB)
+    val g = image.createGraphics()
+    g.color = j3.ui.kit.KitSwing.color(j3.ui.kit.KitColor.SurfaceIsland)
+    g.fillRect(0, 0, image.width, image.height)
+    g.scale(scale.toDouble(), scale.toDouble())
+    part.printAll(g)
+    g.dispose()
+    return image
+  }
+
+  @Test
+  fun `a button of the bar that is off is dim`() = withPanel(ofFile = false) { panel, _, _ ->
+    com.intellij.openapi.util.IconLoader.activate()
+    try {
+      fun strongest(): Int {
+        panel.sized(672)
+        val image = drawn(panel.button("Back"), 2)
+        val ground = java.awt.Color(image.getRGB(0, 0)).let { it.red + it.green + it.blue }
+        return (0 until image.width).maxOf { x -> (0 until image.height).maxOf { y -> kotlin.math.abs(java.awt.Color(image.getRGB(x, y)).let { it.red + it.green + it.blue } - ground) } }
+      }
+      panel.showState(BrowserState(shop, back = true))
+      val on = strongest()
+      panel.showState(BrowserState(shop, back = false))
+      val off = strongest()
+      assertTrue(on > 200 && off in 60..on * 4 / 5, "on $on, off $off")
+    }
+    finally {
+      com.intellij.openapi.util.IconLoader.deactivate()
+    }
+  }
+
+  @Test
+  fun `what has the room for all of its words shows all of them, on every screen`() = withPanel(ofFile = false) { panel, _, _ ->
+    val mark = panel.threadButton()
+    val font = mark.font
+    for (scale in listOf(1.0, 1.25, 1.5, 2.0)) {
+      val metrics = java.awt.image.BufferedImage(1, 1, java.awt.image.BufferedImage.TYPE_INT_RGB).createGraphics().run { this.scale(scale, scale); getFontMetrics(font) }
+      for (name in listOf("Plan the release", "Round the totals", "No thread", "il il il il il")) {
+        panel.showThread(threadMark(ownThread.copy(title = name), "t", false))
+        mark.short = false
+        mark.size = mark.preferredSize
+        assertEquals(name, mark.drawn(metrics), "$scale")
+      }
+      panel.showState(BrowserState("https://tern.example/coats/winter"))
+      val field = panel.field()
+      val whole = metrics.stringWidth("tern.example") + metrics.stringWidth("/coats/winter")
+      field.setSize(whole, 20)
+      assertEquals("/coats/winter", field.drawn(whole, metrics).after, "$scale")
+      field.setSize(whole - 3, 20)
+      assertTrue(field.drawn(whole - 3, metrics).let { metrics.stringWidth(it.strong) + metrics.stringWidth(it.after) } <= whole - 3, "nothing is cut at the edge: $scale")
+    }
+    panel.showThread(threadMark(ownThread.copy(title = "x".repeat(200)), "t", false))
+    mark.size = mark.preferredSize
+    assertTrue(mark.drawn(mark.getFontMetrics(font)).endsWith("..."))
+  }
+
+  @Test
+  fun `the name of the thread stands on the line of the address`() = withPanel(ofFile = false) { panel, _, _ ->
+    panel.showState(BrowserState(shop))
+    panel.showThread(threadMark(ownThread, "t", false))
+    for (size in 12..17) {
+      val font = panel.field().font.deriveFont(size.toFloat())
+      panel.field().font = font
+      panel.threadButton().font = font
+      panel.sized(672)
+      fun line(part: java.awt.Component, inside: Int) = SwingUtilities.convertPoint(part, 0, inside, panel).y
+      assertEquals(line(panel.field(), panel.field().line(panel.field().getFontMetrics(font))), line(panel.threadButton(), panel.threadButton().line(panel.threadButton().getFontMetrics(font))), "$size")
+    }
+  }
+
   /** The frame B6 as it is built. */
   @Test
   fun `pictures of the thread of a tab`() = withPanel(ofFile = false) { panel, _, _ ->

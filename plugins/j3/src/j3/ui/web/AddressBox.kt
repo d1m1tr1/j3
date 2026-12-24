@@ -12,6 +12,7 @@ import java.awt.BasicStroke
 import java.awt.BorderLayout
 import java.awt.Dimension
 import java.awt.Font
+import java.awt.FontMetrics
 import java.awt.Graphics
 import java.awt.Graphics2D
 import java.awt.RenderingHints
@@ -97,8 +98,11 @@ internal class AddressField(font: Font) : JTextField() {
 
   override fun getMinimumSize() = Dimension(0, preferredSize.height)
 
-  /** What is drawn without the focus in [room]. */
-  fun drawn(room: Int = width): AddressText = getFontMetrics(font).let { metrics -> fitAddress(addressText(text, localFile), room, metrics::stringWidth) }
+  /** What is drawn without the focus in [room], measured as it is drawn: by the [metrics] of the picture, which follow the scale of the screen. */
+  fun drawn(room: Int = width, metrics: FontMetrics = getFontMetrics(font)): AddressText = fitAddress(addressText(text, localFile), room, metrics::stringWidth)
+
+  /** Where the text stands. */
+  fun line(metrics: FontMetrics): Int = (height - metrics.height) / 2 + metrics.ascent
 
   override fun paintComponent(g: Graphics) {
     if (active && text.isNotEmpty()) {
@@ -112,13 +116,13 @@ internal class AddressField(font: Font) : JTextField() {
       com.intellij.util.ui.GraphicsUtil.setupAntialiasing(copy)
       val metrics = copy.getFontMetrics(font)
       copy.font = font
-      val line = (height - metrics.height) / 2 + metrics.ascent
+      val line = line(metrics)
       if (text.isEmpty()) {
         copy.color = KitSwing.color(KitColor.InkMuted)
         copy.drawString(browserWord("address.empty"), 0, line)
         return
       }
-      val parts = drawn()
+      val parts = drawn(width, metrics)
       var x = 0
       // Each part by itself: a text that runs from right to left stays in its place.
       for ((part, color) in listOf(parts.before to KitColor.InkMuted, parts.strong to KitColor.Ink, parts.after to KitColor.InkMuted)) {

@@ -25,11 +25,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.awt.AlphaComposite
 import java.awt.BorderLayout
 import java.awt.CardLayout
 import java.awt.Dimension
 import java.awt.FlowLayout
 import java.awt.Graphics
+import java.awt.Graphics2D
 import java.awt.GridBagConstraints
 import java.awt.GridBagLayout
 import java.awt.event.FocusAdapter
@@ -65,8 +67,24 @@ private fun label(words: String) = JLabel().apply {
   font = smallFont()
 }
 
+/** How much of a button that is off is seen, as the board has it. */
+private const val OFF = 0.55f
+
 /** The native button UI reserves a dialog button's width even for an icon alone. */
 private class BarButton : JButton() {
+  /** The theme draws the icon of a button that is off as any other. */
+  override fun paintComponent(g: Graphics) {
+    if (isEnabled) return super.paintComponent(g)
+    val copy = g.create() as Graphics2D
+    try {
+      copy.composite = AlphaComposite.getInstance(AlphaComposite.SRC_OVER, OFF)
+      super.paintComponent(copy)
+    }
+    finally {
+      copy.dispose()
+    }
+  }
+
   fun widthFor(words: String?): Int {
     if (words.isNullOrEmpty()) return px(BAR_CONTROL)
     val image = icon?.let { it.iconWidth + iconTextGap } ?: 0
