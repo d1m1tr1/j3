@@ -31,7 +31,7 @@ private val decisionId = Regex("[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}")
 private val approvalStart = Regex(
   """(?i)^\W*(?:(?:yes|no|ok|okay|sure)\W+)?(?:(?:always|never)\s+(?:allow|deny)|allow|deny|don't\s+allow|do\s+not\s+allow|""" +
   """disallow|approve|reject|grant|permit|authori[sz]e|accept|send\s+once|""" +
-  """post|save|move|close\s+issue|reopen\s+issue|continue|don't\s+ask\s+again|do\s+not\s+ask\s+again)\b""",
+  """post|save|move|run|delete|install|close\s+issue|reopen\s+issue|continue|don't\s+ask\s+again|do\s+not\s+ask\s+again)\b""",
 )
 
 /** The whole words of other j3 cards. On a decision they could look like the answer to a request. */
@@ -40,7 +40,7 @@ private val cardWords = setOf(
   "post", "save", "move", "close issue", "reopen issue", "continue", "don't ask again", "do not ask again",
 )
 
-private val actionQuestion = Regex("""(?i)\b(?:allow|approve|post|run|delete|install)\b""")
+private val actionQuestion = Regex("""(?i)\b(?:allow|approve|post|run|delete|install|save|move|close|reopen|continue)\b""")
 
 /** A decision grants nothing, so its choices must not look like the buttons of a permission card. */
 internal fun approvalOption(option: String, question: String? = null): Boolean {
@@ -73,7 +73,7 @@ internal fun decisionRequest(
   }
   else emptyList()
   if (options.distinctBy { it.lowercase() }.size != options.size) return null
-  if (options.any(::approvalOption)) return null
+  if (options.any { approvalOption(it, question) }) return null
   val turn = turnOf(visibleItems(items)).takeIf { it > 0 } ?: return null
   return ThreadDecision(UUID.randomUUID().toString(), question, options, context, at, turn)
 }

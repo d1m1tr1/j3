@@ -89,19 +89,35 @@ private fun copyQuestionPicture(workDir: String, rawPath: String, threadFolder: 
     if (Files.isSymbolicLink(cur)) return null
   }
   if (!Files.isRegularFile(src, NOFOLLOW_LINKS)) return null
-  val size = try { Files.size(src) } catch (_: Exception) { return null }
-  if (size !in 1L..QUESTION_PICTURE_MAX_BYTES.toLong()) return null
+  val bytes = try {
+    Files.newInputStream(src, NOFOLLOW_LINKS).use { input ->
+      input.readNBytes(QUESTION_PICTURE_MAX_BYTES + 1)
+    }
+  }
+  catch (_: Exception) {
+    return null
+  }
+  if (bytes.isEmpty() || bytes.size > QUESTION_PICTURE_MAX_BYTES) return null
+  if (!hasKnownImageHeader(bytes)) return null
   val ext = src.fileName.toString().substringAfterLast('.', "png").lowercase()
   val picsDir = threadFolder.resolve("question-pictures")
   return try {
     Files.createDirectories(picsDir)
     val dest = picsDir.resolve("${UUID.randomUUID()}.$ext")
-    Files.copy(src, dest)
+    Files.write(dest, bytes)
     dest.toString()
   }
   catch (_: Exception) {
     null
   }
+}
+
+private fun hasKnownImageHeader(bytes: ByteArray): Boolean {
+  if (bytes.size >= 8 && bytes[0] == (-119).toByte() && bytes[1] == 'P'.code.toByte() && bytes[2] == 'N'.code.toByte() && bytes[3] == 'G'.code.toByte()) return true
+  if (bytes.size >= 3 && bytes[0] == (-1).toByte() && bytes[1] == (-40).toByte() && bytes[2] == (-1).toByte()) return true
+  if (bytes.size >= 6 && String(bytes, 0, 6, Charsets.US_ASCII).let { it == "GIF87a" || it == "GIF89a" }) return true
+  if (bytes.size >= 12 && String(bytes, 0, 4, Charsets.US_ASCII) == "RIFF" && String(bytes, 8, 4, Charsets.US_ASCII) == "WEBP") return true
+  return false
 }
 
 internal fun askQuestionsCall(
@@ -118,7 +134,8 @@ internal fun askQuestionsCall(
   if (args.keys.any { it !in ASK_Q_KEYS }) return err("Supply 1 to 4 questions, and optionally picture and request_id.")
   val requestId = if ("request_id" in args) {
     (args["request_id"] as? JsonPrimitive)?.takeIf { it.isString && Q_REQ_ID.matches(it.content) }?.content
-      ?: return err("Supply a valid request_id (1 to 64 letters, digits, - or _).")
+      ?.takeIf { mask(it) == it && withoutSecrets(it, emptyList()) == it }
+      ?: return err("Supply a valid request_id (1 to 64 letters, digits, - or _) without secrets.")
   }
   else null
   val rawList = args["questions"] as? JsonArray ?: return err("Supply 1 to 4 questions.")
@@ -154,66 +171,81 @@ internal fun askQuestionsCall(
     val p = (args["picture"] as? JsonPrimitive)?.takeIf { it.isString }?.content
       ?: return err("Supply a valid picture path (PNG, JPEG, GIF or WebP, at most 8 MiB).")
     if (hasForbiddenChars(p)) return err("The picture path contains forbidden characters.")
+    if (safeLine(maskSecrets(maskBearer(withoutSecrets(mask(p), emptyList())))) != p) {
+      return err("Take out what looks like a secret from the picture path.")
+    }
     p
   }
   else null
-  val items = store.peekTranscriptOrNull(threadId) ?: return err("Questions are unavailable for this thread or turn.")
-  // Idempotent replay by request_id.
-  if (requestId != null) {
-    visibleItems(items).mapNotNull { (it as? TranscriptItem.Notice)?.questionSet }.firstOrNull { it.requestId == requestId }?.let { existing ->
-      return toolResult(buildJsonObject {
-        put("asked", true)
-        put("id", existing.id)
-        putJsonArray("question_ids") { existing.questions.forEach { add(it.id) } }
-      }.toString(), false)
+  val lock = questionLocks.computeIfAbsent(threadId) { Any() }
+  synchronized(lock) {
+    val items = store.peekTranscriptOrNull(threadId) ?: return err("Questions are unavailable for this thread or turn.")
+    // Idempotent replay by request_id.
+    if (requestId != null) {
+      visibleItems(items).mapNotNull { (it as? TranscriptItem.Notice)?.questionSet }.firstOrNull { it.requestId == requestId }?.let { existing ->
+        return toolResult(buildJsonObject {
+          put("asked", true)
+          put("id", existing.id)
+          putJsonArray("question_ids") { existing.questions.forEach { add(it.id) } }
+        }.toString(), false)
+      }
     }
+    // Only one open question set at a time per thread.
+    openQuestionSet(items)?.let { existing ->
+      return err("A question set is already open in this thread (id: ${existing.id}). Wait for the user to answer or dismiss it.")
+    }
+    val copiedPic = if (picRaw != null) {
+      copyQuestionPicture(thread.workDir, picRaw, store.notesFile(threadId).parent)
+        ?: return err("The picture could not be read. Use a PNG, JPEG, GIF or WebP inside this folder, at most 8 MiB, with no links.")
+    }
+    else null
+    if (!valid()) return err("Questions are unavailable for this thread or turn.")
+    val set = QuestionSet(
+      id = UUID.randomUUID().toString(),
+      questions = parsed,
+      pictureCopy = copiedPic,
+      pictureName = picRaw?.substringAfterLast('/'),
+      askedAt = at,
+      requestId = requestId,
+    )
+    val notice = TranscriptItem.Notice(
+      key = "qset-${set.id}",
+      text = if (parsed.size == 1) "1 question" else "${parsed.size} questions",
+      isError = false,
+      questionSet = set,
+    )
+    if (!store.appendFlushed(threadId, notice)) return err("Could not save the questions. Try again.")
+    return toolResult(buildJsonObject {
+      put("asked", true)
+      put("id", set.id)
+      putJsonArray("question_ids") { parsed.forEach { add(it.id) } }
+    }.toString(), false)
   }
-  // Only one open question set at a time per thread.
-  openQuestionSet(items)?.let { existing ->
-    return err("A question set is already open in this thread (id: ${existing.id}). Wait for the user to answer or dismiss it.")
-  }
-  val copiedPic = if (picRaw != null) {
-    copyQuestionPicture(thread.workDir, picRaw, store.notesFile(threadId).parent)
-      ?: return err("The picture could not be read. Use a PNG, JPEG, GIF or WebP inside this folder, at most 8 MiB, with no links.")
-  }
-  else null
-  if (!valid()) return err("Questions are unavailable for this thread or turn.")
-  val set = QuestionSet(
-    id = UUID.randomUUID().toString(),
-    questions = parsed,
-    pictureCopy = copiedPic,
-    pictureName = picRaw?.substringAfterLast('/'),
-    askedAt = at,
-    requestId = requestId,
-  )
-  val notice = TranscriptItem.Notice(
-    key = "qset-${set.id}",
-    text = if (parsed.size == 1) "1 question" else "${parsed.size} questions",
-    isError = false,
-    questionSet = set,
-  )
-  if (!store.appendFlushed(threadId, notice)) return err("Could not save the questions. Try again.")
-  return toolResult(buildJsonObject {
-    put("asked", true)
-    put("id", set.id)
-    putJsonArray("question_ids") { parsed.forEach { add(it.id) } }
-  }.toString(), false)
 }
 
-/** Save the user's answers atomically in one notice; returns the formatted answer block on success, or null if save failed. */
+private val questionLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
+
+/** Save the user's answers atomically in one notice; returns the formatted answer block on success, or null if save failed or already replied. */
 internal fun saveQuestionAnswers(
   store: ThreadStore, threadId: String, set: QuestionSet, answers: List<QuestionAnswer>, at: Long,
 ): String? {
-  val sanitized = answers.map { it.copy(answer = it.answer?.take(QUESTION_ANSWER_MAX_CHARS)) }
-  val reply = QuestionSetReply(set.id, sanitized, at, dismissed = false)
-  val notice = TranscriptItem.Notice(
-    key = "qset-reply-${set.id}",
-    text = if (set.questions.size == 1) "1 question · your answers" else "${set.questions.size} questions · your answers",
-    isError = false,
-    questionSetReply = reply,
-  )
-  if (!store.appendFlushed(threadId, notice)) return null
-  return formatQuestionAnswersBlock(set, reply)
+  val lock = questionLocks.computeIfAbsent(threadId) { Any() }
+  synchronized(lock) {
+    val existing = store.peekTranscriptOrNull(threadId)?.let(::visibleItems) ?: return null
+    if (existing.any { (it as? TranscriptItem.Notice)?.questionSetReply?.setId == set.id }) return null
+    val validIds = set.questions.mapTo(HashSet()) { it.id }
+    val sanitized = answers.filter { it.questionId in validIds }.distinctBy { it.questionId }
+      .map { it.copy(answer = it.answer?.take(QUESTION_ANSWER_MAX_CHARS)) }
+    val reply = QuestionSetReply(set.id, sanitized, at, dismissed = false)
+    val notice = TranscriptItem.Notice(
+      key = "qset-reply-${set.id}",
+      text = if (set.questions.size == 1) "1 question · your answers" else "${set.questions.size} questions · your answers",
+      isError = false,
+      questionSetReply = reply,
+    )
+    if (!store.appendFlushed(threadId, notice)) return null
+    return formatQuestionAnswersBlock(set, reply)
+  }
 }
 
 /** Merge both legacy `ask_decision` entries and new `ask_questions` sets into `list_decisions` output. */

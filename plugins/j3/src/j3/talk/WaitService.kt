@@ -89,11 +89,13 @@ private fun formatDurationMinutes(startedAt: Long, endedAt: Long): String {
 
 private fun formatWaitOutcomeMessage(wait: ThreadWait, endedAt: Long, reason: String? = null): String {
   val dur = formatDurationMinutes(wait.startedAt, endedAt)
+  val safeTarget = j3.projects.safeLine(maskSecrets(maskBearer(withoutSecrets(wait.targetId, emptyList()))))
   val label = when (wait.kind) {
-    WaitKind.RUN -> "run ${wait.targetId}"
-    WaitKind.CHECKS -> "checks of PR #${wait.targetId}"
-    WaitKind.RELEASE -> "release ${wait.targetId}"
+    WaitKind.RUN -> "run $safeTarget"
+    WaitKind.CHECKS -> "checks of PR #$safeTarget"
+    WaitKind.RELEASE -> "release $safeTarget"
   }
+  val safeReason = reason?.takeIf { it.isNotBlank() }?.let { j3.projects.safeLine(maskSecrets(maskBearer(withoutSecrets(it, emptyList())))) }
   val status = when (wait.outcome) {
     WaitOutcome.PASSED -> "$label passed · $dur"
     WaitOutcome.FAILED -> "$label failed · $dur"
@@ -102,15 +104,15 @@ private fun formatWaitOutcomeMessage(wait: ThreadWait, endedAt: Long, reason: St
     WaitOutcome.RERUN -> "$label was started again on GitHub. j3 stopped waiting."
     WaitOutcome.TIMED_OUT -> "$label has not ended after $dur. j3 stopped waiting."
     WaitOutcome.STOPPED -> "You stopped waiting for $label."
-    WaitOutcome.NOT_KNOWN, null -> "It is not known how $label ended. j3 stopped waiting." + (if (!reason.isNullOrBlank()) " $reason" else "")
+    WaitOutcome.NOT_KNOWN, null -> "It is not known how $label ended. j3 stopped waiting." + (if (safeReason != null) " $safeReason" else "")
   }
   return buildString {
     append("[j3: wait ${wait.id}]\n")
     append(status)
-    if (!wait.url.isNullOrBlank()) append("\nLink: ${wait.url}")
+    if (!wait.url.isNullOrBlank()) append("\nLink: ${j3.projects.safeLine(maskSecrets(maskBearer(withoutSecrets(wait.url, emptyList()))))}")
     if (wait.failedNames.isNotEmpty()) {
       append("\nFailed: ")
-      append(wait.failedNames.take(MAX_FAILED_NAMES).joinToString(", "))
+      append(wait.failedNames.take(MAX_FAILED_NAMES).joinToString(", ") { j3.projects.safeLine(maskSecrets(maskBearer(withoutSecrets(it, emptyList())))) })
     }
   }
 }
@@ -125,6 +127,7 @@ internal fun waitForCall(
   repo: String?,
   probe: (repo: String, kind: WaitKind, targetId: String, boundTo: String?) -> WaitProbe,
   now: Long,
+  sourceKey: String? = null,
   valid: () -> Boolean,
 ): JsonObject {
   fun err(msg: String) = toolResult(msg, true)
@@ -177,7 +180,7 @@ internal fun waitForCall(
     is WaitProbe.Deleted -> err(initial.reason.ifBlank { "The target could not be found on GitHub." })
     is WaitProbe.StillRunning -> {
       if (!valid()) return err("Waiting is unavailable for this thread or turn.")
-      val wait = ThreadWait(
+      val candidate = ThreadWait(
         id = UUID.randomUUID().toString(),
         kind = kind,
         targetId = targetId,
@@ -186,14 +189,29 @@ internal fun waitForCall(
         startedAt = now,
         endsAt = now + minutes * 60_000L,
         url = initial.url,
+        sourceKey = sourceKey,
       )
+      var stored: ThreadWait? = null
+      var tooMany = false
       store.update(threadId) { current ->
-        current.copy(waits = current.waits + wait)
+        val existing = current.waits.firstOrNull { it.outcome == null && it.kind == kind && it.targetId == targetId && it.repo == repo }
+        if (existing != null) {
+          stored = existing
+          return@update current
+        }
+        if (current.waits.count { it.outcome == null } >= MAX_WAITS_PER_THREAD) {
+          tooMany = true
+          return@update current
+        }
+        stored = candidate
+        current.copy(waits = current.waits + candidate)
       }
+      if (tooMany) return err("You can have at most $MAX_WAITS_PER_THREAD waits in one thread.")
+      val saved = stored ?: return err("Waiting is unavailable for this thread or turn.")
       toolResult(buildJsonObject {
         put("waiting", true)
-        put("id", wait.id)
-        put("ends_at_ms", wait.endsAt)
+        put("id", saved.id)
+        put("ends_at_ms", saved.endsAt)
       }.toString(), false)
     }
   }
@@ -327,10 +345,22 @@ internal fun pollWaitsOnce(
       }
     }
     if (changed) {
+      val byId = updatedWaits.associateBy { it.id }
+      val msgByWaitId = toSchedule.associateBy { it.id.removePrefix("wait-") }
       store.update(thread.id) { current ->
-        var next = current.copy(waits = updatedWaits)
-        for (msg in toSchedule) {
-          next = scheduleDurableMessage(next, msg).thread
+        val mergedWaits = current.waits.map { live ->
+          val polled = byId[live.id] ?: return@map live
+          // Never overwrite a wait that was concurrently stopped or updated while probing.
+          if (live.outcome != null && live.messageId != null) live
+          else if (live.outcome != null && polled.outcome != live.outcome) live
+          else polled
+        }
+        var next = current.copy(waits = mergedWaits)
+        for (live in mergedWaits) {
+          val msg = msgByWaitId[live.id] ?: continue
+          if (live.messageId == msg.id) {
+            next = scheduleDurableMessage(next, msg).thread
+          }
         }
         next
       }
