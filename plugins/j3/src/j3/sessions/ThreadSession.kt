@@ -4909,6 +4909,9 @@ class ThreadSession(
       }
       // Noted also for a switch that was overtaken: the agent is where the switch left it, whatever the thread wants now.
       if (switched) agentIsIn(connection, agentMode) else switchEnded(connection, before)
+      // The session let this agent go before it answered. What it said is not said of the thread, nor of the agent it has
+      // now: that one is told the thread's mode by its own start, which waits for this to end.
+      if (this.connection !== connection) return true
       modeTold = ModeTold(mode, switched, revision)
       // The mode was written again meanwhile: what the agent said about the older one no longer counts.
       if (modeLock.withLock { modeRevision != revision }) continue
@@ -4919,6 +4922,7 @@ class ThreadSession(
         // Nothing but its session says which mode this agent is in. The thread does not keep a mode the agent
         // refused: j3 would answer its requests under a mode the menu does not show.
         modeLock.withLock {
+          if (this.connection !== connection) return true
           if (modeRevision != revision) return@withLock
           modeRevision++
           store.update(threadId) { it.copy(permissionMode = PermissionMode.SUPERVISED, modeBeforePlan = null) }
