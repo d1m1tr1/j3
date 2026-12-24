@@ -261,11 +261,13 @@ class AgentStatesService(private val scope: CoroutineScope) {
 
   /**
    * The agents were stored anew, with other programs for [ids]: what was known of the ones before says nothing of these.
-   * The open pages look again too: an agent of the user's own can have another command.
+   * The open pages look again too: an agent of the user's own can have another command. What they checked of a program
+   * that is the same stays.
    */
   fun programsChanged(ids: Collection<String>) {
     ids.forEach(book::forget)
-    for (each in listOf(states) + pages) each.refresh(anew = true)
+    states.refresh(anew = true)
+    pages.forEach { it.refresh() }
   }
 
   /** The program of [agentId] can be another one or signed in now, by an act of the user's: it is asked, for the app and for each page. */

@@ -99,4 +99,26 @@ class PageLookTest {
     }
     finally { j3.agents.AgentPrograms.forTest = null }
   }
+
+  @Test
+  fun `an Apply of another window leaves a page the sign-in that it checked`(@org.junit.jupiter.api.io.TempDir dir: java.nio.file.Path) = agentTest { scope ->
+    j3.agents.fakeCli(dir, "claude", "2.1.357")
+    val finder = j3.agents.AgentProgramFinder({ mapOf("PATH" to "$dir") }, home = "$dir")
+    j3.agents.AgentPrograms.forTest = finder
+    try {
+      // A press of Check Again found out that Claude Code is signed in.
+      val asked = AgentStates(scope, { AgentState(true, null, true, "") }, cli = { finder.cli(it.id, null) })
+      asked.refresh("claude", handshake = true)
+      asked.checks.first { it["claude"] is AgentCheck.Known }
+      val service = AgentStatesService(scope).also { it.stored = { emptyList() } }
+      val page = service.forPage(listOf(AgentProgram("codex", "$dir/codex")), from = asked)
+      fun signedIn() = (page.checks.value["claude"] as? AgentCheck.Known)?.state?.signedIn
+      assertEquals(true, signedIn())
+      service.programsChanged(emptyList())
+      page.checks.first { it["claude"] is AgentCheck.Known }
+      assertEquals(true, signedIn())
+      page.close()
+    }
+    finally { j3.agents.AgentPrograms.forTest = null }
+  }
 }
