@@ -563,6 +563,33 @@ class ThreadSessionCustomModesTest {
   }
 
   @Test
+  fun `the answer of a closed agent to a switch says nothing of the next one`() {
+    for (taken in listOf(false, true)) withTempHome {
+      agentTest { background ->
+        val first = ModeAgent(listOf("default", "auto"), "auto")
+        val second = ModeAgent(emptyList(), null)
+        val f = fixture(background, custom(first, second), PermissionMode.AUTO)
+        f.session.send("start")
+        val gate = CompletableDeferred<Unit>()
+        first.gate = gate
+        val picking = background.launch { f.session.selectPermissionMode(PermissionMode.SUPERVISED) }
+        first.reached.await()
+        f.session.close()
+        f.store.update(f.id) { it.copy(permissionMode = PermissionMode.SUPERVISED) }
+        // The next agent is there before the first one answers.
+        val sending = background.launch { f.session.send("hello") }
+        kotlinx.coroutines.withTimeoutOrNull(1_000) { while (f.session.reportedModes.value == null) kotlinx.coroutines.delay(5) }
+        if (!taken) first.refuses = setOf("default")
+        gate.complete(Unit)
+        picking.join()
+        sending.join()
+        assertEquals(null, f.session.reportedModes.value?.current, "taken=$taken")
+        assertTrue(second.prompts.single().first.trimEnd().endsWith("hello"), "${second.prompts} ${f.notices()}")
+      }
+    }
+  }
+
+  @Test
   fun `a switch that failed and one that was taken both end the leaving`() = withTempHome {
     agentTest { background ->
       val agent = ModeAgent(listOf("default", "auto"), "auto", refuses = setOf("default"))

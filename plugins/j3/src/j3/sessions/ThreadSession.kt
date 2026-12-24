@@ -4901,14 +4901,14 @@ class ThreadSession(
         connection.selectMode(agentMode)
       }
       catch (e: CancellationException) {
-        switchEnded(before)
+        switchEnded(connection, before)
         throw e
       }
       catch (_: Exception) {
         false
       }
       // Noted also for a switch that was overtaken: the agent is where the switch left it, whatever the thread wants now.
-      if (switched) agentIsIn(agentMode) else switchEnded(before)
+      if (switched) agentIsIn(connection, agentMode) else switchEnded(connection, before)
       modeTold = ModeTold(mode, switched, revision)
       // The mode was written again meanwhile: what the agent said about the older one no longer counts.
       if (modeLock.withLock { modeRevision != revision }) continue
@@ -4993,10 +4993,12 @@ class ThreadSession(
   /** The agent's own mode for each j3 mode, as this thread knows it now: of the session for an agent the user added. */
   private fun modeIdsNow(): Map<PermissionMode, String> = if (agent.learnsModes) _reportedModes.value?.ids.orEmpty() else agent.modeIds
 
-  /** Notes that the agent is in the mode [modeId] of its own now. Only kept for an agent the user added. */
-  private fun agentIsIn(modeId: String) {
+  /** Notes that the agent of [connection] is in the mode [modeId] of its own now. Only kept for an agent the user added, and not for one that the session let go. */
+  private fun agentIsIn(connection: AgentConnection, modeId: String) {
     while (true) {
       val before = _reportedModes.value ?: return
+      // After the modes were read: those of the next agent are others, and are not written over.
+      if (this.connection !== connection) return
       if (before.current == modeId || _reportedModes.compareAndSet(before, before.copy(current = modeId, leaving = null))) break
     }
   }
@@ -5013,11 +5015,12 @@ class ThreadSession(
     }
   }
 
-  /** The agent did not take the mode: it is where it was [before], unless it said something else meanwhile. */
-  private fun switchEnded(before: ReportedModes?) {
+  /** The agent of [connection] did not take the mode: it is where it was [before], unless it said something else meanwhile, or another agent is there now. */
+  private fun switchEnded(connection: AgentConnection, before: ReportedModes?) {
     if (before == null) return
     while (true) {
       val now = _reportedModes.value ?: return
+      if (this.connection !== connection) return
       if (now.current != null || _reportedModes.compareAndSet(now, now.copy(current = before.current, leaving = null))) return
     }
   }
@@ -5158,7 +5161,7 @@ class ThreadSession(
    * picked: the thread keeps its mode and the agent is put back in it, so it never acts more freely than the thread shows.
    */
   private suspend fun modeChanged(connection: AgentConnection, modeId: String, reducer: TranscriptReducer, turn: Long) {
-    agentIsIn(modeId)
+    agentIsIn(connection, modeId)
     val putBack = modeLock.withLock {
       val current = store.get(threadId)?.permissionMode ?: return
       val ids = modeIdsNow()
@@ -5232,7 +5235,7 @@ class ThreadSession(
       // Of an agent that the session let go: it changes nothing of the one it has now. A change of agent writes under
       // this lock, so all of this is before it, or none.
       if (this.connection !== connection) return
-      agentIsIn(modeId)
+      agentIsIn(connection, modeId)
       val current = store.get(threadId)?.permissionMode ?: return
       val ids = modeIdsNow()
       if (ids[current] == modeId) {
