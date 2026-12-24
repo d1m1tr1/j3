@@ -170,4 +170,11 @@ class ReviewerPickerTest {
     val pressed = OpeningKey(byKey = false) { now }
     assertEquals(true to true, pressed.down() to pressed.up())
   }
+
+  @Test
+  fun `the picker stays inside the window`() {
+    assertEquals(0, j3.ui.panel.pickerShift(left = 100, width = 300, right = 1392))
+    assertEquals(-150, j3.ui.panel.pickerShift(left = 1242, width = 300, right = 1392))
+    assertEquals(-40, j3.ui.panel.pickerShift(left = 40, width = 300, right = 200), "a window narrower than the picker: from its left edge")
+  }
 }

@@ -2,6 +2,7 @@ package j3.dev
 
 import com.intellij.ide.ui.LafManager
 import com.intellij.openapi.application.EDT
+import com.intellij.openapi.components.service
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.wm.ToolWindowManager
 import j3.agents.AgentDefinitions
@@ -17,8 +18,6 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import java.awt.KeyboardFocusManager
-import java.awt.event.KeyEvent
 import java.nio.file.Files
 import java.nio.file.Path
 import javax.accessibility.AccessibleContext
@@ -33,7 +32,7 @@ private fun named(at: AccessibleContext?, depth: Int = 0, fits: (String) -> Bool
 
 /**
  * `reviewer-shots` (#93, board `ThreadReviewer`): in the running app, light and dark, with Replay alone. The row Reviewer in Details and the
- * picker that a press on it opens; the press of Review with nobody picked, whose picker is answered by Enter; the review that starts, in
+ * picker that a press on it opens; the press of Review with nobody picked, whose picker is answered too; the review that starts, in
  * which a file is written meanwhile; the line about it and the row while it runs. Drawn as `reviewer-<theme>-<what>`.
  */
 internal suspend fun reviewerShots(
@@ -43,9 +42,10 @@ internal suspend fun reviewerShots(
   val store = ThreadSessions.getInstance().store
   val said = ArrayList<String>()
   suspend fun <T> ui(act: () -> T): T = withContext(Dispatchers.EDT) { act() }
-  suspend fun press(code: Int) = ui {
-    val to = KeyboardFocusManager.getCurrentKeyboardFocusManager().focusOwner
-    if (to == null) said += "NO FOCUS" else for (type in listOf(KeyEvent.KEY_PRESSED, KeyEvent.KEY_RELEASED)) to.dispatchEvent(KeyEvent(to, type, System.currentTimeMillis(), 0, code, if (code == KeyEvent.VK_ENTER) '\n' else KeyEvent.CHAR_UNDEFINED))
+  /** Presses Replay in the picker that is open, by its name: a window behind another app's has no keys. */
+  suspend fun pick(): String = ui {
+    java.awt.Window.getWindows().filter { it.isShowing }.firstNotNullOfOrNull { window -> named(window.accessibleContext) { it.startsWith("Replay") && "new session" in it } }
+      ?.let { row -> row.accessibleName.also { row.accessibleAction.doAccessibleAction(0) } } ?: "NO ROW"
   }
   suspend fun pressRow(): String = ui {
     val details = ToolWindowManager.getInstance(project).getToolWindow(J3Window.DETAILS.id)?.component
@@ -56,6 +56,8 @@ internal suspend fun reviewerShots(
   val laf = LafManager.getInstance()
   val was = ui { laf.currentUIThemeLookAndFeel }
   val folder = Path.of(repository)
+  val picks = project.service<j3.ui.panel.ReviewerPicks>()
+  picks.staysBehind = true
   try {
     for ((theme, name) in listOf(J3_LIGHT to "light", J3_DARK to "dark")) {
       ui { laf.setCurrentLookAndFeel(laf.installedThemes.first { it.id == theme }, false); laf.updateUI() }
@@ -68,11 +70,9 @@ internal suspend fun reviewerShots(
       val row = pressRow()
       delay(1_200)
       frame("reviewer-$name-details")
-      // None is where the keys begin: one down is Replay.
-      press(KeyEvent.VK_DOWN)
-      press(KeyEvent.VK_ENTER)
+      val first = pick()
       delay(1_500)
-      said += "$name row='$row' then picked=${picked(id)} review=${review(id) != null}"
+      said += "$name row='$row' pressed='$first' then picked=${picked(id)} review=${review(id) != null}"
       frame("reviewer-$name-picked")
       // Back to nobody, and the press of Review.
       withContext(Dispatchers.IO) { store.setReviewer(id, null) }
@@ -84,7 +84,7 @@ internal suspend fun reviewerShots(
       val button = ui { tab?.pressReview() }
       delay(1_500)
       frame("reviewer-$name-asks")
-      press(KeyEvent.VK_ENTER)
+      val second = pick()
       val made = withTimeoutOrNull(15_000) { while (review(id) == null) delay(20); review(id) }
       made?.id?.let(remember)
       // Somebody writes while the reviewer works, after j3 looked at the folder.
@@ -94,12 +94,13 @@ internal suspend fun reviewerShots(
       delay(1_500)
       frame("reviewer-$name-review")
       val line = made?.let { store.transcript(it.id).filterIsInstance<TranscriptItem.Notice>().lastOrNull { notice -> notice.look != null }?.text }
-      said += "button='$button' picked=${picked(id)} mode=${made?.let { store.get(it.id)?.permissionMode }} answered=${made?.let { m -> store.transcript(m.id).any { it is TranscriptItem.AgentMessage } }} line='$line'"
+      said += "button='$button' pressed='$second' picked=${picked(id)} mode=${made?.let { store.get(it.id)?.permissionMode }} answered=${made?.let { m -> store.transcript(m.id).any { it is TranscriptItem.AgentMessage } }} line='$line'"
       withContext(Dispatchers.IO) { for (file in listOf("Cart.kt", "Totals.kt")) Files.deleteIfExists(folder.resolve(file)) }
     }
   }
   finally {
     withContext(NonCancellable) {
+      picks.staysBehind = false
       j3.ui.windows.DetailsDev.folded.value = null
       ui { if (was != null) { laf.setCurrentLookAndFeel(was, false); laf.updateUI() } }
       withContext(Dispatchers.IO) { for (file in listOf("Cart.kt", "Totals.kt")) Files.deleteIfExists(folder.resolve(file)) }

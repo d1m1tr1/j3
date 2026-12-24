@@ -449,7 +449,10 @@ internal class ChangesTab(
   private var reviewFor: Pair<Triple<String, ChangeScope, String?>, Int>? = null
 
   /** How many files the list shows for the thread [threadId] in [scope] against [base]; null when it shows anything else. */
-  internal fun reviewFilesNow(threadId: String, scope: ChangeScope, base: String?): Int? = reviewFor?.takeIf { it.first == Triple(threadId, scope, base) }?.second
+  internal fun reviewFilesNow(threadId: String, scope: ChangeScope, base: String?): Int? = reviewFor?.takeIf { it.first == askedFor(threadId, scope, base) }?.second
+
+  /** What a review is of. The base counts for the branch alone: it is read later than the files, and is of no other scope. */
+  private fun askedFor(threadId: String, scope: ChangeScope, base: String?) = Triple(threadId, scope, base.takeIf { scope == ChangeScope.BRANCH })
 
   /**
    * What `Review` says now, or null while it is not drawn. It is drawn in the window's header, at the right of the
@@ -481,7 +484,7 @@ internal class ChangesTab(
   /** Says Review for [threadId] with [files] of [scope] against [base]; not drawn for none ([threadId] null). */
   private fun showReview(threadId: String?, scope: ChangeScope, base: String?, files: Int) {
     val before = reviewShown
-    reviewFor = threadId?.let { Triple(it, scope, base) to files }
+    reviewFor = threadId?.let { askedFor(it, scope, base) to files }
     if (threadId == null) {
       reviewShown = null
       reviewAsk = null

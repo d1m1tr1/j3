@@ -101,7 +101,7 @@ internal class ReviewerPicks(private val project: Project, private val scope: Co
       openReview(store.list(), threadId)?.let { return@launch show(it.id) }
       if (files <= 0 || !j3.review.reviewOffered(scope, thread.isReview).first) return@launch
       (fit(thread) as? ReviewFit.Can)?.let { return@launch start(thread, it, scope, base, files, scopeWords) }
-      open(PickFor.Changes(files), thread, opened, { filesNow() != null }, { popup -> anchor()?.takeIf { it.isShowing }?.let { popup.showUnderneathOf(it) } ?: popup.showCenteredInCurrentWindow(project) }) { row ->
+      open(PickFor.Changes(files), thread, opened, { filesNow() != null }, { popup -> anchor()?.takeIf { it.isShowing }?.let { inside(popup, it, java.awt.Point(0, it.height)) } ?: popup.showCenteredInCurrentWindow(project) }) { row ->
         val now = store.get(threadId) ?: return@open null
         openReview(store.list(), threadId)?.let { show(it.id); return@open null }
         val left = withContext(Dispatchers.EDT) { filesNow() } ?: return@open null
@@ -165,10 +165,23 @@ internal class ReviewerPicks(private val project: Project, private val scope: Co
 
   private var shown: JBPopup? = null
 
+  /** For a dev run, whose window can stand behind another app's: the picker stays open there. */
+  @Volatile internal var staysBehind = false
+
   /** Under the thing at [bounds] of the Compose content of [host]. */
   private fun showUnder(popup: JBPopup, host: JComponent?, bounds: androidx.compose.ui.geometry.Rect?) {
     if (host == null || !host.isShowing) popup.showCenteredInCurrentWindow(project)
-    else popup.show(com.intellij.ui.awt.RelativePoint(host, j3.ui.pointUnder(bounds, com.intellij.ui.scale.JBUIScale.sysScale(host))))
+    else inside(popup, host, j3.ui.pointUnder(bounds, com.intellij.ui.scale.JBUIScale.sysScale(host)))
+  }
+
+  /** At [point] of [host], and as far to the left as it takes to stay inside the window (board R2). */
+  private fun inside(popup: JBPopup, host: JComponent, point: java.awt.Point) {
+    val window = javax.swing.SwingUtilities.getWindowAncestor(host)
+    val at = if (window == null) point.x else {
+      val left = javax.swing.SwingUtilities.convertPoint(host, point, window).x
+      point.x + pickerShift(left, com.intellij.util.ui.JBUI.scale(PICKER_WIDTH), window.width - com.intellij.util.ui.JBUI.scale(EDGE))
+    }
+    popup.show(com.intellij.ui.awt.RelativePoint(host, java.awt.Point(at, point.y)))
   }
 
   /**
@@ -205,7 +218,7 @@ internal class ReviewerPicks(private val project: Project, private val scope: Co
       }
       panel.preferredSize = Dimension(com.intellij.util.ui.JBUI.scale(PICKER_WIDTH), com.intellij.util.ui.JBUI.scale(estimate(now.value)))
       popup = com.intellij.openapi.ui.popup.JBPopupFactory.getInstance().createComponentPopupBuilder(panel, panel)
-        .setRequestFocus(true).setFocusable(true).setMovable(false).setResizable(false).setShowBorder(false).setShowShadow(true).setCancelOnClickOutside(true).setCancelKeyEnabled(true)
+        .setRequestFocus(true).setFocusable(true).setMovable(false).setResizable(false).setShowBorder(false).setShowShadow(true).setCancelOnClickOutside(true).setCancelKeyEnabled(true).setCancelOnWindowDeactivation(!staysBehind)
         .createPopup().also { shown = it }
       place(popup)
       while (popup.isDisposed.not()) {
@@ -225,7 +238,13 @@ internal class ReviewerPicks(private val project: Project, private val scope: Co
     /** How often an open picker looks whether it is still for what the window shows. */
     const val STILL_MS = 200L
 
+    /** The least room between the picker and the edge of the window. */
+    const val EDGE = 8
+
     /** About how high the picker is, for the moment before it is drawn. */
     fun estimate(choices: ReviewerChoices): Int = 60 + choices.rows.sumOf { row -> 24 + (row.note?.let { (it.length / 38 + 1) * 16 } ?: 0) } + if (choices.more) 34 else 0
   }
 }
+
+/** How far a list of [width] that begins at [left] moves to the side, to end before [right]: never past the left edge of the window. */
+internal fun pickerShift(left: Int, width: Int, right: Int): Int = (right - width - left).coerceAtMost(0).coerceAtLeast(-left)
