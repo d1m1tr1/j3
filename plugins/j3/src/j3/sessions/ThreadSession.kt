@@ -2156,7 +2156,7 @@ class ThreadSession(
     val outcome = if (connection == null || !running.get() || !_canSteer.value) SteerOutcome.NO_RUNNING_TURN else try {
       // No answer in time: the agent was asked, and whether it took the message is not known.
       // What was selected in files goes in front of the words, as for a message that starts a turn.
-      withTimeoutOrNull(steerTimeoutMs) { connection.steer(if (sent != null) Message(toldFrom(sent)) else Message(withQuotes(quotesOf(message.text, message.quotes), withSelections(selectionsOf(message.text, message.selections, message.selectionsFolder), message.text)), message.attachments)) {
+      withTimeoutOrNull(steerTimeoutMs) { connection.steer(if (sent != null) Message(toldFrom(sent)) else Message(withQuotes(quotesOf(message.text, message.quotes), withSelections(selectionsOf(message.text, message.selections, message.selectionsFolder), message.text), ::maskedQuoteTitle), message.attachments)) {
         switchSeams.reached(SwitchStep.CLAIMING)
         synchronized(gate) {
           !retired && switching == null && seen == (stops to reservations) && !noAgentYet && modeDue !== connection && openingSegment() == null && !conversationDue() && this@ThreadSession.connection === connection &&
@@ -3289,7 +3289,7 @@ class ThreadSession(
     // The pieces of other threads stand first, each under the line that says whose words they are.
     val told = when {
       from != null -> toldFrom(message)
-      else -> withQuotes(quotes, withSelections(selections, text))
+      else -> withQuotes(quotes, withSelections(selections, text), ::maskedQuoteTitle)
     }
     // The notes of the thread: made once, with their headings, and the agent is told where they are in front of
     // the first message; again with the first message after its context was summarised or its session began
@@ -3714,17 +3714,32 @@ class ThreadSession(
   }
 
   /** [now] with what the start of a turn changed as it was in [old]. A thread that was settled meanwhile stays settled. */
+  private fun maskedQuoteTitle(quote: ThreadQuote): String =
+    if (quote.plain) quote.title
+    else titleWithoutSecrets(quote.title, store.get(quote.fromThread)?.firstPrompt, talk.secretsOf(quote.fromThread) + talk.secretsOf(threadId))
+
   private fun beforeTurn(now: j3.threads.J3Thread, old: j3.threads.J3Thread): j3.threads.J3Thread {
     val nowOwn = j3.threads.effectiveOwnName(now)
     val oldOwn = j3.threads.effectiveOwnName(old)
     val userClearedDuringStart = oldOwn != null && nowOwn == null && now.title != old.title
-    val restoredTitle = if (nowOwn != null || userClearedDuringStart) now.title else old.title
+    val restoredTitle = when {
+      nowOwn != null -> now.title
+      userClearedDuringStart -> oldOwn.automatic
+      else -> old.title
+    }
     val restoredOwn = when {
       nowOwn != null -> nowOwn.copy(automatic = oldOwn?.automatic ?: old.title)
       userClearedDuringStart -> null
       else -> old.ownName
     }
-    val restoredSend = if (nowOwn != null || userClearedDuringStart) now.nameToSend else old.nameToSend
+    val restoredSend = when {
+      nowOwn != null -> now.nameToSend
+      userClearedDuringStart -> {
+        val draft = now.copy(title = restoredTitle, ownName = null, nameToSend = null, firstPrompt = old.firstPrompt)
+        j3.threads.nameFor(draft, talk.secretsOf(threadId))?.let { j3.threads.NameToSend(it, store.nextTitleNumber(threadId, now), restoredTitle) }
+      }
+      else -> old.nameToSend
+    }
     return now.copy(
       state = if (now.state == ThreadState.SETTLED) ThreadState.SETTLED else old.state, title = restoredTitle, ownName = restoredOwn, nameToSend = restoredSend, turnStartedAt = old.turnStartedAt,
       outcome = old.outcome, problem = old.problem, question = old.question, subagents = old.subagents.filter { !it.liveChild } + now.subagents.filter { it.liveChild }, subagentsRan = old.subagentsRan,

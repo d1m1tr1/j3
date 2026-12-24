@@ -1172,9 +1172,10 @@ class TalkService(
     }
     catch (_: IllegalStateException) {
     }
-    if (made.taken) return startedReply(made.title, made.id)
+    val safeMadeTitle = titleFor(store.get(made.id)?.let(::factsOf) ?: ThreadFacts(made.id, made.title, "", from.project, ThreadState.IDLE, null, archived = false), from.id)
+    if (made.taken) return startedReply(safeMadeTitle, made.id)
     firstMessageNotTaken(made.id)
-    return notTakenReply(made.title, made.id)
+    return notTakenReply(safeMadeTitle, made.id)
   }
 
   /** Only the live caller can inspect its direct children. Recheck after resolving agents and session state. */

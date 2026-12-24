@@ -94,10 +94,10 @@ fun quoteFrom(title: String, turn: Int, text: String, plain: Boolean = false): S
 }
 
 /** [text] as it goes to the agent with the quoted blocks [quotes] in front, each as [quoteFrom] makes it; [text] alone when there is none. */
-fun withQuotes(quotes: List<ThreadQuote>, text: String): String {
+fun withQuotes(quotes: List<ThreadQuote>, text: String, titleOf: (ThreadQuote) -> String = { it.title }): String {
   if (quotes.isEmpty()) return text
   val typed = text.trim()
-  return (quotes.map { quoteFrom(it.title, it.turn, it.text, it.plain) } + if (typed.isEmpty()) emptyList() else listOf(typed)).joinToString("\n\n")
+  return (quotes.map { quoteFrom(if (it.plain) it.title else titleOf(it), it.turn, it.text, it.plain) } + if (typed.isEmpty()) emptyList() else listOf(typed)).joinToString("\n\n")
 }
 
 /** The turn of [items] in which the item [key] stands: the count of the messages that started a turn up to it. 0 when it is not there, or stands before the first. */

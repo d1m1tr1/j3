@@ -352,6 +352,10 @@ class ProcessAgentConnection(
 
   override fun enableCodexBackground() { codex = true }
 
+  override val canSetTitle: Boolean get() = !closed && delegate?.canSetTitle == true
+
+  override suspend fun setTitle(title: String): Boolean = if (closed) false else delegate?.setTitle(title) ?: false
+
   @Volatile private var suggests: (() -> Boolean)? = null
 
   override fun askForSuggestions(wanted: () -> Boolean) { suggests = wanted }

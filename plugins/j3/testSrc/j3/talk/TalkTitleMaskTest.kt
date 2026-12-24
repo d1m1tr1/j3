@@ -4,6 +4,7 @@ import j3.sessions.titleWithoutSecrets
 import j3.threads.ThreadState
 import kotlinx.serialization.json.buildJsonObject
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class TalkTitleMaskTest {
@@ -50,5 +51,17 @@ class TalkTitleMaskTest {
     )
     assertFalse(report.contains("child-only-secret"), "child secret leaked: $report")
     assertFalse(report.contains("parent-only-secret"), "parent secret leaked: $report")
+  }
+
+  @Test
+  fun `withQuotes masks thread quote titles using titleOf while keeping plain quote heads unchanged`() {
+    val secret = "quote-secret-value-not-token-shaped-776655"
+    val threadQuote = j3.sessions.ThreadQuote("q1", "src", "Check $secret", 2, "body", fromProject = "/repo", plain = false)
+    val plainQuote = j3.sessions.ThreadQuote("q2", "src", "http://localhost:3000/page?k=$secret", 0, "text", fromProject = "/repo", plain = true)
+    val rendered = j3.sessions.withQuotes(listOf(threadQuote, plainQuote), "follow up") { q ->
+      j3.sessions.titleWithoutSecrets(q.title, null, listOf(secret))
+    }
+    assertFalse(rendered.contains("Check $secret"), "thread quote title leaked: $rendered")
+    assertTrue(rendered.contains(plainQuote.title), "plain quote head must remain unchanged: $rendered")
   }
 }
