@@ -101,7 +101,7 @@ class ThreadRenamingTest {
     val saves = j3.threads.NameSaves(scope, { id, name ->
       if (id == "t") check(gate.await(10, java.util.concurrent.TimeUnit.SECONDS))
       written += "$id $name"
-      thread.copy(title = name.ifBlank { "Auto" }).also { if (id == "t") thread = it }
+      thread.copy(title = name.ifBlank { "Auto" }, ownName = if (name.isBlank()) null else j3.threads.OwnName(name, "Auto")).also { if (id == "t") thread = it }
     }, {})
     val one = ThreadRenaming({ thread.copy(id = it) }, saves) {}
     val two = ThreadRenaming({ thread.copy(id = it) }, saves) {}
@@ -135,6 +135,21 @@ class ThreadRenamingTest {
     w.gate.countDown()
     last.join()
     assertEquals(listOf("t ", "t Totals"), w.written.toList())
+  }
+
+  @Test
+  fun `a save that ends while a field looks for the name is not missed`() = agentTest { background ->
+    val w = Windows(background)
+    var ends: (() -> Unit)? = null
+    // The name is on the disk, and out of the queue, between the two looks.
+    val window = ThreadRenaming({ id -> w.thread.copy(id = id).also { ends?.invoke() } }, w.saves) {}
+    val job = w.one.name("Cart")!!
+    ends = { ends = null; w.gate.countDown(); kotlinx.coroutines.runBlocking { job.join() } }
+    val open = window.begin("t", RenamePlace.ROW)!!
+    assertEquals("Cart", open.text)
+    assertNull(window.keep(open, "Cart"))
+    window.name("Totals")!!.join()
+    assertEquals(listOf("t Cart", "t Totals"), w.written.toList())
   }
 
   @Test

@@ -71,7 +71,9 @@ internal class ThreadRenaming(
   /** Opens the field for the thread [threadId], in place of any other one. Null for a thread that is gone. */
   fun begin(threadId: String, place: RenamePlace): Renaming? {
     closeTab.also { closeTab = null }?.invoke()
-    return get(threadId)?.let { renamingOf(it, place, saves.waiting(threadId)) }?.also { _now.value = it }
+    // What waits is looked at before the thread: a save that ends in between is then seen twice, and never missed.
+    val waiting = saves.waiting(threadId)
+    return get(threadId)?.let { renamingOf(it, place, waiting) }?.also { _now.value = it }
   }
 
   /** Closes the field [of] with nothing changed. One that was opened since stays. */
@@ -93,7 +95,8 @@ internal class ThreadRenaming(
 
   /** Whether the thread will still have the name that [of] began with, once all is saved. An automatic one that changed by itself is no other name. */
   private fun stands(of: Renaming): Boolean {
-    val then = nameThen(get(of.threadId) ?: return true, saves.waiting(of.threadId))
+    val waiting = saves.waiting(of.threadId)
+    val then = nameThen(get(of.threadId) ?: return true, waiting)
     return if (of.own) then.own && then.text == of.text else !then.own
   }
 }

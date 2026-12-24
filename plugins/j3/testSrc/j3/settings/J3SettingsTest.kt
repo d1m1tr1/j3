@@ -925,8 +925,44 @@ class J3SettingsTest {
     }
     settings.updateAll { it.copy(welcomed = true) }
     assertEquals(text, Files.readString(file))
-    // The same for the file that was put aside: whether there is one is not known.
-    assertEquals(false, J3Settings(file).also { it.load() }.values.value.suggestNextMessage)
+  }
+
+  @Test
+  fun `a file that comes later and cannot be read is a no too, in this run and the next, but not to a yes given with it`() = withTempHome { home ->
+    val file = home.resolve("settings.json")
+    val newer = """{"version":99,"suggestNextMessage":false}"""
+    for (moves in listOf(true, false)) for (yes in listOf(false, true)) {
+      Files.writeString(file, if (yes) """{"version":1,"suggestNextMessage":false}""" else """{"version":1}""")
+      val settings = J3Settings(keepAside = { if (moves) Files.delete(it) else throw java.io.IOException("no") }).also { it.load() }
+      assertEquals(!yes, settings.values.value.suggestNextMessage)
+      Files.writeString(file, newer)
+      settings.updateAll { it.copy(welcomed = true, suggestNextMessage = true) }
+      assertEquals(true to yes, settings.values.value.let { it.welcomed to it.suggestNextMessage }, "moves=$moves yes=$yes")
+      if (moves) assertEquals(true to yes, J3Settings().also { it.load() }.values.value.let { it.welcomed to it.suggestNextMessage }, "next yes=$yes")
+      else assertEquals(newer, Files.readString(file))
+      Files.deleteIfExists(file)
+    }
+  }
+
+  @Test
+  fun `while nobody can look at the file nothing is written, and it is written again when it can be seen`() = withTempHome { home ->
+    val folder = Files.createDirectory(home.resolve("closed"))
+    val file = folder.resolve("settings.json")
+    Files.writeString(file, """{"version":1,"suggestNextMessage":false,"other":1}""")
+    val open = Files.getPosixFilePermissions(folder)
+    val settings = J3Settings(file).also { it.load() }
+    try {
+      Files.setPosixFilePermissions(folder, emptySet())
+      settings.change { it.copy(welcomed = true) }
+      assertEquals(false, settings.save())
+    }
+    finally {
+      Files.setPosixFilePermissions(folder, open)
+    }
+    settings.save()
+    val text = Files.readString(file)
+    assertTrue("\"other\"" in text, text)
+    assertEquals(true to false, J3Settings(file).also { it.load() }.values.value.let { it.welcomed to it.suggestNextMessage })
   }
 
   @Test

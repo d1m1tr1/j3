@@ -195,6 +195,8 @@ class J3Settings(
       val loaded = if (Files.notExists(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)) null else readFile()
       read = loaded?.whole
       readHash = loaded?.hash
+      // The file that was moved aside says so in the next start, when there is no other: nothing may have been saved since.
+      val refused = loaded == null && (keptAside || blocked || Files.exists(asideOf(file), java.nio.file.LinkOption.NOFOLLOW_LINKS))
       synchronized(lock) {
         val before = early
         early = null
@@ -207,8 +209,7 @@ class J3Settings(
         }
         // The file has the user's choices, and nobody can read them: what would send words of theirs somewhere counts as refused, until
         // they say yes on the page, which shows it as off.
-        // The file that was moved aside says so in the next start, when there is no other: nothing may have been saved since.
-        else if (before != null && (keptAside || blocked || loaded == null && !Files.notExists(asideOf(file), java.nio.file.LinkOption.NOFOLLOW_LINKS))) put(before.fold(SettingsValues(suggestNextMessage = false)) { values, change -> change(values) })
+        else if (before != null && refused) put(before.fold(SettingsValues(suggestNextMessage = false)) { values, change -> change(values) })
       }
     }
   }
@@ -325,12 +326,19 @@ class J3Settings(
    * or the user, changed it. Null when it cannot be used and nothing may be written. Under [DISK].
    */
   private fun fileNow(): JsonObject? {
-    val there = Files.exists(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)
-    if (!there) return noFile()
+    if (Files.notExists(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return noFile()
+    // It cannot be looked at now: it is not known to be gone, so nothing is written over it. The next write looks again.
+    if (!Files.exists(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return null
     val hash = try { hashOf(Files.readAllBytes(file)) } catch (_: java.io.IOException) { null }
     if (hash != null && hash == readHash) return read ?: JsonObject(emptyMap())
     // Moved aside when it cannot be read, as at the start: it is never written over.
-    val loaded = readFile() ?: return if (blocked) null else noFile()
+    val loaded = readFile() ?: run {
+      // As at the start: that file can hold a no that nobody can read. A yes that the user gives with this very write stands.
+      synchronized(lock) {
+        if (base[SUGGESTS] == JsonPrimitive(true)) put(_values.value.copy(suggestNextMessage = false))
+      }
+      return if (blocked) null else noFile()
+    }
     // An agent with a key that came into the file meanwhile is not in what is written. It is counted for the warning.
     val keyed = loaded.values.customAgents.filter { j3.agents.carriesSecret(it.command) }
     if (keyed.isNotEmpty()) synchronized(lock) { put(_values.value.copy(customAgents = _values.value.customAgents + keyed)) }
