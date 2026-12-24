@@ -393,6 +393,11 @@ class TalkService(
     if (FLUENT_CARDS_ENABLED && store.get(self.id)?.isReview != true) {
       addAll(waitToolNames)
     }
+    if (FLUENT_ISSUES_ENABLED) {
+      add(TOOL_ISSUE_LIST)
+      add(TOOL_ISSUE_READ)
+      if (store.get(self.id)?.isReview != true) add(TOOL_ISSUE_CHANGE)
+    }
     if (notesOn(self) && store.peekTranscriptOrNull(self.id)?.none { it is TranscriptItem.Cut } == true) {
       addAll(notesToolNames)
       if (thread?.mayEditNotes() == false) {
@@ -504,6 +509,9 @@ class TalkService(
     }
     return artifactCall(store, thread, name, args, hosts, mask) { valid() }
   }
+
+  override fun issues(self: ThreadFacts, name: String, args: JsonObject, generation: Long): JsonObject =
+    toolResult("Issues are unavailable for this thread.", true)
 
   override fun waits(self: ThreadFacts, name: String, args: JsonObject, generation: Long): JsonObject {
     fun denied() = toolResult("Waiting is unavailable for this thread or turn.", true)

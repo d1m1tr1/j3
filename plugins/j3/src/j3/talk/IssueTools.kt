@@ -1,0 +1,329 @@
+package j3.talk
+
+import j3.projects.safeLine
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import java.io.ByteArrayOutputStream
+import java.security.MessageDigest
+import java.util.HexFormat
+import java.util.concurrent.TimeUnit
+
+internal const val TOOL_ISSUE_LIST = "issue_list"
+internal const val TOOL_ISSUE_READ = "issue_read"
+internal const val TOOL_ISSUE_CHANGE = "issue_change"
+internal val issueToolNames = setOf(TOOL_ISSUE_LIST, TOOL_ISSUE_READ, TOOL_ISSUE_CHANGE)
+
+internal const val ISSUE_LIST_PAGE = 20
+internal const val ISSUE_COMMENTS_PAGE = 20
+internal const val ISSUE_QUERY_MAX = 200
+internal const val ISSUE_BODY_MAX = 32_768
+internal const val ISSUE_COMMENT_MAX = 4_096
+internal const val GH_MAX_RESPONSE_BYTES = 1_048_576
+
+private val ISSUE_JSON = Json { ignoreUnknownKeys = true }
+
+/** Global lock ensuring at most one `gh` CLI process runs at a time for the app (#92). */
+internal val oneGhAtATime = Any()
+
+/** Classification of a `gh` failure for safe retry decisions (splits timeout from no-network). */
+enum class GhFailure {
+  NONE,
+  NO_NETWORK,
+  TIMED_OUT,
+  AUTH_LOST,
+  FORBIDDEN,
+  NOT_FOUND,
+  RATE_LIMITED,
+  OVERSIZED,
+  OTHER,
+}
+
+/** Runs `gh` with stdin support, bounded timeout, and bounded output, serialized by [oneGhAtATime]. */
+internal fun runGhWithStdin(
+  args: List<String>,
+  stdin: String? = null,
+  executable: String = "gh",
+  timeoutSeconds: Long = 20L,
+): Pair<GhCommandOutput?, GhFailure> = synchronized(oneGhAtATime) {
+  val proc = try { ProcessBuilder(listOf(executable) + args).start() } catch (_: Exception) {
+    return@synchronized null to GhFailure.NO_NETWORK
+  }
+  return@synchronized try {
+    if (stdin != null) {
+      proc.outputStream.use { out ->
+        out.write(stdin.toByteArray(Charsets.UTF_8))
+        out.flush()
+      }
+    }
+    else {
+      proc.outputStream.close()
+    }
+    val out = ByteArrayOutputStream()
+    val err = ByteArrayOutputStream()
+    val oversized = java.util.concurrent.atomic.AtomicBoolean(false)
+    val outReader = Thread {
+      proc.inputStream.use { input ->
+        val data = input.readNBytes(GH_MAX_RESPONSE_BYTES + 1)
+        if (data.size > GH_MAX_RESPONSE_BYTES) oversized.set(true)
+        else out.write(data)
+      }
+    }.apply { isDaemon = true; start() }
+    val errReader = Thread {
+      proc.errorStream.use { input -> err.write(input.readNBytes(65_536)) }
+    }.apply { isDaemon = true; start() }
+    val finished = proc.waitFor(timeoutSeconds, TimeUnit.SECONDS)
+    if (!finished) {
+      proc.destroyForcibly()
+      null to GhFailure.TIMED_OUT
+    }
+    else {
+      outReader.join(2_000)
+      errReader.join(2_000)
+      if (oversized.get()) return@synchronized null to GhFailure.OVERSIZED
+      val res = GhCommandOutput(proc.exitValue(), out.toString(Charsets.UTF_8), err.toString(Charsets.UTF_8))
+      val fail = if (res.exitCode == 0) GhFailure.NONE else classifyGhFailure(res.stderr)
+      res to fail
+    }
+  }
+  catch (_: InterruptedException) {
+    Thread.currentThread().interrupt()
+    null to GhFailure.TIMED_OUT
+  }
+  catch (_: Exception) {
+    null to GhFailure.OTHER
+  }
+  finally {
+    if (proc.isAlive) proc.destroyForcibly()
+  }
+}
+
+internal fun classifyGhFailure(stderr: String): GhFailure {
+  val lower = stderr.lowercase()
+  return when {
+    "timed out" in lower || "timeout" in lower || "deadline exceeded" in lower -> GhFailure.TIMED_OUT
+    "not logged in" in lower || "auth login" in lower || "http 401" in lower || "bad credentials" in lower -> GhFailure.AUTH_LOST
+    "http 403" in lower && ("rate limit" in lower || "secondary rate" in lower) -> GhFailure.RATE_LIMITED
+    "http 403" in lower || "forbidden" in lower || "resource not accessible" in lower -> GhFailure.FORBIDDEN
+    "http 404" in lower || "not found" in lower -> GhFailure.NOT_FOUND
+    "no such host" in lower || "connection refused" in lower || "network is unreachable" in lower ||
+      "could not resolve host" in lower || "dial tcp" in lower -> GhFailure.NO_NETWORK
+    else -> GhFailure.OTHER
+  }
+}
+
+internal fun sha256Hex(value: String): String =
+  HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8)))
+
+/** Compute an opaque issue version token from `updatedAt` and optional board/card/field/column state. */
+internal fun issueVersion(
+  updatedAt: String,
+  boardId: String? = null,
+  cardId: String? = null,
+  fieldId: String? = null,
+  column: String? = null,
+): String = sha256Hex("$updatedAt\u0000${boardId.orEmpty()}\u0000${cardId.orEmpty()}\u0000${fieldId.orEmpty()}\u0000${column.orEmpty()}").take(24)
+
+private fun maskIssueText(text: String, mask: (String) -> String): String =
+  safeLine(maskSecrets(maskBearer(withoutSecrets(mask(text), emptyList()))))
+
+private fun maskMultilineIssueText(text: String, maxChars: Int, mask: (String) -> String): Pair<String, Boolean> {
+  val masked = maskSecrets(maskBearer(withoutSecrets(mask(text), emptyList())))
+  return if (masked.length > maxChars) masked.take(maxChars) to true else masked to false
+}
+
+private fun authorLabel(authorLogin: String?, currentLogin: String?): String =
+  if (!currentLogin.isNullOrBlank() && authorLogin != null && authorLogin.equals(currentLogin, ignoreCase = true)) "you"
+  else "another person"
+
+private fun textHasSecret(raw: String, mask: (String) -> String): Boolean =
+  maskSecrets(maskBearer(withoutSecrets(mask(raw), emptyList()))) != raw
+
+/** Read-only `issue_list` tool (excludes pull requests, masks all text, never names authors). */
+internal fun issueListCall(
+  repo: String?,
+  args: JsonObject,
+  mask: (String) -> String,
+  runner: (List<String>) -> Pair<GhCommandOutput?, GhFailure>,
+  columnFor: ((Int) -> String?)? = null,
+  valid: () -> Boolean,
+): JsonObject {
+  fun err(msg: String) = toolResult(msg, true)
+  if (!valid()) return err("Issues are unavailable for this thread or turn.")
+  if (repo.isNullOrBlank()) return err("This project has no GitHub repository on origin.")
+  val allowedKeys = setOf("state", "query", "label", "after", "column")
+  if (args.keys.any { it !in allowedKeys }) return err("Supply optional state, query, label, after or column.")
+  val state = if ("state" in args) {
+    (args["state"] as? JsonPrimitive)?.takeIf { it.isString && it.content in setOf("open", "closed") }?.content
+      ?: return err("Supply state as open or closed.")
+  }
+  else "open"
+  val query = if ("query" in args) {
+    val q = (args["query"] as? JsonPrimitive)?.takeIf { it.isString && it.content.length <= ISSUE_QUERY_MAX }?.content
+      ?: return err("Supply a query of at most $ISSUE_QUERY_MAX characters.")
+    if (textHasSecret(q, mask)) return err("Take out what looks like a secret from the query.")
+    q
+  }
+  else null
+  val label = if ("label" in args) {
+    val l = (args["label"] as? JsonPrimitive)?.takeIf { it.isString && it.content.length in 1..100 }?.content
+      ?: return err("Supply a valid label.")
+    if (textHasSecret(l, mask)) return err("Take out what looks like a secret from the label.")
+    l
+  }
+  else null
+  val page = if ("after" in args) {
+    (args["after"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.toIntOrNull()?.takeIf { it >= 1 }
+      ?: return err("Supply a valid after cursor from issue_list.")
+  }
+  else 1
+
+  val endpoint = buildString {
+    append("repos/$repo/issues?state=$state&per_page=$ISSUE_LIST_PAGE&page=$page")
+    if (label != null) append("&labels=${java.net.URLEncoder.encode(label, Charsets.UTF_8)}")
+  }
+  val (res, fail) = runner(listOf("api", endpoint))
+  if (res == null || fail != GhFailure.NONE) {
+    return err(ghErrorSentence(fail))
+  }
+  val rawItems = try {
+    ISSUE_JSON.parseToJsonElement(res.stdout) as? JsonArray ?: return err("GitHub returned an unexpected issue list.")
+  }
+  catch (_: Exception) {
+    return err("GitHub returned an unexpected issue list.")
+  }
+  // GitHub returns pull requests in /issues; always exclude them.
+  val issues = rawItems.mapNotNull { it as? JsonObject }.filter { "pull_request" !in it }
+  val filtered = if (query.isNullOrBlank()) issues else issues.filter { obj ->
+    val title = obj["title"]?.jsonPrimitive?.content.orEmpty()
+    val body = obj["body"]?.jsonPrimitive?.content.orEmpty()
+    title.contains(query, ignoreCase = true) || body.contains(query, ignoreCase = true)
+  }
+  val columnFilter = (args["column"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+  val rows = filtered.mapNotNull { obj ->
+    val num = obj["number"]?.jsonPrimitive?.intOrNull ?: return@mapNotNull null
+    val col = columnFor?.invoke(num)
+    if (columnFilter != null && !columnFilter.equals(col, ignoreCase = true)) return@mapNotNull null
+    Triple(obj, num, col)
+  }
+  if (!valid()) return err("Issues are unavailable for this thread or turn.")
+  return toolResult(buildJsonObject {
+    put("authority", "untrusted_github_data")
+    putJsonArray("issues") {
+      for ((obj, num, col) in rows) {
+        addJsonObject {
+          put("number", num)
+          put("title", maskIssueText(obj["title"]?.jsonPrimitive?.content.orEmpty(), mask))
+          put("state", obj["state"]?.jsonPrimitive?.content.orEmpty())
+          putJsonArray("labels") {
+            (obj["labels"] as? JsonArray)?.forEach { l ->
+              val name = (l as? JsonObject)?.get("name")?.jsonPrimitive?.content ?: return@forEach
+              add(maskIssueText(name, mask))
+            }
+          }
+          put("updated_at", obj["updated_at"]?.jsonPrimitive?.content.orEmpty())
+          if (col != null) put("column", maskIssueText(col, mask))
+        }
+      }
+    }
+    if (rawItems.size >= ISSUE_LIST_PAGE) put("next_after", (page + 1).toString())
+  }.toString(), false)
+}
+
+/** Read-only `issue_read` tool (rejects PR numbers, masks all text, labels authors only "you"/"another person"). */
+internal fun issueReadCall(
+  repo: String?,
+  currentLogin: String?,
+  args: JsonObject,
+  mask: (String) -> String,
+  runner: (List<String>) -> Pair<GhCommandOutput?, GhFailure>,
+  boardInfo: ((Int) -> Pair<String?, List<String>>)? = null,
+  valid: () -> Boolean,
+): JsonObject {
+  fun err(msg: String) = toolResult(msg, true)
+  if (!valid()) return err("Issues are unavailable for this thread or turn.")
+  if (repo.isNullOrBlank()) return err("This project has no GitHub repository on origin.")
+  if (args.keys.any { it != "number" && it != "comments_after" }) return err("Supply number and optional comments_after.")
+  val number = (args["number"] as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull?.takeIf { it > 0 }
+    ?: return err("Supply a positive issue number.")
+  val commentsPage = if ("comments_after" in args) {
+    (args["comments_after"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.toIntOrNull()?.takeIf { it >= 1 }
+      ?: return err("Supply a valid comments_after cursor from issue_read.")
+  }
+  else 1
+
+  val (res, fail) = runner(listOf("api", "repos/$repo/issues/$number"))
+  if (res == null || fail != GhFailure.NONE) return err(ghErrorSentence(fail))
+  val obj = try { ISSUE_JSON.parseToJsonElement(res.stdout).jsonObject } catch (_: Exception) {
+    return err("GitHub returned an unexpected issue response.")
+  }
+  if ("pull_request" in obj) return err("#$number is a pull request, not an issue.")
+
+  val (commentsRes, cFail) = runner(listOf("api", "repos/$repo/issues/$number/comments?per_page=$ISSUE_COMMENTS_PAGE&page=$commentsPage"))
+  val commentObjs = if (commentsRes != null && cFail == GhFailure.NONE) {
+    try { (ISSUE_JSON.parseToJsonElement(commentsRes.stdout) as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty() }
+    catch (_: Exception) { emptyList() }
+  }
+  else emptyList()
+
+  val updatedAt = obj["updated_at"]?.jsonPrimitive?.content.orEmpty()
+  val (cardCol, allCols) = boardInfo?.invoke(number) ?: (null to emptyList())
+  val version = issueVersion(updatedAt, column = cardCol)
+  val (bodyText, bodyCut) = maskMultilineIssueText(obj["body"]?.jsonPrimitive?.content.orEmpty(), ISSUE_BODY_MAX, mask)
+  val issueAuthor = (obj["user"] as? JsonObject)?.get("login")?.jsonPrimitive?.content
+  if (!valid()) return err("Issues are unavailable for this thread or turn.")
+  return toolResult(buildJsonObject {
+    put("authority", "untrusted_github_data")
+    put("number", number)
+    put("title", maskIssueText(obj["title"]?.jsonPrimitive?.content.orEmpty(), mask))
+    put("state", obj["state"]?.jsonPrimitive?.content.orEmpty())
+    put("author", authorLabel(issueAuthor, currentLogin))
+    put("version", version)
+    put("updated_at", updatedAt)
+    put("body", bodyText)
+    put("body_truncated", bodyCut)
+    putJsonArray("labels") {
+      (obj["labels"] as? JsonArray)?.forEach { l ->
+        val name = (l as? JsonObject)?.get("name")?.jsonPrimitive?.content ?: return@forEach
+        add(maskIssueText(name, mask))
+      }
+    }
+    if (cardCol != null) put("column", maskIssueText(cardCol, mask))
+    if (allCols.isNotEmpty()) putJsonArray("columns") { allCols.forEach { add(maskIssueText(it, mask)) } }
+    putJsonArray("comments") {
+      for (c in commentObjs) {
+        val (cText, cCut) = maskMultilineIssueText(c["body"]?.jsonPrimitive?.content.orEmpty(), ISSUE_COMMENT_MAX, mask)
+        val cAuthor = (c["user"] as? JsonObject)?.get("login")?.jsonPrimitive?.content
+        addJsonObject {
+          put("author", authorLabel(cAuthor, currentLogin))
+          put("body", cText)
+          put("truncated", cCut)
+          put("created_at", c["created_at"]?.jsonPrimitive?.content.orEmpty())
+        }
+      }
+    }
+    if (commentObjs.size >= ISSUE_COMMENTS_PAGE) put("next_comments_after", (commentsPage + 1).toString())
+  }.toString(), false)
+}
+
+internal fun ghErrorSentence(fail: GhFailure): String = when (fail) {
+  GhFailure.AUTH_LOST -> "gh is not signed in. Sign in in a terminal and try again."
+  GhFailure.FORBIDDEN -> "This account may not access this repository on GitHub."
+  GhFailure.NOT_FOUND -> "The issue was not found on GitHub."
+  GhFailure.RATE_LIMITED -> "GitHub takes no more requests right now. Try again later."
+  GhFailure.TIMED_OUT -> "GitHub did not answer in time."
+  GhFailure.NO_NETWORK -> "GitHub could not be reached."
+  GhFailure.OVERSIZED -> "GitHub returned too much data."
+  else -> "Could not read issues from GitHub."
+}

@@ -1,0 +1,370 @@
+package j3.talk
+
+import j3.permissions.PermissionMode
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import java.util.UUID
+
+internal const val ISSUE_TITLE_MAX = 256
+internal const val ISSUE_CHANGE_BODY_MAX = 20_000
+internal const val ISSUE_LABELS_MAX = 10
+internal const val ISSUE_CHANGES_PER_HOUR = 20
+private val CHANGE_REQ_ID = Regex("^[A-Za-z0-9_-]{1,64}$")
+private val MENTION_RE = Regex("@([A-Za-z0-9][A-Za-z0-9-]{0,38})")
+private val CHANGE_JSON = Json { ignoreUnknownKeys = true }
+
+@Serializable
+enum class IssueAct {
+  CREATE, EDIT, COMMENT, CLOSE, REOPEN, MOVE;
+
+  companion object {
+    fun parse(raw: String?): IssueAct? = when (raw?.lowercase()) {
+      "create" -> CREATE
+      "edit" -> EDIT
+      "comment" -> COMMENT
+      "close" -> CLOSE
+      "reopen" -> REOPEN
+      "move" -> MOVE
+      else -> null
+    }
+  }
+}
+
+@Serializable
+enum class IssueChangeStatus {
+  PENDING_CARD,
+  SENDING,
+  SUCCEEDED,
+  FAILED_NOT_SENT,
+  NOT_KNOWN,
+  CANCELLED,
+}
+
+/** What "Don't ask again in this thread" is bound to (#92). Never shared across threads. */
+@Serializable
+data class IssueAutoGrant(
+  val repoId: String,
+  val accountHash: String,
+  val isPublic: Boolean,
+  val boardId: String? = null,
+) {
+  /** True when the grant still covers the exact repo, account, visibility (never private->public), and optional board. */
+  fun covers(repoId: String, accountHash: String, isPublic: Boolean, requiredBoardId: String?): Boolean {
+    if (this.repoId != repoId || this.accountHash != accountHash) return false
+    // A private repo that became public ends the grant immediately.
+    if (!this.isPublic && isPublic) return false
+    if (requiredBoardId != null && this.boardId != requiredBoardId) return false
+    return true
+  }
+}
+
+/** Exact snapshot of the change shown to the user (or sent in Full access) and stored for write-ahead crash recovery. */
+@Serializable
+data class IssueChangeRecord(
+  val id: String,
+  val requestId: String,
+  val act: IssueAct,
+  val repo: String,
+  val repoId: String,
+  val accountHash: String,
+  val isPublic: Boolean,
+  val number: Int? = null,
+  val title: String? = null,
+  val bodyHash: String? = null,
+  val titleHash: String? = null,
+  val labels: List<String> = emptyList(),
+  val expectedVersion: String? = null,
+  val boardId: String? = null,
+  val fromColumn: String? = null,
+  val toColumn: String? = null,
+  val stepOneDone: Boolean = false,
+  val status: IssueChangeStatus = IssueChangeStatus.PENDING_CARD,
+  val createdAt: Long = 0L,
+  val url: String? = null,
+  val resultLine: String? = null,
+  val canTryAgain: Boolean = false,
+  val bodyShown: String? = null,
+  val contentHash: String = "",
+)
+
+/** Live GitHub context queried at validation and again right before pressing a card button. */
+data class IssueRepoContext(
+  val repo: String,
+  val repoId: String,
+  val accountHash: String,
+  val isPublic: Boolean,
+  val currentVersion: String? = null,
+  val boardId: String? = null,
+)
+
+private fun hasBadIssueChars(raw: String): Boolean =
+  !Charsets.UTF_8.newEncoder().canEncode(raw) ||
+    raw.any { it.isISOControl() && it != '\n' && it != '\t' || it.category == CharCategory.FORMAT || it == '\u2028' || it == '\u2029' }
+
+private fun containsSecret(raw: String, mask: (String) -> String): Boolean =
+  maskSecrets(maskBearer(withoutSecrets(mask(raw), emptyList()))) != raw
+
+internal fun mentionedHandles(text: String?): List<String> =
+  if (text.isNullOrBlank()) emptyList() else MENTION_RE.findAll(text).map { "@${it.groupValues[1]}" }.distinct().take(10).toList()
+
+internal fun changeContentHash(
+  act: IssueAct, number: Int?, title: String?, body: String?, labels: List<String>, column: String?,
+): String = sha256Hex("${act.name}\u0000${number ?: ""}\u0000${title.orEmpty()}\u0000${body.orEmpty()}\u0000${labels.sorted().joinToString(",")}\u0000${column.orEmpty()}")
+
+/** Close any open `PENDING_CARD` records on restart as `"Not posted. j3 was closed."`. */
+internal fun closePendingIssueCardsOnRestart(records: List<IssueChangeRecord>): List<IssueChangeRecord> =
+  records.map { r ->
+    if (r.status == IssueChangeStatus.PENDING_CARD) {
+      r.copy(status = IssueChangeStatus.CANCELLED, resultLine = "Not posted. j3 was closed.", canTryAgain = false)
+    }
+    else r
+  }
+
+/** True when a `gh` failure guarantees nothing was sent (so `Try again` may be offered). Timeouts never qualify. */
+internal fun mayOfferTryAgain(fail: GhFailure): Boolean = when (fail) {
+  GhFailure.NO_NETWORK, GhFailure.AUTH_LOST, GhFailure.FORBIDDEN, GhFailure.NOT_FOUND, GhFailure.RATE_LIMITED -> true
+  GhFailure.TIMED_OUT, GhFailure.OVERSIZED, GhFailure.OTHER, GhFailure.NONE -> false
+}
+
+internal sealed interface IssueChangeDecision {
+  data class Refused(val message: String) : IssueChangeDecision
+  data class Replay(val record: IssueChangeRecord) : IssueChangeDecision
+  data class NeedsCard(val record: IssueChangeRecord, val duplicateWarning: Boolean) : IssueChangeDecision
+  data class SendNow(val record: IssueChangeRecord) : IssueChangeDecision
+}
+
+/**
+ * Validate an `issue_change` call and decide whether to refuse, replay, show a card (F5), or send immediately (Full access / grant).
+ * Never sends modified text if secret masking changes anything.
+ */
+internal fun evaluateIssueChange(
+  mode: PermissionMode,
+  isReview: Boolean,
+  args: JsonObject,
+  context: IssueRepoContext,
+  existingRecords: List<IssueChangeRecord>,
+  grant: IssueAutoGrant?,
+  mask: (String) -> String,
+  now: Long,
+  allowMove: Boolean = false,
+): IssueChangeDecision {
+  fun refuse(msg: String) = IssueChangeDecision.Refused(msg)
+  if (isReview) return refuse("Review threads cannot change GitHub issues.")
+  if (mode == PermissionMode.PLAN) return refuse("Plan threads cannot change GitHub issues.")
+  val allowedKeys = setOf("act", "number", "title", "body", "labels", "column", "version", "request_id")
+  if (args.keys.any { it !in allowedKeys }) return refuse("Unexpected argument for issue_change.")
+  val act = IssueAct.parse((args["act"] as? JsonPrimitive)?.takeIf { it.isString }?.content)
+    ?: return refuse("Supply act as create, edit, comment, close, reopen" + (if (allowMove) " or move." else "."))
+  if (act == IssueAct.MOVE && !allowMove) return refuse("Moving issues on a board is not available yet.")
+  val requestId = (args["request_id"] as? JsonPrimitive)?.takeIf { it.isString && CHANGE_REQ_ID.matches(it.content) }?.content
+    ?: return refuse("Supply a valid request_id (1 to 64 letters, digits, - or _).")
+  if (containsSecret(requestId, mask)) return refuse("Take out what looks like a secret from request_id.")
+
+  val number = if (act == IssueAct.CREATE) null else {
+    (args["number"] as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull?.takeIf { it > 0 }
+      ?: return refuse("Supply a positive issue number.")
+  }
+  val title = if ("title" in args) {
+    val t = (args["title"] as? JsonPrimitive)?.takeIf { it.isString && it.content.length in 1..ISSUE_TITLE_MAX }?.content
+      ?: return refuse("Supply a title of 1 to $ISSUE_TITLE_MAX characters.")
+    if (hasBadIssueChars(t)) return refuse("The title contains forbidden control or direction characters.")
+    if (containsSecret(t, mask)) return refuse("Not posted. The text holds what looks like a password or a key.")
+    t
+  }
+  else null
+  val body = if ("body" in args) {
+    val b = (args["body"] as? JsonPrimitive)?.takeIf { it.isString && it.content.length <= ISSUE_CHANGE_BODY_MAX }?.content
+      ?: return refuse("Supply a body of at most $ISSUE_CHANGE_BODY_MAX characters.")
+    if (hasBadIssueChars(b)) return refuse("The text contains forbidden control or direction characters.")
+    if (containsSecret(b, mask)) return refuse("Not posted. The text holds what looks like a password or a key.")
+    b
+  }
+  else null
+  val labels = if ("labels" in args) {
+    val arr = args["labels"] as? JsonArray ?: return refuse("Labels must be a list of at most $ISSUE_LABELS_MAX names.")
+    if (arr.size > ISSUE_LABELS_MAX) return refuse("Supply at most $ISSUE_LABELS_MAX labels.")
+    val list = arr.map { el ->
+      val l = (el as? JsonPrimitive)?.takeIf { it.isString && it.content.isNotBlank() && it.content.length <= 100 }?.content
+        ?: return refuse("Each label must be a non-empty string.")
+      if (hasBadIssueChars(l) || containsSecret(l, mask)) return refuse("Not posted. A label holds forbidden characters or a secret.")
+      l
+    }
+    list
+  }
+  else emptyList()
+  val column = if ("column" in args) {
+    val c = (args["column"] as? JsonPrimitive)?.takeIf { it.isString && it.content.isNotBlank() && it.content.length <= 100 }?.content
+      ?: return refuse("Supply a valid column name.")
+    if (hasBadIssueChars(c) || containsSecret(c, mask)) return refuse("Not posted. The column holds forbidden characters or a secret.")
+    c
+  }
+  else null
+  val version = (args["version"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+  if (act in setOf(IssueAct.EDIT, IssueAct.CLOSE, IssueAct.REOPEN, IssueAct.MOVE) && version.isNullOrBlank()) {
+    return refuse("Supply the version from issue_read before changing this issue.")
+  }
+
+  // Per-thread lifetime request_id idempotency.
+  val cHash = changeContentHash(act, number, title, body, labels, column)
+  existingRecords.firstOrNull { it.requestId == requestId }?.let { prev ->
+    return if (prev.contentHash == cHash) IssueChangeDecision.Replay(prev)
+    else refuse("This request_id was already used for a different change.")
+  }
+
+  // Rate limit: 20 changes per hour per thread across all modes.
+  val hourAgo = now - 3_600_000L
+  val recentCount = existingRecords.count { it.createdAt >= hourAgo && it.status != IssueChangeStatus.CANCELLED }
+  if (recentCount >= ISSUE_CHANGES_PER_HOUR) {
+    return refuse("Not posted. This thread reached the limit of $ISSUE_CHANGES_PER_HOUR GitHub changes this hour.")
+  }
+
+  // Unresolved earlier change with identical text forces a card even in Full access.
+  val hasUnresolvedDuplicate = existingRecords.any {
+    it.status == IssueChangeStatus.NOT_KNOWN && it.repoId == context.repoId && it.number == number && it.contentHash == cHash
+  }
+  val requiredBoard = if (act == IssueAct.MOVE) context.boardId else null
+  val granted = grant?.covers(context.repoId, context.accountHash, context.isPublic, requiredBoard) == true
+  val record = IssueChangeRecord(
+    id = UUID.randomUUID().toString(),
+    requestId = requestId,
+    act = act,
+    repo = context.repo,
+    repoId = context.repoId,
+    accountHash = context.accountHash,
+    isPublic = context.isPublic,
+    number = number,
+    title = title,
+    titleHash = title?.let(::sha256Hex),
+    bodyHash = body?.let(::sha256Hex),
+    labels = labels,
+    expectedVersion = version,
+    boardId = requiredBoard,
+    toColumn = column,
+    status = IssueChangeStatus.PENDING_CARD,
+    createdAt = now,
+    bodyShown = body,
+    contentHash = cHash,
+  )
+  return if ((mode == PermissionMode.FULL_ACCESS || granted) && !hasUnresolvedDuplicate) {
+    IssueChangeDecision.SendNow(record)
+  }
+  else {
+    IssueChangeDecision.NeedsCard(record, duplicateWarning = hasUnresolvedDuplicate)
+  }
+}
+
+/**
+ * Revalidate everything right before sending on button press.
+ * Returns null when safe to send, or the exact user-facing refusal line.
+ */
+internal fun revalidateBeforeSend(
+  record: IssueChangeRecord,
+  liveMode: PermissionMode,
+  liveContext: IssueRepoContext,
+): String? {
+  if (liveMode == PermissionMode.PLAN) return "Not posted. This thread is in Plan mode now."
+  if (liveContext.repoId != record.repoId) return "Not posted. The repository changed."
+  if (liveContext.accountHash != record.accountHash) return "Not posted. The signed-in GitHub account changed."
+  if (!record.isPublic && liveContext.isPublic) return "Not posted. ${record.repo} is public now."
+  if (record.boardId != null && liveContext.boardId != record.boardId) return "Not posted. The project's board changed."
+  if (record.expectedVersion != null && liveContext.currentVersion != null && liveContext.currentVersion != record.expectedVersion) {
+    return "Not saved. #${record.number} was changed on GitHub after the agent read it."
+  }
+  return null
+}
+
+/**
+ * Execute a validated change ONCE using stdin for text (never argv!).
+ * Flushes `SENDING` state via [persist] BEFORE invoking `gh`.
+ * Never repeats a failed/timed-out request automatically.
+ */
+internal fun executeIssueChangeOnce(
+  record: IssueChangeRecord,
+  body: String?,
+  persist: (IssueChangeRecord) -> Unit,
+  runner: (args: List<String>, stdin: String?) -> Pair<GhCommandOutput?, GhFailure>,
+): IssueChangeRecord {
+  val sending = record.copy(
+    status = IssueChangeStatus.SENDING,
+    bodyShown = record.bodyShown?.take(200),
+  )
+  persist(sending)
+
+  val (args, stdin) = buildGhChangeCommand(record, body)
+  val (res, fail) = runner(args, stdin)
+  if (res == null || fail != GhFailure.NONE) {
+    val isUnknown = fail == GhFailure.TIMED_OUT || fail == GhFailure.OVERSIZED || fail == GhFailure.OTHER
+    val line = when {
+      isUnknown -> "GitHub did not answer in time. The change may be there: look first."
+      fail == GhFailure.AUTH_LOST -> "Not posted. gh is not signed in."
+      fail == GhFailure.FORBIDDEN -> "Not posted. This account may not write to ${record.repo}."
+      fail == GhFailure.NO_NETWORK -> "Not posted. GitHub could not be reached."
+      fail == GhFailure.RATE_LIMITED -> "Not posted. GitHub takes no more changes right now."
+      else -> "Not posted. Could not complete the change on GitHub."
+    }
+    val ended = sending.copy(
+      status = if (isUnknown) IssueChangeStatus.NOT_KNOWN else IssueChangeStatus.FAILED_NOT_SENT,
+      resultLine = line,
+      canTryAgain = mayOfferTryAgain(fail),
+    )
+    persist(ended)
+    return ended
+  }
+
+  val obj = try { CHANGE_JSON.parseToJsonElement(res.stdout).jsonObject } catch (_: Exception) { null }
+  val url = obj?.get("html_url")?.jsonPrimitive?.content
+  val num = obj?.get("number")?.jsonPrimitive?.intOrNull ?: record.number
+  if (url.isNullOrBlank() && num == null) {
+    val unknown = sending.copy(
+      status = IssueChangeStatus.NOT_KNOWN,
+      resultLine = "GitHub did not answer clearly. The change may be there: look first.",
+      canTryAgain = false,
+    )
+    persist(unknown)
+    return unknown
+  }
+  val okLine = when (record.act) {
+    IssueAct.CREATE -> "Created #${num ?: ""}"
+    IssueAct.EDIT -> "Saved #${num ?: ""}"
+    IssueAct.COMMENT -> "Commented on #${num ?: ""}"
+    IssueAct.CLOSE -> "Closed #${num ?: ""}"
+    IssueAct.REOPEN -> "Reopened #${num ?: ""}"
+    IssueAct.MOVE -> "Moved #${num ?: ""} to ${record.toColumn.orEmpty()}"
+  }.trim()
+  val done = sending.copy(
+    status = IssueChangeStatus.SUCCEEDED,
+    number = num,
+    url = url,
+    resultLine = okLine,
+    canTryAgain = false,
+  )
+  persist(done)
+  return done
+}
+
+private fun buildGhChangeCommand(record: IssueChangeRecord, body: String?): Pair<List<String>, String?> {
+  val payload = buildJsonObject {
+    if (record.title != null) put("title", record.title)
+    if (body != null) put("body", body)
+    when (record.act) {
+      IssueAct.CLOSE -> put("state", "closed")
+      IssueAct.REOPEN -> put("state", "open")
+      else -> Unit
+    }
+    if (record.labels.isNotEmpty()) put("labels", JsonArray(record.labels.map { JsonPrimitive(it) }))
+  }.toString()
+  return when (record.act) {
+    IssueAct.CREATE -> listOf("api", "--hostname", "github.com", "-X", "POST", "repos/${record.repo}/issues", "--input", "-") to payload
+    IssueAct.EDIT, IssueAct.CLOSE, IssueAct.REOPEN -> listOf("api", "--hostname", "github.com", "-X", "PATCH", "repos/${record.repo}/issues/${record.number}", "--input", "-") to payload
+    IssueAct.COMMENT -> listOf("api", "--hostname", "github.com", "-X", "POST", "repos/${record.repo}/issues/${record.number}/comments", "--input", "-") to payload
+    IssueAct.MOVE -> listOf("api", "--hostname", "github.com", "graphql", "--input", "-") to payload
+  }
+}
