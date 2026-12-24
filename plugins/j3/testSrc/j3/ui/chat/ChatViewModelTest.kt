@@ -1899,6 +1899,30 @@ class ChatViewModelTest {
   }
 
   @Test
+  fun `a quote that comes into the box after the press waits for the next message`() = withTempHome {
+    agentTest { background ->
+      val store = ThreadStore()
+      val id = store.create("/tmp", "replay", null, "New thread").id
+      val quotes = j3.sessions.ThreadQuotes()
+      val session = ThreadSession(id, store, AgentDefinitions.replay, background)
+      val model = ChatViewModel(id, store, session, "Replay", AgentDefinitions.replay.modes, background, quotes = quotes).loaded()
+      fun quote(name: String) = j3.sessions.ThreadQuote(name, "other", "Other thread", 1, "words of $name", fromProject = "/tmp")
+      for (steer in listOf(false, true)) {
+        assertEquals(true, quotes.add(id, quote("before-$steer")))
+        // The files of the message are looked at in this moment, and the message is on its way.
+        model.beforeSubmit = { quotes.add(id, quote("after-$steer")); model.beforeSubmit = null }
+        assertEquals(true, model.pressFromBox("count", steer = steer).sent)
+        assertEquals(listOf("after-$steer"), quotes.of(id).map { it.id })
+        fun sent() = store.transcript(id).filterIsInstance<TranscriptItem.UserMessage>()
+        while (sent().size < if (steer) 2 else 1) kotlinx.coroutines.delay(10)
+        assertEquals(listOf("before-$steer"), sent().last().quotes.map { it.id })
+        quotes.remove(id, "after-$steer")
+        while (session.busy) kotlinx.coroutines.delay(10)
+      }
+    }
+  }
+
+  @Test
   fun `Enter cannot approve a request while a quote waits in the composer`() = withTempHome {
     agentTest { background ->
       val store = ThreadStore()

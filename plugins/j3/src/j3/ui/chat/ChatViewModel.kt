@@ -798,8 +798,10 @@ class ChatViewModel(
     fromBox: Boolean = true,
     /** The agent that the user saw at the press, by the number of the last change of agent. */
     pressedAt: Long = session.changeMark,
+    /** The quoted blocks that stood in the box at the press, by their names; null for those of the moment in which the message leaves. */
+    quotesAtPress: Set<String>? = null,
   ): Boolean =
-    when (deliver(text, attachments, steer, seen, byItself = false, runCard = runCard, onHanded = onHanded, fromBox = fromBox, pressedAt = pressedAt)) {
+    when (deliver(text, attachments, steer, seen, byItself = false, runCard = runCard, onHanded = onHanded, fromBox = fromBox, pressedAt = pressedAt, quotesAtPress = quotesAtPress)) {
       Passed.SENT -> true
       Passed.ALREADY_SENT -> {
         // The caller empties the box: what is typed next is a new writing, also the same words. Until it does, the box
@@ -844,6 +846,8 @@ class ChatViewModel(
     fromBox: Boolean = true,
     /** See [pressed]; null for a start that nobody pressed for. */
     pressedAt: Long? = null,
+    /** See [pressed]. */
+    quotesAtPress: Set<String>? = null,
   ): Passed {
     // A thread that could not be read takes no message: the user has not seen what it holds.
     if (_state.value.readProblem != null) return Passed.NOTHING
@@ -879,7 +883,7 @@ class ChatViewModel(
         else if (steer) {
           handed = true
           if (j3.sessions.takesSelection(text)) picked.set(selections.take(threadId, store.get(threadId)?.workDir.also { pickedIn = it }).also(::sayDropped))
-          if (fromBox && j3.sessions.takesSelection(text)) quoted.set(takeQuotes())
+          if (fromBox && j3.sessions.takesSelection(text)) quoted.set(takeQuotes(quotesAtPress))
           // Handed to the session in the gate: a tab that closes after this has sent it, and one that closed before sends
           // nothing. The session asks the agent and waits for its answer on its own.
           val press = Press(pressLimitMs)
@@ -897,7 +901,7 @@ class ChatViewModel(
           // A start nobody pressed for takes no selection with it, and neither does a command of the agent.
           if (!byItself && j3.sessions.takesSelection(text)) picked.set(selections.take(threadId, store.get(threadId)?.workDir.also { pickedIn = it }).also(::sayDropped))
           // A start nobody pressed for takes no quoted block either: a block goes on the user's own send.
-          if (fromBox && !byItself && j3.sessions.takesSelection(text)) quoted.set(takeQuotes())
+          if (fromBox && !byItself && j3.sessions.takesSelection(text)) quoted.set(takeQuotes(quotesAtPress))
           handOver(text, attachments, taken, seen, byItself, picked.get()?.payloads.orEmpty(), pickedIn, unpick, runCard, quoted.get(), pressedAt) { afterwards += it }.also { if (!it) unpick() }
         }.also { sent ->
           // In the gate: a box that goes away before it was emptied still holds this, and it is not a draft again ([closeDraft]).
@@ -968,9 +972,9 @@ class ChatViewModel(
    * The quoted blocks of the box, for a message that leaves now: those made in the project this thread is of at
    * this moment. One of another project is taken out, and the box says so ([j3.sessions.QUOTE_OTHER_PROJECT]).
    */
-  private fun takeQuotes(): List<j3.sessions.ThreadQuote> {
+  private fun takeQuotes(only: Set<String>?): List<j3.sessions.ThreadQuote> {
     val project = store.get(threadId)?.projectPath
-    return quotes.take(threadId) { project != null && j3.sessions.ofSameProject(it.fromProject, project) }
+    return quotes.take(threadId, only) { project != null && j3.sessions.ofSameProject(it.fromProject, project) }
   }
 
   /** The press of `×` on a quoted block of the box: it goes with no message. */
@@ -1008,9 +1012,11 @@ class ChatViewModel(
     val seen = boxWriting(Draft(text, attachments))
     // The files are looked at after this: the user can change the agent meanwhile, and the message was not for that one.
     val pressedAt = session.changeMark
+    // A block that is added meanwhile is for the next message.
+    val quoted = quotes.of(threadId).mapTo(HashSet()) { it.id }
     return withContext(Dispatchers.IO) {
       val problem = if (attachments.isEmpty()) null else firstProblem(attachments)
-      if (problem != null) BoxPress(sent = false, problem = problem) else BoxPress(pressed(text, attachments, steer, seen, pressedAt = pressedAt))
+      if (problem != null) BoxPress(sent = false, problem = problem) else BoxPress(pressed(text, attachments, steer, seen, pressedAt = pressedAt, quotesAtPress = quoted))
     }
   }
 
