@@ -1012,6 +1012,9 @@ class ChatViewModel(
    */
   suspend fun sendFromBox(text: String, attachments: List<Attachment> = emptyList(), steer: Boolean = false): Boolean = pressFromBox(text, attachments, steer).sent
 
+  /** The user is done with the suggestions after the reply [number], in this box and in every other of the thread. */
+  fun suggestionsDone(number: Long) = session.suggestionsDone(number)
+
   /** The blocks that wait in the box now, by their ids. */
   fun quoteIds(): Set<String> = quotes.of(threadId).mapTo(HashSet()) { it.id }
 
@@ -2424,6 +2427,7 @@ class ChatViewModel(
   private fun read(look: StoreLook): ChatState {
     // Before anything else is read: what is offered from a state that is older than its mark would pass for a new one.
     val offers = session.offers.value
+    val replied = session.replies.now.value?.takeIf { it.reply.number == offers }
     // One look: the messages and what holds them are of one moment.
     val waiting = session.queueNow()
     rebuilds++
@@ -2581,9 +2585,9 @@ class ChatViewModel(
       refusedAgents = if (thread == null) emptyMap() else refusedAgents(thread, row?.locked == true, agents),
       buildRefused = session.buildRefused.value,
       // Made from what is known of the thread, by fixed rules: no model is asked, and nothing is sent.
-      suggestions = if (thread == null || missing != null || first != null) emptyList()
-                    else suggestionsFor(suggestionInput(thread, items, running, requests.count, uncommittedAfterTurn(thread, running))),
-      suggestionsOf = thread?.finishedAt, offers = offers,
+      suggestions = if (thread == null || missing != null || first != null || replied == null || replied.reply.folder != thread.workDir || waiting.messages.isNotEmpty() || decisions.any { it.reply == null }) emptyList()
+                    else suggestionsAfter(replied, suggestionInput(thread, items, running, requests.count, uncommittedAfterTurn(thread, running))),
+      suggestionsOf = replied?.reply?.number, offers = offers,
     )
   }
 
@@ -2618,6 +2622,7 @@ class ChatViewModel(
     scope.launch { comments.revision.collect { refresh() } }
     scope.launch { session.queue.collect { refresh() } }
     scope.launch { session.offers.collect { refresh() } }
+    scope.launch { session.replies.now.collect { refresh() } }
     // The live work can change with no write of the store (a turn's end): the view reads it again.
     scope.launch { session.liveWork.collect { refresh() } }
     scope.launch { session.commands.collect { refresh() } }

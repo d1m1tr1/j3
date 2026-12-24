@@ -1164,6 +1164,7 @@ class ThreadSession(
     droppedOwn += own
     return (++reservations).also {
       switching = it
+      endOffers()
       publishQueued()
     }
   }
@@ -1792,7 +1793,7 @@ class ThreadSession(
   /** Claims the session for a new worker. Call under [gate]. */
   private fun claim(): Long {
     workerActive = true
-    _offers.value++
+    endOffers()
     stopRequested = false
     return ++workerToken
   }
@@ -1867,8 +1868,17 @@ class ThreadSession(
    */
   val offers: StateFlow<Long> = _offers
 
+  /** What the agent and j3 propose after the last reply. In memory, and of this session alone. */
+  internal val replies = ReplySuggestions(scope)
+
   /** What was offered as the next message is over. */
-  private fun endOffers() = synchronized(gate) { _offers.value++; Unit }
+  private fun endOffers() = synchronized(gate) {
+    _offers.value++
+    replies.begun()
+  }
+
+  /** The user is done with the suggestions of the reply [number] ([EndedReply.number]). */
+  internal fun suggestionsDone(number: Long) = replies.dismissed(number)
 
   /** The number of the last change of agent that began. A press that is handed over later says with it which agent the user saw. */
   internal val changeMark: Long get() = synchronized(gate) { reservations }
@@ -1920,7 +1930,7 @@ class ThreadSession(
         take.withdrawn = true
         return@synchronized refused
       }
-      _offers.value++
+      endOffers()
       val takenBack = (waitsAfter != null && waitsAfter != (stops to reservations)) || (forChange != null && switching != forChange && (lastChange != forChange || reservations != forChange))
       // While the agent changes nothing starts. A new agent is started by the user alone.
       val waits = workerActive || switching != null || takenBack || (origin != MessageOrigin.USER && openingSegment() != null)
@@ -2518,7 +2528,7 @@ class ThreadSession(
             }
             stopRequested = false
             turnNumber++
-            _offers.value++
+            endOffers()
             heldForUser = holds
             runsCommand = false
             publishHold()
@@ -2551,7 +2561,7 @@ class ThreadSession(
             preempt = false
             stopRequested = false
             turnNumber++
-            _offers.value++
+            endOffers()
             // A worker that holds the messages for the user goes on doing so after the one that the user sent out of them.
             heldForUser = holds
             if (!holds) leftBy = null
@@ -3490,7 +3500,7 @@ class ThreadSession(
       }
       store.flush(threadId)
     }
-    else if (!run.noTurn && !run.settled && !run.notStarted) finishTurn(turn, endedNormally && !stopRequested, run.broken, run.taken?.limits?.values.orEmpty().filter { it.status == REJECTED }, run.snapshots, handed = run.handed)
+    else if (!run.noTurn && !run.settled && !run.notStarted) finishTurn(turn, endedNormally && !stopRequested, run.broken, run.taken?.limits?.values.orEmpty().filter { it.status == REJECTED }, run.snapshots, handed = run.handed, reason = run.taken?.reason, byUser = origin == MessageOrigin.USER)
     // A turn that ended by itself answered what other threads asked with it: each is offered that answer, once.
     if (!run.noTurn && !run.settled && !run.notStarted && endedNormally && !stopRequested) offerAnswers(turn)
   }
@@ -3707,7 +3717,7 @@ class ThreadSession(
         synchronized(gate) { running.set(false) }
         ownRead = null
         // No answer is offered to another thread: no message of this turn asked for one.
-        finishTurn(turn, taken?.endedNormally == true && !stopRequested, broken, taken?.limits?.values.orEmpty().filter { it.status == REJECTED }, snapshot = true, part = part)
+        finishTurn(turn, taken?.endedNormally == true && !stopRequested, broken, taken?.limits?.values.orEmpty().filter { it.status == REJECTED }, snapshot = true, part = part, reason = taken?.reason)
       }
     }
     return taken?.endedNormally == true && !stopRequested
@@ -3736,6 +3746,9 @@ class ThreadSession(
 
     /** Whether the agent ended the turn by itself, with no Stop asked. */
     var endedNormally = false
+
+    /** The agent's own word for the end of the turn. */
+    var reason: String? = null
 
     /** What the agent said about the limits of the account during this turn, by window. The last word on each counts. */
     val limits = HashMap<String?, j3.usage.UsageLimit>()
@@ -3932,6 +3945,7 @@ class ThreadSession(
         }
         is AgentEvent.TurnEnded -> {
           sawEnd = true
+          reason = event.reason
           if (ofPrompt && !own && synchronized(transcriptOrder) { codexOwner === connection }) {
             // Only the wire tracker knows which children it can keep following after the reply.
             for (start in event.codexStarts) liveChildren.remove(codexTaskId(start.task.kind, start.task.taskId))
@@ -4014,7 +4028,9 @@ class ThreadSession(
   /** The generation of the own turn [part] of the turn [turn] in the live work: never that of a turn of the user. */
   private fun ownGeneration(turn: Int, part: Int): Long = -(turn.toLong() * 100_000 + part)
 
-  private fun finishTurn(turn: Int, endedNormally: Boolean, broken: String?, reached: List<j3.usage.UsageLimit>, snapshot: Boolean, part: Int = 0, handed: Boolean = true) {
+  private fun finishTurn(turn: Int, endedNormally: Boolean, broken: String?, reached: List<j3.usage.UsageLimit>, snapshot: Boolean, part: Int = 0, handed: Boolean = true,
+                         /** The agent's own word for the end, and whether a message of the user began the turn: for what is suggested after it. */
+                         reason: String? = null, byUser: Boolean = false) {
     val items = store.transcript(threadId)
     val error = (if (part > 0) items.filter { it.key.startsWith("t$turn-o$part-") } else items.drop(items.indexOfLast { it.key == "t$turn-u" } + 1))
       .filterIsInstance<TranscriptItem.Notice>().lastOrNull { it.isError }
@@ -4082,6 +4098,7 @@ class ThreadSession(
         )
       }
     }
+    replied(written, outcome, reason, byUser)
     // "Resume at reset" stored: the wish is noted on the thread as a press of "Continue at reset" notes it, against
     // the thread as this step wrote it. Anything that changed the thread since (Dismiss, a new name) came first.
     j3.usage.noteOnLimit(store, written, choice)
@@ -4090,6 +4107,18 @@ class ThreadSession(
     if (handed) try { talk.turnEnded(threadId, outcome) } catch (_: Exception) {}
     countChangedLines()
     if (snapshot) snapshotAfter(turn)
+  }
+
+  /** The turn is over and written: from here on a next message can be suggested. Not with a message in the queue, also once that is gone. */
+  private fun replied(thread: j3.threads.J3Thread?, outcome: TurnOutcome, reason: String?, byUser: Boolean) {
+    if (thread == null) return
+    synchronized(gate) {
+      if (retired || switching != null) return
+      replies.ended(
+        EndedReply(_offers.value, thread.agentId, outcome, reason, byUser, ownThread = !thread.isReview && thread.startedBy == null, plans = thread.permissionMode == PermissionMode.PLAN, folder = thread.workDir),
+        blocked = pending.isNotEmpty() || givingNow() != null,
+      )
+    }
   }
 
   /**
@@ -4179,6 +4208,7 @@ class ThreadSession(
       // Not as a worker claims the session: messages that a Stop left waiting are not sent on because of this.
       workerActive = true
       claimedAside = true
+      endOffers()
       stopRequested = false
       waited = pending.size
       publishHold()
@@ -5603,6 +5633,7 @@ class ThreadSession(
       else if (unlisted(modelId, listed)) ownModels += modelId
       // Its session is stored in a moment, with what it runs now.
       starts?.let { it.model = modelId; it.modelUnlisted = unlisted(modelId, listed) }
+      endOffers()
       store.update(threadId) { if (forAgent != null && it.agentId != forAgent) it else it.copy(modelId = modelId, modelUnlisted = unlisted(modelId, listed)) }
     }
   }

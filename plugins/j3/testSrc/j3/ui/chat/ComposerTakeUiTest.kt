@@ -77,7 +77,7 @@ class ComposerTakeUiTest {
             JewelTheme(testTheme(kit), swingCompatMode = false) {
               CompositionLocalProvider(LocalKit provides kit) {
                 Box(Modifier.size(700.dp, 500.dp)) {
-                  if (shown) Composer(state.copy(suggestions = if (state.running) emptyList() else listOf(OFFERED, "Continue"), switchLine = strip), model)
+                  if (shown) Composer(state.copy(suggestions = if (state.running || state.suggestionsOf == null) emptyList() else listOf(OFFERED, "Continue"), switchLine = strip), model)
                 }
               }
             }
@@ -164,6 +164,7 @@ class ComposerTakeUiTest {
         "Steer" -> field().performKeyInput { withKeyDown(Key.MetaLeft) { pressKey(Key.Enter) } }
         else -> onNodeWithText("Try again").performClick()
       }
+      waitUntil("the other turn is over", 15_000) { model.said().size >= 2 && !model.state.value.running && !session.busy }
       waitUntil("the box is empty after $way", 15_000) { typed().isEmpty() }
       waitForIdle()
       assertEquals(listOf("count", "count") to 0, model.said() to model.state.value.queued.size, way)
@@ -216,5 +217,16 @@ class ComposerTakeUiTest {
     shown = true
     waitForIdle()
     assertEquals("", typed())
+  }
+
+  @Test
+  fun `Esc in one box ends the suggestions of the thread`() = box { model, session ->
+    val number = session.replies.now.value!!.reply.number
+    field().requestFocus()
+    key(Key.Escape)
+    waitForIdle()
+    assertEquals(true, session.replies.now.value!!.over)
+    assertEquals(number, session.offers.value)
+    assertEquals(emptyList<String>(), model.state.value.suggestions)
   }
 }

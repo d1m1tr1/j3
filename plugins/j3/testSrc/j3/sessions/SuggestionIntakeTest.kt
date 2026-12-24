@@ -97,4 +97,52 @@ class SuggestionIntakeTest {
       finally { f.session.close() }
     }
   }
+
+  @Test
+  fun `the session knows the reply that ended, who began it and how, and no other`() = withTempHome {
+    agentTest { background ->
+      val f = ThreadSessionOwnTurnTest.fixture(background, folder = "/tmp")
+      try {
+        assertNull(f.session.replies.now.value)
+        f.session.send("go")
+        val first = f.session.replies.now.value!!.reply
+        assertEquals(EndedReply(f.session.offers.value, "scripted", j3.threads.TurnOutcome.DONE, "end_turn", folder = "/tmp"), first)
+        // The end of work in the background writes another time of the end. It is no other reply.
+        f.store.update(f.id) { it.copy(finishedAt = (it.finishedAt ?: 0) + 5_000, backgroundFinishedAt = (it.finishedAt ?: 0) + 5_000) }
+        f.session.suggestionsDone(first.number)
+        assertEquals(true, f.session.replies.now.value!!.over)
+        val own = f.agent().wake()
+        own.send(AgentEvent.MessageChunk("by itself"))
+        f.await("it is read") { f.items().any { it is TranscriptItem.AgentMessage && it.text == "by itself" } }
+        assertNull(f.session.replies.now.value)
+        own.finish()
+        f.awaitIdle()
+        f.await("its end is known") { f.session.replies.now.value != null }
+        val second = f.session.replies.now.value!!.reply
+        assertEquals(false to true, second.byUser to (second.number > first.number))
+      }
+      finally { f.session.close() }
+    }
+  }
+
+  @Test
+  fun `a message that a Stop left in the queue blocks the suggestions, also once it is taken out`() = withTempHome {
+    agentTest { background ->
+      val f = ThreadSessionOwnTurnTest.fixture(background, folder = "/tmp")
+      try {
+        f.session.send("go")
+        val own = f.agent().wake()
+        own.send(AgentEvent.MessageChunk("by itself"))
+        f.await("it runs") { f.items().any { it is TranscriptItem.AgentMessage && it.text == "by itself" } }
+        val waits = f.session.submit("later")!!.message.id
+        f.session.stop()
+        own.finish()
+        f.awaitIdle()
+        assertNull(f.session.replies.now.value)
+        f.session.removeQueued(waits)
+        assertNull(f.session.replies.now.value)
+      }
+      finally { f.session.close() }
+    }
+  }
 }

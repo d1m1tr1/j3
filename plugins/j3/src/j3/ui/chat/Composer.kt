@@ -259,6 +259,8 @@ fun Composer(
   var suggesting by remember { mutableStateOf(Suggesting(emptyList(), over = true)) }
   // Of no turn yet: a thread whose last turn has no time of its end is a turn too.
   var suggestingOf by remember { mutableStateOf<Any?>(NO_TURN_YET) }
+  /** The suggestion that the box has drawn. */
+  val drawnOffer = remember { DrawnOffer() }
   val pressed = remember { MutableSharedFlow<String>(extraBufferCapacity = 4, onBufferOverflow = BufferOverflow.DROP_OLDEST) }
   // Every change of the prompt that is no take of a suggestion is the user's: typing, a paste, a prompt called back.
   LaunchedEffect(Unit) { snapshotFlow { input.text.toString() }.collect { suggesting = suggesting.edited(it) } }
@@ -299,6 +301,8 @@ fun Composer(
     }
     else suggesting = suggesting.withAll(state.suggestions)
   }
+  // What was offered here and is over by the user's hand is over in the other windows of the thread, too.
+  LaunchedEffect(suggesting.over) { if (suggesting.over && suggesting.all.isNotEmpty()) model.suggestionsDone(suggesting.at) }
   // Whatever attaches something, a file picked, a paste that became a chip, a draft that came back with its files: the suggested message goes for this turn.
   LaunchedEffect(attachments) { if (attachments.isNotEmpty()) suggesting = suggesting.attached() }
   LaunchedEffect(model.threadId, attachments) { ComposerDev.chips[model.threadId] = attachments.map { it.name } }
@@ -717,6 +721,9 @@ fun Composer(
     return true
   }
   fun suggestionKey(key: Key, press: Boolean): Boolean {
+    // What came in this very moment and is not drawn yet was not read: the key is not for it.
+    val offer = suggesting.offered(input.text.toString())
+    if (offer != null && offer != drawnOffer.text) return false
     val next = input.suggestionKey(key, suggesting, press, menu) ?: return false
     if (press) {
       suggesting = next
@@ -898,7 +905,7 @@ fun Composer(
               ) {
                 Box(Modifier.weight(1f).widthIn(min = S.s8 * 4)) {
                   if (input.text.isEmpty()) {
-                    if (offered != null) SuggestedMessage(offered, Kit.colors.inkMuted)
+                    if (offered != null) SuggestedMessage(offered, Kit.colors.inkMuted) { drawnOffer.text = offered }
                     else {
                       val hint = when {
                         state.quotes.isNotEmpty() -> QUOTE_PLACEHOLDER
@@ -1223,13 +1230,15 @@ class ComposerRequest(
  * right for the mark of its key.
  */
 @Composable
-private fun SuggestedMessage(text: String, ink: Color) {
+private fun SuggestedMessage(text: String, ink: Color, onDrawn: () -> Unit = {}) {
   val drawn = suggestionDrawn(text)
+  var cut by remember { mutableStateOf(false) }
   val words: @Composable () -> Unit = {
-    Text(drawn, style = Kit.type.chat, color = ink, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-         modifier = Modifier.semantics { contentDescription = suggestionSpoken(text) })
+    Text(drawn, style = Kit.type.chat, color = ink, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, onTextLayout = { cut = it.hasVisualOverflow },
+         modifier = Modifier.semantics { contentDescription = suggestionSpoken(text) }.drawBehind { onDrawn() })
   }
-  if (drawn == text) words() else KitTooltip(text) { words() }
+  // Also when only the width cuts it.
+  KitTooltip(text, enabled = cut || drawn != text) { words() }
 }
 
 /** The mark of the key of a suggestion, as its board draws it: `Tab · 1 of 3` in a thin outline, 11 px. */
@@ -1241,6 +1250,9 @@ private fun SuggestionMark(mark: String, taken: Boolean) {
          modifier = Modifier.padding(top = S.s1, end = S.s0_5).border(KitSpace.stroke, Kit.colors.borderStrong, shape).padding(horizontal = S.s1_5))
   }
 }
+
+/** What the box has on the screen as its suggestion: a key takes that and nothing else. Kept outside the snapshot. */
+private class DrawnOffer { var text: String? = null }
 
 /** What the suggestions of a box are of before it was told of any turn. */
 private val NO_TURN_YET = Any()

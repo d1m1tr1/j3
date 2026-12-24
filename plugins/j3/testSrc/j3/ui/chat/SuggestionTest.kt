@@ -13,7 +13,7 @@ class SuggestionTest {
 
   @Test
   fun `nothing is suggested while a turn runs, before the first turn, or while something waits for an answer`() {
-    val all = ended.copy(planWaits = true, testsFailed = true, stopped = true, uncommitted = true, fromAgent = listOf("Run it"))
+    val all = ended.copy(planWaits = true, testsFailed = true, stopped = true, uncommitted = true)
     assertTrue(suggestionsFor(all).isNotEmpty())
     assertEquals(emptyList<String>(), suggestionsFor(all.copy(turnEnded = false)))
     assertEquals(emptyList<String>(), suggestionsFor(all.copy(waits = true)))
@@ -47,33 +47,43 @@ class SuggestionTest {
 
   @Test
   fun `a last message that ends with a question suggests nothing - the answer is the user's`() {
-    val asks = ended.copy(planWaits = true, uncommitted = true, fromAgent = listOf("Run it"))
+    val asks = ended.copy(planWaits = true, uncommitted = true)
     assertEquals(emptyList<String>(), suggestionsFor(asks.copy(lastMessage = "Done.\n\nShould I also update the README?")))
     assertEquals(emptyList<String>(), suggestionsFor(asks.copy(lastMessage = "Which one do you want?  \n")))
     assertEquals(emptyList<String>(), suggestionsFor(asks.copy(lastMessage = "Shall I go on? **")))
     // A question earlier in the message is not what it ends with.
-    assertEquals(3, suggestionsFor(asks.copy(lastMessage = "Why did it fail? The path was wrong. Fixed.")).size)
-    assertEquals(3, suggestionsFor(asks.copy(lastMessage = null)).size)
+    assertEquals(2, suggestionsFor(asks.copy(lastMessage = "Why did it fail? The path was wrong. Fixed.")).size)
+    assertEquals(2, suggestionsFor(asks.copy(lastMessage = null)).size)
   }
 
+  private fun reply(outcome: j3.threads.TurnOutcome = j3.threads.TurnOutcome.DONE, reason: String? = "end_turn", plans: Boolean = false) =
+    j3.sessions.EndedReply(1, "claude", outcome, reason, plans = plans)
+
   @Test
-  fun `the agent's own come first, then the rules in their order, without doubles, three at most`() {
+  fun `the rules come in their order, without doubles, three at most`() {
     val every = ended.copy(planWaits = true, testsFailed = true, stopped = true, failed = true, uncommitted = true)
     assertEquals(listOf("Go ahead with the plan", "Fix the failing tests", "Continue"), suggestionsFor(every))
     assertEquals(listOf("Fix the failing tests", "Try again", "Commit these changes"), suggestionsFor(every.copy(planWaits = false, stopped = false)))
-    assertEquals(listOf("Run the tests in the worktree", "Go ahead with the plan", "Fix the failing tests"), suggestionsFor(every.copy(fromAgent = listOf("Run the tests in the worktree"))))
-    // The agent's, when it says what a rule says, is there once, in its own place.
-    assertEquals(listOf("Continue", "Run it", "Commit these changes"), suggestionsFor(ended.copy(stopped = true, uncommitted = true, fromAgent = listOf("Continue", " Run it ", "continue", "Run it"))))
-    assertEquals(listOf("a", "b", "c"), suggestionsFor(ended.copy(fromAgent = listOf("a", "b", "c", "d"), stopped = true)))
   }
 
   @Test
-  fun `a suggestion of the agent is one plain line, and one with a hidden character is not there at all`() {
-    // Text from outside: blanks and line ends are one space each, and nothing of it is a mark of Markdown to anyone.
-    assertEquals(listOf("Run the tests and fix what fails"), suggestionsFor(ended.copy(fromAgent = listOf("  Run the tests\n  and fix\twhat fails \n"))))
-    assertEquals(listOf("**Run** [it](http://example.invalid)"), suggestionsFor(ended.copy(fromAgent = listOf("**Run** [it](http://example.invalid)"))))
-    // A character that is not drawn, or turns the writing round: the suggestion does not pass `showsWhole`.
-    assertEquals(listOf("Continue"), suggestionsFor(ended.copy(stopped = true, fromAgent = listOf("Run​ it", "Delete ‮gnp.exe", "", "   "))))
+  fun `the agent's own come first, then the fixed ones that the reply allows, and none of those while something can still come`() {
+    val state = ended.copy(testsFailed = true, uncommitted = true)
+    fun after(reply: j3.sessions.EndedReply, texts: List<String> = emptyList(), waits: Boolean = false, over: Boolean = false, of: SuggestionInput = state) =
+      suggestionsAfter(j3.sessions.ReplyOffers(reply, texts, waits, over), of)
+    assertEquals(listOf("Run it", "Fix the failing tests", "Commit these changes"), after(reply(), listOf("Run it")))
+    // The agent's, when it says what a rule says, is there once, in its own place.
+    assertEquals(listOf("commit these changes", "Fix the failing tests"), after(reply(), listOf("commit these changes")))
+    assertEquals(listOf("a", "b", "c"), after(reply(), listOf("a", "b", "c")))
+    assertEquals(emptyList<String>(), after(reply(), waits = true))
+    assertEquals(listOf("Run it"), after(reply(), listOf("Run it"), waits = true))
+    assertEquals(emptyList<String>(), after(reply(), listOf("Run it"), over = true))
+    assertEquals(emptyList<String>(), after(reply(reason = "refusal")))
+    assertEquals(listOf("Go ahead with the plan"), after(reply(plans = true), of = state.copy(planWaits = true)))
+    assertEquals(emptyList<String>(), after(reply(), listOf("Run it"), of = state.copy(waits = true)))
+    assertEquals(emptyList<String>(), after(reply(), listOf("Run it"), of = state.copy(turnEnded = false)))
+    // A question in the reply is answered by the agent's own, and by no fixed sentence.
+    assertEquals(listOf("Yes, add it"), after(reply(), listOf("Yes, add it"), of = state.copy(lastMessage = "Should I also add a view by week?")))
   }
 
   @Test
@@ -241,6 +251,15 @@ class SuggestionTest {
   }
 
   @Test
+  fun `what is offered keeps its place when another one comes, and one that is withdrawn makes room`() {
+    val one = Suggesting(listOf("Commit these changes"))
+    val two = one.withAll(listOf("Run the tests", "Commit these changes"))
+    assertEquals(listOf("Commit these changes", "Run the tests"), two.all)
+    assertEquals(listOf("Commit these changes", "Run the tests", "a"), two.withAll(listOf("a", "Run the tests", "b", "Commit these changes")).all)
+    assertEquals(listOf("Run the tests"), two.withAll(listOf("Run the tests")).all)
+  }
+
+  @Test
   fun `every colour of a suggestion is readable on the box, in both themes`() {
     for (dark in listOf(true, false)) {
       val inks = suggestionInks(dark)
@@ -367,7 +386,7 @@ class SuggestionTest {
     val state = ended.copy(lastMessage = "I changed the code. Tests not run. Ready for review.", uncommitted = true)
     assertEquals(listOf("Run the tests", "Review the changes", "Commit these changes"), suggestionsFor(state))
     assertEquals(listOf("First", "run the tests", "Review the changes"),
-                 suggestionsFor(state.copy(fromAgent = listOf("First", "run the tests"))))
+                 suggestionsAfter(j3.sessions.ReplyOffers(reply(), listOf("First", "run the tests")), state))
     assertEquals(listOf("Continue", "Commit these changes"), suggestionsFor(state.copy(stopped = true)))
     assertEquals(listOf("Try again", "Commit these changes"), suggestionsFor(state.copy(failed = true)))
     assertEquals(emptyList<String>(), suggestionsFor(state.copy(waits = true)))
