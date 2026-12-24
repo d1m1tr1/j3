@@ -162,6 +162,13 @@ class ShownArtifactTest {
         // Valid = false (no running turn / Stop / rewind / archive) refuses live call, keeps existing notices
         assertEquals(ARTIFACT_UNAVAILABLE, err(showFileCall(store, thread, buildJsonObject { put("path", "docs/shot.png") }, { it }, { true }, { false })))
 
+        // Path containing a session secret is rejected before persistence
+        val secretName = "docs/ghp_secretpath0123456789abcdefgh.md"
+        Files.writeString(repo.resolve(secretName), "# Secret")
+        val secretErr = err(showFileCall(store, thread, buildJsonObject { put("path", secretName) }, { it }, { true }, { true }))
+        assertTrue("secret" in secretErr, secretErr)
+        assertFalse(store.transcript(id).filterIsInstance<TranscriptItem.Notice>().any { it.shownPath == secretName })
+
         // Max 10 files per turn (we already have 3 distinct notices in this turn: cart.html, notes.md, swap/a.md)
         for (i in 1..7) {
           val f = docs.resolve("f$i.md")

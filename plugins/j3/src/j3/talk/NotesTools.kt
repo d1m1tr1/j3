@@ -32,6 +32,7 @@ internal const val NOTES_UNAVAILABLE = "Notes are unavailable for this thread or
 internal const val NOTES_EDIT_LIMIT = 16_384
 internal const val ADD_NOTE_LIMIT = 2_000
 internal const val ADD_NOTE_MAX_RETRIES = 3
+internal const val ADD_NOTE_CACHE_MAX = 100
 private const val PAGE_SIZE = 4_096
 private const val BUSY = "The notes editor has pending changes. Wait for the user to save them, then call read_notes."
 private const val ADD_NOTE_BUSY = "The user is typing in the notes. Wait and try again."
@@ -145,7 +146,7 @@ internal fun notesCall(
 
 internal fun addNoteCall(
   thread: J3Thread, file: Path, args: JsonObject, mask: (String) -> String,
-  requests: ConcurrentHashMap<String, AddNoteRecord>,
+  requests: MutableMap<String, AddNoteRecord>,
   valid: () -> Boolean, busy: () -> Boolean, approve: (String, String, Boolean) -> Boolean, changed: (String) -> Unit,
 ): JsonObject {
   fun refused() = toolResult(NOTES_UNAVAILABLE, true)
@@ -166,9 +167,11 @@ internal fun addNoteCall(
   }
   if (cleaned(input, mask) != input) return toolResult(ADD_NOTE_SECRET, true)
   if (requestId != null) {
-    requests[requestId]?.let { existing ->
-      return if (existing.section == section && existing.line == input) existing.result
-      else toolResult("This request_id was already used with a different note.", true)
+    synchronized(requests) {
+      requests[requestId]?.let { existing ->
+        return if (existing.section == section && existing.line == input) existing.result
+        else toolResult("This request_id was already used with a different note.", true)
+      }
     }
   }
   var approved = false
@@ -213,13 +216,19 @@ internal fun addNoteCall(
         }
         NotesSave.Failed -> return toolResult("j3 could not safely save the notes. No edit was made.", true)
         is NotesSave.Saved -> {
-          val lastLines = body.lines().takeLast(3).map { cleaned(it, mask) }
+          // Mask the full section before taking the last three lines so multiline credentials are never split.
+          val lastLines = cleaned(body, mask).lines().takeLast(3)
           val result = toolResult(buildJsonObject {
             put("added", true)
             put("revision", saved.now.hash)
             putJsonArray("last_lines") { lastLines.forEach { add(JsonPrimitive(it)) } }
           }.toString(), false)
-          if (requestId != null) requests[requestId] = AddNoteRecord(section, input, result)
+          if (requestId != null) {
+            if (requests.size >= ADD_NOTE_CACHE_MAX) {
+              requests.keys.firstOrNull()?.let { requests.remove(it) }
+            }
+            requests[requestId] = AddNoteRecord(section, input, result)
+          }
           changed(section)
           return result
         }

@@ -276,7 +276,7 @@ class TalkService(
 
   private val workClaims = WorkClaims()
   private val permissionRevision = HashMap<String, Long>()
-  private val addNoteRequests = ConcurrentHashMap<String, ConcurrentHashMap<String, AddNoteRecord>>()
+  private val addNoteRequests = ConcurrentHashMap<String, Pair<Long, MutableMap<String, AddNoteRecord>>>()
 
   /** Settings calls this after a successful write. Never create a bridge for an existing session. */
   internal fun toolsChanged(project: String) {
@@ -503,7 +503,10 @@ class TalkService(
       notesChanged(localFile)
     }
     return if (name == TOOL_ADD_NOTE) {
-      val requests = addNoteRequests.computeIfAbsent(self.id) { ConcurrentHashMap() }
+      val requests = addNoteRequests.compute(self.id) { _, existing ->
+        if (existing != null && existing.first == generation) existing
+        else generation to LinkedHashMap<String, AddNoteRecord>()
+      }!!.second
       addNoteCall(thread, file, args, mask, requests, ::valid, busy, approve, changed)
     }
     else {

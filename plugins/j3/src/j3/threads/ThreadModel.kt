@@ -57,6 +57,7 @@ data class TurnArtifactRecord(
   val turn: Int,
   val files: List<TurnArtifactFile> = emptyList(),
   val overflowCount: Int? = null,
+  val turnKey: String? = null,
 )
 
 @Serializable

@@ -2783,6 +2783,10 @@ class ThreadSession(
     /** Set when the turn got as far as its folder: only then is there something to take a snapshot of afterwards. */
     var snapshots = false
 
+    /** Before-turn checkpoint index and wall-clock start time for #100 artifact capture (independent of message type). */
+    var beforeCheckpoint: Int? = null
+    var turnStartMs: Long = 0L
+
     /** Set when the first message could not get its worktree: there was no turn, and the thread is as it was before. */
     var notStarted = false
 
@@ -3044,9 +3048,11 @@ class ThreadSession(
     if (!prepareWorkspace(turn, first, reducer, run.made)) return false
     if (run.made != null) run.ofFolder = store.transcript(threadId).mapNotNullTo(HashSet()) { item -> item.key.takeIf { it !in rows } }
     run.snapshots = true
+    run.turnStartMs = System.currentTimeMillis()
     // The folder as it is before the agent hears of the message. The message is on show already and is written
     // again with the number of its snapshot.
     snapshotBefore(turn)?.let { taken ->
+      run.beforeCheckpoint = taken.snapshot.index
       (store.transcript(threadId).lastOrNull { it.key == "t$turn-u" } as? TranscriptItem.UserMessage)?.let { store.append(threadId, it.copy(checkpoint = taken.snapshot.index)) }
       run.unnamedBefore = unnamedSaid
       sayUnnamed(taken, "t$turn-unnamed")
@@ -3641,7 +3647,7 @@ class ThreadSession(
       }
       store.flush(threadId)
     }
-    else if (!run.noTurn && !run.settled && !run.notStarted) finishTurn(turn, endedNormally && !stopRequested, run.broken, run.taken?.limits?.values.orEmpty().filter { it.status == REJECTED }, run.snapshots, handed = run.handed, reason = run.taken?.reason, byUser = origin == MessageOrigin.USER)
+    else if (!run.noTurn && !run.settled && !run.notStarted) finishTurn(turn, endedNormally && !stopRequested, run.broken, run.taken?.limits?.values.orEmpty().filter { it.status == REJECTED }, run.snapshots, handed = run.handed, reason = run.taken?.reason, byUser = origin == MessageOrigin.USER, beforeCheckpoint = run.beforeCheckpoint, turnStartMs = run.turnStartMs)
     // A turn that ended by itself answered what other threads asked with it: each is offered that answer, once.
     if (!run.noTurn && !run.settled && !run.notStarted && endedNormally && !stopRequested) offerAnswers(turn)
   }
@@ -4206,7 +4212,8 @@ class ThreadSession(
 
   private fun finishTurn(turn: Int, endedNormally: Boolean, broken: String?, reached: List<j3.usage.UsageLimit>, snapshot: Boolean, part: Int = 0, handed: Boolean = true,
                          /** The agent's own word for the end, and whether a message of the user began the turn: for what is suggested after it. */
-                         reason: String? = null, byUser: Boolean = false) {
+                         reason: String? = null, byUser: Boolean = false,
+                         beforeCheckpoint: Int? = null, turnStartMs: Long = 0L) {
     val items = store.transcript(threadId)
     val error = (if (part > 0) items.filter { it.key.startsWith("t$turn-o$part-") } else items.drop(items.indexOfLast { it.key == "t$turn-u" } + 1))
       .filterIsInstance<TranscriptItem.Notice>().lastOrNull { it.isError }
@@ -4282,7 +4289,7 @@ class ThreadSession(
     // message never reached the agent: its sender is told that the message was not taken ([Pending.onDropped]).
     if (handed) try { talk.turnEnded(threadId, outcome) } catch (_: Exception) {}
     countChangedLines()
-    if (snapshot) snapshotAfter(turn)
+    if (snapshot) snapshotAfter(turn, beforeCheckpoint, turnStartMs)
   }
 
   /** Whether the user writes in [thread]: it is no review, and no agent of another thread started it. */
@@ -4468,7 +4475,7 @@ class ThreadSession(
    * session's scope ends: a turn that was cut off because the scope ended still gets its snapshot. It has the time limit
    * of every snapshot instead.
    */
-  private fun snapshotAfter(turn: Int) {
+  private fun snapshotAfter(turn: Int, beforeCheckpoint: Int? = null, turnStartMs: Long = 0L) {
     val folder = snapshotFolder() ?: return
     val earlier = afterSnapshot
     // A job of the session's scope, so whoever waits for the scope to end waits for this too. It starts although
@@ -4487,23 +4494,38 @@ class ThreadSession(
                 if (!synchronized(gate) { retired } && store.get(threadId) != null) {
                   sayUnnamed(taken, "t$turn-unnamed-after")
                   // #100: record documents & pictures created/changed during this turn (including shell/committed files).
-                  val beforeIdx = (store.peekTranscriptOrNull(threadId)?.lastOrNull { it.key == "t$turn-u" } as? TranscriptItem.UserMessage)?.checkpoint
+                  val beforeIdx = beforeCheckpoint
+                    ?: (store.peekTranscriptOrNull(threadId)?.lastOrNull { it.key == "t$turn-u" } as? TranscriptItem.UserMessage)?.checkpoint
                   val before = beforeIdx?.let { idx -> snapshots.list().firstOrNull { it.index == idx } }
                   if (before != null) {
                     val changed = snapshots.changedPaths(before, taken.snapshot)
+                    val ownItems = store.peekTranscriptOrNull(threadId).orEmpty()
+                    val ownStart = ownItems.indexOfLast { it.key == "t$turn-u" }
+                    val ownEdited = (if (ownStart >= 0) ownItems.subList(ownStart, ownItems.size) else ownItems)
+                      .filterIsInstance<TranscriptItem.ToolCall>()
+                      .filter { it.kind == "edit" && !it.interrupted }
+                      .flatMapTo(HashSet()) { listOfNotNull(it.diff?.path) + it.paths }
                     val others = store.list().filter { it.id != threadId && it.workDir == folder }
-                    val concurrent = others.any { it.state == ThreadState.WORKING && it.turnStartedAt != null }
-                    val otherEdited = others.flatMapTo(HashSet()) { other ->
-                      store.peekTranscriptOrNull(other.id).orEmpty()
-                        .filterIsInstance<TranscriptItem.ToolCall>()
+                    val overlapping = others.filter { other ->
+                      (other.state == ThreadState.WORKING && other.turnStartedAt != null) ||
+                        (turnStartMs > 0L && (other.turnFinishedAt ?: 0L) >= turnStartMs)
+                    }
+                    val concurrent = overlapping.isNotEmpty()
+                    val otherOnlyEdited = overlapping.flatMapTo(HashSet()) { other ->
+                      val oItems = store.peekTranscriptOrNull(other.id).orEmpty()
+                      val oStart = oItems.indexOfLast { j3.ui.chat.startsTurn(it) }
+                      val oSlice = if (oStart >= 0) oItems.subList(oStart, oItems.size) else oItems
+                      oSlice.filterIsInstance<TranscriptItem.ToolCall>()
                         .filter { it.kind == "edit" && !it.interrupted }
                         .flatMap { listOfNotNull(it.diff?.path) + it.paths }
-                    }
-                    j3.artifacts.captureTurnArtifacts(turn, changed, otherEdited, concurrent, folder)?.let { record ->
-                      store.update(threadId) { current ->
-                        current.copy(turnArtifacts = current.turnArtifacts.filterNot { it.turn == turn } + record)
+                    } - ownEdited
+                    j3.artifacts.captureTurnArtifacts(turn, changed, otherOnlyEdited, concurrent, folder)
+                      ?.copy(turnKey = "t$turn-u")
+                      ?.let { record ->
+                        store.update(threadId) { current ->
+                          current.copy(turnArtifacts = current.turnArtifacts.filterNot { it.turnKey == "t$turn-u" || (it.turnKey == null && it.turn == turn) } + record)
+                        }
                       }
-                    }
                   }
                 }
               }

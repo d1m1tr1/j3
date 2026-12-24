@@ -113,6 +113,31 @@ class ArtifactsTurnTest {
     assertTrue("shots/sub.png" in byPath)
     assertTrue("subagent" in byPath.getValue("shots/sub.png").tail, byPath.getValue("shots/sub.png").tail)
     assertFalse("shots/gone.png" in byPath)
+
+    // Same-turn snapshot record preserves subagent attribution.
+    val snap = TurnArtifactRecord(turn = 1, files = listOf(TurnArtifactFile("docs/sub.html", "document")), turnKey = "u1")
+    val mergedFacts = artifactFacts("t1", "Work", items, emptyList(), null, null, { it !in existing }, 0L, "/repo", listOf(snap))
+    val mergedRow = artifactsOf(listOf(mergedFacts)).single { it.path == "docs/sub.html" }
+    assertTrue("subagent" in mergedRow.tail, mergedRow.tail)
+  }
+
+  @Test
+  fun rewoundTurnArtifactRecordStaysHiddenEvenAfterLaterTurn() {
+    val items = listOf(
+      TranscriptItem.UserMessage("t1-u", "Turn 1"),
+      TranscriptItem.UserMessage("t2-u", "Turn 2 discarded"),
+      TranscriptItem.Cut("cut", "t2-u", 10L),
+      TranscriptItem.UserMessage("t2-u-new", "Turn 2 replacement"),
+    )
+    val visible = j3.threads.visibleItems(items)
+    val records = listOf(
+      TurnArtifactRecord(turn = 1, files = listOf(TurnArtifactFile("docs/keep.md", "document")), turnKey = "t1-u"),
+      TurnArtifactRecord(turn = 2, files = listOf(TurnArtifactFile("docs/discarded.md", "document")), turnKey = "t2-u"),
+    )
+    val facts = artifactFacts("t1", "Work", visible, emptyList(), null, null, { false }, 0L, "/repo", records)
+    val paths = artifactsOf(listOf(facts)).mapNotNull { it.path }
+    assertTrue("docs/keep.md" in paths, paths.toString())
+    assertFalse("docs/discarded.md" in paths, paths.toString())
   }
 
   @OptIn(ExperimentalPathApi::class)
@@ -128,6 +153,7 @@ class ArtifactsTurnTest {
         Files.createDirectories(repo.resolve("docs"))
         Files.writeString(repo.resolve("docs/present.md"), "# Here")
         store.append(id, TranscriptItem.UserMessage("u1", "Build docs"))
+        store.flush(id)
         store.update(id) {
           it.copy(
             state = ThreadState.WORKING, turnStartedAt = 10L,
@@ -138,12 +164,14 @@ class ArtifactsTurnTest {
                   TurnArtifactFile("docs/present.md", "document"),
                   TurnArtifactFile("docs/missing.md", "document"),
                 ),
+                turnKey = "u1",
               ),
             ),
           )
         }
         // Reload store to prove persistence across restart
         val restarted = ThreadStore(threadsDir)
+        restarted.transcript(id)
         val reloaded = restarted.get(id)!!
         assertEquals(1, reloaded.turnArtifacts.size)
         val reply = artifactCall(restarted, reloaded, TOOL_LIST_ARTIFACTS, JsonObject(emptyMap()), emptyList(), { it }, { true })

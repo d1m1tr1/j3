@@ -73,8 +73,17 @@ private fun catalog(store: ThreadStore, thread: J3Thread, hosts: List<String>): 
   if (!root.isAbsolute || thread.archivedAt != null) return null
   val items = visibleItems(store.peekTranscriptOrNull(thread.id) ?: return null)
   val facts = artifactFacts(thread.id, thread.title, items, emptyList(), null, null, { false }, 0L, thread.workDir, thread.turnArtifacts)
-  val mergedPictures = (facts.pictures + picturesOf(items, thread.workDir)).distinctBy { it.path }
-  val allFacts = facts.copy(pictures = mergedPictures, pages = artifactPages(items, hosts).pages)
+  val picsByPath = LinkedHashMap<String, j3.artifacts.FileFacts>()
+  for (pic in facts.pictures + picturesOf(items, thread.workDir)) {
+    val prev = picsByPath[pic.path]
+    if (prev == null || pic.turn > prev.turn) picsByPath[pic.path] = pic
+    else if (pic.turn == prev.turn) picsByPath[pic.path] = prev.copy(
+      title = prev.title.ifBlank { pic.title },
+      subagent = prev.subagent || pic.subagent,
+      changedDuringTurn = prev.changedDuringTurn || pic.changedDuringTurn,
+    )
+  }
+  val allFacts = facts.copy(pictures = picsByPath.values.toList(), pages = artifactPages(items, hosts).pages)
   val rows = artifactsOf(listOf(allFacts)).filter { it.path != null || it.link != null }.sortedByDescending { it.turn }
   return Catalog(root, rows)
 }
@@ -202,6 +211,9 @@ internal fun showFileCall(
   }
   val relative = root.relativize(file)
   val relativeText = relative.joinToString("/")
+  if (safeLine(maskSecrets(maskBearer(withoutSecrets(mask(relativeText), emptyList())))) != relativeText) {
+    return toolResult("Take out what looks like a secret from the file path.", true)
+  }
   if (hasSymlinkAlong(root, relative)) {
     return toolResult("Links cannot be shown. Supply a plain file inside this thread's folder.", true)
   }
@@ -219,31 +231,34 @@ internal fun showFileCall(
   if (stamp.size > maxBytes) {
     return toolResult("This file is too large to show.", true)
   }
-  val items = visibleItems(store.peekTranscriptOrNull(thread.id) ?: return denied())
-  val offered = currentTurnNotices(items)
   val stableId = "file-" + key("$root\u0000$relativeText\u0000${stamp.revision}")
   val opensAsText = kind == "page" && !browserOn()
-  // Deduplicate the same version of a file offered again in the same turn.
-  offered.firstOrNull { it.shownPath == relativeText && it.shownStamp == stamp.revision }?.let { existing ->
-    if (!valid()) return denied()
-    return toolResult(buildJsonObject {
-      put("id", existing.artifactId ?: stableId)
-      put("path", safeLine(mask(relativeText)))
-      put("kind", kind)
-      if (opensAsText) put("opens_as", "text")
-      put("message", "Offered the file in chat. The user can open it.")
-    }.toString(), false)
-  }
-  if (offered.size >= MAX_SHOW_FILE_PER_TURN) {
-    return toolResult("You can show at most $MAX_SHOW_FILE_PER_TURN files in one turn.", true)
-  }
   val title = safeLine(maskBearer(withoutSecrets(mask(rawTitle ?: file.fileName.toString()), emptyList())))
-  if (!valid() || artifactStamp(root, file) != stamp) return denied()
-  try {
-    showFileNotice(store, thread.id, stableId, title, relativeText, stamp.revision, kind)
-  }
-  catch (_: java.io.IOException) {
-    return denied()
+  val lock = showFileLocks.computeIfAbsent(thread.id) { Any() }
+  synchronized(lock) {
+    val items = visibleItems(store.peekTranscriptOrNull(thread.id) ?: return denied())
+    val offered = currentTurnNotices(items)
+    // Deduplicate the same version of a file offered again in the same turn.
+    offered.firstOrNull { it.shownPath == relativeText && it.shownStamp == stamp.revision }?.let { existing ->
+      if (!valid()) return denied()
+      return toolResult(buildJsonObject {
+        put("id", existing.artifactId ?: stableId)
+        put("path", safeLine(mask(relativeText)))
+        put("kind", kind)
+        if (opensAsText) put("opens_as", "text")
+        put("message", "Offered the file in chat. The user can open it.")
+      }.toString(), false)
+    }
+    if (offered.size >= MAX_SHOW_FILE_PER_TURN) {
+      return toolResult("You can show at most $MAX_SHOW_FILE_PER_TURN files in one turn.", true)
+    }
+    if (!valid() || artifactStamp(root, file) != stamp) return denied()
+    try {
+      showFileNotice(store, thread.id, stableId, title, relativeText, stamp.revision, kind)
+    }
+    catch (_: java.io.IOException) {
+      return denied()
+    }
   }
   return toolResult(buildJsonObject {
     put("id", stableId)
@@ -253,6 +268,8 @@ internal fun showFileCall(
     put("message", "Offered the file in chat. The user can open it.")
   }.toString(), false)
 }
+
+private val showFileLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
 
 private val comparisonSlot = Semaphore(1)
 private val comparisonFields = setOf("before_id", "after_id", "before_theme", "after_theme", "before_scale", "after_scale")

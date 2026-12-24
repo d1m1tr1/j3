@@ -72,9 +72,34 @@ fun artifactFacts(
   }
   // Files written by shell commands, subagents or committed during a turn (#100).
   val overflowTurns = mutableListOf<Pair<Int, Int>>()
+  val visibleTurnKeys = items.filter { j3.ui.chat.startsTurn(it) }.mapTo(HashSet()) { it.key }
   val visibleTurn = turn
+  fun mergeFact(map: MutableMap<String, FileFacts>, incoming: FileFacts) {
+    val prev = map[incoming.path]
+    if (prev == null) {
+      map[incoming.path] = incoming
+    }
+    else if (incoming.turn > prev.turn) {
+      map[incoming.path] = incoming.copy(
+        title = incoming.title.ifBlank { prev.title },
+      )
+    }
+    else if (incoming.turn == prev.turn) {
+      map[incoming.path] = prev.copy(
+        title = prev.title.ifBlank { incoming.title },
+        subagent = prev.subagent || incoming.subagent,
+        changedDuringTurn = prev.changedDuringTurn || incoming.changedDuringTurn,
+        removed = prev.removed && incoming.removed,
+      )
+    }
+  }
   for (record in turnArtifacts) {
-    if (visibleTurn > 0 && record.turn > visibleTurn) continue
+    if (record.turnKey != null) {
+      if (record.turnKey !in visibleTurnKeys) continue
+    }
+    else if (visibleTurn == 0 || record.turn > visibleTurn) {
+      continue
+    }
     val overflow = record.overflowCount
     if (overflow != null) {
       overflowTurns += record.turn to overflow
@@ -82,14 +107,8 @@ fun artifactFacts(
     }
     for (file in record.files) {
       val fact = FileFacts(file.path, "", record.turn, removed = removed(file.path), changedDuringTurn = file.changedDuringTurn, subagent = file.subagent)
-      if (file.kind == "picture") {
-        val prev = picsByPath[file.path]
-        if (prev == null || record.turn >= prev.turn) picsByPath[file.path] = fact
-      }
-      else if (file.path !in planPaths) {
-        val prev = docsByPath[file.path]
-        if (prev == null || record.turn >= prev.turn) docsByPath[file.path] = fact
-      }
+      if (file.kind == "picture") mergeFact(picsByPath, fact)
+      else if (file.path !in planPaths) mergeFact(docsByPath, fact)
     }
   }
   val documents = docsByPath.values.toList()

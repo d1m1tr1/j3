@@ -243,6 +243,13 @@ class NotesToolsTest {
     assertFalse(lines.any { "hidden-secret-value" in it }, lines.toString())
     assertEquals("- Safe line", lines.last())
     assertEquals(1, lastEdit())
+
+    // Multiline credential spanning the last-3-lines cutoff is masked before slicing.
+    val multilineKey = "-----BEGIN PRIVATE KEY-----\nSECRET_BODY_LINE_1\nSECRET_BODY_LINE_2\n-----END PRIVATE KEY-----"
+    Files.writeString(file, initial.replace("- Check", multilineKey))
+    val afterKey = success(addNote("Open", "- After key"))
+    val keyLines = afterKey.getValue("last_lines").jsonArray.map { it.jsonPrimitive.content }
+    assertFalse(keyLines.any { "SECRET_BODY" in it }, keyLines.toString())
   }
 
   @Test
@@ -262,7 +269,7 @@ class NotesToolsTest {
     assertTrue("- After concurrent edit" in content)
 
     // Exhaust retries by changing the file on every save check.
-    val requests = java.util.concurrent.ConcurrentHashMap<String, AddNoteRecord>()
+    val requests = LinkedHashMap<String, AddNoteRecord>()
     val thread = store.get(id)!!
     var flips = 0
     val localFile = j3.checkpoints.jdkFileSystem().getPath(file.toString())
