@@ -61,7 +61,13 @@ fun ownModeLabel(id: String?, names: Map<String, String>): String {
  * j3's modes only while its session says it is in the matching mode of its own. In every other case the line in
  * force names the agent's own mode, or says that the agent goes by its own permissions, and cannot be picked.
  */
-fun shownModes(agent: AgentDefinition?, fallback: List<PermissionMode>, reported: ReportedModes?, stored: PermissionMode): ShownModes {
+fun shownModes(
+  agent: AgentDefinition?,
+  fallback: List<PermissionMode>,
+  reported: ReportedModes?,
+  stored: PermissionMode,
+  known: Set<PermissionMode>? = null,
+): ShownModes {
   if (agent == null || !agent.learnsModes) {
     val modes = agent?.modes ?: fallback
     return ShownModes(modes.map { ModeEntry(it.label, it) }, modes.indexOf(stored).coerceAtLeast(0))
@@ -71,8 +77,12 @@ fun shownModes(agent: AgentDefinition?, fallback: List<PermissionMode>, reported
   // agent that asks ([answersHold]). Auto needs the agent's own review: offered once a session says the agent has
   // it, greyed until then.
   val hold = answersHold(reported)
-  val hasAuto = reported != null && PermissionMode.AUTO in reported.ids
-  val offered = PermissionMode.entries.filter { (it in answered && (hold || it in reported!!.ids)) || (it == PermissionMode.AUTO && hasAuto) || (reported != null && it in reported.ids) }
+  val hasAuto = (reported != null && PermissionMode.AUTO in reported.ids) || (reported == null && known != null && PermissionMode.AUTO in known)
+  val offered = PermissionMode.entries.filter {
+    (it in answered && (hold || (reported != null && it in reported.ids))) ||
+      (it == PermissionMode.AUTO && hasAuto) ||
+      (reported != null && it in reported.ids)
+  }
   val entries = offered.map { ModeEntry(it.label, it) } +
                 listOfNotNull(ModeEntry(PermissionMode.AUTO.label, null, note = "${agent.name} has not said it reviews its own actions").takeIf { !hasAuto && hold })
   val current = reported?.current
