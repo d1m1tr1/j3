@@ -373,7 +373,7 @@ class TalkService(
     }
     if (startsOn(self.project)) addAll(listOf(TOOL_START, TOOL_STOP, TOOL_LIST_STARTED))
     if (artifactsOn(self)) addAll(fileToolNames)
-    if (notesOn(self) && store.peekTranscriptOrNull(self.id)?.none { it is TranscriptItem.Cut } != false) {
+    if (notesOn(self) && store.peekTranscriptOrNull(self.id)?.none { it is TranscriptItem.Cut } == true) {
       addAll(notesToolNames)
       if (thread?.mayEditNotes() == false) {
         remove(TOOL_ADD_NOTE)

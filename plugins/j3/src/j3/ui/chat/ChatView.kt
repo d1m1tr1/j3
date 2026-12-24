@@ -810,11 +810,11 @@ internal fun FileNoticeRow(notice: TranscriptItem.Notice, available: Boolean?, o
     false -> j3.talk.ShownFileState.Unavailable
     null -> null
   }
-  FileNoticeRow(notice, state, onOpen)
+  FileNoticeRow(notice, state, pageBrowserOn = j3.ui.web.htmlBrowserEnabled(), onOpen = onOpen)
 }
 
 @Composable
-private fun FileNoticeRow(notice: TranscriptItem.Notice, state: j3.talk.ShownFileState?, onOpen: () -> Unit) {
+internal fun FileNoticeRow(notice: TranscriptItem.Notice, state: j3.talk.ShownFileState?, pageBrowserOn: Boolean = j3.ui.web.htmlBrowserEnabled(), onOpen: () -> Unit) {
   val kind = when {
     notice.location == null -> "artifact"
     notice.locationView == "diff" -> "diff"
@@ -823,7 +823,7 @@ private fun FileNoticeRow(notice: TranscriptItem.Notice, state: j3.talk.ShownFil
   }
   val sub = notice.shownPath?.let { path ->
     val base = listOfNotNull(path, notice.shownKind).joinToString(" · ")
-    if (notice.shownKind == "page" && !j3.ui.web.htmlBrowserEnabled()) "$base · ${chatWords.getString("artifact.opensAsText")}" else base
+    if (notice.shownKind == "page" && !pageBrowserOn) "$base · ${chatWords.getString("artifact.opensAsText")}" else base
   }
   Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically) {
     Column(Modifier.weight(1f)) {

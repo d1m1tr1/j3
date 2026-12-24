@@ -183,7 +183,14 @@ internal suspend fun openPlaced(
       val found = inside?.let { LocalFileSystem.getInstance().refreshAndFindFileByNioFile(it.file) }?.takeIf { !it.isDirectory }
       // Looked at again after the file was found: a link put on the way in the meantime is refused.
       found?.takeIf { insideFolder(Path.of(folder), path)?.file == inside.file && !it.`is`(com.intellij.openapi.vfs.VFileProperty.SYMLINK) && inside() }
-        ?.let { it to if (wantsPage) j3.ui.web.LocalHtml.from(inside.file, folder, expectedStamp) else null }
+        ?.let { vfile ->
+          val localPage = if (wantsPage) {
+            j3.ui.web.LocalHtml.from(inside.file, folder, expectedStamp)
+              ?: if (expectedStamp != null) return@withContext null else null
+          }
+          else null
+          vfile to localPage
+        }
     } ?: return Placed.REFUSED
     // The panel may have gone on to another thread while the disk was read: its file is not opened then.
     if (project.isDisposed || !stillWanted()) return Placed.NOT_WANTED

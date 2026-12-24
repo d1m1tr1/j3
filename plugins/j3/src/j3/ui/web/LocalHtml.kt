@@ -102,7 +102,11 @@ internal class LocalHtml private constructor(
           if (nowStamp != pin) return null
         }
         val bytes = load(dir, parts, 0, inPageFolder) ?: return null
-        if (pin != null) firstLoadStamp = null
+        if (pin != null) {
+          val afterStamp = j3.talk.artifactStamp(file.fileSystem.getPath(folder).normalize(), file)?.revision
+          if (afterStamp != pin) return null
+          firstLoadStamp = null
+        }
         WebResource(bytes, mime)
       }
     }

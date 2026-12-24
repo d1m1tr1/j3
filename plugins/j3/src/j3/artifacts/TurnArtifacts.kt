@@ -41,7 +41,7 @@ internal fun pathHasSecret(relativePath: String, mask: (String) -> String): Bool
 fun boundTurnArtifacts(records: List<TurnArtifactRecord>, maxFiles: Int = TURN_ARTIFACTS_THREAD_MAX): List<TurnArtifactRecord> {
   var total = 0
   val kept = ArrayList<TurnArtifactRecord>()
-  for (record in records.asReversed()) {
+  for (record in records.sortedBy { it.turn }.asReversed()) {
     val count = record.files.size
     if (kept.isNotEmpty() && total + count > maxFiles) break
     kept += record

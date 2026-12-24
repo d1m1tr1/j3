@@ -141,6 +141,7 @@ fun insideFolder(path: String, folder: String): String? {
  */
 fun picturesOf(items: List<TranscriptItem>, folder: String, exists: (String) -> Boolean = { true }): List<FileFacts> {
   val latest = LinkedHashMap<String, FileFacts>()
+  val edited = HashSet<String>()
   val fromMessageOnly = HashSet<String>()
   for ((item, turn) in items.zip(turns(items))) {
     val (named, fromMessage) = when (item) {
@@ -154,17 +155,24 @@ fun picturesOf(items: List<TranscriptItem>, folder: String, exists: (String) -> 
       val inside = insideFolder(path, folder) ?: continue
       if (inside in latest || latest.size < PICTURES_MAX) {
         latest[inside] = FileFacts(inside, "", turn)
-        if (fromMessage) fromMessageOnly += inside else fromMessageOnly -= inside
+        if (fromMessage) {
+          if (inside !in edited) fromMessageOnly += inside
+        }
+        else {
+          edited += inside
+          fromMessageOnly -= inside
+        }
       }
     }
   }
   for (key in fromMessageOnly.toList()) {
     if (!exists(key)) latest.remove(key)
   }
-  for (pic in subagentPicturesOf(items, folder, exists)) {
+  val remaining = (PICTURES_MAX - latest.size).coerceAtLeast(0)
+  for (pic in subagentPicturesOf(items, folder, exists).take(remaining)) {
     val existing = latest[pic.path]
     if (existing != null) latest[pic.path] = existing.copy(turn = maxOf(existing.turn, pic.turn), subagent = true)
-    else if (latest.size < PICTURES_MAX) latest[pic.path] = pic
+    else latest[pic.path] = pic
   }
   return latest.values.toList()
 }

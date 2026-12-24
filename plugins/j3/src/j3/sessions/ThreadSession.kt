@@ -4504,11 +4504,12 @@ class ThreadSession(
                         val before = snapshots.list().firstOrNull { it.index == beforeCheckpoint } ?: return@launch
                         if (before.commit == afterSnap.commit) return@launch
                         val changed = snapshots.changedPaths(before, afterSnap)
+                        val turnEndMs = afterSnap.takenAt
                         val ownItems = store.peekTranscriptOrNull(threadId).orEmpty()
                         val ownStart = ownItems.indexOfLast { it.key == turnKey }
                         val ownEdited = (if (ownStart >= 0) ownItems.subList(ownStart, ownItems.size) else ownItems)
                           .filterIsInstance<TranscriptItem.ToolCall>()
-                          .filter { it.kind == "edit" && !it.interrupted }
+                          .filter { it.kind == "edit" && !it.interrupted && (it.startedAt == null || it.startedAt <= turnEndMs) }
                           .flatMapTo(HashSet()) { listOfNotNull(it.diff?.path) + it.paths }
                         val others = store.list().filter { it.id != threadId && it.workDir == folder }
                         val overlapping = others.filter { other ->
@@ -4517,9 +4518,13 @@ class ThreadSession(
                         }
                         val otherOnlyEdited = overlapping.flatMapTo(HashSet()) { other ->
                           val oItems = store.peekTranscriptOrNull(other.id).orEmpty()
-                          // Scan all turns of overlapping threads that may overlap with this turn.
+                          // Include edits whose interval overlaps [turnStartMs, turnEndMs].
                           oItems.filterIsInstance<TranscriptItem.ToolCall>()
-                            .filter { it.kind == "edit" && !it.interrupted && (it.startedAt == null || turnStartMs == 0L || it.startedAt >= turnStartMs) }
+                            .filter {
+                              it.kind == "edit" && !it.interrupted &&
+                                (it.startedAt == null || it.startedAt <= turnEndMs) &&
+                                (turnStartMs == 0L || (it.endedAt ?: Long.MAX_VALUE) >= turnStartMs)
+                            }
                             .flatMap { listOfNotNull(it.diff?.path) + it.paths }
                         } - ownEdited
                         val secrets = (setOf(threadId) + others.map { it.id }).flatMapTo(HashSet()) { talk.secretsOf(it) }
