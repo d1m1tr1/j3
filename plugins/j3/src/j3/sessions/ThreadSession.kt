@@ -3721,7 +3721,7 @@ class ThreadSession(
   private fun beforeTurn(now: j3.threads.J3Thread, old: j3.threads.J3Thread): j3.threads.J3Thread {
     val nowOwn = j3.threads.effectiveOwnName(now)
     val oldOwn = j3.threads.effectiveOwnName(old)
-    val userClearedDuringStart = oldOwn != null && nowOwn == null && now.title != old.title
+    val userClearedDuringStart = oldOwn != null && nowOwn == null
     val restoredTitle = when {
       nowOwn != null -> now.title
       userClearedDuringStart -> oldOwn.automatic

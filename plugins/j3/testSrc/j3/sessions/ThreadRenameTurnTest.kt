@@ -73,10 +73,12 @@ class ThreadRenameTurnTest {
       val t = store.create("/tmp", "custom:r", null, "Auto Before")
       store.update(t.id) { it.copy(firstPrompt = "Auto Before") }
       store.setTitle(t.id, "Custom Name")
+      val enteredStart = kotlinx.coroutines.CompletableDeferred<Unit>()
       val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
       val failing = AgentDefinition("custom:r2", "R2", learnsModes = true) {
         object : AgentConnection {
           override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit): SessionInfo {
+            enteredStart.complete(Unit)
             gate.await()
             error("boom")
           }
@@ -91,7 +93,7 @@ class ThreadRenameTurnTest {
       }
       val session = ThreadSession(t.id, store, failing, bg)
       val job = bg.launch { session.send("Unsent message line") }
-      kotlinx.coroutines.delay(30)
+      enteredStart.await()
       store.setTitle(t.id, "")
       gate.complete(Unit)
       job.join()

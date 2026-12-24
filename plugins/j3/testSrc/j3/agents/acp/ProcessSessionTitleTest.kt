@@ -96,12 +96,17 @@ class ProcessSessionTitleTest {
       "programVersion", // overridden
       "exited", // overridden
     )
-    val baseMethods = AgentConnection::class.java.declaredMethods.map { it.name }.toSet()
-    val processMethods = ProcessAgentConnection::class.java.declaredMethods.map { it.name }.toSet()
-    val missing = baseMethods.filter { name ->
-      !name.startsWith("access$") && !name.contains("$") &&
-        name !in processMethods && name !in allowedDefaults
-    }.sorted()
+    val baseMethods = AgentConnection::class.java.declaredMethods
+      .filter { !it.isBridge && !it.isSynthetic && !it.name.contains("$") }
+      .map { it.name to it.parameterTypes.toList() }
+      .toSet()
+    val processMethods = ProcessAgentConnection::class.java.declaredMethods
+      .filter { !it.isBridge && !it.isSynthetic && !it.name.contains("$") }
+      .map { it.name to it.parameterTypes.toList() }
+      .toSet()
+    val missing = baseMethods.filter { (name, _) -> name !in allowedDefaults && !processMethods.any { it.first == name && it.second == baseMethods.first { b -> b.first == name }.second } }
+      .map { "${it.first}(${it.second.joinToString { p -> p.simpleName }})" }
+      .sorted()
     assertTrue(missing.isEmpty(), "AgentConnection members missing override in ProcessAgentConnection: $missing")
   }
 }
