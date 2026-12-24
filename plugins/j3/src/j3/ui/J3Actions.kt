@@ -220,18 +220,28 @@ internal abstract class J3WindowAction : DumbAwareAction() {
   /** Whether the action is for the place the event comes from. */
   protected open fun here(e: AnActionEvent): Boolean = true
 
+  /** Whether the action is in the menu that asks. */
+  protected open fun shown(e: AnActionEvent): Boolean = true
+
+  /** Sets the words and the icon for the place that asks. */
+  protected open fun look(e: AnActionEvent) {}
+
   protected abstract fun perform(project: Project, controller: ThreadsController)
+
+  /** [perform], for an action that needs to know where it was asked from. */
+  protected open fun perform(e: AnActionEvent, project: Project, controller: ThreadsController) = perform(project, controller)
 
   final override fun update(e: AnActionEvent) {
     val controller = controller(e)
-    e.presentation.isVisible = controller != null
+    e.presentation.isVisible = controller != null && shown(e)
+    look(e)
     e.presentation.isEnabled = controller != null && here(e) && enabled(controller)
   }
 
   final override fun actionPerformed(e: AnActionEvent) {
     val controller = controller(e) ?: return
     // The key can come between an update and now.
-    if (here(e) && enabled(controller)) perform(e.project ?: return, controller)
+    if (here(e) && enabled(controller)) perform(e, e.project ?: return, controller)
   }
 }
 

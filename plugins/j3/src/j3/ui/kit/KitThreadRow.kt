@@ -360,6 +360,8 @@ fun KitThreadRow(
   onWordDropped: (Boolean) -> Unit = {},
   /** What a drop on the row does, while files are over it: it stands at the end of the row's last line of words, in place of the project or the buttons. */
   dropWords: String? = null,
+  /** The field for the name, in the place of the title while the thread is renamed. The row's buttons are away then. */
+  nameField: (@Composable () -> Unit)? = null,
 ) {
   val colors = Kit.colors
   val mode = Kit.mode
@@ -375,7 +377,7 @@ fun KitThreadRow(
   val slots = rowSlots(Kit.px, badgeSide(BadgeSize.Inline, Kit.px.badge.line), Kit.size.dot)
   // Kit.png frame 3: a selected row that is not under the pointer keeps its time and project ("Selected approval").
   val buttonsDue = buttons != null && (shown.over || shown.ring || (inList == null && shown.inside && !state.byPointer))
-  val showButtons = buttonsDue && dropWords == null
+  val showButtons = buttonsDue && dropWords == null && nameField == null
   val shape = RoundedCornerShape(KitRadius.dp.card)
   val label = row.label?.let { KitLabels.of(it, dark = mode != KitMode.Light) }?.let { kitColor(it) }
     ?.let { if (row.selected) markOnSelection(KitMark.Label, it, mode, colors) else it }
@@ -439,7 +441,7 @@ fun KitThreadRow(
         val titleKept = with(density) { measurer.measure(TITLE_KEPT, title).size.width.toDp() }
         // The title's first letter and "…", and the pin after it when the row has one.
         // The text's own cut needs a little more than the two glyphs measured alone: `s0_5` more.
-        val wordKept = with(density) { measurer.measure(row.title.take(1) + ELLIPSIS, title).size.width.toDp() } + KitSpace.dp.s0_5 +
+        val wordKept = if (nameField != null) FIELD_KEPT.dp else with(density) { measurer.measure(row.title.take(1) + ELLIPSIS, title).size.width.toDp() } + KitSpace.dp.s0_5 +
           if (row.pinMark) ROW_GLYPH.dp + KitSpace.dp.s1 else 0.dp
         // Where line 1 has no room for the badge, the title's start, the word and the time, the word goes and its dot
         // stays (the user, 2026-12-16); the card and the row's words still say it.
@@ -454,7 +456,8 @@ fun KitThreadRow(
           endShort = if (onLine1 || word == null || (one && dropWords != null)) null else ({ RowEnd(row, look, word.word, word.dot, wordShown = false, frozen = still) }),
           dropped = dropped, wordKept = wordKept, endWidthFull = endWidth(row, word?.word, measurer),
         ) {
-          Row(horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s1), verticalAlignment = Alignment.CenterVertically) {
+          if (nameField != null) nameField()
+          else Row(horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s1), verticalAlignment = Alignment.CenterVertically) {
             BasicText(row.title, Modifier.weight(1f, fill = false), style = title.copy(color = look.title), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
             if (row.pinMark) LineIcon(PIN_ICON, look.meta, size = ROW_GLYPH.toFloat())
           }
@@ -544,6 +547,9 @@ private fun endWidth(row: ThreadRow, word: String?, measurer: androidx.compose.u
 
 /** The least of a title that line 1 keeps beside the state word is its first letter and this (ThreadListA.png A1 at 200: "R…"). */
 private const val ELLIPSIS = "…"
+
+/** The least of the field for the name that line 1 keeps beside the state word (ThreadName.png N2 at 200: the word is away there). */
+private const val FIELD_KEPT = 80
 
 /**
  * Line 1 after the badge: [title] from the left, the [chip] and the [end] (the state word, its dot and the time) at

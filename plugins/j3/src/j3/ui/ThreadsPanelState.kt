@@ -881,10 +881,13 @@ const val BAR_WRAP_LINES: Int = 4
  * Project) wraps, as its words say what happened and what to do; the bar of a settled thread is one line, cut, with
  * the whole of it in its tooltip.
  */
-fun barMaxLines(bar: SettleBar): Int = if (bar.act != null || bar.threadId == REMOVAL_BAR) BAR_WRAP_LINES else 1
+fun barMaxLines(bar: SettleBar): Int = if (bar.act != null || bar.threadId == REMOVAL_BAR || bar.threadId == RENAME_BAR) BAR_WRAP_LINES else 1
 
 /** The thread id of a bar that is about a project, not a thread: no thread has it. */
 const val REMOVAL_BAR: String = "j3:removal"
+
+/** What the bar of a name that could not be saved is of, in place of a thread: its sentence has two parts, and wraps. */
+const val RENAME_BAR: String = "j3:rename"
 
 /** What the bar of files dropped beside the rows is of, in place of a thread. */
 const val DROP_BAR: String = "j3:drop"

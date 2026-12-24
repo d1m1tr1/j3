@@ -1,0 +1,136 @@
+package j3.ui
+
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.fileEditor.ex.FileEditorManagerEx
+import com.intellij.openapi.fileEditor.impl.EditorWindow
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.wm.IdeFocusManager
+import com.intellij.ui.SimpleColoredComponent
+import com.intellij.ui.tabs.impl.JBTabsImpl
+import com.intellij.util.ui.JBUI
+import j3.ui.chat.ThreadVirtualFile
+import j3.ui.kit.KitSpace
+import java.awt.Component
+import java.awt.Insets
+import java.awt.Point
+import java.awt.event.ComponentAdapter
+import java.awt.event.ComponentEvent
+import java.awt.event.HierarchyEvent
+import java.awt.event.HierarchyListener
+import javax.swing.JLayeredPane
+import javax.swing.SwingUtilities
+import javax.swing.text.AttributeSet
+import javax.swing.text.DocumentFilter
+
+/** The size of the field on a tab (board `ThreadName`, N3), in px at 100 %. */
+private const val TAB_FIELD_WIDTH = 240
+private const val TAB_FIELD_HEIGHT = 20
+
+/**
+ * The field for the name of a thread on its tab: it stands over the words of [name], the label of the tab, behind the badge. The label is made
+ * wider while the field is there, so the tabs after it move and nothing of them is covered. The field itself is in [over], as the platform
+ * lays out what is in a tab. Used on the UI thread.
+ */
+internal class TabNameField(
+  private val name: SimpleColoredComponent, private val over: JLayeredPane, renaming: Renaming, private val keep: (String) -> Unit, private val leave: (byKey: Boolean) -> Unit,
+) {
+  private val pads: Insets = name.ipad
+  private val inset = KitSpace.s1
+  private val edit = NameField(renaming.text, name.font, inset, onEnter = ::enter, leave = ::left)
+  val field get() = edit.field
+
+  private val moves = object : ComponentAdapter() {
+    override fun componentMoved(e: ComponentEvent) = place()
+    override fun componentResized(e: ComponentEvent) = place()
+  }
+  // The tab was closed, or another one took its place out of sight.
+  private val hides = HierarchyListener { e -> if (e.changeFlags and HierarchyEvent.SHOWING_CHANGED.toLong() != 0L && !name.isShowing) edit.end(byKey = false) }
+  private val watched = ArrayList<Component>()
+
+  init {
+    field.emptyText.text = renaming.automatic
+    field.accessibleContext.accessibleName = renameWord("rename.field.a11y")
+    (field.document as javax.swing.text.AbstractDocument).documentFilter = object : DocumentFilter() {
+      override fun insertString(by: FilterBypass, offset: Int, text: String?, attributes: AttributeSet?) = replace(by, offset, 0, text, attributes)
+      override fun replace(by: FilterBypass, offset: Int, length: Int, text: String?, attributes: AttributeSet?) =
+        by.replace(offset, length, nameTakes(by.document.length - length, text.orEmpty()), attributes)
+    }
+  }
+
+  /** Where the words of the label begin, from its left. */
+  private fun wordsAt(): Int = pads.left + (name.icon?.let { it.iconWidth + name.iconTextGap } ?: 0)
+
+  /** Puts the field over the name, with all of it picked, and gives it the focus. */
+  fun open() {
+    // Another field was opened, or the tab went, while this one waited for the focus.
+    if (edit.ended) return
+    // The words stand in the field where they stood in the tab.
+    val needs = wordsAt() - JBUI.scale(inset) - 1 + JBUI.scale(TAB_FIELD_WIDTH)
+    val more = (needs - name.preferredSize.width).coerceAtLeast(0)
+    name.ipad = Insets(pads.top, pads.left, pads.bottom, pads.right + more)
+    name.revalidate()
+    over.add(field, JLayeredPane.PALETTE_LAYER)
+    // The tab moves with the tabs before it: each part around the label is looked at.
+    var at: Component? = name
+    while (at != null && at !== over && at !is JBTabsImpl) { at.addComponentListener(moves); watched += at; at = at.parent }
+    name.addHierarchyListener(hides)
+    place()
+    field.selectAll()
+    field.requestFocusInWindow()
+  }
+
+  private fun place() {
+    if (edit.ended || name.parent == null) return
+    val at = SwingUtilities.convertPoint(name, Point(wordsAt() - JBUI.scale(inset) - 1, 0), over)
+    val high = JBUI.scale(TAB_FIELD_HEIGHT)
+    field.setBounds(at.x, at.y + (name.height - high) / 2, JBUI.scale(TAB_FIELD_WIDTH), high)
+    over.repaint()
+  }
+
+  private fun enter() {
+    val typed = field.text
+    if (!edit.close()) return
+    remove()
+    keep(typed)
+  }
+
+  private fun left(byKey: Boolean) {
+    remove()
+    leave(byKey)
+  }
+
+  /** Leaves the field, as a click elsewhere does. */
+  fun end() = edit.end(byKey = false)
+
+  private fun remove() {
+    for (part in watched) part.removeComponentListener(moves)
+    watched.clear()
+    name.removeHierarchyListener(hides)
+    name.ipad = pads
+    name.revalidate()
+    over.remove(field)
+    over.repaint()
+  }
+}
+
+/**
+ * Opens the field for the name of a thread on its tab: that of [window] when it has one, else the first tab of the thread. Null when no tab
+ * of it is in sight. After Enter and Esc the focus goes back to where it was.
+ */
+internal fun openTabName(project: Project, renaming: Renaming, window: EditorWindow?, keep: (String) -> Unit, leave: () -> Unit): TabNameField? {
+  val windows = FileEditorManagerEx.getInstanceEx(project).windows.toList().let { all -> listOfNotNull(window) + all.filter { it !== window } }
+  for (each in windows) {
+    val tabs = each.tabbedPane.tabs as? JBTabsImpl ?: continue
+    val info = tabs.tabs.firstOrNull { (it.`object` as? ThreadVirtualFile)?.threadId == renaming.threadId } ?: continue
+    val name = tabs.getTabLabel(info)?.labelComponent as? SimpleColoredComponent ?: continue
+    val over = name.takeIf { it.isShowing }?.let { SwingUtilities.getRootPane(it) }?.layeredPane ?: continue
+    val focus = IdeFocusManager.getInstance(project)
+    val before = focus.focusOwner
+    fun back() { if (before != null && before.isShowing) focus.requestFocus(before, true) }
+    return TabNameField(name, over, renaming, keep = { back(); keep(it) }, leave = { byKey -> if (byKey) back(); leave() }).also { field ->
+      // The menu that this came from gives the focus back when it closes: after that.
+      focus.doWhenFocusSettlesDown { ApplicationManager.getApplication().invokeLater { field.open() } }
+    }
+  }
+  return null
+}

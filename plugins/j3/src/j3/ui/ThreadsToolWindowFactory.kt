@@ -85,7 +85,8 @@ internal class ThreadsToolWindowFactory : ToolWindowFactory, DumbAware {
       val locate by controller.locate.collectAsState()
       val archived by controller.archived.collectAsState()
       val menuFor by controller.rowMenuFor.collectAsState()
-      ThreadsPanel(state, controller.actions, bar, hits, typeQuery, clone, locate, archived, menuFor, controller.collapsedSections)
+      val renaming by controller.renames.now.collectAsState()
+      ThreadsPanel(state, controller.actions, bar, hits, typeQuery, clone, locate, archived, menuFor, controller.collapsedSections, renaming?.takeIf { it.place == RenamePlace.ROW })
     }
   }
 }
@@ -1064,6 +1065,30 @@ internal class ThreadsController(private val project: Project, private val scope
     scope.launch(Dispatchers.IO) { sessions.store.setPinned(threadId, on) }
   }
 
+  /** The name that is edited now, in the list or on a tab. */
+  internal val renames = ThreadRenaming(
+    scope, sessions.store::get,
+    // On the disk first, off the UI thread. It is no change of the thread's work: its place and "Continue at reset" stay (#99).
+    write = { id, name -> sessions.store.setTitle(id, name, sessions.talk.secretsOf(id)) },
+    saved = { thread -> thread.nameToSend?.let { sessions.getOrNull(thread.id)?.sendTitleIfActive(it) } },
+    failed = { _, words -> bars.say(SettleBar(RENAME_BAR, words, canUndo = false)) },
+  )
+
+  /** The thread whose row has the focus of the list, as the list says it. On the UI thread. */
+  internal var focusedRow: String? = null
+    private set
+
+  /** The field on a tab that is open. On the UI thread. */
+  private var tabName: TabNameField? = null
+
+  /** Edits the name of the thread [threadId] on its tab, in [window] when it has one there. */
+  internal fun renameOnTab(threadId: String, window: com.intellij.openapi.fileEditor.impl.EditorWindow?) {
+    tabName?.end()
+    val of = renames.begin(threadId, RenamePlace.TAB) ?: return
+    tabName = openTabName(project, of, window, keep = { name -> tabName = null; renames.keep(of, name) }, leave = { tabName = null; renames.leave(of) })
+    if (tabName == null) renames.leave(of)
+  }
+
   /** The thread whose row menu is open, while it is: its row keeps its place in the list. Null for none. */
   val rowMenuFor = MutableStateFlow<String?>(null)
 
@@ -1088,38 +1113,7 @@ internal class ThreadsController(private val project: Project, private val scope
     val entries = rowMenu(thread, isUnread(thread, inFront = visibleId() == threadId), scratch, browser, com.intellij.openapi.util.SystemInfo.isMac)
     fun run(act: RowAct) {
       when (act) {
-        RowAct.RENAME -> {
-          lateinit var popup: com.intellij.openapi.ui.popup.JBPopup
-          val editor = ThreadRenameField(
-            currentTitle = thread.title,
-            automaticName = j3.threads.automaticNameOf(thread),
-            keep = { name ->
-              popup.cancel()
-              // The store writes the thread's file disk-first off the UI thread without changing updatedAt or continueAt (#99).
-              scope.launch(Dispatchers.IO) {
-                try {
-                  val secrets = sessions.talk.secretsOf(threadId)
-                  val updated = sessions.store.setTitle(threadId, name, secrets)
-                  updated?.nameToSend?.let { sessions.getOrNull(threadId)?.sendTitleIfActive(it) }
-                }
-                catch (_: Exception) {
-                  val kept = sessions.store.get(threadId)?.title ?: thread.title
-                  com.intellij.notification.NotificationGroupManager.getInstance()
-                    .getNotificationGroup("j3.Notifications")
-                    ?.createNotification(renameFailedText(kept), com.intellij.notification.NotificationType.ERROR)
-                    ?.notify(project)
-                }
-              }
-            },
-            leave = { popup.cancel() },
-          )
-          popup = com.intellij.openapi.ui.popup.JBPopupFactory.getInstance()
-            .createComponentPopupBuilder(editor.field, editor.field)
-            .setRequestFocus(true)
-            .setFocusable(true)
-            .createPopup()
-          popup.showInFocusCenter()
-        }
+        RowAct.RENAME -> renames.begin(threadId, RenamePlace.ROW)
         // What the menu said is what is done, off the UI thread: the store writes a file.
         RowAct.PIN, RowAct.UNPIN -> scope.launch(Dispatchers.IO) { sessions.store.setPinned(threadId, act == RowAct.PIN) }
         // The thread in front is seen while it is in front: it becomes unread when its tab is left.
@@ -1140,7 +1134,7 @@ internal class ThreadsController(private val project: Project, private val scope
       }
     }
     // The key of an entry is the key of the action that does the same for the thread in front.
-    val keys = mapOf(RowAct.MARK_UNREAD to "j3.MarkUnread", RowAct.MARK_READ to "j3.MarkUnread", RowAct.SETTLE to "j3.SettleThread")
+    val keys = mapOf(RowAct.RENAME to "j3.RenameThread", RowAct.MARK_UNREAD to "j3.MarkUnread", RowAct.MARK_READ to "j3.MarkUnread", RowAct.SETTLE to "j3.SettleThread")
     fun fill(group: DefaultActionGroup, list: List<RowMenuEntry>) {
       for (entry in list) {
         if (entry.lineAbove) group.addSeparator()
@@ -1306,6 +1300,9 @@ internal class ThreadsController(private val project: Project, private val scope
     newThreadKey = { runCatching { com.intellij.openapi.keymap.KeymapUtil.getFirstKeyboardShortcutText("j3.NewThread") }.getOrNull().orEmpty() },
     drop = ::dropOnThread,
     dropProjects = ::dropProjects,
+    keepName = { of, name -> renames.keep(of, name) },
+    leaveName = { of -> renames.leave(of) },
+    focusedRow = { focusedRow = it },
     startWithoutProject = {
       // With a project picked the new thread would not be on show.
       if (projectFilter.value != null && projectFilter.value != SCRATCH_PROJECT) showProject(null)

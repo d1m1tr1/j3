@@ -16,7 +16,7 @@ private val MENU_ICONS: Map<String, String> = mapOf(
   "Open in New Window" to "window", "All Workspaces…" to "grid", "New Workspace…" to "plus", "Open a Folder…" to "folder",
   "Clone Repository…" to "clone", "Rename…" to "rename", "Delete Workspace…" to "delete",
   // The thread row menu.
-  "Pin" to "pin", "Unpin" to "pin", "Mark Unread" to "unread", "Mark Read" to "read", "Colour label" to "label", "Copy" to "copy",
+  "Rename" to "rename", "Pin" to "pin", "Unpin" to "pin", "Mark Unread" to "unread", "Mark Read" to "read", "Colour label" to "label", "Copy" to "copy",
   "Thread link" to "link", "Folder path" to "folder", "Branch" to "clone", "Agent session id" to "hash", "Settle" to "settle",
   "Reopen" to "reopen", "Archive" to "archive", "New Thread on This Branch" to "clone", "Continue in New Thread" to "continue", "Delete…" to "delete",
   // The Artifacts row menu.

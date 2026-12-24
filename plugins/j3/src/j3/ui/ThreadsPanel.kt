@@ -126,6 +126,11 @@ class ThreadsPanelActions(
   /** Files of another app were dropped beside the rows: a folder becomes a project. */
   val dropProjects: (files: List<java.nio.file.Path>) -> Unit = {},
   val filters: (javax.swing.JComponent?, androidx.compose.ui.geometry.Rect?) -> Unit = { _, _ -> },
+  /** The name typed in the field of a row, and the end of that field with nothing changed. */
+  val keepName: (Renaming, String) -> Unit = { _, _ -> },
+  val leaveName: (Renaming) -> Unit = {},
+  /** The thread whose row has the focus of the list; null when none has. */
+  val focusedRow: (String?) -> Unit = {},
 )
 
 private val threadFilters by lazy { java.util.ResourceBundle.getBundle("messages.J3ThreadFilters") }
@@ -191,6 +196,8 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
   /** The thread whose row menu is open; null for none. Its row keeps its place while the menu is open. */
   menuFor: String? = null,
   sections: androidx.compose.runtime.MutableState<Set<String>> = remember { mutableStateOf(INITIALLY_COLLAPSED) },
+  /** The name that is edited in its row; null for none. That row keeps its place. */
+  renaming: Renaming? = null,
 ) {
   LaunchedEffect(Unit) { LOG.info("j3 threads panel composed") }
   var typed by remember { mutableStateOf("") }
@@ -202,7 +209,7 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
   // The threads whose rows the pointer or the focus is on, and the one whose menu is open: each keeps its place, with
   // its new words, until they leave it (spec 7, [holdRows]).
   var pointed by remember { mutableStateOf(emptySet<String>()) }
-  val held = if (menuFor != null) pointed + menuFor else pointed
+  val held = pointed + listOfNotNull(menuFor, renaming?.threadId)
   // The list as it was last drawn, where a held row is taken from.
   val drawn = remember { arrayOfNulls<ThreadsPanelState>(1) }
   val view = remember(state, held) { holdRows(drawn[0] ?: state, state, held).also { drawn[0] = it } }
@@ -305,6 +312,7 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
           key = { items[it].key },
           gap = KitSpace.s0_5,
           settle = resorting(shown, items),
+          hasField = { renaming != null && (items.getOrNull(it) as? ThreadListItem.Row)?.row?.threadId == renaming.threadId },
         ) { index, rowShown ->
           when (val item = items[index]) {
             is ThreadListItem.Head -> ThreadHead(item, rowShown) { fold(item.group.id, !item.closed) }
@@ -313,6 +321,7 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
               onToggleKids = { foldKids(item.row.threadId, item.row.threadId !in closedKids) },
               onAnswer = { choice -> press(item.row, choice) }, answerPressed = pressedOf(item.row) in pressed,
               onHeld = { on -> val id = item.row.threadId; pointed = if (on) pointed + id else pointed - id }, menuOpen = menuFor != null, menuOwn = menuFor == item.row.threadId,
+              renaming = renaming?.takeIf { it.threadId == item.row.threadId },
             )
             is ThreadListItem.Child -> KitThreadChild(item.child, onOpen = { actions.openAt(item.threadId, item.child.key) }, inList = rowShown)
             ThreadListItem.Archived -> state.archivedLink?.let { ArchivedLink(it, rowShown, actions.openArchived) }
@@ -527,7 +536,19 @@ private fun ThreadListRow(
   menuOpen: Boolean = false,
   /** This row's menu is open: the row keeps its height as it keeps its place. */
   menuOwn: Boolean = false,
+  /** The name of this row is edited in it. */
+  renaming: Renaming? = null,
 ) {
+  // Rename by its key takes the row that has the focus.
+  val focused = shown.listFocused && shown.actionsFocus != null
+  val tellFocused by androidx.compose.runtime.rememberUpdatedState(actions.focusedRow)
+  androidx.compose.runtime.DisposableEffect(focused, row.threadId) {
+    if (focused) tellFocused(row.threadId)
+    onDispose { if (focused) tellFocused(null) }
+  }
+  val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+  var fieldAt by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+  var rowAt by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
   val state = rememberRowShown()
   val over = state.shown().over
   // The row is held while the pointer is on it, the list's focus is on it, or the focus is inside it (its buttons).
@@ -539,7 +560,7 @@ private fun ThreadListRow(
   val place = remember { MutableInteractionSource() }
   val overPlace by place.collectIsHoveredAsState()
   // The list's focus on the row, with its ring or after a press (inside), holds it too.
-  val holds = over || overPlace || shown.ring || shown.inside || within || menuOwn
+  val holds = over || overPlace || shown.ring || shown.inside || within || menuOwn || renaming != null
   val latestHeld by androidx.compose.runtime.rememberUpdatedState(onHeld)
   LaunchedEffect(holds) {
     latestHeld(holds)
@@ -563,6 +584,20 @@ private fun ThreadListRow(
     Modifier.dropTarget(DROP_FILES, enabled = true, over = { overRow = it }) { (it as? Dropped.Files)?.let { files -> actions.drop(row.threadId, files.paths) } }
       .onFocusChanged { within = it.hasFocus }
       .hoverable(place)
+      .onGloballyPositioned { rowAt = it.boundsInRoot().topLeft }
+      // A press on the row beside its field is one elsewhere: it leaves the field, and does nothing else.
+      .pointerInput(renaming) {
+        if (renaming != null) awaitPointerEventScope {
+          while (true) {
+            val event = awaitPointerEvent(PointerEventPass.Initial)
+            if (event.type != PointerEventType.Press) continue
+            val at = event.changes.first().position + rowAt
+            if (fieldAt?.contains(at) == true) continue
+            event.changes.forEach { it.consume() }
+            focusManager.moveFocus(androidx.compose.ui.focus.FocusDirection.Exit)
+          }
+        }
+      }
       .onSizeChanged { if (holds && it.height > tallest) tallest = it.height }
       .pointerInput(row.threadId) {
         awaitPointerEventScope {
@@ -578,12 +613,13 @@ private fun ThreadListRow(
         }
       },
   ) {
-    j3.ui.kit.KitThreadCardArea(card, over = over && !overButtons && !menuOpen) {
+    j3.ui.kit.KitThreadCardArea(card, over = over && !overButtons && !menuOpen && renaming == null) {
       KitThreadRow(
         row, Modifier.heightIn(min = with(androidx.compose.ui.platform.LocalDensity.current) { tallest.toDp() }), inList = shown, kidsOpen = kidsOpen, onToggleKids = onToggleKids, buttons = { ThreadRowButtons(row, actions, over, buttonsSource) },
         onStarter = actions.open, onOpen = { actions.open(row.threadId) }, onMenu = { actions.menu(row.threadId) }, customActions = custom, state = state,
         onAnswer = onAnswer, answerPressed = answerPressed, onWordDropped = { wordDropped = it },
         dropWords = if (takesDrop) dropWord("thread") else null,
+        nameField = renaming?.let { { Box(Modifier.onGloballyPositioned { at -> fieldAt = at.boundsInRoot().inflate(KitSpace.s1.toFloat()) }) { RowNameField(it, { name -> actions.keepName(it, name) }) { actions.leaveName(it) } } } },
       )
     }
     if (takesDrop) KitDropMark(null, RoundedCornerShape(KitRadius.dp.card))

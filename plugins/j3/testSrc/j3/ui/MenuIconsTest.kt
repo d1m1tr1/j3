@@ -20,7 +20,7 @@ class MenuIconsTest {
   @Test
   fun `every row of the thread row menu and of the Artifacts row menu has an icon`() {
     val thread = listOf(
-      "Rename…", "Pin", "Unpin", "Mark Unread", "Mark Read", "Colour label", "Copy", "Thread link", "Folder path", "Branch", "Agent session id",
+      "Rename", "Pin", "Unpin", "Mark Unread", "Mark Read", "Colour label", "Copy", "Thread link", "Folder path", "Branch", "Agent session id",
       "Settle", "Reopen", "New Thread on This Branch", "Continue in New Thread", "Delete…",
     )
     val artifacts = listOf("Open", "Open Source", "Show in Thread", "Send to thread…", "Ask another thread…", "Copy Path")
