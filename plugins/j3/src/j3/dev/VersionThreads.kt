@@ -63,7 +63,7 @@ private class FakeOpenCode(val dir: Path) {
         my ${'$'}m = eval { decode_json(${'$'}line) } or next;
         my ${'$'}k = ${'$'}m->{method}; next unless defined ${'$'}k && defined ${'$'}m->{id};
         my ${'$'}r = {};
-        if (${'$'}k eq 'initialize') { ${'$'}r = { protocolVersion => 1, agentCapabilities => { loadSession => JSON::PP::true }, agentInfo => { name => 'OpenCode', version => ${'$'}v }, authMethods => [] } }
+        if (${'$'}k eq 'initialize') { ${'$'}r = { protocolVersion => 1, agentCapabilities => { loadSession => JSON::PP::true, sessionCapabilities => { resume => {} } }, agentInfo => { name => 'OpenCode', version => ${'$'}v }, authMethods => [] } }
         elsif (${'$'}k eq 'session/new') { ${'$'}r = { sessionId => "s-${'$'}${'$'}" }; note('new') }
         elsif (${'$'}k eq 'session/load') { note('load') }
         elsif (${'$'}k eq 'session/prompt') {
