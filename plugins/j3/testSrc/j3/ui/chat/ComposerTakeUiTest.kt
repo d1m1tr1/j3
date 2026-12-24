@@ -322,4 +322,32 @@ class ComposerTakeUiTest {
     waitUntil("the chip is there", 15_000) { ComposerDev.chips[model.threadId].orEmpty().isNotEmpty() }
     java.nio.file.Files.delete(file)
   }
+
+  @Test
+  fun `a file that is refused leaves the box as empty as it was`() = box { model, session ->
+    waitUntil("the box is seen", 5_000) { session.boxOpen() }
+    // Not there: refused at once, before the box is drawn again.
+    ComposerRequests.attach(model.threadId, listOf(java.nio.file.Path.of("/tmp/j3-no-such-file.txt")))
+    waitUntil("it was looked at", 15_000) { session.replies.now.value?.over == true }
+    waitUntil("the box is empty again", 5_000) { session.boxOpen() }
+  }
+
+  @Test
+  fun `a file that is still being looked at when the next reply ends leaves nothing to take`() = box { model, session ->
+    val goes = java.util.concurrent.CountDownLatch(1)
+    model.beforeAttach = { goes.await() }
+    val file = java.nio.file.Files.createTempFile("slow", ".txt").also { java.nio.file.Files.writeString(it, "x") }
+    ComposerRequests.attach(model.threadId, listOf(file))
+    waitUntil("it is taken in", 5_000) { session.replies.now.value?.over == true }
+    runBlocking { session.send("count") }
+    waitUntil("the next reply is known", 15_000) { model.state.value.suggestionsOf == session.offers.value }
+    waitForIdle()
+    field().requestFocus()
+    key(Key.Tab)
+    waitForIdle()
+    assertEquals(false, OFFERED in typed())
+    goes.countDown()
+    waitUntil("the chip is there", 15_000) { ComposerDev.chips[model.threadId].orEmpty().isNotEmpty() }
+    java.nio.file.Files.delete(file)
+  }
 }

@@ -421,6 +421,7 @@ class ThreadSession(
         // In the same write: the child row of a subagent that ended goes with its count (#79 L1).
         val alive = after.live.mapTo(HashSet()) { e -> e.key }
         val children = it.subagents.filter { child -> !child.liveChild || child.key in alive }
+        if (after.counts != j3.threads.LiveCounts()) request?.cancel()
         if (it.live == after.counts && children.size == it.subagents.size) it else it.copy(live = after.counts, subagents = children)
       }
     }
@@ -5373,6 +5374,7 @@ class ThreadSession(
     val written = modeLock.withLock {
       if (wrote == null || modeRevision != wrote) return@withLock null
       modeRevision++
+      request?.cancel()
       store.update(threadId) { it.copy(permissionMode = PermissionMode.PLAN, modeBeforePlan = before) }
       modeRevision
     }
@@ -5410,6 +5412,8 @@ class ThreadSession(
       if (!answered && !keptAuto && (reported == null || mode !in reported.ids)) return@withLock null
     }
     modeRevision++
+    // At once, and for good: back from Plan before anybody looks is a change all the same.
+    request?.cancel()
     store.update(threadId) { it.copy(permissionMode = mode, modeBeforePlan = beforePlan(it, mode)) }
     modeRevision
   }
@@ -6927,6 +6931,7 @@ class ThreadSession(
         }
       }
       if (!taken) return endedNotice()
+      restartStep?.invoke(RestartStep.LISTENING)
       announcements = scope.launch { fresh.modeAnnouncements.collect { modeAnnouncedBetweenTurns(fresh, it.modeId) } }
       listings = scope.launch { fresh.modelAnnouncements.collect { modelsListed(fresh, it) } }
       ownQuietMs?.let { (fresh as? j3.agents.acp.AcpAgentConnection)?.ownQuietMs = it }
@@ -6940,6 +6945,11 @@ class ThreadSession(
       }
       if (codex) watchCodex(fresh)
       else agentStepsJob = scope.launch { fresh.backgroundSteps.collect { lateStep(fresh, it) } }
+      // A close since the step above found none of these: nobody else ends them, and their agent says nothing more.
+      if (connection !== fresh) {
+        for (job in listOf(announcements, listings, ownSignals, agentStepsJob)) job?.cancel()
+        return endedNotice()
+      }
       handedOver = true
       return fresh
     }
@@ -7786,6 +7796,8 @@ class ThreadSession(
     // The published agent, and one that is still starting: its start ends, and it is never published.
     val taken = synchronized(gate) { listOfNotNull(connection, starting?.connection).filter { (only == null || it === only) && takeOut(it) } }
     if (only != null && taken.isEmpty()) return
+    // Again, now that the agent is out: a start can have begun to listen since they were ended above.
+    if (taken.isNotEmpty()) for (job in listOf(announcements, listings, ownSignals, agentStepsJob)) job?.cancel()
     if (askedForSuggestions?.let { asked -> taken.any { it === asked } } == true) {
       askedForSuggestions = null
       suggesting?.asksNoMore(threadId)

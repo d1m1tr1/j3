@@ -285,6 +285,8 @@ fun Composer(
       refusal = null
     }
   }
+  // What was pasted or dropped and is not in the box yet: saving and checking it can take long.
+  var takingIn by remember { androidx.compose.runtime.mutableIntStateOf(0) }
   /** Which part of the text the user wrote. */
   val typedText = remember { TypedText() }
   /** What was offered is over: a take that nobody changed leaves the box. What the user wrote stays. */
@@ -299,18 +301,20 @@ fun Composer(
       suggestingOf = state.suggestionsOf
       // With something in the prompt when the turn ends, the user is writing their own: nothing is suggested for this turn.
       // And with a file attached, it has what it needs too.
-      suggesting = Suggesting(state.suggestions, at = state.offers).edited(input.text.toString()).let { if (attachments.isNotEmpty()) it.attached() else it }
+      suggesting = Suggesting(state.suggestions, at = state.offers).edited(input.text.toString()).let { if (attachments.isNotEmpty() || takingIn > 0) it.attached() else it }
     }
     else suggesting = suggesting.withAll(state.suggestions)
   }
   // Whether somebody could see a suggestion here: without that j3 makes no request for one.
   val boxKey = remember { Any() }
-  // What was pasted or dropped and is not in the box yet: saving and checking it can take long.
-  var takingIn by remember { androidx.compose.runtime.mutableIntStateOf(0) }
-  val boxView = j3.sessions.BoxView(
-    shown = j3.ui.kit.LocalPanelShowing.current?.value != false, focused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused,
-    empty = input.text.isEmpty() && attachments.isEmpty() && state.comments.isEmpty() && state.quotes.isEmpty() && !sending && takingIn == 0,
+  val showing by rememberUpdatedState(j3.ui.kit.LocalPanelShowing.current)
+  val window by rememberUpdatedState(androidx.compose.ui.platform.LocalWindowInfo.current)
+  val waiting by rememberUpdatedState(state.comments.isNotEmpty() || state.quotes.isNotEmpty())
+  fun boxNow() = j3.sessions.BoxView(
+    shown = showing?.value != false, focused = window.isWindowFocused,
+    empty = input.text.isEmpty() && attachments.isEmpty() && !waiting && !sending && takingIn == 0,
   )
+  val boxView = boxNow()
   LaunchedEffect(model, boxView) { model.boxSeen(boxKey, boxView) }
   DisposableEffect(model) { onDispose { model.boxSeen(boxKey, null) } }
   // What was offered here and is over by the user's hand is over in the other windows of the thread, too.
@@ -337,10 +341,17 @@ fun Composer(
   /** Takes something of the user's into the box with [work]. From this moment on the box is not empty, and no suggestion is needed. */
   fun takesIn(work: suspend () -> Unit) {
     takingIn++
-    model.boxSeen(boxKey, boxView.copy(empty = false))
+    model.boxSeen(boxKey, boxNow())
     model.suggestionsDone(suggesting.at)
     suggesting = suggesting.attached()
-    scope.launch { try { work() } finally { takingIn-- } }
+    scope.launch {
+      try { work() }
+      finally {
+        takingIn--
+        // Said here: when nothing came of it, the box is drawn as it was before, and nobody would hear that it is empty again.
+        model.boxSeen(boxKey, boxNow())
+      }
+    }
   }
   /** Attaches files the user picked, pasted or dropped. The ones that cannot be attached are refused with the reason. */
   fun attach(files: List<Path>) {

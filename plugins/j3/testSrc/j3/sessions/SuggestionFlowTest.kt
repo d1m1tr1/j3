@@ -288,6 +288,8 @@ class SuggestionFlowTest {
       "hidden" to { r -> r.f.session.boxSeen("box", r.open.copy(shown = false)); r.f.session.boxSeen("box", r.open) },
       "typed and emptied" to { r -> r.f.session.boxSeen("box", r.open.copy(empty = false)); r.f.session.boxSeen("box", r.open) },
       "gone and back" to { r -> r.f.session.boxSeen("box", null); r.f.session.boxSeen("box", r.open) },
+      // With nothing between the two, as the user's own press does it.
+      "Plan and back" to { r -> for (mode in listOf(j3.permissions.PermissionMode.PLAN, j3.permissions.PermissionMode.SUPERVISED)) r.f.session.selectPermissionMode(mode) },
       "Plan" to { r -> for (mode in listOf(j3.permissions.PermissionMode.PLAN, j3.permissions.PermissionMode.SUPERVISED)) { r.f.store.update(r.f.id) { it.copy(permissionMode = mode) }; delay(60) } },
       "work in the background" to { r -> for (count in listOf(1, 0)) { r.f.store.update(r.f.id) { it.copy(live = j3.threads.LiveCounts(commands = count)) }; delay(60) } },
     )

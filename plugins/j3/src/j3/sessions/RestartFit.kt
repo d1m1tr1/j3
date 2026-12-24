@@ -43,4 +43,7 @@ internal enum class RestartStep {
 
   /** The thread has the new one. */
   STORED,
+
+  /** The agent is the session's, and what it says between turns is listened to next. Of any start. */
+  LISTENING,
 }

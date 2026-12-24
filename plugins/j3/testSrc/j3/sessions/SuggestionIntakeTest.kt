@@ -229,4 +229,17 @@ class SuggestionIntakeTest {
       assertEquals(0, f.agent().listening.get(), "nobody reads what a closed agent proposes")
     }
   }
+
+  @Test
+  fun `a close right after the agent was taken in leaves nobody listening to it`() = withTempHome {
+    agentTest { background ->
+      val f = ThreadSessionOwnTurnTest.fixture(background, folder = "/tmp")
+      f.session.restartStep = { if (it == RestartStep.LISTENING) f.session.close() }
+      f.session.submit("go")
+      f.await("the agent was closed") { f.agentOrNull()?.closed == true }
+      f.await("the turn is over") { !f.session.busy }
+      delay(100)
+      assertEquals(0, f.agent().hearing.get())
+    }
+  }
 }

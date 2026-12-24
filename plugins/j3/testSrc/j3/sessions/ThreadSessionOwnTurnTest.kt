@@ -238,6 +238,12 @@ internal class WakingAgent(
   /** Runs when the session asks whether the greeting went with the question. */
   @Volatile var whenAsked: () -> Unit = {}
   override val asksSuggestions: Boolean get() = asked.also { whenAsked() }
+  /** How many read now what the agent says of its mode between turns. */
+  val hearing = AtomicInteger()
+  override val modeAnnouncements: Flow<AgentEvent.ModeChanged> = flow {
+    hearing.incrementAndGet()
+    try { kotlinx.coroutines.awaitCancellation() } finally { hearing.decrementAndGet() }
+  }
   /** How many read the proposals now. */
   val listening = AtomicInteger()
   override val suggestionUpdates: Flow<j3.agents.Proposal> = flow {

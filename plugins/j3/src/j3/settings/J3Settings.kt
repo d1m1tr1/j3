@@ -206,7 +206,8 @@ class J3Settings(
         }
         // The file has the user's choices, and nobody can read them: what would send words of theirs somewhere counts as refused, until
         // they say yes on the page, which shows it as off.
-        else if (before != null && (keptAside || blocked)) put(before.fold(SettingsValues(suggestNextMessage = false)) { values, change -> change(values) })
+        // The file that was moved aside says so in the next start, when there is no other: nothing may have been saved since.
+        else if (before != null && (keptAside || blocked || loaded == null && Files.exists(asideOf(file), java.nio.file.LinkOption.NOFOLLOW_LINKS))) put(before.fold(SettingsValues(suggestNextMessage = false)) { values, change -> change(values) })
       }
     }
   }
@@ -470,8 +471,10 @@ private const val DROPPED_NAMES = "droppedAgents"
 private const val DROPPED_COUNT = "droppedAgentCount"
 
 /** Moves [file] to `<name>.bad`, or to `<name>.bad.1` and so on when that name is taken. */
+private fun asideOf(file: Path): Path = file.resolveSibling(file.fileName.toString() + ".bad")
+
 private fun moveAside(file: Path) {
-  var target = file.resolveSibling(file.fileName.toString() + ".bad")
+  var target = asideOf(file)
   var n = 0
   while (Files.exists(target, java.nio.file.LinkOption.NOFOLLOW_LINKS)) target = file.resolveSibling(file.fileName.toString() + ".bad.${++n}")
   Files.move(file, target)

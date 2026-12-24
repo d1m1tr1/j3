@@ -895,4 +895,15 @@ class J3SettingsTest {
     Files.writeString(home.resolve("settings.json"), "{ this is not json")
     assertEquals(true, J3Settings().also { it.change { now -> now.copy(suggestNextMessage = true, windowKeys = false) }; it.load() }.values.value.suggestNextMessage)
   }
+
+  @Test
+  fun `a no in a file that nobody could read holds in the next start too, also when nothing was saved in between`() = withTempHome { home ->
+    Files.writeString(home.resolve("settings.json"), """{"version":99,"suggestNextMessage":false}""")
+    assertEquals(false, J3Settings().also { it.load() }.values.value.suggestNextMessage)
+    assertFalse(Files.exists(home.resolve("settings.json")))
+    repeat(2) { assertEquals(false, J3Settings().also { it.load() }.values.value.suggestNextMessage) }
+    // A yes on the page is kept: the file that is there says it.
+    J3Settings().also { it.load() }.updateAll { it.copy(suggestNextMessage = true, welcomed = true) }
+    assertEquals(true, J3Settings().also { it.load() }.values.value.suggestNextMessage)
+  }
 }
