@@ -71,14 +71,20 @@ class AgentNotices(private val scope: CoroutineScope, private val looks: () -> A
   private class Newer(val version: String, val stable: Boolean) {
     /** The version that is installed, as it was read before the notice; null until then. */
     var installed: String? = null
-    var hidden = false
   }
+
+  /** One reading of the installed version, for [newer] in the thread [owner]. A later one, or a thread that leaves, takes its place. */
+  private class Reading(val newer: Newer, val owner: String)
 
   private class Agent {
     var newer: Newer? = null
 
     /** The thread that says it. */
     var owner: String? = null
+    var reading: Reading? = null
+
+    /** The highest version that the user hid, as far as it is known here: the disk can be behind. */
+    var hidden: String? = null
 
     /** The threads that sent a message while a look can still answer, the first first. */
     val sent = LinkedHashSet<String>()
@@ -109,7 +115,7 @@ class AgentNotices(private val scope: CoroutineScope, private val looks: () -> A
       // It has this agent now: what it said of another one is over.
       letsAll(threadId, but = agentId)
       agent.sent += threadId
-      _ends.value[threadId]?.let { if (it.kind == UpdateEnd.Kind.CHANGED) _ends.value -= threadId }
+      _ends.value[threadId]?.let { if (it.agentId != agentId || it.kind == UpdateEnd.Kind.CHANGED) _ends.value -= threadId }
     }
   }
 
@@ -133,7 +139,7 @@ class AgentNotices(private val scope: CoroutineScope, private val looks: () -> A
   /** The × of a notice: this version is said in no thread any more, also after a new start of j3. */
   fun hide(agentId: String) {
     val version = synchronized(lock) { _notices.value[agentId]?.version } ?: return
-    change(agentId) { agent -> agent.newer?.takeIf { it.version == version }?.hidden = true }
+    change(agentId) { agent -> agent.hides(version) }
     scope.launch(Dispatchers.IO) { looks().hide(agentId, version) }
   }
 
@@ -153,10 +159,10 @@ class AgentNotices(private val scope: CoroutineScope, private val looks: () -> A
     letsAll(threadId)
   }
 
-  /** The thread was settled, archived or deleted, or has another agent now. */
-  fun threadLeft(threadId: String) = synchronized(lock) {
-    letsAll(threadId)
-    _ends.value -= threadId
+  /** The thread was settled, archived or deleted, or has another agent now than [agentId]: only what is about that one goes. Null: all. */
+  fun threadLeft(threadId: String, agentId: String? = null) = synchronized(lock) {
+    if (agentId == null) letsAll(threadId) else agents[agentId]?.let { lets(agentId, it, threadId) }
+    _ends.value[threadId]?.let { if (agentId == null || it.agentId == agentId) _ends.value -= threadId }
   }
 
   /** The threads that say something here, or wait to, each with the agent that it is about. */
@@ -178,17 +184,29 @@ class AgentNotices(private val scope: CoroutineScope, private val looks: () -> A
     _ends.value = _ends.value.mapValues { (_, end) -> if (end.agentId == agentId && end.kind == UpdateEnd.Kind.RUNS) UpdateEnd.of(end, exit, after) else end }
   }
 
-  private fun Agent.lets(threadId: String) {
-    sent -= threadId
-    if (owner == threadId) owner = null
+  private fun Agent.hides(version: String) {
+    val before = hidden
+    if (before == null || compareVersions(version, before)?.let { it > 0 } != false) hidden = version
   }
 
-  /** Under [lock]. The next thread that sends a message takes what [threadId] had. */
+  /** A higher version than the hidden one is said again; one that cannot be compared only when it is another one. */
+  private fun Agent.isHidden(version: String): Boolean = hidden?.let { hidden -> compareVersions(version, hidden)?.let { it <= 0 } ?: (version == hidden) } == true
+
+  private fun Agent.shown(): Newer? = newer?.takeUnless { isHidden(it.version) }
+
+  /** Under [lock]. The next thread that sends a message takes what [threadId] had of [agent]. */
+  private fun lets(id: String, agent: Agent, threadId: String) {
+    agent.sent -= threadId
+    if (agent.owner != threadId) return
+    agent.owner = null
+    agent.reading = null
+    _notices.value -= id
+  }
+
+  /** Under [lock]. */
   private fun letsAll(threadId: String, but: String? = null) {
     for ((id, agent) in agents) {
-      if (id == but) continue
-      agent.lets(threadId)
-      if (_notices.value[id]?.threadId == threadId) _notices.value -= id
+      if (id != but) lets(id, agent, threadId)
     }
   }
 
@@ -203,34 +221,32 @@ class AgentNotices(private val scope: CoroutineScope, private val looks: () -> A
   }
 
   /** Under [lock]. Gives the version that has to be read before it is shown; null for none. */
-  private fun settle(agentId: String, agent: Agent): Newer? {
-    val newer = agent.newer?.takeIf { !it.hidden }
-    var asks: Newer? = null
+  private fun settle(agentId: String, agent: Agent): Reading? {
+    val newer = agent.shown()
     if (newer == null) agent.owner = null
     else if (agent.owner == null) {
       agent.owner = agent.sent.firstOrNull()
-      if (agent.owner != null) {
-        // Also when it was read for the thread before this one: that can be long ago.
-        newer.installed = null
-        asks = newer
-      }
+      // Also when it was read for the thread before this one: that can be long ago.
+      if (agent.owner != null) newer.installed = null
     }
-    else if (newer.installed == null) asks = newer
+    val owner = agent.owner
+    val asks = if (newer == null || owner == null || newer.installed != null || agent.reading?.newer === newer) null else Reading(newer, owner)
+    if (asks != null || newer == null || owner == null) agent.reading = asks
     show(agentId, agent)
     return asks
   }
 
   /** Under [lock]. */
   private fun show(agentId: String, agent: Agent) {
-    val newer = agent.newer?.takeIf { !it.hidden }
+    val newer = agent.shown()
     val owner = agent.owner
     val has = newer?.installed
     val notice = if (newer == null || owner == null || has == null) null else VersionNotice(agentId, newer.version, has, owner, newer.stable)
     _notices.value = if (notice == null) _notices.value - agentId else _notices.value + (agentId to notice)
   }
 
-  /** Reads what is installed, and whether the user hid the version, before [newer] is shown. */
-  private suspend fun read(agentId: String, newer: Newer) {
+  /** Reads what is installed, and what the user hid, before a new version is shown. */
+  private suspend fun read(agentId: String, reading: Reading) {
     val hidden = looks().all.value[agentId]?.hidden
     val now = try {
       installed(agentId)
@@ -241,13 +257,14 @@ class AgentNotices(private val scope: CoroutineScope, private val looks: () -> A
       null
     }
     synchronized(lock) {
-      val agent = agents[agentId]?.takeIf { it.newer === newer } ?: return
-      // A higher version than the hidden one is said again; one that cannot be compared only when it is another one.
-      if (hidden != null && (compareVersions(newer.version, hidden)?.let { it <= 0 } ?: (newer.version == hidden))) newer.hidden = true
+      val agent = agents[agentId] ?: return
+      hidden?.let { agent.hides(it) }
+      if (agent.reading !== reading) return
+      agent.reading = null
       // Not lower any more, or not known: there is nothing to say.
-      else if (now == null || !isLower(now, newer.version)) agent.newer = null
-      else newer.installed = now
-      if (agent.newer == null || newer.hidden) agent.owner = null
+      if (now == null || !isLower(now, reading.newer.version)) agent.newer = null
+      else reading.newer.installed = now
+      if (agent.shown() == null) agent.owner = null
       show(agentId, agent)
     }
   }
@@ -276,10 +293,8 @@ class AgentNoticesService(scope: CoroutineScope) {
     }
     scope.launch(Dispatchers.IO) {
       val store = j3.sessions.ThreadSessions.getInstance().store
-      store.changes.collect { changed ->
-        val agentId = notices.threads()[changed] ?: return@collect
-        if (isOver(store.get(changed), agentId)) notices.threadLeft(changed)
-      }
+      // The revision misses no last change. There is nearly always nothing to look at.
+      store.revision.collect { for ((id, agentId) in notices.threads()) if (isOver(store.get(id), agentId)) notices.threadLeft(id, agentId) }
     }
   }
 

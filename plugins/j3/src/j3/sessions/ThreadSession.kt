@@ -6102,6 +6102,9 @@ class ThreadSession(
     }
   }
 
+  /** Whether the agent of now is kept because work of it is still expected, or a turn of its own: also when nothing lives. Not for the UI thread. */
+  fun waitsForWork(): Boolean = synchronized(transcriptOrder) { synchronized(gate) { connection }?.let(::isUnsettled) == true }
+
   /** Whether a start or an end of work of [agent] is still to come, or a turn of its own. To be called under [transcriptOrder]. */
   private fun isUnsettled(agent: AgentConnection): Boolean =
     synchronized(gate) { ownDue || ownAside.isNotEmpty() } || ownOpen != null || followedTasks.isNotEmpty() || _liveWork.value.pendingDone != null ||

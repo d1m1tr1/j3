@@ -45,6 +45,8 @@ data class VersionFacts(
   val offer: Offer?,
   /** Whether `Update` can be pressed, and what it says under the pointer. */
   val press: UpdatePress = UpdatePress(null, true),
+  /** A start or an end of work is still to come, or a turn of the agent's own: a restart waits for it as for work that lives. */
+  val unsettled: Boolean = false,
 )
 
 /** The row for [facts]; null before an agent has run, and when its version is not known. */
@@ -60,7 +62,7 @@ fun versionRow(facts: VersionFacts): FactRow? {
     val said = when {
       !facts.connected -> versionWord("details.next", installed)
       !ran.canResume -> versionWord("details.agent", installed)
-      live.isEmpty() -> versionWord("details.next", installed)
+      live.isEmpty() -> versionWord(if (facts.unsettled) "details.work" else "details.next", installed)
       live.size == 1 && live[0].kind == LiveKind.COMMAND && live[0].label.isNotBlank() -> versionWord("details.command", installed, plainLine(live[0].label).take(LABEL_MAX))
       else -> versionWord("details.work", installed)
     }
@@ -86,6 +88,7 @@ internal fun versionFactsNow(thread: j3.threads.J3Thread, session: j3.sessions.T
     id, name, session?.ranVersion?.value?.let { it.copy(agentId = j3.agents.gateId(it.agentId)) }, session?.agentConnected() == true, session?.liveWork?.value?.live.orEmpty(), ready,
     offerOf(ready?.cli, newest, j3.settings.J3SettingsService.getInstance().values.value.agentVersionLook),
     j3.ui.chat.updatePress(program, name, j3.agents.AGENT_GATE.held(id), j3.settings.AgentUpdatesService.getInstance().refused.value[id]),
+    session?.waitsForWork() == true,
   )
 }
 

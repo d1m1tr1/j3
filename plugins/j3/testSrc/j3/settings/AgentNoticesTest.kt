@@ -215,6 +215,64 @@ class AgentNoticesTest {
   }
 
   @Test
+  fun `Codex on 5a7df8a38edc - a version that was hidden does not come back before the disk has it`(@TempDir dir: Path) = agentTest { scope ->
+    val behind = CompletableDeferred<Unit>()
+    val looks = AgentLooks(dir.resolve("agent-versions.json"), { 1L }, {})
+    // The write of the × waits.
+    var asked = 0
+    val notices = AgentNotices(scope, { if (++asked == 2) kotlinx.coroutines.runBlocking { behind.await() }; looks }) { "2.1.352" }
+    try {
+      notices.sent("claude", "a")
+      notices.offered("claude", Offer.Newer("2.1.357"), "2.1.352")
+      withTimeout(5_000) { notices.notices.first { "claude" in it } }
+      notices.hide("claude")
+      withTimeout(5_000) { while (asked < 2) delay(5) }
+      notices.offered("claude", Offer.NotKnown(NotKnownWhy.SWITCH_OFF), "2.1.352")
+      notices.offered("claude", Offer.Newer("2.1.357"), "2.1.352")
+      notices.sent("claude", "a")
+      delay(200)
+      assertTrue(notices.notices.value.isEmpty(), "${notices.notices.value}")
+      notices.offered("claude", Offer.Newer("2.1.358"), "2.1.352")
+      notices.sent("claude", "a")
+      withTimeout(5_000) { notices.notices.first { it["claude"]?.version == "2.1.358" } }
+    }
+    finally {
+      behind.complete(Unit)
+    }
+  }
+
+  @Test
+  fun `Codex on 5a7df8a38edc - a read for the thread before says nothing over a later one`(@TempDir dir: Path) = agentTest { scope ->
+    val first = CompletableDeferred<String?>()
+    var reads = 0
+    val looks = AgentLooks(dir.resolve("agent-versions.json"), { 1L }, {})
+    val notices = AgentNotices(scope, { looks }) { if (++reads == 1) first.await() else "2.1.354" }
+    notices.sent("claude", "a")
+    notices.offered("claude", Offer.Newer("2.1.357"), "2.1.352")
+    withTimeout(5_000) { while (reads < 1) delay(5) }
+    notices.threadLeft("a")
+    notices.sent("claude", "b")
+    withTimeout(5_000) { notices.notices.first { it["claude"]?.installed == "2.1.354" } }
+    first.complete(null)
+    delay(150)
+    assertEquals("b" to "2.1.354", notices.notices.value["claude"]?.let { it.threadId to it.installed })
+  }
+
+  @Test
+  fun `Codex on 5a7df8a38edc - what an update of the agent before came to goes with the first message to another one`(@TempDir dir: Path) = app(dir) {
+    notices.updateBegins("codex", "a", "0.1.0", null)
+    notices.updateEnded("codex", 1, "0.1.0")
+    notices.sent("claude", "a")
+    out()
+    owner()
+    assertTrue(notices.ends.value.isEmpty())
+    assertEquals(mapOf("a" to "claude"), notices.threads())
+    // The thread is told late that it left the other agent.
+    notices.threadLeft("a", "codex")
+    stays("a")
+  }
+
+  @Test
   fun `what a thread is told is what the row offers`() {
     val program = j3.agents.InstalledProgram("claude", "/x/claude", "/x/claude", j3.agents.FileMark("/x/claude", 1, 1), located = false, script = false)
     val ready = mapOf("claude" to j3.agents.Readiness("claude", j3.agents.ProgramFound.There(program), "2.1.352", null, null, updates = true))

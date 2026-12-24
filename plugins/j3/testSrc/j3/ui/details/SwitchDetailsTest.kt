@@ -145,6 +145,8 @@ class SwitchDetailsTest {
     assertEquals("2.1.352 · 2.1.357 when its background work has ended", next(listOf(live("npm run dev"), live("npm test"))))
     assertEquals("2.1.352 · 2.1.357 when its background work has ended", next(listOf(live("Look", j3.sessions.LiveKind.SUBAGENT))))
     assertEquals("2.1.352 · 2.1.357 when its agent starts again", next(canResume = false))
+    // Nothing lives, but a start or an end of work is still expected: the restart waits for it.
+    assertEquals("· 2.1.357 when its background work has ended", versionRow(VersionFacts("codex", "Codex", j3.sessions.RanVersion("codex", "2.1.352", true), true, emptyList(), ready("2.1.357"), null, unsettled = true))?.dim)
     // The agent is gone: the next message starts the installed one, whatever it could do.
     assertEquals("2.1.352 · 2.1.357 from your next message", next(canResume = false, connected = false))
   }
