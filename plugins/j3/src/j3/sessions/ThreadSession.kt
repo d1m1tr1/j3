@@ -99,6 +99,8 @@ data class QueuedMessage(
   val from: j3.talk.ThreadFacts? = null,
   /** True for j3's note about [from], a thread that this thread started: not a message of that thread's agent. */
   val note: Boolean = false,
+  /** True for a durable j3 message (#92): delivered verbatim with its own envelope, never through `wrapNote`. */
+  val durable: Boolean = false,
   /** For a message of another thread's agent: the agent it was meant for. Another agent of this thread is not given it. */
   val approvedFor: j3.threads.AgentIdentity? = null,
   /** As [Message.typed]. */
@@ -1924,6 +1926,8 @@ class ThreadSession(
     steered: Boolean = false,
     /** The message is a suggestion that the user took and did not change: it goes only while that still stands. */
     take: SuggestionTake? = null,
+    /** True for a durable j3 message (#92) using its own untruncated envelope. */
+    durable: Boolean = false,
   ): Submitted? {
     if (message.text.isBlank() && message.attachments.isEmpty() && message.quotes.isEmpty()) return null
     if (onlyOtherProjects(message)) {
@@ -1932,8 +1936,9 @@ class ThreadSession(
     }
     @Suppress("NAME_SHADOWING") val message = QueuedMessage(
       UUID.randomUUID().toString(), message.text, message.attachments, message.selections, message.selectionsFolder, message.runCard, message.quotes, from, note,
+      durable = durable,
       // A note is j3's own, and is for whoever the thread's agent is.
-      approvedFor = if (from != null && !note) receivedFor.get() ?: identityNow() else null, typed = message.typed,
+      approvedFor = if (from != null && !note && !durable) receivedFor.get() ?: identityNow() else null, typed = message.typed,
     )
     val origin = if (from == null) MessageOrigin.USER else if (note) MessageOrigin.NOTE else MessageOrigin.THREAD
     val refused = Any()
@@ -2054,10 +2059,11 @@ class ThreadSession(
     preempt = false
   }
 
-  /** The user's words went to the agent: an automatic message that was kept goes on after them. */
+  /** The user's words went to the agent: an automatic message that was kept goes on after them, and the auto-continue count resets. */
   private fun userSent() = synchronized(gate) {
     for (message in pending) if (message.origin == MessageOrigin.AUTO) message.takenBack = false
     publishHold()
+    store.update(threadId) { j3.threads.resetAutoContinueOnUserAction(it) }
   }
 
   /** Takes the waiting message [id] out of the queue. True when it was still waiting: then it never reaches the agent. */
@@ -2234,6 +2240,7 @@ class ThreadSession(
 
   /** What the agent is told of [message], which is of another thread: under j3's line that says whose it is. */
   private fun toldFrom(message: QueuedMessage): String {
+    if (message.durable) return message.text
     if (message.note) return j3.talk.wrapNote(message.text)
     val from = checkNotNull(message.from)
     val title = titleWithoutSecrets(from.title, store.get(from.id)?.firstPrompt, talk.secretsOf(from.id) + talk.secretsOf(threadId))
@@ -3597,8 +3604,8 @@ class ThreadSession(
     ?.let { j3.agents.versionWord("chat.newSession", agent.name, it) } ?: j3.agents.versionWord("chat.newSessionOnly", agent.name)
 
   /**
-   * Persist and enqueue a durable j3 message (#92) through the single queue exit (`mayGive()`).
-   * Returns true when accepted for delivery (or already handed over / held for `Continue`); false when rejected (settled/archived).
+   * Persist a durable j3 message (#92) and drain eligible waiting messages through the single queue exit (`mayGive()`).
+   * Returns false when rejected (settled or archived thread).
    */
   internal fun enqueueDurable(message: j3.threads.DurableMessage): Boolean {
     var result: j3.threads.DurableEnqueueResult? = null
@@ -3608,20 +3615,56 @@ class ThreadSession(
       r.thread
     }
     val outcome = result ?: return false
-    if (!outcome.shouldDeliverNow) return true
-    val current = store.get(threadId) ?: return false
-    val text = j3.threads.formatDurableText(message)
-    val sender = j3.talk.ThreadFacts(threadId, "j3", "j3", current.projectPath, current.state, current.branch, current.archivedAt != null)
-    val waiting = deliverFromThread(
-      from = sender,
-      text = text,
-      onDropped = {},
-      note = true,
+    if (outcome.rejected) return false
+    if (outcome.shouldDeliverNow) drainDurableMessages()
+    return true
+  }
+
+  /**
+   * Drain the next persisted `WAITING` durable message (plus any waiting passive notes) through `mayGive()`.
+   * Marks messages `HANDED_OVER` (and increments `autoContinueCount` for automatic turns) only inside `onAccepted`.
+   */
+  internal fun drainDurableMessages(): Boolean {
+    val thread = store.get(threadId) ?: return false
+    val next = j3.threads.nextDurableToDrain(thread) ?: return false
+    val (passiveIds, passivePrefix) = j3.threads.consumePassiveNotesPrefix(thread)
+    val body = j3.threads.formatDurableText(next)
+    val fullText = if (passivePrefix != null) "$passivePrefix\n\n$body" else body
+    val deliveredIds = passiveIds + next.id
+    val sender = j3.talk.ThreadFacts(threadId, "j3", "j3", thread.projectPath, thread.state, thread.branch, thread.archivedAt != null)
+    val submitted = submit(
+      Message(fullText),
       onAccepted = {
-        store.update(threadId) { j3.threads.markDurableHandedOver(it, setOf(message.id)) }
+        store.update(threadId) { j3.threads.markDurableHandedOver(it, deliveredIds) }
       },
+      onDropped = {},
+      from = sender,
+      note = true,
+      durable = true,
     )
-    return waiting != null
+    return submitted != null
+  }
+
+  /** User pressed `Continue` on the hold strip: resets the count and hands over all waiting durable messages as one. */
+  internal fun continueFromHold(): Boolean {
+    val thread = store.get(threadId) ?: return false
+    val (ids, payload) = j3.threads.combinedContinuePayload(thread) ?: run {
+      store.update(threadId) { j3.threads.resetAutoContinueOnUserAction(it) }
+      return false
+    }
+    store.update(threadId) { j3.threads.resetAutoContinueOnUserAction(it) }
+    val sender = j3.talk.ThreadFacts(threadId, "j3", "j3", thread.projectPath, thread.state, thread.branch, thread.archivedAt != null)
+    val submitted = submit(
+      Message(payload),
+      onAccepted = {
+        store.update(threadId) { j3.threads.markDurableHandedOver(it, ids) }
+      },
+      onDropped = {},
+      from = sender,
+      note = true,
+      durable = true,
+    )
+    return submitted != null
   }
 
   /** Finishes the turn, or undoes its start when the message never went. After the turn counts as running no more. */
@@ -4721,6 +4764,12 @@ class ThreadSession(
     // The agent cannot take its conversation back: its session ends here, before the thread says so.
     endAgentSession()
     store.append(threadId, TranscriptItem.Cut(key, messageKey, at, filesRestored = restoreFiles, safetyCheckpoint = safety))
+    // Cancel waiting durable messages and active waits originating from hidden turns.
+    val visibleKeys = j3.threads.visibleItems(store.transcript(threadId)).mapTo(HashSet()) { it.key }
+    val hiddenKeys = items.filter { it.key !in visibleKeys }.mapTo(HashSet()) { it.key }
+    if (hiddenKeys.isNotEmpty()) {
+      store.update(threadId) { j3.talk.dropRewoundWaits(j3.threads.dropRewoundDurableMessages(it, hiddenKeys), hiddenKeys) }
+    }
     // In a thread that changed its agent the line over the box says it, with the name of the agent.
     if (thread.segments.isEmpty()) store.append(threadId, TranscriptItem.Notice("$key-n", NEW_SESSION_NOTICE, isError = false))
     store.flush(threadId)

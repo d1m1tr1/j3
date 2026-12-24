@@ -87,7 +87,11 @@ class DurableMessageTest {
           val res = scheduleDurableMessage(store.get(id)!!, DurableMessage("auto-$i", "Wait $i passed", DurableKind.AUTO_CONTINUATION))
           assertTrue(res.shouldDeliverNow, "Auto #$i should deliver")
           assertFalse(res.heldForContinue)
+          // Persist first, then count only when handed over (accepted).
           store.update(id) { res.thread }
+          assertEquals(i - 1, store.get(id)!!.autoContinueCount)
+          store.update(id) { markDurableHandedOver(it, setOf("auto-$i")) }
+          assertEquals(i, store.get(id)!!.autoContinueCount)
         }
         // Restart does NOT reset the count.
         val restarted = ThreadStore(dir)

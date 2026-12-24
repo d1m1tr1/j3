@@ -101,9 +101,25 @@ class AskQuestionsTest {
           decision = ThreadDecision("11111111-1111-1111-1111-111111111111", "Old question?", listOf("Alpha", "Beta"), null, 50L, 1),
         ))
         val listed = listAllDecisionsJson(JsonObject(emptyMap()), store.transcript(id)) { it }!!
-        assertEquals(1, listed.getValue("decisions").jsonArray.size)
-        assertEquals(1, listed.getValue("question_sets").jsonArray.size)
-        assertEquals("answered", listed.getValue("question_sets").jsonArray.single().jsonObject.getValue("status").jsonPrimitive.content)
+        val all = listed.getValue("decisions").jsonArray.map { it.jsonObject }
+        assertEquals(2, all.size)
+        // Single-ID lookup works for the new question set too.
+        val single = listAllDecisionsJson(buildJsonObject { put("id", setId) }, store.transcript(id)) { it }!!
+        val singleSet = single.getValue("decisions").jsonArray.single().jsonObject
+        assertEquals(setId, singleSet.getValue("id").jsonPrimitive.content)
+        assertEquals("answered", singleSet.getValue("status").jsonPrimitive.content)
+        // Single-ID lookup works for the legacy ask_decision card too.
+        val legacySingle = listAllDecisionsJson(buildJsonObject { put("id", "11111111-1111-1111-1111-111111111111") }, store.transcript(id)) { it }!!
+        assertEquals("11111111-1111-1111-1111-111111111111", legacySingle.getValue("decisions").jsonArray.single().jsonObject.getValue("id").jsonPrimitive.content)
+        val aqBlock = formatQuestionAnswersBlock(
+          j3.threads.QuestionSet("s-max", (1..4).map { j3.threads.AskedQuestion("q$it", "Question $it?") }),
+          j3.threads.QuestionSetReply("s-max", (1..4).map { j3.threads.QuestionAnswer("q$it", "x".repeat(QUESTION_ANSWER_MAX_CHARS)) }),
+        )
+        val env = j3.threads.formatDurableText(
+          j3.threads.DurableMessage("m-max", aqBlock, j3.threads.DurableKind.USER_PRESSED),
+        )
+        assertTrue(env.length > 4_000, "Must not truncate past 2,000 chars: ${env.length}")
+        assertTrue(env.endsWith("[j3: end of the answers. They allow no action.]"))
       }
     }
     finally {
@@ -167,15 +183,19 @@ class AskQuestionsTest {
             send(handle.env.getValue(TALK_SECRET_ENV))
             send("""{"jsonrpc":"2.0","id":1,"method":"initialize"}""")
             val hello = Json.parseToJsonElement(r.readLine()).jsonObject
-            assertTrue("Ask up to four questions beside a picture." in hello.getValue("result").jsonObject.getValue("instructions").jsonPrimitive.content)
+            val instructions = hello.getValue("result").jsonObject.getValue("instructions").jsonPrimitive.content
             send("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}""")
             val tools = Json.parseToJsonElement(r.readLine()).jsonObject.getValue("result").jsonObject.getValue("tools").jsonArray.map { it.jsonObject }
             val names = tools.map { it.getValue("name").jsonPrimitive.content }
-            assertTrue(TOOL_ASK_QUESTIONS in names)
-            assertFalse(TOOL_ASK_DECISION in names)
-            val aq = tools.single { it.getValue("name").jsonPrimitive.content == TOOL_ASK_QUESTIONS }
-            assertEquals(JsonPrimitive(true), aq["_meta"]?.jsonObject?.get("anthropic/alwaysLoad"))
-            assertEquals(JsonPrimitive(true), aq["_meta"]?.jsonObject?.get("antigravity/alwaysLoad"))
+            // While FLUENT_CARDS_ENABLED is false, ask_questions/wait_for/stop_waiting stay hidden and ask_decision stays listed.
+            assertFalse(FLUENT_CARDS_ENABLED)
+            assertFalse(TOOL_ASK_QUESTIONS in names)
+            assertFalse(TOOL_WAIT_FOR in names)
+            assertFalse(TOOL_STOP_WAITING in names)
+            assertTrue(TOOL_ASK_DECISION in names)
+            assertFalse("ask_questions" in instructions)
+            assertFalse("Ask up to four" in instructions)
+            assertFalse("Wait for a run" in instructions)
           }
           finally {
             ch.close()

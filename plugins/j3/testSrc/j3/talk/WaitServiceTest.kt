@@ -102,14 +102,20 @@ class WaitServiceTest {
         assertEquals(1, store.get(t1)!!.durableMessages.size)
         assertEquals(1, store.get(t2)!!.durableMessages.size)
 
-        // Restart recovery: outcome saved without messageId gets scheduled on next poll.
+        // Restart recovery: outcome saved without messageId gets scheduled on next poll, and secrets are masked.
         val t3 = store.create("/repo", "worker", null, "T3").id
         store.update(t3) {
-          it.copy(waits = listOf(ThreadWait("w-rec", WaitKind.RELEASE, "v1.0", "acme/shop", "v1.0", 0L, 60_000L, outcome = WaitOutcome.FAILED, messageId = null)))
+          it.copy(waits = listOf(ThreadWait(
+            "w-rec", WaitKind.RELEASE, "v1.0", "acme/shop", "v1.0", 0L, 60_000L,
+            outcome = WaitOutcome.FAILED, messageId = null,
+            failedNames = listOf("job ghp_secretwait0123456789abcdefghij"),
+          )))
         }
         pollWaitsOnce(store, { _, _, _, _ -> error("must not probe completed wait") }, 70_000L)
         assertEquals(1, store.get(t3)!!.durableMessages.size)
-        assertTrue("failed" in store.get(t3)!!.durableMessages.single().text)
+        val recoveredText = store.get(t3)!!.durableMessages.single().text
+        assertTrue("failed" in recoveredText)
+        assertFalse("ghp_secretwait" in recoveredText, recoveredText)
 
         // Polling cadence & backoff capped at 5 minutes.
         assertEquals(30_000L, nextPollDelayMs(WaitKind.RUN, 0))

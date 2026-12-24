@@ -83,6 +83,9 @@ interface TalkHost {
   /** Status only, scoped to the caller of this socket. */
   fun listStarted(self: ThreadFacts, generation: Long): JsonObject = toolResult(REFUSED_START_OFF, true)
 
+  /** GitHub wait tools (`wait_for`, `stop_waiting`), scoped to the caller of this socket. */
+  fun waits(self: ThreadFacts, name: String, args: JsonObject, generation: Long): JsonObject = toolResult("Waiting is unavailable for this thread.", true)
+
   /** The server supplies both the caller and its socket generation. */
   fun browser(self: ThreadFacts, name: String, args: JsonObject, generation: Long): JsonObject = toolResult(BROWSER_REFUSED, true)
 
@@ -152,7 +155,7 @@ internal const val TOOL_FILE_DIAGNOSTICS = "file_diagnostics"
 internal val codeToolNames = setOf(TOOL_FIND_SYMBOL, TOOL_FIND_USAGES, TOOL_FILE_DIAGNOSTICS)
 internal val fileToolNames = artifactToolNames + editorToolNames + codeToolNames + feedbackTools + decisionTools
 private val strictArguments = setOf(TOOL_LIST_STARTED, TOOL_REPORT, TOOL_UPDATES) + recallTools + workTools +
-                              notesToolNames + fileToolNames + browserToolNames
+                              notesToolNames + fileToolNames + browserToolNames + waitToolNames
 
 /**
  * Gate for tools that require Compose cards/strips (ask_questions, wait_for, stop_waiting).
@@ -619,6 +622,10 @@ private fun call(name: String, arguments: JsonObject, threadId: String, host: Ta
     if (name in browserToolNames) {
       val generation = gate.generation ?: return toolResult(BROWSER_REFUSED, true)
       return gated(gate) { host.browser(self, name, arguments, generation) }
+    }
+    if (name in waitToolNames) {
+      val generation = gate.generation ?: return toolResult(CLOSED, true)
+      return gated(gate) { host.waits(self, name, arguments, generation) }
     }
     val allowed = host.tools(self)
     // Checked again at every call: a level turned Off refuses at once, whatever the list said before. A name that is

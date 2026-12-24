@@ -700,9 +700,8 @@ class ToolServerTest {
     val schemas = here.ask(LIST).getValue("result").jsonObject.getValue("tools").jsonArray.associate {
       it.jsonObject.getValue("name").jsonPrimitive.content to it.jsonObject.getValue("inputSchema").jsonObject
     }
-    assertFalse("ask_decision" in schemas)
-    val schema = schemas.getValue("ask_questions")
-    assertEquals("questions", schema.getValue("required").jsonArray.single().jsonPrimitive.content)
+    val schema = schemas.getValue("ask_decision")
+    assertEquals("question", schema.getValue("required").jsonArray.single().jsonPrimitive.content)
     assertFalse(schema.getValue("additionalProperties").jsonPrimitive.boolean)
     assertEquals(1, schemas.getValue("list_decisions").getValue("maxProperties").jsonPrimitive.int)
     fun ask() = here.runData("ask_decision", request).getValue("decision").jsonObject
@@ -1066,7 +1065,7 @@ class ToolServerTest {
   @Test
   fun artifactIdsBelongToOneThreadEvenForTheSameFile() = withArtifactClients { store, thread, file, here, other ->
     assertEquals(setOf("list_artifacts", "read_artifact", "show_artifact", "show_file", "compare_previews", "editor_context", "show_location") +
-                 codeToolNames + feedbackTools + (decisionTools - TOOL_ASK_DECISION),
+                 codeToolNames + feedbackTools + (decisionTools - TOOL_ASK_QUESTIONS),
                  names(here.ask(LIST)).toSet())
     val doc = here.listedDocument()
     assertEquals("Picker", doc.getValue("title").jsonPrimitive.content)
@@ -1651,7 +1650,7 @@ class ToolServerTest {
 
   @Test
   fun initializeInstructionsReflectEnabledToolsAndNameNoUnbuiltTools() {
-    val unbuilt = listOf("issue_list", "issue_read", "issue_change", "ask_reviewer", "report_findings")
+    val unbuilt = listOf("ask_questions", "wait_for", "stop_waiting", "issue_list", "issue_read", "issue_change", "ask_reviewer", "report_findings")
     // Default host has messaging tools only (no add_note, no show_file)
     val base = answered(host, """{"jsonrpc":"2.0","id":1,"method":"initialize"}""")["result"]!!.jsonObject["instructions"]!!.jsonPrimitive.content
     assertTrue(base.length <= INSTRUCTIONS_MAX)
@@ -1730,7 +1729,7 @@ class ToolServerTest {
         for (tool in tools) {
           val name = tool["name"]!!.jsonPrimitive.content
           val meta = tool["_meta"]?.jsonObject
-          val expected = if (name == TOOL_SHOW_FILE || name == TOOL_ASK_QUESTIONS || name == TOOL_WAIT_FOR) kotlinx.serialization.json.JsonPrimitive(true) else null
+          val expected = if (name == TOOL_SHOW_FILE) kotlinx.serialization.json.JsonPrimitive(true) else null
           assertEquals(expected, meta?.get("anthropic/alwaysLoad"), name)
           assertEquals(expected, meta?.get("antigravity/alwaysLoad"), name)
         }

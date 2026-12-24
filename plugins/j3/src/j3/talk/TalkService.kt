@@ -263,6 +263,12 @@ class TalkService(
   private val browserAgentChanged: (thread: String) -> Unit = {},
   /** Which program an agent is now, by its id: what the user approves is approved for it. */
   private val agentIdentity: (agentId: String) -> j3.threads.AgentIdentity = { j3.threads.AgentIdentity(it) },
+  /** GitHub repository (`owner/repo`) for `wait_for`, null when the project has none on GitHub. */
+  private val waitRepo: (J3Thread) -> String? = { null },
+  /** Probe seam for `wait_for` / `WaitPoller` (fake `gh` in tests). */
+  private val waitProbe: (repo: String, kind: WaitKind, targetId: String, boundTo: String?) -> WaitProbe = { _, _, _, _ -> WaitProbe.NetworkError },
+  /** Called after a wait finishes and schedules a durable message so the session drains it through `mayGive()`. */
+  private val onDurableWaiting: (threadId: String) -> Unit = {},
 ) : TalkHost, TalkLink, AutoCloseable {
   private val server = ToolServer(home, this)
   private val lock = Any()
@@ -489,6 +495,30 @@ class TalkService(
       return showFileCall(store, thread, args, mask, browserOn = { browserEnabled() && j3.ui.web.htmlBrowserEnabled() }) { valid() }
     }
     return artifactCall(store, thread, name, args, hosts, mask) { valid() }
+  }
+
+  override fun waits(self: ThreadFacts, name: String, args: JsonObject, generation: Long): JsonObject {
+    fun denied() = toolResult("Waiting is unavailable for this thread or turn.", true)
+    if (name !in waitToolNames) return denied()
+    val prompt = browserTurn(self.id) ?: return denied()
+    val thread = store.get(self.id) ?: return denied()
+    val stopped = synchronized(lock) { stops[self.id] }
+    fun valid(): Boolean {
+      if (!server.isCurrent(self.id, generation) || browserTurn(self.id) != prompt || Thread.currentThread().isInterrupted) return false
+      val now = store.get(self.id) ?: return false
+      if (now.projectPath != self.project || now.archivedAt != null || !now.hasRunningTurn() ||
+          now.turnStartedAt != thread.turnStartedAt || now.isReview) return false
+      return synchronized(lock) { live(self.id, generation) && stops[self.id] == stopped }
+    }
+    if (!valid()) return denied()
+    return if (name == TOOL_STOP_WAITING) {
+      stopWaitingCall(store, self.id, args, clock())
+    }
+    else {
+      val items = store.peekTranscriptOrNull(self.id).orEmpty()
+      val sourceKey = j3.threads.visibleItems(items).lastOrNull { j3.ui.chat.startsTurn(it) }?.key
+      waitForCall(store, self.id, args, waitRepo(thread), waitProbe, clock(), sourceKey = sourceKey, valid = ::valid)
+    }
   }
 
   private fun notesOn(self: ThreadFacts): Boolean =

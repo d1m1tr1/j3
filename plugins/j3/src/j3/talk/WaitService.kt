@@ -244,6 +244,86 @@ internal fun stopWaitingCall(
   }.toString(), false)
 }
 
+/** Cancel active waits whose originating transcript key was hidden by a rewind. */
+internal fun dropRewoundWaits(thread: j3.threads.J3Thread, removedKeys: Set<String>): j3.threads.J3Thread {
+  if (removedKeys.isEmpty() || thread.waits.isEmpty()) return thread
+  val updated = thread.waits.map { wait ->
+    if (wait.outcome == null && wait.sourceKey != null && wait.sourceKey in removedKeys) {
+      wait.copy(outcome = WaitOutcome.STOPPED, messageId = "wait-rewound-${wait.id}")
+    }
+    else {
+      wait
+    }
+  }
+  return thread.copy(waits = updated)
+}
+
+/**
+ * Lifecycle-bound background poller for `wait_for`.
+ * Runs ONE `gh` probe at a time, applies exponential backoff up to [POLL_BACKOFF_MAX_MS],
+ * pauses cleanly when no active waits exist, and stops immediately on [close].
+ */
+internal class WaitPoller(
+  private val store: ThreadStore,
+  private val probe: (repo: String, kind: WaitKind, targetId: String, boundTo: String) -> WaitProbe,
+  private val clock: () -> Long = System::currentTimeMillis,
+  private val onDurableWaiting: (threadId: String) -> Unit = {},
+) : AutoCloseable {
+  private val executor = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { run ->
+    Thread(run, "j3-wait-poller").apply { isDaemon = true }
+  }
+  @Volatile private var closed = false
+  @Volatile private var scheduled = false
+  private var consecutiveFailures = 0
+
+  @Synchronized fun wake() {
+    if (closed || scheduled) return
+    val hasWork = store.list().any { t ->
+      t.archivedAt == null && t.waits.any { it.outcome == null || it.messageId == null }
+    }
+    if (!hasWork) return
+    scheduled = true
+    val kind = store.list().flatMap { it.waits }.firstOrNull { it.outcome == null }?.kind ?: WaitKind.RUN
+    val delayMs = nextPollDelayMs(kind, consecutiveFailures)
+    executor.schedule({ runOnce() }, delayMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+  }
+
+  private fun runOnce() {
+    if (closed) return
+    val hadNetworkError = java.util.concurrent.atomic.AtomicBoolean(false)
+    val notifiedThreads = LinkedHashSet<String>()
+    try {
+      pollWaitsOnce(store, { repo, kind, targetId, boundTo ->
+        val res = probe(repo, kind, targetId, boundTo)
+        if (res is WaitProbe.NetworkError) hadNetworkError.set(true)
+        res
+      }, clock())
+      for (t in store.list()) {
+        if (t.archivedAt == null && t.durableMessages.any { it.state == j3.threads.DurableState.WAITING && it.kind != DurableKind.PASSIVE_NOTE }) {
+          notifiedThreads += t.id
+        }
+      }
+      consecutiveFailures = if (hadNetworkError.get()) (consecutiveFailures + 1).coerceAtMost(10) else 0
+    }
+    catch (e: Exception) {
+      com.intellij.diagnostic.rethrowControlFlowException(e)
+      consecutiveFailures = (consecutiveFailures + 1).coerceAtMost(10)
+    }
+    finally {
+      synchronized(this) { scheduled = false }
+      if (!closed) {
+        notifiedThreads.forEach { runCatching { onDurableWaiting(it) } }
+        wake()
+      }
+    }
+  }
+
+  override fun close() {
+    closed = true
+    executor.shutdownNow()
+  }
+}
+
 private data class ProbeKey(val repo: String, val kind: WaitKind, val targetId: String, val boundTo: String)
 
 /**
