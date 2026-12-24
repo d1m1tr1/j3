@@ -620,6 +620,14 @@ class AcpAgentConnection(
     }
   }
 
+  private val suggestions = SuggestionWire()
+
+  override fun askForSuggestions(wanted: () -> Boolean) { suggestions.wanted = wanted }
+
+  override val asksSuggestions: Boolean get() = suggestions.asks
+
+  override val suggestionUpdates: Flow<j3.agents.Proposal> = suggestions.news
+
   override val codexUpdates: Flow<j3.agents.CodexUpdate> get() = codex?.updates ?: emptyFlow()
 
   override suspend fun awaitCodexUpdates() { codex?.awaitUpdates() }
@@ -650,6 +658,7 @@ class AcpAgentConnection(
         if (turn != null && promptOnWire == PromptOnWire.NOT_SENT) {
           promptRequest = message.id
           promptOnWire = PromptOnWire.SENT
+          suggestions.prompted()
         }
       }
     }
@@ -668,10 +677,12 @@ class AcpAgentConnection(
         synchronized(turnLock) {
           if (promptOnWire == PromptOnWire.SENT && message.id == promptRequest) {
             promptOnWire = PromptOnWire.RESULTED
+            suggestions.answered()
             codex?.result(message)
           }
         }
       }
+      if (suggestions.consumed(message, session?.sessionId?.value, synchronized(turnLock) { promptOnWire == PromptOnWire.SENT && turn != null })) return true
       val events = codex ?: return false
       if (message !is com.agentclientprotocol.rpc.JsonRpcNotification) return false
       val update = events.tool(message, session?.sessionId?.value ?: return false) ?: return false
@@ -697,7 +708,7 @@ class AcpAgentConnection(
   private inner class WatchedTransport(private val delegate: Transport) : Transport by delegate {
     override fun send(frame: TransportFrame) {
       frameSent(frame)
-      delegate.send(frame)
+      delegate.send(suggestions.outgoing(frame))
     }
 
     override fun onFrame(handler: (TransportFrame) -> Unit) = delegate.onFrame {

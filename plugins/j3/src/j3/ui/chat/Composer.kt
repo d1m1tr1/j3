@@ -117,14 +117,6 @@ fun commentChip(comment: ReviewComment): String {
 /** The queued message that ⌥↑ takes back into the box: the one that was queued last. */
 fun newestQueued(queued: List<QueuedMessage>): QueuedMessage? = queued.lastOrNull()
 
-/** A waiting follow-up as one line: `Queued: Also cover drag-and-drop of images.` */
-fun queuedLabel(message: QueuedMessage): String {
-  val first = message.text.lineSequence().first()
-  val files = message.attachments.size
-  return "Queued: " + (if (first.length > 80) first.take(80) + "…" else first) +
-         (if (files == 0) "" else if (files == 1) " · ${message.attachments[0].name}" else " · $files attachments")
-}
-
 /**
  * The box after a queued message was taken back into it: what was in the [box] stays in front, a blank line between,
  * and the message's files join the ones already attached. Two copies of one file are one.
@@ -267,6 +259,8 @@ fun Composer(
   var suggesting by remember { mutableStateOf(Suggesting(emptyList(), over = true)) }
   // Of no turn yet: a thread whose last turn has no time of its end is a turn too.
   var suggestingOf by remember { mutableStateOf<Any?>(NO_TURN_YET) }
+  /** The suggestion that the box has drawn. */
+  val drawnOffer = remember { DrawnOffer() }
   val pressed = remember { MutableSharedFlow<String>(extraBufferCapacity = 4, onBufferOverflow = BufferOverflow.DROP_OLDEST) }
   // Every change of the prompt that is no take of a suggestion is the user's: typing, a paste, a prompt called back.
   LaunchedEffect(Unit) { snapshotFlow { input.text.toString() }.collect { suggesting = suggesting.edited(it) } }
@@ -291,15 +285,34 @@ fun Composer(
       refusal = null
     }
   }
-  LaunchedEffect(state.suggestionsOf, state.suggestions) {
+  /** Which part of the text the user wrote. */
+  val typedText = remember { TypedText() }
+  /** What was offered is over: a take that nobody changed leaves the box. What the user wrote stays. */
+  fun withdraw() {
+    if (suggesting.stands(input.text.toString())) input.clearText()
+    suggesting = suggesting.written()
+  }
+  LaunchedEffect(state.suggestionsOf, state.suggestions, state.offers) {
+    // A turn, a card or a message in the queue came since: also when the next suggestions are there already.
+    if (suggesting.at != state.offers) withdraw()
     if (suggestingOf != state.suggestionsOf) {
       suggestingOf = state.suggestionsOf
       // With something in the prompt when the turn ends, the user is writing their own: nothing is suggested for this turn.
       // And with a file attached, it has what it needs too.
-      suggesting = Suggesting(state.suggestions).edited(input.text.toString()).let { if (attachments.isNotEmpty()) it.attached() else it }
+      suggesting = Suggesting(state.suggestions, at = state.offers).edited(input.text.toString()).let { if (attachments.isNotEmpty()) it.attached() else it }
     }
     else suggesting = suggesting.withAll(state.suggestions)
   }
+  // Whether somebody could see a suggestion here: without that j3 makes no request for one.
+  val boxKey = remember { Any() }
+  val boxView = j3.sessions.BoxView(
+    shown = j3.ui.kit.LocalPanelShowing.current?.value != false, focused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused,
+    empty = input.text.isEmpty() && attachments.isEmpty() && state.comments.isEmpty() && state.quotes.isEmpty() && !sending,
+  )
+  LaunchedEffect(model, boxView) { model.boxSeen(boxKey, boxView) }
+  DisposableEffect(model) { onDispose { model.boxSeen(boxKey, null) } }
+  // What was offered here and is over by the user's hand is over in the other windows of the thread, too.
+  LaunchedEffect(suggesting.over) { if (suggesting.over && suggesting.all.isNotEmpty()) model.suggestionsDone(suggesting.at) }
   // Whatever attaches something, a file picked, a paste that became a chip, a draft that came back with its files: the suggested message goes for this turn.
   LaunchedEffect(attachments) { if (attachments.isNotEmpty()) suggesting = suggesting.attached() }
   LaunchedEffect(model.threadId, attachments) { ComposerDev.chips[model.threadId] = attachments.map { it.name } }
@@ -375,12 +388,17 @@ fun Composer(
       replace(0, length, text)
       selection = TextRange(length)
     }
+    // Words of the user's that come back, or a prompt: no suggestion, whatever they say.
+    if (text.isNotEmpty()) suggesting = suggesting.written()
     touched()
   }
   /** [steer] hands the message to the agent in the turn it is in; otherwise it is sent, or queued behind that turn. */
   fun send(steer: Boolean = false) {
     // A message on its way is a touch of the box, whoever sends it: the key, a button, a click on Steer.
     touched()
+    // An unchanged suggestion goes as one: it answers nothing, and the session refuses it when its moment is over.
+    val take = if (suggesting.stands(input.text.toString())) j3.sessions.SuggestionTake(suggesting.at) else null
+    if (take != null && (state.question != null || state.offers != take.offered)) return withdraw()
     // A question of one field that takes free text waits: what is typed answers it, in the user's own words. The mode
     // is not touched. With anything else in the box, or a command, the press is a message as ever ([boxAnswers]).
     val asked = state.question
@@ -441,9 +459,15 @@ fun Composer(
     // What the box holds at the press, words and files together: what is typed or taken out later does not go with it.
     val going = attachments
     val leaving = text
+    val quoted = model.quoteIds()
+    val typed = typedText.of(text)
     scope.launch {
       try {
-        val press = model.pressFromBox(leaving, going, steer)
+        val press = model.pressFromBox(leaving, going, steer, quoted, take, typed)
+        if (take?.withdrawn == true) {
+          withdraw()
+          return@launch
+        }
         if (press.problem != null) {
           // Nothing is sent and nothing leaves the box.
           refusal = "Not sent: ${press.problem} Remove it from the message, or put the file back."
@@ -489,12 +513,16 @@ fun Composer(
       scope.launch { facts = facts + model.facts(after.box.attachments) }
     }
     draftShown.complete(Unit)
-    snapshotFlow { input.text.toString() to attachments }.drop(1).collect { (text, files) -> model.saveDraft(text, files) }
+    // A suggestion that was only taken is not the user's writing: it is no draft before the first change.
+    snapshotFlow { input.text.toString() to attachments }.drop(1).collect { (text, files) -> if (!suggesting.stands(text)) model.saveDraft(text, files) }
   }
   // Read when the box goes away, not when this was composed.
   val attachedNow by rememberUpdatedState(attachments)
   DisposableEffect(model.threadId) {
-    onDispose { if (draftShown.isCompleted) model.closeDraft(input.text.toString(), attachedNow) else model.closeUnshown(input.text.toString(), attachedNow) }
+    onDispose {
+      val left = input.text.toString().takeUnless { suggesting.stands(it) }.orEmpty()
+      if (draftShown.isCompleted) model.closeDraft(left, attachedNow) else model.closeUnshown(left, attachedNow)
+    }
   }
   var pickerOpen by remember { mutableStateOf(false) }
   val pickerFocus = remember { androidx.compose.ui.focus.FocusRequester() }
@@ -706,10 +734,19 @@ fun Composer(
     return true
   }
   fun suggestionKey(key: Key, press: Boolean): Boolean {
+    // What came in this very moment and is not drawn yet was not read: nothing is taken. Nor before the draft is there: the
+    // user's own words of before go first, and nothing may be saved in their place. The press does nothing then: as an ordinary
+    // Tab it would write into the empty box.
+    val offer = suggesting.offered(input.text.toString())
+    if (offer != null && (key == Key.Tab || key == Key.DirectionRight) && !menu && (!draftShown.isCompleted || offer != drawnOffer.text)) return true
     val next = input.suggestionKey(key, suggesting, press, menu) ?: return false
     if (press) {
       suggesting = next
-      if (key != Key.Escape) touched()
+      if (key != Key.Escape) {
+        touched()
+        typedText.took(input.text.toString())
+        model.suggestionTaken(input.text.toString())
+      }
     }
     return true
   }
@@ -776,10 +813,13 @@ fun Composer(
       }
     }
     // What waits behind the running turn, over the box and not in it.
-    if (state.queued.isNotEmpty()) {
-      QueuePanel(state.queued, state.takesAnswers, state.running, state.canSteer,
-                 ::sendWaiting, { editQueued(it) }, { model.removeQueued(it) },
-                 QueueSwitch(state.approvedForOther, state.opening, state.agentName) { model.sendToAgent(it, state.answers) })
+    // Not one of the thread before: what is folded and where the focus is belong to the thread.
+    androidx.compose.runtime.key(model.threadId) {
+      QueuePanel(
+        state.queued, state.takesAnswers, state.running, ::sendWaiting, { editQueued(it) }, { model.removeQueued(it) },
+        QueueSwitch(state.approvedForOther, state.opening, state.agentName) { model.sendToAgent(it, state.answers) },
+        queueHead(state.queueHold, state.queueReason, state.approvedForOther, state.switchLine, state.agentName), QueueFold.of(model.threadId),
+      ) { runCatching { boxFocus.requestFocus() } }
     }
     val planAvailable = planAvailable(state.shownModes, state.permissionMode)
     var boxFocused by remember { mutableStateOf(false) }
@@ -873,6 +913,15 @@ fun Composer(
           androidx.compose.foundation.text.BasicTextField(
             state = input,
             enabled = state.missingAgent == null,
+            // At the change itself: a change that is taken back before the next look at the box is one too.
+            inputTransformation = {
+              if (!asCharSequence().contentEquals(originalText)) {
+                typedText.changed(originalText.toString(), asCharSequence().toString())
+                // Also while nothing is offered yet: whoever writes needs no suggestion, in this window and in every other.
+                if (!suggesting.over) model.suggestionsDone(suggesting.at)
+                suggesting = suggesting.written()
+              }
+            },
             textStyle = Kit.type.chat.copy(color = Kit.colors.ink),
             cursorBrush = androidx.compose.ui.graphics.SolidColor(Kit.colors.ink),
             decorator = { inner ->
@@ -882,7 +931,7 @@ fun Composer(
               ) {
                 Box(Modifier.weight(1f).widthIn(min = S.s8 * 4)) {
                   if (input.text.isEmpty()) {
-                    if (offered != null) SuggestedMessage(offered, Kit.colors.inkMuted)
+                    if (offered != null) SuggestedMessage(offered, Kit.colors.inkMuted) { drawnOffer.text = offered }
                     else {
                       val hint = when {
                         state.quotes.isNotEmpty() -> QUOTE_PLACEHOLDER
@@ -1173,89 +1222,6 @@ internal fun monotonicMs(): Long = System.nanoTime() / 1_000_000
 
 private val queueWords by lazy { java.util.ResourceBundle.getBundle("messages.J3Chat") }
 
-@Composable
-internal fun QueuePanel(
-  messages: List<QueuedMessage>, answerable: Boolean, running: Boolean, canSteer: Boolean,
-  sendNow: (String) -> Unit, edit: (String) -> Unit, remove: (String) -> Unit, switch: QueueSwitch = QueueSwitch(),
-) {
-  Column(Modifier.heightIn(max = (Kit.px.body.line * 7).dp).verticalScroll(rememberScrollState()),
-         verticalArrangement = Arrangement.spacedBy(S.s1)) {
-    for (message in messages) androidx.compose.runtime.key(message.id) {
-      QueuedRow(message, answerable, switch, { sendNow(message.id) }, { edit(message.id) }, { remove(message.id) })
-    }
-  }
-  if (running && answerable) {
-    val key = if (canSteer) "queue.compare" else "queue.interrupt"
-    Text(queueWords.getString(key), style = Kit.type.secondary, color = Kit.colors.inkMuted)
-  }
-}
-
-/**
- * What a change of agent does to the queue: the messages of other threads that were [approvedForOther], each with the
- * sentence that says so, whether the agent [agentName] has taken no message yet ([opening]), and the way to give it one.
- */
-internal class QueueSwitch(val approvedForOther: Map<String, String> = emptyMap(), val opening: Boolean = false, val agentName: String = "", val sendTo: (String) -> Unit = {})
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun QueuedRow(message: QueuedMessage, answerable: Boolean, switch: QueueSwitch, onSendNow: () -> Unit, onEdit: () -> Unit, onRemove: () -> Unit) {
-  val label = message.from?.let { "From ${it.title}: ${queuedLabel(message)}" } ?: queuedLabel(message)
-  val send = queueWords.getString("queue.send")
-  val edit = queueWords.getString("queue.edit")
-  val remove = queueWords.getString("queue.remove")
-  val other = switch.approvedForOther[message.id]
-  val sendTo = j3.sessions.switchWord("queued.sendTo", switch.agentName)
-  // Another thread's message does not start an agent that has taken nothing yet: it goes after the user's own.
-  val waits = message.from != null && other == null && switch.opening
-  val actions = if (other != null) listOf(sendTo, remove) else if (waits) listOf(remove) else if (message.from == null) listOf(send, edit, remove) else listOf(send, remove)
-  val measurer = androidx.compose.ui.text.rememberTextMeasurer()
-  val style = Kit.type.body
-  val border = Kit.colors.borderStrong
-  androidx.compose.foundation.layout.BoxWithConstraints(
-    Modifier.fillMaxWidth().drawBehind {
-      val stroke = KitSpace.stroke.toPx()
-      drawRoundRect(border, topLeft = androidx.compose.ui.geometry.Offset(stroke / 2, stroke / 2),
-                    size = androidx.compose.ui.geometry.Size(size.width - stroke, size.height - stroke),
-                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(S.s2.toPx()),
-                    style = androidx.compose.ui.graphics.drawscope.Stroke(stroke, pathEffect =
-                      androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(S.s1.toPx(), S.s1.toPx()))))
-    }.padding(horizontal = S.s2, vertical = S.s1),
-  ) {
-    @Composable fun summary(modifier: Modifier) {
-      KitTooltip(label) {
-        Text(label, color = Kit.colors.ink, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = modifier)
-      }
-    }
-    @Composable fun action(name: String, key: String, tip: String = queueWords.getString(key), onClick: () -> Unit) {
-      KitTooltip(tip) {
-        Text(name, color = Kit.colors.link, style = style, maxLines = 1, softWrap = false,
-             modifier = Modifier.clickable(onClickLabel = tip, role = androidx.compose.ui.semantics.Role.Button, onClick = onClick)
-               .padding(vertical = S.s1))
-      }
-    }
-    @Composable fun buttons() {
-      FlowRow(horizontalArrangement = Arrangement.spacedBy(S.s3)) {
-        if (other != null) action(sendTo, "", j3.sessions.switchWord("queued.sendTo.tip", switch.agentName)) { switch.sendTo(message.id) }
-        else if (!waits) action(send, "queue.send.tip", onClick = onSendNow)
-        if (message.from == null) action(edit, "queue.edit.tip", onClick = onEdit)
-        action(remove, "queue.remove.tip", onClick = onRemove)
-      }
-    }
-    val gap = with(androidx.compose.ui.platform.LocalDensity.current) { S.s3.roundToPx() }
-    val needed = actions.sumOf { measurer.measure(it, style).size.width + gap } + measurer.measure("Queued: Message", style).size.width
-    Column { when {
-      !answerable -> summary(Modifier.fillMaxWidth())
-      this@BoxWithConstraints.constraints.maxWidth < needed -> Column { summary(Modifier.fillMaxWidth()); buttons() }
-      else -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(S.s3), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.weight(1f)) { summary(Modifier.fillMaxWidth()) }
-        buttons()
-      }
-    }
-      other?.let { Text(it, color = Kit.colors.warning, style = Kit.type.secondary) }
-    }
-  }
-}
-
 /**
  * Asks the composer of a thread to do something, from outside its composable. [text] replaces what is in the box;
  * [openPicker] opens the agent, model and effort picker.
@@ -1290,13 +1256,15 @@ class ComposerRequest(
  * right for the mark of its key.
  */
 @Composable
-private fun SuggestedMessage(text: String, ink: Color) {
+private fun SuggestedMessage(text: String, ink: Color, onDrawn: () -> Unit = {}) {
   val drawn = suggestionDrawn(text)
+  var cut by remember { mutableStateOf(false) }
   val words: @Composable () -> Unit = {
-    Text(drawn, style = Kit.type.chat, color = ink, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-         modifier = Modifier.semantics { contentDescription = suggestionSpoken(text) })
+    Text(drawn, style = Kit.type.chat, color = ink, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, onTextLayout = { cut = it.hasVisualOverflow },
+         modifier = Modifier.semantics { contentDescription = suggestionSpoken(text) }.drawBehind { onDrawn() })
   }
-  if (drawn == text) words() else KitTooltip(text) { words() }
+  // Also when only the width cuts it.
+  KitTooltip(text, enabled = cut || drawn != text) { words() }
 }
 
 /** The mark of the key of a suggestion, as its board draws it: `Tab · 1 of 3` in a thin outline, 11 px. */
@@ -1308,6 +1276,9 @@ private fun SuggestionMark(mark: String, taken: Boolean) {
          modifier = Modifier.padding(top = S.s1, end = S.s0_5).border(KitSpace.stroke, Kit.colors.borderStrong, shape).padding(horizontal = S.s1_5))
   }
 }
+
+/** What the box has on the screen as its suggestion: a key takes that and nothing else. Kept outside the snapshot. */
+private class DrawnOffer { var text: String? = null }
 
 /** What the suggestions of a box are of before it was told of any turn. */
 private val NO_TURN_YET = Any()

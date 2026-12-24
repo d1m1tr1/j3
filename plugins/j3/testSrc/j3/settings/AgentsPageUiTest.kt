@@ -88,9 +88,11 @@ class AgentsPageUiTest {
     val calls = mutableListOf<String>()
     val actions = AgentsPageActions(
       press = { row, button -> calls += "${row.id} $button" }, add = { calls += "add" }, dismiss = { calls += "dismiss" },
-      flip = { calls += it.id }, checkAgain = { calls += "check" }, flipLook = { calls += "agents $it" }, flipJ3Look = { calls += "j3 $it" },
+      flip = { calls += it.id }, checkAgain = { calls += "check" }, flipLook = { calls += "agents $it" }, flipJ3Look = { calls += "j3 $it" }, flipSuggest = { calls += "suggest $it" },
     )
     var tab by mutableStateOf(AgentTab.SETUP)
+    var suggest by mutableStateOf(true)
+    var stillAsks by mutableStateOf(true)
     var narrow by mutableStateOf(false)
     var editable by mutableStateOf(true)
     setContent {
@@ -104,7 +106,7 @@ class AgentsPageUiTest {
               AgentsPageContent(
                 rows, 0, actions, editable, reviewer = Triple(reviewerChoices(reviewers), null, { calls += "review $it" }),
                 talk = listOf(TalkRow("j3", "j3", Level.ASK)), pickTalk = { _, setting, level -> calls += "$setting $level" },
-                look = true, j3Look = false, tab = tab,
+                look = true, j3Look = false, suggest = suggest, stillAsks = stillAsks, tab = tab,
               )
             }
           }
@@ -123,13 +125,24 @@ class AgentsPageUiTest {
     capturePanel("agents", "$name-updates", 620, 720, "settings")
     onNodeWithContentDescription(LOOK_SETTING).performClick()
     onNodeWithContentDescription(J3_VERSIONS_SETTING).performClick()
+    // Under the versions of the agents, as M6 has it, with what it costs. The note about open threads is there only when it is off and one is open.
+    val open = "Claude Code threads that are open now stop asking when their agent starts again."
+    assertTrue(onNodeWithText(LOOK_SETTING).getBoundsInRoot().bottom < onNodeWithText(SUGGEST_SETTING).getBoundsInRoot().top)
+    assertTrue(onNodeWithText(SUGGEST_SETTING).getBoundsInRoot().bottom < onNodeWithText(J3_VERSIONS_SETTING).getBoundsInRoot().top)
+    onNodeWithText(open, substring = true).assertDoesNotExist()
+    onNodeWithContentDescription(SUGGEST_SETTING).performClick()
+    runOnIdle { suggest = false }
+    onNodeWithText(open, substring = true).assertExists()
+    capturePanel("agents", "$name-suggest-off", 620, 720, "settings")
+    runOnIdle { stillAsks = false }
+    onNodeWithText(open, substring = true).assertDoesNotExist()
     runOnIdle { tab = AgentTab.ACCESS }
     capturePanel("agents", "$name-access", 620, 720, "settings")
     onNodeWithText("j3").assertExists()
     runOnIdle { tab = AgentTab.SETUP }
     onNodeWithText("Other").performClick()
     runOnIdle {
-      assertEquals(listOf("check", "codex RUN_UPDATE", "codex", "agents false", "j3 true", "review other"), calls)
+      assertEquals(listOf("check", "codex RUN_UPDATE", "codex", "agents false", "j3 true", "suggest false", "review other"), calls)
       narrow = true
     }
     capturePanel("agents", "$name-narrow", 300, 720, "settings")
@@ -182,6 +195,7 @@ class AgentsPageUiTest {
     for ((term, tab) in listOf(
       "reviewer" to AgentTab.SETUP, "effort" to AgentTab.DEFAULTS, "message each other" to AgentTab.ACCESS,
       "updates" to AgentTab.UPDATES, "new threads" to AgentTab.DEFAULTS, "check for updates" to AgentTab.UPDATES,
+      "suggestion" to AgentTab.UPDATES, "predict" to AgentTab.UPDATES, "tab" to AgentTab.UPDATES, "next prompt" to AgentTab.UPDATES,
     )) {
       assertTrue(SettingsPage.AGENTS in sectionsFor(term, SETTING_ENTRIES))
       assertEquals(tab, agentSearchTab(term))

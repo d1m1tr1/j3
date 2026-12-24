@@ -229,12 +229,15 @@ class ThreadQuotes {
   /**
    * Takes the blocks of the box of [threadId] for a message that leaves: the box holds none of them afterwards.
    * Only those [keep] takes go with the message: the others are taken out for good, and the box says so
-   * ([QUOTE_OTHER_PROJECT]). What the box said before is over with this send.
+   * ([QUOTE_OTHER_PROJECT]). What the box said before is over with this send. [only]: the names of the blocks that stood in
+   * the box at the press; one that came after it stays for the next message. Null for all.
    */
-  fun take(threadId: String, keep: (ThreadQuote) -> Boolean = { true }): List<ThreadQuote> {
+  fun take(threadId: String, only: Set<String>? = null, keep: (ThreadQuote) -> Boolean = { true }): List<ThreadQuote> {
     var changed = false
     val taken = synchronized(lock) {
-      val (kept, out) = boxes.remove(threadId).orEmpty().partition(keep)
+      val (due, later) = boxes.remove(threadId).orEmpty().partition { only == null || it.id in only }
+      if (later.isNotEmpty()) boxes[threadId] = later
+      val (kept, out) = due.partition(keep)
       changed = kept.isNotEmpty() || out.isNotEmpty() || notes.containsKey(threadId)
       if (out.isEmpty()) notes.remove(threadId)
       else {

@@ -217,6 +217,38 @@ class AgentGateTest {
   }
 
   @Test
+  fun `a check that is made once waits for no change, is cut off by one, and does not run again`() = agentTest { scope ->
+    val gate = AgentGate()
+    val hold = gate.closes()
+    assertNull(gate.checkOnce("claude") { error("ran") })
+    hold.end()
+    assertEquals("done", gate.checkOnce("claude") { "done" })
+    val runs = AtomicInteger()
+    val began = CompletableDeferred<Unit>()
+    val ended = CompletableFuture<AgentEnd>()
+    val check = scope.async {
+      gate.checkOnce<String>("claude") { track ->
+        runs.incrementAndGet()
+        track(ended)
+        began.complete(Unit)
+        awaitCancellation()
+      }
+    }
+    began.await()
+    // It holds nobody back, and Update is not dim for it.
+    assertEquals(GateHeld(), gate.held("claude"))
+    val change = scope.async { gate.closes() }
+    assertNull(check.await())
+    delay(50)
+    assertFalse(change.isCompleted, "its process has not ended")
+    ended.complete(AgentEnd())
+    change.await().end()
+    assertEquals(1, runs.get())
+    // One that fails says so, and one whose caller is gone ends.
+    assertEquals("no", runCatching { gate.checkOnce<String>("claude") { error("no") } }.exceptionOrNull()?.message)
+  }
+
+  @Test
   fun `a check whose caller is gone does not run again, and one that fails says so`() = agentTest { scope ->
     val gate = AgentGate()
     val hold = gate.closes()

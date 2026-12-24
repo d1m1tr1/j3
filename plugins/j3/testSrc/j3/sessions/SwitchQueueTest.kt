@@ -1,5 +1,6 @@
 package j3.sessions
 
+import j3.agents.AgentDefinition
 import j3.agents.AgentEvent
 import j3.agents.Attachment
 import j3.agents.AttachmentKind
@@ -64,6 +65,9 @@ class SwitchQueueTest {
     }
   }
 
+  /** The definition of an agent as the settings have it now; null for the one that it began with. */
+  private var settings: AgentDefinition? = null
+
   private fun fixture(scope: CoroutineScope): Fixture {
     val store = ThreadStore()
     val agents = SwitchAgents()
@@ -71,7 +75,7 @@ class SwitchQueueTest {
     agents.next.answer = { listOf(said) }
     agents.next.holds = { it == "first" }
     agents.next.answer = { if (it == "first") listOf(said) else listOf(said, ended) }
-    val session = ThreadSession(id, store, agents.claude, scope, currentAgent = agents::byId, claudeConfig = { Path.of("/nonexistent-j3-test-config") })
+    val session = ThreadSession(id, store, agents.claude, scope, currentAgent = { settings?.takeIf { now -> now.id == it } ?: agents.byId(it) }, claudeConfig = { Path.of("/nonexistent-j3-test-config") })
     return Fixture(store, id, session, agents)
   }
 
@@ -109,6 +113,117 @@ class SwitchQueueTest {
         assertEquals(listOf("first"), f.toClaude(), "$step")
         assertEquals(listOf("second"), f.waiting(), "$step")
       }
+    }
+  }
+
+  @Test
+  fun `a thread's message that a held turn is about to take goes to no other agent and to no other program`() = withTempHome {
+    agentTest { scope ->
+      for (step in listOf("JUDGED", "TAKEN", "CLAIMING")) for (what in listOf("switch", "program")) {
+        settings = null
+        val f = fixture(scope)
+        f.agents.next.answer = { if (it == "first") OPEN_SUBAGENT + said else listOf(said, ended) }
+        f.session.heldQuietMs = 10
+        f.session.heldPollMs = 10
+        var reservation: Long? = null
+        var changed = false
+        fun change() {
+          if (changed) return
+          changed = true
+          if (what == "switch") reservation = f.session.beginSwitch()
+          else settings = AgentDefinition("claude-test", "Claude Code", custom = j3.settings.CustomAgent("claude-test", "Claude Code", listOf("/another/claude"))) { error("started") }
+        }
+        f.submit("first")
+        f.await("the turn runs") { f.agents.made.isNotEmpty() && f.agents.made[0].holding.isCompleted }
+        if (step == "CLAIMING") f.session.switchSeams.at = { if (it == SwitchStep.CLAIMING) change() }
+        else f.session.heldStep = { if (it.name == step) change() }
+        f.session.deliverFromThread(facts(), "Which file?", onDropped = { f.told += "dropped" }, onAccepted = { f.told += "accepted" })
+        f.await("it is changed at $step") { changed }
+        delay(100)
+        assertEquals(listOf("first"), f.toClaude(), "$step $what")
+        assertEquals(listOf("Which file?"), f.waiting(), "$step $what")
+        assertEquals(0, f.store.transcript(f.id).count { it is TranscriptItem.FromThread }, "$step $what")
+        assertEquals(emptyList<String>(), f.told.filter { "Which" in it || it == "accepted" || it == "dropped" })
+        if (what == "switch") {
+          f.session.stop()
+          f.idle()
+          f.change(reservation!!)
+          delay(50)
+          assertEquals(emptyList<String>(), f.toCodex(), step)
+          assertEquals(listOf("Which file?"), f.waiting(), step)
+        }
+        else {
+          f.session.stop()
+          f.idle()
+        }
+      }
+    }
+  }
+
+  /** A turn that a subagent holds, quiet: what waits goes into it. */
+  private suspend fun heldBySubagent(scope: CoroutineScope, step: (Fixture) -> Unit): Fixture {
+    settings = null
+    val f = fixture(scope)
+    f.agents.next.answer = { if (it == "first") OPEN_SUBAGENT + said else listOf(said, ended) }
+    f.session.heldQuietMs = 10
+    f.session.heldPollMs = 10
+    f.session.switchSeams.at = { if (it == SwitchStep.CLAIMING) step(f) }
+    f.submit("first")
+    f.await("the turn runs") { f.agents.made.isNotEmpty() && f.agents.made[0].holding.isCompleted }
+    return f
+  }
+
+  @Test
+  fun `Codex on 2124353e84ff - a message that was approved for the new program does not go to the old one that still runs`() = withTempHome {
+    agentTest { scope ->
+      val f = heldBySubagent(scope) {}
+      settings = AgentDefinition("claude-test", "Claude Code", custom = j3.settings.CustomAgent("claude-test", "Claude Code", listOf("/another/claude"))) { error("started") }
+      f.session.deliverFromThread(facts(), "Which file?", onDropped = { f.told += "dropped" }, onAccepted = { f.told += "accepted" })
+      delay(200)
+      assertEquals(emptyList<String>(), f.agents.made[0].steered.toList())
+      assertEquals(listOf("Which file?"), f.waiting())
+      f.session.stop()
+      f.idle()
+      assertEquals(emptyList<String>(), f.told.filter { it == "accepted" || it == "dropped" })
+    }
+  }
+
+  @Test
+  fun `Codex on 2124353e84ff - a message whose turn ends while it is made ready goes as the next prompt, and not into a turn that is over`() = withTempHome {
+    agentTest { scope ->
+      for (own in listOf(true, false)) {
+        var over = false
+        val f = heldBySubagent(scope) { f ->
+          // The claim of `first` comes by here too.
+          if (!over && f.agents.made[0].holding.isCompleted) {
+            over = true
+            f.agents.made[0].finish()
+            while (f.thread.state != ThreadState.IDLE) Thread.sleep(5)
+          }
+        }
+        if (own) f.submit("second") else f.session.deliverFromThread(facts(), "second", onDropped = {})
+        f.await("it is prompted") { f.agents.made[0].prompts.size == 2 }
+        f.idle()
+        assertEquals(emptyList<String>(), f.agents.made[0].steered.toList())
+        assertEquals(emptyList<String>(), f.waiting())
+      }
+    }
+  }
+
+  @Test
+  fun `Codex on 2124353e84ff - a command as the first message of a new agent does not promise that what waits goes after it`() = withTempHome {
+    agentTest { scope ->
+      val f = running(scope)
+      f.switch()
+      f.session.deliverFromThread(facts(), "Which file?", onDropped = {})
+      assertEquals(QueueHold.NEW_AGENT, f.session.queue.value.hold)
+      f.agents.next = SwitchAgents.Plan().apply { answer = { if (it == "/status") listOf(said) else listOf(said, ended) }; holds = { it == "/status" } }
+      f.submit("/status")
+      f.await("the command runs") { f.agents.of("codex-test").any { it.holding.isCompleted } }
+      assertEquals(QueueHold.NEW_AGENT, f.session.queue.value.hold)
+      f.agents.of("codex-test").single().finish()
+      f.idle()
+      assertEquals(listOf("Which file?") to QueueHold.NEW_AGENT, f.waiting() to f.session.queue.value.hold)
     }
   }
 

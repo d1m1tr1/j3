@@ -17,7 +17,7 @@ class SettingsCatalogTest {
         "Settings › Agents › Agent and model", "Settings › Agents › Effort", "Settings › Agents › Mode", "Settings › Agents › Works in", "Settings › Agents › Start in Plan",
         "Settings › Agents › When a limit is reached",
         "Settings › Agents › Selection in a file goes with the next message",
-        "Settings › Agents › Look for new versions of j3",
+        "Settings › Agents › Suggest the next message", "Settings › Agents › Look for new versions of j3",
         "Settings › Worktrees › Worktree folder", "Settings › Worktrees › Branch prefix",
         "Settings › Worktrees › Remove the worktree of a settled thread when nothing in it would be lost",
         "Settings › Worktrees › Remove the worktree of a deleted thread when nothing in it would be lost",
@@ -142,5 +142,21 @@ class SettingsCatalogTest {
       j3VersionsNote("api.github.com"),
     )
     assertEquals("Look for new versions of j3", J3_VERSIONS_SETTING)
+  }
+
+  @Test
+  fun `the switch of the suggested message is found by what it does, is on with no word about it in the file, and says what it costs`() = j3.withTempHome {
+    for (query in listOf("suggest", "suggestion", "predict", "next prompt", "next message")) {
+      val found = settingItems(SettingsValues(), query, 50).firstOrNull { it.settingId == "agents.suggest" }
+      assertEquals(PaletteItem.SettingItem(SettingsPage.AGENTS.id, "agents.suggest", "Settings › Agents › Suggest the next message", "on"), found, query)
+    }
+    val file = j3.J3Paths.home().resolve("settings.json")
+    java.nio.file.Files.createDirectories(file.parent)
+    java.nio.file.Files.writeString(file, """{"version":1,"values":{}}""")
+    assertEquals(true, J3Settings(file).also { it.load() }.values.value.suggestNextMessage)
+    J3Settings(file).also { it.load(); it.change { now -> now.copy(suggestNextMessage = false) }; it.save() }
+    assertEquals(false, J3Settings(file).also { it.load() }.values.value.suggestNextMessage)
+    val note = settingsPageWord("suggest.note")
+    for (word in listOf("Only you send it", "can use some of your plan or credit", "small model of Codex", "OpenCode and the other agents get fixed sentences")) org.junit.jupiter.api.Assertions.assertTrue(word in note, word)
   }
 }

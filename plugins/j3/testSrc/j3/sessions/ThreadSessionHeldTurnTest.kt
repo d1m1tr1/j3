@@ -273,16 +273,33 @@ class ThreadSessionHeldTurnTest {
     }
   }
 
+  private val other = j3.talk.ThreadFacts("other", "Tidy routes", "claude", "/tmp", ThreadState.IDLE, null, false)
+
+  /** A message of the agent of [other], or j3's note about it, that writes what is called of it in [events]. */
+  private fun Fixture.fromOther(text: String, note: Boolean = false): String {
+    assertEquals(true, session.deliverFromThread(other, text, onDropped = { events += "dropped $text" }, note = note, onAccepted = {
+      events += "accepted $text" + if (rows().any { it.text == text }) "" else " before it was written"
+    }))
+    return session.queued.value.last().id
+  }
+
+  private fun Fixture.rows() = store.transcript(id).filterIsInstance<TranscriptItem.FromThread>()
+  private fun told(text: String, note: Boolean = false) = if (note) j3.talk.wrapNote(text) else j3.talk.wrapForAgent(other, text, other.title)
+
   @Test
   fun `a message of another thread's agent is not given to the turn as the user's`() = withTempHome {
     agentTest { background ->
-      val f = held(background)
-      assertEquals(true, f.session.deliverFromThread(j3.talk.ThreadFacts("other", "Tidy routes", "claude", "/tmp", ThreadState.IDLE, null, false), "Which file?", onDropped = { events += "dropped" }))
-      f.session.sendNow(f.session.queued.value.single().id).join()
-      assertEquals(listOf("Which file?"), f.waiting())
-      assertEquals(emptyList<String>(), f.agent.steered.toList())
-      assertEquals(0, f.agent.cancels.get())
-      assertEquals(1, f.notices().size)
+      for (note in listOf(false, true)) {
+        events.clear()
+        val f = held(background)
+        f.session.sendNow(f.fromOther("Which file?", note)).join()
+        assertEquals(emptyList<String>(), f.waiting())
+        assertEquals(listOf(told("Which file?", note)), f.agent.steered.toList())
+        assertEquals(listOf("first" to false), f.users())
+        assertEquals(0, f.agent.cancels.get())
+        assertEquals(emptyList<String>(), f.notices())
+        assertEquals(listOf("accepted Which file?"), events.toList())
+      }
     }
   }
 
@@ -486,14 +503,216 @@ class ThreadSessionHeldTurnTest {
   }
 
   @Test
-  fun `a message of another thread's agent waits for the end of the turn, and so does a message behind it`() = withTempHome {
+  fun `a held reply takes a wrapped thread message before the next user message`() = withTempHome {
     agentTest { background ->
-      val f = heldAndQuiet(background)
-      f.session.deliverFromThread(j3.talk.ThreadFacts("other", "Tidy routes", "claude", "/tmp", ThreadState.IDLE, null, false), "Which file?", onDropped = {})
+      // A subagent that the turn waits for, and one in the background that the session follows.
+      for (opening in listOf(OPEN_SUBAGENT, subagentEvents())) {
+        events.clear()
+        val f = heldAndQuiet(background, opening)
+        f.fromOther("Which file?")
+        f.waits("second")
+        f.await("both delivered while the child still runs") { f.users().size == 2 && f.waiting().isEmpty() }
+        assertEquals(listOf(told("Which file?"), "second"), f.agent.steered.toList())
+        assertEquals(listOf("first" to false, "second" to true), f.users())
+        val row = f.rows().single()
+        assertEquals(TranscriptItem.FromThread(row.key, "other", "Tidy routes", "claude", "Which file?", note = false, agentId = "held", steer = true), row)
+        assertEquals(listOf("accepted Which file?", "accepted second"), events.toList())
+        assertEquals(0, f.agent.cancels.get())
+        f.agent.end()
+        f.awaitIdle()
+        assertEquals(listOf("first"), f.agent.prompts.toList())
+        assertEquals(2, f.agent.steered.size)
+        assertEquals(1, f.store.transcript(f.id).count { j3.ui.chat.startsTurn(it) }, "it is a part of the turn that it went into")
+      }
+    }
+  }
+
+  @Test
+  fun `one message of a thread alone, a note alone, and one that came before the quiet time go by themselves`() = withTempHome {
+    agentTest { background ->
+      for (note in listOf(false, true)) for (early in listOf(false, true)) {
+        events.clear()
+        val f = heldAndQuiet(background, quietMs = if (early) 60_000 else 50)
+        f.fromOther("It has ended.", note)
+        if (early) {
+          delay(100)
+          assertEquals(listOf("It has ended."), f.waiting(), "the agent may still speak")
+          f.session.heldQuietMs = 50
+        }
+        f.await("it is delivered") { events.isNotEmpty() }
+        assertEquals(emptyList<String>(), f.waiting())
+        assertEquals(listOf(told("It has ended.", note)), f.agent.steered.toList())
+        assertEquals(note, f.rows().single().note)
+        assertEquals(listOf("first" to false), f.users())
+        assertEquals(listOf("accepted It has ended."), events.toList())
+        f.agent.end()
+        f.awaitIdle()
+        assertEquals(listOf("first"), f.agent.prompts.toList())
+        assertEquals(1, f.rows().size)
+        assertEquals(1, events.size)
+      }
+    }
+  }
+
+  @Test
+  fun `the real end of a turn sends the next message, also while a subagent goes on and the agent takes none into a turn`() = withTempHome {
+    agentTest { background ->
+      val f = heldAndQuiet(background, subagentEvents(), canSteer = false)
+      f.fromOther("Which file?")
       f.waits("second")
-      delay(200)
+      delay(150)
       assertEquals(listOf("Which file?", "second"), f.waiting())
       assertEquals(emptyList<String>(), f.agent.steered.toList())
+      f.agent.end()
+      f.await("both have their turns") { f.agent.prompts.size == 3 }
+      f.awaitIdle()
+      assertEquals(listOf("first", told("Which file?"), "second"), f.agent.prompts.toList())
+      assertEquals(false, f.rows().single().steer)
+      assertEquals(listOf("accepted Which file?", "accepted second"), events.toList())
+    }
+  }
+
+  @Test
+  fun `a message of a thread waits for a command, a request, a question, a word of the agent, and an agent that takes none`() = withTempHome {
+    agentTest { background ->
+      class Case(val what: String, val opening: List<AgentEvent>, val quietMs: Long = 50, val text: String = "Which file?")
+      for (case in listOf(
+        Case("no subagent", emptyList()),
+        Case("a request waits for the user", OPEN_SUBAGENT + AgentEvent.PermissionAsked("r1", "sub-1", "Run it?", listOf(j3.agents.PermissionChoice("allow", "Allow", true)))),
+        Case("a question waits for the user", OPEN_SUBAGENT + AgentEvent.QuestionAsked("q1", null, "Which one?", emptyList())),
+        Case("a call of the agent is open", OPEN_SUBAGENT + AgentEvent.ToolCallStarted("own-1", "make test", "execute", toolName = "Bash")),
+        Case("the agent wrote just now", OPEN_SUBAGENT, quietMs = 60_000),
+        Case("words that read as a command", OPEN_SUBAGENT, text = " \n/compact"),
+      )) {
+        events.clear()
+        val f = heldAndQuiet(background, case.opening, case.quietMs)
+        delay(80)
+        f.fromOther(case.text)
+        delay(150)
+        assertEquals(listOf(case.text), f.waiting(), case.what)
+        assertEquals(emptyList<String>(), f.agent.steered.toList(), case.what)
+        assertEquals(emptyList<String>(), events.toList(), case.what)
+        assertTrue(f.store.transcript(f.id).none { (it is TranscriptItem.Permission && it.resolved) || (it is TranscriptItem.Question && it.resolved) }, case.what)
+      }
+    }
+  }
+
+  @Test
+  fun `a stop, a word or a question of the agent between the look and the claim keeps the message, once, at the head`() = withTempHome {
+    agentTest { background ->
+      val question = AgentEvent.QuestionAsked("q1", null, "Which one?", emptyList())
+      for (step in listOf(ThreadSession.HeldStep.JUDGED, ThreadSession.HeldStep.TAKEN)) for (what in listOf("stop", "word", "question")) {
+        events.clear()
+        val f = held(background)
+        f.session.heldPollMs = 10
+        f.session.heldStep = {
+          if (it == step) {
+            f.session.heldStep = null
+            f.session.heldQuietMs = 60_000
+            if (what == "stop") f.session.stop()
+            else {
+              f.agent.say(if (what == "word") AgentEvent.MessageChunk("one more word") else question)
+              f.await("the event is read") { f.store.transcript(f.id).any { item -> item is TranscriptItem.Question || (item is TranscriptItem.AgentMessage && "more" in item.text) } }
+            }
+          }
+        }
+        val id = f.fromOther("Which file?")
+        f.waits("second")
+        f.session.heldQuietMs = 50
+        f.await("the turn was looked at") { f.session.heldStep == null }
+        delay(150)
+        assertEquals(listOf("Which file?", "second"), f.waiting(), "$step $what")
+        assertEquals(id, f.session.queued.value.first().id)
+        assertEquals(emptyList<String>(), f.agent.steered.toList(), "$step $what")
+        assertEquals(emptyList<TranscriptItem.FromThread>(), f.rows(), "$step $what")
+        assertEquals(emptyList<String>(), events.toList(), "$step $what")
+        // The agent only spoke: it is quiet again later, and the message is not lost for this turn.
+        if (what == "word") {
+          f.session.heldQuietMs = 50
+          f.await("both go when it is quiet again") { f.waiting().isEmpty() }
+          assertEquals(listOf(told("Which file?"), "second"), f.agent.steered.toList(), "$step")
+        }
+      }
+    }
+  }
+
+  @Test
+  fun `a thread message that the agent may have is written with the warning, told once, and not sent again, and none goes beside it`() = withTempHome {
+    agentTest { background ->
+      val f = heldAndQuiet(background)
+      val answer = CompletableDeferred<SteerOutcome>()
+      f.agent.onSteer = { if (f.agent.steered.size == 1) answer.await() else SteerOutcome.INJECTED }
+      f.fromOther("Which file?")
+      f.waits("second")
+      f.await("the agent is asked") { f.agent.steered.size == 1 }
+      delay(150)
+      assertEquals(1, f.agent.steered.size, "the next waits for the answer")
+      assertEquals(emptyList<String>(), events.toList())
+      answer.complete(SteerOutcome.UNKNOWN)
+      f.await("the next goes") { f.waiting().isEmpty() && f.users().size == 2 }
+      assertEquals(1, f.rows().size)
+      assertEquals(listOf("The agent did not say whether it took the message above. j3 did not send it again."), f.notices())
+      assertEquals(listOf("accepted Which file?", "accepted second"), events.toList())
+      f.agent.end()
+      f.awaitIdle()
+      assertEquals(listOf("first"), f.agent.prompts.toList())
+    }
+  }
+
+  @Test
+  fun `Codex on 2124353e84ff - a message that comes back after its thread was deleted is told to its sender, once`() = withTempHome {
+    agentTest { background ->
+      val f = heldAndQuiet(background)
+      val answer = CompletableDeferred<SteerOutcome>()
+      f.agent.onSteer = { answer.await() }
+      f.fromOther("Which file?")
+      f.await("the agent is asked") { f.agent.steered.size == 1 }
+      assertTrue(f.session.retire(5_000))
+      f.session.dropMessagesOfThreads()
+      assertEquals(emptyList<String>(), events.toList())
+      answer.complete(SteerOutcome.NO_RUNNING_TURN)
+      f.await("its sender is told") { events.isNotEmpty() }
+      delay(50)
+      assertEquals(listOf("dropped Which file?"), events.toList())
+      assertEquals(emptyList<String>(), f.waiting())
+    }
+  }
+
+  @Test
+  fun `Codex on 2124353e84ff - a message that comes back from a turn says so to its sender`() = withTempHome {
+    agentTest { background ->
+      val f = heldAndQuiet(background)
+      f.agent.onSteer = { SteerOutcome.UNSUPPORTED }
+      val held = AtomicInteger()
+      f.session.deliverFromThread(j3.talk.ThreadFacts("other", "Tidy routes", "claude", "/tmp", ThreadState.IDLE, null, false), "Which file?", onDropped = {}, onHeld = { held.incrementAndGet() })
+      f.await("it is back") { f.agent.steered.size == 1 && f.waiting().size == 1 }
+      f.await("its sender knows") { held.get() == 1 }
+      f.agent.end()
+      f.awaitIdle()
+      assertEquals(1, held.get())
+    }
+  }
+
+  @Test
+  fun `a thread message that the agent refused goes once at the end of the turn, with one acknowledgement`() = withTempHome {
+    agentTest { background ->
+      for (answer in listOf(SteerOutcome.NO_RUNNING_TURN, SteerOutcome.UNSUPPORTED)) {
+        events.clear()
+        val f = heldAndQuiet(background)
+        f.agent.onSteer = { answer }
+        f.fromOther("Which file?")
+        f.waits("second")
+        f.await("the agent is asked") { f.agent.steered.isNotEmpty() }
+        delay(150)
+        assertEquals(1, f.agent.steered.size)
+        assertEquals(listOf("Which file?", "second"), f.waiting())
+        f.agent.end()
+        f.await("both have their turns") { f.agent.prompts.size == 3 }
+        f.awaitIdle()
+        assertEquals(listOf("first", told("Which file?"), "second"), f.agent.prompts.toList())
+        assertEquals(1, f.rows().size)
+        assertEquals(listOf("accepted Which file?", "accepted second"), events.toList())
+      }
     }
   }
 
@@ -518,6 +737,59 @@ class ThreadSessionHeldTurnTest {
         assertEquals(listOf("first", "second", "third"), f.agent.prompts.toList())
         assertEquals(listOf("accepted second", "accepted third"), events.toList())
       }
+    }
+  }
+
+  @Test
+  fun `the queue says that the agent takes no message before the end of the turn, only while subagents hold it and nothing else does`() = withTempHome {
+    agentTest { background ->
+      // An agent that takes none into a turn, and one that answers that it cannot.
+      for (canSteer in listOf(false, true)) {
+        val f = held(background, canSteer = canSteer)
+        f.agent.onSteer = { SteerOutcome.UNSUPPORTED }
+        fun hold() = f.session.queue.value.hold
+        f.session.heldPollMs = 5
+        f.waits("second")
+        f.waits("third")
+        // The agent spoke a moment ago: nobody knows yet that only the subagent holds the turn.
+        delay(50)
+        assertEquals(null, hold().takeIf { it == QueueHold.AGENT_TAKES_NONE })
+        f.session.heldQuietMs = 0
+        f.await("it is said") { hold() == QueueHold.AGENT_TAKES_NONE }
+        assertEquals(listOf("second", "third"), f.session.queue.value.messages.map { it.text })
+        assertEquals(if (canSteer) listOf("second") else emptyList(), f.agent.steered.toList())
+        // A word of the agent: the turn is not held by the subagent alone.
+        f.session.heldQuietMs = 60_000
+        f.agent.say(AgentEvent.MessageChunk(" and work"))
+        f.await("it is taken back") { hold() != QueueHold.AGENT_TAKES_NONE }
+        f.session.heldQuietMs = 0
+        f.await("it is said again") { hold() == QueueHold.AGENT_TAKES_NONE }
+        // A Stop is the better reason.
+        f.session.stop()
+        f.await("the stop holds them") { hold() != QueueHold.AGENT_TAKES_NONE }
+        f.awaitIdle()
+        delay(30)
+        assertTrue(hold() != QueueHold.AGENT_TAKES_NONE)
+        assertEquals(listOf("second", "third"), f.waiting())
+      }
+    }
+  }
+
+  @Test
+  fun `the end of the turn sends what the agent did not take, once and in order, with its subagent still there, and the reason is gone`() = withTempHome {
+    agentTest { background ->
+      val f = held(background, canSteer = false)
+      f.session.heldPollMs = 5
+      f.session.heldQuietMs = 0
+      f.waits("second")
+      f.waits("third")
+      f.await("it is said") { f.session.queue.value.hold == QueueHold.AGENT_TAKES_NONE }
+      f.agent.end()
+      f.await("the next is with the agent") { f.agent.prompts.size == 2 }
+      f.await("all are answered") { f.agent.prompts.size == 3 }
+      f.awaitIdle()
+      assertEquals(listOf("first", "second", "third"), f.agent.prompts.toList())
+      assertEquals(QueueView(), f.session.queue.value)
     }
   }
 

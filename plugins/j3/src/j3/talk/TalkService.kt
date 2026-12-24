@@ -1420,7 +1420,7 @@ class TalkService(
           }
           else deliverer.deliver(to.id, from, text, onDropped = {
             // Only a message that was taken and then never reached the agent: a refusal is answered below.
-            if (taken.get()) notice(from.id, goneNotice(to.title))
+            if (taken.get()) notice(from.id, goneNotice(titleFor(to, from.id)))
           }, note = false)
         }
         val held = to.identity?.let { deliverer.whileAgentIs(to.id, it, give) } ?: if (to.identity == null) Deliverer.Held(give()) else null

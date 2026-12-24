@@ -118,6 +118,8 @@ data class SettingsValues(
   val agentVersionLook: Boolean = true,
   /** Settings › Agents › Look for new versions of j3: Check for Updates asks GitHub for j3's newest release. On by default; off: nothing is asked. */
   val j3VersionLook: Boolean = true,
+  /** Settings › Agents › Suggest the next message: after a reply the empty box offers one. On by default; off: none is shown and none is asked for. */
+  val suggestNextMessage: Boolean = true,
   /** Settings › Appearance › Motion: System follows macOS Reduce motion, power save and remote sessions; On always moves; Off never does. */
   val motion: j3.ui.kit.MotionSetting = j3.ui.kit.MotionSetting.SYSTEM,
 )

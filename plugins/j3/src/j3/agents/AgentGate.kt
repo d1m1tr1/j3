@@ -222,6 +222,40 @@ class AgentGate(private val checkEndMs: Long = 10_000) {
     }
   }
 
+  /**
+   * As [check], for something that is not worth a wait: null when the program is being changed, and when a change cuts it off. It
+   * does not run again. The change waits for its end and for its processes as for those of any check.
+   */
+  suspend fun <T : Any> checkOnce(agentId: String, block: suspend (track: (CompletableFuture<AgentEnd>?) -> Unit) -> T?): T? {
+    val check = synchronized(lock) {
+      val door = door(agentId)
+      if (door.hold != null || door.closing) return null
+      Check().also { door.checks += it }
+    }
+    try {
+      return withContext(Tracked { end -> track(check, end) }) {
+        coroutineScope {
+          val work = async(start = CoroutineStart.LAZY) { block { track(check, it) } }
+          if (synchronized(lock) { check.work = work; check.cut }) work.cancel()
+          work.await()
+        }
+      }
+    }
+    catch (e: CancellationException) {
+      currentCoroutineContext().ensureActive()
+      if (!synchronized(lock) { check.cut }) throw e
+      return null
+    }
+    finally {
+      synchronized(lock) {
+        val door = door(agentId)
+        door.checks -= check
+        door.left += check.ends.filterNot(::isOver)
+      }
+      check.done.complete(Unit)
+    }
+  }
+
   private fun track(check: Check, end: CompletableFuture<AgentEnd>?) {
     if (end != null) synchronized(lock) { check.ends += end }
   }

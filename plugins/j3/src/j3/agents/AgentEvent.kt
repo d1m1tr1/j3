@@ -194,6 +194,8 @@ data class Message(
   val runCard: j3.threads.RunRef? = null,
   /** The pieces of other threads that go with the message: the session writes each in front of the text, as quotes under a line that says whose words they are. */
   val quotes: List<j3.sessions.ThreadQuote> = emptyList(),
+  /** What of [text] the user typed, without the review comments that go with it. Kept in memory only. Null when nobody said. */
+  val typed: String? = null,
 )
 
 /** What an agent takes in a message beside text. A link to a file is part of the protocol's base; images are not. */
@@ -376,10 +378,28 @@ fun interface Dispatch {
   }
 }
 
+/** What an agent proposes as the user's next message: the [texts] as they came. [current] is false once another message went to the agent. */
+class Proposal(val texts: List<String>, val current: () -> Boolean = { true })
+
 /** One live conversation with one agent. Not thread-safe across turns: one [prompt] at a time. */
 interface AgentConnection {
   /** Call before start for a Codex session. The connection sends the same greeting in either case. */
   fun enableCodexBackground() {}
+
+  /**
+   * Call before start: the agent may propose the user's next message after a reply. Only for a thread that the user writes in,
+   * as an agent can make a paid request of its own for each reply.
+   */
+  fun askForSuggestions(
+    /** Looked at again as the greeting goes: the user can say no while the agent starts. */
+    wanted: () -> Boolean = { true },
+  ) {}
+
+  /** Whether the agent was asked: it goes on until its process ends. */
+  val asksSuggestions: Boolean get() = false
+
+  /** What the agent proposes for its last reply, each list in place of the one before. The texts are as they came. One collector at a time. */
+  val suggestionUpdates: Flow<Proposal> get() = kotlinx.coroutines.flow.emptyFlow()
 
   /** Collect after start. The stream belongs to this connection alone. */
   val codexUpdates: Flow<CodexUpdate> get() = kotlinx.coroutines.flow.emptyFlow()

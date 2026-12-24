@@ -103,6 +103,9 @@ internal fun pageRowOf(row: AgentRowView, hidden: Set<String>): AgentsPageRow {
 const val CHECK_AGAIN: String = "Check again"
 const val LOOK_SETTING: String = "Look for new versions of agents"
 
+/** The switch of the suggested next message (#91), and what it says under it. */
+val SUGGEST_SETTING: String = settingsPageWord("suggest.title")
+
 /** The switch under it (issue #18): Check for Updates asks for j3's own newest release. */
 const val J3_VERSIONS_SETTING: String = "Look for new versions of j3"
 
@@ -233,6 +236,8 @@ internal class AgentsPageActions(
   val flipLook: (Boolean) -> Unit = {},
   /** A press of `Look for new versions of j3`. */
   val flipJ3Look: (Boolean) -> Unit = {},
+  /** A press of `Suggest the next message`. */
+  val flipSuggest: (Boolean) -> Unit = {},
 )
 
 /** The settings window supplies the page title. Keep agent rows closer together than the cards below. */
@@ -254,6 +259,10 @@ internal fun AgentsPageContent(
   look: Boolean? = null,
   /** `Look for new versions of j3` (issue #18): on or off. Null: no such row. */
   j3Look: Boolean? = null,
+  /** `Suggest the next message` (#91): on or off. Null: no such row. */
+  suggest: Boolean? = null,
+  /** It is off, and an agent of Claude Code that was started before goes on asking. */
+  stillAsks: Boolean = false,
   tab: AgentTab = AgentTab.SETUP,
   /** Shows the group `Not installed` first, once. */
   toOthers: Boolean = false,
@@ -279,7 +288,11 @@ internal fun AgentsPageContent(
             if (look != null) {
               VersionSwitch(LOOK_SETTING, switchNote(j3.agents.NEWEST_HOSTS, j3.agents.THIS_MACHINE), look, editable) { actions.flipLook(!look) }
             }
-            if (look != null && j3Look != null) SettingsDivider()
+            if (suggest != null) {
+              if (look != null) SettingsDivider()
+              VersionSwitch(SUGGEST_SETTING, SourceLine(listOfNotNull(settingsPageWord("suggest.note"), settingsPageWord("suggest.restart").takeIf { !suggest && stillAsks }).joinToString("\n"), null, null, ""), suggest, editable) { actions.flipSuggest(!suggest) }
+            }
+            if ((look != null || suggest != null) && j3Look != null) SettingsDivider()
             if (j3Look != null) {
               VersionSwitch(J3_VERSIONS_SETTING, SourceLine(j3VersionsNote(j3.update.GITHUB_API_HOST), null, null, ""), j3Look, editable) { actions.flipJ3Look(!j3Look) }
             }
@@ -876,6 +889,8 @@ internal class J3AgentsConfigurable(
       },
       // Stored at the press. It starts nothing: Check for Updates reads it at each press.
       flipJ3Look = { on -> service.change { it.copy(j3VersionLook = on) } },
+      // Stored at the press. The threads hear of it at once ([j3.sessions.ThreadSessions]).
+      flipSuggest = { on -> service.change { it.copy(suggestNextMessage = on) } },
     )
     org.jetbrains.jewel.foundation.enableNewSwingCompositing()
     val home = System.getProperty("user.home")
@@ -909,6 +924,7 @@ internal class J3AgentsConfigurable(
       androidx.compose.runtime.LaunchedEffect(stored.agentPrograms, stored.customAgents) { followStored() }
       val hidden = stored.hiddenAgents.toSet()
       val lookOn = stored.agentVersionLook
+      val asking by j3.sessions.ThreadSessions.getInstance().suggesting.asking.collectAsState()
       val shown = revision.let { agentsShown(AgentDefinitions.all().map { AgentShown(it.id, it.name, it.custom?.command) }, held.custom) }
       val rows = pageRows(shown, j3.agents.AGENT_CATALOG) { agent ->
         val entry = j3.agents.AGENT_CATALOG.firstOrNull { it.id == agent.id && agent.command == null }
@@ -952,6 +968,7 @@ internal class J3AgentsConfigurable(
       AgentsPageContent(
         rows, warnings.value, actions, editable = loaded.value, measured = { AgentsPageSeen.measured = it },
         reviewer = reviewer, talk = talkRows, pathSkip = pathSkip, look = lookOn, j3Look = stored.j3VersionLook,
+        suggest = stored.suggestNextMessage, stillAsks = asking.values.any { it == AgentDefinitions.claude.id },
         pickTalk = talk::pick, tab = tab, toOthers = toOthers,
       )
     }.also {

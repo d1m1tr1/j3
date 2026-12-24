@@ -20,6 +20,7 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.requestFocus
@@ -141,6 +142,68 @@ class ComposerSuggestionUiTest {
       assertTrue(store.transcript(id).none { it is TranscriptItem.UserMessage })
       assertTrue(model.state.value.queued.isEmpty())
       assertFalse(session.busy)
+    }
+  }
+
+  /** The frames M1 to M4 of `MessageSuggestions`, in both themes, wide and narrow, and with large type. */
+  @Test
+  fun aSuggestionIsDrawnAndReadWholeInEveryWidthThemeAndSize() = withTempHome { home ->
+    agentTest { background ->
+      val store = ThreadStore()
+      val agent = AgentDefinitions.replay
+      val id = store.create(home.toString(), "replay", null, "Frames").id
+      val model = ChatViewModel(id, store, ThreadSession(id, store, agent, background), agent.name, agent.modes, background).loaded()
+      val short = "Run the tests for the totals"
+      // Under 120 characters: only the width cuts it.
+      val long = "Run the tests for the totals and for the invoices, then show me every place that still rounds a line"
+      val ready = model.state.value.copy(newThread = null, running = false, canSend = true)
+      for (mode in listOf(KitMode.Dark, KitMode.Light)) for ((base, wide) in listOf(13 to 620, 13 to 300, 18 to 380)) runComposeUiTest {
+        val kit = kitValues(mode, base)
+        val name = "${mode.name.lowercase()}-suggestion-$base-$wide"
+        var state by mutableStateOf(ready.copy(suggestions = listOf(short), suggestionsOf = 1L))
+        setContent {
+          JewelTheme(testTheme(kit), swingCompatMode = false) {
+            CompositionLocalProvider(LocalKit provides kit, LocalDensity provides Density(1f)) {
+              Box(Modifier.size(wide.dp, 420.dp).testTag("prompt").background(kit.colors.surfaceIsland)) { Composer(state, model) }
+            }
+          }
+        }
+        val field = onNode(hasSetTextAction())
+        field.requestFocus()
+        onNodeWithText("Tab").assertExists()
+        capturePanel("prompt", "$name-one", wide, 420)
+        runOnIdle { state = ready.copy(suggestions = listOf(long, "Commit these changes"), suggestionsOf = 2L) }
+        waitForIdle()
+        onNodeWithText("Tab · 1 of 2").assertExists()
+        // The pointer shows all of it where the box cuts it, and nothing where it does not.
+        val offered = onNodeWithContentDescription(suggestionSpoken(long), useUnmergedTree = true)
+        fun whole() = onAllNodes(androidx.compose.ui.test.hasText(long), useUnmergedTree = true).fetchSemanticsNodes().size
+        val before = whole()
+        offered.performMouseInput { moveTo(center) }
+        mainClock.advanceTimeBy(2_000)
+        waitForIdle()
+        assertEquals(before + 1, whole(), "$name: the tooltip")
+        capturePanel("prompt", "$name-long", wide, 420)
+        // Until the draft is read a press does nothing.
+        waitUntil("it is taken", 10_000) {
+          if (field.fetchSemanticsNode().config[SemanticsProperties.EditableText].text.isEmpty()) field.performKeyInput { pressKey(Key.Tab) }
+          field.fetchSemanticsNode().config[SemanticsProperties.EditableText].text.isNotEmpty()
+        }
+        assertEquals(long, field.fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+        // All of it stands in the box: no line of it is cut or scrolled away.
+        val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+        field.fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action!!(layouts)
+        val drawn = layouts.single()
+        assertFalse(drawn.hasVisualOverflow, name)
+        assertEquals(long.length, drawn.getLineEnd(drawn.lineCount - 1))
+        assertTrue(drawn.size.height <= field.fetchSemanticsNode().size.height, "$name: ${drawn.size} in ${field.fetchSemanticsNode().size}")
+        capturePanel("prompt", "$name-taken", wide, 420)
+        // Emptied, or it is the draft of the next round.
+        field.performKeyInput { pressKey(Key.Escape) }
+        waitForIdle()
+      }
+      DraftWrites.await(id)
+      assertEquals("", Drafts().read(id))
     }
   }
 }

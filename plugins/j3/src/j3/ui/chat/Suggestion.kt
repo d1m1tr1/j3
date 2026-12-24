@@ -10,12 +10,6 @@ data class SuggestionInput(
   val turnEnded: Boolean,
   /** Something waits for an answer of the user: an approval, a question, a review of a plan. */
   val waits: Boolean,
-  /**
-   * What the agent itself proposed for the turn that ended, in its order. Text from outside. Empty today: Claude's
-   * adapter gives one only to a client that asks for it, and makes it then with a request of its own on the user's
-   * usage, so j3 does not ask.
-   */
-  val fromAgent: List<String> = emptyList(),
   /** A plan waits and was not approved. */
   val planWaits: Boolean = false,
   /** The last run of a test command in the turn failed. */
@@ -43,40 +37,51 @@ const val SUGGEST_AGAIN = "Try again"
 const val SUGGEST_COMMIT = "Commit these changes"
 
 /** The most suggestions that are kept for one turn. */
-const val SUGGESTIONS_MOST = 3
+const val SUGGESTIONS_MOST = j3.sessions.SUGGESTIONS_KEPT
 
 /** The most characters of a suggestion that the box draws. */
 const val SUGGESTION_DRAWN = 120
-
-private val BLANKS = Regex("\\s+")
 
 /** Marks that may stand after the last sign of a sentence: of emphasis, of a quote, a bracket. */
 private const val CLOSING = "*_~`\"'”’)]»"
 
 /** Whether [message] ends with a question: its last sign that is no blank and no closing mark is a question mark. */
-private fun endsWithQuestion(message: String?): Boolean = message?.trimEnd { it.isWhitespace() || it in CLOSING }?.endsWith('?') == true
+private fun endsWithQuestion(message: String?): Boolean = message?.trimEnd { it.isWhitespace() || it in CLOSING }?.lastOrNull().let { it == '?' || it == '？' }
 
 /**
- * The suggestions for the next message, in order: the agent's own first, then j3's fixed texts for the state of the
- * thread, every rule that matches in the order of the rules, without doubles, [SUGGESTIONS_MOST] at most. None
- * while a turn runs or something waits for an answer, and none when the agent's last message ends with a question:
- * the answer is the user's. j3 makes no suggestion with a model, and sends none.
+ * What the box offers after the reply of [offers], in order: what the agent or a request of j3's proposes, then the fixed
+ * sentences that [state] and the rules of the reply allow. While something can still come, the fixed ones are not there yet:
+ * what stands in the box does not change by itself. None while a turn runs or something waits for an answer.
+ */
+fun suggestionsAfter(offers: j3.sessions.ReplyOffers, state: SuggestionInput): List<String> {
+  if (offers.over || !state.turnEnded || state.waits) return emptyList()
+  val fixed = if (offers.waits) emptyList() else when (offers.rules.fixed) {
+    j3.sessions.FixedSentences.NONE -> emptyList()
+    j3.sessions.FixedSentences.PLAN -> suggestionsFor(state).filter { it == SUGGEST_PLAN }
+    j3.sessions.FixedSentences.ALL -> suggestionsFor(state)
+  }
+  return (offers.texts + fixed).distinctBy { it.lowercase() }.take(SUGGESTIONS_MOST)
+}
+
+/**
+ * The fixed sentences for the next message, in order: every rule that matches in the order of the rules, without doubles,
+ * [SUGGESTIONS_MOST] at most. None while a turn runs or something waits for an answer.
  *
- * A suggestion of the agent is text from outside: it is one plain line, its blanks and line ends one space each,
- * and one that is not drawn whole ([showsWhole]: a hidden character, a turn of the writing) is not there at all.
+ * What the agent wrote stops a sentence only as far as the sentence hangs on it. A Stop and an error are certain whatever
+ * the cut-off reply says. Failed tests, changes and a plan are certain too, but a reply that ends with a question wants its
+ * answer first. What is only read from the words of the reply needs a reply that asks for nothing at all.
  */
 fun suggestionsFor(state: SuggestionInput): List<String> {
-  if (!state.turnEnded || state.waits || endsWithQuestion(state.lastMessage)) return emptyList()
-  if (state.lastMessage?.let(::needsAnswer) == true) return emptyList()
-  val own = state.fromAgent.map { BLANKS.replace(it, " ").trim() }.filter { it.isNotEmpty() && showsWhole(it) }
+  if (!state.turnEnded || state.waits) return emptyList()
+  val asks = endsWithQuestion(state.lastMessage)
+  val wants = asks || state.lastMessage?.let(::needsAnswer) == true
   return buildList {
-    addAll(own)
-    if (state.planWaits) add(SUGGEST_PLAN)
-    if (state.testsFailed) add(SUGGEST_FIX_TESTS)
+    if (state.planWaits && !asks) add(SUGGEST_PLAN)
+    if (state.testsFailed && !asks) add(SUGGEST_FIX_TESTS)
     if (state.stopped) add(SUGGEST_CONTINUE)
     if (state.failed) add(SUGGEST_AGAIN)
-    addAll(nextMessages(state))
-    if (state.uncommitted) add(SUGGEST_COMMIT)
+    if (!wants) addAll(nextMessages(state))
+    if (state.uncommitted && !asks) add(SUGGEST_COMMIT)
   }.distinctBy { it.lowercase() }.take(SUGGESTIONS_MOST)
 }
 
@@ -158,7 +163,19 @@ data class EscapeDid(val taken: Boolean, val clears: Boolean)
  * they are [over] for this turn. Nothing of it is stored: it lives with the view and goes when the next turn ends.
  * Every step is given the text of the prompt as it is, and nothing here sends anything.
  */
-data class Suggesting(val all: List<String>, val taken: Int? = null, val over: Boolean = false) {
+data class Suggesting(
+  val all: List<String>, val taken: Int? = null, val over: Boolean = false,
+  /** [j3.sessions.ThreadSession.offers] when they were offered: once it has moved, they are over. */
+  val at: Long = 0,
+  /** The user wrote in the prompt since: what stands there is theirs. Not so for a file that they attached, which only ends the round. */
+  val theirs: Boolean = false,
+) {
+  /** Whether the prompt, which reads [text], holds a take that nobody changed: j3's words, and not yet the user's. */
+  fun stands(text: String): Boolean = !theirs && standing(text)
+
+  /** The user wrote in the prompt: what stands there is theirs from here on, also when it reads as the suggestion does. */
+  fun written(): Suggesting = if (theirs) this else copy(over = true, theirs = true)
+
   /** The text of the take while it stands untouched in the prompt. */
   private fun standing(text: String): Boolean = taken != null && all.getOrNull(taken) == text
 
@@ -196,14 +213,20 @@ data class Suggesting(val all: List<String>, val taken: Int? = null, val over: B
    * Anything else is the user's: a typed character or a paste removes the suggestion for this turn, and the first
    * edit of a take ends the swapping.
    */
-  fun edited(text: String): Suggesting = if (over || standing(text) || (taken == null && text.isEmpty())) this else copy(over = true)
+  fun edited(text: String): Suggesting = if (theirs || standing(text) || (taken == null && text.isEmpty())) this else written()
 
   /**
-   * The suggestions of the same ended turn are now [list]: something of the thread was read a moment later. They
-   * take the place of what was offered. After a take, and once the suggestions are over, nothing changes: nothing
-   * that went comes back before the next turn ends.
+   * The suggestions of the same ended turn are now [list]: something came or was read a moment later. What is offered
+   * already keeps its place, and the new ones go behind it: the user may be about to press Tab. After a take, and once the suggestions are over, nothing changes: nothing
+   * that went comes back before the next turn ends. With an empty [list] they were withdrawn: after a take Tab goes
+   * round them no more, and the take itself stays.
    */
-  fun withAll(list: List<String>): Suggesting = if (over || taken != null || list == all) this else copy(all = list)
+  fun withAll(list: List<String>): Suggesting = when {
+    over || list == all -> this
+    taken == null -> all.filter { it in list }.let { kept -> copy(all = (kept + (list - kept.toSet())).take(SUGGESTIONS_MOST)) }
+    list.isEmpty() -> all.getOrNull(taken)?.let { copy(all = listOf(it), taken = 0) } ?: this
+    else -> this
+  }
 
   /** A file was attached: the suggestion goes for this turn. */
   fun attached(): Suggesting = if (over) this else copy(over = true)
@@ -215,7 +238,7 @@ data class Suggesting(val all: List<String>, val taken: Int? = null, val over: B
   fun escape(text: String): Pair<Suggesting, EscapeDid> = when {
     over -> this to EscapeDid(taken = false, clears = false)
     offered(text) != null -> copy(over = true) to EscapeDid(taken = true, clears = false)
-    standing(text) -> copy(over = true) to EscapeDid(taken = true, clears = true)
+    standing(text) -> written() to EscapeDid(taken = true, clears = true)
     else -> this to EscapeDid(taken = false, clears = false)
   }
 }

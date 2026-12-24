@@ -566,7 +566,7 @@ internal fun endOfFamily(family: j3.git.Family, group: j3.git.GroupEnd? = null):
 
 /**
  * Starts [argv] in [folder] inside its own process group with a watcher thread tracking descendants while it runs,
- * closes stdin, discards stderr, and optionally discards stdout ([discardOutput]). Always stops the full process group
+ * closes stdin unless [writes], discards stderr, and optionally discards stdout ([discardOutput]). Always stops the full process group
  * and reports any surviving or uncertain processes to [onEnd].
  */
 internal fun <T> runInOwnGroup(
@@ -576,6 +576,8 @@ internal fun <T> runInOwnGroup(
   discardOutput: Boolean,
   threadName: String,
   onEnd: (AgentEnd) -> Unit = {},
+  /** [body] writes to the program: its input stays open. */
+  writes: Boolean = false,
   body: (Process) -> T?,
 ): T? {
   val (launch, grouped) = j3.git.inOwnGroup(argv)
@@ -591,7 +593,7 @@ internal fun <T> runInOwnGroup(
     return null
   }
   val family = j3.git.Family(process, grouped, process.info().startInstant().orElse(null))
-  try { process.outputStream.close() } catch (_: IOException) {}
+  if (!writes) try { process.outputStream.close() } catch (_: IOException) {}
   val watching = java.util.concurrent.atomic.AtomicBoolean(true)
   val watcher = thread(isDaemon = true, name = threadName) {
     var pause = FAMILY_FIRST_LOOK_MS
@@ -613,6 +615,8 @@ internal fun <T> runInOwnGroup(
     null
   }
   finally {
+    // A thread that was interrupted cannot wait: the end of the program would not be seen, and an update held back for it.
+    val interrupted = Thread.interrupted()
     family.members()
     watching.set(false)
     watcher.interrupt()
@@ -620,6 +624,7 @@ internal fun <T> runInOwnGroup(
     val group = family.killGroup()
     onEnd(endOfFamily(family, group))
     runCatching { process.inputStream.close() }
+    if (interrupted) Thread.currentThread().interrupt()
   }
 }
 

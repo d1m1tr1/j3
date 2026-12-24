@@ -222,7 +222,21 @@ internal class WakingAgent(
     signals.trySend(Unit)
   }
 
-  override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit) = SessionInfo("s-1", emptyList(), null, canSteer = steers)
+  override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit): SessionInfo {
+    greeting()
+    asked = wanted()
+    return SessionInfo("s-1", emptyList(), null, canSteer = steers)
+  }
+
+  /** Whether the session asked for suggestions, and what the agent proposes. */
+  @Volatile var asked = false
+  val proposals = Channel<j3.agents.Proposal>(Channel.UNLIMITED)
+  /** Runs while the agent starts, before its greeting goes. */
+  @Volatile var greeting: () -> Unit = {}
+  private var wanted: () -> Boolean = { false }
+  override fun askForSuggestions(wanted: () -> Boolean) { this.wanted = wanted }
+  override val asksSuggestions: Boolean get() = asked
+  override val suggestionUpdates: Flow<j3.agents.Proposal> = proposals.receiveAsFlow()
 
   override fun prompt(text: String): Flow<AgentEvent> = flow {
     promptEntered.complete(Unit)
@@ -328,15 +342,15 @@ class ThreadSessionOwnTurnTest {
 
   internal companion object {
     fun fixture(
-      scope: CoroutineScope, folder: String = "/tmp", agentId: String = "scripted", steers: Boolean = false, config: Path? = null,
+      scope: CoroutineScope, folder: String = "/tmp", agentId: String = "scripted", steers: Boolean = false, config: Path? = null, suggesting: SuggestionHub? = null, starts: (WakingAgent) -> Unit = {},
       turn: ((String) -> List<AgentEvent>)? = null,
     ): Fixture {
       val store = ThreadStore()
       val id = store.create(folder, agentId, null, "New thread").id
       val made = CopyOnWriteArrayList<WakingAgent>()
-      val agent = AgentDefinition(agentId, "Scripted") { (if (turn == null) WakingAgent(steers) else WakingAgent(steers, turn)).also { made += it } }
+      val agent = AgentDefinition(agentId, "Scripted") { (if (turn == null) WakingAgent(steers) else WakingAgent(steers, turn)).also { starts(it); made += it } }
       // Without a config folder of the test, the record is looked for where there is none.
-      val session = ThreadSession(id, store, agent, scope, claudeConfig = { config ?: Path.of("/nonexistent-j3-test-config") })
+      val session = ThreadSession(id, store, agent, scope, claudeConfig = { config ?: Path.of("/nonexistent-j3-test-config") }, suggesting = suggesting)
       return Fixture(store, id, session, made)
     }
   }

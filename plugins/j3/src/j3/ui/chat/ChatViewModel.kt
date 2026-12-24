@@ -67,6 +67,10 @@ data class ChatState(
   val cuts: Map<String, CutLine> = emptyMap(),
   /** Follow-ups waiting for the running turn to end. */
   val queued: List<QueuedMessage> = emptyList(),
+  /** What holds the messages of [queued]; null when there is nothing to say about it. */
+  val queueHold: j3.sessions.QueueHold? = null,
+  /** The words of the agent's gate, when that holds them. */
+  val queueReason: String? = null,
   /** When the running turn started, for the clock on it; null when nothing runs. */
   val turnStartedAt: Long? = null,
   /** When the last turn ended, in epoch milliseconds: the end time on the head of its work. Null when none ended or one runs. */
@@ -153,6 +157,8 @@ data class ChatState(
   val suggestions: List<String> = emptyList(),
   /** The end of the turn the suggestions are for: with another turn ended, they are other suggestions. */
   val suggestionsOf: Long? = null,
+  /** [ThreadSession.offers] when the suggestions were made: once it has moved, they are over, and a take of them too. */
+  val offers: Long = 0,
   /** What is selected in a file of the thread and goes with its next message; null for none. */
   val selection: j3.ui.files.LiveSelection? = null,
   /** The selections the user pinned for the next message, oldest first. */
@@ -798,8 +804,14 @@ class ChatViewModel(
     fromBox: Boolean = true,
     /** The agent that the user saw at the press, by the number of the last change of agent. */
     pressedAt: Long = session.changeMark,
+    /** The quoted blocks that stood in the box at the press, by their names; null for those of the moment in which the message leaves. */
+    quotesAtPress: Set<String>? = null,
+    /** The message is a suggestion that the user took and did not change. */
+    take: j3.sessions.SuggestionTake? = null,
+    /** What of the text the user wrote; null when that is not known, and for what j3 made. */
+    typed: String? = null,
   ): Boolean =
-    when (deliver(text, attachments, steer, seen, byItself = false, runCard = runCard, onHanded = onHanded, fromBox = fromBox, pressedAt = pressedAt)) {
+    when (deliver(text, attachments, steer, seen, byItself = false, runCard = runCard, onHanded = onHanded, fromBox = fromBox, pressedAt = pressedAt, quotesAtPress = quotesAtPress, take = take, typed = typed)) {
       Passed.SENT -> true
       Passed.ALREADY_SENT -> {
         // The caller empties the box: what is typed next is a new writing, also the same words. Until it does, the box
@@ -817,14 +829,14 @@ class ChatViewModel(
 
   /**
    * Which writing [inBox] is: the one the box was last known to hold, or a new one when the box moved on and this
-   * view was not told yet. The box tells of a change a moment after it.
+   * view was not told yet. The box tells of a change a moment after it. [draft]: it is the user's own, and is kept.
    */
-  private fun boxWriting(inBox: Draft): Long = synchronized(draftLock) {
+  private fun boxWriting(inBox: Draft, draft: Boolean = true): Long = synchronized(draftLock) {
     boxSeen?.takeIf { it.second == inBox }?.first ?: (++draftNumber).also { number ->
       boxSeen = number to inBox
       // Not noted as seen on the disk: a press that never reaches the gate leaves these words to be written when the box goes.
       // A write that waits carries this writing.
-      if (unsavedDraft != null) {
+      if (unsavedDraft != null && draft) {
         unsavedDraft = number to inBox
         unsavedHandover = DraftWrites.handedOver(threadId, inBox)
       }
@@ -844,6 +856,8 @@ class ChatViewModel(
     fromBox: Boolean = true,
     /** See [pressed]; null for a start that nobody pressed for. */
     pressedAt: Long? = null,
+    /** See [pressed]. */
+    quotesAtPress: Set<String>? = null, take: j3.sessions.SuggestionTake? = null, typed: String? = null,
   ): Passed {
     // A thread that could not be read takes no message: the user has not seen what it holds.
     if (_state.value.readProblem != null) return Passed.NOTHING
@@ -876,15 +890,16 @@ class ChatViewModel(
       gate.submit(seen) {
         whileSubmitting?.invoke()
         if (!admit()) false
-        else if (steer) {
+        // A suggestion is for the end of a turn: with a turn to steer it is over, and without one it is an ordinary message.
+        else if (steer && take == null) {
           handed = true
           if (j3.sessions.takesSelection(text)) picked.set(selections.take(threadId, store.get(threadId)?.workDir.also { pickedIn = it }).also(::sayDropped))
-          if (fromBox && j3.sessions.takesSelection(text)) quoted.set(takeQuotes())
+          if (fromBox && j3.sessions.takesSelection(text)) quoted.set(takeQuotes(quotesAtPress))
           // Handed to the session in the gate: a tab that closes after this has sent it, and one that closed before sends
           // nothing. The session asks the agent and waits for its answer on its own.
           val press = Press(pressLimitMs)
           val sent = j3.review.sendTaken(session, comments, threadId, taken, text, attachments, steer = true, later = { afterwards += it },
-                                         selections = picked.get()?.payloads.orEmpty(), dropped = unpick, selectionsFolder = pickedIn, quotes = quoted.get(), pressedAt = pressedAt,
+                                         selections = picked.get()?.payloads.orEmpty(), dropped = unpick, selectionsFolder = pickedIn, quotes = quoted.get(), pressedAt = pressedAt, typed = typed,
                                          notStarted = { _, whole -> press.comesBack(); unpick(); cameBack(Draft(whole ?: text, attachments), firstStepsWent = false) })
           afterHanded?.invoke()
           // The box is emptied by whoever called; what was typed is the session's from here on and no longer a draft.
@@ -897,8 +912,8 @@ class ChatViewModel(
           // A start nobody pressed for takes no selection with it, and neither does a command of the agent.
           if (!byItself && j3.sessions.takesSelection(text)) picked.set(selections.take(threadId, store.get(threadId)?.workDir.also { pickedIn = it }).also(::sayDropped))
           // A start nobody pressed for takes no quoted block either: a block goes on the user's own send.
-          if (fromBox && !byItself && j3.sessions.takesSelection(text)) quoted.set(takeQuotes())
-          handOver(text, attachments, taken, seen, byItself, picked.get()?.payloads.orEmpty(), pickedIn, unpick, runCard, quoted.get(), pressedAt) { afterwards += it }.also { if (!it) unpick() }
+          if (fromBox && !byItself && j3.sessions.takesSelection(text)) quoted.set(takeQuotes(quotesAtPress))
+          handOver(text, attachments, taken, seen, byItself, picked.get()?.payloads.orEmpty(), pickedIn, unpick, runCard, quoted.get(), pressedAt, take, typed) { afterwards += it }.also { if (!it) unpick() }
         }.also { sent ->
           // In the gate: a box that goes away before it was emptied still holds this, and it is not a draft again ([closeDraft]).
           if (sent) synchronized(draftLock) { leftBox = Draft(text, attachments) }
@@ -968,9 +983,9 @@ class ChatViewModel(
    * The quoted blocks of the box, for a message that leaves now: those made in the project this thread is of at
    * this moment. One of another project is taken out, and the box says so ([j3.sessions.QUOTE_OTHER_PROJECT]).
    */
-  private fun takeQuotes(): List<j3.sessions.ThreadQuote> {
+  private fun takeQuotes(only: Set<String>?): List<j3.sessions.ThreadQuote> {
     val project = store.get(threadId)?.projectPath
-    return quotes.take(threadId) { project != null && j3.sessions.ofSameProject(it.fromProject, project) }
+    return quotes.take(threadId, only) { project != null && j3.sessions.ofSameProject(it.fromProject, project) }
   }
 
   /** The press of `×` on a quoted block of the box: it goes with no message. */
@@ -999,18 +1014,33 @@ class ChatViewModel(
    */
   suspend fun sendFromBox(text: String, attachments: List<Attachment> = emptyList(), steer: Boolean = false): Boolean = pressFromBox(text, attachments, steer).sent
 
+  /** The user is done with the suggestions after the reply [number], in this box and in every other of the thread. */
+  fun suggestionsDone(number: Long) = session.suggestionsDone(number)
+
+  /** The user took the suggestion [text] into the box. */
+  fun suggestionTaken(text: String) = session.suggestionTaken(text)
+
+  /** The message box [key] of a window is as [view] says; null when it is gone. */
+  fun boxSeen(key: Any, view: j3.sessions.BoxView?) = session.boxSeen(key, view)
+
+  /** The blocks that wait in the box now, by their ids. */
+  fun quoteIds(): Set<String> = quotes.of(threadId).mapTo(HashSet()) { it.id }
+
   /**
    * A press of Send or Steer in the box. [text] and [attachments] are what the box held at the press: which writing
    * that is, is said then, on the caller's thread. The files are looked at once more off it, before anything leaves:
    * one may have gone or grown. What is typed or taken out meanwhile is another writing, and this one does not leave.
+   * [take]: the text is a suggestion that the user did not change; it is refused, and said so in it, once its moment is over.
+   * [typed]: what of it the user wrote, when that is known.
+   * [quoted]: the blocks that the box held at the press ([quoteIds]). One that is added later is for the next message.
    */
-  suspend fun pressFromBox(text: String, attachments: List<Attachment> = emptyList(), steer: Boolean = false): BoxPress {
-    val seen = boxWriting(Draft(text, attachments))
+  suspend fun pressFromBox(text: String, attachments: List<Attachment> = emptyList(), steer: Boolean = false, quoted: Set<String> = quoteIds(), take: j3.sessions.SuggestionTake? = null, typed: String? = null): BoxPress {
+    val seen = boxWriting(Draft(text, attachments), draft = take == null)
     // The files are looked at after this: the user can change the agent meanwhile, and the message was not for that one.
     val pressedAt = session.changeMark
     return withContext(Dispatchers.IO) {
       val problem = if (attachments.isEmpty()) null else firstProblem(attachments)
-      if (problem != null) BoxPress(sent = false, problem = problem) else BoxPress(pressed(text, attachments, steer, seen, pressedAt = pressedAt))
+      if (problem != null) BoxPress(sent = false, problem = problem) else BoxPress(pressed(text, attachments, steer, seen, pressedAt = pressedAt, quotesAtPress = quoted, take = take, typed = typed))
     }
   }
 
@@ -1078,7 +1108,7 @@ class ChatViewModel(
   private fun handOver(
     text: String, attachments: List<Attachment>, taken: j3.review.TakenComments, seen: Long, byItself: Boolean,
     picked: List<j3.sessions.SelectionPayload>, pickedIn: String?, unpick: () -> Unit, runCard: j3.threads.RunRef? = null,
-    quoted: List<j3.sessions.ThreadQuote> = emptyList(), pressedAt: Long? = null, later: (() -> Unit) -> Unit,
+    quoted: List<j3.sessions.ThreadQuote> = emptyList(), pressedAt: Long? = null, take: j3.sessions.SuggestionTake? = null, typed: String? = null, later: (() -> Unit) -> Unit,
   ): Boolean {
     // A message that did not start the thread, or the agent the user changed to, comes back: to the draft, and to the box when there is one.
     // Asked before the message is handed over: it can come back at any moment after that.
@@ -1089,7 +1119,7 @@ class ChatViewModel(
     val restored = java.util.concurrent.atomic.AtomicBoolean()
     val back = { unpick(); runCard?.let { from -> if (restored.compareAndSet(false, true)) afterDrop { runCards.leftQueue(threadId, from.card, from.run) } }; Unit }
     val press = Press(pressLimitMs)
-    val sent = j3.review.sendTaken(session, comments, threadId, taken, text, attachments, later = later, selections = picked, dropped = back, selectionsFolder = pickedIn, runCard = runCard, quotes = quoted, pressedAt = pressedAt,
+    val sent = j3.review.sendTaken(session, comments, threadId, taken, text, attachments, later = later, selections = picked, dropped = back, selectionsFolder = pickedIn, runCard = runCard, quotes = quoted, pressedAt = pressedAt, take = take, typed = typed,
                                    notStarted = { _, whole -> press.comesBack(); back(); cameBack(Draft(whole ?: text, attachments), firstOfProject) })
     afterHanded?.invoke()
     // The session has the message from here on; what was typed is no longer a draft. After a message that left by
@@ -1972,10 +2002,10 @@ class ChatViewModel(
   }
 
   /** For whom each waiting message of another thread was approved, by its id, when that is not the agent that [thread] has now. */
-  private fun approvals(thread: J3Thread, agent: AgentDefinition?, agents: List<AgentDefinition>): Map<String, String> {
+  private fun approvals(waiting: List<QueuedMessage>, thread: J3Thread, agent: AgentDefinition?, agents: List<AgentDefinition>): Map<String, String> {
     val now = agent?.let { j3.sessions.identityOf(it).copy(id = thread.agentId) } ?: return emptyMap()
     fun name(id: String) = agents.firstOrNull { it.id == id }?.name ?: thread.previous?.takeIf { it.agent.id == id }?.agentName ?: thread.segments.lastOrNull { it.agent.id == id }?.agentName ?: id
-    return session.queued.value.filter { it.from != null }.mapNotNull { message -> approvedForOther(message.approvedFor, now, agent.name, ::name)?.let { message.id to it } }.toMap()
+    return waiting.filter { it.from != null }.mapNotNull { message -> approvedForOther(message.approvedFor, now, agent.name, ::name)?.let { message.id to it } }.toMap()
   }
 
   /** Which of j3's modes the last session of each agent had, for the agents whose modes only a session tells, each with the command it had then. Read when the picker opens. */
@@ -2404,6 +2434,11 @@ class ChatViewModel(
   }
 
   private fun read(look: StoreLook): ChatState {
+    // Before anything else is read: what is offered from a state that is older than its mark would pass for a new one.
+    val offers = session.offers.value
+    val replied = session.replies.now.value?.takeIf { it.reply.number == offers }
+    // One look: the messages and what holds them are of one moment.
+    val waiting = session.queueNow()
     rebuilds++
     val thread = look.thread
     val running = thread?.state == ThreadState.WORKING || thread?.state == ThreadState.WAITING
@@ -2511,7 +2546,7 @@ class ChatViewModel(
       effortId = thread?.effortId,
       comments = if (thread == null) emptyList() else comments.pending(threadId),
       cuts = items.filterIsInstance<TranscriptItem.Cut>().associate { it.key to cutLine(all, it, running) },
-      queued = session.queued.value,
+      queued = waiting.messages, queueHold = waiting.hold, queueReason = waiting.reason,
       turnStartedAt = thread?.turnStartedAt,
       workDir = thread?.workDir,
       commands = session.commands.value,
@@ -2546,12 +2581,12 @@ class ChatViewModel(
       noAgent = noAgent,
       installLine = if (thread == null || missing != null || noAgent) null else installLineOf(thread, agent?.name ?: agentName, running),
       switchLine = if (thread == null || missing != null) null else if (noAgent) noAgentLine().takeIf { asksForAgent.value } else switchLine(
-        thread, agent?.name ?: agentName, session.switchProblem.value, session.queued.value.count { it.from == null }, signIns.offered(agent?.id ?: thread.agentId),
+        thread, agent?.name ?: agentName, session.switchProblem.value, waiting.messages.count { it.from == null }, signIns.offered(agent?.id ?: thread.agentId),
         idle = !running && thread.state != ThreadState.SETTLED, cut = items.any { it is TranscriptItem.Cut },
-        replies = items.any { it is TranscriptItem.AgentMessage || it is TranscriptItem.ToolCall }, queued = session.queued.value.mapTo(HashSet()) { it.id },
+        replies = items.any { it is TranscriptItem.AgentMessage || it is TranscriptItem.ToolCall }, queued = waiting.messages.mapTo(HashSet()) { it.id },
       ),
       answers = if (thread == null) null else agent?.let { j3.sessions.identityOf(it).copy(id = thread.agentId) },
-      approvedForOther = if (thread == null) emptyMap() else approvals(thread, agent, agents),
+      approvedForOther = if (thread == null) emptyMap() else approvals(waiting.messages, thread, agent, agents),
       opening = thread?.opening == true,
       mustPickAgain = session.switchProblem.value?.kind == j3.sessions.SwitchProblem.Kind.CHANGED,
       lastModel = if (thread?.opening != true || thread.modelId != null) null
@@ -2559,9 +2594,9 @@ class ChatViewModel(
       refusedAgents = if (thread == null) emptyMap() else refusedAgents(thread, row?.locked == true, agents),
       buildRefused = session.buildRefused.value,
       // Made from what is known of the thread, by fixed rules: no model is asked, and nothing is sent.
-      suggestions = if (thread == null || missing != null || first != null) emptyList()
-                    else suggestionsFor(suggestionInput(thread, items, running, requests.count, uncommittedAfterTurn(thread, running))),
-      suggestionsOf = thread?.finishedAt,
+      suggestions = if (thread == null || missing != null || first != null || replied == null || replied.reply.folder != thread.workDir || waiting.messages.isNotEmpty() || decisions.any { it.reply == null }) emptyList()
+                    else suggestionsAfter(replied, suggestionInput(thread, items, running, requests.count, uncommittedAfterTurn(thread, running))),
+      suggestionsOf = replied?.reply?.number, offers = offers,
     )
   }
 
@@ -2594,7 +2629,9 @@ class ChatViewModel(
     scope.launch { session.efforts.collect { refresh() } }
     scope.launch { session.reportedModes.collect { refresh() } }
     scope.launch { comments.revision.collect { refresh() } }
-    scope.launch { session.queued.collect { refresh() } }
+    scope.launch { session.queue.collect { refresh() } }
+    scope.launch { session.offers.collect { refresh() } }
+    scope.launch { session.replies.now.collect { refresh() } }
     // The live work can change with no write of the store (a turn's end): the view reads it again.
     scope.launch { session.liveWork.collect { refresh() } }
     scope.launch { session.commands.collect { refresh() } }

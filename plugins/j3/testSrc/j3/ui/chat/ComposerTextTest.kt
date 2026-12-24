@@ -22,10 +22,20 @@ class ComposerTextTest {
   }
 
   @Test
-  fun `a queued message shows its first line`() {
-    assertEquals("Queued: also update the README", queuedLabel(QueuedMessage("q", "also update the README\nand the changelog")))
-    val long = queuedLabel(QueuedMessage("q", "x".repeat(300)))
-    assertEquals("Queued: " + "x".repeat(80) + "…", long)
+  fun `a queued message shows its first line that says something, as it was written`() {
+    assertEquals("also update the README", queuePreview(QueuedMessage("q", "also update the README\nand the changelog")))
+    assertEquals("[id 42] From: me", queuePreview(QueuedMessage("q", "\n  \n  [id 42] From: me\nmore")))
+    // The layout cuts it, not the words; a line without an end is not measured whole.
+    assertEquals("x".repeat(300), queuePreview(QueuedMessage("q", "x".repeat(300))))
+    assertEquals(1000, queuePreview(QueuedMessage("q", "x".repeat(100_000))).length)
+  }
+
+  @Test
+  fun `the source of a queued message is the user, a thread, or j3 for its note`() {
+    val from = j3.talk.ThreadFacts("other", "Tidy routes", "Codex", "/tmp", j3.threads.ThreadState.IDLE, null, false)
+    assertEquals("You", queueSource(QueuedMessage("q", "a")))
+    assertEquals("Tidy routes", queueSource(QueuedMessage("q", "a", from = from)))
+    assertEquals("j3 · Thread update", queueSource(QueuedMessage("q", "a", from = from, note = true)))
   }
 
   @Test
@@ -59,8 +69,17 @@ class ComposerTextTest {
   @Test
   fun `a queued message with files says so`() {
     val log = j3.agents.Attachment("/x/error.log", "error.log", j3.agents.AttachmentKind.FILE)
-    assertEquals("Queued: look · error.log", queuedLabel(QueuedMessage("q", "look", listOf(log))))
-    assertEquals("Queued: look · 2 attachments", queuedLabel(QueuedMessage("q", "look", listOf(log, log.copy(path = "/y")))))
+    fun said(message: QueuedMessage) = queuePreview(message) to queueAttached(message)
+    assertEquals("look" to "error.log", said(QueuedMessage("q", "look", listOf(log))))
+    assertEquals("look" to "2 attachments", said(QueuedMessage("q", "look", listOf(log, log.copy(path = "/y")))))
+    // With no words the files are what it says, once.
+    assertEquals("error.log" to null, said(QueuedMessage("q", " \n", listOf(log))))
+    assertEquals("2 attachments" to null, said(QueuedMessage("q", "", listOf(log, log.copy(path = "/y")))))
+    // Selected lines and quoted blocks go with the message too.
+    val lines = j3.sessions.SelectionPayload("/r/src/App.kt", 12, 18, "x")
+    val quote = j3.sessions.ThreadQuote("b", "t", "Tidy routes", 1, "words")
+    assertEquals("" to null, said(QueuedMessage("q", "")))
+    assertEquals("look" to "2 attachments", said(QueuedMessage("q", "look", selections = listOf(lines), quotes = listOf(quote))))
   }
 
   @Test

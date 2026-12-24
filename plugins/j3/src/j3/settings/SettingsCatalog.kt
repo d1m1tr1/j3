@@ -52,6 +52,7 @@ val SETTING_ENTRIES: List<SettingEntry> = listOf(
   SettingEntry(SettingsPage.AGENTS, "agents.start", START_IN_PLAN_SETTING) { box(it.defaults.startInPlan) },
   SettingEntry(SettingsPage.AGENTS, "agents.limit", LIMIT_SETTING, words = OnLimit.entries.map { it.label }) { it.onLimit.label },
   SettingEntry(SettingsPage.AGENTS, "agents.selection", SELECTION_SETTING) { box(it.selectionWithMessage) },
+  SettingEntry(SettingsPage.AGENTS, "agents.suggest", SUGGEST_SETTING, also = listOf("suggestion", "predict", "tab", "next prompt")) { box(it.suggestNextMessage) },
   SettingEntry(SettingsPage.AGENTS, "agents.j3versions", J3_VERSIONS_SETTING, also = listOf("j3 versions", "Check for Updates", "updates")) { box(it.j3VersionLook) },
   SettingEntry(SettingsPage.WORKTREES, "worktrees.folder", "Worktree folder") { worktreesRoot(it.worktrees.root).toString() },
   SettingEntry(SettingsPage.WORKTREES, "worktrees.prefix", "Branch prefix") { j3.worktrees.branchPrefixOf(it.worktrees.branchPrefix) },
