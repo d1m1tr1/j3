@@ -321,7 +321,7 @@ fun openInstall(project: Project?, parent: Component?, agentId: String, last: Bo
 }
 
 /** The window. Closing it before Run runs nothing; after Run it leaves the command running. */
-private class InstallWindow(private val project: Project?, parent: Component?, private val agentId: String, private val name: String, last: Boolean) :
+private class InstallWindow(private val project: Project?, parent: Component?, private val agentId: String, private val agentName: String, last: Boolean) :
   DialogWrapper(project, parent, true, IdeModalityType.IDE) {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.EDT + ModalityState.any().asContextElement())
   private val installs = AgentInstallsService.getInstance().installs
@@ -335,7 +335,7 @@ private class InstallWindow(private val project: Project?, parent: Component?, p
   private val actions = InstallWindowActions(pick = model::pick, run = model::run, look = { model.look() }, close = { close(CANCEL_EXIT_CODE) }, act = ::act, browse = { BrowserUtil.browse(it) })
 
   init {
-    title = versionWord("install.title", name)
+    title = versionWord("install.title", agentName)
     init()
     Disposer.register(disposable) {
       scope.cancel()
@@ -375,14 +375,14 @@ private class InstallWindow(private val project: Project?, parent: Component?, p
         model.look()
         repack()
       }
-      InstallAction.TURN_ON, InstallAction.HAS_ENDED, InstallAction.HOW_TO_INSTALL, InstallAction.HOW_TO_UPDATE, InstallAction.OPEN_TERMINAL, InstallAction.SETTINGS -> runInstallAction(action, project, contentPane, agentId, name)
+      InstallAction.TURN_ON, InstallAction.HAS_ENDED, InstallAction.HOW_TO_INSTALL, InstallAction.HOW_TO_UPDATE, InstallAction.OPEN_TERMINAL, InstallAction.SETTINGS -> runInstallAction(action, project, contentPane, agentId, agentName)
       // What opens a window of its own takes the place of this one.
       InstallAction.SIGN_IN, InstallAction.UPDATE -> {
         val over = window?.owner
         close(OK_EXIT_CODE)
-        runInstallAction(action, project, over, agentId, name, update)
+        runInstallAction(action, project, over, agentId, agentName, update)
       }
-      InstallAction.LOCATE -> if (locateProgram(project, contentPane, agentId, name)) close(OK_EXIT_CODE)
+      InstallAction.LOCATE -> if (locateProgram(project, contentPane, agentId, agentName)) close(OK_EXIT_CODE)
     }
   }
 
@@ -391,10 +391,10 @@ private class InstallWindow(private val project: Project?, parent: Component?, p
     return JPanel(BorderLayout()).apply {
       add(part { shown, end ->
         // Before the command runs the window is one part, so that Tab goes through all of it.
-        if (shown is InstallShown.Ran) Padded { InstallTop(name, shown, actions) } else InstallBody(name, shown, end, actions)
+        if (shown is InstallShown.Ran) Padded { InstallTop(agentName, shown, actions) } else InstallBody(agentName, shown, end, actions)
       }, BorderLayout.NORTH)
       add(middle, BorderLayout.CENTER)
-      add(part { shown, end -> if (shown is InstallShown.Ran) Padded { InstallBottom(name, shown, end, actions) } }, BorderLayout.SOUTH)
+      add(part { shown, end -> if (shown is InstallShown.Ran) Padded { InstallBottom(agentName, shown, end, actions) } }, BorderLayout.SOUTH)
     }
   }
 
@@ -409,7 +409,7 @@ private class InstallWindow(private val project: Project?, parent: Component?, p
       val shown by model.shown.collectAsState()
       val ready by AgentStatesService.getInstance().book.all.collectAsState()
       val values by J3SettingsService.getInstance().values.collectAsState()
-      val end = (shown as? InstallShown.Ran)?.let { installEndNow(agentId, name, it.install, ready[agentId], values.hiddenAgents) }
+      val end = (shown as? InstallShown.Ran)?.let { installEndNow(agentId, agentName, it.install, ready[agentId], values.hiddenAgents) }
       Box(Modifier.fillMaxWidth().wrapContentHeight(Alignment.Top, unbounded = true).onSizeChanged { fit(panel, it.height) }) { content(shown, end) }
     }
     panel.preferredSize = Dimension(KitSwing.space(INSTALL_WIDTH), 1)
