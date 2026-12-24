@@ -32,7 +32,7 @@ internal const val NOTES_UNAVAILABLE = "Notes are unavailable for this thread or
 internal const val NOTES_EDIT_LIMIT = 16_384
 internal const val ADD_NOTE_LIMIT = 2_000
 internal const val ADD_NOTE_MAX_RETRIES = 3
-internal const val ADD_NOTE_CACHE_MAX = 100
+internal const val ADD_NOTE_CACHE_MAX = 200
 private const val PAGE_SIZE = 4_096
 private const val BUSY = "The notes editor has pending changes. Wait for the user to save them, then call read_notes."
 private const val ADD_NOTE_BUSY = "The user is typing in the notes. Wait and try again."
@@ -174,13 +174,20 @@ internal fun addNoteCall(
       }
     }
   }
-  var approved = false
   val needsApproval = decide(
     thread.permissionMode,
     PermissionRequest("edit", listOf(file.toString()), listOf(PermissionChoice("once", "Allow once", allows = true))),
     thread.workDir,
     listOf(file.toString()),
   ) == PermissionDecision.Ask
+  // Ask for user approval outside the request-cache lock so other add_note calls on this thread never stall.
+  if (needsApproval) {
+    if (!valid()) return refused()
+    if (busy()) return toolResult(ADD_NOTE_BUSY, true)
+    val previewFile = readNotes(file) ?: return refused()
+    if (notesSections(previewFile) == null) return toolResult(ADD_NOTE_HEADINGS, true)
+    if (!approve(section, input, true)) return toolResult("The notes edit was not approved.", true)
+  }
   synchronized(requests) {
     if (requestId != null) {
       requests[requestId]?.let { existing ->
@@ -189,7 +196,7 @@ internal fun addNoteCall(
       }
     }
     for (attempt in 0..ADD_NOTE_MAX_RETRIES) {
-      if (!valid()) return refused()
+      if (!valid() || !thread.mayEditNotes()) return refused()
       if (busy()) return toolResult(ADD_NOTE_BUSY, true)
       val original = readNotes(file) ?: return refused()
       val base = notesSeenOf(original.toByteArray())
@@ -203,11 +210,7 @@ internal fun addNoteCall(
       val body = if (old.isNotEmpty()) "$old\n$input" else input
       val next = replaceNotesSection(original, section, body)
         ?: return toolResult("Invalid notes line. Check headings, code fences and file size.", true)
-      if (needsApproval && !approved) {
-        if (!approve(section, input, true)) return toolResult("The notes edit was not approved.", true)
-        approved = true
-      }
-      if (!valid()) return refused()
+      if (!valid() || !thread.mayEditNotes()) return refused()
       if (busy()) return toolResult(ADD_NOTE_BUSY, true)
       when (val saved = saveAgentNotes(file.parent, next.toByteArray(), base) { valid() && !busy() }) {
         NotesSave.Changed -> {

@@ -4493,39 +4493,51 @@ class ThreadSession(
               snapshots.take("after turn $turn")?.let { taken ->
                 if (!synchronized(gate) { retired } && store.get(threadId) != null) {
                   sayUnnamed(taken, "t$turn-unnamed-after")
-                  // #100: record documents & pictures created/changed during this turn (including shell/committed files).
-                  val beforeIdx = beforeCheckpoint
-                    ?: (store.peekTranscriptOrNull(threadId)?.lastOrNull { it.key == "t$turn-u" } as? TranscriptItem.UserMessage)?.checkpoint
-                  val before = beforeIdx?.let { idx -> snapshots.list().firstOrNull { it.index == idx } }
-                  if (before != null) {
-                    val changed = snapshots.changedPaths(before, taken.snapshot)
-                    val ownItems = store.peekTranscriptOrNull(threadId).orEmpty()
-                    val ownStart = ownItems.indexOfLast { it.key == "t$turn-u" }
-                    val ownEdited = (if (ownStart >= 0) ownItems.subList(ownStart, ownItems.size) else ownItems)
-                      .filterIsInstance<TranscriptItem.ToolCall>()
-                      .filter { it.kind == "edit" && !it.interrupted }
-                      .flatMapTo(HashSet()) { listOfNotNull(it.diff?.path) + it.paths }
-                    val others = store.list().filter { it.id != threadId && it.workDir == folder }
-                    val overlapping = others.filter { other ->
-                      (other.state == ThreadState.WORKING && other.turnStartedAt != null) ||
-                        (turnStartMs > 0L && (other.turnFinishedAt ?: 0L) >= turnStartMs)
-                    }
-                    val concurrent = overlapping.isNotEmpty()
-                    val otherOnlyEdited = overlapping.flatMapTo(HashSet()) { other ->
-                      val oItems = store.peekTranscriptOrNull(other.id).orEmpty()
-                      val oStart = oItems.indexOfLast { j3.ui.chat.startsTurn(it) }
-                      val oSlice = if (oStart >= 0) oItems.subList(oStart, oItems.size) else oItems
-                      oSlice.filterIsInstance<TranscriptItem.ToolCall>()
-                        .filter { it.kind == "edit" && !it.interrupted }
-                        .flatMap { listOfNotNull(it.diff?.path) + it.paths }
-                    } - ownEdited
-                    j3.artifacts.captureTurnArtifacts(turn, changed, otherOnlyEdited, concurrent, folder)
-                      ?.copy(turnKey = "t$turn-u")
-                      ?.let { record ->
-                        store.update(threadId) { current ->
-                          current.copy(turnArtifacts = current.turnArtifacts.filterNot { it.turnKey == "t$turn-u" || (it.turnKey == null && it.turn == turn) } + record)
+                  // #100: never compare against an older checkpoint when this turn has none of its own.
+                  if (beforeCheckpoint != null && beforeCheckpoint != taken.snapshot.index) {
+                    val afterSnap = taken.snapshot
+                    val turnKey = "t$turn-u"
+                    // Run artifact diff capture off the snapshot job so the next turn never waits for it.
+                    scope.launch(Dispatchers.IO) {
+                      if (synchronized(gate) { retired } || store.get(threadId) == null) return@launch
+                      try {
+                        val before = snapshots.list().firstOrNull { it.index == beforeCheckpoint } ?: return@launch
+                        if (before.commit == afterSnap.commit) return@launch
+                        val changed = snapshots.changedPaths(before, afterSnap)
+                        val ownItems = store.peekTranscriptOrNull(threadId).orEmpty()
+                        val ownStart = ownItems.indexOfLast { it.key == turnKey }
+                        val ownEdited = (if (ownStart >= 0) ownItems.subList(ownStart, ownItems.size) else ownItems)
+                          .filterIsInstance<TranscriptItem.ToolCall>()
+                          .filter { it.kind == "edit" && !it.interrupted }
+                          .flatMapTo(HashSet()) { listOfNotNull(it.diff?.path) + it.paths }
+                        val others = store.list().filter { it.id != threadId && it.workDir == folder }
+                        val overlapping = others.filter { other ->
+                          other.state == ThreadState.WORKING || other.state == ThreadState.WAITING ||
+                            (turnStartMs > 0L && (other.turnFinishedAt ?: 0L) >= turnStartMs)
                         }
+                        val otherOnlyEdited = overlapping.flatMapTo(HashSet()) { other ->
+                          val oItems = store.peekTranscriptOrNull(other.id).orEmpty()
+                          // Scan all turns of overlapping threads that may overlap with this turn.
+                          oItems.filterIsInstance<TranscriptItem.ToolCall>()
+                            .filter { it.kind == "edit" && !it.interrupted && (it.startedAt == null || turnStartMs == 0L || it.startedAt >= turnStartMs) }
+                            .flatMap { listOfNotNull(it.diff?.path) + it.paths }
+                        } - ownEdited
+                        val secrets = (setOf(threadId) + others.map { it.id }).flatMapTo(HashSet()) { talk.secretsOf(it) }
+                        val mask: (String) -> String = { text -> secrets.fold(text) { acc, s -> if (s.isNotEmpty()) acc.replace(s, "[secret]") else acc } }
+                        j3.artifacts.captureTurnArtifacts(turn, changed, otherOnlyEdited, folder, mask)
+                          ?.copy(turnKey = turnKey)
+                          ?.let { record ->
+                            store.update(threadId) { current ->
+                              val updated = current.turnArtifacts.filterNot { it.turnKey == turnKey || (it.turnKey == null && it.turn == turn) } + record
+                              current.copy(turnArtifacts = j3.artifacts.boundTurnArtifacts(updated))
+                            }
+                          }
                       }
+                      catch (e: Exception) {
+                        com.intellij.diagnostic.rethrowControlFlowException(e)
+                        LOG.warn("j3: no turn artifacts after turn $turn of thread $threadId", e)
+                      }
+                    }
                   }
                 }
               }

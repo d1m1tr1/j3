@@ -72,9 +72,8 @@ fun artifactFacts(
   }
   // Files written by shell commands, subagents or committed during a turn (#100).
   val overflowTurns = mutableListOf<Pair<Int, Int>>()
-  val visibleTurnKeys = items.filter { j3.ui.chat.startsTurn(it) }.mapTo(HashSet()) { it.key }
   val visibleTurn = turn
-  fun mergeFact(map: MutableMap<String, FileFacts>, incoming: FileFacts) {
+  fun mergeSnapshotFact(map: MutableMap<String, FileFacts>, incoming: FileFacts) {
     val prev = map[incoming.path]
     if (prev == null) {
       map[incoming.path] = incoming
@@ -85,30 +84,31 @@ fun artifactFacts(
       )
     }
     else if (incoming.turn == prev.turn) {
+      // A file already known from an own edit or a finished subagent keeps its attribution instead of becoming "changed during this turn".
       map[incoming.path] = prev.copy(
         title = prev.title.ifBlank { incoming.title },
-        subagent = prev.subagent || incoming.subagent,
-        changedDuringTurn = prev.changedDuringTurn || incoming.changedDuringTurn,
         removed = prev.removed && incoming.removed,
       )
     }
   }
   for (record in turnArtifacts) {
-    if (record.turnKey != null) {
-      if (record.turnKey !in visibleTurnKeys) continue
+    // Derive the displayed turn number from the turn's key in the visible conversation so rewinds stay exact.
+    val recordTurn = if (record.turnKey != null) {
+      turnAt[record.turnKey] ?: continue
     }
-    else if (visibleTurn == 0 || record.turn > visibleTurn) {
-      continue
+    else {
+      if (visibleTurn == 0 || record.turn > visibleTurn) continue
+      record.turn
     }
     val overflow = record.overflowCount
     if (overflow != null) {
-      overflowTurns += record.turn to overflow
+      overflowTurns += recordTurn to overflow
       continue
     }
     for (file in record.files) {
-      val fact = FileFacts(file.path, "", record.turn, removed = removed(file.path), changedDuringTurn = file.changedDuringTurn, subagent = file.subagent)
-      if (file.kind == "picture") mergeFact(picsByPath, fact)
-      else if (file.path !in planPaths) mergeFact(docsByPath, fact)
+      val fact = FileFacts(file.path, "", recordTurn, removed = removed(file.path), changedDuringTurn = file.changedDuringTurn, subagent = file.subagent)
+      if (file.kind == "picture") mergeSnapshotFact(picsByPath, fact)
+      else if (file.path !in planPaths) mergeSnapshotFact(docsByPath, fact)
     }
   }
   val documents = docsByPath.values.toList()

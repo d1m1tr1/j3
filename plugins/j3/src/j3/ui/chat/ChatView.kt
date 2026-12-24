@@ -882,6 +882,7 @@ private suspend fun openArtifact(project: Project, threadId: String, notice: Tra
   if (project.isDisposed) return false
   return when (j3.ui.right.openPlaced(
     project, target.folder, target.relative, owner = j3.ui.files.Owner(threadId, target.project, target.folder), html = true,
+    expectedStamp = notice.shownStamp,
     inside = { j3.talk.shownArtifact(store, threadId, notice) == target },
   )) {
     j3.ui.right.Placed.OPENED, j3.ui.right.Placed.AT_TOP -> true

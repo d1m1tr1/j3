@@ -28,8 +28,9 @@ import kotlin.io.path.deleteRecursively
 
 class ArtifactsTurnTest {
   @Test
-  fun capturesShellCommittedAndFiltersOtherThreadAndIgnoredFiles() {
+  fun capturesShellCommittedFiltersSecretsAndOtherThreadAndKeepsGitReportedPaths() {
     val root = "/repo"
+    val secretToken = "session-secret-xyz-123"
     val record = captureTurnArtifacts(
       turn = 2,
       changedPaths = listOf(
@@ -38,21 +39,24 @@ class ArtifactsTurnTest {
         "shots/home.png",
         "src/Main.kt",
         "build/gen.md",
-        "node_modules/pkg/README.md",
+        "docs/$secretToken.md",
         "other/owned.md",
         "../outside.md",
       ),
       otherThreadsEditedPaths = setOf("other/owned.md"),
-      concurrentChange = false,
       workDir = root,
+      mask = { it.replace(secretToken, "[secret]") },
     )!!
     assertEquals(2, record.turn)
     assertNull(record.overflowCount)
+    // No hard-coded folder exclusion: build/gen.md is kept when git reported it.
+    // Every checkpoint-only row says changedDuringTurn = true.
     assertEquals(
       listOf(
-        TurnArtifactFile("docs/report.md", "document", changedDuringTurn = false),
-        TurnArtifactFile("site/preview.html", "document", changedDuringTurn = false),
-        TurnArtifactFile("shots/home.png", "picture", changedDuringTurn = false),
+        TurnArtifactFile("docs/report.md", "document", changedDuringTurn = true),
+        TurnArtifactFile("site/preview.html", "document", changedDuringTurn = true),
+        TurnArtifactFile("shots/home.png", "picture", changedDuringTurn = true),
+        TurnArtifactFile("build/gen.md", "document", changedDuringTurn = true),
       ),
       record.files,
     )
@@ -64,7 +68,6 @@ class ArtifactsTurnTest {
       turn = 1,
       changedPaths = listOf("docs/notes.md", "shots/ui.png"),
       otherThreadsEditedPaths = emptySet(),
-      concurrentChange = true,
       workDir = "/repo",
     )!!
     val facts = artifactFacts("t1", "Work", listOf(TranscriptItem.UserMessage("u1", "go")), emptyList(), null, null, { false }, 0L, "/repo", listOf(record))
@@ -76,9 +79,27 @@ class ArtifactsTurnTest {
   }
 
   @Test
+  fun boundTurnArtifactsDropsOldestWholeTurns() {
+    val t1 = TurnArtifactRecord(turn = 1, files = (1..600).map { TurnArtifactFile("docs/a$it.md", "document", true) }, turnKey = "t1-u")
+    val t2 = TurnArtifactRecord(turn = 2, files = (1..500).map { TurnArtifactFile("docs/b$it.md", "document", true) }, turnKey = "t2-u")
+    val bounded = boundTurnArtifacts(listOf(t1, t2), maxFiles = TURN_ARTIFACTS_THREAD_MAX)
+    assertEquals(listOf(2), bounded.map { it.turn })
+    assertEquals(500, bounded.sumOf { it.files.size })
+  }
+
+  @Test
+  fun namedDocumentsCollectCandidatesBeforeCallingExists() {
+    val text = (1..600).joinToString(" ") { "docs/d$it.md" }
+    var calls = 0
+    val found = namedDocumentsOf(listOf(TranscriptItem.AgentMessage("a1", text)), "/repo") { calls++; true }
+    assertEquals(PICTURES_MAX, found.size)
+    assertEquals(PICTURES_MAX, calls)
+  }
+
+  @Test
   fun moreThan200ChangedFilesStoresOverflowCountAndListsNone() {
     val paths = (1..205).map { "docs/f$it.md" }
-    val record = captureTurnArtifacts(turn = 3, changedPaths = paths, otherThreadsEditedPaths = emptySet(), concurrentChange = false, workDir = "/repo")!!
+    val record = captureTurnArtifacts(turn = 3, changedPaths = paths, otherThreadsEditedPaths = emptySet(), workDir = "/repo")!!
     assertTrue(record.files.isEmpty())
     assertEquals(205, record.overflowCount)
     val facts = artifactFacts(
@@ -131,13 +152,17 @@ class ArtifactsTurnTest {
     )
     val visible = j3.threads.visibleItems(items)
     val records = listOf(
-      TurnArtifactRecord(turn = 1, files = listOf(TurnArtifactFile("docs/keep.md", "document")), turnKey = "t1-u"),
-      TurnArtifactRecord(turn = 2, files = listOf(TurnArtifactFile("docs/discarded.md", "document")), turnKey = "t2-u"),
+      TurnArtifactRecord(turn = 1, files = listOf(TurnArtifactFile("docs/keep.md", "document", true)), turnKey = "t1-u"),
+      TurnArtifactRecord(turn = 2, files = listOf(TurnArtifactFile("docs/discarded.md", "document", true)), turnKey = "t2-u"),
+      TurnArtifactRecord(turn = 4, files = listOf(TurnArtifactFile("docs/renumbered.md", "document", true)), turnKey = "t2-u-new"),
     )
     val facts = artifactFacts("t1", "Work", visible, emptyList(), null, null, { false }, 0L, "/repo", records)
-    val paths = artifactsOf(listOf(facts)).mapNotNull { it.path }
+    val rows = artifactsOf(listOf(facts))
+    val paths = rows.mapNotNull { it.path }
     assertTrue("docs/keep.md" in paths, paths.toString())
     assertFalse("docs/discarded.md" in paths, paths.toString())
+    // Displayed turn number comes from turnKey ("t2-u-new" is visible turn 2, not persistent turn 4).
+    assertEquals(2, rows.single { it.path == "docs/renumbered.md" }.turn)
   }
 
   @OptIn(ExperimentalPathApi::class)

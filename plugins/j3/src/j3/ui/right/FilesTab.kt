@@ -130,6 +130,8 @@ internal suspend fun openPlaced(
   /** For a location offered in chat, show the saved source from [line] through this line. */
   sourceEndLine: Int? = null,
   diagram: Boolean = false,
+  /** Expected `artifactStamp.revision` for an offered HTML file (show_file); checked on first load and reloads an older open tab. */
+  expectedStamp: String? = null,
   place: (suspend (String) -> Int?)? = null,
 ): Placed {
   // What the user does from here on in a tab of the file: a caret they moved and a text they typed in are theirs, and
@@ -181,7 +183,7 @@ internal suspend fun openPlaced(
       val found = inside?.let { LocalFileSystem.getInstance().refreshAndFindFileByNioFile(it.file) }?.takeIf { !it.isDirectory }
       // Looked at again after the file was found: a link put on the way in the meantime is refused.
       found?.takeIf { insideFolder(Path.of(folder), path)?.file == inside.file && !it.`is`(com.intellij.openapi.vfs.VFileProperty.SYMLINK) && inside() }
-        ?.let { it to if (wantsPage) j3.ui.web.LocalHtml.from(inside.file, folder) else null }
+        ?.let { it to if (wantsPage) j3.ui.web.LocalHtml.from(inside.file, folder, expectedStamp) else null }
     } ?: return Placed.REFUSED
     // The panel may have gone on to another thread while the disk was read: its file is not opened then.
     if (project.isDisposed || !stillWanted()) return Placed.NOT_WANTED
@@ -194,9 +196,15 @@ internal suspend fun openPlaced(
     val options = FileEditorOpenOptions(requestFocus = !preview, usePreviewTab = preview)
     val target = if (page != null && threadId != null && j3.ui.web.htmlBrowserEnabled() &&
         j3.sessions.ThreadSessions.getInstance().store.get(threadId)?.workDir == folder) {
-      manager.openFiles.filterIsInstance<j3.ui.web.BrowserTabFile>().firstOrNull {
+      val existing = manager.openFiles.filterIsInstance<j3.ui.web.BrowserTabFile>().firstOrNull {
         it.threadId == threadId && it.local?.file == page.file && it.currentAddress == it.local.url
-      } ?: j3.ui.web.BrowserTabFile(threadId, false, page.url, local = page, segment = j3.ui.web.threadSegment(threadId))
+      }
+      if (existing != null && expectedStamp != null) {
+        // Reload an older open version when the user opens a newly offered file version.
+        manager.closeFile(existing)
+        j3.ui.web.BrowserTabFile(threadId, false, page.url, local = page, segment = j3.ui.web.threadSegment(threadId))
+      }
+      else existing ?: j3.ui.web.BrowserTabFile(threadId, false, page.url, local = page, segment = j3.ui.web.threadSegment(threadId))
     }
     else {
       if (html && !editable && line == null && place == null && j3.threads.isHtmlPath(path)) {

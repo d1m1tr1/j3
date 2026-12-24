@@ -42,8 +42,6 @@ enum class TurnOutcome {
 @Serializable
 data class StartedBy(val threadId: String, val title: String)
 
-/** One conversation with one agent about one project folder. */
-@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class TurnArtifactFile(
   val path: String,
@@ -60,6 +58,8 @@ data class TurnArtifactRecord(
   val turnKey: String? = null,
 )
 
+/** One conversation with one agent about one project folder. */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class J3Thread(
   val id: String,

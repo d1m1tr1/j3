@@ -141,6 +141,7 @@ fun insideFolder(path: String, folder: String): String? {
  */
 fun picturesOf(items: List<TranscriptItem>, folder: String, exists: (String) -> Boolean = { true }): List<FileFacts> {
   val latest = LinkedHashMap<String, FileFacts>()
+  val fromMessageOnly = HashSet<String>()
   for ((item, turn) in items.zip(turns(items))) {
     val (named, fromMessage) = when (item) {
       is TranscriptItem.AgentMessage -> pictureWords(item.text) to true
@@ -148,12 +149,17 @@ fun picturesOf(items: List<TranscriptItem>, folder: String, exists: (String) -> 
       else -> emptySequence<String>() to false
     }
     // The limit holds while the paths are read: a message of a hundred thousand names reads no more than it lists.
-    // A picture already listed keeps its latest turn; a new one past the limit is not taken.
+    // A picture already listed keeps its latest turn; a new one past the limit is not taken. Words are only read here: the disk is asked of the listed ones alone.
     for (path in named) {
       val inside = insideFolder(path, folder) ?: continue
-      if (fromMessage && !exists(inside)) continue
-      if (inside in latest || latest.size < PICTURES_MAX) latest[inside] = FileFacts(inside, "", turn)
+      if (inside in latest || latest.size < PICTURES_MAX) {
+        latest[inside] = FileFacts(inside, "", turn)
+        if (fromMessage) fromMessageOnly += inside else fromMessageOnly -= inside
+      }
     }
+  }
+  for (key in fromMessageOnly.toList()) {
+    if (!exists(key)) latest.remove(key)
   }
   for (pic in subagentPicturesOf(items, folder, exists)) {
     val existing = latest[pic.path]

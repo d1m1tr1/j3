@@ -387,5 +387,75 @@ class NotesToolsTest {
     finally {
       channel.close()
     }
+    // Reconnect with a new socket generation: retrying the same request_id must NOT duplicate the note.
+    val renewed = talk.toolsFor(store.get(id)!!)!!
+    val ch2 = java.nio.channels.SocketChannel.open(java.net.StandardProtocolFamily.UNIX).apply {
+      connect(java.net.UnixDomainSocketAddress.of(socket))
+    }
+    try {
+      val reader = java.io.BufferedReader(java.io.InputStreamReader(java.nio.channels.Channels.newInputStream(ch2), Charsets.UTF_8))
+      val writer = java.nio.channels.Channels.newOutputStream(ch2)
+      fun send(line: String) { writer.write((line + "\n").toByteArray()); writer.flush() }
+      send(renewed.env.getValue(TALK_SECRET_ENV))
+      send("""{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"$TOOL_ADD_NOTE","arguments":{"section":"Decisions","line":"- Via socket","request_id":"sock-1"}}}""")
+      val retryReply = Json.parseToJsonElement(reader.readLine()).jsonObject.getValue("result").jsonObject
+      assertEquals(JsonPrimitive(true), success(retryReply)["added"])
+      assertEquals(1, Files.readString(file).split("- Via socket").size - 1)
+    }
+    finally {
+      ch2.close()
+    }
+  }
+
+  @Test
+  fun toolsListReflectsPlanReviewAndRewind() = scenario {
+    store.update(id) { it.copy(permissionMode = PermissionMode.PLAN) }
+    val planTools = talk.tools(talk.facts(id)!!)
+    assertTrue(TOOL_READ_NOTES in planTools)
+    assertFalse(TOOL_ADD_NOTE in planTools)
+    assertFalse(TOOL_UPDATE_NOTES in planTools)
+
+    store.update(id) { it.copy(permissionMode = PermissionMode.FULL_ACCESS, reviewOf = j3.review.ReviewOf("other", "Other", "note")) }
+    val reviewTools = talk.tools(talk.facts(id)!!)
+    assertTrue(TOOL_READ_NOTES in reviewTools)
+    assertFalse(TOOL_ADD_NOTE in reviewTools)
+    assertFalse(TOOL_UPDATE_NOTES in reviewTools)
+
+    store.update(id) { it.copy(reviewOf = null) }
+    store.append(id, TranscriptItem.Cut("cut", "t1-u", 42))
+    val rewoundTools = talk.tools(talk.facts(id)!!)
+    assertFalse(TOOL_READ_NOTES in rewoundTools)
+    assertFalse(TOOL_ADD_NOTE in rewoundTools)
+    assertFalse(TOOL_UPDATE_NOTES in rewoundTools)
+  }
+
+  @Test
+  fun addNoteDoesNotHoldRequestLockWhileWaitingForApproval() = scenario {
+    val requests = LinkedHashMap<String, AddNoteRecord>()
+    val thread = store.get(id)!!
+    val localFile = j3.checkpoints.jdkFileSystem().getPath(file.toString())
+    val entered = java.util.concurrent.CountDownLatch(1)
+    val release = java.util.concurrent.CountDownLatch(1)
+    val first = java.util.concurrent.CompletableFuture.supplyAsync {
+      addNoteCall(
+        thread, localFile,
+        buildJsonObject { put("section", "Open"); put("line", "- First waiting") },
+        mask = { it }, requests = requests,
+        valid = { true }, busy = { false },
+        approve = { _, _, _ ->
+          entered.countDown()
+          release.await(5, java.util.concurrent.TimeUnit.SECONDS)
+        },
+        changed = {},
+      )
+    }
+    assertTrue(entered.await(5, java.util.concurrent.TimeUnit.SECONDS))
+    // Must be able to acquire the requests monitor immediately while first call waits for approval.
+    val second = java.util.concurrent.CompletableFuture.supplyAsync {
+      synchronized(requests) { "acquired" }
+    }
+    assertEquals("acquired", second.get(2, java.util.concurrent.TimeUnit.SECONDS))
+    release.countDown()
+    assertEquals(JsonPrimitive(true), success(first.get(5, java.util.concurrent.TimeUnit.SECONDS))["added"])
   }
 }

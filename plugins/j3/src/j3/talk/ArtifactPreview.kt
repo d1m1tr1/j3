@@ -109,7 +109,7 @@ private fun textPreview(bytes: ByteArray, offset: Int, limit: Int, mask: (String
   val original = bytes.decodeToString(throwOnInvalidSequence = true)
   if ('\u0000' in original) return toolResult("This document is not UTF-8 text.", true)
   // Mask credentials before paging. A page boundary can fall inside a credential.
-  val text = maskBearer(withoutSecrets(mask(original), emptyList())).lineSequence().joinToString("\n") {
+  val text = maskSecrets(maskBearer(withoutSecrets(mask(original), emptyList()))).lineSequence().joinToString("\n") {
     if (it.length > 1_024) "…" else safeLine(it)
   }
   if (offset > text.length || text.getOrNull(offset)?.isLowSurrogate() == true) return toolResult("Invalid text offset.", true)

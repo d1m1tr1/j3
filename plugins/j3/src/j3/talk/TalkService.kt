@@ -276,7 +276,7 @@ class TalkService(
 
   private val workClaims = WorkClaims()
   private val permissionRevision = HashMap<String, Long>()
-  private val addNoteRequests = ConcurrentHashMap<String, Pair<Long, MutableMap<String, AddNoteRecord>>>()
+  private val addNoteRequests = ConcurrentHashMap<String, MutableMap<String, AddNoteRecord>>()
 
   /** Settings calls this after a successful write. Never create a bridge for an existing session. */
   internal fun toolsChanged(project: String) {
@@ -366,14 +366,24 @@ class TalkService(
     starting && !j3.projects.hiddenByRemoval(project, removed()) && startLevels(project) != Level.OFF
 
   override fun tools(self: ThreadFacts): Set<String> = buildSet {
+    val thread = store.get(self.id)
     if (levelOf(self.project) != Level.OFF) {
       addAll(MESSAGING_TOOLS)
-      if (store.get(self.id)?.startedBy == null) remove(TOOL_REPORT)
+      if (thread?.startedBy == null) remove(TOOL_REPORT)
     }
     if (startsOn(self.project)) addAll(listOf(TOOL_START, TOOL_STOP, TOOL_LIST_STARTED))
     if (artifactsOn(self)) addAll(fileToolNames)
-    if (notesOn(self)) addAll(notesToolNames)
-    if (browserOn(self)) addAll(browserToolNames)
+    if (notesOn(self) && store.peekTranscriptOrNull(self.id)?.none { it is TranscriptItem.Cut } != false) {
+      addAll(notesToolNames)
+      if (thread?.mayEditNotes() == false) {
+        remove(TOOL_ADD_NOTE)
+        remove(TOOL_UPDATE_NOTES)
+      }
+    }
+    if (browserOn(self)) {
+      val readOnly = thread?.isReview == true || thread?.permissionMode == j3.permissions.PermissionMode.PLAN
+      addAll(if (readOnly) browserReadToolNames else browserToolNames)
+    }
   }
 
   // A level turned off after its sessions got their tools: its tools are refused from then on. Messaging's Off is
@@ -503,10 +513,8 @@ class TalkService(
       notesChanged(localFile)
     }
     return if (name == TOOL_ADD_NOTE) {
-      val requests = addNoteRequests.compute(self.id) { _, existing ->
-        if (existing != null && existing.first == generation) existing
-        else generation to LinkedHashMap<String, AddNoteRecord>()
-      }!!.second
+      // Request IDs belong to the thread (not the socket generation) so retries after a reconnect never duplicate.
+      val requests = addNoteRequests.computeIfAbsent(self.id) { LinkedHashMap() }
       addNoteCall(thread, file, args, mask, requests, ::valid, busy, approve, changed)
     }
     else {
