@@ -372,13 +372,14 @@ class J3SettingsTest {
     Files.writeString(home.resolve("settings.json"), broken)
     val notices = ArrayList<String>()
     val settings = J3Settings(notice = { notices += it }).also { it.load() }
-    assertEquals(SettingsValues(), settings.values.value)
+    // All but the suggestions: the user may have refused them in that file.
+    assertEquals(SettingsValues(suggestNextMessage = false), settings.values.value)
     assertEquals(1, notices.size, notices.toString())
     assertEquals(broken, Files.readString(home.resolve("settings.json.bad")))
     assertFalse(Files.exists(home.resolve("settings.json")))
     settings.updateAll { it.copy(welcomed = true) }
     assertEquals(broken, Files.readString(home.resolve("settings.json.bad")))
-    assertEquals(SettingsValues(welcomed = true), J3Settings().also { it.load() }.values.value)
+    assertEquals(SettingsValues(welcomed = true, suggestNextMessage = false), J3Settings().also { it.load() }.values.value)
   }
 
   @Test
@@ -875,5 +876,23 @@ class J3SettingsTest {
     // A value this version does not know reads System.
     Files.writeString(home.resolve("settings.json"), """{"motion":"SOMETIMES"}""")
     assertEquals(j3.ui.kit.MotionSetting.SYSTEM, J3Settings().also { it.load() }.values.value.motion)
+  }
+
+  @Test
+  fun `with a file that cannot be read, or of a newer j3, nothing is suggested in this run, as the user may have refused it`() = withTempHome { home ->
+    for (text in listOf("{ this is not json", """{"version":99,"suggestNextMessage":false}""", """{"suggestNextMessage":"no way"}""")) for (moves in listOf(true, false)) {
+      Files.writeString(home.resolve("settings.json"), text)
+      val settings = J3Settings(keepAside = { if (moves) Files.delete(it) else throw java.io.IOException("no") }).also { it.load() }
+      assertEquals(false, settings.values.value.suggestNextMessage, "$text moves=$moves")
+      // All else is as in a first start, and a yes of the user's own is a yes.
+      assertEquals(SettingsValues(suggestNextMessage = false), settings.values.value)
+      settings.change { it.copy(suggestNextMessage = true) }
+      assertEquals(true, settings.values.value.suggestNextMessage)
+      Files.deleteIfExists(home.resolve("settings.json"))
+    }
+    // A first start has nothing that was refused, and a press before the file was read counts.
+    assertEquals(true, J3Settings().also { it.load() }.values.value.suggestNextMessage)
+    Files.writeString(home.resolve("settings.json"), "{ this is not json")
+    assertEquals(true, J3Settings().also { it.change { now -> now.copy(suggestNextMessage = true, windowKeys = false) }; it.load() }.values.value.suggestNextMessage)
   }
 }

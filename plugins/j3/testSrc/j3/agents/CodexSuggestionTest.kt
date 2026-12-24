@@ -24,7 +24,9 @@ class CodexSuggestionTest {
   private val models = """{"data":[{"id":"gpt-6.2-sol","model":"gpt-6.2-sol","supportedReasoningEfforts":[{"reasoningEffort":"low"}]},
     {"id":"gpt-5.9-luna","model":"gpt-5.9-luna","supportedReasoningEfforts":[{"reasoningEffort":"low"}]},
     {"id":"gpt-6-luna","model":"gpt-6-luna","supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"medium"}]}],"nextCursor":null}""".replace("\n", "")
-  private val opened = """{"thread":{"id":"th-1","ephemeral":true,"path":null,"turns":[]},"isolatedDynamicTools":true,"model":"gpt-6-luna","modelProvider":"openai","reasoningEffort":"low"}"""
+  /** As the installed Codex 0.180.0 answered on 2026-12-24, without what says nothing about the isolation. `CWD` is the folder it runs in. */
+  private val opened = """{"isolatedDynamicTools":true,"thread":{"id":"th-1","environments":[],"forkedFromId":null,"attachedToThreadId":null,"parentThreadId":null,"ephemeral":true,"modelProvider":"openai","model":"gpt-6-luna","reasoningEffort":"low","path":null,"cwd":"CWD","turns":[]},""" +
+    """"model":"gpt-6-luna","modelProvider":"openai","cwd":"CWD","runtimeWorkspaceRoots":[],"instructionSources":[],"approvalPolicy":"never","sandbox":{"type":"readOnly","networkAccess":false},"activePermissionProfile":null,"reasoningEffort":"low"}"""
   private fun news(method: String, params: String) = """{"jsonrpc":"2.0","method":"$method","params":$params}"""
   private fun usage(total: Long, turn: String = "tu-1") = news("thread/tokenUsage/updated", """{"threadId":"th-1","turnId":"$turn","tokenUsage":{"total":{"totalTokens":$total,"inputTokens":${total - 9},"cachedInputTokens":5,"outputTokens":9,"reasoningOutputTokens":3},"last":{"totalTokens":1}}}""")
   private fun said(text: String) = news("item/completed", """{"threadId":"th-1","turnId":"tu-1","item":{"type":"agentMessage","id":"i1","text":"$text"}}""")
@@ -36,7 +38,7 @@ class CodexSuggestionTest {
     val replies = mapOf("initialize" to """{"userAgent":"x"}""", "model/list" to models, "thread/start" to opened, "turn/start" to listOf(turn, said("Run the tests"), usage(900), over).joinToString("\n")) + answers
     val cases = replies.entries.joinToString("\n") { (method, answer) ->
       val (result, rest) = answer.lines().let { it.first() to it.drop(1) }
-      val first = if (result == "-") "" else if (result.startsWith("!")) "printf '%s\\n' '${result.drop(1)}'" else "printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":%s}\\n' \"\$id\" '$result'"
+      val first = if (result == "-") "" else if (result.startsWith("!")) "printf '%s\\n' '${result.drop(1)}'" else "printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":%s}\\n' \"\$id\" '$result' | sed \"s|CWD|\$PWD|g\""
       "*'\"method\":\"$method\"'*) $first\n${rest.joinToString("\n") { "printf '%s\\n' '$it'" }} ;;"
     }
     val file = folder.resolve("codex-${System.nanoTime()}")
@@ -83,16 +85,29 @@ class CodexSuggestionTest {
 
   @Test
   fun `one thing that is not confirmed, and nothing of the talk goes`() = agentTest {
-    val changes = listOf(
-      "\"isolatedDynamicTools\":true," to "", "\"isolatedDynamicTools\":true" to "\"isolatedDynamicTools\":false", "\"isolatedDynamicTools\":true" to "\"isolatedDynamicTools\":\"true\"",
-      "\"ephemeral\":true" to "\"ephemeral\":false", "\"ephemeral\":true," to "", "\"path\":null" to "\"path\":\"/x/rollout.jsonl\"", "\"id\":\"th-1\"," to "", "\"id\":\"th-1\"" to "\"id\":\"\"",
-      "\"turns\":[]" to "\"turns\":[{}]", ",\"turns\":[]" to "", "\"path\":null," to "", "\"model\":\"gpt-6-luna\"" to "\"model\":\"gpt-6.2-sol\"", "\"modelProvider\":\"openai\"" to "\"modelProvider\":\"azure\"", ",\"modelProvider\":\"openai\"" to "",
-      "\"reasoningEffort\":\"low\"" to "\"reasoningEffort\":\"medium\"", ",\"reasoningEffort\":\"low\"" to "", "\"isolatedDynamicTools\":true" to "\"isolatedDynamicTools\":true,\"instructionSources\":[\"/x/AGENTS.md\"]",
-      "\"isolatedDynamicTools\":true" to "\"isolatedDynamicTools\":true,\"environments\":[{\"id\":\"local\"}]",
+    // Each field that tells of the isolation: with another value, and not there at all.
+    val other = mapOf(
+      "\"isolatedDynamicTools\":true" to listOf("\"isolatedDynamicTools\":false", "\"isolatedDynamicTools\":\"true\""),
+      "\"id\":\"th-1\"" to listOf("\"id\":\"\""),
+      "\"environments\":[]" to listOf("\"environments\":[{\"id\":\"local\"}]", "\"environments\":null"),
+      "\"forkedFromId\":null" to listOf("\"forkedFromId\":\"th-0\""), "\"attachedToThreadId\":null" to listOf("\"attachedToThreadId\":\"th-0\""), "\"parentThreadId\":null" to listOf("\"parentThreadId\":\"th-0\""),
+      "\"ephemeral\":true" to listOf("\"ephemeral\":false"), "\"path\":null" to listOf("\"path\":\"/x/rollout.jsonl\""), "\"turns\":[]" to listOf("\"turns\":[{}]"),
+      "\"model\":\"gpt-6-luna\"" to listOf("\"model\":\"gpt-6.2-sol\""), "\"modelProvider\":\"openai\"" to listOf("\"modelProvider\":\"azure\""), "\"reasoningEffort\":\"low\"" to listOf("\"reasoningEffort\":\"medium\""),
+      "\"cwd\":\"CWD\"" to listOf("\"cwd\":\"/Users/me/project\""), "\"runtimeWorkspaceRoots\":[]" to listOf("\"runtimeWorkspaceRoots\":[\"/Users/me\"]"),
+      "\"instructionSources\":[]" to listOf("\"instructionSources\":[\"/x/AGENTS.md\"]"), "\"approvalPolicy\":\"never\"" to listOf("\"approvalPolicy\":\"on-request\""),
+      "\"type\":\"readOnly\"" to listOf("\"type\":\"dangerFullAccess\"", "\"type\":\"workspaceWrite\""), "\"networkAccess\":false" to listOf("\"networkAccess\":true"),
+      "\"activePermissionProfile\":null" to listOf("\"activePermissionProfile\":\"mine\""),
     )
+    // Each place of it: some stand in the answer and in its thread.
+    val changes = other.flatMap { (field, values) ->
+      val places = generateSequence(opened.indexOf(field).takeIf { it >= 0 }) { at -> opened.indexOf(field, at + 1).takeIf { it >= 0 } }.toList()
+      assertTrue(places.isNotEmpty(), field)
+      val without = places.map { at -> opened.removeRange(at, at + field.length).replace(",,", ",").replace("{,", "{").replace(",}", "}") }
+      (without + places.flatMap { at -> values.map { opened.replaceRange(at, at + field.length, it) } }).map { field to it }
+    }
     for ((from, to) in changes) {
-      assertTrue(from in opened)
-      assertEquals(SuggestionAnswer.Unavailable, ask(program("thread/start" to opened.replaceFirst(from, to))), "$from -> $to")
+      Json.parseToJsonElement(to)
+      assertEquals(SuggestionAnswer.Unavailable, ask(program("thread/start" to to)), "$from -> $to")
       nothingOfTheTalk("$from -> $to")
     }
   }
@@ -228,7 +243,7 @@ class CodexSuggestionTest {
   fun `Codex on 41b9fcb04dd2 - neither much news nor a program that reads nothing goes past the limit`() = agentTest {
     val chatter = program("initialize" to "-")
     Files.writeString(chatter, Files.readString(chatter).replaceFirst("while IFS", "( while :; do echo '${news("x", "{}")}'; done ) &\nwhile IFS"))
-    val deaf = folder.resolve("deaf").also { Files.writeString(it, "#!/bin/sh\necho '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}'\necho '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":$models}'\necho '{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":$opened}'\nexec sleep 60\n"); it.toFile().setExecutable(true) }
+    val deaf = folder.resolve("deaf").also { Files.writeString(it, "#!/bin/sh\necho '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}'\necho '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":$models}'\necho '{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":$opened}' | sed \"s|CWD|\$PWD|g\"\nexec sleep 60\n"); it.toFile().setExecutable(true) }
     for ((file, prompt) in listOf(chatter to "PROMPT", deaf to "x".repeat(4_000_000))) {
       val began = System.nanoTime()
       var told: AgentEnd? = null

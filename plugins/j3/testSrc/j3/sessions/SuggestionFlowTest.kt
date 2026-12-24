@@ -231,4 +231,80 @@ class SuggestionFlowTest {
     assertEquals(null, r.now)
     assertEquals(emptyList<String>(), r.fake.prompts.toList())
   }
+
+  @Test
+  fun `second review - a reply that also answers another thread, or something that the user did not type, goes nowhere`() {
+    for (what in listOf("a thread", "a note", "words not known to be typed")) rig { r ->
+      // The first reply is of the user alone, and is asked for.
+      r.says()
+      r.f.await("it is asked") { r.fake.prompts.size == 1 }
+      r.settled()
+      val gate = CompletableDeferred<Unit>()
+      r.f.agent().promptGate = gate
+      r.f.session.submit(Message("Tidy it", typed = "Tidy it"))
+      r.f.await("it runs") { r.f.agent().prompts.size == 2 || r.f.thread().state == j3.threads.ThreadState.WORKING }
+      val steered = when (what) {
+        "words not known to be typed" -> j3.threads.TranscriptItem.UserMessage("t2-s1", "src/App.kt:3 val key = 1", steer = true)
+        else -> j3.threads.TranscriptItem.FromThread("t2-s1", "other", "Tidy routes", "Codex", "Which key?", note = what == "a note", steer = true)
+      }
+      r.f.store.append(r.f.id, steered)
+      gate.complete(Unit)
+      r.f.awaitIdle()
+      delay(100)
+      assertEquals(1, r.fake.prompts.size, what)
+      assertEquals(false, r.now?.waits == true, what)
+    }
+  }
+
+  @Test
+  fun `second review - to settle, to delete and to close ends the offers and a request on its way, for good`() {
+    val ends = listOf<Pair<String, suspend (Rig) -> Unit>>(
+      "settled" to { r -> r.f.store.update(r.f.id) { it.copy(state = j3.threads.ThreadState.SETTLED) } },
+      "archived" to { r -> r.f.store.update(r.f.id) { it.copy(state = j3.threads.ThreadState.SETTLED, archivedAt = 1L) } },
+      "deleted" to { r -> r.f.session.refuseWork() },
+      "closed" to { r -> r.f.session.close() },
+    )
+    for ((what, happens) in ends) for (when_ in listOf("pause", "answer", "offered")) rig(pauseMs = if (when_ == "pause") 150 else 0) { r ->
+      if (when_ == "answer") r.fake.answer = { awaitCancellation() }
+      r.says()
+      when (when_) {
+        "answer" -> r.f.await("it is asked") { r.fake.prompts.size == 1 }
+        "offered" -> r.f.await("it is offered") { r.now?.texts == listOf("Run the tests") }
+      }
+      happens(r)
+      r.f.await("$what at $when_ ends it") { r.now == null }
+      if (when_ == "answer") r.f.await("it is cancelled") { r.fake.cancelled.get() == 1 }
+      if (what == "settled") r.f.store.update(r.f.id) { it.copy(state = j3.threads.ThreadState.IDLE) }
+      delay(250)
+      assertEquals(null, r.now, "$what at $when_")
+      assertEquals(if (when_ == "pause") 0 else 1, r.fake.prompts.size, "$what at $when_")
+    }
+  }
+
+  @Test
+  fun `second review - what happens in the pause ends the request, also when it is over before the pause is`() {
+    val events = listOf<Pair<String, suspend (Rig) -> Unit>>(
+      // With nothing between the two: no look from outside sees the box hidden.
+      "hidden" to { r -> r.f.session.boxSeen("box", r.open.copy(shown = false)); r.f.session.boxSeen("box", r.open) },
+      "typed and emptied" to { r -> r.f.session.boxSeen("box", r.open.copy(empty = false)); r.f.session.boxSeen("box", r.open) },
+      "gone and back" to { r -> r.f.session.boxSeen("box", null); r.f.session.boxSeen("box", r.open) },
+      "Plan" to { r -> for (mode in listOf(j3.permissions.PermissionMode.PLAN, j3.permissions.PermissionMode.SUPERVISED)) { r.f.store.update(r.f.id) { it.copy(permissionMode = mode) }; delay(60) } },
+      "work in the background" to { r -> for (count in listOf(1, 0)) { r.f.store.update(r.f.id) { it.copy(live = j3.threads.LiveCounts(commands = count)) }; delay(60) } },
+    )
+    for ((what, happens) in events) rig(pauseMs = 400) { r ->
+      r.says()
+      assertEquals(true, r.now?.waits, what)
+      happens(r)
+      r.f.await("$what ends the wait") { r.now?.waits != true }
+      delay(600)
+      assertEquals(emptyList<String>(), r.fake.prompts.toList(), what)
+    }
+    // Another app in front for a moment is none of these.
+    rig(pauseMs = 200) { r ->
+      r.says()
+      r.f.session.boxSeen("box", r.open.copy(focused = false))
+      r.f.session.boxSeen("box", r.open)
+      r.f.await("it is asked") { r.fake.prompts.size == 1 }
+    }
+  }
 }

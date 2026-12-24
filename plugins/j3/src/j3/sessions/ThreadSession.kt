@@ -1767,6 +1767,7 @@ class ThreadSession(
     synchronized(gate) {
       retired = true
       publishHold()
+      endOffers()
       // Nothing is picked from here on, so the worker has no message to wait for.
       giving?.complete(Unit)
     }
@@ -2202,7 +2203,7 @@ class ThreadSession(
         store.append(threadId, TranscriptItem.UserMessage(key, message.text, attachments = message.attachments, steer = true, selections = refs(selectionsOf(message.text, message.selections, message.selectionsFolder)),
                                                            quotes = quotesOf(message.text, message.quotes).map { it.ref }, agentId = asked))
         talk.userSpoke(threadId)
-        typedLast = message.typed
+        typedLast = message.typed?.let { key to it }
         // Only for a message the agent said it took: one it may not have is not called sent in the other thread.
         if (outcome != SteerOutcome.UNKNOWN) linkQuotes(quotesOf(message.text, message.quotes), key, turn)
         if (outcome == SteerOutcome.UNKNOWN) {
@@ -3652,7 +3653,7 @@ class ThreadSession(
     else {
       store.append(threadId, TranscriptItem.UserMessage(key, message.text, attachments = message.attachments, selections = refs(selections), quotes = quotes.map { it.ref }, agentId = agentId, stop = stop))
       talk.userSpoke(threadId)
-      typedLast = message.typed
+      typedLast = message.typed?.let { key to it }
     }
   }
 
@@ -4296,14 +4297,24 @@ class ThreadSession(
     replies.proposed(good, proposal.current)
   }
 
-  /** What the user typed in the last message that the agent has; null when nobody said. In memory only. */
-  @Volatile private var typedLast: String? = null
+  /** The row of the last message of the user that the agent has, and what of it they typed; null when nobody said. In memory only. */
+  @Volatile private var typedLast: Pair<String, String>? = null
 
   /** The message boxes of the thread, by a key of each. */
   private val boxes = MutableStateFlow<Map<Any, BoxView>>(emptyMap())
 
   /** The box [key] of a window is as [view] says; null when it is gone. */
-  internal fun boxSeen(key: Any, view: BoxView?): Unit = boxes.update { if (view == null) it - key else it + (key to view) }
+  internal fun boxSeen(key: Any, view: BoxView?) {
+    boxes.update { if (view == null) it - key else it + (key to view) }
+    // At once: a box that is hidden and shown again before anybody looks was hidden all the same.
+    if (!boxOpen()) request?.cancel()
+  }
+
+  /** The request of j3's after the last reply, from the reply on. */
+  @Volatile private var request: Job? = null
+
+  /** Whether a box of the thread is in sight with nothing in it. */
+  internal fun boxOpen(): Boolean = boxes.value.values.any { it.shown && it.empty }
 
   /** What a request of j3's proposed last, to know whether the user takes it. */
   @Volatile private var requested: String? = null
@@ -4319,7 +4330,7 @@ class ThreadSession(
    */
   private fun mayRequest(hub: SuggestionHub, agentId: String): Boolean {
     val thread = store.get(threadId) ?: return false
-    return hub.isOn && thread.agentId == agentId && !hub.proposes(agentId) && thread.permissionMode != PermissionMode.PLAN && thread.liveWork == 0 &&
+    return hub.isOn && thread.state != ThreadState.SETTLED && thread.archivedAt == null && thread.agentId == agentId && !hub.proposes(agentId) && thread.permissionMode != PermissionMode.PLAN && thread.liveWork == 0 &&
            hub.requests?.full(agentId) == false && j3.threads.decisions(store.transcript(threadId)).none { it.reply == null }
   }
 
@@ -4330,9 +4341,15 @@ class ThreadSession(
   private fun requestAfter(thread: j3.threads.J3Thread): String? {
     val requests = suggesting?.requests ?: return null
     if (!mayRequest(suggesting, thread.agentId) || boxes.value.values.none { it.shown && it.focused && it.empty }) return null
-    val typed = typedLast?.takeIf { it.isNotBlank() } ?: return null
+    val (key, typed) = typedLast?.takeIf { it.second.isNotBlank() } ?: return null
     val items = store.transcript(threadId)
-    val said = items.drop(items.indexOfLast { it is TranscriptItem.UserMessage } + 1).lastOrNull { it is TranscriptItem.AgentMessage } as? TranscriptItem.AgentMessage
+    val turn = items.drop(items.indexOfLast { (it is TranscriptItem.UserMessage && !it.steer) || (it is TranscriptItem.FromThread && !it.steer) }.coerceAtLeast(0))
+    // The reply is to all that the agent was told in the turn. With a message of another thread among it, it can hold what is that thread's.
+    if (turn.any { it is TranscriptItem.FromThread }) return null
+    // The last words of the user are the ones that are known to be typed.
+    val user = turn.indexOfLast { it is TranscriptItem.UserMessage }
+    if (user < 0 || turn[user].key != key) return null
+    val said = turn.drop(user + 1).lastOrNull { it is TranscriptItem.AgentMessage } as? TranscriptItem.AgentMessage
     if (said == null || said.text.isBlank()) return null
     if (!requests.due(thread.agentId)) {
       scope.launch { requests.lookAgain(thread.agentId) }
@@ -4346,36 +4363,41 @@ class ThreadSession(
     val hub = suggesting ?: return
     val requests = hub.requests ?: return
     fun open(focus: Boolean) = replies.expects(number) && mayRequest(hub, agentId) && boxes.value.values.any { it.shown && it.empty && (it.focused || !focus) }
-    scope.launch {
-      var good: String? = null
-      try {
-        delay(hub.pauseMs)
-        if (!open(focus = true)) return@launch
-        val answer = coroutineScope {
-          val work = async { requests.ask(agentId, prompt) { open(focus = true) } }
-          // Another window that comes to the front does not end it. All else does.
-          val watch = launch {
-            // The store too: a mode, work in the background and a decision are told there.
-            merge(replies.now, boxes, hub.on, hub.own, store.revision).first { !open(focus = false) }
-            work.cancel()
-          }
-          try { work.await() }
-          catch (e: CancellationException) {
-            currentCoroutineContext().ensureActive()
-            null
-          }
-          finally { watch.cancel() }
-        }
-        val user = typedLast
-        val mask = handoffMask(talk.secretsOf(threadId) + talkTools?.secrets?.invoke().orEmpty())
-        good = (answer as? SuggestionAnswer.Said)?.let { suggestionText(it.text, user, mask, asked = true) }
-        if (good != null && open(focus = false)) {
-          requested = good
-          requests.shown(agentId)
-        }
+    var good: String? = null
+    val job = scope.launch {
+      delay(hub.pauseMs)
+      if (!open(focus = true)) return@launch
+      val answer = requests.ask(agentId, prompt) { open(focus = true) }
+      val mask = handoffMask(talk.secretsOf(threadId) + talkTools?.secrets?.invoke().orEmpty())
+      good = (answer as? SuggestionAnswer.Said)?.let { suggestionText(it.text, typedLast?.second, mask, asked = true) }?.takeIf { open(focus = false) }
+      good?.let {
+        requested = it
+        requests.shown(agentId)
       }
-      finally {
-        replies.answered(number, good)
+    }
+    // From the reply on, the pause too: what ended it once does not let it go on when that is over. Another app in front does not end it.
+    val watch = scope.launch {
+      // The store too: a mode, work in the background and a decision are told there.
+      merge(replies.now, boxes, hub.on, hub.own, store.revision).first { !open(focus = false) }
+      job.cancel()
+    }
+    request = job
+    if (!boxOpen()) job.cancel()
+    // In every case, also when it was ended before it began: the box waits for this.
+    job.invokeOnCompletion { problem ->
+      watch.cancel()
+      replies.answered(number, good.takeIf { problem == null })
+    }
+  }
+
+  /** Ends the offers after the reply [number] when the thread is settled, archived or gone, for good: a thread that is opened again has none. */
+  private fun watchReply(number: Long) {
+    scope.launch {
+      merge(replies.now, store.revision).first {
+        val thread = store.get(threadId)
+        val gone = thread == null || thread.state == ThreadState.SETTLED || thread.archivedAt != null
+        if (gone) synchronized(gate) { if (_offers.value == number) endOffers() }
+        gone || replies.now.value?.reply?.number != number
       }
     }
   }
@@ -4400,6 +4422,7 @@ class ThreadSession(
       )
       if (prompt != null && replies.expects(number)) requestNext(number, thread.agentId, prompt)
     }
+    watchReply(number)
   }
 
   /**
@@ -6211,6 +6234,7 @@ class ThreadSession(
     synchronized(gate) {
       closes.incrementAndGet()
       browserPrompt = null
+      endOffers()
     }
     folderWait?.complete(Unit)
     // Under the gate answers are given under: an answer is wholly before the close, and reaches the agent, or
@@ -6889,10 +6913,20 @@ class ThreadSession(
         store.get(threadId)?.let { j3.threads.effectiveNameToSend(it) }?.let(::sendTitleIfActive)
       }
       // From here on: what the agent says about its mode before j3 put it in the thread's mode is not news.
-      askedForSuggestions = fresh.takeIf { suggests && it.asksSuggestions }
       // The user can have said no while it started.
-      if (suggests && fresh.asksSuggestions) suggesting.asks(threadId, agent.id)
-      if (suggests) proposals = scope.launch { fresh.suggestionUpdates.collect { agentProposed(fresh, it) } }
+      val asks = suggests && fresh.asksSuggestions
+      // In one step with a look at whether it is still the session's agent: a close comes before it, and finds nothing of it here, or
+      // after it, and takes it back.
+      val taken = synchronized(gate) {
+        (connection === fresh).also {
+          if (it && asks) {
+            askedForSuggestions = fresh
+            suggesting!!.asks(threadId, agent.id)
+            proposals = scope.launch { fresh.suggestionUpdates.collect { said -> agentProposed(fresh, said) } }
+          }
+        }
+      }
+      if (!taken) return endedNotice()
       announcements = scope.launch { fresh.modeAnnouncements.collect { modeAnnouncedBetweenTurns(fresh, it.modeId) } }
       listings = scope.launch { fresh.modelAnnouncements.collect { modelsListed(fresh, it) } }
       ownQuietMs?.let { (fresh as? j3.agents.acp.AcpAgentConnection)?.ownQuietMs = it }
@@ -7755,6 +7789,7 @@ class ThreadSession(
     if (askedForSuggestions?.let { asked -> taken.any { it === asked } } == true) {
       askedForSuggestions = null
       suggesting?.asksNoMore(threadId)
+      proposals?.cancel()
     }
     var kept = false
     for (agent in taken) {

@@ -213,4 +213,20 @@ class SuggestionIntakeTest {
       finally { f.session.close() }
     }
   }
+
+  @Test
+  fun `a close while the agent is being taken in leaves nothing registered that says it still asks`() = withTempHome {
+    agentTest { background ->
+      val hub = SuggestionHub(kotlinx.coroutines.flow.MutableStateFlow(true))
+      var session: ThreadSession? = null
+      // Asked right before it is registered: the close comes in that very moment.
+      val f = ThreadSessionOwnTurnTest.fixture(background, folder = "/tmp", suggesting = hub, starts = { it.whenAsked = { session?.close() } })
+      session = f.session
+      f.session.submit("go")
+      f.await("the agent was closed") { f.agentOrNull()?.closed == true }
+      f.await("the turn is over") { !f.session.busy }
+      assertEquals(emptyMap<String, String>(), hub.asking.value)
+      assertEquals(0, f.agent().listening.get(), "nobody reads what a closed agent proposes")
+    }
+  }
 }

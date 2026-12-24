@@ -235,8 +235,15 @@ internal class WakingAgent(
   @Volatile var greeting: () -> Unit = {}
   private var wanted: () -> Boolean = { false }
   override fun askForSuggestions(wanted: () -> Boolean) { this.wanted = wanted }
-  override val asksSuggestions: Boolean get() = asked
-  override val suggestionUpdates: Flow<j3.agents.Proposal> = proposals.receiveAsFlow()
+  /** Runs when the session asks whether the greeting went with the question. */
+  @Volatile var whenAsked: () -> Unit = {}
+  override val asksSuggestions: Boolean get() = asked.also { whenAsked() }
+  /** How many read the proposals now. */
+  val listening = AtomicInteger()
+  override val suggestionUpdates: Flow<j3.agents.Proposal> = flow {
+    listening.incrementAndGet()
+    try { for (proposal in proposals) emit(proposal) } finally { listening.decrementAndGet() }
+  }
 
   override fun prompt(text: String): Flow<AgentEvent> = flow {
     promptEntered.complete(Unit)

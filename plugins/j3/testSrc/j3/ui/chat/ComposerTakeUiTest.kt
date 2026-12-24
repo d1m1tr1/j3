@@ -302,4 +302,24 @@ class ComposerTakeUiTest {
     waitUntil("both wait", 15_000) { model.state.value.queued.size == 2 }
     assertEquals("Round the totals", session.queued.value.last().typed)
   }
+
+  @Test
+  fun `second review - a file that is still being looked at ends the suggestions from its first moment`() = box { model, session ->
+    waiting = true
+    runBlocking { session.send("count") }
+    waitUntil("its end is known", 15_000) { model.state.value.suggestionsOf == session.offers.value }
+    waitForIdle()
+    assertEquals(false, session.replies.now.value?.over)
+    // It is there and cannot be taken in yet: the look at it takes long.
+    val goes = java.util.concurrent.CountDownLatch(1)
+    model.beforeAttach = { goes.await() }
+    val file = java.nio.file.Files.createTempFile("slow", ".txt").also { java.nio.file.Files.writeString(it, "x") }
+    ComposerRequests.attach(model.threadId, listOf(file))
+    waitUntil("the reply is over for the box", 5_000) { session.replies.now.value?.over == true }
+    assertEquals(emptyList<String>(), ComposerDev.chips[model.threadId].orEmpty())
+    assertEquals(false, session.boxOpen())
+    goes.countDown()
+    waitUntil("the chip is there", 15_000) { ComposerDev.chips[model.threadId].orEmpty().isNotEmpty() }
+    java.nio.file.Files.delete(file)
+  }
 }

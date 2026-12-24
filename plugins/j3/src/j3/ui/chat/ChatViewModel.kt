@@ -1061,6 +1061,9 @@ class ChatViewModel(
   @OptIn(DelicateCoroutinesApi::class)
   internal var afterDrop: (() -> Unit) -> Unit = { work -> kotlinx.coroutines.GlobalScope.launch(CARD_WORK) { work() } }
 
+  /** For tests: runs before files are looked at that the user attaches. */
+  internal var beforeAttach: (() -> Unit)? = null
+
   /** For tests: runs after a message was checked and before it reaches the gate. */
   internal var beforeSubmit: (() -> Unit)? = null
 
@@ -1372,6 +1375,7 @@ class ChatViewModel(
    * pasted or dropped: nothing an agent says leads here.
    */
   suspend fun attach(files: List<Path>, already: List<Attachment>): Attached = withContext(Dispatchers.IO) {
+    beforeAttach?.invoke()
     val takes = _state.value.takes
     val added = ArrayList<Attachment>()
     val facts = HashMap<String, AttachmentFacts>()

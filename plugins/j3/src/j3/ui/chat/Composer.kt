@@ -305,9 +305,11 @@ fun Composer(
   }
   // Whether somebody could see a suggestion here: without that j3 makes no request for one.
   val boxKey = remember { Any() }
+  // What was pasted or dropped and is not in the box yet: saving and checking it can take long.
+  var takingIn by remember { androidx.compose.runtime.mutableIntStateOf(0) }
   val boxView = j3.sessions.BoxView(
     shown = j3.ui.kit.LocalPanelShowing.current?.value != false, focused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused,
-    empty = input.text.isEmpty() && attachments.isEmpty() && state.comments.isEmpty() && state.quotes.isEmpty() && !sending,
+    empty = input.text.isEmpty() && attachments.isEmpty() && state.comments.isEmpty() && state.quotes.isEmpty() && !sending && takingIn == 0,
   )
   LaunchedEffect(model, boxView) { model.boxSeen(boxKey, boxView) }
   DisposableEffect(model) { onDispose { model.boxSeen(boxKey, null) } }
@@ -332,12 +334,17 @@ fun Composer(
       result.refusal?.let { refusal = it }
     }
   }
+  /** Takes something of the user's into the box with [work]. From this moment on the box is not empty, and no suggestion is needed. */
+  fun takesIn(work: suspend () -> Unit) {
+    takingIn++
+    model.boxSeen(boxKey, boxView.copy(empty = false))
+    model.suggestionsDone(suggesting.at)
+    suggesting = suggesting.attached()
+    scope.launch { try { work() } finally { takingIn-- } }
+  }
   /** Attaches files the user picked, pasted or dropped. The ones that cannot be attached are refused with the reason. */
   fun attach(files: List<Path>) {
-    if (files.isEmpty()) return
-    // Something is attached: the suggested message goes for this turn.
-    suggesting = suggesting.attached()
-    scope.launch { attachNow(files) }
+    if (files.isNotEmpty()) takesIn { attachNow(files) }
   }
   fun paste(pasted: Pasted) {
     when (pasted) {
@@ -346,7 +353,7 @@ fun Composer(
       is Pasted.LongText -> {
         // Until it is in the box, as a chip or as text, the model holds it: a box that goes away meanwhile keeps it in its draft.
         model.pastePending(pasted.text)
-        scope.launch {
+        takesIn {
           try {
             val file = model.savePastedText(pasted.text)
             // The file is checked as any attachment is, here and not on the side: a file that is refused is text again.
@@ -367,7 +374,7 @@ fun Composer(
           }
         }
       }
-      is Pasted.Picture -> scope.launch {
+      is Pasted.Picture -> takesIn {
         val file = withContext(Dispatchers.Default) { buffered(pasted.image) }?.let { model.savePastedImage(it) }
         if (file == null) refusal = "The picture on the clipboard could not be saved, so it was not attached." else attach(listOf(file))
       }
@@ -613,7 +620,7 @@ fun Composer(
   val landing = remember { Mutex() }
   /** Puts dropped [files] into the box: a mention for those of the thread's folder, an attachment for the others. Nothing is sent. */
   fun land(files: List<Path>) {
-    scope.launch {
+    takesIn {
       // What is not in the box yet. When the box goes away first, the next one of the thread takes it.
       var left = files
       try {
@@ -646,7 +653,7 @@ fun Composer(
   }
   /** Attaches the pixels of a dropped picture, which has no file: it is saved for the thread first. */
   fun landPicture(image: Image) {
-    scope.launch {
+    takesIn {
       var saved: Path? = null
       try {
         withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Default) { saved = buffered(image)?.let { model.savePastedImage(it) } }

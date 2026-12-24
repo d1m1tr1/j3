@@ -204,6 +204,9 @@ class J3Settings(
           base = encoded(_values.value.copy(droppedAgentCount = loaded.values.droppedAgentCount))
           put(before.fold(_values.value) { values, change -> change(values) })
         }
+        // The file has the user's choices, and nobody can read them: what would send words of theirs somewhere counts as refused, until
+        // they say yes on the page, which shows it as off.
+        else if (before != null && (keptAside || blocked)) put(before.fold(SettingsValues(suggestNextMessage = false)) { values, change -> change(values) })
       }
     }
   }

@@ -189,12 +189,20 @@ private class CodexExchange(private val process: Process, private val deadline: 
       put("approvalPolicy", "never")
     })
     val made = opened["thread"] as? JsonObject
+    val sandbox = opened["sandbox"] as? JsonObject
+    // The folder as it was named, or as the system names it: a temporary one is often behind a link.
+    val here = setOfNotNull(folder.toString(), try { folder.toRealPath().toString() } catch (_: java.io.IOException) { null })
     val id = made?.word("id")
-    val confirmed = made != null && !id.isNullOrBlank() && opened["isolatedDynamicTools"].isTrue() && made["ephemeral"].isTrue() &&
-                    // Said in so many words: silence is no proof that it is kept nowhere and has no history.
-                    made["path"] is JsonNull && made["turns"].isEmptyList() &&
-                    opened.word("model") == model && opened.word("modelProvider") == PROVIDER && opened.word("reasoningEffort") == EFFORT &&
-                    listOf("instructionSources", "environments").all { opened[it].isNothing() || opened[it].isEmptyList() }
+    // Each field of the answer of 0.180.0 that tells of the isolation, and each has to be there: silence confirms nothing. No field
+    // of it names the tools that the thread has. That there are none hangs on `isolatedDynamicTools` with an empty list of them.
+    val confirmed = made != null && sandbox != null && !id.isNullOrBlank() && opened["isolatedDynamicTools"].isTrue() && made["ephemeral"].isTrue() &&
+                    // Kept nowhere, with no history, and of no other thread.
+                    listOf("path", "forkedFromId", "attachedToThreadId", "parentThreadId").all { made[it] is JsonNull } && made["turns"].isEmptyList() &&
+                    // Nothing of the user's: no environment, no instructions, no folder but the empty one.
+                    made["environments"].isEmptyList() && opened["instructionSources"].isEmptyList() && opened["runtimeWorkspaceRoots"].isEmptyList() &&
+                    // It may read there and do nothing else, and it asks nobody.
+                    sandbox.word("type") == "readOnly" && sandbox["networkAccess"].isFalse() && opened.word("approvalPolicy") == "never" && opened["activePermissionProfile"] is JsonNull &&
+                    listOf(opened, made).all { it.word("cwd") in here && it.word("model") == model && it.word("modelProvider") == PROVIDER && it.word("reasoningEffort") == EFFORT }
     if (!confirmed) throw Over(SuggestionAnswer.Unavailable)
     return id!!
   }
@@ -324,5 +332,5 @@ private fun JsonElement?.word(): String? = (this as? JsonPrimitive)?.takeIf { it
 private fun JsonObject.word(key: String): String? = this[key].word()
 private fun JsonElement?.number(): Long? = (this as? JsonPrimitive)?.takeIf { !it.isString }?.longOrNull
 private fun JsonElement?.isTrue(): Boolean = (this as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull == true
-private fun JsonElement?.isNothing(): Boolean = this == null || this is JsonNull
+private fun JsonElement?.isFalse(): Boolean = (this as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull == false
 private fun JsonElement?.isEmptyList(): Boolean = this is JsonArray && isEmpty()
