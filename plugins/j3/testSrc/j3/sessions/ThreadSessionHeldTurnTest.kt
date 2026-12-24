@@ -660,6 +660,40 @@ class ThreadSessionHeldTurnTest {
   }
 
   @Test
+  fun `Codex on 2124353e84ff - a message that comes back after its thread was deleted is told to its sender, once`() = withTempHome {
+    agentTest { background ->
+      val f = heldAndQuiet(background)
+      val answer = CompletableDeferred<SteerOutcome>()
+      f.agent.onSteer = { answer.await() }
+      f.fromOther("Which file?")
+      f.await("the agent is asked") { f.agent.steered.size == 1 }
+      assertTrue(f.session.retire(5_000))
+      f.session.dropMessagesOfThreads()
+      assertEquals(emptyList<String>(), events.toList())
+      answer.complete(SteerOutcome.NO_RUNNING_TURN)
+      f.await("its sender is told") { events.isNotEmpty() }
+      delay(50)
+      assertEquals(listOf("dropped Which file?"), events.toList())
+      assertEquals(emptyList<String>(), f.waiting())
+    }
+  }
+
+  @Test
+  fun `Codex on 2124353e84ff - a message that comes back from a turn says so to its sender`() = withTempHome {
+    agentTest { background ->
+      val f = heldAndQuiet(background)
+      f.agent.onSteer = { SteerOutcome.UNSUPPORTED }
+      val held = AtomicInteger()
+      f.session.deliverFromThread(j3.talk.ThreadFacts("other", "Tidy routes", "claude", "/tmp", ThreadState.IDLE, null, false), "Which file?", onDropped = {}, onHeld = { held.incrementAndGet() })
+      f.await("it is back") { f.agent.steered.size == 1 && f.waiting().size == 1 }
+      f.await("its sender knows") { held.get() == 1 }
+      f.agent.end()
+      f.awaitIdle()
+      assertEquals(1, held.get())
+    }
+  }
+
+  @Test
   fun `a thread message that the agent refused goes once at the end of the turn, with one acknowledgement`() = withTempHome {
     agentTest { background ->
       for (answer in listOf(SteerOutcome.NO_RUNNING_TURN, SteerOutcome.UNSUPPORTED)) {

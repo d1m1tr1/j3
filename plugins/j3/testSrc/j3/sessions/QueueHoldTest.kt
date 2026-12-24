@@ -9,6 +9,7 @@ import j3.threads.ThreadStore
 import j3.withTempHome
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -183,6 +184,54 @@ class QueueHoldTest {
       now.join()
       f.idle()
       assertTrue(f.waiting().isEmpty())
+    }
+  }
+
+  @Test
+  fun `Codex on 2124353e84ff - what a Stop held stays paused behind the one that the user sends out of a turn of the agent's own`() = withTempHome {
+    agentTest { background ->
+      val f = ThreadSessionOwnTurnTest.fixture(background, folder = "/tmp", agentId = "own-stop")
+      try {
+        f.session.send("go")
+        val one = f.agent().wake().also { it.send(AgentEvent.MessageChunk("one")) }
+        f.await("the own turn runs") { f.session.busy }
+        f.session.submit("second")
+        f.session.submit("third")
+        f.session.stop()
+        one.finish()
+        f.awaitIdle()
+        assertEquals(QueueHold.STOPPED, f.session.queue.value.hold)
+        val two = f.agent().wake().also { it.send(AgentEvent.MessageChunk("two")) }
+        f.await("the next own turn runs") { f.items().any { it is j3.threads.TranscriptItem.AgentMessage && it.text == "two" } }
+        val seen = java.util.concurrent.CopyOnWriteArrayList<QueueView>()
+        val follow = background.launch(kotlinx.coroutines.Dispatchers.Unconfined) { f.session.queue.collect { seen += it } }
+        f.session.sendNow(f.session.queue.value.messages.first { it.text == "second" }.id).join()
+        two.finish()
+        f.awaitIdle()
+        follow.cancel()
+        assertEquals(listOf("third"), f.session.queue.value.messages.map { it.text })
+        assertEquals(QueueHold.STOPPED, f.session.queue.value.hold)
+        assertEquals(emptyList<QueueView>(), seen.filter { it.messages.size == 1 && it.hold == QueueHold.AFTER_TURN })
+      }
+      finally { f.session.close() }
+    }
+  }
+
+  @Test
+  fun `Codex on 2124353e84ff - the queue is read as it is now, also after a change that the session did not make`() = withTempHome {
+    agentTest { scope ->
+      val f = running(scope)
+      f.session.submit("second")
+      f.session.stop()
+      f.idle()
+      f.holds(QueueHold.STOPPED)
+      f.store.update(f.id) { it.copy(state = ThreadState.SETTLED) }
+      assertEquals(QueueHold.WAITS, f.session.queueNow().hold)
+      assertEquals(QueueHold.WAITS, f.hold)
+      f.session.refuseWork()
+      assertEquals(null, f.hold)
+      f.session.revive()
+      assertEquals(QueueHold.WAITS, f.hold)
     }
   }
 }

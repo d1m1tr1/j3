@@ -177,27 +177,39 @@ internal fun QueuePanel(
   val shape = RoundedCornerShape(KitRadius.dp.card)
   val title = queueTitle(messages.size)
   val announce by rememberUpdatedState(LocalAnnounce.current)
-  LaunchedEffect(head.status == QueueStatus.REVIEW) {
-    if (head.status == QueueStatus.REVIEW) announce("$title, ${head.status.words}")
+  // Each message that comes to need the user is said once, and the queue is not read out for it.
+  val review = switch.approvedForOther.keys
+  val told = remember { HashSet<String>() }
+  LaunchedEffect(review) {
+    val more = review - told
+    told.retainAll(review)
+    told += more
+    if (more.isNotEmpty()) announce("$title, ${chatWord("queue.status.review")}")
   }
+  // The row that `Review` opened: it gets the focus, as the link is gone.
+  var wanted by remember { mutableStateOf<String?>(null) }
   BoxWithConstraints(Modifier.fillMaxWidth()) {
     val scale = Kit.px.body.size / BASE_TYPE
     val narrow = maxWidth < (NARROW * scale).dp
     val source = minOf(maxWidth / 4, (SOURCE_MOST * scale).dp)
-    Column(Modifier.fillMaxWidth().clip(shape).background(colors.surfaceSunken, shape).border(KitSpace.stroke, colors.border, shape)) {
+    // The box and its warning keep their place: this is measured before them, in what the panels over it left.
+    val most = if (maxHeight == Dp.Infinity) Dp.Infinity else (maxHeight - roomOfBox()).coerceAtLeast(Kit.size.row1.dp + S.s1_5)
+    Column(Modifier.fillMaxWidth().heightIn(max = most).clip(shape).background(colors.surfaceSunken, shape).border(KitSpace.stroke, colors.border, shape)) {
       Heading(title, head.status, fold.open) { fold.open = !fold.open }
       if (!fold.open) return@Column
       head.reason?.let { Said(it, colors.inkMuted) }
       // Said here when its row is not in sight.
-      val hidden = messages.firstOrNull { it.id in switch.approvedForOther }?.takeIf { it !in shown }
+      val hidden = messages.firstOrNull { it.id in review && it !in shown }
       if (hidden != null) Said(switch.approvedForOther.getValue(hidden.id), colors.warning) {
         QueueLink(chatWord("queue.review")) {
           fold.all = true
           fold.row = hidden.id
+          wanted = hidden.id
         }
       }
       val room = roomOfRows()
-      Column(Modifier.heightIn(max = room).verticalScroll(rememberScrollState())) {
+      // Measured last: what stands over and under the rows is always there.
+      Column(Modifier.weight(1f, fill = false).heightIn(max = room).verticalScroll(rememberScrollState())) {
         for (message in shown) key(message.id) {
           val open = fold.row == message.id
           val requester = remember { FocusRequester() }.also { rows[message.id] = it }
@@ -216,13 +228,18 @@ internal fun QueuePanel(
                 true
               },
           ) {
+            LaunchedEffect(wanted) {
+              if (wanted != message.id) return@LaunchedEffect
+              requester.requestFocus()
+              wanted = null
+            }
             Line()
             Summary(view, requester) { fold.row = if (open) null else message.id }
-            if (open) Opened(view, room, answerable, running, switch, { sendNow(message.id) }, { edit(message.id); toBox() }, { remove(message.id) })
+            if (open) Opened(view, at, minOf(room, most - Kit.size.controlH.dp * 2), answerable, running, switch, { sendNow(message.id) }, { edit(message.id); toBox() }, { remove(message.id) })
           }
         }
       }
-      if (messages.size > FIRST_ROWS) {
+      if (messages.size > FIRST_ROWS && (fold.all || messages.size > shown.size)) {
         Line()
         MoreRow(if (fold.all) chatWord("queue.showFewer") else chatWord("queue.showMore", messages.size - shown.size)) {
           if (fold.all && first.none { it.id == fold.row }) fold.row = null
@@ -242,6 +259,10 @@ private fun roomOfRows(): Dp {
   val window = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() }
   return if (window <= 0.dp) most else (window * 0.3f).coerceIn((line * 5).dp, most)
 }
+
+/** What the box needs under the queue: two lines of words, its bar, its warning and the room between them. */
+@Composable
+private fun roomOfBox(): Dp = (Kit.px.chat.line * 2 + Kit.size.controlH + Kit.px.secondary.line).dp + S.s8
 
 /** What a row draws. [place]: `message 2 of 5`. [other]: the sentence of a message that was approved for another agent. */
 private class RowView(val message: QueuedMessage, val place: String, val other: String?, val narrow: Boolean, val source: Dp, val open: Boolean)
@@ -353,14 +374,15 @@ private fun Preview(words: String, attached: String?, modifier: Modifier) {
 /** The whole message under its line, in a room of its own that scrolls, and what can be done with it. */
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
-private fun Opened(view: RowView, room: Dp, answerable: Boolean, running: Boolean, switch: QueueSwitch, onSend: () -> Unit, onEdit: () -> Unit, onRemove: () -> Unit) {
+private fun Opened(view: RowView, at: Int, room: Dp, answerable: Boolean, running: Boolean, switch: QueueSwitch, onSend: () -> Unit, onEdit: () -> Unit, onRemove: () -> Unit) {
   val colors = Kit.colors
   val message = view.message
   val own = message.from == null
   // Another thread's message does not start an agent that has taken nothing yet: it goes after the user's own.
   val waits = !own && view.other == null && switch.opening
   val sight = remember { BringIntoViewRequester() }
-  LaunchedEffect(Unit) {
+  // Also when messages before it came or went: what is read does not leave the room of the rows.
+  LaunchedEffect(at) {
     withFrameNanos {}
     sight.bringIntoView()
   }

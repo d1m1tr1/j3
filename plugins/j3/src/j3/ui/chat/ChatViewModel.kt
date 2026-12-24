@@ -1007,17 +1007,19 @@ class ChatViewModel(
    */
   suspend fun sendFromBox(text: String, attachments: List<Attachment> = emptyList(), steer: Boolean = false): Boolean = pressFromBox(text, attachments, steer).sent
 
+  /** The blocks that wait in the box now, by their ids. */
+  fun quoteIds(): Set<String> = quotes.of(threadId).mapTo(HashSet()) { it.id }
+
   /**
    * A press of Send or Steer in the box. [text] and [attachments] are what the box held at the press: which writing
    * that is, is said then, on the caller's thread. The files are looked at once more off it, before anything leaves:
    * one may have gone or grown. What is typed or taken out meanwhile is another writing, and this one does not leave.
+   * [quoted]: the blocks that the box held at the press ([quoteIds]). One that is added later is for the next message.
    */
-  suspend fun pressFromBox(text: String, attachments: List<Attachment> = emptyList(), steer: Boolean = false): BoxPress {
+  suspend fun pressFromBox(text: String, attachments: List<Attachment> = emptyList(), steer: Boolean = false, quoted: Set<String> = quoteIds()): BoxPress {
     val seen = boxWriting(Draft(text, attachments))
     // The files are looked at after this: the user can change the agent meanwhile, and the message was not for that one.
     val pressedAt = session.changeMark
-    // A block that is added meanwhile is for the next message.
-    val quoted = quotes.of(threadId).mapTo(HashSet()) { it.id }
     return withContext(Dispatchers.IO) {
       val problem = if (attachments.isEmpty()) null else firstProblem(attachments)
       if (problem != null) BoxPress(sent = false, problem = problem) else BoxPress(pressed(text, attachments, steer, seen, pressedAt = pressedAt, quotesAtPress = quoted))
@@ -2415,7 +2417,7 @@ class ChatViewModel(
 
   private fun read(look: StoreLook): ChatState {
     // One look: the messages and what holds them are of one moment.
-    val waiting = session.queue.value
+    val waiting = session.queueNow()
     rebuilds++
     val thread = look.thread
     val running = thread?.state == ThreadState.WORKING || thread?.state == ThreadState.WAITING

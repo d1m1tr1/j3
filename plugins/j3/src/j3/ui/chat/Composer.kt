@@ -433,9 +433,10 @@ fun Composer(
     // What the box holds at the press, words and files together: what is typed or taken out later does not go with it.
     val going = attachments
     val leaving = text
+    val quoted = model.quoteIds()
     scope.launch {
       try {
-        val press = model.pressFromBox(leaving, going, steer)
+        val press = model.pressFromBox(leaving, going, steer, quoted)
         if (press.problem != null) {
           // Nothing is sent and nothing leaves the box.
           refusal = "Not sent: ${press.problem} Remove it from the message, or put the file back."

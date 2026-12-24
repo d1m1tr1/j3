@@ -190,7 +190,7 @@ class ComposerKitUiTest {
     val message = j3.sessions.QueuedMessage("m", "Also check the list of files and the keyboard shortcuts.")
     var compact by mutableStateOf(true)
     setContent {
-      Panel(if (compact) KitMode.Dark else KitMode.Light, if (compact) 18 else 13, if (compact) 260 else 580, 240) {
+      Panel(if (compact) KitMode.Dark else KitMode.Light, if (compact) 18 else 13, if (compact) 260 else 580, 460) {
         QueuePanel(listOf(message), answerable = true, running = true,
                    { events.add("send $it") }, { events.add("edit $it") }, { events.add("remove $it") })
       }
@@ -199,7 +199,7 @@ class ComposerKitUiTest {
     val label = onNodeWithText(message.text)
     val send = onNodeWithText("Send now")
     onNodeWithText("Send now can stop the current turn.").assertExists()
-    capturePanel("sample", "queue-compact", 260, 240)
+    capturePanel("sample", "queue-compact", 260, 460)
     assertTrue(send.getBoundsInRoot().top >= label.getBoundsInRoot().bottom)
     send.performClick()
     onNodeWithText("Edit").performClick()
@@ -209,7 +209,7 @@ class ComposerKitUiTest {
       compact = false
     }
     onNodeWithText("Send now can stop the current turn.").assertExists()
-    capturePanel("sample", "queue-wide", 580, 240)
+    capturePanel("sample", "queue-wide", 580, 460)
     assertTrue(send.getBoundsInRoot().top >= label.getBoundsInRoot().bottom)
   }
 

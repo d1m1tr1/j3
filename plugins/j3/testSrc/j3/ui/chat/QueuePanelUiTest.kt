@@ -79,6 +79,7 @@ class QueuePanelUiTest {
   )
 
   private var messages by mutableStateOf(five)
+  private var height by mutableIntStateOf(460)
   private var width by mutableIntStateOf(660)
   private var base by mutableIntStateOf(13)
   private var mode by mutableStateOf(KitMode.Dark)
@@ -93,7 +94,7 @@ class QueuePanelUiTest {
       val kit = kitValues(mode, base)
       JewelTheme(testTheme(kit), swingCompatMode = false) {
         CompositionLocalProvider(LocalKit provides kit, LocalDensity provides Density(1f), LocalAnnounce provides { events += "said $it" }) {
-          Column(Modifier.size(width.dp, 460.dp).background(Kit.colors.surfaceIsland).testTag("sample").padding(S.s3), verticalArrangement = Arrangement.spacedBy(S.s2)) {
+          Column(Modifier.size(width.dp, height.dp).background(Kit.colors.surfaceIsland).testTag("sample").padding(S.s3), verticalArrangement = Arrangement.spacedBy(S.s2)) {
             Column(Modifier.testTag("queue")) {
               QueuePanel(messages, answerable, running = true, { events += "send $it" }, { events += "edit $it" }, { id -> events += "remove $id"; messages = messages.filter { it.id != id } },
                          switch, head, fold) { events += "box" }
@@ -261,6 +262,59 @@ class QueuePanelUiTest {
     onNodeWithText("Remove").assertIsDisplayed()
     val queue = onNodeWithTag("queue").getBoundsInRoot()
     assertTrue(queue.bottom - queue.top <= 300.dp, "$queue")
+  }
+
+  @Test
+  fun `Codex on 2124353e84ff - of two messages for another agent the one that is not shown is said, and Review gives it the focus`() = panel {
+    switch = QueueSwitch(mapOf("m2" to "The second needs you.", "m5" to "The fifth needs you."), agentName = "Codex")
+    head = QueueHead(QueueStatus.REVIEW)
+    onNodeWithText("The fifth needs you.").assertExists()
+    onNodeWithText("Review").requestFocus()
+    onNodeWithText("Review").performKeyInput { pressKey(Key.Enter) }
+    waitForIdle()
+    assertEquals("m5", fold.row)
+    row("message 5 of 5").assertIsFocused()
+  }
+
+  @Test
+  fun `Codex on 2124353e84ff - each message that comes to need the user is said once`() = panel {
+    head = QueueHead(QueueStatus.REVIEW)
+    switch = QueueSwitch(mapOf("m2" to "x"), agentName = "Codex")
+    waitForIdle()
+    switch = QueueSwitch(mapOf("m2" to "x", "m5" to "x"), agentName = "Codex")
+    waitForIdle()
+    messages = five.drop(1)
+    switch = QueueSwitch(mapOf("m2" to "x", "m5" to "x"), agentName = "Codex")
+    waitForIdle()
+    assertEquals(listOf("said Queued · 5, Review needed", "said Queued · 5, Review needed"), events)
+  }
+
+  @Test
+  fun `Codex on 2124353e84ff - a message that comes back to the head leaves the one that is read in sight, and there is no more to show`() = panel {
+    width = 324
+    messages = listOf(five[0], five[1], QueuedMessage("m3", (1..9).joinToString("\n") { "line $it" }))
+    row("You, line 1").performClick()
+    waitForIdle()
+    onNodeWithText("Remove").assertIsDisplayed()
+    messages = listOf(QueuedMessage("m0", "came back")) + messages
+    waitForIdle()
+    onNodeWithText("Remove").assertIsDisplayed()
+    onNodeWithText("Show", substring = true).assertDoesNotExist()
+  }
+
+  @Test
+  fun `Codex on 2124353e84ff - in little room the whole panel leaves the box its place`() = panel {
+    messages = (1..20).map { QueuedMessage("q$it", "message $it") }
+    head = QueueHead(QueueStatus.PAUSED, "You stopped the turn. Send a message or select Send now to go on.")
+    fold.all = true
+    base = 18
+    for (each in listOf(300, 240)) {
+      height = each
+      waitForIdle()
+      val queue = onNodeWithTag("queue").getBoundsInRoot()
+      assertTrue(queue.bottom <= (each - 120).dp, "$each: $queue")
+      onNodeWithText("Queued · 20").assertIsDisplayed()
+    }
   }
 
   @Test

@@ -1911,8 +1911,12 @@ class ChatViewModelTest {
         assertEquals(true, quotes.add(id, quote("before-$steer")))
         // The files of the message are looked at in this moment, and the message is on its way.
         model.beforeSubmit = { quotes.add(id, quote("after-$steer")); model.beforeSubmit = null }
-        assertEquals(true, model.pressFromBox("count", steer = steer).sent)
-        assertEquals(listOf("after-$steer"), quotes.of(id).map { it.id })
+        // Said at the press itself: another one comes before the work of the press begins.
+        val atPress = model.quoteIds()
+        quotes.add(id, quote("between-$steer"))
+        assertEquals(true, model.pressFromBox("count", steer = steer, quoted = atPress).sent)
+        assertEquals(listOf("between-$steer", "after-$steer"), quotes.of(id).map { it.id })
+        quotes.remove(id, "between-$steer")
         fun sent() = store.transcript(id).filterIsInstance<TranscriptItem.UserMessage>()
         while (sent().size < if (steer) 2 else 1) kotlinx.coroutines.delay(10)
         assertEquals(listOf("before-$steer"), sent().last().quotes.map { it.id })
