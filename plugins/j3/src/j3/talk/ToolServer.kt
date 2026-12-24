@@ -155,7 +155,7 @@ private val strictArguments = setOf(TOOL_LIST_STARTED, TOOL_REPORT, TOOL_UPDATES
                               notesToolNames + fileToolNames + browserToolNames
 
 /** Tools marked for immediate loading in MCP `_meta`. Populated only with tools that exist. */
-internal val ALWAYS_LOAD_TOOLS: Set<String> = setOf(TOOL_SHOW_FILE, TOOL_ASK_QUESTIONS)
+internal val ALWAYS_LOAD_TOOLS: Set<String> = setOf(TOOL_SHOW_FILE, TOOL_ASK_QUESTIONS, TOOL_WAIT_FOR)
 
 internal const val INSTRUCTIONS_MAX = 600
 
@@ -164,7 +164,7 @@ private val readOnlyTools: Set<String> = setOf(
   TOOL_EDITOR_CONTEXT, TOOL_FIND_SYMBOL, TOOL_FIND_USAGES, TOOL_FILE_DIAGNOSTICS, TOOL_SHOW_LOCATION,
   TOOL_LIST_ARTIFACTS, TOOL_READ_ARTIFACT, TOOL_COMPARE_PREVIEWS, TOOL_SHOW_ARTIFACT, TOOL_SHOW_FILE, TOOL_READ_NOTES,
   TOOL_LIST_RUNS, TOOL_RUN_RESULT, TOOL_TURN_DIFF, TOOL_SCOPE, TOOL_CONTEXT, TOOL_HISTORY,
-  TOOL_LIST_STARTED, TOOL_UPDATES,
+  TOOL_LIST_STARTED, TOOL_UPDATES, TOOL_WAIT_FOR,
 ) + browserReadToolNames
 
 private val destructiveTools: Set<String> = setOf(TOOL_UPDATE_NOTES, TOOL_STOP)
@@ -209,7 +209,11 @@ internal fun toolInstructions(allowed: Set<String>, isReview: Boolean): String {
     if (!isReview && TOOL_ASK_QUESTIONS in allowed) add("Ask up to four questions beside a picture.")
     if (!isReview && TOOL_ADD_NOTE in allowed) add("Add a line to this thread's notes.")
   }
+  val line3 = buildList {
+    if (!isReview && TOOL_WAIT_FOR in allowed) add("Wait for a run, checks or a release on GitHub without polling.")
+  }
   if (line2.isNotEmpty()) lines += line2.joinToString(" ")
+  if (line3.isNotEmpty()) lines += line3.joinToString(" ")
   return lines.joinToString("\n").take(INSTRUCTIONS_MAX)
 }
 
@@ -391,6 +395,15 @@ private val TOOLS: List<JsonObject> = (listOf(
   tool(TOOL_LIST_STARTED, "List up to $STARTED_LIST_MAX threads this thread started directly in this project, most recently updated first. " +
                           "Returns id, title, state, lastOutcome, agent, archived and stoppable, with a truncated flag. " +
                           "Also reports whether $TOOL_READ and $TOOL_SEND are enabled. No messages or notes.") {},
+  tool(TOOL_WAIT_FOR, "Wait for a GitHub Actions run, pull request checks or a release tag without polling in a shell loop. " +
+                      "At most $MAX_WAITS_PER_THREAD waits per thread. Refused in review threads.") {
+    putJsonObject("kind") { put("type", "string"); putJsonArray("enum") { add("run"); add("checks"); add("release") } }
+    putJsonObject("id") { put("type", "string"); put("minLength", 1); put("maxLength", 128) }
+    putJsonObject("minutes") { put("type", "integer"); put("minimum", WAIT_MINUTES_MIN); put("maximum", WAIT_MINUTES_MAX) }
+  },
+  tool(TOOL_STOP_WAITING, "Stop an active GitHub wait in this thread by its id.") {
+    putJsonObject("id") { put("type", "string"); put("minLength", 1); put("maxLength", 128) }
+  },
 ) + taskSchemas + browserSchemas).map(::withToolHints)
 
 private val TOOL_NAMES: List<String> = TOOLS.map { (it["name"] as JsonPrimitive).content }
@@ -432,6 +445,14 @@ private fun tool(name: String, description: String, properties: kotlinx.serializ
       }
       TOOL_ASK_QUESTIONS -> {
         putJsonArray("required") { add("questions") }
+        put("additionalProperties", false)
+      }
+      TOOL_WAIT_FOR -> {
+        putJsonArray("required") { add("kind"); add("id") }
+        put("additionalProperties", false)
+      }
+      TOOL_STOP_WAITING -> {
+        putJsonArray("required") { add("id") }
         put("additionalProperties", false)
       }
       TOOL_LIST_DECISIONS -> {

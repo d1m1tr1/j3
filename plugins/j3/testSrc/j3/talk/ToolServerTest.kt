@@ -1651,7 +1651,7 @@ class ToolServerTest {
 
   @Test
   fun initializeInstructionsReflectEnabledToolsAndNameNoUnbuiltTools() {
-    val unbuilt = listOf("wait_for", "stop_waiting", "issue_list", "issue_read", "issue_change", "ask_reviewer", "report_findings")
+    val unbuilt = listOf("issue_list", "issue_read", "issue_change", "ask_reviewer", "report_findings")
     // Default host has messaging tools only (no add_note, no show_file)
     val base = answered(host, """{"jsonrpc":"2.0","id":1,"method":"initialize"}""")["result"]!!.jsonObject["instructions"]!!.jsonPrimitive.content
     assertTrue(base.length <= INSTRUCTIONS_MAX)
@@ -1730,7 +1730,7 @@ class ToolServerTest {
         for (tool in tools) {
           val name = tool["name"]!!.jsonPrimitive.content
           val meta = tool["_meta"]?.jsonObject
-          val expected = if (name == TOOL_SHOW_FILE || name == TOOL_ASK_QUESTIONS) kotlinx.serialization.json.JsonPrimitive(true) else null
+          val expected = if (name == TOOL_SHOW_FILE || name == TOOL_ASK_QUESTIONS || name == TOOL_WAIT_FOR) kotlinx.serialization.json.JsonPrimitive(true) else null
           assertEquals(expected, meta?.get("anthropic/alwaysLoad"), name)
           assertEquals(expected, meta?.get("antigravity/alwaysLoad"), name)
         }

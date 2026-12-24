@@ -187,6 +187,8 @@ data class J3Thread(
   val autoContinueCount: Int = 0,
   /** True when the 4th automatic continuation is held for the user to press `Continue` (#92). */
   val continueWaiting: Boolean = false,
+  /** Active and completed GitHub waits started by `wait_for` (#92). */
+  val waits: List<j3.talk.ThreadWait> = emptyList(),
   /** The pull request of the thread's branch as `gh` last said, for its chip; null when none was read. */
   val pull: j3.pulls.PullRef? = null,
   /** `gh` was asked for the pull request of the thread's branch, of every state, and [pull] is its answer: none says `no PR`. */
