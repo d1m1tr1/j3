@@ -42,7 +42,7 @@ private val ENDED_WELL = setOf("success", "skipped", "neutral", "null", null)
 private val GH_JSON = Json { ignoreUnknownKeys = true }
 
 /** Result of invoking the `gh` CLI (seam for fake `gh` processes in tests). */
-internal data class GhCommandOutput(val exitCode: Int, val stdout: String, val stderr: String)
+data class GhCommandOutput(val exitCode: Int, val stdout: String, val stderr: String)
 
 /** Runs `gh` with a bounded timeout and stdout/stderr cap. Destroys unfinished processes on interrupt. Never logs credentials. */
 internal fun runGhProcess(args: List<String>, executable: String = "gh", timeoutSeconds: Long = GH_TIMEOUT_SECONDS, env: Map<String, String> = emptyMap()): GhCommandOutput? {

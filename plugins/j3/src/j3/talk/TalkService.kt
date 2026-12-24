@@ -268,6 +268,15 @@ class TalkService(
   /** Probe seam for `wait_for` / `WaitPoller` (fake `gh` in tests). */
   private val waitProbe: (repo: String, kind: WaitKind, targetId: String, boundTo: String?) -> WaitProbe =
     { repo, kind, targetId, boundTo -> ghWaitProbe(repo, kind, targetId, boundTo) },
+  /** Process seam for GitHub issue tools (`issue_list`, `issue_read`, `issue_change`). */
+  private val issueRunner: (args: List<String>, stdin: String?) -> Pair<GhCommandOutput?, GhFailure> =
+    { args, stdin -> runGhWithStdin(args, stdin) },
+  /** Optional board metadata provider for `issue_read` and live `issue_change` version checks. */
+  private val issueBoardMeta: (J3Thread, Int?) -> IssueBoardMeta = { _, _ -> IssueBoardMeta() },
+  /** Saved GitHub board choice per project path (`Settings › Git`, #92). */
+  private val projectBoardChoice: (projectPath: String) -> ProjectBoardChoice? = { null },
+  /** Injectable test gate; production always uses [FLUENT_ISSUES_ENABLED] (false until F5/F6 cards ship). */
+  private val issuesEnabled: Boolean = FLUENT_ISSUES_ENABLED,
   /** Called after a wait finishes and schedules a durable message so the session drains it through `mayGive()`. */
   private val onDurableWaiting: (threadId: String) -> Unit = {},
 ) : TalkHost, TalkLink, AutoCloseable {
@@ -395,7 +404,7 @@ class TalkService(
       else remove(TOOL_ASK_DECISION)
     }
     if (waitsOn(self)) addAll(waitToolNames)
-    if (FLUENT_ISSUES_ENABLED) {
+    if (issuesEnabled) {
       add(TOOL_ISSUE_LIST)
       add(TOOL_ISSUE_READ)
       if (store.get(self.id)?.isReview != true) add(TOOL_ISSUE_CHANGE)
@@ -518,8 +527,204 @@ class TalkService(
     return artifactCall(store, thread, name, args, hosts, mask) { valid() }
   }
 
-  override fun issues(self: ThreadFacts, name: String, args: JsonObject, generation: Long): JsonObject =
-    toolResult("Issues are unavailable for this thread.", true)
+  override fun issues(self: ThreadFacts, name: String, args: JsonObject, generation: Long): JsonObject {
+    fun denied(msg: String = "Issues are unavailable for this thread.") = toolResult(msg, true)
+    if (!issuesEnabled || name !in issueToolNames) return denied()
+    val prompt = browserTurn(self.id) ?: return denied()
+    val thread = store.get(self.id) ?: return denied()
+    val stopped = synchronized(lock) { stops[self.id] }
+    fun valid(): Boolean {
+      if (!server.isCurrent(self.id, generation) || browserTurn(self.id) != prompt || Thread.currentThread().isInterrupted) return false
+      val now = store.get(self.id) ?: return false
+      if (now.projectPath != self.project || now.archivedAt != null || !now.hasRunningTurn() ||
+          now.turnStartedAt != thread.turnStartedAt) return false
+      return synchronized(lock) { live(self.id, generation) && stops[self.id] == stopped }
+    }
+    if (!valid()) return denied()
+    val repo = waitRepo(thread)
+    val readRunner: (List<String>) -> Pair<GhCommandOutput?, GhFailure> = { ghArgs -> issueRunner(ghArgs, null) }
+    fun configuredBoard(t: J3Thread): ProjectBoardChoice? =
+      projectBoardChoice(t.projectPath)?.takeIf { !it.none && !it.boardId.isNullOrBlank() }
+    fun boardMetaFor(t: J3Thread, num: Int?): Pair<IssueBoardMeta?, GhFailure> {
+      val choice = configuredBoard(t)
+      return if (choice != null && !repo.isNullOrBlank() && num != null) {
+        fetchIssueBoardMeta(repo, num, choice, issueRunner)
+      }
+      else {
+        issueBoardMeta(t, num) to GhFailure.NONE
+      }
+    }
+    return when (name) {
+      TOOL_ISSUE_LIST -> {
+        val mask = server.maskActiveSecrets(setOf(self.id))
+        val choice = configuredBoard(thread)
+        issueListCall(
+          repo = repo,
+          args = args,
+          mask = mask,
+          runner = readRunner,
+          columnFor = if (choice == null) { n -> issueBoardMeta(thread, n).column } else null,
+          columnsFor = if (choice != null && !repo.isNullOrBlank()) {
+            { nums -> fetchIssuesBoardColumns(repo, nums, choice, issueRunner) }
+          }
+          else null,
+          valid = ::valid,
+        )
+      }
+      TOOL_ISSUE_READ -> {
+        val mask = server.maskActiveSecrets(setOf(self.id))
+        val (userRes, uFail) = readRunner(listOf("api", "--hostname", "github.com", "user"))
+        val currentLogin = if (userRes != null && uFail == GhFailure.NONE) {
+          runCatching {
+            kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+              .parseToJsonElement(userRes.stdout)
+              .let { (it as? JsonObject)?.get("login") as? JsonPrimitive }
+              ?.content
+          }.getOrNull()
+        }
+        else null
+        issueReadCall(
+          repo = repo,
+          currentLogin = currentLogin,
+          args = args,
+          mask = mask,
+          runner = readRunner,
+          boardInfo = { n -> boardMetaFor(thread, n).first ?: IssueBoardMeta() },
+          valid = ::valid,
+        )
+      }
+      TOOL_ISSUE_CHANGE -> synchronized(issueThreadLock(self.id)) {
+        if (!valid()) return@synchronized denied()
+        val initial = store.get(self.id) ?: return@synchronized denied()
+        if (initial.isReview) return@synchronized denied("Review threads cannot change GitHub issues.")
+        if (repo.isNullOrBlank()) return@synchronized denied("This project has no GitHub repository.")
+        val act = IssueAct.parse((args["act"] as? JsonPrimitive)?.takeIf { it.isString }?.content)
+        val num = (args["number"] as? JsonPrimitive)?.content?.toIntOrNull()
+        val boardChoice = projectBoardChoice(initial.projectPath)
+        val boardConfigured = boardChoice != null && !boardChoice.none && !boardChoice.boardId.isNullOrBlank()
+        val (meta, boardFail) = boardMetaFor(initial, num)
+        if (act == IssueAct.MOVE && (meta == null || boardFail != GhFailure.NONE)) {
+          return@synchronized denied("Not moved. ${ghErrorSentence(if (boardFail == GhFailure.NONE) GhFailure.OTHER else boardFail)}")
+        }
+        // When the board cannot be read, non-move acts continue with empty board metadata.
+        val effectiveMeta = meta ?: IssueBoardMeta()
+        // Fetch live GitHub context while holding the thread lock, then recheck thread/mode/generation (C1).
+        val (liveCtx, ctxFail) = fetchLiveIssueRepoContext(repo, num, effectiveMeta, readRunner)
+        if (liveCtx == null || ctxFail != GhFailure.NONE) {
+          return@synchronized denied(ghErrorSentence(ctxFail))
+        }
+        if (!valid()) return@synchronized denied()
+        val current = store.get(self.id) ?: return@synchronized denied()
+        val mask = server.maskActiveSecrets(setOf(self.id))
+        val decision = evaluateIssueChange(
+          mode = current.permissionMode,
+          isReview = current.isReview,
+          args = args,
+          context = liveCtx,
+          existingRecords = current.issueChanges,
+          grant = current.issueAutoGrant,
+          mask = mask,
+          now = clock(),
+          allowMove = boardConfigured || !effectiveMeta.boardId.isNullOrBlank(),
+        )
+        when (decision) {
+          is IssueChangeDecision.Refused -> toolResult(decision.message, true)
+          is IssueChangeDecision.Replay -> toolResult(
+            buildJsonObject {
+              put("status", decision.record.status.name.lowercase())
+              put("record_id", decision.record.id)
+              decision.record.url?.let { put("url", it) }
+              decision.record.resultLine?.let { put("message", it) }
+            }.toString(),
+            decision.record.status == IssueChangeStatus.FAILED_NOT_SENT,
+          )
+          is IssueChangeDecision.NeedsCard -> {
+            store.setIssueChanges(self.id) { it + decision.record }
+            toolResult(
+              buildJsonObject {
+                put("status", "pending_card")
+                put("record_id", decision.record.id)
+                put("duplicate_warning", decision.duplicateWarning)
+                put("message", "Waiting for the user to confirm this GitHub change.")
+              }.toString(),
+              false,
+            )
+          }
+          is IssueChangeDecision.SendNow -> {
+            val hasGrant = current.issueAutoGrant?.covers(
+              liveCtx.repoId, liveCtx.accountHash, liveCtx.isPublic, decision.record.boardId,
+            ) == true
+            val reval = revalidateBeforeSend(
+              record = decision.record,
+              liveMode = current.permissionMode,
+              liveContext = liveCtx,
+              userPressedCard = false,
+              hasValidGrant = hasGrant,
+            )
+            if (reval != null) {
+              if (current.issueAutoGrant != null && !hasGrant) store.setIssueAutoGrant(self.id, null)
+              return@synchronized toolResult(reval, true)
+            }
+            fun persistRecord(updated: IssueChangeRecord) {
+              store.setIssueChanges(self.id) { list ->
+                val idx = list.indexOfFirst { it.id == updated.id }
+                if (idx >= 0) list.toMutableList().apply { this[idx] = updated } else list + updated
+              }
+            }
+            persistRecord(decision.record)
+            val ended = if (decision.record.act == IssueAct.MOVE) {
+              executeBoardMoveRecord(
+                record = decision.record.copy(sentAt = clock()),
+                meta = effectiveMeta,
+                targetColumn = decision.record.toColumn.orEmpty(),
+                persist = ::persistRecord,
+                mask = server.maskActiveSecrets(setOf(self.id)),
+                stillAllowed = {
+                  val nowT = store.get(self.id)
+                  when {
+                    !valid() -> "The session or turn is no longer active."
+                    nowT == null -> "The thread was removed."
+                    nowT.permissionMode == PermissionMode.PLAN -> "This thread is in Plan mode now."
+                    nowT.permissionMode != PermissionMode.FULL_ACCESS &&
+                      nowT.issueAutoGrant?.covers(liveCtx.repoId, liveCtx.accountHash, liveCtx.isPublic, decision.record.boardId) != true ->
+                      "This thread no longer allows posting without asking."
+                    boardConfigured && projectBoardChoice(nowT.projectPath)?.boardId != decision.record.boardId ->
+                      "The project's board changed."
+                    else -> null
+                  }
+                },
+                runner = issueRunner,
+              )
+            }
+            else {
+              executeIssueChangeOnce(
+                record = decision.record,
+                body = decision.record.bodyShown,
+                persist = ::persistRecord,
+                mask = server.maskActiveSecrets(setOf(self.id)),
+                title = decision.record.title,
+                labels = decision.record.labels,
+                column = decision.record.toColumn,
+                labelsPresent = decision.record.labelsPresent,
+                now = clock(),
+                runner = issueRunner,
+              )
+            }
+            toolResult(
+              buildJsonObject {
+                put("status", ended.status.name.lowercase())
+                put("record_id", ended.id)
+                ended.url?.let { put("url", it) }
+                ended.resultLine?.let { put("message", it) }
+              }.toString(),
+              ended.status == IssueChangeStatus.FAILED_NOT_SENT,
+            )
+          }
+        }
+      }
+      else -> denied()
+    }
+  }
 
   override fun waits(self: ThreadFacts, name: String, args: JsonObject, generation: Long): JsonObject {
     fun denied() = toolResult("Waiting is unavailable for this thread or turn.", true)
@@ -859,7 +1064,7 @@ class TalkService(
   override fun toolsFor(thread: J3Thread): j3.agents.AgentTools? {
     val self = factsOf(thread)
     if (levelOf(thread.projectPath) == Level.OFF && !startsOn(thread.projectPath) &&
-        !browserOn(self) && !notesOn(self) && !artifactsOn(self)) return null
+        !browserOn(self) && !notesOn(self) && !artifactsOn(self) && !issuesEnabled) return null
     return Lease(thread.id).open()
   }
 
