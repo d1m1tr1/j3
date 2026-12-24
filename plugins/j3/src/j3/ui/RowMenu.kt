@@ -48,7 +48,7 @@ fun rowMenu(
   thread: J3Thread, unread: Boolean, scratch: Boolean, browser: Boolean = false, preview: Boolean = false,
 ): List<RowMenuEntry> {
   val out = ArrayList<RowMenuEntry>()
-  out += RowMenuEntry(RowAct.RENAME, "Rename…")
+  out += RowMenuEntry(RowAct.RENAME, "Rename")
   out += if (thread.pinned) RowMenuEntry(RowAct.UNPIN, "Unpin") else RowMenuEntry(RowAct.PIN, "Pin")
   // Unread means "a finished turn not looked at": a thread that has finished none has nothing to mark, and a settled
   // thread is never unread ([isUnread]): the board's menu of a settled thread has neither entry.

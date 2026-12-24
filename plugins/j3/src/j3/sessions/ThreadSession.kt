@@ -2799,6 +2799,24 @@ class ThreadSession(
     return true
   }
 
+  private val titleQueue = TitleQueue(
+    scope,
+    send = { entry ->
+      val conn = connection ?: return@TitleQueue false
+      if (!conn.canSetTitle) return@TitleQueue false
+      conn.setTitle(entry.text)
+    },
+    onSent = { entry ->
+      val current = store.get(threadId) ?: return@TitleQueue
+      store.clearNameToSendIfMatch(threadId, entry.number, current.sessionId, current.agentId)
+    },
+  )
+
+  /** Sends [entry] to the active agent connection if it supports session titles (#99). Never starts an agent. */
+  internal fun sendTitleIfActive(entry: j3.threads.NameToSend) {
+    if (connection?.canSetTitle == true) titleQueue.offer(entry)
+  }
+
   /** Gets the agent for the message. False when there is none, and after a Stop. */
   private suspend fun connectTurn(run: TurnRun): Boolean {
     val reducer = run.reducer
@@ -6375,6 +6393,7 @@ class ThreadSession(
       modeDue = null
       // A close since the publish took the agent and closed it: it is not used.
       if (connection !== fresh) return endedNotice()
+      store.get(threadId)?.let { j3.threads.effectiveNameToSend(it) }?.let(::sendTitleIfActive)
       // From here on: what the agent says about its mode before j3 put it in the thread's mode is not news.
       announcements = scope.launch { fresh.modeAnnouncements.collect { modeAnnouncedBetweenTurns(fresh, it.modeId) } }
       listings = scope.launch { fresh.modelAnnouncements.collect { modelsListed(fresh, it) } }

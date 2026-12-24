@@ -1089,10 +1089,14 @@ internal class ThreadsController(private val project: Project, private val scope
     fun run(act: RowAct) {
       when (act) {
         RowAct.RENAME -> {
-          val name = Messages.showInputDialog(project, "Name of the thread:", "Rename Thread", null, thread.title, null)?.trim()
-          // The store writes the thread's file: off the UI thread. A thread that was deleted meanwhile has no name to change.
-          if (!name.isNullOrEmpty()) scope.launch(Dispatchers.IO) {
-            try { sessions.store.update(threadId) { it.copy(title = name) } } catch (_: IllegalStateException) {}
+          val name = Messages.showInputDialog(project, "Name of the thread:", "Rename Thread", null, thread.title, null)
+          // The store writes the thread's file disk-first off the UI thread without changing updatedAt or continueAt (#99).
+          if (name != null) scope.launch(Dispatchers.IO) {
+            try {
+              val updated = sessions.store.setTitle(threadId, name)
+              updated?.nameToSend?.let { sessions.getOrNull(threadId)?.sendTitleIfActive(it) }
+            }
+            catch (_: IllegalStateException) {}
           }
         }
         // What the menu said is what is done, off the UI thread: the store writes a file.
