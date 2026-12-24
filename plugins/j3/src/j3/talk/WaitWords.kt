@@ -77,8 +77,9 @@ internal fun waitEndWords(wait: ThreadWait): String {
 /** Whether [thread] waits for something on GitHub: it stands under Working, and is not said to be finished. */
 internal fun isWaiting(thread: j3.threads.J3Thread): Boolean = thread.waits.any { it.outcome == null }
 
-/** What the row of [thread] says of its waits: what ended while `Continue` is offered, else what it waits for. Null for neither. */
+/** What the row of [thread] says of GitHub: what the user is asked, else of its waits: what ended while `Continue` is offered, else what it waits for. Null for neither. */
 internal fun waitRowWords(thread: j3.threads.J3Thread): String? {
+  asksOnGitHub(thread)?.let { return it }
   if (j3.threads.showsContinueStrip(thread)) {
     // Not a note, which goes with it and needs no `Continue`.
     val ids = thread.durableMessages.filter { it.state == j3.threads.DurableState.WAITING && it.kind != j3.threads.DurableKind.PASSIVE_NOTE }.mapTo(HashSet()) { it.id }

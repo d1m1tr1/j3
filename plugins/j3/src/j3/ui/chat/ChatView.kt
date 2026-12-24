@@ -540,7 +540,9 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
       DecisionPanel(state.pendingDecisions, state.takesAnswers, blocked, model::answerDecision)
       // A request for approval and a question that holds the turn stand before it. The picks stay meanwhile.
       val behind = state.question != null || state.gone != null || state.questions != null && state.openRequests > 0 && liveApproval(state.items, state.running)
-      QuestionsPanel(state.questions, state.questionsAside, state.takesAnswers, behind, model::answerQuestions, questionsRoom(tabHeight)) { boxAsked.intValue++ }
+      val github = state.issue != null || state.boardAsk != null
+      IssuePanel(state.issue, state.boardAsk, state.issueAgent, state.agentName, state.permissionMode, state.takesAnswers, behind || state.openRequests > 0 && liveApproval(state.items, state.running), issueRoom(tabHeight), model::pressIssue, model::pickBoard, model::boardLater, model::lookForBoards)
+      QuestionsPanel(state.questions, state.questionsAside, state.takesAnswers, behind || github, model::answerQuestions, questionsRoom(tabHeight)) { boxAsked.intValue++ }
     }
     state.question?.let { question ->
       QuestionPanel(question, state.agentName, state.takesAnswers, state.permissionMode, state.modeBeforePlan, onBuild = { answers -> model.answerAndBuild(question.key, answers) },
@@ -654,6 +656,8 @@ private fun ItemView(item: TranscriptItem, model: ChatViewModel, onOpenDiff: (Fi
                                 }
                                 else if (item.questionSetReply != null) AnsweredQuestions(item.questionSetReply, model.state.collectAsState().value.questionSets[item.questionSetReply.setId])
                                 else if (item.waitEnd != null) WaitEndLine(item.waitEnd)
+                                else if (item.issueEnd != null) IssueEndOf(item.issueEnd, model)
+                                else if (item.noBoard) NoBoardLine(item.text, model::lookForBoards)
                                 else if (item.signIn) SignInNotice(item, model)
                                 else if (item.location != null || item.artifactId != null) FileNotice(item, model.threadId, onOpenDiff)
                                 else if (item.opens != null) RuleNotice(item.text)
@@ -1246,6 +1250,13 @@ internal fun ToolCallView(item: TranscriptItem.ToolCall, onOpenDiff: (FileDiff) 
            modifier = Modifier.padding(start = S.s4, top = S.s1).border(KitSpace.stroke, colors.border, RoundedCornerShape(KitRadius.dp.control)).padding(S.s2))
     }
   }
+}
+
+/** The line of a change on GitHub that ended. Whether it can be tried again is said by the thread. */
+@Composable
+private fun IssueEndOf(record: j3.talk.IssueChangeRecord, model: ChatViewModel) {
+  val state by model.state.collectAsState()
+  IssueEndLine(IssueEndState(record, record.id in state.issuesAgain), model::pressIssue)
 }
 
 @OptIn(ExperimentalLayoutApi::class)

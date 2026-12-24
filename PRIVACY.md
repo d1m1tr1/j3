@@ -33,10 +33,10 @@ The check for new versions and the suggestions are on at first. Each has a switc
 | You fetch or pull | The same. Fetching in the background is off until you turn it on in Settings › Git and pull requests |
 | The Pull requests window is shown | Your own `gh` reads the pull requests: when the window opens, when you change the project, branch or choice in it, and on Refresh. At most once a minute for each project |
 | An agent waits for a run, the checks of a pull request or a release | Your own `gh` asks GitHub every 30 seconds, or every 60 for a release, until it ends or the time is over. After a failure it asks less often. It goes on after a restart of j3. Stop waiting ends it |
-| An agent reads or changes an issue of the project's repository, or a card on its board | Your own `gh`. j3 shows you each change first. In Full access a change goes at once, and also after you chose Don't ask again in this thread. In Plan it is refused |
+| An agent reads or changes an issue of the project's repository, or a card on its board | Your own `gh`. j3 shows you each change first. In Full access a change goes at once, and also after you chose Don't ask again in this thread. In Plan it is refused. When an agent reads an issue, `gh` also names your GitHub account, so that j3 can mark your own words as yours |
 | You open Commit & PR, create or review a pull request, post a comment, or press Review feedback | Your own `gh` reads or writes that pull request |
 
-j3 does not read the sign-in of `gh`.
+j3 never reads the password or the token of `gh`.
 
 ### For j3 itself
 

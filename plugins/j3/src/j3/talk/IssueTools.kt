@@ -10,6 +10,7 @@ import kotlinx.serialization.json.add
 import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -45,6 +46,9 @@ enum class GhFailure {
   TIMED_OUT,
   AUTH_LOST,
   FORBIDDEN,
+
+  /** `gh` is signed in without the right to use boards. */
+  NO_SCOPE,
   NOT_FOUND,
   RATE_LIMITED,
   OVERSIZED,
@@ -68,8 +72,9 @@ internal fun runGhWithStdin(
   stdin: String? = null,
   executable: String = "gh",
   timeoutSeconds: Long = 20L,
+  env: Map<String, String> = emptyMap(),
 ): Pair<GhCommandOutput?, GhFailure> = synchronized(oneGhAtATime) {
-  val proc = try { ProcessBuilder(listOf(executable) + args).start() }
+  val proc = try { ProcessBuilder(listOf(executable) + args).apply { environment().putAll(env) }.start() }
   catch (e: java.io.IOException) {
     return@synchronized null to GhFailure.NOT_INSTALLED
   }
@@ -138,6 +143,7 @@ internal fun classifyGhFailure(stderr: String): GhFailure {
   return when {
     "timed out" in lower || "timeout" in lower || "deadline exceeded" in lower -> GhFailure.TIMED_OUT
     "not logged in" in lower || "auth login" in lower || "http 401" in lower || "bad credentials" in lower -> GhFailure.AUTH_LOST
+    "required scopes" in lower || "missing required scope" in lower || "insufficient_scopes" in lower -> GhFailure.NO_SCOPE
     "http 403" in lower && ("rate limit" in lower || "secondary rate" in lower) -> GhFailure.RATE_LIMITED
     "http 403" in lower || "forbidden" in lower || "resource not accessible" in lower -> GhFailure.FORBIDDEN
     "http 404" in lower || "not found" in lower -> GhFailure.NOT_FOUND
@@ -417,17 +423,19 @@ internal fun fetchLiveIssueRepoContext(
   val isPr = "pull_request" in issueObj
   val updatedAt = issueObj["updated_at"]?.jsonPrimitive?.content.orEmpty()
   val ver = issueVersion(updatedAt, boardMeta.boardId, boardMeta.cardId, boardMeta.fieldId, boardMeta.column)
-  return IssueRepoContext(repo, repoId, accountHash, isPublic, currentVersion = ver, boardId = boardMeta.boardId, isPullRequest = isPr) to GhFailure.NONE
+  return IssueRepoContext(repo, repoId, accountHash, isPublic, currentVersion = ver, boardId = boardMeta.boardId, isPullRequest = isPr,
+    issueTitle = issueObj["title"]?.jsonPrimitive?.contentOrNull, issueBody = issueObj["body"]?.jsonPrimitive?.contentOrNull) to GhFailure.NONE
 }
 
 internal fun ghErrorSentence(fail: GhFailure): String = when (fail) {
-  GhFailure.NOT_INSTALLED -> "gh is not installed. Install GitHub CLI and sign in."
-  GhFailure.AUTH_LOST -> "gh is not signed in. Sign in in a terminal and try again."
-  GhFailure.FORBIDDEN -> "This account may not access this repository on GitHub."
-  GhFailure.NOT_FOUND -> "The issue was not found on GitHub."
-  GhFailure.RATE_LIMITED -> "GitHub takes no more requests right now. Try again later."
-  GhFailure.TIMED_OUT -> "GitHub did not answer in time."
-  GhFailure.NO_NETWORK -> "GitHub could not be reached."
-  GhFailure.OVERSIZED -> "GitHub returned too much data."
-  else -> "Could not read issues from GitHub."
+  GhFailure.NOT_INSTALLED -> issueWord("gh.noGh")
+  GhFailure.AUTH_LOST -> issueWord("gh.signedOut")
+  GhFailure.NO_SCOPE -> issueWord("gh.scope")
+  GhFailure.FORBIDDEN -> issueWord("gh.forbidden")
+  GhFailure.NOT_FOUND -> issueWord("gh.notFound")
+  GhFailure.RATE_LIMITED -> issueWord("gh.rate")
+  GhFailure.TIMED_OUT -> issueWord("gh.time")
+  GhFailure.NO_NETWORK -> issueWord("gh.offline")
+  GhFailure.OVERSIZED -> issueWord("gh.big")
+  else -> issueWord("gh.other")
 }

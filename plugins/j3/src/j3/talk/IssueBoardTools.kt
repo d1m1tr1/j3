@@ -21,6 +21,8 @@ private val BOARD_JSON = Json { ignoreUnknownKeys = true }
 data class ProjectBoardChoice(
   val boardId: String? = null,
   val title: String? = null,
+  /** Whose board it is, as GitHub names them. */
+  val owner: String? = null,
   /** True when the user explicitly chose "No board for this project". */
   val none: Boolean = false,
 )
@@ -58,7 +60,7 @@ internal fun executeBoardMoveTwoStep(
   stillAllowed()?.let { refusal ->
     val failed = record.copy(
       status = IssueChangeStatus.FAILED_NOT_SENT,
-      resultLine = "Not moved. $refusal",
+      resultLine = issueWord("end.notMoved", refusal),
       canTryAgain = false,
       bodyShown = record.bodyShown?.take(200),
     )
@@ -76,7 +78,7 @@ internal fun executeBoardMoveTwoStep(
       val unclear = addFail == GhFailure.TIMED_OUT || addFail == GhFailure.OVERSIZED || addFail == GhFailure.OTHER || addFail == GhFailure.NONE
       val failed = record.copy(
         status = if (unclear) IssueChangeStatus.NOT_KNOWN else IssueChangeStatus.FAILED_NOT_SENT,
-        resultLine = if (unclear) "GitHub did not answer clearly. #${record.number} may be on the board: look first." else "Not moved. Could not add #${record.number} to the board.",
+        resultLine = issueWord(if (unclear) "unknown.add" else "end.notAdded", record.number ?: ""),
         canTryAgain = !unclear && mayOfferTryAgain(addFail),
       )
       persist(failed)
@@ -90,7 +92,7 @@ internal fun executeBoardMoveTwoStep(
   stillAllowed()?.let { refusal ->
     val partial = afterStep1.copy(
       status = IssueChangeStatus.FAILED_NOT_SENT,
-      resultLine = "#${record.number} is on the board now, but not in $targetColumn. $refusal",
+      resultLine = issueWord("end.half", record.number ?: "", targetColumn) + " " + refusal,
       canTryAgain = false,
       bodyShown = record.bodyShown?.take(200),
     )
@@ -104,10 +106,10 @@ internal fun executeBoardMoveTwoStep(
     val partial = afterStep1.copy(
       status = if (unclear) IssueChangeStatus.NOT_KNOWN else IssueChangeStatus.FAILED_NOT_SENT,
       resultLine = if (unclear) {
-        "#${record.number} is on the board now, but could not verify whether it moved to $targetColumn. Check the board first."
+        issueWord("unknown.half", record.number ?: "", targetColumn)
       }
       else {
-        "#${record.number} is on the board now, but not in $targetColumn."
+        issueWord("end.half", record.number ?: "", targetColumn)
       },
       canTryAgain = false,
     )
@@ -117,7 +119,7 @@ internal fun executeBoardMoveTwoStep(
   val done = afterStep1.copy(
     status = IssueChangeStatus.SUCCEEDED,
     toColumn = targetColumn,
-    resultLine = "Moved #${record.number} to $targetColumn",
+    resultLine = doneWords(IssueAct.MOVE, record.number, null, targetColumn),
     canTryAgain = false,
   )
   persist(done)
@@ -482,22 +484,22 @@ internal fun executeBoardMoveRecord(
   }
   val boardId = record.boardId
   if (boardId.isNullOrBlank() || meta.boardId != boardId) {
-    return refuseMove("Not moved. The project's board does not match the confirmed card.")
+    return refuseMove(issueWord("end.moveBoard"))
   }
   if (record.toColumn != null && targetColumn != record.toColumn) {
-    return refuseMove("Not moved. The column changed after confirmation.")
+    return refuseMove(issueWord("end.moveChanged"))
   }
   if (record.contentHash.isNotEmpty() &&
       changeContentHash(record.act, record.number, record.title, record.bodyShown, record.labels, targetColumn, record.labelsPresent) != record.contentHash) {
-    return refuseMove("Not moved. The move details changed after confirmation.")
+    return refuseMove(issueWord("end.moveChanged"))
   }
   if (maskSecrets(maskBearer(withoutSecrets(mask(targetColumn), emptyList()))) != targetColumn) {
-    return refuseMove("Not moved. The column holds what looks like a password or a key.")
+    return refuseMove(issueWord("end.secretMove"))
   }
   val fieldId = meta.fieldId
   val optionId = meta.columnOptionIds[targetColumn]
   if (fieldId.isNullOrBlank() || optionId.isNullOrBlank()) {
-    return refuseMove("Not moved. The board does not have column '$targetColumn' or a Status field.")
+    return refuseMove(issueWord("end.noSuchColumn", targetColumn))
   }
   return executeBoardMoveTwoStep(
     record = record,

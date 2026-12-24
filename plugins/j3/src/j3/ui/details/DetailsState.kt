@@ -780,6 +780,9 @@ fun threadRows(
     if (planning) FactRow("Mode", PermissionMode.PLAN.label, thread.modeBeforePlan?.let { "· was ${it.label}" }.orEmpty())
     else FactRow("Mode", choices.modeLabel ?: thread.permissionMode.label, "· Normal"),
     reviewer,
+    // Only while it holds.
+    if (thread.issueAutoGrant == null) null
+    else FactRow(j3.talk.issueWord("details.name"), j3.talk.issueWord("details.value"), style = FactStyle.DIM, link = FactLink(j3.talk.issueWord("details.again"), thread.agentId, asksAgain = true)),
     if (started) FactRow("Started", since) else FactRow("Started", "not yet", style = FactStyle.DIM),
     turns.takeIf { started && it > 0 }?.let { FactRow("Turns", it.toString()) },
     // The colour label, with its swatch; a click opens the swatches.

@@ -49,6 +49,10 @@ fun attentionEvents(before: J3Thread?, after: J3Thread, detail: String? = null, 
       else -> emptyList()
     }
   }
+  // A card about a change on GitHub came, or the question for a board. The words name no text of the change.
+  val asks = after.issueChanges.lastOrNull { it.asked && it.status == j3.talk.IssueChangeStatus.PENDING_CARD }?.takeIf { card -> before.issueChanges.none { it.id == card.id } }
+  if (asks != null && after.state != ThreadState.SETTLED) return event(AttentionKind.APPROVAL, j3.talk.issueQuestion(asks))
+  if (after.boardAsk != null && before.boardAsk == null) return event(AttentionKind.QUESTION, j3.talk.issueWord("board.which", j3.talk.projectName(after.projectPath)))
   // A turn ended: the thread is idle and the time of its last end is a new one.
   val finishedAt = after.finishedAt
   if (after.state != ThreadState.IDLE || finishedAt == null || finishedAt == before.finishedAt) return emptyList()

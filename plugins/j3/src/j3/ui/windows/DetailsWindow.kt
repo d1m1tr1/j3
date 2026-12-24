@@ -223,6 +223,11 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
             com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread { j3.talk.stopWait(sessions.store, id, row.id, System.currentTimeMillis(), byUser = true) }
           }
         },
+        askAgain = {
+          facts.threadId?.let { id ->
+            com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread { if (sessions.store.get(id) != null) sessions.store.setIssueAutoGrant(id, null) }
+          }
+        },
         versionLink = { link ->
           val update = link.update
           if (update == null) j3.settings.installPage(link.agentId)?.let { com.intellij.ide.BrowserUtil.browse(it) }

@@ -275,8 +275,10 @@ class TalkService(
   private val issueBoardMeta: (J3Thread, Int?) -> IssueBoardMeta = { _, _ -> IssueBoardMeta() },
   /** Saved GitHub board choice per project path (`Settings › Git`, #92). */
   private val projectBoardChoice: (projectPath: String) -> ProjectBoardChoice? = { null },
-  /** Injectable test gate; production always uses [FLUENT_ISSUES_ENABLED] (false until F5/F6 cards ship). */
-  private val issuesEnabled: Boolean = FLUENT_ISSUES_ENABLED,
+  /** Stores the board of a project, or that it has none. */
+  private val saveProjectBoard: (projectPath: String, ProjectBoardChoice?) -> Unit = { _, _ -> },
+  /** Whether this service offers the tools for issues; a test says it by itself. */
+  private val issuesEnabled: Boolean = FLUENT_ISSUES_ENABLED && artifactsEnabled,
   /** Called after a wait finishes and schedules a durable message so the session drains it through `mayGive()`. */
   private val onDurableWaiting: (threadId: String) -> Unit = {},
   /** The second opinions that agents ask for; null while the tools for them are off. */
@@ -293,6 +295,12 @@ class TalkService(
   internal fun resumeWaits() = waitPoller.resume()
 
   private val server = ToolServer(home, this)
+
+  /** The presses of the user on the cards of changes on GitHub, and what follows of them. */
+  internal val issueDesk = IssueDesk(
+    store, { waitRepo(it) }, { args, stdin -> issueRunner(args, stdin) }, projectBoardChoice, saveProjectBoard, { server.maskActiveSecrets(setOf(it)) }, clock, onDurableWaiting,
+  )
+
   private val lock = Any()
   private val hops = ArrayList<Hop>()
 
@@ -406,7 +414,7 @@ class TalkService(
       else remove(TOOL_ASK_DECISION)
     }
     if (waitsOn(self)) addAll(waitToolNames)
-    if (issuesEnabled) {
+    if (issuesOn(self)) {
       add(TOOL_ISSUE_LIST)
       add(TOOL_ISSUE_READ)
       if (store.get(self.id)?.isReview != true) add(TOOL_ISSUE_CHANGE)
@@ -454,8 +462,14 @@ class TalkService(
   private fun artifactsOn(self: ThreadFacts): Boolean =
     artifactsEnabled && !self.archived && !j3.projects.hiddenByRemoval(self.project, removed())
 
+  /** `owner/name` of the project of [thread] on github.com; null for none. Reads the project's git config. */
+  internal fun repoFor(thread: J3Thread): String? = waitRepo(thread)
+
   /** As j3's other tools for its own thread, and not in a review: it starts turns. */
   private fun waitsOn(self: ThreadFacts): Boolean = FLUENT_CARDS_ENABLED && artifactsOn(self) && store.get(self.id)?.isReview != true
+
+  /** Not in an archived thread, and not in a project that was taken out of j3. In a review they only read. */
+  private fun issuesOn(self: ThreadFacts): Boolean = issuesEnabled && !self.archived && !j3.projects.hiddenByRemoval(self.project, removed())
 
   private fun fileUnavailable(name: String): String = when (name) {
     in artifactToolNames -> ARTIFACT_UNAVAILABLE
@@ -535,7 +549,7 @@ class TalkService(
 
   override fun issues(self: ThreadFacts, name: String, args: JsonObject, generation: Long): JsonObject {
     fun denied(msg: String = "Issues are unavailable for this thread.") = toolResult(msg, true)
-    if (!issuesEnabled || name !in issueToolNames) return denied()
+    if (!issuesOn(self) || name !in issueToolNames) return denied()
     val prompt = browserTurn(self.id) ?: return denied()
     val thread = store.get(self.id) ?: return denied()
     val stopped = synchronized(lock) { stops[self.id] }
@@ -560,10 +574,33 @@ class TalkService(
         issueBoardMeta(t, num) to GhFailure.NONE
       }
     }
+    /** The project has no board to use: it is asked for once, and the agent is told what came of that. Null when there is one. */
+    fun boardFirst(id: String): JsonObject? {
+      val now = store.get(id) ?: return denied()
+      val choice = projectBoardChoice(now.projectPath)
+      if (choice?.none == true) {
+        store.append(id, TranscriptItem.Notice("no-board-${now.turnStartedAt}", issueWord("board.notMoved", projectName(now.projectPath)), isError = false, noBoard = true))
+        return denied("The user says that this project has no board on GitHub. Do not ask again.")
+      }
+      if (choice != null) return null
+      if (now.boardLater) return denied("The user picked no board for this project for now. Do not ask again in this thread.")
+      if (now.boardAsk == null) {
+        issueDesk.askForBoard(id, j3.threads.visibleItems(store.peekTranscriptOrNull(id).orEmpty()).lastOrNull { j3.ui.chat.startsTurn(it) }?.key)
+        if (!valid()) {
+          store.note(id) { it.copy(boardAsk = null) }
+          return denied()
+        }
+      }
+      return toolResult(buildJsonObject {
+        put("status", "asked")
+        put("message", "The user is asked which board belongs to this project. Go on with something else, or end your turn: j3 tells you the answer.")
+      }.toString(), false)
+    }
     return when (name) {
       TOOL_ISSUE_LIST -> {
         val mask = server.maskActiveSecrets(setOf(self.id))
         val choice = configuredBoard(thread)
+        if (choice == null && "column" in args) boardFirst(self.id)?.let { return it }
         issueListCall(
           repo = repo,
           args = args,
@@ -608,6 +645,10 @@ class TalkService(
         val num = (args["number"] as? JsonPrimitive)?.content?.toIntOrNull()
         val boardChoice = projectBoardChoice(initial.projectPath)
         val boardConfigured = boardChoice != null && !boardChoice.none && !boardChoice.boardId.isNullOrBlank()
+        if (act == IssueAct.MOVE && !boardConfigured && issueBoardMeta(initial, num).boardId == null) {
+          if (initial.permissionMode == PermissionMode.PLAN) return@synchronized denied("Plan threads cannot change GitHub issues.")
+          boardFirst(self.id)?.let { return@synchronized it }
+        }
         val (meta, boardFail) = boardMetaFor(initial, num)
         if (act == IssueAct.MOVE && (meta == null || boardFail != GhFailure.NONE)) {
           return@synchronized denied("Not moved. ${ghErrorSentence(if (boardFail == GhFailure.NONE) GhFailure.OTHER else boardFail)}")
@@ -645,7 +686,17 @@ class TalkService(
             decision.record.status == IssueChangeStatus.FAILED_NOT_SENT,
           )
           is IssueChangeDecision.NeedsCard -> {
-            store.setIssueChanges(self.id) { it + decision.record }
+            if (current.issueChanges.count { it.status == IssueChangeStatus.PENDING_CARD } >= ISSUE_CARDS_MAX) {
+              return@synchronized denied("$ISSUE_CARDS_MAX changes wait for the user already. Wait until they are answered.")
+            }
+            val source = j3.threads.visibleItems(store.peekTranscriptOrNull(self.id).orEmpty()).lastOrNull { j3.ui.chat.startsTurn(it) }?.key
+            store.setIssueChanges(self.id) {
+              it + decision.record.copy(
+                asked = true, duplicateWarning = decision.duplicateWarning, sourceKey = source, issueTitle = liveCtx.issueTitle,
+                oldBody = if (decision.record.act == IssueAct.EDIT && decision.record.bodyShown != null) liveCtx.issueBody.orEmpty() else null,
+                fromColumn = effectiveMeta.column, projectBoardId = boardChoice?.boardId, boardTitle = boardChoice?.title, boardOwner = boardChoice?.owner,
+              )
+            }
             toolResult(
               buildJsonObject {
                 put("status", "pending_card")
@@ -715,7 +766,7 @@ class TalkService(
                 now = clock(),
                 runner = issueRunner,
               )
-            }
+            }.let { issueDesk.say(self.id, it, toAgent = false) }
             toolResult(
               buildJsonObject {
                 put("status", ended.status.name.lowercase())
@@ -1103,7 +1154,7 @@ class TalkService(
   override fun toolsFor(thread: J3Thread): j3.agents.AgentTools? {
     val self = factsOf(thread)
     if (levelOf(thread.projectPath) == Level.OFF && !startsOn(thread.projectPath) &&
-        !browserOn(self) && !notesOn(self) && !artifactsOn(self) && !opinionsOn(self) && !issuesEnabled) return null
+        !browserOn(self) && !notesOn(self) && !artifactsOn(self) && !opinionsOn(self) && !issuesOn(self)) return null
     return Lease(thread.id).open()
   }
 

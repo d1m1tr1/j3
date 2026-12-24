@@ -955,6 +955,8 @@ open class ThreadStore(
 
   /** Keep GitHub issue change records without bumping `updatedAt`, preserving unresolved records first. */
   fun setIssueChanges(id: String, change: (List<j3.talk.IssueChangeRecord>) -> List<j3.talk.IssueChangeRecord>) {
+    var was: J3Thread? = null
+    var now: J3Thread? = null
     settled(id) {
       val current = threads[id] ?: return
       val updated = change(current.issueChanges)
@@ -963,8 +965,12 @@ open class ThreadStore(
       if (kept == current) return
       write(kept)
       threads[id] = kept
+      was = current
+      now = kept
     }
     changed(id)
+    // A card that waits is told as a request for approval is.
+    now?.let { after -> was?.let { before -> told { onThread?.invoke(before, after) } } }
   }
 
   /** Update a thread's "Don't ask again" GitHub grant without bumping `updatedAt`. */
