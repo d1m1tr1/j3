@@ -159,14 +159,15 @@ class AgentLooks(
   private fun read() {
     val text = try {
       if (Files.notExists(file, LinkOption.NOFOLLOW_LINKS)) return
-      if (Files.size(file) > FILE_MAX) null else Files.readAllBytes(file).decodeToString()
+      if (Files.size(file) > FILE_MAX) throw IOException("too long")
+      Files.readAllBytes(file).decodeToString()
     }
     catch (e: IOException) {
       LOG.warn("j3: the last look for new versions of agents was not read (${e.javaClass.simpleName})")
       state = State.KEPT
       return
     }
-    val whole = text?.let { try { Json.parseToJsonElement(it) as? JsonObject } catch (_: IllegalArgumentException) { null } }
+    val whole = try { Json.parseToJsonElement(text) as? JsonObject } catch (_: IllegalArgumentException) { null }
     val version = (whole?.get("version") as? JsonPrimitive)?.longOrNull
     val agents = whole?.get("agents") as? JsonObject
     if (version == null || version < FILE_VERSION || (agents == null && version == FILE_VERSION)) {

@@ -142,6 +142,11 @@ class AgentLooksTest {
 
   @Test
   fun `a file of a newer j3 is read and not written over`(@TempDir dir: Path) = agentTest {
+    // One that is too long to be read is left alone too: nobody knows what is in it.
+    val long = """{"version":2,"agents":{},"more":"${"x".repeat(1 shl 20)}"}"""
+    Files.writeString(file(dir), long)
+    assertFalse(looks(dir).reserve("claude", message = true))
+    assertEquals(long, Files.readString(file(dir)))
     val text = """{"version":2,"agents":{"claude":{"askedAt":${clock - 5},"hidden":"2.1.357"}},"more":true}"""
     Files.writeString(file(dir), text)
     val looks = looks(dir)
