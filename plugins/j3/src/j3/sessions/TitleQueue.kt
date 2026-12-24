@@ -50,7 +50,17 @@ internal class TitleQueue(
         catch (_: Exception) {
           false
         }
-        if (ok) onSent(next)
+        if (ok) {
+          try {
+            onSent(next)
+          }
+          catch (e: CancellationException) {
+            synchronized(lock) { sending = false }
+            throw e
+          }
+          catch (_: Exception) {
+          }
+        }
       }
     }
   }

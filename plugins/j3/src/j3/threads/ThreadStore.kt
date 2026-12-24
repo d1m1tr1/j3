@@ -700,6 +700,15 @@ open class ThreadStore(
     changed(id)
   }
 
+  /** Monotonic per-thread sequence counter for `session/set_title` (#99); never resets when `nameToSend` is cleared. */
+  private val titleNumbers = HashMap<String, Long>()
+
+  private fun nextTitleNumber(id: String, current: J3Thread): Long {
+    val next = maxOf(titleNumbers[id] ?: 0L, current.nameToSend?.number ?: 0L) + 1L
+    titleNumbers[id] = next
+    return next
+  }
+
   /**
    * Renames thread [id] disk-first without changing `updatedAt`, list order, read mark, state, or `continueAt` (#99).
    * Blank/whitespace [rawName] restores the automatic name. Returns the updated thread, or `null` if unchanged or gone.
@@ -713,11 +722,9 @@ open class ThreadStore(
       val next: J3Thread = if (cleaned == null) {
         if (existingOwn == null) return@settled null
         val restored = existingOwn.automatic
-        val nextNum = (current.nameToSend?.number ?: 0L) + 1L
-        val send = maskedSessionName(restored, current.firstPrompt, secrets)
-          ?.takeIf { restored.isNotBlank() && restored != "New thread" && !current.isReview }
-          ?.let { NameToSend(it, nextNum, restored) }
-        current.copy(title = restored, ownName = null, nameToSend = send)
+        val draft = current.copy(title = restored, ownName = null, nameToSend = null)
+        val send = nameFor(draft, secrets)?.let { NameToSend(it, nextTitleNumber(id, current), restored) }
+        draft.copy(nameToSend = send)
       }
       else {
         if (existingOwn != null && current.title == cleaned) return@settled null
@@ -729,8 +736,7 @@ open class ThreadStore(
           return@settled changed
         }
         val auto = existingOwn?.automatic ?: current.title
-        val nextNum = (current.nameToSend?.number ?: 0L) + 1L
-        val send = maskedSessionName(cleaned, current.firstPrompt, secrets)?.let { NameToSend(it, nextNum, cleaned) }
+        val send = maskedSessionName(cleaned, current.firstPrompt, secrets)?.let { NameToSend(it, nextTitleNumber(id, current), cleaned) }
         current.copy(title = cleaned, ownName = OwnName(shown = cleaned, automatic = auto), nameToSend = send)
       }
       write(next)
@@ -748,8 +754,7 @@ open class ThreadStore(
     val queued = settled(id) {
       val current = threads[id] ?: return@settled null
       val masked = maskedSessionName(text, current.firstPrompt, secrets) ?: return@settled null
-      val nextNum = (current.nameToSend?.number ?: 0L) + 1L
-      val entry = NameToSend(masked, nextNum, current.title)
+      val entry = NameToSend(masked, nextTitleNumber(id, current), current.title)
       val next = current.copy(nameToSend = entry)
       write(next)
       threads[id] = next

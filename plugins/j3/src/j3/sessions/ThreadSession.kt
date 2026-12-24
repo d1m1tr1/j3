@@ -2697,7 +2697,7 @@ class ThreadSession(
       val nextTitle = if (existingOwn != null) it.title else (autoTitle ?: it.title)
       val nextOwn = if (existingOwn != null && autoTitle != null) existingOwn.copy(automatic = autoTitle) else it.ownName
       val nextNameToSend = if (first && !it.isReview && from == null && existingOwn == null && autoTitle != null && text.isNotBlank()) {
-        j3.threads.maskedSessionName(autoTitle, text.take(j3.threads.FIRST_PROMPT_MAX_CHARS), emptyList())?.let { masked ->
+        j3.threads.maskedSessionName(autoTitle, text.take(j3.threads.FIRST_PROMPT_MAX_CHARS), talk.secretsOf(threadId))?.let { masked ->
           j3.threads.NameToSend(masked, (it.nameToSend?.number ?: 0L) + 1L, nextTitle)
         }
       }
@@ -2799,18 +2799,25 @@ class ThreadSession(
     return true
   }
 
+  private class TitleSend(val entry: j3.threads.NameToSend, val sessionId: String?, val agentId: String)
+
   private val titleQueue = TitleQueue(
     scope,
     send = { entry ->
       val conn = connection ?: return@TitleQueue false
+      val snapshot = store.get(threadId) ?: return@TitleQueue false
       if (!conn.canSetTitle) return@TitleQueue false
+      val sentFor = TitleSend(entry, snapshot.sessionId, snapshot.agentId)
+      lastTitleSend = sentFor
       conn.setTitle(entry.text)
     },
     onSent = { entry ->
-      val current = store.get(threadId) ?: return@TitleQueue
-      store.clearNameToSendIfMatch(threadId, entry.number, current.sessionId, current.agentId)
+      val sentFor = lastTitleSend?.takeIf { it.entry.number == entry.number } ?: return@TitleQueue
+      store.clearNameToSendIfMatch(threadId, entry.number, sentFor.sessionId, sentFor.agentId)
     },
   )
+
+  @Volatile private var lastTitleSend: TitleSend? = null
 
   /** Sends [entry] to the active agent connection if it supports session titles (#99). Never starts an agent. */
   internal fun sendTitleIfActive(entry: j3.threads.NameToSend) {
@@ -3378,9 +3385,14 @@ class ThreadSession(
   private fun beforeTurn(now: j3.threads.J3Thread, old: j3.threads.J3Thread): j3.threads.J3Thread {
     val nowOwn = j3.threads.effectiveOwnName(now)
     val oldOwn = j3.threads.effectiveOwnName(old)
-    val restoredTitle = if (nowOwn != null) now.title else old.title
-    val restoredOwn = if (nowOwn != null) nowOwn.copy(automatic = oldOwn?.automatic ?: old.title) else old.ownName
-    val restoredSend = if (nowOwn != null) now.nameToSend else old.nameToSend
+    val userClearedDuringStart = oldOwn != null && nowOwn == null && now.title != old.title
+    val restoredTitle = if (nowOwn != null || userClearedDuringStart) now.title else old.title
+    val restoredOwn = when {
+      nowOwn != null -> nowOwn.copy(automatic = oldOwn?.automatic ?: old.title)
+      userClearedDuringStart -> null
+      else -> old.ownName
+    }
+    val restoredSend = if (nowOwn != null || userClearedDuringStart) now.nameToSend else old.nameToSend
     return now.copy(
       state = if (now.state == ThreadState.SETTLED) ThreadState.SETTLED else old.state, title = restoredTitle, ownName = restoredOwn, nameToSend = restoredSend, turnStartedAt = old.turnStartedAt,
       outcome = old.outcome, problem = old.problem, question = old.question, subagents = old.subagents.filter { !it.liveChild } + now.subagents.filter { it.liveChild }, subagentsRan = old.subagentsRan,
@@ -6393,7 +6405,9 @@ class ThreadSession(
       modeDue = null
       // A close since the publish took the agent and closed it: it is not used.
       if (connection !== fresh) return endedNotice()
-      store.get(threadId)?.let { j3.threads.effectiveNameToSend(it) }?.let(::sendTitleIfActive)
+      // Only send a user-given name or a resumed session's pending name before dispatch; never expose a new prompt's first line before it is sent.
+      store.get(threadId)?.takeIf { j3.threads.effectiveOwnName(it) != null || thread.sessionId != null }
+        ?.let { j3.threads.effectiveNameToSend(it) }?.let(::sendTitleIfActive)
       // From here on: what the agent says about its mode before j3 put it in the thread's mode is not news.
       announcements = scope.launch { fresh.modeAnnouncements.collect { modeAnnouncedBetweenTurns(fresh, it.modeId) } }
       listings = scope.launch { fresh.modelAnnouncements.collect { modelsListed(fresh, it) } }

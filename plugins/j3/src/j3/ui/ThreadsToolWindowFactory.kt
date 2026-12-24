@@ -1093,7 +1093,8 @@ internal class ThreadsController(private val project: Project, private val scope
           // The store writes the thread's file disk-first off the UI thread without changing updatedAt or continueAt (#99).
           if (name != null) scope.launch(Dispatchers.IO) {
             try {
-              val updated = sessions.store.setTitle(threadId, name)
+              val secrets = sessions.talk.secretsOf(threadId)
+              val updated = sessions.store.setTitle(threadId, name, secrets)
               updated?.nameToSend?.let { sessions.getOrNull(threadId)?.sendTitleIfActive(it) }
             }
             catch (_: IllegalStateException) {}
