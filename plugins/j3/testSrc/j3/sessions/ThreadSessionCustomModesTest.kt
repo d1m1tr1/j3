@@ -235,6 +235,50 @@ class ThreadSessionCustomModesTest {
   }
 
   @Test
+  fun `a running session refuses Supervised sends after a learning agent switches itself to accept-edits, auto or full`() = withTempHome {
+    agentTest { background ->
+      for (target in listOf("accept-edits", "auto", "full")) {
+        val agent = ModeAgent(listOf("plan", "accept-edits", "auto", "full"), "plan", announces = mapOf("shift" to target))
+        val f = fixture(background, custom(agent), PermissionMode.SUPERVISED)
+        f.session.send("shift")
+        assertEquals(listOf("shift" to "plan"), agent.prompts.toList())
+        // Agent moved itself into target while thread is Supervised; next send must be refused.
+        f.session.send("must-not-go")
+        assertEquals(listOf("shift" to "plan"), agent.prompts.toList(), "nothing sent while in $target")
+        assertTrue(f.notices().any { "has no mode that j3 knows as Supervised" in it && "Nothing was sent" in it }, "$target: ${f.notices()}")
+      }
+      // Unknown mode announced mid-session keeps existing behavior.
+      val unknown = ModeAgent(listOf("careful", "mystery"), "careful", names = mapOf("careful" to "Careful", "mystery" to "Mystery"), announces = mapOf("shift" to "mystery"))
+      val fu = fixture(background, custom(unknown), PermissionMode.SUPERVISED)
+      fu.session.send("shift")
+      fu.session.send("goes")
+      assertEquals(listOf("shift" to "careful", "goes" to "mystery"), unknown.prompts.toList())
+    }
+  }
+
+  @Test
+  fun `when no session runs, shownModes offers Auto from known modes without picking it for the user`() = withTempHome { home ->
+    agentTest { background ->
+      val known = j3.agents.KnownModels(home.resolve("agent-models.json"))
+      val agent = ModeAgent(listOf("auto"), "auto")
+      val definition = custom(agent)
+      val store = ThreadStore()
+      val id = store.create("/tmp", definition.id, null, "Thread", permissionMode = PermissionMode.SUPERVISED).id
+      val session = ThreadSession(id, store, definition, background, knownModels = known)
+      session.send("hello")
+      // Supervised start was refused and connection closed (_reportedModes is null).
+      assertEquals(emptyList<Pair<String, String?>>(), agent.prompts.toList())
+      assertNull(session.reportedModes.value)
+      assertEquals(PermissionMode.SUPERVISED, store.get(id)!!.permissionMode)
+      val kept = known.modesOf(definition.id, null)
+      assertEquals(setOf(PermissionMode.AUTO), kept)
+      val menu = shownModes(definition, emptyList(), session.reportedModes.value, store.get(id)!!.permissionMode, known = kept)
+      assertTrue(menu.entries.any { it.mode == PermissionMode.AUTO }, "Auto must be pickable: ${menu.entries}")
+      assertEquals(PermissionMode.SUPERVISED, store.get(id)!!.permissionMode)
+    }
+  }
+
+  @Test
   fun `a Supervised thread refuses to send when a learning agent has no Supervised mode and is in accept-edits, auto or full`() = withTempHome {
     agentTest { background ->
       for (current in listOf("accept-edits", "auto", "full")) {

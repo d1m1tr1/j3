@@ -5020,19 +5020,24 @@ class ThreadSession(
    * agent's own mode. A looser mode does not stay, and at the start nothing is sent: the user picked it for an agent
    * that had it.
    */
+  private fun supervisedInAutomaticMode(mode: PermissionMode, reported: ReportedModes?): Boolean {
+    if (mode != PermissionMode.SUPERVISED) return false
+    val currentKnown = reported?.current?.let { j3.agents.customModeIds(listOf(it)).keys.singleOrNull() }
+    return currentKnown in setOf(PermissionMode.AUTO_ACCEPT_EDITS, PermissionMode.AUTO, PermissionMode.FULL_ACCESS)
+  }
+
   private suspend fun withoutAMatchingMode(mode: PermissionMode, revision: Long, atStart: Boolean): Boolean? {
     val reported = _reportedModes.value
     if (mode in j3.agents.J3_ANSWERED_MODES && (mode == PermissionMode.SUPERVISED || answersHold(reported))) {
       // Never send a Supervised turn while the agent is in a recognized automatic mode (accept-edits, auto, full).
-      val currentKnown = reported?.current?.let { j3.agents.customModeIds(listOf(it)).keys.singleOrNull() }
-      if (atStart && mode == PermissionMode.SUPERVISED && currentKnown in setOf(PermissionMode.AUTO_ACCEPT_EDITS, PermissionMode.AUTO, PermissionMode.FULL_ACCESS)) {
-        if (store.get(threadId)?.opening == true) {
+      if (supervisedInAutomaticMode(mode, reported)) {
+        val words = "${agent.name} has no mode that j3 knows as ${mode.label}. ${whereTheAgentIs(reported)} Nothing was sent to it."
+        if (atStart && store.get(threadId)?.opening == true) {
           startWaits = unstarted(SwitchProblem.Kind.MODE, switchWord("start.noMode", agent.name, mode.label))
           return false
         }
-        store.append(threadId, TranscriptItem.Notice(
-          "mode-${System.nanoTime()}", "${agent.name} has no mode that j3 knows as ${mode.label}. ${whereTheAgentIs(reported)} Nothing was sent to it.", isError = true,
-        ))
+        store.append(threadId, TranscriptItem.Notice("mode-${System.nanoTime()}", words, isError = true))
+        if (atStart) startWaits = unstarted(SwitchProblem.Kind.MODE, words)
         return false
       }
       // j3's own answers apply the mode. Said once for a session, and only by an agent that has modes.
@@ -5973,6 +5978,14 @@ class ThreadSession(
     connection?.let { backInMode(it) }
     // Replace an agent that exited between turns. Never retry a prompt that may have reached it.
     connection?.let {
+      // Refuse Supervised sends on an already-running learning agent that moved itself into accept-edits, auto or full.
+      if (starts && agent.learnsModes && supervisedInAutomaticMode(thread.permissionMode, _reportedModes.value)) {
+        val reported = _reportedModes.value
+        val words = "${agent.name} has no mode that j3 knows as ${thread.permissionMode.label}. ${whereTheAgentIs(reported)} Nothing was sent to it."
+        store.append(threadId, TranscriptItem.Notice("mode-${System.nanoTime()}", words, isError = true))
+        startWaits = unstarted(SwitchProblem.Kind.MODE, words)
+        return null
+      }
       // Nor one that left the mode of its review.
       if (it.exited?.isCompleted != true && modeDue !== it) {
         if (!starts || !carries || !makesRoom(it, closesBefore)) return it
