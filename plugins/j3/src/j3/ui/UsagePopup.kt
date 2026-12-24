@@ -53,12 +53,19 @@ internal object UsagePopup {
   /** The agents that have a panel whether or not anything is known about them. */
   val AGENTS = listOf("Claude", "Codex")
 
+  /** The panels to show: [AGENTS], plus Antigravity when it is installed or has reported limits. */
+  internal fun agentsToShow(usage: List<j3.usage.AgentLimits>, antigravityInstalled: Boolean): List<String> =
+    if (antigravityInstalled || usage.any { it.agent == "Antigravity" }) AGENTS + "Antigravity" else AGENTS
+
   /**
-   * Opens the popup above [anchor] and returns its panel. Call on the UI thread. Codex is asked for its limits as the
-   * popup opens ([ask]; a dev run draws the popup without it), as `Refresh` asks: nothing asks it while the popup is shut
-   * and no thread of Codex works.
+   * Opens the popup above [anchor] and returns its panel. Call on the UI thread. Codex and Antigravity are asked for
+   * their limits as the popup opens ([ask]; a dev run draws the popup without it), as `Refresh` asks: nothing asks them
+   * while the popup is shut and no thread of theirs works.
    */
-  fun show(anchor: Component, scope: CoroutineScope, service: AccountUsageService = AccountUsageService.getInstance(), ask: Boolean = true): JPanel {
+  fun show(
+    anchor: Component, scope: CoroutineScope, service: AccountUsageService = AccountUsageService.getInstance(), ask: Boolean = true,
+    motion: () -> j3.ui.kit.SwingMotion? = MotionService::swingOrNull,
+  ): JPanel {
     val content = UsageCard()
     val refresh = content.refresh.apply {
       icon = J3Icons.Refresh
@@ -68,23 +75,24 @@ internal object UsagePopup {
     // Set when the popup has closed: from then on nothing of it is touched again.
     var closed = false
     var asking: DisposableHandle? = null
-    // Codex is being asked: its panel says so until the answer, or its absence, is on show.
-    var askingCodex = false
+    // Codex (and Antigravity, when installed) is being asked: its panel says so until the answer, or its absence, is on show.
+    var askingNow = false
     fun fill() {
       if (closed) return
-      val askingFor = if (askingCodex) setOf("Codex") else emptySet()
-      content.showPanels(usagePanels(service.usage.value, AGENTS, System.currentTimeMillis() / 1000, asking = askingFor), askingCodex)
+      val shown = agentsToShow(service.usage.value, service.antigravityInstalled)
+      val askingFor = if (askingNow) shown.filter { it == "Codex" || it == "Antigravity" }.toSet() else emptySet()
+      content.showPanels(usagePanels(service.usage.value, shown, System.currentTimeMillis() / 1000, asking = askingFor), askingNow, motion)
       popup?.takeIf { it.isVisible }?.pack(true, true)
     }
     fill()
     fun askNow() {
-      askingCodex = true
+      askingNow = true
       fill()
       // Over when the answer, or its absence, is on show; also when asking failed. The asking itself is the
       // service's and goes on when the popup closes; only the popup's interest in it ends there.
       asking = service.refresh().invokeOnCompletion {
         SwingUtilities.invokeLater {
-          askingCodex = false
+          askingNow = false
           if (closed) return@invokeLater
           fill()
         }
@@ -106,6 +114,7 @@ internal object UsagePopup {
     made.addListener(object : JBPopupListener {
       override fun onClosed(event: LightweightWindowEvent) {
         closed = true
+        j3.ui.kit.liveRing(refresh, false, motion())
         watching.cancel()
         ticking.cancel()
         asking?.dispose()
@@ -157,9 +166,19 @@ internal class UsageCard(
     }
   }
 
-  fun showPanels(panels: List<UsagePanel>, asking: Boolean) {
+  fun showPanels(panels: List<UsagePanel>, asking: Boolean, motion: () -> j3.ui.kit.SwingMotion? = MotionService::swingOrNull) {
     refresh.isEnabled = !asking
     refresh.text = statusWord(if (asking) "usage.asking" else "usage.refresh")
+    if (asking) {
+      val ring = j3.ui.kit.liveRing(refresh, true, motion())
+      refresh.icon = ring
+      refresh.disabledIcon = ring
+    }
+    else {
+      j3.ui.kit.liveRing(refresh, false, motion())
+      refresh.icon = J3Icons.Refresh
+      refresh.disabledIcon = null
+    }
     body.removeAll()
     for (panel in panels) {
       if (body.componentCount > 0) body.add(Box.createVerticalStrut(px(KitSpace.s3)))
@@ -230,30 +249,7 @@ internal class UsageCard(
     }
   }
 
-  private fun badge(agent: String): JLabel {
-    val id = agent.lowercase()
-    val ground = when (id) {
-      "claude" -> KitColor.AgentClaude
-      "codex" -> KitColor.AgentCodex
-      else -> KitColor.AgentReplay
-    }
-    val face = if (ground == KitColor.AgentReplay) KitColor.Ink else KitColor.InkOnAgent
-    return object : JLabel(badgeLetter(id, agent), javax.swing.SwingConstants.CENTER) {
-      init {
-        font = type.badge
-        foreground = surface.color(face)
-        val side = maxOf(px(BadgeSize.Inline.px), getFontMetrics(font).height + px(KitSpace.s0_5))
-        preferredSize = Dimension(side, side)
-      }
-
-      override fun paintComponent(g: Graphics) {
-        val arc = px(KitRadius.control) * 2
-        g.color = surface.color(ground)
-        g.fillRoundRect(0, (height - width) / 2, width, width, arc, arc)
-        super.paintComponent(g)
-      }
-    }
-  }
+  private fun badge(agent: String): JLabel = usageAgentBadge(agent, surface)
 
   private fun meter(label: String, percent: Int): JProgressBar = object : JProgressBar(0, 100) {
     init {
@@ -272,6 +268,36 @@ internal class UsageCard(
       g.fillRoundRect(0, top, width, high, arc, arc)
       g.color = surface.color(KitColor.Accent)
       g.fillRoundRect(0, top, (width * value / 100.0).roundToInt(), high, arc, arc)
+    }
+  }
+}
+
+/** The badge token for an agent in the usage popup and compact bottom status bar. */
+internal fun usageAgentColor(agent: String): KitColor = when (agent.lowercase()) {
+  "claude" -> KitColor.AgentClaude
+  "codex" -> KitColor.AgentCodex
+  "antigravity" -> KitColor.AgentAntigravity
+  else -> KitColor.AgentReplay
+}
+
+/** Shared rounded-square letter badge for an agent in [UsagePopup] and [UsageWidget]. */
+internal fun usageAgentBadge(agent: String, surface: StatusSurface): JLabel {
+  val id = agent.lowercase()
+  val ground = usageAgentColor(id)
+  val face = if (ground == KitColor.AgentReplay) KitColor.Ink else KitColor.InkOnAgent
+  return object : JLabel(badgeLetter(id, agent), javax.swing.SwingConstants.CENTER) {
+    init {
+      font = surface.type.badge
+      foreground = surface.color(face)
+      val side = maxOf(px(BadgeSize.Inline.px), getFontMetrics(font).height + px(KitSpace.s0_5))
+      preferredSize = Dimension(side, side)
+    }
+
+    override fun paintComponent(g: Graphics) {
+      val arc = px(KitRadius.control) * 2
+      g.color = surface.color(ground)
+      g.fillRoundRect(0, (height - width) / 2, width, width, arc, arc)
+      super.paintComponent(g)
     }
   }
 }

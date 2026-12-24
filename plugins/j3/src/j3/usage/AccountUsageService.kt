@@ -223,10 +223,17 @@ class AccountUsageService(private val scope: CoroutineScope) {
 
   @Volatile private var codex: AgentLimits? = null
   @Volatile private var antigravity: AgentLimits? = null
+  /** Cached off the UI thread so [j3.ui.UsagePopup] knows whether to show Antigravity without blocking the EDT. */
+  @Volatile var antigravityInstalled: Boolean = false
+    private set
   private val reading = Mutex()
   private val readingAntigravity = Mutex()
 
   init {
+    scope.launch(Dispatchers.IO) {
+      antigravityInstalled = runCatching { AgentPrograms.installed("antigravity").first is j3.agents.ProgramFound.There }.getOrDefault(false)
+      publish()
+    }
     scope.launch(Dispatchers.IO) {
       // Claude's numbers change when a thread does.
       ThreadSessions.getInstance().store.revision.sample(5_000).onStart { emit(0L) }.collect { publish() }
@@ -278,6 +285,7 @@ class AccountUsageService(private val scope: CoroutineScope) {
       if (!wanted()) return
       antigravityAskedAt = System.currentTimeMillis()
       val ask = scope.async {
+        antigravityInstalled = runCatching { AgentPrograms.installed("antigravity").first is j3.agents.ProgramFound.There }.getOrDefault(false)
         val limits = installedAntigravityLimits()
         if (limits == null && antigravity != null) LOG.info("j3 usage: Antigravity gave no limits")
         antigravity = afterAntigravityRead(antigravity, limits, System.currentTimeMillis() / 1000)
