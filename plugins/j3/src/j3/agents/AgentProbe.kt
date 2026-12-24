@@ -68,6 +68,11 @@ sealed interface ProbeWay {
      * [HELP_CHECK_FAILED]. Either way the program is not started with the command.
      */
     val offers: (suspend (env: Map<String, String>, command: List<String>) -> Boolean?)? = null,
+    /**
+     * Optional local sign-in status check run when `initialize` lacks `agentCapabilities.auth.status` (e.g. Antigravity's
+     * `agy login --status`). Returns `true` when signed in, `false` when signed out, `null` when unknown.
+     */
+    val status: (suspend (env: Map<String, String>, command: List<String>) -> Boolean?)? = null,
   ) : ProbeWay
 
   /**
@@ -329,6 +334,74 @@ class AgentProbe(private val limitMs: Long = 20_000) {
     return Looked(null, command, env)
   }
 
+  /**
+   * Runs a local sign-in status command (such as `agy login --status`) in an empty folder with stdout/stderr discarded
+   * and stdin closed. Returns `true` for exit 0, `false` for exit 1, and `null` for timeout, other exit codes, or error.
+   * Nothing printed by the program is kept or logged.
+   */
+  suspend fun statusOf(argv: List<String>, env: Map<String, String>, limitMs: Long = 5_000): Boolean? = withContext(Dispatchers.IO) {
+    if (argv.isEmpty() || j3.settings.programProblem(argv.first()) != null) return@withContext null
+    val folder = Files.createTempDirectory("j3-probe")
+    val (launch, grouped) = j3.git.inOwnGroup(argv)
+    val builder = ProcessBuilder(launch).directory(folder.toFile())
+      .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+      .redirectError(ProcessBuilder.Redirect.DISCARD)
+    builder.environment().putAll(env)
+    val process = try {
+      builder.start()
+    }
+    catch (_: IOException) {
+      @OptIn(kotlin.io.path.ExperimentalPathApi::class)
+      try { folder.deleteRecursively() } catch (_: Exception) {}
+      return@withContext null
+    }
+    val family = j3.git.Family(process, grouped, process.info().startInstant().orElse(null))
+    try { process.outputStream.close() } catch (_: IOException) {}
+    val watching = java.util.concurrent.atomic.AtomicBoolean(true)
+    val watcher = thread(isDaemon = true, name = "j3-probe-status-family") {
+      var pause = FIRST_LOOK_MS
+      try {
+        while (watching.get() && process.isAlive) {
+          family.members()
+          Thread.sleep(pause)
+          pause = minOf(pause * 2, LOOK_MAX_MS)
+        }
+      }
+      catch (_: InterruptedException) {
+      }
+    }
+    var ended: Int? = null
+    var end = AgentEnd(unsure = true)
+    try {
+      val until = System.nanoTime() + limitMs * 1_000_000
+      val job = currentCoroutineContext().job
+      while (process.isAlive && job.isActive && System.nanoTime() < until) {
+        process.waitFor(minOf(CANCEL_LOOK_MS, ((until - System.nanoTime()) / 1_000_000).coerceAtLeast(1)), TimeUnit.MILLISECONDS)
+      }
+      if (!process.isAlive && job.isActive) ended = process.exitValue()
+    }
+    catch (_: InterruptedException) {
+      Thread.currentThread().interrupt()
+    }
+    finally {
+      family.members()
+      watching.set(false)
+      watcher.interrupt()
+      stop(family)
+      val group = family.killGroup()
+      end = endOf(family, group)
+      @OptIn(kotlin.io.path.ExperimentalPathApi::class)
+      try { folder.deleteRecursively() } catch (_: Exception) {}
+    }
+    trackEnd(CompletableFuture.completedFuture(end))
+    currentCoroutineContext().ensureActive()
+    when (ended) {
+      0 -> true
+      1 -> false
+      else -> null
+    }
+  }
+
   private suspend fun handshake(way: ProbeWay.Handshake, held: List<j3.settings.AgentProgram>?): AgentState = withContext(Dispatchers.IO) {
     val until = System.nanoTime() + limitMs * 1_000_000
     val found = looked(way, held)
@@ -336,7 +409,21 @@ class AgentProbe(private val limitMs: Long = 20_000) {
     val (command, env) = found.command to found.env
     val folder = Files.createTempDirectory("j3-probe")
     try {
-      ask(command, env, folder, until)
+      val state = ask(command, env, folder, until)
+      if (state.found && state.signedIn == null && state.detail == SIGN_IN_NOT_CHECKED && way.status != null) {
+        val left = ((until - System.nanoTime()) / 1_000_000).coerceAtLeast(1)
+        val signed = try {
+          withTimeoutOrNull(minOf(left, 5_000L)) { way.status.invoke(env, command) }
+        }
+        catch (e: kotlinx.coroutines.CancellationException) {
+          throw e
+        }
+        catch (_: Exception) {
+          null
+        }
+        if (signed != null) return@withContext state.copy(signedIn = signed, detail = "")
+      }
+      state
     }
     finally {
       // With what the program left in it. A link in it is removed, not followed.

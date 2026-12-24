@@ -297,7 +297,12 @@ fun catalogDefinition(entry: AgentCatalogEntry, programs: () -> AgentProgramFind
   return AgentDefinition(
     entry.id, entry.name, usageCommand = entry.usageCommand, learnsModes = true,
     probe = ProbeWay.Handshake(
-      SIGN_IN_NOT_CHECKED, { held -> programs().ready(entry.id, held, again = false).let { ProbeStart(it.env, argv(it)) } }, offers = { env, argv -> offered(argv, env) },
+      SIGN_IN_NOT_CHECKED,
+      { held -> programs().ready(entry.id, held, again = false).let { ProbeStart(it.env, argv(it)) } },
+      offers = { env, argv -> offered(argv, env) },
+      status = entry.statusCommand?.let { statusArgs ->
+        { env, argv -> AgentProbe().statusOf(listOf(argv.first()) + statusArgs, env) }
+      },
     ),
   ) { scope ->
     val process = ProcessAgentConnection(scope) { _, _ ->

@@ -249,8 +249,8 @@ class AgentProbeTest {
                         "[ \"$*\" = acp ] || exit 9\nread line\necho '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1,\"agentInfo\":{\"name\":\"Antigravity ACP Server\",\"version\":\"1.3.0\"}}}'\nsleep 30\n")
     val definition = catalogDefinition(AGENT_CATALOG.first { it.id == "antigravity" }, { AgentProgramFinder({ mapOf("PATH" to "$bin:/usr/bin:/bin") }) })!!
     assertEquals(AgentState(true, "1.3.0", null, SIGN_IN_NOT_CHECKED), probe(definition))
-    // Asked for its help, then started as `agy acp` alone: no key, no skipping of permissions, no other flag.
-    assertEquals(listOf("--version", "acp --help", "acp"), Files.readAllLines(seen))
+    // Asked for its help, started as `agy acp` alone, then checked for sign-in with `login --status`: no key, no skipping of permissions.
+    assertEquals(listOf("--version", "acp --help", "acp", "login --status"), Files.readAllLines(seen))
   }
 
   @Test
@@ -566,5 +566,42 @@ class AgentProbeTest {
       AgentPrograms.forTest = null
     }
     assertFalse(Files.exists(ran))
+  }
+
+  @Test
+  fun `statusOf maps exit 0 to signed in, 1 to signed out, and other or timeout to null without keeping output`(@TempDir folder: Path) = runBlocking {
+    fun script(name: String, body: String): List<String> {
+      val file = folder.resolve(name)
+      Files.writeString(file, "#!/bin/sh\n$body\n")
+      file.toFile().setExecutable(true)
+      return listOf(file.toString())
+    }
+    val probe = AgentProbe()
+    assertEquals(true, probe.statusOf(script("ok", "echo secret-token; exit 0"), emptyMap()))
+    assertEquals(false, probe.statusOf(script("out", "echo err >&2; exit 1"), emptyMap()))
+    assertEquals(null, probe.statusOf(script("other", "exit 2"), emptyMap()))
+    assertEquals(null, probe.statusOf(script("slow", "sleep 5"), emptyMap(), limitMs = 150))
+    assertEquals(null, probe.statusOf(listOf(folder.resolve("missing").toString()), emptyMap()))
+  }
+
+  @Test
+  fun `handshake runs fallback status check when initialize lacks auth status`(@TempDir folder: Path) = runBlocking {
+    val cli = folder.resolve("fake-agy")
+    Files.writeString(
+      cli,
+      "#!/bin/sh\nread line\necho '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{\"auth\":{\"logout\":{}}},\"agentInfo\":{\"name\":\"Fake\",\"version\":\"1.5.32\"}}}'\nsleep 10\n",
+    )
+    cli.toFile().setExecutable(true)
+    fun def(statusResult: Boolean?) = AgentDefinition(
+      "fake-agy", "Fake",
+      probe = ProbeWay.Handshake(
+        SIGN_IN_NOT_CHECKED,
+        { ProbeStart(emptyMap(), listOf(cli.toString())) },
+        status = { _, _ -> statusResult },
+      ),
+    ) { error("a probe makes no connection") }
+    assertEquals(AgentState(true, "1.5.32", true, ""), AgentProbe().probe(def(true)))
+    assertEquals(AgentState(true, "1.5.32", false, ""), AgentProbe().probe(def(false)))
+    assertEquals(AgentState(true, "1.5.32", null, SIGN_IN_NOT_CHECKED), AgentProbe().probe(def(null)))
   }
 }
