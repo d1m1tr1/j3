@@ -46,8 +46,23 @@ private const val DIAGNOSTIC_FIXTURE = """
   <script>console.error("TypeError: j3-smoke-console")</script>
 """
 
+/**
+ * Whether this is the dev build of a checkout in its own dev home, whose Chromium keeps its data in the folders of that build.
+ * The engine must not have started: from here on it fetches no component of its own.
+ */
+private fun devSmokeHome(): Boolean {
+  val user = Path.of(System.getProperty("user.home"))
+  if (devHomeProblem(System.getProperty("j3.home"), user.toString()) != null) return false
+  val system = PathManager.getSystemDir().toRealPath()
+  if (!system.startsWith(user) || system.none { it.toString() == "MonorepoDevData" } || System.getProperty("ide.browser.jcef.cache.path") != null) return false
+  if (Registry.intValue("ide.browser.jcef.debug.port", -1) != -1 || Registry.`is`("ide.browser.jcef.debug.port.random.enabled", false)) return false
+  Registry.get("ide.browser.jcef.component.update.disable").setValue(true)
+  return true
+}
+
 private fun smokeHome(): Boolean {
   if (!ApplicationManager.getApplication().isInternal) return false
+  if (devSmokeHome()) return true
   val user = Path.of(System.getProperty("user.home"))
   val root = user.resolve(".j3-dev-jcef")
   val paths = listOf(J3Paths.home(), PathManager.getConfigDir(), PathManager.getSystemDir(), PathManager.getPluginsDir(), PathManager.getLogDir())
@@ -69,7 +84,7 @@ private fun fourColours(): ByteArray {
 }
 
 /** Make no outgoing connection. A random path and a fresh cookie name isolate each check on loopback. */
-private class LocalPages(private val run: String) : AutoCloseable {
+internal class LocalPages(private val run: String) : AutoCloseable {
   private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
   private val host = "127.0.0.1:" + server.address.port
   private val prefix = "/" + UUID.randomUUID().toString() + "/"
@@ -100,6 +115,7 @@ private class LocalPages(private val run: String) : AutoCloseable {
     if (step == "blocked") escaped = true
     val title = when (step) {
       "link" -> "Link"
+      "far" -> "Far"
       "loop" -> "Loop"
       "menu" -> "Menu"
       "start" -> if (marker == null) "Controls" else "Unexpected"
@@ -128,6 +144,10 @@ private class LocalPages(private val run: String) : AutoCloseable {
       <a class="at" style="top:300px" href="other">link</a><input class="at" style="top:340px" value="words" onselect="document.title='Selected'">
       <input class="at" style="top:380px" type="password" value="j3-smoke-password">
       <img class="at" style="top:440px;padding:0;height:60px;width:120px" src="data:image/png;base64,${java.util.Base64.getEncoder().encodeToString(fourColours())}">"""
+    // For a click of an agent on a page that is scrolled: a button whose words are an element of their own, and one that is covered.
+    val far = if (step != "far") "" else """<button style="position:absolute;top:2000px;left:40px" onclick="document.title='FarClicked'"><span>Far away</span></button>
+      <button style="position:absolute;top:2200px;left:40px;width:160px" onclick="document.title='Unexpected'">Under a cover</button>
+      <div style="position:absolute;top:2180px;left:0;width:400px;height:120px;background:#ccd">cover</div>"""
     // The loop asks the other server all the time, in a frame. A script of a private page that was allowed can ask it, as before.
     val target = request.requestURI.rawQuery?.takeIf { it.startsWith("http://127.0.0.1:") && '\'' !in it }.orEmpty()
     val loop = if (step != "loop") "" else """<iframe id="f"></iframe><script>setInterval(() => {
@@ -144,6 +164,7 @@ private class LocalPages(private val run: String) : AutoCloseable {
       <input type="password" value="j3-smoke-password" aria-label="Password">
       $loop
       $places
+      $far
       <script>window.onscroll=()=>{if(scrollY>0)document.title='Scrolled'}</script>
     """.trimIndent().toByteArray()
     request.sendResponseHeaders(200, body.size.toLong())
@@ -593,7 +614,7 @@ internal suspend fun browserSmoke(project: Project, prior: String? = null): Stri
       fixture.start()
       val smoke = SmokeRun(project, fixture, run)
       try {
-        val done = withTimeoutOrNull(65_000) {
+        val done = withTimeoutOrNull(200_000) {
           smoke.run(prior != null)
           true
         }

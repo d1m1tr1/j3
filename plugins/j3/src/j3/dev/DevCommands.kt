@@ -312,6 +312,9 @@ internal class DevCommands : ProjectActivity {
           "background-real" -> LOG.info("j3 dev background-real: " + backgroundReal(project))
           "codex-background-real" -> LOG.info("j3 dev codex-background-real: " + codexBackgroundReal())
           "browser-shots" -> LOG.info("j3 dev browser-shots: " + browserShots())
+          "browser-pass" -> LOG.info("j3 dev browser-pass: " + browserPass(project) { name -> frame(project, name, quiet = true) })
+          "usage-shots" -> LOG.info("j3 dev usage-shots: " + usageShots())
+          "tooltip-edge" -> LOG.info("j3 dev tooltip-edge: " + tooltipEdge())
           "jcef-trial" -> LOG.info("j3 dev jcef-trial: " + jcefTrial(project) { LOG.info("j3 trial ready: $it") })
           "codex-background" -> LOG.info("j3 dev codex-background: " + codexBackgroundDev(::rememberDevThread) { showThread(project, it) })
           "codex-background-shots" -> LOG.info("j3 dev codex-background-shots: " +
