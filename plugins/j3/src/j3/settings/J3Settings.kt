@@ -470,9 +470,10 @@ class J3Settings(
 private const val DROPPED_NAMES = "droppedAgents"
 private const val DROPPED_COUNT = "droppedAgentCount"
 
-/** Moves [file] to `<name>.bad`, or to `<name>.bad.1` and so on when that name is taken. */
+/** Where a [file] that cannot be read is put first. */
 private fun asideOf(file: Path): Path = file.resolveSibling(file.fileName.toString() + ".bad")
 
+/** Moves [file] to `<name>.bad`, or to `<name>.bad.1` and so on when that name is taken. */
 private fun moveAside(file: Path) {
   var target = asideOf(file)
   var n = 0

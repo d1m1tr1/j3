@@ -58,6 +58,18 @@ class SourceLineTest {
   }
 
   @Test
+  fun `Antigravity's place is named in words, and its link is the whole address`() {
+    val install = Install(InstallWay.VENDOR)
+    val place = j3.agents.placeOf("antigravity", install, null, "1.5.32", j3.agents.Machine("darwin", "arm64"))!!
+    assertEquals(SourceLine("Installed by its own installer · newest version from ", "Antigravity's update server", place.address, " · checked 2m ago"), line(Newest(place, install, "1.6.3", false, twoMin, null)))
+    assertEquals(SourceLine("", "Antigravity's update server", place.address, " did not answer · checked 2m ago"), line(Newest(place, install, null, true, twoMin, null)))
+    // The window of the update says it too.
+    val facts = j3.agents.updateFacts("Antigravity", "/x/agy", home, "1.5.32", Newest(place, install, "1.6.3", false, twoMin, null)).toMap()
+    assertEquals("1.5.32 → 1.6.3 · Antigravity's update server", facts["Version"])
+    assertEquals(place.address, facts["Found at"])
+  }
+
+  @Test
   fun `no line with the switch off, before an answer, or with updates turned off`() {
     assertNull(line(Newest(npm, null, "1.0.0", false, twoMin, null), on = false))
     assertNull(line(null))

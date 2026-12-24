@@ -46,7 +46,10 @@ fun machineOf(system: String, processor: String): Machine? {
 val THIS_MACHINE: Machine? = machineOf(System.getProperty("os.name").orEmpty(), System.getProperty("os.arch").orEmpty())
 
 /** The [address] that names the newest version, its [host], how it answers ([kind]) and its [channel] (null: none). */
-data class Place(val address: String, val host: String, val kind: AnswerKind, val channel: Channel?)
+data class Place(val address: String, val host: String, val kind: AnswerKind, val channel: Channel?) {
+  /** The place as j3 says it: its host. Antigravity's is a name that says nothing, so it is told in words; the address is whole wherever it opens. */
+  val said: String get() = if (host == ANTIGRAVITY_HOST) versionWord("look.antigravity") else host
+}
 
 private const val CLAUDE_HOST = "downloads.claude.ai"
 private const val NPM_HOST = "registry.npmjs.org"

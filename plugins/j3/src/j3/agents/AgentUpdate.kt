@@ -121,8 +121,8 @@ fun updateFacts(name: String, program: String, home: String, before: String?, ne
   val wanted = newest?.version?.takeIf { place != null && !newest.failed }
   val version = when {
     wanted == null || place == null -> "$now · newest not known"
-    before != null && (compareVersions(wanted, before) ?: 0) <= 0 -> "$now · " + (place.channel?.let { "${it.word} channel: $wanted" } ?: "${place.host}: $wanted")
-    else -> "$now → $wanted · " + (place.channel?.let { "channel: ${it.word}" } ?: place.host)
+    before != null && (compareVersions(wanted, before) ?: 0) <= 0 -> "$now · " + (place.channel?.let { "${it.word} channel: $wanted" } ?: "${place.said}: $wanted")
+    else -> "$now → $wanted · " + (place.channel?.let { "channel: ${it.word}" } ?: place.said)
   }
   return listOfNotNull(
     "Command" to lineOf(program.substringAfterLast('/').take(400), 80) + " update",

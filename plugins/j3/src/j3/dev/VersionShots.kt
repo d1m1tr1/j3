@@ -13,6 +13,30 @@ import com.intellij.openapi.application.EDT
 import j3.J3Paths
 import j3.agents.AGENT_CATALOG
 import j3.agents.AgentState
+import j3.agents.Channel
+import j3.agents.Found
+import j3.agents.Install
+import j3.agents.InstallWay
+import j3.agents.Machine
+import j3.agents.NotKnownWhy
+import j3.agents.Offer
+import j3.agents.ProgramFound
+import j3.agents.placeOf
+import j3.sessions.LiveEntry
+import j3.sessions.LiveKind
+import j3.sessions.LiveProvider
+import j3.sessions.Owner
+import j3.sessions.RanVersion
+import j3.settings.AgentsPageRow
+import j3.settings.Newest
+import j3.settings.UpdateRun
+import j3.settings.sourceLine
+import j3.ui.chat.UpdatePress
+import j3.ui.details.DetailsFacts
+import j3.ui.details.DetailsView
+import j3.ui.details.FactRow
+import j3.ui.details.VersionFacts
+import j3.ui.details.versionRow
 import j3.agents.FileMark
 import j3.agents.InstalledProgram
 import j3.agents.MAKER_COMMANDS
@@ -98,6 +122,57 @@ private fun settingsShots(): List<VersionShot> {
   )
 }
 
+/** The rows of V4, V6 and V7. */
+private fun rowShots(): List<VersionShot> {
+  val now = System.currentTimeMillis()
+  val home = System.getProperty("user.home")
+  val machine = Machine("darwin", "arm64")
+  fun newest(id: String, install: Install, version: String, channel: Channel? = null) =
+    Newest(placeOf(id, install, channel, version, machine), install, version, false, now - 120_000, null, fakeProgram(id).path)
+  fun row(id: String, version: String?, offer: Offer?, newest: Newest? = null, signedIn: Boolean? = null, updates: Boolean = true, update: UpdateRun? = null, off: Boolean = false): AgentsPageRow {
+    val entry = AGENT_CATALOG.first { it.id == id }
+    val cli = if (version == null) CliInfo(null, null, false) else CliInfo(fakeProgram(id).path, version, false, updates, program = fakeProgram(id), updatesOff = Found.File("$home/.claude/settings.json").takeIf { off })
+    return catalogPageRow(entry, if (id == "claude") "Claude Code" else entry.name, AgentCheck.Known(AgentState(version != null, null, signedIn, "")), cli, emptySet(), update = update, home = home, offer = offer, newest = newest)
+      .let { it.copy(source = sourceLine(newest, true, now, home).takeIf { update == null }) }
+  }
+  val claude = newest("claude", Install(InstallWay.CLAUDE_INSTALLER), "2.1.357", Channel.LATEST)
+  val npm = newest("codex", Install(InstallWay.NPM, "@openai/codex"), "0.180.0")
+  val v4 = listOf(
+    row("claude", "2.1.352", Offer.Newer("2.1.357"), claude, true), row("codex", "0.180.0", Offer.Newest, npm, true),
+    row("antigravity", "1.5.32", Offer.Newer("1.6.3"), newest("antigravity", Install(InstallWay.VENDOR), "1.6.3")), row("opencode", null, null),
+  )
+  val runs = listOf(
+    row("claude", "2.1.352", Offer.Newer("2.1.357"), null, true, update = UpdateRun.Running(terminalShown = false)),
+    row("codex", "0.179.0", Offer.Newer("0.180.0"), null, true, update = UpdateRun.Running(terminalShown = false, unseen = true)),
+    row("antigravity", "1.5.32", Offer.Newer("1.6.3"), null, update = UpdateRun.Ended("1.5.32", 1)),
+  )
+  val v6 = listOf(row("claude", "2.1.290", null, null, true), row("claude", "2.1.290", Offer.TurnedOff, null, true, off = true))
+  val v7 = listOf(
+    row("gemini", "0.60.0", Offer.Newer("0.74.1"), newest("gemini", Install(InstallWay.NPM, "@google/gemini-cli"), "0.74.1"), updates = false),
+    row("codex", "0.179.0", Offer.NotKnown(NotKnownWhy.NO_PLACE), Newest(null, null, null, false, null, null, fakeProgram("codex").path), true),
+  )
+  val nothing = AgentsPageActions(press = { _, _ -> }, add = {}, dismiss = {})
+  return listOf("v4-rows" to v4, "v4-runs" to runs, "v6-rows" to v6, "v7-rows" to v7).flatMap { (name, rows) ->
+    (if (name == "v4-rows") listOf(672, 420) else listOf(672)).map { width -> VersionShot(name, width) { AgentsPageContent(rows, 0, nothing, look = true) } }
+  }
+}
+
+/** The row Version of Details, V1 and V3. */
+private fun detailsShots(): List<VersionShot> {
+  fun facts(version: String, installed: String, newer: String? = null, updates: Boolean = true, live: List<String> = emptyList(), press: UpdatePress = UpdatePress("Runs: claude update", true)) = VersionFacts(
+    "claude", "Claude Code", RanVersion("claude", version, true), true, live.map { LiveEntry(it, it, LiveKind.COMMAND, LiveProvider.CLAUDE, Owner(1, "s"), it, it, 0) },
+    readyForShots("claude", signedIn = true).copy(version = installed, found = ProgramFound.There(fakeProgram("claude")), minimum = null, updates = updates), newer?.let { Offer.Newer(it) }, press,
+  )
+  val states = listOf(
+    "v1-details" to facts("2.1.352", "2.1.352", "2.1.357"), "v1-details-dim" to facts("2.1.352", "2.1.352", "2.1.357", press = UpdatePress("", false)), "v7-details" to facts("0.60.0", "0.60.0", "0.74.1", updates = false),
+    "v3-details-next" to facts("2.1.352", "2.1.357"), "v3-details-command" to facts("2.1.352", "2.1.357", live = listOf("npm run dev")),
+  )
+  return states.map { (name, facts) ->
+    val thread = listOfNotNull(FactRow("Agent", "Claude Code"), versionRow(facts), FactRow("Model", "Opus 5.5 · Medium"), FactRow("Mode", "Supervised", "· Normal"))
+    VersionShot(name, 328) { Box(Modifier.height(S.s6 * 8)) { DetailsView(DetailsFacts(title = "Round the cart totals", threadId = "t1", thread = thread, started = true), emptySet()) } }
+  }
+}
+
 private fun pickerShots(): List<VersionShot> {
   val names = listOf("claude" to "Claude Code", "opencode" to "OpenCode", "gemini" to "Gemini CLI", "copilot" to "GitHub Copilot CLI", "antigravity" to "Antigravity")
   val missing = names.associate { (id, _) -> id to j3.agents.Readiness(id, j3.agents.ProgramFound.Missing, null, null, AgentState(false, null, null, "")) }
@@ -159,11 +234,11 @@ private fun lineShots(): List<VersionShot> {
 }
 
 /**
- * `versions-shots` (#90): the frames V10 to V15 and the switch of V4 of board `AgentVersions` from made-up states, drawn off screen in j3 Light and
+ * `versions-shots` (#90): the frames V10 to V15, the rows of V4, V6 and V7 and those of Details in V1 and V3 of board `AgentVersions` from made-up states, drawn off screen in j3 Light and
  * j3 Dark (`dev-frame-versions-<v>-<variant>-<width>-<light|dark>.png`). No agent is looked for, and nothing is run.
  */
 internal suspend fun versionsShots(): String {
-  val shots = welcomeShots() + settingsShots() + pickerShots() + windowShots() + lineShots()
+  val shots = welcomeShots() + settingsShots() + rowShots() + detailsShots() + pickerShots() + windowShots() + lineShots()
   val sizes = ArrayList<String>()
   inBothThemes { theme ->
     for (shot in shots) {

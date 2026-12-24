@@ -122,6 +122,58 @@ class SwitchDetailsTest {
     assertEquals(emptyList<AgentBefore>(), agentsBefore(one, items.take(3), names::get))
   }
 
+  private val program = j3.agents.InstalledProgram("codex", "/x/bin/codex", "/x/bin/codex", j3.agents.FileMark("/x/bin/codex", 1, 1), located = false, script = false)
+  private fun ready(version: String?, updates: Boolean = true, minimum: String? = null) = j3.agents.Readiness("codex", j3.agents.ProgramFound.There(program), version, minimum, null, updates)
+  private fun version(
+    ran: String? = "2.1.352", installed: String? = ran, out: String? = null, live: List<j3.sessions.LiveEntry> = emptyList(), canResume: Boolean = true, connected: Boolean = true, updates: Boolean = true,
+    of: String = "codex", minimum: String? = null, press: j3.ui.chat.UpdatePress = j3.ui.chat.UpdatePress("Runs: codex update", true),
+  ) = versionRow(VersionFacts("codex", "Codex", j3.sessions.RanVersion(of, ran, canResume), connected, live, ready(installed, updates, minimum), out?.let { j3.agents.Offer.Newer(it) }, press))
+  private fun live(label: String, kind: j3.sessions.LiveKind = j3.sessions.LiveKind.COMMAND) = j3.sessions.LiveEntry(label, label, kind, j3.sessions.LiveProvider.entries.first(), j3.sessions.Owner(1, "s"), label, label, 0)
+
+  @Test
+  fun `N90 - the row Version, word for word`() {
+    assertEquals(FactRow("Version", "2.1.352"), version())
+    val out = version(out = "2.1.357")!!
+    assertEquals("2.1.352" to "· 2.1.357 is out", out.value to out.dim)
+    assertEquals(FactLink("Update", "codex", j3.settings.UpdateOffer("codex", "Codex", program, "2.1.352", "2.1.357"), true, "Runs: codex update"), out.link)
+    val noCommand = version("0.60.0", out = "0.74.1", updates = false)!!
+    assertEquals(listOf("0.60.0", "· 0.74.1 is out", FactLink("How to update", "codex")), listOf(noCommand.value, noCommand.dim, noCommand.link))
+    fun next(live: List<j3.sessions.LiveEntry> = emptyList(), canResume: Boolean = true, connected: Boolean = true) =
+      version(installed = "2.1.357", live = live, canResume = canResume, connected = connected).also { assertNull(it?.link) }?.let { "${it.value} ${it.dim}" }
+    assertEquals("2.1.352 · 2.1.357 from your next message", next())
+    assertEquals("2.1.352 · 2.1.357 when npm run dev has ended", next(listOf(live("npm run dev"))))
+    assertEquals("2.1.352 · 2.1.357 when its background work has ended", next(listOf(live("npm run dev"), live("npm test"))))
+    assertEquals("2.1.352 · 2.1.357 when its background work has ended", next(listOf(live("Look", j3.sessions.LiveKind.SUBAGENT))))
+    assertEquals("2.1.352 · 2.1.357 when its agent starts again", next(canResume = false))
+    // Nothing lives, but a start or an end of work is still expected: the restart waits for it.
+    assertEquals("· 2.1.357 when its background work has ended", versionRow(VersionFacts("codex", "Codex", j3.sessions.RanVersion("codex", "2.1.352", true), true, emptyList(), ready("2.1.357"), null, unsettled = true))?.dim)
+    // The agent is gone: the next message starts the installed one, whatever it could do.
+    assertEquals("2.1.352 · 2.1.357 from your next message", next(canResume = false, connected = false))
+  }
+
+  @Test
+  fun `N90 - no row before the agent has run or without a version, and none of the agent before`() {
+    assertNull(version(ran = null, installed = "2.1.357"))
+    assertNull(versionRow(VersionFacts("codex", "Codex", null, false, emptyList(), ready("2.1.357"), null)))
+    assertNull(version(of = "claude"))
+    // What j3 would not start is not promised, and an unreadable version says nothing.
+    assertEquals(FactRow("Version", "2.1.352"), version(installed = "2.1.290", minimum = "2.1.327"))
+    assertEquals(FactRow("Version", "2.1.352"), version(installed = null))
+  }
+
+  @Test
+  fun `N90 - Update of the row is dim while threads work, and says why`() {
+    val link = version(out = "2.1.357", press = j3.ui.chat.updatePress(program, "Codex", j3.agents.GateHeld(turns = 2), null))!!.link!!
+    assertEquals(false to "2 Codex threads are working. Update when they have finished, so no turn loses its agent midway.", link.enabled to link.tip)
+  }
+
+  @Test
+  fun `N90 - the version stands after the agents of the thread`() {
+    val row = FactRow("Version", "2.1.352")
+    assertEquals(listOf("Agent", "Before", "Version"), threadRows(two, "Codex", 5, 0, ZoneOffset.UTC, true, agents = agents(), version = row).map { it.name }.take(3))
+    assertEquals(listOf("Agent", "Version"), threadRows(one, "Claude", 3, 0, ZoneOffset.UTC, true, version = row).map { it.name }.take(2))
+  }
+
   @Test
   fun `the card of the row names the agent before, and the row only the one that answers now`() {
     val before = agentsBefore(two, items, names::get)

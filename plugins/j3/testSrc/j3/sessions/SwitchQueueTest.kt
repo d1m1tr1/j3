@@ -692,8 +692,9 @@ class SwitchQueueTest {
 
   @Test
   fun `picks, a Stop, sends and deliveries that contend with the press do not lock up and lose nothing`() = withTempHome {
-    agentTest { scope ->
-      repeat(20) { round ->
+    // Each round has the time limit of a test of its own: a lock is seen by the limit of each wait, and a busy computer is none.
+    repeat(20) { round ->
+      agentTest { scope ->
         val f = running(scope)
         val all = (1..6).map { "m$it" }
         var reservation: Long? = null

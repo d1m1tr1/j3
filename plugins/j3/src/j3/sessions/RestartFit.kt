@@ -7,6 +7,9 @@ import j3.agents.compareVersions
  * restart"). What is not certain keeps the agent: it takes the message then.
  */
 
+/** What an agent of a thread was started with: the [version] of its program (null: not read), and whether it said that it can take up a session. */
+data class RanVersion(val agentId: String, val version: String?, val canResume: Boolean)
+
 /** What the decision needs, as it is at one moment. */
 data class RestartFacts(
   /** The version that the agent was started with, and the one that is installed now; null for one that could not be read. */
