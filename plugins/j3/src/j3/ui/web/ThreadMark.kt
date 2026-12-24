@@ -203,7 +203,7 @@ internal class WebTabIcon(private val works: Boolean, private val dark: () -> Bo
       copy.setRenderingHint(RenderingHints.KEY_STROKE_CONTROL, RenderingHints.VALUE_STROKE_PURE)
       copy.composite = AlphaComposite.SrcOver
       copy.translate(x, y)
-      val scale = JBUI.scale(1f).toDouble()
+      val scale = iconWidth.toDouble() / SIZE
       copy.scale(scale, scale)
       val lines = Area(BasicStroke(1.2f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND).createStrokedShape(GLOBE))
       val left = SIZE - DOT
