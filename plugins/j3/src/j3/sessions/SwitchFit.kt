@@ -36,7 +36,7 @@ internal fun switchFit(thread: J3Thread, to: AgentDefinition, known: Set<Permiss
   val own = if (to.learnsModes) known.orEmpty() else to.modeIds.keys
   val asks = PermissionMode.SUPERVISED in own
   return when {
-    mode == PermissionMode.PLAN -> if (PermissionMode.PLAN in to.modes) SwitchFit.Fits(mode) else SwitchFit.Refused(switchWord("fit.plan", to.name))
+    mode == PermissionMode.PLAN -> if (PermissionMode.PLAN in to.modes || (to.learnsModes && PermissionMode.PLAN in own)) SwitchFit.Fits(mode) else SwitchFit.Refused(switchWord("fit.plan", to.name))
     // A review has the modes Plan and Supervised, and its agent must hold itself to them: j3's answers alone do not.
     thread.isReview -> if (asks) SwitchFit.Fits(PermissionMode.SUPERVISED) else SwitchFit.Refused(switchWord("fit.review", to.name))
     mode != PermissionMode.SUPERVISED && mode in to.modes -> SwitchFit.Fits(mode)
