@@ -9547,8 +9547,8 @@ internal class DevCommands : ProjectActivity {
 
   /**
    * `readme-shot`: the picture of the README. A made-up project `paste-demo` in the dev home (made once, a few Kotlin
-   * and Markdown files, four of them changed), six Replay threads of plain developer work in different states —
-   * working, waiting for an approval, settled with pull request #45, one with a colour label — the one that waits in
+   * and Markdown files, four of them changed), four Replay threads of plain developer work (one waits for
+   * an approval, one works, two are done and one of these has pull request #45), the one that waits in
    * front with a tool call, its approval card and a coloured code block, and Changes on the right. The main window is
    * drawn at 1600×1000 in j3 Dark (`readme-shot-dark.png`) and in Light (`readme-shot-light.png`), and the theme is
    * then put back. No agent runs and nothing is sent. The line says the pictures and the threads' states.
@@ -9597,12 +9597,8 @@ internal class DevCommands : ProjectActivity {
     }
     fun said(key: String, user: String, agent: String) = listOf(TranscriptItem.UserMessage("$key-u", user), TranscriptItem.AgentMessage("$key-a", agent))
     val ids = ArrayList<String>()
-    ids += made("Explain the build", said("rs6", "How does the build pick the Kotlin version?", "It comes from `gradle/libs.versions.toml`: the `kotlin` entry, used by the plugin block of each module."))
-      { it.copy(state = j3.threads.ThreadState.SETTLED, outcome = j3.threads.TurnOutcome.DONE, finishedAt = now - 86_400_000) }
     ids += made("Speed up the test suite", said("rs5", "The test suite takes nine minutes. Find what is slow.", "Two tests start a server each. Sharing one server takes the suite to four minutes; the change is in `TestServer.kt`."))
       { it.copy(state = j3.threads.ThreadState.IDLE, outcome = j3.threads.TurnOutcome.DONE, finishedAt = now - 7_200_000) }
-    ids += made("Write release notes for 0.4", said("rs4", "Write the release notes for 0.4 from the merged pull requests.", "The notes are in `docs/releases/0.4.md`: pictures in the composer, faster tests, and two fixes."))
-      { it.copy(state = j3.threads.ThreadState.IDLE, outcome = j3.threads.TurnOutcome.DONE, finishedAt = now - 3_600_000, label = "Green") }
     // Done and not settled: its pull request's chip shows in the list.
     val pulled = made("Add retry to uploads", said("rs3", "Uploads fail on a flaky network. Retry them with a backoff.", "Uploads now retry three times, waiting 1, 2 and 4 seconds. The pull request is open."))
       { it.copy(state = j3.threads.ThreadState.IDLE, outcome = j3.threads.TurnOutcome.DONE, finishedAt = now - 1_800_000) }
@@ -9674,6 +9670,23 @@ internal class DevCommands : ProjectActivity {
           laf.installedThemes.firstOrNull { it.id == theme }?.let { laf.setCurrentLookAndFeel(it, false); laf.updateUI() }
         }
         delay(3500)
+        // One that came meanwhile, such as of the start of the platform.
+        withContext(Dispatchers.EDT) {
+          val manager = com.intellij.notification.NotificationsManager.getNotificationsManager()
+          for (owner in listOf(project, null)) manager.getNotificationsOfType(com.intellij.notification.Notification::class.java, owner).forEach { it.expire() }
+        }
+        // The user's mouse can lie over the conversation: for the parts of the window it goes to an empty place, and leaves.
+        withContext(Dispatchers.EDT) {
+          val content = (WindowManager.getInstance().getFrame(project) as? javax.swing.RootPaneContainer)?.contentPane ?: return@withContext
+          val at = java.awt.Point(1150, 800)
+          javax.swing.SwingUtilities.getDeepestComponentAt(content, at.x, at.y)?.let { target ->
+            val there = javax.swing.SwingUtilities.convertPoint(content, at, target)
+            for (kind in listOf(java.awt.event.MouseEvent.MOUSE_MOVED, java.awt.event.MouseEvent.MOUSE_EXITED)) {
+              target.dispatchEvent(java.awt.event.MouseEvent(target, kind, System.currentTimeMillis(), 0, there.x, there.y, 0, false))
+            }
+          }
+        }
+        delay(700)
         frame(project, "readme-shot", quiet = true, logs = false)
         pictures += renamed("dev-frame-readme-shot.png", name)
       }

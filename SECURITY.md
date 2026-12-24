@@ -12,11 +12,12 @@ Say what you found, which version or commit you used, and how to reproduce it. Y
 - j3's own code in `plugins/j3`.
 - The files j3 changes in the platform, listed in [`plugins/j3/PLATFORM_EDITS.md`](./plugins/j3/PLATFORM_EDITS.md).
 
-A problem in the IntelliJ Platform itself belongs upstream, to JetBrains: see their [security policy](https://www.jetbrains.com/privacy-security/). A problem in an agent CLI (Claude Code, Codex, Antigravity and others) belongs to that agent's vendor.
+A problem in the platform that j3 is built on belongs to its makers: see their [security policy](https://www.jetbrains.com/privacy-security/). A problem in an agent CLI (Claude Code, Codex, Antigravity and others) belongs to that agent's vendor.
 
 ## What j3 promises
 
-- j3 never handles, stores or logs API keys, passwords, tokens, account names, or machine and installation ids.
+- j3 never asks for your API keys or tokens, and never stores or logs them itself. When your own `git` asks for a password, j3 shows the question and gives your answer to git. [`PRIVACY.md`](./PRIVACY.md) says where it is kept.
+- A thread is stored as written. A secret that you or an agent put into a message is in that file.
 - Agents sign in through their own CLIs. j3 opens a terminal with the CLI's own sign-in command and reads nothing back.
 - A cloned repository's `j3.json` can only make j3 stricter, never looser.
 - Nothing is pushed or posted without a button press that names it, except GitHub issue changes when the thread is in Full access or you chose "Don't ask again in this thread".
