@@ -251,4 +251,15 @@ class AllowRulesTest {
     assertEquals("git rerere status*", alwaysRule("git rerere status")?.pattern)
     assertEquals("git log*", alwaysRule("git log --oneline")?.pattern)
   }
+
+  @Test
+  fun `a word that is an argument of the command is not taken for its subcommand`() {
+    for ((command, rule) in listOf(
+      "npm test -- -t init" to "npm test*", "npm test create" to "npm test*", "npm run build -- x" to "npm run*", "yarn test exec" to "yarn test*", "bundle install run" to "bundle install*", "bundle show exec" to "bundle show*", "uv sync run" to "uv sync*", "pipx list run" to "pipx list*",
+    )) {
+      assertEquals(rule, alwaysRule(command)?.pattern, command)
+      assertEquals(RuleVerdict.Allow(rule), ruleVerdict("execute", command, none, listOf(rule)), command)
+    }
+    for (command in listOf("npm init", "npm INIT x", "npm create vite", "npm exec -- x", "bundle exec rake", "bundle --verbose exec rake", "bundle --path a exec rake", "pipx --quiet run x", "npm --prefix x exec y", "npm -- exec y", "bundle -- exec y", "uv run pytest")) assertNull(alwaysRule(command), command)
+  }
 }

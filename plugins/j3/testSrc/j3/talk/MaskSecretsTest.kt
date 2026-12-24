@@ -51,4 +51,41 @@ class MaskSecretsTest {
     maskSecrets(text)
     assertTrue(System.nanoTime() - from < 5_000_000_000)
   }
+
+  @Test
+  fun `a password that begins as a path is a password, and a path stays where one is usual`() {
+    for (text in listOf(
+      """{"password":"~ExamplePrivate42"}""", """{"password":"/ExamplePrivate42"}""", """{"passwd":"~/ExamplePrivate42"}""", """{"client_secret":"/ExamplePrivate42"}""", """{"passphrase":"~ExamplePrivate42"}""", """{"apiKey":"/ExamplePrivate42"}""",
+      """{"db_pwd":"/ExamplePrivate42"}""", """{"pass":"/ExamplePrivate42"}""", """{"pwd":"~ExamplePrivate42"}""", "password: /ExamplePrivate42", "DB_PASS=/ExamplePrivate42", "- api_key: ~ExamplePrivate42", "\"password\": ~ExamplePrivate42",
+    )) assertFalse("ExamplePrivate42" in maskSecrets(text), "$text -> ${maskSecrets(text)}")
+    for (text in listOf("""{"pwd":"/work/shop"}""", """{"credentials":"~/.aws/credentials"}""", """{"key_file":"/etc/key.pem","token_file":"~/.token","credentials_path":"/etc/c","private_key_path":"/k"}""")) assertEquals(text, maskSecrets(text))
+  }
+
+  @Test
+  fun `a name that only ends in token hides what looks like a secret, and leaves words`() {
+    for (text in listOf(
+      """{"designToken":"primaryBlue"}""", "designToken: primaryBlue", "design_token = primaryBlue500", "const buttonToken = 'color.primary.500'", "- colorToken: blue-500-dark", "{ designToken: blue500 }", "token_type: bearer", "tokenCount: 12", """{"syntaxToken":"identifier"}""",
+    )) assertEquals(text, maskSecrets(text))
+    for (value in listOf("a8f3k2m9", "9f86d081884c7d659a2feaa0c55ad015", "Zx81-kQ7p-22Lm")) for (text in listOf("""{"buildToken":"$value"}""", "buildToken: $value", "BUILD_TOKEN=$value", "const buildToken = '$value'")) assertFalse(value in maskSecrets(text), text)
+    // A harmless one does not cover for what stands behind it on the line.
+    for (text in listOf(
+      "design_token=blue password=hunter2-x", "designToken: blue, password: hunter2-x", "design_token=blue build_token=hunter2x9", "DESIGN_TOKEN=blue; export DB_PASS=hunter2-x", "a_token=b " + "c ".repeat(3_000) + "password=hunter2-x",
+      """{"designToken":"blue","password":"hunter2-x"}""", "design_token=blue --password hunter2-x",
+    )) assertFalse("hunter2" in maskSecrets(text), "${text.take(80)} -> ${maskSecrets(text).take(80)}")
+    // These say themselves that they are secret, whatever the value looks like.
+    for (text in listOf("""{"password":"primaryBlue"}""", "clientSecret: primaryBlue", """{"accessToken":"primaryBlue"}""", "token: primaryBlue", "API_KEY=primaryBlue", "auth_token = primaryBlue", "githubToken: primaryBlue")) assertFalse("primaryBlue" in maskSecrets(text), text)
+  }
+
+  @Test
+  fun `one line of a megabyte is masked in time, whatever stands in it`() {
+    for (part in listOf(
+      "{password: abc ", "{password: ", "\"password\": /a ", "\"pwd\": /a ", "\"pwd\":\"/a\" ", "\"secrets\":[ ", "\"secrets\":[\"a\",", "password: abc ", "password=abc ", "{password:abc{", ",token: x", "const token = '", "\\\"password\\\":\\\"a ", "--token ", "designToken: a ",
+      "a", " ", "token", "\"", "/", "-", "\t{", "authorization ", "bearer ", "://a", "sk-",
+    )) {
+      val text = part.repeat(1_000_000 / part.length)
+      val from = System.nanoTime()
+      maskSecrets(text)
+      assertTrue(System.nanoTime() - from < 5_000_000_000, "<$part> took ${(System.nanoTime() - from) / 1_000_000} ms")
+    }
+  }
 }

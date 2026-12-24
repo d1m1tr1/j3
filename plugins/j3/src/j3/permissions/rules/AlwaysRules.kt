@@ -97,8 +97,10 @@ fun noAllowRule(command: String): Boolean {
   val program = lowerAscii(programName(words[first]))
   if (program in NO_RULE_PROGRAMS) return true
   val args = words.subList(first + 1, words.size)
-  // An option may come before the subcommand and may take a value (`npm --prefix x exec y`): any word that is the subcommand counts.
-  if (args.any { (program to lowerAscii(it)) in NO_RULE_PAIRS }) return true
+  // The first word is the subcommand. With an option before it, which may take a value (`bundle --path x exec y`), any word may be it.
+  // What follows the subcommand is its own: `npm test -- -t init` runs no `npm init`.
+  val subcommands = if (args.firstOrNull()?.startsWith("-") == true) args else args.take(1)
+  if (subcommands.any { (program to lowerAscii(it)) in NO_RULE_PAIRS }) return true
   // Where the words after the program say what it does, one written with a wildcard may become any of them (`git pus?`).
   if ((program in GROUPS || program in SERVICE_READS || interpreter(program)) && scan.segments[0].words.any { it.wild }) return true
   if (program == "git") {

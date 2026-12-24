@@ -141,16 +141,22 @@ internal fun maskedLine(line: String): String = maskedWords(withoutSecrets(line)
 
 /**
  * [maskedLine] for prose and code: the same secrets go, and an address loses only its credentials. A `?` or a `#`
- * stays, so a question, an issue number or a query keeps its words. A named secret in a query still goes.
+ * stays, so a question, an issue number or a query keeps its words. A named secret in a query still goes. [hides] can
+ * keep the value behind a name that says too little of it.
  */
-internal fun maskedProse(line: String): String = maskedWords(line.replace(ADDRESS_CREDENTIALS, "://…@"))
+internal fun maskedProse(line: String, hides: (name: String, value: String) -> Boolean = { _, _ -> true }): String = maskedWords(line.replace(ADDRESS_CREDENTIALS, "://…@"), hides)
 
 internal val ADDRESS_CREDENTIALS = Regex("://[^@/\\s']*@")
 
-private fun maskedWords(line: String): String {
+private fun maskedWords(line: String, hides: (name: String, value: String) -> Boolean = { _, _ -> true }): String {
   val options = OPTION_SECRET.replace(line) { "${it.groupValues[1]} …" }
   val plain = BEARER.replace(AUTHORIZATION.replace(options) { "${it.groupValues[1].trimEnd()} …" }) { "${it.groupValues[1]} …" }
-  return LABELLED_SECRET.replace(ASSIGNED_SECRET.replace(plain) { "${it.groupValues[1]}=…" }) { "${it.groupValues[1].trimEnd()}: …" }
+  fun masked(found: MatchResult, sign: Char, shown: String): String {
+    val name = found.groupValues[1]
+    val value = found.value.substring(name.length).trimStart().removePrefix("$sign")
+    return if (hides(name.trimEnd(), value)) shown else found.value
+  }
+  return LABELLED_SECRET.replace(ASSIGNED_SECRET.replace(plain) { masked(it, '=', "${it.groupValues[1]}=…") }) { masked(it, ':', "${it.groupValues[1].trimEnd()}: …") }
 }
 
 /** The last lines of [output] that say something, each as j3 shows it ([shownLine]). Only these lines are looked at: the rest costs nothing. */

@@ -86,8 +86,38 @@ private val ENV_NAME = Regex("""(?im)^[ \t]{0,200}(?:export[ \t]{1,20})?[A-Za-z0
 /** `password: |`: the value is on the lines under it, which stand further in. */
 private val BLOCK_NAME = Regex("""(?i)^([ \t]{0,200})(?:- {1,20})?["']?$SECRET_NAME["']?[ \t]{0,20}:[ \t]{0,20}[|>][-+0-9]{0,3}[ \t]{0,200}\r?$""")
 
-/** What stands for no value. A path is what `pwd` most often says. */
-private val NO_SECRET = Regex("""(?i)["']{2}|null|nil|none|true|false|undefined|["']?[/~][^"']{0,400}["']?""")
+/** What stands for no value. */
+private val NO_SECRET = Regex("""(?i)["']{2}|null|nil|none|true|false|undefined""")
+
+/** The names whose value is a path as a rule: `pwd` for the folder, `credentials` for the file with them. Under any other name a value that begins as a path is a secret. */
+private val NAME_OF_PATH = Regex("""(?i)(?<![A-Za-z0-9_.-])(?:pwd|[A-Za-z0-9_.-]{0,40}credentials?)["']?\s{0,200}(?::|=>?)\s{0,200}$""")
+private val PATH = Regex("""["']?~?/[^"'\n]{0,400}["']?""")
+
+/** Names with `token` in them that say by themselves that it is a secret one. In `designToken` and `token_type` it can be another thing. */
+private val SECRET_TOKEN = Regex(
+  "(?i)(?:^|[^A-Za-z0-9_.-])tokens?(?:[_-]?(?:value|\\d{1,3}))?$|(?:access|refresh|auth|api|bearer|session|secret|bot|deploy|personal|security|csrf|xsrf|jwt|npm|github|gitlab|slack)[_.-]?tokens?(?:[_-]?(?:value|\\d{1,3}))?$",
+)
+private val OTHER_SECRET = Regex("(?i)secret|password|passwd|passphrase|credential|(?:api|private|access)[_-]?key|[_-]pass|[_-]pwd")
+private val NAME_WORDS = Regex("[A-Za-z0-9_.-]+(?=[^A-Za-z0-9_.-]*$)")
+
+/** Whether the name at the end of [name] only has `token` in it, so that its value decides. */
+private fun onlyToken(name: String): Boolean {
+  val said = NAME_WORDS.find(name.takeLast(300))?.value ?: return false
+  return "token" in said.lowercase() && !SECRET_TOKEN.containsMatchIn(said) && !OTHER_SECRET.containsMatchIn(said)
+}
+
+/** Whether [value] is no word that somebody would write there: long enough, and letters and digits mixed. `primaryBlue500` and `blue-500-dark` are words. */
+private fun looksSecret(value: String): Boolean {
+  val bare = value.take(4_000).trim().trim('"', '\'', ',', ';')
+  if (bare.length < 8 || bare.any { it.isWhitespace() }) return false
+  if (bare.length >= 20 && bare.count { it in '0'..'9' } >= 4 && bare.any { it.isLetter() }) return true
+  return bare.split('-', '_', '.').any { part -> part.length >= 4 && part.any { it in '0'..'9' } && part.any { it.isLetter() } && !WORD_AND_NUMBER.matches(part) }
+}
+/** Whether something in the [rest] of a line may be a secret. A rest that is too long to be looked at may be. */
+private fun hasSecret(rest: String): Boolean =
+  rest.length > 4_000 || OTHER_SECRET.containsMatchIn(rest) || rest.split(' ', '\t', ',', ';', '=', ':').any { looksSecret(it) || SECRET_TOKEN.containsMatchIn(it) }
+
+private val WORD_AND_NUMBER = Regex("[A-Za-z]+[0-9]{1,4}")
 private val COUNT_OF_TOKENS = Regex("""(?i)tokens["']?\s{0,20}(?::|=>?)\s{0,20}$""")
 
 /** The end of the string in quotes that begins at [from], behind its last quote; without one, the end of its line. */
@@ -101,19 +131,24 @@ private fun stringEnd(text: String, from: Int): Int {
   return i
 }
 
-/** The end of a value with no quotes at [from]: of its line, or with [inside] of its place between commas and brackets. */
-private fun bareEnd(text: String, from: Int, inside: Boolean): Int {
+/** Where a value with no quotes ends besides its line: anywhere on it, at the end of its place between commas and brackets, or behind its first word. */
+private enum class Ends(val at: String) { LINE(""), PLACE(",}])"), WORD(",}])({ \t") }
+
+private fun bareEnd(text: String, from: Int, ends: Ends): Int {
   var i = from
-  while (i < text.length && text[i] != '\n' && text[i] != '\r' && !(inside && text[i] in ",}])")) i++
+  while (i < text.length && text[i] != '\n' && text[i] != '\r' && text[i] !in ends.at) i++
   return i
 }
 
+private fun isNoSecret(name: String, value: String): Boolean =
+  NO_SECRET.matches(value) || (PATH.matches(value) && NAME_OF_PATH.containsMatchIn(name)) || (onlyToken(name) && !looksSecret(value))
+
 /** What stands in [text] in place of the value at [from], and where the value ends; null when none is there or it is no secret. */
-private fun maskedValue(text: String, name: String, from: Int, inside: Boolean, bare: (String) -> Boolean): Pair<String, Int>? {
+private fun maskedValue(text: String, name: String, from: Int, ends: Ends, bare: (String) -> Boolean): Pair<String, Int>? {
   val first = text.getOrNull(from) ?: return null
   if (first == '"' || first == '\'') {
     val end = stringEnd(text, from)
-    return if (NO_SECRET.matches(text.substring(from, end))) null else "$first…$first" to end
+    return if (isNoSecret(name, text.substring(from, end))) null else "$first…$first" to end
   }
   if (first == '[') {
     // Each string of the list. A list of anything else is no value.
@@ -130,20 +165,20 @@ private fun maskedValue(text: String, name: String, from: Int, inside: Boolean, 
     return if ('…' in out) out.toString() to i else null
   }
   if (first == '{') return null
-  val end = bareEnd(text, from, inside)
+  val end = bareEnd(text, from, ends)
   val value = text.substring(from, end).trim()
-  return if (value.isEmpty() || value == "…" || NO_SECRET.matches(value) || !bare(value) || (value.all { it in '0'..'9' } && COUNT_OF_TOKENS.containsMatchIn(name))) null
+  return if (value.isEmpty() || value == "…" || isNoSecret(name, value) || !bare(value) || (value.all { it in '0'..'9' } && COUNT_OF_TOKENS.containsMatchIn(name))) null
          else "…" + text.substring(from, end).takeLastWhile { it.isWhitespace() } to end
 }
 
 /** [text] with the value behind each [name] taken out. */
-private fun maskBehind(text: String, name: Regex, inside: Boolean, bare: (String) -> Boolean = { true }): String {
+private fun maskBehind(text: String, name: Regex, ends: Ends, bare: (String) -> Boolean = { true }): String {
   var found = name.find(text) ?: return text
   val out = StringBuilder(text.length)
   var at = 0
   while (true) {
     val from = found.range.last + 1
-    val value = maskedValue(text, found.value, from, inside, bare)
+    val value = maskedValue(text, found.value, from, ends, bare)
     out.append(text, at, from)
     at = from
     if (value != null) {
@@ -195,12 +230,12 @@ private fun maskBlocks(text: String): String {
 /** [text] without the values of what is named like a secret in JSON, YAML, env files and code. The number of lines stays. */
 private fun maskNamed(text: String): String {
   var out = maskEscaped(maskBlocks(text))
-  out = maskBehind(out, QUOTED_NAME, inside = true)
+  out = maskBehind(out, QUOTED_NAME, Ends.PLACE)
   // With no quotes the value has to look like one: `{ password: string }` is a type, and `options.token` is code.
-  out = maskBehind(out, NAME_IN_BRACES, inside = true) { value -> value.any { it in '0'..'9' } && value.none { it in ".( " } }
-  out = maskBehind(out, NAME_IN_CODE, inside = true)
-  out = maskBehind(out, NAME_ON_LINE, inside = false)
-  return maskBehind(out, ENV_NAME, inside = false)
+  out = maskBehind(out, NAME_IN_BRACES, Ends.WORD) { value -> value.any { it in '0'..'9' } && '.' !in value }
+  out = maskBehind(out, NAME_IN_CODE, Ends.PLACE)
+  out = maskBehind(out, NAME_ON_LINE, Ends.LINE)
+  return maskBehind(out, ENV_NAME, Ends.LINE)
 }
 
 /**
@@ -208,4 +243,4 @@ private fun maskNamed(text: String): String {
  * shapes of [TOKEN_STARTS]. A bearer token on the next line also goes, so the number of lines can drop.
  */
 internal fun maskSecrets(text: String): String =
-  maskBearer(authorizationNextLine.replace(maskNamed(maskKeyBlocks(text))) { "${it.groupValues[1]} …" }).split('\n').joinToString("\n") { line -> TOKEN_SHAPE.replace(j3.git.maskedProse(line), "…") }
+  maskBearer(authorizationNextLine.replace(maskNamed(maskKeyBlocks(text))) { "${it.groupValues[1]} …" }).split('\n').joinToString("\n") { line -> TOKEN_SHAPE.replace(j3.git.maskedProse(line) { name, rest -> !onlyToken(name) || hasSecret(rest) }, "…") }
