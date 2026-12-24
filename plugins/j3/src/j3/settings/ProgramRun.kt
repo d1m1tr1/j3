@@ -1,5 +1,6 @@
 package j3.settings
 
+import com.intellij.diagnostic.rethrowControlFlowException
 import j3.agents.AgentGate
 import j3.agents.compareVersions
 import kotlinx.coroutines.CoroutineScope
@@ -82,7 +83,8 @@ internal class ProgramRun<T : Any>(
  * but the process.
  */
 internal class CommandWatch(private val sees: (Boolean) -> Unit, private val ends: (CommandEnd) -> Unit) {
-  // Guarded by this: a process that was found once stays found, whatever a timer or a window says after it.
+  // Guarded by this: a process that was found once stays found, whatever a timer or a window says after it. Only a watch
+  // that fails loses it.
   private var given = false
   private var found = false
 
@@ -110,7 +112,33 @@ internal class CommandWatch(private val sees: (Boolean) -> Unit, private val end
       found = true
       sees(true)
     }
-    process.onExit().whenComplete { gone, _ -> ends(CommandEnd.Exit(runCatching { gone?.exitValue() }.getOrNull())) }
+    val exit = try {
+      process.onExit()
+    }
+    catch (e: Exception) {
+      rethrowControlFlowException(e)
+      return unwatched(process)
+    }
+    exit.whenComplete { gone, failure -> if (failure == null) ends(CommandEnd.Exit(exitOf(gone))) else unwatched(process) }
+  }
+
+  /** The watch of [process] failed, which says nothing of the process: only its own exit code is an end. Else j3 does not see it any more. */
+  private fun unwatched(process: Process) {
+    val code = exitOf(process)
+    if (code != null) return ends(CommandEnd.Exit(code))
+    synchronized(this) {
+      found = false
+      sees(false)
+    }
+  }
+
+  /** Null when [process] runs, and when the system does not tell. */
+  private fun exitOf(process: Process): Int? = try {
+    process.exitValue()
+  }
+  catch (e: Exception) {
+    rethrowControlFlowException(e)
+    null
   }
 
   /** The time that a terminal has to show its process is over. */

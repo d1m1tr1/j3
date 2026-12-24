@@ -38,8 +38,12 @@ class UpdateEndTest {
   private class Told : Process() {
     private val exit = CompletableFuture<Process>()
     @Volatile private var code: Int? = null
+    /** Whether the system gives a watch of the end at all. */
+    var watched = true
     fun exits(with: Int) { code = with; exit.complete(this) }
-    override fun onExit(): CompletableFuture<Process> = exit
+    /** The watch fails; the process ended with [with], or runs on. */
+    fun watchFails(with: Int? = null) { code = with; exit.completeExceptionally(java.io.IOException("no watch")) }
+    override fun onExit(): CompletableFuture<Process> = if (watched) exit else throw UnsupportedOperationException()
     override fun exitValue(): Int = code ?: throw IllegalThreadStateException()
     override fun waitFor(): Int = exitValue()
     override fun destroy() {}
@@ -152,6 +156,33 @@ class UpdateEndTest {
     process.exits(0)
     f.ended()
     assertEquals(CommandEnd.Exit(0), f.told.single().first)
+  }
+
+  @Test
+  fun `a watch of the process that fails is no end - the gate stays closed and the user can say that it has ended`() = agentTest { scope ->
+    val broken = listOf<(Told) -> Unit>({ it.watched = false }, { it.watchFails() })
+    for (breaks in broken) {
+      val f = fixture(scope)
+      f.watch.given()
+      f.watch.connected(Told().also(breaks))
+      assertTrue(f.told.isEmpty())
+      assertEquals(UpdatePhase.UNSEEN, f.phase())
+      assertNotNull(f.run.saidEnded())
+      f.ended()
+      assertEquals(CommandEnd.SaidEnded, f.told.single().first)
+      assertNull(f.phase())
+    }
+  }
+
+  @Test
+  fun `a watch that fails for a process that has ended gives its exit`() = agentTest { scope ->
+    val f = fixture(scope)
+    f.watch.given()
+    val process = Told()
+    f.watch.connected(process)
+    process.watchFails(with = 3)
+    f.ended()
+    assertEquals(CommandEnd.Exit(3), f.told.single().first)
   }
 
   @Test
