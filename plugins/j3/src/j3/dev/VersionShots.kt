@@ -1,0 +1,178 @@
+package j3.dev
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import com.intellij.openapi.application.EDT
+import j3.J3Paths
+import j3.agents.AGENT_CATALOG
+import j3.agents.AgentState
+import j3.agents.FileMark
+import j3.agents.InstalledProgram
+import j3.agents.MAKER_COMMANDS
+import j3.agents.ToolsHere
+import j3.agents.makerLine
+import j3.agents.minimumOf
+import j3.agents.waysFor
+import j3.permissions.PermissionMode
+import j3.settings.AgentCheck
+import j3.settings.AgentTab
+import j3.settings.AgentsPageActions
+import j3.settings.AgentsPageContent
+import j3.settings.CliInfo
+import j3.settings.INSTALL_WIDTH
+import j3.settings.InstallBody
+import j3.settings.InstallOf
+import j3.settings.InstallRun
+import j3.settings.InstallShown
+import j3.settings.InstallWindowActions
+import j3.settings.PickerSwitch
+import j3.settings.UpdateOffer
+import j3.settings.catalogPageRow
+import j3.settings.installEnd
+import j3.ui.chat.ChatState
+import j3.ui.chat.ComposerModelButton
+import j3.ui.chat.InstallStrip
+import j3.ui.chat.NewThreadChoices
+import j3.ui.chat.PickerSections
+import j3.ui.chat.SwitchLine
+import j3.ui.chat.SwitchLink
+import j3.ui.chat.SwitchStrip
+import j3.ui.chat.installLine
+import j3.ui.chat.noAgentLine
+import j3.ui.kit.Kit
+import j3.ui.kit.KitSpace.dp as S
+import j3.settings.AgentDot
+import j3.welcome.WelcomeAction
+import j3.welcome.WelcomeActions
+import j3.settings.WelcomeAgentRow
+import j3.welcome.WelcomeAgents
+import j3.welcome.WelcomeCard
+import j3.welcome.WelcomeInstalled
+import j3.welcome.WelcomeOther
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import javax.imageio.ImageIO
+
+private class VersionShot(val name: String, val width: Int, val content: @Composable () -> Unit)
+
+private fun fakeProgram(id: String) = "/usr/local/bin/$id".let { InstalledProgram(id, it, it, FileMark(it, 1, 1), located = false, script = false) }
+
+private fun welcomeShots(): List<VersionShot> {
+  val nothing = WelcomeActions(use = {}, signIn = {}, addAgent = {}, install = {}, addProject = {}, startWithoutProject = {})
+  val claude = WelcomeInstalled(WelcomeAgentRow("claude", "Claude Code", AgentDot.READY, "Found · 2.1.357 · sign-in not checked"), listOf(WelcomeAction.SIGN_IN, WelcomeAction.USE), PickerSwitch(true, true), used = true)
+  val opencode = WelcomeInstalled(WelcomeAgentRow("opencode", "OpenCode", AgentDot.ATTENTION, "Found · 2.6.7 · not signed in"), listOf(WelcomeAction.SIGN_IN, WelcomeAction.USE), PickerSwitch(true, true), used = false)
+  val codex = WelcomeInstalled(WelcomeAgentRow("codex", "Codex", AgentDot.ATTENTION, "Too old: 0.160.0, needs 0.166.0"), listOf(WelcomeAction.RUN_UPDATE), PickerSwitch(false, false, "Update Codex first."), used = false,
+                               update = UpdateOffer("codex", "Codex", fakeProgram("codex"), "0.160.0"))
+  fun others(vararg ids: Pair<String, String>) = ids.map { (id, name) -> WelcomeOther(id, name, makerLine(id).orEmpty(), true) }
+  val some = WelcomeAgents(listOf(claude, opencode, codex), others("antigravity" to "Antigravity", "gemini" to "Gemini CLI", "copilot" to "GitHub Copilot CLI"))
+  val none = WelcomeAgents(emptyList(), others("antigravity" to "Antigravity", "claude" to "Claude Code", "codex" to "Codex", "gemini" to "Gemini CLI", "copilot" to "GitHub Copilot CLI", "opencode" to "OpenCode"))
+  val looking = WelcomeAgents(listOf("claude" to "Claude Code", "codex" to "Codex").map { (id, name) ->
+    WelcomeInstalled(WelcomeAgentRow(id, name, AgentDot.OFF, "Checking…"), emptyList(), switch = null, used = false)
+  }, emptyList(), looking = true, more = 4)
+  return listOf(Triple("some", 592, some), Triple("some", 360, some), Triple("none", 592, none), Triple("looking", 592, looking)).map { (name, width, agents) ->
+    VersionShot("v10-$name", width) { WelcomeCard(agents, null, nothing) }
+  }
+}
+
+private fun settingsShots(): List<VersionShot> {
+  fun row(id: String, version: String?, signedIn: Boolean? = null, hidden: Set<String> = emptySet(), install: InstallRun? = null): j3.settings.AgentsPageRow {
+    val entry = AGENT_CATALOG.first { it.id == id }
+    val cli = if (version == null) CliInfo(null, null, false) else CliInfo(fakeProgram(id).path, version, false, updates = true, program = fakeProgram(id))
+    return catalogPageRow(entry, if (id == "claude") "Claude Code" else entry.name, AgentCheck.Known(AgentState(version != null, null, signedIn, "")), cli, hidden, installs = true, install = install)
+  }
+  val rows = listOf(
+    row("claude", "2.1.357", true), row("codex", "0.160.0"), row("opencode", "2.6.7", false), row("gemini", "0.74.1", hidden = setOf("gemini")),
+    row("cursor", null), row("copilot", null), row("grok", null), row("antigravity", null, install = InstallRun.Running(terminalShown = false)),
+  )
+  val nothing = AgentsPageActions(press = { _, _ -> }, add = {}, dismiss = {})
+  return listOf(
+    VersionShot("v11-page", 620) { AgentsPageContent(rows, 0, nothing, look = true) },
+    VersionShot("v4-switch", 620) { AgentsPageContent(rows, 0, nothing, look = true, j3Look = true, tab = AgentTab.UPDATES) },
+  )
+}
+
+private fun pickerShots(): List<VersionShot> {
+  val names = listOf("claude" to "Claude Code", "opencode" to "OpenCode", "gemini" to "Gemini CLI", "copilot" to "GitHub Copilot CLI", "antigravity" to "Antigravity")
+  val missing = names.associate { (id, _) -> id to j3.agents.Readiness(id, j3.agents.ProgramFound.Missing, null, null, AgentState(false, null, null, "")) }
+  fun state(noAgent: Boolean) = ChatState(
+    title = "New thread", items = emptyList(), blocks = emptyList(), running = false, canSend = true, models = emptyList(), modelId = null, agentName = "Claude Code", agentNames = names.map { it.second },
+    permissionMode = PermissionMode.SUPERVISED, permissionModes = listOf(PermissionMode.SUPERVISED), efforts = emptyList(), effortId = null, noAgent = noAgent,
+    newThread = NewThreadChoices(emptyList(), null, canWorktree = false, worktree = false, baseBranches = emptyList(), baseBranch = null, agents = names, agentId = "claude", locked = false),
+  )
+  return listOf(false, true).map { none ->
+    val ready = if (none) missing else missing + listOf("claude", "opencode").associateWith { readyForShots(it, signedIn = true) }
+    VersionShot(if (none) "v12-none" else "v12-two", 340) {
+      Column(verticalArrangement = Arrangement.spacedBy(S.s3)) {
+        PickerSections(state(none), ready, onAgent = {}, onModel = {}, onEffort = {}, onSetUp = {})
+        if (none) {
+          SwitchStrip(noAgentLine(), canTry = false) {}
+          ComposerModelButton(state(true), "Agent and model") {}
+        }
+      }
+    }
+  }
+}
+
+private fun windowShots(): List<VersionShot> {
+  val nothing = InstallWindowActions(pick = {}, run = {}, look = {}, close = {}, act = { _, _ -> }, browse = {})
+  val tools = ToolsHere("mac", curl = true, shells = setOf("bash", "sh"), brew = true, npm = true, node = 24)
+  val left = tools.copy(npm = false, node = null)
+  fun choose(id: String, with: ToolsHere = tools, at: Int = 0) = InstallShown.Choose(waysFor(id, with), at)
+  fun ran(run: InstallRun) = InstallShown.Ran(InstallOf(1, run, MAKER_COMMANDS.getValue("claude").first()))
+  val states = listOf(
+    Triple("v13-ways", "Claude Code", choose("claude")), Triple("v13-another", "Claude Code", choose("claude", at = 1)), Triple("v13-missing", "Codex", choose("codex", left)),
+    Triple("v13-notool", "Gemini CLI", InstallShown.NoTools(waysFor("gemini", left.copy(brew = false)).left)),
+    Triple("v14-runs", "Claude Code", ran(InstallRun.Running(true))), Triple("v14-installed", "Claude Code", ran(InstallRun.Installed("2.1.357", tooOld = false, on = true, exit = 0))),
+    Triple("v14-failed", "Claude Code", ran(InstallRun.NotThere(1))), Triple("v14-notfound", "Claude Code", ran(InstallRun.NotThere(0))),
+  )
+  return states.map { (file, name, shown) ->
+    val end = (shown as? InstallShown.Ran)?.let { installEnd(it.install.run, name, minimumOf("claude"), "/Users/me", signIn = true, canUpdate = true, on = true) }
+    VersionShot(file, INSTALL_WIDTH) {
+      InstallBody(name, shown, end, nothing, if (shown is InstallShown.Ran) ({ Box(Modifier.fillMaxWidth().height(S.s6 * 2).background(Kit.colors.surfaceFrame)) }) else null)
+    }
+  }
+}
+
+private fun lineShots(): List<VersionShot> {
+  fun line(run: InstallRun, signedIn: Boolean? = null) = installLine(run, "claude", "Claude Code", minimumOf("claude"), signedIn, signIn = true, canUpdate = true)
+  val installed = InstallRun.Installed("2.1.357", tooOld = false, on = true, exit = 0)
+  val lines = listOf(
+    line(InstallRun.Running(terminalShown = false)), line(installed), line(installed, signedIn = true), line(InstallRun.NotThere(0)), line(InstallRun.NotThere(1)),
+    line(InstallRun.Installed("2.1.290", tooOld = true, on = true, exit = 0)), line(InstallRun.Unseen(false)),
+  )
+  val gone = SwitchLine("claude", "Claude Code", true, "Claude Code was not found on this computer. Your message is back in the box.", listOf(SwitchLink.INSTALL, SwitchLink.SETTINGS))
+  return listOf(720, 320).map { width ->
+    VersionShot("v15-lines", width) {
+      Column(verticalArrangement = Arrangement.spacedBy(S.s2)) {
+        SwitchStrip(gone, canTry = false) {}
+        for (each in lines) InstallStrip(each, onLink = { _, _ -> }, onHide = {})
+      }
+    }
+  }
+}
+
+/**
+ * `versions-shots` (#90): the frames V10 to V15 and the switch of V4 of board `AgentVersions` from made-up states, drawn off screen in j3 Light and
+ * j3 Dark (`dev-frame-versions-<v>-<variant>-<width>-<light|dark>.png`). No agent is looked for, and nothing is run.
+ */
+internal suspend fun versionsShots(): String {
+  val shots = welcomeShots() + settingsShots() + pickerShots() + windowShots() + lineShots()
+  val sizes = ArrayList<String>()
+  inBothThemes { theme ->
+    for (shot in shots) {
+      val image = withContext(Dispatchers.EDT) {
+        StatesSheet.compose(shot.width, 1_200) { Box(Modifier.fillMaxWidth().background(Kit.colors.surfaceFrame).padding(S.s3)) { shot.content() } }
+      }
+      withContext(Dispatchers.IO) { ImageIO.write(image, "png", J3Paths.home().resolve("dev-frame-versions-${shot.name}-${shot.width}-$theme.png").toFile()) }
+      sizes += "${shot.name}-${shot.width}-$theme=${image.width}x${image.height}"
+    }
+  }
+  return "pictures=${sizes.size} $sizes"
+}

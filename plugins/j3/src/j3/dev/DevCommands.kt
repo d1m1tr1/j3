@@ -598,6 +598,11 @@ internal class DevCommands : ProjectActivity {
           }
           "agent-start" -> agentStartCommand()
           "model-shots" -> LOG.info("j3 dev model-shots: ${modelShotsDev()}")
+          "versions-shots" -> LOG.info("j3 dev versions-shots: ${versionsShots()}")
+          "versions-run" -> {
+            toFront(project)
+            LOG.info("j3 dev versions-run: " + versionsRun(project) { LOG.info("j3 dev versions-run $it") })
+          }
           "switch-run" -> LOG.info("j3 dev switch-run: ${switchRunDev()}")
           "switch-dialog" -> {
             toFront(project)

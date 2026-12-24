@@ -50,7 +50,7 @@ internal val DEV_HOME_ONLY: Set<String> = setOf("kit-gallery", "bars-shots", "se
                                                "own-turn", "own-turn-shots", "own-turn-real", "own-turn-real-supervised", "tab-line", "pictures", "subagents", "subagents-shots", "subagents-real", "worklog-shots",
                                                "panels-artifacts", "panels-details", "files-calm", "files-calm-own", "files-keep", "files-terminal", "files-shots", "model-start", "model-check-real",
                                                "mermaid-shots", "codex-background-real", "codex-background", "codex-background-shots", "split-halves", "top-bar-column",
-                                               "browser-shots", "browser-pass", "usage-shots", "tooltip-edge")
+                                               "browser-shots", "browser-pass", "usage-shots", "tooltip-edge", "versions-shots", "versions-run")
 
 /** Why the dev [command] does not run in this app ([devHomeProblem]); null when it can, and for a command that is not of [DEV_HOME_ONLY]. */
 internal fun devOnlyProblem(command: String, homeProperty: String?, userHome: String, real: (String) -> String = ::realFolder): String? =
