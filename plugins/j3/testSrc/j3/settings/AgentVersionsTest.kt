@@ -313,14 +313,14 @@ class AgentVersionsTest {
   fun `the line under the switch names every place j3 can ask`() {
     val note = switchNote(j3.agents.NEWEST_HOSTS, Machine("darwin", "arm64"))
     assertEquals(
-      "When this page opens, j3 asks downloads.claude.ai, releases.openai.com, opencode.ai, registry.npmjs.org, formulae.brew.sh or Antigravity's update server for the newest version. It sends no account and no id. As any site, they see your internet address.",
+      "When this page opens, and once a day for an agent you use, j3 asks downloads.claude.ai, releases.openai.com, opencode.ai, registry.npmjs.org, formulae.brew.sh or Antigravity's update server for the newest version. It sends no account and no id. As any site, they see your internet address.",
       note.before + note.place + note.after,
     )
     // The words name no host, so a press opens the whole address.
     assertEquals("Antigravity's update server" to "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/darwin_arm64.json", note.place to note.address)
     // On a computer for which it has no address it is not asked.
     val other = switchNote(j3.agents.NEWEST_HOSTS, null)
-    assertEquals("When this page opens, j3 asks downloads.claude.ai, releases.openai.com, opencode.ai, registry.npmjs.org or formulae.brew.sh for the newest version.", (other.before + other.after).substringBefore(" It sends"))
+    assertEquals("When this page opens, and once a day for an agent you use, j3 asks downloads.claude.ai, releases.openai.com, opencode.ai, registry.npmjs.org or formulae.brew.sh for the newest version.", (other.before + other.after).substringBefore(" It sends"))
     assertEquals(null to null, other.place to other.address)
   }
 

@@ -187,7 +187,7 @@ class ReadinessBook {
   /** By agent id. An agent that was never looked for is not in it. */
   val all: StateFlow<Map<String, Readiness>> = _all
 
-  private class Written(var found: Long = 0, var check: Long = 0)
+  private class Written(var found: Long = 0, var check: Long = 0, var updates: Long = 0, /** The program that was asked for them. */ var asked: ProgramFound? = null)
   private val written = HashMap<String, Written>()
   private var last = 0L
 
@@ -201,12 +201,25 @@ class ReadinessBook {
   @Synchronized
   fun found(agentId: String, found: ProgramFound, version: String?, minimum: String?, updates: Boolean? = null, updatesOff: Found? = null, ticket: Long = ticket()) {
     val order = written.getOrPut(agentId) { Written() }
-    if (ticket < order.found) return
-    order.found = ticket
     val known = _all.value[agentId]
+    val asked = updates != null && ticket >= order.updates
+    if (asked) {
+      order.updates = ticket
+      order.asked = found
+    }
+    if (ticket < order.found) {
+      // A start found the same program meanwhile, and did not ask whether it can update itself.
+      if (asked && known?.found == found) _all.value += agentId to known.copy(updates = updates == true, updatesOff = updatesOff)
+      return
+    }
+    order.found = ticket
     val before = known?.takeIf { it.found == found }
     _all.value += agentId to Readiness(agentId, found, version, minimum, before?.check, updates ?: before?.updates ?: false, if (updates != null) updatesOff else known?.updatesOff)
   }
+
+  /** Whether the program of [agentId] that is known now was asked for an update command: a start finds a new file and does not ask it. */
+  @Synchronized
+  fun knowsUpdates(agentId: String): Boolean = _all.value[agentId]?.found.let { it != null && it == written[agentId]?.asked }
 
   /** The agent [agentId] was asked, with the program [of] (null: it has none that j3 knows), and said [check]. An answer of another program than the one that is known now is dropped. */
   @Synchronized

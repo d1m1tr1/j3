@@ -210,6 +210,8 @@ class ThreadSession(
   private val processes: ProcessTable = RealProcesses,
   /** What the threads share about the suggested next message. Null: no agent is asked for one, and j3 has its fixed sentences. */
   private val suggesting: SuggestionHub? = null,
+  /** Told once for each press of the user that sent a message to the agent with this id: j3 looks for a new version of it then. It returns at once. Not when a message leaves the queue. */
+  private val onSent: (agentId: String, threadId: String) -> Unit = { _, _ -> },
 ) {
   /** Who answers in this thread. Fixed from the first message on; before that [useAgent] can change it. */
   @Volatile private var agent: AgentDefinition = agent
@@ -994,8 +996,6 @@ class ThreadSession(
      * thread, or fell back from steering, and from then on: it belongs to the queue, also at a second try. Guarded by the gate.
      */
     var sentNow: Boolean = false,
-    /** The press that sent it was the one that a look for a new version of the agent is made for. */
-    val looked: Boolean = false,
   ) {
     /** The number of the last turn that the message did not get into: j3 does not try that turn again by itself. Guarded by the gate. */
     var refusedIn = 0L
@@ -1939,6 +1939,7 @@ class ThreadSession(
     val refused = Any()
     // Asked of the store before the gate: the store answers under a lock of its own.
     val takes = takesMessage(store.get(threadId))
+    var changing = false
     val token = synchronized(gate) {
       // Decided in one step with taking the message: a thread that is being deleted takes none.
       if (retired || !takes || (pressedAt != null && pressedAt != reservations)) return@synchronized refused
@@ -1947,6 +1948,7 @@ class ThreadSession(
         return@synchronized refused
       }
       endOffers()
+      changing = switching != null
       val takenBack = (waitsAfter != null && waitsAfter != (stops to reservations)) || (forChange != null && switching != forChange && (lastChange != forChange || reservations != forChange))
       // While the agent changes nothing starts. A new agent is started by the user alone.
       val waits = workerActive || switching != null || takenBack || (origin != MessageOrigin.USER && openingSegment() != null)
@@ -1977,7 +1979,14 @@ class ThreadSession(
       return null
     }
     if (token is Long) launchWorker(token) else heldLook.trySend(Unit)
+    // One that did not get into a turn was told of there. During a change of agent the thread has the old one still.
+    if (origin == MessageOrigin.USER && !steered && !changing) sent()
     return Submitted(message, waiting = token == null)
+  }
+
+  /** The user's press sent a message to the agent that the thread has. */
+  private fun sent() {
+    store.get(threadId)?.let { onSent(it.agentId, threadId) }
   }
 
   /**
@@ -2124,6 +2133,7 @@ class ThreadSession(
       if (submit(message, onAccepted, onDropped, onWaiting, onNotStarted, from = null, waitsAfter = seen, steered = true)?.waiting == true) onWaiting()
       return
     }
+    sent()
     intoTurn(message, seen, { onAccepted(); userSent() }) {
       // The agent does not have it: only then is it safe to send it the ordinary way.
       // A message that is refused is told to its sender by [submit] itself. After a Stop that took it back it waits.

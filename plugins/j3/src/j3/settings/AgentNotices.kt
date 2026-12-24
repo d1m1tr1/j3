@@ -280,16 +280,19 @@ class AgentNoticesService(scope: CoroutineScope) {
 
   val notices: AgentNotices = AgentNotices(scope, { looks }, { AgentPrograms.installed(it).second })
 
+  private val told = HashSet<String>()
+
+  /** Tells [notices] what is offered by all that is known at this moment: of two calls the later one never brings something older. */
+  fun tellOffers() = synchronized(told) {
+    val all = offersNow(AgentVersionsService.getInstance().versions.newest.value, AgentStatesService.getInstance().book.all.value, J3SettingsService.getInstance().values.value.agentVersionLook)
+    // Also one of which nothing is known any more: what was offered goes with it.
+    told += all.keys
+    for (id in told) all[id].let { now -> notices.offered(id, now?.offer, now?.installed, now?.stable == true) }
+  }
+
   init {
     scope.launch(Dispatchers.IO) {
-      val told = HashSet<String>()
-      combine(AgentVersionsService.getInstance().versions.newest, AgentStatesService.getInstance().book.all, J3SettingsService.getInstance().values) { newest, ready, values ->
-        offersNow(newest, ready, values.agentVersionLook)
-      }.collect { all ->
-        // Also one of which nothing is known any more: what was offered goes with it.
-        told += all.keys
-        for (id in told) all[id].let { now -> notices.offered(id, now?.offer, now?.installed, now?.stable == true) }
-      }
+      combine(AgentVersionsService.getInstance().versions.newest, AgentStatesService.getInstance().book.all, J3SettingsService.getInstance().values) { _, _, _ -> }.collect { tellOffers() }
     }
     scope.launch(Dispatchers.IO) {
       val store = j3.sessions.ThreadSessions.getInstance().store

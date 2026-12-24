@@ -23,8 +23,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /*
- * The newest versions j3 was told (spec 2026-12-11, "The look online"). A look runs only when Settings › Agents
- * opens, after an update and on `Check again`; never at start and never on a timer; and never with the switch off.
+ * The newest versions j3 was told (spec 2026-12-11 and 2026-12-23, "The look online"). A look runs when Settings › Agents
+ * opens, after an update, on `Check again`, and once a day for an agent when the user sends it a message ([MessageLooks]).
+ * Never at start, never on a timer, and never with the switch off.
  * Only the version, the time and the place are kept: the body of an answer is dropped.
  */
 
@@ -53,6 +54,8 @@ data class Newest(
   }
 }
 
+private val LOG = com.intellij.openapi.diagnostic.logger<MessageLooks>()
+
 /** What the files on this computer tell of an agent's program: its [install], Claude's settings ([claude]; null for any other agent), and the [places] that told it. */
 data class ProgramFacts(val install: Install?, val claude: ClaudeUpdates?, val places: j3.agents.InstallPlaces? = null)
 
@@ -78,6 +81,8 @@ class AgentVersions(
   private val facts: suspend (agentId: String, cli: CliInfo) -> ProgramFacts,
   /** Returns once the stored settings were read: before, the switch is not known. */
   private val ready: suspend () -> Unit = {},
+  /** Where each look is noted before it goes out. The first use reads a file. Null for a page's own versions: they are no looks of the app. */
+  private val days: (() -> j3.agents.AgentLooks)? = null,
 ) {
   private val _newest = MutableStateFlow<Map<String, Newest>>(emptyMap())
 
@@ -86,7 +91,12 @@ class AgentVersions(
 
   private val lock = Any()
   private val kept = HashMap<String, Kept>()
-  private val asking = HashMap<String, Deferred<Kept>>()
+
+  /** By address, the request that runs. It says null when a message was to cause it and the last look for the agent is under a day old. */
+  private val asking = HashMap<String, Deferred<Kept?>>()
+
+  /** The answers are noted one after the other: a switch-off that comes after one takes it away again. */
+  private val notes = Dispatchers.IO.limitedParallelism(1)
 
   /** By agent id, the number of its last look: an older look's answer is not shown. */
   private val looks = HashMap<String, Long>()
@@ -125,6 +135,23 @@ class AgentVersions(
     return scope.launch { jobs.joinAll() }
   }
 
+  /**
+   * The look for a message that the user sent to [agentId], whose program [cli] tells: at most one request a day, whatever came
+   * of the last one. With no request the version that the same address named before is known again. What a place does not say
+   * takes nothing away. Ends with the look, and cuts none off that the settings began.
+   */
+  suspend fun lookForMessage(agentId: String, cli: suspend () -> CliInfo?) {
+    ready()
+    if (!on()) return
+    val now = cli() ?: return
+    val program = now.path ?: return
+    val number = synchronized(lock) {
+      if (_newest.value[agentId]?.program != program) _newest.update { it - agentId }
+      looks.getOrPut(agentId) { ++counter }
+    }
+    lookOne(agentId, now, program, anew = false, number, message = true)
+  }
+
   /** An update of [agentId] ended and its program is [cli] now: its place is asked anew, and no other. */
   fun lookAfterUpdate(agentId: String, cli: CliInfo): Job = look(mapOf(agentId to cli), anew = true)
 
@@ -160,12 +187,13 @@ class AgentVersions(
       asking.values.toList().also { asking.clear() }
     }
     stopped.forEach { it.cancel() }
+    if (days != null) scope.launch(notes) { days().forgetAnswers() }
   }
 
   /** Whether the look [number] of [agentId] is still the last one, with the switch on. Under [lock]. */
   private fun current(agentId: String, number: Long): Boolean = looks[agentId] == number && on()
 
-  private suspend fun lookOne(agentId: String, cli: CliInfo, program: String, anew: Boolean, number: Long) {
+  private suspend fun lookOne(agentId: String, cli: CliInfo, program: String, anew: Boolean, number: Long, message: Boolean = false) {
     // Before the stored settings were read the switch is not known: nothing is asked until then.
     ready()
     if (synchronized(lock) { !current(agentId, number) }) return
@@ -178,7 +206,16 @@ class AgentVersions(
       // Another place now (another channel): what the old one said is not shown while the new one is asked.
       if (current(agentId, number) && _newest.value[agentId]?.let { it.place?.address != place.address } == true) _newest.update { it - agentId }
     }
-    val answer = answerOf(place, anew, agentId, number) ?: return
+    fun known() = _newest.value[agentId]?.takeIf { it.place?.address == place.address }
+    if (message && known() == null && days != null) {
+      val before = withContext(Dispatchers.IO) { days().all.value[agentId] }
+      if (before?.newest != null && before.address == place.address) show(agentId, number, first.copy(place = place, version = before.newest, checkedAt = before.askedAt))
+    }
+    val answer = answerOf(place, anew, agentId, number, message)
+    if (message && answer?.version == null) known()?.takeIf { answer == null || it.version != null }?.let {
+      return show(agentId, number, first.copy(place = place, version = it.version, failed = it.failed, checkedAt = it.checkedAt))
+    }
+    if (answer == null) return
     show(agentId, number, first.copy(place = place, version = answer.version, failed = answer.failed, checkedAt = answer.at))
   }
 
@@ -190,31 +227,41 @@ class AgentVersions(
     }
   }
 
-  /** The answer of [place]: kept, or asked now; null when the look [number] of [agentId] is no longer current. */
-  private suspend fun answerOf(place: Place, anew: Boolean, agentId: String, number: Long): Kept? {
-    val running = synchronized(lock) {
-      // A switch-off or a later look since this look began: nobody is asked for it.
-      if (!current(agentId, number)) return null
-      val known = kept[place.address]
-      if (!anew && known != null && now() - known.at < (if (known.version == null) FAILURE_KEPT_MS else ANSWER_KEPT_MS)) return known
-      // One request per address at a time: a second ask waits for the one that runs.
-      asking[place.address] ?: ask(place, era).also { asking[place.address] = it }
-    }
-    return try {
-      running.await()
-    }
-    catch (e: kotlinx.coroutines.CancellationException) {
-      // The request was stopped by a switch-off; this look goes on only when it was not itself cancelled.
-      kotlinx.coroutines.currentCoroutineContext().ensureActive()
-      null
+  /** The answer of [place]: kept, or asked now. Null when the look [number] of [agentId] is no longer current, and for a [message] when the last look is under a day old. */
+  private suspend fun answerOf(place: Place, anew: Boolean, agentId: String, number: Long, message: Boolean): Kept? {
+    while (true) {
+      val running = synchronized(lock) {
+        // A switch-off or a later look since this look began: nobody is asked for it.
+        if (!current(agentId, number)) return null
+        val known = kept[place.address]
+        if (!anew && known != null && now() - known.at < (if (known.version == null) FAILURE_KEPT_MS else ANSWER_KEPT_MS)) return known
+        // One request per address at a time: a second ask waits for the one that runs.
+        asking[place.address] ?: ask(place, era, agentId, message).also { asking[place.address] = it }
+      }
+      val said = try {
+        running.await()
+      }
+      catch (e: kotlinx.coroutines.CancellationException) {
+        // The request was stopped by a switch-off; this look goes on only when it was not itself cancelled.
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        return null
+      }
+      // The one that ran was a message's, and it was not due: the settings ask all the same.
+      if (said != null || message) return said
     }
   }
 
-  /** Asks [place] once. A fetch that throws is a failure. What it said is kept only when no switch-off came since [asked]. */
-  private fun ask(place: Place, asked: Long): Deferred<Kept> {
-    lateinit var self: Deferred<Kept>
+  /**
+   * Asks [place] once for [agentId], after that was noted; null when a [message] may not ask now. A fetch that throws is a
+   * failure. What it said is kept only when no switch-off came since [asked].
+   */
+  private fun ask(place: Place, asked: Long, agentId: String, message: Boolean): Deferred<Kept?> {
+    lateinit var self: Deferred<Kept?>
     self = scope.async(start = kotlinx.coroutines.CoroutineStart.LAZY) {
       try {
+        val noted = days?.let { withContext(Dispatchers.IO) { it() } }
+        if (noted?.reserve(agentId, message) == false) return@async null
+        if (synchronized(lock) { era != asked } || !on()) return@async null
         val answer = try {
           withContext(Dispatchers.IO) { fetch(place.address) }
         }
@@ -229,6 +276,7 @@ class AgentVersions(
           is Answer.Failed -> Kept(null, failed = true, at = now())
         }
         synchronized(lock) { if (era == asked) kept[place.address] = made }
+        if (noted != null) scope.launch(notes) { if (synchronized(lock) { era == asked }) noted.answered(agentId, place.address, made.version) }
         made
       }
       finally {
@@ -237,6 +285,49 @@ class AgentVersions(
     }
     self.start()
     return self
+  }
+}
+
+/**
+ * The look for each message of the user (spec 2026-12-23, "The look online"): it runs beside the message, which never waits for it.
+ * [cli] gives the program of an agent once it was looked for, [offered] has [notices] told what is known now, and [notices] says it in
+ * one thread. A failure is said nowhere.
+ */
+class MessageLooks(
+  private val scope: CoroutineScope, private val versions: AgentVersions, private val cli: suspend (agentId: String) -> CliInfo?, private val offered: (agentId: String) -> Unit,
+  private val notices: () -> AgentNotices,
+) {
+  /** By agent, how many looks run. Its lock makes one step of a press and its count, and of the last look and its end. */
+  private val running = HashMap<String, Int>()
+
+  /** The user pressed, and [threadId] took a message for [agentId]. Returns at once. */
+  fun sent(agentId: String, threadId: String) {
+    val told = notices()
+    synchronized(running) {
+      running.merge(agentId, 1, Int::plus)
+      told.sent(agentId, threadId)
+    }
+    scope.launch(Dispatchers.IO) {
+      try {
+        versions.lookForMessage(agentId) { cli(agentId) }
+      }
+      catch (e: Exception) {
+        com.intellij.diagnostic.rethrowControlFlowException(e)
+        LOG.warn("j3: no look for a new version of an agent (${e.javaClass.simpleName})")
+      }
+      finally {
+        // Before the end is said: the thread that sent has what this look found.
+        offered(agentId)
+        synchronized(running) {
+          val left = (running[agentId] ?: 1) - 1
+          if (left > 0) running[agentId] = left
+          else {
+            running -= agentId
+            told.lookEnded(agentId)
+          }
+        }
+      }
+    }
   }
 }
 
@@ -250,7 +341,23 @@ class AgentVersionsService(private val scope: CoroutineScope) {
     on = { J3SettingsService.getInstance().values.value.agentVersionLook },
     facts = ::agentFacts,
     ready = { J3SettingsService.getInstance().loadedValues() },
+    days = { AgentNoticesService.getInstance().looks },
   )
+
+  private val messages = MessageLooks(scope, versions, ::checkedCli, { AgentNoticesService.getInstance().tellOffers() }) { AgentNoticesService.getInstance().notices }
+
+  /** The user pressed, and the thread [threadId] took a message for [agentId]: once for each press, and never when a message leaves the queue. Returns at once. */
+  fun messageSent(agentId: String, threadId: String) = messages.sent(j3.agents.gateId(agentId), threadId)
+
+  /** The program of [agentId] as it is installed now. It is asked for its update command once, and again when it is another file. Null for an agent with no program that j3 knows. */
+  private suspend fun checkedCli(agentId: String): CliInfo? {
+    if (cliName(agentId) == null) return null
+    val service = AgentStatesService.getInstance()
+    j3.agents.AgentPrograms.installed(agentId)
+    service.states.refresh(agentId, unasked = service.book.knowsUpdates(agentId))
+    kotlinx.coroutines.withTimeoutOrNull(CHECK_WAIT_MS) { service.states.checks.first { it[agentId] !is AgentCheck.Checking } } ?: return null
+    return service.book.all.value[agentId]?.cli
+  }
 
   /**
    * Once the checks of the agents [ids] that [states] runs have ended (each at most 2 min, each looked for when its own ended), looks for them with the
