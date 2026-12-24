@@ -171,6 +171,11 @@ class FluentCardsUiTest {
     waitForIdle()
     onNodeWithText("Send answers").assertDoesNotExist()
     onNodeWithText("· Which layout should the cart have?", useUnmergedTree = true).assertExists()
+    // What is not in sight is not sent.
+    card().requestFocus()
+    for (with in listOf(Key.MetaLeft, Key.CtrlLeft)) card().performKeyInput { withKeyDown(with) { pressKey(Key.Enter) } }
+    waitForIdle()
+    assertTrue(sent.isEmpty())
     onNode(hasText("Expand") or SemanticsMatcher.expectValue(SemanticsProperties.ContentDescription, listOf("Expand"))).performClick()
     waitForIdle()
     assertTrue(picked("B, the total beside"))

@@ -407,6 +407,8 @@ internal fun pollWaitsOnce(
 ) {
   val threads = store.list()
   val cache = HashMap<ProbeKey, WaitProbe>()
+  // Decided before the first look: who waits for the same target gets the same answer now.
+  val due = threads.flatMap { it.waits }.filter { it.outcome == null && (afterStart || times == null || times.due(it, now)) }.mapTo(HashSet(), ::keyOf)
   for (thread in threads) {
     if (thread.waits.none { it.outcome == null || it.messageId == null }) continue
     if (thread.archivedAt != null || thread.state == j3.threads.ThreadState.SETTLED) {
@@ -418,7 +420,7 @@ internal fun pollWaitsOnce(
     val found = HashMap<String, ThreadWait>()
     val reasons = HashMap<String, String?>()
     for (wait in thread.waits) {
-      if (wait.outcome != null || (!afterStart && times?.due(wait, now) == false)) continue
+      if (wait.outcome != null || keyOf(wait) !in due) continue
       val res = cache.getOrPut(keyOf(wait)) { probe(wait.repo, wait.kind, wait.targetId, wait.boundTo).also { times?.note(wait, it is WaitProbe.NetworkError, now) } }
       val timedOut = now >= wait.endsAt
       val away = if (afterStart) (now - (wait.checkedAt ?: now)).takeIf { it >= CLOSED_FROM_MS } ?: 0 else 0

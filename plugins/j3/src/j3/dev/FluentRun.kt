@@ -69,13 +69,13 @@ private fun layouts(file: Path): Path {
   g.color = Color.WHITE
   g.fillRect(0, 0, 464, 320)
   for ((n, x) in listOf(14, 246).withIndex()) {
-    g.color = Color(0x1D, 0x20, 0x26)
+    g.color = Color.DARK_GRAY
     g.drawString(if (n == 0) "A - Total below" else "B - Total beside", x + 50, 24)
-    g.color = Color(0xC4, 0xCA, 0xD4)
+    g.color = Color.GRAY
     g.drawRoundRect(x, 40, 204, 260, 12, 12)
-    g.color = Color(0xDD, 0xE2, 0xEA)
+    g.color = Color.LIGHT_GRAY
     for (row in 0 until 4) g.fillRoundRect(x + 14, 60 + row * 36, if (n == 0) 120 else 86, 20, 6, 6)
-    g.color = Color(0x35, 0x74, 0xF0)
+    g.color = Color.BLUE
     if (n == 0) g.fillRoundRect(x + 14, 254, 176, 28, 6, 6) else g.fillRoundRect(x + 126, 180, 62, 24, 6, 6)
   }
   g.dispose()
