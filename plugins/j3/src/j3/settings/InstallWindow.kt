@@ -320,11 +320,20 @@ fun openInstall(project: Project?, parent: Component?, agentId: String, last: Bo
   com.intellij.openapi.application.ApplicationManager.getApplication().invokeLater({ if (!made.isDisposed) made.show() }, ModalityState.any())
 }
 
+/** For a dev run: the window of the agent [agentId] with the installs that its Run goes to. Null when none is open. On the UI thread. */
+internal fun openInstallWindow(agentId: String): Pair<java.awt.Window, AgentInstalls>? = open[agentId]?.let { shown -> shown.window?.let { it to shown.installs } }
+
+/** As above, also for a window that is not on show yet. */
+internal fun installsOfWindow(agentId: String): AgentInstalls? = open[agentId]?.installs
+
+/** The agents whose window Install is open, or is about to be. On the UI thread. */
+internal fun openInstallWindows(): Set<String> = open.keys.toSet()
+
 /** The window. Closing it before Run runs nothing; after Run it leaves the command running. */
 private class InstallWindow(private val project: Project?, parent: Component?, private val agentId: String, private val agentName: String, last: Boolean) :
   DialogWrapper(project, parent, true, IdeModalityType.IDE) {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.EDT + ModalityState.any().asContextElement())
-  private val installs = AgentInstallsService.getInstance().installs
+  val installs = AgentInstallsService.getInstance().installs
   private val model = InstallModel(scope, agentId, { again -> installs.offer(agentId, again) }, { shown -> installs.start(project, shown) { place(it) } }, installs.runs, last)
   private val middle = JPanel(BorderLayout())
 
