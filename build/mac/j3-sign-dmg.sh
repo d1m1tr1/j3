@@ -2,7 +2,7 @@
 # The release step supplies the temporary keychain and signing identity.
 set -euo pipefail
 : "${identity:?Missing signing identity}" "${KEYCHAIN:?Missing keychain}"
-for delay in 2 4 8 0; do
+for delay in 5 15 30 60 120 0; do
   if output=$(codesign --force --timestamp --keychain "$KEYCHAIN" --sign "$identity" j3-aarch64.dmg 2>&1); then
     exit 0
   else

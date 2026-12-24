@@ -38,9 +38,9 @@ class J3MacSigningTest {
       assertEquals(errors.size < commands.size, result.isSuccess)
       assertFalse(result.exceptionOrNull()?.stackTraceToString().orEmpty().contains(identity))
     }
-    checkAttempts(listOf(unavailable, unavailable), listOf(2000L, 4000L))
-    checkAttempts(List(4) { unavailable }, listOf(2000L, 4000L, 8000L))
-    checkAttempts(listOf(unavailable, "invalid certificate"), listOf(2000L))
+    checkAttempts(listOf(unavailable, unavailable), listOf(5_000L, 15_000L))
+    checkAttempts(List(6) { unavailable }, listOf(5_000L, 15_000L, 30_000L, 60_000L, 120_000L))
+    checkAttempts(listOf(unavailable, "invalid certificate"), listOf(5_000L))
     checkAttempts(listOf("invalid certificate"), emptyList())
     checkAttempts(listOf(unavailable), emptyList(), timestamp = false)
     checkAttempts(listOf(unavailable), emptyList(), archive = true)

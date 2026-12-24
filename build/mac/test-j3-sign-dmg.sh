@@ -24,7 +24,7 @@ check() {
   (source ./j3-sign-dmg.sh) > "$tmp/output" 2>&1 || status=$?
   [[ $status == "$2" && $(cat "$tmp/log") == "$3" && $(cat "$tmp/output") != *"$identity"* ]]
 }
-check recover 0 $'call\nwait 2\ncall'
+check recover 0 $'call\nwait 5\ncall'
 check other 6 'call'
-check exhaust 5 $'call\nwait 2\ncall\nwait 4\ncall\nwait 8\ncall'
+check exhaust 5 $'call\nwait 5\ncall\nwait 15\ncall\nwait 30\ncall\nwait 60\ncall\nwait 120\ncall'
 echo '3 disk image signing tests passed'

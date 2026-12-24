@@ -45,6 +45,9 @@ fun j3ProprietaryBuildTools(env: Map<String, String>, communityRoot: Path, run: 
 /** Whether the build signs the macOS image: then the platform's signing step runs, and its own notarization does not (the release workflow notarizes the .dmg). */
 fun j3SignsMac(env: Map<String, String>): Boolean = j3MacSigning(env) != null
 
+/** The pauses before each new try when Apple's timestamp service does not answer: a build that fails here costs more than an hour. */
+private val TIMESTAMP_PAUSES_S = listOf(5L, 15L, 30L, 60L, 120L)
+
 /**
  * Signs macOS files on this Mac with `codesign`, as the platform asks: each binary with the hardened runtime and a
  * secure timestamp, executables and bundles with j3's entitlements, the app inside its `.sit` archive inside out.
@@ -115,7 +118,7 @@ class J3MacSignTool(
 
   private fun runMasked(command: List<String>) {
     val timestamps = command.first() == "/usr/bin/codesign" && signing.timestamp
-    var delayMs = 2000L
+    val pauses = TIMESTAMP_PAUSES_S.iterator()
     while (true) {
       try {
         run(command)
@@ -124,12 +127,12 @@ class J3MacSignTool(
       catch (e: Exception) {
         rethrowControlFlowException(e)
         val message = e.message.orEmpty().replace(signing.identity, "<identity>")
-        if (!timestamps || delayMs > 8000L || !message.contains("The timestamp service is not available")) {
+        if (!timestamps || !pauses.hasNext() || !message.contains("The timestamp service is not available")) {
           throw IllegalStateException(message.take(2000))
         }
-        println("Timestamp service unavailable. Retrying in ${delayMs / 1000} seconds.")
-        pause(delayMs)
-        delayMs *= 2
+        val seconds = pauses.next()
+        println("Timestamp service unavailable. Retrying in $seconds seconds.")
+        pause(seconds * 1000)
       }
     }
   }
