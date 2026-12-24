@@ -72,9 +72,10 @@ private fun catalog(store: ThreadStore, thread: J3Thread, hosts: List<String>): 
   val root = try { j3.checkpoints.jdkFileSystem().getPath(thread.workDir).normalize() } catch (_: InvalidPathException) { return null }
   if (!root.isAbsolute || thread.archivedAt != null) return null
   val items = visibleItems(store.peekTranscriptOrNull(thread.id) ?: return null)
-  val facts = artifactFacts(thread.id, thread.title, items, emptyList(), null, null, { false }, 0L, thread.workDir)
-    .copy(pictures = picturesOf(items, thread.workDir), pages = artifactPages(items, hosts).pages)
-  val rows = artifactsOf(listOf(facts)).filter { it.path != null || it.link != null }.sortedByDescending { it.turn }
+  val facts = artifactFacts(thread.id, thread.title, items, emptyList(), null, null, { false }, 0L, thread.workDir, thread.turnArtifacts)
+  val mergedPictures = (facts.pictures + picturesOf(items, thread.workDir)).distinctBy { it.path }
+  val allFacts = facts.copy(pictures = mergedPictures, pages = artifactPages(items, hosts).pages)
+  val rows = artifactsOf(listOf(allFacts)).filter { it.path != null || it.link != null }.sortedByDescending { it.turn }
   return Catalog(root, rows)
 }
 
@@ -102,10 +103,11 @@ internal fun artifactCall(
     if (args.keys.any { it != "offset" } || offset > catalog.rows.size) return invalid()
     val end = minOf(offset + PAGE_COUNT, catalog.rows.size)
     val result = buildJsonObject {
+      var omitted = 0
       putJsonArray("artifacts") {
         for (row in catalog.rows.subList(offset, end)) {
           val link = row.link
-          val local = if (link == null) catalog.local(row) ?: continue else null
+          val local = if (link == null) catalog.local(row) ?: run { omitted++; continue } else null
           addJsonObject {
             put("type", row.kind.name.lowercase())
             put("title", title(row))
@@ -119,6 +121,7 @@ internal fun artifactCall(
           }
         }
       }
+      if (omitted > 0) put("omitted", omitted)
       if (end < catalog.rows.size) put("nextOffset", end)
     }
     return if (current()) toolResult(result.toString(), false) else denied()

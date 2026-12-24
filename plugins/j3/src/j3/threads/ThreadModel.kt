@@ -45,6 +45,21 @@ data class StartedBy(val threadId: String, val title: String)
 /** One conversation with one agent about one project folder. */
 @OptIn(ExperimentalSerializationApi::class)
 @Serializable
+data class TurnArtifactFile(
+  val path: String,
+  val kind: String,
+  val changedDuringTurn: Boolean = false,
+  val subagent: Boolean = false,
+)
+
+@Serializable
+data class TurnArtifactRecord(
+  val turn: Int,
+  val files: List<TurnArtifactFile> = emptyList(),
+  val overflowCount: Int? = null,
+)
+
+@Serializable
 data class J3Thread(
   val id: String,
   val title: String,
@@ -163,6 +178,8 @@ data class J3Thread(
    * hand: it leaves the list and the searches, and nothing of it is deleted. A thread that works again is not archived.
    */
   val archivedAt: Long? = null,
+  /** A file the agent wrote or a turn changed: documents and pictures captured at turn end (#100). */
+  val turnArtifacts: List<TurnArtifactRecord> = emptyList(),
   /** The pull request of the thread's branch as `gh` last said, for its chip; null when none was read. */
   val pull: j3.pulls.PullRef? = null,
   /** `gh` was asked for the pull request of the thread's branch, of every state, and [pull] is its answer: none says `no PR`. */

@@ -4483,7 +4483,30 @@ class ThreadSession(
             kotlinx.coroutines.runInterruptible {
               val snapshots = checkpoints(folder)
               // A file the turn made is said to be missing now: no later turn may come to say it.
-              snapshots.take("after turn $turn")?.let { if (!synchronized(gate) { retired } && store.get(threadId) != null) sayUnnamed(it, "t$turn-unnamed-after") }
+              snapshots.take("after turn $turn")?.let { taken ->
+                if (!synchronized(gate) { retired } && store.get(threadId) != null) {
+                  sayUnnamed(taken, "t$turn-unnamed-after")
+                  // #100: record documents & pictures created/changed during this turn (including shell/committed files).
+                  val beforeIdx = (store.peekTranscriptOrNull(threadId)?.lastOrNull { it.key == "t$turn-u" } as? TranscriptItem.UserMessage)?.checkpoint
+                  val before = beforeIdx?.let { idx -> snapshots.list().firstOrNull { it.index == idx } }
+                  if (before != null) {
+                    val changed = snapshots.changedPaths(before, taken.snapshot)
+                    val others = store.list().filter { it.id != threadId && it.workDir == folder }
+                    val concurrent = others.any { it.state == ThreadState.WORKING && it.turnStartedAt != null }
+                    val otherEdited = others.flatMapTo(HashSet()) { other ->
+                      store.peekTranscriptOrNull(other.id).orEmpty()
+                        .filterIsInstance<TranscriptItem.ToolCall>()
+                        .filter { it.kind == "edit" && !it.interrupted }
+                        .flatMap { listOfNotNull(it.diff?.path) + it.paths }
+                    }
+                    j3.artifacts.captureTurnArtifacts(turn, changed, otherEdited, concurrent, folder)?.let { record ->
+                      store.update(threadId) { current ->
+                        current.copy(turnArtifacts = current.turnArtifacts.filterNot { it.turn == turn } + record)
+                      }
+                    }
+                  }
+                }
+              }
               snapshots.prune(referredCheckpoints())
             }
           }
