@@ -266,7 +266,7 @@ class SwitchStateTest {
       "baseBranch", "baseRecorded", "linesAdded", "linesRemoved", "unreadWhenLeft", "pinned", "startedBy", "firstTurnNoted", "firstOutcome", "continues", "continuesTitle", "firstPrompt",
       "subagents", "subagentsRan", "checkedBy", "label", "reviewOf", "archivedAt", "pull", "pullAsked", "reviewOfPull", "talked", "live", "backgroundFinishedAt", "turnFinishedAt",
       // Closed at the delivery, and a record of the segments before.
-      "segments", "handoffSettled", "ownName", "nameToSend", "reviewer",
+      "segments", "handoffSettled", "ownName", "nameToSend", "reviewer", "lookDue",
     )
     val all = J3Thread.serializer().descriptor.let { d -> (0 until d.elementsCount).map(d::getElementName).toSet() }
     assertEquals(all, changed + kept)
