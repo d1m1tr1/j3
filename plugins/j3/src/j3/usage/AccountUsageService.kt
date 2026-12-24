@@ -138,72 +138,62 @@ fun readCodexLimits(codex: String, env: Map<String, String>, timeoutMs: Long = 1
 
 private const val QUESTION = 2
 
-/** The limits of the installed Antigravity (`agy usage --json`). Nothing is started when it is missing or too old. */
-suspend fun installedAntigravityLimits(gate: AgentGate = AGENT_GATE): List<UsageLimit>? = gate.check(gateId("antigravity")) { track ->
-  try {
-    val ready = AgentPrograms.ready("antigravity")
-    // An update cuts it off: the read is interrupted, and ends its program first.
-    runInterruptible(Dispatchers.IO) { readAntigravityLimits(ready.program.path, ready.env, ended = { track(java.util.concurrent.CompletableFuture.completedFuture(it)) }) }
-  }
-  catch (_: ProgramProblem) { null }
+/** The limits of the installed Antigravity (`agy usage --json`). Nothing is started when it is missing or too old, or when [wanted] turns false while waiting at [gate]. */
+suspend fun installedAntigravityLimits(
+  gate: AgentGate = AGENT_GATE,
+  wanted: () -> Boolean = { true },
+  read: suspend (ended: (AgentEnd) -> Unit) -> List<UsageLimit>? = { ended ->
+    try {
+      val ready = AgentPrograms.ready("antigravity")
+      // An update cuts it off: the read is interrupted, and ends its program first.
+      runInterruptible(Dispatchers.IO) { readAntigravityLimits(ready.program.path, ready.env, ended = ended) }
+    }
+    catch (_: ProgramProblem) { null }
+  },
+): List<UsageLimit>? = gate.check(gateId("antigravity")) { track ->
+  if (!wanted()) return@check null
+  read { track(java.util.concurrent.CompletableFuture.completedFuture(it)) }
 }
 
 /**
- * Runs `<agy> usage --json` in an empty temp folder with stderr discarded, no prompt, and no conversation entry.
- * Only parsed numbers are kept; nothing printed is logged. Reports `unsure` if listing descendant processes failed.
+ * Runs `<agy> usage --json` in an empty temp folder with stderr discarded, no prompt, and no conversation entry,
+ * inside its own process group watched by [j3.agents.runInOwnGroup]. Only parsed numbers for known bucket ids are kept;
+ * nothing printed is logged. Returns `null` on failure/timeout, or `emptyList()` for a successful response with no values.
  */
 fun readAntigravityLimits(agy: String, env: Map<String, String>, timeoutMs: Long = 15_000, ended: (AgentEnd) -> Unit = {}): List<UsageLimit>? {
   val folder = java.nio.file.Files.createTempDirectory("j3-agy-usage")
-  val builder = ProcessBuilder(agy, "usage", "--json").directory(folder.toFile()).redirectError(ProcessBuilder.Redirect.DISCARD)
-  builder.environment().putAll(env)
-  val process = try {
-    builder.start()
-  }
-  catch (_: Exception) {
-    @OptIn(kotlin.io.path.ExperimentalPathApi::class)
-    try { folder.deleteRecursively() } catch (_: Exception) {}
-    return null
-  }
-  val children = LinkedHashSet<ProcessHandle>()
-  var unsure = false
-  fun remember() {
-    if (runCatching { children.addAll(process.descendants().toList()) }.isFailure) unsure = true
-  }
-  remember()
-  try { process.outputStream.close() } catch (_: Exception) {}
-  try {
-    val answer = java.util.concurrent.CompletableFuture.supplyAsync {
-      runCatching { process.inputStream.readNBytes(256 * 1024 + 1) }.getOrNull()
+  var end = AgentEnd(unsure = true)
+  return try {
+    val result = j3.agents.runInOwnGroup(
+      argv = listOf(agy, "usage", "--json"),
+      env = env,
+      folder = folder,
+      discardOutput = false,
+      threadName = "j3-agy-usage-family",
+      onEnd = { end = it },
+    ) { process ->
+      val answer = java.util.concurrent.CompletableFuture.supplyAsync {
+        runCatching { process.inputStream.readNBytes(256 * 1024 + 1) }.getOrNull()
+      }
+      val bytes = try {
+        answer.get(timeoutMs, TimeUnit.MILLISECONDS)
+      }
+      catch (_: InterruptedException) {
+        Thread.currentThread().interrupt()
+        null
+      }
+      catch (_: Exception) {
+        null
+      }
+      if (bytes == null || bytes.size > 256 * 1024) return@runInOwnGroup null
+      val ok = runCatching { process.waitFor(2, TimeUnit.SECONDS) && process.exitValue() == 0 }.getOrDefault(false)
+      if (!ok) return@runInOwnGroup null
+      antigravityLimits(bytes.toString(Charsets.UTF_8))
     }
-    val bytes = try {
-      answer.get(timeoutMs, TimeUnit.MILLISECONDS)
-    }
-    catch (_: InterruptedException) {
-      Thread.currentThread().interrupt()
-      null
-    }
-    catch (_: Exception) {
-      null
-    }
-    remember()
-    if (bytes == null || bytes.size > 256 * 1024) return null
-    val ok = runCatching { process.waitFor(2, TimeUnit.SECONDS) && process.exitValue() == 0 }.getOrDefault(false)
-    if (!ok) return null
-    return antigravityLimits(bytes.toString(Charsets.UTF_8)).takeIf { it.isNotEmpty() }
-  }
-  catch (_: Exception) {
-    return null
+    result
   }
   finally {
-    runCatching { remember() }
-    val all = children + process.toHandle()
-    all.forEach { runCatching { it.destroy() } }
-    if (!awaitGone(all.toList(), 2_000)) {
-      all.filter { it.isAlive }.forEach { runCatching { it.destroyForcibly() } }
-      awaitGone(all.toList(), 2_000)
-    }
-    ended(AgentEnd(all.filter { it.isAlive }, unsure = unsure))
-    runCatching { process.inputStream.close() }
+    ended(end)
     @OptIn(kotlin.io.path.ExperimentalPathApi::class)
     try { folder.deleteRecursively() } catch (_: Exception) {}
   }
@@ -248,7 +238,11 @@ class AccountUsageService(private val scope: CoroutineScope) {
     scope.launch(Dispatchers.IO) {
       val store = ThreadSessions.getInstance().store
       askWhileWorking(store.revision.sample(2_000).onStart { emit(0L) }.map { antigravityWorking(store.list()) }, CODEX_EVERY_MS, { antigravityAskedAt }, System::currentTimeMillis) {
-        refreshAntigravity { codexAutoAskDue(antigravityWorking(store.list()), antigravityAskedAt, System.currentTimeMillis()) }
+        refreshAntigravity(
+          wanted = { codexAutoAskDue(antigravityWorking(store.list()), antigravityAskedAt, System.currentTimeMillis()) },
+          // Rechecked inside the gate right before starting agy, without tripping on antigravityAskedAt.
+          stillWanted = { antigravityWorking(store.list()) },
+        )
       }
     }
   }
@@ -279,14 +273,16 @@ class AccountUsageService(private val scope: CoroutineScope) {
     publish()
   }
 
-  /** Asks Antigravity (`agy usage --json`) again now, when [wanted] still says so once it is this ask's turn. */
-  suspend fun refreshAntigravity(wanted: () -> Boolean = { true }) {
+  /** Asks Antigravity (`agy usage --json`) again now, when [wanted] still says so once it is this ask's turn and [stillWanted] still says so inside the gate. */
+  suspend fun refreshAntigravity(wanted: () -> Boolean = { true }, stillWanted: () -> Boolean = { true }) {
     readingAntigravity.withLock {
       if (!wanted()) return
       antigravityAskedAt = System.currentTimeMillis()
+      var ran = false
       val ask = scope.async {
         antigravityInstalled = runCatching { AgentPrograms.installed("antigravity").first is j3.agents.ProgramFound.There }.getOrDefault(false)
-        val limits = installedAntigravityLimits()
+        val limits = installedAntigravityLimits(wanted = { stillWanted().also { if (it) ran = true } })
+        if (!ran) return@async
         if (limits == null && antigravity != null) LOG.info("j3 usage: Antigravity gave no limits")
         antigravity = afterAntigravityRead(antigravity, limits, System.currentTimeMillis() / 1000)
       }

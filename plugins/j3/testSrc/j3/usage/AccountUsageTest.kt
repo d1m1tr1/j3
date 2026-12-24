@@ -2,7 +2,9 @@ package j3.usage
 
 import j3.threads.J3Thread
 import j3.threads.ThreadState
+import kotlinx.coroutines.async
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class AccountUsageTest {
@@ -255,7 +257,7 @@ class AccountUsageTest {
                 "buckets": [
                   {"id": "3p-weekly", "window": "weekly", "remaining_fraction": 1},
                   {"id": "3p-5h", "window": "5h", "remaining_fraction": 0, "reset_time": "1970-01-01T00:00:00Z"},
-                  {"id": "3p-unknown", "window": "5h", "reset_time": "2026-12-25T00:00:00Z"}
+                  {"id": "secret-account-id", "window": "5h", "remaining_fraction": 0.5, "reset_time": "2026-12-25T00:00:00Z"}
                 ]
               }
             ]
@@ -263,8 +265,10 @@ class AccountUsageTest {
         }
       }
     """.trimIndent()
-    val limits = antigravityLimits(sample)
-    assertEquals(5, limits.size)
+    val limits = antigravityLimits(sample)!!
+    // Only the 4 known bucket ids are kept; unknown ids are skipped and never copied into kind.
+    assertEquals(4, limits.size)
+    assertTrue(limits.none { it.kind?.contains("secret-account-id") == true })
     val weekly = limits.first { it.kind == "seven_day" }
     assertEquals(11.0, weekly.usedPercent!!, 0.01)
     assertEquals(null, weekly.status)
@@ -276,14 +280,15 @@ class AccountUsageTest {
     val exhausted = limits.first { it.kind == "agy_3p_five_hour" }
     assertEquals("rejected", exhausted.status)
     assertEquals(null, exhausted.resetsAt)
-    val unknown = limits.first { it.kind == "agy_3p-unknown" }
-    assertEquals(null, unknown.usedPercent)
 
-    // Non-success, wrong command name, Workspace info-only, and malformed JSON return empty.
-    assertEquals(emptyList<UsageLimit>(), antigravityLimits("""{"status":"ERROR","command":{"name":"usage","data":{"groups":[]}}}"""))
-    assertEquals(emptyList<UsageLimit>(), antigravityLimits("""{"status":"SUCCESS","command":{"name":"other","data":{"groups":[]}}}"""))
+    // Non-success, wrong command name, and malformed JSON return null (failed read).
+    assertEquals(null, antigravityLimits("""{"status":"ERROR","command":{"name":"usage","data":{"groups":[]}}}"""))
+    assertEquals(null, antigravityLimits("""{"status":"SUCCESS","command":{"name":"other","data":{"groups":[]}}}"""))
+    assertEquals(null, antigravityLimits("not json"))
+
+    // A successful response with no usable values returns emptyList() so it clears old percentages on screen.
     assertEquals(emptyList<UsageLimit>(), antigravityLimits("""{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Team"}]}}}"""))
-    assertEquals(emptyList<UsageLimit>(), antigravityLimits("not json"))
+    assertEquals(emptyList<UsageLimit>(), antigravityLimits("""{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"buckets":[{"id":"gemini-5h"}]}]}}}"""))
   }
 
   @Test
@@ -331,10 +336,55 @@ class AccountUsageTest {
       java.nio.file.Files.writeString(slow, "#!/bin/sh\nsleep 10\n")
       slow.toFile().setExecutable(true)
       assertEquals(null, readAntigravityLimits(slow.toString(), emptyMap(), timeoutMs = 150))
+
+      // Successful JSON with missing values returns emptyList() (replaces old percentages via afterAntigravityRead).
+      val empty = dir.resolve("agy-empty")
+      java.nio.file.Files.writeString(
+        empty,
+        "#!/bin/sh\necho '{\"status\":\"SUCCESS\",\"command\":{\"name\":\"usage\",\"data\":{\"groups\":[{\"buckets\":[{\"id\":\"gemini-5h\"}]}]}}}'\n",
+      )
+      empty.toFile().setExecutable(true)
+      val emptyResult = readAntigravityLimits(empty.toString(), emptyMap())
+      assertEquals(emptyList<UsageLimit>(), emptyResult)
+      val old = AgentLimits("Antigravity", listOf(UsageLimit("five_hour", "rejected", 100.0, null)), 100L)
+      assertEquals(emptyList<UsageLimit>(), afterAntigravityRead(old, emptyResult, now = 200L)?.limits)
+
+      // Child process that outlives the parent inside its own group is cleaned up/reported.
+      val childPidFile = dir.resolve("child.pid")
+      val orphan = dir.resolve("agy-orphan")
+      java.nio.file.Files.writeString(
+        orphan,
+        "#!/bin/sh\nsleep 30 >/dev/null 2>&1 &\necho \$! > '$childPidFile'\necho '{\"status\":\"SUCCESS\",\"command\":{\"name\":\"usage\",\"data\":{\"groups\":[{\"buckets\":[{\"id\":\"gemini-5h\",\"remaining_fraction\":0.5}]}]}}}'\n",
+      )
+      orphan.toFile().setExecutable(true)
+      val endedRef = java.util.concurrent.atomic.AtomicReference<j3.agents.AgentEnd?>()
+      val orphanLimits = readAntigravityLimits(orphan.toString(), emptyMap(), ended = { endedRef.set(it) })
+      assertEquals(listOf(UsageLimit("five_hour", null, 50.0, null)), orphanLimits)
+      val childPid = java.nio.file.Files.readString(childPidFile).trim().toLong()
+      val childAlive = ProcessHandle.of(childPid).map { it.isAlive }.orElse(false)
+      val reported = endedRef.get()
+      assertTrue(!childAlive || reported?.notEnded?.any { it.pid() == childPid } == true || reported?.unsure == true, "child $childPid escaped gate")
     }
     finally {
       @OptIn(kotlin.io.path.ExperimentalPathApi::class)
       dir.toFile().deleteRecursively()
     }
+  }
+
+  @Test
+  fun `installedAntigravityLimits rechecks wanted inside the gate before starting agy`() = kotlinx.coroutines.runBlocking {
+    val gate = j3.agents.AgentGate()
+    val started = java.util.concurrent.atomic.AtomicInteger(0)
+    val want = java.util.concurrent.atomic.AtomicBoolean(true)
+    val begun = gate.begin(j3.agents.ProgramChange.UPDATE, j3.agents.gateId("antigravity"))
+    val hold = (begun as j3.agents.Begun.Yes).hold
+    val check = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).async {
+      installedAntigravityLimits(gate, wanted = { want.get() }, read = { started.incrementAndGet(); emptyList() })
+    }
+    kotlinx.coroutines.delay(20)
+    want.set(false)
+    hold.end()
+    assertEquals(null, check.await())
+    assertEquals(0, started.get())
   }
 }

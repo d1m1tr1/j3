@@ -46,14 +46,16 @@ fun codexLimits(json: String): List<UsageLimit> {
 /**
  * Reads Antigravity's `agy usage --json` output: `command.data.groups[].buckets[]`. A missing `remaining_fraction`
  * stays `null` (never 0% or 100%); an absent or epoch (`<= 0`) `reset_time` stays `null`. Group-prefixed kinds prevent
- * `3p-*` buckets from colliding with `gemini-*` buckets. Anything unexpected gives nothing.
+ * `3p-*` buckets from colliding with `gemini-*` buckets. Unknown bucket ids are skipped so arbitrary output is never
+ * copied into `kind`. Returns `null` on a failed, wrong, or malformed response; returns `emptyList()` for a successful
+ * response with no usable values (so callers clear stale percentages).
  */
-fun antigravityLimits(json: String): List<UsageLimit> {
-  val root = runCatching { Json.parseToJsonElement(json) }.getOrNull() as? JsonObject ?: return emptyList()
-  if ((root["status"] as? JsonPrimitive)?.takeIf { it.isString }?.content != "SUCCESS") return emptyList()
-  val command = root["command"] as? JsonObject ?: return emptyList()
-  if ((command["name"] as? JsonPrimitive)?.takeIf { it.isString }?.content != "usage") return emptyList()
-  val groups = (command["data"] as? JsonObject)?.get("groups") as? JsonArray ?: return emptyList()
+fun antigravityLimits(json: String): List<UsageLimit>? {
+  val root = runCatching { Json.parseToJsonElement(json) }.getOrNull() as? JsonObject ?: return null
+  if ((root["status"] as? JsonPrimitive)?.takeIf { it.isString }?.content != "SUCCESS") return null
+  val command = root["command"] as? JsonObject ?: return null
+  if ((command["name"] as? JsonPrimitive)?.takeIf { it.isString }?.content != "usage") return null
+  val groups = (command["data"] as? JsonObject)?.get("groups") as? JsonArray ?: return null
   val out = mutableListOf<UsageLimit>()
   for (groupEl in groups) {
     val group = groupEl as? JsonObject ?: continue
@@ -61,6 +63,13 @@ fun antigravityLimits(json: String): List<UsageLimit> {
     for (bucketEl in buckets) {
       val bucket = bucketEl as? JsonObject ?: continue
       val id = (bucket["id"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() } ?: continue
+      val kind = when (id) {
+        "gemini-5h" -> "five_hour"
+        "gemini-weekly" -> "seven_day"
+        "3p-5h" -> "agy_3p_five_hour"
+        "3p-weekly" -> "agy_3p_seven_day"
+        else -> continue
+      }
       val remaining = (bucket["remaining_fraction"] as? JsonPrimitive)?.takeIf { !it.isString }?.doubleOrNull
         ?.takeIf { it.isFinite() && it in 0.0..1.0 }
       val used = remaining?.let { ((1.0 - it) * 100.0).coerceIn(0.0, 100.0) }
@@ -68,13 +77,6 @@ fun antigravityLimits(json: String): List<UsageLimit> {
         ?.let { runCatching { Instant.parse(it).epochSecond }.getOrNull() }
         ?.takeIf { it > 0 }
       if (used == null && resets == null) continue
-      val kind = when (id) {
-        "gemini-5h" -> "five_hour"
-        "gemini-weekly" -> "seven_day"
-        "3p-5h" -> "agy_3p_five_hour"
-        "3p-weekly" -> "agy_3p_seven_day"
-        else -> "agy_$id"
-      }
       val status = if (remaining != null && remaining <= 0.0) "rejected" else null
       out += UsageLimit(kind, status, used, resets)
     }

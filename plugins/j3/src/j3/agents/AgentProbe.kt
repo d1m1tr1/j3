@@ -342,54 +342,25 @@ class AgentProbe(private val limitMs: Long = 20_000) {
   suspend fun statusOf(argv: List<String>, env: Map<String, String>, limitMs: Long = 5_000): Boolean? = withContext(Dispatchers.IO) {
     if (argv.isEmpty() || j3.settings.programProblem(argv.first()) != null) return@withContext null
     val folder = Files.createTempDirectory("j3-probe")
-    val (launch, grouped) = j3.git.inOwnGroup(argv)
-    val builder = ProcessBuilder(launch).directory(folder.toFile())
-      .redirectOutput(ProcessBuilder.Redirect.DISCARD)
-      .redirectError(ProcessBuilder.Redirect.DISCARD)
-    builder.environment().putAll(env)
-    val process = try {
-      builder.start()
-    }
-    catch (_: IOException) {
-      @OptIn(kotlin.io.path.ExperimentalPathApi::class)
-      try { folder.deleteRecursively() } catch (_: Exception) {}
-      return@withContext null
-    }
-    val family = j3.git.Family(process, grouped, process.info().startInstant().orElse(null))
-    try { process.outputStream.close() } catch (_: IOException) {}
-    val watching = java.util.concurrent.atomic.AtomicBoolean(true)
-    val watcher = thread(isDaemon = true, name = "j3-probe-status-family") {
-      var pause = FIRST_LOOK_MS
-      try {
-        while (watching.get() && process.isAlive) {
-          family.members()
-          Thread.sleep(pause)
-          pause = minOf(pause * 2, LOOK_MAX_MS)
-        }
-      }
-      catch (_: InterruptedException) {
-      }
-    }
-    var ended: Int? = null
+    val job = currentCoroutineContext().job
     var end = AgentEnd(unsure = true)
-    try {
-      val until = System.nanoTime() + limitMs * 1_000_000
-      val job = currentCoroutineContext().job
-      while (process.isAlive && job.isActive && System.nanoTime() < until) {
-        process.waitFor(minOf(CANCEL_LOOK_MS, ((until - System.nanoTime()) / 1_000_000).coerceAtLeast(1)), TimeUnit.MILLISECONDS)
+    val ended = try {
+      runInOwnGroup(
+        argv = argv,
+        env = env,
+        folder = folder,
+        discardOutput = true,
+        threadName = "j3-probe-status-family",
+        onEnd = { end = it },
+      ) { process ->
+        val until = System.nanoTime() + limitMs * 1_000_000
+        while (process.isAlive && job.isActive && System.nanoTime() < until) {
+          process.waitFor(minOf(CANCEL_LOOK_MS, ((until - System.nanoTime()) / 1_000_000).coerceAtLeast(1)), TimeUnit.MILLISECONDS)
+        }
+        if (!process.isAlive && job.isActive) process.exitValue() else null
       }
-      if (!process.isAlive && job.isActive) ended = process.exitValue()
-    }
-    catch (_: InterruptedException) {
-      Thread.currentThread().interrupt()
     }
     finally {
-      family.members()
-      watching.set(false)
-      watcher.interrupt()
-      stop(family)
-      val group = family.killGroup()
-      end = endOf(family, group)
       @OptIn(kotlin.io.path.ExperimentalPathApi::class)
       try { folder.deleteRecursively() } catch (_: Exception) {}
     }
@@ -524,34 +495,7 @@ class AgentProbe(private val limitMs: Long = 20_000) {
    * still leads its group and the group can be listed. A helper that left the group is not found, and neither is
    * one of a program that ended before it was looked at once.
    */
-  private fun stop(family: j3.git.Family) {
-    val process = family.process
-    val leader = process.toHandle()
-    // One limit for all of it: a helper that is killed and that nobody waits for stays on the list until the program ends.
-    val until = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(STOP_LIMIT_MS)
-    rounds@ for (round in 1..STOP_ROUNDS) {
-      if (!process.isAlive) break
-      val started = family.members().filter { it != leader && it.isAlive }
-      if (started.isEmpty()) break
-      for (handle in started) handle.destroyForcibly()
-      for (handle in started) {
-        val left = until - System.nanoTime()
-        if (left <= 0) break@rounds
-        try {
-          handle.onExit().get(left, TimeUnit.NANOSECONDS)
-        }
-        catch (_: InterruptedException) {
-          // Kept for the caller. The program is stopped all the same.
-          Thread.currentThread().interrupt()
-          break@rounds
-        }
-        catch (_: Exception) {
-        }
-      }
-    }
-    j3.git.killAndWait(family)
-    try { process.outputStream.close() } catch (_: IOException) {}
-  }
+  private fun stop(family: j3.git.Family) = stopFamily(family)
 
   private companion object {
     /** How much of what a program prints for `--version` is read. */
@@ -560,11 +504,6 @@ class AgentProbe(private val limitMs: Long = 20_000) {
     /** How much of what a program prints for `--help` is read. */
     const val HELP_READ = 65_536
 
-    /** How often what the program started is looked for and stopped before the program itself is. */
-    const val STOP_ROUNDS = 3
-
-    /** How long what the program started is waited for before the program itself is stopped. */
-    const val STOP_LIMIT_MS = 1_500L
     const val FIRST_LOOK_MS = 5L
     const val LOOK_MAX_MS = 200L
     const val EXIT_NOTICED_MS = 1_000L
@@ -580,6 +519,102 @@ class AgentProbe(private val limitMs: Long = 20_000) {
 
     /** The first message of the agent protocol. j3 announces nothing it can do: the answer is all that is wanted. */
     const val INITIALIZE = """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}}"""
+  }
+}
+
+private const val FAMILY_STOP_ROUNDS = 3
+private const val FAMILY_STOP_LIMIT_MS = 1_500L
+private const val FAMILY_FIRST_LOOK_MS = 5L
+private const val FAMILY_LOOK_MAX_MS = 200L
+
+internal fun stopFamily(family: j3.git.Family) {
+  val process = family.process
+  val leader = process.toHandle()
+  val until = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(FAMILY_STOP_LIMIT_MS)
+  rounds@ for (round in 1..FAMILY_STOP_ROUNDS) {
+    if (!process.isAlive) break
+    val started = family.members().filter { it != leader && it.isAlive }
+    if (started.isEmpty()) break
+    for (handle in started) handle.destroyForcibly()
+    for (handle in started) {
+      val left = until - System.nanoTime()
+      if (left <= 0) break@rounds
+      try {
+        handle.onExit().get(left, TimeUnit.NANOSECONDS)
+      }
+      catch (_: InterruptedException) {
+        Thread.currentThread().interrupt()
+        break@rounds
+      }
+      catch (_: Exception) {
+      }
+    }
+  }
+  j3.git.killAndWait(family)
+  try { process.outputStream.close() } catch (_: IOException) {}
+}
+
+internal fun endOfFamily(family: j3.git.Family, group: j3.git.GroupEnd? = null): AgentEnd {
+  val left = (family.held() + group?.left.orEmpty() + family.process.toHandle()).distinctBy { it.pid() }.filter { it.isAlive }
+  return AgentEnd(left, unsure = group != null && family.leadsGroup && !(group.empty || group.whole))
+}
+
+/**
+ * Starts [argv] in [folder] inside its own process group with a watcher thread tracking descendants while it runs,
+ * closes stdin, discards stderr, and optionally discards stdout ([discardOutput]). Always stops the full process group
+ * and reports any surviving or uncertain processes to [onEnd].
+ */
+internal fun <T> runInOwnGroup(
+  argv: List<String>,
+  env: Map<String, String>,
+  folder: Path,
+  discardOutput: Boolean,
+  threadName: String,
+  onEnd: (AgentEnd) -> Unit = {},
+  body: (Process) -> T?,
+): T? {
+  val (launch, grouped) = j3.git.inOwnGroup(argv)
+  val builder = ProcessBuilder(launch).directory(folder.toFile())
+    .redirectError(ProcessBuilder.Redirect.DISCARD)
+  if (discardOutput) builder.redirectOutput(ProcessBuilder.Redirect.DISCARD)
+  builder.environment().putAll(env)
+  val process = try {
+    builder.start()
+  }
+  catch (_: IOException) {
+    onEnd(AgentEnd())
+    return null
+  }
+  val family = j3.git.Family(process, grouped, process.info().startInstant().orElse(null))
+  try { process.outputStream.close() } catch (_: IOException) {}
+  val watching = java.util.concurrent.atomic.AtomicBoolean(true)
+  val watcher = thread(isDaemon = true, name = threadName) {
+    var pause = FAMILY_FIRST_LOOK_MS
+    try {
+      while (watching.get() && process.isAlive) {
+        family.members()
+        Thread.sleep(pause)
+        pause = minOf(pause * 2, FAMILY_LOOK_MAX_MS)
+      }
+    }
+    catch (_: InterruptedException) {
+    }
+  }
+  return try {
+    body(process)
+  }
+  catch (_: InterruptedException) {
+    Thread.currentThread().interrupt()
+    null
+  }
+  finally {
+    family.members()
+    watching.set(false)
+    watcher.interrupt()
+    stopFamily(family)
+    val group = family.killGroup()
+    onEnd(endOfFamily(family, group))
+    runCatching { process.inputStream.close() }
   }
 }
 
