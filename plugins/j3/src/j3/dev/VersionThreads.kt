@@ -170,12 +170,13 @@ internal suspend fun versionsThreads(project: Project, remember: (String) -> Uni
   }
 
   try {
-    AgentPrograms.forTest = AgentProgramFinder(fake::env, askAgain = { fake.askShell() }, book = { states.book }, home = "${fake.home}")
+    AgentPrograms.forTest = AgentProgramFinder(fake::env, askAgain = { fake.askShell() }, book = { states.book }, home = "${fake.home}", onlyIn = dir)
     AgentVersionsDev.home = "${fake.home}"
     AgentVersionsDev.managedDir = "$dir"
     AgentVersionsDev.answers = mapOf(PLACE to """{"version":"2.6.7"}""")
     notices.looksForDev = AgentLooks(dir.resolve("agent-versions.json"))
     settings.change { it.copy(agentVersionLook = true) }
+    notices.notices.forgetForDev(AGENT)
     val before = versions.versions.requests[AGENT] ?: 0
     fun requests() = (versions.versions.requests[AGENT] ?: 0) - before
     val (id, tab) = open("A fake agent")
@@ -287,6 +288,11 @@ internal suspend fun versionsThreads(project: Project, remember: (String) -> Uni
       }
       withContext(Dispatchers.IO) { sessions.awaitEnded(10_000) }
       settings.change { it.copy(agentVersionLook = lookBefore) }
+      // The update ends by itself after 5 s, and is looked at then: until that is over the fakes stay in the place of the real ones.
+      val over = withTimeoutOrNull(60_000) { while (updates.updates.value[AGENT] is j3.settings.UpdateRun.Running) delay(100); true } == true
+      if (!over) say("the fake update did not end: this app keeps the fake programs until it is closed")
+      if (!over) return@withContext
+      delay(500)
       // A check that runs still is of the fake, and ends with it.
       withTimeoutOrNull(30_000) { while (states.states.checks.value[AGENT] is AgentCheck.Checking) delay(100) }
       AgentPrograms.versions.forget(AGENT)
@@ -298,6 +304,7 @@ internal suspend fun versionsThreads(project: Project, remember: (String) -> Uni
       // What takes the answers from the disk runs beside this: it is of the store of the run.
       delay(300)
       notices.looksForDev = null
+      notices.notices.forgetForDev(AGENT)
       if (readyBefore != null) states.book.put(readyBefore) else states.book.forget(AGENT)
       withContext(Dispatchers.IO) { dir.toFile().deleteRecursively() }
     }

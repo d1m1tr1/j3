@@ -1843,8 +1843,14 @@ class ChatViewModel(
     // Until the thread was read nobody knows whether a turn runs.
     if (_state.value.loading) return
     // The store knows of a turn a moment before the view shows it. Its end changes what the view shows, so it is looked at again then.
-    val running = _state.value.running || store.get(threadId)?.state.let { it == ThreadState.WORKING || it == ThreadState.WAITING }
-    val line = versionLineNow(from, running)
+    fun runs() = _state.value.running || store.get(threadId)?.state.let { it == ThreadState.WORKING || it == ThreadState.WAITING }
+    var running = runs()
+    var line = versionLineNow(from, running)
+    // A turn began while this was put together: what is new in the line was not there before it.
+    if (!running && runs()) {
+      running = true
+      line = versionLineNow(from, true)
+    }
     if (!running) versionSeen = line?.version
     _versionLine.value = line
   }

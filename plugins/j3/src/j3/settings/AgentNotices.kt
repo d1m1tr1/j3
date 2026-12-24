@@ -26,7 +26,8 @@ import kotlinx.coroutines.launch
 private val LOG = logger<AgentNotices>()
 
 /** A new [version] of the agent [agentId] is out, over the [installed] one: the thread [threadId] says so, and no other. [stable]: it is the one of the stable channel. */
-data class VersionNotice(val agentId: String, val version: String, val installed: String, val threadId: String, val stable: Boolean)
+data class VersionNotice(val agentId: String, val version: String, val installed: String, val threadId: String, val stable: Boolean,
+                         /** The program that it is offered for. */ val program: j3.agents.InstalledProgram? = null)
 
 /** How the update of [agentId] stands that was pressed in a thread: over the version [before], to the [wanted] one (null: not known). */
 data class UpdateEnd(
@@ -70,7 +71,7 @@ data class UpdateEnd(
  */
 class AgentNotices(private val scope: CoroutineScope, private val looks: () -> AgentLooks, private val installed: suspend (agentId: String) -> String?) {
   /** A newer version that is offered. Each is another object. */
-  private class Newer(val version: String, val stable: Boolean) {
+  private class Newer(val version: String, val stable: Boolean, val program: j3.agents.InstalledProgram?) {
     /** The version that is installed, as it was read before the notice; null until then. */
     var installed: String? = null
   }
@@ -122,13 +123,13 @@ class AgentNotices(private val scope: CoroutineScope, private val looks: () -> A
   }
 
   /** What is offered for [agentId] by all that is known now; [installed] is the version that it is compared with. Nothing but a newer version has a notice. */
-  fun offered(agentId: String, offer: Offer?, installed: String?, stable: Boolean = false) {
+  fun offered(agentId: String, offer: Offer?, installed: String?, stable: Boolean = false, program: j3.agents.InstalledProgram? = null) {
     change(agentId) { agent ->
       val newer = (offer as? Offer.Newer)?.takeIf { installed == null || isLower(installed, it.version) }
       if (newer == null) agent.newer = null
       else {
         val before = agent.newer
-        if (before == null || before.version != newer.version || before.stable != stable) agent.newer = Newer(newer.version, stable)
+        if (before == null || before.version != newer.version || before.stable != stable || before.program?.let { it.path to it.mark.realPath } != program?.let { it.path to it.mark.realPath }) agent.newer = Newer(newer.version, stable, program)
         // Updated by hand to a version between the two.
         else if (before.installed != null && installed != null) before.installed = installed
       }
@@ -169,6 +170,13 @@ class AgentNotices(private val scope: CoroutineScope, private val looks: () -> A
   fun threadLeft(threadId: String, agentId: String? = null) = synchronized(lock) {
     if (agentId == null) letsAll(threadId) else agents[agentId]?.let { lets(agentId, it, threadId) }
     _ends.value[threadId]?.let { if (agentId == null || it.agentId == agentId) _ends.value -= threadId }
+  }
+
+  /** For a dev run with programs of its own: nothing is known of [agentId], also not what was hidden. */
+  internal fun forgetForDev(agentId: String): Unit = synchronized(lock) {
+    agents -= agentId
+    _notices.value -= agentId
+    _ends.value = _ends.value.filterValues { it.agentId != agentId }
   }
 
   /** The threads that say something here, or wait to, each with the agent that it is about. */
@@ -248,7 +256,7 @@ class AgentNotices(private val scope: CoroutineScope, private val looks: () -> A
     val newer = agent.shown()
     val owner = agent.owner
     val has = newer?.installed
-    val notice = if (newer == null || owner == null || has == null) null else VersionNotice(agentId, newer.version, has, owner, newer.stable)
+    val notice = if (newer == null || owner == null || has == null) null else VersionNotice(agentId, newer.version, has, owner, newer.stable, newer.program)
     _notices.value = if (notice == null) _notices.value - agentId else _notices.value + (agentId to notice)
   }
 
@@ -298,7 +306,7 @@ class AgentNoticesService(scope: CoroutineScope) {
     val all = offersNow(AgentVersionsService.getInstance().versions.newest.value, AgentStatesService.getInstance().book.all.value, J3SettingsService.getInstance().values.value.agentVersionLook)
     // Also one of which nothing is known any more: what was offered goes with it.
     told += all.keys
-    for (id in told) all[id].let { now -> notices.offered(id, now?.offer, now?.installed, now?.stable == true) }
+    for (id in told) all[id].let { now -> notices.offered(id, now?.offer, now?.installed, now?.stable == true, now?.program) }
   }
 
   init {
@@ -318,12 +326,12 @@ class AgentNoticesService(scope: CoroutineScope) {
 }
 
 /** What a row would offer for an agent, over which version, and whether it is of the stable channel. */
-internal data class OfferNow(val offer: Offer?, val installed: String?, val stable: Boolean)
+internal data class OfferNow(val offer: Offer?, val installed: String?, val stable: Boolean, val program: j3.agents.InstalledProgram? = null)
 
 /** By agent id, what the rows offer with [newest] and [ready], for each agent of which a newest version is known. [on]: the switch. */
 internal fun offersNow(newest: Map<String, Newest>, ready: Map<String, j3.agents.Readiness>, on: Boolean): Map<String, OfferNow> = newest.mapValues { (id, each) ->
   val cli = ready[id]?.cli
-  OfferNow(offerOf(cli, each, on), cli?.version, each.place?.channel == Channel.STABLE)
+  OfferNow(offerOf(cli, each, on), cli?.version, each.place?.channel == Channel.STABLE, cli?.program)
 }
 
 /** Whether [thread] says nothing more of the agent [agentId]: it is gone, settled or archived, or has another agent. */

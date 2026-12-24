@@ -268,6 +268,8 @@ class AgentProgramFinder(
   private val book: () -> ReadinessBook? = { null }, private val home: String = System.getProperty("user.home"),
   /** An update cuts a read of a version off, and it runs again after it. */
   private val gate: AgentGate = AGENT_GATE, now: () -> Long = System::currentTimeMillis,
+  /** For a dev run with programs of its own: a located program outside this folder is none. Null: each one counts. */
+  private val onlyIn: java.nio.file.Path? = null,
 ) {
   /** The versions of the programs that are stored or stand on the PATH. One that a page only holds is read each time. */
   val versions: ProgramVersions = ProgramVersions({ read(it, env()) }, now)
@@ -285,9 +287,13 @@ class AgentProgramFinder(
     }
   }
 
+  /** The path of the program that the user located. */
+  private suspend fun located(agentId: String, page: List<AgentProgram>?): String? =
+    programOf(page ?: stored(), agentId)?.takeIf { path -> onlyIn == null || realProgram(path)?.let { java.nio.file.Path.of(it).startsWith(onlyIn) } == true }
+
   /** The program of [agentId] now, with the programs of a [page] of the settings in place of the stored ones. With [again] the login shell is asked once more before there is none. */
   private suspend fun find(agentId: String, page: List<AgentProgram>?, again: Boolean): ProgramFound {
-    val located = programOf(page ?: stored(), agentId)
+    val located = located(agentId, page)
     val found = findProgram(agentId, env(), located)
     if (found != ProgramFound.Missing || !again || j3.settings.cliName(agentId) == null) return found
     askOnceMore()
@@ -349,7 +355,7 @@ class AgentProgramFinder(
   private suspend fun cliNow(agentId: String, page: List<AgentProgram>?): CliInfo? {
     if (find(agentId, page, again = true) == ProgramFound.Missing && j3.settings.cliName(agentId) == null) return null
     val before = versions.begin()
-    val found = AgentProbe().cli(agentId, env(), programOf(page ?: stored(), agentId))
+    val found = AgentProbe().cli(agentId, env(), located(agentId, page))
     // Read this moment: the next start need not read it again. Not over what an update or another look put in meanwhile.
     if (page == null && found?.version != null) found.program?.let { versions.put(it, found.version, began = before) }
     return found?.copy(updatesOff = updatesOff(agentId))

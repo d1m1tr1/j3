@@ -100,6 +100,9 @@ private fun unseenLine(facts: VersionLineFacts) =
 /** What an `Update` of the installed program would be for, over the version that is known to be there. */
 private fun VersionLineFacts.offer(wanted: String?): UpdateOffer? = updateOf(agentId, agentName, ready)?.copy(wanted = wanted)
 
+/** The same file under the same path. */
+private fun j3.agents.InstalledProgram.isSame(other: j3.agents.InstalledProgram?): Boolean = other != null && path == other.path && mark.realPath == other.mark.realPath
+
 private fun VersionLineFacts.press(offer: UpdateOffer?): UpdatePress = updatePress(offer?.program, agentName, held, refused)
 
 private fun endLine(facts: VersionLineFacts, end: UpdateEnd): VersionLine {
@@ -114,7 +117,7 @@ private fun endLine(facts: VersionLineFacts, end: UpdateEnd): VersionLine {
     return VersionLine(facts.agentId, name, InstallMark.BADGE, versionWord("line.now", name, end.after.orEmpty()) + " " + whenUsed, emptyList(), VersionHide.END)
   }
   // Another program that was located since is not the one that failed.
-  val again = if (end.kind == UpdateEnd.Kind.FAILED) facts.offer(end.wanted)?.takeIf { it.program.path == end.program?.path } else null
+  val again = if (end.kind == UpdateEnd.Kind.FAILED) facts.offer(end.wanted)?.takeIf { it.program.isSame(end.program) && it.version == end.before } else null
   val text = when (end.kind) {
     UpdateEnd.Kind.FAILED -> (end.exit?.let { versionWord("update.failed", "$it") } ?: versionWord("update.failedNoCode")) + " " + versionWord("line.terminalSays")
     UpdateEnd.Kind.SAME -> end.wanted?.let { versionWord("update.same", name, end.after.orEmpty(), it) } ?: versionWord("update.sameOnly", name, end.after.orEmpty())
@@ -126,6 +129,9 @@ private fun endLine(facts: VersionLineFacts, end: UpdateEnd): VersionLine {
 private fun noticeLine(facts: VersionLineFacts): VersionLine? {
   val notice = facts.notice ?: return null
   if (notice.threadId != facts.threadId) return null
+  // What is installed was read again before the notice was: it is of the program before, and is told anew in a moment.
+  val there = (facts.ready?.found as? j3.agents.ProgramFound.There)?.program
+  if (notice.program != null && (there == null || !there.isSame(notice.program) || facts.ready.version != notice.installed)) return null
   val refused = facts.refusedModel?.takeIf { it.agentId == facts.agentId }
   // Nothing new comes in the middle of a reply.
   if (facts.running && facts.seen != notice.version) return null

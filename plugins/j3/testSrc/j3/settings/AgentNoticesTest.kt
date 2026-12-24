@@ -314,8 +314,8 @@ class AgentNoticesTest {
     val ready = mapOf("claude" to j3.agents.Readiness("claude", j3.agents.ProgramFound.There(program), "2.1.352", null, null, updates = true))
     fun newest(channel: j3.agents.Channel) = Newest(j3.agents.Place("https://x/", "x", j3.agents.AnswerKind.PLAIN, channel), null, "2.1.357", false, 1, null, program.path)
     fun now(channel: j3.agents.Channel, on: Boolean = true) = offersNow(mapOf("claude" to newest(channel)), ready, on)["claude"]
-    assertEquals(OfferNow(Offer.Newer("2.1.357"), "2.1.352", stable = false), now(j3.agents.Channel.LATEST))
-    assertEquals(OfferNow(Offer.Newer("2.1.357"), "2.1.352", stable = true), now(j3.agents.Channel.STABLE))
+    assertEquals(OfferNow(Offer.Newer("2.1.357"), "2.1.352", stable = false, program), now(j3.agents.Channel.LATEST))
+    assertEquals(OfferNow(Offer.Newer("2.1.357"), "2.1.352", stable = true, program), now(j3.agents.Channel.STABLE))
     assertEquals(Offer.NotKnown(NotKnownWhy.SWITCH_OFF), now(j3.agents.Channel.LATEST, on = false)?.offer)
   }
 

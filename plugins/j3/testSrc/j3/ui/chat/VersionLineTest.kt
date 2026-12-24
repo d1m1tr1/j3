@@ -46,6 +46,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 
 /** The line over the box about versions (#90, Task 16; board V1, V2, V3, V7, V8). */
 class VersionLineTest {
+  private fun program(path: String, real: String = path) = InstalledProgram("claude", path, path, FileMark(real, 1, 1), false, false)
   private fun ready(id: String = "claude", version: String = "2.1.352", updates: Boolean = true) =
     Readiness(id, ProgramFound.There(InstalledProgram(id, "/b/$id", "/b/$id", FileMark("/b/$id", 1, 1), false, false)), version, null, AgentState(true, null, true, ""), updates)
   private val notice = VersionNotice("claude", "2.1.357", "2.1.352", "t", stable = false)
@@ -63,6 +64,15 @@ class VersionLineTest {
     assertEquals(listOf(InstallMark.BADGE, "Gemini CLI 0.74.1 is out. You have 0.60.0.", listOf(VersionLink.HOW_TO_UPDATE), VersionHide.NOTICE), said(gemini))
     assertEquals(listOf("Hide until the next version", "Hide"), VersionHide.entries.map { it.tip })
     assertNull(versionLine(out.copy(threadId = "another")))
+  }
+
+  @Test
+  fun `Codex on 6a7e76ce13af - a notice of a program that is not the installed one any more says nothing`() {
+    val of = out.copy(notice = notice.copy(program = program("/b/claude")))
+    assertEquals("Claude Code 2.1.357 is out. You have 2.1.352.", versionLine(of)?.text)
+    assertNull(versionLine(of.copy(ready = ready().copy(found = ProgramFound.There(program("/c/claude"))))))
+    assertNull(versionLine(of.copy(ready = ready().copy(found = ProgramFound.There(program("/b/claude", "/other/claude"))))))
+    assertNull(versionLine(of.copy(ready = ready(version = "2.1.350"))))
   }
 
   @Test
@@ -112,6 +122,9 @@ class VersionLineTest {
     assertEquals(listOf(VersionLink.OPEN_TERMINAL), versionLine(failed.copy(ready = null))?.links)
     // Another program was located since.
     assertEquals(listOf(VersionLink.OPEN_TERMINAL), versionLine(failed.copy(ready = ready("other").copy(agentId = "claude")))?.links)
+    // Codex on 6a7e76ce13af: the same path with another version, or with another file behind it.
+    assertEquals(listOf(VersionLink.OPEN_TERMINAL), versionLine(failed.copy(ready = ready(version = "2.1.353")))?.links)
+    assertEquals(listOf(VersionLink.OPEN_TERMINAL), versionLine(failed.copy(ready = ready().copy(found = ProgramFound.There(program("/b/claude", "/other/claude")))))?.links)
     assertEquals(listOf(InstallMark.WARN, "The command ended, but Claude Code is still 2.1.352, not 2.1.357.", listOf(VersionLink.OPEN_TERMINAL), VersionHide.END), said(end(UpdateEnd.Kind.SAME, "2.1.352")))
     assertEquals("The command ended, but Claude Code is still 2.1.352.", versionLine(end(UpdateEnd.Kind.SAME, "2.1.352", wanted = null))?.text)
     assertEquals(listOf(InstallMark.WARN, "The command ended, but j3 could not read the version of Claude Code.", listOf(VersionLink.OPEN_TERMINAL), VersionHide.END), said(end(UpdateEnd.Kind.NOT_READ)))
