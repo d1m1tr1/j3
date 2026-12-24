@@ -138,8 +138,8 @@ internal fun PageButton(words: String, accent: Boolean = false, enabled: Boolean
 }
 
 @Composable
-internal fun PageSwitch(on: Boolean, label: String, enabled: Boolean = true, flip: () -> Unit) {
-  KitToggle(on, { flip() }, label, enabled = enabled)
+internal fun PageSwitch(on: Boolean, label: String, enabled: Boolean = true, whyOff: String? = null, flip: () -> Unit) {
+  KitToggle(on, { flip() }, label, enabled = enabled, whyOff = whyOff)
 }
 
 /** For the dev command that draws the page: shown scrolled to its end, where the marketplace switch is. */

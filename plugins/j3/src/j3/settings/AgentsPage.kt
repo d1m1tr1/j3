@@ -25,6 +25,7 @@ import androidx.compose.ui.window.PopupProperties
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -43,6 +44,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
@@ -153,7 +155,7 @@ internal fun AgentRow(row: AgentsPageRow, editable: Boolean, press: (AgentButton
         }
         row.switch?.let {
           Box(Modifier.align(Alignment.CenterVertically)) {
-            PageSwitch(it.on, SHOW_IN_PICKERS_LABEL + " " + row.name, enabled = it.enabled && editable, flip = flip)
+            PageSwitch(it.on, SHOW_IN_PICKERS_LABEL + " " + row.name, enabled = it.enabled && editable, whyOff = it.tip, flip = flip)
           }
         }
       }
@@ -253,6 +255,8 @@ internal fun AgentsPageContent(
   /** `Look for new versions of j3` (issue #18): on or off. Null: no such row. */
   j3Look: Boolean? = null,
   tab: AgentTab = AgentTab.SETUP,
+  /** Shows the group `Not installed` first, once. */
+  toOthers: Boolean = false,
 ) {
   val setup = rememberScrollState()
   val updates = rememberScrollState()
@@ -270,7 +274,7 @@ internal fun AgentsPageContent(
         verticalArrangement = Arrangement.spacedBy(S.s3),
       ) {
         when (tab) {
-          AgentTab.SETUP -> AgentSetup(rows, dropped, actions, editable, look != null, pathSkip, reviewer)
+          AgentTab.SETUP -> AgentSetup(rows, dropped, actions, editable, look != null, pathSkip, reviewer, toOthers)
           AgentTab.UPDATES -> SettingsCard {
             if (look != null) {
               VersionSwitch(LOOK_SETTING, switchNote(j3.agents.NEWEST_HOSTS), look, editable) { actions.flipLook(!look) }
@@ -296,15 +300,21 @@ internal fun AgentsPageContent(
   }
 }
 
+/** The line between two rows of the list. */
+@Composable
+private fun SettingsDividerLine() = Box(Modifier.fillMaxWidth().height(KitSpace.stroke).background(Kit.colors.border))
+
 @Composable
 private fun AgentSetup(
   rows: List<AgentsPageRow>, dropped: Int, actions: AgentsPageActions, editable: Boolean, canCheck: Boolean, pathSkip: String?,
-  reviewer: Triple<List<Pair<String?, String>>, String?, (String?) -> Unit>?,
+  reviewer: Triple<List<Pair<String?, String>>, String?, (String?) -> Unit>?, toOthers: Boolean,
 ) {
+  val (installed, others) = grouped(rows)
   if (dropped > 0) WarningRow(droppedAgentWarning(dropped)) { actions.dismiss() }
   val frame = RoundedCornerShape(KitRadius.dp.card)
   Column(Modifier.fillMaxWidth().clip(frame).background(Kit.colors.surfaceIsland).border(KitSpace.stroke, Kit.colors.borderStrong, frame)) {
     Row(Modifier.fillMaxWidth().padding(horizontal = S.s4, vertical = S.s1_5), verticalAlignment = Alignment.CenterVertically) {
+      Text(j3.agents.versionWord("group.installed"), color = Kit.colors.inkMuted, style = Kit.type.secondary, modifier = Modifier.padding(end = S.s3).semantics { heading() })
       if (canCheck) {
         Text(
           CHECK_AGAIN, color = Kit.colors.link, style = Kit.type.secondary,
@@ -314,9 +324,26 @@ private fun AgentSetup(
       Box(Modifier.weight(1f))
       Text(j3.agents.SHOW_IN_PICKERS, color = Kit.colors.inkMuted, style = Kit.type.secondary)
     }
-    for (row in rows) {
-      Box(Modifier.fillMaxWidth().height(KitSpace.stroke).background(Kit.colors.border))
-      AgentRow(row, editable, press = { actions.press(row, it) }, flip = { actions.flip(row) })
+    @Composable
+    fun Rows(group: List<AgentsPageRow>) {
+      for (row in group) androidx.compose.runtime.key(row.id) {
+        SettingsDividerLine()
+        AgentRow(row, editable, press = { actions.press(row, it) }, flip = { actions.flip(row) })
+      }
+    }
+    Rows(installed)
+    if (others.isNotEmpty()) {
+      SettingsDividerLine()
+      val here = remember { androidx.compose.foundation.relocation.BringIntoViewRequester() }
+      // Its height too, so that the group stands at the top and not its heading at the foot.
+      Column(Modifier.bringIntoViewRequester(here)) {
+        Text(
+          j3.agents.versionWord("group.others"), color = Kit.colors.inkMuted, style = Kit.type.secondary,
+          modifier = Modifier.padding(horizontal = S.s4, vertical = S.s1_5).semantics { heading() },
+        )
+        Rows(others)
+      }
+      androidx.compose.runtime.LaunchedEffect(toOthers) { if (toOthers) here.bringIntoView() }
     }
   }
   pathSkip?.let { PathSkipLine(it) }
@@ -678,10 +705,19 @@ internal class J3AgentsConfigurable(
   }
   private val edited = mutableStateOf(model.edited)
   private val warnings = mutableStateOf(0)
+
+  /** By agent: its install, but for one that had ended when the page opened. */
+  private val installs = mutableStateOf<Map<String, InstallRun>>(emptyMap())
+
+  /** The installs that had ended when the page opened, by number. */
+  private var endedBefore: Set<Long> = emptySet()
   private val loaded = mutableStateOf(service.isLoaded)
   private var open = false
   private var component: JComponent? = null
   var tab by mutableStateOf(AgentTab.SETUP)
+
+  /** The page was asked for to install an agent: it opens at those that are not there. */
+  var toOthers by mutableStateOf(false)
 
   override fun getId(): String = SettingsPage.AGENTS.id
 
@@ -759,8 +795,10 @@ internal class J3AgentsConfigurable(
           project, component, offer, look.own?.let { editedPrograms(service.values.value.agentPrograms, model.shown.programs, model.edited.programs) }, known,
         )
       }
-      AgentButton.OPEN_TERMINAL -> AgentUpdatesService.getInstance().open(component, row.id)
-      AgentButton.HAS_ENDED -> AgentUpdatesService.getInstance().saidEnded(row.id)
+      AgentButton.INSTALL_HERE -> openInstall(project, component, row.id)
+      // One of the two runs, or failed last: they never run together.
+      AgentButton.OPEN_TERMINAL -> if (installs.value[row.id] != null) openInstall(project, component, row.id, last = true) else AgentUpdatesService.getInstance().open(component, row.id)
+      AgentButton.HAS_ENDED -> if (installs.value[row.id] != null) AgentInstallsService.getInstance().installs.saidEnded(row.id) else AgentUpdatesService.getInstance().saidEnded(row.id)
       // A press for this agent: its program is started and asked who it is.
       AgentButton.RETRY -> states.refresh(row.id, anew = true, handshake = true)
       AgentButton.LOCATE -> {
@@ -814,6 +852,7 @@ internal class J3AgentsConfigurable(
       // Looked at when the page opens: nothing of an agent is started in its agent mode. Never on a timer.
       states.refresh()
       AgentUpdatesService.getInstance().forgetEnded()
+      endedBefore = AgentInstallsService.getInstance().runs.value.values.filterNot { it.run.isOpen }.mapTo(HashSet()) { it.number }
       // The places of the agents are asked once their programs are known; the page does not wait for them.
       lookForVersions(j3.agents.AGENT_CATALOG.map { it.id })
     }
@@ -851,6 +890,9 @@ internal class J3AgentsConfigurable(
       val refused by AgentUpdatesService.getInstance().refused.collectAsState()
       val holds by j3.agents.AGENT_GATE.holds.collectAsState()
       val updates by AgentUpdatesService.getInstance().updates.collectAsState()
+      val installRuns by AgentInstallsService.getInstance().runs.collectAsState()
+      val installsNow = installRuns.filterValues { it.number !in endedBefore }.mapValues { it.value.run }
+      androidx.compose.runtime.SideEffect { installs.value = installsNow }
       val newest by versions.newest.collectAsState()
       // `checked … ago` is said anew each minute while the page is open; nothing is read for it.
       val now by androidx.compose.runtime.produceState(System.currentTimeMillis()) {
@@ -881,6 +923,7 @@ internal class J3AgentsConfigurable(
           return@pageRows catalogPageRow(
             entry, agent.name, rowCheck(ready[agent.id], checks[agent.id]), cli, hidden, after = signIns[agent.id], update = updates[agent.id], working = working[agent.id] ?: 0, home = home, requests = (holds[agent.id]?.oneOffs ?: 0) > 0,
             offer = offerOf(cli, newest[agent.id], lookOn), newest = known, refused = refused[agent.id],
+            installs = j3.agents.canInstallHere(agent.id), install = installsNow[agent.id],
           ).let { row -> row.copy(source = sourceLine(known, lookOn, now, home).takeIf { updates[agent.id] !is UpdateRun.Running }) }
         }
         // An agent of the page that is not set up yet was never asked about: its program is looked for when the page is applied.
@@ -914,7 +957,7 @@ internal class J3AgentsConfigurable(
       AgentsPageContent(
         rows, warnings.value, actions, editable = loaded.value, measured = { AgentsPageSeen.measured = it },
         reviewer = reviewer, talk = talkRows, pathSkip = pathSkip, look = lookOn, j3Look = stored.j3VersionLook,
-        pickTalk = talk::pick, tab = tab,
+        pickTalk = talk::pick, tab = tab, toOthers = toOthers,
       )
     }.also {
       component = it

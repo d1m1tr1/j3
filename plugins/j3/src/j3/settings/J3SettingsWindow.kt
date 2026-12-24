@@ -442,6 +442,9 @@ internal class J3AgentsSection(
     choose?.invoke(tab)
   }
 
+  /** Shows the agents that are not installed. */
+  fun showOthers() { agents.toOthers = true }
+
   override fun createComponent(): JComponent {
     val form = JPanel(BorderLayout()).apply {
       isOpaque = false

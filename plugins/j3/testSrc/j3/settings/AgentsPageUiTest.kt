@@ -200,4 +200,51 @@ class AgentsPageUiTest {
       assertTrue(html.contains(String.format("#%06X", KitColor.Danger.of(dark))))
     }
   }
+
+  @Test
+  fun `V11 - the installed agents and the others, and a switch that says why it is off`() {
+    val catalog = j3.agents.AGENT_CATALOG
+    fun row(id: String, version: String?, signedIn: Boolean? = null, hidden: Set<String> = emptySet(), install: InstallRun? = null): AgentsPageRow {
+      val entry = catalog.first { it.id == id }
+      val path = "/bin/$id"
+      val cli = if (version == null) CliInfo(null, null, false) else CliInfo(path, version, false, updates = true, program = j3.agents.InstalledProgram(id, path, path, j3.agents.FileMark(path, 1, 1), false, false))
+      return catalogPageRow(entry, if (id == "claude") "Claude Code" else entry.name, AgentCheck.Known(j3.agents.AgentState(version != null, null, signedIn, "")), cli, hidden, installs = true, install = install)
+    }
+    val rows = listOf(
+      row("claude", "2.1.357", true), row("codex", "0.160.0"), row("opencode", "2.6.7", false), row("gemini", "0.74.1", hidden = setOf("gemini")),
+      row("cursor", null), row("copilot", null), row("grok", null), row("antigravity", null, install = InstallRun.Running(terminalShown = false)),
+    )
+    for (mode in listOf(KitMode.Light, KitMode.Dark)) runComposeUiTest {
+      val calls = mutableListOf<String>()
+      var toOthers by mutableStateOf(false)
+      var height by mutableStateOf(460)
+      val kit = kitValues(mode, base = 13)
+      setContent {
+        JewelTheme(testTheme(kit), swingCompatMode = false) {
+          CompositionLocalProvider(LocalKit provides kit, LocalDensity provides Density(1f)) {
+            Column(Modifier.size(620.dp, height.dp).testTag("agents").background(kit.colors.surfaceIsland).padding(12.dp)) {
+              AgentsPageContent(rows, 0, AgentsPageActions(press = { row, button -> calls += "${row.id} $button" }, add = {}, dismiss = {}), look = true, toOthers = toOthers)
+            }
+          }
+        }
+      }
+      capturePanel("agents", "v11-${mode.name.lowercase()}", 620, 460, "settings")
+      onNodeWithText("Installed").assertExists()
+      val installed = onNodeWithText("Gemini CLI").getBoundsInRoot()
+      val head = onNodeWithText("Not installed").getBoundsInRoot()
+      val other = onNodeWithText("Antigravity").getBoundsInRoot()
+      assertTrue(installed.bottom <= head.top && head.bottom <= other.top)
+      onNodeWithContentDescription("$SHOW_IN_PICKERS GitHub Copilot CLI. Install GitHub Copilot CLI first.").assertIsNotEnabled()
+      onNodeWithContentDescription("$SHOW_IN_PICKERS Codex. Update Codex first.").assertIsNotEnabled()
+      // A list that is longer than its window.
+      runOnIdle { height = 260 }
+      waitForIdle()
+      runOnIdle { toOthers = true }
+      waitForIdle()
+      assertTrue(onNodeWithText("Not installed").getBoundsInRoot().top < head.top, "the page went to the others")
+      onNodeWithText("Open terminal").performScrollTo().performClick()
+      onNodeWithContentDescription("Install…").performScrollTo().performClick()
+      runOnIdle { assertEquals(listOf("antigravity OPEN_TERMINAL", "copilot INSTALL_HERE"), calls) }
+    }
+  }
 }

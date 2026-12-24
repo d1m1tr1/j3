@@ -143,6 +143,8 @@ fun agentMark(id: String, name: String): AgentMark = when (id) {
 
 enum class AgentButton(val label: String) {
   SIGN_IN(SIGN_IN_BUTTON), TRY_AGAIN(SIGN_IN_AGAIN), CONFIGURE("Configure"), LOCATE("Locate…"), INSTALL("How to install"), REMOVE("Remove"),
+  /** Opens the window Install. */
+  INSTALL_HERE(j3.agents.versionWord("install.button")),
   /** Opens the vendor's page, as [INSTALL] does, for a program that is too old. */
   UPDATE("How to update"),
   /** Runs the CLI's own update command in a terminal: only for a CLI whose help lists it. */
@@ -255,7 +257,7 @@ sealed interface UpdateRun {
 }
 
 /** The `Show in pickers` switch of a row: [on], and whether it can be pressed ([enabled]). */
-data class PickerSwitch(val on: Boolean, val enabled: Boolean)
+data class PickerSwitch(val on: Boolean, val enabled: Boolean, /** Why it cannot be turned on, under the pointer. */ val tip: String? = null)
 
 /**
  * A row of Settings › Agents as the Agents board draws it: the letter [mark], the [name], under it the [words] in
@@ -275,7 +277,18 @@ data class AgentsPageRow(
   val source: SourceLine? = null,
   /** The program and the version that the row shows: a press of Update is for these. Null: no program that can update itself. */
   val update: UpdateOffer? = null,
+  /** Which group of the list it stands in. */
+  val group: AgentGroup = AgentGroup.INSTALLED,
 )
+
+/** The groups of the agents: those that are there, those that are not, and those that j3 cannot run yet, which stand last. */
+enum class AgentGroup { INSTALLED, OTHERS, UNSUPPORTED }
+
+/** The [rows] of the installed agents in their order, and the others in that of the alphabet. */
+fun grouped(rows: List<AgentsPageRow>): Pair<List<AgentsPageRow>, List<AgentsPageRow>> {
+  val (installed, others) = rows.partition { it.group == AgentGroup.INSTALLED }
+  return installed to others.sortedWith(compareBy({ it.group }, { it.name.lowercase() }))
+}
 
 private fun buttonOf(control: j3.agents.RowControl): AgentButton = when (control) {
   j3.agents.RowControl.CONFIGURE -> AgentButton.CONFIGURE
@@ -341,11 +354,28 @@ fun catalogPageRow(
   newest: Newest? = null,
   /** What became of the last press of Update, when it did not begin. */
   refused: UpdateStart? = null,
+  /** Whether j3 can help to install the agent on this computer ([j3.agents.canInstallHere]). */
+  installs: Boolean = false,
+  /** Where the agent's install stands; null: none ran, or its end is said no more. */
+  install: InstallRun? = null,
 ): AgentsPageRow {
   val mark = j3.agents.catalogMark(entry)
   val state = catalogRowState(entry, check, cli)
   val canSwitch = j3.agents.hasSwitch(entry)
   val running = update as? UpdateRun.Running
+  val installFirst = PickerSwitch(on = false, enabled = false, tip = j3.agents.versionWord("switch.installFirst", name)).takeIf { canSwitch }
+  if (install != null && install.isOpen) {
+    val unseen = install is InstallRun.Unseen
+    val shown = (install as? InstallRun.Running)?.terminalShown == true || (install as? InstallRun.Unseen)?.terminalShown == true
+    return AgentsPageRow(
+      entry.id, name, mark, j3.agents.versionWord(if (unseen) "gate.installUnseen" else "install.row", name), j3.agents.RowTone.DIM,
+      listOfNotNull(
+        RowAction(AgentButton.OPEN_TERMINAL, AgentButton.OPEN_TERMINAL.label, true).takeIf { !shown },
+        RowAction(AgentButton.HAS_ENDED, AgentButton.HAS_ENDED.label, true, tip = j3.agents.versionWord("gate.hasEndedTip")).takeIf { unseen },
+      ),
+      installFirst, group = AgentGroup.OTHERS,
+    )
+  }
   if (state == null && running == null) {
     return AgentsPageRow(entry.id, name, mark, AGENT_CHECKING, j3.agents.RowTone.DIM, emptyList(), PickerSwitch(entry.id !in hidden, true).takeIf { canSwitch })
   }
@@ -372,6 +402,9 @@ fun catalogPageRow(
     else -> j3.agents.rowTone(state!!)
   }
   val controls = state?.let { j3.agents.rowControls(it, canSignIn = signInArgv(entry.id, null) != null) }.orEmpty()
+  val missing = state == j3.agents.AgentRowState.NotInstalled || state is j3.agents.AgentRowState.LocatedGone
+  // The end of an install that left no program and said why: until the program is there, or the page opens again.
+  val installFailed = (install as? InstallRun.NotThere)?.takeIf { missing && it.exit != 0 && ended == null && running == null }
   val tooOld = state is j3.agents.AgentRowState.TooOld || state is j3.agents.AgentRowState.NoAcpMode
   // Update only for a newer version known for this install, a program too old for j3, a failed update, and while one runs.
   val updating = (program != null && !off && (tooOld || failed || offer is j3.agents.Offer.Newer)) || running != null
@@ -395,15 +428,26 @@ fun catalogPageRow(
   val actions = when {
     failed -> listOfNotNull(updateButton, howTo, RowAction(AgentButton.OPEN_TERMINAL, "Open terminal", true))
     else -> listOfNotNull(updateButton, check) +
-            controls.filter { updateButton == null || it != j3.agents.RowControl.UPDATE }.map { RowAction(buttonOf(it), it.label, it.link) } +
+            listOfNotNull(RowAction(AgentButton.OPEN_TERMINAL, AgentButton.OPEN_TERMINAL.label, true).takeIf { installFailed != null }) +
+            controls.filter { updateButton == null || it != j3.agents.RowControl.UPDATE }.map {
+              if (it == j3.agents.RowControl.INSTALL && installs) RowAction(AgentButton.INSTALL_HERE, AgentButton.INSTALL_HERE.label, false) else RowAction(buttonOf(it), it.label, it.link)
+            } +
             listOfNotNull(
               RowAction(AgentButton.OPEN_TERMINAL, "Open terminal", true).takeIf { running != null && (running.unseen || !running.terminalShown) },
               RowAction(AgentButton.HAS_ENDED, AgentButton.HAS_ENDED.label, true, tip = j3.agents.versionWord("gate.hasEndedTip")).takeIf { running?.unseen == true },
             )
   }
   val switchable = runs(state) || state == j3.agents.AgentRowState.NeedsSignIn
-  val switch = if (!canSwitch || state is j3.agents.AgentRowState.NotSupported) null else PickerSwitch(switchable && entry.id !in hidden, switchable)
-  return AgentsPageRow(entry.id, name, mark, words, tone, actions, switch, strong = said?.strong, wordsTip = said?.tip, extraLine = said?.extraLine,
+  val switch = when {
+    !canSwitch || state is j3.agents.AgentRowState.NotSupported -> null
+    missing -> installFirst
+    else -> PickerSwitch(switchable && entry.id !in hidden, switchable, tip = if (tooOld) j3.agents.versionWord("switch.updateFirst", name) else null)
+  }
+  val group = if (state is j3.agents.AgentRowState.NotSupported) AgentGroup.UNSUPPORTED else if (missing) AgentGroup.OTHERS else AgentGroup.INSTALLED
+  if (installFailed != null) return AgentsPageRow(
+    entry.id, name, mark, installFailed.exit?.let { j3.agents.versionWord("install.rowFailed", "$it") } ?: j3.agents.versionWord("install.rowFailedNoCode"), j3.agents.RowTone.BAD, actions, switch, group = group,
+  )
+  return AgentsPageRow(entry.id, name, mark, words, tone, actions, switch, group = group, strong = said?.strong, wordsTip = said?.tip, extraLine = said?.extraLine,
                        update = cli?.program?.takeIf { cli.updates }?.let { shown -> UpdateOffer(entry.id, name, shown, cli.version, newest?.version?.takeIf { newest.place != null && !newest.failed && newest.program == shown.path }) })
 }
 

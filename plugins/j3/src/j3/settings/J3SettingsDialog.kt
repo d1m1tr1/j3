@@ -110,7 +110,10 @@ internal class J3SettingsDialog(private val project: Project?, private val first
     init()
     select(sectionShown(first, sections()) ?: first)
     if (shown.value == SettingsPage.AGENTS && settingId != null) {
-      (pages[SettingsPage.AGENTS] as? J3AgentsSection)?.select(agentTabFor(settingId))
+      (pages[SettingsPage.AGENTS] as? J3AgentsSection)?.let {
+        it.select(agentTabFor(settingId))
+        if (settingId == AGENTS_TO_INSTALL) it.showOthers()
+      }
     }
     watch.start()
   }

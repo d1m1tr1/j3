@@ -80,6 +80,9 @@ val AGENT_CATALOG: List<AgentCatalogEntry> = listOf(
   ),
 )
 
+/** Who makes the agent [agentId] and which account it needs; null for one that j3 does not help to install. */
+fun makerLine(agentId: String): String? = if (agentId in MAKER_COMMANDS) versionWord("maker.$agentId") else null
+
 private const val MARK_INK = 0x1E1F22L
 
 /** The letter mark of [entry] as the board draws it: the letter in dark ink on the agent's colour. */

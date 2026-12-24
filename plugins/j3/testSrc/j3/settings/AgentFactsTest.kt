@@ -93,7 +93,7 @@ class AgentFactsTest {
     assertEquals(AgentRowFacts("~/.local/bin/claude · signed in", AgentDot.READY, configure), agentRowFacts(CliInfo(path, "not-a-version token", false), AgentState(true, null, true, ""), home), "only a word that is a version is shown")
     assertEquals(AgentRowFacts("Not found on PATH", null, locate), agentRowFacts(CliInfo(null, null, false), AgentState(true, null, true, ""), home))
     assertEquals(AgentRowFacts("Not found at ~/gone/claude", null, locate), agentRowFacts(CliInfo("$home/gone/claude", null, true, gone = true), null, home), "a located program that has since gone")
-    assertEquals(listOf("Sign in in a terminal", "Try again", "Configure", "Locate…", "How to install", "Remove", "How to update", "Update", "Open terminal", "Try again", "Check for updates", "It has ended"), AgentButton.entries.map { it.label })
+    assertEquals(listOf("Sign in in a terminal", "Try again", "Configure", "Locate…", "How to install", "Remove", "Install…", "How to update", "Update", "Open terminal", "Try again", "Check for updates", "It has ended"), AgentButton.entries.map { it.label })
     assertEquals(AgentRowFacts("opencode acp", AgentDot.READY, listOf(AgentButton.CONFIGURE, AgentButton.REMOVE)), customRowFacts(listOf("opencode", "acp"), null))
     assertEquals(AgentRowFacts("opencode was not found on PATH.", null, listOf(AgentButton.CONFIGURE, AgentButton.REMOVE)), customRowFacts(listOf("opencode", "acp"), "opencode was not found on PATH."))
     assertEquals("signed in", signInPhrase(AgentState(true, null, true, "an account's name would stand here")), "never the handshake's text for an agent that answered")
@@ -189,7 +189,7 @@ class AgentFactsTest {
     val gone = catalogPageRow(entry("gemini"), "Gemini CLI", known(false, null, null, "Gemini CLI was not found on your PATH."), CliInfo(null, null, false), emptySet())
     assertEquals("Not found on PATH", gone.words)
     assertEquals(listOf(RowAction(AgentButton.LOCATE, "Locate…", false), RowAction(AgentButton.INSTALL, "How to install", true)), gone.actions)
-    assertEquals(PickerSwitch(on = false, enabled = false), gone.switch)
+    assertEquals(PickerSwitch(on = false, enabled = false, tip = "Install Gemini CLI first."), gone.switch)
     // Failed: the one sentence and Try again, which checks again.
     val failed = catalogPageRow(entry("copilot"), "GitHub Copilot CLI", known(true, null, null, "did not answer in time"), CliInfo("/x/copilot", "1.0.2", false), emptySet())
     assertEquals(Triple("Did not answer as an agent does", j3.agents.RowTone.BAD, listOf(RowAction(AgentButton.RETRY, "Try again", false))), Triple(failed.words, failed.tone, failed.actions))
@@ -200,7 +200,7 @@ class AgentFactsTest {
     val agy = catalogPageRow(entry("antigravity"), "Antigravity", known(true, null, null, j3.agents.NO_ACP_MODE), CliInfo("/x/agy", "1.2.6", false), emptySet())
     assertEquals("Installed 1.2.6 has no ACP mode · an update of Antigravity adds it", agy.words)
     assertEquals(listOf(RowAction(AgentButton.UPDATE, "How to update", true)), agy.actions)
-    assertEquals(PickerSwitch(on = false, enabled = false), agy.switch)
+    assertEquals(PickerSwitch(on = false, enabled = false, tip = "Update Antigravity first."), agy.switch)
     // While it is asked: Checking…, dim, nothing to press.
     val asking = catalogPageRow(entry("codex"), "Codex", AgentCheck.Checking, null, emptySet())
     assertEquals(Triple(AGENT_CHECKING, j3.agents.RowTone.DIM, emptyList<RowAction>()), Triple(asking.words, asking.tone, asking.actions))
@@ -475,7 +475,7 @@ class AgentFactsTest {
     val gone = catalogPageRow(entry("claude"), "Claude Code", adapter, CliInfo(null, null, false), emptySet())
     assertEquals("Not found on PATH", gone.words)
     assertEquals(listOf(AgentButton.LOCATE, AgentButton.INSTALL), gone.actions.map { it.button })
-    assertEquals(PickerSwitch(on = false, enabled = false), gone.switch)
+    assertEquals(PickerSwitch(on = false, enabled = false, tip = "Install Claude Code first."), gone.switch)
     val missing = ready("claude", adapter, there = false)
     assertEquals(WelcomeAgentRow("claude", "Claude Code", AgentDot.OFF, "Not installed"), welcomeAgentRow("claude", "Claude Code", missing))
     assertEquals(listOf(j3.welcome.WelcomeAction.INSTALL), j3.welcome.welcomeActions("claude", missing))
@@ -494,7 +494,7 @@ class AgentFactsTest {
     val failed = known(true, null, null, "did not answer in time")
     val old = catalogPageRow(entry("claude"), "Claude Code", failed, claudeCli.copy(version = "2.1.290"), emptySet())
     assertEquals("Too old: 2.1.290, needs 2.1.327", old.words)
-    assertEquals(PickerSwitch(on = false, enabled = false), old.switch)
+    assertEquals(PickerSwitch(on = false, enabled = false, tip = "Update Claude Code first."), old.switch)
     assertEquals("Did not answer as an agent does", catalogPageRow(entry("claude"), "Claude Code", failed, claudeCli.copy(version = null), emptySet()).words)
     val codex = ready("codex", known(true, null, true), "0.160.0")
     assertEquals(WelcomeAgentRow("codex", "Codex", AgentDot.ATTENTION, "Too old: 0.160.0, needs 0.166.0"), welcomeAgentRow("codex", "Codex", codex))
@@ -506,7 +506,7 @@ class AgentFactsTest {
   fun `N90 - a located program that is gone names its path`() {
     val gone = catalogPageRow(entry("claude"), "Claude Code", known(true, null, true), CliInfo("$home/bin/claude", null, located = true, gone = true), emptySet(), home = home)
     assertEquals("Not found at ~/bin/claude", gone.words)
-    assertEquals(PickerSwitch(on = false, enabled = false), gone.switch)
+    assertEquals(PickerSwitch(on = false, enabled = false, tip = "Install Claude Code first."), gone.switch)
   }
 
   @Test

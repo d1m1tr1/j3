@@ -150,7 +150,7 @@ fun newThreadDefaults(
   val last = threads.maxByOrNull { it.createdAt }
   val asChosen = wanted.agentId?.takeIf { it in agentIds }
   val listed = AgentDefinitions.all().map { it.id }.filter { it in agentIds }
-  val picked = asChosen ?: last?.agentId?.takeIf { it in agentIds } ?: thoseOn(listed, hidden).firstOrNull { isAccepted(ready[it]) }
+  val picked = asChosen ?: last?.agentId?.takeIf { it in agentIds } ?: firstAccepted(listed, ready, hidden)
   val agent = picked ?: listed.first()
   val lastProject = last?.projectPath?.trimEnd('/')?.takeIf { !isScratch(it) }
   val project = when (inFront) {
@@ -176,6 +176,9 @@ fun newThreadDefaults(
 
 /** The agents of [listed] that are the user's to run and not turned off, in their order. */
 private fun thoseOn(listed: List<String>, hidden: Set<String>): List<String> = listed.filter { it !in hidden && it != AgentDefinitions.replay.id }
+
+/** The first agent of [listed], in their order, that is accepted and that the user did not turn off; null for none. */
+internal fun firstAccepted(listed: List<String>, ready: Map<String, j3.agents.Readiness>, hidden: Set<String>): String? = thoseOn(listed, hidden).firstOrNull { isAccepted(ready[it]) }
 
 /** Whether [ready] tells the first accepted agent of [listed]: each one before it was looked at, and so was it; or all were. */
 internal fun firstIsKnown(listed: List<String>, ready: Map<String, j3.agents.Readiness>, hidden: Set<String>): Boolean {

@@ -37,7 +37,9 @@ fun signInLine(signIn: SignIn, located: String?, exists: (String) -> Boolean = {
   return "'" + located.replace("'", "'\\''") + "'" + if (rest.isEmpty()) "" else " $rest"
 }
 
-enum class WelcomeAction(val label: String) { SIGN_IN("Sign in…"), USE("Use"), INSTALL("How to install"), UPDATE("How to update") }
+enum class WelcomeAction(val label: String) { SIGN_IN("Sign in…"), USE("Use"), INSTALL("How to install"), UPDATE("How to update"),
+  /** Runs the update of the program itself. */
+  RUN_UPDATE(j3.agents.UPDATE_LABEL) }
 
 /**
  * What the row of an agent offers, by what is known of it ([ready]). Nothing while the agent is checked. Signing in is
@@ -63,3 +65,47 @@ fun welcomeActions(agentId: String, ready: Readiness?): List<WelcomeAction> {
 
 /** The agents of the welcome page: the user's own programs. The agent that plays recorded turns is not one. */
 fun welcomeAgents(all: List<Pair<String, String>>): List<Pair<String, String>> = all.filter { it.first != "replay" }
+
+/** An installed agent on the welcome page: its [row], what it [offers], and its switch in the pickers (null while j3 looks). [used]: new threads start with it. */
+internal data class WelcomeInstalled(val row: j3.settings.WelcomeAgentRow, val offers: List<WelcomeAction>, val switch: j3.settings.PickerSwitch?, val used: Boolean)
+
+/** An agent that is not there: who makes it and which account it needs. [installs]: j3 can help to install it. */
+internal data class WelcomeOther(val id: String, val name: String, val line: String, val installs: Boolean)
+
+/** The agents of the welcome page (board V10). [looking]: j3 still looks for some, [more] of them have no row yet. */
+internal data class WelcomeAgents(val installed: List<WelcomeInstalled>, val others: List<WelcomeOther>, val looking: Boolean = false, val more: Int = 0) {
+  val none: Boolean get() = installed.isEmpty() && !looking
+}
+
+/**
+ * The agents [all] (id and name) in their groups by what is known of each ([ready]). [chosen] is the agent that the user chose
+ * for new threads; with none it is the first accepted one that is on. [hidden] are the agents that the user turned off.
+ */
+internal fun welcomeGroups(all: List<Pair<String, String>>, ready: Map<String, Readiness>, hidden: Set<String>, chosen: String?, installs: (String) -> Boolean): WelcomeAgents {
+  val used = chosen ?: j3.ui.chat.firstAccepted(all.map { it.first }, ready, hidden)
+  // Its program is found, and whether it is an agent is still asked.
+  fun unknown(id: String) = ready[id].let { it == null || it.state == ReadyState.NOT_CHECKED || (it.state == ReadyState.CHECKED && it.check == null) }
+  fun missing(id: String) = ready[id]?.state.let { it == ReadyState.NOT_INSTALLED || it == ReadyState.LOCATED_GONE }
+  val open = all.count { unknown(it.first) }
+  val installed = all.filter { !missing(it.first) && !unknown(it.first) }.map { (id, name) ->
+    val known = ready.getValue(id)
+    val old = known.state == ReadyState.TOO_OLD
+    val runs = !old && j3.settings.canStart(known) && known.check?.let { j3.agents.handshakeFailed(it) } != true
+    val on = runs && id !in hidden
+    val offers = if (old && j3.settings.canUpdate(known)) listOf(WelcomeAction.RUN_UPDATE) else welcomeActions(id, known).filter { it != WelcomeAction.USE || on }
+    WelcomeInstalled(
+      j3.settings.welcomeAgentRow(id, name, known), offers, j3.settings.PickerSwitch(on, runs, if (old) j3.agents.versionWord("switch.updateFirst", name) else null),
+      used = id == used,
+    )
+  }
+  // Two rows say enough of a look that takes a moment.
+  val checking = all.filter { unknown(it.first) }.take((LOOKING_ROWS - installed.size).coerceAtLeast(0)).map { (id, name) ->
+    WelcomeInstalled(j3.settings.welcomeAgentRow(id, name, null), emptyList(), switch = null, used = false)
+  }
+  if (open > 0) return WelcomeAgents(installed + checking, emptyList(), looking = true, more = open - checking.size)
+  val others = all.filter { missing(it.first) }.map { (id, name) -> WelcomeOther(id, name, j3.agents.makerLine(id).orEmpty(), installs(id)) }
+  return WelcomeAgents(installed, others.sortedBy { it.name.lowercase() })
+}
+
+/** How many rows stand on the page while j3 looks for the agents. */
+private const val LOOKING_ROWS = 2

@@ -148,6 +148,12 @@ fun installOffer(agentId: String, tools: ToolsHere, commands: Map<String, List<M
   }
 }
 
+/** Whether j3 can help to install [agentId] on this [system]: it knows a command that can run there once its tools are there. */
+fun canInstallHere(agentId: String, system: String = systemHere()): Boolean {
+  val whole = ToolsHere(system, curl = true, shells = setOf("bash", "sh"), brew = true, npm = true, node = Int.MAX_VALUE)
+  return waysFor(agentId, whole).offered.isNotEmpty()
+}
+
 private const val MAC = "mac"
 private const val LINUX = "linux"
 

@@ -9,13 +9,16 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runComposeUiTest
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import j3.settings.AgentDot
+import j3.settings.PickerSwitch
 import j3.settings.WelcomeAgentRow
 import j3.ui.kit.KitMode
 import j3.ui.kit.LocalKit
@@ -51,30 +54,71 @@ class WelcomeCardUiTest {
   @Test
   fun darkWelcome() = welcome(KitMode.Dark)
 
-  private fun welcome(mode: KitMode) = runComposeUiTest {
-    val kit = kitValues(mode, base = 18)
-    val calls = mutableListOf<String>()
-    val actions = WelcomeActions(
-      use = { calls += "use $it" }, signIn = { calls += "sign in $it" }, addAgent = { calls += "agent" },
-      install = { calls += "install $it" }, addProject = { calls += "project" }, startWithoutProject = { calls += "scratch" },
-    )
-    val row = WelcomeAgentRow("codex", "Codex", AgentDot.READY, "Ready")
+  private val calls = mutableListOf<String>()
+  private val actions = WelcomeActions(
+    use = { calls += "use $it" }, signIn = { calls += "sign in $it" }, addAgent = { calls += "agent" }, install = { calls += "install $it" },
+    addProject = { calls += "project" }, startWithoutProject = { calls += "scratch" }, page = { calls += "page $it" }, update = { calls += "update $it" },
+    lookAgain = { calls += "look" }, locate = { calls += "locate" }, flip = { calls += "flip $it" },
+  )
+
+  private fun androidx.compose.ui.test.ComposeUiTest.show(mode: KitMode, agents: WelcomeAgents, width: Int, height: Int, base: Int) {
+    val kit = kitValues(mode, base = base)
     setContent {
       JewelTheme(testTheme(kit), swingCompatMode = false) {
         CompositionLocalProvider(LocalKit provides kit, LocalDensity provides Density(1f)) {
-          Box(Modifier.size(360.dp, 760.dp).testTag("welcome").background(kit.colors.surfaceFrame)) {
-            WelcomeCard(listOf(row to listOf(WelcomeAction.USE)), null, null, actions)
-          }
+          Box(Modifier.size(width.dp, height.dp).testTag("welcome").background(kit.colors.surfaceFrame)) { WelcomeCard(agents, null, actions) }
         }
       }
     }
-    capturePanel("welcome", "${mode.name.lowercase()}-welcome", 360, 760, group = "extra")
-    for (label in listOf("Use", "Add…", "Add a project", "Start without a project")) {
-      val button = onNodeWithContentDescription(label)
-      val bounds = button.getBoundsInRoot()
-      assertTrue(bounds.left >= 0.dp && bounds.right <= 360.dp && bounds.bottom <= 760.dp && bounds.right > bounds.left)
-      button.performClick()
+  }
+
+  private val claude = WelcomeInstalled(WelcomeAgentRow("claude", "Claude Code", AgentDot.READY, "Found · 2.1.357 · sign-in not checked"), listOf(WelcomeAction.SIGN_IN, WelcomeAction.USE), PickerSwitch(true, true), used = true)
+  private val opencode = WelcomeInstalled(WelcomeAgentRow("opencode", "OpenCode", AgentDot.ATTENTION, "Found · 2.6.7 · not signed in"), listOf(WelcomeAction.SIGN_IN, WelcomeAction.USE), PickerSwitch(true, true), used = false)
+  private val codex = WelcomeInstalled(WelcomeAgentRow("codex", "Codex", AgentDot.ATTENTION, "Too old: 0.160.0, needs 0.166.0"), listOf(WelcomeAction.RUN_UPDATE), PickerSwitch(false, false, "Update Codex first."), used = false)
+  private fun other(id: String, name: String, installs: Boolean = true) = WelcomeOther(id, name, j3.agents.makerLine(id)!!, installs)
+  private val others = listOf(other("antigravity", "Antigravity"), other("gemini", "Gemini CLI"), other("copilot", "GitHub Copilot CLI"))
+
+  private fun welcome(mode: KitMode) = runComposeUiTest {
+    show(mode, WelcomeAgents(listOf(claude, opencode, codex), others), 592, 640, 13)
+    capturePanel("welcome", "v10-some-${mode.name.lowercase()}", 592, 640, group = "settings")
+    onNodeWithText("New threads use it").assertExists()
+    for (label in listOf("Use", "Update", "Look again", "Install… Antigravity", "Locate it…", "Add agent…", "Add a project", "Start without a project")) onNodeWithContentDescription(label).performClick()
+    onNodeWithContentDescription("Show in pickers OpenCode").performClick()
+    // The reason stands with the switch that cannot be turned on, and it keeps its Tab stop.
+    onNodeWithContentDescription("Show in pickers Codex. Update Codex first.").assertIsNotEnabled().performClick()
+    assertEquals(listOf("use opencode", "update codex", "look", "install antigravity", "locate", "agent", "project", "scratch", "flip opencode"), calls)
+  }
+
+  @Test
+  fun `nothing was found, and the page while it looks`() {
+    for (mode in listOf(KitMode.Light, KitMode.Dark)) runComposeUiTest {
+      calls.clear()
+      val all = listOf(other("antigravity", "Antigravity"), other("claude", "Claude Code"), other("codex", "Codex"), other("gemini", "Gemini CLI", installs = false), other("copilot", "GitHub Copilot CLI"), other("opencode", "OpenCode"))
+      show(mode, WelcomeAgents(emptyList(), all), 592, 640, 13)
+      capturePanel("welcome", "v10-none-${mode.name.lowercase()}", 592, 640, group = "settings")
+      onNodeWithText("No coding agent was found on this computer").assertExists()
+      onNodeWithText("j3 needs one to work. Pick the one whose account you already have. You can add others at any time.").assertExists()
+      onNodeWithContentDescription("How to install Gemini CLI").performClick()
+      assertEquals(listOf("page gemini"), calls)
     }
-    assertEquals(listOf("use codex", "agent", "project", "scratch"), calls)
+    runComposeUiTest {
+      val row = { id: String, name: String -> WelcomeInstalled(WelcomeAgentRow(id, name, AgentDot.OFF, "Checking…"), emptyList(), switch = null, used = false) }
+      show(KitMode.Light, WelcomeAgents(listOf(row("claude", "Claude Code"), row("codex", "Codex")), emptyList(), looking = true, more = 4), 592, 420, 13)
+      capturePanel("welcome", "v10-looking-light", 592, 420, group = "settings")
+      onNodeWithText("Looking for agents on this computer…").assertExists()
+      onNodeWithText("and 4 more").assertExists()
+      // The page can be used at once.
+      onNodeWithContentDescription("Add a project").performClick()
+    }
+  }
+
+  @Test
+  fun `in a narrow editor every button stays inside`() = runComposeUiTest {
+    show(KitMode.Light, WelcomeAgents(listOf(claude, codex), others), 360, 760, 13)
+    capturePanel("welcome", "v10-narrow-light", 360, 760, group = "settings")
+    for (label in listOf("Sign in…", "Update", "Install… Gemini CLI", "Add a project", "Start without a project", "Show in pickers Claude Code")) {
+      val bounds = onNodeWithContentDescription(label).getBoundsInRoot()
+      assertTrue(bounds.left >= 0.dp && bounds.right <= 360.dp && bounds.right > bounds.left, label)
+    }
   }
 }

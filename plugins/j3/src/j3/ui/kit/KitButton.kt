@@ -292,7 +292,7 @@ private fun IconButtonFrame(
 }
 
 /** Places a popup above its anchor, [gap] over it, its right edge [past] beyond the anchor's right edge. */
-private fun aboveRight(gap: Int, past: Int) = object : androidx.compose.ui.window.PopupPositionProvider {
+internal fun aboveRight(gap: Int, past: Int) = object : androidx.compose.ui.window.PopupPositionProvider {
   override fun calculatePosition(
     anchorBounds: androidx.compose.ui.unit.IntRect, windowSize: androidx.compose.ui.unit.IntSize, layoutDirection: androidx.compose.ui.unit.LayoutDirection,
     popupContentSize: androidx.compose.ui.unit.IntSize,
