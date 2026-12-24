@@ -112,7 +112,18 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
     decisionLease = ::decisionLease,
     browserCall = { thread, operation, tab, command, valid, gate -> j3.ui.web.browserCall(thread, operation, tab, command, gate, valid) },
     browserConfirm = { thread, origin, private -> j3.ui.web.confirmAgentSite(thread, origin, private) },
+    // The project's own `origin` on github.com, and `gh` as for pull requests: in a dev home never the user's.
+    waitRepo = { thread -> thread.projectPath.takeIf { it.isNotBlank() }?.let { j3.pulls.githubSlug(it) } },
+    waitProbe = { repo, kind, target, boundTo -> j3.talk.ghWaitProbe(repo, kind, target, boundTo, ::runGh) },
+    onDurableWaiting = { id -> getOrNull(id)?.drainDurableMessages() },
   )
+
+  /** `gh` with [args], found on the PATH of the login shell; null when it is not there or does not answer. */
+  private fun runGh(args: List<String>): j3.talk.GhCommandOutput? {
+    val env = j3.agents.agentEnv().let { own -> j3.pulls.pullsGhPath(j3.pulls.inDevHome(), j3.pulls.devGhNow())?.let { own + ("PATH" to it) } ?: own }
+    val program = j3.agents.resolveCommand("gh", env["PATH"]) ?: return null
+    return j3.talk.runGhProcess(args, program, env = env)
+  }
 
   /** The folders in which agents are being started. A clean-up takes a folder from here before it removes it. */
   val folders = j3.worktrees.AgentFolders()
@@ -187,6 +198,19 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
         if (e is kotlinx.coroutines.CancellationException) throw e
         com.intellij.openapi.diagnostic.Logger.getInstance(ThreadSessions::class.java).warn("j3 talk: the notes left from before were not given: ${e.javaClass.simpleName}")
       }
+    }
+    // What j3 has to tell agents and an earlier run did not deliver goes out, once each, and the waits go on.
+    scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+      for (id in j3.talk.threadsWithStoredMessages(store)) {
+        try {
+          getOrNull(id)?.deliverStored()
+        }
+        catch (e: Exception) {
+          com.intellij.diagnostic.rethrowControlFlowException(e)
+          com.intellij.openapi.diagnostic.Logger.getInstance(ThreadSessions::class.java).warn("j3: what was stored for an agent was not given: ${e.javaClass.simpleName}")
+        }
+      }
+      talk.resumeWaits()
     }
     // Phase 2 of the restart (#79 Call 8), off the UI thread: the counts of live work are rebuilt from the
     // transcripts, and each thread with running work gets its session, which finds out what still runs.

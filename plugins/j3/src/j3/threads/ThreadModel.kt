@@ -191,6 +191,8 @@ data class J3Thread(
   val autoContinueCount: Int = 0,
   /** True when the 4th automatic continuation is held for the user to press `Continue` (#92). */
   val continueWaiting: Boolean = false,
+  /** What waits for `Continue` waits because the user pressed Stop (#92). */
+  val stopHeld: Boolean = false,
   /** Active and completed GitHub waits started by `wait_for` (#92). */
   val waits: List<j3.talk.ThreadWait> = emptyList(),
   /** The pull request of the thread's branch as `gh` last said, for its chip; null when none was read. */
@@ -485,6 +487,8 @@ sealed interface TranscriptItem {
     /** Multi-question set from `ask_questions` and its atomic reply (#92). */
     val questionSet: QuestionSet? = null,
     val questionSetReply: QuestionSetReply? = null,
+    /** The end of something that the thread waited for on GitHub (#92). */
+    val waitEnd: j3.talk.ThreadWait? = null,
   ) : TranscriptItem
 
   /**
@@ -528,6 +532,8 @@ sealed interface TranscriptItem {
     val outcome: TurnOutcome? = null,
     /** It went into a turn that ran, as in [UserMessage], and started none. */
     val steer: Boolean = false,
+    /** j3's own word to this thread (#92): the answers of the user, or the end of a wait. [fromThread] is this thread itself. The chat says what it is about elsewhere. */
+    val j3: Boolean = false,
   ) : TranscriptItem
 
   /**

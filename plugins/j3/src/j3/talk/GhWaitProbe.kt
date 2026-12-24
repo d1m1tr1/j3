@@ -13,14 +13,16 @@ import java.util.concurrent.TimeUnit
 
 private const val GH_TIMEOUT_SECONDS = 20L
 private const val GH_MAX_BYTES = 1_048_576
+/** How a job or a check ended that did not fail. JSON's null is no word here. */
+private val ENDED_WELL = setOf("success", "skipped", "neutral", "null", null)
 private val GH_JSON = Json { ignoreUnknownKeys = true }
 
 /** Result of invoking the `gh` CLI (seam for fake `gh` processes in tests). */
 internal data class GhCommandOutput(val exitCode: Int, val stdout: String, val stderr: String)
 
 /** Runs `gh` with a bounded timeout and stdout/stderr cap. Destroys unfinished processes on interrupt. Never logs credentials. */
-internal fun runGhProcess(args: List<String>, executable: String = "gh", timeoutSeconds: Long = GH_TIMEOUT_SECONDS): GhCommandOutput? {
-  val proc = try { ProcessBuilder(listOf(executable) + args).start() } catch (_: Exception) { return null }
+internal fun runGhProcess(args: List<String>, executable: String = "gh", timeoutSeconds: Long = GH_TIMEOUT_SECONDS, env: Map<String, String> = emptyMap()): GhCommandOutput? {
+  val proc = try { ProcessBuilder(listOf(executable) + args).apply { environment().putAll(env) }.redirectInput(ProcessBuilder.Redirect.from(java.io.File("/dev/null"))).start() } catch (_: Exception) { return null }
   return try {
     val out = ByteArrayOutputStream()
     val err = ByteArrayOutputStream()
@@ -79,28 +81,21 @@ internal fun ghWaitProbe(
       val json = try { GH_JSON.parseToJsonElement(res.stdout).jsonObject } catch (_: Exception) { return WaitProbe.NetworkError }
       val attempt = json["run_attempt"]?.jsonPrimitive?.intOrNull?.toString() ?: "1"
       val url = json["html_url"]?.jsonPrimitive?.content
+      // `.github/workflows/release.yml`: the file is what the user knows it by.
+      val name = json["path"]?.jsonPrimitive?.content?.substringBefore('@')?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
       val status = json["status"]?.jsonPrimitive?.content?.lowercase()
       val conclusion = json["conclusion"]?.jsonPrimitive?.content?.lowercase()
       if (boundTo != null && boundTo != attempt) return WaitProbe.Changed(WaitOutcome.RERUN, url)
-      if (status != "completed") return WaitProbe.StillRunning(attempt, url)
+      if (status != "completed") return WaitProbe.StillRunning(attempt, url, name)
       when (conclusion) {
-        "success" -> WaitProbe.Completed(WaitOutcome.PASSED, url)
-        "cancelled" -> WaitProbe.Completed(WaitOutcome.CANCELLED, url)
+        "success" -> WaitProbe.Completed(WaitOutcome.PASSED, url, name = name)
+        "cancelled" -> WaitProbe.Completed(WaitOutcome.CANCELLED, url, name = name)
         else -> {
-          val jobsRes = runner(listOf("api", "repos/$repo/actions/runs/$targetId/jobs"))
-          val failed = if (jobsRes != null && jobsRes.exitCode == 0) {
-            try {
-              (GH_JSON.parseToJsonElement(jobsRes.stdout).jsonObject["jobs"] as? JsonArray)
-                ?.mapNotNull { it.jsonObject }
-                ?.filter { it["conclusion"]?.jsonPrimitive?.content?.lowercase() !in setOf("success", "skipped", "neutral", null) }
-                ?.mapNotNull { it["name"]?.jsonPrimitive?.content }
-                ?.take(MAX_FAILED_NAMES)
-                .orEmpty()
-            }
-            catch (_: Exception) { emptyList() }
-          }
-          else emptyList()
-          WaitProbe.Completed(WaitOutcome.FAILED, url, failed)
+          val jobsRes = runner(listOf("api", "repos/$repo/actions/runs/$targetId/jobs?per_page=100"))
+          val jobs = if (jobsRes == null || jobsRes.exitCode != 0) null
+          else try { (GH_JSON.parseToJsonElement(jobsRes.stdout).jsonObject["jobs"] as? JsonArray)?.map { it.jsonObject } } catch (_: Exception) { null }
+          val failed = jobs?.filter { it["conclusion"]?.jsonPrimitive?.content?.lowercase() !in ENDED_WELL }
+          WaitProbe.Completed(WaitOutcome.FAILED, url, failed.orEmpty().mapNotNull { it["name"]?.jsonPrimitive?.content }.take(MAX_FAILED_NAMES), failed?.size, jobs?.size, name)
         }
       }
     }
@@ -130,10 +125,10 @@ internal fun ghWaitProbe(
         return WaitProbe.StillRunning(sha, url)
       }
       val failed = allRuns.filter {
-        it["conclusion"]?.jsonPrimitive?.content?.lowercase() !in setOf("success", "skipped", "neutral", null)
+        it["conclusion"]?.jsonPrimitive?.content?.lowercase() !in ENDED_WELL
       }
       if (failed.isEmpty()) WaitProbe.Completed(WaitOutcome.PASSED, url)
-      else WaitProbe.Completed(WaitOutcome.FAILED, url, failed.mapNotNull { it["name"]?.jsonPrimitive?.content }.take(MAX_FAILED_NAMES))
+      else WaitProbe.Completed(WaitOutcome.FAILED, url, failed.mapNotNull { it["name"]?.jsonPrimitive?.content }.take(MAX_FAILED_NAMES), failed.size, allRuns.size)
     }
     WaitKind.RELEASE -> {
       val res = runner(listOf("api", "repos/$repo/releases/tags/$targetId")) ?: return WaitProbe.NetworkError

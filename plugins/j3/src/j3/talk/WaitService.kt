@@ -27,6 +27,9 @@ internal const val POLL_RELEASE_MS = 60_000L
 internal const val POLL_BACKOFF_MAX_MS = 300_000L
 internal const val MAX_FAILED_NAMES = 10
 
+/** A shorter time without a look is not said as `j3 was closed`. */
+private const val CLOSED_FROM_MS = 60_000L
+
 @Serializable
 enum class WaitKind {
   RUN, CHECKS, RELEASE;
@@ -61,11 +64,25 @@ data class ThreadWait(
   val messageId: String? = null,
   val lastErrorAt: Long? = null,
   val sourceKey: String? = null,
+  /** What GitHub calls it: the file of a run (`release.yml`). Null: [targetId] names it. */
+  val name: String? = null,
+  /** When it ended, or j3 stopped waiting. */
+  val endedAt: Long? = null,
+  /** Of a run or checks that failed: how many jobs or checks failed, of how many. Null: not known. */
+  val failedCount: Int? = null,
+  val total: Int? = null,
+  /** When j3 last looked at it, and for how long j3 was closed since the wait began. */
+  val checkedAt: Long? = null,
+  val closedMs: Long = 0,
+  /** It ended while j3 was closed. */
+  val whileClosed: Boolean = false,
 )
 
 sealed interface WaitProbe {
-  data class StillRunning(val boundTo: String, val url: String? = null) : WaitProbe
-  data class Completed(val outcome: WaitOutcome, val url: String? = null, val failedNames: List<String> = emptyList()) : WaitProbe
+  data class StillRunning(val boundTo: String, val url: String? = null, val name: String? = null) : WaitProbe
+  data class Completed(
+    val outcome: WaitOutcome, val url: String? = null, val failedNames: List<String> = emptyList(), val failedCount: Int? = null, val total: Int? = null, val name: String? = null,
+  ) : WaitProbe
   data class Changed(val outcome: WaitOutcome, val url: String? = null) : WaitProbe
   data object NetworkError : WaitProbe
   data class AuthLost(val reason: String) : WaitProbe
@@ -82,39 +99,18 @@ fun nextPollDelayMs(kind: WaitKind, consecutiveFailures: Int): Long {
   return delay
 }
 
-private fun formatDurationMinutes(startedAt: Long, endedAt: Long): String {
-  val minutes = ((endedAt - startedAt).coerceAtLeast(0L) / 60_000L)
-  return "${minutes}m"
-}
+private fun maskedLine(text: String): String = j3.projects.safeLine(maskSecrets(maskBearer(withoutSecrets(text, emptyList()))))
 
-private fun formatWaitOutcomeMessage(wait: ThreadWait, endedAt: Long, reason: String? = null): String {
-  val dur = formatDurationMinutes(wait.startedAt, endedAt)
-  val safeTarget = j3.projects.safeLine(maskSecrets(maskBearer(withoutSecrets(wait.targetId, emptyList()))))
-  val label = when (wait.kind) {
-    WaitKind.RUN -> "run $safeTarget"
-    WaitKind.CHECKS -> "checks of PR #$safeTarget"
-    WaitKind.RELEASE -> "release $safeTarget"
-  }
-  val safeReason = reason?.takeIf { it.isNotBlank() }?.let { j3.projects.safeLine(maskSecrets(maskBearer(withoutSecrets(it, emptyList())))) }
-  val status = when (wait.outcome) {
-    WaitOutcome.PASSED -> "$label passed · $dur"
-    WaitOutcome.FAILED -> "$label failed · $dur"
-    WaitOutcome.CANCELLED -> "$label was cancelled on GitHub · $dur"
-    WaitOutcome.NEW_COMMIT -> "$label has a new commit. j3 stopped waiting."
-    WaitOutcome.RERUN -> "$label was started again on GitHub. j3 stopped waiting."
-    WaitOutcome.TIMED_OUT -> "$label has not ended after $dur. j3 stopped waiting."
-    WaitOutcome.STOPPED -> "You stopped waiting for $label."
-    WaitOutcome.NOT_KNOWN, null -> "It is not known how $label ended. j3 stopped waiting." + (if (safeReason != null) " $safeReason" else "")
-  }
-  return buildString {
-    append("[j3: wait ${wait.id}]\n")
-    append(status)
-    if (!wait.url.isNullOrBlank()) append("\nLink: ${j3.projects.safeLine(maskSecrets(maskBearer(withoutSecrets(wait.url, emptyList()))))}")
-    if (wait.failedNames.isNotEmpty()) {
-      append("\nFailed: ")
-      append(wait.failedNames.take(MAX_FAILED_NAMES).joinToString(", ") { j3.projects.safeLine(maskSecrets(maskBearer(withoutSecrets(it, emptyList())))) })
-    }
-  }
+/**
+ * What the agent is told of the end of [wait]: what it waited for, how it ended and after how long, the link, and the names of the jobs or
+ * checks that failed, which GitHub gave. [reason]: why it is not known.
+ */
+private fun formatWaitOutcomeMessage(wait: ThreadWait, endedAt: Long, reason: String? = null): String = buildString {
+  append("[j3: wait ${wait.id}]\n")
+  append(maskedLine(waitEndWords(wait.copy(endedAt = wait.endedAt ?: endedAt))))
+  if (!reason.isNullOrBlank()) append(" ${maskedLine(reason)}")
+  if (!wait.url.isNullOrBlank()) append("\nLink: ${maskedLine(wait.url)}")
+  if (wait.failedNames.isNotEmpty()) append("\nFailed, as GitHub names them: ").append(wait.failedNames.take(MAX_FAILED_NAMES).joinToString(", ", transform = ::maskedLine))
 }
 
 private val SAFE_TARGET_ID = Regex("^[A-Za-z0-9._-]{1,128}$")
@@ -191,6 +187,8 @@ internal fun waitForCall(
         endsAt = now + minutes * 60_000L,
         url = initial.url,
         sourceKey = sourceKey,
+        name = initial.name?.let(::maskedLine),
+        checkedAt = now,
       )
       var stored: ThreadWait? = null
       var tooMany = false
@@ -218,7 +216,30 @@ internal fun waitForCall(
   }
 }
 
-/** Stop an active wait by its id. Queues a passive note (never starts a turn). */
+/**
+ * Ends the wait [waitId] of [threadId]. [byUser]: `Stop waiting` was pressed. Then the chat says so, and the agent hears of it with the next message.
+ * An agent that stopped it itself knows. Null when there is no such wait.
+ */
+internal fun stopWait(store: ThreadStore, threadId: String, waitId: String, now: Long, byUser: Boolean): ThreadWait? {
+  var stopped: ThreadWait? = null
+  store.update(threadId) { current ->
+    val target = current.waits.firstOrNull { it.id == waitId && it.outcome == null } ?: return@update current
+    val msgId = "wait-${target.id}"
+    val done = target.copy(outcome = WaitOutcome.STOPPED, messageId = msgId, endedAt = now)
+    stopped = done
+    val withWait = current.copy(waits = current.waits.map { if (it.id == waitId) done else it })
+    if (!byUser) return@update withWait
+    scheduleDurableMessage(withWait, DurableMessage(msgId, formatWaitOutcomeMessage(done, now), DurableKind.PASSIVE_NOTE, createdAt = now, sourceKey = done.sourceKey)).thread
+  }
+  stopped?.takeIf { byUser }?.let { writeWaitEnd(store, threadId, it) }
+  return stopped
+}
+
+/** Writes the end of [wait] into the conversation, once: the same wait is the same line. */
+private fun writeWaitEnd(store: ThreadStore, threadId: String, wait: ThreadWait) =
+  store.append(threadId, j3.threads.TranscriptItem.Notice("wait-end-${wait.id}", maskedLine(waitEndWords(wait)), isError = false, waitEnd = wait))
+
+/** `stop_waiting` of the agent. It starts no turn. */
 internal fun stopWaitingCall(
   store: ThreadStore,
   threadId: String,
@@ -228,17 +249,7 @@ internal fun stopWaitingCall(
   fun err(msg: String) = toolResult(msg, true)
   if (args.keys != setOf("id")) return err("Supply the id of the wait to stop.")
   val waitId = (args["id"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return err("Supply the id of the wait to stop.")
-  var stopped: ThreadWait? = null
-  store.update(threadId) { current ->
-    val target = current.waits.firstOrNull { it.id == waitId && it.outcome == null } ?: return@update current
-    val msgId = "wait-${target.id}"
-    val done = target.copy(outcome = WaitOutcome.STOPPED, messageId = msgId)
-    stopped = done
-    val withWait = current.copy(waits = current.waits.map { if (it.id == waitId) done else it })
-    val note = DurableMessage(msgId, formatWaitOutcomeMessage(done, now), DurableKind.PASSIVE_NOTE, createdAt = now, sourceKey = done.sourceKey)
-    scheduleDurableMessage(withWait, note).thread
-  }
-  val result = stopped ?: return err("No active wait with that id was found.")
+  val result = stopWait(store, threadId, waitId, now, byUser = false) ?: return err("No active wait with that id was found.")
   return toolResult(buildJsonObject {
     put("stopped", true)
     put("id", result.id)
@@ -277,6 +288,13 @@ internal class WaitPoller(
   @Volatile private var scheduled = false
   private var consecutiveFailures = 0
 
+  /** j3 has started: each wait is asked for once, at once, and what was stored of one that ended goes to its thread. */
+  @Synchronized fun resume() {
+    if (closed || scheduled) return
+    scheduled = true
+    executor.execute { runOnce(afterStart = true) }
+  }
+
   @Synchronized fun wake() {
     if (closed || scheduled) return
     val hasWork = store.list().any { t ->
@@ -289,7 +307,7 @@ internal class WaitPoller(
     executor.schedule({ runOnce() }, delayMs, java.util.concurrent.TimeUnit.MILLISECONDS)
   }
 
-  private fun runOnce() {
+  private fun runOnce(afterStart: Boolean = false) {
     if (closed) return
     val hadNetworkError = java.util.concurrent.atomic.AtomicBoolean(false)
     val notifiedThreads = LinkedHashSet<String>()
@@ -298,7 +316,7 @@ internal class WaitPoller(
         val res = probe(repo, kind, targetId, boundTo)
         if (res is WaitProbe.NetworkError) hadNetworkError.set(true)
         res
-      }, clock())
+      }, clock(), afterStart)
       for (t in store.list()) {
         if (t.archivedAt == null && t.durableMessages.any { it.state == j3.threads.DurableState.WAITING && it.kind != DurableKind.PASSIVE_NOTE }) {
           notifiedThreads += t.id
@@ -325,6 +343,11 @@ internal class WaitPoller(
   }
 }
 
+/** The threads that have something stored for their agent which an earlier run of j3 did not deliver, or was about to write. Reads no transcript. */
+internal fun threadsWithStoredMessages(store: ThreadStore): List<String> = store.list().filter { thread ->
+  thread.archivedAt == null && (j3.threads.nextDurableToDrain(thread) != null || thread.durableMessages.any { it.state == j3.threads.DurableState.WRITTEN })
+}.map { it.id }
+
 private data class ProbeKey(val repo: String, val kind: WaitKind, val targetId: String, val boundTo: String)
 
 /**
@@ -335,11 +358,18 @@ internal fun pollWaitsOnce(
   store: ThreadStore,
   probe: (repo: String, kind: WaitKind, targetId: String, boundTo: String) -> WaitProbe,
   now: Long,
+  /** The first look since j3 started: the time since the last look before was one in which j3 was closed. */
+  afterStart: Boolean = false,
 ) {
   val threads = store.list()
   val cache = HashMap<ProbeKey, WaitProbe>()
   for (thread in threads) {
-    if (thread.archivedAt != null) continue
+    if (thread.waits.none { it.outcome == null || it.messageId == null }) continue
+    if (thread.archivedAt != null || thread.state == j3.threads.ThreadState.SETTLED) {
+      // Settled: its waits end with it, and nobody is told.
+      store.update(thread.id) { now -> if (now.archivedAt == null && now.state != j3.threads.ThreadState.SETTLED) now else now.copy(waits = now.waits.map { if (it.outcome == null) it.copy(outcome = WaitOutcome.STOPPED, messageId = "wait-${it.id}") else it }) }
+      continue
+    }
     var changed = false
     val updatedWaits = ArrayList<ThreadWait>(thread.waits.size)
     val toSchedule = ArrayList<DurableMessage>()
@@ -362,72 +392,41 @@ internal fun pollWaitsOnce(
       val key = ProbeKey(wait.repo, wait.kind, wait.targetId, wait.boundTo)
       val res = cache.getOrPut(key) { probe(wait.repo, wait.kind, wait.targetId, wait.boundTo) }
       val timedOut = now >= wait.endsAt
+      val away = if (afterStart) (now - (wait.checkedAt ?: now)).takeIf { it >= CLOSED_FROM_MS } ?: 0 else 0
+      val looked = wait.copy(checkedAt = now, closedMs = wait.closedMs + away)
+      fun ends(outcome: WaitOutcome, url: String? = null, reason: String? = null, from: ThreadWait = looked) {
+        val done = from.copy(outcome = outcome, url = url ?: wait.url, messageId = "wait-${wait.id}", endedAt = now, whileClosed = away > 0)
+        updatedWaits += done
+        toSchedule += DurableMessage("wait-${wait.id}", formatWaitOutcomeMessage(done, now, reason), DurableKind.AUTO_CONTINUATION, createdAt = now, sourceKey = done.sourceKey)
+        changed = true
+      }
       when (res) {
-        is WaitProbe.Completed -> {
-          val msgId = "wait-${wait.id}"
-          val done = wait.copy(outcome = res.outcome, url = res.url ?: wait.url, failedNames = res.failedNames.take(MAX_FAILED_NAMES), messageId = msgId, lastErrorAt = null)
-          updatedWaits += done
-          toSchedule += DurableMessage(msgId, formatWaitOutcomeMessage(done, now), DurableKind.AUTO_CONTINUATION, createdAt = now, sourceKey = done.sourceKey)
-          changed = true
-        }
-        is WaitProbe.Changed -> {
-          val msgId = "wait-${wait.id}"
-          val done = wait.copy(outcome = res.outcome, url = res.url ?: wait.url, messageId = msgId, lastErrorAt = null)
-          updatedWaits += done
-          toSchedule += DurableMessage(msgId, formatWaitOutcomeMessage(done, now), DurableKind.AUTO_CONTINUATION, createdAt = now, sourceKey = done.sourceKey)
-          changed = true
-        }
-        is WaitProbe.AuthLost -> {
-          val msgId = "wait-${wait.id}"
-          val done = wait.copy(outcome = WaitOutcome.NOT_KNOWN, messageId = msgId)
-          updatedWaits += done
-          toSchedule += DurableMessage(msgId, formatWaitOutcomeMessage(done, now, res.reason), DurableKind.AUTO_CONTINUATION, createdAt = now, sourceKey = done.sourceKey)
-          changed = true
-        }
-        is WaitProbe.Deleted -> {
-          val msgId = "wait-${wait.id}"
-          val done = wait.copy(outcome = WaitOutcome.NOT_KNOWN, messageId = msgId)
-          updatedWaits += done
-          toSchedule += DurableMessage(msgId, formatWaitOutcomeMessage(done, now, res.reason), DurableKind.AUTO_CONTINUATION, createdAt = now, sourceKey = done.sourceKey)
-          changed = true
-        }
-        WaitProbe.NetworkError -> {
-          if (timedOut) {
-            val msgId = "wait-${wait.id}"
-            val done = wait.copy(outcome = WaitOutcome.NOT_KNOWN, messageId = msgId, lastErrorAt = wait.lastErrorAt ?: now)
-            updatedWaits += done
-            toSchedule += DurableMessage(msgId, formatWaitOutcomeMessage(done, now, "GitHub could not be reached when the wait time ended."), DurableKind.AUTO_CONTINUATION, createdAt = now, sourceKey = done.sourceKey)
-            changed = true
-          }
-          else if (wait.lastErrorAt == null) {
-            updatedWaits += wait.copy(lastErrorAt = now)
-            changed = true
-          }
+        is WaitProbe.Completed -> ends(res.outcome, res.url, from = looked.copy(
+          failedNames = res.failedNames.take(MAX_FAILED_NAMES), lastErrorAt = null, failedCount = res.failedCount, total = res.total, name = wait.name ?: res.name?.let(::maskedLine),
+        ))
+        is WaitProbe.Changed -> ends(res.outcome, res.url, from = looked.copy(lastErrorAt = null))
+        is WaitProbe.AuthLost -> ends(WaitOutcome.NOT_KNOWN, reason = res.reason)
+        is WaitProbe.Deleted -> ends(WaitOutcome.NOT_KNOWN, reason = res.reason)
+        WaitProbe.NetworkError ->
+          if (timedOut) ends(WaitOutcome.NOT_KNOWN, reason = "GitHub could not be reached when the wait time ended.", from = looked.copy(lastErrorAt = wait.lastErrorAt ?: now))
           else {
-            updatedWaits += wait
-          }
-        }
-        is WaitProbe.StillRunning -> {
-          if (timedOut) {
-            val msgId = "wait-${wait.id}"
-            val done = wait.copy(outcome = WaitOutcome.TIMED_OUT, url = res.url ?: wait.url, messageId = msgId, lastErrorAt = null)
-            updatedWaits += done
-            toSchedule += DurableMessage(msgId, formatWaitOutcomeMessage(done, now), DurableKind.AUTO_CONTINUATION, createdAt = now, sourceKey = done.sourceKey)
+            // Not a look: when j3 is closed now, the time counts from the last answer.
+            updatedWaits += wait.copy(lastErrorAt = wait.lastErrorAt ?: now, closedMs = looked.closedMs, checkedAt = now)
             changed = true
           }
-          else if (wait.lastErrorAt != null || (res.url != null && res.url != wait.url)) {
-            updatedWaits += wait.copy(lastErrorAt = null, url = res.url ?: wait.url)
-            changed = true
-          }
+        is WaitProbe.StillRunning ->
+          if (timedOut) ends(WaitOutcome.TIMED_OUT, res.url, from = looked.copy(lastErrorAt = null))
           else {
-            updatedWaits += wait
+            updatedWaits += looked.copy(lastErrorAt = null, url = res.url ?: wait.url, name = wait.name ?: res.name?.let(::maskedLine))
+            changed = true
           }
-        }
       }
     }
     if (changed) {
       val byId = updatedWaits.associateBy { it.id }
       val msgByWaitId = toSchedule.associateBy { it.id.removePrefix("wait-") }
+      // In the conversation first: when j3 ends in between, the next look finds the wait open and writes the same line again.
+      for (each in updatedWaits) if (each.id in msgByWaitId && thread.waits.any { it.id == each.id && it.outcome == null }) writeWaitEnd(store, thread.id, each)
       store.update(thread.id) { current ->
         val mergedWaits = current.waits.map { live ->
           val polled = byId[live.id] ?: return@map live
@@ -445,6 +444,8 @@ internal fun pollWaitsOnce(
         }
         next
       }
+      // The user stopped it in this moment: the line says that.
+      for (live in store.get(thread.id)?.waits.orEmpty()) if (live.id in msgByWaitId && live.outcome == WaitOutcome.STOPPED) writeWaitEnd(store, thread.id, live)
     }
   }
 }

@@ -276,7 +276,11 @@ class TalkService(
     probe = { repo, kind, targetId, boundTo -> waitProbe(repo, kind, targetId, boundTo) },
     clock = clock,
     onDurableWaiting = onDurableWaiting,
-  ).also { it.wake() }
+  )
+
+  /** j3 has started, and the sessions can be asked for: the waits of the threads go on. */
+  internal fun resumeWaits() = waitPoller.resume()
+
   private val server = ToolServer(home, this)
   private val lock = Any()
   private val hops = ArrayList<Hop>()

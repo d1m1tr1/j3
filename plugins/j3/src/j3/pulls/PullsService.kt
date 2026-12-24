@@ -148,14 +148,7 @@ class PullsService(@Suppress("unused") private val project: Project, private val
   /** The repository of the very address a push goes to ([slugForPush]); the dev home's file as [slugOf] reads it. */
   fun slugForAddress(address: String): String? = slugForPush(devHome, ::readDevSlug, address)
 
-  private fun readDevSlug(): String? = run {
-    try {
-      j3.J3Paths.home().resolve("fake-gh").resolve(DEV_SLUG_FILE).toFile().takeIf { it.isFile && it.length() < 400 }?.readText()
-    }
-    catch (_: java.io.IOException) {
-      null
-    }
-  }
+  private fun readDevSlug(): String? = devSlug()
 
   /**
    * For a dev run only: `gh` is the program [gh] (a stand-in in the dev home), found on a `PATH` of its folder alone,
@@ -171,3 +164,18 @@ class PullsService(@Suppress("unused") private val project: Project, private val
     return true
   }
 }
+
+/** What a dev run named as the repository of its project ([PullsService.slugOf]); null when it named none. */
+private fun devSlug(): String? = try {
+  j3.J3Paths.home().resolve("fake-gh").resolve(DEV_SLUG_FILE).toFile().takeIf { it.isFile && it.length() < 400 }?.readText()
+}
+catch (_: java.io.IOException) {
+  null
+}
+
+/** [PullsService.slugOf] for a caller with no window. Runs git: not for the UI thread. */
+internal fun githubSlug(folder: String): String? = shipSlug(inDevHome(), readDev = ::devSlug) { j3.git.originSlug(folder) }
+
+/** The stand-in `gh` of a dev run in any window ([PullsService.useForDev]); null for the user's own. */
+internal fun devGhNow(): java.nio.file.Path? =
+  com.intellij.openapi.project.ProjectManager.getInstance().openProjects.firstNotNullOfOrNull { it.getServiceIfCreated(PullsService::class.java)?.devGh }

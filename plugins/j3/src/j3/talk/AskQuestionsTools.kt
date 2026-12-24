@@ -278,7 +278,14 @@ internal fun answerQuestionSet(
   store: ThreadStore, threadId: String, set: QuestionSet, answers: List<QuestionAnswer>, at: Long,
   mask: (String) -> String = { it },
 ): Boolean {
-  val block = saveQuestionAnswers(store, threadId, set, answers, at, mask) ?: return false
+  val id = "qans-${set.id}"
+  // Noted first: a start of j3 after an end in between finds the thread by it.
+  store.update(threadId) { j3.threads.announceDurable(it, id, at) }
+  val block = saveQuestionAnswers(store, threadId, set, answers, at, mask)
+  if (block == null) {
+    store.update(threadId) { j3.threads.withdrawAnnounced(it, setOf(id)) }
+    return false
+  }
   store.update(threadId) { current ->
     val reset = j3.threads.resetAutoContinueOnUserAction(current)
     j3.threads.scheduleDurableMessage(
@@ -297,9 +304,10 @@ internal fun recoverPendingQuestionReplies(store: ThreadStore, threadId: String)
   val items = store.peekTranscriptOrNull(threadId)?.let(::visibleItems) ?: return
   val sets = items.mapNotNull { (it as? TranscriptItem.Notice)?.questionSet }.associateBy { it.id }
   val replies = items.mapNotNull { (it as? TranscriptItem.Notice)?.questionSetReply }
-  if (replies.isEmpty()) return
   val thread = store.get(threadId) ?: return
-  val existingIds = thread.durableMessages.mapTo(HashSet()) { it.id }
+  val announced = thread.durableMessages.filter { it.state == j3.threads.DurableState.WRITTEN }.mapTo(HashSet()) { it.id }
+  if (replies.isEmpty() && announced.isEmpty()) return
+  val existingIds = thread.durableMessages.filter { it.state != j3.threads.DurableState.WRITTEN }.mapTo(HashSet()) { it.id }
   val missing = ArrayList<j3.threads.DurableMessage>()
   for (reply in replies) {
     val set = sets[reply.setId] ?: continue
@@ -318,11 +326,12 @@ internal fun recoverPendingQuestionReplies(store: ThreadStore, threadId: String)
       }
     }
   }
-  if (missing.isNotEmpty()) {
+  if (missing.isNotEmpty() || announced.isNotEmpty()) {
     store.update(threadId) { current ->
       var next = current
       for (msg in missing) next = j3.threads.scheduleDurableMessage(next, msg).thread
-      next
+      // Announced, and never saved.
+      j3.threads.withdrawAnnounced(next, announced)
     }
   }
 }
