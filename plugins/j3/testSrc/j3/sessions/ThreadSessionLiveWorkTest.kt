@@ -718,15 +718,24 @@ class ThreadSessionLiveWorkTest {
     agentTest { background ->
       val (config, record) = config(home)
       val table = processTable()
-      val f = processFixture(background, config, table, CopyOnWriteArrayList()) { commandTurn() }
+      val second = BackgroundStart("bii5195wi", followed.outputPath.replace(TASK, "bii5195wi"))
+      val prompts = java.util.concurrent.atomic.AtomicInteger()
+      val f = processFixture(background, config, table, CopyOnWriteArrayList()) {
+        if (prompts.incrementAndGet() == 1) commandTurn()
+        else {
+          val output = TRIAL_OUTPUT.replace(TRIAL_PATH, second.outputPath).replace(TASK, second.taskId)
+          trialEvents("bg-2", start = second, output = output) + ended
+        }
+      }
       assertEquals(null, f.session.liveCheckJob())
-      f.session.send("go")
+      f.session.send("first")
       f.await { f.session.liveCheckJob() != null }
       add(record, "$RECORDED_END\n")
       f.await { f.live().live.isEmpty() }
       f.await { f.session.liveCheckJob() == null }
-      f.session.send("go")
+      f.session.send("second")
       f.await { f.session.liveCheckJob() != null }
+      assertEquals(second.taskId, f.live().live.single().taskId)
       val job = f.session.liveCheckJob()!!
       f.session.close()
       // The session's end ends its work as gone: the check has nothing to watch, and ends.
@@ -809,6 +818,27 @@ class ThreadSessionLiveWorkTest {
       assertEquals("running", store.transcript(id).filterIsInstance<TranscriptItem.Background>().single().state)
       assertEquals(LiveCounts(commands = 1, since = 5_000), store.get(id)!!.live)
       assertEquals(emptyList<String>(), table.signals)
+    }
+  }
+
+  @Test
+  fun aRestoredCodexToolWithNoProcessSettlesOnceAndKeepsTheBuild() = withTempHome {
+    agentTest { background ->
+      val table = processTable()
+      val notes = leftCommand(task = "command:notes").copy(command = "mcp.j3.update_notes", codex = true, outputPath = "")
+      val call = TranscriptItem.ToolCall(notes.toolKey, notes.command, "execute", j3.agents.ToolStatus.RUNNING)
+      val build = leftCommand(30, table.id(30).start.toString(), "build")
+      val (store, id) = leftStore(LiveCounts(commands = 2), call, notes, build)
+      val session = leftSession(store, id, background, table)
+      session.swept.join()
+      session.sweepBackground()
+      val items = store.transcript(id)
+      assertEquals("gone", items.filterIsInstance<TranscriptItem.Background>().single { it.key == notes.key }.state)
+      assertTrue(items.filterIsInstance<TranscriptItem.ToolCall>().single().interrupted)
+      assertEquals(1, items.filterIsInstance<TranscriptItem.CommandEnded>().size)
+      assertEquals(build.key, session.liveWork.value.live.single().key)
+      assertEquals(LiveCounts(commands = 1, since = build.startedAt), store.get(id)!!.live)
+      session.close()
     }
   }
 

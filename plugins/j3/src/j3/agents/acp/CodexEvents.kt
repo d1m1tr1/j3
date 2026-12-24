@@ -9,6 +9,8 @@ import com.agentclientprotocol.rpc.JsonRpcNotification
 import com.agentclientprotocol.rpc.JsonRpcResponse
 import com.agentclientprotocol.rpc.JsonRpcSuccessResponse
 import com.agentclientprotocol.rpc.MethodName
+import j3.agents.CodexTool
+import j3.agents.CodexToolResult
 import j3.agents.CodexUpdate
 import j3.agents.ToolStatus
 import j3.sessions.TAIL_MAX_BYTES
@@ -31,6 +33,10 @@ private const val DELIVERY_LIMIT = 400
 /** Read only tool notifications from this session. The SDK still receives all unrelated traffic. */
 internal class CodexEvents {
   private val tracker = CodexBackground()
+  /** Keep duplicate reports out of later prompts. After reuse a late result has no unique owner. */
+  private class ClosedTool(var pending: CodexTool?, var reused: Boolean = false)
+  private val closedTools = LinkedHashMap<String, ClosedTool>()
+  private var missing = emptyList<CodexTool>()
   private var starts = emptyList<CodexStart>()
   private var pendingStarts: CompletableDeferred<Unit>? = null
   private data class Delivery(val ready: CompletableDeferred<Unit>?, val update: CodexUpdate)
@@ -78,6 +84,21 @@ internal class CodexEvents {
 
   fun note(update: SessionUpdate, inPrompt: Boolean): Boolean {
     val call = reader.readCall(update) ?: return false
+    val closed = closedTools[call.id]
+    if (closed != null) {
+      if (call.fresh) {
+        closed.reused = true
+        closed.pending = null
+      }
+      else if (!closed.reused) {
+        val pending = closed.pending
+        if (pending != null && (call.status == ToolStatus.DONE || call.status == ToolStatus.FAILED)) {
+          closed.pending = null
+          deliver(CodexUpdate(emptyList(), toolResult = CodexToolResult(pending, call.status)))
+        }
+        return true
+      }
+    }
     val route = tracker.note(call, inPrompt)
     if (route.commandId != null) {
       val (raw, content) = when (update) {
@@ -101,9 +122,17 @@ internal class CodexEvents {
     val reason = (result["stopReason"] as? JsonPrimitive)?.content ?: return
     // Reserve a place for each running task. One notification can end several children.
     val pending = synchronized(deliveries) { deliveries.sumOf { it.update.ends.size } }
+    missing = tracker.missingTools().mapNotNull { id ->
+      val pending = if (closedTools.remove(id) == null) CodexTool(id) else null
+      closedTools[id] = ClosedTool(pending)
+      pending
+    }
+    while (closedTools.size > DELIVERY_LIMIT) closedTools.remove(closedTools.keys.first())
     starts = tracker.finish(reason, capacity = DELIVERY_LIMIT - pending)
-    if (starts.isNotEmpty()) pendingStarts = CompletableDeferred()
+    if (starts.isNotEmpty() || missing.isNotEmpty()) pendingStarts = CompletableDeferred()
   }
+
+  fun takeMissingTools() = missing.also { missing = emptyList() }
 
   fun takeStarts() = starts.also { starts = emptyList() }
 
@@ -137,7 +166,8 @@ internal class CodexEvents {
 
   fun abortPending() {
     tracker.resetTurn()
-    if (starts.isNotEmpty()) {
+    if (starts.isNotEmpty() || missing.isNotEmpty()) {
+      missing = emptyList()
       starts = emptyList()
       installed()
     }
@@ -176,13 +206,23 @@ private fun rawCommandTail(raw: JsonElement?): String? {
 }
 
 
+/** Both commands and MCP calls use the execute kind. Only a command can outlive the prompt as a shell task. */
+private fun isMcpCall(meta: JsonElement?, input: JsonElement?): Boolean {
+  if ((meta as? JsonObject)?.get("is_mcp_tool_call") == JsonPrimitive(true)) return true
+  val fields = input as? JsonObject ?: return false
+  fun named(key: String): Boolean = (fields[key] as? JsonPrimitive)?.let { it.isString && it.content.isNotBlank() } == true
+  return "command" !in fields && "arguments" in fields && named("server") && named("tool")
+}
+
 private class CodexCallReader {
   private data class Header(val title: String?, val kind: ToolKind?)
   private val headers = LinkedHashMap<String, Header>()
 
   /** An update can give the call's input without repeating its title or kind. */
   fun readCall(update: SessionUpdate): j3.threads.SeenCall? {
-    fun read(id: String, title: String?, kind: ToolKind?, status: ToolCallStatus?, input: JsonElement?, first: Boolean): j3.threads.SeenCall {
+    fun read(
+      id: String, title: String?, kind: ToolKind?, status: ToolCallStatus?, input: JsonElement?, meta: JsonElement?, first: Boolean,
+    ): j3.threads.SeenCall {
       val before = if (first) null else headers[id]
       val name = title ?: before?.title
       val type = kind ?: before?.kind
@@ -199,10 +239,11 @@ private class CodexCallReader {
       }
       // The cached header identifies sparse collaboration calls. It is too short for a command title.
       return codexCall(id, if (type == ToolKind.EXECUTE) title else name, type?.name?.lowercase(), state, input, fresh = first)
+        .copy(mcp = isMcpCall(meta, input))
     }
     return when (update) {
-      is SessionUpdate.ToolCall -> read(update.toolCallId.value, update.title, update.kind, update.status, update.rawInput, true)
-      is SessionUpdate.ToolCallUpdate -> read(update.toolCallId.value, update.title, update.kind, update.status, update.rawInput, false)
+      is SessionUpdate.ToolCall -> read(update.toolCallId.value, update.title, update.kind, update.status, update.rawInput, update._meta, true)
+      is SessionUpdate.ToolCallUpdate -> read(update.toolCallId.value, update.title, update.kind, update.status, update.rawInput, update._meta, false)
       else -> null
     }
   }

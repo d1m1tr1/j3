@@ -111,7 +111,9 @@ sealed interface AgentEvent {
   data class BackgroundReported(val taskId: String) : AgentEvent
   /** The commands the agent offers from now on, replacing any list sent before. Not part of the transcript. */
   data class CommandsAvailable(val commands: List<AgentCommand>) : AgentEvent
-  data class TurnEnded(val reason: String, val codexStarts: List<j3.threads.CodexStart> = emptyList()) : AgentEvent
+  data class TurnEnded(
+    val reason: String, val codexStarts: List<j3.threads.CodexStart> = emptyList(), val missingTools: List<CodexTool> = emptyList(),
+  ) : AgentEvent
   /** The turn failed with [message]; [signIn]: the agent asked for a sign-in, and the line offers one. */
   data class Failed(val message: String, val signIn: Boolean = false) : AgentEvent
 }
@@ -121,6 +123,11 @@ data class PlanEntry(val text: String, val done: Boolean)
 
 enum class ToolStatus { PENDING, RUNNING, DONE, FAILED }
 
+/** One occurrence of a call. A fresh call with the same wire id gets a new identity. */
+class CodexTool(val id: String)
+
+data class CodexToolResult(val tool: CodexTool, val status: ToolStatus)
+
 /** Work reported after the turn. Command output stays in session memory only. */
 data class CodexUpdate(
   val ends: List<j3.threads.CodexEnd>,
@@ -128,6 +135,7 @@ data class CodexUpdate(
   val exitCode: Int? = null,
   val output: String? = null,
   val generation: Long = 0,
+  val toolResult: CodexToolResult? = null,
 )
 
 /**

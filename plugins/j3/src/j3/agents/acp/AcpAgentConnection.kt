@@ -1427,8 +1427,10 @@ class AcpAgentConnection(
           }
           is Event.PromptResponseEvent -> {
             val reason = event.response.stopReason.name.lowercase()
-            val starts = synchronized(turnLock) { codex?.takeStarts().orEmpty() }
-            finish(AgentEvent.TurnEnded(reason, starts))
+            val end = synchronized(turnLock) {
+              AgentEvent.TurnEnded(reason, codex?.takeStarts().orEmpty(), codex?.takeMissingTools().orEmpty())
+            }
+            finish(end)
           }
         }
       }

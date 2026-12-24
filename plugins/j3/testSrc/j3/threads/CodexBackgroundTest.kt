@@ -29,6 +29,33 @@ class CodexBackgroundTest {
   )
 
   @Test
+  fun aFreshCallOwnsItsMcpMarkerAndKeepsTheUpdateGuardOfALostCommand() {
+    val command = SeenCall("a", "mcp.j3.update_notes", "execute", ToolStatus.RUNNING, fresh = true)
+    val notes = command.copy(mcp = true)
+    work.note(notes, true)
+    work.note(SeenCall("a", status = ToolStatus.RUNNING), true)
+    assertTrue(work.finish("end_turn").isEmpty())
+    assertTrue(work.nothingRuns)
+    work.note(command, true)
+    assertEquals("a", work.finish("end_turn").single().callId)
+    val reused = work.note(notes, true)
+    assertEquals(BackgroundState.GONE, reused.ends.single().state)
+    assertTrue(work.finish("end_turn").isEmpty())
+    assertFalse(work.nothingRuns)
+  }
+
+  @Test
+  fun aLateMcpFrameCannotFinishACommandThatReusedTheId() {
+    work.note(SeenCall("a", "Notes", "execute", ToolStatus.RUNNING, fresh = true, mcp = true), true)
+    work.finish("end_turn")
+    work.note(SeenCall("a", "Build", "execute", ToolStatus.RUNNING, fresh = true), true)
+    work.finish("end_turn")
+    assertTrue(work.note(SeenCall("a", status = ToolStatus.FAILED, mcp = true), false).ends.isEmpty())
+    assertFalse(work.nothingRuns)
+    assertEquals(BackgroundState.FINISHED, work.note(SeenCall("a", status = ToolStatus.DONE), false).ends.single().state)
+  }
+
+  @Test
   fun onlyTheFirstStartAndMatchingCompletionChangeTheLiveChild() {
     val launch = work.note(activity("first", "a", true), true)
     assertEquals("Worker", launch.live?.starts?.single()?.words)
