@@ -228,6 +228,7 @@ private val questionLocks = java.util.concurrent.ConcurrentHashMap<String, Any>(
 /** Save the user's answers atomically in one notice; returns the formatted answer block on success, or null if save failed or already replied. */
 internal fun saveQuestionAnswers(
   store: ThreadStore, threadId: String, set: QuestionSet, answers: List<QuestionAnswer>, at: Long,
+  mask: (String) -> String = { it },
 ): String? {
   val lock = questionLocks.computeIfAbsent(threadId) { Any() }
   synchronized(lock) {
@@ -235,7 +236,11 @@ internal fun saveQuestionAnswers(
     if (existing.any { (it as? TranscriptItem.Notice)?.questionSetReply?.setId == set.id }) return null
     val validIds = set.questions.mapTo(HashSet()) { it.id }
     val sanitized = answers.filter { it.questionId in validIds }.distinctBy { it.questionId }
-      .map { it.copy(answer = it.answer?.take(QUESTION_ANSWER_MAX_CHARS)) }
+      .map { q ->
+        val raw = q.answer?.take(QUESTION_ANSWER_MAX_CHARS)
+        val masked = raw?.let { safeLine(maskSecrets(maskBearer(withoutSecrets(mask(it), emptyList())))) }
+        q.copy(answer = masked)
+      }
     val reply = QuestionSetReply(set.id, sanitized, at, dismissed = false)
     val notice = TranscriptItem.Notice(
       key = "qset-reply-${set.id}",
@@ -271,8 +276,9 @@ internal fun dismissQuestionSet(store: ThreadStore, threadId: String, set: Quest
 /** Save answers atomically and schedule a durable `USER_PRESSED` message carrying the full un-truncated answer block. */
 internal fun answerQuestionSet(
   store: ThreadStore, threadId: String, set: QuestionSet, answers: List<QuestionAnswer>, at: Long,
+  mask: (String) -> String = { it },
 ): Boolean {
-  val block = saveQuestionAnswers(store, threadId, set, answers, at) ?: return false
+  val block = saveQuestionAnswers(store, threadId, set, answers, at, mask) ?: return false
   store.update(threadId) { current ->
     val reset = j3.threads.resetAutoContinueOnUserAction(current)
     j3.threads.scheduleDurableMessage(

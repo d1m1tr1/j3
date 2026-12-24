@@ -3620,13 +3620,17 @@ class ThreadSession(
     return true
   }
 
+  private val drainingDurable = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
   /**
    * Drain the next persisted `WAITING` durable message (plus any waiting passive notes) through `mayGive()`.
+   * Reserves message IDs before submission so concurrent drains cannot send the same message twice.
    * Marks messages `HANDED_OVER` (and increments `autoContinueCount` for automatic turns) only inside `onAccepted`.
    */
   internal fun drainDurableMessages(): Boolean {
     val thread = store.get(threadId) ?: return false
     val next = j3.threads.nextDurableToDrain(thread) ?: return false
+    if (!drainingDurable.add(next.id)) return false
     val (passiveIds, passivePrefix) = j3.threads.consumePassiveNotesPrefix(thread)
     val body = j3.threads.formatDurableText(next)
     val fullText = if (passivePrefix != null) "$passivePrefix\n\n$body" else body
@@ -3635,17 +3639,19 @@ class ThreadSession(
     val submitted = submit(
       Message(fullText),
       onAccepted = {
+        drainingDurable.remove(next.id)
         store.update(threadId) { j3.threads.markDurableHandedOver(it, deliveredIds) }
       },
-      onDropped = {},
+      onDropped = { drainingDurable.remove(next.id) },
       from = sender,
       note = true,
       durable = true,
     )
+    if (submitted == null) drainingDurable.remove(next.id)
     return submitted != null
   }
 
-  /** User pressed `Continue` on the hold strip: resets the count and hands over all waiting durable messages as one. */
+  /** User pressed `Continue` on the hold strip: resets the count and hands over all waiting durable messages as one without consuming the allowance. */
   internal fun continueFromHold(): Boolean {
     val thread = store.get(threadId) ?: return false
     val (ids, payload) = j3.threads.combinedContinuePayload(thread) ?: run {
@@ -3657,7 +3663,7 @@ class ThreadSession(
     val submitted = submit(
       Message(payload),
       onAccepted = {
-        store.update(threadId) { j3.threads.markDurableHandedOver(it, ids) }
+        store.update(threadId) { j3.threads.markDurableHandedOver(it, ids, countAuto = false) }
       },
       onDropped = {},
       from = sender,

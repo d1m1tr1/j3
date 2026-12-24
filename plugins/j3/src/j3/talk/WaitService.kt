@@ -161,19 +161,20 @@ internal fun waitForCall(
   }
 
   val initial = probe(repo, kind, targetId, null)
+  fun maskOut(s: String) = j3.projects.safeLine(maskSecrets(maskBearer(withoutSecrets(s, emptyList()))))
   return when (initial) {
     is WaitProbe.Completed -> toolResult(buildJsonObject {
       put("waiting", false)
       put("outcome", initial.outcome.name.lowercase())
-      if (initial.url != null) put("url", initial.url)
+      if (initial.url != null) put("url", maskOut(initial.url))
       if (initial.failedNames.isNotEmpty()) {
-        putJsonArray("failed") { initial.failedNames.take(MAX_FAILED_NAMES).forEach { add(it) } }
+        putJsonArray("failed") { initial.failedNames.take(MAX_FAILED_NAMES).forEach { add(maskOut(it)) } }
       }
     }.toString(), false)
     is WaitProbe.Changed -> toolResult(buildJsonObject {
       put("waiting", false)
       put("outcome", initial.outcome.name.lowercase())
-      if (initial.url != null) put("url", initial.url)
+      if (initial.url != null) put("url", maskOut(initial.url))
     }.toString(), false)
     WaitProbe.NetworkError -> err("GitHub could not be reached. Try again later.")
     is WaitProbe.AuthLost -> err("gh is not signed in. Sign in and try again.")
@@ -248,8 +249,8 @@ internal fun stopWaitingCall(
 internal fun dropRewoundWaits(thread: j3.threads.J3Thread, removedKeys: Set<String>): j3.threads.J3Thread {
   if (removedKeys.isEmpty() || thread.waits.isEmpty()) return thread
   val updated = thread.waits.map { wait ->
-    if (wait.outcome == null && wait.sourceKey != null && wait.sourceKey in removedKeys) {
-      wait.copy(outcome = WaitOutcome.STOPPED, messageId = "wait-rewound-${wait.id}")
+    if (wait.sourceKey != null && wait.sourceKey in removedKeys && (wait.outcome == null || wait.messageId == null)) {
+      wait.copy(outcome = wait.outcome ?: WaitOutcome.STOPPED, messageId = "wait-rewound-${wait.id}")
     }
     else {
       wait

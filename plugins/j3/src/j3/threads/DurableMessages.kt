@@ -132,12 +132,12 @@ fun pendingDurableAfterRestart(thread: J3Thread): List<DurableMessage> =
  * For each newly handed-over [DurableKind.AUTO_CONTINUATION], increments [J3Thread.autoContinueCount] sequentially
  * (and sets [J3Thread.continueWaiting] when reaching [AUTO_CONTINUE_LIMIT] while more wait).
  */
-fun markDurableHandedOver(thread: J3Thread, ids: Set<String>): J3Thread {
+fun markDurableHandedOver(thread: J3Thread, ids: Set<String>, countAuto: Boolean = true): J3Thread {
   if (ids.isEmpty()) return thread
   var autoAdded = 0
   val updated = thread.durableMessages.map { msg ->
     if (msg.id in ids && msg.state != DurableState.HANDED_OVER) {
-      if (msg.kind == DurableKind.AUTO_CONTINUATION) autoAdded++
+      if (countAuto && msg.kind == DurableKind.AUTO_CONTINUATION) autoAdded++
       msg.copy(state = DurableState.HANDED_OVER, deliveredCount = msg.deliveredCount + 1)
     }
     else if (msg.id in ids) {

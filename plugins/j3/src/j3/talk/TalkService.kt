@@ -456,6 +456,7 @@ class TalkService(
         return if (valid()) toolResult(page.toString(), false) else denied()
       }
       if (name == TOOL_ASK_QUESTIONS) {
+        if (!FLUENT_CARDS_ENABLED) return denied()
         return askQuestionsCall(store, self.id, args, mask, clock()) { valid(checkRevision = false) }
       }
       val request = decisionRequest(args, items, clock(), mask)
@@ -499,7 +500,7 @@ class TalkService(
 
   override fun waits(self: ThreadFacts, name: String, args: JsonObject, generation: Long): JsonObject {
     fun denied() = toolResult("Waiting is unavailable for this thread or turn.", true)
-    if (name !in waitToolNames) return denied()
+    if (!FLUENT_CARDS_ENABLED || name !in waitToolNames) return denied()
     val prompt = browserTurn(self.id) ?: return denied()
     val thread = store.get(self.id) ?: return denied()
     val stopped = synchronized(lock) { stops[self.id] }
