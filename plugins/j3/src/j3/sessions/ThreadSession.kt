@@ -2825,8 +2825,10 @@ class ThreadSession(
         synchronized(lock) { lastSend = TitleSend(entry, snapshot.sessionId, snapshot.agentId) }
         val ok = connection.setTitle(entry.text)
         if (!ok) {
+          val currentNow = store.get(threadId)?.let { j3.threads.effectiveNameToSend(it) }
+          val stillCurrent = currentNow != null && currentNow.number == entry.number
           val retryNow = synchronized(lock) {
-            if (this@ThreadSession.connection !== connection) false
+            if (this@ThreadSession.connection !== connection || !stillCurrent) false
             else if (turnEndedNormally && !retried) {
               retried = true
               refused = null
@@ -2837,11 +2839,8 @@ class ThreadSession(
               false
             }
           }
-          if (retryNow) {
-            val current = store.get(threadId)?.let { j3.threads.effectiveNameToSend(it) }
-            if (current != null && current.number == entry.number && this@ThreadSession.connection === connection) {
-              queue.offer(current)
-            }
+          if (retryNow && currentNow != null && this@ThreadSession.connection === connection) {
+            queue.offer(currentNow)
           }
         }
         else {
@@ -2859,12 +2858,13 @@ class ThreadSession(
     )
   }
 
+  private val titleStateLock = Any()
   @Volatile private var titleState: TitleConnState? = null
 
-  private fun titleStateFor(conn: AgentConnection): TitleConnState {
+  private fun titleStateFor(conn: AgentConnection): TitleConnState = synchronized(titleStateLock) {
     val existing = titleState
-    if (existing != null && existing.connection === conn) return existing
-    return TitleConnState(conn).also { titleState = it }
+    if (existing != null && existing.connection === conn) existing
+    else TitleConnState(conn).also { titleState = it }
   }
 
   /** Sends [entry] to the active agent connection if it supports session titles (#99). Never starts an agent. */
@@ -6471,7 +6471,7 @@ class ThreadSession(
             startedWith = info.programVersion to info.canResume
             modeDue = fresh
             connection = fresh
-            titleState = TitleConnState(fresh)
+            titleStateFor(fresh)
           }
         }
       }
