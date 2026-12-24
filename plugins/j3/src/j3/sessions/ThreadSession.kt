@@ -1957,8 +1957,8 @@ class ThreadSession(
     val effectiveIds = if (passiveAttach != null) durableIds + passiveAttach.first else durableIds
     val effectiveAccepted: () -> Unit = if (passiveAttach != null) {
       {
-        drainingDurable.removeAll(passiveAttach.first)
         store.update(threadId) { j3.threads.markDurableHandedOver(it, passiveAttach.first) }
+        drainingDurable.removeAll(passiveAttach.first)
         onAccepted()
       }
     }
@@ -2118,8 +2118,8 @@ class ThreadSession(
     // User-removed durable messages are over (never re-drained at the next drain or restart).
     val removedDurableIds = removed.flatMapTo(LinkedHashSet()) { it.message.durableIds }
     if (removedDurableIds.isNotEmpty()) {
-      drainingDurable.removeAll(removedDurableIds)
       store.update(threadId) { j3.threads.markDurableHandedOver(it, removedDurableIds, countAuto = false) }
+      drainingDurable.removeAll(removedDurableIds)
     }
     // It will never reach the agent: whoever sent it gets back what it was holding for it.
     for (message in removed) message.onDropped()
@@ -3689,8 +3689,8 @@ class ThreadSession(
     val submitted = submit(
       Message(fullText),
       onAccepted = {
-        drainingDurable.removeAll(deliveredIds)
         store.update(threadId) { j3.threads.markDurableHandedOver(it, deliveredIds) }
+        drainingDurable.removeAll(deliveredIds)
         drainDurableMessages()
       },
       onDropped = { drainingDurable.removeAll(deliveredIds) },
@@ -3706,7 +3706,7 @@ class ThreadSession(
 
   /**
    * User pressed `Continue` on the hold strip: reserves ALL waiting IDs atomically before resetting the hold,
-   * hands them over as one message without consuming the allowance, and restores the strip if dropped.
+   * hands them over as one message without consuming the allowance, and restores both hold and count if dropped.
    */
   internal fun continueFromHold(): Boolean {
     val thread = store.get(threadId) ?: return false
@@ -3715,30 +3715,35 @@ class ThreadSession(
       store.update(threadId) { j3.threads.resetAutoContinueOnUserAction(it) }
       return false
     }
-    val reserved = waiting.filter { drainingDurable.add(it.id) }
+    val reserved = synchronized(drainingDurable) {
+      val free = waiting.filter { it.id !in drainingDurable }
+      if (free.isEmpty()) emptyList()
+      else free.also { list -> list.forEach { drainingDurable.add(it.id) } }
+    }
     if (reserved.isEmpty()) return false
     val ids = reserved.mapTo(LinkedHashSet()) { it.id }
     val sourceKeys = reserved.mapNotNullTo(LinkedHashSet()) { it.sourceKey }
     val payload = reserved.joinToString("\n\n") { j3.threads.formatDurableText(it) }
     val wasHeld = thread.continueWaiting
+    val prevCount = thread.autoContinueCount
     store.update(threadId) { j3.threads.resetAutoContinueOnUserAction(it) }
     val sender = j3.talk.ThreadFacts(threadId, "j3", "j3", thread.projectPath, thread.state, thread.branch, thread.archivedAt != null)
     val submitted = submit(
       Message(payload),
       onAccepted = {
-        drainingDurable.removeAll(ids)
         store.update(threadId) { j3.threads.markDurableHandedOver(it, ids, countAuto = false) }
+        drainingDurable.removeAll(ids)
       },
       onDropped = {
-        drainingDurable.removeAll(ids)
         if (wasHeld) {
           store.update(threadId) { current ->
             if (current.durableMessages.any { it.id in ids && it.state == j3.threads.DurableState.WAITING }) {
-              current.copy(continueWaiting = true)
+              current.copy(continueWaiting = true, autoContinueCount = prevCount)
             }
             else current
           }
         }
+        drainingDurable.removeAll(ids)
       },
       from = sender,
       note = true,
@@ -3747,8 +3752,8 @@ class ThreadSession(
       durableSourceKeys = sourceKeys,
     )
     if (submitted == null) {
+      if (wasHeld) store.update(threadId) { it.copy(continueWaiting = true, autoContinueCount = prevCount) }
       drainingDurable.removeAll(ids)
-      if (wasHeld) store.update(threadId) { it.copy(continueWaiting = true) }
       return false
     }
     return true

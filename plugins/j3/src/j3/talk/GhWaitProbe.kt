@@ -18,26 +18,35 @@ private val GH_JSON = Json { ignoreUnknownKeys = true }
 /** Result of invoking the `gh` CLI (seam for fake `gh` processes in tests). */
 internal data class GhCommandOutput(val exitCode: Int, val stdout: String, val stderr: String)
 
-/** Runs `gh` with a bounded timeout and stdout/stderr cap. Never logs credentials. */
-internal fun runGhProcess(args: List<String>, executable: String = "gh", timeoutSeconds: Long = GH_TIMEOUT_SECONDS): GhCommandOutput? = try {
-  val proc = ProcessBuilder(listOf(executable) + args).start()
-  val out = ByteArrayOutputStream()
-  val err = ByteArrayOutputStream()
-  val outReader = Thread { proc.inputStream.use { input -> out.write(input.readNBytes(GH_MAX_BYTES)) } }.apply { isDaemon = true; start() }
-  val errReader = Thread { proc.errorStream.use { input -> err.write(input.readNBytes(GH_MAX_BYTES)) } }.apply { isDaemon = true; start() }
-  val finished = proc.waitFor(timeoutSeconds, TimeUnit.SECONDS)
-  if (!finished) {
-    proc.destroyForcibly()
+/** Runs `gh` with a bounded timeout and stdout/stderr cap. Destroys unfinished processes on interrupt. Never logs credentials. */
+internal fun runGhProcess(args: List<String>, executable: String = "gh", timeoutSeconds: Long = GH_TIMEOUT_SECONDS): GhCommandOutput? {
+  val proc = try { ProcessBuilder(listOf(executable) + args).start() } catch (_: Exception) { return null }
+  return try {
+    val out = ByteArrayOutputStream()
+    val err = ByteArrayOutputStream()
+    val outReader = Thread { proc.inputStream.use { input -> out.write(input.readNBytes(GH_MAX_BYTES)) } }.apply { isDaemon = true; start() }
+    val errReader = Thread { proc.errorStream.use { input -> err.write(input.readNBytes(GH_MAX_BYTES)) } }.apply { isDaemon = true; start() }
+    val finished = proc.waitFor(timeoutSeconds, TimeUnit.SECONDS)
+    if (!finished) {
+      proc.destroyForcibly()
+      null
+    }
+    else {
+      outReader.join(2_000)
+      errReader.join(2_000)
+      GhCommandOutput(proc.exitValue(), out.toString(Charsets.UTF_8), err.toString(Charsets.UTF_8))
+    }
+  }
+  catch (_: InterruptedException) {
+    Thread.currentThread().interrupt()
     null
   }
-  else {
-    outReader.join(2_000)
-    errReader.join(2_000)
-    GhCommandOutput(proc.exitValue(), out.toString(Charsets.UTF_8), err.toString(Charsets.UTF_8))
+  catch (_: Exception) {
+    null
   }
-}
-catch (_: Exception) {
-  null
+  finally {
+    if (proc.isAlive) proc.destroyForcibly()
+  }
 }
 
 /**
@@ -102,18 +111,25 @@ internal fun ghWaitProbe(
       val sha = (pr["head"] as? JsonObject)?.get("sha")?.jsonPrimitive?.content ?: return WaitProbe.NetworkError
       val url = pr["html_url"]?.jsonPrimitive?.content
       if (boundTo != null && boundTo != sha) return WaitProbe.Changed(WaitOutcome.NEW_COMMIT, url)
-      val checksRes = runner(listOf("api", "repos/$repo/commits/$sha/check-runs")) ?: return WaitProbe.NetworkError
-      if (checksRes.exitCode != 0) return classifyError(checksRes.stderr)
-      val runs = try {
-        (GH_JSON.parseToJsonElement(checksRes.stdout).jsonObject["check_runs"] as? JsonArray)
-          ?.mapNotNull { it as? JsonObject }
-          .orEmpty()
+      val allRuns = ArrayList<JsonObject>()
+      var page = 1
+      while (page <= 10) {
+        val checksRes = runner(listOf("api", "repos/$repo/commits/$sha/check-runs?per_page=100&page=$page")) ?: return WaitProbe.NetworkError
+        if (checksRes.exitCode != 0) return classifyError(checksRes.stderr)
+        val pageRuns = try {
+          (GH_JSON.parseToJsonElement(checksRes.stdout).jsonObject["check_runs"] as? JsonArray)
+            ?.mapNotNull { it as? JsonObject }
+            .orEmpty()
+        }
+        catch (_: Exception) { return WaitProbe.NetworkError }
+        allRuns += pageRuns
+        if (pageRuns.size < 100) break
+        page++
       }
-      catch (_: Exception) { return WaitProbe.NetworkError }
-      if (runs.isEmpty() || runs.any { it["status"]?.jsonPrimitive?.content?.lowercase() != "completed" }) {
+      if (allRuns.isEmpty() || allRuns.any { it["status"]?.jsonPrimitive?.content?.lowercase() != "completed" }) {
         return WaitProbe.StillRunning(sha, url)
       }
-      val failed = runs.filter {
+      val failed = allRuns.filter {
         it["conclusion"]?.jsonPrimitive?.content?.lowercase() !in setOf("success", "skipped", "neutral", null)
       }
       if (failed.isEmpty()) WaitProbe.Completed(WaitOutcome.PASSED, url)

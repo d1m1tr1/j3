@@ -10,10 +10,11 @@ import kotlin.io.path.ExperimentalPathApi
 import kotlin.io.path.deleteRecursively
 
 @OptIn(ExperimentalPathApi::class)
+@org.junit.jupiter.api.condition.DisabledOnOs(org.junit.jupiter.api.condition.OS.WINDOWS)
 class GhWaitProbeTest {
   @Test
   fun ghWaitProbeExecutesFakeGhProcessForRunChecksReleaseAndErrors() {
-    val dir = Files.createTempDirectory(Path.of("/tmp"), "j3gh")
+    val dir = Files.createTempDirectory("j3gh")
     try {
       val fakeGh = dir.resolve("gh")
       Files.writeString(
