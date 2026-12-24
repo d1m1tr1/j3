@@ -394,9 +394,7 @@ class TalkService(
       if (!FLUENT_CARDS_ENABLED) remove(TOOL_ASK_QUESTIONS)
       else remove(TOOL_ASK_DECISION)
     }
-    if (FLUENT_CARDS_ENABLED && store.get(self.id)?.isReview != true) {
-      addAll(waitToolNames)
-    }
+    if (waitsOn(self)) addAll(waitToolNames)
     if (FLUENT_ISSUES_ENABLED) {
       add(TOOL_ISSUE_LIST)
       add(TOOL_ISSUE_READ)
@@ -440,6 +438,9 @@ class TalkService(
 
   private fun artifactsOn(self: ThreadFacts): Boolean =
     artifactsEnabled && !self.archived && !j3.projects.hiddenByRemoval(self.project, removed())
+
+  /** As j3's other tools for its own thread, and not in a review: it starts turns. */
+  private fun waitsOn(self: ThreadFacts): Boolean = FLUENT_CARDS_ENABLED && artifactsOn(self) && store.get(self.id)?.isReview != true
 
   private fun fileUnavailable(name: String): String = when (name) {
     in artifactToolNames -> ARTIFACT_UNAVAILABLE
@@ -522,7 +523,7 @@ class TalkService(
 
   override fun waits(self: ThreadFacts, name: String, args: JsonObject, generation: Long): JsonObject {
     fun denied() = toolResult("Waiting is unavailable for this thread or turn.", true)
-    if (!FLUENT_CARDS_ENABLED || name !in waitToolNames) return denied()
+    if (!waitsOn(self) || name !in waitToolNames) return denied()
     val prompt = browserTurn(self.id) ?: return denied()
     val thread = store.get(self.id) ?: return denied()
     val stopped = synchronized(lock) { stops[self.id] }
