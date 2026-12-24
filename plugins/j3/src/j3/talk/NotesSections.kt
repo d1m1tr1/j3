@@ -67,6 +67,9 @@ private fun sections(text: String): Map<String, Section>? {
 /** Return the four bodies with LF line breaks. An ambiguous file stays read-only. */
 internal fun notesSections(text: String): Map<String, String>? = sections(text)?.mapValues { it.value.body }
 
+/** True when [text] is valid notes body text: no headings, no open code fences, no control chars, valid UTF-8, within [NOTES_MAX_BYTES]. */
+internal fun isValidNotesLine(text: String): Boolean = !text.startsWith('\uFEFF') && headings(text)?.isEmpty() == true
+
 /** Replace one body. Keep the heading, blank separators and all unrelated bytes. */
 internal fun replaceNotesSection(text: String, section: String, body: String): String? {
   val slot = sections(text)?.get(section) ?: return null

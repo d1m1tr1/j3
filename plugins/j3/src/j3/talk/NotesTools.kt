@@ -19,17 +19,30 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import java.nio.file.Path
+import java.util.concurrent.ConcurrentHashMap
 
 internal const val TOOL_READ_NOTES = "read_notes"
 internal const val TOOL_UPDATE_NOTES = "update_notes"
-internal val notesToolNames = setOf(TOOL_READ_NOTES, TOOL_UPDATE_NOTES)
+internal const val TOOL_ADD_NOTE = "add_note"
+internal val notesToolNames = setOf(TOOL_READ_NOTES, TOOL_UPDATE_NOTES, TOOL_ADD_NOTE)
 internal const val NOTES_UNAVAILABLE = "Notes are unavailable for this thread or turn."
 internal const val NOTES_EDIT_LIMIT = 16_384
+internal const val ADD_NOTE_LIMIT = 2_000
+internal const val ADD_NOTE_MAX_RETRIES = 3
 private const val PAGE_SIZE = 4_096
 private const val BUSY = "The notes editor has pending changes. Wait for the user to save them, then call read_notes."
+private const val ADD_NOTE_BUSY = "The user is typing in the notes. Wait and try again."
+private const val ADD_NOTE_CONFLICT = "The notes keep changing. Try again."
+private const val ADD_NOTE_SECRET = "Take out what looks like a secret."
+private const val ADD_NOTE_HEADINGS = "The notes need the four original headings. No edit was made."
 private val edits = setOf("section", "expected_revision", "text", "append")
+private val addNoteArgs = setOf("section", "line", "request_id")
+internal val NOTES_REQUEST_ID = Regex("^[A-Za-z0-9_-]{1,64}$")
+
+internal data class AddNoteRecord(val section: String, val line: String, val result: JsonObject)
 
 internal fun J3Thread.mayEditNotes(): Boolean = !isReview && permissionMode != PermissionMode.PLAN
 
@@ -127,5 +140,91 @@ internal fun notesCall(
       changed(section)
       updated(saved.now.hash, true)
     }
+  }
+}
+
+internal fun addNoteCall(
+  thread: J3Thread, file: Path, args: JsonObject, mask: (String) -> String,
+  requests: ConcurrentHashMap<String, AddNoteRecord>,
+  valid: () -> Boolean, busy: () -> Boolean, approve: (String, String, Boolean) -> Boolean, changed: (String) -> Unit,
+): JsonObject {
+  fun refused() = toolResult(NOTES_UNAVAILABLE, true)
+  if (!valid() || !thread.mayEditNotes()) return refused()
+  if (args.keys.any { it !in addNoteArgs }) return toolResult("Supply a section and line, and optionally request_id.", true)
+  val section = args.string("section")
+  val rawLine = args.string("line")
+  val requestId = if ("request_id" in args) args.string("request_id") ?: return toolResult("Supply a valid request_id (1 to 64 letters, digits, - or _).", true) else null
+  if (requestId != null && !NOTES_REQUEST_ID.matches(requestId)) {
+    return toolResult("Supply a valid request_id (1 to 64 letters, digits, - or _).", true)
+  }
+  if (section == null || section !in NOTES_HEADINGS || rawLine == null || rawLine.isBlank() || rawLine.length > ADD_NOTE_LIMIT) {
+    return toolResult("Supply a section and a line of 1 to 2,000 characters without a heading.", true)
+  }
+  val input = rawLine.replace("\r\n", "\n")
+  if ('\n' in input || '\r' in input || !isValidNotesLine(input)) {
+    return toolResult("Supply one line without a heading, open code block or control characters.", true)
+  }
+  if (cleaned(input, mask) != input) return toolResult(ADD_NOTE_SECRET, true)
+  if (requestId != null) {
+    requests[requestId]?.let { existing ->
+      return if (existing.section == section && existing.line == input) existing.result
+      else toolResult("This request_id was already used with a different note.", true)
+    }
+  }
+  var approved = false
+  val needsApproval = decide(
+    thread.permissionMode,
+    PermissionRequest("edit", listOf(file.toString()), listOf(PermissionChoice("once", "Allow once", allows = true))),
+    thread.workDir,
+    listOf(file.toString()),
+  ) == PermissionDecision.Ask
+  synchronized(requests) {
+    if (requestId != null) {
+      requests[requestId]?.let { existing ->
+        return if (existing.section == section && existing.line == input) existing.result
+        else toolResult("This request_id was already used with a different note.", true)
+      }
+    }
+    for (attempt in 0..ADD_NOTE_MAX_RETRIES) {
+      if (!valid()) return refused()
+      if (busy()) return toolResult(ADD_NOTE_BUSY, true)
+      val original = readNotes(file) ?: return refused()
+      val base = notesSeenOf(original.toByteArray())
+      if (notesSeen(file.parent) != base) {
+        if (attempt == ADD_NOTE_MAX_RETRIES) return toolResult(ADD_NOTE_CONFLICT, true)
+        continue
+      }
+      val sections = notesSections(original) ?: return toolResult(ADD_NOTE_HEADINGS, true)
+      if (cleaned(input, mask) != input) return toolResult(ADD_NOTE_SECRET, true)
+      val old = sections.getValue(section)
+      val body = if (old.isNotEmpty()) "$old\n$input" else input
+      val next = replaceNotesSection(original, section, body)
+        ?: return toolResult("Invalid notes line. Check headings, code fences and file size.", true)
+      if (needsApproval && !approved) {
+        if (!approve(section, input, true)) return toolResult("The notes edit was not approved.", true)
+        approved = true
+      }
+      if (!valid()) return refused()
+      if (busy()) return toolResult(ADD_NOTE_BUSY, true)
+      when (val saved = saveAgentNotes(file.parent, next.toByteArray(), base) { valid() && !busy() }) {
+        NotesSave.Changed -> {
+          if (!valid()) return refused()
+          if (attempt == ADD_NOTE_MAX_RETRIES) return toolResult(ADD_NOTE_CONFLICT, true)
+        }
+        NotesSave.Failed -> return toolResult("j3 could not safely save the notes. No edit was made.", true)
+        is NotesSave.Saved -> {
+          val lastLines = body.lines().takeLast(3).map { cleaned(it, mask) }
+          val result = toolResult(buildJsonObject {
+            put("added", true)
+            put("revision", saved.now.hash)
+            putJsonArray("last_lines") { lastLines.forEach { add(JsonPrimitive(it)) } }
+          }.toString(), false)
+          if (requestId != null) requests[requestId] = AddNoteRecord(section, input, result)
+          changed(section)
+          return result
+        }
+      }
+    }
+    return toolResult(ADD_NOTE_CONFLICT, true)
   }
 }

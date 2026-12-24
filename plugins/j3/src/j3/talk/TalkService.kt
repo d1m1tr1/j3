@@ -276,6 +276,7 @@ class TalkService(
 
   private val workClaims = WorkClaims()
   private val permissionRevision = HashMap<String, Long>()
+  private val addNoteRequests = ConcurrentHashMap<String, ConcurrentHashMap<String, AddNoteRecord>>()
 
   /** Settings calls this after a successful write. Never create a bridge for an existing session. */
   internal fun toolsChanged(project: String) {
@@ -487,17 +488,24 @@ class TalkService(
       if (store.peekTranscriptOrNull(self.id)?.none { it is TranscriptItem.Cut } != true) return false
       return synchronized(lock) { live(self.id, generation) && stops[self.id] == stopped }
     }
-    return notesCall(thread, file, name, args, server.maskActiveSecrets(setOf(self.id)), ::valid,
-      busy = { notesBusy(localFile) },
-      approve = { section, text, append ->
-        valid() && runBlocking { withTimeoutOrNull(askLimitMs) { approveNotes(self.id, prompt, section, text, append) } == true }
-      },
-      changed = { section ->
-        val title = java.text.MessageFormat.format(java.util.ResourceBundle.getBundle("messages.J3Chat").getString("notes.edit"), section)
-        store.append(self.id, TranscriptItem.ToolCall("notes-edit-${UUID.randomUUID()}", title, "edit", j3.agents.ToolStatus.DONE,
-                                                     paths = listOf(localFile.toString()), toolName = TOOL_UPDATE_NOTES))
-        notesChanged(localFile)
-      })
+    val mask = server.maskActiveSecrets(setOf(self.id))
+    val busy = { notesBusy(localFile) }
+    val approve: (String, String, Boolean) -> Boolean = { section, text, append ->
+      valid() && runBlocking { withTimeoutOrNull(askLimitMs) { approveNotes(self.id, prompt, section, text, append) } == true }
+    }
+    val changed: (String) -> Unit = { section ->
+      val title = java.text.MessageFormat.format(java.util.ResourceBundle.getBundle("messages.J3Chat").getString("notes.edit"), section)
+      store.append(self.id, TranscriptItem.ToolCall("notes-edit-${UUID.randomUUID()}", title, "edit", j3.agents.ToolStatus.DONE,
+                                                   paths = listOf(localFile.toString()), toolName = name))
+      notesChanged(localFile)
+    }
+    return if (name == TOOL_ADD_NOTE) {
+      val requests = addNoteRequests.computeIfAbsent(self.id) { ConcurrentHashMap() }
+      addNoteCall(thread, file, args, mask, requests, ::valid, busy, approve, changed)
+    }
+    else {
+      notesCall(thread, file, name, args, mask, ::valid, busy, approve, changed)
+    }
   }
 
   override fun work(self: ThreadFacts, name: String, args: JsonObject, generation: Long): JsonObject {

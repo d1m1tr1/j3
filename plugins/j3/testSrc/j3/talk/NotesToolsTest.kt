@@ -76,6 +76,15 @@ class NotesToolsTest {
       return talk.notes(talk.facts(id)!!, TOOL_UPDATE_NOTES, args, generation)
     }
 
+    fun addNote(section: String, line: String, requestId: String? = null): JsonObject {
+      val args = buildJsonObject {
+        put("section", section)
+        put("line", line)
+        if (requestId != null) put("request_id", requestId)
+      }
+      return talk.notes(talk.facts(id)!!, TOOL_ADD_NOTE, args, generation)
+    }
+
     fun lastEdit() = notesChangedIn(store.transcript(id), file.toString())
   }
 
@@ -215,5 +224,161 @@ class NotesToolsTest {
     assertEquals(JsonPrimitive(true), masked["redacted"])
     assertFalse("leak" in masked.toString() || "LEAK" in masked.toString(), masked.toString())
     denied(update(revision(), "- ghp_newleak0123456789abcdefghij", append = true))
+  }
+
+  @Test
+  fun addNoteAppendsLineAndReturnsMaskedLastThreeLines() = scenario {
+    assertTrue(TOOL_ADD_NOTE in talk.tools(talk.facts(id)!!))
+    val secretLine = "- Bearer hidden-secret-value"
+    Files.writeString(file, initial.replace("- Check", "$secretLine\n- Line 2\n- Line 3"))
+    val added = success(addNote("Open", "- Line 4"))
+    assertEquals(JsonPrimitive(true), added["added"])
+    assertEquals(revision(), added.getValue("revision").jsonPrimitive.content)
+    assertEquals(listOf("- Line 2", "- Line 3", "- Line 4"), added.getValue("last_lines").jsonArray.map { it.jsonPrimitive.content })
+
+    Files.writeString(file, initial.replace("- Check", secretLine))
+    val masked = success(addNote("Open", "- Safe line"))
+    val lines = masked.getValue("last_lines").jsonArray.map { it.jsonPrimitive.content }
+    assertEquals(2, lines.size)
+    assertFalse(lines.any { "hidden-secret-value" in it }, lines.toString())
+    assertEquals("- Safe line", lines.last())
+    assertEquals(1, lastEdit())
+  }
+
+  @Test
+  fun addNoteRetriesOnConcurrentSaveAndReportsExhaustion() = scenario {
+    val newer = initial.replace("- First", "- User decision")
+    var approvals = 0
+    approve = {
+      approvals++
+      Files.writeString(file, newer)
+      true
+    }
+    val added = success(addNote("Open", "- After concurrent edit"))
+    assertEquals(JsonPrimitive(true), added["added"])
+    assertEquals(1, approvals)
+    val content = Files.readString(file)
+    assertTrue("- User decision" in content)
+    assertTrue("- After concurrent edit" in content)
+
+    // Exhaust retries by changing the file on every save check.
+    val requests = java.util.concurrent.ConcurrentHashMap<String, AddNoteRecord>()
+    val thread = store.get(id)!!
+    var flips = 0
+    val localFile = j3.checkpoints.jdkFileSystem().getPath(file.toString())
+    val exhausted = addNoteCall(
+      thread, localFile,
+      buildJsonObject { put("section", "Open"); put("line", "- Never lands") },
+      mask = { it }, requests = requests,
+      valid = {
+        flips++
+        Files.writeString(file, initial.replace("- First", "- Flip $flips"))
+        true
+      },
+      busy = { false }, approve = { _, _, _ -> true }, changed = {},
+    )
+    denied(exhausted)
+    assertTrue("The notes keep changing. Try again." in exhausted.toString(), exhausted.toString())
+  }
+
+  @Test
+  fun addNoteRespectsModesBusySecretsHeadingsFencesSizeAndRequestId() = scenario {
+    // Busy editor
+    busy = true
+    val busyReply = addNote("Open", "- While typing")
+    denied(busyReply)
+    assertTrue("Wait and try again." in busyReply.toString(), busyReply.toString())
+    busy = false
+
+    // Plan and review refused
+    store.update(id) { it.copy(permissionMode = PermissionMode.PLAN) }
+    denied(addNote("Open", "- In plan"))
+    store.update(id) { it.copy(permissionMode = PermissionMode.FULL_ACCESS, reviewOf = j3.review.ReviewOf("other", "Other", "note")) }
+    denied(addNote("Open", "- In review"))
+    store.update(id) { it.copy(reviewOf = null) }
+
+    // Approval skipped in Full access / Auto-accept edits
+    approve = { error("Unexpected approval") }
+    for (mode in listOf(PermissionMode.AUTO_ACCEPT_EDITS, PermissionMode.FULL_ACCESS)) {
+      store.update(id) { it.copy(permissionMode = mode) }
+      success(addNote("Done", "- $mode"))
+    }
+    store.update(id) { it.copy(permissionMode = PermissionMode.SUPERVISED) }
+    approve = { false }
+    denied(addNote("Done", "- Denied"))
+    approve = { true }
+
+    // Secret refusal
+    val secretReply = addNote("Open", "- ghp_newleak0123456789abcdefghij")
+    denied(secretReply)
+    assertTrue("secret" in secretReply.toString(), secretReply.toString())
+
+    // Heading, open code fence, too long, control chars, multiline
+    denied(addNote("Open", "## Fake heading"))
+    denied(addNote("Open", "```kotlin"))
+    denied(addNote("Open", "a".repeat(ADD_NOTE_LIMIT + 1)))
+    denied(addNote("Open", "- line 1\n- line 2"))
+
+    // Missing four headings
+    val savedOriginal = Files.readString(file)
+    Files.writeString(file, "## Decisions\n- Only one\n")
+    val missingHeadings = addNote("Decisions", "- Another")
+    denied(missingHeadings)
+    assertTrue("four original headings" in missingHeadings.toString(), missingHeadings.toString())
+
+    // Open code block in file
+    Files.writeString(file, savedOriginal.replace("- Check", "```kotlin\nval x = 1"))
+    denied(addNote("Open", "- Inside fence"))
+
+    // 1 MiB limit
+    Files.writeString(file, savedOriginal.replace("- Check", "x".repeat(j3.threads.NOTES_MAX_BYTES - 10)))
+    denied(addNote("Open", "- Over limit"))
+
+    // Restore and test request_id idempotency & conflict
+    Files.writeString(file, savedOriginal)
+    val first = success(addNote("Decisions", "- Once only", requestId = "req_1"))
+    val replay = success(addNote("Decisions", "- Once only", requestId = "req_1"))
+    assertEquals(first, replay)
+    assertEquals(1, Files.readString(file).split("- Once only").size - 1)
+    denied(addNote("Decisions", "- Different content", requestId = "req_1"))
+    denied(addNote("Open", "- Once only", requestId = "req_1"))
+    denied(addNote("Decisions", "- Bad id", requestId = "bad id!"))
+  }
+
+  @Test
+  fun addNoteWorksOverRealToolServerSocket() = scenario {
+    val socket = talkSocket(home, id)
+    val secret = j3.talk.newSecret()
+    val thread = store.get(id)!!
+    store.update(id) { it.copy(permissionMode = PermissionMode.FULL_ACCESS) }
+    val handle = talk.toolsFor(thread)!!
+    val channel = java.nio.channels.SocketChannel.open(java.net.StandardProtocolFamily.UNIX).apply {
+      connect(java.net.UnixDomainSocketAddress.of(socket))
+    }
+    try {
+      val reader = java.io.BufferedReader(java.io.InputStreamReader(java.nio.channels.Channels.newInputStream(channel), Charsets.UTF_8))
+      val writer = java.nio.channels.Channels.newOutputStream(channel)
+      fun send(line: String) { writer.write((line + "\n").toByteArray()); writer.flush() }
+      val sessionSecret = handle.env.getValue(TALK_SECRET_ENV)
+      send(sessionSecret)
+      send("""{"jsonrpc":"2.0","id":1,"method":"initialize"}""")
+      reader.readLine()
+      send("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}""")
+      val list = Json.parseToJsonElement(reader.readLine()).jsonObject
+      val names = list.getValue("result").jsonObject.getValue("tools").jsonArray.map { it.jsonObject.getValue("name").jsonPrimitive.content }
+      assertTrue(TOOL_ADD_NOTE in names, names.toString())
+      send("""{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"$TOOL_ADD_NOTE","arguments":{"section":"Decisions","line":"- Via socket","request_id":"sock-1"}}}""")
+      val callReply = Json.parseToJsonElement(reader.readLine()).jsonObject.getValue("result").jsonObject
+      assertEquals(JsonPrimitive(true), success(callReply)["added"])
+      assertTrue("- Via socket" in Files.readString(file))
+      // Active session secret is refused by add_note
+      send("""{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"$TOOL_ADD_NOTE","arguments":{"section":"Decisions","line":"- $sessionSecret"}}}""")
+      val secretCallReply = Json.parseToJsonElement(reader.readLine()).jsonObject.getValue("result").jsonObject
+      denied(secretCallReply)
+      assertTrue(secret.length >= 32)
+    }
+    finally {
+      channel.close()
+    }
   }
 }
