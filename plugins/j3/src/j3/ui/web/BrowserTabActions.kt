@@ -9,7 +9,6 @@ import com.intellij.openapi.ide.CopyPasteManager
 import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.VirtualFile
-import j3.sessions.ThreadSessions
 import j3.threads.J3Thread
 import java.awt.datatransfer.StringSelection
 
@@ -20,7 +19,7 @@ internal class BrowserTabHost(
 )
 
 private fun appHost(project: Project) = BrowserTabHost(
-  thread = { ThreadSessions.getInstance().store.get(it) },
+  thread = ::threadThere,
   live = { browserViewOf(it) != null },
   reload = { browserViewOf(it)?.reload() },
   newTab = { browserViewOf(it)?.newTab() },

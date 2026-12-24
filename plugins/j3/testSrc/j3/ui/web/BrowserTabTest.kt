@@ -207,13 +207,15 @@ class BrowserTabTest {
     assertEquals(100, flow.value.zoom)
     assertFalse(press(java.awt.event.KeyEvent.VK_DOWN), "the arrows still leave the row")
     row.setSize(px(328), row.preferredSize.height)
-    fun click(x: Int) = row.dispatchEvent(java.awt.event.MouseEvent(row, java.awt.event.MouseEvent.MOUSE_RELEASED, 0, 0, x, 8, 1, false, java.awt.event.MouseEvent.BUTTON1))
+    fun click(x: Int, y: Int = 8) = row.dispatchEvent(java.awt.event.MouseEvent(row, java.awt.event.MouseEvent.MOUSE_RELEASED, 0, 0, x, y, 1, false, java.awt.event.MouseEvent.BUTTON1))
     click(row.width - px(16))
     assertEquals(110, flow.value.zoom)
     click(row.width - px(44))
     assertEquals(100, flow.value.zoom, "a press on the number")
     click(px(20))
     assertEquals(100, flow.value.zoom, "its name does nothing")
+    for (y in listOf(-1, row.height)) click(row.width - px(16), y)
+    assertEquals(100, flow.value.zoom, "the pointer left the row before it was released")
   }
 
   private fun spot(document: Long = 1) =
@@ -673,6 +675,18 @@ class BrowserTabTest {
     panel.showState(BrowserState(shop, control = BrowserControl.USER))
     assertEquals(listOf("You control this tab · localhost:5173"), words())
     assertEquals(null, badge())
+  }
+
+  @Test
+  fun `a deleted thread controls no tab, and nothing can be given back to it`() = withPanel(ofFile = false) { panel, _, _ ->
+    for (control in listOf(BrowserControl.AGENT, BrowserControl.USER)) {
+      panel.showThread(threadMark(ownThread, "t", false))
+      panel.showState(BrowserState(shop, control = control))
+      val button = parts(panel).filterIsInstance<LineButton>().single()
+      assertTrue(button.parent.isVisible)
+      panel.showThread(null)
+      assertFalse(button.parent.isVisible, "$control")
+    }
   }
 
   /** The frame B6 as it is built. */

@@ -81,7 +81,7 @@ internal class BrowserTabTitleProvider : EditorTabTitleProvider {
 
 /** What a tab says before its editor is there: the platform asks for the tooltip while it opens the tab, and not again until something changes. */
 private fun firstSeen(tab: BrowserTabFile): TabSeen {
-  val thread = j3.sessions.ThreadSessions.getInstance().store.get(tab.threadId)
+  val thread = threadThere(tab.threadId)
   return seenOf(tab, threadMark(thread, tab.threadId, works = false), agentNameOf(thread), tab.takenOver)
 }
 
@@ -121,7 +121,7 @@ private class BrowserEditor(private val project: Project, private val tab: Brows
     if (!project.isDisposed) project.service<j3.ui.ThreadsController>().actions.open(tab.threadId)
   }
 
-  private fun markOf(selected: String?, state: BrowserState): ThreadMark? = j3.sessions.ThreadSessions.getInstance().store.get(tab.threadId).let { threadMark(it, selected, worksHere(state.control, state.actedIn, it)) }
+  private fun markOf(selected: String?, state: BrowserState): ThreadMark? = threadThere(tab.threadId).let { threadMark(it, selected, worksHere(state.control, state.actedIn, it)) }
 
   /** Draws the tab again when something that it shows or says is another one, and only then: a page tells of much more. */
   private fun showTab(mark: ThreadMark? = tab.seen?.mark) {

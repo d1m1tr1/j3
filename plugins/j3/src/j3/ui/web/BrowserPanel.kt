@@ -379,7 +379,9 @@ internal class BrowserPanel(
   private fun showControl() {
     val path = localPath(state.address)
     val beside = editing && path != null && address.text != path
-    control.isVisible = beside || state.control != BrowserControl.NONE
+    // A thread that was deleted controls nothing, and gets nothing back.
+    val gone = thread.isVisible && threadMark == null
+    control.isVisible = beside || state.control != BrowserControl.NONE && !gone
     controlButton.isVisible = !beside
     val badge = threadMark?.tab?.takeIf { !beside && state.control == BrowserControl.AGENT }
     controlBadge.icon = badge?.let(::ThreadTabIcon)

@@ -184,7 +184,7 @@ internal class ZoomRow(words: String, private val mark: String, private val perc
   /** A press changes the number and closes nothing: the menu never hears of it. */
   override fun processMouseEvent(event: MouseEvent) {
     when (event.id) {
-      MouseEvent.MOUSE_RELEASED -> when (event.x - box) {
+      MouseEvent.MOUSE_RELEASED -> if (event.y in 0 until height) when (event.x - box) {
         in 0 until side -> turn(-1)
         in side until side + number -> turn(0)
         in side + number until 2 * side + number -> turn(1)

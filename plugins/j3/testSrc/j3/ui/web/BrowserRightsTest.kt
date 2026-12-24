@@ -335,7 +335,8 @@ class BrowserRightsTest {
   private val open = mutableListOf<LiveTab>()
 
   private fun tab(offered: String? = null, agentCreated: Boolean = false, of: String = owner): LiveTab {
-    return createBrowserView(testProject(), of, UUID.randomUUID().toString(), if (offered == null) "" else "$offered/", agentCreated, offered = offered, engine = engine, segment = 0, segmentNow = { 0 }) { kept = it }
+    return createBrowserView(testProject(), of, UUID.randomUUID().toString(), if (offered == null) "" else "$offered/", agentCreated, offered = offered, engine = engine, segment = 0, segmentNow = { 0 },
+                             host = TabHost(talk = { error("no talk") }, open = { false }, ui = { kotlin.coroutines.EmptyCoroutineContext })) { kept = it }
       .also(open::add)
   }
 

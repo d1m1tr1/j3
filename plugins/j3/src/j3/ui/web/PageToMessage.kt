@@ -3,6 +3,7 @@ package j3.ui.web
 import com.intellij.openapi.components.service
 import com.intellij.openapi.ide.CopyPasteManager
 import com.intellij.openapi.project.Project
+import j3.agents.MAX_IMAGE_BYTES
 import j3.ownerOnly
 import j3.sessions.QUOTE_MAX_CHARS
 import j3.sessions.ThreadQuote
@@ -18,10 +19,12 @@ import java.awt.datatransfer.DataFlavor
 import java.awt.datatransfer.Transferable
 import java.awt.datatransfer.UnsupportedFlavorException
 import java.awt.image.BufferedImage
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption.WRITE
 import java.util.UUID
+import javax.imageio.ImageIO
 
 /*
  * What a page gives to the next message of the tab's thread. All of it is of the page: a text goes as a quote that says so, a
@@ -51,6 +54,30 @@ internal fun shotName(address: String): String =
   (browserSite(address) ?: address.substringAfterLast('/')).map { if (it.isLetterOrDigit() || it == '.' || it == '_') it else '-' }.joinToString("")
     .replace(Regex("-+"), "-").trim('-', '.').take(80).ifEmpty { "page" } + ".png"
 
+/**
+ * [png] with at most [most] bytes, as a message can carry it: a picture that is larger is drawn smaller, until it fits. What
+ * is no picture stays, and the message box says what it has against it.
+ */
+internal fun messagePicture(png: ByteArray, most: Long = MAX_IMAGE_BYTES): ByteArray {
+  if (png.size <= most) return png
+  val whole = try { ImageIO.read(png.inputStream()) } catch (_: IOException) { null } ?: return png
+  var size = png.size
+  var part = 1.0
+  while (true) {
+    // The bytes follow the area, nearly.
+    part *= minOf(0.9, kotlin.math.sqrt(most.toDouble() / size))
+    val image = BufferedImage((whole.width * part).toInt().coerceAtLeast(1), (whole.height * part).toInt().coerceAtLeast(1), BufferedImage.TYPE_INT_ARGB)
+    val g = image.createGraphics()
+    g.setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION, java.awt.RenderingHints.VALUE_INTERPOLATION_BICUBIC)
+    g.setRenderingHint(java.awt.RenderingHints.KEY_RENDERING, java.awt.RenderingHints.VALUE_RENDER_QUALITY)
+    g.drawImage(whole, 0, 0, image.width, image.height, null)
+    g.dispose()
+    val less = java.io.ByteArrayOutputStream().also { ImageIO.write(image, "png", it) }.toByteArray()
+    if (less.size <= most || image.width == 1 && image.height == 1) return less
+    size = less.size
+  }
+}
+
 /** Keeps [png] in a new folder that only the user can read, until j3 ends: the message box takes a copy of its own when it is drawn. */
 internal suspend fun shotFile(png: ByteArray, address: String): Path = withContext(Dispatchers.IO) {
   val folder = Files.createTempDirectory("j3-page", *ownerOnly(Path.of(System.getProperty("java.io.tmpdir")), folder = true))
@@ -75,16 +102,19 @@ internal class PageToMessage(
 
   suspend fun picture(png: ByteArray, address: String): Boolean {
     if (!takes()) return false
-    val kept = shotFile(png, address)
+    val kept = shotFile(withContext(Dispatchers.Default) { messagePicture(png) }, address)
     return done(takes().also { if (it) file(kept) })
   }
 
   private fun done(added: Boolean): Boolean = added.also { if (it) open() }
 }
 
+/** The thread [id] while something can be done with it: one that is being deleted takes nothing any more. */
+internal fun threadThere(id: String): J3Thread? = ThreadSessions.getInstance().let { it.store.get(id)?.takeUnless { _ -> it.isDeleting(id) } }
+
 /** The message box of the thread [threadId] in the app. A quote that finds no room says so by itself. */
 internal fun pageToMessage(project: Project, threadId: String): PageToMessage = PageToMessage(
-  thread = { ThreadSessions.getInstance().store.get(threadId) },
+  thread = { threadThere(threadId) },
   quote = ::addQuote,
   words = { ComposerRequests.keepWords(threadId, it) },
   file = { ComposerRequests.keepDropped(threadId, listOf(it)) },
@@ -93,7 +123,7 @@ internal fun pageToMessage(project: Project, threadId: String): PageToMessage = 
 
 /** Puts the picture [png] on the clipboard, with all of its pixels. */
 internal suspend fun copyPicture(png: ByteArray) {
-  val picture = withContext(Dispatchers.Default) { javax.imageio.ImageIO.read(png.inputStream()) } ?: return
+  val picture = withContext(Dispatchers.Default) { ImageIO.read(png.inputStream()) } ?: return
   CopyPasteManager.getInstance().setContents(PictureOnClipboard(picture))
 }
 

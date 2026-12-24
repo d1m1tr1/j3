@@ -86,6 +86,21 @@ class PageToMessageTest {
   }
 
   @Test
+  fun `a picture that is too large for a message is made smaller, any other stays as it is`() {
+    val image = java.awt.image.BufferedImage(400, 200, java.awt.image.BufferedImage.TYPE_INT_RGB)
+    val random = java.util.Random(1)
+    for (x in 0 until 400) for (y in 0 until 200) image.setRGB(x, y, random.nextInt())
+    val png = java.io.ByteArrayOutputStream().also { javax.imageio.ImageIO.write(image, "png", it) }.toByteArray()
+    assertTrue(png === messagePicture(png, png.size.toLong()))
+    val less = messagePicture(png, png.size / 3L)
+    assertTrue(less.size <= png.size / 3)
+    val shown = javax.imageio.ImageIO.read(less.inputStream())
+    assertTrue(shown.width in 100 until 400 && kotlin.math.abs(shown.width - 2 * shown.height) <= 2, "${shown.width} x ${shown.height}")
+    val none = byteArrayOf(1, 2, 3)
+    assertTrue(none === messagePicture(none, 2), "no picture: the box says what it has against it")
+  }
+
+  @Test
   fun `the picture is a file with a safe name in a folder of its own that only the user can read`() = runBlocking {
     val png = byteArrayOf(5, 6, 7)
     val (one, two) = shotFile(png, "http://127.0.0.1:8765/a/b") to shotFile(png, "http://127.0.0.1:8765/a/b")
