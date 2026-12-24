@@ -27,7 +27,7 @@ private fun JsonObject.isControl(): Boolean {
   if (name().uppercase() in CONTROLS) return true
   val attributes = (get("attributes") as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }?.chunked(2).orEmpty()
   return attributes.any { (key, value) ->
-    key == "role" && value.trim().lowercase() in CONTROL_ROLES || key == "contenteditable" && !value.equals("false", ignoreCase = true)
+    key == "role" && value.lowercase().split(Regex("\\s+")).any { it in CONTROL_ROLES } || key == "contenteditable" && !value.equals("false", ignoreCase = true)
   }
 }
 
@@ -36,11 +36,11 @@ private fun JsonObject.isControl(): Boolean {
  * it for itself, with no other control on the way. A label may be pressed on its own field.
  */
 private fun JsonObject.holds(id: Int): Boolean {
-  val label = name().equals("LABEL", ignoreCase = true)
+  val fields = if (name().equals("LABEL", ignoreCase = true)) setOf("INPUT", "SELECT", "TEXTAREA") else emptySet()
   val open = ArrayDeque(listOf(this))
   while (open.isNotEmpty()) {
     val node = open.removeLast()
-    if (node !== this && !label && node.isControl()) continue
+    if (node !== this && node.name().uppercase() !in fields && node.isControl()) continue
     if (node.id() == id) return true
     for (key in listOf("children", "shadowRoots")) (node[key] as? JsonArray)?.mapNotNullTo(open) { it as? JsonObject }
   }

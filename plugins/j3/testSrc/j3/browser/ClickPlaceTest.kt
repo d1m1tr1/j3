@@ -60,10 +60,11 @@ class ClickPlaceTest {
   @Test
   fun `another control inside of the element is not pressed in its place`() {
     for (inside in listOf("BUTTON", "A", "INPUT", "SELECT", "TEXTAREA", "SUMMARY", "IFRAME")) assertNull(Page(on = words, inside = "\"nodeName\":\"$inside\"", name = "DIV").place(), inside)
-    for (role in listOf("button", "Link", "checkbox", "menuitem")) assertNull(Page(on = words, inside = "\"nodeName\":\"DIV\",\"attributes\":[\"class\",\"a\",\"role\",\"$role\"]", name = "DIV").place(), role)
+    for (role in listOf("button", "Link", "checkbox", "menuitem", "switch checkbox", "none  link")) assertNull(Page(on = words, inside = "\"nodeName\":\"DIV\",\"attributes\":[\"class\",\"a\",\"role\",\"$role\"]", name = "DIV").place(), role)
     assertNull(Page(on = words, inside = "\"nodeName\":\"DIV\",\"attributes\":[\"contenteditable\",\"\"]", name = "DIV").place())
     assertEquals(ClickPlace(110, 200), Page(on = words, inside = "\"nodeName\":\"svg\",\"attributes\":[\"role\",\"img\"]").place())
     assertEquals(ClickPlace(110, 200), Page(on = words, inside = "\"nodeName\":\"INPUT\"", name = "LABEL").place(), "a label presses its own field")
+    for (inside in listOf("A", "BUTTON")) assertNull(Page(on = words, inside = "\"nodeName\":\"$inside\"", name = "LABEL").place(), "$inside in a label is something else")
   }
 
   @Test
