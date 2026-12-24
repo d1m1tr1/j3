@@ -125,6 +125,7 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
       },
       version = { id -> j3.agents.AgentPrograms.installed(id).second },
     ),
+    switch = { j3.settings.J3SettingsService.getInstance().let { it.isLoaded && it.values.value.suggestNextMessage } },
   )
 
   private val sessions = SessionRegistry { id ->

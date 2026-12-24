@@ -68,7 +68,7 @@ class ReplySuggestions(
   val now: StateFlow<ReplyOffers?> = _now
 
   /** What the agent proposed before the end of the turn was written here. */
-  private var early: List<String>? = null
+  private var early: j3.agents.Proposal? = null
   /** The agent's own, and the answer of the request: that one stays where it stands when it came first. */
   private var own: List<String> = emptyList()
   private var answer: String? = null
@@ -89,7 +89,8 @@ class ReplySuggestions(
    */
   fun ended(reply: EndedReply, asked: Boolean = false, requests: Boolean = false, blocked: Boolean = false): Unit = synchronized(lock) {
     clear()
-    val came = early
+    // One of the reply before can arrive here late: it is not for this one.
+    val came = early?.takeIf { it.current() }?.texts
     early = null
     if (blocked) return
     val rules = offerRules(reply)
@@ -113,10 +114,11 @@ class ReplySuggestions(
    * The agent proposes [texts], which passed the checks, in place of what it proposed before; none withdraws it. A request
    * that has not answered yet is not needed any more.
    */
-  fun proposed(texts: List<String>): Unit = synchronized(lock) {
+  fun proposed(texts: List<String>, current: () -> Boolean = { true }): Unit = synchronized(lock) {
+    if (!current()) return
     val now = _now.value
     if (now == null) {
-      early = texts
+      early = j3.agents.Proposal(texts, current)
       return
     }
     if (!now.rules.agent || now.over) return

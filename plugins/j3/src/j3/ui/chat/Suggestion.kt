@@ -167,12 +167,14 @@ data class Suggesting(
   val all: List<String>, val taken: Int? = null, val over: Boolean = false,
   /** [j3.sessions.ThreadSession.offers] when they were offered: once it has moved, they are over. */
   val at: Long = 0,
+  /** The user wrote in the prompt since: what stands there is theirs. Not so for a file that they attached, which only ends the round. */
+  val theirs: Boolean = false,
 ) {
   /** Whether the prompt, which reads [text], holds a take that nobody changed: j3's words, and not yet the user's. */
-  fun stands(text: String): Boolean = !over && standing(text)
+  fun stands(text: String): Boolean = !theirs && standing(text)
 
   /** The user wrote in the prompt: what stands there is theirs from here on, also when it reads as the suggestion does. */
-  fun written(): Suggesting = if (over) this else copy(over = true)
+  fun written(): Suggesting = if (theirs) this else copy(over = true, theirs = true)
 
   /** The text of the take while it stands untouched in the prompt. */
   private fun standing(text: String): Boolean = taken != null && all.getOrNull(taken) == text
@@ -211,7 +213,7 @@ data class Suggesting(
    * Anything else is the user's: a typed character or a paste removes the suggestion for this turn, and the first
    * edit of a take ends the swapping.
    */
-  fun edited(text: String): Suggesting = if (over || standing(text) || (taken == null && text.isEmpty())) this else copy(over = true)
+  fun edited(text: String): Suggesting = if (theirs || standing(text) || (taken == null && text.isEmpty())) this else written()
 
   /**
    * The suggestions of the same ended turn are now [list]: something came or was read a moment later. What is offered
@@ -236,7 +238,7 @@ data class Suggesting(
   fun escape(text: String): Pair<Suggesting, EscapeDid> = when {
     over -> this to EscapeDid(taken = false, clears = false)
     offered(text) != null -> copy(over = true) to EscapeDid(taken = true, clears = false)
-    standing(text) -> copy(over = true) to EscapeDid(taken = true, clears = true)
+    standing(text) -> written() to EscapeDid(taken = true, clears = true)
     else -> this to EscapeDid(taken = false, clears = false)
   }
 }

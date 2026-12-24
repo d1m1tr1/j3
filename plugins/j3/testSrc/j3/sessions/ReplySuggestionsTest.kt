@@ -156,4 +156,18 @@ class ReplySuggestionsTest {
     replies.answered(2, "Twice")
     assertEquals(ReplyOffers(reply(2)), now)
   }
+
+  @Test
+  fun `Codex on 41b9fcb04dd2 - a list that was read late is not for the next reply`() {
+    var current = true
+    replies.ended(reply(1))
+    replies.begun()
+    // Read in the moment between the start of the turn and its message going to the agent.
+    replies.proposed(listOf("Of the reply before")) { current }
+    current = false
+    replies.ended(reply(2))
+    assertEquals(emptyList<String>(), now?.texts)
+    replies.proposed(listOf("Late")) { current }
+    assertEquals(emptyList<String>(), now?.texts)
+  }
 }

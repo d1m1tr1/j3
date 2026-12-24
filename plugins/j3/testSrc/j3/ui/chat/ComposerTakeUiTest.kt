@@ -14,6 +14,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
@@ -58,6 +59,8 @@ class ComposerTakeUiTest {
   fun settle() = awaitSwingTimers()
 
   private var shown by mutableStateOf(true)
+  /** Nothing is offered yet, as while the box waits for the agent's own. */
+  private var waiting by mutableStateOf(false)
   private var strip by mutableStateOf<SwitchLine?>(null)
 
   /** A thread whose first turn has ended, with [OFFERED] in its empty box while nothing runs. */
@@ -77,7 +80,7 @@ class ComposerTakeUiTest {
             JewelTheme(testTheme(kit), swingCompatMode = false) {
               CompositionLocalProvider(LocalKit provides kit) {
                 Box(Modifier.size(700.dp, 500.dp)) {
-                  if (shown) Composer(state.copy(suggestions = if (state.running || state.suggestionsOf == null) emptyList() else listOf(OFFERED, "Continue"), switchLine = strip), model)
+                  if (shown) Composer(state.copy(suggestions = if (state.running || waiting || state.suggestionsOf == null) emptyList() else listOf(OFFERED, "Continue"), switchLine = strip), model)
                 }
               }
             }
@@ -228,5 +231,75 @@ class ComposerTakeUiTest {
     assertEquals(true, session.replies.now.value!!.over)
     assertEquals(number, session.offers.value)
     assertEquals(emptyList<String>(), model.state.value.suggestions)
+  }
+
+  @Test
+  fun `Codex on 41b9fcb04dd2 - a file that was attached to a take and taken out again does not make it the user's`() = box { model, _ ->
+    take()
+    val file = java.nio.file.Files.createTempFile("take", ".txt").also { java.nio.file.Files.writeString(it, "x") }
+    ComposerRequests.attach(model.threadId, listOf(file))
+    waitUntil("the chip is there", 15_000) { ComposerDev.chips[model.threadId].orEmpty().isNotEmpty() }
+    assertEquals(OFFERED, typed())
+    asks(model)
+    assertEquals("", typed())
+    java.nio.file.Files.delete(file)
+  }
+
+  @Test
+  fun `Codex on 41b9fcb04dd2 - while the draft is being read nothing is taken, and the user's words of before come`() {
+    var goes = java.util.concurrent.CountDownLatch(1)
+    box { model, _ ->
+      shown = false
+      waitForIdle()
+      Drafts().write(model.threadId, "My words of before", emptyList())
+      model.beforeDraftRead = { goes.await() }
+      shown = true
+      waitForIdle()
+      field().requestFocus()
+      key(Key.Tab)
+      waitForIdle()
+      assertEquals("", typed(), "taken before the draft was there")
+      goes.countDown()
+      waitUntil("the draft is there", 15_000) { "My words of before" in typed() }
+    }
+  }
+
+  @Test
+  fun `Codex on 41b9fcb04dd2 - a word typed before anything is offered ends the wait in every window`() = box { model, session ->
+    // The next reply, with nothing offered.
+    waiting = true
+    runBlocking { session.send("count") }
+    waitUntil("its end is known", 15_000) { model.state.value.suggestionsOf == session.offers.value }
+    waitForIdle()
+    assertEquals(false, session.replies.now.value?.over)
+    field().requestFocus()
+    field().performTextInput("a")
+    waitForIdle()
+    assertEquals(true, session.replies.now.value?.over)
+  }
+
+  @Test
+  fun `Codex on 41b9fcb04dd2 - what the box sends says what of it the user wrote, and nothing of what came back into it`() = box { model, session ->
+    // A message that waits, with a comment in it, comes back for an edit.
+    model.send("two-asks")
+    waitUntil("it waits for an approval", 15_000) { model.state.value.running && model.state.value.openRequests > 0 }
+    session.queue(j3.agents.Message("src/App.kt:3 val key = 1", typed = null))
+    waitUntil("it waits", 15_000) { model.state.value.queued.size == 1 }
+    val back = model.state.value.queued.single()
+    onNodeWithContentDescription("message 1 of 1", substring = true).performClick()
+    onNodeWithText("Edit").performClick()
+    waitForIdle()
+    assertEquals(back.text, typed())
+    field().performTextInput(" and mine")
+    waitForIdle()
+    field().performKeyInput { pressKey(Key.Enter) }
+    waitUntil("it waits again", 15_000) { model.state.value.queued.size == 1 }
+    assertEquals(null, session.queued.value.single().typed)
+    waitForIdle()
+    field().performTextInput("Round the totals")
+    waitForIdle()
+    field().performKeyInput { pressKey(Key.Enter) }
+    waitUntil("both wait", 15_000) { model.state.value.queued.size == 2 }
+    assertEquals("Round the totals", session.queued.value.last().typed)
   }
 }

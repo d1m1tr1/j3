@@ -622,9 +622,11 @@ class AcpAgentConnection(
 
   private val suggestions = SuggestionWire()
 
-  override fun askForSuggestions() { suggestions.asks = true }
+  override fun askForSuggestions(wanted: () -> Boolean) { suggestions.wanted = wanted }
 
-  override val suggestionUpdates: Flow<List<String>> = suggestions.news
+  override val asksSuggestions: Boolean get() = suggestions.asks
+
+  override val suggestionUpdates: Flow<j3.agents.Proposal> = suggestions.news
 
   override val codexUpdates: Flow<j3.agents.CodexUpdate> get() = codex?.updates ?: emptyFlow()
 

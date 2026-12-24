@@ -184,8 +184,11 @@ class ComposerSuggestionUiTest {
         waitForIdle()
         assertEquals(before + 1, whole(), "$name: the tooltip")
         capturePanel("prompt", "$name-long", wide, 420)
-        field.performKeyInput { pressKey(Key.Tab) }
-        waitForIdle()
+        // Until the draft is read a press does nothing.
+        waitUntil("it is taken", 10_000) {
+          if (field.fetchSemanticsNode().config[SemanticsProperties.EditableText].text.isEmpty()) field.performKeyInput { pressKey(Key.Tab) }
+          field.fetchSemanticsNode().config[SemanticsProperties.EditableText].text.isNotEmpty()
+        }
         assertEquals(long, field.fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
         // All of it stands in the box: no line of it is cut or scrolled away.
         val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()

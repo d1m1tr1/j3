@@ -81,7 +81,8 @@ class SuggestionRequests(
     }
   }
 
-  private fun full(agentId: String): Boolean = limits(agentId).any { it.status == "rejected" || (it.usedPercent ?: 0.0) >= FULL_FROM }
+  /** Whether the account of the agent [agentId] is too full for a request, as far as it is known. */
+  fun full(agentId: String): Boolean = limits(agentId).any { it.status == "rejected" || (it.usedPercent ?: 0.0) >= FULL_FROM }
 
   /** Call under [lock]. */
   private fun startsToday(count: Count): Int {
@@ -141,7 +142,7 @@ class SuggestionRequests(
         val over = CompletableFuture<AgentEnd>()
         // Known to the gate before the program is there: an update waits for its end whatever happens here.
         track(over)
-        try { provider.ask(prompt, wanted) { over.complete(it) } }
+        try { provider.ask(prompt, { wanted() && !full(agentId) }) { over.complete(it) } }
         // One that never came to tell it: nobody knows what still runs.
         finally { over.complete(AgentEnd(unsure = true)) }
       }

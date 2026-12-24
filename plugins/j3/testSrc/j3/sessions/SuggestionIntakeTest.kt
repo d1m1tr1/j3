@@ -179,11 +179,11 @@ class SuggestionIntakeTest {
         fun texts() = f.session.replies.now.value?.texts
         // Nobody knows yet that this agent does it.
         assertEquals(false to false, f.session.replies.now.value!!.waits to hub.proposes("scripted"))
-        f.agent().proposals.send(listOf("/clear", "go", "Run  the\ntests", "x".repeat(121), "run the tests", "Commit it"))
+        f.agent().proposals.send(j3.agents.Proposal(listOf("/clear", "go", "Run  the\ntests", "x".repeat(121), "run the tests", "Commit it")))
         f.await("they are there") { texts()?.isNotEmpty() == true }
         assertEquals(listOf("Run the tests", "Commit it"), texts())
         assertEquals(true, hub.proposes("scripted"))
-        f.agent().proposals.send(emptyList())
+        f.agent().proposals.send(j3.agents.Proposal(emptyList()))
         f.await("they are withdrawn") { texts() == emptyList<String>() }
         f.session.send("again")
         assertEquals(true, f.session.replies.now.value!!.waits)
@@ -193,6 +193,22 @@ class SuggestionIntakeTest {
         assertNull(f.session.replies.now.value)
         f.session.close()
         assertEquals(emptyMap<String, String>(), hub.asking.value)
+      }
+      finally { f.session.close() }
+    }
+  }
+
+  @Test
+  fun `Codex on 41b9fcb04dd2 - a no of the user while the agent starts is a no, and Settings does not say that it asks`() = withTempHome {
+    agentTest { background ->
+      val on = kotlinx.coroutines.flow.MutableStateFlow(true)
+      val hub = SuggestionHub(on)
+      val f = ThreadSessionOwnTurnTest.fixture(background, folder = "/tmp", suggesting = hub, starts = { it.greeting = { on.value = false } })
+      try {
+        f.session.send("go")
+        assertEquals(false, f.agent().asked)
+        assertEquals(emptyMap<String, String>(), hub.asking.value)
+        assertNull(f.session.replies.now.value)
       }
       finally { f.session.close() }
     }

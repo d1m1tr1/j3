@@ -86,7 +86,7 @@ class CodexSuggestionTest {
     val changes = listOf(
       "\"isolatedDynamicTools\":true," to "", "\"isolatedDynamicTools\":true" to "\"isolatedDynamicTools\":false", "\"isolatedDynamicTools\":true" to "\"isolatedDynamicTools\":\"true\"",
       "\"ephemeral\":true" to "\"ephemeral\":false", "\"ephemeral\":true," to "", "\"path\":null" to "\"path\":\"/x/rollout.jsonl\"", "\"id\":\"th-1\"," to "", "\"id\":\"th-1\"" to "\"id\":\"\"",
-      "\"turns\":[]" to "\"turns\":[{}]", "\"model\":\"gpt-6-luna\"" to "\"model\":\"gpt-6.2-sol\"", "\"modelProvider\":\"openai\"" to "\"modelProvider\":\"azure\"", ",\"modelProvider\":\"openai\"" to "",
+      "\"turns\":[]" to "\"turns\":[{}]", ",\"turns\":[]" to "", "\"path\":null," to "", "\"model\":\"gpt-6-luna\"" to "\"model\":\"gpt-6.2-sol\"", "\"modelProvider\":\"openai\"" to "\"modelProvider\":\"azure\"", ",\"modelProvider\":\"openai\"" to "",
       "\"reasoningEffort\":\"low\"" to "\"reasoningEffort\":\"medium\"", ",\"reasoningEffort\":\"low\"" to "", "\"isolatedDynamicTools\":true" to "\"isolatedDynamicTools\":true,\"instructionSources\":[\"/x/AGENTS.md\"]",
       "\"isolatedDynamicTools\":true" to "\"isolatedDynamicTools\":true,\"environments\":[{\"id\":\"local\"}]",
     )
@@ -204,5 +204,38 @@ class CodexSuggestionTest {
     version = "0.179.0"
     codex.ask("PROMPT", { true }) {}
     assertEquals(2, methods().count { it == "initialize" })
+  }
+
+  @Test
+  fun `Codex on 41b9fcb04dd2 - only what is of the turn that was started counts, also when it came before the answer to the request`() = agentTest {
+    val other = said("Of another turn").replace("tu-1", "tu-0")
+    val otherEnd = over.replace("tu-1", "tu-0")
+    val none = said("Of no turn").replace("\"turnId\":\"tu-1\",", "")
+    fun early(vararg before: String, result: String = turn) = "!" + (before.toList() + """{"jsonrpc":"2.0","id":4,"result":$result}""").joinToString("\n")
+    fun later(vararg news: String) = program("turn/start" to (listOf(turn) + news).joinToString("\n"))
+    assertEquals(SuggestionAnswer.Said("Run it", 900), ask(later(other, usage(7, "tu-0"), otherEnd, said("Run it"), none, usage(900), over)))
+    // Three lines before the answer: they are kept, and those of the turn are read then.
+    val script = program("turn/start" to early(other, said("Run it"), usage(900), otherEnd, over))
+    assertEquals(SuggestionAnswer.Said("Run it", 900), ask(script))
+    // No answer to the request: nothing is known to be of it.
+    assertEquals(SuggestionAnswer.Failed("time"), ask(program("turn/start" to "!" + listOf(said("Run it"), usage(900), over).joinToString("\n")), limitMs = 1_500))
+    // An end that does not say how, and a last number after the end.
+    assertEquals(SuggestionAnswer.Failed("form", 900), ask(later(said("Run it"), usage(900), over.replace(",\"status\":\"completed\"", ""))))
+    assertEquals(SuggestionAnswer.Said("Run it", 25_000), ask(later(said("Run it"), usage(900), over, usage(25_000))))
+  }
+
+  @Test
+  fun `Codex on 41b9fcb04dd2 - neither much news nor a program that reads nothing goes past the limit`() = agentTest {
+    val chatter = program("initialize" to "-")
+    Files.writeString(chatter, Files.readString(chatter).replaceFirst("while IFS", "( while :; do echo '${news("x", "{}")}'; done ) &\nwhile IFS"))
+    val deaf = folder.resolve("deaf").also { Files.writeString(it, "#!/bin/sh\necho '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}'\necho '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":$models}'\necho '{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":$opened}'\nexec sleep 60\n"); it.toFile().setExecutable(true) }
+    for ((file, prompt) in listOf(chatter to "PROMPT", deaf to "x".repeat(4_000_000))) {
+      val began = System.nanoTime()
+      var told: AgentEnd? = null
+      val answer = codex(file, 1_000).ask(prompt, { true }) { told = it }
+      assertTrue(answer is SuggestionAnswer.Failed, "$answer")
+      assertTrue((System.nanoTime() - began) / 1_000_000 < 9_000, "${(System.nanoTime() - began) / 1_000_000} ms")
+      assertTrue(told!!.allEnded)
+    }
   }
 }

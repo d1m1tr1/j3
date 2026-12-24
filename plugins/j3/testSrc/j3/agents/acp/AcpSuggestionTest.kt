@@ -36,7 +36,7 @@ class AcpSuggestionTest {
     val own = CopyOnWriteArrayList<Unit>()
     try {
       connection.start(folder)
-      scope.launch { connection.suggestionUpdates.collect { lists += it } }
+      scope.launch { connection.suggestionUpdates.collect { lists += it.texts } }
       scope.launch { connection.ownTurnSignals.collect { own += it } }
       val events = connection.prompt("go").toList()
       while (!Files.exists(folder.resolve("over"))) delay(5)
@@ -114,5 +114,35 @@ class AcpSuggestionTest {
         connection.close()
       }
     }
+  }
+
+  @Test
+  fun `Codex on 41b9fcb04dd2 - a list is of the reply before it, also when it is read after the next message went`() = agentTest { scope ->
+    val connection = processForPrompt(scope, listOf(said, end, suggests(text("Run the tests")), "request", end, "read -r line").joinToString("\n"))
+    connection.askForSuggestions()
+    try {
+      connection.start(folder)
+      connection.prompt("one").toList()
+      val got = kotlinx.coroutines.CompletableDeferred<j3.agents.Proposal>()
+      scope.launch { connection.suggestionUpdates.collect { got.complete(it) } }
+      val proposal = got.await()
+      assertTrue(proposal.current())
+      connection.prompt("two").toList()
+      assertFalse(proposal.current())
+    }
+    finally { connection.close() }
+  }
+
+  @Test
+  fun `Codex on 41b9fcb04dd2 - a no of the user while the agent starts keeps the capability out of the greeting`() = agentTest { scope ->
+    val connection = processForPrompt(scope, listOf(end, "read -r line").joinToString("\n"))
+    var on = true
+    connection.askForSuggestions { on }
+    on = false
+    try {
+      connection.start(folder)
+      assertFalse(connection.asksSuggestions)
+    }
+    finally { connection.close() }
   }
 }

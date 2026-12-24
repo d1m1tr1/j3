@@ -86,11 +86,13 @@ fun sendTaken(
   pressedAt: Long? = null,
   /** The text is a suggestion that the user took and did not change. Not for a message that is steered. */
   take: j3.sessions.SuggestionTake? = null,
+  /** What of [text] the user wrote; null when that is not known. */
+  typed: String? = null,
 ): Sent {
   val pending = taken.pending
   if (text.isBlank() && pending.isEmpty() && attachments.isEmpty() && quotes.isEmpty()) return Sent.NOTHING
   val ids = taken.ids
-  val message = Message(formatReview(pending, text), attachments, selections, selectionsFolder, runCard, quotes, typed = text)
+  val message = Message(formatReview(pending, text), attachments, selections, selectionsFolder, runCard, quotes, typed = typed)
   // Let go once: another message can have been promised them since.
   val released = java.util.concurrent.atomic.AtomicBoolean()
   val release = { if (released.compareAndSet(false, true)) comments.release(ids) }

@@ -26,23 +26,37 @@ private val ACTIVITY = setOf("agent_message_chunk", "agent_thought_chunk", "tool
  * reach the turn that is open, and it opens none.
  */
 internal class SuggestionWire {
-  /** The agent is asked for them, with its greeting. */
+  /** Whether the agent may be asked for them, looked at as its greeting goes: the user can say no while it starts. */
+  @Volatile var wanted: () -> Boolean = { false }
+
+  /** The greeting asked for them. */
   @Volatile var asks = false
+    private set
+
+  /** Counts the prompts: a list belongs to the reply of the one before it. */
+  @Volatile private var prompts = 0
 
   /** What came while a prompt was open: it counts only when nothing of the agent comes after it. */
   private var held: List<String>? = null
 
-  private val lists = Channel<List<String>>(Channel.CONFLATED)
+  private val lists = Channel<j3.agents.Proposal>(Channel.CONFLATED)
+
+  private fun tell(texts: List<String>) {
+    val of = prompts
+    lists.trySend(j3.agents.Proposal(texts) { prompts == of })
+  }
 
   /** Each list that the agent proposed for the reply that is over, as it came: the texts of the entries that are text only. An empty one withdraws. */
-  val news: Flow<List<String>> = lists.receiveAsFlow()
+  val news: Flow<j3.agents.Proposal> = lists.receiveAsFlow()
 
   /** [frame] as it goes to the agent: the greeting says that j3 shows suggestions. */
   fun outgoing(frame: TransportFrame): TransportFrame {
-    if (!asks || frame !is TransportFrame.Single) return frame
+    if (frame !is TransportFrame.Single) return frame
     val message = frame.message as? JsonRpcRequest ?: return frame
     if (message.method.name != "initialize") return frame
     val params = message.params as? JsonObject ?: return frame
+    if (!wanted()) return frame
+    asks = true
     val told = params["clientCapabilities"] as? JsonObject ?: JsonObject(emptyMap())
     val session = told["session"] as? JsonObject ?: JsonObject(emptyMap())
     val capabilities = JsonObject(told + ("session" to JsonObject(session + ("promptSuggestions" to JsonObject(emptyMap())))))
@@ -52,13 +66,14 @@ internal class SuggestionWire {
   /** A prompt goes to the agent: what it proposed before is over. */
   @Synchronized
   fun prompted() {
+    prompts++
     held = null
   }
 
   /** The prompt has its result. */
   @Synchronized
   fun answered() {
-    held?.let { lists.trySend(it) }
+    held?.let(::tell)
     held = null
   }
 
@@ -78,7 +93,7 @@ internal class SuggestionWire {
     // In another form than the draft has now: j3 shows nothing, and nothing else changes.
     val entries = update["suggestions"] as? JsonArray ?: return true
     val texts = entries.take(ENTRIES_READ).mapNotNull(::textOf)
-    if (inPrompt) held = texts else lists.trySend(texts)
+    if (inPrompt) held = texts else tell(texts)
     return true
   }
 

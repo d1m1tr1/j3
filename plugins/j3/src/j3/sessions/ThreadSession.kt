@@ -4129,13 +4129,13 @@ class ThreadSession(
   private fun usersThread(thread: j3.threads.J3Thread): Boolean = !thread.isReview && thread.startedBy == null
 
   /** The agent of [from] proposes [texts] after its last reply, in place of what it proposed before. What does not pass the checks is not there. */
-  private fun agentProposed(from: AgentConnection, texts: List<String>) {
-    if (connection !== from || suggesting?.on?.value != true) return
+  private fun agentProposed(from: AgentConnection, proposal: j3.agents.Proposal) {
+    if (connection !== from || suggesting?.isOn != true || !proposal.current()) return
     val user = (store.transcript(threadId).lastOrNull { it is TranscriptItem.UserMessage } as? TranscriptItem.UserMessage)?.text
     val mask = handoffMask(talk.secretsOf(threadId) + talkTools?.secrets?.invoke().orEmpty())
-    val good = texts.asSequence().mapNotNull { suggestionText(it, user, mask) }.distinctBy { it.lowercase() }.take(SUGGESTIONS_KEPT).toList()
+    val good = proposal.texts.asSequence().mapNotNull { suggestionText(it, user, mask) }.distinctBy { it.lowercase() }.take(SUGGESTIONS_KEPT).toList()
     if (good.isNotEmpty()) suggesting.proposedItself(store.get(threadId)?.agentId ?: agent.id)
-    replies.proposed(good)
+    replies.proposed(good, proposal.current)
   }
 
   /** What the user typed in the last message that the agent has; null when nobody said. In memory only. */
@@ -4156,12 +4156,22 @@ class ThreadSession(
   }
 
   /**
+   * Whether the thread is as a request needs it: asked before it is planned, before it starts, and before a word goes. The agent
+   * does not do it itself, and is the thread's; nothing plans, works in the background or waits for the user's decision.
+   */
+  private fun mayRequest(hub: SuggestionHub, agentId: String): Boolean {
+    val thread = store.get(threadId) ?: return false
+    return hub.isOn && thread.agentId == agentId && !hub.proposes(agentId) && thread.permissionMode != PermissionMode.PLAN && thread.liveWork == 0 &&
+           hub.requests?.full(agentId) == false && j3.threads.decisions(store.transcript(threadId)).none { it.reply == null }
+  }
+
+  /**
    * What a request after the reply of [thread] sends; null when none is made: another agent or program does it, nobody would see
    * it, something still works in the background, or it is not known what the user typed.
    */
   private fun requestAfter(thread: j3.threads.J3Thread): String? {
     val requests = suggesting?.requests ?: return null
-    if (suggesting.proposes(thread.agentId) || thread.liveWork > 0 || boxes.value.values.none { it.shown && it.focused && it.empty }) return null
+    if (!mayRequest(suggesting, thread.agentId) || boxes.value.values.none { it.shown && it.focused && it.empty }) return null
     val typed = typedLast?.takeIf { it.isNotBlank() } ?: return null
     val items = store.transcript(threadId)
     val said = items.drop(items.indexOfLast { it is TranscriptItem.UserMessage } + 1).lastOrNull { it is TranscriptItem.AgentMessage } as? TranscriptItem.AgentMessage
@@ -4177,7 +4187,7 @@ class ThreadSession(
   private fun requestNext(number: Long, agentId: String, prompt: String) {
     val hub = suggesting ?: return
     val requests = hub.requests ?: return
-    fun open(focus: Boolean) = hub.on.value && replies.expects(number) && boxes.value.values.any { it.shown && it.empty && (it.focused || !focus) }
+    fun open(focus: Boolean) = replies.expects(number) && mayRequest(hub, agentId) && boxes.value.values.any { it.shown && it.empty && (it.focused || !focus) }
     scope.launch {
       var good: String? = null
       try {
@@ -4187,7 +4197,8 @@ class ThreadSession(
           val work = async { requests.ask(agentId, prompt) { open(focus = true) } }
           // Another window that comes to the front does not end it. All else does.
           val watch = launch {
-            merge(replies.now, boxes, hub.on).first { !open(focus = false) }
+            // The store too: a mode, work in the background and a decision are told there.
+            merge(replies.now, boxes, hub.on, hub.own, store.revision).first { !open(focus = false) }
             work.cancel()
           }
           try { work.await() }
@@ -4216,13 +4227,14 @@ class ThreadSession(
 
   /** The turn is over and written: from here on a next message can be suggested. Not with a message in the queue, also once that is gone. */
   private fun replied(thread: j3.threads.J3Thread?, outcome: TurnOutcome, reason: String?, byUser: Boolean) {
-    if (thread == null || suggesting?.on?.value == false) return
+    if (thread == null) return
+    // What ends the offers from here on is for this reply too: with another number it is over before it was told.
+    val number = _offers.value
     val ended = EndedReply(0, thread.agentId, outcome, reason, byUser, ownThread = usersThread(thread), plans = thread.permissionMode == PermissionMode.PLAN, folder = thread.workDir)
     // Read before the lock: it reads the conversation. A message in the queue is asked about first, as this counts the replies.
     val prompt = if (!offerRules(ended).request || synchronized(gate) { pending.isNotEmpty() }) null else requestAfter(thread)
     synchronized(gate) {
-      if (retired || switching != null) return
-      val number = _offers.value
+      if (retired || switching != null || number != _offers.value || suggesting?.isOn == false) return
       replies.ended(
         ended.copy(number = number), requests = prompt != null,
         asked = connection != null && connection === askedForSuggestions && suggesting?.waitsFor(thread.agentId) == true,
@@ -6631,8 +6643,8 @@ class ThreadSession(
       val codex = j3.threads.codexForms(agent.id, threadId)
       if (codex) fresh.enableCodexBackground()
       // Not in a review, nor in a thread that an agent started: nobody writes there, and each proposal can cost a request.
-      val suggests = suggesting?.on?.value == true && usersThread(thread)
-      if (suggests) fresh.askForSuggestions()
+      val suggests = suggesting?.isOn == true && usersThread(thread)
+      if (suggests) fresh.askForSuggestions { suggesting.isOn }
       val info = if (tools == null) fresh.start(Path.of(thread.workDir), thread.sessionId, said) else fresh.start(Path.of(thread.workDir), thread.sessionId, said, tools)
       if (fresh is j3.agents.acp.ProcessAgentConnection) {
         fresh.started?.process?.let { j3.ui.web.PreviewRoots.started(threadId, it, agent = true) }
@@ -6730,8 +6742,9 @@ class ThreadSession(
       // A close since the publish took the agent and closed it: it is not used.
       if (connection !== fresh) return endedNotice()
       // From here on: what the agent says about its mode before j3 put it in the thread's mode is not news.
-      askedForSuggestions = fresh.takeIf { suggests }
-      if (suggests) suggesting.asks(threadId, agent.id)
+      askedForSuggestions = fresh.takeIf { suggests && it.asksSuggestions }
+      // The user can have said no while it started.
+      if (suggests && fresh.asksSuggestions) suggesting.asks(threadId, agent.id)
       if (suggests) proposals = scope.launch { fresh.suggestionUpdates.collect { agentProposed(fresh, it) } }
       announcements = scope.launch { fresh.modeAnnouncements.collect { modeAnnouncedBetweenTurns(fresh, it.modeId) } }
       listings = scope.launch { fresh.modelAnnouncements.collect { modelsListed(fresh, it) } }

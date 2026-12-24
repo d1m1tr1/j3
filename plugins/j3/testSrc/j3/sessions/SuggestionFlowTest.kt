@@ -49,14 +49,23 @@ class SuggestionFlowTest {
       f.awaitIdle()
       f.await("its end is known") { !f.session.busy }
     }
+    fun decision() {
+      val question = j3.threads.ThreadDecision("d1", "Which one?", listOf("A", "B"), null, 1L, 1)
+      f.store.append(f.id, j3.threads.TranscriptItem.Notice("d1", "Which one?", isError = false, decision = question))
+    }
     suspend fun settled() = f.await("the request is over") { now?.waits != true }
   }
+
+  private var limits = emptyList<j3.usage.UsageLimit>()
+  private var switch = true
+  /** Runs when the limits are looked at, which is while the end of a reply is being told. */
+  private var looked: () -> Unit = {}
 
   private fun rig(pauseMs: Long = 0, test: suspend CoroutineScope.(Rig) -> Unit) = withTempHome {
     agentTest { background ->
       val fake = Fake()
       val on = MutableStateFlow(true)
-      val hub = SuggestionHub(on, SuggestionRequests(mapOf("scripted" to fake), gate = AgentGate()), pauseMs)
+      val hub = SuggestionHub(on, SuggestionRequests(mapOf("scripted" to fake), { looked(); limits }, gate = AgentGate()), pauseMs) { switch }
       val f = ThreadSessionOwnTurnTest.fixture(background, folder = "/tmp", steers = true, suggesting = hub)
       val rig = Rig(f, fake, on, hub)
       try {
@@ -92,6 +101,7 @@ class SuggestionFlowTest {
       "plan mode" to { r -> r.f.store.update(r.f.id) { it.copy(permissionMode = j3.permissions.PermissionMode.PLAN) }; r.says() },
       "a review" to { r -> r.f.store.update(r.f.id) { it.copy(startedBy = j3.threads.StartedBy("o", "Other")) }; r.says() },
       "switched off" to { r -> r.on.value = false; r.says() },
+      "a decision that waits" to { r -> r.decision(); r.says() },
     )
     for ((what, happens) in cases) rig { r ->
       happens(r)
@@ -111,8 +121,18 @@ class SuggestionFlowTest {
       "the switch" to { r -> r.on.value = false; r.f.session.suggestionsOff() },
       "a turn of the agent's own" to { r -> r.f.agent().wake().let { it.send(AgentEvent.MessageChunk("x")); r.f.await("it runs") { r.now == null }; it.finish() } },
       "another model" to { r -> r.f.session.selectModel("other") },
+      // Codex on 41b9fcb04dd2: the switch before anybody was told of it, another thread that finds that the agent does it itself, and
+      // what the thread can come to need meanwhile.
+      "the switch, not told yet" to { r -> switch = false },
+      "the agent does it itself in another thread" to { r -> r.hub.proposedItself("scripted") },
+      "Plan" to { r -> r.f.store.update(r.f.id) { it.copy(permissionMode = j3.permissions.PermissionMode.PLAN) } },
+      "work in the background" to { r -> r.f.store.update(r.f.id) { it.copy(live = j3.threads.LiveCounts(commands = 1)) } },
+      "an account that is full" to { r -> limits = listOf(j3.usage.UsageLimit("five_hour", null, 80.0, null)) },
+      "a decision" to { r -> r.decision() },
     )
     for ((what, happens) in events) for (late in listOf(false, true)) rig(pauseMs = if (late) 0 else 150) { r ->
+      limits = emptyList()
+      switch = true
       val reached = CompletableDeferred<Unit>()
       val goes = CompletableDeferred<Unit>()
       if (late) r.fake.before = { reached.complete(Unit); goes.await() }
@@ -191,5 +211,24 @@ class SuggestionFlowTest {
     assertFalse(r.hub.requests!!.due("scripted"))
     r.f.session.suggestionTaken("Run the tests")
     repeat(3) { assertTrue(r.hub.requests!!.due("scripted")) }
+  }
+
+  @Test
+  fun `Codex on 41b9fcb04dd2 - what the agent proposes ends a request of another thread that runs`() = rig { r ->
+    r.fake.answer = { awaitCancellation() }
+    r.says()
+    r.f.await("it is asked") { r.fake.prompts.size == 1 }
+    r.hub.proposedItself("scripted")
+    r.f.await("it is cancelled") { r.fake.cancelled.get() == 1 }
+    r.settled()
+  }
+
+  @Test
+  fun `Codex on 41b9fcb04dd2 - what ends the offers while the end of a reply is being told ends them for that reply too`() = rig { r ->
+    looked = { looked = {}; r.f.session.suggestionsOff() }
+    r.says()
+    delay(100)
+    assertEquals(null, r.now)
+    assertEquals(emptyList<String>(), r.fake.prompts.toList())
   }
 }

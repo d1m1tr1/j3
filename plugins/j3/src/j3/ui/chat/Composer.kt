@@ -285,6 +285,8 @@ fun Composer(
       refusal = null
     }
   }
+  /** Which part of the text the user wrote. */
+  val typedText = remember { TypedText() }
   /** What was offered is over: a take that nobody changed leaves the box. What the user wrote stays. */
   fun withdraw() {
     if (suggesting.stands(input.text.toString())) input.clearText()
@@ -386,6 +388,8 @@ fun Composer(
       replace(0, length, text)
       selection = TextRange(length)
     }
+    // Words of the user's that come back, or a prompt: no suggestion, whatever they say.
+    if (text.isNotEmpty()) suggesting = suggesting.written()
     touched()
   }
   /** [steer] hands the message to the agent in the turn it is in; otherwise it is sent, or queued behind that turn. */
@@ -456,9 +460,10 @@ fun Composer(
     val going = attachments
     val leaving = text
     val quoted = model.quoteIds()
+    val typed = typedText.of(text)
     scope.launch {
       try {
-        val press = model.pressFromBox(leaving, going, steer, quoted, take)
+        val press = model.pressFromBox(leaving, going, steer, quoted, take, typed)
         if (take?.withdrawn == true) {
           withdraw()
           return@launch
@@ -729,14 +734,17 @@ fun Composer(
     return true
   }
   fun suggestionKey(key: Key, press: Boolean): Boolean {
-    // What came in this very moment and is not drawn yet was not read: the key is not for it.
+    // What came in this very moment and is not drawn yet was not read: nothing is taken. Nor before the draft is there: the
+    // user's own words of before go first, and nothing may be saved in their place. The press does nothing then: as an ordinary
+    // Tab it would write into the empty box.
     val offer = suggesting.offered(input.text.toString())
-    if (offer != null && offer != drawnOffer.text) return false
+    if (offer != null && (key == Key.Tab || key == Key.DirectionRight) && !menu && (!draftShown.isCompleted || offer != drawnOffer.text)) return true
     val next = input.suggestionKey(key, suggesting, press, menu) ?: return false
     if (press) {
       suggesting = next
       if (key != Key.Escape) {
         touched()
+        typedText.took(input.text.toString())
         model.suggestionTaken(input.text.toString())
       }
     }
@@ -906,7 +914,14 @@ fun Composer(
             state = input,
             enabled = state.missingAgent == null,
             // At the change itself: a change that is taken back before the next look at the box is one too.
-            inputTransformation = { if (!asCharSequence().contentEquals(originalText)) suggesting = suggesting.written() },
+            inputTransformation = {
+              if (!asCharSequence().contentEquals(originalText)) {
+                typedText.changed(originalText.toString(), asCharSequence().toString())
+                // Also while nothing is offered yet: whoever writes needs no suggestion, in this window and in every other.
+                if (!suggesting.over) model.suggestionsDone(suggesting.at)
+                suggesting = suggesting.written()
+              }
+            },
             textStyle = Kit.type.chat.copy(color = Kit.colors.ink),
             cursorBrush = androidx.compose.ui.graphics.SolidColor(Kit.colors.ink),
             decorator = { inner ->

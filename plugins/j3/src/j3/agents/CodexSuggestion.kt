@@ -32,6 +32,8 @@ private const val LINES = 20_000
 private const val PAGES = 10
 /** How long the numbers of a turn that is over are waited for. */
 private const val USAGE_WAIT_MS = 500L
+/** And when some came before: a last, larger number can follow. */
+private const val USAGE_LAST_MS = 150L
 
 private val LUNA = Regex("""gpt-(\d+(?:\.\d+)*)-luna""")
 private const val PROVIDER = "openai"
@@ -88,7 +90,9 @@ internal class CodexOutcome(val said: SuggestionAnswer?)
 private class Over(val said: SuggestionAnswer?) : RuntimeException(null, null, false, false)
 
 /** The talk with one app server over [process], up to [deadline] of [System.nanoTime]. Blocking; an interrupt ends it. */
-private class CodexExchange(process: Process, private val deadline: Long) {
+private class CodexExchange(private val process: Process, private val deadline: Long) {
+  @Volatile private var over = false
+
   private val output = process.outputStream.bufferedWriter()
   private val lines = LinkedBlockingQueue<String>()
   private var lastId = 0
@@ -100,7 +104,24 @@ private class CodexExchange(process: Process, private val deadline: Long) {
       try { while (true) lines += read.next() ?: break } catch (_: java.io.IOException) {}
       lines += GONE
     }
+    // Ends the program at the deadline whatever this side does: a write waits for as long as nobody reads it.
+    thread(isDaemon = true, name = "j3-next-limit") {
+      try {
+        while (!over) {
+          val left = deadline - System.nanoTime()
+          if (left <= 0) break
+          TimeUnit.NANOSECONDS.sleep(minOf(left, 100_000_000L))
+        }
+        if (!over) {
+          val started = try { process.descendants().toList() } catch (_: RuntimeException) { emptyList() }
+          (started + process.toHandle()).forEach { runCatching { it.destroyForcibly() } }
+        }
+      }
+      catch (_: InterruptedException) {}
+    }
   }
+
+  private val late: Boolean get() = System.nanoTime() >= deadline
 
   fun ask(prompt: String, folder: Path, wanted: () -> Boolean): CodexOutcome = try {
     greet()
@@ -110,8 +131,9 @@ private class CodexExchange(process: Process, private val deadline: Long) {
     CodexOutcome(turn(threadId, prompt))
   }
   catch (e: Over) { CodexOutcome(e.said) }
-  // It ended, or closed its input.
-  catch (_: java.io.IOException) { CodexOutcome(SuggestionAnswer.Failed("ended")) }
+  // It ended, closed its input, or was ended at the deadline.
+  catch (_: java.io.IOException) { CodexOutcome(SuggestionAnswer.Failed(if (late) "time" else "ended")) }
+  finally { over = true }
 
   private fun greet() {
     request("initialize", buildJsonObject {
@@ -169,7 +191,8 @@ private class CodexExchange(process: Process, private val deadline: Long) {
     val made = opened["thread"] as? JsonObject
     val id = made?.word("id")
     val confirmed = made != null && !id.isNullOrBlank() && opened["isolatedDynamicTools"].isTrue() && made["ephemeral"].isTrue() &&
-                    made["path"].isNothing() && (made["turns"].isNothing() || made["turns"].isEmptyList()) &&
+                    // Said in so many words: silence is no proof that it is kept nowhere and has no history.
+                    made["path"] is JsonNull && made["turns"].isEmptyList() &&
                     opened.word("model") == model && opened.word("modelProvider") == PROVIDER && opened.word("reasoningEffort") == EFFORT &&
                     listOf("instructionSources", "environments").all { opened[it].isNothing() || opened[it].isEmptyList() }
     if (!confirmed) throw Over(SuggestionAnswer.Unavailable)
@@ -188,23 +211,27 @@ private class CodexExchange(process: Process, private val deadline: Long) {
         put("threadId", threadId)
         put("input", JsonArray(listOf(buildJsonObject { put("type", "text"); put("text", prompt) })))
       })
-      var over: String? = null
+      var status: String? = null
       var until = deadline
-      while (over == null || tokens == null) {
-        val message = next(until) ?: if (over != null) break else failed("time")
+      // What came before the answer to the request: nobody knows yet of which turn it is.
+      val early = ArrayDeque<JsonObject>()
+      while (true) {
+        val message = (if (turnId != null) early.removeFirstOrNull() else null) ?: next(until) ?: if (status != null) break else failed("time")
         val method = message.word("method")
         if (method == null) {
-          if (message["id"].number() != asked) continue
+          if (message["id"].number() != asked) failed("form")
           val result = message["result"] as? JsonObject ?: failed("refused")
           turnId = (result["turn"] as? JsonObject)?.word("id") ?: failed("form")
           continue
         }
         // It asks for something: a permission, a tool, an answer. It gets none, and there is nothing more to say to it.
         if (message["id"] != null) failed("asked")
+        if (turnId == null) {
+          early += message
+          continue
+        }
         val params = message["params"] as? JsonObject ?: continue
-        if (params.word("threadId") != threadId) continue
-        val of = params.word("turnId") ?: (params["turn"] as? JsonObject)?.word("id")
-        if (turnId != null && of != null && of != turnId) continue
+        if (params.word("threadId") != threadId || (params.word("turnId") ?: (params["turn"] as? JsonObject)?.word("id")) != turnId) continue
         when (method) {
           // Each says all that the thread used so far. It has this one turn.
           "thread/tokenUsage/updated" -> tokens = ((params["tokenUsage"] as? JsonObject)?.get("total") as? JsonObject)?.let(::used) ?: tokens
@@ -222,13 +249,13 @@ private class CodexExchange(process: Process, private val deadline: Long) {
             }
           }
           "turn/completed" -> {
-            over = (params["turn"] as? JsonObject)?.word("status") ?: "completed"
-            // The numbers come before the end, or right after it.
-            until = minOf(deadline, System.nanoTime() + USAGE_WAIT_MS * 1_000_000)
+            status = (params["turn"] as? JsonObject)?.word("status") ?: failed("form")
+            // The last numbers come before the end, or right after it.
+            until = minOf(deadline, System.nanoTime() + (if (tokens == null) USAGE_WAIT_MS else USAGE_LAST_MS) * 1_000_000)
           }
         }
       }
-      if (over != "completed") failed("ended")
+      if (status != "completed") failed("ended")
       val text = answer ?: failed("silent")
       if (text.length > ANSWER_READ) failed("long")
       return if (text.isBlank() || text.trim().trimEnd('.') == "NONE") SuggestionAnswer.Nothing(tokens) else SuggestionAnswer.Said(text, tokens)
@@ -237,7 +264,7 @@ private class CodexExchange(process: Process, private val deadline: Long) {
       // The turn costs for as long as it runs. The program is stopped next in any case.
       turnId?.let { id ->
         val interrupted = Thread.interrupted()
-        try { send("turn/interrupt", buildJsonObject { put("threadId", threadId); put("turnId", id) }) } catch (_: java.io.IOException) {}
+        try { send("turn/interrupt", buildJsonObject { put("threadId", threadId); put("turnId", id) }) } catch (_: java.io.IOException) {} catch (_: Over) {}
         if (interrupted) Thread.currentThread().interrupt()
       }
       throw e
@@ -249,6 +276,7 @@ private class CodexExchange(process: Process, private val deadline: Long) {
     total["totalTokens"].number() ?: total["inputTokens"].number()?.let { input -> total["outputTokens"].number()?.let { input + it } }
 
   private fun write(message: JsonObject) {
+    if (late) throw Over(SuggestionAnswer.Failed("time"))
     output.write(message.toString())
     output.write("\n")
     output.flush()
@@ -278,8 +306,10 @@ private class CodexExchange(process: Process, private val deadline: Long) {
 
   /** The next message; null when none came until [until]. */
   private fun next(until: Long): JsonObject? {
+    // Before each line: one that says much is no reason to go on past the limit.
+    if (System.nanoTime() >= until) return null
     val line = lines.poll((until - System.nanoTime()).coerceAtLeast(0), TimeUnit.NANOSECONDS) ?: return null
-    if (line === GONE) throw Over(SuggestionAnswer.Failed("ended"))
+    if (line === GONE) throw Over(SuggestionAnswer.Failed(if (late) "time" else "ended"))
     return try { Json.parseToJsonElement(line) as? JsonObject } catch (_: kotlinx.serialization.SerializationException) { null }
       ?: throw Over(SuggestionAnswer.Failed("form"))
   }
