@@ -265,6 +265,7 @@ internal fun runInstallAction(action: InstallAction, project: Project?, parent: 
     InstallAction.TRY_AGAIN -> openInstall(project, parent, agentId)
     InstallAction.OPEN_TERMINAL -> openInstall(project, parent, agentId, last = true)
     InstallAction.HAS_ENDED -> AgentInstallsService.getInstance().installs.saidEnded(agentId)
+    InstallAction.SETTINGS -> showJ3Settings(project, SettingsPage.AGENTS, AGENTS_TO_INSTALL)
   }
 }
 
@@ -291,11 +292,12 @@ private val open = HashMap<String, InstallWindow>()
  * the [last] one. On the UI thread; it returns at once.
  */
 fun openInstall(project: Project?, parent: Component?, agentId: String, last: Boolean = false) {
+  // An agent that the user added and that is one of the catalogue is installed as that one.
+  @Suppress("NAME_SHADOWING") val agentId = j3.agents.gateId(agentId)
   open[agentId]?.let { shown ->
     shown.window?.toFront()
     return
   }
-  // An agent that the user added and that is one of the catalogue is installed as that one.
   val name = AgentDefinitions.byId(agentId)?.name ?: agentId
   if (agentId !in MAKER_COMMANDS) {
     installPage(agentId)?.let { BrowserUtil.browse(it) }
@@ -353,7 +355,7 @@ private class InstallWindow(private val project: Project?, parent: Component?, p
         model.look()
         repack()
       }
-      InstallAction.TURN_ON, InstallAction.HAS_ENDED, InstallAction.HOW_TO_INSTALL, InstallAction.HOW_TO_UPDATE, InstallAction.OPEN_TERMINAL -> runInstallAction(action, project, contentPane, agentId, name)
+      InstallAction.TURN_ON, InstallAction.HAS_ENDED, InstallAction.HOW_TO_INSTALL, InstallAction.HOW_TO_UPDATE, InstallAction.OPEN_TERMINAL, InstallAction.SETTINGS -> runInstallAction(action, project, contentPane, agentId, name)
       // What opens a window of its own takes the place of this one.
       InstallAction.SIGN_IN, InstallAction.UPDATE -> {
         val over = window?.owner

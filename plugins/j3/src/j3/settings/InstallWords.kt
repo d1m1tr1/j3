@@ -15,7 +15,7 @@ import j3.agents.versionWord
 enum class InstallAction(val label: String) {
   SIGN_IN(versionWord("install.signIn")), TURN_ON(versionWord("install.turnOn")), UPDATE(j3.agents.UPDATE_LABEL), HOW_TO_UPDATE(j3.agents.RowControl.UPDATE.label),
   LOCATE(j3.agents.RowControl.LOCATE.label), HOW_TO_INSTALL(j3.agents.RowControl.INSTALL.label), TRY_AGAIN(j3.agents.RowControl.RETRY.label),
-  OPEN_TERMINAL(AgentButton.OPEN_TERMINAL.label), HAS_ENDED(AgentButton.HAS_ENDED.label),
+  OPEN_TERMINAL(AgentButton.OPEN_TERMINAL.label), HAS_ENDED(AgentButton.HAS_ENDED.label), SETTINGS(versionWord("strip.settings")),
 }
 
 /** Where an install stands, in words: the [line] in the colour of its [tone], what stands under it, and what can be done. */

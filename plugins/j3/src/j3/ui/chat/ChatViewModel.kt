@@ -131,6 +131,8 @@ data class ChatState(
   val startProblem: String? = null,
   /** What stands over the box after a change of agent; null for nothing. */
   val switchLine: SwitchLine? = null,
+  /** Where the install of the thread's agent stands. It stands in place of [switchLine]; null for nothing. */
+  val installLine: InstallLine? = null,
   /** The thread is new and no agent can run: the box says `No agent`. What is written stays in the box. */
   val noAgent: Boolean = false,
   /** The command of the agent was changed after the user picked it: `Try again` asks about it anew. */
@@ -313,11 +315,16 @@ class ChatViewModel(
   private val signIns: j3.settings.SignIns = j3.settings.SignIns(),
   /** Starts the update of an agent whose program is too old. */
   internal val updates: j3.settings.UpdatePresses = j3.settings.UpdatePresses(),
+  /** The installs of the agents. */
+  private val installs: ThreadInstalls = ThreadInstalls(),
   /** What j3 knows of the agents: a thread without one takes the first that is there. */
   private val agentsThere: AgentsThere = AgentsThere(),
   /** Asks the user before a change of agent, and returns when the question is over. A view that has no window asks nothing, and changes nothing. */
   private val askSwitch: SwitchAsker = SwitchAsker { _, _ -> },
 ) {
+  /** The install that the thread shows. */
+  private val followed = FollowedInstall(store.get(threadId)?.let { installs.runs.value[j3.agents.gateId(it.agentId)] })
+
   /** What [uncommitted] said for the turn that ended at the moment and in the folder of its key; null before it said anything. */
   @Volatile private var uncommittedSaid: Pair<String, Boolean?>? = null
   @Volatile private var uncommittedAsked: String? = null
@@ -1773,6 +1780,32 @@ class ChatViewModel(
     })
   }
 
+  /** Does [action] of the line of an install. Nothing of it sends the message in the box. */
+  internal fun installAction(action: j3.settings.InstallAction) {
+    val line = _state.value.installLine ?: return
+    installs.act(action, j3.agents.gateId(line.agentId), line.agentName)
+  }
+
+  /** `Install…` in the line over the box. */
+  internal fun install(agentId: String) = installs.open(j3.agents.gateId(agentId))
+
+  /** The × of the line of an install. */
+  internal fun hideInstall() {
+    followed.hide()
+    scope.launch(Dispatchers.IO) { refresh() }
+  }
+
+  /** The line of the install of [thread]'s agent, called [name]; null for none. */
+  private fun installLineOf(thread: J3Thread, name: String, running: Boolean): InstallLine? {
+    val id = j3.agents.gateId(thread.agentId)
+    val problem = session.switchProblem.value
+    val run = followed.shown(installs.runs.value[id], needs = problem != null && problem.kind.ofProgram && problem.agentId == thread.agentId, running) ?: return null
+    val ready = agentsThere.ready.value[id]
+    // It was updated since.
+    if (run is j3.settings.InstallRun.Installed && run.tooOld && ready?.state == j3.agents.ReadyState.CHECKED && ready.version != run.version) return null
+    return installLine(run, thread.agentId, name, j3.agents.minimumOf(id), ready?.check?.signedIn, installs.signInOffered(id), j3.settings.canUpdate(ready))
+  }
+
   /** `Send` was pressed in a thread that has no agent: the line over the box asks for one. */
   private val asksForAgent = MutableStateFlow(false)
 
@@ -2489,6 +2522,7 @@ class ChatViewModel(
       notStarted = notStarted,
       startProblem = session.startProblem.value,
       noAgent = noAgent,
+      installLine = if (thread == null || missing != null || noAgent) null else installLineOf(thread, agent?.name ?: agentName, running),
       switchLine = if (thread == null || missing != null) null else if (noAgent) noAgentLine().takeIf { asksForAgent.value } else switchLine(
         thread, agent?.name ?: agentName, session.switchProblem.value, session.queued.value.count { it.from == null }, signIns.offered(agent?.id ?: thread.agentId),
         idle = !running && thread.state != ThreadState.SETTLED, cut = items.any { it is TranscriptItem.Cut },
@@ -2546,7 +2580,8 @@ class ChatViewModel(
     scope.launch { session.canSteer.collect { refresh() } }
     scope.launch { session.startProblem.collect { refresh() } }
     scope.launch { session.switchProblem.collect { refresh() } }
-    scope.launch(Dispatchers.IO) { agentsThere.ready.collect { takeFirstAgent(it) } }
+    scope.launch(Dispatchers.IO) { agentsThere.ready.collect { takeFirstAgent(it); refresh() } }
+    scope.launch { installs.runs.collect { refresh() } }
     scope.launch { session.buildRefused.collect { refresh() } }
     scope.launch { selections.changes.collect { refresh() } }
     scope.launch { quotes.changes.collect { refresh() } }
