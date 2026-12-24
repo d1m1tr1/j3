@@ -664,11 +664,13 @@ internal class J3AgentsConfigurable(
   private val service = J3SettingsService.getInstance()
   private val statesService = AgentStatesService.getInstance()
 
-  /** The states of the page alone, while it holds a program that is not stored; null while the app's are shown. */
-  private val own = mutableStateOf<AgentStates?>(null)
-  private val states: AgentStates get() = own.value ?: AgentsPageDev.states ?: statesService.states
+  /** The page has states of its own while it holds a program that is not stored. */
+  private val look = PageLook({ service.values.value.agentPrograms }, { model.shown.programs }) { programs, before ->
+    statesService.forPage(programs, from = before ?: statesService.states)
+  }
+  private val states: AgentStates get() = look.own ?: AgentsPageDev.states ?: statesService.states
 
-  /** The newest versions for [own]: what the app knows is of the stored programs. */
+  /** The newest versions for the page's own states: what the app knows is of the stored programs. */
   private val ownVersions = mutableStateOf<AgentVersions?>(null)
   private val versions: AgentVersions get() = ownVersions.value ?: AgentVersionsService.getInstance().versions
   private val model: PageModel<AgentsEdited> = PageModel({ service.values.value.let { AgentsEdited(it.customAgents, it.agentPrograms) } }, { service.isLoaded }) { held ->
@@ -699,29 +701,21 @@ internal class J3AgentsConfigurable(
     }
   }
 
-  /**
-   * The page looks for its agents with [programs]. With the stored ones the app's states are shown. With any other the
-   * page has states of its own, which end with it: no thread, no picker and no other page sees what they say.
-   */
+  /** The page looks for its agents with [programs], and has newest versions of its own as long as it has states of its own. */
   private fun lookWith(programs: List<AgentProgram>) {
-    val stored = service.values.value.agentPrograms
-    val wanted = editedPrograms(stored, model.shown.programs, programs)
-    if (wanted.toSet() == stored.toSet()) return showStored()
-    if (own.value?.held?.toSet() == wanted.toSet()) return
-    val before = own.value
-    val made = statesService.forPage(wanted, from = before ?: statesService.states)
-    if (ownVersions.value == null) ownVersions.value = AgentVersionsService.getInstance().forPage()
-    own.value = made
-    before?.close()
-    // Those whose program is another one now, or whose question ran.
-    made.refresh(unasked = true)
+    look.with(programs)
+    versionsAsStates()
   }
 
-  /** The page shows what the app knows. What its own states found is dropped with them. */
+  private fun versionsAsStates() {
+    if (look.own == null) ownVersions.value = null
+    else if (ownVersions.value == null) ownVersions.value = AgentVersionsService.getInstance().forPage()
+  }
+
+  /** The page shows what the app knows. */
   private fun showStored() {
-    own.value?.close()
-    own.value = null
-    ownVersions.value = null
+    look.showStored()
+    versionsAsStates()
   }
 
   private fun form(agent: CustomAgent?) {
@@ -754,7 +748,7 @@ internal class J3AgentsConfigurable(
         val known = versions.newest.value[row.id]?.takeIf { it.program == offer.program.path && (offer.wanted == null || it.version == offer.wanted) && J3SettingsService.getInstance().values.value.agentVersionLook }
         AgentUpdatesService.getInstance().press(
           // What the page changed, over what is stored by now: another window can have changed the rest.
-          project, component, offer, own.value?.let { editedPrograms(service.values.value.agentPrograms, model.shown.programs, model.edited.programs) }, known,
+          project, component, offer, look.own?.let { editedPrograms(service.values.value.agentPrograms, model.shown.programs, model.edited.programs) }, known,
         )
       }
       AgentButton.OPEN_TERMINAL -> AgentUpdatesService.getInstance().open(component, row.id)
@@ -866,6 +860,11 @@ internal class J3AgentsConfigurable(
       val revision by AgentDefinitions.revision.collectAsState()
       val held = edited.value
       val stored by J3SettingsService.getInstance().values.collectAsState()
+      // Another window can store programs while the page holds an edit.
+      androidx.compose.runtime.LaunchedEffect(stored.agentPrograms) {
+        look.storedChanged()
+        versionsAsStates()
+      }
       val hidden = stored.hiddenAgents.toSet()
       val lookOn = stored.agentVersionLook
       val shown = revision.let { agentsShown(AgentDefinitions.all().map { AgentShown(it.id, it.name, it.custom?.command) }, held.custom) }
