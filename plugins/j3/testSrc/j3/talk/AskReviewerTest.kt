@@ -314,6 +314,11 @@ class AskReviewerTest {
     r.live!!.send(AgentEvent.PermissionAsked("c1", "c1", "git diff", choices, toolKind = "execute"))
     r.await("the line says it") { r.opinion().waits }
     assertEquals("Second opinion · the review of Codex waits for you", r.lines().single().text)
+    // Once the user has written in it, the review is as any other: they are asked.
+    r.store.append(answer.review, TranscriptItem.UserMessage("t1-s1", "Fix it yourself", steer = true))
+    r.live!!.send(AgentEvent.ToolCallStarted("e5", "Totals.kt", "edit"))
+    r.live!!.send(AgentEvent.PermissionAsked("e5", "e5", "Totals.kt", choices, toolKind = "edit"))
+    r.await("the user is asked") { r.store.transcript(answer.review).count { it is TranscriptItem.Permission } == 2 }
   }
 
   @Test

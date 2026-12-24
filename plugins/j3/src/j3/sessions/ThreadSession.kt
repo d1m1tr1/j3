@@ -5262,7 +5262,7 @@ class ThreadSession(
       else -> claimed ?: announced ?: "other"
     }
     val choices = if (thread.isReview && (kind == SWITCH_MODE || answersPlan(item.choices))) planChoicesInReview(item.choices) else item.choices
-    if (thread.asked != null && refusedToReviewer(kind, setOf(announced, claimed), item.choices)) {
+    if (alone(thread) && refusedToReviewer(kind, setOf(announced, claimed), item.choices)) {
       // The user did not ask for a reviewer that works (#92): it is told no, and nobody is asked. Also after a Stop: a refusal approves nothing.
       answerGate.withLock {
         try { connection.deliverPermission(event.requestId, item.choices.firstOrNull { !it.allows }?.id) } catch (e: CancellationException) { throw e } catch (_: Exception) { }
@@ -5471,6 +5471,9 @@ class ThreadSession(
   /** Whether [choices] are the agent's answers to a plan, by their ids: it can say what it asks about after it asked. */
   private fun answersPlan(choices: List<PermissionChoice>): Boolean = choices.any { it.id in agent.planOptionModes || it.id in agent.planOptionsAsBefore }
 
+  /** Whether [thread] is a review that an agent asked for and the user has written nothing in: only j3's own first message is there. */
+  private fun alone(thread: j3.threads.J3Thread): Boolean = thread.asked != null && store.transcript(threadId).count { it is TranscriptItem.UserMessage } <= 1
+
   /** Whether j3 itself refuses a request of a reviewer that an agent asked for: to change a file, or to leave the reading mode. [named]: the kinds that the call and the request name. */
   private fun refusedToReviewer(kind: String, named: Set<String?>, choices: List<PermissionChoice>): Boolean =
     kind == SWITCH_MODE || answersPlan(choices) || (named + kind).any { it?.lowercase() in CHANGING_KINDS }
@@ -5579,7 +5582,7 @@ class ThreadSession(
           tool.kind == asked -> asked
           else -> "other"
         }
-        if (store.get(threadId)?.asked != null && refusedToReviewer(kind, setOf(tool.kind, asked), shown.choices)) {
+        if (store.get(threadId)?.let(::alone) == true && refusedToReviewer(kind, setOf(tool.kind, asked), shown.choices)) {
           // What it is came after the question: it is refused all the same, and nobody can allow it any more.
           val no = shown.choices.firstOrNull { !it.allows }?.id
           if (openPermissions.remove(key, open)) {

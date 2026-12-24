@@ -48,12 +48,12 @@ internal suspend fun opinionShots(
       val id = store.create(repository, AgentDefinitions.replay.id, null, "Round the cart totals").id.also(remember)
       open(id)
       window(J3Window.DETAILS)
-      sessions.get(id).submit("Round the totals per order, not per line.")
-      until("the first turn") { store.get(id)?.let { it.state == ThreadState.IDLE && it.outcome != null } == true }
+      sessions.get(id).submit(j3.agents.replay.OPINION_PROMPT)
+      until("the agent asks") { store.transcript(id).any { it is TranscriptItem.AgentMessage } }
       fun lines() = store.transcript(id).filterIsInstance<TranscriptItem.Notice>().filter { it.opinion != null }
       suspend fun ask() = withContext(Dispatchers.IO) { sessions.opinions.ask(id, OpinionAsk(ChangeScope.UNCOMMITTED, "the rounding", null)) { true } }
       said += "$name none=${ask()}"
-      delay(1_500)
+      delay(800)
       frame("opinion-$name-none")
       withContext(Dispatchers.IO) { store.setReviewer(id, j3.review.reviewerPick(AgentDefinitions.replay)) }
       said += "asked=${ask().javaClass.simpleName}"
