@@ -689,6 +689,12 @@ class BrowserTabTest {
     }
   }
 
+  @Test
+  fun `Tab goes from part to part of the panel, and not back to the page each time as the editor area has it`() = withPanel(ofFile = false) { panel, _, _ ->
+    // The parts are followed in the app only (`browser-pass`): a policy asks for a window.
+    assertTrue(!panel.isFocusable && panel.isFocusCycleRoot && panel.focusTraversalPolicy is javax.swing.LayoutFocusTraversalPolicy)
+  }
+
   /** [part] in the size that it has, drawn [scale] times as large, on the ground of the bar. */
   private fun drawn(part: java.awt.Component, scale: Int): java.awt.image.BufferedImage {
     val image = java.awt.image.BufferedImage(part.width * scale, part.height * scale, java.awt.image.BufferedImage.TYPE_INT_RGB)

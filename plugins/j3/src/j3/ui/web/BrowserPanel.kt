@@ -50,6 +50,7 @@ import javax.swing.JPopupMenu
 import javax.swing.JTextField
 import javax.swing.JTextPane
 import javax.swing.KeyStroke
+import javax.swing.LayoutFocusTraversalPolicy
 import javax.swing.SwingConstants
 import javax.swing.event.DocumentEvent
 import javax.swing.event.DocumentListener
@@ -265,6 +266,11 @@ internal class BrowserPanel(
     // A tab that is not shown still counts toward the least width of its editor window: a long label of a card that
     // is not shown would keep a split from giving this window less (#78).
     minimumSize = java.awt.Dimension(0, 0)
+    // The editor area sends each Tab to the page. Here it goes on from part to part, as they stand.
+    isFocusCycleRoot = true
+    focusTraversalPolicy = LayoutFocusTraversalPolicy()
+    // Its keys are for the parts in it.
+    isFocusable = false
     val bar = object : JPanel(BorderLayout(px(KitSpace.s2), 0)) {
       // The middle of the line for each part; the border is a part of the height.
       override fun getPreferredSize() = Dimension(super.getPreferredSize().width, maxOf(px(BAR_HEIGHT), super.getPreferredSize().height))
