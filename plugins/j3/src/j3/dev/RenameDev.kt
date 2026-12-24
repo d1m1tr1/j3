@@ -65,12 +65,17 @@ internal suspend fun renameShots(project: Project, remember: (String) -> Unit, f
   val one = store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, null, NAME).id.also(remember)
   val two = store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, null, "Plan the release").id.also(remember)
   store.append(one, j3.threads.TranscriptItem.UserMessage("dev-rename", NAME))
+  store.update(one) { it.copy(firstPrompt = NAME, finishedAt = System.currentTimeMillis()) }
+  // The menu of a tab begins with Rename and a line (N1).
+  val actions = ActionManager.getInstance()
+  val menu = (actions.getAction("EditorTabPopupMenu") as com.intellij.openapi.actionSystem.DefaultActionGroup).getChildren(actions).take(3)
+  said += "tab menu: " + menu.joinToString { (it as? com.intellij.openapi.actionSystem.DefaultActionGroup)?.takeIf { group -> actions.getId(group) == "j3.ThreadTab" }?.getChildren(actions)?.joinToString("+", "[", "]") { child -> actions.getId(child) ?: "line" } ?: actions.getId(it) ?: "line" }
   val laf = LafManager.getInstance()
   val was = ui { laf.currentUIThemeLookAndFeel }
   try {
     for ((theme, name) in listOf(J3_LIGHT to "light", J3_DARK to "dark")) {
       ui { laf.setCurrentLookAndFeel(laf.installedThemes.first { it.id == theme }, false); laf.updateUI() }
-      ui { editors.openFile(files.file(two), true); editors.openFile(files.file(one), true) }
+      ui { editors.openFile(files.file(one), true); editors.openFile(files.file(two), true); editors.openFile(files.file(one), true) }
       delay(2_500)
       val before = ui { owner()?.javaClass?.simpleName }
       rename()
