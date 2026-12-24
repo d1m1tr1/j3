@@ -116,8 +116,8 @@ private fun fresh(thread: J3Thread): J3Thread = thread.copy(
 internal fun returned(thread: J3Thread, back: AgentDefinition): J3Thread {
   val before = thread.previous ?: return thread
   val kept = thread.permissionMode == before.switchedMode
-  val mode = (if (kept) before.permissionMode else thread.permissionMode).takeIf { it in back.modes || (kept && back.learnsModes && it != PermissionMode.PLAN) } ?: PermissionMode.SUPERVISED
-  val afterPlan = (if (kept) before.modeBeforePlan else thread.modeBeforePlan)?.takeIf { it in back.modes || (back.learnsModes && it != PermissionMode.PLAN) }
+  val mode = (if (kept) before.permissionMode else thread.permissionMode).takeIf { it in back.modes || (kept && back.learnsModes) } ?: PermissionMode.SUPERVISED
+  val afterPlan = (if (kept) before.modeBeforePlan else thread.modeBeforePlan)?.takeIf { it in back.modes || back.learnsModes }
   // The limit that ended its last turn is the thread's state again, unless a later turn ended in another way.
   val limited = before.limited?.takeIf { thread.outcome == null }
   // Such an agent is started by the user's message alone, and only as the program that the user confirmed.
