@@ -159,6 +159,7 @@ class AskReviewerTest {
     assertEquals("t1-u", message.sourceKey)
     assertEquals(
       """
+      Result of the review of Codex
       The review by Codex that you asked for has ended.
       No file changed during the review.
 
@@ -173,9 +174,8 @@ class AskReviewerTest {
     assertEquals(1, r.thread().autoContinueCount)
     // The user reads all of it under the line: the message of j3 has no card beside it.
     val given = r.store.transcript(r.id).filterIsInstance<TranscriptItem.FromThread>().single()
-    assertTrue(j3.review.isOpinionResult(given), given.text)
+    assertTrue(given.j3, given.text)
     assertTrue(j3.ui.chat.chatBlocks(r.store.transcript(r.id), turnRunning = false).none { (it as? j3.ui.chat.ChatBlock.Single)?.item == given })
-    assertEquals(false, j3.review.isOpinionResult(given.copy(text = given.text + "\n\n[j3: j3 note · id x]\nmore")))
     // The next one can be asked for now.
     assertTrue(r.ask() is OpinionAnswer.Asked)
   }

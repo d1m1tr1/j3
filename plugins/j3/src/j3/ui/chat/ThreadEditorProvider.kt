@@ -48,6 +48,8 @@ internal class ThreadEditor(project: Project, private val threadFile: ThreadVirt
 
   /** For the dev commands: the lines over the box of this tab about its agent, and the presses in the one about its version. */
   internal val stateForDev: ChatState get() = model.state.value
+  internal suspend fun answerForDev(set: j3.threads.QuestionSet, answers: List<j3.threads.QuestionAnswer>?): Boolean = model.answerQuestions(set, answers)
+  internal fun continueForDev() = model.continueAgent()
   internal val versionLineForDev: VersionLine? get() = model.versionLine.value
   internal fun versionActionForDev(link: VersionLink) = model.versionLine.value?.let { model.versionAction(link, it) }
   internal fun hideVersionForDev() = model.versionLine.value?.let(model::hideVersion)

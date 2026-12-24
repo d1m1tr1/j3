@@ -141,11 +141,16 @@ internal fun unfinishedWhy(outcome: TurnOutcome?, notStarted: String?): String =
   else -> reviewerWord("unfinished.failed")
 }
 
+/** What the message with the result is called where it waits: `Result of the review of Codex`. */
+internal fun opinionResultName(opinion: SecondOpinion): String = reviewerWord("opinion.result", opinion.reviewer)
+
 /**
  * The message of j3 that gives [opinion] to the agent that asked. What the reviewer wrote is said to be that, and to allow nothing. [answer] is
  * the reviewer's last answer, for a review with no list; masked and cut by the caller.
  */
 internal fun opinionResult(opinion: SecondOpinion, started: Boolean, answer: String?): String = buildString {
+  // The first line is what the user reads where the message waits: in the queue and in the thread's row.
+  append(opinionResultName(opinion)).append('\n')
   append("The review by ${opinion.reviewer} that you asked for ")
   append(if (opinion.state == OpinionState.DONE) "has ended." else "did not finish. ${opinion.why.orEmpty()}".trimEnd())
   if (started) {
@@ -188,12 +193,3 @@ internal fun laterTurn(items: List<j3.threads.TranscriptItem>): Boolean = ownTur
 
 /** Whether the user wrote in the review with [items]. j3's own message is the first, and one that stops work in the background is j3's too. */
 internal fun userWroteIn(items: List<j3.threads.TranscriptItem>): Boolean = items.filterIsInstance<j3.threads.TranscriptItem.UserMessage>().drop(1).any { !it.stop }
-
-private val RESULT_HEAD = Regex("^\\[j3: [^\\]\n]* · id review-[^\\]\n]*]\n")
-
-/**
- * Whether [item] is j3's message with the result of a second opinion and with nothing else: the line of the opinion shows all of it to the
- * user, so the message has no card of its own. One that carries more, as after `Continue`, keeps it.
- */
-internal fun isOpinionResult(item: j3.threads.TranscriptItem.FromThread): Boolean =
-  item.note && RESULT_HEAD.containsMatchIn(item.text) && "\n[j3: " !in item.text

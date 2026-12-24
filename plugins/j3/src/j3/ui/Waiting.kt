@@ -24,6 +24,9 @@ sealed interface ThreadNow {
   /** A command of the thread waits for [name], which the thread called [holder] has held for [heldMs]. */
   data class ForResource(val name: String, val holder: String, val heldMs: Long?) : ThreadNow
 
+  /** The thread waits for something on GitHub, or for `Continue` after it, in the [words] of its row (#92). */
+  data class OnGitHub(val words: String) : ThreadNow
+
   enum class Ask(val words: String) { APPROVAL("an approval"), QUESTION("a question"), PLAN("a plan") }
 }
 
@@ -59,6 +62,7 @@ fun waitingLine(state: ThreadNow?, nowMs: Long, short: Boolean = false): Waiting
     is ThreadNow.ForReview -> WaitingLine(
       j3.review.opinionLine(j3.review.SecondOpinion(j3.review.OpinionState.RUNS, state.sinceMs, j3.review.OpinionRequest(null, "", null), state.agent, files = state.files, waits = state.waits)), "", since(state.sinceMs),
     )
+    is ThreadNow.OnGitHub -> WaitingLine(state.words)
     is ThreadNow.ForResource ->
       WaitingLine("Waiting for ", state.name, " · held by “${j3.ui.chat.plain(state.holder, 40, oneLine = true)}”" + state.heldMs?.let { " · " + j3.actions.heldFor(it) }.orEmpty())
   }

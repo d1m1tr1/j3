@@ -274,9 +274,14 @@ data class DetailsFacts(
   val activity: ActivityHeader? = null,
   /** The groups of the thread's live work in Now (#79); null when its session has none to show. */
   val live: LiveGroups? = null,
+  /** What the thread waits for on GitHub (#92; board FluentTools, F3). */
+  val waits: List<WaitRow> = emptyList(),
   /** The first line of the agent's last words, shown: what a `Reply · done` fold holds when the reply listed nothing (Ruling 14). */
   val lastSaid: String? = null,
 )
+
+/** One wait of the thread in Now: [what] it waits for, [since] when, and its page on GitHub ([url]; null for none). [offline]: GitHub cannot be reached. */
+data class WaitRow(val id: String, val what: String, val since: Long, val url: String?, val offline: Boolean = false)
 
 /** Details › Artifacts: how many the thread has ([count]) and all rows in [newest] order. */
 data class DetailsArtifacts(val count: Int, val newest: List<j3.artifacts.ArtifactRow>)
@@ -306,7 +311,7 @@ fun detailsBlocks(facts: DetailsFacts, folded: Set<String>, files: Int = threadF
   }
   if (facts.threadId != null) {
     if (facts.needsYou != null) add(BlockId.NEEDS_YOU)
-    else if (facts.now != null || facts.activity != null) add(BlockId.NOW, facts.now?.summary ?: facts.activity?.label.orEmpty())
+    else if (facts.now != null || facts.activity != null || facts.waits.isNotEmpty()) add(BlockId.NOW, facts.now?.summary ?: facts.activity?.label.orEmpty())
     facts.workspace?.let { add(BlockId.WORKSPACE, it.summary) }
     facts.notes?.let { add(BlockId.NOTES, it.fact) }
     if (files > 0) add(BlockId.FILES, files.toString())

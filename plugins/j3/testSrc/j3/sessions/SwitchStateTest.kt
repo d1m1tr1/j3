@@ -268,7 +268,7 @@ class SwitchStateTest {
       // Closed at the delivery, and a record of the segments before.
       "segments", "handoffSettled", "ownName", "nameToSend", "reviewer", "lookDue", "asked",
       // Of the thread and its user, whichever agent it has (#92, #100).
-      "turnArtifacts", "durableMessages", "autoContinueCount", "continueWaiting", "waits",
+      "turnArtifacts", "durableMessages", "autoContinueCount", "continueWaiting", "stopHeld", "waits", "questionsEndedAt",
     )
     val all = J3Thread.serializer().descriptor.let { d -> (0 until d.elementsCount).map(d::getElementName).toSet() }
     assertEquals(all, changed + kept)

@@ -60,12 +60,18 @@ class WaitServiceTest {
         ok(waitForCall(store, id, buildJsonObject { put("kind", "release"); put("id", "v0.1.8") }, "acme/shop", probe, 4_000L) { true })
         denied(waitForCall(store, id, buildJsonObject { put("kind", "run"); put("id", "101") }, "acme/shop", probe, 5_000L) { true })
 
-        // stop_waiting writes a PASSIVE_NOTE (starts no turn).
-        val stopped = ok(stopWaitingCall(store, id, buildJsonObject { put("id", waitId) }, 6_000L))
-        assertEquals(JsonPrimitive(true), stopped["stopped"])
+        // `Stop waiting` of the user writes a PASSIVE_NOTE (starts no turn), and the line in the chat.
+        assertEquals(waitId, stopWait(store, id, waitId, 6_000L, byUser = true)?.id)
         val msg = store.get(id)!!.durableMessages.single()
         assertEquals(DurableKind.PASSIVE_NOTE, msg.kind)
-        assertTrue("stopped waiting" in msg.text)
+        assertTrue("You stopped waiting for run 100." in msg.text, msg.text)
+        fun lines() = store.transcript(id).filterIsInstance<j3.threads.TranscriptItem.Notice>().filter { it.waitEnd != null }.map { it.text }
+        assertEquals(listOf("You stopped waiting for run 100."), lines())
+        // The agent that stops one itself is told nothing, and the chat does not say that the user did.
+        val second = store.get(id)!!.waits.first { it.outcome == null }.id
+        assertEquals(JsonPrimitive(true), ok(stopWaitingCall(store, id, buildJsonObject { put("id", second) }, 6_500L))["stopped"])
+        assertEquals(1, store.get(id)!!.durableMessages.size)
+        assertEquals(1, lines().size)
 
         // Review thread refused.
         store.update(id) { it.copy(reviewOf = ReviewOf("other", "Other", "note")) }
@@ -126,5 +132,149 @@ class WaitServiceTest {
     finally {
       home.deleteRecursively()
     }
+  }
+
+  @Test
+  fun `a wait goes on after j3 was closed, says for how long, and its end is one line in the chat`() = j3.withTempHome {
+    val store = ThreadStore()
+    val id = store.create("/repo", "worker", null, "T").id
+    store.update(id) { it.copy(state = ThreadState.WORKING, turnStartedAt = 1L) }
+    val runs = { _: String, _: WaitKind, _: String, _: String? -> WaitProbe.StillRunning("1", "https://github.com/acme/shop/actions/runs/7", "release.yml") }
+    waitForCall(store, id, buildJsonObject { put("kind", "run"); put("id", "7") }, "acme/shop", runs, 0L) { true }
+    val min = 60_000L
+    fun wait() = store.get(id)!!.waits.single()
+    fun live(at: Long) = waitLiveWords(wait(), at) { "14:32" }
+    fun lines() = store.transcript(id).filterIsInstance<j3.threads.TranscriptItem.Notice>().filter { it.waitEnd != null }.map { it.text }
+    assertEquals("Waiting for release.yml on GitHub · 4m · at most 1h", live(4 * min))
+    pollWaitsOnce(store, runs, 18 * min)
+    // Asleep, and not closed: nothing is said of it.
+    pollWaitsOnce(store, runs, 20 * min)
+    assertEquals(0L, wait().closedMs)
+    pollWaitsOnce(store, runs, 40 * min, afterStart = true)
+    assertEquals("Waiting for release.yml · 40m · j3 was closed for 20m", live(40 * min))
+    pollWaitsOnce(store, { _, _, _, _ -> WaitProbe.NetworkError }, 41 * min)
+    assertEquals("Waiting for release.yml. GitHub cannot be reached since 14:32.", live(42 * min))
+    assertEquals(41 * min, wait().lastErrorAt)
+    pollWaitsOnce(store, { _, _, _, _ -> WaitProbe.Completed(WaitOutcome.FAILED, null, listOf("macOS tests"), 1, 7) }, 45 * min)
+    assertEquals(listOf("release.yml failed · 1 of 7 jobs · 45m"), lines())
+    val told = store.get(id)!!.durableMessages.single().text
+    assertTrue("Failed, as GitHub names them: macOS tests" in told && "Link: https://github.com/acme/shop/actions/runs/7" in told, told)
+    pollWaitsOnce(store, { _, _, _, _ -> error("it has ended") }, 50 * min)
+    assertEquals(1, lines().size)
+  }
+
+  @Test
+  fun `each end has its words, and one that came while j3 was closed says that`() = j3.withTempHome {
+    val hour = 3_600_000L
+    fun ends(kind: WaitKind, outcome: WaitOutcome, target: String = "45", name: String? = null, closed: Boolean = false) =
+      waitEndWords(ThreadWait("w", kind, target, "acme/shop", "b", 0L, hour, outcome, name = name, endedAt = 12 * 60_000L, whileClosed = closed))
+    assertEquals("release.yml passed · 12m", ends(WaitKind.RUN, WaitOutcome.PASSED, name = "release.yml"))
+    assertEquals("run 45 passed while j3 was closed", ends(WaitKind.RUN, WaitOutcome.PASSED, closed = true))
+    assertEquals("The checks of PR #45 failed · 12m", ends(WaitKind.CHECKS, WaitOutcome.FAILED))
+    assertEquals("release.yml was cancelled on GitHub · 12m", ends(WaitKind.RUN, WaitOutcome.CANCELLED, name = "release.yml"))
+    assertEquals("release.yml was started again on GitHub. j3 stopped waiting.", ends(WaitKind.RUN, WaitOutcome.RERUN, name = "release.yml"))
+    assertEquals("PR #45 has a new commit. j3 stopped waiting.", ends(WaitKind.CHECKS, WaitOutcome.NEW_COMMIT))
+    assertEquals("It is not known how release.yml ended. j3 stopped waiting.", ends(WaitKind.RUN, WaitOutcome.NOT_KNOWN, name = "release.yml"))
+    assertEquals("release.yml has not ended after 1h. j3 stopped waiting.", ends(WaitKind.RUN, WaitOutcome.TIMED_OUT, name = "release.yml"))
+    assertEquals("The release 0.1.8 is there · 12m", ends(WaitKind.RELEASE, WaitOutcome.PASSED, "0.1.8"))
+    // Looked at again by the next j3.
+    val store = ThreadStore()
+    val id = store.create("/repo", "worker", null, "T").id
+    store.update(id) { it.copy(waits = listOf(ThreadWait("w", WaitKind.RUN, "7", "acme/shop", "1", 0L, hour, name = "release.yml", checkedAt = 60_000L))) }
+    pollWaitsOnce(store, { _, _, _, _ -> WaitProbe.Completed(WaitOutcome.PASSED) }, 30 * 60_000L, afterStart = true)
+    assertTrue("release.yml passed while j3 was closed" in store.get(id)!!.durableMessages.single().text)
+  }
+
+  @Test
+  fun `a settled thread waits for nothing more, and is told nothing`() = j3.withTempHome {
+    val store = ThreadStore()
+    val id = store.create("/repo", "worker", null, "T").id
+    store.update(id) { it.copy(state = ThreadState.SETTLED, waits = listOf(ThreadWait("w", WaitKind.RUN, "7", "acme/shop", "1", 0L, 60_000L))) }
+    pollWaitsOnce(store, { _, _, _, _ -> error("nobody waits") }, 30_000L)
+    assertEquals(WaitOutcome.STOPPED, store.get(id)!!.waits.single().outcome)
+    assertTrue(store.get(id)!!.durableMessages.isEmpty() && store.transcript(id).isEmpty())
+  }
+
+  @Test
+  fun `Codex on e4e42a95e2d4 - what the agent stopped while GitHub was asked is not told to it`() = j3.withTempHome {
+    val store = ThreadStore()
+    val id = store.create("/repo", "worker", null, "T").id
+    store.update(id) { it.copy(waits = listOf(ThreadWait("w", WaitKind.RUN, "7", "acme/shop", "1", 0L, 60_000L, name = "release.yml"))) }
+    pollWaitsOnce(store, { _, _, _, _ ->
+      stopWait(store, id, "w", 10_000L, byUser = false)
+      WaitProbe.Completed(WaitOutcome.PASSED)
+    }, 30_000L)
+    assertEquals(WaitOutcome.STOPPED, store.get(id)!!.waits.single().outcome)
+    assertTrue(store.get(id)!!.durableMessages.isEmpty(), "${store.get(id)!!.durableMessages}")
+    assertTrue(store.transcript(id).isEmpty(), "${store.transcript(id)}")
+  }
+
+  @Test
+  fun `Codex on d5d3d6109f26 - the chat never shows an end that did not count, and a line that j3 did not get to write comes after a start`() = j3.withTempHome {
+    val store = ThreadStore()
+    val id = store.create("/repo", "worker", null, "T").id
+    val said = ArrayList<String>()
+    store.onItem = { _, _, now -> said += (now as j3.threads.TranscriptItem.Notice).text }
+    store.update(id) { it.copy(waits = listOf(ThreadWait("w", WaitKind.RUN, "7", "acme/shop", "1", 0L, 60_000L, name = "release.yml"))) }
+    pollWaitsOnce(store, { _, _, _, _ -> stopWait(store, id, "w", 10_000L, byUser = false); WaitProbe.Completed(WaitOutcome.PASSED) }, 30_000L)
+    assertEquals(emptyList<String>(), said)
+    // j3 ended after the end counted, and before anything was said of it.
+    store.update(id) { it.copy(waits = listOf(ThreadWait("v", WaitKind.RUN, "8", "acme/shop", "1", 0L, 60_000L, WaitOutcome.PASSED, name = "release.yml", endedAt = 60_000L))) }
+    pollWaitsOnce(store, { _, _, _, _ -> error("it ended") }, 90_000L)
+    assertEquals(listOf("wait-v"), store.get(id)!!.durableMessages.map { it.id })
+    assertEquals(listOf("release.yml passed"), said.map { it.substringBefore(" · ") })
+    // On the disk: another store reads it.
+    assertEquals(1, ThreadStore().transcript(id).size)
+  }
+
+  @Test
+  fun `each target has a time of its own - one that cannot be reached holds up no other`() = j3.withTempHome {
+    val store = ThreadStore()
+    val id = store.create("/repo", "worker", null, "T").id
+    store.update(id) { it.copy(waits = listOf(
+      ThreadWait("r", WaitKind.RELEASE, "v1", "acme/shop", "v1", 0L, 60 * 60_000L), ThreadWait("a", WaitKind.RUN, "7", "acme/shop", "1", 0L, 60 * 60_000L), ThreadWait("b", WaitKind.RUN, "8", "acme/shop", "1", 0L, 100_000L),
+    )) }
+    val times = PollTimes()
+    val asked = LinkedHashMap<String, ArrayList<Long>>()
+    var now = 0L
+    repeat(20) {
+      val due = times.next(store, now)!!
+      assertTrue(due >= now)
+      now = due
+      pollWaitsOnce(store, { _, _, target, _ ->
+        asked.getOrPut(target) { ArrayList() } += now
+        if (target == "8") WaitProbe.NetworkError else WaitProbe.StillRunning("1")
+      }, now, times = times)
+    }
+    val every = nextPollDelayMs(WaitKind.RUN, 0)
+    assertEquals(setOf(every), asked.getValue("7").zipWithNext { a, b -> b - a }.toSet())
+    assertEquals(setOf(nextPollDelayMs(WaitKind.RELEASE, 0)), asked.getValue("v1").zipWithNext { a, b -> b - a }.toSet())
+    // The one that failed is asked less often, and still at its end.
+    assertEquals(100_000L, asked.getValue("8").last())
+    assertEquals(WaitOutcome.NOT_KNOWN, store.get(id)!!.waits.last().outcome)
+  }
+
+  @Test
+  fun `a wait does not move its thread in the list, does not make it unread and leaves a planned Continue at reset`() = j3.withTempHome {
+    val store = ThreadStore()
+    val id = store.create("/repo", "worker", null, "Waits").id
+    store.update(id) { it.copy(waits = listOf(ThreadWait("w", WaitKind.RUN, "7", "acme/shop", "1", 0L, 60_000L), ThreadWait("v", WaitKind.RUN, "8", "acme/shop", "1", 0L, 60_000L))) }
+    val other = store.create("/repo", "worker", null, "Newer").id
+    store.setContinueAt(id, 9_999_999_999L)
+    val before = store.get(id)!!
+    fun same(step: String) {
+      val now = store.get(id)!!
+      assertEquals(listOf(before.updatedAt, before.finishedAt, before.readAt, before.continueAskedAt), listOf(now.updatedAt, now.finishedAt, now.readAt, now.continueAskedAt), step)
+      assertEquals(listOf(other, id), store.list().map { it.id }, step)
+      assertEquals(now, ThreadStore().get(id), "$step, on the disk")
+    }
+    pollWaitsOnce(store, { _, _, _, _ -> WaitProbe.StillRunning("1", name = "release.yml") }, 10_000L)
+    assertEquals(10_000L, store.get(id)!!.waits.first().checkedAt)
+    same("a look")
+    stopWait(store, id, "v", 11_000L, byUser = true)
+    same("Stop waiting")
+    pollWaitsOnce(store, { _, _, _, _ -> WaitProbe.Completed(WaitOutcome.PASSED) }, 20_000L)
+    assertEquals(2, store.get(id)!!.durableMessages.size)
+    same("the end")
   }
 }

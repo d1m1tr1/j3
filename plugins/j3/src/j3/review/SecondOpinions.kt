@@ -35,6 +35,9 @@ private val LOG = com.intellij.openapi.diagnostic.Logger.getInstance(SecondOpini
 /** What a review would look at: [files] of them, against [base], in the words [words]; or the [problem] that nothing can be told. */
 class OpinionChanges(val files: Int, val base: String?, val words: String, val problem: String? = null)
 
+/** How the id of a message with a result begins. */
+internal const val RESULT_ID = "review-"
+
 /** What an agent asked for: checked words of a call of `ask_reviewer`. */
 data class OpinionAsk(val scope: ChangeScope, val focus: String?, val requestId: String?)
 
@@ -174,7 +177,7 @@ class SecondOpinions(
   }
 
   private fun ofReview(review: String, only: (J3Thread) -> Boolean = { true }, change: (AskedOpinion) -> AskedOpinion) {
-    try { store.update(review) { now -> if (now.asked == null || !only(now)) now else now.copy(asked = change(now.asked)) } }
+    try { store.note(review) { now -> if (now.asked == null || !only(now)) now else now.copy(asked = change(now.asked)) } }
     catch (_: IllegalStateException) { }
   }
 
@@ -300,7 +303,8 @@ class SecondOpinions(
     // takes the message away. Once by its id, also when j3 is closed before the next line. From here on the way of it is the session's.
     var stands = false
     try {
-      store.update(asker) { now ->
+      // No event of the thread: the turn that it starts moves the thread in the list.
+      store.note(asker) { now ->
         stands = visibleItems(store.transcript(asker)).any { it.key == asked.key }
         if (stands) scheduleDurableMessage(now, result).thread else now
       }
@@ -352,7 +356,7 @@ class SecondOpinions(
     val next = opinion.copy(findings = opinion.findings.mapIndexed { at, one -> if (at == index) one.copy(dismissed = dismissed) else one })
     store.append(threadId, line.copy(opinion = next))
     val base = "finding-${opinion.review}-$index-"
-    store.update(threadId) { now ->
+    store.note(threadId) { now ->
       val told = now.durableMessages.filter { it.id.startsWith(base) }
       val waiting = told.lastOrNull()?.takeIf { it.state != DurableState.HANDED_OVER }
       if (waiting != null) now.copy(durableMessages = now.durableMessages - waiting)
@@ -388,7 +392,7 @@ class SecondOpinions(
     private const val OWN_TURN = 1
     private const val LINE_FILE_MAX = 4_000_000L
     val GONE = OpinionAnswer.Wrong("This turn is over, so no review was started.")
-    fun resultId(review: String) = "review-$review"
+    fun resultId(review: String) = RESULT_ID + review
   }
 }
 

@@ -139,7 +139,7 @@ internal class DetailsModel(
       val turn = MESSAGE_KEY.find(item.key)?.groupValues?.get(1)?.toIntOrNull() ?: continue
       when (item) {
         is TranscriptItem.UserMessage -> messages[turn] = item.text.take(400)
-        is TranscriptItem.FromThread -> if (!item.steer) messages[turn] = item.text.take(400)
+        is TranscriptItem.FromThread -> if (!item.steer) messages[turn] = (if (item.j3) j3.threads.ownWordsLabel(item.text) else item.text).take(400)
         else -> {}
       }
     }
@@ -152,6 +152,7 @@ internal class DetailsModel(
       activity = activityHeader(shown, turns, started, nowMs),
       lastSaid = shown.lastSaid?.lineSequence()?.firstOrNull()?.let { j3.ui.chat.visible(j3.git.shownLine(it)) }?.takeIf { it.isNotBlank() },
       workspace = workspace(state, home, commandRows(state.scripts, emptyMap()), place),
+      waits = shown.waits.filter { it.outcome == null }.map { WaitRow(it.id, j3.talk.waitTarget(it), it.startedAt, j3.ui.chat.githubLink(it.url), it.lastErrorAt != null) },
       now = nowBesideCard(now(shown, items, nowMs, j3.ui.chat.evidenceRows(items, state.scripts, nowMs, live = shown.state == j3.threads.ThreadState.WORKING || shown.state == j3.threads.ThreadState.WAITING)), card),
       documents = documents,
       // The notes of a thread that has started: read here, bounded, never through a link. Show a short preview of open items on request.

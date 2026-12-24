@@ -37,7 +37,17 @@ data class DurableMessage(
   val createdAt: Long = 0L,
   val deliveredCount: Int = 0,
   val sourceKey: String? = null,
+  /** How often it was on its way and nobody noted that it arrived: j3 ended in between. It says so when it goes again. */
+  val tries: Int = 0,
+  /** It waited when the user pressed Stop: it goes with `Continue` or after a message of the user's. */
+  val held: Boolean = false,
 )
+
+/** One line for the user about the messages that wait. */
+fun durableLabel(messages: List<DurableMessage>): String = messages.joinToString(" · ") { ownWordsLabel(it.text) }
+
+/** The first line of [text], what j3 told an agent, that is not j3's own frame. */
+fun ownWordsLabel(text: String): String = text.lineSequence().firstOrNull { it.isNotBlank() && !it.startsWith("[j3:") } ?: text.lineSequence().first()
 
 /**
  * Dedicated envelope for durable j3 messages.
@@ -45,7 +55,7 @@ data class DurableMessage(
  * the full text and closing markers verbatim and explicitly says whose words they are.
  */
 fun formatDurableText(message: DurableMessage): String {
-  val repeated = if (message.deliveredCount > 0) " (delivered again; ignore if already handled)" else ""
+  val repeated = if (message.deliveredCount > 0 || message.tries > 0) " (delivered again; ignore if already handled)" else ""
   val origin = when (message.kind) {
     DurableKind.USER_PRESSED -> "j3 message from user action"
     DurableKind.AUTO_CONTINUATION -> "j3 message about a finished wait or review"
@@ -76,11 +86,12 @@ fun scheduleDurableMessage(thread: J3Thread, message: DurableMessage): DurableEn
   if (thread.archivedAt != null || thread.state == ThreadState.SETTLED) {
     return DurableEnqueueResult(thread, shouldDeliverNow = false, heldForContinue = false, rejected = true)
   }
-  if (thread.durableMessages.any { it.id == message.id }) {
+  // One that was only announced is written now.
+  if (thread.durableMessages.any { it.id == message.id && it.state != DurableState.WRITTEN }) {
     return DurableEnqueueResult(thread, shouldDeliverNow = false, heldForContinue = false, duplicate = true)
   }
   val waiting = message.copy(state = DurableState.WAITING)
-  val updatedList = thread.durableMessages + waiting
+  val updatedList = thread.durableMessages.filterNot { it.id == message.id } + waiting
   return when (message.kind) {
     DurableKind.PASSIVE_NOTE -> DurableEnqueueResult(
       thread.copy(durableMessages = updatedList),
@@ -93,9 +104,14 @@ fun scheduleDurableMessage(thread: J3Thread, message: DurableMessage): DurableEn
       heldForContinue = false,
     )
     DurableKind.AUTO_CONTINUATION -> {
-      if (thread.autoContinueCount >= AUTO_CONTINUE_LIMIT || thread.continueWaiting) {
+      val stopped = thread.stoppedByUser()
+      if (thread.autoContinueCount >= AUTO_CONTINUE_LIMIT || thread.continueWaiting || stopped) {
         DurableEnqueueResult(
-          thread.copy(durableMessages = updatedList, continueWaiting = true),
+          thread.copy(
+            // One that a Stop holds stays held when the count begins anew.
+            durableMessages = if (stopped || thread.stopHeld) updatedList.map { if (it.id == message.id) it.copy(held = true) else it } else updatedList,
+            continueWaiting = true, stopHeld = thread.stopHeld || stopped,
+          ),
           shouldDeliverNow = false,
           heldForContinue = true,
         )
@@ -111,11 +127,39 @@ fun scheduleDurableMessage(thread: J3Thread, message: DurableMessage): DurableEn
   }
 }
 
+/** The last turn ended with a Stop of the user's, and nothing began since. */
+private fun J3Thread.stoppedByUser(): Boolean = outcome == TurnOutcome.STOPPED && state != ThreadState.WORKING && state != ThreadState.WAITING
+
+/**
+ * Notes that the message [id] is about to be written: what it tells is saved in the conversation next. When j3 ends in between,
+ * the next start finds the thread by this and looks whether it was saved. It is never delivered as it is.
+ */
+fun announceDurable(thread: J3Thread, id: String, at: Long): J3Thread =
+  if (thread.durableMessages.any { it.id == id }) thread
+  else thread.copy(durableMessages = thread.durableMessages + DurableMessage(id, "", DurableKind.PASSIVE_NOTE, DurableState.WRITTEN, createdAt = at))
+
+/** Takes back what [announceDurable] noted: nothing was saved. */
+fun withdrawAnnounced(thread: J3Thread, ids: Set<String>): J3Thread =
+  thread.copy(durableMessages = thread.durableMessages.filterNot { it.id in ids && it.state == DurableState.WRITTEN })
+
+/** The user pressed Stop: all that waits for a turn of its own is held for `Continue`. */
+fun holdDurableAfterStop(thread: J3Thread): J3Thread {
+  if (thread.durableMessages.none { it.state == DurableState.WAITING && it.kind != DurableKind.PASSIVE_NOTE }) return thread
+  return thread.copy(
+    durableMessages = thread.durableMessages.map { if (it.state == DurableState.WAITING && it.kind != DurableKind.PASSIVE_NOTE) it.copy(held = true) else it },
+    continueWaiting = true, stopHeld = true,
+  )
+}
+
+/** The messages [ids] are on their way to the agent, or with [back] did not go after all. Written before they go. */
+fun durableOnWay(thread: J3Thread, ids: Set<String>, back: Boolean = false): J3Thread =
+  thread.copy(durableMessages = thread.durableMessages.map { if (it.id in ids && it.state == DurableState.WAITING) it.copy(tries = if (back) (it.tries - 1).coerceAtLeast(0) else it.tries + 1) else it })
+
 /** Next persisted durable message eligible to be drained through `mayGive()`. */
 fun nextDurableToDrain(thread: J3Thread): DurableMessage? {
   if (thread.archivedAt != null || thread.state == ThreadState.SETTLED) return null
   return thread.durableMessages.firstOrNull { msg ->
-    msg.state == DurableState.WAITING && when (msg.kind) {
+    msg.state == DurableState.WAITING && !msg.held && when (msg.kind) {
       DurableKind.PASSIVE_NOTE -> false
       DurableKind.USER_PRESSED -> true
       DurableKind.AUTO_CONTINUATION -> !thread.continueWaiting && thread.autoContinueCount < AUTO_CONTINUE_LIMIT
@@ -149,16 +193,32 @@ fun markDurableHandedOver(thread: J3Thread, ids: Set<String>, countAuto: Boolean
   }
   val newCount = thread.autoContinueCount + autoAdded
   val hasWaitingAuto = updated.any { it.state == DurableState.WAITING && it.kind == DurableKind.AUTO_CONTINUATION }
+  val stillHeld = hasWaitingAuto || updated.any { it.state == DurableState.WAITING && it.held }
   return thread.copy(
     durableMessages = updated,
     autoContinueCount = newCount,
-    continueWaiting = thread.continueWaiting || (newCount >= AUTO_CONTINUE_LIMIT && hasWaitingAuto),
+    continueWaiting = (thread.continueWaiting && stillHeld) || (newCount >= AUTO_CONTINUE_LIMIT && hasWaitingAuto),
+    stopHeld = thread.stopHeld && stillHeld,
   )
 }
 
 /** Reset the automatic continuation count after a user action (message, steering, answers, card main button, Continue). */
 fun resetAutoContinueOnUserAction(thread: J3Thread): J3Thread =
-  thread.copy(autoContinueCount = 0, continueWaiting = false)
+  // Nothing to begin anew: the thread as it is, so that nothing is written.
+  if (thread.autoContinueCount == 0 && !thread.continueWaiting && !thread.stopHeld && thread.durableMessages.none { it.held }) thread
+  else thread.copy(
+    autoContinueCount = 0, continueWaiting = false, stopHeld = false,
+    durableMessages = if (thread.durableMessages.any { it.held }) thread.durableMessages.map { it.copy(held = false) } else thread.durableMessages,
+  )
+
+/** The user sent answers: the count of automatic continuations begins anew. What a Stop holds stays held: only `Continue` and a message of the user's let it go. */
+fun resetAutoContinueOnAnswers(thread: J3Thread): J3Thread =
+  if (!thread.stopHeld) resetAutoContinueOnUserAction(thread) else thread.copy(autoContinueCount = 0)
+
+/** A settled or archived thread is told nothing more: what still waits goes with it. */
+fun dropDurableOfSettled(thread: J3Thread): J3Thread =
+  if (thread.archivedAt == null && thread.state != ThreadState.SETTLED) thread
+  else thread.copy(durableMessages = thread.durableMessages.filter { it.state == DurableState.HANDED_OVER }, continueWaiting = false, stopHeld = false)
 
 /** Collect all waiting passive notes (`Cancel`, `Dismiss`, `Stop waiting`) to ride with the next message. */
 fun waitingPassiveNotes(thread: J3Thread): List<DurableMessage> =
@@ -186,17 +246,14 @@ fun combinedContinuePayload(thread: J3Thread): Pair<Set<String>, String>? {
 fun dropRewoundDurableMessages(thread: J3Thread, removedKeys: Set<String>): J3Thread {
   if (removedKeys.isEmpty()) return thread
   val remaining = thread.durableMessages.filterNot { it.state == DurableState.WAITING && it.sourceKey != null && it.sourceKey in removedKeys }
-  val stillWaitingAuto = remaining.any { it.state == DurableState.WAITING && it.kind == DurableKind.AUTO_CONTINUATION }
+  val stillWaitingAuto = remaining.any { it.state == DurableState.WAITING && (it.held || it.kind == DurableKind.AUTO_CONTINUATION) }
   return thread.copy(
     durableMessages = remaining,
     continueWaiting = thread.continueWaiting && stillWaitingAuto,
+    stopHeld = thread.stopHeld && stillWaitingAuto,
   )
 }
 
 /** True when the thread should show the `Continue` strip over the message box. */
 fun showsContinueStrip(thread: J3Thread): Boolean =
-  thread.continueWaiting && thread.durableMessages.any { it.state == DurableState.WAITING && it.kind == DurableKind.AUTO_CONTINUATION }
-
-/** The strip text shown when `Continue` holds automatic continuations (from `Words.md`). */
-const val CONTINUE_AFTER_LIMIT_WORDS = "The agent has gone on by itself 3 times since your last message. Now it waits for you."
-const val CONTINUE_AFTER_STOP_WORDS = "You stopped the agent. It goes on when you say so."
+  thread.continueWaiting && thread.durableMessages.any { it.state == DurableState.WAITING && (it.held || it.kind == DurableKind.AUTO_CONTINUATION) }

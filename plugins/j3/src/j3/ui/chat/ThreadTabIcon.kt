@@ -35,7 +35,7 @@ data class TabMark(val letter: String, val ground: Shade, val ink: Shade, val to
 /** The dot of a tab for a thread in [status]. It has the tone of the row's state word. It is null where the row has none. */
 fun tabDotTone(status: ThreadStatus): StateTone? = when (status) {
   ThreadStatus.WORKING -> StateTone.GREEN
-  ThreadStatus.APPROVAL, ThreadStatus.QUESTION -> StateTone.AMBER
+  ThreadStatus.APPROVAL, ThreadStatus.QUESTION, ThreadStatus.CONTINUE -> StateTone.AMBER
   ThreadStatus.FAILED, ThreadStatus.LIMITED -> StateTone.RED
   ThreadStatus.DONE_UNREAD, ThreadStatus.IDLE, ThreadStatus.SETTLED -> null
 }

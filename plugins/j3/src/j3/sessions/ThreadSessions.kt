@@ -113,7 +113,18 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
     browserCall = { thread, operation, tab, command, valid, gate -> j3.ui.web.browserCall(thread, operation, tab, command, gate, valid) },
     browserConfirm = { thread, origin, private -> j3.ui.web.confirmAgentSite(thread, origin, private) },
     secondOpinions = { if (j3.talk.SECOND_OPINION_ENABLED) opinions else null },
+    // The project's own `origin` on github.com, and `gh` as for pull requests: in a dev home never the user's.
+    waitRepo = { thread -> thread.projectPath.takeIf { it.isNotBlank() }?.let { j3.pulls.githubSlug(it) } },
+    waitProbe = { repo, kind, target, boundTo -> j3.talk.ghWaitProbe(repo, kind, target, boundTo, ::runGh) },
+    onDurableWaiting = { id -> getOrNull(id)?.drainDurableMessages() },
   )
+
+  /** `gh` with [args], found on the PATH of the login shell; null when it is not there or does not answer. */
+  private fun runGh(args: List<String>): j3.talk.GhCommandOutput? {
+    val env = j3.agents.agentEnv().let { own -> j3.pulls.pullsGhPath(j3.pulls.inDevHome(), j3.pulls.devGhNow())?.let { own + ("PATH" to it) } ?: own }
+    val program = j3.agents.resolveCommand("gh", env["PATH"]) ?: return null
+    return j3.talk.runGhProcess(args, program, env = env)
+  }
 
   /** The second opinions that agents ask their thread's reviewer for (#92). */
   internal val opinions: j3.review.SecondOpinions by lazy {
@@ -206,6 +217,19 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
     scope.launch(kotlinx.coroutines.Dispatchers.IO) {
       if (store.list().any { it.asked != null }) opinions.resume()
     }
+    // What j3 has to tell agents and an earlier run did not deliver goes out, once each, and the waits go on.
+    scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+      for (id in j3.talk.threadsWithStoredMessages(store)) {
+        try {
+          getOrNull(id)?.deliverStored()
+        }
+        catch (e: Exception) {
+          com.intellij.diagnostic.rethrowControlFlowException(e)
+          com.intellij.openapi.diagnostic.Logger.getInstance(ThreadSessions::class.java).warn("j3: what was stored for an agent was not given: ${e.javaClass.simpleName}")
+        }
+      }
+      talk.resumeWaits()
+    }
     // Phase 2 of the restart (#79 Call 8), off the UI thread: the counts of live work are rebuilt from the
     // transcripts, and each thread with running work gets its session, which finds out what still runs.
     scope.launch(kotlinx.coroutines.Dispatchers.IO) {
@@ -224,6 +248,9 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
 
   /** The session of [threadId]; null for a thread that is gone or is being deleted, which takes no new work. */
   fun getOrNull(threadId: String): ThreadSession? = if (store.get(threadId) == null) null else try { sessions.get(threadId) } catch (_: IllegalStateException) { null }
+
+  /** The thread was settled: the queue of its session, when it has one, keeps nothing that ended with that. */
+  internal fun settled(threadId: String) { sessions.existing(threadId)?.dropOwnThatEnded() }
 
   private fun canStopTurn(id: String): Boolean = !sessions.isDeleting(id) && sessions.existing(id)?.canStopRunningTurn == true
 

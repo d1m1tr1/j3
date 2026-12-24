@@ -1,13 +1,20 @@
 package j3.ui.chat
 
 import j3.talk.ThreadWait
-import j3.talk.WaitKind
-import j3.threads.CONTINUE_AFTER_LIMIT_WORDS
-import j3.threads.CONTINUE_AFTER_STOP_WORDS
+import j3.talk.waitLiveWords
+import j3.talk.waitWord
 import j3.threads.J3Thread
 import j3.threads.QuestionAnswer
 import j3.threads.QuestionSet
 import j3.threads.showsContinueStrip
+
+private val questionWords by lazy { java.util.ResourceBundle.getBundle("messages.J3Questions") }
+
+internal fun questionWord(key: String, vararg args: Any): String =
+  if (args.isEmpty()) questionWords.getString(key) else java.text.MessageFormat(questionWords.getString(key), java.util.Locale.ROOT).format(args.map { "$it" }.toTypedArray())
+
+/** The word for [count] questions: [one] for a single one, else [many] with the number. */
+internal fun questionCount(count: Int, one: String, many: String): String = if (count == 1) questionWord(one) else questionWord(many, count)
 
 /**
  * Pure headless state classes for cards F2 (`ask_questions`) and F3 (`Waiting` + `Continue` strip).
@@ -16,94 +23,72 @@ import j3.threads.showsContinueStrip
 
 data class QuestionsCardState(
   val set: QuestionSet,
+  /** What each question has for an answer so far: an option, or the words of the user for those in [typed]. */
   val picks: Map<String, String> = emptyMap(),
+  val typed: Set<String> = emptySet(),
   val collapsed: Boolean = false,
   val errorLine: String? = null,
 ) {
   val count: Int get() = set.questions.size
-  val heading: String get() = if (count == 1) "1 question" else "$count questions"
+  val heading: String get() = questionCount(count, "one", "many")
   val hasPicture: Boolean get() = set.pictureCopy != null
   val noticeLine: String
-    get() = if (hasPicture) {
-      "The agent wrote these questions and drew the picture. Your answers do not allow it any action."
-    }
-    else {
-      "The agent wrote these questions. Your answers do not allow it any action."
-    }
+    get() = questionWord(if (hasPicture) "notePicture" else "note")
   val openCount: Int get() = set.questions.count { picks[it.id].isNullOrBlank() }
   val canSend: Boolean get() = openCount < count
   val openWarning: String?
     get() = when (openCount) {
       0 -> null
-      1 -> "1 question is open. It goes as not answered."
-      else -> "$openCount questions are open. They go as not answered."
+      else -> questionCount(openCount, "openOne", "openMany")
     }
 
+  /** The option of [questionId] that is picked; null for none. */
+  fun option(questionId: String): String? = picks[questionId]?.takeIf { questionId !in typed }
+
+  /** What the user typed for [questionId]; empty for nothing, and when an option is picked. */
+  fun ownWords(questionId: String): String = picks[questionId].takeIf { questionId in typed }.orEmpty()
+
   fun selectOption(questionId: String, option: String): QuestionsCardState =
-    copy(picks = picks + (questionId to option), errorLine = null)
+    copy(picks = picks + (questionId to option), typed = typed - questionId, errorLine = null)
 
   fun setFreeText(questionId: String, text: String): QuestionsCardState =
-    copy(picks = picks + (questionId to text), errorLine = null)
+    copy(picks = picks + (questionId to text.take(MAX_ANSWER)), typed = typed + questionId, errorLine = null)
 
   fun toggleCollapse(): QuestionsCardState = copy(collapsed = !collapsed)
 
-  fun withSaveError(): QuestionsCardState = copy(errorLine = "Could not send the answers. Try again.")
+  fun withSaveError(): QuestionsCardState = copy(errorLine = questionWord("failed"))
 
   fun toAnswers(): List<QuestionAnswer> = set.questions.map { q ->
     QuestionAnswer(q.id, picks[q.id]?.trim()?.takeIf { it.isNotEmpty() })
   }
 }
 
-data class WaitRowState(
-  val id: String,
-  val label: String,
-  val url: String?,
-  val unreachableSinceMs: Long?,
-  val stoppable: Boolean = true,
-)
+/** The most of an answer in the user's own words, as `ask_questions` takes it. */
+internal const val MAX_ANSWER = 1_000
 
-data class WaitsPanelState(
-  val rows: List<WaitRowState>,
-) {
-  val heading: String get() = "Waiting · ${rows.size}"
+/** One thing that the thread waits for on GitHub, as its line in the chat draws it. */
+data class WaitRowState(val id: String, val label: String, /** Null: there is no page of it yet, or GitHub cannot be reached. */ val url: String?, val offline: Boolean)
+
+data class WaitsPanelState(val rows: List<WaitRowState>) {
   val visible: Boolean get() = rows.isNotEmpty()
 
   companion object {
-    fun from(thread: J3Thread, nowMs: Long): WaitsPanelState {
-      val active = thread.waits.filter { it.outcome == null }
-      val rows = active.map { w ->
-        val elapsedMin = ((nowMs - w.startedAt).coerceAtLeast(0L) / 60_000L)
-        val maxMin = ((w.endsAt - w.startedAt).coerceAtLeast(0L) / 60_000L)
-        val name = when (w.kind) {
-          WaitKind.RUN -> "run ${w.targetId} on GitHub"
-          WaitKind.CHECKS -> "the checks of PR #${w.targetId}"
-          WaitKind.RELEASE -> "the release ${w.targetId}"
-        }
-        val label = if (w.lastErrorAt != null) {
-          "Waiting for $name. GitHub cannot be reached."
-        }
-        else {
-          "Waiting for $name · ${elapsedMin}m · at most ${maxMin}m"
-        }
-        WaitRowState(w.id, label, w.url, w.lastErrorAt, stoppable = true)
-      }
-      return WaitsPanelState(rows)
-    }
+    fun from(waits: List<ThreadWait>, nowMs: Long, clock: (Long) -> String = ::timeOfDay): WaitsPanelState = WaitsPanelState(
+      waits.filter { it.outcome == null }.map { wait -> WaitRowState(wait.id, waitLiveWords(wait, nowMs, clock), githubLink(wait.url).takeIf { wait.lastErrorAt == null }, wait.lastErrorAt != null) },
+    )
   }
 }
 
-data class ContinueStripState(
-  val visible: Boolean,
-  val words: String,
-  val buttonLabel: String = "Continue",
-) {
+/** `14:32`. */
+internal fun timeOfDay(at: Long): String = java.time.format.DateTimeFormatter.ofPattern("HH:mm").withZone(java.time.ZoneId.systemDefault()).format(java.time.Instant.ofEpochMilli(at))
+
+/** [url] when it is a page of github.com: no other is opened for a wait. */
+internal fun githubLink(url: String?): String? = url?.takeIf { it.startsWith("https://github.com/") }
+
+data class ContinueStripState(val words: String, val buttonLabel: String = waitWord("strip.continue")) {
   companion object {
-    fun from(thread: J3Thread, afterStop: Boolean = false): ContinueStripState {
-      if (afterStop) return ContinueStripState(visible = true, words = CONTINUE_AFTER_STOP_WORDS)
-      return ContinueStripState(
-        visible = showsContinueStrip(thread),
-        words = CONTINUE_AFTER_LIMIT_WORDS,
-      )
-    }
+    /** Null while nothing waits for the user to let the agent go on. */
+    fun from(thread: J3Thread): ContinueStripState? =
+      if (!showsContinueStrip(thread)) null else ContinueStripState(waitWord(if (thread.stopHeld) "strip.stop" else "strip.count"))
   }
 }

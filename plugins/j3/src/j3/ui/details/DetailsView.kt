@@ -97,6 +97,9 @@ class DetailsActions(
   val pickReviewer: (javax.swing.JComponent?, androidx.compose.ui.geometry.Rect?) -> Unit = { _, _ -> },
   /** `Update` or `How to update` after the version of the thread. */
   val versionLink: (FactLink) -> Unit = {},
+  /** Opens the page of a wait on GitHub, and stops waiting for it. */
+  val openWait: (WaitRow) -> Unit = {},
+  val stopWait: (WaitRow) -> Unit = {},
   val showFolder: () -> Unit = {},
   val copyPath: () -> Unit = {},
   val runCommand: (CommandRow) -> Unit = {},

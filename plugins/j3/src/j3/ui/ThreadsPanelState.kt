@@ -145,7 +145,8 @@ fun needsYouRank(row: ThreadRow): Int = when (row.status) {
   ThreadStatus.QUESTION -> 2
   ThreadStatus.FAILED -> 3
   ThreadStatus.LIMITED -> 4
-  ThreadStatus.WORKING, ThreadStatus.DONE_UNREAD, ThreadStatus.IDLE, ThreadStatus.SETTLED -> 5
+  ThreadStatus.CONTINUE -> 5
+  ThreadStatus.WORKING, ThreadStatus.DONE_UNREAD, ThreadStatus.IDLE, ThreadStatus.SETTLED -> 6
 }
 
 /**
@@ -209,6 +210,8 @@ enum class ThreadStatus(val label: String) {
   APPROVAL("Approval"),
   /** j3 itself is asking something. */
   QUESTION("Question"),
+  /** The agent went on by itself as often as it may, or was stopped: it goes on with `Continue` (#92). */
+  CONTINUE(j3.talk.waitWord("row.you")),
   /** The last turn finished and has not been looked at. */
   DONE_UNREAD("Done"),
   FAILED("Failed"),
@@ -231,8 +234,11 @@ fun threadStatus(thread: J3Thread, selected: Boolean = false, nowMs: Long = Syst
     // Like a failure, shown whether or not it was seen; unlike one, over by itself when the limit resets.
     isLimited(thread, nowMs / 1000) -> ThreadStatus.LIMITED
     // A background command or subagent of the thread runs: the thread works, with no turn open (#79). A failure
-    // and a limit win (Ruling 18); the row still shows the live work ([ThreadRow.liveWork]).
+    // and a limit win (Ruling 18), and so does what waits for the user to let it go on; the row still shows the live
+    // work ([ThreadRow.liveWork]). It works also while it waits for something on GitHub.
+    j3.threads.showsContinueStrip(thread) -> ThreadStatus.CONTINUE
     thread.liveWork > 0 -> ThreadStatus.WORKING
+    j3.talk.isWaiting(thread) -> ThreadStatus.WORKING
     thread.outcome == TurnOutcome.DONE && !selected && (thread.lastEndAt ?: 0) > thread.readAt -> ThreadStatus.DONE_UNREAD
     else -> ThreadStatus.IDLE
   }
@@ -243,6 +249,9 @@ fun threadStatus(thread: J3Thread, selected: Boolean = false, nowMs: Long = Syst
  * state of such a thread is idle. The composer and the Stop of a turn read the stored state.
  */
 fun worksBehind(thread: J3Thread, status: ThreadStatus): Boolean = thread.state == ThreadState.IDLE && status == ThreadStatus.WORKING
+
+/** Since when what a thread does behind its last reply goes on: its live work, else what it waits for on GitHub. Null when not known. */
+private fun behindSince(thread: J3Thread): Long? = thread.live.since ?: thread.waits.filter { it.outcome == null }.minOfOrNull { it.startedAt }
 
 data class ThreadRow(
   val threadId: String, val title: String, val subtitle: String,
@@ -422,7 +431,7 @@ fun tipParts(line: TipLine): TipParts {
 fun stateWord(row: ThreadRow): StateWord? {
   if (row.kind != RowKind.NEEDS_YOU && row.kind != RowKind.WORKING && row.kind != RowKind.FOUND) return null
   return when (row.status) {
-    ThreadStatus.APPROVAL, ThreadStatus.QUESTION -> StateWord(row.chip.ifEmpty { row.status.label }, RowTone.Warning, j3.ui.kit.DotState.Waiting)
+    ThreadStatus.APPROVAL, ThreadStatus.QUESTION, ThreadStatus.CONTINUE -> StateWord(row.chip.ifEmpty { row.status.label }, RowTone.Warning, j3.ui.kit.DotState.Waiting)
     ThreadStatus.FAILED, ThreadStatus.LIMITED -> StateWord(row.status.label, RowTone.Danger, j3.ui.kit.DotState.Failed)
     ThreadStatus.WORKING -> StateWord(row.status.label, RowTone.Success, j3.ui.kit.DotState.Working)
     ThreadStatus.DONE_UNREAD, ThreadStatus.IDLE, ThreadStatus.SETTLED -> null
@@ -450,6 +459,7 @@ fun line2OfNow(now: ThreadNow?, nowMs: Long): Line2? = when (now) {
   }
   is ThreadNow.ForCheck -> Line2("Waiting for ${now.agent} check")
   is ThreadNow.ForReview -> Line2(j3.review.reviewerWord(if (now.waits) "now.review.user" else "now.review", now.agent))
+  is ThreadNow.OnGitHub -> Line2(now.words)
   is ThreadNow.ForResource ->
     Line2("Waiting for ", code = now.name, tail = " · held by “${j3.ui.chat.plain(now.holder, 40, oneLine = true)}”" + now.heldMs?.let { " · " + j3.actions.heldFor(it) }.orEmpty())
 }
@@ -479,6 +489,7 @@ fun line2(row: ThreadRow): Line2? {
       }
     }
     ThreadStatus.APPROVAL, ThreadStatus.QUESTION -> needsLine(row)
+    ThreadStatus.CONTINUE -> (row.now as? ThreadNow.OnGitHub)?.let { Line2(it.words) }
     // A failed reply's row also shows its live work (Ruling 18).
     ThreadStatus.FAILED -> {
       val work = row.liveWork.takeIf { it > 0 }
@@ -1151,7 +1162,7 @@ private fun age(seconds: Long): String = when {
  * needs until the thread goes on or is settled.
  */
 fun needsUser(thread: J3Thread, status: ThreadStatus): Boolean =
-  thread.state == ThreadState.WAITING || status == ThreadStatus.FAILED || status == ThreadStatus.LIMITED
+  thread.state == ThreadState.WAITING || status == ThreadStatus.FAILED || status == ThreadStatus.LIMITED || status == ThreadStatus.CONTINUE
 
 /**
  * How the thread list is laid out, as an inbox: the idle threads the user pinned, then the threads that need the
@@ -1230,7 +1241,7 @@ fun threadsPanelState(
       model = thread.modelId,
       pinned = thread.pinned,
       lastSaid = thread.lastSaid,
-      now = doing[thread.id],
+      now = j3.talk.waitRowWords(thread)?.takeIf { thread.state == ThreadState.IDLE && (thread.liveWork == 0 || j3.threads.showsContinueStrip(thread)) }?.let { ThreadNow.OnGitHub(it) } ?: doing[thread.id],
       branch = branch,
       place = when {
         scratch -> "scratch folder"
@@ -1269,14 +1280,14 @@ fun threadsPanelState(
       subtitle = listOfNotNull(j3.threads.checkingText(thread.subagents).takeIf { kept(thread) && live }, subagentsText(thread), detail, "read-only".takeIf { thread.isReview }).joinToString(" · "),
       unread = isUnread(thread, inFront = thread.id == selectedId),
       liveWork = thread.liveWork,
-      replyDone = worksBehind(thread, status),
-      timeSaid = if (worksBehind(thread, status)) thread.live.since?.let { j3.ui.details.liveDurationSaid(nowMs - it) } else null,
+      replyDone = worksBehind(thread, status) && thread.liveWork > 0,
+      timeSaid = if (worksBehind(thread, status)) behindSince(thread)?.let { j3.ui.details.liveDurationSaid(nowMs - it) } else null,
       time = when {
         thread.state == ThreadState.WORKING -> thread.turnStartedAt?.let { shortElapsed((nowMs - it) / 1000) } ?: ""
         // How long the request has waited: from its tool call, else from the start of the turn.
         thread.state == ThreadState.WAITING -> (waits?.since ?: thread.turnStartedAt)?.let { shortElapsed((nowMs - it) / 1000) } ?: ""
         // After the reply the time counts from the start of the reply whose work lives (#79 L1); none when not known.
-        worksBehind(thread, status) -> thread.live.since?.let { shortElapsed((nowMs - it) / 1000) } ?: ""
+        worksBehind(thread, status) -> behindSince(thread)?.let { shortElapsed((nowMs - it) / 1000) } ?: ""
         // Line 2 says when the limit resets.
         status == ThreadStatus.LIMITED -> ""
         else -> since(thread.lastEndAt)
@@ -1477,11 +1488,14 @@ fun reviewsUnder(rows: List<ThreadRow>, reviewOf: Map<String, String>): List<Thr
 
 /**
  * Settles the thread [threadId] ([settle]) or brings it back, decided on the thread as it is at the write
- * ([stateAfterSettle]). Returns the thread when it is now in the asked state; null when it is gone or was left as it was.
+ * ([stateAfterSettle]). What a settled thread waited for, what j3 had to tell its agent and the questions of the agent end with it. Returns the thread when it is now in the asked state; null when it is gone or was left as it was.
  */
 fun settleInStore(store: j3.threads.ThreadStore, threadId: String, settle: Boolean): J3Thread? {
   val thread = try {
-    store.update(threadId) { now -> stateAfterSettle(now.state, settle)?.let { now.copy(state = it) } ?: now }
+    store.update(threadId) { now ->
+      val next = stateAfterSettle(now.state, settle)?.let { now.copy(state = it) } ?: return@update now
+      if (settle) j3.talk.endWaitsOfSettled(j3.threads.dropDurableOfSettled(next)).copy(questionsEndedAt = System.currentTimeMillis()) else next
+    }
   }
   catch (_: IllegalStateException) {
     return null

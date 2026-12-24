@@ -254,9 +254,11 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
   // form gives way with the first message.
   // How often the box sent something: the conversation then shows its end. Above the form, which the first message ends.
   val sends = remember(model) { androidx.compose.runtime.mutableIntStateOf(0) }
+  // How often a card over the box gave the keyboard back to it.
+  val boxAsked = remember(model) { androidx.compose.runtime.mutableIntStateOf(0) }
   val box = remember(model) {
     androidx.compose.runtime.movableContentOf<BoxArgs> { args ->
-      Composer(args.state, model, chooseFiles, args.approvalSeenSince, args.startAfterClone, args.form, tab.addProject, tab.agents, tab.showSelection, onSent = { sends.intValue++ })
+      Composer(args.state, model, chooseFiles, args.approvalSeenSince, args.startAfterClone, args.form, tab.addProject, tab.agents, tab.showSelection, onSent = { sends.intValue++ }, focusAsked = boxAsked.intValue)
     }
   }
   // A drop on the form or anywhere on the conversation goes into the box.
@@ -297,7 +299,9 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
   state.reviewOf?.let { ReviewHead(it, state.reviewedThere, state.agentName, state.readOnlyTip, model, tab.openThread) }
   state.reviewOfPull?.let { PullReviewHead(it, state.lastAnswer, tab.postComment) }
   // One readable column in the middle, however wide the window is.
-  Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+  var tabHeight by remember { mutableStateOf(0.dp) }
+  val density = androidx.compose.ui.platform.LocalDensity.current
+  Box(Modifier.weight(1f).fillMaxWidth().onGloballyPositioned { tabHeight = with(density) { it.size.height.toDp() } }, contentAlignment = Alignment.TopCenter) {
   var closeFind by remember { mutableStateOf(0) }
   // The row that Running now asked the conversation to show ([wanted] takes it).
   var revealAsked by remember { mutableStateOf<String?>(null) }
@@ -455,7 +459,7 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
     }
     KeepsEnd(list, follow) { blocksNow.lastIndex }
     // The cards at the end of a turn are blocks without an item of their own.
-    LaunchedEffect(growth, state.blocks.size, liveKeys) {
+    LaunchedEffect(growth, state.blocks.size, liveKeys, state.waits.size) {
       if (follow.on && state.blocks.isNotEmpty()) list.scrollToItem(state.blocks.lastIndex, Int.MAX_VALUE / 2)
     }
     Box(Modifier.weight(1f).fillMaxWidth().onGloballyPositioned { sight.view = it.boundsInWindow().let { bounds -> bounds.top.toInt() to bounds.bottom.toInt() } }) {
@@ -505,6 +509,8 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
               }
             }
           }
+          // What the thread waits for on GitHub: under the last words, and gone with its end, which has a line of its own.
+          if (state.waits.isNotEmpty()) item("waits") { WaitLines(state.waits) { model.stopWaiting(it) } }
         }
       }
       if (list.canScrollForward) {
@@ -532,6 +538,9 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
       val blocked = state.question != null || state.gone != null ||
                     state.pendingDecisions.isNotEmpty() && state.openRequests > 0 && liveApproval(state.items, state.running)
       DecisionPanel(state.pendingDecisions, state.takesAnswers, blocked, model::answerDecision)
+      // A request for approval and a question that holds the turn stand before it. The picks stay meanwhile.
+      val behind = state.question != null || state.gone != null || state.questions != null && state.openRequests > 0 && liveApproval(state.items, state.running)
+      QuestionsPanel(state.questions, state.questionsAside, state.takesAnswers, behind, model::answerQuestions, questionsRoom(tabHeight)) { boxAsked.intValue++ }
     }
     state.question?.let { question ->
       QuestionPanel(question, state.agentName, state.takesAnswers, state.permissionMode, state.modeBeforePlan, onBuild = { answers -> model.answerAndBuild(question.key, answers) },
@@ -643,6 +652,8 @@ private fun ItemView(item: TranscriptItem, model: ChatViewModel, onOpenDiff: (Fi
     is TranscriptItem.Notice -> if (item.decision != null || item.decisionReply != null) {
                                   DecisionNotice(item, model.state.collectAsState().value.decisionQuestions)
                                 }
+                                else if (item.questionSetReply != null) AnsweredQuestions(item.questionSetReply, model.state.collectAsState().value.questionSets[item.questionSetReply.setId])
+                                else if (item.waitEnd != null) WaitEndLine(item.waitEnd)
                                 else if (item.signIn) SignInNotice(item, model)
                                 else if (item.location != null || item.artifactId != null) FileNotice(item, model.threadId, onOpenDiff)
                                 else if (item.opens != null) RuleNotice(item.text)

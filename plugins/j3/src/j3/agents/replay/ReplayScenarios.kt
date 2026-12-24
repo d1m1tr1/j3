@@ -73,6 +73,9 @@ internal const val REVIEW_FEED_PROMPT = "Please review the price feed for stale 
 /** How the first message of the dev command `opinion-shots` begins: the agent then asks for a second opinion. */
 internal const val OPINION_PROMPT = "Round the totals per order, not per line."
 
+/** How each message begins that j3 itself tells an agent (`formatDurableText`): the answers to its questions, the end of a wait. */
+private const val TOLD_BY_J3 = "[j3: j3 "
+
 /** Recorded turns. A scenario is picked by the text of the prompt; anything unknown plays [showcase]. */
 internal object ReplayScenarios {
   fun byPrompt(prompt: String): List<ReplayStep> =
@@ -83,6 +86,7 @@ internal object ReplayScenarios {
       (if ("report_findings" in prompt) listOf(ReplayStep.Hold(6_000)) else emptyList()) + message(REVIEW_FINDINGS, 3)
     else if (prompt.trim().startsWith(OPINION_PROMPT)) message("The totals are rounded once per order. I ask for a second opinion before I go on.", 1) + ReplayStep.Hold(9_000)
     else if ("The review by Replay that you asked for" in prompt) message("The first two are right. I fix them now. The name stays, other code uses it.", 1)
+    else if (prompt.trim().startsWith(TOLD_BY_J3)) message("Good, I go on.", 1)
     else if (PICTURE_PROMPTS.any { prompt.trim().startsWith(it) }) message("I see it.", 1)
     else if (prompt.trim().startsWith(REVIEW_FEED_PROMPT)) reviewFeed
     else when (prompt.trim().lowercase()) {

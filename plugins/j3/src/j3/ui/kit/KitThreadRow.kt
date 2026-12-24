@@ -789,7 +789,7 @@ private fun AnswerLines(
 /** The dot of a subagent in [status]. */
 private fun childDot(status: ThreadStatus): DotState = when (status) {
   ThreadStatus.WORKING -> DotState.Working
-  ThreadStatus.APPROVAL, ThreadStatus.QUESTION -> DotState.Waiting
+  ThreadStatus.APPROVAL, ThreadStatus.QUESTION, ThreadStatus.CONTINUE -> DotState.Waiting
   ThreadStatus.FAILED, ThreadStatus.LIMITED -> DotState.Failed
   ThreadStatus.DONE_UNREAD, ThreadStatus.IDLE, ThreadStatus.SETTLED -> DotState.Idle
 }

@@ -191,8 +191,12 @@ data class J3Thread(
   val autoContinueCount: Int = 0,
   /** True when the 4th automatic continuation is held for the user to press `Continue` (#92). */
   val continueWaiting: Boolean = false,
+  /** What waits for `Continue` waits because the user pressed Stop (#92). */
+  val stopHeld: Boolean = false,
   /** Active and completed GitHub waits started by `wait_for` (#92). */
   val waits: List<j3.talk.ThreadWait> = emptyList(),
+  /** When the thread was last settled: the questions that its agent had asked until then ended with it, also when it is opened again. */
+  val questionsEndedAt: Long? = null,
   /** The pull request of the thread's branch as `gh` last said, for its chip; null when none was read. */
   val pull: j3.pulls.PullRef? = null,
   /** `gh` was asked for the pull request of the thread's branch, of every state, and [pull] is its answer: none says `no PR`. */
@@ -489,6 +493,8 @@ sealed interface TranscriptItem {
     val questionSetReply: QuestionSetReply? = null,
     /** The second opinion that the agent of this thread asked for, with its findings (#92). */
     val opinion: j3.review.SecondOpinion? = null,
+    /** The end of something that the thread waited for on GitHub (#92). */
+    val waitEnd: j3.talk.ThreadWait? = null,
   ) : TranscriptItem
 
   /**
@@ -532,6 +538,8 @@ sealed interface TranscriptItem {
     val outcome: TurnOutcome? = null,
     /** It went into a turn that ran, as in [UserMessage], and started none. */
     val steer: Boolean = false,
+    /** j3's own word to this thread (#92): the answers of the user, or the end of a wait. [fromThread] is this thread itself. The chat says what it is about elsewhere. */
+    val j3: Boolean = false,
   ) : TranscriptItem
 
   /**

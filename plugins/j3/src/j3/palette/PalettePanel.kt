@@ -236,7 +236,7 @@ private fun ItemRow(item: PaletteItem, picked: Boolean, query: String, icon: (Pa
     when (item) {
       is PaletteItem.ThreadItem -> Bubble(when (item.status) {
         ThreadStatus.WORKING -> colors.success
-        ThreadStatus.APPROVAL, ThreadStatus.QUESTION -> colors.warning
+        ThreadStatus.APPROVAL, ThreadStatus.QUESTION, ThreadStatus.CONTINUE -> colors.warning
         ThreadStatus.DONE_UNREAD -> colors.accentText
         ThreadStatus.FAILED, ThreadStatus.LIMITED -> colors.danger
         ThreadStatus.IDLE, ThreadStatus.SETTLED -> side

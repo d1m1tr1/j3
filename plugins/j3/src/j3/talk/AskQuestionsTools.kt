@@ -64,11 +64,11 @@ internal fun formatQuestionAnswersBlock(set: QuestionSet, reply: QuestionSetRepl
   return lines.joinToString("\n")
 }
 
-/** Find the currently open (unanswered, undismissed) question set in [items], if any. */
-internal fun openQuestionSet(items: List<TranscriptItem>): QuestionSet? {
+/** The question set in [items] that the user neither answered nor dismissed; null for none. [endedAt]: when the thread was settled, which ended what was asked before. */
+internal fun openQuestionSet(items: List<TranscriptItem>, endedAt: Long? = null): QuestionSet? {
   val visible = visibleItems(items)
   val replied = visible.mapNotNull { (it as? TranscriptItem.Notice)?.questionSetReply?.setId }.toSet()
-  return visible.mapNotNull { (it as? TranscriptItem.Notice)?.questionSet }.lastOrNull { it.id !in replied }
+  return visible.mapNotNull { (it as? TranscriptItem.Notice)?.questionSet }.lastOrNull { it.id !in replied && (endedAt == null || it.askedAt > endedAt) }
 }
 
 /** Copy an optional picture inside `workDir` (PNG/JPEG/GIF/WebP, <= 8 MiB, no symlink) into the thread's folder. */
@@ -191,7 +191,7 @@ internal fun askQuestionsCall(
       }
     }
     // Only one open question set at a time per thread.
-    openQuestionSet(items)?.let { existing ->
+    openQuestionSet(items, thread.questionsEndedAt)?.let { existing ->
       return err("A question set is already open in this thread (id: ${existing.id}). Wait for the user to answer or dismiss it.")
     }
     val copiedPic = if (picRaw != null) {
@@ -225,69 +225,78 @@ internal fun askQuestionsCall(
 
 private val questionLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
 
+/** The line that keeps [reply], and the message that tells the agent of it. */
+private const val REPLY_LINE = "qset-reply-"
+private fun replyMessageId(reply: QuestionSetReply) = (if (reply.dismissed) "qdismiss-" else "qans-") + reply.name
+
+private fun dismissedWords(set: QuestionSet) = if (set.questions.size == 1) "You dismissed 1 question." else "You dismissed ${set.questions.size} questions."
+
+/** What the agent is told of [reply]: the answers in full, or with its next message that the questions were dismissed. It ends with the line of the reply. */
+private fun replyMessage(set: QuestionSet, reply: QuestionSetReply): j3.threads.DurableMessage = j3.threads.DurableMessage(
+  replyMessageId(reply), if (reply.dismissed) dismissedWords(set) else formatQuestionAnswersBlock(set, reply),
+  if (reply.dismissed) j3.threads.DurableKind.PASSIVE_NOTE else j3.threads.DurableKind.USER_PRESSED, createdAt = reply.at, sourceKey = REPLY_LINE + reply.name,
+)
+
+/** [reply] with a name of its own when the set had one before, which a rewind took away: the line and the message of that one are not used again. */
+private fun named(store: ThreadStore, threadId: String, reply: QuestionSetReply): QuestionSetReply? {
+  val before = (store.peekTranscriptOrNull(threadId) ?: return null).count { (it as? TranscriptItem.Notice)?.questionSetReply?.setId == reply.setId }
+  return if (before == 0) reply else reply.copy(id = "${reply.setId}-${before + 1}")
+}
+
+/** The line of [reply] on the disk, or nothing: only while [set] is open. */
+private fun saveReply(store: ThreadStore, threadId: String, set: QuestionSet, reply: QuestionSetReply): Boolean = store.saveQuestionReply(threadId, set, TranscriptItem.Notice(
+  key = REPLY_LINE + reply.name,
+  text = when {
+    reply.dismissed -> dismissedWords(set)
+    set.questions.size == 1 -> "1 question · your answers"
+    else -> "${set.questions.size} questions · your answers"
+  },
+  isError = false, questionSetReply = reply,
+))
+
+private fun answersOf(set: QuestionSet, answers: List<QuestionAnswer>, at: Long, mask: (String) -> String): QuestionSetReply {
+  val validIds = set.questions.mapTo(HashSet()) { it.id }
+  return QuestionSetReply(set.id, answers.filter { it.questionId in validIds }.distinctBy { it.questionId }.map { q ->
+    q.copy(answer = q.answer?.take(QUESTION_ANSWER_MAX_CHARS)?.let { safeLine(maskSecrets(maskBearer(withoutSecrets(mask(it), emptyList())))) })
+  }, at)
+}
+
 /** Save the user's answers atomically in one notice; returns the formatted answer block on success, or null if save failed or already replied. */
 internal fun saveQuestionAnswers(
   store: ThreadStore, threadId: String, set: QuestionSet, answers: List<QuestionAnswer>, at: Long,
   mask: (String) -> String = { it },
-): String? {
-  val lock = questionLocks.computeIfAbsent(threadId) { Any() }
-  synchronized(lock) {
-    val existing = store.peekTranscriptOrNull(threadId)?.let(::visibleItems) ?: return null
-    if (existing.any { (it as? TranscriptItem.Notice)?.questionSetReply?.setId == set.id }) return null
-    val validIds = set.questions.mapTo(HashSet()) { it.id }
-    val sanitized = answers.filter { it.questionId in validIds }.distinctBy { it.questionId }
-      .map { q ->
-        val raw = q.answer?.take(QUESTION_ANSWER_MAX_CHARS)
-        val masked = raw?.let { safeLine(maskSecrets(maskBearer(withoutSecrets(mask(it), emptyList())))) }
-        q.copy(answer = masked)
-      }
-    val reply = QuestionSetReply(set.id, sanitized, at, dismissed = false)
-    val notice = TranscriptItem.Notice(
-      key = "qset-reply-${set.id}",
-      text = if (set.questions.size == 1) "1 question · your answers" else "${set.questions.size} questions · your answers",
-      isError = false,
-      questionSetReply = reply,
-    )
-    if (!store.appendFlushed(threadId, notice)) return null
-    return formatQuestionAnswersBlock(set, reply)
+): String? = synchronized(questionLocks.computeIfAbsent(threadId) { Any() }) {
+  val reply = named(store, threadId, answersOf(set, answers, at, mask)) ?: return null
+  if (saveReply(store, threadId, set, reply)) formatQuestionAnswersBlock(set, reply) else null
+}
+
+/** Saves [reply] and stores its message for the agent. False when nothing was saved: the set is not open any more, or the disk refused. */
+private fun replyTo(store: ThreadStore, threadId: String, set: QuestionSet, reply: QuestionSetReply): Boolean = synchronized(questionLocks.computeIfAbsent(threadId) { Any() }) {
+  val said = named(store, threadId, reply) ?: return false
+  val message = replyMessage(set, said)
+  // Noted first: a start of j3 after an end in between finds the thread by it.
+  store.note(threadId) { j3.threads.announceDurable(it, message.id, said.at) }
+  if (!saveReply(store, threadId, set, said)) {
+    store.note(threadId) { j3.threads.withdrawAnnounced(it, setOf(message.id)) }
+    return false
   }
+  store.note(threadId) { current ->
+    // In one step with a rewind, which hides the line first and then drops what waits: it comes before this, or after.
+    if (visibleItems(store.peekTranscriptOrNull(threadId).orEmpty()).none { it.key == message.sourceKey }) j3.threads.withdrawAnnounced(current, setOf(message.id))
+    else j3.threads.scheduleDurableMessage(if (said.dismissed) current else j3.threads.resetAutoContinueOnAnswers(current), message).thread
+  }
+  true
 }
 
 /** Dismiss a question set atomically and queue a passive note (starts no turn). */
-internal fun dismissQuestionSet(store: ThreadStore, threadId: String, set: QuestionSet, at: Long): Boolean {
-  val lock = questionLocks.computeIfAbsent(threadId) { Any() }
-  synchronized(lock) {
-    val existing = store.peekTranscriptOrNull(threadId)?.let(::visibleItems) ?: return false
-    if (existing.any { (it as? TranscriptItem.Notice)?.questionSetReply?.setId == set.id }) return false
-    val reply = QuestionSetReply(set.id, emptyList(), at, dismissed = true)
-    val label = if (set.questions.size == 1) "You dismissed 1 question." else "You dismissed ${set.questions.size} questions."
-    val notice = TranscriptItem.Notice(key = "qset-reply-${set.id}", text = label, isError = false, questionSetReply = reply)
-    if (!store.appendFlushed(threadId, notice)) return false
-    store.update(threadId) { current ->
-      j3.threads.scheduleDurableMessage(
-        current,
-        j3.threads.DurableMessage("qdismiss-${set.id}", label, j3.threads.DurableKind.PASSIVE_NOTE, createdAt = at, sourceKey = "qset-${set.id}"),
-      ).thread
-    }
-    return true
-  }
-}
+internal fun dismissQuestionSet(store: ThreadStore, threadId: String, set: QuestionSet, at: Long): Boolean =
+  replyTo(store, threadId, set, QuestionSetReply(set.id, emptyList(), at, dismissed = true))
 
 /** Save answers atomically and schedule a durable `USER_PRESSED` message carrying the full un-truncated answer block. */
 internal fun answerQuestionSet(
   store: ThreadStore, threadId: String, set: QuestionSet, answers: List<QuestionAnswer>, at: Long,
   mask: (String) -> String = { it },
-): Boolean {
-  val block = saveQuestionAnswers(store, threadId, set, answers, at, mask) ?: return false
-  store.update(threadId) { current ->
-    val reset = j3.threads.resetAutoContinueOnUserAction(current)
-    j3.threads.scheduleDurableMessage(
-      reset,
-      j3.threads.DurableMessage("qans-${set.id}", block, j3.threads.DurableKind.USER_PRESSED, createdAt = at, sourceKey = "qset-${set.id}"),
-    ).thread
-  }
-  return true
-}
+): Boolean = replyTo(store, threadId, set, answersOf(set, answers, at, mask))
 
 /**
  * Recovery scan for `answerQuestionSet` / `dismissQuestionSet`: if j3 stopped between flushing
@@ -297,38 +306,24 @@ internal fun recoverPendingQuestionReplies(store: ThreadStore, threadId: String)
   val items = store.peekTranscriptOrNull(threadId)?.let(::visibleItems) ?: return
   val sets = items.mapNotNull { (it as? TranscriptItem.Notice)?.questionSet }.associateBy { it.id }
   val replies = items.mapNotNull { (it as? TranscriptItem.Notice)?.questionSetReply }
-  if (replies.isEmpty()) return
   val thread = store.get(threadId) ?: return
-  val existingIds = thread.durableMessages.mapTo(HashSet()) { it.id }
-  val missing = ArrayList<j3.threads.DurableMessage>()
-  for (reply in replies) {
-    val set = sets[reply.setId] ?: continue
-    if (reply.dismissed) {
-      val msgId = "qdismiss-${set.id}"
-      if (msgId !in existingIds) {
-        val label = if (set.questions.size == 1) "You dismissed 1 question." else "You dismissed ${set.questions.size} questions."
-        missing += j3.threads.DurableMessage(msgId, label, j3.threads.DurableKind.PASSIVE_NOTE, createdAt = reply.at, sourceKey = "qset-${set.id}")
-      }
-    }
-    else {
-      val msgId = "qans-${set.id}"
-      if (msgId !in existingIds) {
-        val block = formatQuestionAnswersBlock(set, reply)
-        missing += j3.threads.DurableMessage(msgId, block, j3.threads.DurableKind.USER_PRESSED, createdAt = reply.at, sourceKey = "qset-${set.id}")
-      }
-    }
-  }
-  if (missing.isNotEmpty()) {
-    store.update(threadId) { current ->
-      var next = current
+  val announced = thread.durableMessages.filter { it.state == j3.threads.DurableState.WRITTEN }.mapTo(HashSet()) { it.id }
+  if (replies.isEmpty() && announced.isEmpty()) return
+  val existingIds = thread.durableMessages.filter { it.state != j3.threads.DurableState.WRITTEN }.mapTo(HashSet()) { it.id }
+  val missing = replies.mapNotNull { reply -> sets[reply.setId]?.let { replyMessage(it, reply) } }.filter { it.id !in existingIds }
+  if (missing.isNotEmpty() || announced.isNotEmpty()) {
+    store.note(threadId) { current ->
+      // The user sent answers, and j3 ended before it counted that.
+      var next = if (missing.any { it.kind == j3.threads.DurableKind.USER_PRESSED }) j3.threads.resetAutoContinueOnAnswers(current) else current
       for (msg in missing) next = j3.threads.scheduleDurableMessage(next, msg).thread
-      next
+      // Announced, and never saved.
+      j3.threads.withdrawAnnounced(next, announced)
     }
   }
 }
 
 /** Merge ALL visible legacy `ask_decision` entries and new `ask_questions` sets into one bounded, ordered list with single-ID lookup. */
-internal fun listAllDecisionsJson(args: JsonObject, items: List<TranscriptItem>, mask: (String) -> String): JsonObject? {
+internal fun listAllDecisionsJson(args: JsonObject, items: List<TranscriptItem>, endedAt: Long? = null, mask: (String) -> String): JsonObject? {
   if (args.size > 1 || args.keys.any { it != "id" && it != "before" }) return null
   val rawKey = args.values.firstOrNull()
   val id = (rawKey as? JsonPrimitive)?.takeIf { it.isString }?.content
@@ -337,6 +332,8 @@ internal fun listAllDecisionsJson(args: JsonObject, items: List<TranscriptItem>,
   val visible = visibleItems(items)
   val replies = visible.mapNotNull { (it as? TranscriptItem.Notice)?.questionSetReply }.associateBy { it.setId }
   fun maskText(t: String) = safeLine(maskSecrets(maskBearer(withoutSecrets(mask(t), emptyList()))))
+  /** Asked before the thread was settled, and never answered. */
+  fun ended(set: QuestionSet) = set.id !in replies && endedAt != null && set.askedAt <= endedAt
   fun setJson(set: QuestionSet): JsonObject {
     val reply = replies[set.id]
     val ansById = reply?.answers.orEmpty().associateBy { it.questionId }
@@ -345,6 +342,7 @@ internal fun listAllDecisionsJson(args: JsonObject, items: List<TranscriptItem>,
       put("kind", "question_set")
       put("asked_at_ms", set.askedAt)
       put("status", when {
+        ended(set) -> "ended"
         reply == null -> "pending"
         reply.dismissed -> "dismissed"
         else -> "answered"
@@ -397,7 +395,7 @@ internal fun listAllDecisionsJson(args: JsonObject, items: List<TranscriptItem>,
     put("grants_permission", false)
   }
   val legacyRows = allLegacyEntries.map { e -> Unified(e.decision.id, e.decision.askedAt, e.reply == null, legacyJson(e)) }
-  val setRows = sets.map { s -> Unified(s.id, s.askedAt, s.id !in replies, setJson(s)) }
+  val setRows = sets.map { s -> Unified(s.id, s.askedAt, s.id !in replies && !ended(s), setJson(s)) }
   val all = (legacyRows + setRows).sortedByDescending { it.at }
   val pendingIds = all.filter { it.pending }.map { it.id }
 

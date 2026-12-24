@@ -278,7 +278,11 @@ class TalkService(
     probe = { repo, kind, targetId, boundTo -> waitProbe(repo, kind, targetId, boundTo) },
     clock = clock,
     onDurableWaiting = onDurableWaiting,
-  ).also { it.wake() }
+  )
+
+  /** j3 has started, and the sessions can be asked for: the waits of the threads go on. */
+  internal fun resumeWaits() = waitPoller.resume()
+
   private val server = ToolServer(home, this)
   private val lock = Any()
   private val hops = ArrayList<Hop>()
@@ -392,9 +396,7 @@ class TalkService(
       if (!FLUENT_CARDS_ENABLED) remove(TOOL_ASK_QUESTIONS)
       else remove(TOOL_ASK_DECISION)
     }
-    if (FLUENT_CARDS_ENABLED && store.get(self.id)?.isReview != true) {
-      addAll(waitToolNames)
-    }
+    if (waitsOn(self)) addAll(waitToolNames)
     if (FLUENT_ISSUES_ENABLED) {
       add(TOOL_ISSUE_LIST)
       add(TOOL_ISSUE_READ)
@@ -443,6 +445,9 @@ class TalkService(
   private fun artifactsOn(self: ThreadFacts): Boolean =
     artifactsEnabled && !self.archived && !j3.projects.hiddenByRemoval(self.project, removed())
 
+  /** As j3's other tools for its own thread, and not in a review: it starts turns. */
+  private fun waitsOn(self: ThreadFacts): Boolean = FLUENT_CARDS_ENABLED && artifactsOn(self) && store.get(self.id)?.isReview != true
+
   private fun fileUnavailable(name: String): String = when (name) {
     in artifactToolNames -> ARTIFACT_UNAVAILABLE
     in decisionTools -> "Decisions are unavailable for this thread."
@@ -472,7 +477,7 @@ class TalkService(
     if (name in decisionTools) {
       val items = store.peekTranscriptOrNull(self.id) ?: return denied()
       if (name == TOOL_LIST_DECISIONS) {
-        val page = listAllDecisionsJson(args, items, mask)
+        val page = listAllDecisionsJson(args, items, thread.questionsEndedAt, mask)
                    ?: return toolResult("Supply one visible decision id or a valid before cursor, or omit both.", true)
         return if (valid()) toolResult(page.toString(), false) else denied()
       }
@@ -557,7 +562,7 @@ class TalkService(
 
   override fun waits(self: ThreadFacts, name: String, args: JsonObject, generation: Long): JsonObject {
     fun denied() = toolResult("Waiting is unavailable for this thread or turn.", true)
-    if (!FLUENT_CARDS_ENABLED || name !in waitToolNames) return denied()
+    if (!waitsOn(self) || name !in waitToolNames) return denied()
     val prompt = browserTurn(self.id) ?: return denied()
     val thread = store.get(self.id) ?: return denied()
     val stopped = synchronized(lock) { stops[self.id] }

@@ -225,7 +225,7 @@ private fun ProjectMark(name: String) {
 private fun StatusWord(status: ThreadStatus) {
   val state = when (status) {
     ThreadStatus.WORKING -> DotState.Working
-    ThreadStatus.APPROVAL, ThreadStatus.QUESTION -> DotState.Waiting
+    ThreadStatus.APPROVAL, ThreadStatus.QUESTION, ThreadStatus.CONTINUE -> DotState.Waiting
     ThreadStatus.FAILED, ThreadStatus.LIMITED -> DotState.Failed
     ThreadStatus.DONE_UNREAD, ThreadStatus.IDLE, ThreadStatus.SETTLED -> DotState.Idle
   }

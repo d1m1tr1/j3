@@ -148,7 +148,8 @@ class LookAtSendTest {
   fun `after a new start of j3 the day holds, and what the address said is known with no request`() = app { file ->
     press()
     notice()
-    withTimeout(5_000) { looks.all.first { it["claude"]?.newest != null } }
+    // On the disk: what is known here is a moment ahead of it.
+    withTimeout(5_000) { while ("2.1.357" !in java.nio.file.Files.readString(file)) delay(5) }
     val next = App(scope, file)
     next.press(threadId = "c")
     assertEquals("2.1.357" to "c", next.notice().let { it.version to it.threadId })

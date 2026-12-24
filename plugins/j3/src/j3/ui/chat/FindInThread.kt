@@ -23,8 +23,8 @@ private fun searchable(item: TranscriptItem, questions: Map<String, String>): St
   is TranscriptItem.Question -> item.message
   // The words of the card, not the answer it holds: that is the other thread's, and is found there.
   is TranscriptItem.AnswerOffer -> j3.sessions.offerOutcome(item) ?: j3.sessions.offerWords(item).let { it.first + it.second }
-  // The result of a second opinion has no card: its line and its findings are on show.
-  is TranscriptItem.FromThread -> item.text.takeIf { !j3.review.isOpinionResult(item) }
+  // What j3 tells the agent by itself has a card or a line of its own, which is on show.
+  is TranscriptItem.FromThread -> item.text.takeUnless { item.j3 }
   is TranscriptItem.TalkAsk -> item.text
   is TranscriptItem.TalkStart -> item.title + "\n" + item.text
   is TranscriptItem.CommandEnded -> commandEndedWords(item).text
