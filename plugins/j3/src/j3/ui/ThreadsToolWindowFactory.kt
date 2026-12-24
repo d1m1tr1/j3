@@ -180,7 +180,11 @@ internal class ThreadsController(private val project: Project, private val scope
    */
   private val doing = MutableStateFlow<Map<String, ThreadNow>>(emptyMap())
 
-  private fun readDoing(): Map<String, ThreadNow> = sessions.store.list().filter { it.state == ThreadState.WAITING || it.state == ThreadState.WORKING }
+  private fun readDoing(): Map<String, ThreadNow> = sessions.store.list().let { all ->
+    // A thread that waits for the review that its agent asked for, with its own turn over.
+    val asking = all.mapNotNullTo(HashSet()) { review -> review.reviewOf?.threadId?.takeIf { review.asked?.ended == false } }
+    all.filter { it.state == ThreadState.WAITING || it.state == ThreadState.WORKING || it.id in asking }
+  }
     .mapNotNull { thread -> sessions.store.peekTranscriptOrNull(thread.id)?.let { items -> threadNow(thread, j3.threads.visibleItems(items)) }?.let { thread.id to it } }.toMap()
 
   /** [doing] with what each working thread waits for of the things only one thread may hold: asked now, it is in no transcript. */

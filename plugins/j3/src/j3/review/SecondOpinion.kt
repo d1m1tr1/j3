@@ -51,7 +51,11 @@ data class SecondOpinion(
   val listed: Boolean = false,
   /** What j3 found in the folder during the review; null when nothing differed. */
   val look: FolderLook? = null,
-)
+  /** Other requests that the same line answered: the agent asked again in the turn, and nobody was there to be asked. */
+  val earlier: List<OpinionRequest> = emptyList(),
+) {
+  val requests: List<OpinionRequest> get() = earlier + request
+}
 
 /** Of a review that the agent of the reviewed thread asked for: the line [key] of that thread it belongs to. Gone when the review was settled, or is the user's. */
 @Serializable
@@ -131,10 +135,10 @@ internal fun opinionPrompt(focus: String?): String = buildString {
 
 /** Why a review ended without being done, for the line and for the agent. */
 internal fun unfinishedWhy(outcome: TurnOutcome?, notStarted: String?): String = when {
-  notStarted != null -> notStarted.ifBlank { "It did not start." }
-  outcome == TurnOutcome.STOPPED -> "It was stopped."
-  outcome == TurnOutcome.LIMITED -> "A usage limit of the reviewer was reached."
-  else -> "It failed."
+  notStarted != null -> notStarted.ifBlank { reviewerWord("unfinished.start") }
+  outcome == TurnOutcome.STOPPED -> reviewerWord("unfinished.stopped")
+  outcome == TurnOutcome.LIMITED -> reviewerWord("unfinished.limit")
+  else -> reviewerWord("unfinished.failed")
 }
 
 /**
@@ -171,6 +175,19 @@ internal fun opinionResult(opinion: SecondOpinion, started: Boolean, answer: Str
 
 /** The most files that the asking agent is told by name. */
 private const val FILES_NAMED = 5
+
+/** The items of a review up to the next message after j3's own first one: what is said to that message is no part of the opinion. */
+internal fun ownTurn(items: List<j3.threads.TranscriptItem>): List<j3.threads.TranscriptItem> {
+  val first = items.indexOfFirst { j3.ui.chat.startsTurn(it) }
+  val next = if (first < 0) -1 else (first + 1 until items.size).firstOrNull { j3.ui.chat.startsTurn(items[it]) } ?: -1
+  return if (next < 0) items else items.subList(0, next)
+}
+
+/** Whether a message after j3's own first one has begun a turn in the review with [items]. */
+internal fun laterTurn(items: List<j3.threads.TranscriptItem>): Boolean = ownTurn(items).size < items.size
+
+/** Whether the user wrote in the review with [items]. j3's own message is the first, and one that stops work in the background is j3's too. */
+internal fun userWroteIn(items: List<j3.threads.TranscriptItem>): Boolean = items.filterIsInstance<j3.threads.TranscriptItem.UserMessage>().drop(1).any { !it.stop }
 
 private val RESULT_HEAD = Regex("^\\[j3: [^\\]\n]* · id review-[^\\]\n]*]\n")
 

@@ -486,6 +486,8 @@ fun line2(row: ThreadRow): Line2? {
     }
     ThreadStatus.LIMITED -> Line2(listOf("Usage limit", row.note).filter { it.isNotEmpty() }.joinToString(" · "), tone = RowTone.Danger, background = row.liveWork.takeIf { it > 0 })
     ThreadStatus.DONE_UNREAD, ThreadStatus.IDLE, ThreadStatus.SETTLED -> when {
+      // Its turn is over, and the review that its agent asked for goes on (#92).
+      row.now is ThreadNow.ForReview && row.status != ThreadStatus.SETTLED -> line2OfNow(row.now, 0)
       row.startedBy != null -> Line2("$STARTED_BY ", starter = row.startedBy)
       row.lastSaid != null -> Line2(row.lastSaid)
       row.branch != null -> Line2(row.branch, branchIcon = row.worktree)

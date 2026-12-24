@@ -79,13 +79,21 @@ class SecondOpinions(
    * The agent of the thread [threadId] asks for its reviewer. [valid] says whether the call still counts: its turn runs, nobody pressed Stop.
    * It is asked again right before the review is made, and so is everything that the user can change meanwhile.
    */
-  fun ask(threadId: String, ask: OpinionAsk, valid: () -> Boolean): OpinionAnswer {
+  fun ask(threadId: String, ask: OpinionAsk, valid: () -> Boolean): OpinionAnswer =
+    // One after the other: a repeated call finds what the first one wrote, and the count of the hour is that of this moment.
+    synchronized(asking.computeIfAbsent(threadId) { Any() }) { askNow(threadId, ask, valid) }
+
+  private val asking = ConcurrentHashMap<String, Any>()
+
+  private fun askNow(threadId: String, ask: OpinionAsk, valid: () -> Boolean): OpinionAnswer {
     val thread = store.get(threadId) ?: return GONE
     if (thread.isReview) return OpinionAnswer.Not(j3.talk.REFUSED_IN_REVIEW)
-    val request = OpinionRequest(ask.requestId, ask.scope.name, ask.focus)
+    val mask = handoffMask(secrets(threadId))
+    // It is kept with the thread and goes to another agent: masked for both.
+    val request = OpinionRequest(ask.requestId, ask.scope.name, ask.focus?.let(mask))
     val lines = store.transcript(threadId).mapNotNull { (it as? TranscriptItem.Notice)?.opinion }
-    if (ask.requestId != null) lines.firstOrNull { it.request.id == ask.requestId }?.let { first ->
-      return if (first.request == request) answerOf(first) else OpinionAnswer.Wrong("This request_id was used for another request. Use a new one.")
+    if (ask.requestId != null) lines.firstOrNull { line -> line.requests.any { it.id == ask.requestId } }?.let { first ->
+      return if (request in first.requests) answerOf(first) else OpinionAnswer.Wrong("This request_id was used for another request. Use a new one.")
     }
     fun check(now: J3Thread) = reviewerAskCheck(now, fit(now), openReview(store.list(), threadId))
     val ready = when (val check = check(thread)) {
@@ -102,18 +110,19 @@ class SecondOpinions(
     val key = "opinion-${UUID.randomUUID()}"
     val source = visibleItems(store.transcript(threadId)).lastOrNull { j3.ui.chat.startsTurn(it) }?.key
     val opinion = SecondOpinion(OpinionState.RUNS, clock(), request, ready.agent.name, files = changed.files)
-    val mask = handoffMask(secrets(threadId))
     var sees: AskReviewerCheck? = null
     val started = startReview(
       store, ReviewAsk(threadId, thread.title, ask.scope, changed.base, changed.files, thread.workDir), ready.agent, changed.words, thread.baseCommit, secrets(threadId), known(ready.agent),
       asked = AskedOpinion(key, source),
       // The reviewer as it is now. Another one that was picked meanwhile counts for the next request.
       still = { valid() && store.get(threadId)?.takeIf { it.workDir == thread.workDir }?.let(::check).also { sees = it } == ready },
+      // The pick itself once more, in one step with the making: a pick is a write of the store too.
+      same = { now -> now?.reviewer == thread.reviewer },
     ) { made, prompt ->
       store.append(threadId, TranscriptItem.Notice(key, opinionText(opinion), isError = false, opinion = opinion.copy(review = made)))
       store.flush(threadId)
       follow(made)
-      send(made, prompt + opinionPrompt(ask.focus?.let(mask)))
+      send(made, prompt + opinionPrompt(request.focus))
     }
     if (started == null) return if (!valid()) GONE else when (val now = sees) {
       AskReviewerCheck.NoReviewer -> notAsked(threadId, request, null, valid)
@@ -135,12 +144,14 @@ class SecondOpinions(
     if (taken == null) notStarted("")
   }
 
-  /** What stands in [threadId] when nobody was asked: one line for the turn, whatever number of times the agent asks. */
+  /** What stands in [threadId] when nobody was asked: one line for a reason in a turn, whatever number of times the agent asks. */
   private fun notAsked(threadId: String, request: OpinionRequest, words: String?, valid: () -> Boolean): OpinionAnswer {
     if (!valid()) return GONE
     val turn = visibleItems(store.transcript(threadId)).lastOrNull { j3.ui.chat.startsTurn(it) }?.key
-    val opinion = SecondOpinion(OpinionState.NOT_ASKED, clock(), request, why = words)
-    store.append(threadId, TranscriptItem.Notice("opinion-none-$turn", opinionText(opinion), isError = false, opinion = opinion))
+    val key = "opinion-none-$turn-${words.orEmpty().hashCode().toUInt()}"
+    val before = (store.transcript(threadId).firstOrNull { it.key == key } as? TranscriptItem.Notice)?.opinion?.requests.orEmpty()
+    val opinion = SecondOpinion(OpinionState.NOT_ASKED, clock(), request, why = words, earlier = before)
+    store.append(threadId, TranscriptItem.Notice(key, opinionText(opinion), isError = false, opinion = opinion))
     return answerOf(opinion)
   }
 
@@ -156,6 +167,8 @@ class SecondOpinions(
   /** The reviewer of [review] reports [findings], in place of what it reported before. Null when it cannot: no agent asked for this review, or its turn is over. */
   fun report(review: String, findings: List<Finding>): Int? {
     var taken = false
+    // In the turn of j3's own message only: what the user asks for in the review afterwards is theirs.
+    if (laterTurn(store.transcript(review))) return null
     ofReview(review, { it.turnStartedAt != null && it.asked?.ended == false }) { taken = true; it.copy(findings = findings) }
     return if (taken) findings.size else null
   }
@@ -174,8 +187,15 @@ class SecondOpinions(
     if (!followed.add(review)) return
     scope.launch(Dispatchers.IO) {
       try {
-        val there = store.get(review)?.asked?.ended != false || (awaitEnd(review, restarted) && finish(review, restarted))
-        if (there) settleWhenGiven(review)
+        val thread = store.get(review) ?: return@launch
+        if (thread.asked?.ended == false) {
+          // After a restart only a review whose whole end was seen before is done: work in the background and the last look are lost.
+          val whole = !restarted || (thread.lookDue == null && thread.liveWork == 0)
+          // Its session says what j3 could not look at while it was closed.
+          if (restarted) session(review)?.awaitSnapshots()
+          if (!(restarted || awaitEnd(review)) || !finish(review, whole)) return@launch letGo(review)
+        }
+        settleWhenGiven(review)
       }
       catch (e: CancellationException) { throw e }
       catch (e: Exception) { LOG.warn("j3 review: a second opinion was not followed to its end", e) }
@@ -188,71 +208,107 @@ class SecondOpinions(
     return visibleItems(store.transcript(asker)).firstOrNull { it.key == review.asked?.key } as? TranscriptItem.Notice
   }
 
-  /** Waits until the review has said all it says. False when nobody waits for it any more: its thread is gone, or a rewind took the request away. */
-  private suspend fun awaitEnd(review: String, restarted: Boolean): Boolean {
-    if (restarted) {
-      // Its session says what j3 could not look at while it was closed.
-      session(review)?.awaitSnapshots()
-      return store.get(review)?.let(::lineOf) != null
+  /** The first message of the review, which is j3's own, as it is now. */
+  private fun ownMessage(review: String): TranscriptItem.UserMessage? = store.transcript(review).firstOrNull { it is TranscriptItem.UserMessage } as? TranscriptItem.UserMessage
+
+  /**
+   * Waits until the review has said all that it says to j3's own message: its turn is over, and so are the work that the turn left running, a turn
+   * that the agent began with it, and the last look at the folder. A later message, as one of the user, ends that time too. False when nobody
+   * waits for it any more: its thread is gone, or a rewind took the request away.
+   */
+  private suspend fun awaitEnd(review: String): Boolean {
+    var there = true
+    store.revision.first {
+      delay(LOOK_MS)
+      val thread = store.get(review)
+      val line = thread?.let(::lineOf)
+      there = line != null
+      if (thread == null || line == null) return@first true
+      val waits = thread.state == ThreadState.WAITING
+      line.opinion?.takeIf { it.waits != waits }?.let { write(thread, it.copy(waits = waits)) }
+      thread.asked?.notStarted != null || ownMessage(review)?.outcome != null
     }
+    if (!there) return false
+    val since = System.nanoTime()
+    fun past(limitMs: Long) = (System.nanoTime() - since) / 1_000_000 > limitMs
     var worked = false
     while (true) {
-      var there = true
-      val now = store.revision.first {
-        delay(LOOK_MS)
-        val thread = store.get(review)
-        val line = thread?.let(::lineOf)
-        there = line != null
-        if (thread == null || line == null) return@first true
-        val waits = thread.state == ThreadState.WAITING
-        line.opinion?.takeIf { it.waits != waits }?.let { write(thread, it.copy(waits = waits)) }
-        thread.asked?.notStarted != null || (!thread.runs() && thread.outcome != null)
-      }.let { store.get(review) }
-      if (!there || now == null) {
-        if (session(review)?.stopRunningTurn() == true) withTimeoutOrNull(lookWaitMs) { while (store.get(review)?.runs() == true) delay(LOOK_MS) }
-        settle(review)
-        return false
+      val thread = store.get(review) ?: return false
+      if (lineOf(thread) == null) return false
+      if (thread.asked?.notStarted != null) return true
+      val later = laterTurn(store.transcript(review))
+      val looks = thread.lookDue?.turn == OWN_TURN
+      when {
+        // The look at the end of j3's own message is made before the next one goes.
+        later -> if (!looks || past(lookWaitMs)) return true
+        thread.runs() || thread.liveWork > 0 -> {
+          worked = true
+          if (past(liveWaitMs)) return true
+        }
+        // The turn says that it is over a moment before its worker has asked for the look at the folder.
+        session(review)?.busy == true -> {}
+        worked -> {
+          worked = false
+          delay(ownTurnMs)
+          continue
+        }
+        else -> {
+          session(review)?.awaitSnapshots()
+          if (store.get(review)?.lookDue?.turn != OWN_TURN || past(liveWaitMs + lookWaitMs)) return true
+        }
       }
-      if (now.asked?.notStarted != null) return true
-      if (now.liveWork > 0) {
-        worked = true
-        withTimeoutOrNull(liveWaitMs) { store.revision.first { delay(LOOK_MS); store.get(review)?.let { it.liveWork == 0 || it.runs() } ?: true } } ?: return true
-      }
-      val session = session(review)
-      // The turn says that it is over a moment before its worker has asked for the look at the folder.
-      while (session?.busy == true && store.get(review)?.runs() == false) delay(LOOK_MS)
-      session?.awaitSnapshots()
-      withTimeoutOrNull(lookWaitMs) { while (store.get(review)?.let { it.lookDue != null && it.liveWork == 0 && !it.runs() } == true) delay(LOOK_MS) }
-      if (worked) delay(ownTurnMs)
-      if (store.get(review)?.let { it.runs() || it.liveWork > 0 } != true) return true
+      delay(WAIT_MS)
     }
+  }
+
+  /** Nobody waits for the review any more: what runs of it is stopped, and it is settled. */
+  private suspend fun letGo(review: String) {
+    if (session(review)?.stopRunningTurn() == true) withTimeoutOrNull(lookWaitMs) { while (store.get(review)?.runs() == true) delay(LOOK_MS) }
+    settle(review)
   }
 
   private fun J3Thread.runs() = state == ThreadState.WORKING || state == ThreadState.WAITING
 
-  /** Writes the end of the review into the line of the asking thread, and gives the result back, once. */
-  private fun finish(review: String, restarted: Boolean): Boolean {
+  /**
+   * Writes the end of the review into the line of the asking thread, and gives the result back, once. [whole]: j3 was there up to the end of it.
+   * False when the request is not on show any more.
+   */
+  private fun finish(review: String, whole: Boolean): Boolean {
     val thread = store.get(review) ?: return false
     val asked = thread.asked ?: return false
     val asker = thread.reviewOf?.threadId ?: return false
     val before = lineOf(thread)?.opinion ?: return false
-    val started = asked.notStarted == null && thread.outcome != null
-    val items = visibleItems(store.transcript(review))
-    val done = started && thread.outcome == TurnOutcome.DONE
-    val look = items.mapNotNull { (it as? TranscriptItem.Notice)?.look }.lastOrNull().let { if (thread.lookDue != null) (it ?: FolderLook()).copy(gap = it?.gap ?: LookGap.TIME) else it }.takeIf { started }
+    val message = ownMessage(review)
+    val started = asked.notStarted == null && message != null
+    // Only what belongs to j3's own message: a reply to the user in the same review is the user's.
+    val items = ownTurn(visibleItems(store.transcript(review)))
+    val done = started && whole && message?.outcome == TurnOutcome.DONE
+    // It can be written after a later message: by its key, not by its place.
+    val seen = (store.transcript(review).firstOrNull { it.key == "t$OWN_TURN-looked" } as? TranscriptItem.Notice)?.look
+    val look = (if (thread.lookDue?.turn == OWN_TURN) (seen ?: FolderLook()).copy(gap = seen?.gap ?: LookGap.TIME) else seen).takeIf { started }
     val mask = handoffMask(secrets(asker) + secrets(review))
     val opinion = before.copy(
       state = if (done) OpinionState.DONE else OpinionState.UNFINISHED, seconds = ((clock() - before.at) / 1000).coerceAtLeast(0), waits = false,
-      why = if (done) null else if (restarted) "j3 was closed meanwhile." else mask(unfinishedWhy(thread.outcome, asked.notStarted)),
+      why = if (done) null else if (!whole || message?.outcome == null && asked.notStarted == null) reviewerWord("unfinished.closed") else mask(unfinishedWhy(message?.outcome, asked.notStarted)),
       findings = asked.findings.orEmpty().map { it.copy(changed = lineChanged(thread, look, it)) }, listed = asked.findings != null, look = look,
     )
     val answer = if (opinion.listed) null else j3.talk.lastAnswer(items, running = false)?.let(mask)?.let { j3.talk.cutText(it, OPINION_TEXT_MAX) }
     write(thread, opinion)
     store.flush(asker)
-    // Once by its id, also when j3 is closed between this and the next line.
-    try { session(asker)?.enqueueDurable(DurableMessage(resultId(review), opinionResult(opinion, started, answer), DurableKind.AUTO_CONTINUATION, createdAt = clock(), sourceKey = asked.sourceKey)) }
-    catch (e: IllegalStateException) { LOG.warn("j3 review: a result was not given: ${e.javaClass.simpleName}") }
+    val result = DurableMessage(resultId(review), mask(opinionResult(opinion, started, answer)), DurableKind.AUTO_CONTINUATION, createdAt = clock(), sourceKey = asked.sourceKey)
+    // The look whether the request still stands and the writing are one step: a rewind comes before it, and nothing is written, or after it, and
+    // takes the message away. Once by its id, also when j3 is closed before the next line. From here on the way of it is the session's.
+    var stands = false
+    try {
+      store.update(asker) { now ->
+        stands = visibleItems(store.transcript(asker)).any { it.key == asked.key }
+        if (stands) scheduleDurableMessage(now, result).thread else now
+      }
+    }
+    catch (_: IllegalStateException) { return false }
+    if (!stands) return false
     ofReview(review) { it.copy(ended = true) }
+    session(asker)?.drainDurableMessages()
     return true
   }
 
@@ -274,13 +330,12 @@ class SecondOpinions(
   }
 
   private fun settle(review: String) {
-    // j3's own message is the first; every other one is of the user.
-    val users = try { store.transcript(review).count { it is TranscriptItem.UserMessage } } catch (_: IllegalStateException) { return }
+    val users = try { userWroteIn(store.transcript(review)) } catch (_: IllegalStateException) { return }
     try {
       store.update(review) { now ->
         // From here on it is a review like any other: one that is opened again is the user's.
         val free = now.copy(asked = null)
-        if (users > 1 || now.state != ThreadState.IDLE) free else free.copy(state = ThreadState.SETTLED)
+        if (users || now.state != ThreadState.IDLE) free else free.copy(state = ThreadState.SETTLED)
       }
     }
     catch (_: IllegalStateException) { }
@@ -327,6 +382,10 @@ class SecondOpinions(
   internal companion object {
     private const val HOUR_MS = 3_600_000L
     private const val LOOK_MS = 50L
+    private const val WAIT_MS = 200L
+
+    /** The turn of j3's own message: a review begins with it. */
+    private const val OWN_TURN = 1
     private const val LINE_FILE_MAX = 4_000_000L
     val GONE = OpinionAnswer.Wrong("This turn is over, so no review was started.")
     fun resultId(review: String) = "review-$review"

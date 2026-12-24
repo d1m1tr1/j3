@@ -3829,7 +3829,8 @@ class ThreadSession(
       val failed = run.waitsFor?.problem?.takeIf {
         (it.kind.ofStart || (review && (it.kind == SwitchProblem.Kind.MODE || it.kind == SwitchProblem.Kind.CHANGED))) && !switches && (!old.opening || (it.kind.ofProgram && !run.sentNow))
       }
-      val back = run.onNotStarted?.takeIf { if (failed == null) opened else run.sentNow }
+      // The first message of a review that an agent asked for is j3's own: it waits in no queue, whatever kept it from going (#92).
+      val back = run.onNotStarted?.takeIf { if (failed == null) opened || (origin == MessageOrigin.USER && store.get(threadId)?.asked != null) else run.sentNow }
       // One of j3's own is kept when it made room for a turn of the agent's own, and an automatic one when its agent did not
       // start. What a change of agent took back was for the one before.
       val kept = when (origin) {
@@ -5471,7 +5472,7 @@ class ThreadSession(
   private fun answersPlan(choices: List<PermissionChoice>): Boolean = choices.any { it.id in agent.planOptionModes || it.id in agent.planOptionsAsBefore }
 
   /** Whether [thread] is a review that an agent asked for and the user has written nothing in: only j3's own first message is there. */
-  private fun alone(thread: j3.threads.J3Thread): Boolean = thread.asked != null && store.transcript(threadId).count { it is TranscriptItem.UserMessage } <= 1
+  private fun alone(thread: j3.threads.J3Thread): Boolean = thread.asked != null && !j3.review.userWroteIn(store.transcript(threadId))
 
   /** Whether j3 itself refuses a request of a reviewer that an agent asked for: to change a file, or to leave the reading mode. [named]: the kinds that the call and the request name. */
   private fun refusedToReviewer(kind: String, named: Set<String?>, choices: List<PermissionChoice>): Boolean =

@@ -1663,6 +1663,16 @@ class ThreadsPanelStateTest {
   }
 
   @Test
+  fun `a thread whose agent asked for a review says so while it runs, also when its own turn is over`() {
+    val doing = mapOf("W" to ThreadNow.ForReview("Codex", 4, now - 1_000))
+    assertEquals(Line2("Waits for the review of Codex"), line2(rowOf(working(), doing = doing)))
+    val over = working().copy(state = ThreadState.IDLE, turnStartedAt = null, finishedAt = now, outcome = TurnOutcome.DONE, lastSaid = "I ask for a second opinion.")
+    assertEquals(Line2("Waits for the review of Codex"), line2(rowOf(over, doing = doing)))
+    assertEquals(Line2("The review of Codex waits for you"), line2(rowOf(over, doing = mapOf("W" to ThreadNow.ForReview("Codex", 4, now, waits = true)))))
+    assertEquals(Line2("I ask for a second opinion."), line2(rowOf(over)))
+  }
+
+  @Test
   fun `a working row waiting for a resource names it, its holder and how long it is held`() {
     val row = rowOf(working(), doing = mapOf("W" to ThreadNow.ForResource("dev-app", "Fix paste", 180_000)))
     assertEquals(Line2("Waiting for ", code = "dev-app", tail = " · held by “Fix paste” · 3m"), line2(row))

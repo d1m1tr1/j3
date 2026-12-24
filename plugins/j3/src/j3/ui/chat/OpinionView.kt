@@ -88,6 +88,7 @@ internal fun OpinionView(opinion: SecondOpinion, actions: OpinionActions, frozen
   Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(S.s3)) {
     Column {
       OpinionHead(opinion, actions, frozenAt)
+      if (opinion.state == OpinionState.UNFINISHED && opinion.why != null) MarkedLine({}) { Text(opinion.why, color = Kit.colors.inkMuted, style = Kit.type.chat) }
       for (note in opinionNotes(opinion)) MarkedLine({ StatusDot(DotState.Waiting) }) { Text(note, color = Kit.colors.inkMuted, style = Kit.type.chat) }
       if (opinion.state == OpinionState.DONE && !opinion.listed) MarkedLine({}) { Text(reviewerWord("find.noList", opinion.reviewer), color = Kit.colors.inkMuted, style = Kit.type.chat) }
     }

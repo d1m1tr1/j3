@@ -46,6 +46,8 @@ fun startReview(
   asked: AskedOpinion? = null,
   /** The last look before the thread is made, in one step with it; false makes none, and the answer is null. */
   still: () -> Boolean = { true },
+  /** Whether the reviewed thread is still as the caller read it: asked under the lock of the store, in one step with the making. It must read nothing. */
+  same: (J3Thread?) -> Boolean = { true },
   send: (threadId: String, prompt: String) -> Unit,
 ): ReviewStarted? {
   val made = synchronized(PRESSES) {
@@ -54,11 +56,12 @@ fun startReview(
     if (!still()) return null
     val mode = reviewMode(reviewer, known)
     // One write makes it: nobody sees it as an ordinary thread, also after a crash.
-    store.create(
+    store.createIf(
+      ask.threadId, { now -> if (same(now)) null else "changed" },
       ask.folder, reviewer.id, null, reviewTitle(ask.title, firstPrompt = reviewed.firstPrompt, secrets = secrets), wantsWorktree = false, permissionMode = mode,
       modeBeforePlan = PermissionMode.SUPERVISED.takeIf { mode == PermissionMode.PLAN },
       review = j3.threads.ReviewMark(of = ReviewOf(ask.threadId, ask.title, reviewNote(scopeWords, ask.files)), reviewer = j3.sessions.identityOf(reviewer), asked = asked),
-    )
+    ).first ?: return null
   }
   send(made.id, reviewPromptFor(ask, startCommit, firstPrompt = store.get(ask.threadId)?.firstPrompt, secrets = secrets))
   return ReviewStarted(made.id, made = true)

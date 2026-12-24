@@ -330,8 +330,10 @@ internal class WakingAgent(
   override suspend fun selectModel(modelId: String) {}
   override suspend fun selectEffort(effortId: String) {}
   override suspend fun selectMode(modeId: String) = true
-  override suspend fun confirmsMode(modeId: String) = true
-  override fun isInMode(modeId: String) = true
+  /** Whether the agent is in the mode that it was put in; asked with true right before a message goes, after the agent confirmed the mode. */
+  @Volatile var reads: (late: Boolean) -> Boolean = { true }
+  override suspend fun confirmsMode(modeId: String) = reads(false)
+  override fun isInMode(modeId: String) = reads(true)
 
   override suspend fun cancel() {
     cancels.incrementAndGet()

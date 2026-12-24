@@ -31,6 +31,8 @@ import j3.ui.right.ChangeScope
 import j3.worktrees.git
 import j3.worktrees.gitRepo
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.Json
@@ -56,13 +58,19 @@ class AskReviewerTest {
     @Volatile var files = 4
     /** Set, the turn of the reviewer goes on until its end comes through here. */
     @Volatile var live: Channel<AgentEvent>? = null
+    /** False: the reviewer never says that it is in its reading mode. */
+    @Volatile var reads = true
+    /** True: it leaves that mode when its message is about to go. */
+    @Volatile var leaves = false
+    /** True: the asking thread has no session now. */
+    @Volatile var gone = false
     val told = CopyOnWriteArrayList<String>()
     val asked = CopyOnWriteArrayList<String>()
     val made = CopyOnWriteArrayList<WakingAgent>()
     val worker = AgentDefinition("worker", "Claude Code", modeIds = mapOf(PermissionMode.SUPERVISED to "ask")) { WakingAgent { text -> told += text; works(this, text) } }
-    val reviewer = AgentDefinition("rev", "Codex", modeIds = mapOf(PermissionMode.SUPERVISED to "ask")) { WakingAgent { text -> asked += text; reviews(this, text) }.also { made += it; it.feed = live } }
+    val reviewer = AgentDefinition("rev", "Codex", modeIds = mapOf(PermissionMode.SUPERVISED to "ask")) { WakingAgent { text -> asked += text; reviews(this, text) }.also { made += it; it.feed = live; it.reads = { asked -> reads && !(leaves && asked) } } }
     val sessions = ConcurrentHashMap<String, ThreadSession>()
-    fun session(id: String): ThreadSession? = store.get(id)?.let { thread ->
+    fun session(id: String): ThreadSession? = store.get(id)?.takeIf { !(gone && id == this.id) }?.let { thread ->
       sessions.computeIfAbsent(id) { ThreadSession(id, store, if (thread.agentId == "rev") reviewer else worker, scope, claudeConfig = { Path.of("/nonexistent-j3-test-config") }) }
     }
     val opinions: SecondOpinions = opinions()
@@ -142,6 +150,7 @@ class AskReviewerTest {
     assertEquals(ThreadState.SETTLED to "Uncommitted · 4 files", review.state to review.reviewOf!!.note)
     val prompt = r.asked.single()
     assertTrue(prompt.startsWith("Review the uncommitted changes in the folder"), prompt)
+    assertTrue("s3cr3t" !in r.lines().single().toString(), "it is not kept with the thread either")
     assertTrue("These are its words, not the user's:\n> the tax\n> and …" in prompt && "report_findings" in prompt, prompt)
     val line = r.lines().single()
     assertEquals("Second opinion · Codex reviewed 4 files · 2 findings", line.text)
@@ -178,7 +187,12 @@ class AskReviewerTest {
     assertEquals("Second opinion · not asked, Codex is not signed in", r.lines().single().text)
     r.store.setReviewer(r.id, null)
     repeat(2) { assertEquals(OpinionAnswer.Not("The user has set no reviewer for this thread. They can pick one in Details."), r.ask()) }
-    assertEquals(listOf("Second opinion · not asked, this thread has no reviewer"), r.lines().map { it.text })
+    // One line for each reason in a turn, and each request keeps its answer.
+    assertEquals(OpinionAnswer.Not("The user has set no reviewer for this thread. They can pick one in Details."), r.ask(request = "b1"))
+    r.ask(request = "b2")
+    assertEquals(listOf("Second opinion · not asked, Codex is not signed in", "Second opinion · not asked, this thread has no reviewer"), r.lines().map { it.text })
+    assertEquals(listOf(null, null, "b1", "b2"), r.opinion().requests.map { it.id })
+    assertTrue(r.ask(request = "b1", focus = "x") is OpinionAnswer.Wrong)
     assertEquals(null, r.review())
     assertEquals(emptyList<Any>(), r.thread().durableMessages)
   }
@@ -410,6 +424,115 @@ class AskReviewerTest {
     assertTrue("title" in wrong("""{"findings":[{"severity":"low"}]}"""))
     assertTrue("line" in wrong("""{"findings":[{"severity":"low","title":"a","line":0}]}"""))
     assertTrue("not known" in wrong("""{"findings":[{"severity":"low","title":"a","fix":"b"}]}"""))
+  }
+
+  @Test
+  fun `Codex on b375cccbd2d1 - a rewind while the last look is taken settles the review and gives nothing`() = rig { r ->
+    r.reviews = { _, _ -> said("Fine.") }
+    val answer = r.ask() as OpinionAnswer.Asked
+    r.await("its turn is over") { r.store.transcript(answer.review).any { it is TranscriptItem.UserMessage && it.outcome != null } }
+    r.store.append(r.id, TranscriptItem.Cut("cut", "t1-u", 0))
+    r.await("it is settled") { r.review()!!.state == ThreadState.SETTLED }
+    delay(200)
+    assertEquals(emptyList<Any>(), r.results())
+    assertEquals(null, r.review()!!.asked)
+  }
+
+  @Test
+  fun `Codex on b375cccbd2d1 - a reviewer that is not in its reading mode ends the review, and its message is in no queue`() = rig { r ->
+    r.reads = false
+    val answer = r.ask() as OpinionAnswer.Asked
+    r.given()
+    assertEquals(OpinionState.UNFINISHED, r.opinion().state)
+    assertTrue(r.asked.isEmpty(), "${r.asked}")
+    assertEquals(emptyList<Any>(), r.session(answer.review)!!.queued.value)
+  }
+
+  @Test
+  fun `Codex on b375cccbd2d1 - a reviewer that leaves its reading mode right before the message goes ends it too`() = rig { r ->
+    r.leaves = true
+    val answer = r.ask() as OpinionAnswer.Asked
+    r.given()
+    assertEquals(OpinionState.UNFINISHED, r.opinion().state)
+    assertTrue(r.asked.isEmpty(), "${r.asked}")
+    assertEquals(emptyList<Any>(), r.session(answer.review)!!.queued.value)
+  }
+
+  @Test
+  fun `Codex on b375cccbd2d1 - what the user asks for in the review is not given to the agent`() = rig { r ->
+    r.reviews = { rig, text ->
+      if ("report_findings" in text) { rig.opinions.report(rig.review()!!.id, listOf(finding)); emptyList() }
+      else { assertEquals(null, rig.opinions.report(rig.review()!!.id, emptyList())); said("Only for you.") }
+    }
+    r.live = Channel(Channel.UNLIMITED)
+    val answer = r.ask() as OpinionAnswer.Asked
+    r.await("it works") { r.asked.isNotEmpty() }
+    r.session(answer.review)!!.submit("And the names?")
+    r.live!!.send(AgentEvent.TurnEnded("end_turn"))
+    r.await("the second message is there") { r.asked.size == 2 }
+    r.live!!.send(AgentEvent.TurnEnded("end_turn"))
+    r.given()
+    assertEquals(listOf(finding), r.opinion().findings)
+    assertTrue("Only for you" !in r.results().single().text)
+    r.await("it is the user's now, and stays open") { r.store.get(answer.review)!!.state == ThreadState.IDLE }
+  }
+
+  @Test
+  fun `Codex on b375cccbd2d1 - a message with which j3 stops work in the background is none of the user`() {
+    val first = TranscriptItem.UserMessage("t1-u", "Review")
+    assertEquals(false, j3.review.userWroteIn(listOf(first, TranscriptItem.UserMessage("t2-u", "Stop it", stop = true))))
+    assertEquals(true, j3.review.userWroteIn(listOf(first, TranscriptItem.UserMessage("t1-s1", "x", steer = true))))
+    assertEquals(false, j3.review.laterTurn(listOf(first, TranscriptItem.UserMessage("t1-s1", "x", steer = true))))
+    assertEquals(true, j3.review.laterTurn(listOf(first, TranscriptItem.AgentMessage("t1-m1", "a"), TranscriptItem.UserMessage("t2-u", "x"))))
+  }
+
+  @Test
+  fun `Codex on b375cccbd2d1 - the same request twice at once starts one review and has one answer`() = rig { r ->
+    val answers = kotlinx.coroutines.coroutineScope { List(4) { async(kotlinx.coroutines.Dispatchers.IO) { r.ask(request = "a1") } }.awaitAll() }
+    assertEquals(1, answers.toSet().size, "$answers")
+    assertTrue(answers[0] is OpinionAnswer.Asked)
+    r.given()
+  }
+
+  @Test
+  fun `Codex on b375cccbd2d1 - a pick that changes in the moment of the start makes no review`() = rig { r ->
+    val racing = SecondOpinions(
+      r.store, r.scope, r::session, known = { null }, secrets = { emptyList() }, changes = { _, _ -> OpinionChanges(1, null, "x") },
+      // The user clears the pick after it was looked at for the last time.
+      fit = { r.store.setReviewer(r.id, null); ReviewFit.Can(r.reviewer, identityOf(r.reviewer)) },
+    )
+    assertTrue(racing.ask(r.id, OpinionAsk(ChangeScope.UNCOMMITTED, null, null)) { true } is OpinionAnswer.Not)
+    assertEquals(null, r.review())
+  }
+
+  @Test
+  fun `Codex on b375cccbd2d1 - a result waits in the thread when its session cannot take it now`() = rig { r ->
+    r.gone = true
+    r.ask()
+    r.await("it waits") { r.results().singleOrNull()?.state == DurableState.WAITING }
+    delay(200)
+    assertEquals(ThreadState.IDLE, r.review()!!.state, "not settled before the agent has it")
+    r.gone = false
+    r.session(r.id)!!.drainDurableMessages()
+    r.given()
+  }
+
+  @Test
+  fun `Codex on b375cccbd2d1 - after a restart work that was lost is no end, and a review without its line is settled`() = rig { r ->
+    fun left(key: String, due: j3.review.LookDue?): String {
+      val review = r.store.create(r.repo.toString(), "rev", null, "Review", review = j3.threads.ReviewMark(j3.review.ReviewOf(r.id, "T", ""), reviewer = AgentIdentity("rev"), asked = j3.review.AskedOpinion(key, "t1-u", listOf(finding))))
+      r.store.append(review.id, TranscriptItem.UserMessage("t1-u", "Review", outcome = j3.threads.TurnOutcome.DONE))
+      r.store.update(review.id) { it.copy(outcome = j3.threads.TurnOutcome.DONE, lookDue = due) }
+      if (key != "gone") r.store.append(r.id, TranscriptItem.Notice(key, "", false, opinion = j3.review.SecondOpinion(OpinionState.RUNS, 0, j3.review.OpinionRequest(null, "", null), "Codex", review.id, 1)))
+      return review.id
+    }
+    val lost = left("a", j3.review.LookDue(1, again = true))
+    val whole = left("b", null)
+    val orphan = left("gone", null)
+    r.opinions.resume()
+    r.await("all are settled") { listOf(lost, whole, orphan).all { r.store.get(it)!!.state == ThreadState.SETTLED } }
+    assertEquals(mapOf("a" to OpinionState.UNFINISHED, "b" to OpinionState.DONE), r.lines().associate { it.key to it.opinion!!.state })
+    assertEquals(listOf(lost, whole).map { SecondOpinions.resultId(it) }.toSet(), r.results().map { it.id }.toSet())
   }
 
   private companion object {
