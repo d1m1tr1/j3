@@ -2113,7 +2113,7 @@ class ThreadSession(
   /** The user acted: the count of what j3 told by itself begins anew, and what a Stop or the count held goes on. Not under [gate]. */
   private fun actsAgain() {
     synchronized(gate) { goneOnAfter = stops }
-    store.update(threadId) { j3.threads.resetAutoContinueOnUserAction(it) }
+    store.note(threadId) { j3.threads.resetAutoContinueOnUserAction(it) }
     drainDurableMessages()
   }
 
@@ -2132,7 +2132,7 @@ class ThreadSession(
     fun tell() { for (message in removed) message.onDropped() }
     // That is written to the disk, and a press asks for it: not on its thread.
     if (removedDurableIds.isNotEmpty()) scope.launch(Dispatchers.IO) {
-      store.update(threadId) { j3.threads.markDurableHandedOver(it, removedDurableIds, countAuto = false) }
+      store.note(threadId) { j3.threads.markDurableHandedOver(it, removedDurableIds, countAuto = false) }
       drainingDurable.removeAll(removedDurableIds)
       tell()
     }
@@ -2321,7 +2321,7 @@ class ThreadSession(
       val all = notes + now?.durableMessages.orEmpty().filter { it.id in wanted && mayGo(it) }
       if (all.isEmpty()) return null
       ids += all.map { it.id }
-      store.update(threadId) { j3.threads.durableOnWay(it, ids) }
+      store.note(threadId) { j3.threads.durableOnWay(it, ids) }
       store.flush(threadId)
       return all.joinToString("\n\n") { j3.threads.formatDurableText(it) }
     }
@@ -2329,14 +2329,14 @@ class ThreadSession(
     /** The agent has them, or may have them. */
     fun gone() {
       if (ids.isEmpty()) return
-      store.update(threadId) { j3.threads.markDurableHandedOver(it, ids) }
+      store.note(threadId) { j3.threads.markDurableHandedOver(it, ids) }
       drainingDurable.removeAll(ids)
       ids.clear()
     }
 
     fun back() {
       if (ids.isEmpty()) return
-      store.update(threadId) { j3.threads.durableOnWay(it, ids, back = true) }
+      store.note(threadId) { j3.threads.durableOnWay(it, ids, back = true) }
       // The message itself stays reserved while it waits in the queue: only the notes go with whichever is next.
       val notes = store.get(threadId)?.let { j3.threads.waitingPassiveNotes(it) }.orEmpty().mapTo(HashSet()) { it.id }
       drainingDurable.removeAll(ids intersect notes)
@@ -3808,7 +3808,7 @@ class ThreadSession(
 
   /** What j3 stored for the agent and an earlier run of j3 did not deliver goes out now: each once, in the order in which it was stored. */
   internal fun deliverStored() {
-    store.update(threadId) { j3.threads.dropDurableOfSettled(it) }
+    store.note(threadId) { j3.threads.dropDurableOfSettled(it) }
     j3.talk.recoverPendingQuestionReplies(store, threadId)
     drainDurableMessages()
   }
@@ -3859,7 +3859,7 @@ class ThreadSession(
   /** After a Stop: what j3 had to tell leaves the queue and waits for `Continue`. */
   private fun holdOwnAfterStop() {
     // Noted first: a look at the same time finds it held, or what it put into the queue is taken out below.
-    store.update(threadId) { j3.threads.holdDurableAfterStop(it) }
+    store.note(threadId) { j3.threads.holdDurableAfterStop(it) }
     val taken = synchronized(gate) {
       pending.filter { it.message.durable }.also { all ->
         pending.removeAll(all)
@@ -3880,16 +3880,16 @@ class ThreadSession(
     val waiting = reserved.filter { it.id in still }
     drainingDurable.removeAll(reserved.filter { it.id !in still }.mapTo(HashSet()) { it.id })
     synchronized(gate) { goneOnAfter = stops }
-    store.update(threadId) { j3.threads.resetAutoContinueOnUserAction(it) }
+    store.note(threadId) { j3.threads.resetAutoContinueOnUserAction(it) }
     if (waiting.isEmpty()) return false
     val ids = waiting.mapTo(LinkedHashSet()) { it.id }
     return submit(
       Message(j3.threads.durableLabel(waiting)),
       // The user pressed: none of these counts as a turn without them.
-      onAccepted = { store.update(threadId) { it.copy(autoContinueCount = 0) }; drainDurableMessages() },
+      onAccepted = { store.note(threadId) { it.copy(autoContinueCount = 0) }; drainDurableMessages() },
       onDropped = {
         drainingDurable.removeAll(ids)
-        store.update(threadId) { now ->
+        store.note(threadId) { now ->
           if (now.durableMessages.none { it.id in ids && it.state == j3.threads.DurableState.WAITING }) now
           else now.copy(continueWaiting = true, stopHeld = before.stopHeld, autoContinueCount = before.autoContinueCount, durableMessages = now.durableMessages.map { if (it.id in ids && before.stopHeld) it.copy(held = true) else it })
         }
@@ -5075,7 +5075,7 @@ class ThreadSession(
         hit
       }
       for (entry in cancelledQueued) drainingDurable.removeAll(entry.message.durableIds)
-      store.update(threadId) { j3.talk.dropRewoundWaits(j3.threads.dropRewoundDurableMessages(it, hiddenKeys), hiddenKeys) }
+      store.note(threadId) { j3.talk.dropRewoundWaits(j3.threads.dropRewoundDurableMessages(it, hiddenKeys), hiddenKeys) }
     }
     // In a thread that changed its agent the line over the box says it, with the name of the agent.
     if (thread.segments.isEmpty()) store.append(threadId, TranscriptItem.Notice("$key-n", NEW_SESSION_NOTICE, isError = false))

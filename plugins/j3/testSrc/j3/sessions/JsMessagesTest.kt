@@ -709,4 +709,29 @@ class JsMessagesTest {
     quiet(3)
     assertTrue(thread().durableMessages.none { it.state != DurableState.HANDED_OVER })
   }
+
+  @Test
+  fun `what j3 notes of its messages is no update of the thread, only their turn is`() = app {
+    asks()
+    var at = thread().updatedAt
+    fun still(step: String) = assertEquals(at, thread().updatedAt, step)
+    assertTrue(dismissQuestionSet(store, id, set, 2))
+    still("a dismissal")
+    store.update(id) { j3.threads.holdDurableAfterStop(scheduleDurableMessage(it, wait(1)).thread) }
+    at = thread().updatedAt
+    val session = session()
+    session.deliverStored()
+    still("a start of j3")
+    delay(20)
+    assertTrue(session.continueFromHold())
+    await("it went") { got().size == 1 }
+    idle(session)
+    // The update is the end of the turn: what is noted of the message comes with it or before.
+    val ended = thread().updatedAt
+    assertTrue(ended > at)
+    session.drainDurableMessages()
+    delay(100)
+    assertEquals(ended, thread().updatedAt)
+    assertTrue(thread().durableMessages.all { it.state == DurableState.HANDED_OVER })
+  }
 }

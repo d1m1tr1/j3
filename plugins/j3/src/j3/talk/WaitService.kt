@@ -192,15 +192,15 @@ internal fun waitForCall(
       )
       var stored: ThreadWait? = null
       var tooMany = false
-      store.update(threadId) { current ->
+      store.note(threadId) { current ->
         val existing = current.waits.firstOrNull { it.outcome == null && it.kind == kind && it.targetId == targetId && it.repo == repo }
         if (existing != null) {
           stored = existing
-          return@update current
+          return@note current
         }
         if (current.waits.count { it.outcome == null } >= MAX_WAITS_PER_THREAD) {
           tooMany = true
-          return@update current
+          return@note current
         }
         stored = candidate
         current.copy(waits = current.waits + candidate)
@@ -222,8 +222,8 @@ internal fun waitForCall(
  */
 internal fun stopWait(store: ThreadStore, threadId: String, waitId: String, now: Long, byUser: Boolean): ThreadWait? {
   var stopped: ThreadWait? = null
-  store.update(threadId) { current ->
-    val target = current.waits.firstOrNull { it.id == waitId && it.outcome == null } ?: return@update current
+  store.note(threadId) { current ->
+    val target = current.waits.firstOrNull { it.id == waitId && it.outcome == null } ?: return@note current
     val done = target.copy(outcome = WaitOutcome.STOPPED, messageId = if (byUser) null else "wait-${target.id}", endedAt = now)
     stopped = done
     current.copy(waits = current.waits.map { if (it.id == waitId) done else it })
@@ -240,9 +240,9 @@ private fun finishWait(store: ThreadStore, threadId: String, wait: ThreadWait, n
   if (!store.appendFlushed(threadId, j3.threads.TranscriptItem.Notice("wait-end-${wait.id}", maskedLine(waitEndWords(wait)), isError = false, waitEnd = wait))) return
   val id = "wait-${wait.id}"
   val kind = if (wait.outcome == WaitOutcome.STOPPED) DurableKind.PASSIVE_NOTE else DurableKind.AUTO_CONTINUATION
-  store.update(threadId) { current ->
+  store.note(threadId) { current ->
     // Said by another look, or taken away by a rewind.
-    if (current.waits.none { it.id == wait.id && it.messageId == null }) return@update current
+    if (current.waits.none { it.id == wait.id && it.messageId == null }) return@note current
     val told = current.copy(waits = current.waits.map { if (it.id == wait.id) it.copy(messageId = id) else it })
     scheduleDurableMessage(told, DurableMessage(id, formatWaitOutcomeMessage(wait, now, reason), kind, createdAt = now, sourceKey = wait.sourceKey)).thread
   }
@@ -411,7 +411,7 @@ internal fun pollWaitsOnce(
     if (thread.waits.none { it.outcome == null || it.messageId == null }) continue
     if (thread.archivedAt != null || thread.state == j3.threads.ThreadState.SETTLED) {
       // Settled: its waits end with it, and nobody is told.
-      store.update(thread.id) { now -> if (now.archivedAt == null && now.state != j3.threads.ThreadState.SETTLED) now else endWaitsOfSettled(now) }
+      store.note(thread.id) { now -> if (now.archivedAt == null && now.state != j3.threads.ThreadState.SETTLED) now else endWaitsOfSettled(now) }
       continue
     }
     // What this look found of each wait, and why an end is not known.
@@ -443,7 +443,7 @@ internal fun pollWaitsOnce(
       }
     }
     // It counts for a wait that nobody ended while GitHub was asked. Then each end is said, also one that an earlier run of j3 did not get to say.
-    val counted = store.update(thread.id) { current -> if (found.isEmpty()) current else current.copy(waits = current.waits.map { live -> found[live.id]?.takeIf { live.outcome == null } ?: live }) }
+    val counted = store.note(thread.id) { current -> if (found.isEmpty()) current else current.copy(waits = current.waits.map { live -> found[live.id]?.takeIf { live.outcome == null } ?: live }) }
     for (wait in counted.waits) if (wait.outcome != null && wait.messageId == null) finishWait(store, thread.id, wait, now, reasons[wait.id])
   }
 }

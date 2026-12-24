@@ -253,4 +253,28 @@ class WaitServiceTest {
     assertEquals(100_000L, asked.getValue("8").last())
     assertEquals(WaitOutcome.NOT_KNOWN, store.get(id)!!.waits.last().outcome)
   }
+
+  @Test
+  fun `a wait does not move its thread in the list, does not make it unread and leaves a planned Continue at reset`() = j3.withTempHome {
+    val store = ThreadStore()
+    val id = store.create("/repo", "worker", null, "Waits").id
+    store.update(id) { it.copy(waits = listOf(ThreadWait("w", WaitKind.RUN, "7", "acme/shop", "1", 0L, 60_000L), ThreadWait("v", WaitKind.RUN, "8", "acme/shop", "1", 0L, 60_000L))) }
+    val other = store.create("/repo", "worker", null, "Newer").id
+    store.setContinueAt(id, 9_999_999_999L)
+    val before = store.get(id)!!
+    fun same(step: String) {
+      val now = store.get(id)!!
+      assertEquals(listOf(before.updatedAt, before.finishedAt, before.readAt, before.continueAskedAt), listOf(now.updatedAt, now.finishedAt, now.readAt, now.continueAskedAt), step)
+      assertEquals(listOf(other, id), store.list().map { it.id }, step)
+      assertEquals(now, ThreadStore().get(id), "$step, on the disk")
+    }
+    pollWaitsOnce(store, { _, _, _, _ -> WaitProbe.StillRunning("1", name = "release.yml") }, 10_000L)
+    assertEquals(10_000L, store.get(id)!!.waits.first().checkedAt)
+    same("a look")
+    stopWait(store, id, "v", 11_000L, byUser = true)
+    same("Stop waiting")
+    pollWaitsOnce(store, { _, _, _, _ -> WaitProbe.Completed(WaitOutcome.PASSED) }, 20_000L)
+    assertEquals(2, store.get(id)!!.durableMessages.size)
+    same("the end")
+  }
 }

@@ -218,7 +218,13 @@ open class ThreadStore(
   /** As [update], or not at all: when the disk refuses, the thread stays as it was, and the error goes to the caller. */
   fun updateFlushed(id: String, change: (J3Thread) -> J3Thread): J3Thread = update(id, flushed = true, change)
 
-  private fun update(id: String, flushed: Boolean, change: (J3Thread) -> J3Thread): J3Thread {
+  /**
+   * As [update], for what j3 notes by itself and is no event for the user: what it has to tell the agent, and its looks at GitHub. It does not count as
+   * the thread's last update, so the thread keeps its place in the list, and a planned `Continue at reset` stays.
+   */
+  fun note(id: String, change: (J3Thread) -> J3Thread): J3Thread = update(id, flushed = false, change, counts = false)
+
+  private fun update(id: String, flushed: Boolean, change: (J3Thread) -> J3Thread, counts: Boolean = true): J3Thread {
     var refused: Exception? = null
     var before: J3Thread? = null
     val updated = settled(id) {
@@ -233,7 +239,7 @@ open class ThreadStore(
       val waits = if (counted.state != ThreadState.WAITING && counted.waitingOn != null) counted.copy(waitingOn = null) else counted
       // Only a settled thread is archived: one that works again, by a link or a message, is back in the list.
       val wanted = if (waits.state != ThreadState.SETTLED && waits.archivedAt != null) waits.copy(archivedAt = null) else waits
-      wanted.copy(id = id, updatedAt = maxOf(System.currentTimeMillis(), current.updatedAt + 1)).also {
+      wanted.copy(id = id, updatedAt = if (counts) maxOf(System.currentTimeMillis(), current.updatedAt + 1) else current.updatedAt).also {
         if (flushed) {
           write(it)
           threads[id] = it

@@ -275,12 +275,12 @@ private fun replyTo(store: ThreadStore, threadId: String, set: QuestionSet, repl
   val said = named(store, threadId, reply) ?: return false
   val message = replyMessage(set, said)
   // Noted first: a start of j3 after an end in between finds the thread by it.
-  store.update(threadId) { j3.threads.announceDurable(it, message.id, said.at) }
+  store.note(threadId) { j3.threads.announceDurable(it, message.id, said.at) }
   if (!saveReply(store, threadId, set, said)) {
-    store.update(threadId) { j3.threads.withdrawAnnounced(it, setOf(message.id)) }
+    store.note(threadId) { j3.threads.withdrawAnnounced(it, setOf(message.id)) }
     return false
   }
-  store.update(threadId) { current ->
+  store.note(threadId) { current ->
     // In one step with a rewind, which hides the line first and then drops what waits: it comes before this, or after.
     if (visibleItems(store.peekTranscriptOrNull(threadId).orEmpty()).none { it.key == message.sourceKey }) j3.threads.withdrawAnnounced(current, setOf(message.id))
     else j3.threads.scheduleDurableMessage(if (said.dismissed) current else j3.threads.resetAutoContinueOnAnswers(current), message).thread
@@ -312,7 +312,7 @@ internal fun recoverPendingQuestionReplies(store: ThreadStore, threadId: String)
   val existingIds = thread.durableMessages.filter { it.state != j3.threads.DurableState.WRITTEN }.mapTo(HashSet()) { it.id }
   val missing = replies.mapNotNull { reply -> sets[reply.setId]?.let { replyMessage(it, reply) } }.filter { it.id !in existingIds }
   if (missing.isNotEmpty() || announced.isNotEmpty()) {
-    store.update(threadId) { current ->
+    store.note(threadId) { current ->
       // The user sent answers, and j3 ended before it counted that.
       var next = if (missing.any { it.kind == j3.threads.DurableKind.USER_PRESSED }) j3.threads.resetAutoContinueOnAnswers(current) else current
       for (msg in missing) next = j3.threads.scheduleDurableMessage(next, msg).thread
