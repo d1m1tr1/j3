@@ -27,7 +27,8 @@ fun reviewerFor(threadAgent: String, chosen: String?, ready: List<String>, notCh
 private const val TITLE_SHOWN = 120
 private const val PATH_SHOWN = 500
 
-private fun title(text: String): String = lineOf(text.take(4 * TITLE_SHOWN), TITLE_SHOWN).replace('"', '\'')
+private fun title(text: String, firstPrompt: String? = null, secrets: Collection<String> = emptyList()): String =
+  lineOf(j3.sessions.titleWithoutSecrets(text, firstPrompt, secrets).take(4 * TITLE_SHOWN), TITLE_SHOWN).replace('"', '\'')
 
 private fun counted(files: Int): String = if (files == 1) "1 file" else "$files files"
 
@@ -36,7 +37,7 @@ private fun counted(files: Int): String = if (files == 1) "1 file" else "$files 
  * uncommitted changes`, …), where, that nothing is to be changed, and the form of a finding (file, line, why, how
  * sure). Four lines, whatever the title, the base and the folder hold.
  */
-fun reviewPrompt(ask: ReviewAsk): String {
+fun reviewPrompt(ask: ReviewAsk, firstPrompt: String? = null, secrets: Collection<String> = emptyList()): String {
   val what = when (ask.scope) {
     ChangeScope.BRANCH -> "the branch against " + (ask.base?.let { lineOf(it.take(1_000), 250) }?.ifEmpty { null } ?: "its base")
     ChangeScope.UNCOMMITTED -> "the uncommitted changes"
@@ -46,14 +47,15 @@ fun reviewPrompt(ask: ReviewAsk): String {
   val count = if (ask.files > 0) ": ${counted(ask.files)} changed" else ""
   return listOf(
     "Review $what in the folder ${lineOf(ask.folder.take(4 * PATH_SHOWN), PATH_SHOWN)}$count.",
-    "It is the work of the thread \"${title(ask.title)}\".",
+    "It is the work of the thread \"${title(ask.title, firstPrompt, secrets)}\".",
     "Change nothing: no file, no commit, nothing that changes the folder. This is a review only.",
     "Give each finding as: the file, the line, what is wrong and why, and how sure you are. Say so if you find nothing.",
   ).joinToString("\n")
 }
 
 /** The title of the review thread of a thread called [title]: `Review: Fix paste into composer`. */
-fun reviewTitle(title: String): String = title(title).take(TITLE_SHOWN - 8).trim().let { if (it.isEmpty()) "Review" else "Review: $it" }
+fun reviewTitle(title: String, firstPrompt: String? = null, secrets: Collection<String> = emptyList()): String =
+  title(title, firstPrompt, secrets).take(TITLE_SHOWN - 8).trim().let { if (it.isEmpty()) "Review" else "Review: $it" }
 
 data class ReviewButton(val enabled: Boolean, val tooltip: String)
 

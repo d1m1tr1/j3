@@ -1434,7 +1434,7 @@ class TalkService(
       }
       if (closed) return Handed(TOOLS_CLOSED, taken = false)
       if (stopped) return Handed(NOT_ANSWERED, taken = false)
-      val why = if (changed && facts(to.id) != null) changedAgent(titleFor(to, from.id)) else notDelivered(to.title)
+      val why = if (changed && facts(to.id) != null) changedAgent(titleFor(to, from.id)) else notDelivered(titleFor(to, from.id))
       notice(from.id, why)
       return Handed(why, taken = false, changed = changed)
     }
@@ -1442,7 +1442,7 @@ class TalkService(
     val at = clock()
     tally(from.id) { j3.threads.talkedWith(it, to.id, to.title, sent = true, at) }
     tally(to.id) { j3.threads.talkedWith(it, from.id, from.title, sent = false, at) }
-    return Handed(if (waits) queued(to.title) else delivered(to.title), taken = true)
+    return Handed(if (waits) queued(titleFor(to, from.id)) else delivered(titleFor(to, from.id)), taken = true)
   }
 
   /** Counts a message in [threadId]'s record of whom it talked to. A thread deleted meanwhile has none to count in. */
@@ -1460,7 +1460,7 @@ class TalkService(
       val open = store.transcript(here.id).any { it is TranscriptItem.TalkPaused && it.otherThread == other.id && !it.continued }
       if (!open && store.get(here.id) != null) store.append(here.id, TranscriptItem.TalkPaused("talk-paused-${System.nanoTime()}", other.id, other.title))
     }
-    return pausedNotice(to.title)
+    return pausedNotice(titleFor(to, from.id))
   }
 
   /** `Ask each time`: the sender's card, and nothing leaves before the user's answer. Interrupted, it delivers nothing. */
@@ -1507,7 +1507,7 @@ class TalkService(
       var state = "refused"
       try {
         val now = facts(from.id) ?: return NOT_ANSWERED.also { state = "gone" }
-        val receiver = facts(to.id) ?: return goneNotice(to.title).also { notice(from.id, it) }
+        val receiver = facts(to.id) ?: return goneNotice(titleFor(to, from.id)).also { notice(from.id, it) }
         // The word was for the agent that the card named.
         if (receiver.identity != to.identity) {
           state = "changed"
