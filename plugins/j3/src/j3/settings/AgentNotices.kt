@@ -276,7 +276,11 @@ class AgentNotices(private val scope: CoroutineScope, private val looks: () -> A
 @Service(Service.Level.APP)
 class AgentNoticesService(scope: CoroutineScope) {
   /** The app's one store of looks. The first use reads its file: not on the UI thread. */
-  val looks: AgentLooks by lazy { AgentLooks() }
+  val looks: AgentLooks get() = looksForDev ?: own
+  private val own by lazy { AgentLooks() }
+
+  /** Stands in for the app's store in a dev run, which begins with no look. */
+  @Volatile internal var looksForDev: AgentLooks? = null
 
   val notices: AgentNotices = AgentNotices(scope, { looks }, { AgentPrograms.installed(it).second })
 

@@ -1854,6 +1854,7 @@ class ChatViewModel(
     return versionLine(VersionLineFacts(
       id, shown.agentName, threadId, from.notices.notices.value[id], from.notices.ends.value[threadId], from.updates.value[id], changing,
       waits = session.waitsForProgram.value, shown.running, versionSeen, from.gate.held(id), from.refused.value[id], from.ready.value[id], session.refusedModel.value,
+      session.ranVersion.value?.version?.takeIf { session.agentConnected() },
       j3.ui.details.whenItComes(session.ranVersion.value, session.agentConnected(), session.liveWork.value.live, session.waitsForWork()),
     ))
   }

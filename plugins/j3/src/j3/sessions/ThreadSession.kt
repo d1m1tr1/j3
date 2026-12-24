@@ -6780,6 +6780,10 @@ class ThreadSession(
   /** The segment of the thread that the connection was started for. */
   @Volatile private var connectionSegment = 0
 
+  /** For the dev commands: whether the last agent that could be used took its session up, gets the conversation, or began a new one. */
+  @Volatile internal var lastStartForDev: String? = null
+    private set
+
   private val _ranVersion = MutableStateFlow<RanVersion?>(null)
 
   /** What the last agent of the session that could be used was started with. It stays when that agent is gone, until the next one is there. */
@@ -6933,7 +6937,7 @@ class ThreadSession(
       // A model or an effort picked while the agent started is kept: it is newer than what the start read.
       store.get(threadId)?.let { now ->
         val pickedModel = now.modelId?.takeIf { it != thread.modelId || modelPickedAtStart }
-        if (pickedModel != null && offered(pickedModel, now.modelUnlisted) && takes("model", pickedModel, info.models, model) { fresh.selectModel(pickedModel) }) {
+        if (pickedModel != null && offered(pickedModel, now.modelUnlisted) && takes(MODEL, pickedModel, info.models, model) { fresh.selectModel(pickedModel) }) {
           made.model = pickedModel
           made.modelUnlisted = now.modelUnlisted
         }
@@ -6953,6 +6957,7 @@ class ThreadSession(
       // Not before: an agent that refused its mode, or that nobody waits for, never takes a message.
       modeDue = null
       _ranVersion.value = RanVersion(agent.id, info.programVersion, info.canResume)
+      lastStartForDev = if (made.info.resumed) "resumed" else if (store.get(threadId)?.handoffDue == true) "handed over" else "new"
       // A close since the publish took the agent and closed it: it is not used.
       if (connection !== fresh) return endedNotice()
       // Only send on connect when resuming an existing session; a new session gets its name after the first non-failure event of the turn.

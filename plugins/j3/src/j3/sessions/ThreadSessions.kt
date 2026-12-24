@@ -235,6 +235,9 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
   /** The program of the agent [agentId] can be another one now: what a thread says of the one before is looked at again. */
   suspend fun programChanged(agentId: String): Unit = sessions.all().forEach { it.programChanged(agentId) }
 
+  /** For the dev commands: the sessions that were made. */
+  internal fun allForDev(): List<ThreadSession> = sessions.all()
+
   internal fun hasPreviewWork(id: String) = sessions.all().any { it.hasPreviewWork(id) }
 
   /** The folders of the agents that follow a background command or a subagent. Makes no session. */

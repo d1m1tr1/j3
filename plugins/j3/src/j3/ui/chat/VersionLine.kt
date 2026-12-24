@@ -70,6 +70,8 @@ data class VersionLineFacts(
   val held: GateHeld = GateHeld(), val refused: UpdateStart? = null, val ready: Readiness? = null,
   /** The model that the user typed and the agent did not take. */
   val refusedModel: RefusedModel? = null,
+  /** The version that the thread's agent runs now; null when it has none. */
+  val runs: String? = null,
   /** When the thread runs what was installed. */
   val comes: WhenItComes = WhenItComes(Comes.NEXT),
 )
@@ -77,6 +79,8 @@ data class VersionLineFacts(
 fun versionLine(facts: VersionLineFacts): VersionLine? {
   val end = facts.end?.takeIf { it.agentId == facts.agentId }
   return when (end?.kind) {
+    // A message that waited for the update went with it: there is nothing to say any more.
+    UpdateEnd.Kind.CHANGED -> if (facts.runs != null && facts.runs == end.after) noticeLine(facts) else endLine(facts, end)
     UpdateEnd.Kind.RUNS -> if (facts.unseen()) unseenLine(facts) else runsLine(facts)
     null -> if (facts.waits && facts.unseen()) unseenLine(facts) else noticeLine(facts)
     else -> endLine(facts, end)

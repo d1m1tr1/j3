@@ -89,6 +89,9 @@ class AgentVersions(
   /** By agent id: what is known of its newest version. Empty with the switch off. */
   val newest: StateFlow<Map<String, Newest>> = _newest
 
+  /** By agent, how many requests went out since j3 started: counted where one is made. */
+  internal val requests = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
   private val lock = Any()
   private val kept = HashMap<String, Kept>()
 
@@ -262,6 +265,7 @@ class AgentVersions(
         val noted = days?.let { withContext(Dispatchers.IO) { it() } }
         if (noted?.reserve(agentId, message) == false) return@async null
         if (synchronized(lock) { era != asked } || !on()) return@async null
+        requests.merge(agentId, 1, Int::plus)
         val answer = try {
           withContext(Dispatchers.IO) { fetch(place.address) }
         }

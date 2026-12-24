@@ -113,6 +113,9 @@ class VersionLineTest {
     assertEquals(listOf(InstallMark.WARN, "The command ended, but Claude Code is still 2.1.352, not 2.1.357.", listOf(VersionLink.OPEN_TERMINAL), VersionHide.END), said(end(UpdateEnd.Kind.SAME, "2.1.352")))
     assertEquals("The command ended, but Claude Code is still 2.1.352.", versionLine(end(UpdateEnd.Kind.SAME, "2.1.352", wanted = null))?.text)
     assertEquals(listOf(InstallMark.WARN, "The command ended, but j3 could not read the version of Claude Code.", listOf(VersionLink.OPEN_TERMINAL), VersionHide.END), said(end(UpdateEnd.Kind.NOT_READ)))
+    // A message that waited went with it by now.
+    assertNull(versionLine(changed.copy(runs = "2.1.357")))
+    assertEquals("Claude Code is now 2.1.357. This thread uses it from your next message.", versionLine(changed.copy(runs = "2.1.352"))?.text)
     // Of the agent that the thread had before.
     assertNull(versionLine(changed.copy(agentId = "codex", agentName = "Codex")))
   }
