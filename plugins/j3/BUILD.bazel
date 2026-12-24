@@ -289,9 +289,17 @@ exports_files(
 )
 ### auto-generated section `iml intellij.j3.tests` end
 
-### auto-generated section `test intellij.j3.tests` start
+### skip generation section `test intellij.j3.tests`
 jps_test(
     name = "j3-tests_test",
+    # git starts its maintenance in the background after a commit. It writes in .git/objects while a test removes its
+    # folder, so no git of the tests starts it.
+    env = {
+        "GIT_CONFIG_COUNT": "2",
+        "GIT_CONFIG_KEY_0": "maintenance.auto",
+        "GIT_CONFIG_KEY_1": "gc.auto",
+        "GIT_CONFIG_VALUE_0": "false",
+        "GIT_CONFIG_VALUE_1": "0",
+    },
     runtime_deps = [":j3-tests_test_lib"],
 )
-### auto-generated section `test intellij.j3.tests` end

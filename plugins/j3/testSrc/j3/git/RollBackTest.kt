@@ -14,9 +14,7 @@ import java.nio.file.Path
 
 class RollBackTest {
   private fun git(repo: Path, vararg args: String): String {
-    val process = ProcessBuilder(listOf("git", "-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false",
-                                        // Its maintenance goes on after the commit, and writes in the folder while the test deletes it.
-                                        "-c", "maintenance.auto=false") + args).directory(repo.toFile()).redirectErrorStream(true).start()
+    val process = ProcessBuilder(listOf("git", "-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false") + args).directory(repo.toFile()).redirectErrorStream(true).start()
     val out = process.inputStream.readBytes().toString(Charsets.UTF_8)
     assertEquals(0, process.waitFor(), out)
     return out
