@@ -103,6 +103,8 @@ private class FocusPlace {
   var listSelf = false
   var currentActions = false
   var moving = false
+  /** The key of a row press that went down in the list. */
+  var pressed: Key? = null
 }
 
 /** The list's key for [event], or null when the list does not take it. Moves act on key down; Open on key up, as a row does. */
@@ -151,6 +153,8 @@ fun KitList(
    * list never settles.
    */
   settle: Boolean? = null,
+  /** A row that has a text field: it is the list's focused row with no ring of its own, and a press on it leaves the focus where it is. */
+  hasField: (Int) -> Boolean = { false },
   row: @Composable (index: Int, shown: RowShown) -> Unit,
 ) {
   if (key != null) followKeys(state, List(count) { key(it) }, selectable, enabled)
@@ -171,6 +175,7 @@ fun KitList(
   val onListKey by rememberUpdatedState(onKey)
   val source = remember { MutableInteractionSource() }
   val isEnabled by rememberUpdatedState(enabled)
+  val fieldIn by rememberUpdatedState(hasField)
   val rows by rememberUpdatedState(count)
 
   /** Focuses [index], and selects it in a list that selects: the selection is the focus. A disabled row is not taken. */
@@ -189,6 +194,10 @@ fun KitList(
       focus(listMove(-1, (0 until count).map(enabled), ListKey.End, 1))
     }
   }
+
+  // The row whose text is edited is the one that the list's focus comes back to.
+  val fieldRow = (0 until count).firstOrNull(hasField)
+  LaunchedEffect(fieldRow?.let { key?.invoke(it) ?: it }) { fieldRow?.let(::focus) }
 
   fun handle(event: KeyEvent): Boolean {
     byPointer = false
@@ -214,6 +223,15 @@ fun KitList(
           where.moving = false
         }
         return true
+      }
+    }
+    // A press that began elsewhere (Enter in the field of a row, or in a menu that gave the focus back) opens nothing.
+    if (isRowPress(event.key)) {
+      if (event.type == KeyEventType.KeyDown) where.pressed = event.key
+      else if (event.type == KeyEventType.KeyUp) {
+        val began = where.pressed == event.key
+        where.pressed = null
+        if (!began) return true
       }
     }
     val listKey = listKeyOf(event.key, event.type, event.isShiftPressed)
@@ -269,6 +287,7 @@ fun KitList(
       listFocused = it.hasFocus
       listFocusedSelf = it.isFocused
       where.inList = it.hasFocus
+      if (!it.isFocused) where.pressed = null
       where.listSelf = it.isFocused
       if (it.isFocused && state.focused !in 0 until count) {
         val kept = state.selected?.takeIf { selected -> selected in 0 until count && enabled(selected) }
@@ -286,7 +305,7 @@ fun KitList(
     items(count, key = key) { index ->
       val focusedRow = listFocused && index == state.focused
       val selectedRow = selectable && state.selected == index
-      val shown = RowShown(over = false, ring = focusedRow && !byPointer && !selectedRow, inside = focusedRow, listFocused = listFocused,
+      val shown = RowShown(over = false, ring = focusedRow && !byPointer && !selectedRow && index != fieldRow, inside = focusedRow, listFocused = listFocused,
         actionsFocus = if (index == state.focused) actionsFocus else null,
         actionsShown = if (index == state.focused) { here -> actionsHere = here } else null,
         actionsFocused = { inside ->
@@ -300,7 +319,7 @@ fun KitList(
             awaitPointerEventScope {
               while (true) {
                 val event = awaitPointerEvent(PointerEventPass.Initial)
-                if (event.type != PointerEventType.Press) continue
+                if (event.type != PointerEventType.Press || fieldIn(index)) continue
                 byPointer = true
                 focus(index)
                 requester.requestFocus()
