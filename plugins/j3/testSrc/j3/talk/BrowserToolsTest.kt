@@ -263,7 +263,8 @@ class BrowserToolsTest {
       assertTrue("done list" in call(talk, gate, "list", "{}"))
       for ((operation, args) in actions) {
         val reply = call(talk, gate, operation, args)
-        assertTrue(BROWSER_READ_ONLY in reply, reply)
+        // A review is refused before the browser is asked, by the rule for all of j3's tools.
+        assertTrue((if (store.get(thread.id)!!.isReview) REFUSED_IN_REVIEW else BROWSER_READ_ONLY) in reply, reply)
       }
       assertEquals(4, calls)
       assertTrue(asked.isEmpty())

@@ -89,6 +89,9 @@ interface TalkHost {
   /** Returns [of]'s title masked for [reader] (including cut-at-60 and active session secrets). */
   fun titleFor(of: ThreadFacts, reader: String): String = j3.sessions.titleWithoutSecrets(of.title, null, emptyList())
 
+  /** Why [tool] is refused in the thread [id] because that is a review, by the thread as it is stored now; null when it is not. Asked first. */
+  fun refusedInReview(id: String, tool: String): String? = null
+
   /** Why [self] may not use [tool] now; null when it may. */
   fun refusal(self: ThreadFacts, tool: String): String? = null
 }
@@ -312,7 +315,7 @@ private val TOOLS: List<JsonObject> = listOf(
                           "Also reports whether $TOOL_READ and $TOOL_SEND are enabled. No messages or notes.") {},
 ) + taskSchemas + browserSchemas
 
-private val TOOL_NAMES: List<String> = TOOLS.map { (it["name"] as JsonPrimitive).content }
+internal val TOOL_NAMES: List<String> = TOOLS.map { (it["name"] as JsonPrimitive).content }
 
 /** The words of a call of [tool] that its level does not allow now. */
 private fun offWords(tool: String): String = if (tool in MESSAGING_TOOLS) REFUSED_OFF else REFUSED_START_OFF
@@ -469,6 +472,8 @@ private inline fun gated(gate: CallGate, block: () -> JsonObject): JsonObject {
 private fun call(name: String, arguments: JsonObject, threadId: String, host: TalkHost, gate: CallGate): JsonObject {
   return try {
     val self = host.facts(threadId) ?: return toolResult("This thread is no longer open in j3.", true)
+    // Before the calls are told apart: a review never acts, whatever the settings of the project say (#93).
+    host.refusedInReview(threadId, name)?.let { return toolResult(it, true) }
     if (name in fileToolNames) {
       val generation = gate.generation ?: return toolResult(CLOSED, true)
       return gated(gate) { host.artifacts(self, name, arguments, generation) }

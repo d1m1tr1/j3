@@ -373,7 +373,10 @@ class TalkService(
     if (artifactsOn(self)) addAll(fileToolNames)
     if (notesOn(self)) addAll(notesToolNames)
     if (browserOn(self)) addAll(browserToolNames)
+    if (store.get(self.id)?.isReview == true) retainAll(REVIEW_ALLOWED_TOOLS)
   }
+
+  override fun refusedInReview(id: String, tool: String): String? = reviewRefusal(store.get(id)?.isReview == true, tool)
 
   // A level turned off after its sessions got their tools: its tools are refused from then on. Messaging's Off is
   // said once in the thread; starting's is told to the agent alone. A name that is no tool of j3's gets messaging's
@@ -501,6 +504,7 @@ class TalkService(
   }
 
   override fun work(self: ThreadFacts, name: String, args: JsonObject, generation: Long): JsonObject {
+    refusedInReview(self.id, name)?.let { return toolResult(it, true) }
     fun denied() = toolResult("Work information is unavailable. Check the active turn and project sharing.", true)
     val prompt = browserTurn(self.id) ?: return denied()
     val thread = store.get(self.id) ?: return denied()
@@ -583,6 +587,7 @@ class TalkService(
   private val pendingReports = ConcurrentHashMap.newKeySet<Pair<String, String>>()
 
   override fun tasks(self: ThreadFacts, name: String, args: JsonObject, generation: Long): JsonObject {
+    refusedInReview(self.id, name)?.let { return toolResult(it, true) }
     if (name == TOOL_UPDATES) return recall(self, name, args, generation)
     fun denied() = toolResult("This thread cannot report to its parent now.", true)
     if (name != TOOL_REPORT) return denied()
@@ -901,7 +906,7 @@ class TalkService(
   }
 
   override fun send(from: ThreadFacts, to: ThreadFacts, text: String, generation: Long?): String =
-    sendMessage(from, to, text, generation)
+    refusedInReview(from.id, TOOL_SEND) ?: sendMessage(from, to, text, generation)
 
   private fun sendMessage(
     from: ThreadFacts, to: ThreadFacts, text: String, generation: Long?, save: (() -> Boolean)? = null,
@@ -972,6 +977,7 @@ class TalkService(
    * A thread that an agent started asks the user, whatever the level. Not for the UI thread.
    */
   override fun start(from: ThreadFacts, ask: StartAsk, generation: Long?): String {
+    refusedInReview(from.id, TOOL_START)?.let { return it }
     if (from.archived || from.state == ThreadState.SETTLED) return REFUSED_SENDER_SETTLED
     // Read before any slow step: a Stop, or an Off, after this starts nothing.
     val seen = synchronized(lock) { Seen(stops[from.id] ?: 0L, startLevelOffs(from.project)) }
@@ -1220,6 +1226,7 @@ class TalkService(
    * Not for the UI thread.
    */
   override fun stop(from: ThreadFacts, target: String, generation: Long?): String {
+    refusedInReview(from.id, TOOL_STOP)?.let { return it }
     val (reply, stopped) = synchronized(lock) {
       if (!live(from.id, generation)) return@synchronized TOOLS_CLOSED to null
       // The level's own lock is held for the look and the stop, as in a making: a write of Off waits, or is seen here.
