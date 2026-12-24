@@ -408,13 +408,12 @@ internal fun fetchLiveIssueRepoContext(
   val isPrivate = repoObj["private"]?.jsonPrimitive?.booleanOrNull ?: return null to GhFailure.OTHER
   val isPublic = !isPrivate
 
-  val (userRes, uFail) = runner(listOf("api", "--hostname", "github.com", "user"))
-  if (userRes == null || uFail != GhFailure.NONE) return null to uFail
-  val userObj = try { ISSUE_JSON.parseToJsonElement(userRes.stdout).jsonObject } catch (_: Exception) { return null to GhFailure.OTHER }
-  val rawAccountId = userObj["id"]?.jsonPrimitive?.content?.takeIf { it.isNotEmpty() && it.all(Char::isDigit) } ?: return null to GhFailure.OTHER
-  val accountHash = sha256Hex("github.com\u0000$rawAccountId")
-
   if (number == null) {
+    val (userRes, uFail) = runner(listOf("api", "--hostname", "github.com", "user"))
+    if (userRes == null || uFail != GhFailure.NONE) return null to uFail
+    val userObj = try { ISSUE_JSON.parseToJsonElement(userRes.stdout).jsonObject } catch (_: Exception) { return null to GhFailure.OTHER }
+    val rawAccountId = userObj["id"]?.jsonPrimitive?.content?.takeIf { it.isNotEmpty() && it.all(Char::isDigit) } ?: return null to GhFailure.OTHER
+    val accountHash = sha256Hex("github.com\u0000$rawAccountId")
     return IssueRepoContext(repo, repoId, accountHash, isPublic, currentVersion = null, boardId = boardMeta.boardId) to GhFailure.NONE
   }
   val (issueRes, iFail) = runner(listOf("api", "--hostname", "github.com", "repos/$repo/issues/$number"))
@@ -423,6 +422,12 @@ internal fun fetchLiveIssueRepoContext(
   val isPr = "pull_request" in issueObj
   val updatedAt = issueObj["updated_at"]?.jsonPrimitive?.content.orEmpty()
   val ver = issueVersion(updatedAt, boardMeta.boardId, boardMeta.cardId, boardMeta.fieldId, boardMeta.column)
+  // Who is signed in is asked last: the change goes right after it.
+  val (userRes, uFail) = runner(listOf("api", "--hostname", "github.com", "user"))
+  if (userRes == null || uFail != GhFailure.NONE) return null to uFail
+  val userObj = try { ISSUE_JSON.parseToJsonElement(userRes.stdout).jsonObject } catch (_: Exception) { return null to GhFailure.OTHER }
+  val rawAccountId = userObj["id"]?.jsonPrimitive?.content?.takeIf { it.isNotEmpty() && it.all(Char::isDigit) } ?: return null to GhFailure.OTHER
+  val accountHash = sha256Hex("github.com\u0000$rawAccountId")
   return IssueRepoContext(repo, repoId, accountHash, isPublic, currentVersion = ver, boardId = boardMeta.boardId, isPullRequest = isPr,
     issueTitle = issueObj["title"]?.jsonPrimitive?.contentOrNull, issueBody = issueObj["body"]?.jsonPrimitive?.contentOrNull) to GhFailure.NONE
 }

@@ -25,7 +25,7 @@ data class IssueChangeCardState(
   val record: IssueChangeRecord,
   val mode: PermissionMode,
   val dontAskAgain: Boolean = false,
-  val posting: Boolean = record.status == IssueChangeStatus.SENDING,
+  val posting: Boolean = record.underway || record.status == IssueChangeStatus.SENDING,
 ) {
   val heading: String get() = issueQuestion(record)
 

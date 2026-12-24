@@ -83,6 +83,8 @@ private fun IssueChangeRecord.withdrawn() = copy(status = IssueChangeStatus.CANC
  */
 internal fun sayIssueEnd(store: ThreadStore, threadId: String, record: IssueChangeRecord, toAgent: Boolean, now: Long) {
   if (!over(record.status) || record.told) return
+  // An older attempt says nothing over a newer one, and what went away says nothing at all.
+  if (store.get(threadId)?.issueChanges?.none { it.id == record.id && it.attempts == record.attempts && over(it.status) && !it.told } != false) return
   val line = record.copy(bodyShown = null, oldBody = null, labels = emptyList(), told = true)
   if (!store.appendFlushed(threadId, TranscriptItem.Notice("issue-end-${record.id}", record.resultLine.orEmpty(), isError = false, issueEnd = line))) return
   val said = issueChangeAgentSentence(record)
@@ -111,7 +113,7 @@ internal class IssueDesk(
   private val read: (List<String>) -> Pair<GhCommandOutput?, GhFailure> = { runner(it, null) }
 
   /** A button of the card of [recordId], or `Try again` on its line. It blocks until GitHub answered. A second press on the same change does nothing. */
-  fun press(threadId: String, recordId: String, action: IssueCardAction): IssueChangeRecord? {
+  fun press(threadId: String, recordId: String, action: IssueCardAction): IssueChangeRecord? = synchronized(issueThreadLock(threadId)) {
     val thread = store.get(threadId) ?: return null
     if (thread.archivedAt != null || thread.state == ThreadState.SETTLED) return null
     var meta: IssueBoardMeta? = null
@@ -120,20 +122,27 @@ internal class IssueDesk(
       boardMeta = { record -> fetchIssueBoardMeta(record.repo, record.number ?: 0, board(thread.projectPath), runner).also { meta = it.first } },
       currentBoardId = { board(thread.projectPath)?.boardId },
       // The repository of the project as it is now: with another one the change is not sent.
-      fetchContext = { record -> fetchLiveIssueRepoContext(repoOf(thread) ?: record.repo, record.number, meta ?: IssueBoardMeta(), read) },
+      fetchContext = { record ->
+        val repo = repoOf(thread)
+        // No repository, or none that is known: it is another one than the card names.
+        if (repo == null) IssueRepoContext(record.repo, "", record.accountHash, record.isPublic) to GhFailure.NONE
+        else fetchLiveIssueRepoContext(repo, record.number, meta ?: IssueBoardMeta(), read)
+      },
       runner = runner,
     ) ?: return null
-    return say(threadId, ended, toAgent = true)
+    // The main button is a word of the user's: the agent may go on by itself again.
+    if (action != IssueCardAction.CANCEL && store.get(threadId) != null) store.note(threadId) { j3.threads.resetAutoContinueOnAnswers(it) }
+    say(threadId, ended, toAgent = true)
   }
 
   /** Looks once more when it is not known whether [record] was made, and says its end. */
-  fun say(threadId: String, record: IssueChangeRecord, toAgent: Boolean): IssueChangeRecord {
+  fun say(threadId: String, record: IssueChangeRecord, toAgent: Boolean): IssueChangeRecord = synchronized(issueThreadLock(threadId)) {
     if (!over(record.status) || record.told) return record
     val known = if (record.status == IssueChangeStatus.NOT_KNOWN) found(record, store.get(threadId)) ?: record else record
-    if (known !== record) store.setIssueChanges(threadId) { all -> all.map { if (it.id == known.id) known else it } }
+    if (known !== record) store.setIssueChanges(threadId) { all -> all.map { if (it.id == known.id && it.attempts == known.attempts) known else it } }
     sayIssueEnd(store, threadId, known, toAgent, clock())
     if (toAgent) onTold(threadId)
-    return known
+    known
   }
 
   /** What an earlier run of j3 did not get to say: cards that nobody answered, and changes of which it is not known whether they were made. */
@@ -155,7 +164,8 @@ internal class IssueDesk(
     fun JsonObject.text(key: String) = (this[key] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
     fun same(text: String?, hash: String?) = hash == null || sha256Hex(text.orEmpty()) == hash || sha256Hex(text.orEmpty().replace("\r\n", "\n")) == hash
     fun mine(item: JsonObject) = (item["user"] as? JsonObject)?.text("id")?.let { sha256Hex("github.com\u0000$it") } == record.accountHash
-    val since = Instant.ofEpochMilli((record.sentAt ?: record.createdAt) - 60_000).truncatedTo(ChronoUnit.SECONDS)
+    // GitHub's times are whole seconds. One from before the send is another one; when the clocks differ it stays not known.
+    val since = Instant.ofEpochMilli(record.sentAt ?: record.createdAt).truncatedTo(ChronoUnit.SECONDS)
     fun fresh(item: JsonObject) = item.text("created_at")?.let { try { !Instant.parse(it).isBefore(since) } catch (_: Exception) { false } } == true
     fun list(path: String) = (get(path) as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
     fun made(number: Int?, url: String?) = record.copy(
@@ -163,10 +173,10 @@ internal class IssueDesk(
       resultLine = doneWords(record.act, number, if (record.act == IssueAct.CREATE) record.title else null, record.toColumn),
     )
     return when (record.act) {
-      IssueAct.COMMENT -> list("repos/${record.repo}/issues/${record.number}/comments?since=$since&per_page=100").firstOrNull { mine(it) && fresh(it) && same(it.text("body"), record.bodyHash) }
+      IssueAct.COMMENT -> list("repos/${record.repo}/issues/${record.number}/comments?since=$since&per_page=100").singleOrNull { mine(it) && fresh(it) && same(it.text("body"), record.bodyHash) }
         ?.let { made(record.number, it.text("html_url")) }
       IssueAct.CREATE -> list("repos/${record.repo}/issues?state=all&sort=created&direction=desc&per_page=100")
-        .firstOrNull { "pull_request" !in it && mine(it) && fresh(it) && same(it.text("title"), record.titleHash) && same(it.text("body"), record.bodyHash) }
+        .singleOrNull { "pull_request" !in it && mine(it) && fresh(it) && same(it.text("title"), record.titleHash) && same(it.text("body"), record.bodyHash) }
         ?.let { made(it.text("number")?.toIntOrNull(), it.text("html_url")) }
       IssueAct.MOVE -> fetchIssueBoardMeta(record.repo, record.number ?: 0, thread?.let { board(it.projectPath) }?.takeIf { it.boardId == record.boardId }, runner).first
         ?.takeIf { it.cardId != null && it.column != null && it.column == record.toColumn }?.let { made(record.number, issueUrl(record)) }
@@ -211,20 +221,29 @@ internal class IssueDesk(
   }
 
   /** The user picked [picked], or with null `No board for this project`. Nothing is moved: the agent gets the columns and calls again. */
-  fun pick(threadId: String, picked: GitHubBoardOption?) {
+  fun pick(threadId: String, picked: GitHubBoardOption?) = synchronized(boardLock) {
     val thread = store.get(threadId) ?: return
     val ask = thread.boardAsk ?: return
     if (picked != null && (picked !in ask.boards || !picked.hasStatusField)) return
+    store.note(threadId) { j3.threads.resetAutoContinueOnAnswers(it) }
     choose(thread.projectPath, picked)
-    val name = projectName(thread.projectPath)
+  }
+
+  private val boardLock = Any()
+
+  /** Every thread of the project that asks for its board has the answer: [picked], or null for none. */
+  private fun answer(projectPath: String, picked: GitHubBoardOption?) {
+    val name = projectName(projectPath)
     val said = if (picked == null) "The user says that $name has no board on GitHub. Nothing was moved."
       else "The user picked the board \"${picked.title}\" for $name. Nothing was moved. Its columns: ${picked.columns.joinToString(", ") { "\"$it\"" }}. Read the issue again and call issue_change to move it."
     val now = clock()
-    store.note(threadId) {
-      if (it.boardAsk == null) it
-      else scheduleDurableMessage(it.copy(boardAsk = null), DurableMessage("board-$threadId-$now", said, DurableKind.USER_PRESSED, createdAt = now, sourceKey = ask.sourceKey)).thread
+    for (thread in store.list()) if (thread.projectPath == projectPath && thread.boardAsk != null) {
+      store.note(thread.id) {
+        val ask = it.boardAsk ?: return@note it
+        scheduleDurableMessage(it.copy(boardAsk = null), DurableMessage("board-${it.id}-$now", said, DurableKind.USER_PRESSED, createdAt = now, sourceKey = ask.sourceKey)).thread
+      }
+      onTold(thread.id)
     }
-    onTold(threadId)
   }
 
   /** `Not now`: this thread does not ask again. */
@@ -238,8 +257,10 @@ internal class IssueDesk(
   }
 
   /** Stores the board of a project: [picked], or with null that it has none. Another board ends the permission of every thread of the project. */
-  fun choose(projectPath: String, picked: GitHubBoardOption?) =
+  fun choose(projectPath: String, picked: GitHubBoardOption?) = synchronized(boardLock) {
     saveBoard(projectPath, if (picked == null) ProjectBoardChoice(none = true) else ProjectBoardChoice(picked.id, picked.title, picked.owner))
+    answer(projectPath, picked)
+  }
 }
 
 /** The page of the issue of [record] on GitHub; null for one that has no number. */

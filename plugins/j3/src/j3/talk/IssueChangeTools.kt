@@ -1,6 +1,7 @@
 package j3.talk
 
 import j3.permissions.PermissionMode
+import j3.threads.J3Thread
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -117,7 +118,37 @@ data class IssueChangeRecord(
   val sourceKey: String? = null,
   /** `gh` is not signed in: that is why it was not sent. */
   val signedOut: Boolean = false,
+  /** The user pressed, and j3 looks at GitHub before it sends. Nothing went so far. */
+  val underway: Boolean = false,
 )
+
+/** Whether a change may go, asked in one step with noting that it goes, right before `gh` starts. */
+internal sealed interface IssueClaim {
+  data object Goes : IssueClaim
+
+  /** It went away meanwhile: with a settled thread, a rewind or a deletion. Nothing is said of it. */
+  data object Gone : IssueClaim
+
+  /** It may not go without a question any more: it waits on its card. */
+  data object Asks : IssueClaim
+  data class Refused(val line: String) : IssueClaim
+}
+
+/** Whether [record] may go in [thread] as that is now. [pressed]: the user pressed for exactly this change; else the mode or the permission lets it go. */
+internal fun mayGoNow(thread: J3Thread, record: IssueChangeRecord, pressed: Boolean): IssueClaim = when {
+  thread.archivedAt != null || thread.state == j3.threads.ThreadState.SETTLED -> IssueClaim.Gone
+  thread.permissionMode == PermissionMode.PLAN -> IssueClaim.Refused(issueWord("end.plan"))
+  pressed || thread.permissionMode == PermissionMode.FULL_ACCESS || thread.issueAutoGrant?.covers(record.repoId, record.accountHash, record.isPublic, record.boardId) == true -> IssueClaim.Goes
+  else -> IssueClaim.Asks
+}
+
+/** [record] as [claim] left it, when it does not go: null when it goes. */
+internal fun notClaimed(record: IssueChangeRecord, claim: IssueClaim, persist: (IssueChangeRecord) -> Unit): IssueChangeRecord? = when (claim) {
+  IssueClaim.Goes -> null
+  IssueClaim.Gone -> record.copy(status = IssueChangeStatus.CANCELLED, told = true)
+  IssueClaim.Asks -> record.copy(asked = true, underway = false)
+  is IssueClaim.Refused -> record.copy(status = IssueChangeStatus.FAILED_NOT_SENT, resultLine = claim.line, canTryAgain = false, bodyShown = record.bodyShown?.take(200)).also(persist)
+}
 
 /** Live GitHub context queried at validation and again right before pressing a card button. */
 data class IssueRepoContext(
@@ -235,6 +266,8 @@ internal fun evaluateIssueChange(
   mask: (String) -> String,
   now: Long,
   allowMove: Boolean = false,
+  /** The ids of requests whose records are not kept any more. */
+  pastRequests: Set<String> = emptySet(),
 ): IssueChangeDecision {
   fun refuse(msg: String) = IssueChangeDecision.Refused(msg)
   if (isReview) return refuse("Review threads cannot change GitHub issues.")
@@ -320,6 +353,8 @@ internal fun evaluateIssueChange(
     return if (prev.contentHash == cHash) IssueChangeDecision.Replay(prev)
     else refuse("This request_id was already used for a different change.")
   }
+
+  if (requestId in pastRequests) return refuse("This request_id was already used.")
 
   // Rate limit: 20 changes per hour per thread across all modes.
   val hourAgo = now - 3_600_000L
@@ -416,6 +451,8 @@ internal fun executeIssueChangeOnce(
   column: String? = record.toColumn,
   labelsPresent: Boolean = record.labelsPresent,
   now: Long = System.currentTimeMillis(),
+  /** Notes that the record it gets is on its way, if it may go. */
+  claim: (sending: IssueChangeRecord) -> IssueClaim = { persist(it); IssueClaim.Goes },
   runner: (args: List<String>, stdin: String?) -> Pair<GhCommandOutput?, GhFailure>,
 ): IssueChangeRecord {
   if (record.status != IssueChangeStatus.PENDING_CARD) {
@@ -464,12 +501,14 @@ internal fun executeIssueChangeOnce(
   val sending = record.copy(
     status = IssueChangeStatus.SENDING,
     sentAt = now,
-    bodyShown = body,
+    bodyShown = body, underway = false,
   )
-  persist(sending)
-
   val (args, stdin) = buildGhChangeCommand(record, title, body, labels, labelsPresent)
-  val (res, fail) = runner(args, stdin)
+  // No other command of gh stands between the claim and this one.
+  val (res, fail) = synchronized(oneGhAtATime) {
+    notClaimed(record, claim(sending), persist)?.let { return it }
+    runner(args, stdin)
+  }
   if (res == null || fail != GhFailure.NONE) {
     val isUnknown = fail == GhFailure.TIMED_OUT || fail == GhFailure.OVERSIZED || fail == GhFailure.OTHER
     val canRetry = mayOfferTryAgain(fail)
@@ -494,8 +533,8 @@ internal fun executeIssueChangeOnce(
 
   val obj = try { CHANGE_JSON.parseToJsonElement(res.stdout).jsonObject } catch (_: Exception) { null }
   val url = obj?.get("html_url")?.jsonPrimitive?.content
-  val numFromResponse = obj?.get("number")?.jsonPrimitive?.intOrNull ?: obj?.get("id")?.jsonPrimitive?.intOrNull
-  if (url.isNullOrBlank() || numFromResponse == null) {
+  // Only a new issue has to say its number: the answer to a comment has an id of its own.
+  if (url.isNullOrBlank() || (record.act == IssueAct.CREATE && obj["number"]?.jsonPrimitive?.intOrNull == null)) {
     val unknown = sending.copy(
       status = IssueChangeStatus.NOT_KNOWN,
       resultLine = unknownWords(record.act),
@@ -631,11 +670,9 @@ internal fun handleIssueCardAction(
   val thread = store.get(threadId) ?: return@synchronized null
   val existing = thread.issueChanges.firstOrNull { it.id == recordId } ?: return@synchronized null
 
-  fun updateRecord(updated: IssueChangeRecord) {
-    store.setIssueChanges(threadId) { list ->
-      val idx = list.indexOfFirst { it.id == updated.id }
-      if (idx >= 0) list.toMutableList().apply { this[idx] = updated } else list + updated
-    }
+  // What went away meanwhile stays so.
+  fun updateRecord(updated: IssueChangeRecord) = store.setIssueChanges(threadId) { list ->
+    list.map { if (it.id == updated.id && it.attempts == updated.attempts && (it.status == IssueChangeStatus.PENDING_CARD || it.status == IssueChangeStatus.SENDING)) updated.copy(underway = false) else it }
   }
 
   if (action == IssueCardAction.CANCEL) {
@@ -648,14 +685,26 @@ internal fun handleIssueCardAction(
   val working = when (action) {
     IssueCardAction.TRY_AGAIN -> {
       if (existing.status != IssueChangeStatus.FAILED_NOT_SENT || !existing.canTryAgain) return@synchronized existing
-      existing.copy(status = IssueChangeStatus.PENDING_CARD, resultLine = null, canTryAgain = false, told = false, signedOut = false, attempts = existing.attempts + 1)
+      // The user who never saw its text sees it first, unless it may go without a question.
+      val again = existing.copy(status = IssueChangeStatus.PENDING_CARD, resultLine = null, canTryAgain = false, told = false, signedOut = false, attempts = existing.attempts + 1,
+                                asked = existing.asked || mayGoNow(thread, existing, pressed = false) != IssueClaim.Goes)
+      store.setIssueChanges(threadId) { list -> list.map { if (it == existing) again.copy(underway = again.asked == existing.asked) else it } }
+      if (store.get(threadId)?.issueChanges?.none { it.id == recordId && it.attempts == again.attempts } != false) return@synchronized existing
+      if (again.asked != existing.asked) return@synchronized again
+      again
     }
     IssueCardAction.CONFIRM, IssueCardAction.DONT_ASK_AGAIN -> {
       if (existing.status != IssueChangeStatus.PENDING_CARD) return@synchronized existing
-      existing
+      // Pressed on its card: the user saw it.
+      val seen = existing.copy(asked = true)
+      store.setIssueChanges(threadId) { list -> list.map { if (it == existing) seen.copy(underway = true) else it } }
+      seen
     }
     IssueCardAction.CANCEL -> return@synchronized existing
   }
+
+  val pressed = working.asked || action != IssueCardAction.TRY_AGAIN
+  fun claim(sending: IssueChangeRecord): IssueClaim = store.claimIssue(threadId, sending.copy(sentAt = System.currentTimeMillis())) { mayGoNow(it, sending, pressed) }
 
   // Send-time hourly limit check under thread lock (prevents confirming 20 old cards + 20 new cards).
   if (recentSendCount(thread.issueChanges, now) >= ISSUE_CHANGES_PER_HOUR) {
@@ -760,6 +809,7 @@ internal fun handleIssueCardAction(
             else -> null
           }
         },
+        claim = ::claim,
         runner = runner,
       )
     }
@@ -775,6 +825,7 @@ internal fun handleIssueCardAction(
       column = effectiveColumn,
       labelsPresent = working.labelsPresent,
       now = now,
+      claim = ::claim,
       runner = runner,
     )
   }
@@ -784,15 +835,12 @@ internal fun handleIssueCardAction(
   val promised = working.boardId ?: working.projectBoardId
   val boardUnchanged = currentBoardId == null || currentBoardId() == promised
   if (action == IssueCardAction.DONT_ASK_AGAIN && ended.status == IssueChangeStatus.SUCCEEDED && boardUnchanged) {
-    store.setIssueAutoGrant(
-      threadId,
-      IssueAutoGrant(
-        repoId = liveContext.repoId,
-        accountHash = liveContext.accountHash,
-        isPublic = liveContext.isPublic,
-        boardId = promised,
-      ),
-    )
+    val grant = IssueAutoGrant(repoId = liveContext.repoId, accountHash = liveContext.accountHash, isPublic = liveContext.isPublic, boardId = promised)
+    // Not when the thread was settled meanwhile, also when it is open again, and not when the user took a permission back.
+    store.note(threadId) { now ->
+      if (now.archivedAt != null || now.state == j3.threads.ThreadState.SETTLED || now.questionsEndedAt != thread.questionsEndedAt || now.issueAutoGrant != freshThread.issueAutoGrant) now
+      else now.copy(issueAutoGrant = grant)
+    }
   }
   ended
 }

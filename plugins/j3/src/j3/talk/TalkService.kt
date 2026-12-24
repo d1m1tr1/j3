@@ -655,6 +655,8 @@ class TalkService(
           return@synchronized denied(ghErrorSentence(ctxFail))
         }
         if (!valid()) return@synchronized denied()
+        // Another account or repository, or one that became public, ends the permission for good.
+        store.get(self.id)?.issueAutoGrant?.let { if (!it.covers(liveCtx.repoId, liveCtx.accountHash, liveCtx.isPublic, null)) store.setIssueAutoGrant(self.id, null) }
         val current = store.get(self.id) ?: return@synchronized denied()
         val mask = server.maskActiveSecrets(setOf(self.id))
         val decision = evaluateIssueChange(
@@ -667,6 +669,13 @@ class TalkService(
           mask = mask,
           now = clock(),
           allowMove = boardConfigured || !effectiveMeta.boardId.isNullOrBlank(),
+          pastRequests = current.issueRequests,
+        )
+        /** With what a card says of it. */
+        fun forCard(record: IssueChangeRecord) = record.copy(
+          sourceKey = j3.threads.visibleItems(store.peekTranscriptOrNull(self.id).orEmpty()).lastOrNull { j3.ui.chat.startsTurn(it) }?.key, issueTitle = liveCtx.issueTitle,
+          oldBody = if (record.act == IssueAct.EDIT && record.bodyShown != null) liveCtx.issueBody.orEmpty() else null,
+          fromColumn = effectiveMeta.column, projectBoardId = boardChoice?.boardId, boardTitle = boardChoice?.title, boardOwner = boardChoice?.owner,
         )
         when (decision) {
           is IssueChangeDecision.Refused -> toolResult(decision.message, true)
@@ -683,14 +692,7 @@ class TalkService(
             if (current.issueChanges.count { it.status == IssueChangeStatus.PENDING_CARD } >= ISSUE_CARDS_MAX) {
               return@synchronized denied("$ISSUE_CARDS_MAX changes wait for the user already. Wait until they are answered.")
             }
-            val source = j3.threads.visibleItems(store.peekTranscriptOrNull(self.id).orEmpty()).lastOrNull { j3.ui.chat.startsTurn(it) }?.key
-            store.setIssueChanges(self.id) {
-              it + decision.record.copy(
-                asked = true, duplicateWarning = decision.duplicateWarning, sourceKey = source, issueTitle = liveCtx.issueTitle,
-                oldBody = if (decision.record.act == IssueAct.EDIT && decision.record.bodyShown != null) liveCtx.issueBody.orEmpty() else null,
-                fromColumn = effectiveMeta.column, projectBoardId = boardChoice?.boardId, boardTitle = boardChoice?.title, boardOwner = boardChoice?.owner,
-              )
-            }
+            store.setIssueChanges(self.id) { it + forCard(decision.record).copy(asked = true, duplicateWarning = decision.duplicateWarning) }
             toolResult(
               buildJsonObject {
                 put("status", "pending_card")
@@ -722,10 +724,16 @@ class TalkService(
                 if (idx >= 0) list.toMutableList().apply { this[idx] = updated } else list + updated
               }
             }
-            persistRecord(decision.record)
+            // It gets a card when the permission ends before it goes.
+            val automatic = forCard(decision.record)
+            fun claim(sending: IssueChangeRecord): IssueClaim = store.claimIssue(self.id, sending.copy(sentAt = System.currentTimeMillis())) {
+              if (!valid()) IssueClaim.Refused(issueWord("end.turnOver")) else mayGoNow(it, sending, pressed = false)
+            }
+            persistRecord(automatic)
             val ended = if (decision.record.act == IssueAct.MOVE) {
               executeBoardMoveRecord(
-                record = decision.record.copy(sentAt = clock()),
+                record = automatic.copy(sentAt = clock()),
+                claim = ::claim,
                 meta = effectiveMeta,
                 targetColumn = decision.record.toColumn.orEmpty(),
                 persist = ::persistRecord,
@@ -749,7 +757,8 @@ class TalkService(
             }
             else {
               executeIssueChangeOnce(
-                record = decision.record,
+                record = automatic,
+                claim = ::claim,
                 body = decision.record.bodyShown,
                 persist = ::persistRecord,
                 mask = server.maskActiveSecrets(setOf(self.id)),
@@ -761,6 +770,11 @@ class TalkService(
                 runner = issueRunner,
               )
             }.let { issueDesk.say(self.id, it, toAgent = false) }
+            if (ended.status == IssueChangeStatus.PENDING_CARD) return@synchronized toolResult(buildJsonObject {
+              put("status", "pending_card")
+              put("record_id", ended.id)
+              put("message", "Waiting for the user to confirm this GitHub change.")
+            }.toString(), false)
             toolResult(
               buildJsonObject {
                 put("status", ended.status.name.lowercase())
