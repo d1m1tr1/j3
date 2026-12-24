@@ -6049,6 +6049,7 @@ class ThreadSession(
       }
       // Looked at once more: the settings can change between the look at the message and this start.
       changedTarget(thread, now)?.let {
+        talk.programChanged(threadId)
         startWaits = Unstarted(switchWord("start.changed", it), SwitchProblem(SwitchProblem.Kind.CHANGED, thread.agentId))
         return null
       }
@@ -6464,8 +6465,9 @@ class ThreadSession(
       if (!takes) return@updateFlushed it
       // What a session cost and how full its context was belongs to that session. Account limits do not. In the write
       // that has the new session: a crash between two would count the old one twice when it is resumed after all.
+      val nextOpeningAs = if (it.openingAs == null && agent.custom != null) identityOf(agent) else it.openingAs
       it.copy(sessionId = made.info.sessionId, usage = if (made.info.resumed) it.usage else it.usage?.afterSession(), modelId = made.model, modelUnlisted = made.modelUnlisted,
-              effortId = made.effort, handoffDue = it.handoffDue || lost)
+              effortId = made.effort, handoffDue = it.handoffDue || lost, openingAs = nextOpeningAs)
     }
     if (!takes) return false
     if (lost) sessionLost = true
