@@ -58,6 +58,8 @@ data class IssueBoardMeta(
   val fieldId: String? = null,
   val column: String? = null,
   val allColumns: List<String> = emptyList(),
+  val columnOptionIds: Map<String, String> = emptyMap(),
+  val issueNodeId: String? = null,
 )
 
 /** Runs `gh` with stdin support, bounded timeout, and bounded output, serialized by [oneGhAtATime]. */

@@ -391,6 +391,16 @@ internal fun executeIssueChangeOnce(
   if (record.status != IssueChangeStatus.PENDING_CARD) {
     return record
   }
+  if (record.act == IssueAct.MOVE) {
+    val bad = record.copy(
+      status = IssueChangeStatus.FAILED_NOT_SENT,
+      resultLine = "Not moved. Board moves must use the two-step board runner.",
+      canTryAgain = false,
+      bodyShown = record.bodyShown?.take(200),
+    )
+    persist(bad)
+    return bad
+  }
   val hashMismatch =
     (record.contentHash.isNotEmpty() && changeContentHash(record.act, record.number, title, body, labels, column, labelsPresent = labelsPresent) != record.contentHash) ||
       (record.bodyHash != null && body?.let(::sha256Hex) != record.bodyHash) ||
@@ -507,8 +517,40 @@ private fun buildGhChangeCommand(
     IssueAct.CREATE -> listOf("api", "--hostname", "github.com", "-X", "POST", "repos/${record.repo}/issues", "--input", "-") to payload
     IssueAct.EDIT, IssueAct.CLOSE, IssueAct.REOPEN -> listOf("api", "--hostname", "github.com", "-X", "PATCH", "repos/${record.repo}/issues/${record.number}", "--input", "-") to payload
     IssueAct.COMMENT -> listOf("api", "--hostname", "github.com", "-X", "POST", "repos/${record.repo}/issues/${record.number}/comments", "--input", "-") to payload
-    IssueAct.MOVE -> listOf("api", "--hostname", "github.com", "graphql", "--input", "-") to payload
+    IssueAct.MOVE -> error("IssueAct.MOVE must not go through buildGhChangeCommand; use executeBoardMoveTwoStep.")
   }
+}
+
+/**
+ * One short sentence telling the agent what came of an issue change card (#92).
+ * Pure function: returns null while the card is still pending or sending.
+ */
+internal fun issueChangeAgentSentence(record: IssueChangeRecord): String? = when (record.status) {
+  IssueChangeStatus.SUCCEEDED -> {
+    val what = when (record.act) {
+      IssueAct.CREATE -> "Created #${record.number ?: ""}".trim()
+      IssueAct.EDIT -> "Saved #${record.number ?: ""}".trim()
+      IssueAct.COMMENT -> "Commented on #${record.number ?: ""}".trim()
+      IssueAct.CLOSE -> "Closed #${record.number ?: ""}".trim()
+      IssueAct.REOPEN -> "Reopened #${record.number ?: ""}".trim()
+      IssueAct.MOVE -> "Moved #${record.number ?: ""} to ${record.toColumn.orEmpty()}".trim()
+    }
+    if (!record.url.isNullOrBlank()) "Posted: $what (${record.url})." else "Posted: $what."
+  }
+  IssueChangeStatus.FAILED_NOT_SENT -> {
+    val reason = record.resultLine?.removePrefix("Not posted. ")?.removePrefix("Not moved. ")?.trimEnd('.')
+      ?: "the change was refused"
+    "Not posted because $reason."
+  }
+  IssueChangeStatus.NOT_KNOWN -> {
+    val target = record.number?.let { "#$it" } ?: "the change"
+    "Not known whether $target was posted on ${record.repo}: look first."
+  }
+  IssueChangeStatus.CANCELLED -> {
+    if (record.resultLine == "Not posted. j3 was closed.") "Not posted because j3 was closed."
+    else "Cancelled by the user; nothing was posted."
+  }
+  IssueChangeStatus.PENDING_CARD, IssueChangeStatus.SENDING -> null
 }
 
 /** Button actions on an F5 issue change card (#92). */
@@ -540,6 +582,7 @@ internal fun handleIssueCardAction(
   labels: List<String>? = null,
   column: String? = null,
   now: Long = System.currentTimeMillis(),
+  boardMeta: (IssueChangeRecord) -> Pair<IssueBoardMeta?, GhFailure> = { IssueBoardMeta() to GhFailure.NONE },
   fetchContext: (IssueChangeRecord) -> Pair<IssueRepoContext?, GhFailure>,
   runner: (args: List<String>, stdin: String?) -> Pair<GhCommandOutput?, GhFailure>,
 ): IssueChangeRecord? = synchronized(issueThreadLock(threadId)) {
@@ -628,18 +671,51 @@ internal fun handleIssueCardAction(
   val effectiveLabels = labels ?: working.labels
   val effectiveColumn = column ?: working.toColumn
   val effectiveMask = mask()
-  val ended = executeIssueChangeOnce(
-    record = working,
-    body = body ?: working.bodyShown,
-    persist = ::updateRecord,
-    mask = effectiveMask,
-    title = effectiveTitle,
-    labels = effectiveLabels,
-    column = effectiveColumn,
-    labelsPresent = working.labelsPresent,
-    now = now,
-    runner = runner,
-  )
+  val ended = if (working.act == IssueAct.MOVE) {
+    val (meta, bFail) = boardMeta(working)
+    if (meta == null || bFail != GhFailure.NONE) {
+      val failed = working.copy(
+        status = IssueChangeStatus.FAILED_NOT_SENT,
+        resultLine = "Not moved. ${ghErrorSentence(bFail)}",
+        canTryAgain = mayOfferTryAgain(bFail),
+        bodyShown = if (mayOfferTryAgain(bFail)) working.bodyShown else working.bodyShown?.take(200),
+      )
+      updateRecord(failed)
+      failed
+    }
+    else if (effectiveColumn.isNullOrBlank()) {
+      val failed = working.copy(
+        status = IssueChangeStatus.FAILED_NOT_SENT,
+        resultLine = "Not moved. Missing destination column.",
+        canTryAgain = false,
+      )
+      updateRecord(failed)
+      failed
+    }
+    else {
+      executeBoardMoveRecord(
+        record = working.copy(sentAt = now),
+        meta = meta,
+        targetColumn = effectiveColumn,
+        persist = ::updateRecord,
+        runner = runner,
+      )
+    }
+  }
+  else {
+    executeIssueChangeOnce(
+      record = working,
+      body = body ?: working.bodyShown,
+      persist = ::updateRecord,
+      mask = effectiveMask,
+      title = effectiveTitle,
+      labels = effectiveLabels,
+      column = effectiveColumn,
+      labelsPresent = working.labelsPresent,
+      now = now,
+      runner = runner,
+    )
+  }
   // C3: Save "Don't ask again" grant ONLY after the confirmed operation succeeds.
   if (action == IssueCardAction.DONT_ASK_AGAIN && ended.status == IssueChangeStatus.SUCCEEDED) {
     store.setIssueAutoGrant(

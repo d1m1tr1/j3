@@ -273,6 +273,8 @@ class TalkService(
     { args, stdin -> runGhWithStdin(args, stdin) },
   /** Optional board metadata provider for `issue_read` and live `issue_change` version checks. */
   private val issueBoardMeta: (J3Thread, Int?) -> IssueBoardMeta = { _, _ -> IssueBoardMeta() },
+  /** Saved GitHub board choice per project path (`Settings › Git`, #92). */
+  private val projectBoardChoice: (projectPath: String) -> ProjectBoardChoice? = { null },
   /** Injectable test gate; production always uses [FLUENT_ISSUES_ENABLED] (false until F5/F6 cards ship). */
   private val issuesEnabled: Boolean = FLUENT_ISSUES_ENABLED,
   /** Called after a wait finishes and schedules a durable message so the session drains it through `mayGive()`. */
@@ -400,7 +402,7 @@ class TalkService(
     if (FLUENT_CARDS_ENABLED && store.get(self.id)?.isReview != true) {
       addAll(waitToolNames)
     }
-    if (FLUENT_ISSUES_ENABLED) {
+    if (issuesEnabled) {
       add(TOOL_ISSUE_LIST)
       add(TOOL_ISSUE_READ)
       if (store.get(self.id)?.isReview != true) add(TOOL_ISSUE_CHANGE)
@@ -568,10 +570,23 @@ class TalkService(
         val initial = store.get(self.id) ?: return@synchronized denied()
         if (initial.isReview) return@synchronized denied("Review threads cannot change GitHub issues.")
         if (repo.isNullOrBlank()) return@synchronized denied("This project has no GitHub repository.")
+        val act = IssueAct.parse((args["act"] as? JsonPrimitive)?.takeIf { it.isString }?.content)
         val num = (args["number"] as? JsonPrimitive)?.content?.toIntOrNull()
-        val meta = issueBoardMeta(initial, num)
+        val boardChoice = projectBoardChoice(initial.projectPath)
+        val boardConfigured = boardChoice != null && !boardChoice.none && !boardChoice.boardId.isNullOrBlank()
+        val (meta, boardFail) = if (boardConfigured && num != null) {
+          fetchIssueBoardMeta(repo, num, boardChoice, issueRunner)
+        }
+        else {
+          issueBoardMeta(initial, num) to GhFailure.NONE
+        }
+        if (act == IssueAct.MOVE && (meta == null || boardFail != GhFailure.NONE)) {
+          return@synchronized denied("Not moved. ${ghErrorSentence(if (boardFail == GhFailure.NONE) GhFailure.OTHER else boardFail)}")
+        }
+        // When the board cannot be read, non-move acts continue with empty board metadata.
+        val effectiveMeta = meta ?: IssueBoardMeta()
         // Fetch live GitHub context while holding the thread lock, then recheck thread/mode/generation (C1).
-        val (liveCtx, ctxFail) = fetchLiveIssueRepoContext(repo, num, meta, readRunner)
+        val (liveCtx, ctxFail) = fetchLiveIssueRepoContext(repo, num, effectiveMeta, readRunner)
         if (liveCtx == null || ctxFail != GhFailure.NONE) {
           return@synchronized denied(ghErrorSentence(ctxFail))
         }
@@ -587,7 +602,7 @@ class TalkService(
           grant = current.issueAutoGrant,
           mask = mask,
           now = clock(),
-          allowMove = false,
+          allowMove = boardConfigured || !effectiveMeta.boardId.isNullOrBlank(),
         )
         when (decision) {
           is IssueChangeDecision.Refused -> toolResult(decision.message, true)
@@ -634,18 +649,29 @@ class TalkService(
               }
             }
             persistRecord(decision.record)
-            val ended = executeIssueChangeOnce(
-              record = decision.record,
-              body = decision.record.bodyShown,
-              persist = ::persistRecord,
-              mask = server.maskActiveSecrets(setOf(self.id)),
-              title = decision.record.title,
-              labels = decision.record.labels,
-              column = decision.record.toColumn,
-              labelsPresent = decision.record.labelsPresent,
-              now = clock(),
-              runner = issueRunner,
-            )
+            val ended = if (decision.record.act == IssueAct.MOVE) {
+              executeBoardMoveRecord(
+                record = decision.record.copy(sentAt = clock()),
+                meta = effectiveMeta,
+                targetColumn = decision.record.toColumn.orEmpty(),
+                persist = ::persistRecord,
+                runner = issueRunner,
+              )
+            }
+            else {
+              executeIssueChangeOnce(
+                record = decision.record,
+                body = decision.record.bodyShown,
+                persist = ::persistRecord,
+                mask = server.maskActiveSecrets(setOf(self.id)),
+                title = decision.record.title,
+                labels = decision.record.labels,
+                column = decision.record.toColumn,
+                labelsPresent = decision.record.labelsPresent,
+                now = clock(),
+                runner = issueRunner,
+              )
+            }
             toolResult(
               buildJsonObject {
                 put("status", ended.status.name.lowercase())
@@ -1000,7 +1026,7 @@ class TalkService(
   override fun toolsFor(thread: J3Thread): j3.agents.AgentTools? {
     val self = factsOf(thread)
     if (levelOf(thread.projectPath) == Level.OFF && !startsOn(thread.projectPath) &&
-        !browserOn(self) && !notesOn(self) && !artifactsOn(self)) return null
+        !browserOn(self) && !notesOn(self) && !artifactsOn(self) && !issuesEnabled) return null
     return Lease(thread.id).open()
   }
 

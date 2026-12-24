@@ -1,7 +1,9 @@
 package j3.talk
 
 import j3.permissions.PermissionMode
+import j3.settings.J3Settings
 import j3.threads.J3Thread
+import j3.threads.ThreadState
 import j3.threads.ThreadStore
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -501,6 +503,295 @@ class IssueLiveTest {
       val reply = issueReadCall("acme/shop", "me", buildJsonObject { put("number", 1) }, { it }, runner) { true }
       val obj = Json.parseToJsonElement(reply.getValue("content").jsonArray.single().jsonObject.getValue("text").jsonPrimitive.content).jsonObject
       assertNotNull(obj["comments_error"], "Expected comments_error for payload: $badPayload")
+    }
+  }
+
+  private fun isError(reply: JsonObject): Boolean = reply["isError"] == JsonPrimitive(true)
+
+  private fun replyText(reply: JsonObject): String =
+    reply.getValue("content").jsonArray.single().jsonObject.getValue("text").jsonPrimitive.content
+
+  @Test
+  fun board_fetchBoardsMetaMoveTwoStepAndUnreadableBoardBehavior() {
+    val (gh, log) = writeFakeGh("""
+      case "${'$'}STDIN_DATA" in
+        *projectsV2*)
+          echo '{"data":{"repository":{"projectsV2":{"nodes":[{"id":"PVT_1","title":"Main","owner":{"login":"acme"},"items":{"totalCount":5},"fields":{"nodes":[{"name":"Status","options":[{"name":"Todo"},{"name":"Doing"}]}]}}]}}}}' ;;
+        *projectItems*)
+          echo '{"data":{"repository":{"issue":{"id":"I_5","projectItems":{"nodes":[]}}},"node":{"fields":{"nodes":[{"id":"FLD_1","name":"Status","options":[{"id":"OPT_TODO","name":"Todo"},{"id":"OPT_DOING","name":"Doing"}]}]}}}}' ;;
+        *addProjectV2ItemById*)
+          echo '{"data":{"addProjectV2ItemById":{"item":{"id":"ITEM_9"}}}}' ;;
+        *updateProjectV2ItemFieldValue*)
+          echo '{"data":{"updateProjectV2ItemFieldValue":{"projectV2Item":{"id":"ITEM_9"}}}}' ;;
+        *)
+          case "$*" in
+            *"repos/acme/shop/issues/5/comments"*) echo '{"number":5,"html_url":"https://github.com/acme/shop/issues/5#issuecomment-1"}' ;;
+            *"repos/acme/shop/issues/5"*) echo '{"id":5,"number":5,"updated_at":"2026-12-24T12:00:00Z"}' ;;
+            *"repos/acme/shop"*) echo '{"id":100,"private":true}' ;;
+            *"user"*) echo '{"id":200,"login":"me"}' ;;
+          esac ;;
+      esac
+    """.trimIndent())
+    val runner: (List<String>, String?) -> Pair<GhCommandOutput?, GhFailure> = { args, stdin ->
+      runGhWithStdin(args, stdin, executable = gh.toString())
+    }
+
+    val (boards, bFail) = fetchGitHubBoards("acme/shop", runner)
+    assertEquals(GhFailure.NONE, bFail)
+    assertEquals(listOf("PVT_1"), boards.map { it.id })
+    assertEquals(listOf("Todo", "Doing"), boards.single().columns)
+
+    val choice = ProjectBoardChoice(boardId = "PVT_1", title = "Main")
+    val (meta, mFail) = fetchIssueBoardMeta("acme/shop", 5, choice, runner)
+    assertEquals(GhFailure.NONE, mFail)
+    assertEquals("FLD_1", meta?.fieldId)
+    assertEquals("OPT_DOING", meta?.columnOptionIds?.get("Doing"))
+
+    // executeIssueChangeOnce refuses MOVE (never reaches buildGhChangeCommand).
+    val moveBase = IssueChangeRecord("mv-0", "rmv-0", IssueAct.MOVE, "acme/shop", "100", sha256Hex("github.com\u0000200"), false, number = 5, boardId = "PVT_1", toColumn = "Doing")
+    assertEquals(IssueChangeStatus.FAILED_NOT_SENT, executeIssueChangeOnce(moveBase, null, {}) { _, _ -> error("must not run") }.status)
+
+    // MOVE through handleIssueCardAction routes through executeBoardMoveTwoStep.
+    val (store, thread) = makeStore()
+    store.update(thread.id) { it.copy(state = ThreadState.WORKING, turnStartedAt = 1L, permissionMode = PermissionMode.SUPERVISED) }
+    val ver = issueVersion("2026-12-24T12:00:00Z", "PVT_1", null, "FLD_1", null)
+    val mvCard = moveBase.copy(
+      expectedVersion = ver,
+      contentHash = changeContentHash(IssueAct.MOVE, 5, null, null, emptyList(), "Doing"),
+    )
+    store.setIssueChanges(thread.id) { listOf(mvCard) }
+    val ctx = IssueRepoContext("acme/shop", "100", sha256Hex("github.com\u0000200"), false, currentVersion = ver, boardId = "PVT_1")
+    val moved = handleIssueCardAction(
+      store, thread.id, mvCard.id, IssueCardAction.CONFIRM,
+      mask = { { it } },
+      boardMeta = { meta to GhFailure.NONE },
+      fetchContext = { ctx to GhFailure.NONE },
+      runner = runner,
+    )
+    assertEquals(IssueChangeStatus.SUCCEEDED, moved?.status)
+    val logText = Files.readString(log)
+    assertTrue("addProjectV2ItemById" in logText)
+    assertTrue("updateProjectV2ItemFieldValue" in logText)
+
+    // When board cannot be read: MOVE is refused, COMMENT goes on.
+    val talkHome = Files.createTempDirectory(Path.of("/tmp"), "j3ib")
+    val talkStore = ThreadStore(talkHome.resolve("threads"))
+    val t2 = talkStore.create("/proj", "claude", null, "t2", permissionMode = PermissionMode.FULL_ACCESS)
+    talkStore.update(t2.id) { it.copy(state = ThreadState.WORKING, turnStartedAt = 1L) }
+    val talk = TalkService(
+      store = talkStore,
+      home = talkHome,
+      agentName = { "Claude" },
+      deliverer = { _, _, _, _, _ -> false },
+      levels = { Level.OFF },
+      browserTurn = { 1L },
+      waitRepo = { "acme/shop" },
+      projectBoardChoice = { choice },
+      issuesEnabled = true,
+      issueRunner = { args, stdin ->
+        if (stdin?.contains("projectItems") == true) null to GhFailure.FORBIDDEN
+        else runner(args, stdin)
+      },
+    )
+    try {
+      val tools = talk.toolsFor(t2)!!
+      val gen = talk.generationOf(t2.id)!!
+      val facts = talk.facts(t2.id)!!
+      val mvDenied = talk.issues(facts, TOOL_ISSUE_CHANGE, buildJsonObject {
+        put("act", "move"); put("number", 5); put("column", "Doing"); put("version", ver); put("request_id", "mv-fail")
+      }, gen)
+      assertTrue(isError(mvDenied))
+      val commentOk = talk.issues(facts, TOOL_ISSUE_CHANGE, buildJsonObject {
+        put("act", "comment"); put("number", 5); put("body", "still works"); put("request_id", "c-ok")
+      }, gen)
+      assertFalse(isError(commentOk), replyText(commentOk))
+      tools.release()
+    }
+    finally {
+      talk.close()
+      talkHome.toFile().deleteRecursively()
+    }
+  }
+
+  @Test
+  fun settings_setProjectBoardRevokesGrantsForProjectThreadsOnly() {
+    val storeDir = tempDir.resolve("grants-store-${System.nanoTime()}")
+    val store = ThreadStore(storeDir)
+    val tProjA1 = store.create("/projA", "claude", null, "a1")
+    val tProjA2 = store.create("/projA", "claude", null, "a2")
+    val tProjB = store.create("/projB", "claude", null, "b1")
+    val grant = IssueAutoGrant("1", "a1", isPublic = false)
+    store.setIssueAutoGrant(tProjA1.id, grant)
+    store.setIssueAutoGrant(tProjA2.id, grant)
+    store.setIssueAutoGrant(tProjB.id, grant)
+
+    val settingsFile = tempDir.resolve("settings-${System.nanoTime()}.json")
+    val settings = J3Settings(settingsFile)
+    settings.setProjectBoard("/projA", ProjectBoardChoice(boardId = "PVT_1", title = "Main")) { proj ->
+      store.clearProjectIssueGrants(proj)
+    }
+    assertNull(store.get(tProjA1.id)!!.issueAutoGrant)
+    assertNull(store.get(tProjA2.id)!!.issueAutoGrant)
+    assertNotNull(store.get(tProjB.id)!!.issueAutoGrant)
+
+    val reloaded = J3Settings(settingsFile).also { it.load() }
+    assertEquals("PVT_1", reloaded.values.value.projectBoards["/projA"]?.boardId)
+
+    // Removing the board choice also revokes grants.
+    store.setIssueAutoGrant(tProjA1.id, grant)
+    settings.setProjectBoard("/projA", null) { proj -> store.clearProjectIssueGrants(proj) }
+    assertNull(store.get(tProjA1.id)!!.issueAutoGrant)
+  }
+
+  @Test
+  fun agentSentence_returnsOneShortSentenceForEveryTerminalState() {
+    val base = IssueChangeRecord("id", "r1", IssueAct.COMMENT, "acme/shop", "1", "a1", false, number = 42)
+    assertNull(issueChangeAgentSentence(base.copy(status = IssueChangeStatus.PENDING_CARD)))
+    assertNull(issueChangeAgentSentence(base.copy(status = IssueChangeStatus.SENDING)))
+    assertEquals(
+      "Posted: Commented on #42 (https://github.com/acme/shop/issues/42#issuecomment-1).",
+      issueChangeAgentSentence(base.copy(status = IssueChangeStatus.SUCCEEDED, url = "https://github.com/acme/shop/issues/42#issuecomment-1")),
+    )
+    assertEquals(
+      "Not posted because This thread is in Plan mode now.",
+      issueChangeAgentSentence(base.copy(status = IssueChangeStatus.FAILED_NOT_SENT, resultLine = "Not posted. This thread is in Plan mode now.")),
+    )
+    assertEquals(
+      "Not known whether #42 was posted on acme/shop: look first.",
+      issueChangeAgentSentence(base.copy(status = IssueChangeStatus.NOT_KNOWN)),
+    )
+    assertEquals(
+      "Cancelled by the user; nothing was posted.",
+      issueChangeAgentSentence(base.copy(status = IssueChangeStatus.CANCELLED)),
+    )
+    assertEquals(
+      "Not posted because j3 was closed.",
+      issueChangeAgentSentence(base.copy(status = IssueChangeStatus.CANCELLED, resultLine = "Not posted. j3 was closed.")),
+    )
+  }
+
+  @Test
+  fun endToEnd_talkServiceIssuesConcurrencyPlanSwitchGenerationChangeGrantAndRateLimit() {
+    val (gh, log) = writeFakeGh("""
+      case "$*" in
+        *"-X POST repos/acme/shop/issues/1/comments"*)
+          echo '{"number":1,"html_url":"https://github.com/acme/shop/issues/1#issuecomment-1"}' ;;
+        *"repos/acme/shop"*)
+          echo '{"id":10,"private":true}' ;;
+        *"user"*)
+          echo '{"id":20,"login":"me"}' ;;
+      esac
+    """.trimIndent())
+    val talkHome = Files.createTempDirectory(Path.of("/tmp"), "j3ie")
+    val store = ThreadStore(talkHome.resolve("threads"))
+    val thread = store.create("/proj", "claude", null, "t", permissionMode = PermissionMode.FULL_ACCESS)
+    store.update(thread.id) { it.copy(state = ThreadState.WORKING, turnStartedAt = 1L) }
+
+    val holdRepo = java.util.concurrent.atomic.AtomicReference<Pair<CountDownLatch, CountDownLatch>?>(null)
+    val talk = TalkService(
+      store = store,
+      home = talkHome,
+      agentName = { "Claude" },
+      deliverer = { _, _, _, _, _ -> false },
+      levels = { Level.OFF },
+      browserTurn = { 1L },
+      waitRepo = { "acme/shop" },
+      issuesEnabled = true,
+      issueRunner = { args, stdin ->
+        val latches = holdRepo.get()
+        if (latches != null && args.last() == "repos/acme/shop") {
+          latches.first.countDown()
+          latches.second.await(5, TimeUnit.SECONDS)
+        }
+        runGhWithStdin(args, stdin, executable = gh.toString())
+      },
+    )
+    try {
+      val tools = talk.toolsFor(thread)!!
+      val gen1 = talk.generationOf(thread.id)!!
+      val facts = talk.facts(thread.id)!!
+      fun postCount(): Int =
+        if (!Files.exists(log)) 0 else Files.readAllLines(log).count { "-X POST repos/acme/shop/issues/1/comments" in it }
+
+      // 1. Two concurrent calls with the same request_id post ONCE.
+      val dupArgs = buildJsonObject {
+        put("act", "comment"); put("number", 1); put("body", "once only"); put("request_id", "same-id")
+      }
+      val start = CountDownLatch(1)
+      val pool = Executors.newFixedThreadPool(2)
+      try {
+        val f1 = pool.submit<JsonObject> { start.await(5, TimeUnit.SECONDS); talk.issues(facts, TOOL_ISSUE_CHANGE, dupArgs, gen1) }
+        val f2 = pool.submit<JsonObject> { start.await(5, TimeUnit.SECONDS); talk.issues(facts, TOOL_ISSUE_CHANGE, dupArgs, gen1) }
+        start.countDown()
+        assertFalse(isError(f1.get(5, TimeUnit.SECONDS)))
+        assertFalse(isError(f2.get(5, TimeUnit.SECONDS)))
+        assertEquals(1, postCount())
+
+        // 2. Mode switches to PLAN while gh is held -> 0 new mutations.
+        val enteredPlan = CountDownLatch(1)
+        val releasePlan = CountDownLatch(1)
+        holdRepo.set(enteredPlan to releasePlan)
+        val planCall = pool.submit<JsonObject> {
+          talk.issues(facts, TOOL_ISSUE_CHANGE, buildJsonObject {
+            put("act", "comment"); put("number", 1); put("body", "blocked by plan"); put("request_id", "plan-race")
+          }, gen1)
+        }
+        assertTrue(enteredPlan.await(5, TimeUnit.SECONDS))
+        store.update(thread.id) { it.copy(permissionMode = PermissionMode.PLAN) }
+        releasePlan.countDown()
+        assertTrue(isError(planCall.get(5, TimeUnit.SECONDS)))
+        assertEquals(1, postCount())
+        store.update(thread.id) { it.copy(permissionMode = PermissionMode.FULL_ACCESS) }
+
+        // 3. Socket generation changes while gh is held -> 0 new mutations.
+        val enteredGen = CountDownLatch(1)
+        val releaseGen = CountDownLatch(1)
+        holdRepo.set(enteredGen to releaseGen)
+        val genCall = pool.submit<JsonObject> {
+          talk.issues(facts, TOOL_ISSUE_CHANGE, buildJsonObject {
+            put("act", "comment"); put("number", 1); put("body", "blocked by gen"); put("request_id", "gen-race")
+          }, gen1)
+        }
+        assertTrue(enteredGen.await(5, TimeUnit.SECONDS))
+        val renewed = tools.renew!!.invoke()!!
+        releaseGen.countDown()
+        assertTrue(isError(genCall.get(5, TimeUnit.SECONDS)))
+        assertEquals(1, postCount())
+        holdRepo.set(null)
+        val gen2 = talk.generationOf(thread.id)!!
+
+        // 4. Supervised WITH a valid grant posts without a card.
+        store.update(thread.id) { it.copy(permissionMode = PermissionMode.SUPERVISED) }
+        store.setIssueAutoGrant(thread.id, IssueAutoGrant("10", sha256Hex("github.com\u000020"), isPublic = false))
+        val grantReply = talk.issues(facts, TOOL_ISSUE_CHANGE, buildJsonObject {
+          put("act", "comment"); put("number", 1); put("body", "via grant"); put("request_id", "grant-ok")
+        }, gen2)
+        assertFalse(isError(grantReply), replyText(grantReply))
+        assertTrue("succeeded" in replyText(grantReply))
+        assertEquals(2, postCount())
+
+        // 5. 18 more changes hit 20 total; change #21 is refused.
+        for (i in 3..ISSUE_CHANGES_PER_HOUR) {
+          val okReply = talk.issues(facts, TOOL_ISSUE_CHANGE, buildJsonObject {
+            put("act", "comment"); put("number", 1); put("body", "msg $i"); put("request_id", "r-$i")
+          }, gen2)
+          assertFalse(isError(okReply), "Call $i failed: ${replyText(okReply)}")
+        }
+        assertEquals(ISSUE_CHANGES_PER_HOUR, postCount())
+        val refused21 = talk.issues(facts, TOOL_ISSUE_CHANGE, buildJsonObject {
+          put("act", "comment"); put("number", 1); put("body", "msg 21"); put("request_id", "r-21")
+        }, gen2)
+        assertTrue(isError(refused21), replyText(refused21))
+        assertEquals(ISSUE_CHANGES_PER_HOUR, postCount())
+        renewed.release()
+      }
+      finally {
+        pool.shutdownNow()
+      }
+    }
+    finally {
+      talk.close()
+      talkHome.toFile().deleteRecursively()
     }
   }
 }
