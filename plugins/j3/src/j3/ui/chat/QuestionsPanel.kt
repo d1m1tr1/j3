@@ -185,7 +185,7 @@ internal fun QuestionsCard(
         if (event.type != KeyEventType.KeyDown || !enabled) return@onPreviewKeyEvent false
         when {
           event.key == Key.Escape -> { toBox(); true }
-          event.key == Key.Enter && (event.isMetaPressed || event.isCtrlPressed) -> { onSend(); true }
+          event.key == Key.Enter && (event.isMetaPressed || event.isCtrlPressed) -> { if (!state.collapsed) onSend(); true }
           else -> false
         }
       }

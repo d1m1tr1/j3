@@ -70,6 +70,11 @@ class JsMessagesTest {
                         why = "cancelled"
                         break
                     time.sleep(0.01)
+            if "limit " in text and "the conversation so far" not in text:
+                info = {"status": "rejected", "rateLimitType": "five_hour", "resetsAt": int(text.split("limit ")[1].split()[0]), "utilization": 1.0}
+                out({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "usage_update", "used": 1, "size": 10, "_meta": {"_claude/rateLimit": info}}}})
+                out({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "refusal"}})
+                return
             if "breaks" in text:
                 out({"jsonrpc": "2.0", "id": mid, "error": {"code": -32603, "message": "broken"}})
                 return
@@ -733,5 +738,91 @@ class JsMessagesTest {
     delay(100)
     assertEquals(ended, thread().updatedAt)
     assertTrue(thread().durableMessages.all { it.state == DurableState.HANDED_OVER })
+  }
+
+  // Codex on 4079542519e5..fcc386bada18.
+
+  @Test
+  fun `an answer that went away with a settled thread does not come back at a start`() = app {
+    asks()
+    assertTrue(answerQuestionSet(store, id, set, listOf(QuestionAnswer("q1", "A")), 2))
+    j3.ui.settleInStore(store, id, settle = true)
+    j3.ui.settleInStore(store, id, settle = false)
+    store(wait(1))
+    session().deliverStored()
+    await("the wait") { got().size == 1 }
+    quiet(1)
+    assertTrue("release.yml" in got().single().text && "Which layout?" !in got().single().text)
+  }
+
+  @Test
+  fun `an answer that is given while a rewind goes on is hidden by it, and does not reach the agent`() = app {
+    val session = session()
+    session.send("First")
+    session.send("Second")
+    asks()
+    var answered: Boolean? = null
+    // The rewind ends the session of the agent before it writes its cut.
+    store.onThread = { _, _ -> if (answered == null) { answered = false; answered = answerQuestionSet(store, id, set, listOf(QuestionAnswer("q1", "A")), 2) } }
+    val from = items().last { it is TranscriptItem.UserMessage }.key
+    assertEquals("Second", session.rewind(from, restoreFiles = false))
+    store.onThread = null
+    assertEquals(true, answered)
+    assertTrue(thread().durableMessages.none { it.state == DurableState.WAITING }, "${thread().durableMessages}")
+    session.drainDurableMessages()
+    quiet(2)
+  }
+
+  @Test
+  fun `a Stop is saved together with what it holds back`() = app {
+    steers = false
+    val session = session()
+    session.submit(Message("hold it"))
+    await("it runs") { got().size == 1 }
+    store(wait(1))
+    session.drainDurableMessages()
+    await("it is in the queue") { session.queued.value.size == 1 }
+    val saved = CopyOnWriteArrayList<Boolean>()
+    store.onThread = { _, now -> if (now.outcome == TurnOutcome.STOPPED) saved += now.durableMessages.single().held && now.stopHeld }
+    session.stop()
+    idle(session)
+    store.onThread = null
+    assertEquals(true, saved.first(), "$saved")
+  }
+
+  @Test
+  fun `a message that was taken out of the queue stays out when j3 ends at once`() = app {
+    steers = false
+    val session = session()
+    session.submit(Message("hold it"))
+    await("it runs") { got().size == 1 }
+    store(wait(1))
+    session.drainDurableMessages()
+    await("it is in the queue") { session.queued.value.size == 1 }
+    // The app ends its coroutines before they run.
+    session.writesLater = false
+    assertTrue(session.removeQueued(session.queued.value.single().id))
+    assertEquals(DurableState.WAITING, state("wait-1"))
+    session.close()
+    assertEquals(DurableState.HANDED_OVER, ThreadStore().get(id)!!.durableMessages.single().state)
+  }
+
+  @Test
+  fun `what waits when a turn meets a limit goes at the reset`() = app {
+    steers = false
+    val session = session()
+    val reset = System.currentTimeMillis() / 1000 + 3
+    session.submit(Message("hold limit $reset"))
+    await("it runs") { got().size == 1 }
+    store(wait(1))
+    session.drainDurableMessages()
+    await("it is in the queue") { session.queued.value.size == 1 }
+    Files.writeString(go, "")
+    idle(session)
+    assertEquals(TurnOutcome.LIMITED to reset, thread().outcome to thread().limitedUntil)
+    quiet(1)
+    await("after the reset") { got().size == 2 }
+    assertTrue(System.currentTimeMillis() / 1000 >= reset)
+    assertTrue("release.yml passed" in got()[1].text)
   }
 }

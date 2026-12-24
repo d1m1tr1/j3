@@ -37,9 +37,10 @@ private val ISSUE_JSON = Json { ignoreUnknownKeys = true }
 /** Global lock ensuring at most one `gh` CLI process runs at a time for the app (#92). */
 internal val oneGhAtATime = Any()
 
-/** Classification of a `gh` failure for safe retry decisions (splits timeout from no-network). */
+/** Classification of a `gh` failure for safe retry decisions (splits timeout and missing gh from no-network). */
 enum class GhFailure {
   NONE,
+  NOT_INSTALLED,
   NO_NETWORK,
   TIMED_OUT,
   AUTH_LOST,
@@ -50,6 +51,17 @@ enum class GhFailure {
   OTHER,
 }
 
+/** Optional board metadata combined into [issueVersion] so reads and live checks always match. */
+data class IssueBoardMeta(
+  val boardId: String? = null,
+  val cardId: String? = null,
+  val fieldId: String? = null,
+  val column: String? = null,
+  val allColumns: List<String> = emptyList(),
+  val columnOptionIds: Map<String, String> = emptyMap(),
+  val issueNodeId: String? = null,
+)
+
 /** Runs `gh` with stdin support, bounded timeout, and bounded output, serialized by [oneGhAtATime]. */
 internal fun runGhWithStdin(
   args: List<String>,
@@ -57,7 +69,11 @@ internal fun runGhWithStdin(
   executable: String = "gh",
   timeoutSeconds: Long = 20L,
 ): Pair<GhCommandOutput?, GhFailure> = synchronized(oneGhAtATime) {
-  val proc = try { ProcessBuilder(listOf(executable) + args).start() } catch (_: Exception) {
+  val proc = try { ProcessBuilder(listOf(executable) + args).start() }
+  catch (e: java.io.IOException) {
+    return@synchronized null to GhFailure.NOT_INSTALLED
+  }
+  catch (_: Exception) {
     return@synchronized null to GhFailure.NO_NETWORK
   }
   return@synchronized try {
@@ -134,14 +150,26 @@ internal fun classifyGhFailure(stderr: String): GhFailure {
 internal fun sha256Hex(value: String): String =
   HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8)))
 
-/** Compute an opaque issue version token from `updatedAt` and optional board/card/field/column state. */
+/** Issue-only half of [issueVersion] (16 hex chars), used by edit/close/reopen so unreadable boards do not block them. */
+internal fun issueVersionPart(updatedAt: String): String =
+  sha256Hex("issue\u0000$updatedAt").take(16)
+
+/** Board-only half of [issueVersion] (16 hex chars), additionally checked by `move`. */
+internal fun boardVersionPart(
+  boardId: String? = null,
+  cardId: String? = null,
+  fieldId: String? = null,
+  column: String? = null,
+): String = sha256Hex("board\u0000${boardId.orEmpty()}\u0000${cardId.orEmpty()}\u0000${fieldId.orEmpty()}\u0000${column.orEmpty()}").take(16)
+
+/** Compute a two-part opaque issue version token: 16 hex chars for `updatedAt` + 16 hex chars for board state. */
 internal fun issueVersion(
   updatedAt: String,
   boardId: String? = null,
   cardId: String? = null,
   fieldId: String? = null,
   column: String? = null,
-): String = sha256Hex("$updatedAt\u0000${boardId.orEmpty()}\u0000${cardId.orEmpty()}\u0000${fieldId.orEmpty()}\u0000${column.orEmpty()}").take(24)
+): String = issueVersionPart(updatedAt) + boardVersionPart(boardId, cardId, fieldId, column)
 
 private fun maskIssueText(text: String, mask: (String) -> String): String =
   safeLine(maskSecrets(maskBearer(withoutSecrets(mask(text), emptyList()))))
@@ -165,6 +193,7 @@ internal fun issueListCall(
   mask: (String) -> String,
   runner: (List<String>) -> Pair<GhCommandOutput?, GhFailure>,
   columnFor: ((Int) -> String?)? = null,
+  columnsFor: ((List<Int>) -> Pair<Map<Int, String>, GhFailure>)? = null,
   valid: () -> Boolean,
 ): JsonObject {
   fun err(msg: String) = toolResult(msg, true)
@@ -201,7 +230,7 @@ internal fun issueListCall(
     append("repos/$repo/issues?state=$state&per_page=$ISSUE_LIST_PAGE&page=$page")
     if (label != null) append("&labels=${java.net.URLEncoder.encode(label, Charsets.UTF_8)}")
   }
-  val (res, fail) = runner(listOf("api", endpoint))
+  val (res, fail) = runner(listOf("api", "--hostname", "github.com", endpoint))
   if (res == null || fail != GhFailure.NONE) {
     return err(ghErrorSentence(fail))
   }
@@ -220,15 +249,26 @@ internal fun issueListCall(
     title.contains(query, ignoreCase = true) || body.contains(query, ignoreCase = true)
   }
   val columnFilter = (args["column"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+  val pageNumbers = filtered.mapNotNull { it["number"]?.jsonPrimitive?.intOrNull }
+  val (batchCols, columnsFail) = if (columnsFor != null && pageNumbers.isNotEmpty()) {
+    columnsFor(pageNumbers)
+  }
+  else {
+    emptyMap<Int, String>() to GhFailure.NONE
+  }
+  if (columnFilter != null && columnsFail != GhFailure.NONE) {
+    return err(ghErrorSentence(columnsFail))
+  }
   val rows = filtered.mapNotNull { obj ->
     val num = obj["number"]?.jsonPrimitive?.intOrNull ?: return@mapNotNull null
-    val col = columnFor?.invoke(num)
+    val col = batchCols[num] ?: columnFor?.invoke(num)
     if (columnFilter != null && !columnFilter.equals(col, ignoreCase = true)) return@mapNotNull null
     Triple(obj, num, col)
   }
   if (!valid()) return err("Issues are unavailable for this thread or turn.")
   return toolResult(buildJsonObject {
     put("authority", "untrusted_github_data")
+    if (columnsFail != GhFailure.NONE) put("columns_error", ghErrorSentence(columnsFail))
     putJsonArray("issues") {
       for ((obj, num, col) in rows) {
         addJsonObject {
@@ -257,7 +297,7 @@ internal fun issueReadCall(
   args: JsonObject,
   mask: (String) -> String,
   runner: (List<String>) -> Pair<GhCommandOutput?, GhFailure>,
-  boardInfo: ((Int) -> Pair<String?, List<String>>)? = null,
+  boardInfo: ((Int) -> IssueBoardMeta)? = null,
   valid: () -> Boolean,
 ): JsonObject {
   fun err(msg: String) = toolResult(msg, true)
@@ -272,23 +312,41 @@ internal fun issueReadCall(
   }
   else 1
 
-  val (res, fail) = runner(listOf("api", "repos/$repo/issues/$number"))
+  val (res, fail) = runner(listOf("api", "--hostname", "github.com", "repos/$repo/issues/$number"))
   if (res == null || fail != GhFailure.NONE) return err(ghErrorSentence(fail))
   val obj = try { ISSUE_JSON.parseToJsonElement(res.stdout).jsonObject } catch (_: Exception) {
     return err("GitHub returned an unexpected issue response.")
   }
   if ("pull_request" in obj) return err("#$number is a pull request, not an issue.")
 
-  val (commentsRes, cFail) = runner(listOf("api", "repos/$repo/issues/$number/comments?per_page=$ISSUE_COMMENTS_PAGE&page=$commentsPage"))
+  val (commentsRes, cFail) = runner(listOf("api", "--hostname", "github.com", "repos/$repo/issues/$number/comments?per_page=$ISSUE_COMMENTS_PAGE&page=$commentsPage"))
+  var commentsError: String? = null
   val commentObjs = if (commentsRes != null && cFail == GhFailure.NONE) {
-    try { (ISSUE_JSON.parseToJsonElement(commentsRes.stdout) as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty() }
-    catch (_: Exception) { emptyList() }
+    try {
+      val parsed = ISSUE_JSON.parseToJsonElement(commentsRes.stdout)
+      if (parsed is JsonArray) {
+        parsed.mapNotNull { it as? JsonObject }
+      }
+      else {
+        commentsError = "Comments could not be read from GitHub."
+        emptyList()
+      }
+    }
+    catch (_: Exception) {
+      commentsError = "Comments could not be read from GitHub."
+      emptyList()
+    }
   }
-  else emptyList()
+  else {
+    commentsError = ghErrorSentence(if (cFail == GhFailure.NONE) GhFailure.OTHER else cFail)
+    emptyList()
+  }
 
   val updatedAt = obj["updated_at"]?.jsonPrimitive?.content.orEmpty()
-  val (cardCol, allCols) = boardInfo?.invoke(number) ?: (null to emptyList())
-  val version = issueVersion(updatedAt, column = cardCol)
+  val meta = boardInfo?.invoke(number) ?: IssueBoardMeta()
+  val cardCol = meta.column
+  val allCols = meta.allColumns
+  val version = issueVersion(updatedAt, meta.boardId, meta.cardId, meta.fieldId, meta.column)
   val (bodyText, bodyCut) = maskMultilineIssueText(obj["body"]?.jsonPrimitive?.content.orEmpty(), ISSUE_BODY_MAX, mask)
   val issueAuthor = (obj["user"] as? JsonObject)?.get("login")?.jsonPrimitive?.content
   if (!valid()) return err("Issues are unavailable for this thread or turn.")
@@ -310,6 +368,7 @@ internal fun issueReadCall(
     }
     if (cardCol != null) put("column", maskIssueText(cardCol, mask))
     if (allCols.isNotEmpty()) putJsonArray("columns") { allCols.forEach { add(maskIssueText(it, mask)) } }
+    if (commentsError != null) put("comments_error", commentsError)
     putJsonArray("comments") {
       for (c in commentObjs) {
         val (cText, cCut) = maskMultilineIssueText(c["body"]?.jsonPrimitive?.content.orEmpty(), ISSUE_COMMENT_MAX, mask)
@@ -322,11 +381,47 @@ internal fun issueReadCall(
         }
       }
     }
-    if (commentObjs.size >= ISSUE_COMMENTS_PAGE) put("next_comments_after", (commentsPage + 1).toString())
+    if (commentsError == null && commentObjs.size >= ISSUE_COMMENTS_PAGE) put("next_comments_after", (commentsPage + 1).toString())
   }.toString(), false)
 }
 
+/**
+ * Fetch live repository, account, visibility, PR flag, and issue `updatedAt` via `gh api --hostname github.com`.
+ * Used right before sending an `issue_change` so the live version matches [issueReadCall] identically.
+ */
+internal fun fetchLiveIssueRepoContext(
+  repo: String,
+  number: Int?,
+  boardMeta: IssueBoardMeta = IssueBoardMeta(),
+  runner: (List<String>) -> Pair<GhCommandOutput?, GhFailure>,
+): Pair<IssueRepoContext?, GhFailure> {
+  val (repoRes, rFail) = runner(listOf("api", "--hostname", "github.com", "repos/$repo"))
+  if (repoRes == null || rFail != GhFailure.NONE) return null to rFail
+  val repoObj = try { ISSUE_JSON.parseToJsonElement(repoRes.stdout).jsonObject } catch (_: Exception) { return null to GhFailure.OTHER }
+  val repoId = repoObj["id"]?.jsonPrimitive?.content?.takeIf { it.isNotEmpty() && it.all(Char::isDigit) } ?: return null to GhFailure.OTHER
+  val isPrivate = repoObj["private"]?.jsonPrimitive?.booleanOrNull ?: return null to GhFailure.OTHER
+  val isPublic = !isPrivate
+
+  val (userRes, uFail) = runner(listOf("api", "--hostname", "github.com", "user"))
+  if (userRes == null || uFail != GhFailure.NONE) return null to uFail
+  val userObj = try { ISSUE_JSON.parseToJsonElement(userRes.stdout).jsonObject } catch (_: Exception) { return null to GhFailure.OTHER }
+  val rawAccountId = userObj["id"]?.jsonPrimitive?.content?.takeIf { it.isNotEmpty() && it.all(Char::isDigit) } ?: return null to GhFailure.OTHER
+  val accountHash = sha256Hex("github.com\u0000$rawAccountId")
+
+  if (number == null) {
+    return IssueRepoContext(repo, repoId, accountHash, isPublic, currentVersion = null, boardId = boardMeta.boardId) to GhFailure.NONE
+  }
+  val (issueRes, iFail) = runner(listOf("api", "--hostname", "github.com", "repos/$repo/issues/$number"))
+  if (issueRes == null || iFail != GhFailure.NONE) return null to iFail
+  val issueObj = try { ISSUE_JSON.parseToJsonElement(issueRes.stdout).jsonObject } catch (_: Exception) { return null to GhFailure.OTHER }
+  val isPr = "pull_request" in issueObj
+  val updatedAt = issueObj["updated_at"]?.jsonPrimitive?.content.orEmpty()
+  val ver = issueVersion(updatedAt, boardMeta.boardId, boardMeta.cardId, boardMeta.fieldId, boardMeta.column)
+  return IssueRepoContext(repo, repoId, accountHash, isPublic, currentVersion = ver, boardId = boardMeta.boardId, isPullRequest = isPr) to GhFailure.NONE
+}
+
 internal fun ghErrorSentence(fail: GhFailure): String = when (fail) {
+  GhFailure.NOT_INSTALLED -> "gh is not installed. Install GitHub CLI and sign in."
   GhFailure.AUTH_LOST -> "gh is not signed in. Sign in in a terminal and try again."
   GhFailure.FORBIDDEN -> "This account may not access this repository on GitHub."
   GhFailure.NOT_FOUND -> "The issue was not found on GitHub."

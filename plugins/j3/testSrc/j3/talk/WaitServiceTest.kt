@@ -277,4 +277,14 @@ class WaitServiceTest {
     assertEquals(2, store.get(id)!!.durableMessages.size)
     same("the end")
   }
+
+  @Test
+  fun `two threads that wait for the same run get the same end at the same look`() = j3.withTempHome {
+    val store = ThreadStore()
+    val ids = List(2) { n -> store.create("/repo", "worker", null, "T$n").id.also { id -> store.update(id) { it.copy(waits = listOf(ThreadWait("w$n", WaitKind.RUN, "7", "acme/shop", "1", 0L, 600_000L))) } } }
+    var asked = 0
+    pollWaitsOnce(store, { _, _, _, _ -> asked++; WaitProbe.Completed(WaitOutcome.PASSED) }, 60_000L, times = PollTimes())
+    assertEquals(1, asked)
+    assertEquals(listOf(WaitOutcome.PASSED, WaitOutcome.PASSED), ids.map { store.get(it)!!.waits.single().outcome })
+  }
 }

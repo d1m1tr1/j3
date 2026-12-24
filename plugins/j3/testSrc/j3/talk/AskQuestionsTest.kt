@@ -131,6 +131,10 @@ class AskQuestionsTest {
           questionSetReply = j3.threads.QuestionSetReply("s-rec", listOf(j3.threads.QuestionAnswer("q-rec", "Alpha")), at = 2L),
         ))
         assertTrue(store.get(recId)!!.durableMessages.isEmpty())
+        // Not announced: it was discarded, or it is older than that. Nothing is made up of it.
+        recoverPendingQuestionReplies(store, recId)
+        assertTrue(store.get(recId)!!.durableMessages.isEmpty())
+        store.note(recId) { j3.threads.announceDurable(it, "qans-s-rec", 2L) }
         recoverPendingQuestionReplies(store, recId)
         assertEquals(listOf("qans-s-rec"), store.get(recId)!!.durableMessages.map { it.id })
         // Calling recovery again is idempotent.

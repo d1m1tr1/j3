@@ -308,17 +308,15 @@ internal fun recoverPendingQuestionReplies(store: ThreadStore, threadId: String)
   val replies = items.mapNotNull { (it as? TranscriptItem.Notice)?.questionSetReply }
   val thread = store.get(threadId) ?: return
   val announced = thread.durableMessages.filter { it.state == j3.threads.DurableState.WRITTEN }.mapTo(HashSet()) { it.id }
-  if (replies.isEmpty() && announced.isEmpty()) return
-  val existingIds = thread.durableMessages.filter { it.state != j3.threads.DurableState.WRITTEN }.mapTo(HashSet()) { it.id }
-  val missing = replies.mapNotNull { reply -> sets[reply.setId]?.let { replyMessage(it, reply) } }.filter { it.id !in existingIds }
-  if (missing.isNotEmpty() || announced.isNotEmpty()) {
-    store.note(threadId) { current ->
-      // The user sent answers, and j3 ended before it counted that.
-      var next = if (missing.any { it.kind == j3.threads.DurableKind.USER_PRESSED }) j3.threads.resetAutoContinueOnAnswers(current) else current
-      for (msg in missing) next = j3.threads.scheduleDurableMessage(next, msg).thread
-      // Announced, and never saved.
-      j3.threads.withdrawAnnounced(next, announced)
-    }
+  if (announced.isEmpty()) return
+  // Only what was announced, and not told yet. A reply without that is one whose message went away on purpose, as with a settled thread.
+  val missing = replies.mapNotNull { reply -> sets[reply.setId]?.let { replyMessage(it, reply) } }.filter { it.id in announced }
+  store.note(threadId) { current ->
+    // The user sent answers, and j3 ended before it counted that.
+    var next = if (missing.any { it.kind == j3.threads.DurableKind.USER_PRESSED }) j3.threads.resetAutoContinueOnAnswers(current) else current
+    for (msg in missing) next = j3.threads.scheduleDurableMessage(next, msg).thread
+    // Announced, and never saved.
+    j3.threads.withdrawAnnounced(next, announced)
   }
 }
 

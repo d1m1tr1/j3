@@ -2134,13 +2134,27 @@ class ThreadSession(
     // It will never reach the agent: whoever sent it gets back what it was holding for it.
     fun tell() { for (message in removed) message.onDropped() }
     // That is written to the disk, and a press asks for it: not on its thread.
-    if (removedDurableIds.isNotEmpty()) scope.launch(Dispatchers.IO) {
-      store.note(threadId) { j3.threads.markDurableHandedOver(it, removedDurableIds, countAuto = false) }
-      drainingDurable.removeAll(removedDurableIds)
-      tell()
+    if (removedDurableIds.isNotEmpty()) {
+      synchronized(takenOut) { takenOut += removedDurableIds }
+      scope.launch(Dispatchers.IO) {
+        if (!writesLater) return@launch
+        writeTakenOut()
+        tell()
+      }
     }
     else tell()
     return removed.isNotEmpty()
+  }
+
+  /** The messages of j3 that the user took out of the queue and that are not written as such yet. */
+  private val takenOut = LinkedHashSet<String>()
+
+  /** Writes [takenOut]. Also when the session closes: a coroutine that has not run by then never does. */
+  private fun writeTakenOut() = synchronized(takenOut) {
+    if (takenOut.isEmpty()) return@synchronized
+    if (store.get(threadId) != null) store.note(threadId) { j3.threads.markDurableHandedOver(it, takenOut, countAuto = false) }
+    drainingDurable.removeAll(takenOut)
+    takenOut.clear()
   }
 
   /**
@@ -3807,6 +3821,9 @@ class ThreadSession(
     ?.let { j3.agents.versionWord("chat.newSession", agent.name, it) } ?: j3.agents.versionWord("chat.newSessionOnly", agent.name)
 
   /** The stored messages of j3 that are in the queue or on their way. */
+  /** For a test: false when what is written behind a press never runs, as when j3 ends. */
+  internal var writesLater = true
+
   private val drainingDurable = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
   /** What j3 stored for the agent and an earlier run of j3 did not deliver goes out now: each once, in the order in which it was stored. */
@@ -3827,7 +3844,7 @@ class ThreadSession(
   internal fun drainDurableMessages(): Boolean {
     val thread = store.get(threadId) ?: return false
     // A limit holds the thread: it waits for the next turn, as the user's own messages would do no better.
-    if (j3.usage.isLimited(thread, System.currentTimeMillis() / 1000) && !busy) {
+    if (j3.usage.isLimited(thread, System.currentTimeMillis() / 1000)) {
       thread.limitedUntil?.let(::lookAgainAt)
       return false
     }
@@ -3863,6 +3880,11 @@ class ThreadSession(
   private fun holdOwnAfterStop() {
     // Noted first: a look at the same time finds it held, or what it put into the queue is taken out below.
     store.note(threadId) { j3.threads.holdDurableAfterStop(it) }
+    ownOutOfQueue()
+  }
+
+  /** What j3 has to tell and what is in the queue leaves it. It stays stored with the thread. */
+  private fun ownOutOfQueue() {
     val taken = synchronized(gate) {
       pending.filter { it.message.durable }.also { all ->
         pending.removeAll(all)
@@ -4577,6 +4599,8 @@ class ThreadSession(
     // last work before it finds the turn open (this write tells done), one after it finds the turn closed and the
     // work counted (the quiet wait tells done). Never both.
     val endedAt = System.currentTimeMillis()
+    // Not a Stop that only makes room for a message of the user's.
+    val holdsOwn = outcome == TurnOutcome.STOPPED && synchronized(gate) { !preempt }
     val written = synchronized(transcriptOrder) {
       live(LiveSignal.TurnEnded(if (part > 0) ownGeneration(turn, part) else turn.toLong(), endedAt))
       store.update(threadId) {
@@ -4595,7 +4619,8 @@ class ThreadSession(
           // With several windows reached the thread can go on when the last of them has reset; one without a time makes that unknown.
           limitedUntil = if (outcome == TurnOutcome.LIMITED && reached.none { l -> l.resetsAt == null }) reached.maxOf { l -> l.resetsAt!! } else null,
           continueAt = null, continueAskedAt = null, limitDismissed = false,
-        )
+          // What j3 had to tell is held with the Stop, in one step: also when j3 ends right after it.
+        ).let { stopped -> if (holdsOwn) j3.threads.holdDurableAfterStop(stopped) else stopped }
       }
     }
     replied(written, outcome, reason, byUser)
@@ -4608,7 +4633,15 @@ class ThreadSession(
     countChangedLines()
     if (snapshot) snapshotAfter(turn, beforeCheckpoint = beforeCheckpoint, turnStartMs = turnStartMs)
     // What j3 has to tell goes on after the turn. After a Stop it waits for the user, but for a Stop that only makes room for a message of theirs.
-    if (outcome != TurnOutcome.STOPPED) drainDurableMessages() else if (synchronized(gate) { !preempt }) holdOwnAfterStop()
+    if (holdsOwn) {
+      // Unless the user let the agent go on meanwhile.
+      if (synchronized(gate) { goneOnAfter != stops }) holdOwnAfterStop()
+    }
+    else if (outcome != TurnOutcome.STOPPED) {
+      // In the queue it would wait for the user. Out of it, it goes when the limit is over.
+      if (written.limitedUntil != null) ownOutOfQueue()
+      drainDurableMessages()
+    }
   }
 
   /** Whether the user writes in [thread]: it is no review, and no agent of another thread started it. */
@@ -5076,9 +5109,11 @@ class ThreadSession(
     // The agent cannot take its conversation back: its session ends here, before the thread says so.
     endAgentSession()
     store.append(threadId, TranscriptItem.Cut(key, messageKey, at, filesRestored = restoreFiles, safetyCheckpoint = safety))
-    // Cancel waiting durable messages and active waits originating from hidden turns.
-    val visibleKeys = j3.threads.visibleItems(store.transcript(threadId)).mapTo(HashSet()) { it.key }
-    val hiddenKeys = items.filter { it.key !in visibleKeys }.mapTo(HashSet()) { it.key }
+    // Cancel waiting durable messages and active waits originating from hidden turns. Of the conversation as it is with the cut: the user can
+    // have answered questions while the files were put back.
+    val now = store.transcript(threadId)
+    val visibleKeys = j3.threads.visibleItems(now).mapTo(HashSet()) { it.key }
+    val hiddenKeys = now.filter { it.key !in visibleKeys }.mapTo(HashSet()) { it.key }
     if (hiddenKeys.isNotEmpty()) {
       // Drop already-queued durable messages originating from hidden turns so they never go out after rewind.
       val cancelledQueued = synchronized(gate) {
@@ -6813,6 +6848,8 @@ class ThreadSession(
       endOffers()
     }
     folderWait?.complete(Unit)
+    try { writeTakenOut() }
+    catch (e: java.io.IOException) { LOG.warn("j3: a message that was taken out of the queue could not be noted (${e.javaClass.simpleName})") }
     // Under the gate answers are given under: an answer is wholly before the close, and reaches the agent, or
     // after it, and is refused. Never recorded as given and then not delivered.
     // An answer stuck on its way is not waited for beyond a moment: whoever closes may be the UI.

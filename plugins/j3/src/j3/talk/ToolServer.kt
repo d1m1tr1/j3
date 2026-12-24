@@ -490,12 +490,12 @@ private val TOOLS: List<JsonObject> = (listOf(
     putJsonObject("number") { put("type", "integer"); put("minimum", 1) }
     putJsonObject("comments_after") { put("type", "string") }
   },
-  tool(TOOL_ISSUE_CHANGE, "Create, edit, comment on, close, reopen or move a GitHub issue. Requires a unique request_id and user confirmation outside Full access.") {
+  tool(TOOL_ISSUE_CHANGE, "Create, edit, comment on, close, reopen or move a GitHub issue. On edit, labels replace all existing labels (an empty list clears them). Requires a unique request_id and user confirmation outside Full access.") {
     putJsonObject("act") { put("type", "string"); putJsonArray("enum") { add("create"); add("edit"); add("comment"); add("close"); add("reopen"); add("move") } }
     putJsonObject("number") { put("type", "integer"); put("minimum", 1) }
     putJsonObject("title") { put("type", "string"); put("maxLength", ISSUE_TITLE_MAX) }
     putJsonObject("body") { put("type", "string"); put("maxLength", ISSUE_CHANGE_BODY_MAX) }
-    putJsonObject("labels") { put("type", "array"); put("maxItems", ISSUE_LABELS_MAX); putJsonObject("items") { put("type", "string") } }
+    putJsonObject("labels") { put("type", "array"); put("maxItems", ISSUE_LABELS_MAX); put("description", "On edit, replaces all existing labels; [] clears all labels."); putJsonObject("items") { put("type", "string") } }
     putJsonObject("column") { put("type", "string") }
     putJsonObject("version") { put("type", "string") }
     putJsonObject("request_id") { put("type", "string"); put("pattern", "^[A-Za-z0-9_-]{1,64}$") }

@@ -120,6 +120,8 @@ data class SettingsValues(
   val suggestNextMessage: Boolean = true,
   /** Settings › Appearance › Motion: System follows macOS Reduce motion, power save and remote sessions; On always moves; Off never does. */
   val motion: j3.ui.kit.MotionSetting = j3.ui.kit.MotionSetting.SYSTEM,
+  /** Saved GitHub Projects v2 board choice per project path (#92). */
+  val projectBoards: Map<String, j3.talk.ProjectBoardChoice> = emptyMap(),
 )
 
 /** The version of the file this j3 writes. A file with a higher one is not read. A file without one is of version 1. */
@@ -412,7 +414,8 @@ class J3Settings(
       when (value) {
         is JsonObject -> {
           val wasFields = was as? JsonObject
-          val fields = (other as? JsonObject).orEmpty() + value.filter { (field, mine) -> mine != wasFields?.get(field) }
+          val removed = if (key == "projectBoards" && wasFields != null) wasFields.keys - value.keys else emptySet()
+          val fields = ((other as? JsonObject).orEmpty() - removed) + value.filter { (field, mine) -> mine != wasFields?.get(field) }
           if (fields.isNotEmpty() || other != null) known[key] = JsonObject(fields)
         }
         is JsonArray -> mergedList(other as? JsonArray, was as? JsonArray, value, dropped)?.let { known[key] = it }
@@ -479,6 +482,30 @@ class J3Settings(
   fun updateAll(how: (SettingsValues) -> SettingsValues) {
     change(how)
     save()
+  }
+
+  /**
+   * Store or remove the GitHub board choice for [projectPath] (#92).
+   * When the choice actually changed or was removed, [onChanged] is called (to revoke project issue grants).
+   */
+  fun setProjectBoard(
+    projectPath: String,
+    choice: j3.talk.ProjectBoardChoice?,
+    onChanged: (String) -> Unit,
+  ) {
+    var didChange = false
+    updateAll { current ->
+      val prev = current.projectBoards[projectPath]
+      if (prev == choice) {
+        current
+      }
+      else {
+        didChange = true
+        val next = if (choice == null) current.projectBoards - projectPath else current.projectBoards + (projectPath to choice)
+        current.copy(projectBoards = next)
+      }
+    }
+    if (didChange) onChanged(projectPath)
   }
 }
 
