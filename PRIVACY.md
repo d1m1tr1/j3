@@ -33,7 +33,7 @@ The check for new versions and the suggestions are on at first. Each has a switc
 | You fetch or pull | The same. Fetching in the background is off until you turn it on in Settings â€º Git and pull requests |
 | The Pull requests window is shown | Your own `gh` reads the pull requests: when the window opens, when you change the project, branch or choice in it, and on Refresh. At most once a minute for each project |
 | An agent waits for a run, the checks of a pull request or a release | Your own `gh` asks GitHub every 30 seconds, or every 60 for a release, until it ends or the time is over. After a failure it asks less often. It goes on after a restart of j3. Stop waiting ends it |
-| An agent reads or changes an issue of the project's repository, or a card on its board | Your own `gh`. j3 shows you each change first. In Full access a change goes at once, and also after you chose Don't ask again in this thread. In Plan it is refused. When an agent reads an issue, `gh` also names your GitHub account, so that j3 can mark your own words as yours |
+| An agent reads or changes an issue of the project's repository, or a card on its board | Your own `gh`, through j3's own tools. j3 shows you each change first. In Full access a change goes at once, and also after you chose Don't ask again in this thread. In Plan it is refused. When an agent reads an issue, `gh` also names your GitHub account, so that j3 can mark your own words as yours |
 | You open Commit & PR, create or review a pull request, post a comment, or press Review feedback | Your own `gh` reads or writes that pull request |
 
 j3 never reads the password or the token of `gh`.
@@ -57,7 +57,7 @@ To turn off Check for Updates, use **Look for new versions of j3** in Settings â
 ## What agents do
 
 - Agents send your messages, and the code they read, to their own services, as they do in a terminal. What they do with it is in their own terms.
-- Agents and project commands run with your environment, and they can go online by themselves. A setup command that you approved for a project runs by itself when a thread gets a new worktree.
+- Agents and project commands run with your environment, and they can go online by themselves. An agent can also run `gh` or `git push` itself, as any other command. j3 shows no card for that: the thread's mode and the rules that you saved decide whether it asks you. A setup command that you approved for a project runs by itself when a thread gets a new worktree.
 - If you turn on **Threads may message each other** for a project, an agent can also read the other threads of that project. This is off until you turn it on.
 - **Review** and **Generate** for a commit message also send the changes to an agent.
 - When you picked a reviewer for a thread, the thread's agent can start a review by itself, at most three times in an hour. The review uses your account with the reviewer.
@@ -87,4 +87,5 @@ To turn off Check for Updates, use **Look for new versions of j3** in Settings â
 - **npm's cache:** the adapter of Codex.
 
 Threads are stored as they were written. If you or an agent put a secret into a message, it is in that file.
+While a card for a change of a GitHub issue is open, the thread also holds the old text of that issue. j3 hides the secrets that it recognizes in it.
 The agents also keep their own history, in their own folders.
