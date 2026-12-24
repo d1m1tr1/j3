@@ -5,6 +5,7 @@ import com.intellij.openapi.application.EDT
 import j3.browser.Clip
 import j3.browser.WebCommand
 import j3.browser.WebReply
+import j3.browser.clickPlace
 import j3.browser.cutPicture
 import j3.browser.pictureClip
 import kotlinx.coroutines.Dispatchers
@@ -248,23 +249,13 @@ internal class PageControls(private val page: ChromiumPage, private val browser:
 
     private suspend fun click(ref: String): WebReply {
       val node = refs[ref]?.takeIf { document == refDocument } ?: throw Revoked()
-      val target = buildJsonObject { put("backendNodeId", node) }
-      send("DOM.scrollIntoViewIfNeeded", target)
-      val quads = send("DOM.getContentQuads", target)["quads"] as? JsonArray ?: throw Revoked()
-      val quad = quads.firstOrNull() as? JsonArray ?: throw Revoked()
-      val values = quad.map { (it as? JsonPrimitive)?.doubleOrNull?.takeIf(Double::isFinite) ?: throw Revoked() }
-      if (values.size != 8) throw Revoked()
-      val x = values.filterIndexed { index, _ -> index % 2 == 0 }.average().toInt()
-      val y = values.filterIndexed { index, _ -> index % 2 == 1 }.average().toInt()
-      val hit = send("DOM.getNodeForLocation", buildJsonObject { put("x", x); put("y", y) })
-      if ((hit["backendNodeId"] as? JsonPrimitive)?.intOrNull != node) {
-        return WebReply("The element is covered or moved. Read the page again.", error = true)
-      }
+      val place = clickPlace(node) { method, params -> send(method, params) }
+        ?: return WebReply("The element is covered or moved. Read the page again.", error = true)
       for (type in listOf("mousePressed", "mouseReleased")) {
         send("Input.dispatchMouseEvent", buildJsonObject {
           put("type", type)
-          put("x", x)
-          put("y", y)
+          put("x", place.x)
+          put("y", place.y)
           put("button", "left")
           put("clickCount", 1)
         })
