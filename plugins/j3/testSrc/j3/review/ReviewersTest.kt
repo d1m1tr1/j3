@@ -11,6 +11,7 @@ import j3.permissions.PermissionMode
 import j3.threads.AgentIdentity
 import j3.threads.ReviewerPick
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 /** Who can review, and why not (#93): one function, in the order of the spec. */
@@ -63,9 +64,18 @@ class ReviewersTest {
   }
 
   @Test
+  fun `Antigravity was seen to ask, and counts by the modes that its last session named`() {
+    val agy = AgentDefinitions.all().single { it.id == "antigravity" }
+    assertEquals(false, agy.askingUnproven)
+    assertTrue(whoCanReview(pickOf(agy), agy, null, setOf(PermissionMode.PLAN, PermissionMode.SUPERVISED)) is ReviewFit.Can)
+    assertEquals(ReviewNo.NOT_SEEN, (whoCanReview(pickOf(agy), agy, null, null) as ReviewFit.No).why)
+    assertEquals(ReviewNo.NO_ASKING, (whoCanReview(pickOf(agy), agy, null, setOf(PermissionMode.AUTO_ACCEPT_EDITS)) as ReviewFit.No).why)
+  }
+
+  @Test
   fun `an agent of the catalogue that nobody saw ask is no reviewer, whatever its session named`() {
-    val catalogued = AgentDefinitions.all().filter { it.id in setOf("gemini", "opencode", "copilot", "antigravity") }
-    assertEquals(4, catalogued.size)
+    val catalogued = AgentDefinitions.all().filter { it.id in setOf("gemini", "opencode", "copilot") }
+    assertEquals(3, catalogued.size)
     for (agent in catalogued) {
       assertEquals(
         ReviewFit.No(ReviewNo.NO_ASKING, "j3 has not tested yet whether ${agent.name} asks before it changes a file, so ${agent.name} cannot review."),

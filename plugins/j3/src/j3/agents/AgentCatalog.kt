@@ -30,6 +30,8 @@ data class AgentCatalogEntry(
   val id: String, val name: String, val mark: String, val colour: Int, val commands: List<List<String>>, val loginCommand: List<String>?,
   val installUrl: String, val docsSource: String, val checkedOn: String, val minVersion: String?, val builtIn: Boolean = false,
   val usageCommand: String? = null, val statusCommand: List<String>? = null,
+  /** As [AgentDefinition.askingUnproven]: true until a trial with a prompt has shown that it asks before it changes a file. */
+  val askingUnproven: Boolean = true,
 )
 
 private const val CHECKED = "2026-12-01"
@@ -77,6 +79,8 @@ val AGENT_CATALOG: List<AgentCatalogEntry> = listOf(
     "antigravity", "Antigravity", "A", 0xD571B5, listOf(listOf("agy", "acp")), listOf("agy", "acp", "--login"),
     "https://antigravity.google/docs/install?tab=cli", "https://antigravity.google/docs/cli/acp.md", CHECKED, null,
     usageCommand = "/usage", statusCommand = listOf("login", "--status"),
+    // 2026-12-24, version 1.6.4 in its mode `default`: it asked before it made a file, and after a no there was none.
+    askingUnproven = false,
   ),
 )
 
@@ -298,7 +302,7 @@ fun catalogDefinition(entry: AgentCatalogEntry, programs: () -> AgentProgramFind
   // The program as it was found: some start another one by the name they are called with.
   fun argv(ready: ReadyProgram) = listOf(ready.program.path) + command.drop(1)
   return AgentDefinition(
-    entry.id, entry.name, usageCommand = entry.usageCommand, learnsModes = true, askingUnproven = true,
+    entry.id, entry.name, usageCommand = entry.usageCommand, learnsModes = true, askingUnproven = entry.askingUnproven,
     probe = ProbeWay.Handshake(
       SIGN_IN_NOT_CHECKED,
       { held -> programs().ready(entry.id, held, again = false).let { ProbeStart(it.env, argv(it)) } },
