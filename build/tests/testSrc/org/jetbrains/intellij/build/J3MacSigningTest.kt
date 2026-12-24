@@ -18,6 +18,35 @@ class J3MacSigningTest {
   private val env = mapOf(J3_SIGN_IDENTITY_ENV to identity, J3_SIGN_KEYCHAIN_ENV to "/tmp/k.keychain-db")
 
   @Test
+  fun `retry only a failed timestamp and keep the identity private`(@TempDir root: Path) {
+    val target = machO(root.resolve("sample"), 2)
+    val plist = Files.createFile(root.resolve("sample.plist"))
+    val unavailable = "The timestamp service is not available."
+    fun checkAttempts(errors: List<String>, expected: List<Long>, timestamp: Boolean = true, archive: Boolean = false) {
+      val delays = ArrayList<Long>()
+      val commands = ArrayList<List<String>>()
+      val signer = J3MacSignTool(J3MacSigning(identity, "k", timestamp), plist, { delays.add(it) }) { command ->
+        commands.add(command)
+        if (commands.size <= errors.size) error("$identity: ${errors[commands.size - 1]}")
+        ""
+      }
+      val type = if (archive) "application/x-mac-app-zip" else "application/x-mac-app-bin"
+      val result = runCatching { signer.sign(listOf(target), null, mapOf("mac_codesign_identity" to "x", "contentType" to type)) }
+      assertEquals(expected, delays)
+      assertEquals(expected.size + 1, commands.size)
+      assertEquals(1, commands.distinct().size)
+      assertEquals(errors.size < commands.size, result.isSuccess)
+      assertFalse(result.exceptionOrNull()?.stackTraceToString().orEmpty().contains(identity))
+    }
+    checkAttempts(listOf(unavailable, unavailable), listOf(2000L, 4000L))
+    checkAttempts(List(4) { unavailable }, listOf(2000L, 4000L, 8000L))
+    checkAttempts(listOf(unavailable, "invalid certificate"), listOf(2000L))
+    checkAttempts(listOf("invalid certificate"), emptyList())
+    checkAttempts(listOf(unavailable), emptyList(), timestamp = false)
+    checkAttempts(listOf(unavailable), emptyList(), archive = true)
+  }
+
+  @Test
   fun `without both variables the build has the platform's own tools, as before`(@TempDir root: Path) {
     for (unset in listOf(emptyMap(), mapOf(J3_SIGN_IDENTITY_ENV to identity), mapOf(J3_SIGN_KEYCHAIN_ENV to "/k"), mapOf(J3_SIGN_IDENTITY_ENV to " ", J3_SIGN_KEYCHAIN_ENV to "/k"))) {
       assertNull(j3MacSigning(unset), "$unset")

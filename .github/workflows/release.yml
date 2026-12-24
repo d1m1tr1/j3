@@ -217,7 +217,7 @@ jobs:
           trap 'hdiutil detach "$mnt" > /dev/null 2>&1 || true' EXIT
           codesign --verify --deep --strict --verbose=2 "$mnt/j3.app"
           hdiutil detach "$mnt" > /dev/null
-          codesign --force --timestamp --keychain "$KEYCHAIN" --sign "$identity" j3-aarch64.dmg
+          bash "$GITHUB_WORKSPACE/build/mac/j3-sign-dmg.sh"
           codesign --verify --strict --verbose=2 j3-aarch64.dmg
       - name: Remove the temporary keychain and certificate
         # Always, also when setting it up failed half way: the places are fixed above.

@@ -1,6 +1,7 @@
 // j3: signing of the macOS image through the platform's own signing path, on this Mac. See plugins/j3/PLATFORM_EDITS.md.
 package org.jetbrains.intellij.build
 
+import com.intellij.diagnostic.rethrowControlFlowException
 import kotlinx.collections.immutable.PersistentMap
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -38,7 +39,7 @@ fun j3MacSigning(env: Map<String, String>): J3MacSigning? {
 /** The tools of j3's build: the platform's own, with j3's signing tool when [env] asks for signing ([j3MacSigning]). Unchanged otherwise. */
 fun j3ProprietaryBuildTools(env: Map<String, String>, communityRoot: Path, run: (List<String>) -> String = ::runTool): ProprietaryBuildTools {
   val signing = j3MacSigning(env) ?: return ProprietaryBuildTools.DUMMY
-  return ProprietaryBuildTools.DUMMY.copy(signTool = J3MacSignTool(signing, communityRoot.resolve(J3_ENTITLEMENTS), run))
+  return ProprietaryBuildTools.DUMMY.copy(signTool = J3MacSignTool(signing, communityRoot.resolve(J3_ENTITLEMENTS), run = run))
 }
 
 /** Whether the build signs the macOS image: then the platform's signing step runs, and its own notarization does not (the release workflow notarizes the .dmg). */
@@ -49,7 +50,12 @@ fun j3SignsMac(env: Map<String, String>): Boolean = j3MacSigning(env) != null
  * secure timestamp, executables and bundles with j3's entitlements, the app inside its `.sit` archive inside out.
  * Windows and Linux files are left as they are. Every command goes through [run], which throws when one fails.
  */
-class J3MacSignTool(private val signing: J3MacSigning, private val entitlements: Path, private val run: (List<String>) -> String = ::runTool) : SignTool {
+class J3MacSignTool(
+  private val signing: J3MacSigning,
+  private val entitlements: Path,
+  private val pause: (Long) -> Unit = Thread::sleep,
+  private val run: (List<String>) -> String = ::runTool,
+) : SignTool {
   /** What the platform puts in its options and spans: never the identity, which is j3's own and comes from the environment. */
   override val macOsCodesignIdentity: MacOsCodesignIdentity = MacOsCodesignIdentity("j3", "from the environment")
 
@@ -108,12 +114,23 @@ class J3MacSignTool(private val signing: J3MacSigning, private val entitlements:
   }
 
   private fun runMasked(command: List<String>) {
-    try {
-      run(command)
-    }
-    catch (e: Exception) {
-      // What a tool said may name the identity: it is not passed on.
-      throw IllegalStateException(e.message.orEmpty().replace(signing.identity, "<identity>"))
+    val timestamps = command.first() == "/usr/bin/codesign" && signing.timestamp
+    var delayMs = 2000L
+    while (true) {
+      try {
+        run(command)
+        return
+      }
+      catch (e: Exception) {
+        rethrowControlFlowException(e)
+        val message = e.message.orEmpty().replace(signing.identity, "<identity>")
+        if (!timestamps || delayMs > 8000L || !message.contains("The timestamp service is not available")) {
+          throw IllegalStateException(message.take(2000))
+        }
+        println("Timestamp service unavailable. Retrying in ${delayMs / 1000} seconds.")
+        pause(delayMs)
+        delayMs *= 2
+      }
     }
   }
 }
@@ -173,6 +190,10 @@ fun runTool(command: List<String>): String {
   }
   reader.join(10_000)
   val said = synchronized(output) { output.toString() }
-  check(process.exitValue() == 0) { "${command.first()} failed (exit ${process.exitValue()}) for ${command.last()}: ${said.take(2000)}" }
+  if (process.exitValue() != 0) {
+    val identity = command.indexOf("--sign").takeIf { it >= 0 }?.let { command.getOrNull(it + 1) }
+    val safe = if (identity.isNullOrEmpty()) said else said.replace(identity, "<identity>")
+    error("${command.first()} failed (exit ${process.exitValue()}) for ${command.last()}: ${safe.take(2000)}")
+  }
   return said
 }
