@@ -57,6 +57,9 @@ internal class ThreadPanelController(private val project: Project, private val s
   /** The thread of [placeSelection], for the windows that follow it. */
   private val selected: kotlinx.coroutines.flow.Flow<String?> = placeSelection.current.map { it.thread }.distinctUntilChanged()
 
+  /** The thread the windows are about, for a view that follows it; null for none. */
+  val selection: kotlinx.coroutines.flow.Flow<String?> get() = selected
+
   /** The thread of [placeSelection] at this moment. */
   private fun selectedNow(): String? = placeSelection.current.value.thread
 

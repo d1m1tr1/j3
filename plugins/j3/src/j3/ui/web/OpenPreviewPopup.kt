@@ -55,6 +55,7 @@ internal suspend fun localPreview(address: String, lookup: suspend (String) -> L
   return answers.isNotEmpty() && answers.all { it.isLoopbackAddress }
 }
 
+/** The user opens [address]: they typed it, or pressed something that offers it. */
 internal fun openLocalPreview(project: Project, threadId: String, address: String) {
   val url = browserUrl(address) ?: return
   if (project.isDisposed || ThreadSessions.getInstance().store.get(threadId) == null) return
@@ -66,7 +67,13 @@ internal fun openLocalPreview(project: Project, threadId: String, address: Strin
   val tab = manager.openFiles.filterIsInstance<BrowserTabFile>().firstOrNull {
     it.threadId == threadId && !it.agentCreated && it.currentAddress == url
   }
-  if (tab != null) manager.openFile(tab, true) else openBrowserTab(project, threadId, url)
+  if (tab == null) {
+    openBrowserTab(project, threadId, url, offered = true)
+    return
+  }
+  // A tab whose editor is not made yet takes it from its file.
+  if (!offerPreview(tab.tabId, url)) tab.offered = browserOrigin(url)
+  manager.openFile(tab, true)
 }
 
 private fun mutedLabel() = JLabel().apply {

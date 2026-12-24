@@ -7,12 +7,17 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.Messages
 import com.intellij.ui.JBColor
 import com.intellij.ui.components.panels.VerticalLayout
+import com.intellij.ui.scale.JBUIScale
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
 import j3.J3Paths
+import j3.browser.WebEdit
+import j3.browser.WebSpot
+import j3.ui.chat.ThreadTabIcon
 import j3.ui.kit.KitSizes
 import j3.ui.kit.KitSpace
 import j3.ui.kit.KitColor
+import j3.ui.kit.KitSwing
 import j3.ui.kit.kitType
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -24,32 +29,30 @@ import java.awt.BorderLayout
 import java.awt.CardLayout
 import java.awt.Dimension
 import java.awt.FlowLayout
-import java.awt.Font
 import java.awt.Graphics
-import java.awt.Graphics2D
+import java.awt.GridBagConstraints
 import java.awt.GridBagLayout
-import java.awt.RenderingHints
 import java.awt.event.FocusAdapter
 import java.awt.event.FocusEvent
 import java.awt.event.KeyEvent
 import java.io.IOException
 import javax.swing.AbstractAction
 import javax.swing.BorderFactory
-import javax.swing.Box
 import javax.swing.Icon
 import javax.swing.JButton
 import javax.swing.JComponent
 import javax.swing.JLabel
-import javax.swing.JMenu
 import javax.swing.JMenuItem
 import javax.swing.JPanel
 import javax.swing.JPopupMenu
-import javax.swing.JScrollPane
-import javax.swing.JTextArea
 import javax.swing.JTextField
+import javax.swing.JTextPane
 import javax.swing.KeyStroke
+import javax.swing.SwingConstants
 import javax.swing.event.DocumentEvent
 import javax.swing.event.DocumentListener
+import javax.swing.text.SimpleAttributeSet
+import javax.swing.text.StyleConstants
 
 private fun KitColor.swing() = JBColor(light, dark)
 private fun px(value: Int) = JBUI.scale(value)
@@ -65,12 +68,16 @@ private fun label(words: String) = JLabel().apply {
 /** The native button UI reserves a dialog button's width even for an icon alone. */
 private class BarButton : JButton() {
   fun widthFor(words: String?): Int {
-    if (words.isNullOrEmpty()) return px(28)
+    if (words.isNullOrEmpty()) return px(BAR_CONTROL)
     val image = icon?.let { it.iconWidth + iconTextGap } ?: 0
     return getFontMetrics(font).stringWidth(words) + image + px(14)
   }
 
-  override fun getPreferredSize() = Dimension(widthFor(text), maxOf(px(26), getFontMetrics(font).height + px(6)))
+  override fun getPreferredSize(): Dimension {
+    val least = if (text.isNullOrEmpty()) BAR_CONTROL else 26
+    return Dimension(widthFor(text), maxOf(px(least), getFontMetrics(font).height + px(6)))
+  }
+
   override fun getMinimumSize() = preferredSize
 }
 
@@ -96,82 +103,15 @@ private fun strip() = JPanel(BorderLayout(px(8), 0)).apply {
   )
 }
 
-private fun row() = JPanel(FlowLayout(FlowLayout.LEFT, px(2), 0)).apply { isOpaque = false }
+private fun row() = JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)).apply { isOpaque = false }
 
-private class AddressField : JTextArea() {
-  init {
-    isOpaque = false
-    lineWrap = true
-    wrapStyleWord = false
-    border = null
-    font = Font(Font.MONOSPACED, Font.PLAIN, smallFont().size)
-    foreground = KitColor.Ink.swing()
-    caretColor = foreground
-    getAccessibleContext().accessibleName = "Search or enter a web address"
-    focusTraversalKeysEnabled = true
-  }
-
-  override fun paintComponent(g: Graphics) {
-    super.paintComponent(g)
-    if (text.isEmpty()) {
-      g.color = KitColor.InkSubtle.swing()
-      g.drawString("Search or enter a web address", px(2), getFontMetrics(font).ascent)
-    }
-  }
-}
-
-private class Location(private val field: AddressField) : JPanel(BorderLayout(px(7), 0)) {
-  val lock = JLabel(AllIcons.Nodes.Locked)
-  val dot = object : JComponent() {
-    override fun getPreferredSize() = Dimension(px(7), px(16))
-    override fun paintComponent(g: Graphics) {
-      g.color = foreground
-      g.fillOval(0, px(5), px(7), px(7))
-    }
-  }
-  private val scroll = JScrollPane(field, JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED, JScrollPane.HORIZONTAL_SCROLLBAR_NEVER)
-
-  init {
-    isOpaque = false
-    border = JBUI.Borders.empty(KitSizes.CONTROL_ROOM / 2, KitSizes.CONTROL_ROOM)
-    val marks = JPanel(BorderLayout(px(6), 0)).apply {
-      isOpaque = false
-      add(dot, BorderLayout.WEST)
-      add(lock, BorderLayout.CENTER)
-    }
-    add(JPanel(BorderLayout()).apply { isOpaque = false; add(marks, BorderLayout.NORTH) }, BorderLayout.WEST)
-    scroll.border = null
-    scroll.isOpaque = false
-    scroll.viewport.isOpaque = false
-    add(scroll, BorderLayout.CENTER)
-    field.addFocusListener(object : FocusAdapter() {
-      override fun focusGained(e: FocusEvent) = repaint()
-      override fun focusLost(e: FocusEvent) = repaint()
-    })
-  }
-
-  override fun getPreferredSize(): Dimension {
-    val metrics = field.getFontMetrics(field.font)
-    val line = maxOf(px(16), metrics.height)
-    val width = field.width.coerceAtLeast(px(40))
-    val rows = (metrics.stringWidth(field.text) + width - 1) / width
-    val lines = if (rows <= 1) line else maxOf(rows * line, field.preferredSize.height).coerceAtMost(maxOf(line, px(96)))
-    return Dimension(px(150), lines + insets.top + insets.bottom)
-  }
-
-  override fun paintComponent(g: Graphics) {
-    val copy = g.create() as Graphics2D
-    try {
-      copy.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-      copy.color = KitColor.SurfaceControl.swing()
-      copy.fillRoundRect(0, 0, width, height, px(12), px(12))
-      copy.color = (if (field.hasFocus()) KitColor.FocusRing else KitColor.Border).swing()
-      copy.drawRoundRect(0, 0, width - 1, height - 1, px(12), px(12))
-    }
-    finally {
-      copy.dispose()
-    }
-  }
+/** [part] in the middle of the height that it gets, and with [fill] as wide as it can be. */
+private fun middle(part: JComponent, fill: Boolean = false) = JPanel(GridBagLayout()).apply {
+  isOpaque = false
+  add(part, GridBagConstraints().apply {
+    weightx = if (fill) 1.0 else 0.0
+    this.fill = if (fill) GridBagConstraints.HORIZONTAL else GridBagConstraints.NONE
+  })
 }
 
 private fun JComponent.bind(code: Int, modifiers: Int = 0, action: () -> Unit) {
@@ -183,42 +123,81 @@ private fun JComponent.bind(code: Int, modifiers: Int = 0, action: () -> Unit) {
   })
 }
 
+/** The path in the thread's folder of the page at [url], when the tab is one [ofFile]; null for any other address. */
+internal fun localPagePath(url: String, ofFile: Boolean): String? =
+  url.takeIf { ofFile }?.let(::browserUrl)?.let { java.net.URI(it) }?.takeIf { localHtmlHost(it.host) }?.let { it.path.orEmpty().removePrefix("/").ifEmpty { "/" } }
+
 internal class BrowserPanel(
   private val view: BrowserView,
   private val privateTab: Boolean,
   private val scope: CoroutineScope,
   private val project: Project? = null,
   private val agentName: () -> String = { "Agent" },
+  /** Shows the file at a path of the page's origin in the Files window. */
+  private val showFile: (String) -> Unit = {},
+  motion: () -> j3.ui.kit.SwingMotion? = j3.ui.MotionService::swingOrNull,
+  /** Shows a card under the icon, and gives back what closes it. A seam for tests, as is [say]. */
+  private val showCard: (PageCardView, JComponent) -> (() -> Unit) = ::showPageCard,
+  private val say: (JPanel, String) -> Unit = { from, words -> com.intellij.util.ui.accessibility.AccessibleAnnouncerUtil.announce(from, words, false) },
+  /** The tab is of a file of the thread. An address of the web can look like one and is none. */
+  private val ofFile: Boolean = false,
+  /** What takes something of the page for the next message of the tab's thread. */
+  private val messages: PageToMessage? = null,
+  /** Brings the thread of the tab to the front. */
+  private val openThread: () -> Unit = {},
+  private val copyPicture: suspend (ByteArray) -> Unit = ::copyPicture,
+  /** The folder of the bookmarks and the history. */
+  home: () -> java.nio.file.Path = J3Paths::home,
 ) : JPanel(BorderLayout()) {
   private var state = view.state.value
   private var dismissed: String? = null
   private var lastVisit: String? = null
-  private var typing = false
-  private val address = AddressField()
-  private val addressBox = Location(address)
-  private val back = button("Back", AllIcons.General.ArrowLeft) { view.back() }
-  private val forward = button("Forward", AllIcons.General.ArrowRight) { view.forward() }
-  private val reload = button("Reload", AllIcons.General.Refresh) { if (state.loading) view.stop() else view.reload() }
-  private val external = button("Open in Browser", j3.ui.MenuIcons.of("open"), true) {
-    browserUrl(view.state.value.address)?.let { BrowserUtil.browse(it) }
-  }
-  private val tools = button("Developer Tools", AllIcons.Actions.ShowCode, true) { view.developerTools() }
-  private val more = button("More browser actions", AllIcons.Actions.More) { showMenu() }
+  /** From the moment that the address has the focus only the user changes its text, until they leave it, press Enter or Esc. */
+  private var editing = false
+  private var retryWaits = false
+  /** The page that the open card tells of, and what closes the card. */
+  private var cardOf: Pair<PageMark, String>? = null
+  private var closeCard: () -> Unit = {}
+  private val address = AddressField(UIUtil.getLabelFont())
+  private val mark = MarkButton(smallFont(), motion, ::pressMark)
+  private val addressBox = AddressBox(address, mark)
+  private val back = button("Back", BrowserIcons.of("back")) { view.back() }
+  private val forward = button("Forward", BrowserIcons.of("forward")) { view.forward() }
+  private val reload = button("Reload", BrowserIcons.of("reload")) { if (state.loading) view.stop() else view.reload() }
+  private val external = button(browserWord("open.system"), BrowserIcons.of("system")) { openInSystem() }
+  private val tools = button(browserWord("tools"), BrowserIcons.of("tools")) { view.developerTools() }
+  /** Hidden until [showThread] says whose tab it is. */
+  private val thread = ThreadButton(UIUtil.getLabelFont()) { openThread() }.apply { isVisible = false }
+  private var threadMark: ThreadMark? = null
+  private val more = button("More browser actions", BrowserIcons.of("more")) { showMenu() }
+  /** What stands before the address: with nothing in it, it takes no room. */
+  private val ways = middle(row().apply { add(back); add(forward); add(reload) })
   private val noticeText = label("")
   private val notice = strip().apply {
     add(JLabel(AllIcons.General.Error), BorderLayout.WEST)
     add(noticeText, BorderLayout.CENTER)
     add(button("Dismiss", AllIcons.General.Close) { dismissed = state.notice; isVisible = false }, BorderLayout.EAST)
   }
-  private val controlText = label("")
-  private val controlButton = button("Take over", null, true) {
+  private val controlText = label("").apply {
+    foreground = KitColor.Ink.swing()
+    // As high as the button: the line has one height also without it.
+    border = JBUI.Borders.empty(KitSpace.s1, 0)
+  }
+  private val controlBadge = JLabel()
+  private val controlButton = LineButton(smallFont()) {
     when (view.state.value.control) {
       BrowserControl.AGENT -> view.takeOver()
-      BrowserControl.USER -> view.resume()
+      BrowserControl.USER -> giveBack()
       BrowserControl.NONE -> Unit
     }
   }
+  /** Resume was pressed, and its question is open. */
+  private var resuming = false
   private val control = strip().apply {
+    border = BorderFactory.createCompoundBorder(
+      BorderFactory.createMatteBorder(0, 0, px(1), 0, KitColor.Border.swing()), JBUI.Borders.empty(KitSpace.s1, KitSpace.s3, KitSpace.s1, KitSpace.s2),
+    )
+    add(controlBadge, BorderLayout.WEST)
     add(controlText, BorderLayout.CENTER)
     add(controlButton, BorderLayout.EAST)
   }
@@ -238,26 +217,51 @@ internal class BrowserPanel(
       add(button("Close find", AllIcons.General.Close) { hideFind() })
     }, BorderLayout.EAST)
   }
-  private val downText = label("").apply { foreground = KitColor.Ink.swing() }
+  /** The sentence behind the bar, over as many lines as the tab needs. */
+  private val downText = object : JTextPane() {
+    override fun getPreferredSize(): Dimension {
+      val words = getFontMetrics(font).stringWidth(text) + px(2)
+      val room = minOf(words, px(360), this@BrowserPanel.width - px(2 * KitSpace.s4)).coerceAtLeast(px(80))
+      setSize(room, Short.MAX_VALUE.toInt())
+      return Dimension(room, super.getPreferredSize().height)
+    }
+  }.apply {
+    isEditable = false
+    isFocusable = false
+    isOpaque = false
+    border = null
+    font = UIUtil.getLabelFont()
+    foreground = KitColor.Ink.swing()
+    styledDocument.setParagraphAttributes(0, 1, SimpleAttributeSet().apply { StyleConstants.setAlignment(this, StyleConstants.ALIGN_CENTER) }, false)
+  }
   private val retryHint = label("j3 will try again when this thread’s server returns.").apply { isVisible = false }
   private val cards = CardLayout()
   private val pages = JPanel(cards)
-  private val retry = JButton("Try Again").apply { addActionListener { view.reload() } }
+  private val retry = JButton(browserWord("down.retry")).apply { addActionListener { view.reload() } }
+  private val system = JButton(browserWord("open.system")).apply { addActionListener { openInSystem() } }
+  private val downMark = JLabel()
   private val placesLock = Mutex()
-  private val places by lazy { BrowserPlaces(J3Paths.home()) }
+  private val places by lazy { BrowserPlaces(home()) }
 
   init {
     // A tab that is not shown still counts toward the least width of its editor window: a long label of a card that
     // is not shown would keep a split from giving this window less (#78).
     minimumSize = java.awt.Dimension(0, 0)
-    val bar = strip().apply {
+    val bar = object : JPanel(BorderLayout(px(KitSpace.s2), 0)) {
+      // The middle of the line for each part; the border is a part of the height.
+      override fun getPreferredSize() = Dimension(super.getPreferredSize().width, maxOf(px(BAR_HEIGHT), super.getPreferredSize().height))
+    }.apply {
       background = KitColor.SurfaceIsland.swing()
       border = BorderFactory.createCompoundBorder(
-        BorderFactory.createMatteBorder(0, 0, px(1), 0, KitColor.Border.swing()), JBUI.Borders.empty(KitSizes.CONTROL_ROOM / 2, KitSpace.s2),
+        BorderFactory.createMatteBorder(0, 0, px(1), 0, KitColor.Border.swing()), KitSwing.horizontalInsets(KitSpace.s2),
       )
-      add(row().apply { add(back); add(forward); add(reload) }, BorderLayout.WEST)
-      add(addressBox, BorderLayout.CENTER)
-      add(row().apply { add(external); add(tools); add(more) }, BorderLayout.EAST)
+      add(ways, BorderLayout.WEST)
+      add(middle(addressBox, fill = true), BorderLayout.CENTER)
+      add(JPanel(BorderLayout(px(KitSpace.s2), 0)).apply {
+        isOpaque = false
+        add(thread, BorderLayout.WEST)
+        add(middle(row().apply { add(external); add(tools); add(more) }), BorderLayout.CENTER)
+      }, BorderLayout.EAST)
     }
     add(JPanel(VerticalLayout(0)).apply {
       add(bar)
@@ -267,12 +271,8 @@ internal class BrowserPanel(
     }, BorderLayout.NORTH)
     val unavailable = JPanel(GridBagLayout()).apply {
       background = KitColor.SurfaceSunken.swing()
-      val stack = Box.createVerticalBox()
-      for (part in listOf(JLabel(AllIcons.Webreferences.Server), downText, retryHint, retry)) {
-        part.alignmentX = CENTER_ALIGNMENT
-        stack.add(part)
-        stack.add(Box.createVerticalStrut(px(10)))
-      }
+      val stack = JPanel(VerticalLayout(px(10), SwingConstants.CENTER)).apply { isOpaque = false }
+      for (part in listOf(downMark, downText, retryHint, retry, system)) stack.add(part)
       add(stack)
     }
     pages.add(view.component, "page")
@@ -283,56 +283,120 @@ internal class BrowserPanel(
       override fun removeUpdate(event: DocumentEvent) = edited()
       override fun changedUpdate(event: DocumentEvent) = edited()
       private fun edited() {
-        typing = address.hasFocus()
-        revalidate()
+        if (address.active) editing = true
+        showControl()
+        updateMark()
       }
     })
     address.addFocusListener(object : FocusAdapter() {
+      override fun focusGained(event: FocusEvent) {
+        editing = true
+      }
+
       override fun focusLost(event: FocusEvent) {
-        if (!event.isTemporary) restoreAddress()
+        if (event.isTemporary) return
+        restoreAddress()
+        updateMark()
+        showControl()
       }
     })
     address.bind(KeyEvent.VK_ENTER) {
-      if (!address.isEditable) return@bind
-      val url = browserAddress(address.text)
-      if (url == null) message("Enter a web address or search words.")
-      else navigate(url)
+      val path = localPath(state.address)
+      when (enterDoes(address.text, path ?: state.address, path != null)) {
+        EnterDoes.REFUSE -> message("Enter a web address or search words.")
+        EnterDoes.RELOAD -> {
+          leaveAddress()
+          view.reload()
+        }
+        EnterDoes.GO, EnterDoes.NEW_TAB -> browserAddress(address.text)?.let(::navigate)
+      }
     }
-    address.bind(KeyEvent.VK_ESCAPE) { restoreAddress(); view.component.requestFocusInWindow() }
+    address.bind(KeyEvent.VK_ESCAPE) { leaveAddress() }
     for (modifier in listOf(KeyEvent.META_DOWN_MASK, KeyEvent.CTRL_DOWN_MASK)) {
-      bind(KeyEvent.VK_L, modifier) { address.requestFocusInWindow(); address.selectAll() }
+      bind(KeyEvent.VK_L, modifier) { address.requestFocusInWindow(); address.selectWhole() }
       bind(KeyEvent.VK_F, modifier) { showFind() }
       bind(KeyEvent.VK_R, modifier) { view.reload() }
       bind(KeyEvent.VK_MINUS, modifier) { view.zoom(-1) }
       bind(KeyEvent.VK_EQUALS, modifier) { view.zoom(1) }
       bind(KeyEvent.VK_0, modifier) { view.zoom(0) }
     }
+    view.onMenu = ::showPageMenu
     showState(state)
   }
 
   override fun doLayout() {
-    // Reserve the address and More first. Move the other actions to the menu as space runs out.
-    val words = width >= px(330) + external.widthFor(external.toolTipText) + tools.widthFor(tools.toolTipText)
-    external.text = external.toolTipText.takeIf { words }
-    tools.text = tools.toolTipText.takeIf { words }
-    external.isVisible = width >= px(370)
-    tools.isVisible = width >= px(370)
-    forward.isVisible = width >= px(270)
-    back.isVisible = width >= px(235)
-    reload.isVisible = width >= px(200)
+    val parts = parts()
+    back.isVisible = BarPart.BACK in parts
+    forward.isVisible = BarPart.FORWARD in parts
+    reload.isVisible = BarPart.RELOAD in parts
+    ways.isVisible = reload.isVisible
+    external.isVisible = BarPart.OPEN in parts
+    tools.isVisible = BarPart.TOOLS in parts
+    thread.short = BarPart.THREAD_NAME !in parts
+    mark.words.isVisible = BarPart.MARK_WORDS in parts && !mark.words.text.isNullOrEmpty()
     super.doLayout()
   }
 
-  fun canRetry() = !typing && !address.hasFocus()
+  fun canRetry() = !editing
+
+  /** The thread of the tab, for the bar and the line under it; null when it was deleted. */
+  fun showThread(next: ThreadMark?) {
+    threadMark = next
+    thread.isVisible = true
+    thread.show(next, agentName())
+    showControl()
+    revalidate()
+  }
 
   fun showRetry(waiting: Boolean) {
-    retryHint.isVisible = waiting
+    retryWaits = waiting
+    retryHint.isVisible = waiting && !state.certificate
   }
 
   fun focusTarget(): JComponent = when {
+    state.certificate -> system
     state.unavailable -> retry
     state.address.isBlank() -> address
     else -> view.component
+  }
+
+  private fun giveBack() {
+    if (resuming) return
+    resuming = true
+    showControl()
+    scope.launch {
+      try {
+        view.resume()
+      }
+      finally {
+        resuming = false
+        showControl()
+      }
+    }
+  }
+
+  /** The line of who has the tab, or what Enter does while the user changes the address of a page from a file. */
+  private fun showControl() {
+    val path = localPath(state.address)
+    val beside = editing && path != null && address.text != path
+    // A thread that was deleted controls nothing, and gets nothing back.
+    val gone = thread.isVisible && threadMark == null
+    control.isVisible = beside || state.control != BrowserControl.NONE && !gone
+    controlButton.isVisible = !beside
+    val badge = threadMark?.tab?.takeIf { !beside && state.control == BrowserControl.AGENT }
+    controlBadge.icon = badge?.let(::ThreadTabIcon)
+    controlBadge.isVisible = badge != null
+    if (beside) {
+      controlText.text = browserWord("file.enter")
+      return
+    }
+    val agent = state.control == BrowserControl.AGENT
+    val site = browserSite(state.address)?.takeIf { external.isEnabled }?.let { " · $it" }.orEmpty()
+    controlText.text = (if (agent) browserWord(if (threadMark?.works == true) "control.works" else "control.agent", agentName()) else browserWord("control.user")) + site
+    controlButton.text = if (agent) "Take over" else "Resume"
+    controlButton.getAccessibleContext().accessibleName = controlButton.text
+    controlButton.toolTipText = if (agent) controlButton.text else browserWord("control.resume.tip", agentName())
+    controlButton.isEnabled = agent || !state.moving && !resuming
   }
 
   private fun showFind() {
@@ -347,26 +411,70 @@ internal class BrowserPanel(
     view.component.requestFocusInWindow()
   }
 
-  private fun displayAddress(url: String): String {
-    val uri = browserUrl(url)?.let { java.net.URI(it) } ?: return url
-    return if (localHtmlHost(uri.host)) "local:" + uri.path else url
+  /** The path in the thread's folder of the page of a file; null for any other. Its private host is never shown. */
+  private fun localPath(url: String): String? = localPagePath(url, ofFile)
+
+  /** [state] with the path of a file in place of its address, for what is said of it. */
+  private fun named(state: BrowserState) = localPath(state.address)?.let { state.copy(address = it) } ?: state
+
+  /** The address as it is copied: the page that is shown, or the one on its way to an empty tab; the path of a file. */
+  internal fun shownAddress(state: BrowserState = this.state): String? = browserUrl(state.address)?.let { localPath(it) ?: it }
+
+  private fun openInSystem(address: String = state.address) {
+    browserUrl(address)?.takeUnless { localPath(it) != null }?.let { BrowserUtil.browse(it) }
   }
 
+  /** What the page is, for the icon before the address. */
+  private fun updateMark() {
+    val path = localPath(state.address)
+    mark.show(pageMark(state, path != null, edited = editing && address.text != (path ?: state.address)))
+    mark.words.isVisible = BarPart.MARK_WORDS in parts() && !mark.words.text.isNullOrEmpty()
+  }
+
+  private fun pressMark() {
+    val shown = mark.mark ?: return
+    val card = pageCard(shown, state.address, localPath(state.address), privateTab) ?: return
+    val address = state.address
+    cardOf = shown to address
+    closeCard = showCard(PageCardView(card, BrowserIcons.of(shown), UIUtil.getLabelFont(), smallFont()) { link ->
+      cardOf = null
+      closeCard()
+      when (link) {
+        CardLink.SYSTEM_BROWSER -> openInSystem(address)
+        CardLink.SHOW_IN_FILES -> localPath(address)?.let(showFile)
+        CardLink.TRY_AGAIN -> view.reload()
+      }
+    }, mark.button)
+  }
+
+  private fun parts() = barParts((width / JBUIScale.scale(1f)).toInt())
+
+  private fun leaveAddress() {
+    restoreAddress()
+    updateMark()
+    showControl()
+    view.component.requestFocusInWindow()
+  }
+
+  /** Puts the address of the page back. */
   private fun restoreAddress() {
-    val shown = displayAddress(state.address)
-    address.isEditable = shown == state.address
-    if (address.text != shown) {
-      address.text = shown
-      address.caretPosition = 0
-    }
-    typing = false
+    editing = false
+    val path = localPath(state.address)
+    val shown = path ?: state.address
+    address.localFile = path
+    if (address.text != shown) address.text = shown
+    else if (address.active) return
+    // The text of the page is no text of the user.
+    editing = false
+    address.caretPosition = 0
+    address.scrollOffset = 0
+    address.repaint()
   }
 
   private fun navigate(url: String) {
     val safe = browserUrl(url) ?: return
-    typing = false
+    leaveAddress()
     view.navigate(safe)
-    view.component.requestFocusInWindow()
   }
 
   private fun message(text: String) {
@@ -377,35 +485,30 @@ internal class BrowserPanel(
 
   fun showState(next: BrowserState) {
     if (next.notice != state.notice) dismissed = null
+    browserSaid(named(state), named(next))?.let { say(this, it) }
     state = next
-    if (!typing) restoreAddress()
+    if (!editing) restoreAddress()
+    updateMark()
+    // A card speaks for the page that it was opened on.
+    if (cardOf != null && cardOf != mark.mark to next.address) {
+      cardOf = null
+      closeCard()
+    }
     back.isEnabled = next.back
     forward.isEnabled = next.forward
     external.isEnabled = browserUrl(next.address)?.let { !localHtmlHost(java.net.URI(it).host) } == true
-    reload.icon = if (next.loading) AllIcons.General.Close else AllIcons.General.Refresh
+    reload.icon = BrowserIcons.of(if (next.loading) "stop" else "reload")
     reload.toolTipText = if (next.loading) "Stop loading" else "Reload"
     reload.getAccessibleContext().accessibleName = reload.toolTipText
     reload.isEnabled = next.address.isNotBlank() || next.loading
-    addressBox.lock.isVisible = external.isEnabled && next.address.startsWith("https://", true)
-    val (color, status) = when {
-      next.unavailable -> KitColor.Danger to "Unavailable"
-      next.loading -> KitColor.Warning to "Loading"
-      next.address.isBlank() -> KitColor.InkSubtle to "New tab"
-      else -> KitColor.Success to "Loaded"
-    }
-    addressBox.dot.foreground = color.swing()
-    addressBox.dot.toolTipText = status
-    address.getAccessibleContext().accessibleDescription = status
     notice.isVisible = !next.notice.isNullOrBlank() && next.notice != dismissed
     noticeText.text = next.notice.orEmpty()
-    control.isVisible = next.control != BrowserControl.NONE
-    val agent = next.control == BrowserControl.AGENT
-    val site = browserSite(next.address)?.takeIf { external.isEnabled }?.let { " · $it" }.orEmpty()
-    controlText.text = (if (agent) "${agentName()} controls this tab" else "You control this tab") + site
-    controlButton.text = if (agent) "Take over" else "Resume"
-    controlButton.getAccessibleContext().accessibleName = controlButton.text
-    controlButton.toolTipText = controlButton.text
-    downText.text = "The server at " + (browserSite(next.address) ?: "this address") + " does not answer"
+    showControl()
+    downText.text = if (next.certificate) pageCard(PageMark.CERTIFICATE, next.address, null, privateTab)?.text else downWords(named(next).address)
+    downMark.icon = BrowserIcons.of(if (next.certificate) "certificate" else "no-answer-quiet")
+    retry.isVisible = !next.certificate
+    system.isVisible = next.certificate
+    retryHint.isVisible = retryWaits && !next.certificate
     cards.show(pages, if (next.unavailable) "down" else "page")
     revalidate()
     if (!privateTab && !next.loading && !next.unavailable) {
@@ -455,52 +558,116 @@ internal class BrowserPanel(
         message("Could not read browser history or bookmarks.")
         null
       }
-      if (!more.isShowing) return@launch
-      val menu = JPopupMenu()
-      fun item(words: String, action: () -> Unit) = JMenuItem(words).apply { addActionListener { action() } }
-      for (button in listOf(back, forward, reload, external, tools)) {
-        if (!button.isVisible) menu.add(item(button.toolTipText) { button.doClick(0) }.apply { isEnabled = button.isEnabled })
+      if (more.isShowing) menu(saved).show(more, 0, more.height)
+    }
+  }
+
+  /** The rows of the three dots. [saved]: null when the tab keeps nothing, or when it could not be read. */
+  internal fun menu(saved: BrowserEntries?): JPopupMenu {
+    val kept = saved ?: BrowserEntries()
+    val url = savedAddress(state.address)
+    val facts = facts().copy(
+      bookmarked = if (url == null || saved == null) null else url in kept.bookmarks, hasBookmarks = kept.bookmarks.isNotEmpty(), hasHistory = kept.history.isNotEmpty())
+    return browserMenuView(browserMenu(facts), { view.state.value.zoom }, view::zoom, lists = { act ->
+      when (act) {
+        BrowserAct.BOOKMARKS -> grouped(kept.bookmarks.map { address ->
+          menuList(address, null, listOf(
+            menuRow(browserWord("menu.open")) { navigate(address) }, menuRow(browserWord("menu.unbookmark")) { changePlaces { removeBookmark(address) } }))
+        })
+        BrowserAct.HISTORY -> grouped(kept.history.map { address -> menuRow(address) { navigate(address) } }) + menuRow(browserWord("menu.history.clear")) { changePlaces { clearHistory() } }
+        else -> null
       }
-      menu.add(item("Copy Address") {
-        browserUrl(view.state.value.address)?.let { CopyPasteManager.getInstance().setContents(java.awt.datatransfer.StringSelection(displayAddress(it))) }
-      }.apply { isEnabled = browserUrl(this@BrowserPanel.state.address) != null })
-      menu.add(item("Find on Page…") { showFind() })
-      menu.add(item("Zoom In") { view.zoom(1) })
-      menu.add(item("Zoom Out") { view.zoom(-1) })
-      menu.add(item("Actual Size") { view.zoom(0) })
-      if (saved != null) {
-        menu.addSeparator()
-        savedAddress(state.address)?.let { url ->
-          if (url in saved.bookmarks) menu.add(item("Remove Bookmark") { changePlaces { removeBookmark(url) } })
-          else menu.add(item("Bookmark This Page") { changePlaces { bookmark(url, false) } })
-        }
-        fun list(words: String, urls: List<String>, bookmarks: Boolean) {
-          val entry = JMenu(words)
-          var group = entry
-          for ((index, url) in urls.withIndex()) {
-            if (index > 0 && index % 12 == 0) {
-              val next = JMenu("More")
-              group.add(next)
-              group = next
-            }
-            if (!bookmarks) group.add(item(url) { navigate(url) })
-            else group.add(JMenu(url).apply {
-              add(item("Open") { navigate(url) })
-              add(item("Remove Bookmark") { changePlaces { removeBookmark(url) } })
-            })
-          }
-          if (urls.isEmpty()) entry.isEnabled = false
-          else if (!bookmarks) {
-            entry.addSeparator()
-            entry.add(item("Clear History") { changePlaces { clearHistory() } })
-          }
-          menu.add(entry)
-        }
-        list("Bookmarks", saved.bookmarks, true)
-        list("History", saved.history, false)
+    }, run = At(state, view.document).let { at -> { act -> run(act, at) } })
+  }
+
+  /** The rows of a right click on [spot]. */
+  internal fun pageMenu(spot: WebSpot): JPopupMenu = browserMenuView(pageMenu(spot, facts())) { act ->
+    if (view.still(spot)) run(act, spot) else pageChanged()
+  }
+
+  private fun facts() = MenuFacts(state, localPath(state.address) != null, privateTab, parts(), bookmarked = null, messages?.takes() == true, shots = true)
+
+  private fun showPageMenu(spot: WebSpot) {
+    if (view.component.isShowing) pageMenu(spot).show(view.component, spot.x, spot.y)
+  }
+
+  /** Said again for each press, also after it was dismissed. */
+  private fun pageChanged() {
+    dismissed = null
+    message(browserWord("page.changed"))
+  }
+
+  /** The page on which a menu was opened: its rows are about that one. */
+  private class At(val state: BrowserState, val document: Long)
+
+  private fun run(act: BrowserAct, spot: WebSpot) {
+    when (act) {
+      BrowserAct.LINK_TAB -> spot.link?.let { view.openInTab(it, spot) }
+      BrowserAct.LINK_SYSTEM -> spot.link?.let(::openInSystem)
+      BrowserAct.COPY_LINK -> spot.link?.let(::copy)
+      BrowserAct.PICTURE_TAB -> spot.picture?.let { view.openInTab(it, spot) }
+      BrowserAct.SAVE_PICTURE -> view.savePicture(spot)
+      BrowserAct.COPY_PICTURE -> shoot(spot.document, { view.picture(spot) }, copyPicture)
+      BrowserAct.ADD_PICTURE -> addPicture(At(state, spot.document)) { view.picture(spot) }
+      BrowserAct.COPY_PICTURE_ADDRESS -> spot.picture?.let(::copy)
+      BrowserAct.SEARCH_WEB -> view.openInTab(browserSearch(spot.selection), spot)
+      BrowserAct.ADD_LINK -> spot.link?.let { said(messages?.link(it)) }
+      BrowserAct.ADD_TEXT -> said(messages?.text(state.title, named(state).address, spot.selection))
+      BrowserAct.CUT -> view.edit(WebEdit.CUT, spot)
+      BrowserAct.COPY -> view.edit(WebEdit.COPY, spot)
+      BrowserAct.PASTE -> view.edit(WebEdit.PASTE, spot)
+      BrowserAct.SELECT_ALL -> view.edit(WebEdit.SELECT_ALL, spot)
+      else -> run(act, At(state, spot.document))
+    }
+  }
+
+  /** [added]: false when the thread of the tab was settled or deleted since the menu opened. */
+  private fun said(added: Boolean?) {
+    if (added == false && messages?.takes() == false) message(browserWord("messages.none"))
+  }
+
+  /** Makes a picture of the page [document] and hands it to [use]. */
+  private fun shoot(document: Long, take: suspend () -> ByteArray?, use: suspend (ByteArray) -> Unit) {
+    scope.launch {
+      val png = take()
+      if (png == null) if (view.document != document) pageChanged() else message(browserWord("shot.failed"))
+      else try {
+        use(png)
       }
-      if (!privateTab) menu.add(item("Clear Browsing Data…") { clearData() })
-      menu.show(more, 0, more.height)
+      catch (_: IOException) {
+        message(browserWord("shot.failed"))
+      }
+    }
+  }
+
+  private fun addPicture(at: At, take: suspend () -> ByteArray?) {
+    val address = named(at.state).address
+    shoot(at.document, take) { said(messages?.picture(it, address)) }
+  }
+
+  private fun copy(text: String) = CopyPasteManager.getInstance().setContents(java.awt.datatransfer.StringSelection(text))
+
+  /** At most twelve rows at once; the rest stands under "More". */
+  private fun grouped(rows: List<JMenuItem>): List<JMenuItem> =
+    if (rows.size <= 12) rows else rows.take(12) + menuList(browserWord("menu.more"), null, grouped(rows.drop(12)))
+
+  private fun run(act: BrowserAct, at: At) {
+    when (act) {
+      BrowserAct.BACK -> view.back()
+      BrowserAct.FORWARD -> view.forward()
+      BrowserAct.NEW_TAB -> view.newTab()
+      BrowserAct.RELOAD -> view.reload()
+      BrowserAct.COPY_ADDRESS, BrowserAct.COPY_PATH -> shownAddress(at.state)?.let(::copy)
+      BrowserAct.SYSTEM_BROWSER -> openInSystem(at.state.address)
+      BrowserAct.BOOKMARK -> at.state.address.let { url -> changePlaces { bookmark(url, false) } }
+      BrowserAct.UNBOOKMARK -> savedAddress(at.state.address)?.let { url -> changePlaces { removeBookmark(url) } }
+      BrowserAct.FIND -> showFind()
+      BrowserAct.COPY_SHOT -> shoot(at.document, { view.screenshot(at.document) }, copyPicture)
+      BrowserAct.ADD_SHOT -> addPicture(at) { view.screenshot(at.document) }
+      BrowserAct.TOOLS -> view.developerTools()
+      BrowserAct.CLEAR_DATA -> clearData()
+      BrowserAct.CLOSE -> view.close()
+      else -> Unit
     }
   }
 }

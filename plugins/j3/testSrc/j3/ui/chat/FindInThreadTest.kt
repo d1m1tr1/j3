@@ -4,6 +4,8 @@ import j3.agents.PermissionChoice
 import j3.agents.ToolStatus
 import j3.threads.TranscriptItem
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Test
 
 class FindInThreadTest {
@@ -137,5 +139,15 @@ class FindInThreadTest {
     assertEquals(listOf(FindMatch("bg-end-t1-tool-a", 1)), findInThread(items + notice, "Wait and say ok"))
     assertEquals(listOf(FindMatch("bg-end-t1-tool-a", 1)), findInThread(items + notice, "Subagent Wait and say ok finished"))
     assertEquals(emptyList<FindMatch>(), findInThread(items + notice, "Command Wait"))
+  }
+
+  @Test
+  fun `a search that ends after a message was sent does not take the conversation from its end`() {
+    assertTrue(showsMatch(newQuery = true, sentSince = false, lost = true, follows = true))
+    assertFalse(showsMatch(newQuery = true, sentSince = true, lost = true, follows = true))
+    // The same search, and its match is gone: only a conversation that stands somewhere goes to the next one.
+    assertTrue(showsMatch(newQuery = false, sentSince = false, lost = true, follows = false))
+    assertFalse(showsMatch(newQuery = false, sentSince = false, lost = true, follows = true))
+    assertFalse(showsMatch(newQuery = false, sentSince = false, lost = false, follows = false))
   }
 }

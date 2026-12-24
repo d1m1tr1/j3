@@ -2,8 +2,12 @@ package j3.web
 
 import com.intellij.diagnostic.rethrowControlFlowException
 import com.intellij.openapi.application.EDT
+import j3.browser.Clip
 import j3.browser.WebCommand
 import j3.browser.WebReply
+import j3.browser.clickPlace
+import j3.browser.cutPicture
+import j3.browser.pictureClip
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -26,6 +30,10 @@ import java.util.concurrent.TimeUnit
 private const val STALE = "The tab or page changed, or access stopped. Read the page again."
 private const val MAX_OUTLINE = 16_000
 private const val MAX_REPLY = 4_000_000
+/** The most bytes of a picture that an agent gets, and of one that the user makes. */
+private const val AGENT_PICTURE = 3_000_000
+private const val USER_PICTURE = 24_000_000
+private val PNG = listOf<Byte>(-119, 80, 78, 71, 13, 10, 26, 10)
 private val keys = mapOf(
   "Enter" to 13, "Backspace" to 8, "Tab" to 9, "Escape" to 27, "Space" to 32, "ArrowLeft" to 37, "ArrowUp" to 38,
   "ArrowRight" to 39, "ArrowDown" to 40, "Home" to 36, "End" to 35, "Delete" to 46, "PageUp" to 33, "PageDown" to 34,
@@ -59,6 +67,9 @@ internal fun outline(tree: JsonObject, token: String): Outline {
 
 private class Revoked : Exception()
 
+/** A picture of a page: its number as the engine counts the parts of the page, and the address of what it showed when it was clicked. */
+internal class PictureNode(val node: Int, val source: String)
+
 /** One serialized command stream per page. No user-provided method, script or protocol argument is accepted. */
 internal class PageControls(private val page: ChromiumPage, private val browser: CefBrowser) {
   private val lock = Mutex()
@@ -81,21 +92,94 @@ internal class PageControls(private val page: ChromiumPage, private val browser:
     }
   }
 
-  private inner class Operation(private val document: Long, private val allowed: () -> Boolean) {
+  /** For the user: what is in sight of the page [document], also while parts of it load. Null when that is not possible now. */
+  suspend fun screenshot(document: Long): ByteArray? = forUser(document) { shot(USER_PICTURE) }
+
+  /** The picture at [x], [y] of the view that shows [source]; null when there is none any more, or when it is in a frame of another site. */
+  suspend fun pictureAt(document: Long, x: Int, y: Int, source: String): PictureNode? = forUser(document) { pictureAt(x, y, source) }
+
+  /** What is in sight of [picture], as the page shows it. */
+  suspend fun picture(document: Long, picture: PictureNode): ByteArray? = forUser(document) { picture(picture) }
+
+  private suspend fun <T> forUser(document: Long, action: suspend Operation.() -> T?): T? = lock.withLock {
+    try {
+      withContext(Dispatchers.IO) { Operation(document, { true }, byUser = true).action() }
+    }
+    catch (_: Revoked) {
+      null
+    }
+    catch (e: Exception) {
+      rethrowControlFlowException(e)
+      null
+    }
+  }
+
+  private inner class Operation(private val document: Long, private val allowed: () -> Boolean, private val byUser: Boolean = false) {
     /** Check inside the event callback, after any wait in the queue. */
     private suspend fun <T> guarded(action: () -> T): T = withContext(Dispatchers.EDT) {
       currentCoroutineContext().ensureActive()
-      if (!allowed() || !page.usable() || document != page.document || page.loading ||
+      if (!allowed() || !page.usable() || document != page.document || page.loading && !byUser ||
           webUri(page.address) == null || page.address != browser.url) throw Revoked()
       action()
     }
 
-    private suspend fun send(name: String, params: JsonObject = JsonObject(emptyMap())): JsonObject {
+    private suspend fun send(name: String, params: JsonObject = JsonObject(emptyMap()), most: Int = MAX_REPLY): JsonObject {
       val result = guarded { checkNotNull(browser.devToolsClient).executeDevToolsMethod(name, params.toString()) }
       val data = result.get(3, TimeUnit.SECONDS)
       guarded { Unit }
-      check(data.length <= MAX_REPLY)
+      check(data.length <= most)
       return Json.parseToJsonElement(data) as JsonObject
+    }
+
+    suspend fun shot(most: Int): ByteArray {
+      // In the reply three bytes are four letters.
+      val reply = send("Page.captureScreenshot", buildJsonObject { put("format", "png"); put("captureBeyondViewport", false) }, maxOf(MAX_REPLY, most / 3 * 4 + 1024))
+      val data = Base64.getDecoder().decode((reply["data"] as JsonPrimitive).content)
+      check(data.size in 8..most && data.take(8) == PNG)
+      return data
+    }
+
+    /** What is in sight, in px of the page, with its place in the page and its zoom. */
+    private suspend fun sight(): JsonObject = send("Page.getLayoutMetrics")["cssVisualViewport"] as? JsonObject ?: throw Revoked()
+    private fun JsonObject.number(key: String): Double = (get(key) as? JsonPrimitive)?.doubleOrNull?.takeIf(Double::isFinite) ?: throw Revoked()
+
+    /** The address of what the picture [node] shows now, of all that it can choose from. A constant question of j3's: nothing of a caller is in it. */
+    private suspend fun sourceOf(node: Int): String? {
+      val target = (send("DOM.resolveNode", buildJsonObject { put("backendNodeId", node) })["object"] as? JsonObject)?.get("objectId") as? JsonPrimitive ?: return null
+      val answer = send("Runtime.callFunctionOn", buildJsonObject {
+        put("objectId", target)
+        put("returnByValue", true)
+        put("functionDeclaration", "function() { return String(this.currentSrc || this.src || '') }")
+      }, USER_PICTURE)
+      send("Runtime.releaseObject", buildJsonObject { put("objectId", target) })
+      return ((answer["result"] as? JsonObject)?.get("value") as? JsonPrimitive)?.content
+    }
+
+    suspend fun pictureAt(x: Int, y: Int, source: String): PictureNode? {
+      val sight = sight()
+      // The engine looks for a place of the page, and the click has one of the view.
+      val hit = send("DOM.getNodeForLocation", buildJsonObject {
+        put("x", (x / sight.number("zoom") + sight.number("pageX")).toInt())
+        put("y", (y / sight.number("zoom") + sight.number("pageY")).toInt())
+      })
+      val node = (hit["backendNodeId"] as? JsonPrimitive)?.intOrNull ?: return null
+      return if (sourceOf(node) == source) PictureNode(node, source) else null
+    }
+
+    private suspend fun corners(node: Int): List<Double>? {
+      val quads = send("DOM.getContentQuads", buildJsonObject { put("backendNodeId", node) })["quads"] as? JsonArray
+      return (quads?.firstOrNull() as? JsonArray)?.map { (it as? JsonPrimitive)?.doubleOrNull ?: return null }
+    }
+
+    suspend fun picture(picture: PictureNode): ByteArray? {
+      val node = picture.node
+      val sight = sight()
+      val view = Clip(0.0, 0.0, sight.number("clientWidth"), sight.number("clientHeight"))
+      val corners = corners(node) ?: return null
+      val clip = pictureClip(corners, view) ?: return null
+      val shot = shot(USER_PICTURE)
+      // It moved, or shows another picture by now: the cut would be of something else.
+      return if (corners(node) == corners && sourceOf(node) == picture.source) cutPicture(shot, clip, view) else null
     }
 
     suspend fun execute(command: WebCommand): WebReply {
@@ -119,12 +203,7 @@ internal class PageControls(private val page: ChromiumPage, private val browser:
           val report = page.diagnostics.snapshot(generation, width, height) ?: throw Revoked()
           WebReply(report)
         }
-        WebCommand.Screenshot -> {
-          val reply = send("Page.captureScreenshot", buildJsonObject { put("format", "png"); put("captureBeyondViewport", false) })
-          val data = Base64.getDecoder().decode((reply["data"] as JsonPrimitive).content)
-          check(data.size in 8..3_000_000 && data.take(8) == listOf<Byte>(-119, 80, 78, 71, 13, 10, 26, 10))
-          WebReply("Current page", data)
-        }
+        WebCommand.Screenshot -> WebReply("Current page", shot(AGENT_PICTURE))
         is WebCommand.Click -> click(command.ref)
         is WebCommand.Type -> {
           if (command.text.length !in 1..8_192) return WebReply("Type between 1 and 8192 characters.", error = true)
@@ -159,6 +238,7 @@ internal class PageControls(private val page: ChromiumPage, private val browser:
         is WebCommand.Navigate -> {
           if (webUri(command.url) == null) return WebReply("Only HTTP and HTTPS addresses can open here.", error = true)
           return guarded {
+            page.events.agentGoes()
             page.navigate(command.url)
             WebReply("Navigation started.")
           }
@@ -169,23 +249,13 @@ internal class PageControls(private val page: ChromiumPage, private val browser:
 
     private suspend fun click(ref: String): WebReply {
       val node = refs[ref]?.takeIf { document == refDocument } ?: throw Revoked()
-      val target = buildJsonObject { put("backendNodeId", node) }
-      send("DOM.scrollIntoViewIfNeeded", target)
-      val quads = send("DOM.getContentQuads", target)["quads"] as? JsonArray ?: throw Revoked()
-      val quad = quads.firstOrNull() as? JsonArray ?: throw Revoked()
-      val values = quad.map { (it as? JsonPrimitive)?.doubleOrNull?.takeIf(Double::isFinite) ?: throw Revoked() }
-      if (values.size != 8) throw Revoked()
-      val x = values.filterIndexed { index, _ -> index % 2 == 0 }.average().toInt()
-      val y = values.filterIndexed { index, _ -> index % 2 == 1 }.average().toInt()
-      val hit = send("DOM.getNodeForLocation", buildJsonObject { put("x", x); put("y", y) })
-      if ((hit["backendNodeId"] as? JsonPrimitive)?.intOrNull != node) {
-        return WebReply("The element is covered or moved. Read the page again.", error = true)
-      }
+      val place = clickPlace(node) { method, params -> send(method, params) }
+        ?: return WebReply("The element is covered or moved. Read the page again.", error = true)
       for (type in listOf("mousePressed", "mouseReleased")) {
         send("Input.dispatchMouseEvent", buildJsonObject {
           put("type", type)
-          put("x", x)
-          put("y", y)
+          put("x", place.x)
+          put("y", place.y)
           put("button", "left")
           put("clickCount", 1)
         })

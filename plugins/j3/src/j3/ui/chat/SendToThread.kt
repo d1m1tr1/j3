@@ -53,6 +53,16 @@ const val QUOTE_NOTE = "Nothing is sent until you press send"
 /** What is said when the thread that was chosen did not take the block. */
 const val QUOTE_NOT_TAKEN = "Nothing was put into that thread's message box: it holds ${j3.sessions.QUOTES_IN_BOX} quoted blocks already, or the thread is not open in this project any more."
 
+/**
+ * Puts [quote] into the box of its thread; false when it holds no more, which is said. Nothing is sent. The caller brings the
+ * conversation of the thread to the front.
+ */
+internal fun addQuote(quote: ThreadQuote): Boolean {
+  if (j3.sessions.ThreadQuotes.shared.add(quote.fromThread, quote)) return true
+  com.intellij.openapi.ui.popup.JBPopupFactory.getInstance().createMessage(QUOTE_NOT_TAKEN).showInFocusCenter()
+  return false
+}
+
 /** The head of the list of threads: `Send to thread · sintick-platform`, `Ask another thread · sintick-platform`; the words alone for a thread with no project. */
 fun sendListTitle(ask: Boolean, project: String?): String = (if (ask) "Ask another thread" else "Send to thread") + if (project.isNullOrBlank()) "" else " · $project"
 

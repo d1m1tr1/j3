@@ -1092,7 +1092,7 @@ class ThreadsPanelUiTest {
   }
 
   @Test
-  fun `Codex on 43a2cca - the card never stands over its own row, goes with a scroll and with the row's menu, and wraps long words`() = runComposeUiTest {
+  fun `Codex on 43a2cca - the card never stands over its own row, goes with a scroll and with the row's menu, and wraps long words`() = runComposeUiTest(effectContext = kotlinx.coroutines.test.StandardTestDispatcher()) {
     // Where it stands: under, else over, else under even where it is cut; never on the row.
     fun at(top: Int, bottom: Int, window: Int, height: Int) = j3.ui.kit.CardPlace(32, 4).calculatePosition(
       androidx.compose.ui.unit.IntRect(0, top, 300, bottom), androidx.compose.ui.unit.IntSize(316, window), androidx.compose.ui.unit.LayoutDirection.Ltr,

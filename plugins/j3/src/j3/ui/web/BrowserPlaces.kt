@@ -37,18 +37,39 @@ internal fun browserAddress(text: String): String? {
     return browserUrl((if (local) "http://" else "https://") + value)
   }
   if (':' in site || value.contains('/') || value.contains('=') || value.contains('@')) return null
-  return "https://www.google.com/search?q=" + URLEncoder.encode(value, Charsets.UTF_8)
+  return browserSearch(value)
 }
+
+/** The address of a search for [words], also when they look like an address. */
+internal fun browserSearch(words: String): String =
+  "https://www.google.com/search?q=" + URLEncoder.encode(oneLine(words).take(SEARCH_CHARS).dropLastWhile(Char::isHighSurrogate), Charsets.UTF_8)
+
+/** The most of a selection that is searched for: written for an address it still fits in one. */
+private const val SEARCH_CHARS = 800
 
 internal fun browserSite(address: String): String? = browserUrl(address)?.let { URI(it).rawAuthority }
 
-/** The scheme, the host and the port of [address] in lower case, without a default port. An agent gets access per origin. */
+/** The scheme, the host and the port of [address] in lower case, without a default port, and an IPv6 number as the engine writes it. An agent gets access per origin. */
 internal fun browserOrigin(address: String): String? {
   val uri = URI(browserUrl(address) ?: return null)
   val scheme = uri.scheme.lowercase()
-  val host = uri.host?.lowercase()?.removeSuffix(".") ?: return null
+  val host = uri.host?.lowercase()?.removeSuffix(".")?.let { if (it.startsWith('[')) shortIpv6(it) else it } ?: return null
   val port = uri.port.takeUnless { it == -1 || scheme == "http" && it == 80 || scheme == "https" && it == 443 }
   return "$scheme://$host" + (port?.let { ":$it" } ?: "")
+}
+
+/** [bracketed] with its longest run of zeros written `::`; as it is when it is no number. */
+private fun shortIpv6(bracketed: String): String {
+  if ('%' in bracketed) return bracketed
+  val read = try { java.net.InetAddress.getByName(bracketed).address } catch (_: java.net.UnknownHostException) { return bracketed }
+  // Java gives an IPv4 number in an IPv6 one as four bytes.
+  val bytes = if (read.size == 4) ByteArray(10) + byteArrayOf(-1, -1) + read else read
+  val groups = (0 until 8).map { (bytes[2 * it].toInt() and 0xff shl 8) or (bytes[2 * it + 1].toInt() and 0xff) }
+  fun zeros(from: Int) = groups.drop(from).takeWhile { it == 0 }.size
+  val start = (0 until 8).maxBy(::zeros)
+  val words = groups.map { it.toString(16) }
+  if (zeros(start) < 2) return words.joinToString(":", "[", "]")
+  return "[" + words.take(start).joinToString(":") + "::" + words.drop(start + zeros(start)).joinToString(":") + "]"
 }
 
 private fun browserHost(address: String): String? {

@@ -170,6 +170,36 @@ class ComposerDropUiTest {
   }
 
   @Test
+  fun `links and a picture of a page go into the box beside what was typed, and nothing is sent`() = rig { rig ->
+    onNode(hasSetTextAction()).performTextInput("Use this")
+    ComposerRequests.keepWords(rig.id, "https://a.example/")
+    ComposerRequests.keepWords(rig.id, "https://b.example/")
+    ComposerRequests.keepDropped(rig.id, listOf(rig.outside))
+    waitUntil(timeoutMillis = 5_000) { rig.chips() == listOf("notes.txt") && "https://b.example/" in text() }
+    assertEquals(listOf("Use", "this", "https://a.example/", "https://b.example/"), text().trim().split(Regex("\\s+")))
+    assertEquals(emptyList<TranscriptItem.UserMessage>(), rig.said())
+  }
+
+  @Test
+  fun `a box that goes away before its draft is read leaves the links and the picture of a page to the next one`() = rig { rig ->
+    rig.shown = false
+    waitForIdle()
+    ComposerRequests.keepWords(rig.id, "https://a.example/")
+    ComposerRequests.keepDropped(rig.id, listOf(rig.outside))
+    val gate = java.util.concurrent.CountDownLatch(1)
+    rig.model.beforeDraftRead = { gate.await(5, java.util.concurrent.TimeUnit.SECONDS) }
+    rig.shown = true
+    waitForIdle()
+    rig.shown = false
+    waitForIdle()
+    gate.countDown()
+    rig.model.beforeDraftRead = null
+    rig.shown = true
+    waitUntil(timeoutMillis = 5_000) { rig.chips() == listOf("notes.txt") && text().trim() == "https://a.example/" }
+    assertEquals(emptyList<TranscriptItem.UserMessage>(), rig.said())
+  }
+
+  @Test
   fun `a box that goes away before the file is attached leaves it to the next one`() = rig { rig ->
     val gate = java.util.concurrent.CountDownLatch(1)
     rig.model.afterCopy = { gate.await(5, java.util.concurrent.TimeUnit.SECONDS) }

@@ -1,12 +1,15 @@
 package j3.web
 
 import com.intellij.ui.jcef.JBCefClient
+import j3.browser.WebEdit
+import j3.browser.WebSpot
 import org.cef.CefSettings
 import org.cef.browser.CefBrowser
 import org.cef.browser.CefFrame
 import org.cef.callback.CefBeforeDownloadCallback
 import org.cef.callback.CefCallback
 import org.cef.callback.CefContextMenuParams
+import org.cef.callback.CefContextMenuParams.EditStateFlags
 import org.cef.callback.CefDownloadItem
 import org.cef.callback.CefDownloadItemCallback
 import org.cef.callback.CefJSDialogCallback
@@ -40,7 +43,7 @@ internal fun installHandlers(page: ChromiumPage, client: JBCefClient, cef: CefBr
   client.addDisplayHandler(Display(page), cef)
   client.addDownloadHandler(Downloads(page), cef)
   client.addJSDialogHandler(ScriptDialogs(), cef)
-  client.addContextMenuHandler(RestrictedMenu(), cef)
+  client.addContextMenuHandler(PageMenu(page), cef)
   client.addDragHandler({ _, data, _ -> data == null || data.isFile }, cef)
   client.addDialogHandler({ _, _, _, _, _, _, _, callback ->
     callback.Cancel()
@@ -106,16 +109,17 @@ private class Popups(private val page: ChromiumPage) : CefLifeSpanHandlerAdapter
 private class Navigation(private val page: ChromiumPage) : CefRequestHandlerAdapter() {
   override fun onBeforeBrowse(browser: CefBrowser, frame: CefFrame, request: CefRequest, gesture: Boolean, redirect: Boolean): Boolean {
     val url = request.url ?: return true
+    if (frame.isMain) page.main.tries()
     if (url == "about:blank" && !page.ready && page.address.isEmpty()) return false
     if (!page.usable() || !page.accepts(url)) {
-      if (frame.isMain) page.blocked("This address cannot open in the browser.")
+      if (frame.isMain) page.blocked("This address cannot open in the browser.", url)
       return true
     }
-    if (!page.events.allowsAddress(url, navigation = true)) {
-      if (frame.isMain) page.blocked("This address is on your computer or local network. Allow the agent to use it first.")
+    if (!page.events.allowsAddress(url, navigation = true, mainPage = frame.isMain, get = request.method == "GET")) {
+      if (frame.isMain) page.blocked("This address is on your computer or local network. Allow the agent to use it first.", url)
       return true
     }
-    if (frame.isMain) page.newDocument()
+    if (frame.isMain && page.main.begins(url)) page.newDocument()
     return false
   }
 
@@ -133,7 +137,8 @@ private class Navigation(private val page: ChromiumPage) : CefRequestHandlerAdap
     browser: CefBrowser, error: CefLoadHandler.ErrorCode, url: String?, info: CefSSLInfo?, callback: CefCallback,
   ): Boolean {
     callback.cancel()
-    page.blocked("The site's certificate could not be verified.")
+    if (url != null && page.main.isMain(url)) page.onEdt { page.events.certificateProblem(url) }
+    else page.blocked("The site's certificate could not be verified.")
     return true
   }
 }
@@ -155,7 +160,7 @@ private class Resources(private val page: ChromiumPage, private val generation: 
     val scheme = url.substringBefore(':').lowercase()
     val blocked = if (page.events.localHost != null) !page.accepts(url)
                   else url != "about:blank" && scheme !in setOf("http", "https", "ws", "wss", "blob", "data") ||
-                       scheme in setOf("http", "https", "ws", "wss") && !page.events.allowsAddress(webAddressOf(url), navigation(request))
+                       scheme in setOf("http", "https", "ws", "wss") && !page.events.allowsAddress(webAddressOf(url), navigation(request), mainPage(request), request.method == "GET")
     if (blocked) failure(url, null, "blocked")
     return blocked
   }
@@ -165,7 +170,8 @@ private class Resources(private val page: ChromiumPage, private val generation: 
     val target = newUrl.get() ?: return
     val scheme = target.substringBefore(':').lowercase()
     if (page.events.localHost == null && scheme in setOf("http", "https", "ws", "wss") &&
-        (!page.events.stands(began) || !page.events.allowsAddress(webAddressOf(target), navigation(request)))) {
+        (!page.events.stands(began) ||
+         !page.events.allowsRedirect(request.url.orEmpty(), webAddressOf(target), navigation(request), mainPage(request), request.method == "GET"))) {
       failure(target, null, "blocked")
       newUrl.set(BLOCKED_ADDRESS)
     }
@@ -200,6 +206,8 @@ private const val BLOCKED_ADDRESS = "https://blocked.invalid/"
 private fun navigation(request: CefRequest): Boolean =
   request.resourceType == CefRequest.ResourceType.RT_MAIN_FRAME || request.resourceType == CefRequest.ResourceType.RT_SUB_FRAME
 
+private fun mainPage(request: CefRequest): Boolean = request.resourceType == CefRequest.ResourceType.RT_MAIN_FRAME
+
 /** A WebSocket address has the same host rules as a web address. */
 private fun webAddressOf(url: String): String = when {
   url.startsWith("ws://", ignoreCase = true) -> "http://" + url.drop(5)
@@ -209,7 +217,7 @@ private fun webAddressOf(url: String): String = when {
 
 private class Loading(private val page: ChromiumPage) : CefLoadHandlerAdapter() {
   override fun onLoadingStateChange(browser: CefBrowser, loading: Boolean, back: Boolean, forward: Boolean) {
-    page.loading = loading
+    page.loading = page.main.runs(loading)
     page.canBack = back
     page.canForward = forward
     if (!loading) page.flushSignIns()
@@ -217,13 +225,18 @@ private class Loading(private val page: ChromiumPage) : CefLoadHandlerAdapter() 
   }
 
   override fun onLoadStart(browser: CefBrowser, frame: CefFrame, type: CefRequest.TransitionType?) {
-    if (frame.isMain) page.newDocument(committed = true)
+    if (!frame.isMain) return
+    page.main.commits()
+    page.newDocument(committed = true)
   }
 
   override fun onLoadError(browser: CefBrowser, frame: CefFrame?, error: CefLoadHandler.ErrorCode, text: String?, url: String?) {
     if (frame?.isMain == true && error != CefLoadHandler.ErrorCode.ERR_ABORTED) {
       page.loading = false
-      if (url != null && webUri(url) != null) page.onEdt { page.events.loadFailed(url) }
+      if (url != null && webUri(url) != null) {
+        page.main.failed(url)
+        page.onEdt { page.events.loadFailed(url) }
+      }
       else page.blocked("The page could not load. Check its address and try again.")
     }
   }
@@ -275,9 +288,23 @@ private class Downloads(private val page: ChromiumPage) : CefDownloadHandlerAdap
   }
 }
 
-private class RestrictedMenu : CefContextMenuHandlerAdapter() {
+/** The engine's own menu stays empty: j3 draws one. What is under the pointer is read here; the engine takes [CefContextMenuParams] back after it. */
+private class PageMenu(private val page: ChromiumPage) : CefContextMenuHandlerAdapter() {
   override fun onBeforeContextMenu(browser: CefBrowser, frame: CefFrame?, params: CefContextMenuParams, model: CefMenuModel) {
     model.clear()
+    val flags = params.editStateFlags
+    val can = buildSet {
+      if (flags and EditStateFlags.CM_EDITFLAG_CAN_CUT != 0) add(WebEdit.CUT)
+      if (flags and EditStateFlags.CM_EDITFLAG_CAN_COPY != 0) add(WebEdit.COPY)
+      if (flags and EditStateFlags.CM_EDITFLAG_CAN_PASTE != 0) add(WebEdit.PASTE)
+      if (flags and EditStateFlags.CM_EDITFLAG_CAN_SELECT_ALL != 0) add(WebEdit.SELECT_ALL)
+    }
+    fun web(url: String?) = url?.takeIf { webUri(it) != null }
+    val picture = params.mediaType == CefContextMenuParams.MediaType.CM_MEDIATYPE_IMAGE
+    page.rightClick(frame?.identifier ?: return, params.sourceUrl.orEmpty()) { id, document ->
+      WebSpot(params.xCoord, params.yCoord, web(params.linkUrl), if (picture) web(params.sourceUrl) else null, picture && params.hasImageContents(),
+              params.selectionText.orEmpty().take(j3.sessions.QUOTE_MAX_CHARS + 2), params.isEditable, can, document, id)
+    }
   }
 }
 

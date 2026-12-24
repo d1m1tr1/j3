@@ -307,10 +307,24 @@ class BrowserToolsTest {
     answer = { false }
     assertTrue(BROWSER_SITE_DENIED in call(talk, gate, "click", actions[2].second))
     assertEquals(listOf("http://localhost:3000" to true), asked)
+    // Typed by the user in a tab of the thread, and where a page went by itself.
     address = "http://192.168.1.1/"
     preview = true
+    assertTrue("done click" in call(talk, gate, "click", actions[2].second))
+    assertEquals(1, asked.size)
+    preview = false
+    assertTrue(BROWSER_SITE_DENIED in call(talk, gate, "click", actions[2].second))
+    assertEquals("http://192.168.1.1" to true, asked.last())
     assertTrue(BROWSER_SITE_DENIED in call(talk, gate, "open", """{"url":"http://169.254.169.254/latest"}"""))
     assertEquals("http://169.254.169.254" to true, asked.last())
+  }
+
+  @Test
+  fun `Supervised asks once for a private address that the user typed`() = acts { talk, gate ->
+    address = "http://192.168.1.1/"
+    preview = true
+    repeat(2) { assertTrue("done click" in call(talk, gate, "click", actions[2].second)) }
+    assertEquals(listOf("http://192.168.1.1" to false), asked)
   }
 
   @Test
@@ -330,7 +344,8 @@ class BrowserToolsTest {
     assertTrue(talk.browserMayLoad(thread.id, "https://example.test/", userPreview = false))
     assertFalse(talk.browserMayLoad(thread.id, "http://169.254.169.254/latest", userPreview = false))
     assertTrue(talk.browserMayLoad(thread.id, "http://localhost:3000/", userPreview = true))
-    assertFalse(talk.browserMayLoad(thread.id, "http://192.168.1.1/", userPreview = true))
+    assertTrue(talk.browserMayLoad(thread.id, "http://192.168.1.1/", userPreview = true))
+    assertFalse(talk.browserMayLoad(thread.id, "http://192.168.1.1/", userPreview = false))
     assertTrue("done open" in call(talk, gate, "open", """{"url":"http://192.168.1.1/a"}"""))
     assertTrue(talk.browserMayLoad(thread.id, "http://192.168.1.1/b", userPreview = false))
     assertFalse(talk.browserMayLoad("other", "http://192.168.1.1/b", userPreview = false))
@@ -392,6 +407,48 @@ class BrowserToolsTest {
     changeAgent(talk)
     assertTrue("done click" in call(talk, gate, "click", actions[2].second))
     assertTrue(asked.isEmpty())
+  }
+
+  private val shop = "http://localhost:3000/"
+
+  private fun Acts.resume(talk: TalkService, give: () -> Boolean = { true }) = kotlinx.coroutines.runBlocking { talk.allowAtResume(thread.id, shop, store.get(thread.id)!!.segment, give) }
+
+  @Test
+  fun `Resume asks without a running turn, and a yes is not asked again by the agent`() = acts { talk, gate ->
+    store.update(thread.id) { it.copy(state = ThreadState.IDLE, turnStartedAt = null, permissionMode = PermissionMode.AUTO) }
+    assertEquals(AtResume.GIVEN, resume(talk))
+    assertEquals(listOf("http://localhost:3000" to true), asked)
+    assertEquals(AtResume.GIVEN, resume(talk))
+    store.update(thread.id) { it.copy(state = ThreadState.WORKING, turnStartedAt = 100L) }
+    address = shop
+    assertTrue("done click" in call(talk, gate, "click", actions[2].second))
+    assertEquals(1, asked.size)
+  }
+
+  @Test
+  fun `a no at Resume keeps nothing, nor does a yes that gives nothing`() = acts { talk, _ ->
+    answer = { false }
+    assertEquals(AtResume.DENIED, resume(talk) { error("nothing is given") })
+    assertFalse(talk.browserMayLoad(thread.id, shop, userPreview = false))
+    answer = { true }
+    assertEquals(AtResume.CHANGED, resume(talk) { false })
+    assertFalse(talk.browserMayLoad(thread.id, shop, userPreview = false))
+    assertEquals(2, asked.size)
+  }
+
+  @Test
+  fun `a yes at Resume after another agent or another program took the thread keeps nothing`() = acts { talk, _ ->
+    answer = { changeAgent(talk); true }
+    assertEquals(AtResume.CHANGED, resume(talk) { error("nothing is given") })
+    assertFalse(talk.browserMayLoad(thread.id, shop, userPreview = false))
+    assertFalse(talk.browserMayLoad(thread.id, shop, userPreview = false, segment = 0))
+    answer = { talk.programChanged(thread.id); true }
+    assertEquals(AtResume.CHANGED, resume(talk) { error("nothing is given") })
+    assertFalse(talk.browserMayLoad(thread.id, shop, userPreview = false))
+    answer = { true }
+    assertEquals(AtResume.GIVEN, resume(talk))
+    changeAgent(talk)
+    assertFalse(talk.browserMayLoad(thread.id, shop, userPreview = false), "what the agent before got")
   }
 
   @Test

@@ -16,14 +16,18 @@ import com.intellij.ui.jcef.JBCefOSRHandlerFactory
 import com.intellij.util.system.CpuArch
 import com.jetbrains.cef.JCefAppConfig
 import j3.browser.BrowserDiagnostics
+import j3.browser.MainLoad
 import j3.browser.WebCommand
+import j3.browser.WebEdit
 import j3.browser.WebEngine
 import j3.browser.WebEvents
 import j3.browser.WebPage
 import j3.browser.WebReply
+import j3.browser.WebSpot
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -31,7 +35,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.cef.CefApp
 import org.cef.CefClient
+import org.cef.browser.CefBrowser
 import org.cef.browser.CefBrowserOsrWithHandler
+import org.cef.browser.CefFrame
 import org.cef.browser.CefRequestContext
 import org.cef.handler.CefRequestContextHandlerAdapter
 import org.cef.network.CefCookieManager
@@ -138,6 +144,9 @@ class WebEngineImpl : WebEngine {
   }
 }
 
+/** How long the menu of a picture waits for the place of the picture. */
+private const val PICTURE_WAIT_MS = 600L
+
 internal class ChromiumPage(
   val owner: String,
   private val isolated: Boolean,
@@ -155,6 +164,7 @@ internal class ChromiumPage(
   @Volatile var consoleReady = false
     private set
   private val generation = AtomicLong()
+  val main = MainLoad()
   val document: Long get() = generation.get()
   @Volatile var closed = false
     private set
@@ -229,6 +239,61 @@ internal class ChromiumPage(
     if (!CefClient.isNativeBrowserCreationStarted(cef)) view.createImmediately()
   }
 
+  /** The last right click, and the frame that it was in. */
+  @Volatile private var spot: Pair<WebSpot, String>? = null
+  private val spots = AtomicLong()
+
+  /** The picture under the right click of that id, with what the engine knows it by. */
+  @Volatile private var pictureNode: Pair<Long, PictureNode>? = null
+
+  /** The user made a right click in the frame [frame]; [make] reads what is there, [source] is the address of a picture. On the engine's thread. */
+  fun rightClick(frame: String, source: String, make: (id: Long, document: Long) -> WebSpot) {
+    if (!usable()) return
+    val made = make(spots.incrementAndGet(), document)
+    spot = made to frame
+    if (!made.hasPicture) return onEdt { events.menu(made) }
+    // It can be cut out only when it is found by its place: not in a frame of another site, and not while the engine is busy.
+    scope.launch {
+      val found = async { controls?.pictureAt(made.document, made.x, made.y, source) }
+      val node = withTimeoutOrNull(PICTURE_WAIT_MS) { found.await() }
+      if (closed || spot?.first !== made) return@launch
+      pictureNode = node?.let { made.id to it }
+      events.menu(made.copy(hasPicture = node != null))
+    }
+  }
+
+  /** The frame of the right click [id]; null when the page, or the last click, is another one. */
+  private fun frameOf(id: Long): CefFrame? {
+    val (made, frame) = spot ?: return null
+    if (!usable() || made.id != id || made.document != document) return null
+    return browser?.cefBrowser?.getFrameByIdentifier(frame)?.takeIf { it.isValid }
+  }
+
+  override fun holds(spot: Long): Boolean = frameOf(spot) != null
+
+  override fun edit(edit: WebEdit, spot: Long): Boolean {
+    val frame = frameOf(spot) ?: return false
+    when (edit) {
+      WebEdit.CUT -> frame.cut()
+      WebEdit.COPY -> frame.copy()
+      WebEdit.PASTE -> frame.paste()
+      WebEdit.SELECT_ALL -> frame.selectAll()
+    }
+    return true
+  }
+
+  override suspend fun screenshot(document: Long): ByteArray? = controls?.screenshot(document)
+
+  override suspend fun picture(spot: Long): ByteArray? {
+    val (id, node) = pictureNode ?: return null
+    if (id != spot || frameOf(spot) == null) return null
+    return controls?.picture(document, node)
+  }
+
+  override fun download(url: String, document: Long) {
+    if (usable() && document == this.document && webUri(url) != null) browser?.cefBrowser?.startDownload(url)
+  }
+
   /** Supply a request context without installing the default IntelliJ URL and certificate handlers. */
   private fun view(session: JBCefClient, context: CefRequestContext?): JBCefBrowser {
     val factory = JBCefOSRHandlerFactory.getInstance()
@@ -242,16 +307,31 @@ internal class ChromiumPage(
   }
 
   fun changed() {
-    onEdt { events.state(address, title, loading, canBack, canForward, document) }
+    // The empty page of the start says nothing of the address that waits for the engine.
+    if (!ready) return
+    val (address, title) = address to title
+    val (loading, back, forward) = Triple(loading, canBack, canForward)
+    val document = document
+    onEdt { events.state(address, title, loading, back, forward, document) }
   }
 
+  /** One step for the document, its address and who is told: they change on the event thread and on threads of the engine. */
+  private val moving = Any()
+
+  /** A new page was committed, and its address is not told yet. */
+  private var arriving = false
+
   fun addressChanged(url: String) {
-    if (url != address) {
-      generation.incrementAndGet()
-      // A history change can replace the address without starting a new load.
-      if (!loading) diagnostics.reset()
+    synchronized(moving) {
+      if (url != address) {
+        generation.incrementAndGet()
+        // A history change can replace the address without starting a new load.
+        if (!loading) diagnostics.reset()
+      }
+      address = url
+      events.moved(url, document, fresh = arriving)
+      arriving = false
     }
-    address = url
     changed()
   }
 
@@ -260,16 +340,21 @@ internal class ChromiumPage(
   }
 
   fun newDocument(committed: Boolean = false) {
-    generation.incrementAndGet()
+    synchronized(moving) {
+      arriving = committed
+      events.moved(address, generation.incrementAndGet())
+    }
     // The main request can return an HTTP error before Chromium commits the document.
     consoleReady = committed
     if (!committed) diagnostics.reset()
     loading = true
     title = ""
     changed()
+    if (committed) onEdt(::keepZoom)
   }
 
-  fun blocked(reason: String) = onEdt { events.blocked(reason) }
+  /** [address]: the main page was not let there. */
+  fun blocked(reason: String, address: String? = null) = onEdt { events.blocked(reason, address) }
 
   fun usable(): Boolean = ready && !closed && runtimeSafe()
 
@@ -286,28 +371,45 @@ internal class ChromiumPage(
 
   override fun navigate(url: String) {
     if (closed) return
-    if (webUri(url) == null) return blocked("Only HTTP and HTTPS addresses can open here.")
+    if (webUri(url) == null) return blocked("Only HTTP and HTTPS addresses can open here.", url)
     if (!ready) {
       pending = url
       return
     }
-    if (!usable()) return blocked("The browser security settings changed. Restart j3.")
+    if (!usable()) return blocked("The browser security settings changed. Restart j3.", url)
+    main.asked()
     newDocument()
     browser?.cefBrowser?.loadURL(url)
   }
 
-  override fun back() { if (usable() && canBack) browser?.cefBrowser?.goBack() }
-  override fun forward() { if (usable() && canForward) browser?.cefBrowser?.goForward() }
-  override fun reload() { if (usable()) browser?.cefBrowser?.reload() }
+  override fun back() = moves(canBack) { it.goBack() }
+  override fun forward() = moves(canForward) { it.goForward() }
+  override fun reload() = moves(true) { it.reload() }
+
+  private fun moves(can: Boolean, how: (CefBrowser) -> Unit) {
+    if (!usable() || !can) return
+    main.asked()
+    browser?.cefBrowser?.let(how)
+  }
+
   override fun stop() {
     pending = null
+    main.stopped()
     if (!closed) browser?.cefBrowser?.stopLoad()
   }
 
-  override fun zoom(delta: Int) {
-    if (!usable()) return
-    val view = browser ?: return
-    view.zoomLevel = if (delta == 0) 1.0 else (view.zoomLevel * if (delta > 0) 1.2 else 1 / 1.2).coerceIn(0.25, 5.0)
+  /** The zoom of this tab; null while nobody changed it. */
+  private var zoom: Int? = null
+
+  override fun zoomTo(percent: Int) {
+    zoom = percent
+    keepZoom()
+  }
+
+  /** The engine keeps the zoom by the site: a page of another one gets that of the tab. */
+  private fun keepZoom() {
+    val percent = zoom ?: return
+    if (usable()) browser?.zoomLevel = percent / 100.0
   }
 
   override fun find(text: String, forward: Boolean) {

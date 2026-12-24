@@ -259,6 +259,8 @@ fun Composer(
   agents: AgentPickerActions = AgentPickerActions(),
   /** A click of the chip of the selection: its tab comes forward at the lines. */
   showSelection: () -> Unit = {},
+  /** What the box held left it: as a message, sent, queued or steered, or as the answer to a question. On the UI thread. */
+  onSent: () -> Unit = {},
 ) {
   val input = rememberTextFieldState()
   // The suggested next message of the turn that ended: view state, and gone with the next turn. Nothing of it is stored.
@@ -392,9 +394,12 @@ fun Composer(
         scope.launch {
           try {
             // Emptied only when the agent has the answer, and only if the box still holds what left.
-            if (model.answerInWords(asked.key, words)) boxAfterSent(input.text.toString(), typed)?.let {
-              input.clearText()
-              model.boxEmptied()
+            if (model.answerInWords(asked.key, words)) {
+              onSent()
+              boxAfterSent(input.text.toString(), typed)?.let {
+                input.clearText()
+                model.boxEmptied()
+              }
             }
             else refusal = "Not answered: the question waits no longer. What you typed is still here."
           }
@@ -447,6 +452,7 @@ fun Composer(
           refusal = if (state.settled) SETTLED_REFUSAL else NOT_TAKEN_REFUSAL
           return@launch
         }
+        onSent()
         // Emptied only if it still holds what left: words typed while the message left stay.
         boxAfterSent(input.text.toString(), leaving)?.let {
           input.clearText()
@@ -517,8 +523,21 @@ fun Composer(
         draftShown.await()
         boxAfterSent(input.text.toString(), text)?.let { show(it) }
       }
+      if (request.words.isNotEmpty() || request.insert != null) {
+        try { draftShown.await() }
+        catch (e: kotlinx.coroutines.CancellationException) {
+          // This box went away before it had them: the next one takes them.
+          for (text in request.words) ComposerRequests.keepWords(model.threadId, text)
+          ComposerRequests.keepDropped(model.threadId, request.drop)
+          throw e
+        }
+      }
+      for (text in request.words) input.edit {
+        val (next, caret) = j3.ui.right.insertIntoDraft(toString(), selection.end, text)
+        replace(0, length, next)
+        selection = TextRange(caret)
+      }
       request.insert?.let { text ->
-        draftShown.await()
         input.edit {
           val (next, caret) = j3.ui.right.insertIntoDraft(toString(), selection.end, text)
           replace(0, length, next)
@@ -1250,6 +1269,8 @@ class ComposerRequest(
   val unsay: String? = null,
   /** Files that were dropped for this box: mentions or attachments, as a drop on the box itself. */
   val drop: List<Path> = emptyList(),
+  /** Put into the box at the caret, one after the other, as [insert]. The user saw them go: they wait for a box as long as j3 runs. */
+  val words: List<String> = emptyList(),
 )
 
 /**
@@ -1374,11 +1395,22 @@ object ComposerRequests {
     _requests.tryEmit(ComposerRequest(threadId))
   }
 
-  /** What was left for the box of [threadId], once: null after it was taken, and for what was left more than [LEFT_FOR_MS] ago. Files that were [kept] are always there. */
+  /** Links of a page for the box of a thread, by thread: as [kept]. */
+  private val keptWords = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
+
+  /** Keeps [text] for the box of [threadId], where it goes to the caret beside what waits already. A box that is on screen takes it now. Nothing is sent. */
+  fun keepWords(threadId: String, text: String) {
+    keptWords.merge(threadId, listOf(text)) { old, new -> old + new }
+    _requests.tryEmit(ComposerRequest(threadId))
+  }
+
+  /** What was left for the box of [threadId], once: null after it was taken, and for what was left more than [LEFT_FOR_MS] ago. Files that were [kept] and words that were [keptWords] are always there. */
   fun takeLeft(threadId: String, nowMs: Long = System.currentTimeMillis()): ComposerRequest? {
     val fresh = left.remove(threadId)?.takeIf { (_, at) -> nowMs - at in 0..LEFT_FOR_MS }?.first
-    val files = kept.remove(threadId) ?: return fresh
-    return ComposerRequest(threadId, insert = fresh?.insert, focus = fresh?.focus == true, drop = (files + fresh?.drop.orEmpty()).distinct())
+    val files = kept.remove(threadId).orEmpty()
+    val words = keptWords.remove(threadId).orEmpty()
+    if (files.isEmpty() && words.isEmpty()) return fresh
+    return ComposerRequest(threadId, insert = fresh?.insert, focus = fresh?.focus == true, drop = (files + fresh?.drop.orEmpty()).distinct(), words = words)
   }
 
   /** Puts the prompt [text] in the box: as its text when it is empty, at the caret otherwise. Nothing is sent. */

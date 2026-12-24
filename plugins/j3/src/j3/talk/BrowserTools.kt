@@ -23,11 +23,15 @@ internal val browserReadToolNames = setOf("browser_list", "browser_read", "brows
 
 /**
  * The check before an agent action on a page. [address] is the page that the action changes or opens. [userPreview] is
- * true when a tab that the user opened in the same thread shows the same loopback origin.
+ * true when a tab of the same thread shows the same private origin because the user typed or pressed it.
  */
 fun interface BrowserGate {
   suspend fun allows(address: String, userPreview: Boolean): Boolean
 }
+
+/** What came of a Resume that asked: the tab is given, the user said no, or something changed while the question was open. */
+internal enum class AtResume { GIVEN, DENIED, CHANGED }
+
 private val keys = listOf(
   "Enter", "Backspace", "Tab", "Escape", "Space", "ArrowLeft", "ArrowUp", "ArrowRight", "ArrowDown",
   "Home", "End", "Delete", "PageUp", "PageDown",

@@ -662,8 +662,7 @@ class TalkService(
    * is the one that the tab is for: a tab that the user took over from the agent before keeps what was allowed there.
    */
   internal fun browserMayLoad(thread: String, address: String, userPreview: Boolean, segment: Int = segmentOf(thread)): Boolean {
-    if (!j3.ui.web.privateAddress(address)) return true
-    if (userPreview && j3.ui.web.loopbackAddress(address)) return true
+    if (userPreview || !j3.ui.web.privateAddress(address)) return true
     val origin = j3.ui.web.browserOrigin(address) ?: return false
     return browserSites[thread to segment]?.contains(origin) == true
   }
@@ -707,11 +706,11 @@ class TalkService(
 
   /**
    * Supervised asks before the first action on each origin in a thread. Every mode asks before the first action on a
-   * private address, except a loopback preview that the user opened.
+   * private address, except one that the user typed or pressed in a tab of the thread.
    */
   private suspend fun siteAllowed(thread: String, segment: Int, address: String, userPreview: Boolean, mode: PermissionMode, valid: () -> Boolean): Boolean {
     val origin = j3.ui.web.browserOrigin(address) ?: return false
-    val private = j3.ui.web.privateAddress(address) && !(userPreview && j3.ui.web.loopbackAddress(address))
+    val private = !userPreview && j3.ui.web.privateAddress(address)
     if (!private && mode != PermissionMode.SUPERVISED) return true
     if (browserSites[thread to segment]?.contains(origin) == true) return true
     // One question at a time per thread. A second call for the same origin then uses the first answer.
@@ -735,6 +734,28 @@ class TalkService(
       allowBrowserSite(thread, address, segment)
       // The turn can have ended in this moment, and another program can have the thread: it finds no late answer.
       valid().also { if (!it) browserSites[thread to segment]?.remove(origin) }
+    }
+  }
+
+  /** How often another program took a thread. It goes up in one step with what was allowed: see [allowAtResume]. */
+  private val programs = HashMap<String, Long>()
+
+  /**
+   * The user gives a tab at [address] to the agent of [segment]: asks as for its first action there, also when no turn runs.
+   * [give] runs in the same step in which a yes is kept; when it says false, nothing is kept.
+   */
+  internal suspend fun allowAtResume(thread: String, address: String, segment: Int, give: () -> Boolean): AtResume {
+    val origin = j3.ui.web.browserOrigin(address) ?: return AtResume.DENIED
+    return browserAsks.computeIfAbsent(thread) { Mutex() }.withLock {
+      val program = synchronized(programs) { programs[thread] }
+      // The question that was open before this one can have been the same.
+      val allowed = browserSites[thread to segment]?.contains(origin) == true
+      if (!allowed && !browserConfirm(thread, origin, true)) return@withLock AtResume.DENIED
+      synchronized(programs) {
+        if (programs[thread] != program || segmentOf(thread) != segment || !give()) return@withLock AtResume.CHANGED
+        allowBrowserSite(thread, address, segment)
+      }
+      AtResume.GIVEN
     }
   }
 
@@ -827,7 +848,10 @@ class TalkService(
   }
 
   override fun programChanged(threadId: String) {
-    browserSites.keys.removeIf { it.first == threadId }
+    synchronized(programs) {
+      programs.merge(threadId, 1L, Long::plus)
+      browserSites.keys.removeIf { it.first == threadId }
+    }
     try { browserAgentChanged(threadId) }
     catch (e: Exception) { LOG.warn("j3 talk: the browser was not told of another program: ${e.javaClass.simpleName}") }
   }

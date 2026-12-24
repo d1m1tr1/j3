@@ -1126,10 +1126,7 @@ internal class AddSelectionToMessageAction : DumbAwareAction() {
 
   /** Puts [quote] into the box of its thread and brings that thread's conversation to the front. Nothing is sent. */
   private fun quotePassage(project: Project, quote: j3.sessions.ThreadQuote) {
-    if (!j3.sessions.ThreadQuotes.shared.add(quote.fromThread, quote)) {
-      com.intellij.openapi.ui.popup.JBPopupFactory.getInstance().createMessage(j3.ui.chat.QUOTE_NOT_TAKEN).showInFocusCenter()
-      return
-    }
+    if (!j3.ui.chat.addQuote(quote)) return
     lastPdfQuote = quote
     project.service<j3.ui.ThreadsController>().actions.open(quote.fromThread)
   }

@@ -56,4 +56,22 @@ class ComposerRequestsTest {
     assertEquals(listOf(two), ComposerRequests.takeLeft("left-d", nowMs = Long.MAX_VALUE)?.drop)
     assertNull(ComposerRequests.takeLeft("left-d"))
   }
+
+  @Test
+  fun `two links and two pictures for a closed thread are all in its box when it opens, also after 11 seconds, and only once`() {
+    val (one, two) = java.nio.file.Path.of("/one.png") to java.nio.file.Path.of("/two.png")
+    ComposerRequests.keepWords("left-e", "https://a.example/")
+    ComposerRequests.keepDropped("left-e", listOf(one))
+    ComposerRequests.keepWords("left-e", "https://b.example/")
+    ComposerRequests.keepDropped("left-e", listOf(two))
+    ComposerRequests.insertWhenShown("left-e", "@src/a.kt", nowMs = 1_000)
+    val taken = ComposerRequests.takeLeft("left-e", nowMs = 1_001 + ComposerRequests.LEFT_FOR_MS)
+    assertEquals(listOf("https://a.example/", "https://b.example/"), taken?.words)
+    assertEquals(listOf(one, two), taken?.drop)
+    assertNull(taken?.insert, "that one waits for ten seconds only")
+    assertNull(ComposerRequests.takeLeft("left-e"))
+    ComposerRequests.keepWords("left-e", "https://a.example/")
+    ComposerRequests.insertWhenShown("left-e", "@src/a.kt", nowMs = 1_000)
+    assertEquals(listOf("https://a.example/") to "@src/a.kt", ComposerRequests.takeLeft("left-e", nowMs = 1_001)?.let { it.words to it.insert })
+  }
 }

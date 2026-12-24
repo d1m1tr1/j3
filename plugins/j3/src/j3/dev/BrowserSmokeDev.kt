@@ -60,6 +60,14 @@ private fun smokeHome(): Boolean {
          Registry.`is`("ide.browser.jcef.component.update.disable", false)
 }
 
+private val COLOURS = listOf(0xFF0000, 0x00FF00, 0x0000FF, 0xFFFF00)
+
+private fun fourColours(): ByteArray {
+  val image = java.awt.image.BufferedImage(120, 60, java.awt.image.BufferedImage.TYPE_INT_RGB)
+  for (x in 0 until 120) for (y in 0 until 60) image.setRGB(x, y, COLOURS[x / 60 + y / 30 * 2])
+  return java.io.ByteArrayOutputStream().also { javax.imageio.ImageIO.write(image, "png", it) }.toByteArray()
+}
+
 /** Make no outgoing connection. A random path and a fresh cookie name isolate each check on loopback. */
 private class LocalPages(private val run: String) : AutoCloseable {
   private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
@@ -68,6 +76,8 @@ private class LocalPages(private val run: String) : AutoCloseable {
   val base = "http://$host$prefix"
   @Volatile var escaped = false
     private set
+  /** The pages of this server that were asked for. */
+  val asked = java.util.concurrent.ConcurrentLinkedQueue<String>()
 
   fun start() {
     server.createContext("/") { request -> request.use { respond(it) } }
@@ -86,8 +96,12 @@ private class LocalPages(private val run: String) : AutoCloseable {
     val marker = request.requestHeaders["Cookie"].orEmpty().flatMap { it.split(';') }.map { it.trim() }
       .firstOrNull { it.startsWith("$cookie=") }?.substringAfter('=')
     val step = path.removePrefix(prefix)
+    asked += step
     if (step == "blocked") escaped = true
     val title = when (step) {
+      "link" -> "Link"
+      "loop" -> "Loop"
+      "menu" -> "Menu"
       "start" -> if (marker == null) "Controls" else "Unexpected"
       "agent" -> if (marker == null) "Private" else "Unexpected"
       "agent-check" -> if (marker == "private") "AgentReady" else "Unexpected"
@@ -101,7 +115,7 @@ private class LocalPages(private val run: String) : AutoCloseable {
     }
     val set = when (step) {
       "start" -> "user"
-      "agent" -> "private"
+      "agent", "loop" -> "private"
       else -> null
     }
     if (set != null) {
@@ -109,16 +123,27 @@ private class LocalPages(private val run: String) : AutoCloseable {
     }
     request.responseHeaders.set("Content-Type", "text/html; charset=utf-8")
     request.responseHeaders.set("Cache-Control", "no-store")
+    // Each at a place of its own, for a right click there.
+    val places = if (step != "menu") "" else """<style>.at{position:absolute;left:20px;margin:0;padding:4px;height:16px;width:160px;background:#fff}</style>
+      <a class="at" style="top:300px" href="other">link</a><input class="at" style="top:340px" value="words" onselect="document.title='Selected'">
+      <input class="at" style="top:380px" type="password" value="j3-smoke-password">
+      <img class="at" style="top:440px;padding:0;height:60px;width:120px" src="data:image/png;base64,${java.util.Base64.getEncoder().encodeToString(fourColours())}">"""
+    // The loop asks the other server all the time, in a frame. A script of a private page that was allowed can ask it, as before.
+    val target = request.requestURI.rawQuery?.takeIf { it.startsWith("http://127.0.0.1:") && '\'' !in it }.orEmpty()
+    val loop = if (step != "loop") "" else """<iframe id="f"></iframe><script>setInterval(() => {
+      document.getElementById('f').src = '$target?' + Math.random() }, 25)</script>"""
     request.responseHeaders.set("Content-Security-Policy",
-                                "default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'")
+                                (if (step == "loop") "frame-src *; " else if (step == "menu") "img-src data:; " else "") + "default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'")
     val body = """
       <!doctype html><meta charset="utf-8"><title>$title</title>
       ${if (step == "start") DIAGNOSTIC_FIXTURE else ""}
       <style>body{height:4000px}button,input{margin:12px;padding:12px;display:block}</style>
-      <button onclick="document.title='Clicked'">Activate</button>
+      <button onclick="${if (step == "link") "location.href='$target'" else "document.title='Clicked'"}">Activate</button>
       <input aria-label="Trial field" oninput="if(this.value==='hello')document.title='Typed'"
         onkeydown="if(event.key==='Enter')document.title='Pressed'">
       <input type="password" value="j3-smoke-password" aria-label="Password">
+      $loop
+      $places
       <script>window.onscroll=()=>{if(scrollY>0)document.title='Scrolled'}</script>
     """.trimIndent().toByteArray()
     request.sendResponseHeaders(200, body.size.toLong())
@@ -126,7 +151,7 @@ private class LocalPages(private val run: String) : AutoCloseable {
   }
 }
 
-private class SmokeRun(private val project: Project, private val fixture: LocalPages) {
+private class SmokeRun(private val project: Project, private val fixture: LocalPages, private val run: String) {
   private val tabs = mutableListOf<BrowserTabFile>()
   private val first = UUID.randomUUID().toString()
   private val second = UUID.randomUUID().toString()
@@ -338,7 +363,7 @@ private class SmokeRun(private val project: Project, private val fixture: LocalP
   private suspend fun inspector(tab: BrowserTabFile) {
     step = "developer-tools"
     suspend fun click() = withContext(Dispatchers.EDT) {
-      clickToolbar(tab, "Developer Tools")
+      clickToolbar(tab, "Developer tools")
       check(java.awt.Window.getWindows().none { it is javax.swing.JDialog && it.isShowing && it.title == "Developer Tools" })
     }
     click()
@@ -353,6 +378,120 @@ private class SmokeRun(private val project: Project, private val fixture: LocalP
     while (inspectors().isEmpty()) delay(100)
     check(inspectors(close = true).size == 1)
     while (inspectors().isNotEmpty()) delay(100)
+  }
+
+  /** Where the user goes by the address needs no question for the agent; where a page went by itself does, until the user types it again. */
+  private suspend fun typed() = LocalPages("$run-2").use { other ->
+    other.start()
+    val tab = open("user", "SignedIn")
+    suspend fun click(): Boolean {
+      val button = ref(read(tab), "button Activate")
+      var preview: Boolean? = null
+      val reply = browserCall(first, "click", tab.tabId, WebCommand.Click(button), BrowserGate { _, user -> preview = user; true }) { true }
+      // A press that leaves the page is answered as stale.
+      check(!reply.error || tab.caption == "Link" || tab.caption == "Separate")
+      return checkNotNull(preview)
+    }
+    step = "typed-address"
+    type(tab, fixture.base + "link?" + other.base + "other")
+    waitTitle(tab, "Link")
+    check(click())
+    step = "typed-link"
+    // The press of the agent followed the link of the page to the second server.
+    waitTitle(tab, "Separate")
+    check(!click())
+    waitTitle(tab, "Clicked")
+    step = "typed-again"
+    type(tab, other.base + "other")
+    waitTitle(tab, "Separate")
+    check(click())
+  }
+
+  /** The user goes to another local server in a tab of the agent, whose page asks that server all the time. */
+  private suspend fun shared() = LocalPages("$run-3").use { other ->
+    other.start()
+    step = "shared-open"
+    val opened = browserCall(first, "open", null, WebCommand.Navigate(fixture.base + "loop?" + other.base + "other"), trial(first)) { true }
+    check(!opened.error)
+    val tab = withContext(Dispatchers.EDT) {
+      FileEditorManager.getInstance(project).openFiles.filterIsInstance<BrowserTabFile>().single { it.tabId == opened.text }.also { tabs.add(it) }
+    }
+    waitTitle(tab, "Loop")
+    delay(400)
+    check(other.asked.isEmpty())
+    step = "shared-typed"
+    type(tab, other.base + "agent")
+    waitTitle(tab, "Private")
+    check(other.asked.toList() == listOf("agent"))
+    step = "shared-agent"
+    val button = ref(read(tab), "button Activate")
+    check(!browserCall(first, "click", tab.tabId, WebCommand.Click(button), BrowserGate { _, user -> user }) { true }.error)
+    waitTitle(tab, "Clicked")
+    step = "shared-back"
+    clickToolbar(tab, "Back")
+    waitTitle(tab, "Loop")
+    type(tab, fixture.base + "agent-check")
+    waitTitle(tab, "AgentReady")
+  }
+
+  /** A right click of the user on a link, a field and a password: what the menu is told, and an edit that reaches the field. No menu is opened, and nothing goes to the clipboard. */
+  private suspend fun menus() {
+    val tab = open("menu", "Menu")
+    step = "menu-spots"
+    delay(400)
+    suspend fun click(y: Int): j3.browser.WebSpot = withContext(Dispatchers.EDT) {
+      val view = checkNotNull(j3.ui.web.browserViewOf(tab.tabId))
+      val shown = view.onMenu
+      val spots = ArrayList<j3.browser.WebSpot>()
+      view.onMenu = { spots += it }
+      try {
+        val target = checkNotNull(javax.swing.SwingUtilities.getDeepestComponentAt(view.component, 40, y))
+        val at = javax.swing.SwingUtilities.convertPoint(view.component, 40, y, target)
+        for (id in listOf(java.awt.event.MouseEvent.MOUSE_PRESSED, java.awt.event.MouseEvent.MOUSE_RELEASED)) {
+          target.dispatchEvent(java.awt.event.MouseEvent(target, id, System.currentTimeMillis(), java.awt.event.InputEvent.BUTTON3_DOWN_MASK, at.x, at.y, 1,
+                                                         id == java.awt.event.MouseEvent.MOUSE_PRESSED, java.awt.event.MouseEvent.BUTTON3))
+        }
+        withTimeoutOrNull(3_000) { while (spots.isEmpty()) delay(50) }
+        delay(200)
+        spots.single()
+      }
+      finally {
+        view.onMenu = shown
+      }
+    }
+    check(click(308).let { it.link == fixture.base + "other" && !it.field && it.picture == null })
+    step = "menu-password"
+    check(click(388).let { it.field && j3.browser.WebEdit.COPY !in it.can && j3.browser.WebEdit.CUT !in it.can })
+    step = "menu-field"
+    val field = click(348)
+    check(field.field && j3.browser.WebEdit.COPY in field.can)
+    check(withContext(Dispatchers.EDT) { checkNotNull(j3.ui.web.browserViewOf(tab.tabId)).edit(j3.browser.WebEdit.SELECT_ALL, field) })
+    waitTitle(tab, "Selected")
+    for (zoomed in listOf(false, true)) {
+      step = "menu-picture-zoom=$zoomed"
+      if (zoomed) {
+        withContext(Dispatchers.EDT) { checkNotNull(j3.ui.web.browserViewOf(tab.tabId)).zoom(1) }
+        delay(500)
+      }
+      val picture = click(if (zoomed) 506 else 460)
+      check(picture.hasPicture && picture.picture == null)
+      val png = checkNotNull(withContext(Dispatchers.EDT) { checkNotNull(j3.ui.web.browserViewOf(tab.tabId)).picture(picture) })
+      val cut = javax.imageio.ImageIO.read(png.inputStream())
+      val (right, down) = cut.width - 4 to cut.height - 4
+      check(listOf(cut.getRGB(3, 3), cut.getRGB(right, 3), cut.getRGB(3, down), cut.getRGB(right, down)).map { it and 0xFFFFFF } == COLOURS)
+    }
+    step = "menu-screenshot"
+    check((withContext(Dispatchers.EDT) { checkNotNull(j3.ui.web.browserViewOf(tab.tabId)).run { screenshot(document) } }?.size ?: 0) > 8)
+  }
+
+  /** Types [address] into the bar of [tab] and presses Enter. */
+  private suspend fun type(tab: BrowserTabFile, address: String) = withContext(Dispatchers.EDT) {
+    fun find(c: java.awt.Component): javax.swing.text.JTextComponent? =
+      (c as? javax.swing.text.JTextComponent)?.takeIf { it.isShowing && it.isEditable } ?: (c as? java.awt.Container)?.components?.firstNotNullOfOrNull(::find)
+    val field = checkNotNull(find(FileEditorManager.getInstance(project).getEditors(tab).first().component))
+    field.text = address
+    val enter = javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_ENTER, 0)
+    field.actionMap.get(field.getInputMap(javax.swing.JComponent.WHEN_FOCUSED).get(enter)).actionPerformed(java.awt.event.ActionEvent(field, 0, ""))
   }
 
   suspend fun run(restart: Boolean) {
@@ -424,7 +563,9 @@ private class SmokeRun(private val project: Project, private val fixture: LocalP
     request(agent, "navigate", WebCommand.Navigate(fixture.base + "agent-check"))
     waitTitle(agent, "AgentReady")
     open("other", "Separate", true, second)
-    open("user", "SignedIn")
+    typed()
+    shared()
+    menus()
     // Give Chromium's cookie store time to write before requesting an ordinary app quit.
     delay(1_000)
   }
@@ -450,9 +591,9 @@ internal suspend fun browserSmoke(project: Project, prior: String? = null): Stri
     step = "fixture"
     LocalPages(run).use { fixture ->
       fixture.start()
-      val smoke = SmokeRun(project, fixture)
+      val smoke = SmokeRun(project, fixture, run)
       try {
-        val done = withTimeoutOrNull(51_000) {
+        val done = withTimeoutOrNull(65_000) {
           smoke.run(prior != null)
           true
         }
@@ -463,7 +604,7 @@ internal suspend fun browserSmoke(project: Project, prior: String? = null): Stri
         smoke.close()
       }
     }
-    if (prior == null) "controls=true ownership=true isolation=true stale=true html=true inspector=true diagnostics=true run=$run"
+    if (prior == null) "controls=true ownership=true isolation=true stale=true html=true inspector=true diagnostics=true typed=true shared=true menus=true run=$run"
     else "restored=true private=true"
   }
   catch (e: Exception) {
