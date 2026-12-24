@@ -370,7 +370,7 @@ internal fun revalidateBeforeSend(
     val matches = when {
       live == null -> false
       record.act == IssueAct.MOVE -> live == record.expectedVersion
-      record.expectedVersion.length >= 32 && live.length >= 32 -> live.take(16) == record.expectedVersion.take(16)
+      record.expectedVersion.length == 32 && live.length == 32 -> live.take(16) == record.expectedVersion.take(16)
       else -> live == record.expectedVersion
     }
     if (!matches) {

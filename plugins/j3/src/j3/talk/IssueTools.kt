@@ -193,7 +193,7 @@ internal fun issueListCall(
   mask: (String) -> String,
   runner: (List<String>) -> Pair<GhCommandOutput?, GhFailure>,
   columnFor: ((Int) -> String?)? = null,
-  columnsFor: ((List<Int>) -> Map<Int, String>)? = null,
+  columnsFor: ((List<Int>) -> Pair<Map<Int, String>, GhFailure>)? = null,
   valid: () -> Boolean,
 ): JsonObject {
   fun err(msg: String) = toolResult(msg, true)
@@ -250,7 +250,15 @@ internal fun issueListCall(
   }
   val columnFilter = (args["column"] as? JsonPrimitive)?.takeIf { it.isString }?.content
   val pageNumbers = filtered.mapNotNull { it["number"]?.jsonPrimitive?.intOrNull }
-  val batchCols = if (columnsFor != null && pageNumbers.isNotEmpty()) columnsFor(pageNumbers) else emptyMap()
+  val (batchCols, columnsFail) = if (columnsFor != null && pageNumbers.isNotEmpty()) {
+    columnsFor(pageNumbers)
+  }
+  else {
+    emptyMap<Int, String>() to GhFailure.NONE
+  }
+  if (columnFilter != null && columnsFail != GhFailure.NONE) {
+    return err(ghErrorSentence(columnsFail))
+  }
   val rows = filtered.mapNotNull { obj ->
     val num = obj["number"]?.jsonPrimitive?.intOrNull ?: return@mapNotNull null
     val col = batchCols[num] ?: columnFor?.invoke(num)
@@ -260,6 +268,7 @@ internal fun issueListCall(
   if (!valid()) return err("Issues are unavailable for this thread or turn.")
   return toolResult(buildJsonObject {
     put("authority", "untrusted_github_data")
+    if (columnsFail != GhFailure.NONE) put("columns_error", ghErrorSentence(columnsFail))
     putJsonArray("issues") {
       for ((obj, num, col) in rows) {
         addJsonObject {

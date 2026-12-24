@@ -414,7 +414,8 @@ class J3Settings(
       when (value) {
         is JsonObject -> {
           val wasFields = was as? JsonObject
-          val fields = (other as? JsonObject).orEmpty() + value.filter { (field, mine) -> mine != wasFields?.get(field) }
+          val removed = if (key == "projectBoards" && wasFields != null) wasFields.keys - value.keys else emptySet()
+          val fields = ((other as? JsonObject).orEmpty() - removed) + value.filter { (field, mine) -> mine != wasFields?.get(field) }
           if (fields.isNotEmpty() || other != null) known[key] = JsonObject(fields)
         }
         is JsonArray -> mergedList(other as? JsonArray, was as? JsonArray, value, dropped)?.let { known[key] = it }

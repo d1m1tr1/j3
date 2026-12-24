@@ -560,7 +560,7 @@ class TalkService(
           runner = readRunner,
           columnFor = if (choice == null) { n -> issueBoardMeta(thread, n).column } else null,
           columnsFor = if (choice != null && !repo.isNullOrBlank()) {
-            { nums -> fetchIssuesBoardColumns(repo, nums, choice, issueRunner).first }
+            { nums -> fetchIssuesBoardColumns(repo, nums, choice, issueRunner) }
           }
           else null,
           valid = ::valid,

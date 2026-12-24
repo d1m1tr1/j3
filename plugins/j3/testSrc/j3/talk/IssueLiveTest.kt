@@ -516,7 +516,7 @@ class IssueLiveTest {
     val (gh, log) = writeFakeGh("""
       case "${'$'}STDIN_DATA" in
         *projectsV2*)
-          echo '{"data":{"repository":{"projectsV2":{"nodes":[{"id":"PVT_1","title":"Main","owner":{"login":"acme"},"items":{"totalCount":5},"fields":{"nodes":[{"name":"Status","options":[{"name":"Todo"},{"name":"Doing"}]}]}}]}}}}' ;;
+          echo '{"data":{"repository":{"projectsV2":{"nodes":[{"id":"PVT_1","title":"Main","closed":false,"viewerCanUpdate":true,"owner":{"login":"acme"},"items":{"totalCount":5},"fields":{"nodes":[{"name":"Status","options":[{"name":"Todo"},{"name":"Doing"}]}]}}]}}}}' ;;
         *projectItems*)
           echo '{"data":{"repository":{"issue":{"id":"I_5","projectItems":{"nodes":[]}}},"node":{"fields":{"nodes":[{"id":"FLD_1","name":"Status","options":[{"id":"OPT_TODO","name":"Todo"},{"id":"OPT_DOING","name":"Doing"}]}]}}}}' ;;
         *addProjectV2ItemById*)
@@ -637,10 +637,13 @@ class IssueLiveTest {
     val reloaded = J3Settings(settingsFile).also { it.load() }
     assertEquals("PVT_1", reloaded.values.value.projectBoards["/projA"]?.boardId)
 
-    // Removing the board choice also revokes grants.
+    // Removing the board choice also revokes grants AND stays removed after reload.
     store.setIssueAutoGrant(tProjA1.id, grant)
     settings.setProjectBoard("/projA", null) { proj -> store.clearProjectIssueGrants(proj) }
     assertNull(store.get(tProjA1.id)!!.issueAutoGrant)
+    assertNull(settings.values.value.projectBoards["/projA"])
+    val reloadedAfterRemove = J3Settings(settingsFile).also { it.load() }
+    assertNull(reloadedAfterRemove.values.value.projectBoards["/projA"])
   }
 
   @Test
@@ -971,13 +974,25 @@ class IssueLiveTest {
     assertEquals(mapOf(1 to "Todo", 2 to "Doing"), cols)
     assertEquals(1, graphqlCalls)
 
-    // 4. Two-part version: read with board -> board becomes unreadable -> EDIT succeeds, while MOVE still compares both parts.
+    // 4. Two-part version: same timestamp + different column -> EDIT accepts, MOVE rejects; changed timestamp -> both reject.
     val verWithBoard = issueVersion("2026-12-24T12:00:00Z", "PVT_A", "ITEM_1", "FLD_1", "Todo")
-    val verNoBoard = issueVersion("2026-12-24T12:00:00Z")
+    val verOtherCol = issueVersion("2026-12-24T12:00:00Z", "PVT_A", "ITEM_1", "FLD_1", "Doing")
+    val verOtherTime = issueVersion("2026-12-24T12:05:00Z", "PVT_A", "ITEM_1", "FLD_1", "Todo")
     assertEquals(32, verWithBoard.length)
     val editRec = IssueChangeRecord("e1", "re1", IssueAct.EDIT, "acme/shop", "100", "a1", false, number = 5, title = "New", expectedVersion = verWithBoard)
     val moveRec = IssueChangeRecord("m1", "rm1", IssueAct.MOVE, "acme/shop", "100", "a1", false, number = 5, boardId = "PVT_A", toColumn = "Doing", expectedVersion = verWithBoard)
-    assertNull(revalidateBeforeSend(editRec, PermissionMode.FULL_ACCESS, IssueRepoContext("acme/shop", "100", "a1", false, currentVersion = verNoBoard), userPressedCard = false))
-    assertNotNull(revalidateBeforeSend(moveRec, PermissionMode.FULL_ACCESS, IssueRepoContext("acme/shop", "100", "a1", false, currentVersion = verNoBoard), userPressedCard = false))
+    assertNull(revalidateBeforeSend(editRec, PermissionMode.FULL_ACCESS, IssueRepoContext("acme/shop", "100", "a1", false, currentVersion = verOtherCol, boardId = "PVT_A"), userPressedCard = false))
+    assertNotNull(revalidateBeforeSend(moveRec, PermissionMode.FULL_ACCESS, IssueRepoContext("acme/shop", "100", "a1", false, currentVersion = verOtherCol, boardId = "PVT_A"), userPressedCard = false))
+    assertNotNull(revalidateBeforeSend(editRec, PermissionMode.FULL_ACCESS, IssueRepoContext("acme/shop", "100", "a1", false, currentVersion = verOtherTime, boardId = "PVT_A"), userPressedCard = false))
+    assertNotNull(revalidateBeforeSend(moveRec, PermissionMode.FULL_ACCESS, IssueRepoContext("acme/shop", "100", "a1", false, currentVersion = verOtherTime, boardId = "PVT_A"), userPressedCard = false))
+
+    // 5. Batch column failure reports error when filtering by column, and sets columns_error when unfiltered.
+    val listRunner: (List<String>) -> Pair<GhCommandOutput?, GhFailure> = {
+      GhCommandOutput(0, """[{"number":1,"title":"Bug","state":"open","labels":[],"updated_at":"2026-12-24T10:00:00Z"}]""", "") to GhFailure.NONE
+    }
+    assertTrue(isError(issueListCall("acme/shop", buildJsonObject { put("column", "Todo") }, { it }, listRunner, columnsFor = { emptyMap<Int, String>() to GhFailure.FORBIDDEN }) { true }))
+    val unfiltered = issueListCall("acme/shop", JsonObject(emptyMap()), { it }, listRunner, columnsFor = { emptyMap<Int, String>() to GhFailure.FORBIDDEN }) { true }
+    assertFalse(isError(unfiltered))
+    assertNotNull(Json.parseToJsonElement(replyText(unfiltered)).jsonObject["columns_error"])
   }
 }

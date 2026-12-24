@@ -148,8 +148,8 @@ private const val BOARD_ITEMS_PAGE = 100
 private fun parseBoardNodes(nodes: JsonArray, fallbackOwner: String, linkedToRepo: Boolean): List<GitHubBoardOption> =
   nodes.mapNotNull { el ->
     val node = el as? JsonObject ?: return@mapNotNull null
-    if (node["closed"]?.jsonPrimitive?.booleanOrNull == true) return@mapNotNull null
-    if (node["viewerCanUpdate"]?.jsonPrimitive?.booleanOrNull == false) return@mapNotNull null
+    if ((node["closed"] as? JsonPrimitive)?.booleanOrNull != false) return@mapNotNull null
+    if ((node["viewerCanUpdate"] as? JsonPrimitive)?.booleanOrNull != true) return@mapNotNull null
     val id = node["id"]?.jsonPrimitive?.content ?: return@mapNotNull null
     val title = node["title"]?.jsonPrimitive?.content ?: return@mapNotNull null
     val boardOwner = (node["owner"] as? JsonObject)?.get("login")?.jsonPrimitive?.content ?: fallbackOwner
@@ -278,7 +278,7 @@ internal fun fetchIssuesBoardColumns(
   val boardId = choice.boardId
   val (owner, name) = splitOwnerRepo(repo) ?: return emptyMap<Int, String>() to GhFailure.OTHER
   val aliases = numbers.distinct().joinToString("\n") { num ->
-    """i_$num: issue(number: $num) { projectItems(first: $BOARD_ITEMS_PAGE) { nodes { project { id } fieldValueByName(name: "Status") { ... on ProjectV2ItemFieldSingleSelectValue { name } } } } }"""
+    """i_$num: issue(number: $num) { projectItems(first: $BOARD_ITEMS_PAGE) { pageInfo { hasNextPage } nodes { project { id } fieldValueByName(name: "Status") { ... on ProjectV2ItemFieldSingleSelectValue { name } } } } }"""
   }
   val payload = buildJsonObject {
     put("query", "query(\$owner: String!, \$name: String!) { repository(owner: \$owner, name: \$name) { $aliases } }")
@@ -288,19 +288,28 @@ internal fun fetchIssuesBoardColumns(
   if (res == null || fail != GhFailure.NONE) return emptyMap<Int, String>() to fail
   val root = runCatching { BOARD_JSON.parseToJsonElement(res.stdout).jsonObject }.getOrNull()
     ?: return emptyMap<Int, String>() to GhFailure.OTHER
-  if ("errors" in root) return emptyMap<Int, String>() to classifyGhFailure(root["errors"].toString())
   val repoNode = (root["data"] as? JsonObject)?.get("repository") as? JsonObject
-    ?: return emptyMap<Int, String>() to GhFailure.OTHER
+  if ("errors" in root && repoNode == null) {
+    return emptyMap<Int, String>() to classifyGhFailure(root["errors"].toString())
+  }
+  if (repoNode == null) return emptyMap<Int, String>() to GhFailure.OTHER
   val columns = LinkedHashMap<Int, String>()
+  var partialFailure = GhFailure.NONE
+  if ("errors" in root) partialFailure = classifyGhFailure(root["errors"].toString())
   for (num in numbers.distinct()) {
-    val items = ((repoNode["i_$num"] as? JsonObject)?.get("projectItems") as? JsonObject)?.get("nodes") as? JsonArray ?: continue
+    val conn = (repoNode["i_$num"] as? JsonObject)?.get("projectItems") as? JsonObject ?: continue
+    val items = conn["nodes"] as? JsonArray ?: continue
+    val hasNext = (conn["pageInfo"] as? JsonObject)?.get("hasNextPage")?.jsonPrimitive?.booleanOrNull == true
     val item = items.mapNotNull { it as? JsonObject }
       .firstOrNull { (it["project"] as? JsonObject)?.get("id")?.jsonPrimitive?.content == boardId }
-      ?: continue
+    if (item == null) {
+      if (hasNext) partialFailure = GhFailure.OTHER
+      continue
+    }
     val col = (item["fieldValueByName"] as? JsonObject)?.get("name")?.jsonPrimitive?.content ?: continue
     columns[num] = col
   }
-  return columns to GhFailure.NONE
+  return columns to partialFailure
 }
 
 /**
