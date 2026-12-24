@@ -4764,9 +4764,8 @@ class ThreadSession(
         j3.artifacts.captureTurnArtifacts(turn, changed, otherOnlyEdited, folder, mask)
           ?.copy(turnKey = turnKey)
           ?.let { record ->
-            store.update(threadId) { current ->
-              val updated = current.turnArtifacts.filterNot { it.turnKey == turnKey || (it.turnKey == null && it.turn == turn) } + record
-              current.copy(turnArtifacts = j3.artifacts.boundTurnArtifacts(updated))
+            store.setTurnArtifacts(threadId) { kept ->
+              j3.artifacts.boundTurnArtifacts(kept.filterNot { it.turnKey == turnKey || (it.turnKey == null && it.turn == turn) } + record)
             }
           }
       }
