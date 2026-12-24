@@ -33,7 +33,8 @@ class ThreadRenamingTest {
       val saved = ArrayList<J3Thread>()
       val failed = ArrayList<String>()
       var broken = false
-      val renames = ThreadRenaming(background, store::get, { of, name -> if (broken) throw IOException("no space") else store.setTitle(of, name) }, { saved += it }, { _, words -> failed += words })
+      val saves = j3.threads.NameSaves(background, { of, name -> if (broken) throw IOException("no space") else store.setTitle(of, name) }, { saved += it })
+      val renames = ThreadRenaming(store::get, saves) { failed += it }
       test(store, id, renames, saved, failed) { broken = it }
     }
   }
@@ -92,18 +93,89 @@ class ThreadRenamingTest {
     assertEquals(1, closed.size, "it is closed once")
   }
 
+  /** Two windows on one thread named Totals. Its writes wait until they are let go; those of another thread do not. */
+  private class Windows(scope: kotlinx.coroutines.CoroutineScope) {
+    @Volatile var thread = J3Thread("t", "Totals", "/tmp", "claude", null, ThreadState.IDLE, null, 0, 0).copy(ownName = j3.threads.OwnName("Totals", "Auto"))
+    val written: MutableList<String> = java.util.Collections.synchronizedList(ArrayList<String>())
+    val gate = java.util.concurrent.CountDownLatch(1)
+    val saves = j3.threads.NameSaves(scope, { id, name ->
+      if (id == "t") check(gate.await(10, java.util.concurrent.TimeUnit.SECONDS))
+      written += "$id $name"
+      thread.copy(title = name.ifBlank { "Auto" }).also { if (id == "t") thread = it }
+    }, {})
+    val one = ThreadRenaming({ thread.copy(id = it) }, saves) {}
+    val two = ThreadRenaming({ thread.copy(id = it) }, saves) {}
+  }
+
+  private fun ThreadRenaming.name(typed: String, id: String = "t") = keep(begin(id, RenamePlace.ROW)!!, typed)
+
   @Test
-  fun `of two names given one after the other the second stays`() = withTempHome {
-    agentTest { background ->
-      val thread = J3Thread("t", "Totals", "/tmp", "claude", null, ThreadState.IDLE, null, 0, 0)
-      val written = java.util.Collections.synchronizedList(ArrayList<String>())
-      val renames = ThreadRenaming(background, { thread }, { _, name -> if (name == "First") Thread.sleep(200); written += name; null }, {}, { _, _ -> })
-      val one = renames.keep(renames.begin("t", RenamePlace.ROW)!!, "First")!!
-      val two = renames.keep(renames.begin("t", RenamePlace.ROW)!!, "Second")!!
-      one.join()
-      two.join()
-      assertEquals(listOf("First", "Second"), written.toList())
+  fun `the old name entered while another is being saved is saved after it, and the field begins with the one that comes`() = agentTest { background ->
+    val w = Windows(background)
+    w.one.name("Cart")
+    val again = w.one.begin("t", RenamePlace.ROW)!!
+    assertEquals("Cart", again.text)
+    // Untouched it is nothing to save; the old name is.
+    assertNull(w.one.keep(again, "Cart"))
+    val back = w.one.name("Totals")!!
+    w.gate.countDown()
+    back.join()
+    assertEquals(listOf("t Cart", "t Totals"), w.written.toList())
+    // An empty field that waits brings the automatic name.
+    assertEquals("Totals", w.one.begin("t", RenamePlace.ROW)!!.text)
+  }
+
+  @Test
+  fun `a name entered over one that another window gave meanwhile is saved, and a waiting empty one begins with the automatic name`() = agentTest { background ->
+    val w = Windows(background)
+    val open = w.one.begin("t", RenamePlace.ROW)!!
+    w.two.name("")
+    assertEquals("Auto", w.two.begin("t", RenamePlace.ROW)!!.text)
+    val last = w.one.keep(open, "Totals")!!
+    w.gate.countDown()
+    last.join()
+    assertEquals(listOf("t ", "t Totals"), w.written.toList())
+  }
+
+  @Test
+  fun `the names of a thread are saved in the order they were given in, whatever window gave them, and another thread does not wait`() = agentTest { background ->
+    val w = Windows(background)
+    val names = List(20) { "Name $it" }
+    val jobs = names.mapIndexed { at, name -> (if (at % 2 == 0) w.one else w.two).name(name)!! }
+    val other = w.two.name("Other", id = "u")!!
+    other.join()
+    assertEquals(listOf("u Other"), w.written.toList())
+    w.gate.countDown()
+    jobs.forEach { it.join() }
+    assertEquals(names.map { "t $it" }, w.written.filter { it.startsWith("t ") })
+    assertEquals(null, w.saves.waiting("t"), "nothing is kept of what is done")
+  }
+
+  @Test
+  fun `a name that was given is saved also when all is closed meanwhile`() = agentTest { background ->
+    val app = kotlinx.coroutines.CoroutineScope(background.coroutineContext + kotlinx.coroutines.SupervisorJob())
+    val w = Windows(app)
+    val jobs = listOf(w.one.name("First")!!, w.one.name("Second")!!)
+    app.coroutineContext[kotlinx.coroutines.Job]!!.cancel()
+    w.gate.countDown()
+    jobs.forEach { it.join() }
+    assertEquals(listOf("t First", "t Second"), w.written.toList())
+  }
+
+  @Test
+  fun `the field of a tab is let go when its edit ends`() = rig { _, id, renames, _, _, _ ->
+    for (end in listOf<(Renaming) -> Unit>({ renames.leave(it) }, { renames.keep(it, "Cart") }, { renames.keep(it, it.text) })) {
+      val of = renames.begin(id, RenamePlace.TAB)!!
+      renames.closeTab = {}
+      end(of)
+      assertNull(renames.closeTab)
     }
+    // The late end of an edit that was replaced lets go of nothing that is newer.
+    val old = renames.begin(id, RenamePlace.TAB)!!
+    renames.begin(id, RenamePlace.TAB)
+    renames.closeTab = {}
+    renames.leave(old)
+    assertEquals(true, renames.closeTab != null)
   }
 
   @Test

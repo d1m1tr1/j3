@@ -1066,13 +1066,7 @@ internal class ThreadsController(private val project: Project, private val scope
   }
 
   /** The name that is edited now, in the list or on a tab. */
-  internal val renames = ThreadRenaming(
-    scope, sessions.store::get,
-    // On the disk first, off the UI thread. It is no change of the thread's work: its place and "Continue at reset" stay (#99).
-    write = { id, name -> sessions.store.setTitle(id, name, sessions.talk.secretsOf(id)) },
-    saved = { thread -> thread.nameToSend?.let { sessions.getOrNull(thread.id)?.sendTitleIfActive(it) } },
-    failed = { _, words -> bars.say(SettleBar(RENAME_BAR, words, canUndo = false)) },
-  )
+  internal val renames = ThreadRenaming(sessions.store::get, sessions.nameSaves) { words -> bars.say(SettleBar(RENAME_BAR, words, canUndo = false)) }
 
   /** The thread whose row has the focus of the list, as the list says it. On the UI thread. */
   internal var focusedRow: String? = null

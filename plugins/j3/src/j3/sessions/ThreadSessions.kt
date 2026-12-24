@@ -30,6 +30,15 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
     store.onThread = { before, now -> j3.changes.askOf(before, now)?.let { j3.changes.FolderAsks.getInstance().ask(now.workDir, it) } }
   }
 
+  /**
+   * The names that the user gives threads, from every window. On the disk first. It is no change of the thread's work: its place and
+   * "Continue at reset" stay (#99).
+   */
+  internal val nameSaves = j3.threads.NameSaves(
+    scope, write = { id, name -> store.setTitle(id, name, talk.secretsOf(id)) },
+    saved = { thread -> thread.nameToSend?.let { getOrNull(thread.id)?.sendTitleIfActive(it) } },
+  )
+
   /** The review comments waiting to be sent, for all threads. */
   val comments: ReviewComments = ReviewComments()
 

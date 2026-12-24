@@ -4,11 +4,9 @@ import j3.threads.J3Thread
 import j3.threads.TITLE_MAX_CHARS
 import j3.threads.automaticNameOf
 import j3.threads.effectiveOwnName
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.launch
 import java.text.MessageFormat
 import java.util.ResourceBundle
 
@@ -24,12 +22,25 @@ enum class RenamePlace { ROW, TAB }
  * The name of the thread [threadId] is being edited: the field begins with [text], and shows [automatic] while it is empty. Each edit is one
  * of its own, also a second one of the same name: no `data class`.
  */
-class Renaming(val threadId: String, val text: String, val automatic: String, val place: RenamePlace)
+class Renaming(
+  val threadId: String, val text: String, val automatic: String, val place: RenamePlace,
+  /** The name it began with is one that the user gave. */
+  val own: Boolean = false,
+)
 
-/** The field for the name of [thread]: with nothing in it where the thread has no message and no name yet. */
-internal fun renamingOf(thread: J3Thread, place: RenamePlace): Renaming {
-  val fresh = effectiveOwnName(thread) == null && !j3.projects.threadStarted(thread) && (thread.title.isBlank() || thread.title == "New thread")
-  return Renaming(thread.id, if (fresh) "" else thread.title, automaticNameOf(thread).ifBlank { renameWord("rename.empty.default") }, place)
+/** The name [text] that a thread has, and whether it is the user's [own]. */
+private class NameThen(val text: String, val own: Boolean)
+
+/** The name of [thread] after the one that waits to be saved, [waiting], as it was typed; null when none waits. */
+private fun nameThen(thread: J3Thread, waiting: String?): NameThen =
+  if (waiting == null) NameThen(thread.title, effectiveOwnName(thread) != null)
+  else j3.threads.cleanTitle(waiting)?.let { NameThen(it, own = true) } ?: NameThen(automaticNameOf(thread), own = false)
+
+/** The field for the name of [thread], with [waiting] still to be saved: with nothing in it where the thread has no message and no name yet. */
+internal fun renamingOf(thread: J3Thread, place: RenamePlace, waiting: String? = null): Renaming {
+  val name = nameThen(thread, waiting)
+  val fresh = !name.own && !j3.projects.threadStarted(thread) && (name.text.isBlank() || name.text == "New thread")
+  return Renaming(thread.id, if (fresh) "" else name.text, automaticNameOf(thread).ifBlank { renameWord("rename.empty.default") }, place, name.own)
 }
 
 /**
@@ -45,12 +56,11 @@ internal fun nameTakes(kept: Int, typed: String): String {
 }
 
 /**
- * The one name that is edited, in all lists and tabs of a window. [write] saves a name and gives the thread as it is then, null when
- * nothing changed; it throws when the disk refuses. [saved] is told of the new name, [failed] of the sentence for the user.
+ * The one name that is edited, in all lists and tabs of a window. The names go to [saves], which is the app's. [failed] is told the sentence
+ * for the user when the disk refuses.
  */
 internal class ThreadRenaming(
-  private val scope: CoroutineScope, private val get: (String) -> J3Thread?, private val write: (id: String, name: String) -> J3Thread?,
-  private val saved: (J3Thread) -> Unit, private val failed: (threadId: String, words: String) -> Unit,
+  private val get: (String) -> J3Thread?, private val saves: j3.threads.NameSaves, private val failed: (words: String) -> Unit,
 ) {
   private val _now = MutableStateFlow<Renaming?>(null)
   val now: StateFlow<Renaming?> = _now
@@ -58,35 +68,32 @@ internal class ThreadRenaming(
   /** Closes the field on a tab that is open, or waits to open. On the UI thread. */
   var closeTab: (() -> Unit)? = null
 
-  /** The save that was asked for last: the next one waits for it, so of two names of a thread the later one stays. */
-  private var last: Job? = null
-
   /** Opens the field for the thread [threadId], in place of any other one. Null for a thread that is gone. */
   fun begin(threadId: String, place: RenamePlace): Renaming? {
     closeTab.also { closeTab = null }?.invoke()
-    return get(threadId)?.let { renamingOf(it, place) }?.also { _now.value = it }
+    return get(threadId)?.let { renamingOf(it, place, saves.waiting(threadId)) }?.also { _now.value = it }
   }
 
   /** Closes the field [of] with nothing changed. One that was opened since stays. */
   fun leave(of: Renaming) {
-    _now.compareAndSet(of, null)
+    ends(of)
   }
+
+  /** The edit [of] is over: nothing of its field is held any more. False when another one was opened since. */
+  private fun ends(of: Renaming): Boolean = _now.compareAndSet(of, null).also { if (it) closeTab = null }
 
   /**
    * Closes the field [of] and gives the thread the name [typed]; an empty one brings the automatic name back. Null when there is nothing to
    * save, and when another field was opened since. On the UI thread.
    */
   fun keep(of: Renaming, typed: String): Job? {
-    if (!_now.compareAndSet(of, null) || typed == of.text) return null
-    val before = last
-    return scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-      before?.join()
-      try { write(of.threadId, typed)?.let(saved) }
-      catch (e: kotlinx.coroutines.CancellationException) { throw e }
-      catch (e: Exception) {
-        com.intellij.diagnostic.rethrowControlFlowException(e)
-        get(of.threadId)?.let { failed(it.id, renameWord("rename.failed", it.title)) }
-      }
-    }.also { last = it }
+    if (!ends(of) || typed == of.text && stands(of)) return null
+    return saves.save(of.threadId, typed) { get(of.threadId)?.let { failed(renameWord("rename.failed", it.title)) } }
+  }
+
+  /** Whether the thread will still have the name that [of] began with, once all is saved. An automatic one that changed by itself is no other name. */
+  private fun stands(of: Renaming): Boolean {
+    val then = nameThen(get(of.threadId) ?: return true, saves.waiting(of.threadId))
+    return if (of.own) then.own && then.text == of.text else !then.own
   }
 }
