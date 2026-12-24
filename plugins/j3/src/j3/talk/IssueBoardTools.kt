@@ -51,8 +51,19 @@ internal fun executeBoardMoveTwoStep(
   persist: (IssueChangeRecord) -> Unit,
   addCard: () -> Pair<String?, GhFailure>,
   moveCard: (cardItemId: String) -> GhFailure,
+  stillAllowed: () -> String? = { null },
 ): IssueChangeRecord {
   if (record.status != IssueChangeStatus.PENDING_CARD) return record
+  stillAllowed()?.let { refusal ->
+    val failed = record.copy(
+      status = IssueChangeStatus.FAILED_NOT_SENT,
+      resultLine = "Not moved. $refusal",
+      canTryAgain = false,
+      bodyShown = record.bodyShown?.take(200),
+    )
+    persist(failed)
+    return failed
+  }
   val itemId = if (!existingItemId.isNullOrBlank()) {
     existingItemId
   }
@@ -74,6 +85,17 @@ internal fun executeBoardMoveTwoStep(
   }
   val afterStep1 = record.copy(stepOneDone = true, status = IssueChangeStatus.SENDING)
   persist(afterStep1)
+
+  stillAllowed()?.let { refusal ->
+    val partial = afterStep1.copy(
+      status = IssueChangeStatus.FAILED_NOT_SENT,
+      resultLine = "#${record.number} is on the board now, but not in $targetColumn. $refusal",
+      canTryAgain = false,
+      bodyShown = record.bodyShown?.take(200),
+    )
+    persist(partial)
+    return partial
+  }
 
   val moveFail = moveCard(itemId)
   if (moveFail != GhFailure.NONE) {
@@ -162,7 +184,7 @@ internal fun fetchGitHubBoards(
   val root = try { BOARD_JSON.parseToJsonElement(res.stdout).jsonObject } catch (_: Exception) {
     return emptyList<GitHubBoardOption>() to GhFailure.OTHER
   }
-  if ("errors" in root && root["data"] !is JsonObject) {
+  if ("errors" in root) {
     return emptyList<GitHubBoardOption>() to classifyGhFailure(root["errors"].toString())
   }
   val nodes = (root["data"] as? JsonObject)
@@ -255,15 +277,17 @@ internal fun fetchIssueBoardMeta(
   val root = try { BOARD_JSON.parseToJsonElement(res.stdout).jsonObject } catch (_: Exception) {
     return null to GhFailure.OTHER
   }
-  if ("errors" in root && root["data"] !is JsonObject) {
+  if ("errors" in root) {
     return null to classifyGhFailure(root["errors"].toString())
   }
   val data = root["data"] as? JsonObject ?: return null to GhFailure.OTHER
-  val issue = (data["repository"] as? JsonObject)?.get("issue") as? JsonObject ?: return null to GhFailure.NOT_FOUND
+  val repoNode = data["repository"] as? JsonObject ?: return null to GhFailure.OTHER
+  val issue = repoNode["issue"] as? JsonObject ?: return null to GhFailure.NOT_FOUND
   val issueNodeId = issue["id"]?.jsonPrimitive?.content
-  val itemNode = ((issue["projectItems"] as? JsonObject)?.get("nodes") as? JsonArray)
-    ?.mapNotNull { it as? JsonObject }
-    ?.firstOrNull { (it["project"] as? JsonObject)?.get("id")?.jsonPrimitive?.content == boardId }
+  val projectItems = (issue["projectItems"] as? JsonObject)?.get("nodes") as? JsonArray ?: return null to GhFailure.OTHER
+  val itemNode = projectItems
+    .mapNotNull { it as? JsonObject }
+    .firstOrNull { (it["project"] as? JsonObject)?.get("id")?.jsonPrimitive?.content == boardId }
   val cardId = itemNode?.get("id")?.jsonPrimitive?.content
   val column = (itemNode?.get("fieldValueByName") as? JsonObject)?.get("name")?.jsonPrimitive?.content
 
@@ -335,26 +359,45 @@ internal fun executeBoardMoveRecord(
   meta: IssueBoardMeta,
   targetColumn: String,
   persist: (IssueChangeRecord) -> Unit,
+  mask: (String) -> String = { it },
+  stillAllowed: () -> String? = { null },
   runner: (args: List<String>, stdin: String?) -> Pair<GhCommandOutput?, GhFailure>,
 ): IssueChangeRecord {
-  val boardId = meta.boardId ?: record.boardId
-  val fieldId = meta.fieldId
-  val optionId = meta.columnOptionIds[targetColumn]
-  if (boardId.isNullOrBlank() || fieldId.isNullOrBlank() || optionId.isNullOrBlank()) {
+  fun refuseMove(reason: String): IssueChangeRecord {
     val failed = record.copy(
       status = IssueChangeStatus.FAILED_NOT_SENT,
-      resultLine = "Not moved. The board does not have column '$targetColumn' or a Status field.",
+      resultLine = reason,
       canTryAgain = false,
       bodyShown = record.bodyShown?.take(200),
     )
     persist(failed)
     return failed
   }
+  val boardId = record.boardId
+  if (boardId.isNullOrBlank() || meta.boardId != boardId) {
+    return refuseMove("Not moved. The project's board does not match the confirmed card.")
+  }
+  if (record.toColumn != null && targetColumn != record.toColumn) {
+    return refuseMove("Not moved. The column changed after confirmation.")
+  }
+  if (record.contentHash.isNotEmpty() &&
+      changeContentHash(record.act, record.number, record.title, record.bodyShown, record.labels, targetColumn, record.labelsPresent) != record.contentHash) {
+    return refuseMove("Not moved. The move details changed after confirmation.")
+  }
+  if (maskSecrets(maskBearer(withoutSecrets(mask(targetColumn), emptyList()))) != targetColumn) {
+    return refuseMove("Not moved. The column holds what looks like a password or a key.")
+  }
+  val fieldId = meta.fieldId
+  val optionId = meta.columnOptionIds[targetColumn]
+  if (fieldId.isNullOrBlank() || optionId.isNullOrBlank()) {
+    return refuseMove("Not moved. The board does not have column '$targetColumn' or a Status field.")
+  }
   return executeBoardMoveTwoStep(
     record = record,
     existingItemId = meta.cardId,
     targetColumn = targetColumn,
     persist = persist,
+    stillAllowed = stillAllowed,
     addCard = {
       val issueNodeId = meta.issueNodeId
       if (issueNodeId.isNullOrBlank()) {
@@ -367,13 +410,19 @@ internal fun executeBoardMoveRecord(
           null to fail
         }
         else {
-          val itemId = runCatching {
-            BOARD_JSON.parseToJsonElement(res.stdout).jsonObject["data"]?.jsonObject
-              ?.get("addProjectV2ItemById")?.jsonObject
-              ?.get("item")?.jsonObject
-              ?.get("id")?.jsonPrimitive?.content
-          }.getOrNull()
-          if (itemId.isNullOrBlank()) null to GhFailure.OTHER else itemId to GhFailure.NONE
+          val root = runCatching { BOARD_JSON.parseToJsonElement(res.stdout).jsonObject }.getOrNull()
+          if (root == null || "errors" in root) {
+            null to GhFailure.OTHER
+          }
+          else {
+            val itemId = runCatching {
+              root["data"]?.jsonObject
+                ?.get("addProjectV2ItemById")?.jsonObject
+                ?.get("item")?.jsonObject
+                ?.get("id")?.jsonPrimitive?.content
+            }.getOrNull()
+            if (itemId.isNullOrBlank()) null to GhFailure.OTHER else itemId to GhFailure.NONE
+          }
         }
       }
     },
@@ -382,13 +431,19 @@ internal fun executeBoardMoveRecord(
       val (res, fail) = runner(args, stdin)
       if (res == null || fail != GhFailure.NONE) fail
       else {
-        val updatedId = runCatching {
-          BOARD_JSON.parseToJsonElement(res.stdout).jsonObject["data"]?.jsonObject
-            ?.get("updateProjectV2ItemFieldValue")?.jsonObject
-            ?.get("projectV2Item")?.jsonObject
-            ?.get("id")?.jsonPrimitive?.content
-        }.getOrNull()
-        if (updatedId.isNullOrBlank()) GhFailure.OTHER else GhFailure.NONE
+        val root = runCatching { BOARD_JSON.parseToJsonElement(res.stdout).jsonObject }.getOrNull()
+        if (root == null || "errors" in root) {
+          GhFailure.OTHER
+        }
+        else {
+          val updatedId = runCatching {
+            root["data"]?.jsonObject
+              ?.get("updateProjectV2ItemFieldValue")?.jsonObject
+              ?.get("projectV2Item")?.jsonObject
+              ?.get("id")?.jsonPrimitive?.content
+          }.getOrNull()
+          if (updatedId != itemId) GhFailure.OTHER else GhFailure.NONE
+        }
       }
     },
   )

@@ -538,10 +538,20 @@ class TalkService(
     if (!valid()) return denied()
     val repo = waitRepo(thread)
     val readRunner: (List<String>) -> Pair<GhCommandOutput?, GhFailure> = { ghArgs -> issueRunner(ghArgs, null) }
+    fun boardMetaFor(t: J3Thread, num: Int?): Pair<IssueBoardMeta?, GhFailure> {
+      val choice = projectBoardChoice(t.projectPath)
+      val configured = choice != null && !choice.none && !choice.boardId.isNullOrBlank()
+      return if (configured && !repo.isNullOrBlank() && num != null) {
+        fetchIssueBoardMeta(repo, num, choice, issueRunner)
+      }
+      else {
+        issueBoardMeta(t, num) to GhFailure.NONE
+      }
+    }
     return when (name) {
       TOOL_ISSUE_LIST -> {
         val mask = server.maskActiveSecrets(setOf(self.id))
-        issueListCall(repo, args, mask, readRunner, columnFor = { n -> issueBoardMeta(thread, n).column }, valid = ::valid)
+        issueListCall(repo, args, mask, readRunner, columnFor = { n -> boardMetaFor(thread, n).first?.column }, valid = ::valid)
       }
       TOOL_ISSUE_READ -> {
         val mask = server.maskActiveSecrets(setOf(self.id))
@@ -561,7 +571,7 @@ class TalkService(
           args = args,
           mask = mask,
           runner = readRunner,
-          boardInfo = { n -> issueBoardMeta(thread, n) },
+          boardInfo = { n -> boardMetaFor(thread, n).first ?: IssueBoardMeta() },
           valid = ::valid,
         )
       }
@@ -574,12 +584,7 @@ class TalkService(
         val num = (args["number"] as? JsonPrimitive)?.content?.toIntOrNull()
         val boardChoice = projectBoardChoice(initial.projectPath)
         val boardConfigured = boardChoice != null && !boardChoice.none && !boardChoice.boardId.isNullOrBlank()
-        val (meta, boardFail) = if (boardConfigured && num != null) {
-          fetchIssueBoardMeta(repo, num, boardChoice, issueRunner)
-        }
-        else {
-          issueBoardMeta(initial, num) to GhFailure.NONE
-        }
+        val (meta, boardFail) = boardMetaFor(initial, num)
         if (act == IssueAct.MOVE && (meta == null || boardFail != GhFailure.NONE)) {
           return@synchronized denied("Not moved. ${ghErrorSentence(if (boardFail == GhFailure.NONE) GhFailure.OTHER else boardFail)}")
         }
@@ -655,6 +660,21 @@ class TalkService(
                 meta = effectiveMeta,
                 targetColumn = decision.record.toColumn.orEmpty(),
                 persist = ::persistRecord,
+                mask = server.maskActiveSecrets(setOf(self.id)),
+                stillAllowed = {
+                  val nowT = store.get(self.id)
+                  when {
+                    !valid() -> "The session or turn is no longer active."
+                    nowT == null -> "The thread was removed."
+                    nowT.permissionMode == PermissionMode.PLAN -> "This thread is in Plan mode now."
+                    nowT.permissionMode != PermissionMode.FULL_ACCESS &&
+                      nowT.issueAutoGrant?.covers(liveCtx.repoId, liveCtx.accountHash, liveCtx.isPublic, decision.record.boardId) != true ->
+                      "This thread no longer allows posting without asking."
+                    boardConfigured && projectBoardChoice(nowT.projectPath)?.boardId != decision.record.boardId ->
+                      "The project's board changed."
+                    else -> null
+                  }
+                },
                 runner = issueRunner,
               )
             }

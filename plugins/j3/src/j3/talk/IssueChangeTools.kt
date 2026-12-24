@@ -538,13 +538,24 @@ internal fun issueChangeAgentSentence(record: IssueChangeRecord): String? = when
     if (!record.url.isNullOrBlank()) "Posted: $what (${record.url})." else "Posted: $what."
   }
   IssueChangeStatus.FAILED_NOT_SENT -> {
-    val reason = record.resultLine?.removePrefix("Not posted. ")?.removePrefix("Not moved. ")?.trimEnd('.')
-      ?: "the change was refused"
-    "Not posted because $reason."
+    if (record.act == IssueAct.MOVE && record.stepOneDone) {
+      val target = record.number?.let { "#$it" } ?: "The issue"
+      "$target was added to the board, but not moved to ${record.toColumn.orEmpty()}."
+    }
+    else {
+      val reason = record.resultLine?.removePrefix("Not posted. ")?.removePrefix("Not moved. ")?.trimEnd('.')
+        ?: "the change was refused"
+      "Not posted because $reason."
+    }
   }
   IssueChangeStatus.NOT_KNOWN -> {
     val target = record.number?.let { "#$it" } ?: "the change"
-    "Not known whether $target was posted on ${record.repo}: look first."
+    if (record.act == IssueAct.MOVE && record.stepOneDone) {
+      "$target is on the board now, but not known whether it moved to ${record.toColumn.orEmpty()}: look first."
+    }
+    else {
+      "Not known whether $target was posted on ${record.repo}: look first."
+    }
   }
   IssueChangeStatus.CANCELLED -> {
     if (record.resultLine == "Not posted. j3 was closed.") "Not posted because j3 was closed."
@@ -583,6 +594,7 @@ internal fun handleIssueCardAction(
   column: String? = null,
   now: Long = System.currentTimeMillis(),
   boardMeta: (IssueChangeRecord) -> Pair<IssueBoardMeta?, GhFailure> = { IssueBoardMeta() to GhFailure.NONE },
+  currentBoardId: (() -> String?)? = null,
   fetchContext: (IssueChangeRecord) -> Pair<IssueRepoContext?, GhFailure>,
   runner: (args: List<String>, stdin: String?) -> Pair<GhCommandOutput?, GhFailure>,
 ): IssueChangeRecord? = synchronized(issueThreadLock(threadId)) {
@@ -627,8 +639,26 @@ internal fun handleIssueCardAction(
     return@synchronized limited
   }
 
+  // Fetch board metadata BEFORE final validation so permission mode is checked after all blocking reads (C2).
+  val fetchedBoard = if (working.act == IssueAct.MOVE) {
+    val (meta, bFail) = boardMeta(working)
+    if (meta == null || bFail != GhFailure.NONE) {
+      val canRetry = mayOfferTryAgain(bFail)
+      val failed = working.copy(
+        status = IssueChangeStatus.FAILED_NOT_SENT,
+        resultLine = "Not moved. ${ghErrorSentence(bFail)}",
+        canTryAgain = canRetry,
+        bodyShown = if (canRetry) working.bodyShown else working.bodyShown?.take(200),
+      )
+      updateRecord(failed)
+      return@synchronized failed
+    }
+    meta
+  }
+  else null
+
   val (liveContext, ctxFail) = fetchContext(working)
-  // Re-read thread and mode AFTER the blocking GitHub fetch (C1).
+  // Re-read thread and mode AFTER the blocking GitHub fetches (C1/C2).
   val freshThread = store.get(threadId) ?: return@synchronized existing
   val liveMode = freshThread.permissionMode
   if (liveContext == null || ctxFail != GhFailure.NONE) {
@@ -672,18 +702,8 @@ internal fun handleIssueCardAction(
   val effectiveColumn = column ?: working.toColumn
   val effectiveMask = mask()
   val ended = if (working.act == IssueAct.MOVE) {
-    val (meta, bFail) = boardMeta(working)
-    if (meta == null || bFail != GhFailure.NONE) {
-      val failed = working.copy(
-        status = IssueChangeStatus.FAILED_NOT_SENT,
-        resultLine = "Not moved. ${ghErrorSentence(bFail)}",
-        canTryAgain = mayOfferTryAgain(bFail),
-        bodyShown = if (mayOfferTryAgain(bFail)) working.bodyShown else working.bodyShown?.take(200),
-      )
-      updateRecord(failed)
-      failed
-    }
-    else if (effectiveColumn.isNullOrBlank()) {
+    val meta = fetchedBoard!!
+    if (effectiveColumn.isNullOrBlank()) {
       val failed = working.copy(
         status = IssueChangeStatus.FAILED_NOT_SENT,
         resultLine = "Not moved. Missing destination column.",
@@ -698,6 +718,16 @@ internal fun handleIssueCardAction(
         meta = meta,
         targetColumn = effectiveColumn,
         persist = ::updateRecord,
+        mask = effectiveMask,
+        stillAllowed = {
+          val modeNow = store.get(threadId)?.permissionMode
+          when {
+            modeNow == null -> "The thread was removed."
+            modeNow == PermissionMode.PLAN -> "This thread is in Plan mode now."
+            currentBoardId != null && currentBoardId() != working.boardId -> "The project's board changed."
+            else -> null
+          }
+        },
         runner = runner,
       )
     }
@@ -716,8 +746,10 @@ internal fun handleIssueCardAction(
       runner = runner,
     )
   }
-  // C3: Save "Don't ask again" grant ONLY after the confirmed operation succeeds.
-  if (action == IssueCardAction.DONT_ASK_AGAIN && ended.status == IssueChangeStatus.SUCCEEDED) {
+  // C3 & I2: Save "Don't ask again" grant ONLY after the confirmed operation succeeds
+  // and only if the project's board has not changed in the meantime.
+  val boardUnchanged = currentBoardId == null || currentBoardId() == working.boardId
+  if (action == IssueCardAction.DONT_ASK_AGAIN && ended.status == IssueChangeStatus.SUCCEEDED && boardUnchanged) {
     store.setIssueAutoGrant(
       threadId,
       IssueAutoGrant(

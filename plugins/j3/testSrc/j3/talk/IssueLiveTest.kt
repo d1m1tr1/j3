@@ -794,4 +794,109 @@ class IssueLiveTest {
       talkHome.toFile().deleteRecursively()
     }
   }
+
+  @Test
+  fun codexFixes_c1_c2_i1_i2_i3_m1_boardSafetyAndReadToMoveWorkflow() {
+    // C1: mismatched boardId, changed column, and secret in column are refused before calling gh.
+    val mv = IssueChangeRecord(
+      id = "c1-mv", requestId = "c1-r", act = IssueAct.MOVE, repo = "acme/shop",
+      repoId = "100", accountHash = "a1", isPublic = false, number = 5,
+      boardId = "PVT_A", toColumn = "Doing",
+      contentHash = changeContentHash(IssueAct.MOVE, 5, null, null, emptyList(), "Doing"),
+    )
+    val metaA = IssueBoardMeta(boardId = "PVT_A", fieldId = "FLD_1", columnOptionIds = mapOf("Doing" to "OPT_D", "Done" to "OPT_X"), issueNodeId = "I_5")
+    val metaB = metaA.copy(boardId = "PVT_B")
+    assertEquals(IssueChangeStatus.FAILED_NOT_SENT, executeBoardMoveRecord(mv, metaB, "Doing", {}) { _, _ -> error("must not run") }.status)
+    assertEquals(IssueChangeStatus.FAILED_NOT_SENT, executeBoardMoveRecord(mv, metaA, "Done", {}) { _, _ -> error("must not run") }.status)
+    assertEquals(IssueChangeStatus.FAILED_NOT_SENT, executeBoardMoveRecord(mv, metaA, "Doing", {}, mask = { it.replace("Doing", "[secret]") }) { _, _ -> error("must not run") }.status)
+
+    // C2: stillAllowed refusing after addCard succeeds preserves stepOneDone=true and skips moveCard.
+    var moveCalled = false
+    var step = 0
+    val partial = executeBoardMoveTwoStep(
+      record = mv, existingItemId = null, targetColumn = "Doing", persist = {},
+      addCard = { step = 1; "ITEM_1" to GhFailure.NONE },
+      moveCard = { moveCalled = true; GhFailure.NONE },
+      stillAllowed = { if (step == 1) "This thread is in Plan mode now." else null },
+    )
+    assertTrue(partial.stepOneDone)
+    assertEquals(IssueChangeStatus.FAILED_NOT_SENT, partial.status)
+    assertFalse(moveCalled)
+
+    // M1: partial MOVE sentences preserve stepOneDone.
+    assertEquals(
+      "#5 was added to the board, but not moved to Doing.",
+      issueChangeAgentSentence(partial),
+    )
+    assertEquals(
+      "#5 is on the board now, but not known whether it moved to Doing: look first.",
+      issueChangeAgentSentence(partial.copy(status = IssueChangeStatus.NOT_KNOWN)),
+    )
+
+    // I3: GraphQL response containing "errors" alongside "data" is rejected.
+    val (errBoards, errFail) = fetchGitHubBoards("acme/shop") { _, _ ->
+      GhCommandOutput(0, """{"data":{"repository":{"projectsV2":{"nodes":[]}}},"errors":[{"message":"forbidden"}]}""", "") to GhFailure.NONE
+    }
+    assertTrue(errBoards.isEmpty())
+    assertEquals(GhFailure.FORBIDDEN, errFail)
+
+    // I3: Mismatched updated item id becomes NOT_KNOWN.
+    val mismatchMove = executeBoardMoveRecord(
+      mv, metaA.copy(cardId = "ITEM_EXPECTED"), "Doing", {},
+    ) { _, _ ->
+      GhCommandOutput(0, """{"data":{"updateProjectV2ItemFieldValue":{"projectV2Item":{"id":"ITEM_OTHER"}}}}""", "") to GhFailure.NONE
+    }
+    assertEquals(IssueChangeStatus.NOT_KNOWN, mismatchMove.status)
+
+    // I1 & I5: issue_read returns version -> passed directly to TalkService.issues(MOVE) -> 1 add + 1 update!
+    val (gh, log) = writeFakeGh("""
+      case "${'$'}STDIN_DATA" in
+        *projectItems*)
+          echo '{"data":{"repository":{"issue":{"id":"I_5","projectItems":{"nodes":[]}}},"node":{"fields":{"nodes":[{"id":"FLD_1","name":"Status","options":[{"id":"OPT_D","name":"Doing"}]}]}}}}' ;;
+        *addProjectV2ItemById*)
+          echo '{"data":{"addProjectV2ItemById":{"item":{"id":"ITEM_5"}}}}' ;;
+        *updateProjectV2ItemFieldValue*)
+          echo '{"data":{"updateProjectV2ItemFieldValue":{"projectV2Item":{"id":"ITEM_5"}}}}' ;;
+        *)
+          case "$*" in
+            *"repos/acme/shop/issues/5/comments"*) echo '[]' ;;
+            *"repos/acme/shop/issues/5"*) echo '{"id":5,"number":5,"title":"T","state":"open","user":{"login":"me"},"body":"b","labels":[],"updated_at":"2026-12-24T12:00:00Z"}' ;;
+            *"repos/acme/shop"*) echo '{"id":100,"private":true}' ;;
+            *"user"*) echo '{"id":200,"login":"me"}' ;;
+          esac ;;
+      esac
+    """.trimIndent())
+    val talkHome = Files.createTempDirectory(Path.of("/tmp"), "j3im")
+    val talkStore = ThreadStore(talkHome.resolve("threads"))
+    val t = talkStore.create("/proj", "claude", null, "t", permissionMode = PermissionMode.FULL_ACCESS)
+    talkStore.update(t.id) { it.copy(state = ThreadState.WORKING, turnStartedAt = 1L) }
+    val choice = ProjectBoardChoice(boardId = "PVT_A", title = "Main")
+    val talk = TalkService(
+      store = talkStore, home = talkHome, agentName = { "Claude" }, deliverer = { _, _, _, _, _ -> false },
+      levels = { Level.OFF }, browserTurn = { 1L }, waitRepo = { "acme/shop" },
+      projectBoardChoice = { choice }, issuesEnabled = true,
+      issueRunner = { args, stdin -> runGhWithStdin(args, stdin, executable = gh.toString()) },
+    )
+    try {
+      val tools = talk.toolsFor(t)!!
+      val gen = talk.generationOf(t.id)!!
+      val facts = talk.facts(t.id)!!
+      val readReply = talk.issues(facts, TOOL_ISSUE_READ, buildJsonObject { put("number", 5) }, gen)
+      assertFalse(isError(readReply), replyText(readReply))
+      val readVersion = Json.parseToJsonElement(replyText(readReply)).jsonObject.getValue("version").jsonPrimitive.content
+      val moveReply = talk.issues(facts, TOOL_ISSUE_CHANGE, buildJsonObject {
+        put("act", "move"); put("number", 5); put("column", "Doing"); put("version", readVersion); put("request_id", "mv-real-ver")
+      }, gen)
+      assertFalse(isError(moveReply), replyText(moveReply))
+      assertTrue("succeeded" in replyText(moveReply))
+      val logLines = Files.readAllLines(log)
+      assertEquals(1, logLines.count { "addProjectV2ItemById" in it })
+      assertEquals(1, logLines.count { "updateProjectV2ItemFieldValue" in it })
+      tools.release()
+    }
+    finally {
+      talk.close()
+      talkHome.toFile().deleteRecursively()
+    }
+  }
 }
