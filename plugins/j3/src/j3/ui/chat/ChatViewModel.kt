@@ -2423,7 +2423,15 @@ class ChatViewModel(
       agentName = agent?.name ?: if (missing != null) thread!!.agentId else agentName,
       permissionMode = thread?.permissionMode ?: PermissionMode.SUPERVISED,
       permissionModes = agent?.modes ?: modes,
-      shownModes = j3.sessions.shownModes(agent, modes, session.reportedModes.value, thread?.permissionMode ?: PermissionMode.SUPERVISED),
+      shownModes = j3.sessions.shownModes(
+        agent,
+        modes,
+        session.reportedModes.value,
+        thread?.permissionMode ?: PermissionMode.SUPERVISED,
+        known = if (session.reportedModes.value != null) null else agent?.takeIf { it.learnsModes }?.let { def ->
+          agentModes[def.id]?.takeIf { (cmd, _) -> cmd == def.custom?.command }?.second
+        },
+      ),
       efforts = efforts,
       effortId = thread?.effortId,
       comments = if (thread == null) emptyList() else comments.pending(threadId),

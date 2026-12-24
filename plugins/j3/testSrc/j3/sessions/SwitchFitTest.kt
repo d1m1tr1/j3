@@ -23,6 +23,8 @@ class SwitchFitTest {
   fun `Plan needs a Plan mode`() {
     assertEquals(SwitchFit.Refused("Codex has no Plan mode. Leave Plan to switch."), switchFit(thread(PermissionMode.PLAN), codex, null))
     assertEquals(SwitchFit.Refused("My agent has no Plan mode. Leave Plan to switch."), switchFit(thread(PermissionMode.PLAN), own, setOf(PermissionMode.SUPERVISED)))
+    assertEquals(SwitchFit.Refused("My agent has no Plan mode. Leave Plan to switch."), switchFit(thread(PermissionMode.PLAN), own, null))
+    assertEquals(SwitchFit.Fits(PermissionMode.PLAN), switchFit(thread(PermissionMode.PLAN), own, setOf(PermissionMode.PLAN)))
     assertEquals(SwitchFit.Fits(PermissionMode.PLAN), switchFit(thread(PermissionMode.PLAN), claude, null))
     // Also in a review: the Plan mode of the agent is what keeps it.
     assertEquals(SwitchFit.Fits(PermissionMode.PLAN), switchFit(thread(PermissionMode.PLAN, review = true), claude, null))

@@ -2042,7 +2042,10 @@ class ThreadSession(
       // What was selected in files goes in front of the words, as for a message that starts a turn.
       withTimeoutOrNull(steerTimeoutMs) { connection.steer(Message(withQuotes(quotesOf(message.text, message.quotes), withSelections(selectionsOf(message.text, message.selections, message.selectionsFolder), message.text)), message.attachments)) {
         switchSeams.reached(SwitchStep.CLAIMING)
-        synchronized(gate) { !retired && switching == null && seen == (stops to reservations) && !noAgentYet && modeDue !== connection && openingSegment() == null && !conversationDue() && this@ThreadSession.connection === connection }.also { if (it) went.set(true) }
+        synchronized(gate) {
+          !retired && switching == null && seen == (stops to reservations) && !noAgentYet && modeDue !== connection && openingSegment() == null && !conversationDue() && this@ThreadSession.connection === connection &&
+            !(agent.learnsModes && store.get(threadId)?.permissionMode?.let { supervisedInAutomaticMode(it, _reportedModes.value) } == true)
+        }.also { if (it) went.set(true) }
       } } ?: if (went.get()) SteerOutcome.UNKNOWN else SteerOutcome.NO_RUNNING_TURN
     }
     catch (_: CancellationException) {
@@ -3105,10 +3108,16 @@ class ThreadSession(
     val dispatch = Dispatch {
       switchSeams.reached(SwitchStep.CLAIMING)
       val inMode = backInMode(connection)
+      val autoBlocked = agent.learnsModes && store.get(threadId)?.permissionMode?.let { supervisedInAutomaticMode(it, _reportedModes.value) } == true
       // One step with a Stop and a close: they came first, and nothing goes, or the message went before them.
-      val goes = synchronized(gate) { turnNumber == number && !stopRequested && !retired && switching == null && this.connection === connection && modeDue !== connection }
+      val goes = synchronized(gate) { turnNumber == number && !stopRequested && !retired && switching == null && this.connection === connection && modeDue !== connection && !autoBlocked }
       // The agent left the mode of its review since: the message waits for its next start.
-      if (!goes && (!inMode || modeDue === connection)) {
+      if (!goes && autoBlocked) {
+        val words = supervisedBlockedWords(_reportedModes.value)
+        run.waitsFor = Unstarted(words)
+        store.append(threadId, TranscriptItem.Notice("mode-${System.nanoTime()}", words, isError = true))
+      }
+      else if (!goes && (!inMode || modeDue === connection)) {
         run.waitsFor = Unstarted(switchWord("review.left", agent.name))
         stopReviewer(connection)
       }
@@ -4830,7 +4839,9 @@ class ThreadSession(
     if (agent.learnsModes) {
       val reported = _reportedModes.value
       val answered = mode in j3.agents.J3_ANSWERED_MODES && answersHold(reported)
-      if (!answered && (reported == null || mode !in reported.ids)) return@withLock null
+      val keptAuto = reported == null && mode == PermissionMode.AUTO &&
+        knownModels?.let { kept -> try { kept.modesOf(agent.id, agent.custom?.command)?.contains(PermissionMode.AUTO) } catch (_: Exception) { null } } == true
+      if (!answered && !keptAuto && (reported == null || mode !in reported.ids)) return@withLock null
     }
     modeRevision++
     store.update(threadId) { it.copy(permissionMode = mode, modeBeforePlan = beforePlan(it, mode)) }
@@ -4980,9 +4991,14 @@ class ThreadSession(
   private fun agentIsIn(modeId: String) {
     while (true) {
       val before = _reportedModes.value ?: return
-      if (before.current == modeId || _reportedModes.compareAndSet(before, before.copy(current = modeId))) return
+      if (before.current == modeId || _reportedModes.compareAndSet(before, before.copy(current = modeId))) break
     }
+    // After the mode is known: until then a Supervised message is held.
+    switchingFromAuto = false
   }
+
+  /** True while a mode switch started from an automatic mode (`accept-edits`, `auto`, `full`) and has not yet resolved. */
+  @Volatile private var switchingFromAuto = false
 
   /**
    * A switch of the agent to the mode [to] of its own begins. Until it ends nothing says which of the two modes the
@@ -4992,6 +5008,8 @@ class ThreadSession(
     while (true) {
       val before = _reportedModes.value ?: return null
       if (before.current == to || before.current == null) return null
+      // Before the mode is unknown, so that no Supervised message goes out between the two.
+      switchingFromAuto = isAutomaticModeId(before.current)
       if (_reportedModes.compareAndSet(before, before.copy(current = null))) return before
     }
   }
@@ -5001,7 +5019,10 @@ class ThreadSession(
     if (before == null) return
     while (true) {
       val now = _reportedModes.value ?: return
-      if (now.current != null || _reportedModes.compareAndSet(now, now.copy(current = before.current))) return
+      if (now.current != null || _reportedModes.compareAndSet(now, now.copy(current = before.current))) {
+        switchingFromAuto = false
+        return
+      }
     }
   }
 
@@ -5011,6 +5032,25 @@ class ThreadSession(
   /** A sentence on the mode the agent is in by its own account. */
   private fun whereTheAgentIs(reported: ReportedModes?): String =
     if (reported?.current == null) "It goes by its own permissions." else "It is in ${ownModePhrase(reported.current, reported.names)}."
+
+  private fun isAutomaticModeId(modeId: String?): Boolean {
+    val currentKnown = modeId?.let { j3.agents.customModeIds(listOf(it)).keys.singleOrNull() }
+    return currentKnown in setOf(PermissionMode.AUTO_ACCEPT_EDITS, PermissionMode.AUTO, PermissionMode.FULL_ACCESS)
+  }
+
+  /** True when [mode] is Supervised and [reported] places the agent in `accept-edits`, `auto` or `full` (including mid-switch). */
+  private fun supervisedInAutomaticMode(mode: PermissionMode, reported: ReportedModes?): Boolean {
+    if (mode != PermissionMode.SUPERVISED) return false
+    if (reported?.current == null && switchingFromAuto) return true
+    return isAutomaticModeId(reported?.current)
+  }
+
+  /** Notice shown when a Supervised send is refused because the agent is in `accept-edits`, `auto` or `full`. */
+  private fun supervisedBlockedWords(reported: ReportedModes?): String =
+    if (reported != null && PermissionMode.SUPERVISED in reported.ids)
+      "The agent could not be switched to its Supervised mode, so nothing was sent to it. Send the message again to retry, or pick another mode."
+    else
+      "${agent.name} has no mode that j3 knows as Supervised. ${whereTheAgentIs(reported)} Nothing was sent to it."
 
   /**
    * The thread of an agent the user added holds [mode], and the session has no mode of that meaning. Call under
@@ -5024,15 +5064,14 @@ class ThreadSession(
     val reported = _reportedModes.value
     if (mode in j3.agents.J3_ANSWERED_MODES && (mode == PermissionMode.SUPERVISED || answersHold(reported))) {
       // Never send a Supervised turn while the agent is in a recognized automatic mode (accept-edits, auto, full).
-      val currentKnown = reported?.current?.let { j3.agents.customModeIds(listOf(it)).keys.singleOrNull() }
-      if (atStart && mode == PermissionMode.SUPERVISED && currentKnown in setOf(PermissionMode.AUTO_ACCEPT_EDITS, PermissionMode.AUTO, PermissionMode.FULL_ACCESS)) {
-        if (store.get(threadId)?.opening == true) {
+      if (supervisedInAutomaticMode(mode, reported)) {
+        val words = supervisedBlockedWords(reported)
+        if (atStart && store.get(threadId)?.opening == true) {
           startWaits = unstarted(SwitchProblem.Kind.MODE, switchWord("start.noMode", agent.name, mode.label))
           return false
         }
-        store.append(threadId, TranscriptItem.Notice(
-          "mode-${System.nanoTime()}", "${agent.name} has no mode that j3 knows as ${mode.label}. ${whereTheAgentIs(reported)} Nothing was sent to it.", isError = true,
-        ))
+        store.append(threadId, TranscriptItem.Notice("mode-${System.nanoTime()}", words, isError = true))
+        if (atStart) startWaits = unstarted(SwitchProblem.Kind.MODE, words)
         return false
       }
       // j3's own answers apply the mode. Said once for a session, and only by an agent that has modes.
@@ -5975,6 +6014,33 @@ class ThreadSession(
     connection?.let {
       // Nor one that left the mode of its review.
       if (it.exited?.isCompleted != true && modeDue !== it) {
+        // Refuse Supervised sends on an already-running learning agent that moved itself into accept-edits, auto or full.
+        if (starts && agent.learnsModes && supervisedInAutomaticMode(thread.permissionMode, _reportedModes.value)) {
+          val hasAsking = _reportedModes.value?.let { r -> PermissionMode.SUPERVISED in r.ids } == true
+          if (hasAsking) {
+            val settled = withTimeoutOrNull(modeWaitMs) {
+              while (supervisedInAutomaticMode(store.get(threadId)?.permissionMode ?: return@withTimeoutOrNull false, _reportedModes.value) &&
+                this@ThreadSession.connection === it && !stopRequested && agentModeOrder.isLocked) delay(5)
+              if (supervisedInAutomaticMode(store.get(threadId)?.permissionMode ?: return@withTimeoutOrNull false, _reportedModes.value) &&
+                this@ThreadSession.connection === it && !stopRequested) {
+                applyMode(it, atStart = false, quietRefusal = true)
+              }
+              true
+            }
+            if (settled != true || supervisedInAutomaticMode(store.get(threadId)?.permissionMode ?: thread.permissionMode, _reportedModes.value)) {
+              val words = supervisedBlockedWords(_reportedModes.value)
+              store.append(threadId, TranscriptItem.Notice("mode-${System.nanoTime()}", words, isError = true))
+              startWaits = unstarted(SwitchProblem.Kind.MODE, words)
+              return null
+            }
+          }
+          else {
+            val words = supervisedBlockedWords(_reportedModes.value)
+            store.append(threadId, TranscriptItem.Notice("mode-${System.nanoTime()}", words, isError = true))
+            startWaits = unstarted(SwitchProblem.Kind.MODE, words)
+            return null
+          }
+        }
         if (!starts || !carries || !makesRoom(it, closesBefore)) return it
         try { dropConnection() } finally { synchronized(gate) { replaced = null } }
       }
