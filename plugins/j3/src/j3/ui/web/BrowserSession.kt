@@ -133,6 +133,8 @@ internal class TabHost(
   val talk: () -> j3.talk.TalkService, val open: (NewTab) -> Boolean, val ui: () -> kotlin.coroutines.CoroutineContext, val close: (tabId: String) -> Unit = {},
   /** The start of the turn that the thread is in; null when none runs. */
   val turn: () -> Long? = { null },
+  /** The folder of the thread now; used to check local pages without requiring ApplicationManager in tests. */
+  val workDir: () -> String? = { null },
 )
 
 private fun appHost(project: Project, thread: String) = TabHost(
@@ -140,7 +142,10 @@ private fun appHost(project: Project, thread: String) = TabHost(
   { openBrowserTab(project, thread, it.address, it.agentCreated, it.takenOver, it.segment, it.offered) != null }, { Dispatchers.EDT },
   { id ->
     if (!project.isDisposed) FileEditorManager.getInstance(project).run { openFiles.firstOrNull { it is BrowserTabFile && it.tabId == id }?.let(::closeFile) }
-  }, turn = { j3.sessions.ThreadSessions.getInstance().store.get(thread)?.turnStartedAt })
+  },
+  turn = { j3.sessions.ThreadSessions.getInstance().store.get(thread)?.turnStartedAt },
+  workDir = { j3.sessions.ThreadSessions.getInstance().store.get(thread)?.workDir },
+)
 
 internal fun createBrowserView(
   project: Project, threadId: String, tabId: String, address: String, agentCreated: Boolean, local: LocalHtml? = null,
@@ -193,8 +198,7 @@ internal class LiveTab(
 
   override val localHost = local?.host
   val isWebTab: Boolean get() = local == null
-  private fun currentFolder() = local == null || (!project.isDisposed &&
-    j3.sessions.ThreadSessions.getInstance().store.get(owner)?.workDir == local.folder)
+  private fun currentFolder() = local == null || (!project.isDisposed && host.workDir() == local.folder)
 
   override fun localResource(url: String) = if (closed || !currentFolder()) null else local?.read(url)?.takeIf { !closed && currentFolder() }
 
@@ -469,7 +473,7 @@ internal class LiveTab(
 
   suspend fun act(thread: String, command: WebCommand, gate: BrowserGate, valid: () -> Boolean): WebReply {
     val stamp = access.version
-    if (local != null && command is WebCommand.Navigate && !command.url.startsWith("https://${local.host}/")) return refused()
+    if (local != null && command.acts()) return localReadOnly()
     val (revision, address) = shown
     val target = (command as? WebCommand.Navigate)?.url ?: address
     val preview = local == null && command.acts() && userPreview(thread, target)
@@ -499,6 +503,7 @@ internal class LiveTab(
 }
 
 private fun refused() = WebReply("This browser tab is no longer available to the agent.", error = true)
+private fun localReadOnly() = WebReply("Local pages are read-only for agents. You can list, read, take a screenshot or check diagnostics.", error = true)
 private fun siteRefused() = WebReply("The user did not allow agent actions on this site.", error = true)
 
 /** An action changes the page or opens one. A read only looks at it. */

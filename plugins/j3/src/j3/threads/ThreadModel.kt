@@ -431,6 +431,10 @@ sealed interface TranscriptItem {
     val taskReport: kotlinx.serialization.json.JsonObject? = null,
     /** The ID of a file that the user can open from this thread. */
     val artifactId: String? = null,
+    /** For a file offered with show_file: its checkout-relative path, version stamp and kind (page, picture, document). */
+    val shownPath: String? = null,
+    val shownStamp: String? = null,
+    val shownKind: String? = null,
     /** A location the user can open after j3 checks the file again. */
     val location: SelectionRef? = null,
     val locationRevision: String? = null,

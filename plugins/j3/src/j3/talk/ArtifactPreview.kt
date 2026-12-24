@@ -25,8 +25,8 @@ import javax.imageio.stream.MemoryCacheImageOutputStream
 
 internal data class ArtifactStamp(val revision: String, val size: Long)
 
-private const val MAX_TEXT = 1_048_576
-private const val MAX_PICTURE = 8 * MAX_TEXT
+internal const val MAX_TEXT = 1_048_576
+internal const val MAX_PICTURE = 8 * MAX_TEXT
 private const val PREVIEW_SIDE = 768
 
 private fun relativeFile(root: Path, file: Path): Path? {

@@ -1064,7 +1064,7 @@ class ToolServerTest {
 
   @Test
   fun artifactIdsBelongToOneThreadEvenForTheSameFile() = withArtifactClients { store, thread, file, here, other ->
-    assertEquals(setOf("list_artifacts", "read_artifact", "show_artifact", "compare_previews", "editor_context", "show_location") +
+    assertEquals(setOf("list_artifacts", "read_artifact", "show_artifact", "show_file", "compare_previews", "editor_context", "show_location") +
                  codeToolNames + feedbackTools + decisionTools,
                  names(here.ask(LIST)).toSet())
     val doc = here.listedDocument()
@@ -1650,32 +1650,35 @@ class ToolServerTest {
 
   @Test
   fun initializeInstructionsReflectEnabledToolsAndNameNoUnbuiltTools() {
-    val unbuilt = listOf("show_file", "ask_questions", "wait_for", "stop_waiting", "issue_list", "issue_read", "issue_change", "ask_reviewer", "report_findings")
-    // Default host has messaging tools only (no add_note)
+    val unbuilt = listOf("ask_questions", "wait_for", "stop_waiting", "issue_list", "issue_read", "issue_change", "ask_reviewer", "report_findings")
+    // Default host has messaging tools only (no add_note, no show_file)
     val base = answered(host, """{"jsonrpc":"2.0","id":1,"method":"initialize"}""")["result"]!!.jsonObject["instructions"]!!.jsonPrimitive.content
     assertTrue(base.length <= INSTRUCTIONS_MAX)
     assertTrue(base.lines().size <= 3)
     assertFalse("notes" in base.lowercase(), base)
+    assertFalse("Show a page" in base, base)
     for (name in unbuilt) assertFalse(name in base, "must not name $name: $base")
 
-    // With add_note enabled on a non-review thread
+    // With add_note and show_file enabled on a non-review thread
     val withNotes = object : TalkHost by host {
-      override fun tools(self: ThreadFacts) = setOf(TOOL_LIST, TOOL_ADD_NOTE)
+      override fun tools(self: ThreadFacts) = setOf(TOOL_LIST, TOOL_ADD_NOTE, TOOL_SHOW_FILE)
     }
     val notesInstructions = answered(withNotes, """{"jsonrpc":"2.0","id":1,"method":"initialize"}""")["result"]!!.jsonObject["instructions"]!!.jsonPrimitive.content
     assertTrue(notesInstructions.length <= INSTRUCTIONS_MAX)
     assertTrue(notesInstructions.lines().size <= 3)
+    assertTrue("Show a page, picture or document of the project." in notesInstructions, notesInstructions)
     assertTrue("Add a line to this thread's notes." in notesInstructions, notesInstructions)
     for (name in unbuilt) assertFalse(name in notesInstructions, "must not name $name: $notesInstructions")
 
-    // Review thread omits add_note sentence even if tool name is present
+    // Review thread omits add_note sentence even if tool name is present, but keeps show_file
     val reviewHost = object : TalkHost by host {
       override fun facts(id: String): ThreadFacts = this@ToolServerTest.facts(id).copy(isReview = true)
-      override fun tools(self: ThreadFacts) = setOf(TOOL_ADD_NOTE)
+      override fun tools(self: ThreadFacts) = setOf(TOOL_ADD_NOTE, TOOL_SHOW_FILE)
     }
     val reviewInstructions = answered(reviewHost, """{"jsonrpc":"2.0","id":1,"method":"initialize"}""")["result"]!!.jsonObject["instructions"]!!.jsonPrimitive.content
     assertFalse("notes" in reviewInstructions.lowercase(), reviewInstructions)
-    assertEquals(1, reviewInstructions.lines().size)
+    assertTrue("Show a page, picture or document of the project." in reviewInstructions, reviewInstructions)
+    assertEquals(2, reviewInstructions.lines().size)
   }
 
   @Test
@@ -1683,7 +1686,7 @@ class ToolServerTest {
     val allHost = object : TalkHost by host {
       override fun tools(self: ThreadFacts) = setOf(
         TOOL_LIST, TOOL_READ, TOOL_SEND, TOOL_ADD_NOTE, TOOL_READ_NOTES, TOOL_UPDATE_NOTES,
-        TOOL_LIST_ARTIFACTS, TOOL_SHOW_ARTIFACT, TOOL_STOP, TOOL_REPORT, TOOL_UPDATES,
+        TOOL_LIST_ARTIFACTS, TOOL_SHOW_ARTIFACT, TOOL_SHOW_FILE, TOOL_STOP, TOOL_REPORT, TOOL_UPDATES,
       ) + browserToolNames
     }
     val sockServer = ToolServer(home, allHost, proofMs = 500)
@@ -1692,13 +1695,14 @@ class ToolServerTest {
       Client(sock).use { client ->
         val hello = client.ask("""{"jsonrpc":"2.0","id":1,"method":"initialize"}""")
         val instructions = hello["result"]!!.jsonObject["instructions"]!!.jsonPrimitive.content
+        assertTrue("Show a page, picture or document of the project." in instructions)
         assertTrue("Add a line to this thread's notes." in instructions)
         client.tell("""{"jsonrpc":"2.0","method":"notifications/initialized"}""")
         val tools = client.ask("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}""")["result"]!!.jsonObject["tools"]!!.jsonArray.map { it.jsonObject }
         assertTrue(tools.isNotEmpty())
         val byName = tools.associateBy { it["name"]!!.jsonPrimitive.content }
         // Read-only tools
-        for (name in listOf(TOOL_LIST, TOOL_READ, TOOL_READ_NOTES, TOOL_LIST_ARTIFACTS, TOOL_SHOW_ARTIFACT, TOOL_UPDATES, "browser_list", "browser_read", "browser_screenshot", "browser_diagnostics")) {
+        for (name in listOf(TOOL_LIST, TOOL_READ, TOOL_READ_NOTES, TOOL_LIST_ARTIFACTS, TOOL_SHOW_ARTIFACT, TOOL_SHOW_FILE, TOOL_UPDATES, "browser_list", "browser_read", "browser_screenshot", "browser_diagnostics")) {
           val ann = byName.getValue(name)["annotations"]!!.jsonObject
           assertEquals(true, ann["readOnlyHint"]?.jsonPrimitive?.boolean, name)
         }
@@ -1721,11 +1725,13 @@ class ToolServerTest {
           assertEquals(false, ann["destructiveHint"]?.jsonPrimitive?.boolean, name)
           assertEquals(false, ann["openWorldHint"]?.jsonPrimitive?.boolean, name)
         }
-        // No unbuilt alwaysLoad tool is tagged yet
+        // Only show_file is tagged alwaysLoad right now (ask_questions and wait_for do not exist yet)
         for (tool in tools) {
+          val name = tool["name"]!!.jsonPrimitive.content
           val meta = tool["_meta"]?.jsonObject
-          assertNull(meta?.get("anthropic/alwaysLoad"), tool["name"].toString())
-          assertNull(meta?.get("antigravity/alwaysLoad"), tool["name"].toString())
+          val expected = if (name == TOOL_SHOW_FILE) kotlinx.serialization.json.JsonPrimitive(true) else null
+          assertEquals(expected, meta?.get("anthropic/alwaysLoad"), name)
+          assertEquals(expected, meta?.get("antigravity/alwaysLoad"), name)
         }
       }
     }

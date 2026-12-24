@@ -54,7 +54,8 @@ class LiveTabTest {
   }
 
   private fun Tabs.tab(agentCreated: Boolean = true, control: BrowserControl = BrowserControl.NONE, address: String = "https://tern.example/"): LiveTab {
-    val host = TabHost(talk = { talk }, open = { opened += it; true }, ui = { EmptyCoroutineContext }, close = { closed += it }, turn = { store.get(thread)!!.turnStartedAt })
+    val host = TabHost(talk = { talk }, open = { opened += it; true }, ui = { EmptyCoroutineContext }, close = { closed += it },
+                       turn = { store.get(thread)!!.turnStartedAt }, workDir = { home.toString() })
     val tab = createBrowserView(testProject(), thread, UUID.randomUUID().toString(), "", agentCreated, takenOver = control == BrowserControl.USER,
                                 engine = engine, segment = store.get(thread)!!.segment, segmentNow = { store.get(thread)!!.segment }, host = host).also(open::add)
     page.arrives(address)
@@ -561,6 +562,39 @@ class LiveTabTest {
     store.update(thread) { it.copy(turnStartedAt = 6) }
     assertFalse(tab.firstVisit(owner(tab), "https://tern.example/b", preview = false) { true }.error)
     assertEquals(6L, tab.state.value.actedIn)
+  }
+
+  @Test
+  fun `local pages are read-only for agents and Take over ends reading too`() = tabs {
+    val html = java.nio.file.Files.writeString(home.resolve("index.html"), "<h1>Local</h1>")
+    val local = LocalHtml.from(html, home.toString())!!
+    val host = TabHost(talk = { talk }, open = { opened += it; true }, ui = { EmptyCoroutineContext }, close = { closed += it },
+                       turn = { store.get(thread)!!.turnStartedAt }, workDir = { home.toString() })
+    val tab = createBrowserView(testProject(), thread, UUID.randomUUID().toString(), "", agentCreated = false, local = local,
+                                engine = engine, segment = store.get(thread)!!.segment, segmentNow = { store.get(thread)!!.segment }, host = host).also(open::add)
+    page.arrives("https://${local.host}/index.html")
+    // Read commands succeed
+    assertFalse(tab.acts(WebCommand.Read).error)
+    assertFalse(tab.acts(WebCommand.Diagnostics).error)
+    assertFalse(tab.acts(WebCommand.Screenshot).error)
+    // Every mutating command is refused on local pages
+    for (cmd in listOf(
+      WebCommand.Click("00000000-000-1"),
+      WebCommand.Type("hello"),
+      WebCommand.Press("Enter"),
+      WebCommand.Scroll(100),
+      WebCommand.Navigate("https://${local.host}/other.html"),
+      WebCommand.Navigate("https://example.com/"),
+    )) {
+      val reply = tab.acts(cmd)
+      assertTrue(reply.error, "Expected refusal for $cmd")
+      assertTrue("read-only" in reply.text, reply.text)
+    }
+    // Take over ends reading too
+    tab.takeOver()
+    assertTrue(tab.acts(WebCommand.Read).error)
+    assertTrue(tab.acts(WebCommand.Diagnostics).error)
+    assertTrue(tab.acts(WebCommand.Screenshot).error)
   }
 
   private fun owner(tab: LiveTab) = tab.owner

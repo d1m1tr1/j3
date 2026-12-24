@@ -465,6 +465,9 @@ class TalkService(
       return if (j3.code.sameRoot(root, identity) && valid()) result else denied()
     }
     if (name in editorToolNames) return editorCall(store, thread, name, args, mask) { valid() }
+    if (name == TOOL_SHOW_FILE) {
+      return showFileCall(store, thread, args, mask, browserOn = { browserEnabled() && j3.ui.web.htmlBrowserEnabled() }) { valid() }
+    }
     return artifactCall(store, thread, name, args, hosts, mask) { valid() }
   }
 

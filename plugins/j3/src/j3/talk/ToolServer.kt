@@ -155,14 +155,14 @@ private val strictArguments = setOf(TOOL_LIST_STARTED, TOOL_REPORT, TOOL_UPDATES
                               notesToolNames + fileToolNames + browserToolNames
 
 /** Tools marked for immediate loading in MCP `_meta`. Populated only with tools that exist. */
-internal val ALWAYS_LOAD_TOOLS: Set<String> = emptySet()
+internal val ALWAYS_LOAD_TOOLS: Set<String> = setOf(TOOL_SHOW_FILE)
 
 internal const val INSTRUCTIONS_MAX = 600
 
 private val readOnlyTools: Set<String> = setOf(
   TOOL_LIST, TOOL_READ, TOOL_ASK_DECISION, TOOL_LIST_DECISIONS, TOOL_REVIEW_CONTEXT, TOOL_CHECK_RESULTS,
   TOOL_EDITOR_CONTEXT, TOOL_FIND_SYMBOL, TOOL_FIND_USAGES, TOOL_FILE_DIAGNOSTICS, TOOL_SHOW_LOCATION,
-  TOOL_LIST_ARTIFACTS, TOOL_READ_ARTIFACT, TOOL_COMPARE_PREVIEWS, TOOL_SHOW_ARTIFACT, TOOL_READ_NOTES,
+  TOOL_LIST_ARTIFACTS, TOOL_READ_ARTIFACT, TOOL_COMPARE_PREVIEWS, TOOL_SHOW_ARTIFACT, TOOL_SHOW_FILE, TOOL_READ_NOTES,
   TOOL_LIST_RUNS, TOOL_RUN_RESULT, TOOL_TURN_DIFF, TOOL_SCOPE, TOOL_CONTEXT, TOOL_HISTORY,
   TOOL_LIST_STARTED, TOOL_UPDATES,
 ) + browserReadToolNames
@@ -205,6 +205,7 @@ internal fun toolInstructions(allowed: Set<String>, isReview: Boolean): String {
     "Tools of j3, the app that this thread runs in. Use them when the user should see, choose or follow something.",
   )
   val line2 = buildList {
+    if (TOOL_SHOW_FILE in allowed) add("Show a page, picture or document of the project.")
     if (!isReview && TOOL_ADD_NOTE in allowed) add("Add a line to this thread's notes.")
   }
   if (line2.isNotEmpty()) lines += line2.joinToString(" ")
@@ -302,6 +303,11 @@ private val TOOLS: List<JsonObject> = (listOf(
   },
   tool(TOOL_SHOW_ARTIFACT, "Offer a local file from list_artifacts in chat. The user chooses whether to open it.") {
     putJsonObject("id") { put("type", "string") }
+  },
+  tool(TOOL_SHOW_FILE, "Show an HTML page, Markdown document or picture from this thread's folder in chat. " +
+                       "The user chooses whether to open it. Supply a relative path inside the folder (no links) and an optional title.") {
+    putJsonObject("path") { put("type", "string"); put("minLength", 1); put("maxLength", 1024) }
+    putJsonObject("title") { put("type", "string"); put("minLength", 1); put("maxLength", SHOW_FILE_TITLE_MAX) }
   },
   tool(TOOL_ADD_NOTE, "Add one line to the end of a section in this thread's notes. No revision needed; j3 retries on concurrent edits. " +
                       "Sections: Decisions, Rules given, Open, Done. Omit the heading.") {
@@ -420,7 +426,7 @@ private fun tool(name: String, description: String, properties: kotlinx.serializ
         putJsonArray("required") { add("path"); add("line"); add("column") }
         put("additionalProperties", false)
       }
-      TOOL_FILE_DIAGNOSTICS, TOOL_SHOW_LOCATION -> {
+      TOOL_FILE_DIAGNOSTICS, TOOL_SHOW_LOCATION, TOOL_SHOW_FILE -> {
         putJsonArray("required") { add("path") }
         put("additionalProperties", false)
       }

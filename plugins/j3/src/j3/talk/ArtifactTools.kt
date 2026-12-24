@@ -6,9 +6,11 @@ import j3.artifacts.artifactFacts
 import j3.artifacts.artifactPages
 import j3.artifacts.artifactsOf
 import j3.artifacts.picturesOf
+import j3.checkpoints.jdkFileSystem
 import j3.projects.safeLine
 import j3.threads.J3Thread
 import j3.threads.ThreadStore
+import j3.threads.TranscriptItem
 import j3.threads.isHtmlPath
 import j3.threads.isMarkdownPath
 import j3.threads.visibleItems
@@ -20,7 +22,9 @@ import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
+import java.nio.file.Files
 import java.nio.file.InvalidPathException
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 import java.security.MessageDigest
 import java.util.Base64
@@ -29,10 +33,14 @@ import java.util.concurrent.Semaphore
 internal const val TOOL_LIST_ARTIFACTS = "list_artifacts"
 internal const val TOOL_READ_ARTIFACT = "read_artifact"
 internal const val TOOL_SHOW_ARTIFACT = "show_artifact"
+internal const val TOOL_SHOW_FILE = "show_file"
 internal const val TOOL_COMPARE_PREVIEWS = "compare_previews"
-internal val artifactToolNames = setOf(TOOL_LIST_ARTIFACTS, TOOL_READ_ARTIFACT, TOOL_SHOW_ARTIFACT, TOOL_COMPARE_PREVIEWS)
+internal val artifactToolNames = setOf(TOOL_LIST_ARTIFACTS, TOOL_READ_ARTIFACT, TOOL_SHOW_ARTIFACT, TOOL_SHOW_FILE, TOOL_COMPARE_PREVIEWS)
 internal const val ARTIFACT_UNAVAILABLE = "This artifact is unavailable or changed. Call list_artifacts again."
+internal const val MAX_SHOW_FILE_PER_TURN = 10
+internal const val SHOW_FILE_TITLE_MAX = 120
 private const val PAGE_COUNT = 10
+private val SHOW_PICTURE_EXT = Regex("\\.(?:png|jpe?g|gif|webp|svg)$", RegexOption.IGNORE_CASE)
 
 private fun key(value: String): String = Base64.getUrlEncoder().withoutPadding()
   .encodeToString(MessageDigest.getInstance("SHA-256").digest(value.toByteArray()).copyOf(16))
@@ -132,6 +140,115 @@ internal fun artifactCall(
     }
     else -> invalid()
   }
+}
+
+private fun fileKindOf(path: String): String? = when {
+  isHtmlPath(path) -> "page"
+  isMarkdownPath(path) -> "document"
+  SHOW_PICTURE_EXT.containsMatchIn(path) -> "picture"
+  else -> null
+}
+
+private fun currentTurnNotices(items: List<TranscriptItem>): List<TranscriptItem.Notice> {
+  val start = items.indexOfLast { j3.ui.chat.startsTurn(it) }
+  val slice = if (start >= 0) items.subList(start, items.size) else items
+  return slice.filterIsInstance<TranscriptItem.Notice>().filter { it.shownPath != null && it.shownStamp != null }
+}
+
+private fun hasSymlinkAlong(root: Path, relative: Path): Boolean {
+  var current = root
+  if (Files.isSymbolicLink(current)) return true
+  for (part in relative) {
+    current = current.resolve(part)
+    if (Files.isSymbolicLink(current)) return true
+  }
+  return false
+}
+
+/** Offer a project file (HTML, Markdown, or picture) inside the thread's folder pinned to its exact version. */
+internal fun showFileCall(
+  store: ThreadStore, thread: J3Thread, args: JsonObject, mask: (String) -> String,
+  browserOn: () -> Boolean, valid: () -> Boolean,
+): JsonObject {
+  fun denied() = toolResult(ARTIFACT_UNAVAILABLE, true)
+  if (!valid()) return denied()
+  if (args.keys.any { it != "path" && it != "title" }) {
+    return toolResult("Supply a relative path and an optional title.", true)
+  }
+  val rawPath = (args["path"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+    ?: return toolResult("Supply a path inside this thread's folder.", true)
+  if (rawPath.isBlank() || rawPath.length > 1024 || '\\' in rawPath || rawPath.any { it.isISOControl() }) {
+    return toolResult("Supply a path inside this thread's folder.", true)
+  }
+  val rawTitle = if ("title" in args) {
+    (args["title"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() && it.length <= SHOW_FILE_TITLE_MAX }
+      ?: return toolResult("Supply a title of at most $SHOW_FILE_TITLE_MAX characters.", true)
+  }
+  else null
+  val root = try { jdkFileSystem().getPath(thread.workDir).normalize() } catch (_: InvalidPathException) { return denied() }
+  if (!root.isAbsolute || thread.archivedAt != null) return denied()
+  val candidate = try { jdkFileSystem().getPath(rawPath) } catch (_: InvalidPathException) {
+    return toolResult("Supply a path inside this thread's folder.", true)
+  }
+  if (candidate.isAbsolute || candidate.any { it.toString() == ".." }) {
+    return toolResult("Supply a path inside this thread's folder.", true)
+  }
+  val file = root.resolve(candidate).normalize()
+  if (file == root || !file.startsWith(root)) {
+    return toolResult("Supply a path inside this thread's folder.", true)
+  }
+  val relative = root.relativize(file)
+  val relativeText = relative.joinToString("/")
+  if (hasSymlinkAlong(root, relative)) {
+    return toolResult("Links cannot be shown. Supply a plain file inside this thread's folder.", true)
+  }
+  if (!Files.exists(file, NOFOLLOW_LINKS)) {
+    return toolResult("The file does not exist.", true)
+  }
+  if (!Files.isRegularFile(file, NOFOLLOW_LINKS)) {
+    return toolResult("Supply a plain file inside this thread's folder.", true)
+  }
+  val kind = fileKindOf(relativeText)
+    ?: return toolResult("Only HTML, Markdown and picture files can be shown.", true)
+  val stamp = artifactStamp(root, file)
+    ?: return toolResult("This file is unavailable or changed. Try again.", true)
+  val maxBytes = if (kind == "picture") MAX_PICTURE.toLong() else MAX_TEXT.toLong()
+  if (stamp.size > maxBytes) {
+    return toolResult("This file is too large to show.", true)
+  }
+  val items = visibleItems(store.peekTranscriptOrNull(thread.id) ?: return denied())
+  val offered = currentTurnNotices(items)
+  val stableId = "file-" + key("$root\u0000$relativeText\u0000${stamp.revision}")
+  val opensAsText = kind == "page" && !browserOn()
+  // Deduplicate the same version of a file offered again in the same turn.
+  offered.firstOrNull { it.shownPath == relativeText && it.shownStamp == stamp.revision }?.let { existing ->
+    if (!valid()) return denied()
+    return toolResult(buildJsonObject {
+      put("id", existing.artifactId ?: stableId)
+      put("path", safeLine(mask(relativeText)))
+      put("kind", kind)
+      if (opensAsText) put("opens_as", "text")
+      put("message", "Offered the file in chat. The user can open it.")
+    }.toString(), false)
+  }
+  if (offered.size >= MAX_SHOW_FILE_PER_TURN) {
+    return toolResult("You can show at most $MAX_SHOW_FILE_PER_TURN files in one turn.", true)
+  }
+  val title = safeLine(maskBearer(withoutSecrets(mask(rawTitle ?: file.fileName.toString()), emptyList())))
+  if (!valid() || artifactStamp(root, file) != stamp) return denied()
+  try {
+    showFileNotice(store, thread.id, stableId, title, relativeText, stamp.revision, kind)
+  }
+  catch (_: java.io.IOException) {
+    return denied()
+  }
+  return toolResult(buildJsonObject {
+    put("id", stableId)
+    put("path", safeLine(mask(relativeText)))
+    put("kind", kind)
+    if (opensAsText) put("opens_as", "text")
+    put("message", "Offered the file in chat. The user can open it.")
+  }.toString(), false)
 }
 
 private val comparisonSlot = Semaphore(1)
