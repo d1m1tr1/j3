@@ -99,6 +99,15 @@ data class QueuedMessage(
   val approvedFor: j3.threads.AgentIdentity? = null,
 )
 
+/** What the messages that wait are waiting for, as the session knows it. */
+enum class QueueHold {
+  /** Only subagents hold the turn open, and the agent takes no message into it: they go when it ends. */
+  AGENT_TAKES_NONE,
+}
+
+/** The [messages] that wait and what [hold]s them, both of one moment. Null when there is nothing to say about it. */
+data class QueueView(val messages: List<QueuedMessage> = emptyList(), val hold: QueueHold? = null)
+
 /**
  * What differs between a snapshot and the folder as it was when they were compared: the snapshot [from], the snapshot
  * [now] taken of the folder for it, and the [paths] that are not the same in the two. Both sides are snapshots, so
@@ -890,6 +899,11 @@ class ThreadSession(
   /** Follow-up messages waiting for the running turn to end. Kept in memory only. */
   val queued: StateFlow<List<QueuedMessage>> = _queued
 
+  private val _queue = MutableStateFlow(QueueView())
+
+  /** The same messages, with what holds them. */
+  val queue: StateFlow<QueueView> = _queue
+
   private class NotesApproval(val prompt: Long, val mode: PermissionMode) {
     val key = "notes-${UUID.randomUUID()}"
     val answer = CompletableDeferred<String?>()
@@ -1166,6 +1180,9 @@ class ThreadSession(
 
   /** When the agent itself last wrote something in the running turn, as [System.nanoTime] gives it. Null before its first word. */
   @Volatile private var agentSpokeAt: Long? = null
+
+  /** The number of the turn that only subagents hold open now, as the last look of [giveWhileHeld] found it; 0 for none. Guarded by [gate]. */
+  private var heldTurn = 0L
 
   /** Told when a message waits: the running turn may be held by subagents only, and then takes it at once. */
   private val heldLook = Channel<Unit>(Channel.CONFLATED)
@@ -2246,8 +2263,8 @@ class ThreadSession(
       // Another agent since: it was picked for the one before.
       if (reservations != given.seen.second) next.takenBack = true
       pending.addFirst(next)
-      publishQueued()
       if (giving === given.over) giving = null
+      publishQueued()
       if (!workerActive && !retired && switching == null && given.seen == (stops to reservations)) token = claim()
       waits = given.pressed && outcome == SteerOutcome.UNSUPPORTED && workerActive && token == null && given.seen == (stops to reservations)
     }
@@ -2299,11 +2316,18 @@ class ThreadSession(
    */
   private suspend fun giveWhileHeld(number: Long) {
     while (true) {
-      val looks = synchronized(gate) {
+      val (gives, looks) = synchronized(gate) {
         if (retired || !workerActive || turnNumber != number) return
-        mayGive()
+        mayGive() to couldGive()
       }
-      val quietSince = if (looks) heldSince() else null
+      val held = if (looks) heldSince() else null
+      synchronized(gate) {
+        if (turnNumber != number) return
+        // Said of an agent that takes no message into a turn: what waits goes when the turn ends.
+        heldTurn = if (held != null) number else 0
+        publishHold()
+      }
+      val quietSince = held.takeIf { gives }
       if (quietSince != null) heldStep?.invoke(HeldStep.JUDGED)
       val given = if (quietSince == null) null else synchronized(gate) {
         // What was looked at must still be so: the agent wrote nothing since, and asks nothing.
@@ -2332,11 +2356,16 @@ class ThreadSession(
    * did not take before, and not a command of the agent's own, which starts a turn. A message behind such a one waits
    * with it. One of another thread's agent goes as that thread's ([toldFrom]). Call under [gate].
    */
-  private fun mayGive(): Boolean {
-    // What was meant for an agent before is passed over, as by the worker.
-    val next = pending.firstOrNull { !forAnother(it) } ?: return false
-    return !retired && switching == null && openingSegment() == null && !conversationDue() && running.get() && !noAgentYet && !stopRequested && !preempt && !heldForUser && _canSteer.value && givingNow() == null &&
-           (modeDue == null || modeDue !== connection) && !next.immediate && next.origin != MessageOrigin.CONTROL && next.origin != MessageOrigin.AUTO && !next.takenBack && next.refusedIn != turnNumber && !next.message.text.trimStart().startsWith("/")
+  private fun mayGive(): Boolean = couldGive() && _canSteer.value && firstToGo()?.refusedIn != turnNumber
+
+  /** The first message that waits for the agent of now: what was meant for an agent before is passed over, as by the worker. Call under [gate]. */
+  private fun firstToGo(): Pending? = pending.firstOrNull { !forAnother(it) }
+
+  /** [mayGive], but for what the agent itself can: whether it takes a message into a turn, and whether it did not take this one. Call under [gate]. */
+  private fun couldGive(): Boolean {
+    val next = firstToGo() ?: return false
+    return !retired && switching == null && openingSegment() == null && !conversationDue() && running.get() && !noAgentYet && !stopRequested && !preempt && !heldForUser && givingNow() == null &&
+           (modeDue == null || modeDue !== connection) && !next.immediate && next.origin != MessageOrigin.CONTROL && next.origin != MessageOrigin.AUTO && !next.takenBack && !next.message.text.trimStart().startsWith("/")
   }
 
   /**
@@ -2511,6 +2540,19 @@ class ThreadSession(
 
   private fun publishQueued() {
     _queued.value = pending.filter { !it.immediate }.map { it.message }
+    publishHold()
+  }
+
+  /** Says anew what holds the messages that wait. Call under [gate]. */
+  private fun publishHold() {
+    val messages = _queued.value
+    _queue.value = QueueView(messages, if (messages.isEmpty()) null else queueHold())
+  }
+
+  /** What holds the messages that wait. Call under [gate]. */
+  private fun queueHold(): QueueHold? = when {
+    heldTurn == turnNumber && workerActive && couldGive() && !mayGive() -> QueueHold.AGENT_TAKES_NONE
+    else -> null
   }
 
   private fun notSent(problem: String) = "Not sent: $problem The message is in the queue: edit it or remove it."

@@ -67,6 +67,8 @@ data class ChatState(
   val cuts: Map<String, CutLine> = emptyMap(),
   /** Follow-ups waiting for the running turn to end. */
   val queued: List<QueuedMessage> = emptyList(),
+  /** What holds the messages of [queued]; null when there is nothing to say about it. */
+  val queueHold: j3.sessions.QueueHold? = null,
   /** When the running turn started, for the clock on it; null when nothing runs. */
   val turnStartedAt: Long? = null,
   /** When the last turn ended, in epoch milliseconds: the end time on the head of its work. Null when none ended or one runs. */
@@ -1978,10 +1980,10 @@ class ChatViewModel(
   }
 
   /** For whom each waiting message of another thread was approved, by its id, when that is not the agent that [thread] has now. */
-  private fun approvals(thread: J3Thread, agent: AgentDefinition?, agents: List<AgentDefinition>): Map<String, String> {
+  private fun approvals(waiting: List<QueuedMessage>, thread: J3Thread, agent: AgentDefinition?, agents: List<AgentDefinition>): Map<String, String> {
     val now = agent?.let { j3.sessions.identityOf(it).copy(id = thread.agentId) } ?: return emptyMap()
     fun name(id: String) = agents.firstOrNull { it.id == id }?.name ?: thread.previous?.takeIf { it.agent.id == id }?.agentName ?: thread.segments.lastOrNull { it.agent.id == id }?.agentName ?: id
-    return session.queued.value.filter { it.from != null }.mapNotNull { message -> approvedForOther(message.approvedFor, now, agent.name, ::name)?.let { message.id to it } }.toMap()
+    return waiting.filter { it.from != null }.mapNotNull { message -> approvedForOther(message.approvedFor, now, agent.name, ::name)?.let { message.id to it } }.toMap()
   }
 
   /** Which of j3's modes the last session of each agent had, for the agents whose modes only a session tells, each with the command it had then. Read when the picker opens. */
@@ -2410,6 +2412,8 @@ class ChatViewModel(
   }
 
   private fun read(look: StoreLook): ChatState {
+    // One look: the messages and what holds them are of one moment.
+    val waiting = session.queue.value
     rebuilds++
     val thread = look.thread
     val running = thread?.state == ThreadState.WORKING || thread?.state == ThreadState.WAITING
@@ -2517,7 +2521,7 @@ class ChatViewModel(
       effortId = thread?.effortId,
       comments = if (thread == null) emptyList() else comments.pending(threadId),
       cuts = items.filterIsInstance<TranscriptItem.Cut>().associate { it.key to cutLine(all, it, running) },
-      queued = session.queued.value,
+      queued = waiting.messages, queueHold = waiting.hold,
       turnStartedAt = thread?.turnStartedAt,
       workDir = thread?.workDir,
       commands = session.commands.value,
@@ -2552,12 +2556,12 @@ class ChatViewModel(
       noAgent = noAgent,
       installLine = if (thread == null || missing != null || noAgent) null else installLineOf(thread, agent?.name ?: agentName, running),
       switchLine = if (thread == null || missing != null) null else if (noAgent) noAgentLine().takeIf { asksForAgent.value } else switchLine(
-        thread, agent?.name ?: agentName, session.switchProblem.value, session.queued.value.count { it.from == null }, signIns.offered(agent?.id ?: thread.agentId),
+        thread, agent?.name ?: agentName, session.switchProblem.value, waiting.messages.count { it.from == null }, signIns.offered(agent?.id ?: thread.agentId),
         idle = !running && thread.state != ThreadState.SETTLED, cut = items.any { it is TranscriptItem.Cut },
-        replies = items.any { it is TranscriptItem.AgentMessage || it is TranscriptItem.ToolCall }, queued = session.queued.value.mapTo(HashSet()) { it.id },
+        replies = items.any { it is TranscriptItem.AgentMessage || it is TranscriptItem.ToolCall }, queued = waiting.messages.mapTo(HashSet()) { it.id },
       ),
       answers = if (thread == null) null else agent?.let { j3.sessions.identityOf(it).copy(id = thread.agentId) },
-      approvedForOther = if (thread == null) emptyMap() else approvals(thread, agent, agents),
+      approvedForOther = if (thread == null) emptyMap() else approvals(waiting.messages, thread, agent, agents),
       opening = thread?.opening == true,
       mustPickAgain = session.switchProblem.value?.kind == j3.sessions.SwitchProblem.Kind.CHANGED,
       lastModel = if (thread?.opening != true || thread.modelId != null) null
@@ -2600,7 +2604,7 @@ class ChatViewModel(
     scope.launch { session.efforts.collect { refresh() } }
     scope.launch { session.reportedModes.collect { refresh() } }
     scope.launch { comments.revision.collect { refresh() } }
-    scope.launch { session.queued.collect { refresh() } }
+    scope.launch { session.queue.collect { refresh() } }
     // The live work can change with no write of the store (a turn's end): the view reads it again.
     scope.launch { session.liveWork.collect { refresh() } }
     scope.launch { session.commands.collect { refresh() } }

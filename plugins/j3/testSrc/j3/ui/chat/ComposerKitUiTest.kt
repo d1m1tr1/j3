@@ -213,6 +213,20 @@ class ComposerKitUiTest {
   }
 
   @Test
+  fun theQueueSaysWhyTheAgentTakesNoneYet() = runComposeUiTest {
+    var hold by mutableStateOf<j3.sessions.QueueHold?>(null)
+    setContent {
+      Panel(KitMode.Dark, 13, 580, 240) {
+        QueuePanel(listOf(j3.sessions.QueuedMessage("m", "next")), answerable = true, running = true, canSteer = false, {}, {}, {}, hold = hold)
+      }
+    }
+    val words = "This agent can’t take messages until the turn ends."
+    onNodeWithText(words).assertDoesNotExist()
+    runOnIdle { hold = j3.sessions.QueueHold.AGENT_TAKES_NONE }
+    onNodeWithText(words).assertExists()
+  }
+
+  @Test
   fun lightComposer() = composer(KitMode.Light)
 
   @Test

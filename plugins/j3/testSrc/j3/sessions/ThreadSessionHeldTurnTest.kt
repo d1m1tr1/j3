@@ -707,6 +707,59 @@ class ThreadSessionHeldTurnTest {
   }
 
   @Test
+  fun `the queue says that the agent takes no message before the end of the turn, only while subagents hold it and nothing else does`() = withTempHome {
+    agentTest { background ->
+      // An agent that takes none into a turn, and one that answers that it cannot.
+      for (canSteer in listOf(false, true)) {
+        val f = held(background, canSteer = canSteer)
+        f.agent.onSteer = { SteerOutcome.UNSUPPORTED }
+        fun hold() = f.session.queue.value.hold
+        f.session.heldPollMs = 5
+        f.waits("second")
+        f.waits("third")
+        // The agent spoke a moment ago: nobody knows yet that only the subagent holds the turn.
+        delay(50)
+        assertEquals(null, hold().takeIf { it == QueueHold.AGENT_TAKES_NONE })
+        f.session.heldQuietMs = 0
+        f.await("it is said") { hold() == QueueHold.AGENT_TAKES_NONE }
+        assertEquals(listOf("second", "third"), f.session.queue.value.messages.map { it.text })
+        assertEquals(if (canSteer) listOf("second") else emptyList(), f.agent.steered.toList())
+        // A word of the agent: the turn is not held by the subagent alone.
+        f.session.heldQuietMs = 60_000
+        f.agent.say(AgentEvent.MessageChunk(" and work"))
+        f.await("it is taken back") { hold() != QueueHold.AGENT_TAKES_NONE }
+        f.session.heldQuietMs = 0
+        f.await("it is said again") { hold() == QueueHold.AGENT_TAKES_NONE }
+        // A Stop is the better reason.
+        f.session.stop()
+        f.await("the stop holds them") { hold() != QueueHold.AGENT_TAKES_NONE }
+        f.awaitIdle()
+        delay(30)
+        assertTrue(hold() != QueueHold.AGENT_TAKES_NONE)
+        assertEquals(listOf("second", "third"), f.waiting())
+      }
+    }
+  }
+
+  @Test
+  fun `the end of the turn sends what the agent did not take, once and in order, with its subagent still there, and the reason is gone`() = withTempHome {
+    agentTest { background ->
+      val f = held(background, canSteer = false)
+      f.session.heldPollMs = 5
+      f.session.heldQuietMs = 0
+      f.waits("second")
+      f.waits("third")
+      f.await("it is said") { f.session.queue.value.hold == QueueHold.AGENT_TAKES_NONE }
+      f.agent.end()
+      f.await("the next is with the agent") { f.agent.prompts.size == 2 }
+      f.await("all are answered") { f.agent.prompts.size == 3 }
+      f.awaitIdle()
+      assertEquals(listOf("first", "second", "third"), f.agent.prompts.toList())
+      assertEquals(QueueView(), f.session.queue.value)
+    }
+  }
+
+  @Test
   fun `a message goes once when the subagent ends or the agent speaks in the moment it is given`() = withTempHome {
     agentTest { background ->
       repeat(30) { round ->

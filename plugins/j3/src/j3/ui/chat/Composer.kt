@@ -779,7 +779,7 @@ fun Composer(
     if (state.queued.isNotEmpty()) {
       QueuePanel(state.queued, state.takesAnswers, state.running, state.canSteer,
                  ::sendWaiting, { editQueued(it) }, { model.removeQueued(it) },
-                 QueueSwitch(state.approvedForOther, state.opening, state.agentName) { model.sendToAgent(it, state.answers) })
+                 QueueSwitch(state.approvedForOther, state.opening, state.agentName) { model.sendToAgent(it, state.answers) }, state.queueHold)
     }
     val planAvailable = planAvailable(state.shownModes, state.permissionMode)
     var boxFocused by remember { mutableStateOf(false) }
@@ -1176,7 +1176,7 @@ private val queueWords by lazy { java.util.ResourceBundle.getBundle("messages.J3
 @Composable
 internal fun QueuePanel(
   messages: List<QueuedMessage>, answerable: Boolean, running: Boolean, canSteer: Boolean,
-  sendNow: (String) -> Unit, edit: (String) -> Unit, remove: (String) -> Unit, switch: QueueSwitch = QueueSwitch(),
+  sendNow: (String) -> Unit, edit: (String) -> Unit, remove: (String) -> Unit, switch: QueueSwitch = QueueSwitch(), hold: j3.sessions.QueueHold? = null,
 ) {
   Column(Modifier.heightIn(max = (Kit.px.body.line * 7).dp).verticalScroll(rememberScrollState()),
          verticalArrangement = Arrangement.spacedBy(S.s1)) {
@@ -1184,6 +1184,7 @@ internal fun QueuePanel(
       QueuedRow(message, answerable, switch, { sendNow(message.id) }, { edit(message.id) }, { remove(message.id) })
     }
   }
+  if (hold == j3.sessions.QueueHold.AGENT_TAKES_NONE) Text(queueWords.getString("queue.hold.agent"), style = Kit.type.secondary, color = Kit.colors.inkMuted)
   if (running && answerable) {
     val key = if (canSteer) "queue.compare" else "queue.interrupt"
     Text(queueWords.getString(key), style = Kit.type.secondary, color = Kit.colors.inkMuted)
