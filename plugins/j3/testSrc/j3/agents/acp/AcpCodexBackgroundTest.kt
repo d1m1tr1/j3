@@ -44,6 +44,36 @@ class AcpCodexBackgroundTest {
   }
 
   @Test
+  fun onlyTheBuildAndTheChildSurviveAnUnfinishedNotesCall() = agentTest { background ->
+    val script = """
+      update '{"sessionUpdate":"tool_call","toolCallId":"exec-notes","title":"mcp.j3.update_notes","kind":"execute",
+               "status":"in_progress","_meta":{"is_mcp_tool_call":true}}'
+      update '{"sessionUpdate":"tool_call_update","toolCallId":"exec-notes","status":"in_progress"}'
+      update '{"sessionUpdate":"tool_call","toolCallId":"exec-other","title":"Other","kind":"execute","status":"in_progress",
+               "rawInput":{"server":"other","tool":"check","arguments":{}}}'
+      update '{"sessionUpdate":"tool_call","toolCallId":"build","title":"mcp.j3.update_notes","kind":"execute",
+               "rawInput":{"command":"make test","cwd":"/project"},"status":"in_progress"}'
+      update '{"sessionUpdate":"tool_call","toolCallId":"spawn","title":"spawnAgent","kind":"other",
+               "rawInput":{"receiverThreadIds":["worker"],"agentsStates":{"worker":"running"}}}'
+      result '{"stopReason":"end_turn"}'
+      read -r line
+    """.trimIndent().replace(Regex("\n +"), "")
+    val connection = processForPrompt(background, script)
+    try {
+      connection.enableCodexBackground()
+      connection.start(folder)
+      val events = connection.prompt("test").toList()
+      val end = events.last() as AgentEvent.TurnEnded
+      assertEquals(setOf("build", "worker"), end.codexStarts.map { it.task.taskId }.toSet())
+      assertEquals(1, events.filterIsInstance<AgentEvent.ToolCallStarted>().count { it.id == "exec-notes" })
+      connection.codexStartsInstalled()
+    }
+    finally {
+      connection.close()
+    }
+  }
+
+  @Test
   fun theEndOfTheChildWaitsForItsStartAndOpensNoTurn() = agentTest { background ->
     val connection = processForPrompt(background, trial())
     try {

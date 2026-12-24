@@ -176,13 +176,23 @@ private fun rawCommandTail(raw: JsonElement?): String? {
 }
 
 
+/** Both commands and MCP calls use the execute kind. Only a command can outlive the prompt as a shell task. */
+private fun isMcpCall(meta: JsonElement?, input: JsonElement?): Boolean {
+  if ((meta as? JsonObject)?.get("is_mcp_tool_call") == JsonPrimitive(true)) return true
+  val fields = input as? JsonObject ?: return false
+  fun named(key: String): Boolean = (fields[key] as? JsonPrimitive)?.let { it.isString && it.content.isNotBlank() } == true
+  return "command" !in fields && "arguments" in fields && named("server") && named("tool")
+}
+
 private class CodexCallReader {
   private data class Header(val title: String?, val kind: ToolKind?)
   private val headers = LinkedHashMap<String, Header>()
 
   /** An update can give the call's input without repeating its title or kind. */
   fun readCall(update: SessionUpdate): j3.threads.SeenCall? {
-    fun read(id: String, title: String?, kind: ToolKind?, status: ToolCallStatus?, input: JsonElement?, first: Boolean): j3.threads.SeenCall {
+    fun read(
+      id: String, title: String?, kind: ToolKind?, status: ToolCallStatus?, input: JsonElement?, meta: JsonElement?, first: Boolean,
+    ): j3.threads.SeenCall {
       val before = if (first) null else headers[id]
       val name = title ?: before?.title
       val type = kind ?: before?.kind
@@ -199,10 +209,11 @@ private class CodexCallReader {
       }
       // The cached header identifies sparse collaboration calls. It is too short for a command title.
       return codexCall(id, if (type == ToolKind.EXECUTE) title else name, type?.name?.lowercase(), state, input, fresh = first)
+        .copy(mcp = isMcpCall(meta, input))
     }
     return when (update) {
-      is SessionUpdate.ToolCall -> read(update.toolCallId.value, update.title, update.kind, update.status, update.rawInput, true)
-      is SessionUpdate.ToolCallUpdate -> read(update.toolCallId.value, update.title, update.kind, update.status, update.rawInput, false)
+      is SessionUpdate.ToolCall -> read(update.toolCallId.value, update.title, update.kind, update.status, update.rawInput, update._meta, true)
+      is SessionUpdate.ToolCallUpdate -> read(update.toolCallId.value, update.title, update.kind, update.status, update.rawInput, update._meta, false)
       else -> null
     }
   }

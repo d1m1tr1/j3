@@ -16,6 +16,7 @@ internal data class SeenCall(
   val activity: ChildActivity? = null,
   val command: String? = null,
   val fresh: Boolean = false,
+  val mcp: Boolean = false,
 )
 
 data class CodexStart(val callId: String, val task: BackgroundStart, val words: String, val generation: Long = 0)
@@ -146,7 +147,7 @@ internal class CodexBackground {
       else if ((call.kind ?: before?.kind) == "execute" && (before != null || executing.size < MAX_RUNNING)) {
         val title = call.title?.let { if (it.length <= 4_000) it else it.take(4_000).substringBeforeLast(' ', "") }
         executing[id] = SeenCall(id, title ?: before?.title, "execute", call.status ?: before?.status,
-                                 command = call.command ?: before?.command)
+                                 command = call.command ?: before?.command, mcp = call.mcp || before?.mcp == true)
       }
     }
     val live = if (launched.isEmpty() && finished.isEmpty()) null
@@ -167,7 +168,7 @@ internal class CodexBackground {
     if (commands && stopReason == "end_turn") {
       for ((id, call) in executing) {
         if (runningChildren.size + runningCommands.size >= limit) break
-        if (call.status != ToolStatus.RUNNING) continue
+        if (call.status != ToolStatus.RUNNING || call.mcp) continue
         val generation = nextGeneration++
         runningCommands[id] = generation
         starts += CodexStart(id, BackgroundStart(id, ""), plainLine(shownCommand(call.command, call.title.orEmpty())), generation)
