@@ -634,10 +634,17 @@ class AcpAgentConnection(
     else -> emptyList()
   }
 
+  @Volatile private var initRequestId: com.agentclientprotocol.rpc.RequestId? = null
+  @Volatile private var titleSupported: Boolean = false
+  override val canSetTitle: Boolean get() = titleSupported
+
   /** A frame goes to the agent. The request of the open prompt is noted: from now the agent has the prompt. */
   private fun frameSent(frame: TransportFrame) {
     for (message in messages(frame)) {
       models.sent(message)
+      if (message is com.agentclientprotocol.rpc.JsonRpcRequest && message.method == MethodName("initialize")) {
+        initRequestId = message.id
+      }
       if (message !is com.agentclientprotocol.rpc.JsonRpcRequest || message.method != PROMPT_METHOD) continue
       synchronized(turnLock) {
         if (turn != null && promptOnWire == PromptOnWire.NOT_SENT) {
@@ -654,6 +661,10 @@ class AcpAgentConnection(
     messages(frame).forEach(models::received)
     fun consumed(message: com.agentclientprotocol.rpc.JsonRpcMessage): Boolean {
       if (message is com.agentclientprotocol.rpc.JsonRpcResponse) {
+        if (initRequestId != null && message.id == initRequestId) {
+          initRequestId = null
+          titleSupported = message is com.agentclientprotocol.rpc.JsonRpcSuccessResponse && supportsSessionTitle(message.result)
+        }
         synchronized(turnLock) {
           if (promptOnWire == PromptOnWire.SENT && message.id == promptRequest) {
             promptOnWire = PromptOnWire.RESULTED
@@ -1464,6 +1475,29 @@ class AcpAgentConnection(
     if (!dispatch.claim()) return SteerOutcome.NO_RUNNING_TURN
     // Up to here nothing went to the agent. From here the request may have reached it, whatever comes back.
     return steerAnswer { protocol.sendRequestRaw(MethodName(STEERING), params) }
+  }
+
+  override suspend fun setTitle(title: String): Boolean {
+    if (!titleSupported) return false
+    val activeSession = session ?: return false
+    val activeProtocol = protocol ?: return false
+    val params = kotlinx.serialization.json.buildJsonObject {
+      put("sessionId", kotlinx.serialization.json.JsonPrimitive(activeSession.sessionId.value))
+      put("title", kotlinx.serialization.json.JsonPrimitive(title))
+    }
+    return try {
+      activeProtocol.sendRequestRaw(MethodName("session/set_title"), params)
+      true
+    }
+    catch (e: kotlinx.coroutines.CancellationException) {
+      throw e
+    }
+    catch (e: Exception) {
+      // Never log the thread title; only event kind / exception class.
+      com.intellij.openapi.diagnostic.Logger.getInstance(AcpAgentConnection::class.java)
+        .info("j3 #99: session/set_title refused (${e.javaClass.simpleName})")
+      false
+    }
   }
 
   override suspend fun answerPermission(requestId: String, choiceId: String?) {

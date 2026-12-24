@@ -465,6 +465,12 @@ interface AgentConnection {
   /** [steer], when [dispatch] says yes right before the message goes. After a no it is [SteerOutcome.NO_RUNNING_TURN]. */
   suspend fun steer(message: Message, dispatch: Dispatch): SteerOutcome = if (dispatch.claim()) steer(message) else SteerOutcome.NO_RUNNING_TURN
 
+  /** Whether the agent announced `sessionCapabilities.title` and accepts `session/set_title` (#99). */
+  val canSetTitle: Boolean get() = false
+
+  /** Sends [title] for the active session via `session/set_title`. Returns true when accepted; never throws into a turn. */
+  suspend fun setTitle(title: String): Boolean = false
+
   /** Answers a [AgentEvent.PermissionAsked]. A null [choiceId] means the user dismissed it. */
   suspend fun answerPermission(requestId: String, choiceId: String?)
 
