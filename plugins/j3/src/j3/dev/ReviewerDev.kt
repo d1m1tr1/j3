@@ -23,7 +23,7 @@ import java.nio.file.Path
 import javax.accessibility.AccessibleContext
 
 /** The part named by [fits] under [at] that a press works on; null when none is drawn. */
-private fun named(at: AccessibleContext?, depth: Int = 0, fits: (String) -> Boolean): AccessibleContext? {
+internal fun named(at: AccessibleContext?, depth: Int = 0, fits: (String) -> Boolean): AccessibleContext? {
   if (at == null || depth > 60) return null
   if (at.accessibleAction != null && fits(at.accessibleName.orEmpty())) return at
   for (index in 0 until at.accessibleChildrenCount) named(at.getAccessibleChild(index)?.accessibleContext, depth + 1, fits)?.let { return it }

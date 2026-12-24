@@ -92,3 +92,83 @@ internal suspend fun opinionShots(
   }
   return said.joinToString(" | ")
 }
+
+/**
+ * `opinion-presses` (#92): the links of a second opinion pressed in the running app by their accessible names, light and dark, with Replay alone:
+ * `Pick a reviewer` opens the picker, a place opens its file, `Continue` gives the result that the strip holds, `Open the review` opens it.
+ * Drawn as `opinion-<theme>-<what>`.
+ */
+internal suspend fun opinionPresses(project: Project, repository: String, remember: (String) -> Unit, open: suspend (String) -> Unit, frame: suspend (String) -> Unit): String {
+  devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home"))?.let { return "not run: $it" }
+  val sessions = ThreadSessions.getInstance()
+  val store = sessions.store
+  val said = ArrayList<String>()
+  suspend fun <T> ui(act: () -> T): T = withContext(Dispatchers.EDT) { act() }
+  suspend fun until(what: String, limitMs: Long = 60_000, done: () -> Boolean) { withTimeoutOrNull(limitMs) { while (!done()) delay(20) } ?: run { said += "TOO LONG: $what" } }
+  suspend fun press(name: String): String = ui {
+    java.awt.Window.getWindows().filter { it.isShowing }.firstNotNullOfOrNull { window -> named(window.accessibleContext) { it == name } }?.let { it.accessibleAction.doAccessibleAction(0); "pressed" } ?: "NOT FOUND"
+  }
+  fun files() = com.intellij.openapi.fileEditor.FileEditorManager.getInstance(project).selectedFiles.map { it.name }
+  val laf = LafManager.getInstance()
+  val was = ui { laf.currentUIThemeLookAndFeel }
+  val file = Path.of(repository).resolve("Cart.kt")
+  val picks = project.getService(j3.ui.panel.ReviewerPicks::class.java)
+  picks.staysBehind = true
+  try {
+    for ((theme, name) in listOf(J3_LIGHT to "light", J3_DARK to "dark")) {
+      ui { laf.setCurrentLookAndFeel(laf.installedThemes.first { it.id == theme }, false); laf.updateUI() }
+      withContext(Dispatchers.IO) { Files.writeString(file, "fun total() = 1\nfun count() = 2\n") }
+      val id = store.create(repository, AgentDefinitions.replay.id, null, "Round the cart totals").id.also(remember)
+      open(id)
+      sessions.get(id).submit(j3.agents.replay.OPINION_PROMPT)
+      until("the agent asks") { store.transcript(id).any { it is TranscriptItem.AgentMessage } }
+      suspend fun ask() = withContext(Dispatchers.IO) { sessions.opinions.ask(id, OpinionAsk(ChangeScope.UNCOMMITTED, null, null)) { true } }
+      ask()
+      until("its turn is over") { store.get(id)?.state == ThreadState.IDLE }
+      delay(1_000)
+      said += "$name pick=${press(j3.review.reviewerWord("opinion.pick"))}"
+      delay(1_500)
+      frame("opinion-$name-picker")
+      said += "row=" + ui {
+        java.awt.Window.getWindows().filter { it.isShowing }.firstNotNullOfOrNull { window -> named(window.accessibleContext) { it.startsWith("Replay") && "new session" in it } }?.let { it.accessibleAction.doAccessibleAction(0); "pressed" } ?: "NOT FOUND"
+      }
+      until("the pick is kept", 10_000) { store.get(id)?.reviewer != null }
+      // Three times it went on by itself already: the next result waits for the user.
+      store.note(id) { it.copy(autoContinueCount = j3.threads.AUTO_CONTINUE_LIMIT) }
+      said += "asked=${ask().javaClass.simpleName}"
+      val review = store.list().firstOrNull { it.reviewOf?.threadId == id } ?: return (said + "NO REVIEW").joinToString(" | ")
+      remember(review.id)
+      until("the reviewer works") { store.get(review.id)?.turnStartedAt != null }
+      sessions.opinions.report(review.id, listOf(Finding(Severity.HIGH, "The tax line still uses the old rounding", "Cart.kt", 2, "It rounds each line.", sure = true)))
+      until("Continue is offered") { store.get(id)?.let { j3.threads.showsContinueStrip(it) } == true }
+      delay(1_500)
+      frame("opinion-$name-strip")
+      said += "held=${store.get(id)?.durableMessages?.map { it.state }} review=${store.get(review.id)?.state}"
+      said += "place=${press("Cart.kt:2")}"
+      until("the file is in front", 10_000) { "Cart.kt" in files() }
+      delay(1_000)
+      frame("opinion-$name-file")
+      said += "front=${ui { files() }}"
+      open(id)
+      delay(1_000)
+      said += "continue=${press(j3.talk.waitWord("strip.continue"))}"
+      until("the review is settled") { store.get(review.id)?.state == ThreadState.SETTLED && store.get(id)?.state == ThreadState.IDLE }
+      delay(1_000)
+      frame("opinion-$name-continued")
+      said += "given=${store.get(id)?.durableMessages?.map { it.state }} count=${store.get(id)?.autoContinueCount}"
+      said += "open=${press(j3.review.reviewerWord("opinion.open"))}"
+      until("the review is in front", 10_000) { project.getService(j3.ui.ThreadsController::class.java).visibleId() == review.id }
+      delay(1_500)
+      frame("opinion-$name-review")
+      said += "visible=${project.getService(j3.ui.ThreadsController::class.java).visibleId() == review.id}"
+    }
+  }
+  finally {
+    withContext(NonCancellable) {
+      picks.staysBehind = false
+      ui { if (was != null) { laf.setCurrentLookAndFeel(was, false); laf.updateUI() } }
+      withContext(Dispatchers.IO) { Files.deleteIfExists(file) }
+    }
+  }
+  return said.joinToString(" | ")
+}
