@@ -64,4 +64,26 @@ class UsageUiTest {
       assertTrue(icon.iconWidth in 1..STATUS_USAGE_WIDTH, "compact bar width=${icon.iconWidth} exceeds $STATUS_USAGE_WIDTH")
     }
   }
+
+  @Test
+  fun `UsageBarIcon drops whole trailing groups rather than clipping past STATUS_USAGE_WIDTH`() {
+    SwingUtilities.invokeAndWait {
+      val now = 1_700_000_000L
+      val usage = listOf(
+        AgentLimits("Claude", listOf(UsageLimit("five_hour", null, 100.0, now + 3_600), UsageLimit("seven_day", null, 100.0, now + 86_400)), now),
+        AgentLimits("Codex", listOf(UsageLimit("five_hour", null, 100.0, now + 3_600), UsageLimit("seven_day", null, 100.0, now + 86_400)), now),
+        AgentLimits("Antigravity", listOf(
+          UsageLimit("five_hour", null, 100.0, now + 3_600),
+          UsageLimit("seven_day", null, 100.0, now + 86_400),
+          UsageLimit("agy_3p_five_hour", null, 100.0, now + 3_600),
+          UsageLimit("agy_3p_seven_day", null, 100.0, now + 86_400),
+        ), now),
+      )
+      val items = usageBarItems(usage, now)
+      val icon = UsageBarIcon(items, StatusSurface(dark = true))
+      assertTrue(icon.iconWidth in 1..STATUS_USAGE_WIDTH, "overflowing bar width=${icon.iconWidth} exceeds $STATUS_USAGE_WIDTH")
+      assertTrue(icon.shownAgents.size < items.size, "expected fewer than all ${items.size} whole groups to fit")
+      assertEquals(items.take(icon.shownAgents.size).map { it.agent }, icon.shownAgents)
+    }
+  }
 }

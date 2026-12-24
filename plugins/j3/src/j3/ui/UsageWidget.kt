@@ -88,8 +88,12 @@ private class UsageWidget(private val scope: CoroutineScope) : CustomStatusBarWi
   }
 }
 
-/** Draws compact agent badge icons + `5h`/`w` labels + percentages on one horizontal midline inside the status bar button. */
-internal class UsageBarIcon(private val items: List<UsageBarItem>, private val surface: StatusSurface) : Icon {
+/** Draws compact agent badge icons + `5h`/`w` labels + percentages on one horizontal midline, dropping whole trailing groups past [maxWidth]. */
+internal class UsageBarIcon(
+  private val items: List<UsageBarItem>,
+  private val surface: StatusSurface,
+  private val maxWidth: Int = px(STATUS_USAGE_WIDTH),
+) : Icon {
   private val badgeSide = px(BadgeSize.Inline.px)
   private val badgeGap = px(KitSpace.s1_5)
   private val pairGap = px(KitSpace.s0_5)
@@ -100,22 +104,34 @@ internal class UsageBarIcon(private val items: List<UsageBarItem>, private val s
   private fun fontMetrics(c: Component?) =
     (c ?: javax.swing.JLabel()).getFontMetrics(surface.type.secondary)
 
-  override fun getIconHeight(): Int = heightPx
-
-  override fun getIconWidth(): Int {
-    val fm = fontMetrics(null)
-    val sepW = fm.stringWidth("·")
-    var w = 0
-    for ((i, item) in items.withIndex()) {
-      if (i > 0) w += itemGap
-      w += badgeSide + badgeGap
-      for ((j, part) in item.parts.withIndex()) {
-        if (j > 0) w += sepGap + sepW + sepGap
-        w += fm.stringWidth(part.label) + pairGap + fm.stringWidth(part.value)
-      }
+  private fun itemWidth(item: UsageBarItem, fm: java.awt.FontMetrics, sepW: Int): Int {
+    var w = badgeSide + badgeGap
+    for ((j, part) in item.parts.withIndex()) {
+      if (j > 0) w += sepGap + sepW + sepGap
+      w += fm.stringWidth(part.label) + pairGap + fm.stringWidth(part.value)
     }
     return w
   }
+
+  private fun fitting(fm: java.awt.FontMetrics, limit: Int): Pair<List<UsageBarItem>, Int> {
+    val sepW = fm.stringWidth("·")
+    val kept = mutableListOf<UsageBarItem>()
+    var total = 0
+    for (item in items) {
+      val extra = (if (kept.isEmpty()) 0 else itemGap) + itemWidth(item, fm, sepW)
+      if (kept.isNotEmpty() && total + extra > limit) break
+      kept += item
+      total += extra
+    }
+    return kept to total
+  }
+
+  internal val shownAgents: List<String>
+    get() = fitting(fontMetrics(null), maxWidth).first.map { it.agent }
+
+  override fun getIconHeight(): Int = heightPx
+
+  override fun getIconWidth(): Int = fitting(fontMetrics(null), maxWidth).second
 
   override fun paintIcon(c: Component?, g: Graphics, x: Int, y: Int) {
     val g2 = g.create() as Graphics2D
@@ -124,13 +140,15 @@ internal class UsageBarIcon(private val items: List<UsageBarItem>, private val s
       g2.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
       val fm = g2.getFontMetrics(surface.type.secondary)
       val bfm = g2.getFontMetrics(surface.type.badge)
+      val limit = if (c != null && c.width > 0) minOf(maxWidth, c.width) else maxWidth
+      val (visible, _) = fitting(fm, limit)
       val midY = y + heightPx / 2
       val textY = midY + (fm.ascent - fm.descent) / 2
       val badgeTop = midY - badgeSide / 2
       val arc = px(KitRadius.control) * 2
       val sepW = fm.stringWidth("·")
       var cx = x
-      for ((i, item) in items.withIndex()) {
+      for ((i, item) in visible.withIndex()) {
         if (i > 0) cx += itemGap
         val id = item.agent.lowercase()
         val ground = usageAgentColor(id)
