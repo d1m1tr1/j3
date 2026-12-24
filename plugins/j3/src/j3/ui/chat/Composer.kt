@@ -823,11 +823,19 @@ fun Composer(
           SwitchLink.TRY_AGAIN -> if (state.mustPickAgain) model.pickAgain() else line.queued?.let(::sendWaiting) ?: send()
           SwitchLink.BACK -> model.switchBack()
           SwitchLink.SETTINGS -> agents.setUp()
-          SwitchLink.UPDATE -> line.update?.let(model.updates.press)
+          SwitchLink.UPDATE -> line.update?.let { model.updates.press(it, model.threadId) }
           SwitchLink.INSTALL_AGENT -> agents.setUp()
           SwitchLink.INSTALL -> if (j3.agents.canInstallHere(j3.agents.gateId(line.agentId))) model.install(line.agentId) else j3.settings.installPage(line.agentId)?.let { com.intellij.ide.BrowserUtil.browse(it) }
           SwitchLink.HOW_TO_UPDATE -> j3.settings.installPage(line.agentId)?.let { com.intellij.ide.BrowserUtil.browse(it) }
         }
+      }
+    }
+    // How an update of the agent stands, or that a new version is out: only when no other line speaks of the agent.
+    val versionLine by model.versionLine.collectAsState()
+    versionLine?.takeIf { state.installLine == null && state.switchLine == null }?.let { line ->
+      VersionStrip(line, onLink = model::versionAction) {
+        model.hideVersion(it)
+        runCatching { boxFocus.requestFocus() }
       }
     }
     // What waits behind the running turn, over the box and not in it.

@@ -39,7 +39,7 @@ internal class ThreadEditor(project: Project, private val threadFile: ThreadVirt
                               uncommitted = { folder -> j3.git.hasUncommitted(folder) },
                               confirmStop = { question -> j3.sessions.askToStop(project, question) },
                               askSwitch = SwitchAsker { asking, key -> askSwitch(project, asking, key) },
-                              notices = j3.settings.AgentNoticesService.getInstance().notices)
+                              versions = ThreadVersions.ofApp())
     component = chatPanel(model, project, threadFile.threadId)
   }
 

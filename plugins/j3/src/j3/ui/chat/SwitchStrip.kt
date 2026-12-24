@@ -161,7 +161,7 @@ internal fun SwitchStrip(line: SwitchLine, canTry: Boolean, update: UpdatePress 
 /** The layout of each line over the box: a [mark], the [text], its [links] beside it or under it, and the × that hides it. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun BoxStrip(mark: @Composable () -> Unit, text: String, links: List<StripLinkOf>, textTip: String? = null, onHide: (() -> Unit)? = null) {
+internal fun BoxStrip(mark: @Composable () -> Unit, text: String, links: List<StripLinkOf>, textTip: String? = null, onHide: (() -> Unit)? = null, hideTip: String = versionWord("line.hide")) {
   val shape = RoundedCornerShape(KitRadius.dp.card)
   Layout(
     modifier = Modifier.fillMaxWidth().border(KitSpace.stroke, Kit.colors.border, shape).padding(horizontal = S.s3, vertical = S.s1_5),
@@ -175,7 +175,7 @@ internal fun BoxStrip(mark: @Composable () -> Unit, text: String, links: List<St
       }
       FlowRow(horizontalArrangement = Arrangement.spacedBy(S.s3), verticalArrangement = Arrangement.spacedBy(S.s1), itemVerticalAlignment = Alignment.CenterVertically) {
         for (link in links) KitTooltip(link.tip.orEmpty(), enabled = link.tip != null) { StripLink(link.words, link.enabled, link.tip, link.onClick) }
-        if (onHide != null) IconButton(HIDE_ICON, versionWord("line.hide"), onHide, size = IconButtonSize.Row)
+        if (onHide != null) IconButton(HIDE_ICON, hideTip, onHide, size = IconButtonSize.Row)
       }
     },
   ) { (words, side), constraints ->

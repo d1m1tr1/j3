@@ -2709,6 +2709,15 @@ class ThreadSession(
 
   /** What the turn that waits at the gate of its agent says of it; null when none waits there. Guarded by [gate]. */
   private var gateWait: String? = null
+    set(words) {
+      field = words
+      _waitsForProgram.value = words != null
+    }
+
+  private val _waitsForProgram = MutableStateFlow(false)
+
+  /** Whether a message waits until the program of the agent was updated or installed. */
+  val waitsForProgram: StateFlow<Boolean> = _waitsForProgram
 
   /** The session is claimed with no turn: for a rewind or an undo. Guarded by [gate]. */
   private var claimedAside = false
@@ -5930,11 +5939,14 @@ class ThreadSession(
       // Stored only after the agent took it: the thread shows the model that runs.
       val live = connection
       val starts = newSession?.takeIf { it.connection === live }
-      if (live != null && !takes("model", modelId, _models.value, starts?.model ?: store.get(threadId)?.modelId) { live.selectModel(modelId) }) return
+      if (live != null && !takes(MODEL, modelId, _models.value, starts?.model ?: store.get(threadId)?.modelId) { live.selectModel(modelId) }) return
       // Before the start: what the agent listed last time. No list known says nothing of the model.
       val listed = if (live != null) _models.value
                    else withContext(Dispatchers.IO) { try { knownModels?.of(agent.id, agent.custom?.command)?.models } catch (_: Exception) { null } }.orEmpty()
-      if (live == null) modelPickedAtStart = true
+      if (live == null) {
+        modelPickedAtStart = true
+        _refusedModel.value = null
+      }
       else if (unlisted(modelId, listed)) ownModels += modelId
       // Its session is stored in a moment, with what it runs now.
       starts?.let { it.model = modelId; it.modelUnlisted = unlisted(modelId, listed) }
@@ -5950,16 +5962,24 @@ class ThreadSession(
   private suspend fun takes(what: String, wanted: String, choices: List<ModelChoice>, runs: String?, tell: suspend () -> Unit): Boolean {
     try {
       tell()
+      if (what == MODEL) _refusedModel.value = null
       return true
     }
     catch (e: Throwable) {
       rethrowControlFlowException(e)
       fun named(id: String) = choices.firstOrNull { it.id == id }?.label ?: id
+      // One of the agent's own list needs no newer version.
+      if (what == MODEL) _refusedModel.value = RefusedModel(j3.agents.gateId(agent.id), wanted, runs?.let(::named)).takeIf { choices.none { it.id == wanted } }
       val text = "${agent.name} did not take the $what ${named(wanted)}." + (runs?.let { " It runs ${named(it)}." } ?: "") + refusalReason(e)
       store.append(threadId, TranscriptItem.Notice("$what-refused-${System.nanoTime()}", text, isError = false))
       return false
     }
   }
+
+  private val _refusedModel = MutableStateFlow<RefusedModel?>(null)
+
+  /** The model that the user typed last and the agent did not take; null once it took one, or another one was picked. */
+  val refusedModel: StateFlow<RefusedModel?> = _refusedModel
 
   /** ` It said: …` with the words of the agent's refusal [e] on one line; nothing when it gave none. */
   private fun refusalReason(e: Throwable): String {
@@ -6880,7 +6900,7 @@ class ThreadSession(
       // A model the agent refuses is not a failed start: the agent runs the model it started with, and the thread says so.
       val model =
         if (wanted == null || (wanted != info.currentModelId && !offered(wanted, thread.modelUnlisted))) info.currentModelId
-        else if (wanted == info.currentModelId || takes("model", wanted, info.models, info.currentModelId) { fresh.selectModel(wanted) }) wanted
+        else if (wanted == info.currentModelId || takes(MODEL, wanted, info.models, info.currentModelId) { fresh.selectModel(wanted) }) wanted
         else info.currentModelId
       _efforts.value = info.efforts
       val wantedEffort = thread.effortId?.takeIf { id -> info.efforts.any { it.id == id } }
@@ -7977,6 +7997,8 @@ class ThreadSession(
 
     /** How many steps of background subagents the session keeps for a subagent whose start it has not read yet. */
     const val EARLY_STEPS_MAX = 2_000
+
+    private const val MODEL = "model"
 
     /** How many characters of an agent's reason for a refused model or effort the thread shows. */
     const val REFUSAL_MAX = 300

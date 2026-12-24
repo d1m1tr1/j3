@@ -10,6 +10,9 @@ import j3.agents.compareVersions
 /** What an agent of a thread was started with: the [version] of its program (null: not read), and whether it said that it can take up a session. */
 data class RanVersion(val agentId: String, val version: String?, val canResume: Boolean)
 
+/** The [model] that the user typed and the agent [agentId] refused, as the thread names it, and what the agent [runs] instead (null: not known). */
+data class RefusedModel(val agentId: String, val model: String, val runs: String?)
+
 /** What the decision needs, as it is at one moment. */
 data class RestartFacts(
   /** The version that the agent was started with, and the one that is installed now; null for one that could not be read. */

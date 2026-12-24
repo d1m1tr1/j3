@@ -214,8 +214,10 @@ class ThreadSessionModelReportTest {
       f.session.selectModel("claude-x")
       assertEquals(ReplayAgent.FAST, f.model)
       assertEquals(listOf("Fake did not take the model claude-x. It runs Replay Fast. It said: Invalid value for config option model: claude-x. Model 'claude-x' not found"), f.notices)
+      assertEquals(RefusedModel("fake", "claude-x", "Replay Fast"), f.session.refusedModel.value)
       // One that it takes runs from the next message on.
       f.session.selectModel("replay-next")
+      assertEquals(null, f.session.refusedModel.value)
       f.session.send("model")
       assertEquals("replay-next", f.model)
       assertEquals("replay-next", (f.store.transcript(f.id).last { it is TranscriptItem.AgentMessage } as TranscriptItem.AgentMessage).text)
@@ -235,6 +237,7 @@ class ThreadSessionModelReportTest {
         f.session.send("go")
         assertEquals(listOf("m9"), agent.told.toList())
         assertEquals(if (refused) "m1" else "m9", f.model)
+        assertEquals(if (refused) RefusedModel("fake", "m9", "One") else null, f.session.refusedModel.value)
         assertEquals(!refused, f.store.get(f.id)!!.modelUnlisted)
         assertEquals(if (refused) listOf("Fake did not take the model m9. It runs One. It said: Model 'm9' not found") else emptyList(), f.notices)
         assertEquals(listOf(one, two), known.of("fake", null)?.models)
