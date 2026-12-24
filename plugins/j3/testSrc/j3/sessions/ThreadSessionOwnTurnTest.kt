@@ -111,6 +111,9 @@ internal class WakingAgent(
     override fun end(reason: String) = finish(by = reason)
   }
 
+  /** What a prompt goes on with after its events, up to the end of its turn: a test sends it. Null ends the prompt with its events. */
+  @Volatile var feed: Channel<AgentEvent>? = null
+
   /** What the agent says to a message with files before it is sent: null takes it. */
   @Volatile var checks: suspend () -> String? = { null }
 
@@ -276,6 +279,13 @@ internal class WakingAgent(
         asks(event, lock)
         emit(event)
       }
+      feed?.let {
+        for (event in it) {
+          asks(event, lock)
+          emit(event)
+          if (event is AgentEvent.TurnEnded) break
+        }
+      }
     }
     finally {
       // The end of a prompt cancels its requests, and those of the own turns that it took over. No other request.
@@ -325,6 +335,7 @@ internal class WakingAgent(
 
   override suspend fun cancel() {
     cancels.incrementAndGet()
+    feed?.trySend(AgentEvent.TurnEnded("cancelled"))
     // A Stop cancels the requests of the turns that are open.
     cancelRequests()
     onCancel()

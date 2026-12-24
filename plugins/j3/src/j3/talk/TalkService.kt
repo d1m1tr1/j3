@@ -270,6 +270,8 @@ class TalkService(
     { repo, kind, targetId, boundTo -> ghWaitProbe(repo, kind, targetId, boundTo) },
   /** Called after a wait finishes and schedules a durable message so the session drains it through `mayGive()`. */
   private val onDurableWaiting: (threadId: String) -> Unit = {},
+  /** The second opinions that agents ask for; null while the tools for them are off. */
+  private val secondOpinions: () -> j3.review.SecondOpinions? = { null },
 ) : TalkHost, TalkLink, AutoCloseable {
   private val waitPoller = WaitPoller(
     store = store,
@@ -398,6 +400,10 @@ class TalkService(
       add(TOOL_ISSUE_READ)
       if (store.get(self.id)?.isReview != true) add(TOOL_ISSUE_CHANGE)
     }
+    if (opinionsOn(self)) {
+      if (thread?.isReview != true) add(TOOL_ASK_REVIEWER)
+      else if (thread.asked?.ended == false) add(TOOL_REPORT_FINDINGS)
+    }
     if (notesOn(self) && store.peekTranscriptOrNull(self.id)?.none { it is TranscriptItem.Cut } == true) {
       addAll(notesToolNames)
       if (thread?.mayEditNotes() == false) {
@@ -515,6 +521,39 @@ class TalkService(
 
   override fun issues(self: ThreadFacts, name: String, args: JsonObject, generation: Long): JsonObject =
     toolResult("Issues are unavailable for this thread.", true)
+
+  private fun opinionsOn(self: ThreadFacts): Boolean = secondOpinions() != null && !self.archived && !j3.projects.hiddenByRemoval(self.project, removed())
+
+  override fun opinions(self: ThreadFacts, name: String, args: JsonObject, generation: Long): JsonObject {
+    fun denied() = toolResult(OPINION_UNAVAILABLE, true)
+    refusedInReview(self.id, name)?.let { return toolResult(it, true) }
+    val opinions = secondOpinions()
+    if (opinions == null || name !in opinionToolNames || !opinionsOn(self)) return denied()
+    val prompt = browserTurn(self.id) ?: return denied()
+    val thread = store.get(self.id) ?: return denied()
+    val stopped = synchronized(lock) { stops[self.id] }
+    // The mode does not count: the pick of a reviewer is the permission in each of them.
+    fun valid(): Boolean {
+      if (!server.isCurrent(self.id, generation) || browserTurn(self.id) != prompt || Thread.currentThread().isInterrupted) return false
+      val now = store.get(self.id) ?: return false
+      if (now.projectPath != self.project || now.archivedAt != null || !now.hasRunningTurn() || now.turnStartedAt != thread.turnStartedAt || now.isReview != thread.isReview) return false
+      if (j3.projects.hiddenByRemoval(self.project, removedNow())) return false
+      return synchronized(lock) { live(self.id, generation) && stops[self.id] == stopped }
+    }
+    if (!valid()) return denied()
+    if (name == TOOL_ASK_REVIEWER) {
+      val (ask, wrong) = opinionAsk(args)
+      return if (ask == null) toolResult(wrong, true) else opinionReply(opinions.ask(self.id, ask, ::valid))
+    }
+    if (thread.asked?.ended != false) return toolResult(FINDINGS_REFUSED, true)
+    val asker = thread.reviewOf?.threadId
+    val secrets = secretsOf(self.id) + asker?.let(::secretsOf).orEmpty()
+    val (findings, wrong) = findingsOf(args, Path.of(thread.workDir), j3.sessions.handoffMask(secrets))
+    if (findings == null) return toolResult(wrong, true)
+    if (!valid()) return denied()
+    val taken = opinions.report(self.id, findings) ?: return toolResult(FINDINGS_REFUSED, true)
+    return toolResult(if (taken == 1) "1 finding taken." else "$taken findings taken.", false)
+  }
 
   override fun waits(self: ThreadFacts, name: String, args: JsonObject, generation: Long): JsonObject {
     fun denied() = toolResult("Waiting is unavailable for this thread or turn.", true)
@@ -854,7 +893,7 @@ class TalkService(
   override fun toolsFor(thread: J3Thread): j3.agents.AgentTools? {
     val self = factsOf(thread)
     if (levelOf(thread.projectPath) == Level.OFF && !startsOn(thread.projectPath) &&
-        !browserOn(self) && !notesOn(self) && !artifactsOn(self)) return null
+        !browserOn(self) && !notesOn(self) && !artifactsOn(self) && !opinionsOn(self)) return null
     return Lease(thread.id).open()
   }
 

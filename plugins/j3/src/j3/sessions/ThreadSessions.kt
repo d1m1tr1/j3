@@ -112,7 +112,21 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
     decisionLease = ::decisionLease,
     browserCall = { thread, operation, tab, command, valid, gate -> j3.ui.web.browserCall(thread, operation, tab, command, gate, valid) },
     browserConfirm = { thread, origin, private -> j3.ui.web.confirmAgentSite(thread, origin, private) },
+    secondOpinions = { if (j3.talk.SECOND_OPINION_ENABLED) opinions else null },
   )
+
+  /** The second opinions that agents ask their thread's reviewer for (#92). */
+  internal val opinions: j3.review.SecondOpinions by lazy {
+    j3.review.SecondOpinions(
+      store, scope, ::getOrNull,
+      fit = { thread -> thread.reviewer?.let { j3.review.reviewerFit(it, ::modesOf) } }, known = ::modesOf, secrets = talk::secretsOf,
+      changes = { thread, of -> j3.review.opinionChanges(thread, of, if (thread.worktreePath != null) emptyList() else j3.repos.RepoService.getInstance().lists()[thread.projectPath].orEmpty()) },
+    )
+  }
+
+  /** The modes that the last session of [agent] named; null for none, and for one whose modes are known by definition. Reads a file. */
+  internal fun modesOf(agent: j3.agents.AgentDefinition): Set<j3.permissions.PermissionMode>? =
+    if (agent.learnsModes) knownModels.modesOf(agent.id, agent.custom?.command) else null
 
   /** The folders in which agents are being started. A clean-up takes a folder from here before it removes it. */
   val folders = j3.worktrees.AgentFolders()
@@ -187,6 +201,10 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
         if (e is kotlinx.coroutines.CancellationException) throw e
         com.intellij.openapi.diagnostic.Logger.getInstance(ThreadSessions::class.java).warn("j3 talk: the notes left from before were not given: ${e.javaClass.simpleName}")
       }
+    }
+    // A second opinion that was under way when j3 was closed ends now, and its asking thread hears of it.
+    scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+      if (store.list().any { it.asked != null }) opinions.resume()
     }
     // Phase 2 of the restart (#79 Call 8), off the UI thread: the counts of live work are rebuilt from the
     // transcripts, and each thread with running work gets its session, which finds out what still runs.

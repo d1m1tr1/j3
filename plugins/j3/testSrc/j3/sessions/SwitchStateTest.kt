@@ -266,7 +266,7 @@ class SwitchStateTest {
       "baseBranch", "baseRecorded", "linesAdded", "linesRemoved", "unreadWhenLeft", "pinned", "startedBy", "firstTurnNoted", "firstOutcome", "continues", "continuesTitle", "firstPrompt",
       "subagents", "subagentsRan", "checkedBy", "label", "reviewOf", "archivedAt", "pull", "pullAsked", "reviewOfPull", "talked", "live", "backgroundFinishedAt", "turnFinishedAt",
       // Closed at the delivery, and a record of the segments before.
-      "segments", "handoffSettled", "ownName", "nameToSend", "reviewer", "lookDue",
+      "segments", "handoffSettled", "ownName", "nameToSend", "reviewer", "lookDue", "asked",
       // Of the thread and its user, whichever agent it has (#92, #100).
       "turnArtifacts", "durableMessages", "autoContinueCount", "continueWaiting", "waits",
     )

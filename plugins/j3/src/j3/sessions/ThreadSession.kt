@@ -151,6 +151,9 @@ data class QueueView(val messages: List<QueuedMessage> = emptyList(), val hold: 
  */
 class SnapshotComparison(val from: Checkpoint, val now: Checkpoint, val paths: List<String>)
 
+/** The kinds of a tool call that change a file. */
+private val CHANGING_KINDS = setOf("edit", "delete", "move")
+
 /**
  * The live side of one thread: it owns the connection to the agent, runs turns, and writes everything that
  * happens into the [ThreadStore]. The UI never talks to an agent directly; it reads the store and calls this.
@@ -5259,6 +5262,13 @@ class ThreadSession(
       else -> claimed ?: announced ?: "other"
     }
     val choices = if (thread.isReview && (kind == SWITCH_MODE || answersPlan(item.choices))) planChoicesInReview(item.choices) else item.choices
+    if (thread.asked != null && refusedToReviewer(kind, setOf(announced, claimed), item.choices)) {
+      // The user did not ask for a reviewer that works (#92): it is told no, and nobody is asked. Also after a Stop: a refusal approves nothing.
+      answerGate.withLock {
+        try { connection.deliverPermission(event.requestId, item.choices.firstOrNull { !it.allows }?.id) } catch (e: CancellationException) { throw e } catch (_: Exception) { }
+      }
+      return
+    }
     val request = PermissionRequest(kind, (tool?.paths.orEmpty() + event.paths).distinct(), choices)
     // The command as the request names it, else as its tool call was announced. Matched against the rules of the
     // project's own j3.json, read now, and j3's allow rules for the project (ruling 4: never a worktree's copy).
@@ -5461,6 +5471,10 @@ class ThreadSession(
   /** Whether [choices] are the agent's answers to a plan, by their ids: it can say what it asks about after it asked. */
   private fun answersPlan(choices: List<PermissionChoice>): Boolean = choices.any { it.id in agent.planOptionModes || it.id in agent.planOptionsAsBefore }
 
+  /** Whether j3 itself refuses a request of a reviewer that an agent asked for: to change a file, or to leave the reading mode. [named]: the kinds that the call and the request name. */
+  private fun refusedToReviewer(kind: String, named: Set<String?>, choices: List<PermissionChoice>): Boolean =
+    kind == SWITCH_MODE || answersPlan(choices) || (named + kind).any { it?.lowercase() in CHANGING_KINDS }
+
   /**
    * Of the answers [choices] to a plan, those that a review offers: the ones that refuse, and the ones after which the agent goes on in its
    * mode that asks first. An answer that j3 does not know allows more. With none that refuses, one of j3's own stands for it.
@@ -5564,6 +5578,17 @@ class ThreadSession(
           isPlanReview(tool.kind) || isPlanReview(asked) -> SWITCH_MODE
           tool.kind == asked -> asked
           else -> "other"
+        }
+        if (store.get(threadId)?.asked != null && refusedToReviewer(kind, setOf(tool.kind, asked), shown.choices)) {
+          // What it is came after the question: it is refused all the same, and nobody can allow it any more.
+          val no = shown.choices.firstOrNull { !it.allows }?.id
+          if (openPermissions.remove(key, open)) {
+            store.append(threadId, shown.copy(resolved = true, chosenId = no, automatic = true))
+            val from = synchronized(gate) { connection }
+            scope.launch { try { from?.deliverPermission(open.requestId, no) } catch (e: CancellationException) { throw e } catch (_: Exception) { } }
+            workingIfNothingIsOpen()
+          }
+          continue
         }
         val paths = (open.request.paths + tool.paths).distinct()
         val choices = if (kind == SWITCH_MODE && store.get(threadId)?.isReview == true) planChoicesInReview(shown.choices) else shown.choices

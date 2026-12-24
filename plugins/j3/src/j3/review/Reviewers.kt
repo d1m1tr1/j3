@@ -111,3 +111,9 @@ fun whoCanReview(pick: ReviewerPick, now: AgentDefinition?, ready: Readiness?, k
     false -> no(ReviewNo.NO_ASKING, if (now.askingUnproven) "no.untested" else "no.asks")
   }
 }
+
+/** [whoCanReview] for [pick] at this moment, with what j3 knows of its program. [known] is asked for the modes of its last session: that reads a file. */
+internal fun reviewerFit(pick: ReviewerPick, known: (AgentDefinition) -> Set<PermissionMode>?): ReviewFit {
+  val now = j3.agents.AgentDefinitions.byId(pick.agent.id)
+  return whoCanReview(pick, now, j3.settings.AgentStatesService.getInstance().book.all.value[j3.agents.gateId(pick.agent.id)], now?.let(known))
+}

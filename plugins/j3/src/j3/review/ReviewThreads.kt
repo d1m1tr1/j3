@@ -42,17 +42,22 @@ fun startReview(
   secrets: Collection<String> = emptyList(),
   /** The modes that the last session of the reviewer named, for an agent whose modes are known from there alone. */
   known: Set<PermissionMode>? = null,
+  /** The request of the reviewed thread's own agent that this review answers (#92). */
+  asked: AskedOpinion? = null,
+  /** The last look before the thread is made, in one step with it; false makes none, and the answer is null. */
+  still: () -> Boolean = { true },
   send: (threadId: String, prompt: String) -> Unit,
 ): ReviewStarted? {
   val made = synchronized(PRESSES) {
     openReview(store.list(), ask.threadId)?.let { return ReviewStarted(it.id, made = false) }
     val reviewed = store.get(ask.threadId) ?: return null
+    if (!still()) return null
     val mode = reviewMode(reviewer, known)
     // One write makes it: nobody sees it as an ordinary thread, also after a crash.
     store.create(
       ask.folder, reviewer.id, null, reviewTitle(ask.title, firstPrompt = reviewed.firstPrompt, secrets = secrets), wantsWorktree = false, permissionMode = mode,
       modeBeforePlan = PermissionMode.SUPERVISED.takeIf { mode == PermissionMode.PLAN },
-      review = j3.threads.ReviewMark(of = ReviewOf(ask.threadId, ask.title, reviewNote(scopeWords, ask.files)), reviewer = j3.sessions.identityOf(reviewer)),
+      review = j3.threads.ReviewMark(of = ReviewOf(ask.threadId, ask.title, reviewNote(scopeWords, ask.files)), reviewer = j3.sessions.identityOf(reviewer), asked = asked),
     )
   }
   send(made.id, reviewPromptFor(ask, startCommit, firstPrompt = store.get(ask.threadId)?.firstPrompt, secrets = secrets))

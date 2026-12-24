@@ -248,6 +248,8 @@ data class J3Thread(
   val lookDue: j3.review.LookDue? = null,
   /** Masked thread name waiting to be sent to the agent's session via `session/set_title` (#99). */
   val nameToSend: NameToSend? = null,
+  /** In a review that the agent of the reviewed thread asked for (#92): what it belongs to and what was reported. Null in any other thread. */
+  val asked: j3.review.AskedOpinion? = null,
 ) {
   /** How many background subagents of the thread run now: [live]'s subagents. */
   val backgroundAgents: Int get() = live.subagents
@@ -485,6 +487,8 @@ sealed interface TranscriptItem {
     /** Multi-question set from `ask_questions` and its atomic reply (#92). */
     val questionSet: QuestionSet? = null,
     val questionSetReply: QuestionSetReply? = null,
+    /** The second opinion that the agent of this thread asked for, with its findings (#92). */
+    val opinion: j3.review.SecondOpinion? = null,
   ) : TranscriptItem
 
   /**

@@ -52,15 +52,11 @@ internal class ReviewerPicks(private val project: Project, private val scope: Co
 
   /** The modes that the last session of [agent] named; null for none. Reads a file. */
   fun known(agent: AgentDefinition): Set<PermissionMode>? {
-    if (!agent.learnsModes) return null
-    return sessions.knownModels.modesOf(agent.id, agent.custom?.command)?.also { modesRead[j3.sessions.identityOf(agent)] = it }
+    return sessions.modesOf(agent)?.also { modesRead[j3.sessions.identityOf(agent)] = it }
   }
 
   /** Whether the reviewer of [thread] can review; null for a thread that has none. Reads a file: not for the UI thread. */
-  fun fit(thread: J3Thread): ReviewFit? = thread.reviewer?.let { pick ->
-    val now = AgentDefinitions.byId(pick.agent.id)
-    whoCanReview(pick, now, ready(pick.agent.id), now?.let(::known))
-  }
+  fun fit(thread: J3Thread): ReviewFit? = thread.reviewer?.let { j3.review.reviewerFit(it, ::known) }
 
   /** As [fit], by what was read last. An agent whose modes were not read yet is looked at when the button is pressed. */
   fun fitShown(thread: J3Thread): ReviewFit? = thread.reviewer?.let { pick ->
@@ -128,10 +124,7 @@ internal class ReviewerPicks(private val project: Project, private val scope: Co
   }
 
   /** Whether the agent of [row] can review at this moment. */
-  private fun fit(row: PickerRow): ReviewFit? = row.pick?.let { pick ->
-    val now = AgentDefinitions.byId(pick.agent.id)
-    whoCanReview(pick, now, ready(pick.agent.id), now?.let(::known))
-  }
+  private fun fit(row: PickerRow): ReviewFit? = row.pick?.let { j3.review.reviewerFit(it, ::known) }
 
   /** Stores the pick of [row] on the disk. A disk that refuses leaves the one from before, and the thread says [refused]. */
   private fun keep(threadId: String, row: PickerRow, refused: String): Boolean = try {

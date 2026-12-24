@@ -67,7 +67,7 @@ internal fun lookLine(look: FolderLook): String? {
 }
 
 /** The name of [path] without its folders, or the whole path when another of [among] has the same name. Never more than one line. */
-private fun shortName(path: String, among: List<String>): String {
+internal fun shortName(path: String, among: List<String>): String {
   val name = path.substringAfterLast('/')
   return j3.git.lineOf(if (among.count { it.substringAfterLast('/') == name } > 1) path else name, 120)
 }

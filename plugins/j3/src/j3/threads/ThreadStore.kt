@@ -200,7 +200,7 @@ open class ThreadStore(
     val thread = J3Thread(UUID.randomUUID().toString(), title, projectPath, agentId, modelId, ThreadState.IDLE, null, now, now,
                           permissionMode = permissionMode, effortId = effortId, wantsWorktree = wantsWorktree, baseBranch = baseBranch,
                           modeBeforePlan = modeBeforePlan.takeIf { permissionMode == j3.permissions.PermissionMode.PLAN }, agentStandIn = agentStandIn,
-                          reviewOf = review?.of, reviewOfPull = review?.ofPull, openingAs = review?.reviewer)
+                          reviewOf = review?.of, reviewOfPull = review?.ofPull, openingAs = review?.reviewer, asked = review?.asked)
     val refusal = settled(thread.id) {
       check(about?.let { threads[it] })?.let { return@settled it }
       write(thread)
@@ -1358,5 +1358,5 @@ internal fun deleteCheckpointsOf(thread: J3Thread) {
   }
 }
 
-/** What makes a thread a review: the thread it reviews ([of]) or the pull request ([ofPull]), and the program that was picked for it, [reviewer]. */
-class ReviewMark(val of: j3.review.ReviewOf? = null, val ofPull: j3.pulls.PullReview? = null, val reviewer: AgentIdentity)
+/** What makes a thread a review: the thread it reviews ([of]) or the pull request ([ofPull]), the program that was picked for it, [reviewer], and the request of an agent that it answers, [asked]. */
+class ReviewMark(val of: j3.review.ReviewOf? = null, val ofPull: j3.pulls.PullReview? = null, val reviewer: AgentIdentity, val asked: j3.review.AskedOpinion? = null)

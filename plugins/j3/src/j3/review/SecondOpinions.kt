@@ -1,0 +1,366 @@
+package j3.review
+
+import j3.agents.AgentDefinition
+import j3.changes.ChangesReader
+import j3.checkpoints.Checkpoints
+import j3.checkpoints.SnapshotText
+import j3.permissions.PermissionMode
+import j3.sessions.ThreadSession
+import j3.sessions.handoffMask
+import j3.threads.DurableKind
+import j3.threads.DurableMessage
+import j3.threads.DurableState
+import j3.threads.J3Thread
+import j3.threads.ThreadState
+import j3.threads.ThreadStore
+import j3.threads.TranscriptItem
+import j3.threads.TurnOutcome
+import j3.threads.scheduleDurableMessage
+import j3.threads.visibleItems
+import j3.ui.right.ChangeScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+
+private val LOG = com.intellij.openapi.diagnostic.Logger.getInstance(SecondOpinions::class.java)
+
+/** What a review would look at: [files] of them, against [base], in the words [words]; or the [problem] that nothing can be told. */
+class OpinionChanges(val files: Int, val base: String?, val words: String, val problem: String? = null)
+
+/** What an agent asked for: checked words of a call of `ask_reviewer`. */
+data class OpinionAsk(val scope: ChangeScope, val focus: String?, val requestId: String?)
+
+/** What the agent is told at once. */
+sealed interface OpinionAnswer {
+  /** The review [review] runs. Its result comes later, as a message of j3. */
+  data class Asked(val review: String, val reviewer: String, val files: Int) : OpinionAnswer
+
+  /** Nothing was started. [review]: the one that is open already. */
+  data class Not(val why: String, val review: String? = null) : OpinionAnswer
+
+  data class Wrong(val why: String) : OpinionAnswer
+}
+
+/**
+ * The second opinions that agents ask for (#92): the start of the review by the reviewer that the user picked, its end, and the way of the result
+ * back into the thread that asked. The review is a thread as every review (#93), and is kept to reading by the same rules. The result goes back
+ * as a durable message; how that reaches the agent is none of this. [session] makes the session of a thread; [fit] reads files.
+ */
+class SecondOpinions(
+  private val store: ThreadStore,
+  private val scope: CoroutineScope,
+  private val session: (threadId: String) -> ThreadSession?,
+  private val fit: (J3Thread) -> ReviewFit?,
+  private val known: (AgentDefinition) -> Set<PermissionMode>?,
+  private val secrets: (threadId: String) -> Collection<String>,
+  private val changes: (J3Thread, ChangeScope) -> OpinionChanges = { thread, of -> opinionChanges(thread, of) },
+  private val clock: () -> Long = System::currentTimeMillis,
+) {
+  /** After the last work in the background has ended, an agent begins a turn of its own with what came of it. So long is waited for one. */
+  internal var ownTurnMs = 3_000L
+
+  /** How long a review whose reply has ended waits for its work in the background. */
+  internal var liveWaitMs = 10 * 60_000L
+
+  /** How long the end of a review waits for the last look at the folder. */
+  internal var lookWaitMs = 30_000L
+
+  private val followed: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+  /**
+   * The agent of the thread [threadId] asks for its reviewer. [valid] says whether the call still counts: its turn runs, nobody pressed Stop.
+   * It is asked again right before the review is made, and so is everything that the user can change meanwhile.
+   */
+  fun ask(threadId: String, ask: OpinionAsk, valid: () -> Boolean): OpinionAnswer {
+    val thread = store.get(threadId) ?: return GONE
+    if (thread.isReview) return OpinionAnswer.Not(j3.talk.REFUSED_IN_REVIEW)
+    val request = OpinionRequest(ask.requestId, ask.scope.name, ask.focus)
+    val lines = store.transcript(threadId).mapNotNull { (it as? TranscriptItem.Notice)?.opinion }
+    if (ask.requestId != null) lines.firstOrNull { it.request.id == ask.requestId }?.let { first ->
+      return if (first.request == request) answerOf(first) else OpinionAnswer.Wrong("This request_id was used for another request. Use a new one.")
+    }
+    fun check(now: J3Thread) = reviewerAskCheck(now, fit(now), openReview(store.list(), threadId))
+    val ready = when (val check = check(thread)) {
+      AskReviewerCheck.InReview -> return OpinionAnswer.Not(j3.talk.REFUSED_IN_REVIEW)
+      AskReviewerCheck.NoReviewer -> return notAsked(threadId, request, null, valid)
+      is AskReviewerCheck.Cannot -> return notAsked(threadId, request, check.words, valid)
+      is AskReviewerCheck.AlreadyOpen -> return isOpen(check.threadId)
+      is AskReviewerCheck.Ready -> check
+    }
+    if (lines.count { it.review != null && it.at > clock() - HOUR_MS } >= OPINIONS_AN_HOUR) return OpinionAnswer.Not("This thread has asked for $OPINIONS_AN_HOUR reviews in the last hour. Go on without one.")
+    val changed = changes(thread, ask.scope)
+    changed.problem?.let { return OpinionAnswer.Not(it) }
+    if (changed.files <= 0) return OpinionAnswer.Not("There is nothing to review: no file is changed in this scope.")
+    val key = "opinion-${UUID.randomUUID()}"
+    val source = visibleItems(store.transcript(threadId)).lastOrNull { j3.ui.chat.startsTurn(it) }?.key
+    val opinion = SecondOpinion(OpinionState.RUNS, clock(), request, ready.agent.name, files = changed.files)
+    val mask = handoffMask(secrets(threadId))
+    var sees: AskReviewerCheck? = null
+    val started = startReview(
+      store, ReviewAsk(threadId, thread.title, ask.scope, changed.base, changed.files, thread.workDir), ready.agent, changed.words, thread.baseCommit, secrets(threadId), known(ready.agent),
+      asked = AskedOpinion(key, source),
+      // The reviewer as it is now. Another one that was picked meanwhile counts for the next request.
+      still = { valid() && store.get(threadId)?.takeIf { it.workDir == thread.workDir }?.let(::check).also { sees = it } == ready },
+    ) { made, prompt ->
+      store.append(threadId, TranscriptItem.Notice(key, opinionText(opinion), isError = false, opinion = opinion.copy(review = made)))
+      store.flush(threadId)
+      follow(made)
+      send(made, prompt + opinionPrompt(ask.focus?.let(mask)))
+    }
+    if (started == null) return if (!valid()) GONE else when (val now = sees) {
+      AskReviewerCheck.NoReviewer -> notAsked(threadId, request, null, valid)
+      is AskReviewerCheck.Cannot -> notAsked(threadId, request, now.words, valid)
+      is AskReviewerCheck.AlreadyOpen -> isOpen(now.threadId)
+      else -> OpinionAnswer.Not("The reviewer of this thread was changed just now. Ask again.")
+    }
+    return if (started.made) OpinionAnswer.Asked(started.threadId, ready.agent.name, changed.files) else isOpen(started.threadId)
+  }
+
+  /** The first message of a review is j3's own: when it does not go it is in no box and no queue, and the review has ended with the reason. */
+  private fun send(review: String, prompt: String) {
+    fun notStarted(why: String) {
+      ofReview(review) { it.copy(notStarted = why) }
+    }
+    val taken = try { session(review)?.submit(j3.agents.Message(prompt), onDropped = { notStarted("") }, onNotStarted = ::notStarted) }
+                catch (e: CancellationException) { throw e }
+                catch (e: Exception) { LOG.warn("j3 review: a review did not start: ${e.javaClass.simpleName}"); null }
+    if (taken == null) notStarted("")
+  }
+
+  /** What stands in [threadId] when nobody was asked: one line for the turn, whatever number of times the agent asks. */
+  private fun notAsked(threadId: String, request: OpinionRequest, words: String?, valid: () -> Boolean): OpinionAnswer {
+    if (!valid()) return GONE
+    val turn = visibleItems(store.transcript(threadId)).lastOrNull { j3.ui.chat.startsTurn(it) }?.key
+    val opinion = SecondOpinion(OpinionState.NOT_ASKED, clock(), request, why = words)
+    store.append(threadId, TranscriptItem.Notice("opinion-none-$turn", opinionText(opinion), isError = false, opinion = opinion))
+    return answerOf(opinion)
+  }
+
+  private fun answerOf(opinion: SecondOpinion): OpinionAnswer =
+    if (opinion.review != null) OpinionAnswer.Asked(opinion.review, opinion.reviewer, opinion.files)
+    else OpinionAnswer.Not(opinion.why?.let { "$it j3 asks no other agent." } ?: "The user has set no reviewer for this thread. They can pick one in Details.")
+
+  private fun isOpen(review: String): OpinionAnswer {
+    val runs = store.get(review)?.let { it.state == ThreadState.WORKING || it.state == ThreadState.WAITING || it.asked?.ended == false } == true
+    return OpinionAnswer.Not("A review of this thread is open already. It ${if (runs) "still runs" else "has ended, and is open until the user settles it or its result is with you"}. No other one was started.", review)
+  }
+
+  /** The reviewer of [review] reports [findings], in place of what it reported before. Null when it cannot: no agent asked for this review, or its turn is over. */
+  fun report(review: String, findings: List<Finding>): Int? {
+    var taken = false
+    ofReview(review, { it.turnStartedAt != null && it.asked?.ended == false }) { taken = true; it.copy(findings = findings) }
+    return if (taken) findings.size else null
+  }
+
+  private fun ofReview(review: String, only: (J3Thread) -> Boolean = { true }, change: (AskedOpinion) -> AskedOpinion) {
+    try { store.update(review) { now -> if (now.asked == null || !only(now)) now else now.copy(asked = change(now.asked)) } }
+    catch (_: IllegalStateException) { }
+  }
+
+  /** What was under way when j3 was closed: each review that no result came of yet ends now, and one whose result was given is settled. */
+  fun resume() {
+    for (thread in store.list()) if (thread.asked != null && thread.state != ThreadState.SETTLED && thread.archivedAt == null) follow(thread.id, restarted = true)
+  }
+
+  private fun follow(review: String, restarted: Boolean = false) {
+    if (!followed.add(review)) return
+    scope.launch(Dispatchers.IO) {
+      try {
+        val there = store.get(review)?.asked?.ended != false || (awaitEnd(review, restarted) && finish(review, restarted))
+        if (there) settleWhenGiven(review)
+      }
+      catch (e: CancellationException) { throw e }
+      catch (e: Exception) { LOG.warn("j3 review: a second opinion was not followed to its end", e) }
+      finally { followed -= review }
+    }
+  }
+
+  private fun lineOf(review: J3Thread): TranscriptItem.Notice? {
+    val asker = review.reviewOf?.threadId?.takeIf { store.get(it) != null } ?: return null
+    return visibleItems(store.transcript(asker)).firstOrNull { it.key == review.asked?.key } as? TranscriptItem.Notice
+  }
+
+  /** Waits until the review has said all it says. False when nobody waits for it any more: its thread is gone, or a rewind took the request away. */
+  private suspend fun awaitEnd(review: String, restarted: Boolean): Boolean {
+    if (restarted) {
+      // Its session says what j3 could not look at while it was closed.
+      session(review)?.awaitSnapshots()
+      return store.get(review)?.let(::lineOf) != null
+    }
+    var worked = false
+    while (true) {
+      var there = true
+      val now = store.revision.first {
+        delay(LOOK_MS)
+        val thread = store.get(review)
+        val line = thread?.let(::lineOf)
+        there = line != null
+        if (thread == null || line == null) return@first true
+        val waits = thread.state == ThreadState.WAITING
+        line.opinion?.takeIf { it.waits != waits }?.let { write(thread, it.copy(waits = waits)) }
+        thread.asked?.notStarted != null || (!thread.runs() && thread.outcome != null)
+      }.let { store.get(review) }
+      if (!there || now == null) {
+        if (session(review)?.stopRunningTurn() == true) withTimeoutOrNull(lookWaitMs) { while (store.get(review)?.runs() == true) delay(LOOK_MS) }
+        settle(review)
+        return false
+      }
+      if (now.asked?.notStarted != null) return true
+      if (now.liveWork > 0) {
+        worked = true
+        withTimeoutOrNull(liveWaitMs) { store.revision.first { delay(LOOK_MS); store.get(review)?.let { it.liveWork == 0 || it.runs() } ?: true } } ?: return true
+      }
+      val session = session(review)
+      // The turn says that it is over a moment before its worker has asked for the look at the folder.
+      while (session?.busy == true && store.get(review)?.runs() == false) delay(LOOK_MS)
+      session?.awaitSnapshots()
+      withTimeoutOrNull(lookWaitMs) { while (store.get(review)?.let { it.lookDue != null && it.liveWork == 0 && !it.runs() } == true) delay(LOOK_MS) }
+      if (worked) delay(ownTurnMs)
+      if (store.get(review)?.let { it.runs() || it.liveWork > 0 } != true) return true
+    }
+  }
+
+  private fun J3Thread.runs() = state == ThreadState.WORKING || state == ThreadState.WAITING
+
+  /** Writes the end of the review into the line of the asking thread, and gives the result back, once. */
+  private fun finish(review: String, restarted: Boolean): Boolean {
+    val thread = store.get(review) ?: return false
+    val asked = thread.asked ?: return false
+    val asker = thread.reviewOf?.threadId ?: return false
+    val before = lineOf(thread)?.opinion ?: return false
+    val started = asked.notStarted == null && thread.outcome != null
+    val items = visibleItems(store.transcript(review))
+    val done = started && thread.outcome == TurnOutcome.DONE
+    val look = items.mapNotNull { (it as? TranscriptItem.Notice)?.look }.lastOrNull().let { if (thread.lookDue != null) (it ?: FolderLook()).copy(gap = it?.gap ?: LookGap.TIME) else it }.takeIf { started }
+    val mask = handoffMask(secrets(asker) + secrets(review))
+    val opinion = before.copy(
+      state = if (done) OpinionState.DONE else OpinionState.UNFINISHED, seconds = ((clock() - before.at) / 1000).coerceAtLeast(0), waits = false,
+      why = if (done) null else if (restarted) "j3 was closed meanwhile." else mask(unfinishedWhy(thread.outcome, asked.notStarted)),
+      findings = asked.findings.orEmpty().map { it.copy(changed = lineChanged(thread, look, it)) }, listed = asked.findings != null, look = look,
+    )
+    val answer = if (opinion.listed) null else j3.talk.lastAnswer(items, running = false)?.let(mask)?.let { j3.talk.cutText(it, OPINION_TEXT_MAX) }
+    write(thread, opinion)
+    store.flush(asker)
+    // Once by its id, also when j3 is closed between this and the next line.
+    try { session(asker)?.enqueueDurable(DurableMessage(resultId(review), opinionResult(opinion, started, answer), DurableKind.AUTO_CONTINUATION, createdAt = clock(), sourceKey = asked.sourceKey)) }
+    catch (e: IllegalStateException) { LOG.warn("j3 review: a result was not given: ${e.javaClass.simpleName}") }
+    ofReview(review) { it.copy(ended = true) }
+    return true
+  }
+
+  private fun write(review: J3Thread, opinion: SecondOpinion) {
+    val asker = review.reviewOf?.threadId ?: return
+    val key = review.asked?.key ?: return
+    try { store.append(asker, TranscriptItem.Notice(key, opinionText(opinion), isError = false, opinion = opinion)) } catch (_: IllegalStateException) { }
+  }
+
+  /** The agent has the result, or nobody waits for it: the review is settled, so that another one can be asked for. One that the user wrote in is theirs, and stays open. */
+  private suspend fun settleWhenGiven(review: String) {
+    val asker = store.get(review)?.reviewOf?.threadId ?: return
+    store.revision.first {
+      delay(LOOK_MS)
+      val waits = store.get(asker)?.takeIf { it.state != ThreadState.SETTLED && it.archivedAt == null }?.durableMessages?.any { it.id == resultId(review) && it.state != DurableState.HANDED_OVER } == true
+      !waits || store.get(review)?.state.let { it == null || it == ThreadState.SETTLED }
+    }
+    settle(review)
+  }
+
+  private fun settle(review: String) {
+    // j3's own message is the first; every other one is of the user.
+    val users = try { store.transcript(review).count { it is TranscriptItem.UserMessage } } catch (_: IllegalStateException) { return }
+    try {
+      store.update(review) { now ->
+        // From here on it is a review like any other: one that is opened again is the user's.
+        val free = now.copy(asked = null)
+        if (users > 1 || now.state != ThreadState.IDLE) free else free.copy(state = ThreadState.SETTLED)
+      }
+    }
+    catch (_: IllegalStateException) { }
+  }
+
+  /**
+   * The user dismisses the finding [index] of the line [key] of the thread [threadId], or takes it up again. The agent hears of it with the
+   * user's next message; not at all when it is taken back before that.
+   */
+  fun dismiss(threadId: String, key: String, index: Int, dismissed: Boolean) {
+    val line = store.transcript(threadId).firstOrNull { it.key == key } as? TranscriptItem.Notice ?: return
+    val opinion = line.opinion ?: return
+    val finding = opinion.findings.getOrNull(index)?.takeIf { it.dismissed != dismissed } ?: return
+    val next = opinion.copy(findings = opinion.findings.mapIndexed { at, one -> if (at == index) one.copy(dismissed = dismissed) else one })
+    store.append(threadId, line.copy(opinion = next))
+    val base = "finding-${opinion.review}-$index-"
+    store.update(threadId) { now ->
+      val told = now.durableMessages.filter { it.id.startsWith(base) }
+      val waiting = told.lastOrNull()?.takeIf { it.state != DurableState.HANDED_OVER }
+      if (waiting != null) now.copy(durableMessages = now.durableMessages - waiting)
+      else scheduleDurableMessage(now, DurableMessage("$base${told.size}", dismissedNote(opinion.reviewer, finding, back = !dismissed), DurableKind.PASSIVE_NOTE, createdAt = clock(), sourceKey = line.key)).thread
+    }
+  }
+
+  /** Whether the line of [finding] is another one than before the review. Only where the look says that its file differs. */
+  private fun lineChanged(review: J3Thread, look: FolderLook?, finding: Finding): Boolean {
+    val line = finding.line ?: return false
+    if (look?.from == null || finding.path == null || finding.path !in look.paths) return false
+    return try {
+      val folder = Path.of(review.workDir)
+      val checkpoints = Checkpoints(review.id, folder)
+      val before = when (val text = checkpoints.list().firstOrNull { it.index == look.from }?.let { checkpoints.text(it, finding.path) }) {
+        is SnapshotText.Text -> text.text.lineSequence().elementAtOrNull(line - 1)
+        SnapshotText.Missing -> null
+        else -> return false
+      }
+      val file = j3.ui.right.insideFolder(folder, finding.path)?.file
+      val now = if (file == null || !Files.isRegularFile(file) || Files.size(file) > LINE_FILE_MAX) null else Files.readString(file).lineSequence().elementAtOrNull(line - 1)
+      before != now
+    }
+    catch (_: java.io.IOException) { false }
+  }
+
+  internal companion object {
+    private const val HOUR_MS = 3_600_000L
+    private const val LOOK_MS = 50L
+    private const val LINE_FILE_MAX = 4_000_000L
+    val GONE = OpinionAnswer.Wrong("This turn is over, so no review was started.")
+    fun resultId(review: String) = "review-$review"
+  }
+}
+
+/** What [thread] has changed in the scope [of]. Runs git. [repos] are the repositories of its place. */
+internal fun opinionChanges(thread: J3Thread, of: ChangeScope, repos: List<j3.repos.Repo> = emptyList(), reader: ChangesReader = ChangesReader()): OpinionChanges {
+  fun not(why: String) = OpinionChanges(0, null, "", why)
+  val base = if (of == ChangeScope.BRANCH) branchBaseOf(reader, thread) ?: return not("This thread has no branch to compare with. Ask with another scope.") else null
+  if (of == ChangeScope.UNCOMMITTED && j3.changes.severalRepositories(repos, thread.workDir)) {
+    val all = j3.changes.readRepoChanges(repos, reader).mapNotNull { it.changes }
+    return OpinionChanges(all.sumOf { it.files.size + it.notListed }, null, of.label)
+  }
+  val changes = when (of) {
+    ChangeScope.UNCOMMITTED -> reader.readUncommitted(thread.workDir)
+    ChangeScope.SINCE_START -> if (thread.baseCommit == null) return not("This thread has no commit that it started from. Ask with another scope.") else reader.read(thread.workDir, thread.baseCommit)
+    ChangeScope.BRANCH -> reader.readBranch(thread.workDir, base!!)
+    ChangeScope.THIS_TURN -> return not(REVIEW_NOT_THIS_TURN)
+  }
+  if (changes.problem != null) return not("j3 cannot list the changes of this folder, so there is nothing to review.")
+  return OpinionChanges(changes.files.size + changes.notListed, base, j3.ui.right.scopeLabel(of, base))
+}
+
+/**
+ * The branch that the scope Branch compares [thread] with. A name is looked up as a branch before it counts. A
+ * thread that waits for its worktree has no branch of its own yet: its folder is still the project's.
+ */
+internal fun branchBaseOf(reader: ChangesReader, thread: J3Thread): String? {
+  if (thread.wantsWorktree && thread.worktreePath == null) return null
+  val recorded = thread.baseBranch
+  val known = reader.localBranches(thread.workDir, listOfNotNull(recorded))
+  // The project's checkout is asked only when the recorded branch does not answer.
+  val project = if (recorded in known || thread.branch == null) null else reader.branchOf(thread.projectPath)
+  val local = known + reader.localBranches(thread.workDir, listOfNotNull(project))
+  return j3.ui.right.branchBase(recorded, thread.branch, project, local)
+}

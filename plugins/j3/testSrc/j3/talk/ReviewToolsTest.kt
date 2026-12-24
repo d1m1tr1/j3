@@ -58,8 +58,8 @@ class ReviewToolsTest {
     assertEquals(emptySet<String>(), REVIEW_ALLOWED_TOOLS intersect REVIEW_REFUSED_TOOLS)
     assertEquals(emptySet<String>(), REVIEW_ALLOWED_TOOLS + REVIEW_REFUSED_TOOLS - TOOL_NAMES.toSet(), "a tool that is gone")
     // One that nobody put on a list is refused.
-    assertEquals(REFUSED_IN_REVIEW, reviewRefusal(true, "ask_reviewer"))
-    assertEquals(null, reviewRefusal(false, "ask_reviewer"))
+    assertEquals(REFUSED_IN_REVIEW, reviewRefusal(true, "a_new_tool"))
+    assertEquals(null, reviewRefusal(false, "a_new_tool"))
   }
 
   @Test

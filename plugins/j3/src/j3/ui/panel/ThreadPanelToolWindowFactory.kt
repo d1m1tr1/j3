@@ -206,20 +206,6 @@ internal class ThreadPanelController(private val project: Project, private val s
     }
   }
 
-  /**
-   * The branch that the scope Branch compares [thread] with. A name is looked up as a branch before it counts. A
-   * thread that waits for its worktree has no branch of its own yet: its folder is still the project's.
-   */
-  private fun branchBaseOf(reader: ChangesReader, thread: j3.threads.J3Thread): String? {
-    if (thread.wantsWorktree && thread.worktreePath == null) return null
-    val recorded = thread.baseBranch
-    val known = reader.localBranches(thread.workDir, listOfNotNull(recorded))
-    // The project's checkout is asked only when the recorded branch does not answer.
-    val project = if (recorded in known || thread.branch == null) null else reader.branchOf(thread.projectPath)
-    val local = known + reader.localBranches(thread.workDir, listOfNotNull(project))
-    return j3.ui.right.branchBase(recorded, thread.branch, project, local)
-  }
-
   /** What the transcript of [threadId] says about the snapshot from before its last turn. */
   private fun turnSnapshotOf(threadId: String): j3.changes.TurnSnapshot {
     // The transcript first: a message that is in it belongs to a turn that the thread's record already shows.
@@ -1164,7 +1150,7 @@ internal class ThreadPanelController(private val project: Project, private val s
         return split.changes
       }
       // First: with a branch to compare with, Changes on the scope Branch does not show the list since the start.
-      val branchBase = if (!wanted.branchBase || several) null else runCatching { branchBaseOf(reader, thread) }.getOrNull()
+      val branchBase = if (!wanted.branchBase || several) null else runCatching { j3.review.branchBaseOf(reader, thread) }.getOrNull()
       // The lists of one tree are not read for a folder of several repositories: each repository is listed by itself.
       val sinceStart = !several && wanted.sinceStart && j3.ui.windows.readsSinceStart(scope, shown, branchBase)
       // A thread with no starting point has nothing since it: read, and empty. A read that threw says so: neither is left "being read".
