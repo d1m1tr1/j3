@@ -86,8 +86,8 @@ fun readLoginPath(shell: String, limitMs: Long = LOGIN_PATH_LIMIT_MS): String? {
 
 /**
  * The PATH agents are looked for and started with: the [login] shell's PATH first, then the entries of the [app]'s
- * own PATH that it does not have, then `~/.local/bin`, `/opt/homebrew/bin` and `/usr/local/bin` when they exist and
- * are not on it yet: the search for a program looks there also when it passes over an entry ([skippedPathEntry]).
+ * own PATH that it does not have, then `~/.local/bin`, `~/.opencode/bin` (OpenCode's installer names it in a file that a
+ * login shell does not read), `/opt/homebrew/bin` and `/usr/local/bin` when they exist and are not on it yet: the search for a program looks there also when it passes over an entry ([skippedPathEntry]).
  * Relative and empty entries are left out. Each folder once. On [windows] the entries are split and joined at `;`, a
  * whole one starts with a drive (`C:\`) or is a share (`\\server`), and only `~\.local\bin` is added.
  */
@@ -96,7 +96,7 @@ fun agentPath(login: String?, app: String?, home: String, windows: Boolean = ON_
   val whole: (String) -> Boolean = if (windows) { entry -> isWholeWindowsPath(entry) } else { entry -> entry.startsWith("/") }
   val out = LinkedHashSet<String>()
   for (path in listOf(login, app)) path?.split(separator)?.filter(whole)?.let(out::addAll)
-  val extra = if (windows) listOf("${home.trimEnd('\\', '/')}\\.local\\bin") else listOf("${home.trimEnd('/')}/.local/bin", "/opt/homebrew/bin", "/usr/local/bin")
+  val extra = if (windows) listOf("${home.trimEnd('\\', '/')}\\.local\\bin") else listOf("${home.trimEnd('/')}/.local/bin", "${home.trimEnd('/')}/.opencode/bin", "/opt/homebrew/bin", "/usr/local/bin")
   for (folder in extra) if (folder !in out && exists(folder)) out += folder
   return out.joinToString(separator)
 }

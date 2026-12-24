@@ -162,6 +162,11 @@ class AgentProbe(private val limitMs: Long = 20_000) {
     val name = j3.settings.cliName(agentId) ?: return@withContext null
     val path = located ?: resolveCommand(name, env["PATH"] ?: System.getenv("PATH")) ?: return@withContext null
     if (j3.settings.programProblem(path) != null) return@withContext null
+    versionOf(path, env, limitMs)
+  }
+
+  /** What the program at [path] says its version is, run with `--version` alone for [limitMs] at most; null for none. */
+  suspend fun versionOf(path: String, env: Map<String, String>, limitMs: Long = 5_000): String? = withContext(Dispatchers.IO) {
     val folder = Files.createTempDirectory("j3-probe")
     try {
       printed(listOf(path, "--version"), env, folder, limitMs, CLI_OUTPUT_READ, withErrors = false)?.let { j3.settings.versionIn(it) }
