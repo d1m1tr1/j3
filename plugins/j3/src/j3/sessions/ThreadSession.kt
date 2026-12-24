@@ -4623,7 +4623,8 @@ class ThreadSession(
 
   /** The turn is over and written: from here on a next message can be suggested. Not with a message in the queue, also once that is gone. */
   private fun replied(thread: j3.threads.J3Thread?, outcome: TurnOutcome, reason: String?, byUser: Boolean) {
-    if (thread == null) return
+    // A review is read: its box offers nothing, from no source (#91).
+    if (thread == null || thread.isReview) return
     // What ends the offers from here on is for this reply too: with another number it is over before it was told.
     val number = _offers.value
     val ended = EndedReply(0, thread.agentId, outcome, reason, byUser, ownThread = usersThread(thread), plans = thread.permissionMode == PermissionMode.PLAN, folder = thread.workDir)

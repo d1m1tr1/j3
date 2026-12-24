@@ -161,8 +161,13 @@ class SuggestionIntakeTest {
           f.store.update(f.id, change)
           f.session.send("go")
           assertEquals(asks, f.agent().asked)
-          // Off: j3's own sentences are not offered either.
-          assertEquals(given, f.session.replies.now.value != null)
+          // Off, and in a review: j3's own sentences are not offered either.
+          assertEquals(given && !f.thread().isReview, f.session.replies.now.value != null)
+          if (f.thread().isReview) {
+            f.agent().proposals.send(j3.agents.Proposal(listOf("Fix them")))
+            delay(50)
+            assertEquals(null, f.session.replies.now.value)
+          }
         }
         finally { f.session.close() }
       }
