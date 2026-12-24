@@ -119,8 +119,13 @@ internal class J3GitConfigurable(private val project: Project?) : SearchableConf
 internal fun ghInTerminal(vararg args: String, project: Project? = null) {
   val dev = j3.pulls.devGhNow()
   if (dev == null && j3.pulls.inDevHome()) return
-  val start = signInStart(listOf(dev?.toString() ?: "gh") + args, j3.agents.agentEnv(), System.getProperty("user.home")) ?: return
-  SignInWindow(project, null, "gh", start, null).show()
+  val app = com.intellij.openapi.application.ApplicationManager.getApplication()
+  val modality = com.intellij.openapi.application.ModalityState.defaultModalityState()
+  // Where gh is, is looked up on the disk.
+  app.executeOnPooledThread {
+    val start = signInStart(listOf(dev?.toString() ?: "gh") + args, j3.agents.agentEnv(), System.getProperty("user.home")) ?: return@executeOnPooledThread
+    app.invokeLater({ SignInWindow(project, null, "gh", start, null).show() }, modality)
+  }
 }
 
 /** Asks GitHub for the boards of a project, and stores the one that was picked; null: none. */

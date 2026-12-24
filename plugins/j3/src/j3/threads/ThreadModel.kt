@@ -199,6 +199,8 @@ data class J3Thread(
   val questionsEndedAt: Long? = null,
   /** Bounded GitHub issue change records for idempotency & write-ahead crash recovery (#92). */
   val issueChanges: List<j3.talk.IssueChangeRecord> = emptyList(),
+  /** The ids of the requests of [issueChanges] that are not kept there any more: none goes a second time. */
+  val issueRequests: Set<String> = emptySet(),
   /** Per-thread "Don't ask again" grant for GitHub issue changes (#92). */
   val issueAutoGrant: j3.talk.IssueAutoGrant? = null,
   /** The question which board belongs to the project, while it waits for the user (#92). */

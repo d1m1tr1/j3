@@ -106,19 +106,20 @@ private fun IssueOf(
 ) {
   // Kept while another card stands before this one.
   var always by remember { mutableStateOf(false) }
-  var pressed by remember { mutableStateOf(false) }
+  // The first press counts, whichever button it was.
+  var pressed by remember { mutableStateOf<IssueCardAction?>(null) }
   val scope = rememberCoroutineScope()
   if (blocked) return
   fun act(action: IssueCardAction) {
-    if (pressed || !answerable) return
-    pressed = action != IssueCardAction.CANCEL
+    if (pressed != null || !answerable) return
+    pressed = action
     scope.launch {
       try { press(issue.id, action) }
-      finally { pressed = false }
+      finally { pressed = null }
     }
   }
   IssueCard(
-    IssueChangeCardState(issue, mode, always, pressed || issue.status == IssueChangeStatus.SENDING), agentId, agentName, answerable, room, onAlways = { always = it },
+    IssueChangeCardState(issue, mode, always, (pressed != null && pressed != IssueCardAction.CANCEL) || issue.underway || issue.status == IssueChangeStatus.SENDING), agentId, agentName, answerable && pressed == null, room, onAlways = { always = it },
     onConfirm = { act(if (always) IssueCardAction.DONT_ASK_AGAIN else IssueCardAction.CONFIRM) }, onCancel = { act(IssueCardAction.CANCEL) },
   )
 }

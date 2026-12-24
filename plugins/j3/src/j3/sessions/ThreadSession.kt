@@ -2150,11 +2150,13 @@ class ThreadSession(
   private val takenOut = LinkedHashSet<String>()
 
   /** Writes [takenOut]. Also when the session closes: a coroutine that has not run by then never does. */
-  private fun writeTakenOut() = synchronized(takenOut) {
-    if (takenOut.isEmpty()) return@synchronized
-    if (store.get(threadId) != null) store.note(threadId) { j3.threads.markDurableHandedOver(it, takenOut, countAuto = false) }
-    drainingDurable.removeAll(takenOut)
-    takenOut.clear()
+  private fun writeTakenOut() {
+    // Not written under the lock: a press waits for it.
+    val now = synchronized(takenOut) { takenOut.toSet() }
+    if (now.isEmpty()) return
+    if (store.get(threadId) != null) store.note(threadId) { j3.threads.markDurableHandedOver(it, now, countAuto = false) }
+    drainingDurable.removeAll(now)
+    synchronized(takenOut) { takenOut.removeAll(now) }
   }
 
   /**
@@ -2776,6 +2778,13 @@ class ThreadSession(
             pending.removeAll(stops)
             if (stops.isNotEmpty()) publishQueued()
             nowWaiting += stops.map { it.onDropped }
+            // A limit that was over before this worker was done: nobody looks again for what j3 has to tell.
+            if (!lastEndedNormally && !stopRequested) nowWaiting += {
+              if (store.get(threadId)?.let { it.outcome == TurnOutcome.LIMITED && it.limitedUntil != null } == true) {
+                ownOutOfQueue()
+                drainDurableMessages()
+              }
+            }
             // A message that was to start at once and was stopped first is waiting like any other from here on, and
             // has to be shown as such: unseen, it would go out by surprise behind the next thing the user sends.
             if (pending.any { it.immediate }) {

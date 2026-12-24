@@ -240,4 +240,19 @@ class IssueCardsUiTest {
       }
     }
   }
+
+  @Test
+  fun `after Cancel the other button does nothing`() = runComposeUiTest {
+    val on = kotlinx.coroutines.CompletableDeferred<Unit>()
+    val sent = ArrayList<IssueCardAction>()
+    shows { Panel(comment, press = { _, action -> sent += action; on.await() }) }
+    onNodeWithText("Cancel").performClick()
+    waitForIdle()
+    onNodeWithText("Post").assertIsNotEnabled()
+    onNodeWithText("Post").performClick()
+    waitForIdle()
+    assertEquals(listOf(IssueCardAction.CANCEL), sent)
+    on.complete(Unit)
+    waitForIdle()
+  }
 }

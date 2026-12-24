@@ -961,7 +961,9 @@ open class ThreadStore(
       val current = threads[id] ?: return
       val updated = change(current.issueChanges)
       val bounded = j3.talk.boundIssueChanges(updated, j3.talk.ISSUE_CHANGES_STORED_MAX)
-      val kept = current.copy(issueChanges = bounded)
+      // A request goes once for as long as the thread lives, also when its record is not kept any more.
+      val gone = updated.mapTo(LinkedHashSet()) { it.requestId } - bounded.mapTo(HashSet()) { it.requestId }
+      val kept = current.copy(issueChanges = bounded, issueRequests = if (gone.isEmpty()) current.issueRequests else current.issueRequests + gone)
       if (kept == current) return
       write(kept)
       threads[id] = kept
@@ -971,6 +973,24 @@ open class ThreadStore(
     changed(id)
     // A card that waits is told as a request for approval is.
     now?.let { after -> was?.let { before -> told { onThread?.invoke(before, after) } } }
+  }
+
+  /**
+   * Notes that the change [sending] is on its way, in one step with asking [may] of the thread as it is now: only while its card is still there, at
+   * this attempt. When it needs a card by now it gets one. On the disk before this returns that it goes.
+   */
+  internal fun claimIssue(id: String, sending: j3.talk.IssueChangeRecord, may: (J3Thread) -> j3.talk.IssueClaim): j3.talk.IssueClaim {
+    var claim: j3.talk.IssueClaim = j3.talk.IssueClaim.Gone
+    setIssueChanges(id) { all ->
+      val waits = all.any { it.id == sending.id && it.attempts == sending.attempts && it.status == j3.talk.IssueChangeStatus.PENDING_CARD }
+      claim = if (waits) may(threads.getValue(id)) else j3.talk.IssueClaim.Gone
+      when (claim) {
+        j3.talk.IssueClaim.Goes -> all.map { if (it.id == sending.id) sending else it }
+        j3.talk.IssueClaim.Asks -> all.map { if (it.id == sending.id) it.copy(asked = true, underway = false) else it }
+        else -> all
+      }
+    }
+    return claim
   }
 
   /** Update a thread's "Don't ask again" GitHub grant without bumping `updatedAt`. */

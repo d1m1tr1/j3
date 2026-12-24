@@ -55,8 +55,11 @@ internal fun executeBoardMoveTwoStep(
   addCard: () -> Pair<String?, GhFailure>,
   moveCard: (cardItemId: String) -> GhFailure,
   stillAllowed: () -> String? = { null },
+  /** Notes that the record it gets is on its way, if it may go. */
+  claim: (sending: IssueChangeRecord) -> IssueClaim = { IssueClaim.Goes },
 ): IssueChangeRecord {
   if (record.status != IssueChangeStatus.PENDING_CARD) return record
+  notClaimed(record, claim(record.copy(status = IssueChangeStatus.SENDING, underway = false)), persist)?.let { return it }
   stillAllowed()?.let { refusal ->
     val failed = record.copy(
       status = IssueChangeStatus.FAILED_NOT_SENT,
@@ -470,6 +473,7 @@ internal fun executeBoardMoveRecord(
   persist: (IssueChangeRecord) -> Unit,
   mask: (String) -> String = { it },
   stillAllowed: () -> String? = { null },
+  claim: (sending: IssueChangeRecord) -> IssueClaim = { IssueClaim.Goes },
   runner: (args: List<String>, stdin: String?) -> Pair<GhCommandOutput?, GhFailure>,
 ): IssueChangeRecord {
   fun refuseMove(reason: String): IssueChangeRecord {
@@ -501,12 +505,14 @@ internal fun executeBoardMoveRecord(
   if (fieldId.isNullOrBlank() || optionId.isNullOrBlank()) {
     return refuseMove(issueWord("end.noSuchColumn", targetColumn))
   }
-  return executeBoardMoveTwoStep(
+  // No other command of gh stands between the claim and the two of the move.
+  return synchronized(oneGhAtATime) { executeBoardMoveTwoStep(
     record = record,
     existingItemId = meta.cardId,
     targetColumn = targetColumn,
     persist = persist,
     stillAllowed = stillAllowed,
+    claim = claim,
     addCard = {
       val issueNodeId = meta.issueNodeId
       if (issueNodeId.isNullOrBlank()) {
@@ -555,5 +561,5 @@ internal fun executeBoardMoveRecord(
         }
       }
     },
-  )
+  ) }
 }

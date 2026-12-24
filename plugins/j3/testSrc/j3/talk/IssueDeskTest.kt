@@ -42,11 +42,16 @@ class IssueDeskTest {
     var madeAnyway = false
     var scope = true
     var before: () -> Unit = {}
+    /** While j3 only reads: the path that is asked for. */
+    var reads: (String) -> Unit = {}
+    var account = 5
+    var commentId = "1"
     var moved: String? = null
 
     fun run(args: List<String>, stdin: String?): Pair<GhCommandOutput?, GhFailure> {
       fun ok(json: String) = GhCommandOutput(0, json, "") to GhFailure.NONE
       val path = args.first { it.startsWith("repos/") || it == "user" || it == "graphql" }
+      if ("-X" !in args) reads(path)
       if (path == "graphql") {
         if (!scope) return GhCommandOutput(1, "", "your token has not been granted the required scopes") to GhFailure.NO_SCOPE
         val query = stdin.orEmpty()
@@ -64,10 +69,11 @@ class IssueDeskTest {
         val said = Json.parseToJsonElement(stdin!!).jsonObject
         if (fails == null || madeAnyway) said["body"]?.let { if ("comments" in path) comments += it.jsonPrimitive.content else body = it.jsonPrimitive.content }
         fails?.let { return null to it }
+        if ("comments" in path) return ok("""{"id":$commentId,"html_url":"https://github.com/acme/shop/issues/92#c"}""")
         return ok("""{"number":${if (path.endsWith("/issues")) 214 else 92},"html_url":"https://github.com/acme/shop/issues/${if (path.endsWith("/issues")) 214 else 92}"}""")
       }
       return when {
-        path == "user" -> ok("""{"id":5,"login":"someone"}""")
+        path == "user" -> ok("""{"id":$account,"login":"someone"}""")
         path == "repos/acme/shop" -> ok("""{"id":9,"private":${!public}}""")
         "/comments" in path -> ok(comments.joinToString(",", "[", "]") { """{"user":{"id":5},"created_at":"${java.time.Instant.now()}","body":${JsonPrimitive(it)},"html_url":"https://github.com/acme/shop/issues/92#c"}""" })
         else -> ok("""{"number":92,"state":"open","title":"$title","body":${JsonPrimitive(body)},"updated_at":"$updated","html_url":"https://github.com/acme/shop/issues/92","labels":[]}""")
@@ -79,10 +85,11 @@ class IssueDeskTest {
     val store = ThreadStore()
     val github = GitHub()
     var choice: ProjectBoardChoice? = null
+    var repo: String? = "acme/shop"
     val told = ArrayList<String>()
     val id = store.create("/work/shop", "claude", null, "T", permissionMode = PermissionMode.SUPERVISED).id
     fun talk(store: ThreadStore = this.store, at: java.nio.file.Path) = TalkService(
-      store = store, home = at, agentName = { "Claude" }, deliverer = { _, _, _, _, _ -> false }, levels = { Level.OFF }, browserTurn = { 1L }, waitRepo = { "acme/shop" },
+      store = store, home = at, agentName = { "Claude" }, deliverer = { _, _, _, _, _ -> false }, levels = { Level.OFF }, browserTurn = { 1L }, waitRepo = { repo },
       projectBoardChoice = { choice }, saveProjectBoard = { project, next -> choice = next; store.clearProjectIssueGrants(project) }, issuesEnabled = true, issueRunner = github::run, onDurableWaiting = { told += it },
     )
     val talk = talk(at = home)
@@ -333,5 +340,152 @@ class IssueDeskTest {
     press.join()
     cancel.join()
     assertEquals(listOf("Commented on #92"), lines())
+  }
+
+  // Codex on 24bd9ecb91a8 to 032bb128ca88.
+
+  @Test
+  fun `a card that goes away while j3 still looks at GitHub is not posted`() {
+    for (way in listOf("settled", "rewound", "deleted")) app {
+      store.update(id) { it.copy(state = ThreadState.IDLE) }
+      store.setIssueChanges(id) { emptyList() }
+      store.update(id) { it.copy(state = ThreadState.WORKING) }
+      comment()
+      store.update(id) { it.copy(state = ThreadState.IDLE) }
+      val card = card().id
+      github.reads = { path ->
+        if (path.endsWith("issues/92")) {
+          github.reads = {}
+          when (way) {
+            "settled" -> j3.ui.settleInStore(store, id, settle = true)
+            "rewound" -> store.note(id) { dropRewoundIssues(it, setOf("t1-u")) }
+            else -> store.delete(id)
+          }
+        }
+      }
+      desk.press(id, card, IssueCardAction.DONT_ASK_AGAIN)
+      assertEquals(0, github.writes.get(), way)
+      if (way != "deleted") {
+        assertTrue(lines().isEmpty() && messages().isEmpty(), way)
+        assertNull(thread().issueAutoGrant)
+      }
+    }
+  }
+
+  @Test
+  fun `Ask again or Plan while an automatic change waits for its turn stops it, and it gets its card`() = app {
+    store.update(id) { it.copy(permissionMode = PermissionMode.FULL_ACCESS) }
+    fun whileItLooks(change: () -> Unit) { github.reads = { if (it.endsWith("issues/92")) { github.reads = {}; change() } } }
+    // The very last moment: another command of gh runs, and the change waits behind it.
+    val inside = CountDownLatch(1)
+    val on = CountDownLatch(1)
+    val other = Thread { synchronized(oneGhAtATime) { inside.countDown(); on.await(5, TimeUnit.SECONDS) } }.apply { start() }
+    inside.await()
+    var reply: JsonObject? = null
+    val call = Thread { reply = comment("At once") }.apply { start() }
+    val end = System.nanoTime() + 5_000_000_000
+    while (call.state != Thread.State.BLOCKED && System.nanoTime() < end) Thread.sleep(5)
+    store.update(id) { it.copy(permissionMode = PermissionMode.SUPERVISED) }
+    on.countDown()
+    call.join()
+    other.join()
+    assertEquals(0, github.writes.get())
+    assertTrue("pending_card" in text(reply!!), "$reply")
+    assertEquals("At once", card().bodyShown)
+    desk.press(id, card().id, IssueCardAction.CANCEL)
+    store.update(id) { it.copy(permissionMode = PermissionMode.FULL_ACCESS) }
+    whileItLooks { store.update(id) { it.copy(permissionMode = PermissionMode.PLAN) } }
+    assertTrue(refused(comment("In Plan by then")))
+    assertEquals(0, github.writes.get())
+  }
+
+  @Test
+  fun `a permission that ended while GitHub answered does not come back`() = app {
+    comment()
+    github.before = { store.update(id) { it.copy(state = ThreadState.IDLE) }; j3.ui.settleInStore(store, id, settle = true); j3.ui.settleInStore(store, id, settle = false) }
+    desk.press(id, card().id, IssueCardAction.DONT_ASK_AGAIN)
+    assertEquals(1, github.writes.get())
+    assertNull(thread().issueAutoGrant)
+  }
+
+  @Test
+  fun `a project with no repository any more gets nothing, and the permission ends with another account`() = app {
+    comment()
+    repo = null
+    desk.press(id, card().id, IssueCardAction.CONFIRM)
+    assertEquals(0 to listOf("Not posted. The repository changed."), github.writes.get() to lines())
+    repo = "acme/shop"
+    comment("Again")
+    desk.press(id, card().id, IssueCardAction.DONT_ASK_AGAIN)
+    assertTrue(thread().issueAutoGrant != null)
+    github.account = 6
+    assertTrue("pending_card" in text(comment("As another one")))
+    desk.press(id, card().id, IssueCardAction.CANCEL)
+    github.account = 5
+    assertTrue("pending_card" in text(comment("As the first one again")))
+  }
+
+  @Test
+  fun `a request goes once for as long as the thread lives`() = app {
+    fun request() = talk.issues(talk.facts(id)!!, TOOL_ISSUE_CHANGE, buildJsonObject { put("act", "comment"); put("number", 92); put("body", "Once"); put("request_id", "same") }, talk.generationOf(id)!!)
+    store.update(id) { it.copy(permissionMode = PermissionMode.FULL_ACCESS) }
+    assertTrue("succeeded" in text(request()))
+    val done = thread().issueChanges.single()
+    store.setIssueChanges(id) { all -> all + List(ISSUE_CHANGES_STORED_MAX) { done.copy(id = "x$it", requestId = "x$it", sentAt = 1, createdAt = 1) } }
+    assertTrue(thread().issueChanges.none { it.requestId == "same" })
+    assertTrue(refused(request()))
+    assertEquals(1, github.writes.get())
+  }
+
+  @Test
+  fun `an older comment with the same words is not taken for this one, and a high number of a comment is no doubt`() = app {
+    github.commentId = "3000000000"
+    comment("Done")
+    desk.press(id, card().id, IssueCardAction.CONFIRM)
+    assertEquals("Commented on #92", lines().last())
+    assertEquals(IssueChangeStatus.SUCCEEDED, thread().issueChanges.single().status)
+    github.fails = GhFailure.TIMED_OUT
+    // Made half a minute before the second one, which never arrives.
+    val real = github::run
+    val old = """[{"user":{"id":5},"created_at":"${java.time.Instant.now().minusSeconds(30)}","body":"Done","html_url":"https://github.com/acme/shop/issues/92#old"}]"""
+    val desk = IssueDesk(store, { "acme/shop" }, { args, stdin -> if (args.any { "/comments?" in it }) GhCommandOutput(0, old, "") to GhFailure.NONE else real(args, stdin) }, { null }, { _, _ -> }, { { it } }, System::currentTimeMillis, {})
+    comment("Done")
+    desk.press(id, card().id, IssueCardAction.CONFIRM)
+    assertEquals("GitHub did not answer in time. The comment may be there: look first.", lines().last())
+  }
+
+  @Test
+  fun `Try again shows the card when the user has not seen the text yet`() = app {
+    store.update(id) { it.copy(permissionMode = PermissionMode.FULL_ACCESS) }
+    github.fails = GhFailure.NO_NETWORK
+    comment("Never shown")
+    val record = thread().issueChanges.single().id
+    val before = github.writes.get()
+    github.fails = null
+    store.update(id) { it.copy(permissionMode = PermissionMode.SUPERVISED) }
+    desk.press(id, record, IssueCardAction.TRY_AGAIN)
+    assertEquals(before, github.writes.get())
+    assertEquals("Never shown", card().bodyShown)
+    desk.press(id, record, IssueCardAction.CONFIRM)
+    assertEquals(before + 1 to "Commented on #92", github.writes.get() to lines().last())
+  }
+
+  @Test
+  fun `a pick answers every thread of the project that asks, and a main button begins the count anew`() = app {
+    fun move() = call { put("act", "move"); put("number", 92); put("column", "Ready for test"); put("version", version) }
+    move()
+    val other = store.create("/work/shop", "claude", null, "Other").id
+    store.note(other) { it.copy(boardAsk = thread().boardAsk) }
+    store.note(id) { it.copy(autoContinueCount = 3) }
+    desk.pick(id, thread().boardAsk!!.boards.single())
+    assertNull(store.get(other)!!.boardAsk)
+    assertEquals(1, store.get(other)!!.durableMessages.size)
+    desk.pick(other, null)
+    assertEquals("B1", choice?.boardId)
+    assertEquals(0, thread().autoContinueCount)
+    store.note(id) { it.copy(autoContinueCount = 3) }
+    comment()
+    desk.press(id, card().id, IssueCardAction.CONFIRM)
+    assertEquals(0, thread().autoContinueCount)
   }
 }

@@ -825,4 +825,19 @@ class JsMessagesTest {
     assertTrue(System.currentTimeMillis() / 1000 >= reset)
     assertTrue("release.yml passed" in got()[1].text)
   }
+
+  @Test
+  fun `a limit that is over before its turn has ended holds nothing back`() = app {
+    steers = false
+    val session = session()
+    session.submit(Message("hold limit ${System.currentTimeMillis() / 1000}"))
+    await("it runs") { got().size == 1 }
+    store(wait(1))
+    session.drainDurableMessages()
+    await("it is in the queue") { session.queued.value.size == 1 }
+    delay(1_100)
+    Files.writeString(go, "")
+    await("it goes") { got().size == 2 }
+    assertTrue("release.yml passed" in got()[1].text)
+  }
 }
