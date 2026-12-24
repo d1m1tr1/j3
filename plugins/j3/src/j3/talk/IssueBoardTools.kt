@@ -36,18 +36,20 @@ internal fun orderBoards(boards: List<GitHubBoardOption>): List<GitHubBoardOptio
  */
 internal fun executeBoardMoveTwoStep(
   record: IssueChangeRecord,
-  alreadyOnBoard: Boolean,
+  existingItemId: String?,
   targetColumn: String,
   persist: (IssueChangeRecord) -> Unit,
   addCard: () -> Pair<String?, GhFailure>,
   moveCard: (cardItemId: String) -> GhFailure,
 ): IssueChangeRecord {
-  val itemId = if (alreadyOnBoard) {
-    "existing"
+  val itemId = if (!existingItemId.isNullOrBlank()) {
+    existingItemId
   }
   else {
+    // Persist SENDING before addCard() so a crash never leaves an untracked add.
+    persist(record.copy(status = IssueChangeStatus.SENDING))
     val (addedId, addFail) = addCard()
-    if (addedId == null || addFail != GhFailure.NONE) {
+    if (addedId.isNullOrBlank() || addFail != GhFailure.NONE) {
       val failed = record.copy(
         status = if (addFail == GhFailure.TIMED_OUT) IssueChangeStatus.NOT_KNOWN else IssueChangeStatus.FAILED_NOT_SENT,
         resultLine = "Not moved. Could not add #${record.number} to the board.",

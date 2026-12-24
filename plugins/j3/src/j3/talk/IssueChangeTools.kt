@@ -103,7 +103,10 @@ data class IssueRepoContext(
   val isPublic: Boolean,
   val currentVersion: String? = null,
   val boardId: String? = null,
+  val isPullRequest: Boolean = false,
 )
+
+private val VERSION_HEX = Regex("^[0-9a-f]{16,64}$")
 
 private fun hasBadIssueChars(raw: String): Boolean =
   !Charsets.UTF_8.newEncoder().canEncode(raw) ||
@@ -119,13 +122,14 @@ internal fun changeContentHash(
   act: IssueAct, number: Int?, title: String?, body: String?, labels: List<String>, column: String?,
 ): String = sha256Hex("${act.name}\u0000${number ?: ""}\u0000${title.orEmpty()}\u0000${body.orEmpty()}\u0000${labels.sorted().joinToString(",")}\u0000${column.orEmpty()}")
 
-/** Close any open `PENDING_CARD` records on restart as `"Not posted. j3 was closed."`. */
+/** Close open `PENDING_CARD` records as cancelled and convert interrupted `SENDING` records to `NOT_KNOWN`. */
 internal fun closePendingIssueCardsOnRestart(records: List<IssueChangeRecord>): List<IssueChangeRecord> =
   records.map { r ->
-    if (r.status == IssueChangeStatus.PENDING_CARD) {
-      r.copy(status = IssueChangeStatus.CANCELLED, resultLine = "Not posted. j3 was closed.", canTryAgain = false)
+    when (r.status) {
+      IssueChangeStatus.PENDING_CARD -> r.copy(status = IssueChangeStatus.CANCELLED, resultLine = "Not posted. j3 was closed.", canTryAgain = false)
+      IssueChangeStatus.SENDING -> r.copy(status = IssueChangeStatus.NOT_KNOWN, resultLine = "GitHub did not answer before j3 closed. The change may be there: look first.", canTryAgain = false)
+      else -> r
     }
-    else r
   }
 
 /** True when a `gh` failure guarantees nothing was sent (so `Try again` may be offered). Timeouts never qualify. */
@@ -208,8 +212,14 @@ internal fun evaluateIssueChange(
   }
   else null
   val version = (args["version"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+  if (version != null && !VERSION_HEX.matches(version)) {
+    return refuse("Supply a valid version from issue_read.")
+  }
   if (act in setOf(IssueAct.EDIT, IssueAct.CLOSE, IssueAct.REOPEN, IssueAct.MOVE) && version.isNullOrBlank()) {
     return refuse("Supply the version from issue_read before changing this issue.")
+  }
+  if (act == IssueAct.MOVE && (context.boardId.isNullOrBlank() || column.isNullOrBlank())) {
+    return refuse("A project board and destination column are required to move an issue.")
   }
 
   // Per-thread lifetime request_id idempotency.
@@ -269,13 +279,20 @@ internal fun revalidateBeforeSend(
   record: IssueChangeRecord,
   liveMode: PermissionMode,
   liveContext: IssueRepoContext,
+  /** True when the user pressed the card button directly; false for automatic Full access / grant execution. */
+  userPressedCard: Boolean = true,
+  hasValidGrant: Boolean = false,
 ): String? {
   if (liveMode == PermissionMode.PLAN) return "Not posted. This thread is in Plan mode now."
+  if (!userPressedCard && liveMode != PermissionMode.FULL_ACCESS && !hasValidGrant) {
+    return "Not posted. This thread no longer allows posting without asking."
+  }
+  if (liveContext.isPullRequest) return "Not posted. #${record.number} is a pull request, not an issue."
   if (liveContext.repoId != record.repoId) return "Not posted. The repository changed."
   if (liveContext.accountHash != record.accountHash) return "Not posted. The signed-in GitHub account changed."
   if (!record.isPublic && liveContext.isPublic) return "Not posted. ${record.repo} is public now."
   if (record.boardId != null && liveContext.boardId != record.boardId) return "Not posted. The project's board changed."
-  if (record.expectedVersion != null && liveContext.currentVersion != null && liveContext.currentVersion != record.expectedVersion) {
+  if (record.expectedVersion != null && (liveContext.currentVersion == null || liveContext.currentVersion != record.expectedVersion)) {
     return "Not saved. #${record.number} was changed on GitHub after the agent read it."
   }
   return null
@@ -283,15 +300,29 @@ internal fun revalidateBeforeSend(
 
 /**
  * Execute a validated change ONCE using stdin for text (never argv!).
- * Flushes `SENDING` state via [persist] BEFORE invoking `gh`.
+ * Verifies record status, body hash, and secret masking before flushing `SENDING` and invoking `gh`.
  * Never repeats a failed/timed-out request automatically.
  */
 internal fun executeIssueChangeOnce(
   record: IssueChangeRecord,
   body: String?,
   persist: (IssueChangeRecord) -> Unit,
+  mask: (String) -> String = { it },
   runner: (args: List<String>, stdin: String?) -> Pair<GhCommandOutput?, GhFailure>,
 ): IssueChangeRecord {
+  if (record.status != IssueChangeStatus.PENDING_CARD) {
+    return record
+  }
+  if (record.bodyHash != null && body?.let(::sha256Hex) != record.bodyHash) {
+    val bad = record.copy(status = IssueChangeStatus.FAILED_NOT_SENT, resultLine = "Not posted. The text changed after confirmation.", canTryAgain = false)
+    persist(bad)
+    return bad
+  }
+  if (body != null && containsSecret(body, mask)) {
+    val bad = record.copy(status = IssueChangeStatus.FAILED_NOT_SENT, resultLine = "Not posted. The text holds what looks like a password or a key.", canTryAgain = false)
+    persist(bad)
+    return bad
+  }
   val sending = record.copy(
     status = IssueChangeStatus.SENDING,
     bodyShown = record.bodyShown?.take(200),
@@ -321,8 +352,8 @@ internal fun executeIssueChangeOnce(
 
   val obj = try { CHANGE_JSON.parseToJsonElement(res.stdout).jsonObject } catch (_: Exception) { null }
   val url = obj?.get("html_url")?.jsonPrimitive?.content
-  val num = obj?.get("number")?.jsonPrimitive?.intOrNull ?: record.number
-  if (url.isNullOrBlank() && num == null) {
+  val numFromResponse = obj?.get("number")?.jsonPrimitive?.intOrNull ?: obj?.get("id")?.jsonPrimitive?.intOrNull
+  if (url.isNullOrBlank() || numFromResponse == null) {
     val unknown = sending.copy(
       status = IssueChangeStatus.NOT_KNOWN,
       resultLine = "GitHub did not answer clearly. The change may be there: look first.",
@@ -331,6 +362,7 @@ internal fun executeIssueChangeOnce(
     persist(unknown)
     return unknown
   }
+  val num = obj?.get("number")?.jsonPrimitive?.intOrNull ?: record.number
   val okLine = when (record.act) {
     IssueAct.CREATE -> "Created #${num ?: ""}"
     IssueAct.EDIT -> "Saved #${num ?: ""}"

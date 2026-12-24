@@ -134,10 +134,23 @@ class IssueToolsTest {
     }
     assertTrue(evaluateIssueChange(PermissionMode.SUPERVISED, false, diffArgs, ctx, listOf(timedOut), null, { it }, 2_000L) is IssueChangeDecision.Refused)
 
-    // Restart closes pending cards.
-    val closed = closePendingIssueCardsOnRestart(listOf(record))
-    assertEquals(IssueChangeStatus.CANCELLED, closed.single().status)
-    assertEquals("Not posted. j3 was closed.", closed.single().resultLine)
+    // Restart closes pending cards and converts interrupted SENDING records to NOT_KNOWN.
+    val closed = closePendingIssueCardsOnRestart(listOf(record, record.copy(id = "s-1", status = IssueChangeStatus.SENDING)))
+    assertEquals(IssueChangeStatus.CANCELLED, closed[0].status)
+    assertEquals("Not posted. j3 was closed.", closed[0].resultLine)
+    assertEquals(IssueChangeStatus.NOT_KNOWN, closed[1].status)
+    assertFalse(closed[1].canTryAgain)
+
+    // PR rejected at revalidation time.
+    assertNotNull(revalidateBeforeSend(record, PermissionMode.SUPERVISED, ctx.copy(isPullRequest = true)))
+
+    // Revalidation fails closed when version is missing.
+    val withVer = record.copy(expectedVersion = "0123456789abcdef")
+    assertNotNull(revalidateBeforeSend(withVer, PermissionMode.SUPERVISED, ctx.copy(currentVersion = null)))
+
+    // Mismatched body hash refused before sending.
+    val hashMismatch = executeIssueChangeOnce(record, "Tampered body", {}) { _, _ -> error("must not run") }
+    assertEquals(IssueChangeStatus.FAILED_NOT_SENT, hashMismatch.status)
 
     // Feature gate stays false.
     assertFalse(FLUENT_ISSUES_ENABLED)
@@ -154,12 +167,12 @@ class IssueToolsTest {
     val base = IssueChangeRecord("id-1", "r-1", IssueAct.MOVE, "acme/shop", "repo-1", "acc-1", false, number = 92, boardId = "b1", toColumn = "Ready for test")
     val steps = ArrayList<Boolean>()
     val partial = executeBoardMoveTwoStep(
-      base, alreadyOnBoard = false, targetColumn = "Ready for test",
+      base, existingItemId = null, targetColumn = "Ready for test",
       persist = { steps += it.stepOneDone },
       addCard = { "item-9" to GhFailure.NONE },
       moveCard = { GhFailure.FORBIDDEN },
     )
-    assertEquals(listOf(true, true), steps)
+    assertEquals(listOf(false, true, true), steps)
     assertEquals("#92 is on the board now, but not in Ready for test.", partial.resultLine)
     assertFalse(partial.canTryAgain)
 

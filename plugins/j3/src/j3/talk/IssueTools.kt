@@ -61,15 +61,6 @@ internal fun runGhWithStdin(
     return@synchronized null to GhFailure.NO_NETWORK
   }
   return@synchronized try {
-    if (stdin != null) {
-      proc.outputStream.use { out ->
-        out.write(stdin.toByteArray(Charsets.UTF_8))
-        out.flush()
-      }
-    }
-    else {
-      proc.outputStream.close()
-    }
     val out = ByteArrayOutputStream()
     val err = ByteArrayOutputStream()
     val oversized = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -83,12 +74,29 @@ internal fun runGhWithStdin(
     val errReader = Thread {
       proc.errorStream.use { input -> err.write(input.readNBytes(65_536)) }
     }.apply { isDaemon = true; start() }
+    val stdinWriter = Thread {
+      try {
+        if (stdin != null) {
+          proc.outputStream.use { stream ->
+            stream.write(stdin.toByteArray(Charsets.UTF_8))
+            stream.flush()
+          }
+        }
+        else {
+          proc.outputStream.close()
+        }
+      }
+      catch (_: Exception) {
+        // Process exited or closed stdin early; waitFor/exitCode reports the outcome.
+      }
+    }.apply { isDaemon = true; start() }
     val finished = proc.waitFor(timeoutSeconds, TimeUnit.SECONDS)
     if (!finished) {
       proc.destroyForcibly()
       null to GhFailure.TIMED_OUT
     }
     else {
+      stdinWriter.join(2_000)
       outReader.join(2_000)
       errReader.join(2_000)
       if (oversized.get()) return@synchronized null to GhFailure.OVERSIZED
@@ -205,9 +213,10 @@ internal fun issueListCall(
   }
   // GitHub returns pull requests in /issues; always exclude them.
   val issues = rawItems.mapNotNull { it as? JsonObject }.filter { "pull_request" !in it }
+  // Search masked text only so secret fragments can never be inferred via search results.
   val filtered = if (query.isNullOrBlank()) issues else issues.filter { obj ->
-    val title = obj["title"]?.jsonPrimitive?.content.orEmpty()
-    val body = obj["body"]?.jsonPrimitive?.content.orEmpty()
+    val title = maskIssueText(obj["title"]?.jsonPrimitive?.content.orEmpty(), mask)
+    val body = maskMultilineIssueText(obj["body"]?.jsonPrimitive?.content.orEmpty(), ISSUE_BODY_MAX, mask).first
     title.contains(query, ignoreCase = true) || body.contains(query, ignoreCase = true)
   }
   val columnFilter = (args["column"] as? JsonPrimitive)?.takeIf { it.isString }?.content

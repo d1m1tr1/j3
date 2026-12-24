@@ -38,6 +38,7 @@ data class IssueChangeCardState(
     get() = when (mode) {
       PermissionMode.AUTO_ACCEPT_EDITS -> "Auto-accept edits · this is no file, so j3 asks"
       PermissionMode.AUTO -> "Auto · j3 asks, because others can see it"
+      PermissionMode.FULL_ACCESS -> "Full access · asking because a similar change is not known"
       else -> "Supervised · j3 asks before each change"
     }
   val scopeLine: String
@@ -56,7 +57,11 @@ data class IssueChangeCardState(
       IssueAct.MOVE -> "Move"
     }
   val duplicateLine: String?
-    get() = if (duplicateWarning && record.number != null) "The same text may be on #${record.number} already." else null
+    get() = when {
+      !duplicateWarning -> null
+      record.number != null -> "The same text may be on #${record.number} already."
+      else -> "A similar issue may already exist on GitHub."
+    }
   val statusLine: String?
     get() = if (posting) "Posting… · It cannot be stopped now." else record.resultLine
 
