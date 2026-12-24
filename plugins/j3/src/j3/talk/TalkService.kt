@@ -273,6 +273,8 @@ class TalkService(
     { args, stdin -> runGhWithStdin(args, stdin) },
   /** Optional board metadata provider for `issue_read` and live `issue_change` version checks. */
   private val issueBoardMeta: (J3Thread, Int?) -> IssueBoardMeta = { _, _ -> IssueBoardMeta() },
+  /** Injectable test gate; production always uses [FLUENT_ISSUES_ENABLED] (false until F5/F6 cards ship). */
+  private val issuesEnabled: Boolean = FLUENT_ISSUES_ENABLED,
   /** Called after a wait finishes and schedules a durable message so the session drains it through `mayGive()`. */
   private val onDurableWaiting: (threadId: String) -> Unit = {},
 ) : TalkHost, TalkLink, AutoCloseable {
@@ -520,7 +522,7 @@ class TalkService(
 
   override fun issues(self: ThreadFacts, name: String, args: JsonObject, generation: Long): JsonObject {
     fun denied(msg: String = "Issues are unavailable for this thread.") = toolResult(msg, true)
-    if (!FLUENT_ISSUES_ENABLED || name !in issueToolNames) return denied()
+    if (!issuesEnabled || name !in issueToolNames) return denied()
     val prompt = browserTurn(self.id) ?: return denied()
     val thread = store.get(self.id) ?: return denied()
     val stopped = synchronized(lock) { stops[self.id] }
@@ -532,14 +534,15 @@ class TalkService(
       return synchronized(lock) { live(self.id, generation) && stops[self.id] == stopped }
     }
     if (!valid()) return denied()
-    val mask = server.maskActiveSecrets(setOf(self.id))
     val repo = waitRepo(thread)
     val readRunner: (List<String>) -> Pair<GhCommandOutput?, GhFailure> = { ghArgs -> issueRunner(ghArgs, null) }
     return when (name) {
       TOOL_ISSUE_LIST -> {
+        val mask = server.maskActiveSecrets(setOf(self.id))
         issueListCall(repo, args, mask, readRunner, columnFor = { n -> issueBoardMeta(thread, n).column }, valid = ::valid)
       }
       TOOL_ISSUE_READ -> {
+        val mask = server.maskActiveSecrets(setOf(self.id))
         val (userRes, uFail) = readRunner(listOf("api", "--hostname", "github.com", "user"))
         val currentLogin = if (userRes != null && uFail == GhFailure.NONE) {
           runCatching {
@@ -560,94 +563,98 @@ class TalkService(
           valid = ::valid,
         )
       }
-      TOOL_ISSUE_CHANGE -> {
-        if (thread.isReview) return denied("Review threads cannot change GitHub issues.")
-        if (repo.isNullOrBlank()) return denied("This project has no GitHub repository.")
+      TOOL_ISSUE_CHANGE -> synchronized(issueThreadLock(self.id)) {
+        if (!valid()) return@synchronized denied()
+        val initial = store.get(self.id) ?: return@synchronized denied()
+        if (initial.isReview) return@synchronized denied("Review threads cannot change GitHub issues.")
+        if (repo.isNullOrBlank()) return@synchronized denied("This project has no GitHub repository.")
         val num = (args["number"] as? JsonPrimitive)?.content?.toIntOrNull()
-        val meta = issueBoardMeta(thread, num)
+        val meta = issueBoardMeta(initial, num)
+        // Fetch live GitHub context while holding the thread lock, then recheck thread/mode/generation (C1).
         val (liveCtx, ctxFail) = fetchLiveIssueRepoContext(repo, num, meta, readRunner)
         if (liveCtx == null || ctxFail != GhFailure.NONE) {
-          return denied(ghErrorSentence(ctxFail))
+          return@synchronized denied(ghErrorSentence(ctxFail))
         }
-        synchronized(issueThreadLock(self.id)) {
-          if (!valid()) return@synchronized denied()
-          val current = store.get(self.id) ?: return@synchronized denied()
-          val decision = evaluateIssueChange(
-            mode = current.permissionMode,
-            isReview = current.isReview,
-            args = args,
-            context = liveCtx,
-            existingRecords = current.issueChanges,
-            grant = current.issueAutoGrant,
-            mask = mask,
-            now = clock(),
-            allowMove = false,
+        if (!valid()) return@synchronized denied()
+        val current = store.get(self.id) ?: return@synchronized denied()
+        val mask = server.maskActiveSecrets(setOf(self.id))
+        val decision = evaluateIssueChange(
+          mode = current.permissionMode,
+          isReview = current.isReview,
+          args = args,
+          context = liveCtx,
+          existingRecords = current.issueChanges,
+          grant = current.issueAutoGrant,
+          mask = mask,
+          now = clock(),
+          allowMove = false,
+        )
+        when (decision) {
+          is IssueChangeDecision.Refused -> toolResult(decision.message, true)
+          is IssueChangeDecision.Replay -> toolResult(
+            buildJsonObject {
+              put("status", decision.record.status.name.lowercase())
+              put("record_id", decision.record.id)
+              decision.record.url?.let { put("url", it) }
+              decision.record.resultLine?.let { put("message", it) }
+            }.toString(),
+            decision.record.status == IssueChangeStatus.FAILED_NOT_SENT,
           )
-          when (decision) {
-            is IssueChangeDecision.Refused -> toolResult(decision.message, true)
-            is IssueChangeDecision.Replay -> toolResult(
+          is IssueChangeDecision.NeedsCard -> {
+            store.setIssueChanges(self.id) { it + decision.record }
+            toolResult(
               buildJsonObject {
-                put("status", decision.record.status.name.lowercase())
+                put("status", "pending_card")
                 put("record_id", decision.record.id)
-                decision.record.url?.let { put("url", it) }
-                decision.record.resultLine?.let { put("message", it) }
+                put("duplicate_warning", decision.duplicateWarning)
+                put("message", "Waiting for the user to confirm this GitHub change.")
               }.toString(),
-              decision.record.status == IssueChangeStatus.FAILED_NOT_SENT,
+              false,
             )
-            is IssueChangeDecision.NeedsCard -> {
-              store.setIssueChanges(self.id) { it + decision.record }
-              toolResult(
-                buildJsonObject {
-                  put("status", "pending_card")
-                  put("record_id", decision.record.id)
-                  put("duplicate_warning", decision.duplicateWarning)
-                  put("message", "Waiting for the user to confirm this GitHub change.")
-                }.toString(),
-                false,
-              )
+          }
+          is IssueChangeDecision.SendNow -> {
+            val hasGrant = current.issueAutoGrant?.covers(
+              liveCtx.repoId, liveCtx.accountHash, liveCtx.isPublic, decision.record.boardId,
+            ) == true
+            val reval = revalidateBeforeSend(
+              record = decision.record,
+              liveMode = current.permissionMode,
+              liveContext = liveCtx,
+              userPressedCard = false,
+              hasValidGrant = hasGrant,
+            )
+            if (reval != null) {
+              if (current.issueAutoGrant != null && !hasGrant) store.setIssueAutoGrant(self.id, null)
+              return@synchronized toolResult(reval, true)
             }
-            is IssueChangeDecision.SendNow -> {
-              val hasGrant = current.issueAutoGrant?.covers(
-                liveCtx.repoId, liveCtx.accountHash, liveCtx.isPublic, decision.record.boardId,
-              ) == true
-              val reval = revalidateBeforeSend(
-                record = decision.record,
-                liveMode = current.permissionMode,
-                liveContext = liveCtx,
-                userPressedCard = false,
-                hasValidGrant = hasGrant,
-              )
-              if (reval != null) {
-                if (current.issueAutoGrant != null && !hasGrant) store.setIssueAutoGrant(self.id, null)
-                return@synchronized toolResult(reval, true)
+            fun persistRecord(updated: IssueChangeRecord) {
+              store.setIssueChanges(self.id) { list ->
+                val idx = list.indexOfFirst { it.id == updated.id }
+                if (idx >= 0) list.toMutableList().apply { this[idx] = updated } else list + updated
               }
-              fun persistRecord(updated: IssueChangeRecord) {
-                store.setIssueChanges(self.id) { list ->
-                  val idx = list.indexOfFirst { it.id == updated.id }
-                  if (idx >= 0) list.toMutableList().apply { this[idx] = updated } else list + updated
-                }
-              }
-              persistRecord(decision.record)
-              val ended = executeIssueChangeOnce(
-                record = decision.record,
-                body = decision.record.bodyShown,
-                persist = ::persistRecord,
-                mask = mask,
-                title = decision.record.title,
-                labels = decision.record.labels,
-                column = decision.record.toColumn,
-                runner = issueRunner,
-              )
-              toolResult(
-                buildJsonObject {
-                  put("status", ended.status.name.lowercase())
-                  put("record_id", ended.id)
-                  ended.url?.let { put("url", it) }
-                  ended.resultLine?.let { put("message", it) }
-                }.toString(),
-                ended.status == IssueChangeStatus.FAILED_NOT_SENT,
-              )
             }
+            persistRecord(decision.record)
+            val ended = executeIssueChangeOnce(
+              record = decision.record,
+              body = decision.record.bodyShown,
+              persist = ::persistRecord,
+              mask = server.maskActiveSecrets(setOf(self.id)),
+              title = decision.record.title,
+              labels = decision.record.labels,
+              column = decision.record.toColumn,
+              labelsPresent = decision.record.labelsPresent,
+              now = clock(),
+              runner = issueRunner,
+            )
+            toolResult(
+              buildJsonObject {
+                put("status", ended.status.name.lowercase())
+                put("record_id", ended.id)
+                ended.url?.let { put("url", it) }
+                ended.resultLine?.let { put("message", it) }
+              }.toString(),
+              ended.status == IssueChangeStatus.FAILED_NOT_SENT,
+            )
           }
         }
       }

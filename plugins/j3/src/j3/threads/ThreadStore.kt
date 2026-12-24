@@ -141,7 +141,10 @@ open class ThreadStore(
         val read = if (settled.unreadWhenLeft) settled.copy(readAt = 0, unreadWhenLeft = false) else settled
         // The counts of live work stay as stored: the sessions find out, item by item, what still runs (#79 Call 8).
         // A live child (a Codex child, a background subagent of any agent) has no session to come back to.
-        val loaded = if (read.subagents.any { it.liveChild }) read.copy(subagents = read.subagents.filterNot { it.liveChild }) else read
+        val noLiveChildren = if (read.subagents.any { it.liveChild }) read.copy(subagents = read.subagents.filterNot { it.liveChild }) else read
+        // Interrupted GitHub issue changes: close open cards and mark SENDING as NOT_KNOWN without bumping updatedAt.
+        val recoveredIssues = j3.talk.closePendingIssueCardsOnRestart(noLiveChildren.issueChanges)
+        val loaded = if (recoveredIssues != noLiveChildren.issueChanges) noLiveChildren.copy(issueChanges = recoveredIssues) else noLiveChildren
         if (loaded !== thread) {
           // The thread is shown as settled whatever the disk does: one folder that cannot be written must not stop the store.
           try {
@@ -939,11 +942,13 @@ open class ThreadStore(
     changed(id)
   }
 
-  /** Keep GitHub issue change records without bumping `updatedAt` (so threads never jump in the list). */
+  /** Keep GitHub issue change records without bumping `updatedAt`, preserving unresolved records first. */
   fun setIssueChanges(id: String, change: (List<j3.talk.IssueChangeRecord>) -> List<j3.talk.IssueChangeRecord>) {
     settled(id) {
       val current = threads[id] ?: return
-      val kept = current.copy(issueChanges = change(current.issueChanges).takeLast(j3.talk.ISSUE_CHANGES_STORED_MAX))
+      val updated = change(current.issueChanges)
+      val bounded = j3.talk.boundIssueChanges(updated, j3.talk.ISSUE_CHANGES_STORED_MAX)
+      val kept = current.copy(issueChanges = bounded)
       if (kept == current) return
       write(kept)
       threads[id] = kept
@@ -965,7 +970,9 @@ open class ThreadStore(
 
   /** Revoke "Don't ask again" GitHub grants for all threads of [projectPath] (e.g. when the project's board changes). */
   fun clearProjectIssueGrants(projectPath: String) {
-    val ids = threads.values.filter { it.projectPath == projectPath && it.issueAutoGrant != null }.map { it.id }
+    val ids = synchronized(lock) {
+      threads.values.filter { it.projectPath == projectPath && it.issueAutoGrant != null }.map { it.id }
+    }
     for (id in ids) setIssueAutoGrant(id, null)
   }
 

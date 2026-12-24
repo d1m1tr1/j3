@@ -70,7 +70,12 @@ internal fun executeBoardMoveTwoStep(
     val unclear = moveFail == GhFailure.TIMED_OUT || moveFail == GhFailure.OVERSIZED || moveFail == GhFailure.OTHER
     val partial = afterStep1.copy(
       status = if (unclear) IssueChangeStatus.NOT_KNOWN else IssueChangeStatus.FAILED_NOT_SENT,
-      resultLine = "#${record.number} is on the board now, but not in $targetColumn.",
+      resultLine = if (unclear) {
+        "#${record.number} is on the board now, but could not verify whether it moved to $targetColumn. Check the board first."
+      }
+      else {
+        "#${record.number} is on the board now, but not in $targetColumn."
+      },
       canTryAgain = false,
     )
     persist(partial)

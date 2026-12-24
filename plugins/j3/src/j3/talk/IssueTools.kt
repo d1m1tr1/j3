@@ -296,7 +296,16 @@ internal fun issueReadCall(
   val (commentsRes, cFail) = runner(listOf("api", "--hostname", "github.com", "repos/$repo/issues/$number/comments?per_page=$ISSUE_COMMENTS_PAGE&page=$commentsPage"))
   var commentsError: String? = null
   val commentObjs = if (commentsRes != null && cFail == GhFailure.NONE) {
-    try { (ISSUE_JSON.parseToJsonElement(commentsRes.stdout) as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty() }
+    try {
+      val parsed = ISSUE_JSON.parseToJsonElement(commentsRes.stdout)
+      if (parsed is JsonArray) {
+        parsed.mapNotNull { it as? JsonObject }
+      }
+      else {
+        commentsError = "Comments could not be read from GitHub."
+        emptyList()
+      }
+    }
     catch (_: Exception) {
       commentsError = "Comments could not be read from GitHub."
       emptyList()
@@ -363,13 +372,14 @@ internal fun fetchLiveIssueRepoContext(
   val (repoRes, rFail) = runner(listOf("api", "--hostname", "github.com", "repos/$repo"))
   if (repoRes == null || rFail != GhFailure.NONE) return null to rFail
   val repoObj = try { ISSUE_JSON.parseToJsonElement(repoRes.stdout).jsonObject } catch (_: Exception) { return null to GhFailure.OTHER }
-  val repoId = repoObj["id"]?.jsonPrimitive?.content ?: return null to GhFailure.OTHER
-  val isPublic = repoObj["private"]?.jsonPrimitive?.booleanOrNull == false
+  val repoId = repoObj["id"]?.jsonPrimitive?.content?.takeIf { it.isNotEmpty() && it.all(Char::isDigit) } ?: return null to GhFailure.OTHER
+  val isPrivate = repoObj["private"]?.jsonPrimitive?.booleanOrNull ?: return null to GhFailure.OTHER
+  val isPublic = !isPrivate
 
   val (userRes, uFail) = runner(listOf("api", "--hostname", "github.com", "user"))
   if (userRes == null || uFail != GhFailure.NONE) return null to uFail
   val userObj = try { ISSUE_JSON.parseToJsonElement(userRes.stdout).jsonObject } catch (_: Exception) { return null to GhFailure.OTHER }
-  val rawAccountId = userObj["id"]?.jsonPrimitive?.content ?: return null to GhFailure.OTHER
+  val rawAccountId = userObj["id"]?.jsonPrimitive?.content?.takeIf { it.isNotEmpty() && it.all(Char::isDigit) } ?: return null to GhFailure.OTHER
   val accountHash = sha256Hex("github.com\u0000$rawAccountId")
 
   if (number == null) {
