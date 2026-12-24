@@ -266,10 +266,17 @@ class TalkService(
   /** GitHub repository (`owner/repo`) for `wait_for`, null when the project has none on GitHub. */
   private val waitRepo: (J3Thread) -> String? = { null },
   /** Probe seam for `wait_for` / `WaitPoller` (fake `gh` in tests). */
-  private val waitProbe: (repo: String, kind: WaitKind, targetId: String, boundTo: String?) -> WaitProbe = { _, _, _, _ -> WaitProbe.NetworkError },
+  private val waitProbe: (repo: String, kind: WaitKind, targetId: String, boundTo: String?) -> WaitProbe =
+    { repo, kind, targetId, boundTo -> ghWaitProbe(repo, kind, targetId, boundTo) },
   /** Called after a wait finishes and schedules a durable message so the session drains it through `mayGive()`. */
   private val onDurableWaiting: (threadId: String) -> Unit = {},
 ) : TalkHost, TalkLink, AutoCloseable {
+  private val waitPoller = WaitPoller(
+    store = store,
+    probe = { repo, kind, targetId, boundTo -> waitProbe(repo, kind, targetId, boundTo) },
+    clock = clock,
+    onDurableWaiting = onDurableWaiting,
+  ).also { it.wake() }
   private val server = ToolServer(home, this)
   private val lock = Any()
   private val hops = ArrayList<Hop>()
@@ -518,7 +525,9 @@ class TalkService(
     else {
       val items = store.peekTranscriptOrNull(self.id).orEmpty()
       val sourceKey = j3.threads.visibleItems(items).lastOrNull { j3.ui.chat.startsTurn(it) }?.key
-      waitForCall(store, self.id, args, waitRepo(thread), waitProbe, clock(), sourceKey = sourceKey, valid = ::valid)
+      val res = waitForCall(store, self.id, args, waitRepo(thread), waitProbe, clock(), sourceKey = sourceKey, valid = ::valid)
+      waitPoller.wake()
+      res
     }
   }
 
@@ -1635,6 +1644,7 @@ class TalkService(
   }
 
   override fun close() {
+    waitPoller.close()
     // A card that waits is nobody's answer: nothing is sent, and it is marked as gone.
     for ((_, waiting) in asks.values) waiting.cancel(false)
     // The marks told already are still written.

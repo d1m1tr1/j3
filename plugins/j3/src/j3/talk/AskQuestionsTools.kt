@@ -289,7 +289,45 @@ internal fun answerQuestionSet(
   return true
 }
 
-/** Merge both legacy `ask_decision` entries and new `ask_questions` sets into one bounded, ordered list with single-ID lookup. */
+/**
+ * Recovery scan for `answerQuestionSet` / `dismissQuestionSet`: if j3 stopped between flushing
+ * a `QuestionSetReply` notice and scheduling its durable message, schedule it now (idempotent by id).
+ */
+internal fun recoverPendingQuestionReplies(store: ThreadStore, threadId: String) {
+  val items = store.peekTranscriptOrNull(threadId)?.let(::visibleItems) ?: return
+  val sets = items.mapNotNull { (it as? TranscriptItem.Notice)?.questionSet }.associateBy { it.id }
+  val replies = items.mapNotNull { (it as? TranscriptItem.Notice)?.questionSetReply }
+  if (replies.isEmpty()) return
+  val thread = store.get(threadId) ?: return
+  val existingIds = thread.durableMessages.mapTo(HashSet()) { it.id }
+  val missing = ArrayList<j3.threads.DurableMessage>()
+  for (reply in replies) {
+    val set = sets[reply.setId] ?: continue
+    if (reply.dismissed) {
+      val msgId = "qdismiss-${set.id}"
+      if (msgId !in existingIds) {
+        val label = if (set.questions.size == 1) "You dismissed 1 question." else "You dismissed ${set.questions.size} questions."
+        missing += j3.threads.DurableMessage(msgId, label, j3.threads.DurableKind.PASSIVE_NOTE, createdAt = reply.at, sourceKey = "qset-${set.id}")
+      }
+    }
+    else {
+      val msgId = "qans-${set.id}"
+      if (msgId !in existingIds) {
+        val block = formatQuestionAnswersBlock(set, reply)
+        missing += j3.threads.DurableMessage(msgId, block, j3.threads.DurableKind.USER_PRESSED, createdAt = reply.at, sourceKey = "qset-${set.id}")
+      }
+    }
+  }
+  if (missing.isNotEmpty()) {
+    store.update(threadId) { current ->
+      var next = current
+      for (msg in missing) next = j3.threads.scheduleDurableMessage(next, msg).thread
+      next
+    }
+  }
+}
+
+/** Merge ALL visible legacy `ask_decision` entries and new `ask_questions` sets into one bounded, ordered list with single-ID lookup. */
 internal fun listAllDecisionsJson(args: JsonObject, items: List<TranscriptItem>, mask: (String) -> String): JsonObject? {
   if (args.size > 1 || args.keys.any { it != "id" && it != "before" }) return null
   val rawKey = args.values.firstOrNull()
@@ -334,31 +372,43 @@ internal fun listAllDecisionsJson(args: JsonObject, items: List<TranscriptItem>,
 
   val sets = visible.mapNotNull { (it as? TranscriptItem.Notice)?.questionSet }
   if (sets.isEmpty()) return listDecisions(args, items, mask)
-  if ("id" in args && id != null) {
-    sets.firstOrNull { it.id == id }?.let { set ->
-      return buildJsonObject {
-        put("authority", "context_only")
-        putJsonArray("decisions") { add(setJson(set)) }
-        putJsonArray("pending_ids") {
-          for (s in sets.asReversed()) if (s.id !in replies) add(s.id)
-        }
-      }
-    }
-    return listDecisions(args, items, mask)
-  }
 
-  // Merge legacy decisions and new question sets in one newest-first bounded page (5 items).
+  // Collect ALL legacy decisions across every page (not just the first 5).
+  val allLegacyEntries = j3.threads.decisions(items).asReversed()
   data class Unified(val id: String, val at: Long, val pending: Boolean, val json: JsonObject)
-  val legacyBase = listDecisions(JsonObject(emptyMap()), items, mask)
-  val legacyRows = legacyBase?.get("decisions")?.let { it as? JsonArray }?.mapNotNull { el ->
-    val obj = el as? JsonObject ?: return@mapNotNull null
-    val oid = (obj["id"] as? JsonPrimitive)?.content ?: return@mapNotNull null
-    val at = (obj["asked_at_ms"] as? JsonPrimitive)?.content?.toLongOrNull() ?: 0L
-    val pending = (obj["status"] as? JsonPrimitive)?.content == "pending"
-    Unified(oid, at, pending, obj)
-  }.orEmpty()
+  fun legacyJson(entry: j3.threads.DecisionEntry): JsonObject = buildJsonObject {
+    put("id", entry.decision.id)
+    put("question", maskText(entry.decision.question))
+    put("context", entry.decision.context?.let(::maskText))
+    putJsonArray("options") { for (option in entry.decision.options) add(maskText(option)) }
+    put("turn", entry.decision.turn)
+    put("asked_at_ms", entry.decision.askedAt)
+    put("status", when {
+      entry.reply == null -> "pending"
+      entry.reply.answer == null -> "dismissed"
+      else -> "answered"
+    })
+    if (entry.reply != null) {
+      put("responded_by", "user")
+      put("responded_at_ms", entry.reply.at)
+      put("answer", entry.reply.answer?.let(::maskText))
+    }
+    put("authority", "context_only")
+    put("grants_permission", false)
+  }
+  val legacyRows = allLegacyEntries.map { e -> Unified(e.decision.id, e.decision.askedAt, e.reply == null, legacyJson(e)) }
   val setRows = sets.map { s -> Unified(s.id, s.askedAt, s.id !in replies, setJson(s)) }
   val all = (legacyRows + setRows).sortedByDescending { it.at }
+  val pendingIds = all.filter { it.pending }.map { it.id }
+
+  if ("id" in args && id != null) {
+    val found = all.firstOrNull { it.id == id } ?: return null
+    return buildJsonObject {
+      put("authority", "context_only")
+      putJsonArray("decisions") { add(found.json) }
+      putJsonArray("pending_ids") { pendingIds.forEach { add(it) } }
+    }
+  }
   val startIdx = if (id == null) 0 else {
     val found = all.indexOfFirst { it.id == id }
     if (found < 0) return null else found + 1
@@ -367,7 +417,7 @@ internal fun listAllDecisionsJson(args: JsonObject, items: List<TranscriptItem>,
   return buildJsonObject {
     put("authority", "context_only")
     putJsonArray("decisions") { for (i in startIdx until endIdx) add(all[i].json) }
-    putJsonArray("pending_ids") { all.filter { it.pending }.forEach { add(it.id) } }
+    putJsonArray("pending_ids") { pendingIds.forEach { add(it) } }
     if (endIdx < all.size) put("next_before", all[endIdx - 1].id)
   }
 }

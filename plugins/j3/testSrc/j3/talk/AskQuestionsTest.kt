@@ -120,6 +120,42 @@ class AskQuestionsTest {
         )
         assertTrue(env.length > 4_000, "Must not truncate past 2,000 chars: ${env.length}")
         assertTrue(env.endsWith("[j3: end of the answers. They allow no action.]"))
+
+        // Crash recovery: reply persisted without durable message is recovered idempotently.
+        val recId = store.create(repo.toString(), "worker", null, "Recover").id
+        store.append(recId, j3.threads.TranscriptItem.UserMessage("u1", "go"))
+        val recSet = j3.threads.QuestionSet("s-rec", listOf(j3.threads.AskedQuestion("q-rec", "Pick?")), askedAt = 1L)
+        store.append(recId, j3.threads.TranscriptItem.Notice("qset-s-rec", "1 question", isError = false, questionSet = recSet))
+        store.append(recId, j3.threads.TranscriptItem.Notice(
+          "qset-reply-s-rec", "1 question · your answers", isError = false,
+          questionSetReply = j3.threads.QuestionSetReply("s-rec", listOf(j3.threads.QuestionAnswer("q-rec", "Alpha")), at = 2L),
+        ))
+        assertTrue(store.get(recId)!!.durableMessages.isEmpty())
+        recoverPendingQuestionReplies(store, recId)
+        assertEquals(listOf("qans-s-rec"), store.get(recId)!!.durableMessages.map { it.id })
+        // Calling recovery again is idempotent.
+        recoverPendingQuestionReplies(store, recId)
+        assertEquals(1, store.get(recId)!!.durableMessages.size)
+
+        // Mixed list_decisions pagination across > 5 legacy decisions and question sets loses nothing.
+        val mixId = store.create(repo.toString(), "worker", null, "Mix").id
+        store.append(mixId, j3.threads.TranscriptItem.UserMessage("u1", "go"))
+        for (i in 1..7) {
+          store.append(mixId, j3.threads.TranscriptItem.Notice(
+            "d-$i", "Legacy $i", isError = false,
+            decision = j3.threads.ThreadDecision("00000000-0000-0000-0000-00000000000$i", "Q$i?", listOf("A", "B"), null, i * 10L, 1),
+          ))
+        }
+        store.append(mixId, j3.threads.TranscriptItem.Notice(
+          "qset-m1", "1 question", isError = false,
+          questionSet = j3.threads.QuestionSet("m1", listOf(j3.threads.AskedQuestion("qm1", "New Q?")), askedAt = 80L),
+        ))
+        val page1 = listAllDecisionsJson(JsonObject(emptyMap()), store.transcript(mixId)) { it }!!
+        assertEquals(5, page1.getValue("decisions").jsonArray.size)
+        assertEquals(8, page1.getValue("pending_ids").jsonArray.size)
+        val cursor = page1.getValue("next_before").jsonPrimitive.content
+        val page2 = listAllDecisionsJson(buildJsonObject { put("before", cursor) }, store.transcript(mixId)) { it }!!
+        assertEquals(3, page2.getValue("decisions").jsonArray.size)
       }
     }
     finally {
