@@ -3,8 +3,6 @@ package j3.ui.chat
 import j3.talk.ThreadWait
 import j3.talk.WaitKind
 import j3.threads.AskedQuestion
-import j3.threads.CONTINUE_AFTER_LIMIT_WORDS
-import j3.threads.CONTINUE_AFTER_STOP_WORDS
 import j3.threads.DurableKind
 import j3.threads.DurableMessage
 import j3.threads.DurableState
@@ -12,7 +10,6 @@ import j3.threads.J3Thread
 import j3.threads.QuestionSet
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
-import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -69,19 +66,21 @@ class FluentCardStatesTest {
       continueWaiting = true,
       durableMessages = listOf(DurableMessage("m1", "done", DurableKind.AUTO_CONTINUATION, DurableState.WAITING)),
     )
-    val panel = WaitsPanelState.from(thread, nowMs = 240_000L)
+    val panel = WaitsPanelState.from(thread.waits, nowMs = 240_000L) { "14:32" }
     assertTrue(panel.visible)
-    assertEquals("Waiting · 2", panel.heading)
-    assertTrue("4m · at most 60m" in panel.rows[0].label)
-    assertTrue("GitHub cannot be reached" in panel.rows[1].label)
+    assertEquals(listOf("Waiting for run 42 on GitHub · 4m · at most 1h", "Waiting for the checks of PR #12. GitHub cannot be reached since 14:32."), panel.rows.map { it.label })
+    assertEquals(listOf(false, true), panel.rows.map { it.offline })
 
     val strip = ContinueStripState.from(thread)
-    assertTrue(strip.visible)
-    assertEquals(CONTINUE_AFTER_LIMIT_WORDS, strip.words)
-    assertEquals("Continue", strip.buttonLabel)
+    assertEquals("The agent has gone on by itself 3 times since your last message. Now it waits for you.", strip?.words)
+    assertEquals("Continue", strip?.buttonLabel)
+    assertEquals("You stopped the agent. It goes on when you say so.", ContinueStripState.from(thread.copy(stopHeld = true))?.words)
+    assertNull(ContinueStripState.from(thread.copy(continueWaiting = false)))
+  }
 
-    val stopStrip = ContinueStripState.from(thread, afterStop = true)
-    assertNotNull(stopStrip)
-    assertEquals(CONTINUE_AFTER_STOP_WORDS, stopStrip.words)
+  @Test
+  fun `only a page of GitHub is opened for a wait`() {
+    assertEquals("https://github.com/acme/shop/actions/runs/7", githubLink("https://github.com/acme/shop/actions/runs/7"))
+    for (each in listOf("https://github.com.evil.example/x", "http://github.com/x", "file:///etc/passwd", null)) assertNull(githubLink(each))
   }
 }

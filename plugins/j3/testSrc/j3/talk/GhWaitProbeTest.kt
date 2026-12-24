@@ -44,6 +44,9 @@ class GhWaitProbeTest {
             echo "HTTP 404: Not Found" >&2
             exit 1
             ;;
+          "api repos/acme/shop")
+            echo '{}'
+            ;;
           *"actions/runs/401"*)
             echo "You are not logged into any GitHub hosts. Run gh auth login." >&2
             exit 1
@@ -82,5 +85,24 @@ class GhWaitProbeTest {
     finally {
       dir.deleteRecursively()
     }
+  }
+
+  @org.junit.jupiter.api.Test
+  fun `Codex on e4e42a95e2d4 - a release of a repository that is gone is not waited for, and all jobs are counted`() {
+    fun answers(repo: Boolean) = { args: List<String> ->
+      when {
+        args.last() == "repos/acme/shop" && repo -> GhCommandOutput(0, "{}", "")
+        else -> GhCommandOutput(1, "", "gh: Not Found (HTTP 404)")
+      }
+    }
+    org.junit.jupiter.api.Assertions.assertTrue(ghWaitProbe("acme/shop", WaitKind.RELEASE, "0.1.8", null, answers(true)) is WaitProbe.StillRunning)
+    org.junit.jupiter.api.Assertions.assertTrue(ghWaitProbe("acme/shop", WaitKind.RELEASE, "0.1.8", null, answers(false)) is WaitProbe.Deleted)
+    val jobs = List(101) { """{"name":"job $it","conclusion":"${if (it == 100) "failure" else "success"}"}""" }
+    val res = ghWaitProbe("acme/shop", WaitKind.RUN, "7", null) { args ->
+      val page = args.last().substringAfter("page=", "").substringAfterLast("page=").toIntOrNull()
+      GhCommandOutput(0, if (page == null) """{"run_attempt":1,"status":"completed","conclusion":"failure","path":".github/workflows/release.yml"}"""
+                         else """{"jobs":[${jobs.drop((page - 1) * 100).take(100).joinToString(",")}]}""", "")
+    } as WaitProbe.Completed
+    org.junit.jupiter.api.Assertions.assertEquals(listOf(1, 101, listOf("job 100"), "release.yml"), listOf(res.failedCount, res.total, res.failedNames, res.name))
   }
 }

@@ -262,7 +262,12 @@ internal fun dismissQuestionSet(store: ThreadStore, threadId: String, set: Quest
     val reply = QuestionSetReply(set.id, emptyList(), at, dismissed = true)
     val label = if (set.questions.size == 1) "You dismissed 1 question." else "You dismissed ${set.questions.size} questions."
     val notice = TranscriptItem.Notice(key = "qset-reply-${set.id}", text = label, isError = false, questionSetReply = reply)
-    if (!store.appendFlushed(threadId, notice)) return false
+    // Noted first, as the answers are.
+    store.update(threadId) { j3.threads.announceDurable(it, "qdismiss-${set.id}", at) }
+    if (!store.appendFlushed(threadId, notice)) {
+      store.update(threadId) { j3.threads.withdrawAnnounced(it, setOf("qdismiss-${set.id}")) }
+      return false
+    }
     store.update(threadId) { current ->
       j3.threads.scheduleDurableMessage(
         current,
@@ -287,7 +292,7 @@ internal fun answerQuestionSet(
     return false
   }
   store.update(threadId) { current ->
-    val reset = j3.threads.resetAutoContinueOnUserAction(current)
+    val reset = j3.threads.resetAutoContinueOnAnswers(current)
     j3.threads.scheduleDurableMessage(
       reset,
       j3.threads.DurableMessage("qans-${set.id}", block, j3.threads.DurableKind.USER_PRESSED, createdAt = at, sourceKey = "qset-${set.id}"),
@@ -328,7 +333,8 @@ internal fun recoverPendingQuestionReplies(store: ThreadStore, threadId: String)
   }
   if (missing.isNotEmpty() || announced.isNotEmpty()) {
     store.update(threadId) { current ->
-      var next = current
+      // The user sent answers, and j3 ended before it counted that.
+      var next = if (missing.any { it.kind == j3.threads.DurableKind.USER_PRESSED }) j3.threads.resetAutoContinueOnAnswers(current) else current
       for (msg in missing) next = j3.threads.scheduleDurableMessage(next, msg).thread
       // Announced, and never saved.
       j3.threads.withdrawAnnounced(next, announced)

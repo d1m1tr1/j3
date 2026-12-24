@@ -415,4 +415,108 @@ class JsMessagesTest {
     session().deliverStored()
     quiet(0)
   }
+
+  // Codex on e4e42a95e2d4.
+
+  @Test
+  fun `answers free nothing that a Stop holds for Continue, and begin the count anew`() = app {
+    val session = session()
+    session.submit(Message("hold it"))
+    await("it runs") { got().size == 1 }
+    session.stop()
+    idle(session)
+    store(wait(1))
+    store.update(id) { it.copy(autoContinueCount = 3) }
+    asks()
+    answerQuestionSet(store, id, set, listOf(QuestionAnswer("q1", "B")), 2)
+    assertEquals(0, thread().autoContinueCount)
+    session.drainDurableMessages()
+    await("the answers") { got().size == 2 }
+    idle(session)
+    quiet(2)
+    assertTrue("The user answered: B" in got()[1].text && "wait-1" !in got()[1].text)
+    assertTrue(showsContinueStrip(thread()) && thread().stopHeld)
+  }
+
+  @Test
+  fun `two messages of j3 go one after the other, before what a Stop holds in the queue`() = app {
+    steers = false
+    val session = session()
+    session.submit(Message("hold it"))
+    await("it runs") { got().size == 1 }
+    session.submit(Message("behind it"))
+    session.stop()
+    idle(session)
+    fun answer(n: Int) = DurableMessage("qans-$n", "answer $n hold", DurableKind.USER_PRESSED, createdAt = n.toLong())
+    store(answer(1))
+    session.drainDurableMessages()
+    await("the first") { got().size == 2 }
+    store(answer(2))
+    session.drainDurableMessages()
+    await("the second waits in the queue") { session.queued.value.size == 2 }
+    Files.writeString(go, "")
+    await("the second") { got().size == 3 }
+    idle(session)
+    quiet(3)
+    assertEquals(listOf("behind it"), session.queued.value.map { it.text })
+    assertEquals(DurableState.HANDED_OVER, state("qans-2"))
+  }
+
+  @Test
+  fun `a rewind that takes a wait away leaves Continue for the answers that a Stop holds`() = app {
+    store(DurableMessage("qans-1", "answer", DurableKind.USER_PRESSED))
+    store(wait(1).copy(sourceKey = "t2-u"))
+    store.update(id) { j3.threads.holdDurableAfterStop(it) }
+    store.update(id) { j3.threads.dropRewoundDurableMessages(it, setOf("t2-u")) }
+    assertTrue(showsContinueStrip(thread()))
+  }
+
+  @Test
+  fun `a dismissal that was saved when j3 ended goes with the next message after a start`() = app {
+    asks()
+    store.update(id) { j3.threads.announceDurable(it, "qdismiss-q", 2) }
+    store.append(id, TranscriptItem.Notice("qset-reply-q", "You dismissed 2 questions.", isError = false, questionSetReply = QuestionSetReply("q", emptyList(), 2, dismissed = true)))
+    assertEquals(listOf(id), threadsWithStoredMessages(store))
+    val session = session()
+    session.deliverStored()
+    session.submit(Message("Go on"))
+    await("the message") { got().size == 1 }
+    assertTrue("You dismissed 2 questions." in got().single().text)
+  }
+
+  @Test
+  fun `answers that are found after a start count as the user's act`() = app {
+    asks()
+    store.update(id) { j3.threads.announceDurable(it, "qans-q", 2).copy(autoContinueCount = 3) }
+    store.append(id, TranscriptItem.Notice("qset-reply-q", "2 questions · your answers", isError = false, questionSetReply = QuestionSetReply("q", listOf(QuestionAnswer("q1", "A")), 2)))
+    session().deliverStored()
+    await("the answers") { got().size == 1 }
+    assertEquals(0, thread().autoContinueCount)
+  }
+
+  @Test
+  fun `a message that j3 sends by itself at the reset of a limit is no act of the user`() = app {
+    store.update(id) { it.copy(autoContinueCount = 3) }
+    store(wait(1))
+    assertTrue(showsContinueStrip(thread()))
+    val session = session()
+    assertTrue(session.submitIfIdle("Continue"))
+    await("it went") { got().size == 1 }
+    idle(session)
+    quiet(1)
+    assertTrue(showsContinueStrip(thread()))
+    assertEquals(3, thread().autoContinueCount)
+  }
+
+  @Test
+  fun `many looks at once send each message once`() = app {
+    val session = session()
+    for (n in 1..3) store(DurableMessage("qans-$n", "answer $n", DurableKind.USER_PRESSED, createdAt = n.toLong()))
+    val threads = List(12) { Thread { repeat(200) { session.drainDurableMessages() } }.apply { start() } }
+    await("all") { got().size >= 3 }
+    threads.forEach { it.join() }
+    idle(session)
+    quiet(3)
+    assertEquals(listOf(1, 2, 3), got().map { each -> (1..3).single { "id qans-$it" in each.text } })
+  }
 }

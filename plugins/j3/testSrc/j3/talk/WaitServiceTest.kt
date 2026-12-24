@@ -194,4 +194,18 @@ class WaitServiceTest {
     assertEquals(WaitOutcome.STOPPED, store.get(id)!!.waits.single().outcome)
     assertTrue(store.get(id)!!.durableMessages.isEmpty() && store.transcript(id).isEmpty())
   }
+
+  @Test
+  fun `Codex on e4e42a95e2d4 - what the agent stopped while GitHub was asked is not told to it`() = j3.withTempHome {
+    val store = ThreadStore()
+    val id = store.create("/repo", "worker", null, "T").id
+    store.update(id) { it.copy(waits = listOf(ThreadWait("w", WaitKind.RUN, "7", "acme/shop", "1", 0L, 60_000L, name = "release.yml"))) }
+    pollWaitsOnce(store, { _, _, _, _ ->
+      stopWait(store, id, "w", 10_000L, byUser = false)
+      WaitProbe.Completed(WaitOutcome.PASSED)
+    }, 30_000L)
+    assertEquals(WaitOutcome.STOPPED, store.get(id)!!.waits.single().outcome)
+    assertTrue(store.get(id)!!.durableMessages.isEmpty(), "${store.get(id)!!.durableMessages}")
+    assertTrue(store.transcript(id).isEmpty(), "${store.transcript(id)}")
+  }
 }

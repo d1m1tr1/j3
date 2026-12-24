@@ -427,25 +427,31 @@ internal fun pollWaitsOnce(
       val msgByWaitId = toSchedule.associateBy { it.id.removePrefix("wait-") }
       // In the conversation first: when j3 ends in between, the next look finds the wait open and writes the same line again.
       for (each in updatedWaits) if (each.id in msgByWaitId && thread.waits.any { it.id == each.id && it.outcome == null }) writeWaitEnd(store, thread.id, each)
+      // What this look found counts for a wait that nobody ended meanwhile.
+      val taken = HashSet<String>()
       store.update(thread.id) { current ->
+        taken.clear()
         val mergedWaits = current.waits.map { live ->
           val polled = byId[live.id] ?: return@map live
           // Never overwrite a wait that was concurrently stopped or updated while probing.
           if (live.outcome != null && live.messageId != null) live
           else if (live.outcome != null && polled.outcome != live.outcome) live
-          else polled
+          else polled.also { taken += it.id }
         }
         var next = current.copy(waits = mergedWaits)
         for (live in mergedWaits) {
           val msg = msgByWaitId[live.id] ?: continue
-          if (live.messageId == msg.id) {
+          if (live.id in taken && live.messageId == msg.id) {
             next = scheduleDurableMessage(next, msg).thread
           }
         }
         next
       }
-      // The user stopped it in this moment: the line says that.
-      for (live in store.get(thread.id)?.waits.orEmpty()) if (live.id in msgByWaitId && live.outcome == WaitOutcome.STOPPED) writeWaitEnd(store, thread.id, live)
+      // Stopped in this moment: the line says that when the user did it, and goes when the agent did.
+      for (live in store.get(thread.id)?.waits.orEmpty()) if (live.id in msgByWaitId && live.id !in taken) {
+        val byUser = store.get(thread.id)?.durableMessages?.any { it.id == live.messageId } == true
+        if (byUser) writeWaitEnd(store, thread.id, live) else store.remove(thread.id, "wait-end-${live.id}")
+      }
     }
   }
 }

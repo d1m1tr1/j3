@@ -20,7 +20,7 @@ private const val EXCERPT_CHARS = 360
 private fun messageText(item: TranscriptItem, includeReceived: Boolean): String? = when (item) {
   is TranscriptItem.UserMessage -> item.text
   is TranscriptItem.AgentMessage -> item.text
-  is TranscriptItem.FromThread -> if (includeReceived) item.text else null
+  is TranscriptItem.FromThread -> if (includeReceived && !item.j3) item.text else null
   else -> null
 }
 

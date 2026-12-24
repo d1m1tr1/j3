@@ -13,6 +13,21 @@ import java.util.concurrent.TimeUnit
 
 private const val GH_TIMEOUT_SECONDS = 20L
 private const val GH_MAX_BYTES = 1_048_576
+/** How many jobs GitHub gives at a time, and how often it is asked for more. */
+private const val PAGE = 100
+private const val PAGES_MAX = 10
+
+/** All that [read] gives, page after page; null when a page could not be read, or when there are more than [most] pages: then nobody knows how many there are. */
+private fun allPages(most: Int, read: (page: Int) -> List<JsonObject>?): List<JsonObject>? {
+  val all = ArrayList<JsonObject>()
+  for (page in 1..most) {
+    val some = read(page) ?: return null
+    all += some
+    if (some.size < PAGE) return all
+  }
+  return null
+}
+
 /** How a job or a check ended that did not fail. JSON's null is no word here. */
 private val ENDED_WELL = setOf("success", "skipped", "neutral", "null", null)
 private val GH_JSON = Json { ignoreUnknownKeys = true }
@@ -91,9 +106,11 @@ internal fun ghWaitProbe(
         "success" -> WaitProbe.Completed(WaitOutcome.PASSED, url, name = name)
         "cancelled" -> WaitProbe.Completed(WaitOutcome.CANCELLED, url, name = name)
         else -> {
-          val jobsRes = runner(listOf("api", "repos/$repo/actions/runs/$targetId/jobs?per_page=100"))
-          val jobs = if (jobsRes == null || jobsRes.exitCode != 0) null
-          else try { (GH_JSON.parseToJsonElement(jobsRes.stdout).jsonObject["jobs"] as? JsonArray)?.map { it.jsonObject } } catch (_: Exception) { null }
+          val jobs = allPages(PAGES_MAX) { page ->
+            val res = runner(listOf("api", "repos/$repo/actions/runs/$targetId/jobs?per_page=$PAGE&page=$page"))
+            if (res == null || res.exitCode != 0) null
+            else try { (GH_JSON.parseToJsonElement(res.stdout).jsonObject["jobs"] as? JsonArray)?.map { it.jsonObject } } catch (_: Exception) { null }
+          }
           val failed = jobs?.filter { it["conclusion"]?.jsonPrimitive?.content?.lowercase() !in ENDED_WELL }
           WaitProbe.Completed(WaitOutcome.FAILED, url, failed.orEmpty().mapNotNull { it["name"]?.jsonPrimitive?.content }.take(MAX_FAILED_NAMES), failed?.size, jobs?.size, name)
         }
@@ -135,7 +152,11 @@ internal fun ghWaitProbe(
       if (res.exitCode != 0) {
         val lower = res.stderr.lowercase()
         // A release tag that does not exist yet is what we are waiting for.
-        if ("http 404" in lower || "not found" in lower) return WaitProbe.StillRunning(targetId, null)
+        if ("http 404" in lower || "not found" in lower) {
+          // GitHub says the same of a repository that is gone or may not be read: that one is not waited for.
+          val there = runner(listOf("api", "repos/$repo")) ?: return WaitProbe.NetworkError
+          return if (there.exitCode == 0) WaitProbe.StillRunning(targetId, null) else classifyError(there.stderr)
+        }
         return classifyError(res.stderr)
       }
       val json = try { GH_JSON.parseToJsonElement(res.stdout).jsonObject } catch (_: Exception) { return WaitProbe.NetworkError }

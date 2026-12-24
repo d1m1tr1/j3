@@ -73,3 +73,22 @@ internal fun waitEndWords(wait: ThreadWait): String {
     WaitOutcome.NOT_KNOWN, null -> waitWord(if (release) "end.notKnownRelease" else "end.notKnown", target)
   }
 }
+
+/** Whether [thread] waits for something on GitHub: it stands under Working, and is not said to be finished. */
+internal fun isWaiting(thread: j3.threads.J3Thread): Boolean = thread.waits.any { it.outcome == null }
+
+/** What the row of [thread] says of its waits: what ended while `Continue` is offered, else what it waits for. Null for neither. */
+internal fun waitRowWords(thread: j3.threads.J3Thread): String? {
+  if (j3.threads.showsContinueStrip(thread)) {
+    val ids = thread.durableMessages.filter { it.state == j3.threads.DurableState.WAITING }.mapTo(HashSet()) { it.id }
+    val ended = thread.waits.lastOrNull { it.outcome != null && it.messageId in ids }
+    return waitWord("row.press", ended?.let(::waitShortEnd) ?: waitWord("row.answers"))
+  }
+  val waits = thread.waits.filter { it.outcome == null }
+  val first = waits.firstOrNull() ?: return null
+  val target = if (waits.size == 1) waitTarget(first) else waitWord("row.more", waitTarget(first), waits.size - 1)
+  return waitWord(if (waits.all { it.kind == WaitKind.RUN }) "row.line" else "row.lineOther", target)
+}
+
+/** `release.yml passed`: the end of [wait] without its time. */
+private fun waitShortEnd(wait: ThreadWait): String = waitEndWords(wait).substringBefore(" · ").substringBefore(". ").trimEnd('.')

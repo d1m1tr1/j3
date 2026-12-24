@@ -43,10 +43,11 @@ data class DurableMessage(
   val held: Boolean = false,
 )
 
-/** One line for the user about what waits: the first line of [DurableMessage.text] that is not j3's own frame. */
-fun durableLabel(messages: List<DurableMessage>): String = messages.joinToString(" · ") { message ->
-  message.text.lineSequence().firstOrNull { it.isNotBlank() && !it.startsWith("[j3:") } ?: message.id
-}
+/** One line for the user about the messages that wait. */
+fun durableLabel(messages: List<DurableMessage>): String = messages.joinToString(" · ") { ownWordsLabel(it.text) }
+
+/** The first line of [text], what j3 told an agent, that is not j3's own frame. */
+fun ownWordsLabel(text: String): String = text.lineSequence().firstOrNull { it.isNotBlank() && !it.startsWith("[j3:") } ?: text.lineSequence().first()
 
 /**
  * Dedicated envelope for durable j3 messages.
@@ -106,7 +107,11 @@ fun scheduleDurableMessage(thread: J3Thread, message: DurableMessage): DurableEn
       val stopped = thread.stoppedByUser()
       if (thread.autoContinueCount >= AUTO_CONTINUE_LIMIT || thread.continueWaiting || stopped) {
         DurableEnqueueResult(
-          thread.copy(durableMessages = updatedList, continueWaiting = true, stopHeld = thread.stopHeld || stopped),
+          thread.copy(
+            // One that a Stop holds stays held when the count begins anew.
+            durableMessages = if (stopped || thread.stopHeld) updatedList.map { if (it.id == message.id) it.copy(held = true) else it } else updatedList,
+            continueWaiting = true, stopHeld = thread.stopHeld || stopped,
+          ),
           shouldDeliverNow = false,
           heldForContinue = true,
         )
@@ -204,6 +209,10 @@ fun resetAutoContinueOnUserAction(thread: J3Thread): J3Thread =
     durableMessages = if (thread.durableMessages.any { it.held }) thread.durableMessages.map { it.copy(held = false) } else thread.durableMessages,
   )
 
+/** The user sent answers: the count of automatic continuations begins anew. What a Stop holds stays held: only `Continue` and a message of the user's let it go. */
+fun resetAutoContinueOnAnswers(thread: J3Thread): J3Thread =
+  if (!thread.stopHeld) resetAutoContinueOnUserAction(thread) else thread.copy(autoContinueCount = 0)
+
 /** A settled or archived thread is told nothing more: what still waits goes with it. */
 fun dropDurableOfSettled(thread: J3Thread): J3Thread =
   if (thread.archivedAt == null && thread.state != ThreadState.SETTLED) thread
@@ -235,17 +244,14 @@ fun combinedContinuePayload(thread: J3Thread): Pair<Set<String>, String>? {
 fun dropRewoundDurableMessages(thread: J3Thread, removedKeys: Set<String>): J3Thread {
   if (removedKeys.isEmpty()) return thread
   val remaining = thread.durableMessages.filterNot { it.state == DurableState.WAITING && it.sourceKey != null && it.sourceKey in removedKeys }
-  val stillWaitingAuto = remaining.any { it.state == DurableState.WAITING && it.kind == DurableKind.AUTO_CONTINUATION }
+  val stillWaitingAuto = remaining.any { it.state == DurableState.WAITING && (it.held || it.kind == DurableKind.AUTO_CONTINUATION) }
   return thread.copy(
     durableMessages = remaining,
     continueWaiting = thread.continueWaiting && stillWaitingAuto,
+    stopHeld = thread.stopHeld && stillWaitingAuto,
   )
 }
 
 /** True when the thread should show the `Continue` strip over the message box. */
 fun showsContinueStrip(thread: J3Thread): Boolean =
   thread.continueWaiting && thread.durableMessages.any { it.state == DurableState.WAITING && (it.held || it.kind == DurableKind.AUTO_CONTINUATION) }
-
-/** The strip text shown when `Continue` holds automatic continuations (from `Words.md`). */
-const val CONTINUE_AFTER_LIMIT_WORDS = "The agent has gone on by itself 3 times since your last message. Now it waits for you."
-const val CONTINUE_AFTER_STOP_WORDS = "You stopped the agent. It goes on when you say so."
