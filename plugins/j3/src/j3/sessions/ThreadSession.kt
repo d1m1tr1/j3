@@ -101,12 +101,36 @@ data class QueuedMessage(
 
 /** What the messages that wait are waiting for, as the session knows it. */
 enum class QueueHold {
+  /** The end of the running turn: the first of them goes then by itself. */
+  AFTER_TURN,
+
   /** Only subagents hold the turn open, and the agent takes no message into it: they go when it ends. */
   AGENT_TAKES_NONE,
+
+  /** The user stopped the turn before them. */
+  STOPPED,
+
+  /** The turn before them failed, or its message was not sent. */
+  FAILED,
+
+  /** The user, for another reason: a change of agent that was given up, a thread that was settled. */
+  WAITS,
+
+  /** The agent that the user changed to starts with a message of the user's. */
+  NEW_AGENT,
+
+  /** The first is j3's own, which goes on after the user's next message. */
+  AUTO,
+
+  /** An update or an install of the agent: [QueueView.reason] says which. */
+  UPDATE,
 }
 
-/** The [messages] that wait and what [hold]s them, both of one moment. Null when there is nothing to say about it. */
-data class QueueView(val messages: List<QueuedMessage> = emptyList(), val hold: QueueHold? = null)
+/**
+ * The [messages] that wait and what [hold]s them, both of one moment. No [hold]: nothing can be promised or said, as
+ * while a message is on its way to the agent. [reason]: the words of the agent's gate.
+ */
+data class QueueView(val messages: List<QueuedMessage> = emptyList(), val hold: QueueHold? = null, val reason: String? = null)
 
 /**
  * What differs between a snapshot and the folder as it was when they were compared: the snapshot [from], the snapshot
@@ -1131,8 +1155,10 @@ class ThreadSession(
     // One that a Stop had to close a moment ago can still run, too.
     closings += letGo.filter { it !in closings && !hasEnded(it) }
     droppedOwn += own
-    if (own.isNotEmpty()) publishQueued()
-    return (++reservations).also { switching = it }
+    return (++reservations).also {
+      switching = it
+      publishQueued()
+    }
   }
 
   /**
@@ -1155,6 +1181,8 @@ class ThreadSession(
         if (changed) message.releasedFor = segment else message.takenBack = true
         message.duringSwitch = null
       }
+      leftBy = null
+      publishHold()
       if (retired || workerActive) return
       if (changed && nextToGo() >= 0) held = false
       else if (!ownDue && ownAside.isEmpty()) return
@@ -1765,6 +1793,9 @@ class ThreadSession(
       if (!workerActive || workerToken != token) return
       workerActive = false
       preempt = false
+      gateWait = null
+      if (leftBy == null) leftBy = QueueHold.FAILED
+      publishHold()
       if (retired || switching != null || !scope.isActive || (!ownDue && ownAside.isEmpty())) return
       claim()
     }
@@ -1966,7 +1997,10 @@ class ThreadSession(
   }
 
   /** The user's words went to the agent: an automatic message that was kept goes on after them. */
-  private fun userSent() = synchronized(gate) { for (message in pending) if (message.origin == MessageOrigin.AUTO) message.takenBack = false }
+  private fun userSent() = synchronized(gate) {
+    for (message in pending) if (message.origin == MessageOrigin.AUTO) message.takenBack = false
+    publishHold()
+  }
 
   /** Takes the waiting message [id] out of the queue. True when it was still waiting: then it never reaches the agent. */
   fun removeQueued(id: String): Boolean {
@@ -2280,7 +2314,10 @@ class ThreadSession(
     finally {
       // The thread could not be read: the agent was not asked.
       if (!placed) comesBack(SteerOutcome.NO_RUNNING_TURN)
-      synchronized(gate) { if (giving === given.over) giving = null }
+      synchronized(gate) {
+        if (giving === given.over) giving = null
+        publishHold()
+      }
       given.over.complete(Unit)
       token?.let { launchWorker(it) }
     }
@@ -2415,7 +2452,10 @@ class ThreadSession(
           if (own != null) {
             ownAgent = agent
             // After a Stop or a failure the messages wait for the user. An own turn that ends well does not send them.
-            if (!preempt && pending.isNotEmpty() && !(lastEndedNormally && !stopRequested)) holds = true
+            if (!preempt && pending.isNotEmpty() && !(lastEndedNormally && !stopRequested)) {
+              if (!holds) leftBy = if (stopRequested) QueueHold.STOPPED else QueueHold.FAILED
+              holds = true
+            }
             // A message that was to start at once waits behind the own turn. It is shown as waiting.
             if (pending.any { it.immediate }) {
               pending.forEach { nowWaiting += it.nowWaiting() }
@@ -2424,6 +2464,7 @@ class ThreadSession(
             stopRequested = false
             turnNumber++
             heldForUser = holds
+            publishHold()
             return@synchronized null
           }
           // Not for a thread that is being deleted: its own turn was not asked for, and waits for [revive].
@@ -2434,6 +2475,7 @@ class ThreadSession(
           if (picked == null) {
             // Decided and released in one step, so a message arriving now either sees this worker or starts its own.
             workerActive = false
+            if (stopRequested) leftBy = QueueHold.STOPPED else if (!lastEndedNormally) leftBy = QueueHold.FAILED
             preempt = false
             // Nothing sends a Stop's message later: it is not the user's, and it must not go out by surprise.
             val stops = pending.filter { it.origin == MessageOrigin.CONTROL }
@@ -2446,12 +2488,14 @@ class ThreadSession(
               pending.forEach { nowWaiting += it.nowWaiting() }
               publishQueued()
             }
+            publishHold()
           }
           else {
             preempt = false
             stopRequested = false
             turnNumber++
             heldForUser = false
+            leftBy = null
             publishQueued()
           }
           picked
@@ -2546,13 +2590,35 @@ class ThreadSession(
   /** Says anew what holds the messages that wait. Call under [gate]. */
   private fun publishHold() {
     val messages = _queued.value
-    _queue.value = QueueView(messages, if (messages.isEmpty()) null else queueHold())
+    val hold = if (messages.isEmpty()) null else queueHold()
+    _queue.value = QueueView(messages, hold, gateWait.takeIf { hold == QueueHold.UPDATE })
   }
 
-  /** What holds the messages that wait. Call under [gate]. */
-  private fun queueHold(): QueueHold? = when {
-    heldTurn == turnNumber && workerActive && couldGive() && !mayGive() -> QueueHold.AGENT_TAKES_NONE
-    else -> null
+  /** Why the messages that wait were left for the user, when that is known. Null once one of them goes. Guarded by [gate]. */
+  private var leftBy: QueueHold? = null
+
+  /** What the turn that waits at the gate of its agent says of it; null when none waits there. Guarded by [gate]. */
+  private var gateWait: String? = null
+
+  /** The session is claimed with no turn: for a rewind or an undo. Guarded by [gate]. */
+  private var claimedAside = false
+
+  /** What holds the messages that wait. The rules are those of [nextToGo], [mayGive] and the worker: here they are only said. Call under [gate]. */
+  private fun queueHold(): QueueHold? {
+    if (retired || switching != null) return null
+    val first = firstToGo() ?: return null
+    // Kept for the user, by the message itself or by the worker.
+    val left = if (first.origin == MessageOrigin.AUTO && first.takenBack) QueueHold.AUTO else leftBy ?: QueueHold.WAITS
+    return when {
+      store.get(threadId)?.state == ThreadState.SETTLED -> QueueHold.WAITS
+      !workerActive -> if (openingSegment() != null) QueueHold.NEW_AGENT else left
+      claimedAside || preempt || givingNow() != null -> null
+      stopRequested -> QueueHold.STOPPED
+      gateWait != null -> QueueHold.UPDATE
+      heldForUser || (first.takenBack && openingSegment() == null) -> left
+      heldTurn == turnNumber && couldGive() && !mayGive() -> QueueHold.AGENT_TAKES_NONE
+      else -> QueueHold.AFTER_TURN
+    }
   }
 
   private fun notSent(problem: String) = "Not sent: $problem The message is in the queue: edit it or remove it."
@@ -2914,8 +2980,11 @@ class ThreadSession(
       val name = agentNow(id)?.name ?: agent.name
       val pass = j3.agents.AGENT_GATE.enter(id, j3.agents.GateUse.TURN, waits = {
         waited = true
-        store.append(threadId, reducer.notice(j3.agents.changingNotice(name, it), isError = false))
+        val words = j3.agents.changingNotice(name, it)
+        synchronized(gate) { gateWait = words; publishHold() }
+        store.append(threadId, reducer.notice(words, isError = false))
       }, stop = { ends() || ownFirst() })
+      synchronized(gate) { gateWait = null; publishHold() }
       if (pass == null && !ends()) {
         run.yields = true
         return false
@@ -4033,6 +4102,7 @@ class ThreadSession(
       if (retired || workerActive || switching != null) return null
       // Not as a worker claims the session: messages that a Stop left waiting are not sent on because of this.
       workerActive = true
+      claimedAside = true
       stopRequested = false
       waited = pending.size
       ++workerToken
@@ -4045,6 +4115,7 @@ class ThreadSession(
     finally {
       // Null: no worker starts. Else whether the worker holds the messages that wait.
       val held = synchronized(gate) {
+        if (workerToken == token) claimedAside = false
         if (!workerActive || workerToken != token) null
         // What was sent meanwhile goes out now, as it would have without this. Not when messages waited before:
         // those are held until the user says so, and what arrived waits with them, where it is seen. Not after a Stop.
@@ -4059,7 +4130,7 @@ class ThreadSession(
           }
         }
         else false
-      }
+      }.also { synchronized(gate) { publishHold() } }
       if (held != null) launchWorker(token, held)
     }
   }
@@ -5676,6 +5747,7 @@ class ThreadSession(
       stops++
       stopRequested = true
       preempt = false
+      publishHold()
       turnNumber
     }
     talk.stopped(threadId)
@@ -5697,6 +5769,7 @@ class ThreadSession(
       stopRequested = true
       // An explicit Stop is the last word: a send-now that has not started yet waits like any other queued message.
       preempt = false
+      publishHold()
       turnNumber
     }
     // A turn that waits for its folder has no agent to cancel: its wait is ended.

@@ -779,7 +779,8 @@ fun Composer(
     if (state.queued.isNotEmpty()) {
       QueuePanel(state.queued, state.takesAnswers, state.running, state.canSteer,
                  ::sendWaiting, { editQueued(it) }, { model.removeQueued(it) },
-                 QueueSwitch(state.approvedForOther, state.opening, state.agentName) { model.sendToAgent(it, state.answers) }, state.queueHold)
+                 QueueSwitch(state.approvedForOther, state.opening, state.agentName) { model.sendToAgent(it, state.answers) },
+                 queueHead(state.queueHold, state.queueReason, state.approvedForOther, state.switchLine, state.agentName))
     }
     val planAvailable = planAvailable(state.shownModes, state.permissionMode)
     var boxFocused by remember { mutableStateOf(false) }
@@ -1176,15 +1177,16 @@ private val queueWords by lazy { java.util.ResourceBundle.getBundle("messages.J3
 @Composable
 internal fun QueuePanel(
   messages: List<QueuedMessage>, answerable: Boolean, running: Boolean, canSteer: Boolean,
-  sendNow: (String) -> Unit, edit: (String) -> Unit, remove: (String) -> Unit, switch: QueueSwitch = QueueSwitch(), hold: j3.sessions.QueueHold? = null,
+  sendNow: (String) -> Unit, edit: (String) -> Unit, remove: (String) -> Unit, switch: QueueSwitch = QueueSwitch(), head: QueueHead = QueueHead(QueueStatus.PLAIN),
 ) {
+  Text(listOfNotNull(queueTitle(messages.size), head.status.words).joinToString(" · "), style = Kit.type.secondary, color = if (head.status == QueueStatus.REVIEW) Kit.colors.warning else Kit.colors.inkMuted)
   Column(Modifier.heightIn(max = (Kit.px.body.line * 7).dp).verticalScroll(rememberScrollState()),
          verticalArrangement = Arrangement.spacedBy(S.s1)) {
     for (message in messages) androidx.compose.runtime.key(message.id) {
       QueuedRow(message, answerable, switch, { sendNow(message.id) }, { edit(message.id) }, { remove(message.id) })
     }
   }
-  if (hold == j3.sessions.QueueHold.AGENT_TAKES_NONE) Text(queueWords.getString("queue.hold.agent"), style = Kit.type.secondary, color = Kit.colors.inkMuted)
+  head.reason?.let { Text(it, style = Kit.type.secondary, color = Kit.colors.inkMuted) }
   if (running && answerable) {
     val key = if (canSteer) "queue.compare" else "queue.interrupt"
     Text(queueWords.getString(key), style = Kit.type.secondary, color = Kit.colors.inkMuted)

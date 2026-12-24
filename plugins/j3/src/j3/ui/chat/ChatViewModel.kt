@@ -69,6 +69,8 @@ data class ChatState(
   val queued: List<QueuedMessage> = emptyList(),
   /** What holds the messages of [queued]; null when there is nothing to say about it. */
   val queueHold: j3.sessions.QueueHold? = null,
+  /** The words of the agent's gate, when that holds them. */
+  val queueReason: String? = null,
   /** When the running turn started, for the clock on it; null when nothing runs. */
   val turnStartedAt: Long? = null,
   /** When the last turn ended, in epoch milliseconds: the end time on the head of its work. Null when none ended or one runs. */
@@ -2521,7 +2523,7 @@ class ChatViewModel(
       effortId = thread?.effortId,
       comments = if (thread == null) emptyList() else comments.pending(threadId),
       cuts = items.filterIsInstance<TranscriptItem.Cut>().associate { it.key to cutLine(all, it, running) },
-      queued = waiting.messages, queueHold = waiting.hold,
+      queued = waiting.messages, queueHold = waiting.hold, queueReason = waiting.reason,
       turnStartedAt = thread?.turnStartedAt,
       workDir = thread?.workDir,
       commands = session.commands.value,

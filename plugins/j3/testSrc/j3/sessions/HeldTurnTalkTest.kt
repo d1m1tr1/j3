@@ -131,4 +131,28 @@ class HeldTurnTalkTest {
     assertEquals(listOf("m1", "m2", "m3"), rows(b).map { it.text })
     assertEquals(3, agent(b).steered.size)
   }
+
+  @Test
+  fun `the twenty-first message of an hour is refused, with the user's words between them, and one is let go an hour later`() = run {
+    for (n in 1..20) {
+      if (n % 5 == 1) {
+        // The user's own word, so that the six in a row are never reached.
+        sessions.getValue(b).submit(Message("go on $n"))
+        await("the user's word is there") { store.transcript(b).any { it is TranscriptItem.UserMessage && it.text == "go on $n" } }
+      }
+      newTurn(a)
+      send(a, b, "m$n")
+      await("m$n is written") { rows(b).any { it.text == "m$n" } }
+    }
+    sessions.getValue(b).submit(Message("and on"))
+    await("the user's word is there") { store.transcript(b).any { it is TranscriptItem.UserMessage && it.text == "and on" } }
+    newTurn(a)
+    assertEquals(j3.talk.REFUSED_HOUR, send(a, b, "m21"))
+    delay(100)
+    assertEquals((1..20).map { "m$it" }, rows(b).map { it.text })
+    clock.addAndGet(3_600_000)
+    newTurn(a)
+    send(a, b, "m22")
+    await("it goes again") { rows(b).any { it.text == "m22" } }
+  }
 }

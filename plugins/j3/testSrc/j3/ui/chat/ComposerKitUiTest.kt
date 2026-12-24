@@ -217,7 +217,7 @@ class ComposerKitUiTest {
     var hold by mutableStateOf<j3.sessions.QueueHold?>(null)
     setContent {
       Panel(KitMode.Dark, 13, 580, 240) {
-        QueuePanel(listOf(j3.sessions.QueuedMessage("m", "next")), answerable = true, running = true, canSteer = false, {}, {}, {}, hold = hold)
+        QueuePanel(listOf(j3.sessions.QueuedMessage("m", "next")), answerable = true, running = true, canSteer = false, {}, {}, {}, head = queueHead(hold, null, emptyMap(), null, "Codex"))
       }
     }
     val words = "This agent can’t take messages until the turn ends."
