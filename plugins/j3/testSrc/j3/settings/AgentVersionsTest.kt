@@ -351,6 +351,33 @@ class AgentVersionsTest {
   }
 
   @Test
+  fun `what was known of an install with no place is not of another one`() {
+    val path = "/Users/me/bin/opencode"
+    val mine = "/Users/me/.opencode/bin/opencode"
+    val told = InstallPlaces("opencode", "/Users/me", null, null, windows = false, machine = null)
+    val none = Newest(null, Install(InstallWay.VENDOR), null, false, null, null, path, told)
+    assertTrue(none.isOf(at("opencode", path, mine, "1.17.9")))
+    assertFalse(none.isOf(at("opencode", path, "/opt/homebrew/lib/node_modules/@opencode/cli/bin/opencode", "2.6.7")))
+    // The same installer put version 2 there, which has a place.
+    assertFalse(none.isOf(at("opencode", path, mine, "2.6.7")))
+    // Claude's place was not asked because of its settings: that stays said.
+    val real = "/Users/me/.local/share/claude/versions/2.1.345"
+    val claudes = Newest(null, Install(InstallWay.CLAUDE_INSTALLER), null, false, null, claudeOf(null), "/c/claude", told.copy(agentId = "claude"))
+    assertTrue(claudes.isOf(at("claude", "/c/claude", real, "2.1.345")))
+  }
+
+  @Test
+  fun `a link that was changed after the check tells no install`() {
+    val told = InstallPlaces("opencode", "/Users/me", null, null, windows = false, machine = null)
+    val mine = "/Users/me/.opencode/bin/opencode"
+    val cli = at("opencode", "/Users/me/bin/opencode", "/opt/homebrew/lib/node_modules/@opencode/cli/bin/opencode", "2.6.7")
+    // The version is of the package that was checked, and the file is of another one by now.
+    assertNull(installNow(cli, mine, told))
+    assertEquals(Install(InstallWay.NPM, "@opencode/cli"), installNow(cli, cli.program!!.mark.realPath, told))
+    assertNull(installNow(cli, null, told))
+  }
+
+  @Test
   fun `the place depends on the version that is installed`() {
     val path = "/Users/me/.opencode/bin/opencode"
     places["opencode"] = InstallPlaces("opencode", "/Users/me", null, null, windows = false, machine = null)

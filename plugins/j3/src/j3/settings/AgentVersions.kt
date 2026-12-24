@@ -43,8 +43,13 @@ data class Newest(
   /** Whether this is of the program that [cli] names now. Another package can stand at the same path since: it has another address. */
   fun isOf(cli: CliInfo?): Boolean {
     if (cli?.path == null || program != cli.path) return false
-    if (place == null || places == null) return true
-    return cli.program?.let { places.place(it.mark.realPath, cli.version, place.channel) }?.address == place.address
+    if (places == null) return true
+    val real = cli.program?.mark?.realPath ?: return false
+    if (place == null) {
+      // Claude's place can be missing because of its settings.
+      return places.install(real) == install && (claude != null || places.place(real, cli.version, null) == null)
+    }
+    return places.place(real, cli.version, place.channel)?.address == place.address
   }
 }
 
@@ -277,13 +282,17 @@ private suspend fun realFetch(address: String): Answer {
 private fun devAnswer(answers: Map<String, String?>, address: String): Answer =
   answers[address]?.let { Answer.Body(it) } ?: Answer.Failed(runCatching { java.net.URI(address).host }.getOrNull().orEmpty())
 
+/** The install of the program at [real]. Null when that is not the file that was checked: the version of [cli] is of the other one, and a new check follows. */
+internal fun installNow(cli: CliInfo, real: String?, places: j3.agents.InstallPlaces): Install? =
+  real?.takeIf { cli.program == null || cli.program.mark.realPath == it }?.let(places::install)
+
 /** The install of [cli]'s program from its real path, and Claude's settings for Claude. Reads files: not on the UI thread. */
 private fun agentFacts(agentId: String, cli: CliInfo): ProgramFacts {
   val home = AgentVersionsDev.home ?: System.getProperty("user.home")
   val env = j3.agents.AgentDefinitions.envFor(agentId)
   val real = cli.path?.let { j3.agents.realProgram(it) }
   val places = j3.agents.InstallPlaces(agentId, home, env["HOMEBREW_PREFIX"], env["CODEX_HOME"], j3.agents.ON_WINDOWS, j3.agents.THIS_MACHINE)
-  val install = real?.let(places::install)
+  val install = installNow(cli, real, places)
   val claude = if (agentId == "claude") j3.agents.readClaudeUpdates(home, env, managedDir = AgentVersionsDev.managedDir ?: j3.agents.managedDir(System.getProperty("os.name").orEmpty())) else null
   return ProgramFacts(install, claude, places)
 }
