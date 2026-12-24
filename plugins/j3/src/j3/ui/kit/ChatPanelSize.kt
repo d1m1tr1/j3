@@ -18,6 +18,11 @@ internal object ChatPanelSize {
   val questionsRest = 380.dp
   val questionPicture = 232.dp
   val questionAnswer = 140.dp
+
+  /** A change on GitHub: the most and the least room of its rows and its text, and what of a tab the rest of the card and the box take. */
+  val issueText = 360.dp
+  val issueLeast = 96.dp
+  val issueRest = 390.dp
   val talkWidth = 520.dp
   val talkLabelWidth = 90.dp
 }

@@ -226,10 +226,12 @@ enum class ThreadStatus(val label: String) {
  * unread. A failure is shown whether or not it was seen, because it says what state the thread is in.
  */
 fun threadStatus(thread: J3Thread, selected: Boolean = false, nowMs: Long = System.currentTimeMillis()): ThreadStatus = when (thread.state) {
-  ThreadState.WORKING -> ThreadStatus.WORKING
+  // A card about GitHub waits for the user, whatever the agent does meanwhile.
+  ThreadState.WORKING -> if (j3.talk.asksOnGitHub(thread) != null) ThreadStatus.CONTINUE else ThreadStatus.WORKING
   ThreadState.WAITING -> if (thread.question) ThreadStatus.QUESTION else ThreadStatus.APPROVAL
   ThreadState.SETTLED -> ThreadStatus.SETTLED
   ThreadState.IDLE -> when {
+    j3.talk.asksOnGitHub(thread) != null -> ThreadStatus.CONTINUE
     thread.outcome == TurnOutcome.FAILED -> ThreadStatus.FAILED
     // Like a failure, shown whether or not it was seen; unlike one, over by itself when the limit resets.
     isLimited(thread, nowMs / 1000) -> ThreadStatus.LIMITED
@@ -1238,7 +1240,7 @@ fun threadsPanelState(
       model = thread.modelId,
       pinned = thread.pinned,
       lastSaid = thread.lastSaid,
-      now = j3.talk.waitRowWords(thread)?.takeIf { thread.state == ThreadState.IDLE && (thread.liveWork == 0 || j3.threads.showsContinueStrip(thread)) }?.let { ThreadNow.OnGitHub(it) } ?: doing[thread.id],
+      now = j3.talk.waitRowWords(thread)?.takeIf { status == ThreadStatus.CONTINUE || (thread.state == ThreadState.IDLE && thread.liveWork == 0) }?.let { ThreadNow.OnGitHub(it) } ?: doing[thread.id],
       branch = branch,
       place = when {
         scratch -> "scratch folder"
@@ -1309,7 +1311,7 @@ fun threadsPanelState(
   val needingRows = needing.map { it to row(it, RowKind.NEEDS_YOU) }
     .sortedWith(compareBy({ needsYouRank(it.second) }, { waitedFrom(it.first) ?: Long.MAX_VALUE })).map { it.second }
   if (needing.isNotEmpty()) groups += ThreadGroup("Needs you", needingRows, NEEDS_YOU_ID)
-  val working = threads.filter { it.state == ThreadState.WORKING || it.id in behindIds }
+  val working = threads.filter { (it.state == ThreadState.WORKING && it.id !in needingIds) || it.id in behindIds }
   if (working.isNotEmpty()) groups += ThreadGroup("Working", working.map { row(it, RowKind.WORKING) }, WORKING_ID)
   val done = idle.filter { !it.pinned }
   if (!byProject) {
@@ -1491,7 +1493,7 @@ fun settleInStore(store: j3.threads.ThreadStore, threadId: String, settle: Boole
   val thread = try {
     store.update(threadId) { now ->
       val next = stateAfterSettle(now.state, settle)?.let { now.copy(state = it) } ?: return@update now
-      if (settle) j3.talk.endWaitsOfSettled(j3.threads.dropDurableOfSettled(next)).copy(questionsEndedAt = System.currentTimeMillis()) else next
+      if (settle) j3.talk.endIssuesOfSettled(j3.talk.endWaitsOfSettled(j3.threads.dropDurableOfSettled(next))).copy(questionsEndedAt = System.currentTimeMillis()) else next
     }
   }
   catch (_: IllegalStateException) {

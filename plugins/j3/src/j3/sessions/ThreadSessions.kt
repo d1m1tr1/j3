@@ -116,12 +116,32 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
     waitRepo = { thread -> thread.projectPath.takeIf { it.isNotBlank() }?.let { j3.pulls.githubSlug(it) } },
     waitProbe = { repo, kind, target, boundTo -> j3.talk.ghWaitProbe(repo, kind, target, boundTo, ::runGh) },
     onDurableWaiting = { id -> getOrNull(id)?.drainDurableMessages() },
+    issueRunner = ::runGhForIssues,
+    projectBoardChoice = { project -> j3.settings.J3SettingsService.getInstance().values.value.projectBoards[project] },
+    saveProjectBoard = { project, choice ->
+      // Another board ends the permission in every thread of the project.
+      val settings = j3.settings.J3SettingsService.getInstance()
+      if (settings.values.value.projectBoards[project] != choice) {
+        settings.change { it.copy(projectBoards = if (choice == null) it.projectBoards - project else it.projectBoards + (project to choice)) }
+        store.clearProjectIssueGrants(project)
+      }
+    },
   )
+
+  private fun runGhForIssues(args: List<String>, stdin: String?): Pair<j3.talk.GhCommandOutput?, j3.talk.GhFailure> {
+    val (program, env) = ghNow() ?: return null to j3.talk.GhFailure.NOT_INSTALLED
+    return j3.talk.runGhWithStdin(args, stdin, program, env = env)
+  }
+
+  /** `gh` on the PATH of the login shell, with that environment; in a dev home only the stand-in of this run. Null for none. */
+  internal fun ghNow(): Pair<String, Map<String, String>>? {
+    val env = j3.agents.agentEnv().let { own -> j3.pulls.pullsGhPath(j3.pulls.inDevHome(), j3.pulls.devGhNow())?.let { own + ("PATH" to it) } ?: own }
+    return j3.agents.resolveCommand("gh", env["PATH"])?.let { it to env }
+  }
 
   /** `gh` with [args], found on the PATH of the login shell; null when it is not there or does not answer. */
   private fun runGh(args: List<String>): j3.talk.GhCommandOutput? {
-    val env = j3.agents.agentEnv().let { own -> j3.pulls.pullsGhPath(j3.pulls.inDevHome(), j3.pulls.devGhNow())?.let { own + ("PATH" to it) } ?: own }
-    val program = j3.agents.resolveCommand("gh", env["PATH"]) ?: return null
+    val (program, env) = ghNow() ?: return null
     return j3.talk.runGhProcess(args, program, env = env)
   }
 
@@ -211,6 +231,8 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
         }
       }
       talk.resumeWaits()
+      // Last: it can ask GitHub whether a change was made that j3 did not hear the end of.
+      talk.issueDesk.recover()
     }
     // Phase 2 of the restart (#79 Call 8), off the UI thread: the counts of live work are rebuilt from the
     // transcripts, and each thread with running work gets its session, which finds out what still runs.

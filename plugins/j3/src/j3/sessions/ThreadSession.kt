@@ -5110,7 +5110,7 @@ class ThreadSession(
         hit
       }
       for (entry in cancelledQueued) drainingDurable.removeAll(entry.message.durableIds)
-      store.note(threadId) { j3.talk.dropRewoundWaits(j3.threads.dropRewoundDurableMessages(it, hiddenKeys), hiddenKeys) }
+      store.note(threadId) { j3.talk.dropRewoundIssues(j3.talk.dropRewoundWaits(j3.threads.dropRewoundDurableMessages(it, hiddenKeys), hiddenKeys), hiddenKeys) }
     }
     // In a thread that changed its agent the line over the box says it, with the name of the agent.
     if (thread.segments.isEmpty()) store.append(threadId, TranscriptItem.Notice("$key-n", NEW_SESSION_NOTICE, isError = false))

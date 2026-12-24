@@ -179,10 +179,10 @@ private fun views(groups: List<List<MenuItem>>): List<MenuRowView> = groups.flat
  * gap `s2`, corner `radius-control`; a 16 icon slot in every row; the shortcut at the right; a 12 chevron for a
  * submenu, which opens beside its row; separators of 1 px `border` between [groups], with a margin of `s1` × `s2`. It
  * takes the focus when it opens (a picture passes [shownNav] and keeps it); [onClose] is called after a row runs or on Escape, and the caller gives the focus
- * back to the opener. Typing jumps to a row.
+ * back to the opener. Typing jumps to a row. [head] stands over the rows and is none.
  */
 @Composable
-fun KitMenu(groups: List<List<MenuItem>>, onClose: () -> Unit, modifier: Modifier = Modifier, shownNav: MenuNav? = null) {
+fun KitMenu(groups: List<List<MenuItem>>, onClose: () -> Unit, modifier: Modifier = Modifier, shownNav: MenuNav? = null, head: String? = null) {
   val items = groups.flatten()
   val rows = views(groups)
   // A picture starts the menu where [shownNav] says: a row under the keys, a submenu open.
@@ -225,7 +225,7 @@ fun KitMenu(groups: List<List<MenuItem>>, onClose: () -> Unit, modifier: Modifie
         true
       },
       onHover = { nav = nav.copy(focused = it, sub = if (items[it].submenu != null) it else null, subFocused = -1) },
-      onRun = { index -> if (items[index].submenu != null) nav = nav.copy(focused = index, sub = index) else run(index, inSub = false) },
+      onRun = { index -> if (items[index].submenu != null) nav = nav.copy(focused = index, sub = index) else run(index, inSub = false) }, head = head,
     )
     val open = nav.sub?.let { items.getOrNull(it)?.submenu }
     if (open != null) {
@@ -237,11 +237,12 @@ fun KitMenu(groups: List<List<MenuItem>>, onClose: () -> Unit, modifier: Modifie
 
 /** One level of a menu: its frame, groups and rows. */
 @Composable
-private fun MenuColumn(groups: List<List<MenuItem>>, focused: Int, modifier: Modifier, onHover: (Int) -> Unit, onRun: (Int) -> Unit) {
+private fun MenuColumn(groups: List<List<MenuItem>>, focused: Int, modifier: Modifier, head: String? = null, onHover: (Int) -> Unit, onRun: (Int) -> Unit) {
   val colors = Kit.colors
   // As wide as its widest row, 260 at least: each level is measured on its own.
   Column(modifier.width(androidx.compose.foundation.layout.IntrinsicSize.Max).widthIn(min = MENU_MIN_W.dp).kitPopupFrame().padding(KitSpace.dp.s1)) {
     var index = 0
+    if (head != null) BasicText(head, Modifier.padding(horizontal = KitSpace.dp.s2, vertical = KitSpace.dp.s0_5), style = Kit.type.bodyStrong.copy(color = colors.ink))
     groups.forEachIndexed { groupIndex, group ->
       if (groupIndex > 0) {
         Box(Modifier.fillMaxWidth().padding(vertical = KitSpace.dp.s1, horizontal = KitSpace.dp.s2).height(1.dp).background(colors.border))

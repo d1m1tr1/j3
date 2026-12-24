@@ -100,6 +100,8 @@ class DetailsActions(
   /** Opens the page of a wait on GitHub, and stops waiting for it. */
   val openWait: (WaitRow) -> Unit = {},
   val stopWait: (WaitRow) -> Unit = {},
+  /** Takes back "Don't ask again" for changes on GitHub. */
+  val askAgain: () -> Unit = {},
   val showFolder: () -> Unit = {},
   val copyPath: () -> Unit = {},
   val runCommand: (CommandRow) -> Unit = {},
@@ -240,11 +242,11 @@ internal fun Facts(rows: List<FactRow>, onLink: (FactLink) -> Unit = {}, onActio
             else when (row.style) {
               FactStyle.PATH -> FittedPath(row.value, Kit.type.code.copy(color = Kit.colors.ink), row.tip ?: row.value)
               FactStyle.MONO -> Text(value, style = Kit.type.code, color = Kit.colors.ink)
-              FactStyle.DIM -> Text(value, style = Kit.type.body, color = muted)
-              FactStyle.PLAIN -> row.link.let { link ->
-                if (link == null) Text(value, style = Kit.type.body, color = Kit.colors.ink)
+              FactStyle.DIM, FactStyle.PLAIN -> row.link.let { link ->
+                val ink = if (row.style == FactStyle.DIM) muted else Kit.colors.ink
+                if (link == null) Text(value, style = Kit.type.body, color = ink)
                 else FlowRow(horizontalArrangement = Arrangement.spacedBy(S.s1)) {
-                  Text(value, style = Kit.type.body, color = Kit.colors.ink)
+                  Text(value, style = Kit.type.body, color = ink)
                   KitTooltip(link.tip.orEmpty(), enabled = link.tip != null) {
                     LinkText(link.label, enabled = link.enabled, said = listOfNotNull(link.label, link.tip).joinToString(". ")) { onLink(link) }
                   }
@@ -756,7 +758,7 @@ private fun DetailsPanel(facts: DetailsFacts, folded: Set<String>, actions: Deta
             }) { UsageBody(usage) }
           }
           BlockId.SNAPSHOTS -> facts.snapshots?.let { snapshots -> BlockView(block, first, last, S.s1_5, snapshots.rows.size.toString(), toggle) { SnapshotsBody(snapshots, actions) } }
-          BlockId.THREAD -> BlockView(block, first, last, S.s2, null, toggle) { Facts(facts.thread, onLink = { link -> link.opens?.let(actions.openThread) ?: actions.versionLink(link) }) { action, host, bounds ->
+          BlockId.THREAD -> BlockView(block, first, last, S.s2, null, toggle) { Facts(facts.thread, onLink = { link -> if (link.asksAgain) actions.askAgain() else link.opens?.let(actions.openThread) ?: actions.versionLink(link) }) { action, host, bounds ->
               if (action == "label") actions.pickLabel()
               else if (action == j3.review.REVIEWER_ACTION) actions.pickReviewer(host, bounds)
             } }

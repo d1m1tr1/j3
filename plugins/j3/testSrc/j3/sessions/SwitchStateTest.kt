@@ -269,7 +269,7 @@ class SwitchStateTest {
       "segments", "handoffSettled", "ownName", "nameToSend", "reviewer", "lookDue",
       // Of the thread and its user, whichever agent it has (#92, #100).
       "turnArtifacts", "durableMessages", "autoContinueCount", "continueWaiting", "stopHeld", "waits", "questionsEndedAt",
-      "issueChanges", "issueAutoGrant",
+      "issueChanges", "issueAutoGrant", "boardAsk", "boardLater",
     )
     val all = J3Thread.serializer().descriptor.let { d -> (0 until d.elementsCount).map(d::getElementName).toSet() }
     assertEquals(all, changed + kept)
