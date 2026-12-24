@@ -52,6 +52,19 @@ class AcpModeAnnouncementTest {
   }
 
   @Test
+  fun `the word of a session that did not come to be is no word of the one after it`() = connected { c ->
+    val failed = c.newOperations()
+    failed.notify(SessionUpdate.CurrentModeUpdate(SessionModeId("plan")), null)
+    assertEquals(true, c.isInMode("plan"))
+    val next = c.newOperations()
+    assertEquals(false, c.isInMode("plan"))
+    failed.notify(SessionUpdate.CurrentModeUpdate(SessionModeId("plan")), null)
+    assertEquals(false, c.confirmsMode("plan"), "it speaks for a session that nobody has")
+    next.notify(modeOption("plan"), null)
+    assertEquals(true, c.confirmsMode("plan"))
+  }
+
+  @Test
   fun `the agent's own word is told apart from what j3 asked for`() = agentTest { background ->
     val c = ReplayAgent.connect(background) as AcpAgentConnection
     val sessionId = c.start(Path.of("/tmp")).sessionId

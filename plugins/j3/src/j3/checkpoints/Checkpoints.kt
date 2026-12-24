@@ -206,16 +206,17 @@ class Checkpoints(
     if (fields.size % 2 != 0) return@guarded ComparisonResult.Failed
     ComparisonResult.Done(fields.chunked(2).mapNotNull { (status, name) ->
       val path = j3.git.textOrNull(name) ?: return@mapNotNull null
-      path.takeUnless { status.decodeToString() == "D" && Files.exists(workDir.resolve(path), LinkOption.NOFOLLOW_LINKS) }
+      // A folder in the place of the file is not the file.
+      path.takeUnless { status.decodeToString() == "D" && workDir.resolve(path).let { Files.exists(it, LinkOption.NOFOLLOW_LINKS) && !Files.isDirectory(it, LinkOption.NOFOLLOW_LINKS) } }
     })
   }
 
   /** The commit and the branch that the folder is at; null when they could not be read. */
   fun head(): HeadSeen? = guarded(null) { settings ->
-    val branch = git(settings, "symbolic-ref", "--quiet", "HEAD")
+    val branch = git(settings, "symbolic-ref", "--quiet", "HEAD", timeoutSeconds = COMPARE_SECONDS)
     // It answers 1 when no branch is checked out. Anything else that is no answer is a failure.
     if (!branch.ok && branch.exit != 1) return@guarded null
-    val commit = git(settings, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+    val commit = git(settings, "rev-parse", "--verify", "--quiet", "HEAD^{commit}", timeoutSeconds = COMPARE_SECONDS)
     if (!commit.ok && commit.exit != 1) return@guarded null
     HeadSeen(branch.output.takeIf { branch.ok }, commit.output.takeIf { commit.ok })
   }

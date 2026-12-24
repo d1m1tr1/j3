@@ -2173,7 +2173,7 @@ class ThreadSession(
         switchSeams.reached(SwitchStep.CLAIMING)
         val reads = readsOnly(connection)
         synchronized(gate) {
-          reads && !retired && switching == null && seen == (stops to reservations) && !noAgentYet && modeDue !== connection && openingSegment() == null && !conversationDue() && this@ThreadSession.connection === connection &&
+          reads && readsNow(connection) && !retired && switching == null && seen == (stops to reservations) && !noAgentYet && modeDue !== connection && openingSegment() == null && !conversationDue() && this@ThreadSession.connection === connection &&
             !(agent.learnsModes && store.get(threadId)?.permissionMode?.let { supervisedInAutomaticMode(it, _reportedModes.value) } == true) &&
             // The settings can name another program by now than the one that runs: the message goes to neither in place of the other.
             (sent?.approvedFor == null || (sent.approvedFor == identityNow() && sent.approvedFor == identityOfRunning())) && may()
@@ -3497,13 +3497,13 @@ class ThreadSession(
       val inMode = backInMode(connection) && readsOnly(connection)
       val autoBlocked = agent.learnsModes && store.get(threadId)?.permissionMode?.let { supervisedInAutomaticMode(it, _reportedModes.value) } == true
       // One step with a Stop and a close: they came first, and nothing goes, or the message went before them.
-      val goes = synchronized(gate) { turnNumber == number && !stopRequested && !retired && switching == null && this.connection === connection && modeDue !== connection && inMode && !autoBlocked }
+      val goes = synchronized(gate) { turnNumber == number && !stopRequested && !retired && switching == null && this.connection === connection && modeDue !== connection && inMode && readsNow(connection) && !autoBlocked }
       // The agent left the mode of its review since: the message waits for its next start.
       if (!goes && autoBlocked) {
         // Said once, with the message that goes back to the queue ([endTurn]).
         run.waitsFor = Unstarted(supervisedBlockedWords(_reportedModes.value))
       }
-      else if (!goes && (!inMode || modeDue === connection)) {
+      else if (!goes && (!inMode || modeDue === connection || !readsNow(connection))) {
         run.waitsFor = Unstarted(switchWord("review.left", agent.name))
         stopReviewer(connection)
       }
@@ -3620,10 +3620,10 @@ class ThreadSession(
     val signIn = run.sent && run.taken?.signInRefused == true && !worked.get()
     val refused = inTurn && old?.opening == true && origin == MessageOrigin.USER && (!run.sent || signIn)
     val opened = refused && !switches
-    if (run.noTurn || run.settled || run.notStarted) reviewLooks.forget(turn)
+    if (run.noTurn || run.settled || run.notStarted) lookForgets(turn)
     val takenBack = inTurn && ((!run.sent && (run.waitsFor != null || switches || run.yields)) || refused)
     if (takenBack && old != null) {
-      reviewLooks.forget(turn)
+      lookForgets(turn)
       if (opened) {
         // A Stop and a close are the user's: they need no reason.
         if (signIn) run.waitsFor = unstarted(SwitchProblem.Kind.SIGN_IN)
@@ -4489,34 +4489,43 @@ class ThreadSession(
     }
   }
 
-  /** The message of turn [turn] goes to the agent of a review now. What the message before it left running is looked at for the last time: from here on it is in the time of this one. */
+  /** How long the looks at the folder of a review may take at one end, the waits for other git commands of j3 included: the next message waits for them. */
+  internal var lookLimitMs = 15_000L
+
+  /** Runs [look], which reads git, in its time; else [late], which reads none. */
+  private suspend fun inLookTime(look: () -> Unit, late: () -> Unit) = withContext(Dispatchers.IO) {
+    withTimeoutOrNull(lookLimitMs) { kotlinx.coroutines.runInterruptible { look() }; true } ?: late()
+    Unit
+  }
+
+  /** The message of turn [turn] goes to the agent of a review now. What the message before it left running is looked at: once this one went, that work is in the time of this one. */
   private suspend fun lookBefore(turn: Int, taken: j3.checkpoints.TakeResult) {
-    lookLater?.cancel()
-    lookLater = null
-    withContext(Dispatchers.IO) {
-      reviewLooks.open?.let { reviewLooks.look(it, taken, runs = false) }
-      reviewLooks.begin(turn, snapshotFolder(), taken)
-    }
+    reviewLooks.open?.let { open -> inLookTime({ reviewLooks.look(open, taken, runs = true) }) { reviewLooks.look(open, j3.checkpoints.TakeResult.TimedOut, runs = true) } }
+    val folder = snapshotFolder()
+    inLookTime({ reviewLooks.begin(turn, folder, taken) }) { reviewLooks.begin(turn, folder, j3.checkpoints.TakeResult.TimedOut) }
+  }
+
+  /** The message of turn [turn] never went to the agent of a review: the one before it is the last again, with the work that it left running. */
+  private fun lookForgets(turn: Int) {
+    val before = reviewLooks.forget(turn) ?: return
+    // That work ended while this message was on its way: nobody looked then.
+    if (_liveWork.value.live.isEmpty()) snapshotAfter(before, "after the work of turn $before")
   }
 
   /**
    * After what the message of turn [turn] set going so far, the folder of a review is looked at. While something of it runs in the background,
-   * it is looked at once more when that has ended. [unknown]: how that ended is not known.
+   * it is looked at once more when that has ended. How something ended is not known when its agent went while it ran.
    */
-  private suspend fun lookAfter(turn: Int, taken: j3.checkpoints.TakeResult, unknown: Boolean = false) {
-    val runs = _liveWork.value.live.isNotEmpty()
-    withContext(Dispatchers.IO) { reviewLooks.look(turn, taken, runs, unknown) }
+  private suspend fun lookAfter(turn: Int, taken: j3.checkpoints.TakeResult) {
+    val work = _liveWork.value
+    val runs = work.live.isNotEmpty()
+    val began = reviewLooks.began(turn)
+    val unknown = work.entries.any { it.state == LiveState.GONE && (it.endedAt ?: Long.MAX_VALUE) >= began }
+    inLookTime({ reviewLooks.look(turn, taken, runs, unknown) }) { reviewLooks.look(turn, j3.checkpoints.TakeResult.TimedOut, runs, unknown) }
     lookLater?.cancel()
     lookLater = if (!runs) null else scope.launch {
-      val followed = HashSet(_liveWork.value.live.map { it.key })
-      var gone = false
-      _liveWork.first { now ->
-        now.live.forEach { followed += it.key }
-        // An entry whose end nobody told, or that left the list while it ran.
-        gone = gone || now.entries.any { it.key in followed && it.state == LiveState.GONE }
-        now.live.isEmpty()
-      }
-      if (reviewLooks.open == turn) snapshotAfter(turn, "after the work of turn $turn", unknown = gone)
+      _liveWork.first { it.live.isEmpty() }
+      if (reviewLooks.open == turn) snapshotAfter(turn, "after the work of turn $turn")
     }
   }
 
@@ -4526,7 +4535,7 @@ class ThreadSession(
    * session's scope ends: a turn that was cut off because the scope ended still gets its snapshot. It has the time limit
    * of every snapshot instead.
    */
-  private fun snapshotAfter(turn: Int, label: String = "after turn $turn", unknown: Boolean = false) {
+  private fun snapshotAfter(turn: Int, label: String = "after turn $turn") {
     val folder = snapshotFolder()
     val review = store.get(threadId)?.isReview == true
     if (folder == null && !review) return
@@ -4539,13 +4548,15 @@ class ThreadSession(
         // A thread that is being deleted, or is gone, gets no more snapshots.
         if (synchronized(gate) { retired } || store.get(threadId) == null) return@withContext
         try {
+          val began = System.nanoTime()
           val taken = takeSnapshot(folder, label)
           // A file the turn made is said to be missing now: no later turn may come to say it.
           (taken as? j3.checkpoints.TakeResult.Done)?.let { if (!synchronized(gate) { retired } && store.get(threadId) != null) sayUnnamed(it.taken, "t$turn-unnamed-after") }
           if (taken == j3.checkpoints.TakeResult.TimedOut) LOG.warn("j3: the snapshot $label of thread $threadId took longer than $snapshotLimitMs ms and was stopped")
           // Before the old ones go: the line names the snapshots that it needs.
-          if (review) lookAfter(turn, taken, unknown)
-          if (folder != null) withTimeoutOrNull(snapshotLimitMs) {
+          if (review) lookAfter(turn, taken)
+          // All of it in the time of one snapshot, as before; a little is always left.
+          if (folder != null) withTimeoutOrNull((snapshotLimitMs - (System.nanoTime() - began) / 1_000_000).coerceAtLeast(PRUNE_LEAST_MS)) {
             kotlinx.coroutines.runInterruptible {
               val snapshots = checkpoints(folder)
               snapshots.prune(referredCheckpoints())
@@ -4768,7 +4779,8 @@ class ThreadSession(
       val from = kept.firstOrNull { it.index == look.from }
       val to = kept.firstOrNull { it.index == look.to }
       if (from == null || to == null) {
-        reviewLooks.pruned(kept.mapTo(HashSet()) { it.index })
+        // An empty list is also what a git that failed gives: that takes no link away.
+        if (kept.isNotEmpty()) reviewLooks.pruned(kept.mapTo(HashSet()) { it.index })
         return@withContext null
       }
       (snapshots.compare(from, to) as? j3.checkpoints.ComparisonResult.Done)?.let { SnapshotComparison(from, to, it.paths) }
@@ -4970,7 +4982,7 @@ class ThreadSession(
       announced != null && claimed != null && announced != claimed -> "other"
       else -> claimed ?: announced ?: "other"
     }
-    val choices = if (thread.isReview && kind == SWITCH_MODE) planChoicesInReview(item.choices) else item.choices
+    val choices = if (thread.isReview && (kind == SWITCH_MODE || answersPlan(item.choices))) planChoicesInReview(item.choices) else item.choices
     val request = PermissionRequest(kind, (tool?.paths.orEmpty() + event.paths).distinct(), choices)
     // The command as the request names it, else as its tool call was announced. Matched against the rules of the
     // project's own j3.json, read now, and j3's allow rules for the project (ruling 4: never a worktree's copy).
@@ -5110,7 +5122,7 @@ class ThreadSession(
     }
     // In a review the answer is looked at once more where it goes: one that is not offered, or not any more, is no answer.
     @Suppress("NAME_SHADOWING") val choiceId = choiceId?.takeIf { id ->
-      !isPlanReview(open.request.toolKind) || store.get(threadId)?.isReview != true || planChoicesInReview(open.request.choices).any { it.id == id && it.id != REVIEW_REFUSES }
+      store.get(threadId)?.isReview != true || (!isPlanReview(open.request.toolKind) && !answersPlan(open.request.choices)) || planChoicesInReview(open.request.choices).any { it.id == id && it.id != REVIEW_REFUSES }
     }
     if (refused) {
       // Stop was pressed, or the turn the request came in is over: nothing is sent and nothing is recorded as
@@ -5169,6 +5181,9 @@ class ThreadSession(
       }
     }
   }
+
+  /** Whether [choices] are the agent's answers to a plan, by their ids: it can say what it asks about after it asked. */
+  private fun answersPlan(choices: List<PermissionChoice>): Boolean = choices.any { it.id in agent.planOptionModes || it.id in agent.planOptionsAsBefore }
 
   /**
    * Of the answers [choices] to a plan, those that a review offers: the ones that refuse, and the ones after which the agent goes on in its
@@ -5555,6 +5570,13 @@ class ThreadSession(
         startWaits = it
         return false
       }
+      val review = store.get(threadId)?.isReview == true
+      // j3's own answers do not keep a review: with no mode of the agent's own for it, its agent is stopped.
+      if (review && !atStart && modeIdsNow()[mode] == null) {
+        store.append(threadId, TranscriptItem.Notice("mode-${System.nanoTime()}", switchWord("review.left", agent.name), isError = true))
+        stopReviewer(connection)
+        return false
+      }
       val asking = modeIdsNow()[PermissionMode.SUPERVISED].takeIf { agent.learnsModes && mode in j3.agents.J3_ANSWERED_MODES }
       // For Auto-accept edits its asking mode first: its own mode of that name lets edits through unasked, also outside
       // the thread's folder, which j3's answers refuse. Full access lets everything through either way.
@@ -5588,7 +5610,7 @@ class ThreadSession(
       // Who asked for the mode puts the thread back themselves and says so ([answerAndBuild]).
       if (!switched && quietRefusal) return false
       // Not for Supervised itself: there is no stricter mode to fall back to, and the notice below says what holds.
-      if (!switched && agent.learnsModes && !atStart && mode != PermissionMode.SUPERVISED) {
+      if (!switched && agent.learnsModes && !atStart && !review && mode != PermissionMode.SUPERVISED) {
         // Nothing but its session says which mode this agent is in. The thread does not keep a mode the agent
         // refused: j3 would answer its requests under a mode the menu does not show.
         modeLock.withLock {
@@ -5900,6 +5922,12 @@ class ThreadSession(
     val thread = store.get(threadId)?.takeIf { it.isReview } ?: return true
     if (agent.askingUnproven) return false
     return connection.confirmsMode(modeIdsNow()[thread.permissionMode] ?: return false)
+  }
+
+  /** As [readsOnly], by what the agent said last, without waiting: it can have left the mode since it was asked. */
+  private fun readsNow(connection: AgentConnection): Boolean {
+    val thread = store.get(threadId)?.takeIf { it.isReview } ?: return true
+    return !agent.askingUnproven && modeIdsNow()[thread.permissionMode]?.let(connection::isInMode) == true
   }
 
   /** How long a message waits for an agent that is told to go back to its mode, in milliseconds. */
@@ -8111,6 +8139,8 @@ class ThreadSession(
     private const val SKIPPED_NAMED = 5
     /** The answer of j3's own that refuses the plan of a review, for an agent that offers none: the agent is told that nobody answered. */
     private const val REVIEW_REFUSES = "j3-refuse"
+    /** The least time that dropping old snapshots gets, in milliseconds. */
+    private const val PRUNE_LEAST_MS = 2_000L
   }
 }
 

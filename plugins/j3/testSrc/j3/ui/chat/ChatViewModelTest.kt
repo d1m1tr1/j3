@@ -1406,6 +1406,29 @@ class ChatViewModelTest {
   }
 
   @Test
+  fun `another agent for a review that has not started is the program it was picked for, and a reviewer picked meanwhile stays`() = withTempHome {
+    agentTest { background ->
+      val codex = AgentDefinition("codex", "Codex", modeIds = mapOf(j3.permissions.PermissionMode.SUPERVISED to "read-only")) { error("never started") }
+      val claude = AgentDefinition("claude", "Claude Code", modeIds = mapOf(j3.permissions.PermissionMode.PLAN to "plan", j3.permissions.PermissionMode.SUPERVISED to "default")) { error("never started") }
+      val store = ThreadStore()
+      val review = store.create("/tmp", "claude", null, "Review: T", review = j3.threads.ReviewMark(j3.review.ReviewOf("t", "T", ""), reviewer = j3.threads.AgentIdentity("claude"))).id
+      val model = ChatViewModel(review, store, ThreadSession(review, store, claude, background), "Claude Code", emptyList(), background, agents = listOf(claude, codex))
+      model.setAgent("codex")
+      model.await { it.agentName == "Codex" }
+      assertEquals("codex" to j3.threads.AgentIdentity("codex"), store.get(review)!!.let { it.agentId to it.openingAs })
+      // A thread that is no review has no such program, and the pick of another window in this moment stays.
+      val id = store.create("/tmp", "claude", null, "New thread").id
+      val pick = j3.threads.ReviewerPick(j3.threads.AgentIdentity("codex"), "Codex")
+      val session = ThreadSession(id, store, claude, background)
+      val other = ChatViewModel(id, store, session, "Claude Code", emptyList(), background, agents = listOf(claude, codex))
+      other.whileRowChangeIsWorkedOut = { store.setReviewer(id, pick) }
+      other.setAgent("codex")
+      other.await { it.agentName == "Codex" }
+      assertEquals(Triple("codex", null, pick), store.get(id)!!.let { Triple(it.agentId, it.openingAs, it.reviewer) })
+    }
+  }
+
+  @Test
   fun `an agent that j3 does not check says why its list comes later, and a pick that left the list is named over the box`() = withTempHome { home ->
     agentTest { background ->
       val kept = j3.agents.KnownModels(home.resolve("agent-models.json"))

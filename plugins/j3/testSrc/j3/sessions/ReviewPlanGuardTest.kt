@@ -55,6 +55,7 @@ class ReviewPlanGuardTest {
     override suspend fun selectEffort(effortId: String) {}
     override suspend fun selectMode(modeId: String) = true
     override suspend fun confirmsMode(modeId: String) = true
+    override fun isInMode(modeId: String) = true
     override suspend fun cancel() { answered.complete(Unit) }
     override fun close() { answered.complete(Unit) }
   }
@@ -106,8 +107,30 @@ class ReviewPlanGuardTest {
   }
 
   @Test
-  fun `a request that turns out to be about a plan loses the answers that allow more then`() = rig(late = true) { r, _ ->
-    assertEquals(all, r.card()!!.choices)
+  fun `a request with the answers to a plan is one before the agent says so - bypass reaches it neither before nor after`() {
+    rig(late = true) { r, _ ->
+      assertEquals(listOf(byHand, asBefore, refuse), r.card()!!.choices)
+      assertEquals("other", r.card()!!.kind)
+      r.session.answer(r.card()!!.key, "bypass", r.session.revisionOf(r.card()!!.key))
+      r.await("answered") { r.agent.answers.isNotEmpty() }
+      assertEquals(listOf<String?>(null), r.agent.answers.toList())
+      r.agent.more.complete(Unit)
+    }
+    // Answers that j3 has no word for are an ordinary request until the agent says what it asks about.
+    val strange = listOf(unknown, refuse)
+    rig(choices = strange, late = true) { r, _ ->
+      assertEquals(strange, r.card()!!.choices)
+      r.agent.more.complete(Unit)
+      r.await("it is a plan") { r.card()!!.kind == "switch_mode" }
+      assertEquals(listOf(refuse), r.card()!!.choices)
+      r.session.answer(r.card()!!.key, "new", r.session.revisionOf(r.card()!!.key))
+      r.await("answered") { r.agent.answers.isNotEmpty() }
+      assertEquals(listOf<String?>(null), r.agent.answers.toList())
+    }
+  }
+
+  @Test
+  fun `an answer that was offered before it was a plan is looked at where it goes`() = rig(late = true) { r, _ ->
     r.agent.more.complete(Unit)
     r.await("it is a plan") { r.card()!!.kind == "switch_mode" }
     assertEquals(listOf(byHand, asBefore, refuse), r.card()!!.choices)

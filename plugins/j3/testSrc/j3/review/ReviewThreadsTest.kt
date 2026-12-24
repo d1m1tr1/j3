@@ -37,6 +37,9 @@ class ReviewThreadsTest {
     // One write: nobody ever sees it as an ordinary thread. It is the program that was picked.
     assertEquals(review.createdAt, review.updatedAt)
     assertEquals(j3.threads.AgentIdentity("replay"), review.openingAs)
+    // Also by the agent of the thread itself it is a thread of its own, with no session of that one.
+    store.update(reviewed.id) { it.copy(sessionId = "s-of-the-thread") }
+    assertEquals(null, store.get(first.threadId)!!.sessionId)
     assertEquals(emptyList<Boolean>(), seen, "no second write")
     assertNull(review.reviewer)
     assertEquals(listOf(first.threadId to reviewPrompt(ask)), sent)

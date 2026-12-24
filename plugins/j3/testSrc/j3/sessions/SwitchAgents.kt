@@ -124,7 +124,10 @@ internal class SwitchAgents(private val claudeId: String = "claude-test", privat
       ownWord.value = id
       modeSaid.trySend(AgentEvent.ModeChanged(id))
     }
-    override suspend fun confirmsMode(modeId: String): Boolean = kotlinx.coroutines.withTimeoutOrNull(300) { ownWord.first { it == modeId } } != null
+    /** Runs when the agent is asked for its word, before the answer. */
+    @Volatile var asked: () -> Unit = {}
+    override fun isInMode(modeId: String): Boolean = ownWord.value == modeId
+    override suspend fun confirmsMode(modeId: String): Boolean = kotlinx.coroutines.withTimeoutOrNull(300) { ownWord.first { it == modeId } }.also { asked() } != null
 
     private val waiting = ConcurrentLinkedQueue<OwnTurn>()
     private val signals = Channel<Unit>(Channel.UNLIMITED)
@@ -174,7 +177,10 @@ internal class SwitchAgents(private val claudeId: String = "claude-test", privat
       val end = if (plan.holds(message.text)) CompletableDeferred<AgentEvent>().also { open = it } else null
       prompts += message.text
       claimed += agentId to message.text
-      for (event in plan.answer(message.text)) emit(event)
+      for (event in plan.answer(message.text)) {
+        if (event is AgentEvent.ModeChanged) ownWord.value = event.modeId
+        emit(event)
+      }
       if (end != null) {
         holding.complete(Unit)
         emit(end.await())

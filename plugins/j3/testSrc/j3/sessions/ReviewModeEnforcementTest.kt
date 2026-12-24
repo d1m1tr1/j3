@@ -33,7 +33,7 @@ class ReviewModeEnforcementTest {
     val id = store.create(
       "/tmp", agent.id, null, "Review: Totals", permissionMode = mode,
       review = if (!review || old) null else ReviewMark(of.takeIf { !pull }, j3.pulls.PullReview(45, "o/n", "https://x/45", "Totals").takeIf { pull }, identityOf(agent)),
-    ).id.also { id -> if (old) store.update(id) { it.copy(reviewOf = of) } }
+    ).id.also { id -> if (old) store.update(id) { if (pull) it.copy(reviewOfPull = j3.pulls.PullReview(45, "o/n", "https://x/45", "Totals")) else it.copy(reviewOf = of) } }
     val session = ThreadSession(id, store, agent, scope, currentAgent = { if (it == agent.id) now() else agents.byId(it) }, knownModels = known, claudeConfig = { Path.of("/nonexistent-j3-test-config") })
     val back = CopyOnWriteArrayList<String>()
     val thread get() = store.get(id)!!
@@ -64,7 +64,7 @@ class ReviewModeEnforcementTest {
   fun `the first message goes when the agent said itself that it is in the mode, in a new review and in one from before`() = withTempHome {
     agentTest { scope ->
       for (old in listOf(false, true)) for (pull in listOf(false, true)) {
-        val r = rig(scope, old = old, pull = pull && !old)
+        val r = rig(scope, old = old, pull = pull)
         r.says("review it")
         assertEquals(listOf("claude-test" to "review it"), r.agents.claimed.toList(), "old=$old pull=$pull ${r.notices()}")
         assertEquals(listOf("plan"), r.agents.made.single().modes.toList())
@@ -182,6 +182,55 @@ class ReviewModeEnforcementTest {
           r.await("the agent is closed") { agent.closed && !r.session.busy }
           assertTrue(r.notices().any { it == "Claude Code left the mode of this read-only review and did not go back to it. j3 stopped it." }, "$inTurn $what ${r.notices()}")
         }
+      }
+    }
+  }
+
+  @Test
+  fun `a session that is taken up again is asked for its word as a new one is`() = withTempHome {
+    agentTest { scope ->
+      for (confirms in listOf(true, false)) {
+        val r = rig(scope, old = true)
+        r.store.update(r.id) { it.copy(sessionId = "claude-test-old") }
+        r.agents.next.confirms = { confirms }
+        r.says("go on")
+        assertEquals("claude-test-old", r.agents.made.single().askedToResume)
+        assertEquals(if (confirms) 1 else 0, r.agents.claimed.size, r.notices().toString())
+        assertEquals(if (confirms) emptyList() else listOf("go on"), r.back.toList())
+      }
+    }
+  }
+
+  @Test
+  fun `an agent that leaves the mode right after it gave its word gets nothing`() = withTempHome {
+    agentTest { scope ->
+      val r = rig(scope)
+      r.says("review it")
+      val agent = r.agents.made.single()
+      // Its word is good, and gone before the message is let through.
+      agent.asked = { agent.asked = {}; agent.saysMode("auto") }
+      agent.plan.takesMode = { false }
+      r.agents.next = SwitchAgents.Plan()
+      r.session.submit(Message("more"), onNotStarted = { r.back += "more" })
+      r.await("the agent is closed") { agent.closed }
+      assertEquals(1, agent.prompts.size)
+    }
+  }
+
+  @Test
+  fun `an agent that says in its reply that it left the mode is stopped, also one that j3 knows from its sessions alone and that has no asking mode`() = withTempHome {
+    agentTest { scope ->
+      for (own in listOf(false, true)) {
+        val agents = SwitchAgents()
+        val r = if (own) rig(scope, agents, mine(agents, modes = listOf("plan", "wild"))) else rig(scope, agents)
+        agents.next.takesMode = { id -> id == "plan" && agents.made.firstOrNull()?.modes.orEmpty().size < 2 }
+        agents.next.holds = { true }
+        agents.next.answer = { listOf(said, AgentEvent.ModeChanged(if (own) "wild" else "auto")) }
+        r.session.submit(Message("review it"))
+        r.await("the agent is closed, own=$own") { agents.made.firstOrNull()?.closed == true && !r.session.busy }
+        val name = if (own) "My agent" else "Claude Code"
+        assertTrue(r.notices().any { it == "$name left the mode of this read-only review and did not go back to it. j3 stopped it." }, "own=$own ${r.notices()}")
+        assertEquals(PermissionMode.PLAN, r.thread.permissionMode, "j3's own answers take no review over")
       }
     }
   }

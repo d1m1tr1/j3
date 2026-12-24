@@ -1660,7 +1660,8 @@ class ChatViewModel(
       else {
         // Decided before anything is written: the function given to the store only hands the result over.
         val changed = change.apply(now)
-        if (changed != null) store.update(threadId) { changed }
+        // Who reviews can be picked in another window in this moment: that is not taken back.
+        if (changed != null) store.update(threadId) { changed.copy(reviewer = it.reviewer) }
         changed != null
       }
     } ?: false
@@ -1818,7 +1819,8 @@ class ChatViewModel(
     else RowChange({
       // The session changes hands in the same hold in which the thread says so.
       if ((byItself && !it.agentStandIn) || !session.useAgent(definition)) null
-      else it.copy(agentId = agentId, agentStandIn = false, modelId = null, modelUnlisted = false, effortId = null,
+      // A review goes to the program that was picked for it: from now on that is this one.
+      else it.copy(agentId = agentId, agentStandIn = false, openingAs = if (it.isReview) j3.sessions.identityOf(definition) else it.openingAs, modelId = null, modelUnlisted = false, effortId = null,
                    permissionMode = if (it.permissionMode in definition.modes) it.permissionMode else PermissionMode.SUPERVISED)
     })
   }

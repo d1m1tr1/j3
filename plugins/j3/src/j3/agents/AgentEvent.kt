@@ -528,6 +528,9 @@ interface AgentConnection {
    */
   suspend fun confirmsMode(modeId: String): Boolean = false
 
+  /** As [confirmsMode], by what the agent said last, without waiting: for the very step in which a message goes. */
+  fun isInMode(modeId: String): Boolean = false
+
   /**
    * The modes the agent says it went into while no turn was running. What it says during a turn comes through
    * [prompt]. One collector at a time.

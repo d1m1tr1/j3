@@ -92,6 +92,7 @@ class ReviewComparisonTest {
     assertEquals(setOf("old.txt", "moved.txt"), differs { Files.move(it.resolve("old.txt"), it.resolve("moved.txt")) }, "a renamed file is two paths")
     assertEquals(setOf("kept.txt"), differs { it.resolve("kept.txt").toFile().setExecutable(true) })
     assertEquals(emptySet<String>(), differs { Files.writeString(it.resolve(".env"), "A=2\n") }, "git ignores it")
+    assertEquals(setOf("old.txt"), differs { Files.delete(it.resolve("old.txt")); Files.createDirectory(it.resolve("old.txt")) }, "an empty folder in its place is not the file")
     // Out of git's sight and still there: not changed. The file that says so is.
     assertEquals(setOf(".gitignore"), differs { Files.writeString(it.resolve(".gitignore"), ".env\nold.txt\n"); git(it, "rm", "-q", "--cached", "old.txt") })
     // Seen by git for the first time: j3 cannot know that it was there.
@@ -242,6 +243,56 @@ class ReviewComparisonTest {
     r.says("and this")
     assertEquals(listOf("t1-looked"), r.lines().map { it.key })
     assertEquals("Files changed during this review: late.txt. j3 cannot tell who changed them.", r.line)
+  }
+
+  @Test
+  fun `a next message that never went leaves the work of the one before to be looked at`() = review(turn = { _, _ -> subagentEvents() + ended }) { r ->
+    r.says("review")
+    val looks = j3.sessions.ReviewLooks(r.f.id, r.f.store, { Checkpoints(r.f.id, Path.of(it)) })
+    val checkpoints = Checkpoints(r.f.id, r.repo)
+    looks.begin(1, r.repo.toString(), checkpoints.tryTake("before turn 1"))
+    looks.look(1, checkpoints.tryTake("after turn 1"), runs = true)
+    looks.look(1, checkpoints.tryTake("before turn 2"), runs = true)
+    looks.begin(2, r.repo.toString(), checkpoints.tryTake("before turn 2"))
+    assertEquals(2, looks.open)
+    assertEquals(1, looks.forget(2))
+    assertEquals(1 to LookDue(1, again = true), looks.open to r.f.thread().lookDue)
+    r.write("late.txt")
+    looks.look(1, checkpoints.tryTake("after the work"), runs = false)
+    assertEquals("Files changed during this review: late.txt. j3 cannot tell who changed them.", r.line)
+    // One that went ends the time of the one before for good.
+    looks.reopen(1)
+    looks.begin(2, r.repo.toString(), checkpoints.tryTake("before turn 2"))
+    looks.look(2, checkpoints.tryTake("after turn 2"), runs = false)
+    assertEquals(null, looks.forget(2))
+  }
+
+  @Test
+  fun `work whose end nobody told is said, also when its agent went before the look`() = review(turn = { _, _ -> subagentEvents() + ended }) { r ->
+    r.says("review")
+    r.f.session.close()
+    r.f.await("it is looked at") { r.line != null }
+    assertEquals("j3 could not check to the end whether files changed during this review.", r.line)
+  }
+
+  @Test
+  fun `a look that takes too long is said, and the next message does not wait for it`() = review { r ->
+    r.f.session.lookLimitMs = 0
+    r.says("review")
+    assertEquals("j3 could not check whether files changed during this review: it took too long.", r.line)
+  }
+
+  @Test
+  fun `the two snapshots of a line are kept when old ones are dropped`() = review(turn = { r, _ -> r.write("a.txt"); ended }) { r ->
+    r.says("review")
+    val look = r.looked()!!.look!!
+    val checkpoints = Checkpoints(r.f.id, r.repo)
+    repeat(3) { r.write("more-$it.txt"); checkpoints.snapshot("more $it") }
+    val keep = j3.sessions.ReviewLooks(r.f.id, r.f.store, { checkpoints }).referred(r.f.items())
+    assertEquals(setOf(look.from, look.to), keep)
+    checkpoints.prune(keep, cap = 1)
+    assertTrue(checkpoints.list().map { it.index }.containsAll(listOf(look.from, look.to)))
+    assertEquals(listOf("a.txt"), r.f.session.compareLook(look)!!.paths)
   }
 
   @Test

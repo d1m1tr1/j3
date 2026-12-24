@@ -26,6 +26,8 @@ internal class ReviewLooks(private val threadId: String, private val store: Thre
     val paths = LinkedHashSet<String>()
     var look = FolderLook(from = snapshot?.index)
     var done = false
+    /** The message before, whose work still runs: it is the last one again when this one never goes. */
+    var previous: Base? = null
   }
 
   @Volatile private var base: Base? = null
@@ -33,16 +35,21 @@ internal class ReviewLooks(private val threadId: String, private val store: Thre
   /** The turn whose message still waits for its last look; null for none. */
   val open: Int? get() = base?.takeIf { !it.done }?.turn
 
+  /** When the message of turn [turn] went, in epoch milliseconds; now for one that is not looked at. */
+  fun began(turn: Int): Long = base?.takeIf { it.turn == turn }?.at ?: now()
+
   /** The message of turn [turn] goes now: the folder is as [taken] has it. */
   fun begin(turn: Int, folder: String?, taken: TakeResult) {
     val snapshot = (taken as? TakeResult.Done)?.taken?.snapshot
-    base = Base(turn, folder, snapshot, if (snapshot == null) null else head(folder), gapOf(taken), now())
+    val head = if (snapshot == null) null else head(folder)
+    base = Base(turn, folder, snapshot, head, gapOf(taken), now()).also { it.previous = base?.takeIf { before -> !before.done && before.turn != turn } ?: base?.previous?.takeIf { _ -> base?.turn == turn } }
     due(LookDue(turn))
   }
 
   /** The folder is as [taken] has it, at an end of what the message of turn [turn] set going. [runs]: something of it still runs. [unknown]: how something of it ended is not known. */
   fun look(turn: Int, taken: TakeResult, runs: Boolean, unknown: Boolean = false) {
     val base = base?.takeIf { it.turn == turn } ?: return
+    base.previous = null
     var gap = base.gap ?: gapOf(taken)
     val from = base.snapshot
     val to = (taken as? TakeResult.Done)?.taken?.snapshot
@@ -66,11 +73,13 @@ internal class ReviewLooks(private val threadId: String, private val store: Thre
     due(if (runs) LookDue(turn, again = true) else null)
   }
 
-  /** The message of turn [turn] never went to the agent: nothing is looked at for it. */
-  fun forget(turn: Int) {
-    if (base?.turn != turn) return
-    base = null
-    due(null)
+  /** The message of turn [turn] never went to the agent: nothing is looked at for it. The turn before it when something of that one still ran as this one was made ready; it is looked at again. */
+  fun forget(turn: Int): Int? {
+    val gone = base?.takeIf { it.turn == turn } ?: return null
+    val before = gone.previous
+    base = before
+    due(before?.let { LookDue(it.turn, again = true) })
+    return before?.turn
   }
 
   /** The message of turn [turn] set going something more: it is looked at once more when that has ended. */
@@ -90,7 +99,7 @@ internal class ReviewLooks(private val threadId: String, private val store: Thre
   }
 
   /** The snapshots that lines refer to. */
-  fun referred(items: List<TranscriptItem>): Set<Int> = items.flatMapTo(HashSet()) { item -> (item as? TranscriptItem.Notice)?.look?.takeIf { it.shows }?.let { listOfNotNull(it.from, it.to) }.orEmpty() } + setOfNotNull(base?.snapshot?.index)
+  fun referred(items: List<TranscriptItem>): Set<Int> = items.flatMapTo(HashSet()) { item -> (item as? TranscriptItem.Notice)?.look?.takeIf { it.shows }?.let { listOfNotNull(it.from, it.to) }.orEmpty() } + setOfNotNull(base?.snapshot?.index, base?.previous?.snapshot?.index)
 
   /** Only the snapshots [kept] are there: a line whose snapshots went loses its link, and stays. */
   fun pruned(kept: Set<Int>) {

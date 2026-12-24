@@ -316,6 +316,7 @@ internal class WakingAgent(
   override suspend fun selectEffort(effortId: String) {}
   override suspend fun selectMode(modeId: String) = true
   override suspend fun confirmsMode(modeId: String) = true
+  override fun isInMode(modeId: String) = true
 
   override suspend fun cancel() {
     cancels.incrementAndGet()

@@ -1272,7 +1272,7 @@ class AcpAgentConnection(
     val session = if (resumeSessionId != null && agent.capabilities.sessionCapabilities.resume != null) {
       try {
         // Resume, not load: the transcript is already on j3's side, so the agent must not replay its history.
-        client.resumeSession(SessionId(resumeSessionId), parameters) { _, _ -> Operations() }.also { resumed = true }
+        client.resumeSession(SessionId(resumeSessionId), parameters) { _, _ -> newOperations() }.also { resumed = true }
       }
       catch (e: CancellationException) {
         throw e
@@ -1281,11 +1281,11 @@ class AcpAgentConnection(
         LOG.info("j3 agent resume: the earlier session could not be resumed (${errorForLog(e)}); starting a new session")
         // A fresh secret for the new session: the agent may have started the failed resume's tool server with the old one.
         val fresh = if (tools?.renew != null) SessionCreationParameters(cwd.toString(), toolServers(tools.renew.invoke())) else parameters
-        client.newSession(fresh) { _, _ -> Operations() }
+        client.newSession(fresh) { _, _ -> newOperations() }
       }
     }
     else {
-      client.newSession(parameters) { _, _ -> Operations() }
+      client.newSession(parameters) { _, _ -> newOperations() }
     }
     this.session = session
     if (session.modesSupported) synchronized(modeRecord) {
@@ -1580,6 +1580,8 @@ class AcpAgentConnection(
     }
     return true
   }
+
+  override fun isInMode(modeId: String): Boolean = saidMode.value == modeId
 
   override suspend fun confirmsMode(modeId: String): Boolean = withTimeoutOrNull(MODE_CONFIRM_MS) { saidMode.first { it == modeId } } != null
 
@@ -1975,6 +1977,19 @@ class AcpAgentConnection(
   }
 
   /** What the agent may ask of j3: permission for a tool call, and an answer to a question. j3 advertises nothing else. */
+  /** What the newest session says comes through here. One that was asked for before it, and did not come to be, says nothing of the mode any more. */
+  @Volatile private var operations: ClientSessionOperations? = null
+
+  /** The way of a session that is opened now. What an earlier one said of its mode is not this one's. */
+  internal fun newOperations(): ClientSessionOperations = Operations().also {
+    synchronized(modeRecord) {
+      operations = it
+      modeAnnouncementCount = 0L
+      saidMode.value = null
+      knownMode = null
+    }
+  }
+
   private inner class Operations : ClientSessionOperations {
     override suspend fun requestPermissions(
       toolCall: SessionUpdate.ToolCallUpdate,
@@ -1985,6 +2000,9 @@ class AcpAgentConnection(
     @OptIn(UnstableApi::class)
     override suspend fun createElicitation(request: CreateElicitationRequest): CreateElicitationResponse = elicit(request)
 
-    override suspend fun notify(notification: SessionUpdate, _meta: JsonElement?) = notified(notification)
+    override suspend fun notify(notification: SessionUpdate, _meta: JsonElement?) {
+      val ofMode = notification is SessionUpdate.CurrentModeUpdate || notification is SessionUpdate.ConfigOptionUpdate
+      if (!ofMode || operations === this) notified(notification)
+    }
   }
 }

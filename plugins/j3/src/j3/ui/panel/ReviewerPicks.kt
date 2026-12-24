@@ -199,7 +199,8 @@ internal class ReviewerPicks(private val project: Project, private val scope: Co
             popup?.cancel()
             j3.settings.showJ3Settings(project, j3.settings.SettingsPage.AGENTS, j3.settings.AGENTS_TO_INSTALL)
           },
-          onHeight = { px -> popup?.let { sized(it, px) } },
+          // Told in the middle of the measuring, in which the window may not change its size: after it.
+          onHeight = { px -> javax.swing.SwingUtilities.invokeLater { popup?.let { sized(it, px) } } },
         )
       }
       panel.preferredSize = Dimension(com.intellij.util.ui.JBUI.scale(PICKER_WIDTH), com.intellij.util.ui.JBUI.scale(estimate(now.value)))

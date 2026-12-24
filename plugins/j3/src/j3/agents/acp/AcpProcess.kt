@@ -606,6 +606,8 @@ class ProcessAgentConnection(
 
   override suspend fun confirmsMode(modeId: String): Boolean = delegate?.confirmsMode(modeId) ?: false
 
+  override fun isInMode(modeId: String): Boolean = delegate?.isInMode(modeId) ?: false
+
   override suspend fun selectEffort(effortId: String) {
     delegate?.selectEffort(effortId)
   }
