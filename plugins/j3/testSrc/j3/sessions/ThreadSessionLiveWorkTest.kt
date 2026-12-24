@@ -718,15 +718,24 @@ class ThreadSessionLiveWorkTest {
     agentTest { background ->
       val (config, record) = config(home)
       val table = processTable()
-      val f = processFixture(background, config, table, CopyOnWriteArrayList()) { commandTurn() }
+      val second = BackgroundStart("bii5195wi", followed.outputPath.replace(TASK, "bii5195wi"))
+      val prompts = java.util.concurrent.atomic.AtomicInteger()
+      val f = processFixture(background, config, table, CopyOnWriteArrayList()) {
+        if (prompts.incrementAndGet() == 1) commandTurn()
+        else {
+          val output = TRIAL_OUTPUT.replace(TRIAL_PATH, second.outputPath).replace(TASK, second.taskId)
+          trialEvents("bg-2", start = second, output = output) + ended
+        }
+      }
       assertEquals(null, f.session.liveCheckJob())
-      f.session.send("go")
+      f.session.send("first")
       f.await { f.session.liveCheckJob() != null }
       add(record, "$RECORDED_END\n")
       f.await { f.live().live.isEmpty() }
       f.await { f.session.liveCheckJob() == null }
-      f.session.send("go")
+      f.session.send("second")
       f.await { f.session.liveCheckJob() != null }
+      assertEquals(second.taskId, f.live().live.single().taskId)
       val job = f.session.liveCheckJob()!!
       f.session.close()
       // The session's end ends its work as gone: the check has nothing to watch, and ends.
