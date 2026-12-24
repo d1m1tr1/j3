@@ -313,6 +313,8 @@ internal class DevCommands : ProjectActivity {
           "codex-background-real" -> LOG.info("j3 dev codex-background-real: " + codexBackgroundReal())
           "browser-shots" -> LOG.info("j3 dev browser-shots: " + browserShots())
           "browser-pass" -> LOG.info("j3 dev browser-pass: " + browserPass(project) { name -> frame(project, name, quiet = true) })
+          "reviewer-shots" -> LOG.info("j3 dev reviewer-shots: " + reviewerShots(
+            project, devRepository(), ::rememberDevThread, { showThread(project, it) }, { showWindow(project, it) }, { changesTab(project) }) { frame(project, it, quiet = true, logs = false) })
           "review-modes" -> LOG.info("j3 dev review-modes: " + reviewModesDev().joinToString(" || "))
           "rename-shots" -> LOG.info("j3 dev rename-shots: " + renameShots(project, ::rememberDevThread) { frame(project, it, quiet = true, logs = false) })
           "usage-shots" -> LOG.info("j3 dev usage-shots: " + usageShots())
@@ -10122,6 +10124,8 @@ internal class DevCommands : ProjectActivity {
     val sessions = ThreadSessions.getInstance()
     val thread = withContext(Dispatchers.IO) { sessions.store.create(path, AgentDefinitions.replay.id, null, "Fix paste into composer") }
     rememberDevThread(thread.id)
+    // Every thread starts with none (#93).
+    withContext(Dispatchers.IO) { sessions.store.setReviewer(thread.id, j3.review.reviewerPick(AgentDefinitions.replay)) }
     withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
     val session = sessions.get(thread.id)
     session.start("rules")
@@ -10195,6 +10199,8 @@ internal class DevCommands : ProjectActivity {
     val sessions = ThreadSessions.getInstance()
     val thread = withContext(Dispatchers.IO) { sessions.store.create(folder, AgentDefinitions.replay.id, null, "Fix paste into composer") }
     rememberDevThread(thread.id)
+    // Every thread starts with none (#93).
+    withContext(Dispatchers.IO) { sessions.store.setReviewer(thread.id, j3.review.reviewerPick(AgentDefinitions.replay)) }
     withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
     showWindow(project, j3.ui.windows.J3Window.CHANGES)
     val controller = project.service<j3.ui.panel.ThreadPanelController>()
@@ -10269,6 +10275,8 @@ internal class DevCommands : ProjectActivity {
     val sessions = ThreadSessions.getInstance()
     val thread = withContext(Dispatchers.IO) { sessions.store.create(folder, AgentDefinitions.replay.id, null, "Fix paste into composer") }
     rememberDevThread(thread.id)
+    // Every thread starts with none (#93).
+    withContext(Dispatchers.IO) { sessions.store.setReviewer(thread.id, j3.review.reviewerPick(AgentDefinitions.replay)) }
     withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
     showWindow(project, j3.ui.windows.J3Window.CHANGES)
     val controller = project.service<j3.ui.panel.ThreadPanelController>()
