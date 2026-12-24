@@ -929,6 +929,21 @@ open class ThreadStore(
     return true
   }
 
+  /**
+   * Keeps the files that a turn left changed, as [change] makes them of those that are kept (#100). They are found out after the turn, so
+   * like [setLines] this does not count as the thread's last update. A thread that is gone keeps nothing.
+   */
+  fun setTurnArtifacts(id: String, change: (List<TurnArtifactRecord>) -> List<TurnArtifactRecord>) {
+    settled(id) {
+      val current = threads[id] ?: return
+      val kept = current.copy(turnArtifacts = change(current.turnArtifacts))
+      if (kept == current) return
+      write(kept)
+      threads[id] = kept
+    }
+    changed(id)
+  }
+
   /** Mark Read: the thread is read as of [at], and a wish to be unread when its tab is left ([markUnread]) is taken back. Not counted as the thread's last update. */
   fun markSeen(id: String, at: Long = System.currentTimeMillis()) {
     settled(id) {
