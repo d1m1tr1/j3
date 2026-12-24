@@ -652,6 +652,7 @@ internal class DevCommands : ProjectActivity {
           "worktree-files" -> worktreeFiles(project)
           "selects" -> selects(project)
           "queue-edit" -> queueEdit(project)
+          "queue-panel" -> queuePanel(project)
           "steer" -> steer(project)
           "at" -> at(project)
           "picker" -> {
@@ -4962,6 +4963,54 @@ internal class DevCommands : ProjectActivity {
     session.queue("also update the README")
     delay(1500)
     LOG.info("j3 dev queue-edit: queued=${session.queued.value.map { it.text }}")
+  }
+
+  /**
+   * The queue over the box in the running app (#103): a Replay turn that waits for its approval, with messages of two threads, a note of
+   * j3 and one of the user behind it. The front tab is drawn to `queue-panel-<n>.png` in the dev home: as it comes, with a message
+   * read, folded, and after a Stop. `dev-clean` removes the thread.
+   */
+  private suspend fun queuePanel(project: Project) {
+    devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home"))?.let { LOG.info("j3 dev queue-panel: not run: $it"); return }
+    val sessions = ThreadSessions.getInstance()
+    val thread = sessions.store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, null, "Queued messages")
+    rememberDevThread(thread.id)
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
+    val session = sessions.get(thread.id)
+    session.start("showcase")
+    withTimeoutOrNull(20_000) { while (sessions.store.get(thread.id)?.state != ThreadState.WAITING) delay(20) }
+    fun from(title: String, agent: String, id: String) = j3.talk.ThreadFacts("dev-$id", title, agent, thread.projectPath, ThreadState.IDLE, null, false, j3.threads.AgentIdentity(id))
+    val agy = from("agy improvements", "Antigravity", "antigravity")
+    val plan = from("Release planning", "Codex", "codex")
+    session.deliverFromThread(agy, "The usage design is approved. Can we start after #90 lands?", onDropped = {})
+    session.deliverFromThread(plan, "\"Release planning\" has ended.", onDropped = {}, note = true)
+    session.queue("Please check the narrow layout with a larger font.\nAnd the light theme.")
+    session.deliverFromThread(plan, "The only merge conflict is in the release notes.", onDropped = {})
+    val fold = j3.ui.chat.QueueFold.of(thread.id)
+    var pictures = 0
+    suspend fun picture() {
+      delay(1200)
+      val image = withContext(Dispatchers.EDT) {
+        frontTab(project)?.takeIf { it.width > 0 && it.height > 0 }?.let { tab ->
+          BufferedImage(tab.width, tab.height, BufferedImage.TYPE_INT_RGB).also { image -> image.createGraphics().let { tab.paint(it); it.dispose() } }
+        }
+      } ?: return
+      ImageIO.write(image, "png", J3Paths.home().resolve("queue-panel-${++pictures}.png").toFile())
+    }
+    val seen = ArrayList<String>()
+    suspend fun look(what: String, change: () -> Unit = {}) {
+      withContext(Dispatchers.EDT) { change() }
+      picture()
+      seen += "$what=${session.queue.value.hold}/${session.queue.value.messages.size}"
+    }
+    look("comes")
+    look("read") { fold.row = session.queue.value.messages.firstOrNull { it.from == null }?.id }
+    look("folded") { fold.open = false }
+    withContext(Dispatchers.EDT) { fold.open = true; fold.row = null }
+    session.stop()
+    withTimeoutOrNull(20_000) { while (session.busy) delay(20) }
+    look("stopped")
+    LOG.info("j3 dev queue-panel: pictures=$pictures $seen home=${J3Paths.home()}")
   }
 
   /** A slow Replay turn with a message steered into it: the message must show as steered and the turn must go on. */
