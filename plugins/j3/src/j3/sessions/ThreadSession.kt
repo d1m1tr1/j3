@@ -5473,9 +5473,13 @@ class ThreadSession(
       }
       // Noted also for a switch that was overtaken: the agent is where the switch left it, whatever the thread wants now.
       if (switched) agentIsIn(connection, agentMode) else switchEnded(connection, before)
+      // The session let this agent go before it answered. What it said is not said of the thread, nor of the agent it has
+      // now: that one is told the thread's mode by its own start, which waits for this to end.
+      if (this.connection !== connection) return true
       modeTold = ModeTold(mode, switched, revision)
       // The mode was written again meanwhile: what the agent said about the older one no longer counts.
-      if (modeLock.withLock { modeRevision != revision }) continue
+      // Also not when the agent was let go while this waited for the lock.
+      if (modeLock.withLock { if (this.connection !== connection) return true; modeRevision != revision }) continue
       // Who asked for the mode puts the thread back themselves and says so ([answerAndBuild]).
       if (!switched && quietRefusal) return false
       // Not for Supervised itself: there is no stricter mode to fall back to, and the notice below says what holds.
@@ -5483,6 +5487,7 @@ class ThreadSession(
         // Nothing but its session says which mode this agent is in. The thread does not keep a mode the agent
         // refused: j3 would answer its requests under a mode the menu does not show.
         modeLock.withLock {
+          if (this.connection !== connection) return true
           if (modeRevision != revision) return@withLock
           modeRevision++
           store.update(threadId) { it.copy(permissionMode = PermissionMode.SUPERVISED, modeBeforePlan = null) }
@@ -5657,7 +5662,8 @@ class ThreadSession(
   private suspend fun answerWhatTheModeCovers(connection: AgentConnection) = answerGate.withLock {
     for (key in ArrayList(openPermissions.keys)) {
       // Looked at before each answer: a Stop pressed while an earlier one went out ends this.
-      if (stopRequested || !running.get()) return@withLock
+      // So does an agent that the session let go: nothing is answered in its name.
+      if (stopRequested || !running.get() || this.connection !== connection) return@withLock
       val thread = store.get(threadId) ?: return@withLock
       val mode = thread.permissionMode
       // The rules are read again: a rule written, or a j3.json broken, while the request waited counts. A request a
@@ -6667,6 +6673,9 @@ class ThreadSession(
     }
   }
 
+  /** Whether the agent of now is kept because work of it is still expected, or a turn of its own: also when nothing lives. Not for the UI thread. */
+  fun waitsForWork(): Boolean = synchronized(transcriptOrder) { synchronized(gate) { connection }?.let(::isUnsettled) == true }
+
   /** Whether a start or an end of work of [agent] is still to come, or a turn of its own. To be called under [transcriptOrder]. */
   private fun isUnsettled(agent: AgentConnection): Boolean =
     synchronized(gate) { ownDue || ownAside.isNotEmpty() } || ownOpen != null || followedTasks.isNotEmpty() || _liveWork.value.pendingDone != null ||
@@ -6740,6 +6749,11 @@ class ThreadSession(
 
   /** The segment of the thread that the connection was started for. */
   @Volatile private var connectionSegment = 0
+
+  private val _ranVersion = MutableStateFlow<RanVersion?>(null)
+
+  /** What the last agent of the session that could be used was started with. It stays when that agent is gone, until the next one is there. */
+  val ranVersion: StateFlow<RanVersion?> = _ranVersion
 
   /** The version of the program that the connection was started with, and whether its agent can take up a session. Guarded by [gate]. */
   private var startedWith: Pair<String?, Boolean> = null to false
@@ -6908,6 +6922,7 @@ class ThreadSession(
       restartStep?.invoke(RestartStep.STORED)
       // Not before: an agent that refused its mode, or that nobody waits for, never takes a message.
       modeDue = null
+      _ranVersion.value = RanVersion(agent.id, info.programVersion, info.canResume)
       // A close since the publish took the agent and closed it: it is not used.
       if (connection !== fresh) return endedNotice()
       // Only send on connect when resuming an existing session; a new session gets its name after the first non-failure event of the turn.

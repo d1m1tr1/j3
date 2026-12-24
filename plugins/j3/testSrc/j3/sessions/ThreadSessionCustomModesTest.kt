@@ -43,8 +43,12 @@ class ThreadSessionCustomModesTest {
     @Volatile var gate: CompletableDeferred<Unit>? = null
     val reached = CompletableDeferred<Unit>()
 
-    override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit) =
-      SessionInfo("s", emptyList(), null, modeIds = modes, currentModeId = current, modeNames = names)
+    @Volatile var started = false
+
+    override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit): SessionInfo {
+      started = true
+      return SessionInfo("s", emptyList(), null, modeIds = modes, currentModeId = current, modeNames = names)
+    }
 
     override fun prompt(text: String): Flow<AgentEvent> = flow {
       prompts += text to current
@@ -585,6 +589,37 @@ class ThreadSessionCustomModesTest {
         sending.join()
         assertEquals(null, f.session.reportedModes.value?.current, "taken=$taken")
         assertTrue(second.prompts.single().first.trimEnd().endsWith("hello"), "${second.prompts} ${f.notices()}")
+      }
+    }
+  }
+
+  @Test
+  fun `the refusal of a closed agent changes neither the mode of the thread nor writes a notice`() {
+    val own = mapOf(PermissionMode.SUPERVISED to "default", PermissionMode.AUTO to "auto")
+    for (added in listOf(true, false)) for (nextIsThere in listOf(true, false)) withTempHome {
+      agentTest { background ->
+        val case = "added=$added nextIsThere=$nextIsThere"
+        val first = ModeAgent(listOf("default", "auto"), "default", refuses = setOf("auto"))
+        val second = ModeAgent(listOf("default", "auto"), "default")
+        val queue = ConcurrentLinkedQueue(listOf(first, second))
+        val definition = if (added) custom(first, second) else AgentDefinition("x", "X", modeIds = own) { queue.poll() ?: error("no agent left") }
+        val f = fixture(background, definition)
+        f.session.send("start")
+        first.gate = CompletableDeferred()
+        val picking = background.launch { f.session.selectPermissionMode(PermissionMode.AUTO) }
+        first.reached.await()
+        f.session.close()
+        val before = f.notices()
+        val sending = if (nextIsThere) background.launch { f.session.send("hello") } else null
+        // The next agent waits for the end of the switch before it is told its mode.
+        if (sending != null) withTimeout(5_000) { while (second.started.not()) delay(5) }
+        first.gate!!.complete(Unit)
+        picking.join()
+        sending?.join()
+        if (sending == null) f.session.send("hello")
+        assertEquals(PermissionMode.AUTO, f.store.get(f.id)!!.permissionMode, case)
+        assertEquals("hello" to "auto", second.prompts.single().let { it.first.trimEnd().takeLast(5) to it.second }, case)
+        assertEquals(emptyList<String>(), (f.notices() - before.toSet()).filter { "mode" in it }, case)
       }
     }
   }

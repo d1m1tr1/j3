@@ -395,6 +395,57 @@ class AgentFactsTest {
     assertEquals("A check of Claude Code has not ended yet. Press Update again in a moment." to true, row.actions.first().let { it.tip to it.enabled })
   }
 
+  private val antigravity = j3.agents.Machine("darwin", "arm64").let { machine ->
+    j3.agents.placeOf("antigravity", j3.agents.Install(j3.agents.InstallWay.VENDOR), null, "1.5.32", machine)!!
+  }
+
+  private fun words(row: AgentsPageRow) = listOf(row.words, row.tone, row.actions.map { if (it.link) "~${it.label}" else if (it.enabled) it.label else "-${it.label}" }, row.switch?.on)
+
+  @Test
+  fun `N90 - the rows of V4, word for word`() {
+    val claude = claudeRow(j3.agents.Offer.Newer("2.1.357"), newest(latest, "2.1.357", claudeSettings()), claudeCli.copy(version = "2.1.352"))
+    assertEquals(listOf("Ready · 2.1.352 · signed in · 2.1.357 is available", j3.agents.RowTone.GOOD, listOf("Update", "Configure"), true), words(claude))
+    assertEquals("2.1.357 is available", claude.strong)
+    val codex = catalogPageRow(entry("codex"), "Codex", known(true, null, true), CliInfo("/x/codex", "0.180.0", false, updates = true), emptySet(), offer = j3.agents.Offer.Newest, newest = newest(npm, "0.180.0"))
+    assertEquals(listOf("Ready · 0.180.0 · signed in · newest", j3.agents.RowTone.GOOD, listOf("Configure"), true), words(codex))
+    val agy = catalogPageRow(entry("antigravity"), "Antigravity", known(true, null, null), CliInfo("/x/agy", "1.5.32", false, updates = true), emptySet(), offer = j3.agents.Offer.Newer("1.6.3"), newest = newest(antigravity, "1.6.3"))
+    assertEquals(listOf("Ready · 1.5.32 · sign-in not checked · 1.6.3 is available", j3.agents.RowTone.GOOD, listOf("Update", "Configure"), true), words(agy))
+    assertEquals(listOf(AgentGroup.INSTALLED), listOf(claude, codex, agy).map { it.group }.distinct())
+    val gone = catalogPageRow(entry("opencode"), "OpenCode", known(false, null, null), CliInfo(null, null, false), emptySet())
+    assertEquals(listOf("Not found on PATH", j3.agents.RowTone.DIM, listOf("Locate…", "~How to install"), false), words(gone))
+    assertEquals(AgentGroup.OTHERS, gone.group)
+    fun update(run: UpdateRun) = catalogPageRow(entry("claude"), "Claude Code", known(true, null, true), claudeCli, emptySet(), update = run, offer = j3.agents.Offer.Newer("2.1.357"))
+    assertEquals("Updating… · in the terminal «Update Claude Code»" to j3.agents.RowTone.DIM, update(UpdateRun.Running(false)).let { it.words to it.tone })
+    assertEquals(listOf("The update did not finish (exit 1) · see the terminal", j3.agents.RowTone.BAD, listOf("Update", "~Open terminal"), true), words(update(UpdateRun.Ended("2.1.352", 1))))
+    val unseen = update(UpdateRun.Running(true, unseen = true))
+    assertEquals("Updating… · j3 cannot see whether it has ended", unseen.words)
+    assertEquals(listOf("Open terminal", "It has ended"), unseen.actions.filter { it.link }.map { it.label })
+  }
+
+  @Test
+  fun `N90 - the rows of V6 stay amber, also with updates turned off`() {
+    val old = claudeCli.copy(version = "2.1.290")
+    assertEquals(listOf("Too old: 2.1.290, needs 2.1.327", j3.agents.RowTone.ATTENTION, listOf("Update"), false), words(claudeRow(j3.agents.Offer.Newer("2.1.357"), null, old).let { it.copy(words = it.words.substringBefore(" · ")) }))
+    val off = old.copy(updatesOff = j3.agents.Found.File("/Users/u/.claude/settings.json"))
+    assertEquals(
+      listOf("Too old: 2.1.290, needs 2.1.327 · updates are turned off for Claude Code", j3.agents.RowTone.ATTENTION, listOf("~How to update"), false),
+      words(claudeRow(offerOf(off, null, switchOn = true), null, off)),
+    )
+  }
+
+  @Test
+  fun `N90 - the rows of V7 - an agent that cannot update itself says how to, and one with no known place offers the look of its own`() {
+    val gemini = catalogPageRow(entry("gemini"), "Gemini CLI", known(true, null, null), CliInfo("/x/gemini", "0.60.0", false, updates = false), emptySet(),
+                                offer = j3.agents.Offer.Newer("0.74.1"), newest = newest(npm, "0.74.1"))
+    assertEquals(listOf("Ready · 0.60.0 · sign-in not checked · 0.74.1 is available", j3.agents.RowTone.GOOD, listOf("~How to update", "Configure"), true), words(gemini))
+    assertEquals(AgentButton.UPDATE, gemini.actions.first().button)
+    // Only for a version that is known to be newer.
+    assertEquals(listOf(configure), catalogPageRow(entry("gemini"), "Gemini CLI", known(true, null, null), CliInfo("/x/gemini", "0.60.0", false, updates = false), emptySet(), offer = j3.agents.Offer.Newest).actions)
+    val codex = catalogPageRow(entry("codex"), "Codex", known(true, null, true), CliInfo("/x/codex", "0.179.0", false, updates = true), emptySet(),
+                               offer = j3.agents.Offer.NotKnown(j3.agents.NotKnownWhy.NO_PLACE), newest = newest(null, null))
+    assertEquals(listOf("Ready · 0.179.0 · signed in", j3.agents.RowTone.GOOD, listOf("~Check for updates", "Configure"), true), words(codex))
+  }
+
   @Test
   fun `16 - DISABLE_AUTOUPDATER alone - the row of a newer version and one more line`() {
     val row = claudeRow(j3.agents.Offer.Newer("2.1.345"), newest(latest, "2.1.345", claudeSettings(background = j3.agents.Found.Environment)))

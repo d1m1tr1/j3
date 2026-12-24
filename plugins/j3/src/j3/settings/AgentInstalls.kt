@@ -325,7 +325,24 @@ class AgentInstallsService(scope: CoroutineScope) : Disposable {
   )).also { Disposer.register(this, it) }
 
   /** For a dev run only: installs of fake programs, for the windows that open while it is set. */
-  @Volatile internal var standIn: AgentInstalls? = null
+  @Volatile private var standIn: AgentInstalls? = null
+
+  /**
+   * For a dev run only: [fake] takes the place of the user's installs, for the windows that open from now on. Gives why it cannot,
+   * and then nothing changed. In one step on the UI thread, where every window Install opens.
+   */
+  internal fun standIn(fake: AgentInstalls): String? {
+    val why = if (standIn != null) "another stand-in is there" else standInRefused(openInstallWindows(), own.runs.value.keys, AGENT_GATE.aboutToChange())
+    if (why == null) standIn = fake
+    return why
+  }
+
+  /** The end of [fake], when it is there: its windows close, and the user's installs are back. In one step on the UI thread, so that no window is left with it. */
+  internal fun standInEnds(fake: AgentInstalls) {
+    if (standIn !== fake) return
+    closeInstallWindows(fake)
+    standIn = null
+  }
 
   internal val installs: AgentInstalls get() = standIn ?: own
 
@@ -337,4 +354,12 @@ class AgentInstallsService(scope: CoroutineScope) : Disposable {
   companion object {
     fun getInstance(): AgentInstallsService = service()
   }
+}
+
+/** Why no stand-in may take the place of the user's installs: a window of theirs is open, or an install or an update of theirs is there. Null when none is. */
+internal fun standInRefused(windows: Set<String>, installs: Set<String>, changing: Set<String>): String? = when {
+  windows.isNotEmpty() -> "a window Install is open: ${windows.sorted()}"
+  installs.isNotEmpty() -> "an install is there: ${installs.sorted()}"
+  changing.isNotEmpty() -> "a program is changing: ${changing.sorted()}"
+  else -> null
 }

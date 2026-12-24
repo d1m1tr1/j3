@@ -72,6 +72,23 @@ class RestartSessionTest {
   }
 
   @Test
+  fun `the version that the thread ran stays until the next agent can be used`() = restartTest { scope, home ->
+    val f = restartThread(scope, home)
+    val first = f.session.ranVersion.value!!
+    assertEquals("claude" to f.program.version, first.agentId to first.version)
+    f.updated()
+    f.next { it.onStart = { error("no") } }
+    f.says("second")
+    assertEquals(first, f.session.ranVersion.value, "it did not start")
+    f.session.close()
+    assertEquals(first, f.session.ranVersion.value)
+    f.next {}
+    f.says("third")
+    assertEquals(f.program.version, f.session.ranVersion.value?.version)
+    assertNotEquals(first.version, f.session.ranVersion.value?.version)
+  }
+
+  @Test
   fun `a new session that the disk does not take is not the thread's, and the next try takes the old one up`() = restartTest { scope, home ->
     val f = spentThread(scope, home)
     val before = f.kept()

@@ -9,7 +9,6 @@ import j3.agents.AgentProgramFinder
 import j3.agents.MakerCommand
 import j3.agents.MakerWay
 import j3.agents.ReadinessBook
-import j3.agents.versionWord
 import j3.settings.AgentInstalls
 import j3.settings.AgentInstallsService
 import j3.settings.InstallOf
@@ -19,6 +18,7 @@ import j3.settings.ProgramTerminal
 import j3.settings.installArgv
 import j3.settings.isOpen
 import j3.settings.openInstall
+import j3.settings.openInstallWindow
 import j3.settings.quietTerminalStarts
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -132,6 +132,15 @@ private class FakeComputer(val dir: Path, scope: CoroutineScope) {
   fun install(): InstallOf? = installs.runs.value[AGENT]
 }
 
+/** A key was about to go to a window that is not of the stand-in: the whole run stops. */
+internal class NotTheStandIn : IllegalStateException("the window Install is not of the stand-in: nothing was pressed")
+
+/** Does [press] when the installs behind the window, [owner], are those of the run, [mine]. Else nothing is pressed. */
+internal fun <T : Any> onlyIn(mine: T, owner: T?, press: () -> Unit) {
+  if (owner !== mine) throw NotTheStandIn()
+  press()
+}
+
 private suspend fun waitFor(what: String, seconds: Int = 20, done: suspend () -> Boolean) {
   check(withTimeoutOrNull(seconds * 1000L) { while (!done()) delay(50); true } == true) { "waited in vain: $what" }
 }
@@ -142,17 +151,20 @@ private suspend fun waitFor(what: String, seconds: Int = 20, done: suspend () ->
  * runs, and `Open terminal`; Esc right after Run. One line for each step says `ok` or what was wrong. The windows are drawn in j3
  * Light and j3 Dark (`dev-frame-versions-run-<step>-<light|dark>.png`). No maker's command is in it, nothing is installed, and no
  * agent gets a message.
+ *
+ * It does not start while a window Install, an install or an update is there. Before each key it is proved that the window is of the
+ * fake installs; when it is not, nothing is pressed and the run stops.
  */
 internal suspend fun versionsRun(project: Project, say: (String) -> Unit): String {
   val home = J3Paths.home()
-  val title = versionWord("install.title", j3.agents.AgentDefinitions.byId(AGENT)?.name ?: AGENT)
   val dir = withContext(Dispatchers.IO) { Files.createTempDirectory(home, "versions-run").toRealPath() }
   val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
   val service = AgentInstallsService.getInstance()
   val computer = withContext(Dispatchers.IO) { FakeComputer(dir, scope) }
   var wrong = 0
 
-  suspend fun window(): JDialog? = withContext(ANY_EDT) { java.awt.Window.getWindows().firstOrNull { it is JDialog && it.isShowing && it.title == title } as JDialog? }
+  /** The window of the run. One of the user's installs is never it. */
+  suspend fun window(): JDialog? = withContext(ANY_EDT) { openInstallWindow(AGENT)?.takeIf { (_, installs) -> installs === computer.installs }?.first?.takeIf { it.isShowing } as? JDialog }
   suspend fun close() {
     withContext(ANY_EDT) { DialogWrapper.findInstance((window() ?: return@withContext).rootPane)?.close(DialogWrapper.CANCEL_EXIT_CODE) }
     waitFor("the window is closed") { window() == null }
@@ -162,11 +174,19 @@ internal suspend fun versionsRun(project: Project, say: (String) -> Unit): Strin
     val target = listening(window.contentPane) ?: error("nothing in the window takes keys")
     for (type in listOf(KeyEvent.KEY_PRESSED, KeyEvent.KEY_RELEASED)) {
       val event = KeyEvent(target, type, System.currentTimeMillis(), 0, code, if (code == KeyEvent.VK_TAB) '\t' else '\n')
-      for (listener in target.keyListeners) if (type == KeyEvent.KEY_PRESSED) listener.keyPressed(event) else listener.keyReleased(event)
+      for (listener in target.keyListeners) {
+        // Looked at for each key, in the same event as the key.
+        val owner = openInstallWindow(AGENT)?.takeIf { (shown, _) -> shown === window }?.second
+        // Enter closes nothing, so the window is the same one until the key is up again.
+        onlyIn(computer.installs, owner) { if (type == KeyEvent.KEY_PRESSED) listener.keyPressed(event) else listener.keyReleased(event) }
+      }
     }
   }
   suspend fun opened(): JDialog {
-    withContext(ANY_EDT) { openInstall(project, null, AGENT) }
+    withContext(ANY_EDT) {
+      openInstall(project, null, AGENT)
+      onlyIn(computer.installs, j3.settings.installsOfWindow(AGENT)) {}
+    }
     waitFor("the window is open") { window() != null }
     // The tools are looked for, and the parts of the window take their heights.
     delay(1_800)
@@ -217,6 +237,9 @@ internal suspend fun versionsRun(project: Project, say: (String) -> Unit): Strin
     catch (e: kotlinx.coroutines.CancellationException) {
       throw e
     }
+    catch (e: NotTheStandIn) {
+      throw e
+    }
     catch (e: Exception) {
       problems += "${e.javaClass.simpleName}: ${e.message}"
     }
@@ -227,9 +250,16 @@ internal suspend fun versionsRun(project: Project, say: (String) -> Unit): Strin
     say("$name: " + if (problems.isEmpty()) "ok" else problems.joinToString("; "))
   }
 
+  suspend fun cleared() {
+    withContext(ANY_EDT) { Disposer.dispose(computer.installs) }
+    scope.cancel()
+    withContext(Dispatchers.IO) { dir.toFile().deleteRecursively() }
+  }
+
   val installed = InstallRun.Installed(VERSION, tooOld = false, on = true, exit = 0)
-  service.standIn = computer.installs
   try {
+    // In the try: when this is cancelled in the moment after it, the stand-in is taken away all the same.
+    withContext(ANY_EDT) { service.standIn(computer.installs) }?.let { return "refused, nothing was opened or pressed: $it" }
     step("run by the keyboard", FakeInstall("succeeds", leaves = true, exit = 0, seconds = 12), installed) {
       val window = opened()
       val before = picture("ways")
@@ -282,13 +312,13 @@ internal suspend fun versionsRun(project: Project, say: (String) -> Unit): Strin
       listOfNotNull("the first window stayed".takeIf { window() === first })
     }
   }
+  catch (e: NotTheStandIn) {
+    return "stopped: ${e.message}"
+  }
   finally {
     withContext(NonCancellable) {
-      service.standIn = null
-      close()
-      withContext(ANY_EDT) { Disposer.dispose(computer.installs) }
-      scope.cancel()
-      withContext(Dispatchers.IO) { dir.toFile().deleteRecursively() }
+      withContext(ANY_EDT) { service.standInEnds(computer.installs) }
+      cleared()
     }
   }
   return "wrong=$wrong steps=5 folderGone=${!Files.exists(dir)}; fake installers only, no maker's command, no agent got a message"

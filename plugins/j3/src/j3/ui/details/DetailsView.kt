@@ -91,6 +91,8 @@ class DetailsActions(
   val openTerminal: () -> Unit = {},
   /** Opens the swatches of the colour labels for the thread. */
   val pickLabel: () -> Unit = {},
+  /** `Update` or `How to update` after the version of the thread. */
+  val versionLink: (FactLink) -> Unit = {},
   val showFolder: () -> Unit = {},
   val copyPath: () -> Unit = {},
   val runCommand: (CommandRow) -> Unit = {},
@@ -156,10 +158,10 @@ internal fun GlyphButton(
 }
 
 @Composable
-internal fun LinkText(text: String, modifier: Modifier = Modifier, small: Boolean = false, onClick: () -> Unit) {
+internal fun LinkText(text: String, modifier: Modifier = Modifier, small: Boolean = false, enabled: Boolean = true, said: String = text, onClick: () -> Unit) {
   val state = rememberRowShown()
-  Text(text, color = Kit.colors.link, style = if (small) Kit.type.secondary else Kit.type.body, maxLines = 1, overflow = TextOverflow.Ellipsis,
-       modifier = modifier.kitFocusRing(state.partShown().ring, RoundedCornerShape(KitRadius.dp.control)).kitPress(state, text, Role.Button, true, onClick))
+  Text(text, color = if (enabled) Kit.colors.link else Kit.colors.inkMuted, style = if (small) Kit.type.secondary else Kit.type.body, maxLines = 1, overflow = TextOverflow.Ellipsis,
+       modifier = modifier.kitFocusRing(state.partShown().ring, RoundedCornerShape(KitRadius.dp.control)).kitPress(state, said, Role.Button, enabled, onClick))
 }
 
 @Composable
@@ -193,8 +195,9 @@ private fun Head(block: Block, beside: String?, onToggle: () -> Unit, right: @Co
   }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun Facts(rows: List<FactRow>, onAction: (String) -> Unit = {}) {
+internal fun Facts(rows: List<FactRow>, onLink: (FactLink) -> Unit = {}, onAction: (String) -> Unit = {}) {
   BoxWithConstraints {
     val measure = androidx.compose.ui.text.rememberTextMeasurer()
     val style = Kit.type.secondary
@@ -227,7 +230,15 @@ internal fun Facts(rows: List<FactRow>, onAction: (String) -> Unit = {}) {
               FactStyle.PATH -> FittedPath(row.value, Kit.type.code.copy(color = Kit.colors.ink), row.tip ?: row.value)
               FactStyle.MONO -> Text(value, style = Kit.type.code, color = Kit.colors.ink)
               FactStyle.DIM -> Text(value, style = Kit.type.body, color = muted)
-              FactStyle.PLAIN -> Text(value, style = Kit.type.body, color = Kit.colors.ink)
+              FactStyle.PLAIN -> row.link.let { link ->
+                if (link == null) Text(value, style = Kit.type.body, color = Kit.colors.ink)
+                else FlowRow(horizontalArrangement = Arrangement.spacedBy(S.s1)) {
+                  Text(value, style = Kit.type.body, color = Kit.colors.ink)
+                  KitTooltip(link.tip.orEmpty(), enabled = link.tip != null) {
+                    LinkText(link.label, enabled = link.enabled, said = listOfNotNull(link.label, link.tip).joinToString(". ")) { onLink(link) }
+                  }
+                }
+              }
             }
           }
         }
@@ -723,7 +734,7 @@ private fun DetailsPanel(facts: DetailsFacts, folded: Set<String>, actions: Deta
             }) { UsageBody(usage) }
           }
           BlockId.SNAPSHOTS -> facts.snapshots?.let { snapshots -> BlockView(block, first, last, S.s1_5, snapshots.rows.size.toString(), toggle) { SnapshotsBody(snapshots, actions) } }
-          BlockId.THREAD -> BlockView(block, first, last, S.s2, null, toggle) { Facts(facts.thread) { if (it == "label") actions.pickLabel() } }
+          BlockId.THREAD -> BlockView(block, first, last, S.s2, null, toggle) { Facts(facts.thread, onLink = actions.versionLink) { if (it == "label") actions.pickLabel() } }
           BlockId.PROJECT -> facts.project?.let { project ->
             BlockView(block, first, last, S.s2, null, toggle, right = {
               Row(horizontalArrangement = Arrangement.spacedBy(S.s0_5)) {

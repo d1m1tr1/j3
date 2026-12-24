@@ -105,7 +105,7 @@ data class OfferWords(val words: String?, val strong: String?, val tip: String?,
 
 /** The words that name the version [version] of [place]: `stable channel: 2.1.341`, or `registry.npmjs.org: 2.1.341`. */
 private fun placeVersion(place: Place?, version: String): String = when (val channel = place?.channel) {
-  null -> (place?.host?.let { "$it: " } ?: "") + version
+  null -> (place?.said?.let { "$it: " } ?: "") + version
   else -> "${channel.word} channel: $version"
 }
 
