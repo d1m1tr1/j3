@@ -118,9 +118,10 @@ class AgentUpdatesService(private val scope: CoroutineScope) : Disposable {
   /**
    * Starts the update of [offer], for the program and the version that were shown and for no other. A press while it runs
    * shows its terminal. [page]: the programs of a page of the settings that the offer is of; null: the stored ones.
-   * [newest]: what j3 knew of the newest version, for the facts over the terminal.
+   * [newest]: what j3 knew of the newest version, for the facts over the terminal. [threadId]: the thread in which it was pressed: it says
+   * how the update stands.
    */
-  suspend fun start(project: Project?, parent: Component?, offer: UpdateOffer, page: List<AgentProgram>? = null, newest: Newest? = null): UpdateStart {
+  suspend fun start(project: Project?, parent: Component?, offer: UpdateOffer, page: List<AgentProgram>? = null, newest: Newest? = null, threadId: String? = null): UpdateStart {
     val id = offer.agentId
     if (_updates.value[id] is UpdateRun.Running) {
       withContext(Dispatchers.EDT + ModalityState.any().asContextElement()) { open(parent, id) }
@@ -144,6 +145,7 @@ class AgentUpdatesService(private val scope: CoroutineScope) : Disposable {
       withContext(kotlinx.coroutines.NonCancellable + Dispatchers.EDT + ModalityState.any().asContextElement()) {
         runs = true
         run(project, parent, offer, start, facts, hold)
+        AgentNoticesService.getInstance().notices.updateBegins(j3.agents.gateId(id), threadId, offer.version, offer.wanted)
       }
       return UpdateStart.Started
     }
@@ -153,8 +155,8 @@ class AgentUpdatesService(private val scope: CoroutineScope) : Disposable {
   }
 
   /** A press of Update on [offer], as [start]. It returns at once. */
-  fun press(project: Project?, parent: Component?, offer: UpdateOffer, page: List<AgentProgram>? = null, newest: Newest? = null) {
-    scope.launch { start(project, parent, offer, page, newest) }
+  fun press(project: Project?, parent: Component?, offer: UpdateOffer, page: List<AgentProgram>? = null, newest: Newest? = null, threadId: String? = null) {
+    scope.launch { start(project, parent, offer, page, newest, threadId) }
   }
 
   /** The program of [agentId] can be another one now: the rows and the lines over the boxes are looked at again. */
@@ -176,6 +178,7 @@ class AgentUpdatesService(private val scope: CoroutineScope) : Disposable {
         terminal.says(j3.agents.updateOutcome(agentName, if (end == CommandEnd.SaidEnded) 0 else exit, before, after, wanted))
         if (runs[agentId]?.terminal === terminal) {
           _updates.update { it + (agentId to UpdateRun.Ended(before, exit, offer.program.path)) }
+          AgentNoticesService.getInstance().notices.updateEnded(j3.agents.gateId(agentId), if (end == CommandEnd.SaidEnded) 0 else exit, after)
           lookAgain(agentId)
           // The new program's place is asked anew: the row says what is true after the update.
           AgentVersionsService.getInstance().lookAfterUpdate(AgentStatesService.getInstance().states, agentId)
@@ -202,7 +205,7 @@ class AgentUpdatesService(private val scope: CoroutineScope) : Disposable {
     runs[agentId]?.run?.saidEnded()
   }
 
-  /** The page opened: what an update that ended said is said no more. */
+  /** The page opened: what an update that ended said is said no more on the rows. The thread where it was pressed still says it ([AgentNotices.ends]). */
   fun forgetEnded() {
     _updates.update { now -> now.filterValues { it is UpdateRun.Running } }
     _refused.value = emptyMap()

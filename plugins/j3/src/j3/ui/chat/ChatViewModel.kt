@@ -321,6 +321,8 @@ class ChatViewModel(
   private val agentsThere: AgentsThere = AgentsThere(),
   /** Asks the user before a change of agent, and returns when the question is over. A view that has no window asks nothing, and changes nothing. */
   private val askSwitch: SwitchAsker = SwitchAsker { _, _ -> },
+  /** Told when this view opens and closes: a new version is said in a thread that is open. Null for a view that says none. */
+  private val notices: j3.settings.AgentNotices? = null,
 ) {
   /** The install that the thread shows. */
   private val followed = FollowedInstall(store.get(threadId)?.let { installs.runs.value[j3.agents.gateId(it.agentId)] })
@@ -2283,6 +2285,7 @@ class ChatViewModel(
    */
   fun closed() {
     isClosed = true
+    notices?.viewClosed(threadId, this)
     gate.close()
     // By the thread and not by its folder: this view may not have heard yet which folder that is.
     cloneTabs.revokeStarts(threadId)
@@ -2585,6 +2588,7 @@ class ChatViewModel(
   // other threads, and a property written further down would still be nothing for it then (a thread that "could
   // not be read" for no reason of its own).
   init {
+    notices?.viewOpened(threadId, this)
     // A card that says it runs, from a run of the app before this one: its command is not this app's to wait for.
     scope.launch(Dispatchers.IO) { runCards.settleStale(threadId) }
     scope.launch(Dispatchers.IO) { refresh() }
