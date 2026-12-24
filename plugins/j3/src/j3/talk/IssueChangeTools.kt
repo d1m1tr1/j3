@@ -98,6 +98,25 @@ data class IssueChangeRecord(
   val canTryAgain: Boolean = false,
   val bodyShown: String? = null,
   val contentHash: String = "",
+  /** The title of the issue, and for an edit its text, as they were on GitHub when the agent asked: for the card. */
+  val issueTitle: String? = null,
+  val oldBody: String? = null,
+  /** The board of the project at that time: what "Don't ask again" is for, and what a card of a move names. */
+  val projectBoardId: String? = null,
+  val boardTitle: String? = null,
+  val boardOwner: String? = null,
+  /** An earlier change with the same text is not known. */
+  val duplicateWarning: Boolean = false,
+  /** The user was asked by a card. */
+  val asked: Boolean = false,
+  /** How often the user pressed `Try again`. */
+  val attempts: Int = 0,
+  /** Its end was said, in the conversation and to the agent. */
+  val told: Boolean = false,
+  /** The message of the turn that asked for it. */
+  val sourceKey: String? = null,
+  /** `gh` is not signed in: that is why it was not sent. */
+  val signedOut: Boolean = false,
 )
 
 /** Live GitHub context queried at validation and again right before pressing a card button. */
@@ -109,6 +128,8 @@ data class IssueRepoContext(
   val currentVersion: String? = null,
   val boardId: String? = null,
   val isPullRequest: Boolean = false,
+  val issueTitle: String? = null,
+  val issueBody: String? = null,
 )
 
 private val VERSION_HEX = Regex("^[0-9a-f]{16,64}$")
@@ -181,15 +202,15 @@ private fun recentSendCount(records: List<IssueChangeRecord>, now: Long): Int {
 internal fun closePendingIssueCardsOnRestart(records: List<IssueChangeRecord>): List<IssueChangeRecord> =
   records.map { r ->
     when (r.status) {
-      IssueChangeStatus.PENDING_CARD -> r.copy(status = IssueChangeStatus.CANCELLED, resultLine = "Not posted. j3 was closed.", canTryAgain = false)
-      IssueChangeStatus.SENDING -> r.copy(status = IssueChangeStatus.NOT_KNOWN, resultLine = "GitHub did not answer before j3 closed. The change may be there: look first.", canTryAgain = false)
+      IssueChangeStatus.PENDING_CARD -> r.copy(status = IssueChangeStatus.CANCELLED, resultLine = issueWord("end.closed"), canTryAgain = false)
+      IssueChangeStatus.SENDING -> r.copy(status = IssueChangeStatus.NOT_KNOWN, resultLine = issueWord("end.unknown.closed"), canTryAgain = false)
       else -> r
     }
   }
 
 /** True when a `gh` failure guarantees nothing was sent (so `Try again` may be offered). Timeouts never qualify. */
 internal fun mayOfferTryAgain(fail: GhFailure): Boolean = when (fail) {
-  GhFailure.NOT_INSTALLED, GhFailure.NO_NETWORK, GhFailure.AUTH_LOST, GhFailure.FORBIDDEN, GhFailure.NOT_FOUND, GhFailure.RATE_LIMITED -> true
+  GhFailure.NOT_INSTALLED, GhFailure.NO_NETWORK, GhFailure.AUTH_LOST, GhFailure.NO_SCOPE, GhFailure.FORBIDDEN, GhFailure.NOT_FOUND, GhFailure.RATE_LIMITED -> true
   GhFailure.TIMED_OUT, GhFailure.OVERSIZED, GhFailure.OTHER, GhFailure.NONE -> false
 }
 
@@ -245,7 +266,7 @@ internal fun evaluateIssueChange(
       ?: return refuse("Supply a title of 1 to $ISSUE_TITLE_MAX characters.")
     if ('\n' in t || '\r' in t) return refuse("The title cannot contain line breaks.")
     if (hasBadIssueChars(t)) return refuse("The title contains forbidden control or direction characters.")
-    if (containsSecret(t, mask)) return refuse("Not posted. The text holds what looks like a password or a key.")
+    if (containsSecret(t, mask)) return refuse(issueWord("end.secret"))
     t
   }
   else null
@@ -253,7 +274,7 @@ internal fun evaluateIssueChange(
     val b = (args["body"] as? JsonPrimitive)?.takeIf { it.isString && it.content.length <= ISSUE_CHANGE_BODY_MAX }?.content
       ?: return refuse("Supply a body of at most $ISSUE_CHANGE_BODY_MAX characters.")
     if (hasBadIssueChars(b)) return refuse("The text contains forbidden control or direction characters.")
-    if (containsSecret(b, mask)) return refuse("Not posted. The text holds what looks like a password or a key.")
+    if (containsSecret(b, mask)) return refuse(issueWord("end.secret"))
     b
   }
   else null
@@ -264,7 +285,7 @@ internal fun evaluateIssueChange(
     val list = arr.map { el ->
       val l = (el as? JsonPrimitive)?.takeIf { it.isString && it.content.isNotBlank() && it.content.length <= 100 }?.content
         ?: return refuse("Each label must be a non-empty string.")
-      if (hasBadIssueChars(l) || containsSecret(l, mask)) return refuse("Not posted. A label holds forbidden characters or a secret.")
+      if (hasBadIssueChars(l) || containsSecret(l, mask)) return refuse(issueWord("end.secretLabel"))
       l
     }
     list
@@ -273,7 +294,7 @@ internal fun evaluateIssueChange(
   val column = if ("column" in args) {
     val c = (args["column"] as? JsonPrimitive)?.takeIf { it.isString && it.content.isNotBlank() && it.content.length <= 100 }?.content
       ?: return refuse("Supply a valid column name.")
-    if (hasBadIssueChars(c) || containsSecret(c, mask)) return refuse("Not posted. The column holds forbidden characters or a secret.")
+    if (hasBadIssueChars(c) || containsSecret(c, mask)) return refuse(issueWord("end.secretColumn"))
     c
   }
   else null
@@ -304,7 +325,7 @@ internal fun evaluateIssueChange(
   val hourAgo = now - 3_600_000L
   val recentCount = existingRecords.count { it.status != IssueChangeStatus.CANCELLED && (it.sentAt ?: it.createdAt) >= hourAgo }
   if (recentCount >= ISSUE_CHANGES_PER_HOUR) {
-    return refuse("Not posted. This thread reached the limit of $ISSUE_CHANGES_PER_HOUR GitHub changes this hour.")
+    return refuse(issueWord("end.limit", ISSUE_CHANGES_PER_HOUR))
   }
 
   // Unresolved earlier change with identical text forces a card even in Full access.
@@ -356,15 +377,15 @@ internal fun revalidateBeforeSend(
   userPressedCard: Boolean = true,
   hasValidGrant: Boolean = false,
 ): String? {
-  if (liveMode == PermissionMode.PLAN) return "Not posted. This thread is in Plan mode now."
+  if (liveMode == PermissionMode.PLAN) return issueWord("end.plan")
   if (!userPressedCard && liveMode != PermissionMode.FULL_ACCESS && !hasValidGrant) {
-    return "Not posted. This thread no longer allows posting without asking."
+    return issueWord("end.noGrant")
   }
-  if (liveContext.isPullRequest) return "Not posted. #${record.number} is a pull request, not an issue."
-  if (liveContext.repoId != record.repoId) return "Not posted. The repository changed."
-  if (liveContext.accountHash != record.accountHash) return "Not posted. The signed-in GitHub account changed."
-  if (!record.isPublic && liveContext.isPublic) return "Not posted. ${record.repo} is public now."
-  if (record.boardId != null && liveContext.boardId != record.boardId) return "Not posted. The project's board changed."
+  if (liveContext.isPullRequest) return issueWord("end.isPull", record.number ?: "")
+  if (liveContext.repoId != record.repoId) return issueWord("end.otherRepo")
+  if (liveContext.accountHash != record.accountHash) return issueWord("end.otherAccount")
+  if (!record.isPublic && liveContext.isPublic) return issueWord("end.public", record.repo)
+  if (record.boardId != null && liveContext.boardId != record.boardId) return issueWord("end.otherBoard")
   if (record.expectedVersion != null) {
     val live = liveContext.currentVersion
     val matches = when {
@@ -374,7 +395,7 @@ internal fun revalidateBeforeSend(
       else -> live == record.expectedVersion
     }
     if (!matches) {
-      return "Not saved. #${record.number} was changed on GitHub after the agent read it."
+      return issueWord("end.changed", record.number ?: "")
     }
   }
   return null
@@ -403,7 +424,7 @@ internal fun executeIssueChangeOnce(
   if (record.act == IssueAct.MOVE) {
     val bad = record.copy(
       status = IssueChangeStatus.FAILED_NOT_SENT,
-      resultLine = "Not moved. Board moves must use the two-step board runner.",
+      resultLine = issueWord("end.noRunner"),
       canTryAgain = false,
       bodyShown = record.bodyShown?.take(200),
     )
@@ -417,7 +438,7 @@ internal fun executeIssueChangeOnce(
   if (hashMismatch) {
     val bad = record.copy(
       status = IssueChangeStatus.FAILED_NOT_SENT,
-      resultLine = "Not posted. The text changed after confirmation.",
+      resultLine = issueWord("end.textChanged"),
       canTryAgain = false,
       bodyShown = record.bodyShown?.take(200),
     )
@@ -432,7 +453,7 @@ internal fun executeIssueChangeOnce(
   if (secretFound) {
     val bad = record.copy(
       status = IssueChangeStatus.FAILED_NOT_SENT,
-      resultLine = "Not posted. The text holds what looks like a password or a key.",
+      resultLine = issueWord("end.secret"),
       canTryAgain = false,
       bodyShown = record.bodyShown?.take(200),
     )
@@ -453,18 +474,18 @@ internal fun executeIssueChangeOnce(
     val isUnknown = fail == GhFailure.TIMED_OUT || fail == GhFailure.OVERSIZED || fail == GhFailure.OTHER
     val canRetry = mayOfferTryAgain(fail)
     val line = when {
-      isUnknown -> "GitHub did not answer in time. The change may be there: look first."
-      fail == GhFailure.NOT_INSTALLED -> "Not posted. gh is not installed. Install GitHub CLI and sign in."
-      fail == GhFailure.AUTH_LOST -> "Not posted. gh is not signed in."
-      fail == GhFailure.FORBIDDEN -> "Not posted. This account may not write to ${record.repo}."
-      fail == GhFailure.NO_NETWORK -> "Not posted. GitHub could not be reached."
-      fail == GhFailure.RATE_LIMITED -> "Not posted. GitHub takes no more changes right now."
-      else -> "Not posted. Could not complete the change on GitHub."
+      isUnknown -> unknownWords(record.act)
+      fail == GhFailure.NOT_INSTALLED -> issueWord("end.noGh")
+      fail == GhFailure.AUTH_LOST -> issueWord("end.signedOut")
+      fail == GhFailure.FORBIDDEN -> issueWord("end.noRight", record.repo)
+      fail == GhFailure.NO_NETWORK -> issueWord("end.offline")
+      fail == GhFailure.RATE_LIMITED -> issueWord("end.rate")
+      else -> issueWord("end.failed")
     }
     val ended = sending.copy(
       status = if (isUnknown) IssueChangeStatus.NOT_KNOWN else IssueChangeStatus.FAILED_NOT_SENT,
       resultLine = line,
-      canTryAgain = canRetry,
+      canTryAgain = canRetry, signedOut = fail == GhFailure.AUTH_LOST,
       bodyShown = if (canRetry) sending.bodyShown else sending.bodyShown?.take(200),
     )
     persist(ended)
@@ -477,7 +498,7 @@ internal fun executeIssueChangeOnce(
   if (url.isNullOrBlank() || numFromResponse == null) {
     val unknown = sending.copy(
       status = IssueChangeStatus.NOT_KNOWN,
-      resultLine = "GitHub did not answer clearly. The change may be there: look first.",
+      resultLine = unknownWords(record.act),
       canTryAgain = false,
       bodyShown = sending.bodyShown?.take(200),
     )
@@ -485,14 +506,7 @@ internal fun executeIssueChangeOnce(
     return unknown
   }
   val num = obj?.get("number")?.jsonPrimitive?.intOrNull ?: record.number
-  val okLine = when (record.act) {
-    IssueAct.CREATE -> "Created #${num ?: ""}"
-    IssueAct.EDIT -> "Saved #${num ?: ""}"
-    IssueAct.COMMENT -> "Commented on #${num ?: ""}"
-    IssueAct.CLOSE -> "Closed #${num ?: ""}"
-    IssueAct.REOPEN -> "Reopened #${num ?: ""}"
-    IssueAct.MOVE -> "Moved #${num ?: ""} to ${column.orEmpty()}"
-  }.trim()
+  val okLine = doneWords(record.act, num, if (record.act == IssueAct.CREATE) title else null, column)
   val done = sending.copy(
     status = IssueChangeStatus.SUCCEEDED,
     number = num,
@@ -504,6 +518,13 @@ internal fun executeIssueChangeOnce(
   persist(done)
   return done
 }
+
+/** `Created #214 Totals are rounded per line`. */
+internal fun doneWords(act: IssueAct, number: Int?, title: String?, column: String?): String =
+  issueWord("done.${act.name.lowercase()}", "${number ?: ""}", if (act == IssueAct.MOVE) column.orEmpty() else title.orEmpty()).trim()
+
+/** GitHub did not say whether it made the change [act]. */
+internal fun unknownWords(act: IssueAct): String = issueWord(if (act == IssueAct.COMMENT) "unknown.comment" else if (act == IssueAct.CREATE) "unknown.create" else "unknown.change")
 
 private fun buildGhChangeCommand(
   record: IssueChangeRecord,
@@ -567,7 +588,7 @@ internal fun issueChangeAgentSentence(record: IssueChangeRecord): String? = when
     }
   }
   IssueChangeStatus.CANCELLED -> {
-    if (record.resultLine == "Not posted. j3 was closed.") "Not posted because j3 was closed."
+    if (record.resultLine == issueWord("end.closed")) "Not posted because j3 was closed."
     else "Cancelled by the user; nothing was posted."
   }
   IssueChangeStatus.PENDING_CARD, IssueChangeStatus.SENDING -> null
@@ -619,7 +640,7 @@ internal fun handleIssueCardAction(
 
   if (action == IssueCardAction.CANCEL) {
     if (existing.status != IssueChangeStatus.PENDING_CARD) return@synchronized existing
-    val cancelled = existing.copy(status = IssueChangeStatus.CANCELLED, resultLine = "Not posted.", canTryAgain = false, bodyShown = existing.bodyShown?.take(200))
+    val cancelled = existing.copy(status = IssueChangeStatus.CANCELLED, resultLine = issueWord("end.cancel"), canTryAgain = false, bodyShown = existing.bodyShown?.take(200))
     updateRecord(cancelled)
     return@synchronized cancelled
   }
@@ -627,7 +648,7 @@ internal fun handleIssueCardAction(
   val working = when (action) {
     IssueCardAction.TRY_AGAIN -> {
       if (existing.status != IssueChangeStatus.FAILED_NOT_SENT || !existing.canTryAgain) return@synchronized existing
-      existing.copy(status = IssueChangeStatus.PENDING_CARD, resultLine = null, canTryAgain = false)
+      existing.copy(status = IssueChangeStatus.PENDING_CARD, resultLine = null, canTryAgain = false, told = false, signedOut = false, attempts = existing.attempts + 1)
     }
     IssueCardAction.CONFIRM, IssueCardAction.DONT_ASK_AGAIN -> {
       if (existing.status != IssueChangeStatus.PENDING_CARD) return@synchronized existing
@@ -640,7 +661,7 @@ internal fun handleIssueCardAction(
   if (recentSendCount(thread.issueChanges, now) >= ISSUE_CHANGES_PER_HOUR) {
     val limited = working.copy(
       status = IssueChangeStatus.FAILED_NOT_SENT,
-      resultLine = "Not posted. This thread reached the limit of $ISSUE_CHANGES_PER_HOUR GitHub changes this hour.",
+      resultLine = issueWord("end.limit", ISSUE_CHANGES_PER_HOUR),
       canTryAgain = false,
       bodyShown = working.bodyShown?.take(200),
     )
@@ -655,7 +676,7 @@ internal fun handleIssueCardAction(
       val canRetry = mayOfferTryAgain(bFail)
       val failed = working.copy(
         status = IssueChangeStatus.FAILED_NOT_SENT,
-        resultLine = "Not moved. ${ghErrorSentence(bFail)}",
+        resultLine = issueWord("end.notMoved", ghErrorSentence(bFail)),
         canTryAgain = canRetry,
         bodyShown = if (canRetry) working.bodyShown else working.bodyShown?.take(200),
       )
@@ -671,17 +692,19 @@ internal fun handleIssueCardAction(
   val freshThread = store.get(threadId) ?: return@synchronized existing
   val liveMode = freshThread.permissionMode
   if (liveContext == null || ctxFail != GhFailure.NONE) {
-    val line = if (ctxFail == GhFailure.NOT_INSTALLED) {
-      "Not posted. gh is not installed. Install GitHub CLI and sign in."
+    val line = when (ctxFail) {
+      GhFailure.NOT_INSTALLED -> issueWord("end.noGh")
+      GhFailure.AUTH_LOST -> issueWord("end.signedOut")
+      GhFailure.NO_NETWORK, GhFailure.TIMED_OUT -> issueWord("end.offline")
+      GhFailure.RATE_LIMITED -> issueWord("end.rate")
+      else -> issueWord("end.notChecked")
     }
-    else {
-      "Not posted. Could not verify the repository on GitHub."
-    }
-    val canRetry = mayOfferTryAgain(ctxFail)
+    // Only read so far: nothing can have been sent, whatever it was.
+    val canRetry = mayOfferTryAgain(ctxFail) || ctxFail == GhFailure.TIMED_OUT
     val failed = working.copy(
       status = IssueChangeStatus.FAILED_NOT_SENT,
       resultLine = line,
-      canTryAgain = canRetry,
+      canTryAgain = canRetry, signedOut = ctxFail == GhFailure.AUTH_LOST,
       bodyShown = if (canRetry) working.bodyShown else working.bodyShown?.take(200),
     )
     updateRecord(failed)
@@ -715,7 +738,7 @@ internal fun handleIssueCardAction(
     if (effectiveColumn.isNullOrBlank()) {
       val failed = working.copy(
         status = IssueChangeStatus.FAILED_NOT_SENT,
-        resultLine = "Not moved. Missing destination column.",
+        resultLine = issueWord("end.noColumn"),
         canTryAgain = false,
       )
       updateRecord(failed)
@@ -757,7 +780,9 @@ internal fun handleIssueCardAction(
   }
   // C3 & I2: Save "Don't ask again" grant ONLY after the confirmed operation succeeds
   // and only if the project's board has not changed in the meantime.
-  val boardUnchanged = currentBoardId == null || currentBoardId() == working.boardId
+  // It is for the board that the card named, with none for a project that had none.
+  val promised = working.boardId ?: working.projectBoardId
+  val boardUnchanged = currentBoardId == null || currentBoardId() == promised
   if (action == IssueCardAction.DONT_ASK_AGAIN && ended.status == IssueChangeStatus.SUCCEEDED && boardUnchanged) {
     store.setIssueAutoGrant(
       threadId,
@@ -765,7 +790,7 @@ internal fun handleIssueCardAction(
         repoId = liveContext.repoId,
         accountHash = liveContext.accountHash,
         isPublic = liveContext.isPublic,
-        boardId = working.boardId,
+        boardId = promised,
       ),
     )
   }

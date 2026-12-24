@@ -215,6 +215,13 @@ data class ChatState(
   /** The questions of the agent that the user has not answered; null for none. [questionsAside]: the key of the last message that the user wrote since. */
   val questions: j3.threads.QuestionSet? = null,
   val questionsAside: String? = null,
+  /** The change on GitHub that the user is asked about or that is being made, and the question for the project's board; null for none. */
+  val issue: j3.talk.IssueChangeRecord? = null,
+  val boardAsk: BoardPickerCardState? = null,
+  /** The id of the thread's agent, for the badge of that card. */
+  val issueAgent: String = "",
+  /** The changes that did not go and can be tried again. */
+  val issuesAgain: Set<String> = emptySet(),
   /** All question sets of the thread, by id: an answer names its set. */
   val questionSets: Map<String, j3.threads.QuestionSet> = emptyMap(),
   /** What the thread waits for on GitHub. */
@@ -971,6 +978,31 @@ class ChatViewModel(
       false
     }
   }
+
+  /** Where the project of [thread] is on GitHub, as the changes of the thread say it; else the folder's name. */
+  private fun boardRepo(thread: J3Thread): String = thread.issueChanges.lastOrNull()?.repo ?: talk()?.repoFor(thread) ?: j3.talk.projectName(thread.projectPath)
+
+  /** A press on the card or the line of the change [id] on GitHub. It ends when GitHub answered; the press goes on when the tab is closed. */
+  internal suspend fun pressIssue(id: String, action: j3.talk.IssueCardAction) = deskWork { it.press(threadId, id, action) }
+
+  internal suspend fun pickBoard(board: j3.talk.GitHubBoardOption?) = deskWork { it.pick(threadId, board) }
+
+  internal suspend fun boardLater() = deskWork { it.later(threadId) }
+
+  /** `Look again` and `Pick a board`: j3 asks GitHub for the boards. */
+  internal suspend fun lookForBoards() = deskWork { if (store.get(threadId)?.boardAsk != null) it.lookAgain(threadId) else it.askForBoard(threadId) }
+
+  private suspend fun deskWork(work: (j3.talk.IssueDesk) -> Unit) = scope.launch(Dispatchers.IO) {
+    val desk = desk ?: talk()?.issueDesk ?: return@launch
+    try { work(desk) }
+    catch (e: Exception) {
+      com.intellij.diagnostic.rethrowControlFlowException(e)
+      com.intellij.openapi.diagnostic.Logger.getInstance(ChatViewModel::class.java).warn("j3: a press on a card of GitHub was not carried out (${e.javaClass.simpleName})")
+    }
+  }.join()
+
+  /** For a test: the desk of no app. */
+  internal var desk: j3.talk.IssueDesk? = null
 
   /** `Stop waiting` for the wait [id]. */
   internal fun stopWaiting(id: String): Job = scope.launch(Dispatchers.IO) { j3.talk.stopWait(store, threadId, id, System.currentTimeMillis(), byUser = true) }
@@ -2603,6 +2635,10 @@ class ChatViewModel(
       decisionQuestions = decisions.associate { it.decision.id to it.decision.question },
       questions = asked,
       questionsAside = asked?.let { items.subList(items.indexOfLast { item -> item.key == "qset-${it.id}" } + 1, items.size) }?.lastOrNull { it is TranscriptItem.UserMessage && !it.stop }?.key,
+      issue = thread?.let { j3.talk.issueOnCard(it) },
+      issueAgent = thread?.agentId.orEmpty(),
+      boardAsk = thread?.let { now -> j3.talk.boardOnCard(now)?.let { BoardPickerCardState(j3.talk.projectName(now.projectPath), boardRepo(now), it) } },
+      issuesAgain = thread?.issueChanges.orEmpty().filter { it.canTryAgain }.mapTo(HashSet()) { it.id },
       questionSets = items.mapNotNull { (it as? TranscriptItem.Notice)?.questionSet }.associateBy { it.id },
       waits = thread?.waits?.filter { it.outcome == null }.orEmpty().takeIf { thread?.archivedAt == null && thread?.state != ThreadState.SETTLED }.orEmpty(),
       continueStrip = thread?.takeIf { it.archivedAt == null && it.state != ThreadState.SETTLED }?.let { ContinueStripState.from(it) },

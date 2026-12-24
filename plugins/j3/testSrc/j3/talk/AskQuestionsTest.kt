@@ -233,7 +233,7 @@ class AskQuestionsTest {
             assertTrue(TOOL_WAIT_FOR in names)
             assertTrue(TOOL_STOP_WAITING in names)
             assertFalse(TOOL_ASK_DECISION in names)
-            assertTrue(names.none { it.startsWith("issue_") }, "$names")
+            assertTrue(names.containsAll(issueToolNames), "$names")
             assertTrue("Ask up to four" in instructions)
             assertTrue("Wait for a run" in instructions)
             // Not in a project that was taken out of j3, and not in a thread that is archived.

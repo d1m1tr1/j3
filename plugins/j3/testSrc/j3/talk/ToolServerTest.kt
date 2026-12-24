@@ -1064,7 +1064,7 @@ class ToolServerTest {
   @Test
   fun artifactIdsBelongToOneThreadEvenForTheSameFile() = withArtifactClients { store, thread, file, here, other ->
     assertEquals(setOf("list_artifacts", "read_artifact", "show_artifact", "show_file", "compare_previews", "editor_context", "show_location") +
-                 codeToolNames + feedbackTools + waitToolNames + (decisionTools - TOOL_ASK_DECISION),
+                 codeToolNames + feedbackTools + waitToolNames + issueToolNames + (decisionTools - TOOL_ASK_DECISION),
                  names(here.ask(LIST)).toSet())
     val doc = here.listedDocument()
     assertEquals("Picker", doc.getValue("title").jsonPrimitive.content)

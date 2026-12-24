@@ -88,20 +88,30 @@ internal fun WaitEndLine(wait: ThreadWait) = WaitLine(
 @Composable
 private fun Dot(ink: androidx.compose.ui.graphics.Color) = androidx.compose.foundation.Canvas(Modifier.size(DOT.dp)) { drawCircle(ink) }
 
+/** What stands before the line of something that ended on GitHub. */
+internal enum class GitHubMark { GOOD, BAD, WARN, QUIET }
+
+/** The line of a change on GitHub that ended (F5): it is read out once. [link] is pressed with [onLink]. */
+@Composable
+internal fun GitHubLine(mark: GitHubMark, words: String, link: String?, onLink: () -> Unit) = MarkedLine(
+  { when (mark) { GitHubMark.GOOD -> LineIcon(CHECK_ICON, Kit.colors.success); GitHubMark.BAD -> LineIcon(CROSS_ICON, Kit.colors.danger); GitHubMark.WARN -> Dot(Kit.colors.warning); GitHubMark.QUIET -> Dot(Kit.colors.inkMuted) } },
+  words, said = true, listOfNotNull(link?.let { it to onLink }),
+)
+
+@Composable
+private fun WaitLine(mark: @Composable () -> Unit, words: String, said: Boolean, url: String?, stop: (() -> Unit)?) = MarkedLine(
+  mark, words, said, listOfNotNull(url?.let { page -> waitWord("link.open") to { com.intellij.ide.BrowserUtil.browse(page) } }, stop?.let { waitWord("link.stop") to it }),
+)
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun WaitLine(mark: @Composable () -> Unit, words: String, said: Boolean, url: String?, stop: (() -> Unit)?) {
+private fun MarkedLine(mark: @Composable () -> Unit, words: String, said: Boolean, links: List<Pair<String, () -> Unit>>) {
   Row(horizontalArrangement = Arrangement.spacedBy(S.s2)) {
     // Beside the first line of the words.
     Box(Modifier.size(MARK.dp, Kit.type.body.lineHeight.value.dp), contentAlignment = Alignment.Center) { mark() }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(S.s2), verticalArrangement = Arrangement.spacedBy(S.s0_5)) {
       BasicText(words, if (said) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier, style = Kit.type.body.copy(color = Kit.colors.inkMuted))
-      DisableSelection {
-        if (url != null) WordLink(waitWord("link.open")) { com.intellij.ide.BrowserUtil.browse(url) }
-      }
-      DisableSelection {
-        if (stop != null) WordLink(waitWord("link.stop"), stop)
-      }
+      for ((text, press) in links) DisableSelection { WordLink(text, press) }
     }
   }
 }

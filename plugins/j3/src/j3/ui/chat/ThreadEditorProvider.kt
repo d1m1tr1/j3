@@ -50,6 +50,8 @@ internal class ThreadEditor(project: Project, private val threadFile: ThreadVirt
   internal val stateForDev: ChatState get() = model.state.value
   internal suspend fun answerForDev(set: j3.threads.QuestionSet, answers: List<j3.threads.QuestionAnswer>?): Boolean = model.answerQuestions(set, answers)
   internal fun continueForDev() = model.continueAgent()
+  internal suspend fun issueForDev(id: String, action: j3.talk.IssueCardAction) = model.pressIssue(id, action)
+  internal suspend fun boardForDev(board: j3.talk.GitHubBoardOption?) = model.pickBoard(board)
   internal val versionLineForDev: VersionLine? get() = model.versionLine.value
   internal fun versionActionForDev(link: VersionLink) = model.versionLine.value?.let { model.versionAction(link, it) }
   internal fun hideVersionForDev() = model.versionLine.value?.let(model::hideVersion)

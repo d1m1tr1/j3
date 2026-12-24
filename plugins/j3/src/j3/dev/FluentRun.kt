@@ -52,6 +52,7 @@ import j3.ui.threadsPanelState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.awt.Color
@@ -138,10 +139,145 @@ private suspend fun fluentFrames(picture: Path): Int {
   return made
 }
 
+/** What the stand-in for `gh` says of issues and boards. What is sent through it goes into the file `sent`. The PATH of a dev run has no other program. */
+private fun issueGitHub(gh: Path, sent: Path) {
+  val board = """{"id":"B1","title":"Shop roadmap","closed":false,"viewerCanUpdate":true,"owner":{"login":"acme"},"items":{"totalCount":48},"fields":{"nodes":[{"name":"Status","options":[{"name":"In progress"},{"name":"Ready for test"}]}]}}"""
+  Files.writeString(gh, """
+    #!/bin/sh
+    said=$(/bin/cat)
+    case "$*" in
+      *graphql*) case "${'$'}said" in
+        *updateProjectV2ItemFieldValue*) echo "move" >> "$sent"; echo '{"data":{"updateProjectV2ItemFieldValue":{"projectV2Item":{"id":"C1"}}}}' ;;
+        *projectItems*) echo '{"data":{"repository":{"issue":{"id":"I1","projectItems":{"pageInfo":{"hasNextPage":false},"nodes":[{"id":"C1","project":{"id":"B1"},"fieldValueByName":{"name":"In progress"}}]}}},"node":{"fields":{"pageInfo":{"hasNextPage":false},"nodes":[{"id":"F1","name":"Status","options":[{"id":"o1","name":"In progress"},{"id":"o2","name":"Ready for test"}]}]}}}}' ;;
+        *organization*|*viewer\ *) echo '{"data":{}}' ;;
+        *) echo '{"data":{"repository":{"projectsV2":{"nodes":[$board]}}}}' ;;
+      esac ;;
+      *"-X POST"*) echo "post" >> "$sent"; echo '{"id":1,"html_url":"https://github.com/acme/shop/issues/92#c"}' ;;
+      *" user") echo '{"id":5,"login":"someone"}' ;;
+      *issues/92) echo '{"number":92,"state":"open","title":"Checkout is slow","body":"","updated_at":"2026-12-24T10:00:00Z","html_url":"https://github.com/acme/shop/issues/92"}' ;;
+      *repos/acme/shop) echo '{"id":9,"private":false}' ;;
+      *) echo "not found (HTTP 404)" >&2; exit 1 ;;
+    esac
+  """.trimIndent() + "\n")
+  gh.toFile().setExecutable(true)
+}
+
+/** Replay calls the real tools: a comment is asked for on a card and posted once, the board of the project is asked for, and a card is moved. */
+private suspend fun issueSteps(
+  project: Project, dir: Path, gh: Path, remember: (String) -> Unit, step: suspend (String, suspend () -> List<String?>) -> Unit, until: suspend (String, Int, () -> Any?, () -> Boolean) -> Unit,
+) {
+  val sessions = ThreadSessions.getInstance()
+  val store = sessions.store
+  val sent = dir.resolve("sent")
+  val slug = J3Paths.home().resolve("fake-gh").resolve(j3.pulls.DEV_SLUG_FILE)
+  val slugBefore = withContext(Dispatchers.IO) {
+    issueGitHub(gh, sent)
+    Files.createDirectories(slug.parent)
+    (if (Files.isRegularFile(slug)) Files.readString(slug) else null).also { Files.writeString(slug, "acme/shop") }
+  }
+  val settings = j3.settings.J3SettingsService.getInstance()
+  val folder = J3Paths.workspace().toString()
+  val boardBefore = settings.values.value.projectBoards[folder]
+  try {
+    settings.change { it.copy(projectBoards = it.projectBoards - folder) }
+    val id = store.create(folder, j3.agents.AgentDefinitions.replay.id, null, "Checkout is slow").id
+    remember(id)
+    val file = project.service<ThreadFiles>().file(id)
+    val tab = withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(file, true).filterIsInstance<ThreadEditor>().first() }
+    val session = sessions.get(id)
+    suspend fun shot(name: String) = inBothThemes { theme -> draw(tab.component, J3Paths.home().resolve("dev-frame-fluent-tab-$name-$theme.png")) }
+    fun ends() = store.transcript(id).filterIsInstance<TranscriptItem.Notice>().filter { it.issueEnd != null }.map { it.text }
+    fun turns() = store.transcript(id).count { j3.ui.chat.startsTurn(it) }
+    fun posts() = if (Files.isRegularFile(sent)) Files.readAllLines(sent) else emptyList()
+    until("the tab has read its thread", 20, { "" }) { !tab.stateForDev.loading }
+    step("a comment waits on its card, and one press posts it once") {
+      tab.sendForDev("""talk: issue_change {"act":"comment","number":92,"body":"@mara the slow part is the tax lookup.\nFixed in 4f2c1aa.","request_id":"d1"}""")
+      until("the card", 20, { store.transcript(id).takeLast(3) }) { tab.stateForDev.issue != null && !session.busy }
+      delay(500)
+      shot("issue")
+      val card = tab.stateForDev.issue!!
+      val status = j3.ui.threadStatus(store.get(id)!!)
+      kotlinx.coroutines.coroutineScope { repeat(3) { launch { tab.issueForDev(card.id, j3.talk.IssueCardAction.CONFIRM) } } }
+      until("a turn of its own", 20, { ends() }) { turns() == 2 && !session.busy }
+      listOf("sent ${posts()}".takeIf { posts() != listOf("post") }, "the line is ${ends()}".takeIf { ends() != listOf("Commented on #92") }, "the thread was $status".takeIf { status != j3.ui.ThreadStatus.CONTINUE })
+    }
+    step("the board is asked for once and picking moves nothing, then a card is moved") {
+      fun move(n: Int) = """talk: issue_change {"act":"move","number":92,"column":"Ready for test","version":"${j3.talk.issueVersion("2026-12-24T10:00:00Z", "B1", "C1", "F1", "In progress")}","request_id":"m$n"}"""
+      tab.sendForDev(move(1))
+      until("the question", 20, { store.transcript(id).takeLast(3) }) { tab.stateForDev.boardAsk != null && !session.busy }
+      delay(500)
+      shot("board")
+      tab.boardForDev(tab.stateForDev.boardAsk!!.ask.boards.single())
+      until("the agent has the columns", 20, { turns() }) { turns() == 4 && !session.busy }
+      val afterPick = posts().size
+      tab.sendForDev(move(2))
+      until("the card of the move", 20, { store.transcript(id).takeLast(3) }) { tab.stateForDev.issue != null && !session.busy }
+      delay(500)
+      shot("move")
+      tab.issueForDev(tab.stateForDev.issue!!.id, j3.talk.IssueCardAction.DONT_ASK_AGAIN)
+      until("it is told", 20, { ends() }) { turns() == 6 && !session.busy }
+      delay(500)
+      shot("moved")
+      listOf("the pick sent something".takeIf { afterPick != 1 }, "sent ${posts()}".takeIf { posts() != listOf("post", "move") }, "the line is ${ends().last()}".takeIf { ends().last() != "Moved #92 to Ready for test" },
+             "no permission was kept".takeIf { store.get(id)!!.issueAutoGrant?.boardId != "B1" })
+    }
+  }
+  finally {
+    withContext(NonCancellable + Dispatchers.IO) {
+      if (slugBefore == null) Files.deleteIfExists(slug) else Files.writeString(slug, slugBefore)
+      settings.change { it.copy(projectBoards = if (boardBefore == null) it.projectBoards - folder else it.projectBoards + (folder to boardBefore)) }
+    }
+  }
+}
+
+/** The frames F5 and F6 from made-up states, at the widths of the board. */
+private suspend fun issueFrames(): Int {
+  val create = j3.talk.IssueChangeRecord(
+    "c", "r", j3.talk.IssueAct.CREATE, "acme/shop", "9", "a", isPublic = true, title = "Totals are rounded per line", labels = listOf("bug"), asked = true, boardTitle = "Shop roadmap", boardOwner = "acme",
+    bodyShown = "An order with three lines can be one cent off.\n\nSteps: add three goods at 0.335 and look at the total.\nExpected: 1.01. Seen: 1.02.",
+  )
+  val comment = create.copy(act = j3.talk.IssueAct.COMMENT, number = 92, title = null, labels = emptyList(), issueTitle = "Checkout is slow", bodyShown = "@mara the slow part is the tax lookup.\nFixed in 4f2c1aa.")
+  val edit = comment.copy(act = j3.talk.IssueAct.EDIT, oldBody = "The checkout takes 4 s.\nWe do not know why.", bodyShown = "The checkout takes 4 s.\nThe tax lookup takes 3 s.\nKeep the rates for a day.")
+  val move = comment.copy(act = j3.talk.IssueAct.MOVE, bodyShown = null, fromColumn = "In progress", toColumn = "Ready for test")
+  val boards = listOf(j3.talk.GitHubBoardOption("B1", "Shop roadmap", "acme", 48, true, listOf("Ready")), j3.talk.GitHubBoardOption("B2", "Everything", "acme", 210, false, listOf("Ready")), j3.talk.GitHubBoardOption("B3", "Ideas", "mine", 12, false, listOf("Ready")))
+  @Composable
+  fun Card(record: j3.talk.IssueChangeRecord, mode: j3.permissions.PermissionMode, always: Boolean = false, posting: Boolean = false) =
+    j3.ui.chat.IssueCard(j3.ui.chat.IssueChangeCardState(record, mode, always, posting), "claude", "Claude Code", true, S.s8 * 10, {}, {}, {})
+  @Composable
+  fun Board(ask: j3.talk.BoardAsk) = j3.ui.chat.BoardCard(j3.ui.chat.BoardPickerCardState("shop", "acme/shop", ask), true, {}, {}, {}, {})
+  fun row(name: String, choice: j3.talk.ProjectBoardChoice?) = j3.ui.chat.ProjectBoardRowState("/x/$name", name, choice)
+  val frames = listOf<Triple<String, Int, @Composable () -> Unit>>(
+    Triple("f5-create", 648) { Card(create, j3.permissions.PermissionMode.SUPERVISED) },
+    Triple("f5-comment", 328) { Card(comment, j3.permissions.PermissionMode.AUTO) },
+    Triple("f5-edit", 328) { Card(edit, j3.permissions.PermissionMode.AUTO_ACCEPT_EDITS) },
+    Triple("f5-move", 328) { Card(move, j3.permissions.PermissionMode.SUPERVISED, always = true) },
+    Triple("f5-posting", 328) { Card(comment, j3.permissions.PermissionMode.SUPERVISED, posting = true) },
+    Triple("f6-asked", 648) { Board(j3.talk.BoardAsk(boards)) },
+    Triple("f6-right", 648) { Board(j3.talk.BoardAsk(noRight = true)) },
+    Triple("f6-settings", 680) { j3.settings.BoardRows(listOf(row("price-feed", null), row("website", j3.talk.ProjectBoardChoice(none = true)), row("shop", j3.talk.ProjectBoardChoice("B1", "Shop roadmap", "acme"))), j3.settings.BoardChoices({ j3.talk.BoardAsk() }, { _, _ -> })) },
+    Triple("f5-details", 328) {
+      DetailsView(DetailsFacts(title = "Round the cart totals", threadId = "t", started = true, thread = listOf(
+        FactRow("Agent", "Claude Code"), FactRow("Mode", "Supervised", "· Normal"),
+        FactRow(j3.talk.issueWord("details.name"), j3.talk.issueWord("details.value"), style = j3.ui.details.FactStyle.DIM, link = j3.ui.details.FactLink(j3.talk.issueWord("details.again"), "claude", asksAgain = true)),
+      )), emptySet())
+    },
+  )
+  var made = 0
+  inBothThemes { theme ->
+    for ((name, width, content) in frames) {
+      val image = withContext(Dispatchers.EDT) { StatesSheet.compose(width, 1_200, frames = 20) { Box(Modifier.fillMaxWidth().background(Kit.colors.surfaceIsland).padding(S.s3)) { content() } } }
+      withContext(Dispatchers.IO) { ImageIO.write(image, "png", J3Paths.home().resolve("dev-frame-fluent-$name-$theme.png").toFile()) }
+      made++
+    }
+  }
+  return made
+}
+
 /**
  * `fluent-run` (#92, dev home only): the questions of an agent and what a thread waits for on GitHub, in a tab of a Replay thread, through the real
  * stores, the real session and the real look at GitHub with a stand-in for `gh` in the dev home. Answers are sent and start one turn; a run ends and starts one;
- * after three ends the fourth waits for `Continue`. The conversation holds no message of the user for any of it. The tab and the frames F2 and F3 of
+ * after three ends the fourth waits for `Continue`. The conversation holds no message of the user for any of it. Then Replay calls `issue_change`: a comment
+ * and a move go once each after a press, and the board is asked for once. The tab and the frames F2, F3, F5 and F6 of
  * board FluentTools are drawn in j3 Light and j3 Dark (`dev-frame-fluent-<frame>-<light|dark>.png`). No agent but Replay runs, and the user's `gh` is never started.
  */
 internal suspend fun fluentRun(project: Project, remember: (String) -> Unit, say: (String) -> Unit): String {
@@ -217,7 +353,8 @@ internal suspend fun fluentRun(project: Project, remember: (String) -> Unit, say
       until("it goes on") { turns() == before + 1 && !session.busy && tab.stateForDev.continueStrip == null }
       listOf("it went on by itself".takeIf { before != 3 }, "the user's messages are ${ofUser()}".takeIf { ofUser() != 1 })
     }
-    return "wrong=$wrong steps=$steps pictures=${fluentFrames(picture)}; Replay and a stand-in for gh only"
+    issueSteps(project, dir, gh, remember, ::step, ::until)
+    return "wrong=$wrong steps=$steps pictures=${fluentFrames(picture) + issueFrames()}; Replay and a stand-in for gh only"
   }
   finally {
     withContext(NonCancellable + Dispatchers.IO) {

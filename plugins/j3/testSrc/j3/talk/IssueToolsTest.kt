@@ -151,9 +151,6 @@ class IssueToolsTest {
     // Mismatched body hash refused before sending.
     val hashMismatch = executeIssueChangeOnce(record, "Tampered body", {}) { _, _ -> error("must not run") }
     assertEquals(IssueChangeStatus.FAILED_NOT_SENT, hashMismatch.status)
-
-    // Feature gate stays false.
-    assertFalse(FLUENT_ISSUES_ENABLED)
   }
 
   @Test
