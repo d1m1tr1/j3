@@ -4,6 +4,7 @@ import j3.threads.J3Thread
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.doubleOrNull
@@ -42,6 +43,45 @@ fun codexLimits(json: String): List<UsageLimit> {
   }
 }
 
+/**
+ * Reads Antigravity's `agy usage --json` output: `command.data.groups[].buckets[]`. A missing `remaining_fraction`
+ * stays `null` (never 0% or 100%); an absent or epoch (`<= 0`) `reset_time` stays `null`. Group-prefixed kinds prevent
+ * `3p-*` buckets from colliding with `gemini-*` buckets. Anything unexpected gives nothing.
+ */
+fun antigravityLimits(json: String): List<UsageLimit> {
+  val root = runCatching { Json.parseToJsonElement(json) }.getOrNull() as? JsonObject ?: return emptyList()
+  if ((root["status"] as? JsonPrimitive)?.takeIf { it.isString }?.content != "SUCCESS") return emptyList()
+  val command = root["command"] as? JsonObject ?: return emptyList()
+  if ((command["name"] as? JsonPrimitive)?.takeIf { it.isString }?.content != "usage") return emptyList()
+  val groups = (command["data"] as? JsonObject)?.get("groups") as? JsonArray ?: return emptyList()
+  val out = mutableListOf<UsageLimit>()
+  for (groupEl in groups) {
+    val group = groupEl as? JsonObject ?: continue
+    val buckets = group["buckets"] as? JsonArray ?: continue
+    for (bucketEl in buckets) {
+      val bucket = bucketEl as? JsonObject ?: continue
+      val id = (bucket["id"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() } ?: continue
+      val remaining = (bucket["remaining_fraction"] as? JsonPrimitive)?.takeIf { !it.isString }?.doubleOrNull
+        ?.takeIf { it.isFinite() && it in 0.0..1.0 }
+      val used = remaining?.let { ((1.0 - it) * 100.0).coerceIn(0.0, 100.0) }
+      val resets = (bucket["reset_time"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        ?.let { runCatching { Instant.parse(it).epochSecond }.getOrNull() }
+        ?.takeIf { it > 0 }
+      if (used == null && resets == null) continue
+      val kind = when (id) {
+        "gemini-5h" -> "five_hour"
+        "gemini-weekly" -> "seven_day"
+        "3p-5h" -> "agy_3p_five_hour"
+        "3p-weekly" -> "agy_3p_seven_day"
+        else -> "agy_$id"
+      }
+      val status = if (remaining != null && remaining <= 0.0) "rejected" else null
+      out += UsageLimit(kind, status, used, resets)
+    }
+  }
+  return out
+}
+
 /** What the sessions of the agent [agentId] in [thread] reported: the one it has now, those of its closed segments, and the one that waits for a return. */
 fun usagesOf(thread: J3Thread, agentId: String): List<ThreadUsage> =
   thread.segments.filter { it.agent.id == agentId }.mapNotNull { it.usage } +
@@ -78,6 +118,10 @@ fun afterFailedRead(known: AgentLimits?, now: Long, keepSeconds: Long = 20 * 60)
  */
 fun afterCodexRead(known: AgentLimits?, limits: List<UsageLimit>?, now: Long): AgentLimits? =
   if (limits != null) AgentLimits("Codex", limits, now) else afterFailedRead(known, now)
+
+/** What to show after asking Antigravity (`agy usage --json`): the answer dated now, or what [afterFailedRead] keeps. */
+fun afterAntigravityRead(known: AgentLimits?, limits: List<UsageLimit>?, now: Long): AgentLimits? =
+  if (limits != null) AgentLimits("Antigravity", limits, now) else afterFailedRead(known, now)
 
 /** One window in the detail popup: `5-hour limit`, 91, FULL, `resets in 38m`. [percent] is null when the agent gave none. */
 data class UsageRow(val label: String, val percent: Int?, val level: MeterLevel, val detail: String)
@@ -124,9 +168,10 @@ fun usagePanels(
 }
 
 private fun nothingKnown(agent: String) = when (agent) {
-  // Claude tells its limits only with a turn; Codex is asked as the popup opens, so no numbers after that means no answer.
+  // Claude tells its limits only with a turn; Codex and Antigravity are asked as the popup opens, so no numbers after that means no answer.
   "Claude" -> "Reported with Claude's next turn"
   "Codex" -> "Codex did not answer. Is it signed in?"
+  "Antigravity" -> "Antigravity did not answer. Is it signed in?"
   else -> "Nothing reported yet"
 }
 
@@ -148,6 +193,8 @@ private fun shortName(kind: String?): String = when {
   kind == "seven_day_opus" -> "week Opus"
   kind == "seven_day_sonnet" -> "week Sonnet"
   kind == "seven_day_overage_included" -> "week+"
+  kind == "agy_3p_five_hour" -> "3p 5h"
+  kind == "agy_3p_seven_day" -> "3p week"
   kind != null && kind.startsWith("minutes_") -> kind.removePrefix("minutes_").toLongOrNull()?.let { m ->
     when {
       m % 1440 == 0L -> "${m / 1440}d"
@@ -158,7 +205,48 @@ private fun shortName(kind: String?): String = when {
   else -> "limit"
 }
 
-private fun live(limits: List<UsageLimit>, now: Long) = limits.filter { it.resetsAt == null || it.resetsAt > now }
+/** A window in compact form for the icon-based bottom status bar (`5h`, `w`). */
+internal fun compactShortName(kind: String?): String = when {
+  kind == "five_hour" -> "5h"
+  kind == "seven_day" -> "w"
+  kind == "seven_day_opus" -> "w Opus"
+  kind == "seven_day_sonnet" -> "w Sonnet"
+  kind == "seven_day_overage_included" -> "w+"
+  kind == "agy_3p_five_hour" -> "3p 5h"
+  kind == "agy_3p_seven_day" -> "3p w"
+  else -> shortName(kind)
+}
+
+/** One compact window segment in the bottom bar: label (`5h`/`w`), value (`42%`/`reached`), and alert level. */
+data class UsageBarPart(val label: String, val value: String, val level: MeterLevel)
+
+/** One agent group in the compact bottom bar: agent name (for its badge icon) and live window segments. */
+data class UsageBarItem(val agent: String, val parts: List<UsageBarPart>)
+
+private fun live(limits: List<UsageLimit>, now: Long) = limits.filter {
+  (it.resetsAt == null || it.resetsAt > now) &&
+    // Hide unused Antigravity 3rd-party pools until used or given a reset window.
+    !(it.kind?.startsWith("agy_3p_") == true && (it.usedPercent == null || it.usedPercent <= 0.0) && it.resetsAt == null)
+}
+
+/** Compact model for the icon-based bottom status bar: `[C] w 47%  [X] w 65%  [A] 5h 42% · w 11%`. */
+fun usageBarItems(usage: List<AgentLimits>, now: Long): List<UsageBarItem> = usage.mapNotNull { agent ->
+  val parts = live(agent.limits, now).mapNotNull { limit ->
+    val reached = limit.status == "rejected"
+    val percent = limit.usedPercent?.roundToInt()?.coerceIn(0, 100)
+    val level = when {
+      reached -> MeterLevel.FULL
+      limit.status?.contains("warning") == true -> maxOf(MeterLevel.HIGH, meterLevel(percent ?: 0))
+      else -> meterLevel(percent ?: 0)
+    }
+    when {
+      reached -> UsageBarPart(compactShortName(limit.kind), "reached", MeterLevel.FULL)
+      percent != null -> UsageBarPart(compactShortName(limit.kind), "$percent%", level)
+      else -> null
+    }
+  }
+  if (parts.isEmpty()) null else UsageBarItem(agent.agent, parts)
+}
 
 /**
  * One line for the bottom bar: `Claude 5h 42% · week 18%     Codex week 10%`. A window that has reset since it was
@@ -188,6 +276,9 @@ const val CODEX_EVERY_MS: Long = 5 * 60_000L
 
 /** Whether a thread of Codex works now: the only time Codex is asked for the account's limits without the user asking. */
 fun codexWorking(threads: List<J3Thread>): Boolean = threads.any { it.agentId == "codex" && it.state == j3.threads.ThreadState.WORKING }
+
+/** Whether a thread of Antigravity works now: the only time Antigravity is asked for its limits without the user asking. */
+fun antigravityWorking(threads: List<J3Thread>): Boolean = threads.any { it.agentId == "antigravity" && it.state == j3.threads.ThreadState.WORKING }
 
 /**
  * How long from [nowMs] until Codex may be asked by itself again: [everyMs] after it was last asked ([lastAskedMs];

@@ -26,6 +26,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
+import kotlin.io.path.deleteRecursively
 
 private val LOG = logger<AccountUsageService>()
 
@@ -137,6 +138,77 @@ fun readCodexLimits(codex: String, env: Map<String, String>, timeoutMs: Long = 1
 
 private const val QUESTION = 2
 
+/** The limits of the installed Antigravity (`agy usage --json`). Nothing is started when it is missing or too old. */
+suspend fun installedAntigravityLimits(gate: AgentGate = AGENT_GATE): List<UsageLimit>? = gate.check(gateId("antigravity")) { track ->
+  try {
+    val ready = AgentPrograms.ready("antigravity")
+    // An update cuts it off: the read is interrupted, and ends its program first.
+    runInterruptible(Dispatchers.IO) { readAntigravityLimits(ready.program.path, ready.env, ended = { track(java.util.concurrent.CompletableFuture.completedFuture(it)) }) }
+  }
+  catch (_: ProgramProblem) { null }
+}
+
+/**
+ * Runs `<agy> usage --json` in an empty temp folder with stderr discarded, no prompt, and no conversation entry.
+ * Only parsed numbers are kept; nothing printed is logged. Reports `unsure` if listing descendant processes failed.
+ */
+fun readAntigravityLimits(agy: String, env: Map<String, String>, timeoutMs: Long = 15_000, ended: (AgentEnd) -> Unit = {}): List<UsageLimit>? {
+  val folder = java.nio.file.Files.createTempDirectory("j3-agy-usage")
+  val builder = ProcessBuilder(agy, "usage", "--json").directory(folder.toFile()).redirectError(ProcessBuilder.Redirect.DISCARD)
+  builder.environment().putAll(env)
+  val process = try {
+    builder.start()
+  }
+  catch (_: Exception) {
+    @OptIn(kotlin.io.path.ExperimentalPathApi::class)
+    try { folder.deleteRecursively() } catch (_: Exception) {}
+    return null
+  }
+  val children = LinkedHashSet<ProcessHandle>()
+  var unsure = false
+  fun remember() {
+    if (runCatching { children.addAll(process.descendants().toList()) }.isFailure) unsure = true
+  }
+  remember()
+  try { process.outputStream.close() } catch (_: Exception) {}
+  try {
+    val answer = java.util.concurrent.CompletableFuture.supplyAsync {
+      runCatching { process.inputStream.readNBytes(256 * 1024 + 1) }.getOrNull()
+    }
+    val bytes = try {
+      answer.get(timeoutMs, TimeUnit.MILLISECONDS)
+    }
+    catch (_: InterruptedException) {
+      Thread.currentThread().interrupt()
+      null
+    }
+    catch (_: Exception) {
+      null
+    }
+    remember()
+    if (bytes == null || bytes.size > 256 * 1024) return null
+    val ok = runCatching { process.waitFor(2, TimeUnit.SECONDS) && process.exitValue() == 0 }.getOrDefault(false)
+    if (!ok) return null
+    return antigravityLimits(bytes.toString(Charsets.UTF_8)).takeIf { it.isNotEmpty() }
+  }
+  catch (_: Exception) {
+    return null
+  }
+  finally {
+    runCatching { remember() }
+    val all = children + process.toHandle()
+    all.forEach { runCatching { it.destroy() } }
+    if (!awaitGone(all.toList(), 2_000)) {
+      all.filter { it.isAlive }.forEach { runCatching { it.destroyForcibly() } }
+      awaitGone(all.toList(), 2_000)
+    }
+    ended(AgentEnd(all.filter { it.isAlive }, unsure = unsure))
+    runCatching { process.inputStream.close() }
+    @OptIn(kotlin.io.path.ExperimentalPathApi::class)
+    try { folder.deleteRecursively() } catch (_: Exception) {}
+  }
+}
+
 /**
  * What j3 knows about each agent's account limits. Claude's come with its turns and are read from its threads.
  * Codex sends none, so it is asked: when the user opens the popup of the bottom bar or presses its `Refresh`, and
@@ -150,7 +222,9 @@ class AccountUsageService(private val scope: CoroutineScope) {
   val usage: StateFlow<List<AgentLimits>> = _usage
 
   @Volatile private var codex: AgentLimits? = null
+  @Volatile private var antigravity: AgentLimits? = null
   private val reading = Mutex()
+  private val readingAntigravity = Mutex()
 
   init {
     scope.launch(Dispatchers.IO) {
@@ -164,10 +238,19 @@ class AccountUsageService(private val scope: CoroutineScope) {
         refreshCodex { codexAutoAskDue(codexWorking(store.list()), askedAt, System.currentTimeMillis()) }
       }
     }
+    scope.launch(Dispatchers.IO) {
+      val store = ThreadSessions.getInstance().store
+      askWhileWorking(store.revision.sample(2_000).onStart { emit(0L) }.map { antigravityWorking(store.list()) }, CODEX_EVERY_MS, { antigravityAskedAt }, System::currentTimeMillis) {
+        refreshAntigravity { codexAutoAskDue(antigravityWorking(store.list()), antigravityAskedAt, System.currentTimeMillis()) }
+      }
+    }
   }
 
   /** When Codex was last asked, by the user or for a working thread; null for never in this run. */
   @Volatile private var askedAt: Long? = null
+
+  /** When Antigravity was last asked, by the user or for a working thread; null for never in this run. */
+  @Volatile private var antigravityAskedAt: Long? = null
 
   /**
    * Asks Codex again now, when [wanted] still says so once it is this ask's turn. Codex not installed is a read that
@@ -189,13 +272,33 @@ class AccountUsageService(private val scope: CoroutineScope) {
     publish()
   }
 
+  /** Asks Antigravity (`agy usage --json`) again now, when [wanted] still says so once it is this ask's turn. */
+  suspend fun refreshAntigravity(wanted: () -> Boolean = { true }) {
+    readingAntigravity.withLock {
+      if (!wanted()) return
+      antigravityAskedAt = System.currentTimeMillis()
+      val ask = scope.async {
+        val limits = installedAntigravityLimits()
+        if (limits == null && antigravity != null) LOG.info("j3 usage: Antigravity gave no limits")
+        antigravity = afterAntigravityRead(antigravity, limits, System.currentTimeMillis() / 1000)
+      }
+      withContext(kotlinx.coroutines.NonCancellable) { ask.await() }
+    }
+    publish()
+  }
+
   /** Asks again, off the caller's thread. The job is over when the answer, or its absence, is on show. */
-  fun refresh(): Job = scope.launch { refreshCodex() }
+  fun refresh(): Job = scope.launch {
+    val c = async { refreshCodex() }
+    val a = async { refreshAntigravity() }
+    c.await()
+    a.await()
+  }
 
   // One at a time: two publishers reading at different moments must not leave the older reading on show.
   @Synchronized
   private fun publish() {
-    _usage.value = listOfNotNull(reportedLimits(ThreadSessions.getInstance().store.list(), "claude", "Claude"), codex)
+    _usage.value = listOfNotNull(reportedLimits(ThreadSessions.getInstance().store.list(), "claude", "Claude"), codex, antigravity)
   }
 
   companion object {

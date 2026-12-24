@@ -72,6 +72,8 @@ internal fun limitLabel(kind: String?): String = when (kind) {
   "seven_day_opus" -> "Weekly Opus limit"
   "seven_day_sonnet" -> "Weekly Sonnet limit"
   "seven_day_overage_included" -> "Weekly limit with extra usage"
+  "agy_3p_five_hour" -> "Claude/GPT 5h"
+  "agy_3p_seven_day" -> "Claude/GPT wk"
   else -> "Limit"
 }
 

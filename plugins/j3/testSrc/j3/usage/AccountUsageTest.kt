@@ -232,4 +232,109 @@ class AccountUsageTest {
       process.destroyForcibly()
     }
   }
+
+  @Test
+  fun `antigravityLimits parses gemini and 3p groups without collisions and treats missing remaining_fraction as null`() {
+    val sample = """
+      {
+        "conversation_id": "",
+        "status": "SUCCESS",
+        "command": {
+          "name": "usage",
+          "data": {
+            "groups": [
+              {
+                "name": "Gemini Models",
+                "buckets": [
+                  {"id": "gemini-weekly", "window": "weekly", "remaining_fraction": 0.89, "reset_time": "2026-12-30T21:41:31Z"},
+                  {"id": "gemini-5h", "window": "5h", "remaining_fraction": 0.58, "reset_time": "2026-12-24T02:41:31Z"}
+                ]
+              },
+              {
+                "name": "Claude and GPT models",
+                "buckets": [
+                  {"id": "3p-weekly", "window": "weekly", "remaining_fraction": 1},
+                  {"id": "3p-5h", "window": "5h", "remaining_fraction": 0, "reset_time": "1970-01-01T00:00:00Z"},
+                  {"id": "3p-unknown", "window": "5h", "reset_time": "2026-12-25T00:00:00Z"}
+                ]
+              }
+            ]
+          }
+        }
+      }
+    """.trimIndent()
+    val limits = antigravityLimits(sample)
+    assertEquals(5, limits.size)
+    val weekly = limits.first { it.kind == "seven_day" }
+    assertEquals(11.0, weekly.usedPercent!!, 0.01)
+    assertEquals(null, weekly.status)
+    val five = limits.first { it.kind == "five_hour" }
+    assertEquals(42.0, five.usedPercent!!, 0.01)
+    val unused3p = limits.first { it.kind == "agy_3p_seven_day" }
+    assertEquals(0.0, unused3p.usedPercent!!, 0.01)
+    assertEquals(null, unused3p.resetsAt)
+    val exhausted = limits.first { it.kind == "agy_3p_five_hour" }
+    assertEquals("rejected", exhausted.status)
+    assertEquals(null, exhausted.resetsAt)
+    val unknown = limits.first { it.kind == "agy_3p-unknown" }
+    assertEquals(null, unknown.usedPercent)
+
+    // Non-success, wrong command name, Workspace info-only, and malformed JSON return empty.
+    assertEquals(emptyList<UsageLimit>(), antigravityLimits("""{"status":"ERROR","command":{"name":"usage","data":{"groups":[]}}}"""))
+    assertEquals(emptyList<UsageLimit>(), antigravityLimits("""{"status":"SUCCESS","command":{"name":"other","data":{"groups":[]}}}"""))
+    assertEquals(emptyList<UsageLimit>(), antigravityLimits("""{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Team"}]}}}"""))
+    assertEquals(emptyList<UsageLimit>(), antigravityLimits("not json"))
+  }
+
+  @Test
+  fun `unused Antigravity 3p pool is hidden from compact bar items and default popup panels`() {
+    val now = 1_700_000_000L
+    val agy = AgentLimits(
+      "Antigravity",
+      listOf(
+        UsageLimit("five_hour", null, 42.0, now + 3600),
+        UsageLimit("seven_day", null, 11.0, now + 86400),
+        UsageLimit("agy_3p_seven_day", null, 0.0, null),
+      ),
+      now,
+    )
+    val items = usageBarItems(listOf(agy), now)
+    assertEquals(1, items.size)
+    assertEquals(listOf(UsageBarPart("5h", "42%", MeterLevel.NORMAL), UsageBarPart("w", "11%", MeterLevel.NORMAL)), items.single().parts)
+    val panel = usagePanels(listOf(agy), listOf("Antigravity"), now).single()
+    assertEquals(listOf("5-hour limit", "Weekly limit"), panel.rows.map { it.label })
+    // Missing remaining_fraction renders as null percent (popup shows –), never 0% or 100%.
+    val unknownPanel = usagePanels(listOf(AgentLimits("Antigravity", listOf(UsageLimit("five_hour", null, null, now + 600)), now)), listOf("Antigravity"), now).single()
+    assertEquals(null, unknownPanel.rows.single().percent)
+    assertEquals("Antigravity did not answer. Is it signed in?", usagePanels(emptyList(), listOf("Antigravity"), now).single().note)
+  }
+
+  @Test
+  fun `readAntigravityLimits reads fake CLI JSON and ignores errors or timeout`() {
+    val dir = java.nio.file.Files.createTempDirectory("j3-agy-test")
+    try {
+      val ok = dir.resolve("agy-ok")
+      java.nio.file.Files.writeString(
+        ok,
+        "#!/bin/sh\n[ \"$1 $2\" = \"usage --json\" ] || exit 9\necho '{\"status\":\"SUCCESS\",\"command\":{\"name\":\"usage\",\"data\":{\"groups\":[{\"buckets\":[{\"id\":\"gemini-5h\",\"remaining_fraction\":0.75}]}]}}}'\n",
+      )
+      ok.toFile().setExecutable(true)
+      val limits = readAntigravityLimits(ok.toString(), emptyMap())
+      assertEquals(listOf(UsageLimit("five_hour", null, 25.0, null)), limits)
+
+      val fail = dir.resolve("agy-fail")
+      java.nio.file.Files.writeString(fail, "#!/bin/sh\necho secret >&2\nexit 1\n")
+      fail.toFile().setExecutable(true)
+      assertEquals(null, readAntigravityLimits(fail.toString(), emptyMap()))
+
+      val slow = dir.resolve("agy-slow")
+      java.nio.file.Files.writeString(slow, "#!/bin/sh\nsleep 10\n")
+      slow.toFile().setExecutable(true)
+      assertEquals(null, readAntigravityLimits(slow.toString(), emptyMap(), timeoutMs = 150))
+    }
+    finally {
+      @OptIn(kotlin.io.path.ExperimentalPathApi::class)
+      dir.toFile().deleteRecursively()
+    }
+  }
 }
