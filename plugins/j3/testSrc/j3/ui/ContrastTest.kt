@@ -101,4 +101,17 @@ class ContrastTest {
       }
     }
   }
+
+  @Test
+  fun `disabled StatusSurface action button text reads at 4 and a half to 1 on island and frame grounds in both themes`() {
+    val token = j3.ui.kit.STATUS_DISABLED_TEXT_COLOR
+    assertEquals(KitColor.InkMuted, token)
+    for (dark in listOf(false, true)) {
+      fun of(shade: KitColor) = if (dark) shade.dark else shade.light
+      for ((name, ground) in mapOf("island" to KitColor.SurfaceIsland, "frame" to KitColor.SurfaceFrame)) {
+        val ratio = contrast(of(token), of(ground))
+        assertTrue(ratio >= TEXT_CONTRAST, "disabled StatusSurface text on $name, dark=$dark: $ratio")
+      }
+    }
+  }
 }
