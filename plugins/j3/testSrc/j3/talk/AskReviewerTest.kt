@@ -67,7 +67,9 @@ class AskReviewerTest {
     val told = CopyOnWriteArrayList<String>()
     val asked = CopyOnWriteArrayList<String>()
     val made = CopyOnWriteArrayList<WakingAgent>()
-    val worker = AgentDefinition("worker", "Claude Code", modeIds = mapOf(PermissionMode.SUPERVISED to "ask")) { WakingAgent { text -> told += text; works(this, text) } }
+    /** Set, the turn of the asking agent goes on until its end comes through here. */
+    @Volatile var working: Channel<AgentEvent>? = null
+    val worker = AgentDefinition("worker", "Claude Code", modeIds = mapOf(PermissionMode.SUPERVISED to "ask")) { WakingAgent { text -> told += text; works(this, text) }.also { it.feed = working } }
     val reviewer = AgentDefinition("rev", "Codex", modeIds = mapOf(PermissionMode.SUPERVISED to "ask")) { WakingAgent { text -> asked += text; reviews(this, text) }.also { made += it; it.feed = live; it.reads = { asked -> reads && !(leaves && asked) } } }
     val sessions = ConcurrentHashMap<String, ThreadSession>()
     fun session(id: String): ThreadSession? = store.get(id)?.takeIf { !(gone && id == this.id) }?.let { thread ->
@@ -568,6 +570,110 @@ class AskReviewerTest {
     r.await("all are settled") { listOf(lost, whole, orphan).all { r.store.get(it)!!.state == ThreadState.SETTLED } }
     assertEquals(mapOf("a" to OpinionState.UNFINISHED, "b" to OpinionState.DONE, "c" to OpinionState.DONE), r.lines().associate { it.key to it.opinion!!.state })
     assertEquals(listOf(lost, whole, more).map { SecondOpinions.resultId(it) }.toSet(), r.results().map { it.id }.toSet())
+  }
+
+  @Test
+  fun `a result that waited when j3 was closed comes after the start, once`() = rig { r ->
+    r.gone = true
+    r.ask()
+    r.await("it waits") { r.results().singleOrNull()?.state == DurableState.WAITING }
+    r.sessions.values.forEach { it.close() }
+    r.store.flushAll()
+    val again = Rig(r.scope, r.repo, ThreadStore())
+    try {
+      fun result() = again.store.get(r.id)!!.durableMessages.single { it.kind == DurableKind.AUTO_CONTINUATION }
+      assertEquals(listOf(r.id), threadsWithStoredMessages(again.store))
+      // As ThreadSessions does it at a start, both at once.
+      again.opinions.resume()
+      again.session(r.id)!!.deliverStored()
+      again.await("the agent has it") { result().state == DurableState.HANDED_OVER && again.store.list().none { it.asked != null } }
+      again.session(r.id)!!.deliverStored()
+      delay(300)
+      assertEquals(1, again.told.count { "The review by Codex" in it }, "${again.told}")
+      assertEquals(emptyList<String>(), threadsWithStoredMessages(again.store))
+    }
+    finally { again.close() }
+  }
+
+  @Test
+  fun `a Stop in the asking thread keeps the result back until Continue, and the review goes on`() = rig { r ->
+    val review = Channel<AgentEvent>(Channel.UNLIMITED)
+    r.live = review
+    r.working = Channel(Channel.UNLIMITED)
+    r.session(r.id)!!.submit("Round them")
+    r.await("the agent works") { r.told.isNotEmpty() }
+    val answer = r.ask() as OpinionAnswer.Asked
+    r.await("the reviewer works") { r.asked.isNotEmpty() }
+    r.session(r.id)!!.stop()
+    r.await("it stands still") { r.thread().state == ThreadState.IDLE && r.thread().outcome == j3.threads.TurnOutcome.STOPPED }
+    assertEquals(ThreadState.WORKING, r.store.get(answer.review)!!.state)
+    review.send(AgentEvent.TurnEnded("end_turn"))
+    r.await("the result is there") { r.results().size == 1 }
+    delay(300)
+    assertEquals(listOf(DurableState.WAITING, true), r.results().single().let { listOf(it.state, it.held) })
+    assertEquals(1, r.told.size, "${r.told}")
+    assertEquals("Result of the review of Codex · press Continue", waitRowWords(r.thread()))
+    assertEquals(waitWord("strip.stop"), j3.ui.chat.ContinueStripState.from(r.thread())?.words)
+    assertEquals(ThreadState.IDLE, r.store.get(answer.review)!!.state, "not settled before the agent has it")
+    r.working!!.send(AgentEvent.TurnEnded("end_turn"))
+    r.session(r.id)!!.continueFromHold()
+    r.given()
+    assertEquals(1, r.told.count { "The review by Codex" in it }, "${r.told}")
+    assertEquals(null, j3.ui.chat.ContinueStripState.from(r.thread()))
+  }
+
+  @Test
+  fun `a wait and two reviews are the three turns, and what ends after them waits for Continue`() = rig { r ->
+    fun waitEnds(id: String) {
+      r.store.note(r.id) { it.copy(waits = it.waits + ThreadWait(id, WaitKind.RUN, "7", "acme/shop", "x", System.currentTimeMillis(), System.currentTimeMillis() + 60_000, name = "release.yml")) }
+      pollWaitsOnce(r.store, { _, _, _, _ -> WaitProbe.Completed(WaitOutcome.PASSED) }, System.currentTimeMillis())
+      r.session(r.id)!!.drainDurableMessages()
+    }
+    r.ask()
+    r.given(1)
+    waitEnds("w1")
+    r.given(2)
+    r.ask()
+    r.given(3)
+    assertEquals(3, r.thread().autoContinueCount)
+    assertEquals(null, j3.ui.chat.ContinueStripState.from(r.thread()), "nothing waits")
+    waitEnds("w2")
+    assertEquals("release.yml passed · press Continue", waitRowWords(r.thread()))
+    delay(5)
+    val third = r.ask() as OpinionAnswer.Asked
+    r.await("the third result is there") { r.results().size == 5 }
+    delay(300)
+    assertEquals(3, r.told.size, "${r.told}")
+    assertEquals(waitWord("strip.count"), j3.ui.chat.ContinueStripState.from(r.thread())?.words)
+    assertEquals("Result of the review of Codex · press Continue", waitRowWords(r.thread()), "the newest")
+    assertEquals(third.review, openReview(r.store.list(), r.id)?.id)
+    r.session(r.id)!!.continueFromHold()
+    r.given(5)
+    assertTrue("release.yml passed" in r.told.last() && "The review by Codex" in r.told.last(), "both in one message: ${r.told.last()}")
+    assertEquals(0, r.thread().autoContinueCount)
+    assertEquals(null, j3.ui.chat.ContinueStripState.from(r.thread()))
+  }
+
+  @Test
+  fun `in the queue the result has words, and neither it nor a dismissed finding moves the thread`() = rig { r ->
+    r.reviews = { rig, _ -> rig.opinions.report(rig.review()!!.id, listOf(finding)); said("Done.") }
+    r.gone = true
+    r.ask()
+    val at = r.thread().updatedAt
+    r.await("it waits") { r.results().singleOrNull()?.state == DurableState.WAITING }
+    delay(5)
+    r.opinions.dismiss(r.id, r.lines().single().key, 0, true)
+    assertEquals(at, r.thread().updatedAt)
+    assertEquals("Result of the review of Codex", j3.threads.durableLabel(r.results()))
+    r.gone = false
+    r.session(r.id)!!.drainDurableMessages()
+    r.given()
+    assertTrue(r.thread().updatedAt > at, "the turn that it starts moves it")
+    val key = r.lines().single().key
+    val then = r.thread().updatedAt
+    delay(5)
+    r.opinions.dismiss(r.id, key, 0, false)
+    assertEquals(then, r.thread().updatedAt)
   }
 
   private companion object {
