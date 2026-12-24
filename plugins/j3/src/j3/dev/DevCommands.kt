@@ -609,6 +609,10 @@ internal class DevCommands : ProjectActivity {
             val threads = versionsThreads(project, ::rememberDevThread) { LOG.info("j3 dev versions-run $it") }
             LOG.info("j3 dev versions-run: installs: $installs; threads: $threads")
           }
+          "fluent-run" -> {
+            toFront(project)
+            LOG.info("j3 dev fluent-run: " + fluentRun(project, ::rememberDevThread) { LOG.info("j3 dev fluent-run $it") })
+          }
           "versions-state" -> LOG.info("j3 dev versions-state: ${versionsState()}")
           "switch-run" -> LOG.info("j3 dev switch-run: ${switchRunDev()}")
           "switch-dialog" -> {
