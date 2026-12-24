@@ -323,7 +323,7 @@ internal fun saidOfFailure(e: Throwable): String? {
 
 /** The ids of the modes of the agents j3 knows. They are j3's own words, written in its source. */
 private val KNOWN_MODES = setOf(
-  "default", "acceptEdits", "auto", "plan", "bypassPermissions", "read-only", "workspace-write", "agent", "agent-full-access", "ask", "edits", "full",
+  "default", "acceptEdits", "accept-edits", "auto", "plan", "bypassPermissions", "read-only", "workspace-write", "agent", "agent-full-access", "ask", "edits", "full",
 )
 
 /** Whether [id] is the id of a mode of an agent j3 knows: one of j3's own words. */

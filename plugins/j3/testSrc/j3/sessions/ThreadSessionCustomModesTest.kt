@@ -136,16 +136,25 @@ class ThreadSessionCustomModesTest {
   }
 
   @Test
-  fun `a session of an agent that learns its modes does not offer Plan, even when the agent lists a plan mode`() = withTempHome {
+  fun `a session of an agent that learns its modes offers Plan only when the agent lists a plan mode`() = withTempHome {
     agentTest { background ->
-      val agent = ModeAgent(listOf("default", "plan"), "default")
-      val f = fixture(background, custom(agent))
-      f.session.send("hello")
-      val menu = j3.ui.chat.permissionEntries(f.shown())
-      assertFalse(menu.entries.any { it.mode == PermissionMode.PLAN })
-      assertFalse(j3.ui.chat.planAvailable(menu, PermissionMode.SUPERVISED))
-      f.session.selectPermissionMode(PermissionMode.PLAN)
-      assertEquals(PermissionMode.SUPERVISED, f.store.get(f.id)!!.permissionMode)
+      val withPlan = ModeAgent(listOf("default", "plan"), "default")
+      val f1 = fixture(background, custom(withPlan))
+      f1.session.send("hello")
+      val menu1 = j3.ui.chat.permissionEntries(f1.shown())
+      assertTrue(menu1.entries.any { it.mode == PermissionMode.PLAN })
+      assertTrue(j3.ui.chat.planAvailable(menu1, PermissionMode.SUPERVISED))
+      f1.session.selectPermissionMode(PermissionMode.PLAN)
+      assertEquals(PermissionMode.PLAN, f1.store.get(f1.id)!!.permissionMode)
+
+      val withoutPlan = ModeAgent(listOf("default"), "default")
+      val f2 = fixture(background, custom(withoutPlan))
+      f2.session.send("hello")
+      val menu2 = j3.ui.chat.permissionEntries(f2.shown())
+      assertFalse(menu2.entries.any { it.mode == PermissionMode.PLAN })
+      assertFalse(j3.ui.chat.planAvailable(menu2, PermissionMode.SUPERVISED))
+      f2.session.selectPermissionMode(PermissionMode.PLAN)
+      assertEquals(PermissionMode.SUPERVISED, f2.store.get(f2.id)!!.permissionMode)
     }
   }
 

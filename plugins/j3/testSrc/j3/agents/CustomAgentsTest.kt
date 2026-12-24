@@ -142,7 +142,7 @@ class CustomAgentsTest {
     assertEquals(J3_ANSWERED_MODES, definition.modes)
     assertEquals(emptyMap<PermissionMode, String>(), definition.modeIds)
     assertEquals(
-      mapOf(PermissionMode.SUPERVISED to "default", PermissionMode.AUTO_ACCEPT_EDITS to "acceptEdits", PermissionMode.AUTO to "auto", PermissionMode.FULL_ACCESS to "bypassPermissions"),
+      mapOf(PermissionMode.PLAN to "plan", PermissionMode.SUPERVISED to "default", PermissionMode.AUTO_ACCEPT_EDITS to "acceptEdits", PermissionMode.AUTO to "auto", PermissionMode.FULL_ACCESS to "bypassPermissions"),
       customModeIds(listOf("plan", "default", "acceptEdits", "auto", "bypassPermissions", "yolo")),
     )
     assertEquals(mapOf(PermissionMode.SUPERVISED to "ask", PermissionMode.FULL_ACCESS to "full"), customModeIds(listOf("ask", "full", "edits")))
@@ -543,5 +543,26 @@ class CustomAgentsTest {
   @Test
   fun `the program is the first word as it was typed`(@TempDir folder: Path) = agentTest { background ->
     assertEquals("Could not start X: /bin/sh  was not found.", startFailure(CustomAgent("custom:x", "X", listOf("/bin/sh ")), background, folder))
+  }
+
+  @Test
+  fun `customModeIds maps Antigravity plan and accept-edits without mapping Supervised to accept-edits`() {
+    val mapped = customModeIds(listOf("default", "accept-edits", "auto", "plan"))
+    assertEquals(
+      mapOf(
+        PermissionMode.SUPERVISED to "default",
+        PermissionMode.AUTO_ACCEPT_EDITS to "accept-edits",
+        PermissionMode.AUTO to "auto",
+        PermissionMode.PLAN to "plan",
+      ),
+      mapped,
+    )
+    // An agent that reports accept-edits alone never maps Supervised to it.
+    val noAsk = customModeIds(listOf("accept-edits"))
+    assertNull(noAsk[PermissionMode.SUPERVISED])
+    assertEquals("accept-edits", noAsk[PermissionMode.AUTO_ACCEPT_EDITS])
+    // An agent with unknown modes maps nothing.
+    assertTrue(customModeIds(listOf("mystery-mode")).isEmpty())
+    assertTrue(j3.agents.acp.isKnownMode("accept-edits"))
   }
 }
