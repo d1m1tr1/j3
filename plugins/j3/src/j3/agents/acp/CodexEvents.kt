@@ -215,7 +215,8 @@ private fun isMcpCall(meta: JsonElement?, input: JsonElement?): Boolean {
 }
 
 private class CodexCallReader {
-  private data class Header(val title: String?, val kind: ToolKind?)
+  /** [mcp]: the first call had the marker. One that comes with an update can be of an older call with the same id, and is not kept. */
+  private data class Header(val title: String?, val kind: ToolKind?, val mcp: Boolean)
   private val headers = LinkedHashMap<String, Header>()
 
   /** An update can give the call's input without repeating its title or kind. */
@@ -226,8 +227,10 @@ private class CodexCallReader {
       val before = if (first) null else headers[id]
       val name = title ?: before?.title
       val type = kind ?: before?.kind
+      val marked = isMcpCall(meta, input)
+      val mcp = if (first) marked else before?.mcp == true
       if (id.length <= 256) {
-        headers[id] = Header(name?.take(160), type)
+        headers[id] = Header(name?.take(160), type, mcp)
         if (headers.size > 200) headers.remove(headers.keys.first())
       }
       val state = when (status) {
@@ -239,7 +242,7 @@ private class CodexCallReader {
       }
       // The cached header identifies sparse collaboration calls. It is too short for a command title.
       return codexCall(id, if (type == ToolKind.EXECUTE) title else name, type?.name?.lowercase(), state, input, fresh = first)
-        .copy(mcp = isMcpCall(meta, input))
+        .copy(mcp = marked || mcp)
     }
     return when (update) {
       is SessionUpdate.ToolCall -> read(update.toolCallId.value, update.title, update.kind, update.status, update.rawInput, update._meta, true)
