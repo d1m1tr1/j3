@@ -64,7 +64,7 @@ class InstallLineUiTest {
           CompositionLocalProvider(LocalKit provides kit, LocalDensity provides Density(1f)) {
             Column(Modifier.size(width.dp, height.dp).background(kit.colors.surfaceIsland).testTag("lines").padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
               SwitchStrip(SwitchLine("claude", "Claude Code", true, "Claude Code was not found on this computer. Your message is back in the box.", listOf(SwitchLink.INSTALL, SwitchLink.SETTINGS)), canTry = false) { did += it.name }
-              for (each in lines) InstallStrip(each, onLink = { did += it.name }, onHide = { did += "hide" })
+              for (each in lines) InstallStrip(each, onLink = { action, _ -> did += action.name }, onHide = { did += "hide" })
             }
           }
         }
@@ -84,7 +84,7 @@ class InstallLineUiTest {
     val kit = kitValues(KitMode.Light, base = 13)
     setContent {
       JewelTheme(testTheme(kit), swingCompatMode = false) {
-        CompositionLocalProvider(LocalKit provides kit) { InstallStrip(line(InstallRun.NotThere(1)), onLink = {}, onHide = { hidden++ }) }
+        CompositionLocalProvider(LocalKit provides kit) { InstallStrip(line(InstallRun.NotThere(1)), onLink = { _, _ -> }, onHide = { hidden++ }) }
       }
     }
     onNodeWithContentDescription("Hide").performClick()

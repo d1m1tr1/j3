@@ -1,5 +1,6 @@
 package j3.settings
 
+import com.intellij.diagnostic.rethrowControlFlowException
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.ModalityState
@@ -14,6 +15,7 @@ import j3.agents.AgentProgramFinder
 import j3.agents.AgentPrograms
 import j3.agents.Begun
 import j3.agents.InstallOffer
+import j3.agents.InstalledProgram
 import j3.agents.LoginPath
 import j3.agents.MAKER_COMMANDS
 import j3.agents.MakerCommand
@@ -46,6 +48,8 @@ import kotlin.coroutines.CoroutineContext
  * in a terminal that the user sees. Whether the agent is there afterwards is judged by its program, never by the exit code.
  */
 
+private val LOG = com.intellij.openapi.diagnostic.logger<AgentInstallsService>()
+
 /** Where an install stands. */
 sealed interface InstallRun {
   data class Running(val terminalShown: Boolean) : InstallRun
@@ -65,8 +69,11 @@ sealed interface InstallRun {
 /** Whether the command of [run] can still run. */
 val InstallRun.isOpen: Boolean get() = this is InstallRun.Running || this is InstallRun.Unseen
 
-/** An install of an agent with its [number]: each is another one, also with the same end. [command]: what ran; null when nothing did. */
-data class InstallOf(val number: Long, val run: InstallRun, val command: MakerCommand? = null)
+/**
+ * An install of an agent with its [number]: each is another one, also with the same end. [command]: what ran; null when nothing
+ * did. [program]: what was there after it.
+ */
+data class InstallOf(val number: Long, val run: InstallRun, val command: MakerCommand? = null, val program: InstalledProgram? = null)
 
 /** What the window showed when `Run` could be pressed. It is made for one press and is used up by it. Another way picked makes a new one, and [void]s the old one. */
 class ShownCommand(val agentId: String, val command: MakerCommand) {
@@ -88,6 +95,9 @@ enum class InstallStart {
   CHANGING,
 
   NOT_OFFERED,
+
+  /** The terminal could not be made. Nothing ran. */
+  NO_TERMINAL,
 }
 
 /** `<the user's login shell> -l -c <command>`: the command is one argument, unchanged. */
@@ -133,7 +143,7 @@ internal class AgentInstalls(private val scope: CoroutineScope, private val worl
   private val numbers = AtomicLong()
 
   /** What a look at an agent's program found. */
-  private data class Looked(val there: Boolean, val version: String?, val tookPlaceOf: String?)
+  private data class Looked(val program: InstalledProgram?, val version: String?, val tookPlaceOf: String?)
 
   init {
     scope.launch {
@@ -177,7 +187,6 @@ internal class AgentInstalls(private val scope: CoroutineScope, private val worl
 
   private suspend fun startNow(project: Project?, shown: ShownCommand, show: (CommandTerminal) -> Unit): InstallStart {
     val id = shown.agentId
-    if (!offered(shown, world.env())) return InstallStart.NOT_OFFERED
     val hold = when (val begun = world.gate.begin(ProgramChange.INSTALL, gateId(id)) { world.working(id) }) {
       is Begun.Yes -> begun.hold
       Begun.Held -> return if (gateId(id) in world.gate.changing.value) InstallStart.CHANGING else InstallStart.IN_USE
@@ -186,8 +195,8 @@ internal class AgentInstalls(private val scope: CoroutineScope, private val worl
     var runs = false
     try {
       val there = hold.read { look(id) }
-      if (there.there) {
-        note(id, numbers.incrementAndGet(), installed(id, there, exit = null, ran = false))
+      if (there.program != null) {
+        note(id, numbers.incrementAndGet(), installed(id, there, exit = null, ran = false), program = there.program)
         return InstallStart.THERE_ALREADY
       }
       // What the look itself started has ended too.
@@ -195,13 +204,20 @@ internal class AgentInstalls(private val scope: CoroutineScope, private val worl
       // The look asked the login shell again: the command gets the PATH of now, and has to be one that this can run.
       val env = world.env()
       if (!offered(shown, env)) return InstallStart.NOT_OFFERED
-      withContext(NonCancellable + world.ui) {
-        val terminal = prepared(project, shown, env, hold)
+      return withContext(NonCancellable + world.ui) {
+        val terminal = try {
+          prepared(project, shown, env, hold)
+        }
+        catch (e: Exception) {
+          rethrowControlFlowException(e)
+          LOG.warn("j3: the terminal of an install was not made (${e.javaClass.simpleName})")
+          return@withContext InstallStart.NO_TERMINAL
+        }
         // From here the end of the command opens the gate, or its terminal that did not open.
         runs = true
         terminal.begin { show(terminal) }
+        InstallStart.STARTED
       }
-      return InstallStart.STARTED
     }
     finally {
       if (!runs) {
@@ -222,7 +238,7 @@ internal class AgentInstalls(private val scope: CoroutineScope, private val worl
       val exit = (end as? CommandEnd.Exit)?.code
       // Another install of it has begun since: this one is of the past.
       if (kept[id]?.number == number) {
-        note(id, number, if (found?.there == true) installed(id, found, exit, ran = true) else InstallRun.NotThere(exit), shown.command)
+        note(id, number, if (found?.program != null) installed(id, found, exit, ran = true) else InstallRun.NotThere(exit), shown.command, found?.program)
         world.changed(id)
       }
     }
@@ -234,7 +250,8 @@ internal class AgentInstalls(private val scope: CoroutineScope, private val worl
     return terminal
   }
 
-  private fun note(agentId: String, number: Long, run: InstallRun, command: MakerCommand? = null) = _runs.update { it + (agentId to InstallOf(number, run, command)) }
+  private fun note(agentId: String, number: Long, run: InstallRun, command: MakerCommand? = null, program: InstalledProgram? = null) =
+    _runs.update { it + (agentId to InstallOf(number, run, command, program)) }
 
   private fun installed(agentId: String, found: Looked, exit: Int?, ran: Boolean): InstallRun =
     InstallRun.Installed(found.version, !accepted(found.version, minimumOf(agentId)), !world.hidden(agentId), exit, found.tookPlaceOf, ran)
@@ -249,14 +266,14 @@ internal class AgentInstalls(private val scope: CoroutineScope, private val worl
   private suspend fun look(agentId: String): Looked {
     val finder = world.finder()
     val found = finder.afterInstall(agentId)
-    if (found.program == null) return Looked(false, null, null)
-    val gone = found.gone ?: return Looked(true, found.version, null)
-    // It can be back by now: then it stays the agent's.
-    if (programProblem(gone) != null) world.dropLocated(agentId, gone)
+    val gone = found.gone ?: return Looked(found.program, found.version, null)
+    // The located one can be back by now: then it stays the agent's, whatever else is there.
+    val back = programProblem(gone) == null
+    if (!back && found.program == null) return Looked(null, null, null)
+    if (!back) world.dropLocated(agentId, gone)
     // Now the program on the PATH is the agent's, unless the user located another one meanwhile.
     val (now, version) = finder.installed(agentId)
-    if (now !is j3.agents.ProgramFound.There) return Looked(false, null, null)
-    return Looked(true, version, gone.takeIf { world.located(agentId) == null })
+    return Looked((now as? j3.agents.ProgramFound.There)?.program, version, gone.takeIf { world.located(agentId) == null })
   }
 
   /** The terminal of the last install of [agentId]; null when there was none. */

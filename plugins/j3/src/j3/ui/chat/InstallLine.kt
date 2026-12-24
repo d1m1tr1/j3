@@ -67,7 +67,7 @@ internal class FollowedInstall(known: InstallOf?) {
 
   /** What of [install] the thread shows now; null for nothing. [needs]: its agent has no program to start. [running]: a message is on its way, or a turn runs. */
   @Synchronized
-  fun shown(install: InstallOf?, needs: Boolean, running: Boolean, agentId: String): InstallRun? {
+  fun shown(install: InstallOf?, needs: Boolean, running: Boolean, agentId: String): InstallOf? {
     if (agent != agentId) {
       // Another agent: what became of its installs before is nothing new.
       if (agent != null) known = install?.number
@@ -83,7 +83,7 @@ internal class FollowedInstall(known: InstallOf?) {
     }
     // The message goes: what became of the install is said no more.
     if (running && !install.run.isOpen) follows = null
-    return install.run.takeIf { follows != null }
+    return install.takeIf { follows != null }
   }
 
   /** The × of the line. */
@@ -105,7 +105,7 @@ class ThreadInstalls(
 
 /** The line of an install over the box. */
 @Composable
-internal fun InstallStrip(line: InstallLine, onLink: (InstallAction) -> Unit, onHide: () -> Unit) {
+internal fun InstallStrip(line: InstallLine, onLink: (InstallAction, InstallLine) -> Unit, onHide: () -> Unit) {
   BoxStrip(
     mark = {
       when (line.mark) {
@@ -114,7 +114,7 @@ internal fun InstallStrip(line: InstallLine, onLink: (InstallAction) -> Unit, on
         InstallMark.WARN -> StripWarnDot()
       }
     },
-    text = line.text, links = line.links.map { StripLinkOf(it.label, tip = if (it == InstallAction.HAS_ENDED) versionWord("gate.hasEndedTip") else null) { onLink(it) } },
+    text = line.text, links = line.links.map { StripLinkOf(it.label, tip = if (it == InstallAction.HAS_ENDED) versionWord("gate.hasEndedTip") else null) { onLink(it, line) } },
     onHide = onHide.takeIf { line.close },
   )
 }

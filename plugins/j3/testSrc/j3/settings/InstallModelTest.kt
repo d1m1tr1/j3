@@ -140,4 +140,31 @@ class InstallModelTest {
     assertEquals(InstallShown.PageOnly, window.model.shown.first { it == InstallShown.PageOnly })
     assertTrue(InstallOffer.PageOnly == installOffer("gemini", window.tools))
   }
+
+  @Test
+  fun `a press of Run is taken at once, also when the window is gone in the same moment`() {
+    val queued = ArrayDeque<Runnable>()
+    val ui = object : kotlinx.coroutines.CoroutineDispatcher() {
+      override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) { queued += block }
+    }
+    val scope = CoroutineScope(ui + kotlinx.coroutines.Job())
+    val window = Window(scope)
+    while (queued.isNotEmpty()) queued.removeFirst().run()
+    window.model.run()
+    assertEquals(1, window.started.size)
+    scope.coroutineContext[kotlinx.coroutines.Job]!!.cancel()
+  }
+
+  @Test
+  fun `a terminal that cannot be made is said, and Run can be pressed again`() = agentTest { scope ->
+    val window = Window(scope)
+    window.choose()
+    window.answer = { InstallStart.NO_TERMINAL }
+    window.model.run()
+    window.model.shown.first { (it as? InstallShown.Choose)?.refused == InstallStart.NO_TERMINAL }
+    window.answer = { window.says(1, InstallRun.Running(true)); InstallStart.STARTED }
+    window.model.run()
+    window.model.shown.first { it is InstallShown.Ran }
+    assertEquals(2, window.started.toSet().size)
+  }
 }

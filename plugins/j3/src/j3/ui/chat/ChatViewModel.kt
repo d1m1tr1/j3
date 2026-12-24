@@ -1769,7 +1769,8 @@ class ChatViewModel(
 
   /** As [setAgent]; [byItself]: j3 takes it for a thread that has none, and never over a pick of the user's. */
   private fun setAgent(agentId: String, byItself: Boolean) = changeRow { thread ->
-    if (byItself && !thread.agentStandIn) return@changeRow null
+    // Looked at again when it is its turn: the user can have picked one, or turned this one off.
+    if (byItself && (!thread.agentStandIn || firstAgentNow() != agentId)) return@changeRow null
     val definition = allAgents().firstOrNull { it.id == agentId }
     if (definition == null) null
     else if (thread.agentId == agentId) {
@@ -1785,8 +1786,9 @@ class ChatViewModel(
   }
 
   /** Does [action] of the line of an install. Nothing of it sends the message in the box. */
-  internal fun installAction(action: j3.settings.InstallAction) {
-    val line = _state.value.installLine ?: return
+  internal fun installAction(action: j3.settings.InstallAction, shown: InstallLine? = _state.value.installLine) {
+    // The line as it was drawn: another one can stand there by now.
+    val line = shown ?: return
     installs.act(action, j3.agents.gateId(line.agentId), line.agentName, line.update)
   }
 
@@ -1803,11 +1805,12 @@ class ChatViewModel(
   private fun installLineOf(thread: J3Thread, name: String, running: Boolean): InstallLine? {
     val id = j3.agents.gateId(thread.agentId)
     val problem = session.switchProblem.value
-    val run = followed.shown(installs.runs.value[id], needs = problem != null && problem.kind.ofProgram && problem.agentId == thread.agentId, running, id) ?: return null
+    val install = followed.shown(installs.runs.value[id], needs = problem != null && problem.kind.ofProgram && problem.agentId == thread.agentId, running, id) ?: return null
     val ready = agentsThere.ready.value[id]
+    val run = install.run
     // It was updated since.
     if (run is j3.settings.InstallRun.Installed && run.tooOld && ready?.state == j3.agents.ReadyState.CHECKED && ready.version != run.version) return null
-    val update = j3.settings.updateOf(id, name, run, ready)
+    val update = j3.settings.updateOf(id, name, install, ready)
     return installLine(run, thread.agentId, name, j3.agents.minimumOf(id), ready?.check?.signedIn, installs.signInOffered(id), update != null).copy(update = update)
   }
 
@@ -1824,10 +1827,16 @@ class ChatViewModel(
   /** Whether the agent of the thread only stands in, and the thread is new. */
   private fun noAgentNow(): Boolean = store.get(threadId)?.let { it.agentStandIn && !hasMessages(it, store.transcript(threadId)) } == true
 
+  /** What [agentsThere] said last. */
+  @Volatile private var agentsNow: Pair<Map<String, j3.agents.Readiness>, Set<String>> = emptyMap<String, j3.agents.Readiness>() to emptySet()
+
+  private fun firstAgentNow(): String? = agentsNow.let { (ready, hidden) -> firstAccepted(allAgents().map { it.id }, ready, hidden) }
+
   /** An agent can run now: it answers in a thread that had none. */
-  private fun takeFirstAgent(ready: Map<String, j3.agents.Readiness>, hidden: Set<String>) {
+  private fun takeFirstAgent(now: Pair<Map<String, j3.agents.Readiness>, Set<String>>) {
+    agentsNow = now
     if (!noAgentNow()) return
-    setAgent(firstAccepted(allAgents().map { it.id }, ready, hidden) ?: return, byItself = true)
+    setAgent(firstAgentNow() ?: return, byItself = true)
   }
 
   /** Whether a question about another agent is open, or a change is on its way: one at a time. */
@@ -2585,7 +2594,7 @@ class ChatViewModel(
     scope.launch { session.canSteer.collect { refresh() } }
     scope.launch { session.startProblem.collect { refresh() } }
     scope.launch { session.switchProblem.collect { refresh() } }
-    scope.launch(Dispatchers.IO) { agentsThere.now.collect { (ready, hidden) -> takeFirstAgent(ready, hidden); refresh() } }
+    scope.launch(Dispatchers.IO) { agentsThere.now.collect { takeFirstAgent(it); refresh() } }
     scope.launch { installs.runs.collect { refresh() } }
     scope.launch { session.buildRefused.collect { refresh() } }
     scope.launch { selections.changes.collect { refresh() } }

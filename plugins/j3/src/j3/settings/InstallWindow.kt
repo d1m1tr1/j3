@@ -60,6 +60,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import java.awt.BorderLayout
 import java.awt.Component
 import java.awt.Dimension
@@ -177,7 +178,11 @@ internal fun InstallBottom(name: String, shown: InstallShown, end: InstallEnd?, 
   if (note != null) Note(versionWord(note))
   val refused = (shown as? InstallShown.Choose)?.refused
   if (refused != null) BasicText(
-    versionWord(if (refused == InstallStart.CHANGING) "install.changing" else "install.inUse", name), Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+    when (refused) {
+      InstallStart.CHANGING -> versionWord("install.changing", name)
+      InstallStart.NO_TERMINAL -> versionWord("install.noTerminal")
+      else -> versionWord("install.inUse", name)
+    }, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
     style = Kit.type.body.copy(color = Kit.colors.warning),
   )
   if (shown is InstallShown.Ran) Column(Modifier.semantics { liveRegion = LiveRegionMode.Polite }) {
@@ -246,19 +251,19 @@ internal fun InstallBody(name: String, shown: InstallShown, end: InstallEnd?, ac
 /** Whether j3 can run the update of the program that [ready] names. */
 internal fun canUpdate(ready: Readiness?): Boolean = ready != null && ready.updates && ready.updatesOff == null && ready.found is ProgramFound.There
 
-/** The words of [run] of the agent [agentId], with what the app knows of it now. */
-internal fun installEndNow(agentId: String, name: String, run: InstallRun, ready: Readiness?, hidden: Collection<String>): InstallEnd? =
-  updateOf(agentId, name, run, ready).let { update ->
-    installEnd(run, name, minimumOf(agentId), System.getProperty("user.home"), SignInTerminal.offered(agentId), update != null, agentId !in hidden)?.copy(update = update)
+/** The words of [install] of the agent [agentId], with what the app knows of it now. */
+internal fun installEndNow(agentId: String, name: String, install: InstallOf, ready: Readiness?, hidden: Collection<String>): InstallEnd? =
+  updateOf(agentId, name, install, ready).let { update ->
+    installEnd(install.run, name, minimumOf(agentId), System.getProperty("user.home"), SignInTerminal.offered(agentId), update != null, agentId !in hidden)?.copy(update = update)
   }
 
 /** The update of the program that [ready] names; null when it cannot update itself. A press is for what was shown, and is refused when that has changed. */
 internal fun updateOf(agentId: String, name: String, ready: Readiness?): UpdateOffer? =
   (ready?.found as? ProgramFound.There)?.program?.takeIf { canUpdate(ready) }?.let { UpdateOffer(agentId, name, it, ready.version) }
 
-/** As above, for the program that [run] installed: none when another one, or another version, is known by now. */
-internal fun updateOf(agentId: String, name: String, run: InstallRun, ready: Readiness?): UpdateOffer? =
-  updateOf(agentId, name, ready)?.takeIf { run is InstallRun.Installed && it.version == run.version }
+/** As above, for the program that [install] left: none when another one, or another version, is known by now. */
+internal fun updateOf(agentId: String, name: String, install: InstallOf, ready: Readiness?): UpdateOffer? =
+  updateOf(agentId, name, ready)?.takeIf { it.version == (install.run as? InstallRun.Installed)?.version && it.program.path == install.program?.path && it.program.mark.realPath == install.program.mark.realPath }
 
 /** Does [action] for the agent [agentId], in the window and in a thread alike. [update]: what `Update` was drawn for. On the UI thread. */
 internal fun runInstallAction(action: InstallAction, project: Project?, parent: Component?, agentId: String, name: String, update: UpdateOffer? = null) {
@@ -333,9 +338,10 @@ private class InstallWindow(private val project: Project?, parent: Component?, p
       scope.cancel()
       installs.shown(agentId, false)
     }
-    (model.shown.value as? InstallShown.Ran)?.let {
-      installs.terminal(agentId)?.let(::place)
-      installs.shown(agentId, true)
+    if (model.shown.value is InstallShown.Ran) installs.shown(agentId, true)
+    // Also an install that another window began, and one whose window was closed before it had its terminal.
+    scope.launch {
+      model.shown.collect { shown -> if (shown is InstallShown.Ran && shown.install.command != null && middle.componentCount == 0) installs.terminal(agentId)?.let(::place) }
     }
   }
 
@@ -348,7 +354,8 @@ private class InstallWindow(private val project: Project?, parent: Component?, p
    * one shows it. A terminal without a window would wait for every modal window to close.
    */
   private fun place(terminal: CommandTerminal) {
-    if (isDisposed) return openInstall(project, null, agentId, last = true)
+    // A window of the agent that is open by now takes it by itself.
+    if (isDisposed) return if (agentId in open) Unit else openInstall(project, null, agentId, last = true)
     val component = terminal.component ?: return
     middle.removeAll()
     component.preferredSize = Dimension(KitSwing.space(INSTALL_WIDTH), KitSwing.space(TERMINAL_HEIGHT))
@@ -398,7 +405,7 @@ private class InstallWindow(private val project: Project?, parent: Component?, p
       val shown by model.shown.collectAsState()
       val ready by AgentStatesService.getInstance().book.all.collectAsState()
       val values by J3SettingsService.getInstance().values.collectAsState()
-      val end = (shown as? InstallShown.Ran)?.let { installEndNow(agentId, name, it.install.run, ready[agentId], values.hiddenAgents) }
+      val end = (shown as? InstallShown.Ran)?.let { installEndNow(agentId, name, it.install, ready[agentId], values.hiddenAgents) }
       Box(Modifier.fillMaxWidth().wrapContentHeight(Alignment.Top, unbounded = true).onSizeChanged { fit(panel, it.height) }) { content(shown, end) }
     }
     panel.preferredSize = Dimension(KitSwing.space(INSTALL_WIDTH), 1)

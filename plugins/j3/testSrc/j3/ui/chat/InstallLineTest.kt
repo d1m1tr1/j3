@@ -201,8 +201,8 @@ class InstallLineTest {
   fun `an install that is over is not said again when the thread comes back to its agent`() {
     val over = InstallOf(1, InstallRun.Installed("2.1.357", false, true, 0))
     val followed = FollowedInstall(null)
-    assertEquals(InstallRun.Running(false), followed.shown(InstallOf(1, InstallRun.Running(false)), needs = true, running = false, agentId = "claude"))
-    assertEquals(over.run, followed.shown(over, needs = false, running = false, agentId = "claude"))
+    assertEquals(InstallRun.Running(false), followed.shown(InstallOf(1, InstallRun.Running(false)), needs = true, running = false, agentId = "claude")?.run)
+    assertEquals(over, followed.shown(over, needs = false, running = false, agentId = "claude"))
     // Codex was never installed by j3.
     assertNull(followed.shown(null, needs = false, running = false, agentId = "codex"))
     assertNull(followed.shown(over, needs = false, running = false, agentId = "claude"))

@@ -293,7 +293,7 @@ class AgentInstallsTest {
   @Test
   fun `a terminal that cannot be made leaves the gate open, and the next press is a new one`(@TempDir dir: Path) = place(dir) {
     breaks = IllegalStateException("no terminal")
-    assertEquals("no terminal", runCatching { start(offers(installer())) }.exceptionOrNull()?.message)
+    assertEquals(InstallStart.NO_TERMINAL, start(offers(installer())))
     assertTrue(gate.changing.value.isEmpty())
     assertTrue(installs.runs.value.values.none { it.run.isOpen }, "${installs.runs.value}")
     breaks = null
@@ -354,5 +354,26 @@ class AgentInstallsTest {
     assertEquals(InstallStart.THERE_ALREADY, start(offers(installer())))
     assertEquals("$old/claude", programOf(stored, "claude"))
     assertEquals(InstallRun.Installed("2.1.340", tooOld = false, on = true, exit = null, ran = false), ended())
+  }
+
+  @Test
+  fun `a tool that moved to a folder that is new on the PATH is found by the look before Run`(@TempDir dir: Path) = place(dir) {
+    val shown = offers(installer())
+    val tools = Files.createDirectories(this.dir.resolve("node/bin"))
+    for (tool in listOf("npm", "node")) Files.move(bin.resolve(tool), tools.resolve(tool))
+    loginNext = "$bin:$tools"
+    assertEquals(InstallStart.STARTED, start(shown))
+    assertTrue(ended() is InstallRun.Installed)
+  }
+
+  @Test
+  fun `a located program that is back while nothing else is there needs no install`(@TempDir dir: Path) = place(dir) {
+    val old = this.dir.resolve("old")
+    stored = listOf(AgentProgram("claude", "$old/claude"))
+    // The login shell is asked again, for the one on the PATH: that is when it comes back.
+    onAsk = { fakeCli(old, "claude", "2.1.340") }
+    assertEquals(InstallStart.THERE_ALREADY, start(offers(installer())))
+    assertEquals("2.1.340" to 0, (ended() as InstallRun.Installed).version to ran())
+    assertEquals("$old/claude", installs.runs.value.getValue("claude").program?.path)
   }
 }

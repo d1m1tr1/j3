@@ -91,14 +91,13 @@ class InstallWordsTest {
 
   @Test
   fun `Update is for the program and the version that the words name`() {
-    fun ready(version: String, updates: Boolean = true) = j3.agents.Readiness(
-      "claude", j3.agents.ProgramFound.There(j3.agents.InstalledProgram("claude", "/x/claude", "/x/claude", j3.agents.FileMark("/x/claude", 1, 1), located = false, script = false)), version, "2.1.327", null, updates,
-    )
-    val old = installed("2.1.290", tooOld = true)
+    fun program(path: String) = j3.agents.InstalledProgram("claude", path, path, j3.agents.FileMark(path, 1, 1), located = false, script = false)
+    fun ready(version: String, updates: Boolean = true, path: String = "/x/claude") = j3.agents.Readiness("claude", j3.agents.ProgramFound.There(program(path)), version, "2.1.327", null, updates)
+    val old = InstallOf(1, installed("2.1.290", tooOld = true), program = program("/x/claude"))
     val offer = installEndNow("claude", "Claude Code", old, ready("2.1.290"), emptyList())!!
     assertEquals(listOf(UPDATE) to "2.1.290", offer.actions to offer.update?.version)
-    // Another one was found since, or it cannot update itself: nothing is run for the words that are on show.
-    for (now in listOf(ready("2.1.300"), ready("2.1.290", updates = false), null)) {
+    // Another one was found since, also with the same version, or it cannot update itself: nothing is run for the words that are on show.
+    for (now in listOf(ready("2.1.300"), ready("2.1.290", updates = false), ready("2.1.290", path = "/y/claude"), null)) {
       val end = installEndNow("claude", "Claude Code", old, now, emptyList())!!
       assertEquals(listOf(HOW_TO_UPDATE) to null, end.actions to end.update)
     }

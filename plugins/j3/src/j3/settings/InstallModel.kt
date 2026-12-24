@@ -5,6 +5,7 @@ import j3.agents.MakerCommand
 import j3.agents.NotOffered
 import j3.agents.Ways
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -91,11 +92,12 @@ internal class InstallModel(
       _shown.value = now.copy(pressed = true, refused = null)
       command ?: return
     }
-    scope.launch {
+    // Taken before this returns: a window that closes in the same moment does not take the press back.
+    scope.launch(start = CoroutineStart.UNDISPATCHED) {
       val answer = start(pressed)
       when (answer) {
         InstallStart.STARTED, InstallStart.THERE_ALREADY -> synchronized(this@InstallModel) { runs.value[agentId]?.let(::follow) }
-        InstallStart.IN_USE, InstallStart.CHANGING -> synchronized(this@InstallModel) { (_shown.value as? InstallShown.Choose)?.let { choose(it.ways, it.at, answer) } }
+        InstallStart.IN_USE, InstallStart.CHANGING, InstallStart.NO_TERMINAL -> synchronized(this@InstallModel) { (_shown.value as? InstallShown.Choose)?.let { choose(it.ways, it.at, answer) } }
         // A tool of its way is gone since.
         InstallStart.NOT_OFFERED -> look()
       }
