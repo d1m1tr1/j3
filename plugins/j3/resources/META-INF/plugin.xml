@@ -212,6 +212,10 @@
       <reference ref="$Copy"/>
       <reference ref="j3.AddSelectionToMessage"/>
     </group>
+    <action id="j3.RenameThread" class="j3.ui.RenameThreadAction" text="Rename Thread" description="Rename this thread in place">
+      <keyboard-shortcut keymap="$default" first-keystroke="shift F6"/>
+      <add-to-group group-id="EditorTabPopupMenu" anchor="first"/>
+    </action>
     <!-- The menu of a browser tab begins with rows of its own, and closes the browser tabs of its thread after the other close rows. -->
     <group id="j3.BrowserTab">
       <action id="j3.BrowserTab.Thread" class="j3.ui.web.GoToTabThreadAction" text="Go to Thread of Browser Tab"/>

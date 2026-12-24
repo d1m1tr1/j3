@@ -1089,16 +1089,36 @@ internal class ThreadsController(private val project: Project, private val scope
     fun run(act: RowAct) {
       when (act) {
         RowAct.RENAME -> {
-          val name = Messages.showInputDialog(project, "Name of the thread:", "Rename Thread", null, thread.title, null)
-          // The store writes the thread's file disk-first off the UI thread without changing updatedAt or continueAt (#99).
-          if (name != null) scope.launch(Dispatchers.IO) {
-            try {
-              val secrets = sessions.talk.secretsOf(threadId)
-              val updated = sessions.store.setTitle(threadId, name, secrets)
-              updated?.nameToSend?.let { sessions.getOrNull(threadId)?.sendTitleIfActive(it) }
-            }
-            catch (_: IllegalStateException) {}
-          }
+          lateinit var popup: com.intellij.openapi.ui.popup.JBPopup
+          val editor = ThreadRenameField(
+            currentTitle = thread.title,
+            automaticName = j3.threads.automaticNameOf(thread),
+            keep = { name ->
+              popup.cancel()
+              // The store writes the thread's file disk-first off the UI thread without changing updatedAt or continueAt (#99).
+              scope.launch(Dispatchers.IO) {
+                try {
+                  val secrets = sessions.talk.secretsOf(threadId)
+                  val updated = sessions.store.setTitle(threadId, name, secrets)
+                  updated?.nameToSend?.let { sessions.getOrNull(threadId)?.sendTitleIfActive(it) }
+                }
+                catch (_: Exception) {
+                  val kept = sessions.store.get(threadId)?.title ?: thread.title
+                  com.intellij.notification.NotificationGroupManager.getInstance()
+                    .getNotificationGroup("j3.Notifications")
+                    ?.createNotification(renameFailedText(kept), com.intellij.notification.NotificationType.ERROR)
+                    ?.notify(project)
+                }
+              }
+            },
+            leave = { popup.cancel() },
+          )
+          popup = com.intellij.openapi.ui.popup.JBPopupFactory.getInstance()
+            .createComponentPopupBuilder(editor.field, editor.field)
+            .setRequestFocus(true)
+            .setFocusable(true)
+            .createPopup()
+          popup.showInFocusCenter()
         }
         // What the menu said is what is done, off the UI thread: the store writes a file.
         RowAct.PIN, RowAct.UNPIN -> scope.launch(Dispatchers.IO) { sessions.store.setPinned(threadId, act == RowAct.PIN) }
