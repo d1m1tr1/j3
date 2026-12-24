@@ -349,7 +349,7 @@ class TalkService(
   }
 
   private fun factsOf(thread: J3Thread): ThreadFacts =
-    ThreadFacts(thread.id, thread.title, agentName(thread.agentId), thread.projectPath, thread.state, thread.branch, thread.archivedAt != null, agentIdentity(thread.agentId))
+    ThreadFacts(thread.id, thread.title, agentName(thread.agentId), thread.projectPath, thread.state, thread.branch, thread.archivedAt != null, agentIdentity(thread.agentId), thread.isReview)
 
   override fun facts(id: String): ThreadFacts? = store.get(id)?.let(::factsOf)
 

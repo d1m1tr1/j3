@@ -154,8 +154,65 @@ internal val fileToolNames = artifactToolNames + editorToolNames + codeToolNames
 private val strictArguments = setOf(TOOL_LIST_STARTED, TOOL_REPORT, TOOL_UPDATES) + recallTools + workTools +
                               notesToolNames + fileToolNames + browserToolNames
 
+/** Tools marked for immediate loading in MCP `_meta`. Populated only with tools that exist. */
+internal val ALWAYS_LOAD_TOOLS: Set<String> = emptySet()
+
+internal const val INSTRUCTIONS_MAX = 600
+
+private val readOnlyTools: Set<String> = setOf(
+  TOOL_LIST, TOOL_READ, TOOL_ASK_DECISION, TOOL_LIST_DECISIONS, TOOL_REVIEW_CONTEXT, TOOL_CHECK_RESULTS,
+  TOOL_EDITOR_CONTEXT, TOOL_FIND_SYMBOL, TOOL_FIND_USAGES, TOOL_FILE_DIAGNOSTICS, TOOL_SHOW_LOCATION,
+  TOOL_LIST_ARTIFACTS, TOOL_READ_ARTIFACT, TOOL_COMPARE_PREVIEWS, TOOL_SHOW_ARTIFACT, TOOL_READ_NOTES,
+  TOOL_LIST_RUNS, TOOL_RUN_RESULT, TOOL_TURN_DIFF, TOOL_SCOPE, TOOL_CONTEXT, TOOL_HISTORY,
+  TOOL_LIST_STARTED, TOOL_UPDATES,
+) + browserReadToolNames
+
+private val destructiveTools: Set<String> = setOf(TOOL_UPDATE_NOTES, TOOL_STOP)
+
+private val openWorldTools: Set<String> = browserToolNames - browserReadToolNames
+
+internal fun toolAnnotations(name: String): JsonObject = buildJsonObject {
+  if (name in readOnlyTools) {
+    put("readOnlyHint", true)
+  }
+  else {
+    put("readOnlyHint", false)
+    put("destructiveHint", name in destructiveTools)
+    put("openWorldHint", name in openWorldTools)
+  }
+}
+
+private fun withToolHints(schema: JsonObject): JsonObject {
+  val name = (schema["name"] as? JsonPrimitive)?.content ?: return schema
+  return buildJsonObject {
+    for ((k, v) in schema) put(k, v)
+    put("annotations", toolAnnotations(name))
+    if (name in ALWAYS_LOAD_TOOLS) {
+      putJsonObject("_meta") {
+        put("anthropic/alwaysLoad", true)
+        put("antigravity/alwaysLoad", true)
+      }
+    }
+  }
+}
+
+/**
+ * Build the MCP `initialize` `instructions` overview strictly from the tools enabled for this thread.
+ * Only names tools that exist and are allowed; never exceeds 3 lines or [INSTRUCTIONS_MAX] characters.
+ */
+internal fun toolInstructions(allowed: Set<String>, isReview: Boolean): String {
+  val lines = mutableListOf(
+    "Tools of j3, the app that this thread runs in. Use them when the user should see, choose or follow something.",
+  )
+  val line2 = buildList {
+    if (!isReview && TOOL_ADD_NOTE in allowed) add("Add a line to this thread's notes.")
+  }
+  if (line2.isNotEmpty()) lines += line2.joinToString(" ")
+  return lines.joinToString("\n").take(INSTRUCTIONS_MAX)
+}
+
 /** Every tool as it is listed to the agent, in the order of the list. */
-private val TOOLS: List<JsonObject> = listOf(
+private val TOOLS: List<JsonObject> = (listOf(
   tool(TOOL_LIST, "List the other open threads of this project in j3: id, title, agent, state, branch.") {},
   tool(TOOL_SEND, "Send a message to another thread of this project in j3. The user's settings decide whether it is delivered.") {
     putJsonObject("to") { put("type", "string"); put("description", "The id of the thread, from list_threads.") }
@@ -316,7 +373,7 @@ private val TOOLS: List<JsonObject> = listOf(
   tool(TOOL_LIST_STARTED, "List up to $STARTED_LIST_MAX threads this thread started directly in this project, most recently updated first. " +
                           "Returns id, title, state, lastOutcome, agent, archived and stoppable, with a truncated flag. " +
                           "Also reports whether $TOOL_READ and $TOOL_SEND are enabled. No messages or notes.") {},
-) + taskSchemas + browserSchemas
+) + taskSchemas + browserSchemas).map(::withToolHints)
 
 private val TOOL_NAMES: List<String> = TOOLS.map { (it["name"] as JsonPrimitive).content }
 
@@ -417,10 +474,14 @@ private fun handleLine(line: String, threadId: String, host: TalkHost, gate: Cal
     "initialize" -> {
       peer?.initialize()
       val asked = (params["protocolVersion"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.length <= 20 }
+      val self = try { host.facts(threadId) } catch (_: Exception) { null }
+      val allowed = try { self?.let(host::tools).orEmpty() } catch (_: Exception) { emptySet() }
+      val instructions = toolInstructions(allowed, self?.isReview == true)
       reply(id, buildJsonObject {
         put("protocolVersion", asked ?: PROTOCOL)
         putJsonObject("capabilities") { putJsonObject("tools") { put("listChanged", true) } }
         putJsonObject("serverInfo") { put("name", "j3"); put("version", "1") }
+        if (instructions.isNotEmpty()) put("instructions", instructions)
       })
     }
     "ping" -> reply(id, JsonObject(emptyMap()))
