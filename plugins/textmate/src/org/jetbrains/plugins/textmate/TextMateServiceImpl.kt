@@ -1,3 +1,4 @@
+// Modified by j3.
 @file:Suppress("ReplacePutWithAssignment", "ReplaceGetOrSet")
 
 package org.jetbrains.plugins.textmate

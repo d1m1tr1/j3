@@ -1,3 +1,4 @@
+<!-- Modified by j3. -->
 # Code of Conduct
 
 Be kind and be clear. Everyone who takes part in j3's issues, discussions and pull requests is expected to:

@@ -1,4 +1,5 @@
 // Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by j3.
 package org.jetbrains.plugins.terminal;
 
 import com.intellij.execution.Executor;

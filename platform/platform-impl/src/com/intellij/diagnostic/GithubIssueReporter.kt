@@ -1,3 +1,4 @@
+// Modified by j3.
 package com.intellij.diagnostic
 
 import com.intellij.openapi.diagnostic.ErrorReportSubmitter

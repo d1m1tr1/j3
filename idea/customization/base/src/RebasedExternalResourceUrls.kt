@@ -1,3 +1,4 @@
+// Modified by j3.
 package com.intellij.idea.customization.base
 
 import com.intellij.platform.ide.customization.FeedbackReporter

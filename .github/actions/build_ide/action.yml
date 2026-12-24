@@ -1,3 +1,4 @@
+# Modified by j3.
 inputs:
   product:
     description: 'a product, available options: intellij_idea, pycharm'

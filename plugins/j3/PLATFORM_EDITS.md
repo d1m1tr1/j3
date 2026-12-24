@@ -60,4 +60,65 @@ Note: `IDEA_BUNDLED_PLUGINS` extends `REBASED_BUNDLED_PLUGINS`, so `intellij.j3`
 A packaged j3 built today would still identify as Rebased or IDEA in these places:
 - `build/src/org/jetbrains/intellij/build/RebasedProperties.kt`: `getOutputDirectoryName` = `idea-ce` (a folder of the build, not of the app); `baseDownloadUrl` is JetBrains' (written to the bill of materials only).
 - The build number keeps the product code `IC-`. It is shown by `CFBundleVersion` (System Information, not Finder's Get Info), `product-info.json`, `build.txt` and the log.
-- `LICENSE.txt` and `NOTICE.txt` copied into the app are the platform's, and stay so.
+
+## Licence and notices
+
+j3 is an independent project. The repository and the app include the Apache License 2.0 text from `9691014c2d11^:LICENSE.txt`.
+`NOTICE.txt` keeps the credits for IntelliJ IDEA and Rebased. Third-party components keep their own terms.
+`RebasedProperties.copyAdditionalFiles` copies both files to the distribution. The Tests workflow checks the licence digest.
+`build/tests/testSrc/org/jetbrains/intellij/build/J3LicenseTest.kt` checks the source text, credits and packaged copies.
+The release workflow calls `build/mac/j3-sign-dmg.sh`. Its fake runner is `build/mac/test-j3-sign-dmg.sh`.
+
+### Files without inline change notices
+
+Compare with Rebased at `d56aa7c417a0`. Changed source files carry a modification notice near the top.
+The README is maintained separately. Keep the licence text verbatim. The notice file identifies the changes itself.
+The following generated files, IDE model files and binary assets carry their notice here.
+The list includes new generated descriptors, the ACP module file and new pictures.
+
+- `.github/assets/screenshot.png`
+- `.idea/modules.xml`
+- `MODULE.bazel.lock`
+- `build/bazel-generated-file-list.txt`
+- `build/dev-dist-content/dev_dist_content_sets.bzl`
+- `build/dev-dist-descriptors/intellij.compose.ide.plugin/BUILD.bazel`
+- `build/dev-dist-descriptors/intellij.groovy/BUILD.bazel`
+- `build/dev-dist-descriptors/intellij.java.plugin/BUILD.bazel`
+- `build/dev-dist-descriptors/intellij.platform.testRunner.plugin/BUILD.bazel`
+- `build/dev-dist-launch/idea_community.launch.json`
+- `build/dev-dist-product-descriptors/BUILD.bazel`
+- `build/dev_dist_fragment_inputs.bzl`
+- `build/dev_dist_module_sets.bzl`
+- `build/dev_dist_plan.bzl`
+- `build/idea-community-images/mac/dmg_background.tiff`
+- `build/idea-community-images/mac/product.icns`
+- `build/idea-community-images/mac/product_EAP.icns`
+- `community-resources/resources/j3_logo.png`
+- `community-resources/resources/j3_logo@2x.png`
+- `java/plugin/BUILD.bazel`
+- `lib/BUILD.bazel`
+- `lib/MODULE.bazel`
+- `libraries/acp-kotlin-sdk/BUILD.bazel`
+- `libraries/acp-kotlin-sdk/intellij.libraries.acp.kotlin.sdk.iml`
+- `platform/smRunner/BUILD.bazel`
+- `platform/smRunner/dashboard/BUILD.bazel`
+- `platform/testRunner/BUILD.bazel`
+- `platform/testRunner/plugin/BUILD.bazel`
+- `platform/tracing-ide/BUILD.bazel`
+- `plugins/ByteCodeViewer/BUILD.bazel`
+- `plugins/IntelliLang/BUILD.bazel`
+- `plugins/IntelliLang/backend/BUILD.bazel`
+- `plugins/commander/BUILD.bazel`
+- `plugins/compose/BUILD.bazel`
+- `plugins/compose/intellij.compose.ide.plugin.gradleTooling/BUILD.bazel`
+- `plugins/compose/intellij.compose.ide.plugin.shared/BUILD.bazel`
+- `plugins/groovy/BUILD.bazel`
+- `plugins/groovy/ant/BUILD.bazel`
+- `plugins/groovy/byteCodeViewer/BUILD.bazel`
+- `plugins/groovy/intellij.groovy.copyright/BUILD.bazel`
+- `plugins/groovy/langInjection/BUILD.bazel`
+- `plugins/groovy/spock/BUILD.bazel`
+- `plugins/groovy/structuralsearch-groovy/BUILD.bazel`
+- `plugins/java-i18n/BUILD.bazel`
+- `plugins/kotlin/scripting-plugin/BUILD.bazel`
+- `plugins/rareJavaRefactorings/BUILD.bazel`

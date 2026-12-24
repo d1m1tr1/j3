@@ -1,3 +1,4 @@
+# Modified by j3.
 name: Tests
 # Runs j3's own tests on Linux, as the upstream project runs its tests. The repository's Bazel settings fit that runner.
 # The hosted Mac needed 82 minutes and the Windows runner has no test setup. The full suite runs on a Mac before a push.
@@ -24,6 +25,8 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
+      - name: Check the Apache License 2.0 text
+        run: echo 'cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30  LICENSE.txt' | sha256sum --check
       - uses: ./.github/actions/free_disk_space_and_expand_swap
       - name: j3 tests
         # language=bash

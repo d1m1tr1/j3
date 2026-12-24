@@ -1,3 +1,5 @@
+j3 is an independent project. It modifies the software credited below.
+
 This software includes code from IntelliJ IDEA
 Copyright (C) JetBrains s.r.o.
 https://www.jetbrains.com/idea/

@@ -1,3 +1,4 @@
+<!-- Modified by j3. -->
 # Contributing to j3
 
 j3 is a personal project. Issues are welcome. Before you write a large change, open an issue first, so that we can agree on it.

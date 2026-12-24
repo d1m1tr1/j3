@@ -1,4 +1,5 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by j3.
 package com.intellij.openapi.wm.impl.customFrameDecorations.header
 
 import com.intellij.diagnostic.LoadingState

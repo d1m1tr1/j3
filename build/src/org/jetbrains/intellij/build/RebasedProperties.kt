@@ -1,4 +1,5 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by j3.
 package org.jetbrains.intellij.build
 
 import kotlinx.collections.immutable.PersistentList
@@ -191,11 +192,15 @@ open class RebasedProperties(private val communityHomeDir: Path) : JetBrainsProd
     include(intellijCommunityBaseFragment(platformPrefix))
   }
 
+  fun copyJ3Notices(targetDir: Path) {
+    copyFileToDir(communityHomeDir.resolve("LICENSE.txt"), targetDir)
+    copyFileToDir(communityHomeDir.resolve("NOTICE.txt"), targetDir)
+  }
+
   override fun copyAdditionalFiles(targetDir: Path, context: BuildContext) {
     super.copyAdditionalFiles(targetDir, context)
 
-    copyFileToDir(context.paths.communityHomeDir.resolve("LICENSE.txt"), targetDir)
-    copyFileToDir(context.paths.communityHomeDir.resolve("NOTICE.txt"), targetDir)
+    copyJ3Notices(targetDir)
 
     copyDir(
       sourceDir = context.paths.communityHomeDir.resolve("build/conf/ideaCE/common/bin"),
