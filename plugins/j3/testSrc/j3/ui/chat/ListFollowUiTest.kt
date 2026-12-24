@@ -47,6 +47,7 @@ class ListFollowUiTest {
   private val state = LazyListState()
   private val follow = ListFollow(state)
   private var rows by mutableIntStateOf(60)
+  private var height by mutableIntStateOf(200)
   private lateinit var scope: CoroutineScope
 
   private fun list(first: Int = 60, test: ComposeUiTest.() -> Unit) = runComposeUiTest(effectContext = StandardTestDispatcher()) {
@@ -54,7 +55,8 @@ class ListFollowUiTest {
     setContent {
       scope = rememberCoroutineScope()
       LaunchedEffect(rows) { if (follow.on && rows > 0) state.scrollToItem(rows - 1, Int.MAX_VALUE / 2) }
-      LazyColumn(Modifier.size(200.dp).testTag("list").nestedScroll(follow.scrolls), state = state) {
+      KeepsEnd(state, follow) { rows - 1 }
+      LazyColumn(Modifier.size(200.dp, height.dp).testTag("list").nestedScroll(follow.scrolls), state = state) {
         items(rows) { Box(Modifier.fillMaxWidth().height(30.dp)) }
       }
     }
@@ -170,5 +172,23 @@ class ListFollowUiTest {
     does { follow.toEnd(-1) }
     more(40)
     assertTrue(atEnd())
+  }
+
+  @Test
+  fun `a list that gets lower keeps its end in sight while it follows, and does not move for a user who scrolled up`() = list {
+    // The queue over the box grows, or a question comes: the conversation has less room and no new row.
+    for (each in listOf(120, 60, 180, 90)) {
+      runOnIdle { height = each }
+      waitForIdle()
+      assertTrue(atEnd(), "$each")
+    }
+    runOnIdle { height = 200 }
+    waitForIdle()
+    wheel(-3f)
+    val before = runOnIdle { state.firstVisibleItemIndex to state.firstVisibleItemScrollOffset }
+    runOnIdle { height = 100 }
+    waitForIdle()
+    assertEquals(before, runOnIdle { state.firstVisibleItemIndex to state.firstVisibleItemScrollOffset })
+    assertFalse(atEnd())
   }
 }

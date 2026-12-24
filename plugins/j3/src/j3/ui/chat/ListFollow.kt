@@ -7,6 +7,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -46,6 +47,22 @@ internal class ListFollow(private val list: LazyListState) {
     list.scroll(MutatePriority.PreventUserInput) {}
     on = true
     if (last >= 0) list.scrollToItem(last, Int.MAX_VALUE / 2)
+  }
+}
+
+/**
+ * Keeps the end of the conversation in sight when [list] gets less room: the queue over the box grows, or a question comes. Nothing new came
+ * then, so nothing else would scroll. Only while it follows: a user who scrolled up stays where they read. [last] is the index of the last block.
+ */
+@Composable
+internal fun KeepsEnd(list: LazyListState, follow: ListFollow, last: () -> Int) {
+  LaunchedEffect(list, follow) {
+    var before = 0
+    snapshotFlow { list.layoutInfo.viewportSize.height }.collect { height ->
+      val lower = height < before
+      before = height
+      if (lower && follow.on && last() >= 0) list.scrollToItem(last(), Int.MAX_VALUE / 2)
+    }
   }
 }
 

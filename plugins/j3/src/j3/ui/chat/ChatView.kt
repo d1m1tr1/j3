@@ -451,6 +451,7 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
       stepRequest = null
       revealing?.cancel()
     }
+    KeepsEnd(list, follow) { blocksNow.lastIndex }
     // The cards at the end of a turn are blocks without an item of their own.
     LaunchedEffect(growth, state.blocks.size, liveKeys) {
       if (follow.on && state.blocks.isNotEmpty()) list.scrollToItem(state.blocks.lastIndex, Int.MAX_VALUE / 2)
