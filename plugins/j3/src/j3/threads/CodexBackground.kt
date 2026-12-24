@@ -59,8 +59,11 @@ internal class CodexBackground {
   private val retiredCommands = linkedMapOf<String, Long>()
   private val endedChildren = linkedSetOf<String>()
 
-  /** No command and no child that went to the background runs. */
-  val nothingRuns: Boolean get() = runningChildren.isEmpty() && runningCommands.isEmpty()
+  /** A fresh call took the id of a command that ran. Nobody can tell when that command ends, so this stays. */
+  private var lostCommand = false
+
+  /** No command and no child that went to the background runs, as far as anybody can tell. */
+  val nothingRuns: Boolean get() = !lostCommand && runningChildren.isEmpty() && runningCommands.isEmpty()
   private val consumedCalls = linkedSetOf<String>()
 
   /** Read a tool event before its normal route. A matched activity can have a new call id. */
@@ -72,7 +75,7 @@ internal class CodexBackground {
       consumedCalls.remove(id)
       retiredCommands.remove(id)
       // Stop can no longer address this command. The fresh call keeps its own routing and content.
-      runningCommands.remove(id)
+      runningCommands.remove(id)?.also { lostCommand = true }
     }
     else null
     retiredCommands[id]?.let { return CodexRoute(true, commandId = id, generation = it) }

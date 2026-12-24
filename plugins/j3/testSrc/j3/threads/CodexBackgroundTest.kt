@@ -195,6 +195,27 @@ class CodexBackgroundTest {
   }
 
   @Test
+  fun aCommandLostToAReusedIdIsNeverTakenForEnded() {
+    work.note(SeenCall("a", "test", "execute", ToolStatus.RUNNING, fresh = true), true)
+    work.finish("end_turn")
+    assertFalse(work.nothingRuns)
+    work.note(SeenCall("a", "inspect", "read", ToolStatus.DONE, fresh = true), true)
+    work.finish("end_turn")
+    // Nobody can tell when the first command ends.
+    assertFalse(work.nothingRuns)
+  }
+
+  @Test
+  fun aReusedIdOfAnEndedCommandHidesNothing() {
+    work.note(SeenCall("a", "test", "execute", ToolStatus.RUNNING, fresh = true), true)
+    work.finish("end_turn")
+    work.note(SeenCall("a", status = ToolStatus.DONE), false)
+    work.note(SeenCall("a", "inspect", "read", ToolStatus.DONE, fresh = true), true)
+    work.finish("end_turn")
+    assertTrue(work.nothingRuns)
+  }
+
+  @Test
   fun freshCollaborationCanBothRetireAnOlderCommandAndFinishItsChild() {
     work.note(spawn("child"), true)
     work.note(SeenCall("wait", "run", "execute", ToolStatus.RUNNING, fresh = true), true)
