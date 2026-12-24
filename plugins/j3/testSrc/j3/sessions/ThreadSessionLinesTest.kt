@@ -48,7 +48,10 @@ class ThreadSessionLinesTest {
       f.awaitLines(5 to 1)
       // On disk too.
       assertEquals(5 to 1, ThreadStore().get(f.id)!!.let { it.linesAdded to it.linesRemoved })
-      // Counting is not something that happened to the thread: its last update is still the end of the turn.
+      // The document that the turn changed is kept with it too, a moment later or before (#100).
+      kotlinx.coroutines.withTimeout(10_000) { while (f.store.get(f.id)!!.turnArtifacts.none { record -> record.files.any { it.path == "README.md" } }) delay(10) }
+      assertEquals(f.store.get(f.id)!!.turnArtifacts, ThreadStore().get(f.id)!!.turnArtifacts)
+      // Neither is something that happened to the thread: its last update is still the end of the turn.
       assertEquals(updatedAt, f.store.get(f.id)!!.updatedAt)
     }
   }
