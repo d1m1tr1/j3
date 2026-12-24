@@ -64,8 +64,8 @@ sealed interface InstallRun {
 /** Whether the command of [run] can still run. */
 val InstallRun.isOpen: Boolean get() = this is InstallRun.Running || this is InstallRun.Unseen
 
-/** An install of an agent with its [number]: each is another one, also with the same end. */
-data class InstallOf(val number: Long, val run: InstallRun)
+/** An install of an agent with its [number]: each is another one, also with the same end. [command]: what ran; null when nothing did. */
+data class InstallOf(val number: Long, val run: InstallRun, val command: MakerCommand? = null)
 
 /** What the window showed when `Run` could be pressed. It is made for one press and is used up by it. Another way picked makes a new one, and [void]s the old one. */
 class ShownCommand(val agentId: String, val command: MakerCommand) {
@@ -200,7 +200,7 @@ internal class AgentInstalls(private val scope: CoroutineScope, private val worl
       val exit = (end as? CommandEnd.Exit)?.code
       // Another install of it has begun since: this one is of the past.
       if (kept[id]?.number == number) {
-        note(id, number, if (found?.there == true) installed(id, found, exit, ran = true) else InstallRun.NotThere(exit))
+        note(id, number, if (found?.there == true) installed(id, found, exit, ran = true) else InstallRun.NotThere(exit), shown.command)
         world.changed(id)
       }
     }
@@ -208,11 +208,11 @@ internal class AgentInstalls(private val scope: CoroutineScope, private val worl
     val terminal = world.launch(project, SignInStart(installArgv(installShell(env), shown.command), env, world.home), watch)
     Disposer.register(this, terminal)
     kept[id] = Kept(number, terminal, run)
-    note(id, number, InstallRun.Running(terminalShown = true))
+    note(id, number, InstallRun.Running(terminalShown = true), shown.command)
     terminal.begin { show(terminal) }
   }
 
-  private fun note(agentId: String, number: Long, run: InstallRun) = _runs.update { it + (agentId to InstallOf(number, run)) }
+  private fun note(agentId: String, number: Long, run: InstallRun, command: MakerCommand? = null) = _runs.update { it + (agentId to InstallOf(number, run, command)) }
 
   private fun installed(agentId: String, found: Looked, exit: Int?, ran: Boolean): InstallRun =
     InstallRun.Installed(found.version, !accepted(found.version, minimumOf(agentId)), !world.hidden(agentId), exit, found.tookPlaceOf, ran)
