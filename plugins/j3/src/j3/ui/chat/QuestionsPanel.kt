@@ -106,23 +106,23 @@ private class QuestionsDraft(set: QuestionSet, aside: Boolean) {
 }
 
 /**
- * The card of [set]; nothing for null. [aside]: the user wrote a message since the questions came, so the card is small. [blocked]: a request that
+ * The card of [set]; nothing for null. [aside]: the last message that the user wrote since the questions came; each makes the card small. [blocked]: a request that
  * holds the turn stands before it. [room]: see [questionsRoom]. [send] saves the answers, or with null the dismissal, and says whether that worked. [toBox] gives the keyboard to the message box.
  */
 @Composable
 internal fun QuestionsPanel(
-  set: QuestionSet?, aside: Boolean, answerable: Boolean, blocked: Boolean, send: suspend (QuestionSet, List<QuestionAnswer>?) -> Boolean, room: Dp = ChatPanelSize.questionsHeight, toBox: () -> Unit,
+  set: QuestionSet?, aside: String?, answerable: Boolean, blocked: Boolean, send: suspend (QuestionSet, List<QuestionAnswer>?) -> Boolean, room: Dp = ChatPanelSize.questionsHeight, toBox: () -> Unit,
 ) {
   if (set != null) key(set.id) { QuestionsOf(set, aside, answerable, blocked, send, room, toBox) }
 }
 
 @Composable
 private fun QuestionsOf(
-  set: QuestionSet, aside: Boolean, answerable: Boolean, blocked: Boolean, send: suspend (QuestionSet, List<QuestionAnswer>?) -> Boolean, room: Dp, toBox: () -> Unit,
+  set: QuestionSet, aside: String?, answerable: Boolean, blocked: Boolean, send: suspend (QuestionSet, List<QuestionAnswer>?) -> Boolean, room: Dp, toBox: () -> Unit,
 ) {
-  val draft = remember { QuestionsDraft(set, aside) }
+  val draft = remember { QuestionsDraft(set, aside != null) }
   // A message that comes while the card is there makes it small. `Expand` opens it again.
-  LaunchedEffect(aside) { if (aside) draft.state = draft.state.copy(collapsed = true) }
+  LaunchedEffect(aside) { if (aside != null) draft.state = draft.state.copy(collapsed = true) }
   val scope = rememberCoroutineScope()
   if (blocked) return
   fun submit(dismiss: Boolean) {
@@ -159,11 +159,17 @@ internal fun QuestionsCard(
   val question = questions.getOrNull(at)
   var typing by remember { mutableStateOf(false) }
   val focus = remember { FocusRequester() }
+  var onSendButton by remember { mutableStateOf(false) }
+  /** Enter: on to the next question. It never sends. */
+  fun goOn() {
+    questions.getOrNull(at + 1)?.let { onOpen(it.id) }
+    focus.requestFocus()
+  }
   /** Picks the option [by] further than the one that is picked; at an end it stays. */
   fun step(by: Int): Boolean {
     val options = question?.options.orEmpty()
     if (options.isEmpty()) return false
-    val now = options.indexOf(state.picks[question!!.id])
+    val now = options.indexOf(state.option(question!!.id))
     onState(state.selectOption(question.id, options[(if (now < 0) (if (by > 0) 0 else options.lastIndex) else now + by).coerceIn(options.indices)]))
     return true
   }
@@ -171,6 +177,11 @@ internal fun QuestionsCard(
     Modifier.fillMaxWidth().border(KitSpace.stroke, Kit.colors.border, RoundedCornerShape(KitRadius.dp.card))
       .semantics { isTraversalGroup = true; contentDescription = questionCount(state.count, "said.one", "said.many") }
       .onPreviewKeyEvent { event ->
+        // The button would take it, down and up.
+        if (onSendButton && (event.key == Key.Enter || event.key == Key.NumPadEnter) && !event.isMetaPressed && !event.isCtrlPressed) {
+          if (event.type == KeyEventType.KeyUp) goOn()
+          return@onPreviewKeyEvent true
+        }
         if (event.type != KeyEventType.KeyDown || !enabled) return@onPreviewKeyEvent false
         when {
           event.key == Key.Escape -> { toBox(); true }
@@ -188,8 +199,7 @@ internal fun QuestionsCard(
           event.key == Key.DirectionUp -> step(-1)
           // It goes on to the next question, and never sends.
           event.key == Key.Enter && question != null -> {
-            questions.getOrNull(at + 1)?.let { onOpen(it.id) }
-            focus.requestFocus()
+            goOn()
             true
           }
           else -> false
@@ -227,7 +237,7 @@ internal fun QuestionsCard(
       }
     }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(S.s2), verticalArrangement = Arrangement.spacedBy(S.s1), itemVerticalAlignment = Alignment.CenterVertically) {
-      KitButton(questionWord("send"), onSend, kind = if (state.canSend) ButtonKind.Primary else ButtonKind.Default, enabled = enabled && state.canSend)
+      KitButton(questionWord("send"), onSend, Modifier.onFocusChanged { onSendButton = it.hasFocus }, kind = if (state.canSend) ButtonKind.Primary else ButtonKind.Default, enabled = enabled && state.canSend)
       KitButton(questionWord("dismiss"), onDismiss, enabled = enabled)
       if (state.canSend) state.openWarning?.let { BasicText(it, style = Kit.type.secondary.copy(color = Kit.colors.inkMuted)) }
     }
@@ -241,23 +251,23 @@ internal fun QuestionsCard(
 private fun QuestionList(state: QuestionsCardState, open: String?, enabled: Boolean, onState: (QuestionsCardState) -> Unit, onOpen: (String?) -> Unit, onTyping: (Boolean) -> Unit, modifier: Modifier) {
   Column(modifier) {
     for (each in state.set.questions) key(each.id) {
-      if (each.id == open) OpenQuestion(each, state.picks[each.id], enabled, onPick = { onState(state.selectOption(each.id, it)) }, onText = { onState(state.setFreeText(each.id, it)) }, onTyping = onTyping)
+      if (each.id == open) OpenQuestion(each, state.option(each.id), state.ownWords(each.id), enabled, onPick = { onState(state.selectOption(each.id, it)) }, onText = { onState(state.setFreeText(each.id, it)) }, onTyping = onTyping)
       else ClosedQuestion(each, state.picks[each.id]) { onOpen(each.id) }
     }
   }
 }
 
-/** The question that is open: its options, and a field for the user's own words. [answer] is what is picked or typed so far. */
+/** The question that is open: its options with the one that is [picked], and a field with the user's [own] words. */
 @Composable
-private fun OpenQuestion(question: AskedQuestion, answer: String?, enabled: Boolean, onPick: (String) -> Unit, onText: (String) -> Unit, onTyping: (Boolean) -> Unit) {
+private fun OpenQuestion(question: AskedQuestion, picked: String?, own: String, enabled: Boolean, onPick: (String) -> Unit, onText: (String) -> Unit, onTyping: (Boolean) -> Unit) {
   Column(Modifier.fillMaxWidth().padding(vertical = S.s1), verticalArrangement = Arrangement.spacedBy(S.s0_5)) {
     BasicText(question.question, Modifier.padding(bottom = S.s1), style = Kit.type.bodyStrong.copy(color = Kit.colors.ink))
     question.context?.let { BasicText(it, Modifier.padding(bottom = S.s1), style = Kit.type.secondary.copy(color = Kit.colors.inkMuted)) }
     Column(Modifier.fillMaxWidth().semantics { selectableGroup() }) {
-      for (option in question.options) OptionRow(option, on = answer == option, enabled) { onPick(option) }
+      for (option in question.options) OptionRow(option, on = picked == option, enabled) { onPick(option) }
     }
     KitField(
-      answer?.takeIf { it !in question.options }.orEmpty(), onText, Modifier.fillMaxWidth().padding(vertical = S.s1).onFocusChanged { onTyping(it.hasFocus) },
+      own, onText, Modifier.fillMaxWidth().padding(vertical = S.s1).onFocusChanged { onTyping(it.hasFocus) },
       placeholder = questionWord("own"), enabled = enabled,
     )
   }

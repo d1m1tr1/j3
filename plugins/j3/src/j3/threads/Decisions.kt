@@ -38,7 +38,12 @@ data class QuestionSetReply(
   val answers: List<QuestionAnswer> = emptyList(),
   val at: Long = 0L,
   val dismissed: Boolean = false,
-)
+  /** Set for another reply to the same questions, after a rewind took the one before away. Null for the first. */
+  val id: String? = null,
+) {
+  /** Names this reply: in its line, and in the message to the agent. */
+  val name: String get() = id ?: setId
+}
 
 /** A choice that the user can make while the agent continues its work. */
 @Serializable

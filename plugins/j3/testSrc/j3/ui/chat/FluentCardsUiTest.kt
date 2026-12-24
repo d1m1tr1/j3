@@ -111,7 +111,7 @@ class FluentCardsUiTest {
   fun `by the keyboard - digits and arrows pick, Enter goes on and never sends, Command Enter sends, Esc gives the box the keyboard`() = runComposeUiTest {
     val sent = ArrayList<List<QuestionAnswer>?>()
     var toBox = 0
-    shows { QuestionsPanel(set, aside = false, answerable = true, blocked = false, send = { _, answers -> sent += answers; true }) { toBox++ } }
+    shows { QuestionsPanel(set, aside = null, answerable = true, blocked = false, send = { _, answers -> sent += answers; true }) { toBox++ } }
     onNodeWithText("Send answers").assertIsNotEnabled()
     card().requestFocus()
     fun press(key: Key) = card().performKeyInput { pressKey(key) }
@@ -128,6 +128,12 @@ class FluentCardsUiTest {
     press(Key.Enter)
     press(Key.Enter)
     runOnIdle { assertTrue(sent.isEmpty()) }
+    // Also not when the button has the focus (the table of the board): Space presses it.
+    onNodeWithText("Send answers").requestFocus()
+    onNodeWithText("Send answers").performKeyInput { pressKey(Key.Enter) }
+    onNodeWithText("Send answers").requestFocus()
+    onNodeWithText("Send answers").performKeyInput { pressKey(Key.NumPadEnter) }
+    runOnIdle { assertTrue(sent.isEmpty()) }
     press(Key.Escape)
     runOnIdle { assertEquals(1, toBox) }
     card().performKeyInput { withKeyDown(Key.MetaLeft) { pressKey(Key.Enter) } }
@@ -138,7 +144,7 @@ class FluentCardsUiTest {
   @Test
   fun `an answer in the user's own words takes the place of an option, a digit in it is a digit, and a failure keeps it`() = runComposeUiTest {
     var works = false
-    shows { QuestionsPanel(set, aside = false, answerable = true, blocked = false, send = { _, _ -> works }) {} }
+    shows { QuestionsPanel(set, aside = null, answerable = true, blocked = false, send = { _, _ -> works }) {} }
     onNodeWithText("B, the total beside").performClick()
     onNode(hasSetTextAction()).performClick()
     onNode(hasSetTextAction()).performTextInput("2 columns")
@@ -154,20 +160,24 @@ class FluentCardsUiTest {
 
   @Test
   fun `a message makes it small, an approval stands before it, and the picks stay`() = runComposeUiTest {
-    var aside by mutableStateOf(false)
+    var aside by mutableStateOf<String?>(null)
     var blocked by mutableStateOf(false)
     val sent = ArrayList<List<QuestionAnswer>?>()
     shows { QuestionsPanel(set, aside, answerable = true, blocked, send = { _, answers -> sent += answers; true }) {} }
     onNodeWithText("B, the total beside").performClick()
     runOnIdle { blocked = true }
     onNodeWithText("Send answers").assertDoesNotExist()
-    runOnIdle { blocked = false; aside = true }
+    runOnIdle { blocked = false; aside = "t2-u" }
     waitForIdle()
     onNodeWithText("Send answers").assertDoesNotExist()
     onNodeWithText("· Which layout should the cart have?", useUnmergedTree = true).assertExists()
     onNode(hasText("Expand") or SemanticsMatcher.expectValue(SemanticsProperties.ContentDescription, listOf("Expand"))).performClick()
     waitForIdle()
     assertTrue(picked("B, the total beside"))
+    // Small again after the next message, and it stays so.
+    runOnIdle { aside = "t3-u" }
+    waitForIdle()
+    onNodeWithText("Send answers").assertDoesNotExist()
     onNodeWithText("Dismiss").performClick()
     waitForIdle()
     assertEquals(listOf<List<QuestionAnswer>?>(null), sent)

@@ -70,6 +70,9 @@ class JsMessagesTest {
                         why = "cancelled"
                         break
                     time.sleep(0.01)
+            if "breaks" in text:
+                out({"jsonrpc": "2.0", "id": mid, "error": {"code": -32603, "message": "broken"}})
+                return
             if why == "end_turn":
                 out({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "done"}}}})
             out({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": why}})
@@ -518,5 +521,192 @@ class JsMessagesTest {
     idle(session)
     quiet(3)
     assertEquals(listOf(1, 2, 3), got().map { each -> (1..3).single { "id qans-$it" in each.text } })
+  }
+
+  // Codex on d5d3d6109f26 and e2116001be64.
+
+  @Test
+  fun `a dismissal goes with one of many messages that are steered at once`() = app {
+    val session = session()
+    session.submit(Message("hold it"))
+    await("it runs") { got().size == 1 && session.canSteer.value }
+    for (n in 1..20) store(DurableMessage("qdismiss-$n", "You dismissed question <$n>.", DurableKind.PASSIVE_NOTE, createdAt = n.toLong()))
+    val gate = java.util.concurrent.CountDownLatch(1)
+    session.steerPicked = { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { gate.await() } }
+    repeat(12) { session.steer(Message("more $it")) }
+    delay(100)
+    gate.countDown()
+    await("all") { got().size == 13 }
+    for (n in 1..20) assertEquals(1, got().count { "<$n>" in it.text }, "note $n")
+    Files.writeString(go, "")
+    idle(session)
+  }
+
+  @Test
+  fun `behind a turn that failed the next answer waits in the queue, on show, and goes after the user's next message`() = app {
+    steers = false
+    val session = session()
+    for (n in 1..2) store(DurableMessage("qans-$n", if (n == 1) "answer 1 hold breaks" else "answer 2", DurableKind.USER_PRESSED, createdAt = n.toLong()))
+    session.drainDurableMessages()
+    await("the second is in the queue") { got().size == 1 && session.queued.value.size == 1 }
+    Files.writeString(go, "")
+    idle(session)
+    assertEquals(TurnOutcome.FAILED, thread().outcome)
+    quiet(1)
+    assertEquals(listOf("answer 2"), session.queued.value.map { it.text })
+    session.submit(Message("Go on"))
+    await("both") { got().size == 3 }
+    assertTrue("Go on" in got()[1].text && "answer 2" in got()[2].text)
+  }
+
+  @Test
+  fun `Continue while a message still comes back from the agent of a stopped turn lets it go`() = app {
+    val session = session()
+    session.submit(Message("hold it"))
+    await("it runs") { got().size == 1 && session.canSteer.value }
+    val taken = java.util.concurrent.CountDownLatch(1)
+    val on = java.util.concurrent.CountDownLatch(1)
+    session.heldStep = { if (it == ThreadSession.HeldStep.TAKEN) { taken.countDown(); kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { on.await() } } }
+    store(DurableMessage("qans-1", "answer 1", DurableKind.USER_PRESSED))
+    session.drainDurableMessages()
+    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { taken.await() }
+    session.stop()
+    await("the Stop holds it") { thread().stopHeld }
+    session.continueFromHold()
+    on.countDown()
+    await("it goes") { got().size == 2 }
+    assertTrue("answer 1" in got()[1].text)
+    idle(session)
+    assertFalse(showsContinueStrip(thread()) || thread().stopHeld)
+  }
+
+  @Test
+  fun `a message that a Stop held in the last moment does not start its turn`() = app {
+    steers = false
+    val session = session()
+    session.submit(Message("hold it"))
+    await("it runs") { got().size == 1 }
+    store(wait(1))
+    session.drainDurableMessages()
+    await("it is in the queue") { session.queued.value.size == 1 }
+    session.betweenTurns = { store.update(id) { j3.threads.holdDurableAfterStop(it) } }
+    Files.writeString(go, "")
+    idle(session)
+    quiet(1)
+    assertEquals(DurableState.WAITING, state("wait-1"))
+    assertTrue(showsContinueStrip(thread()))
+    assertEquals(TurnOutcome.DONE, thread().outcome)
+    session.betweenTurns = null
+    assertTrue(session.continueFromHold())
+    await("it goes") { got().size == 2 }
+    assertTrue("release.yml passed" in got()[1].text)
+  }
+
+  @Test
+  fun `a message of the user that never went frees nothing that a Stop holds`() = app {
+    val first = session()
+    first.submit(Message("hold it"))
+    await("it runs") { got().size == 1 }
+    first.stop()
+    idle(first)
+    store(wait(1))
+    store.update(id) { it.copy(autoContinueCount = 2) }
+    starts = false
+    val session = session()
+    session.submit(Message("Go on"))
+    idle(session)
+    quiet(1)
+    assertTrue(showsContinueStrip(thread()) && thread().stopHeld, "${thread()}")
+    assertEquals(2, thread().autoContinueCount)
+  }
+
+  @Test
+  fun `while a limit holds the thread nothing of j3's goes, and after its reset it does`() = app {
+    val session = session()
+    val reset = System.currentTimeMillis() / 1000 + 2
+    store.update(id) { it.copy(outcome = TurnOutcome.LIMITED, limitedUntil = reset) }
+    store(wait(1))
+    session.drainDurableMessages()
+    quiet(0)
+    await("after the reset") { got().size == 1 }
+    assertTrue(System.currentTimeMillis() / 1000 >= reset)
+  }
+
+  @Test
+  fun `a thread that is settled keeps nothing that waits - no wait, no message, no question`() = app {
+    steers = false
+    val session = session()
+    session.submit(Message("hold breaks"))
+    await("it runs") { got().size == 1 }
+    store(wait(1))
+    session.drainDurableMessages()
+    await("it is in the queue") { session.queued.value.size == 1 }
+    Files.writeString(go, "")
+    idle(session)
+    asks()
+    store.update(id) { it.copy(waits = listOf(j3.talk.ThreadWait("w", j3.talk.WaitKind.RUN, "7", "acme/shop", "1", 0, 60_000))) }
+    j3.ui.settleInStore(store, id, settle = true)
+    session.dropOwnThatEnded()
+    assertTrue(session.queued.value.isEmpty())
+    assertEquals(j3.talk.WaitOutcome.STOPPED, thread().waits.single().outcome)
+    assertTrue(thread().durableMessages.none { it.state == DurableState.WAITING })
+    j3.ui.settleInStore(store, id, settle = false)
+    assertNull(j3.talk.openQuestionSet(items(), thread().questionsEndedAt))
+    session.submit(Message("Again"))
+    await("only the user's") { got().size == 2 }
+    idle(session)
+    quiet(2)
+  }
+
+  @Test
+  fun `taking a message of j3 out of the queue writes no file on the thread that asks`() = app {
+    steers = false
+    val session = session()
+    session.submit(Message("hold it"))
+    await("it runs") { got().size == 1 }
+    store(wait(1))
+    session.drainDurableMessages()
+    await("it is in the queue") { session.queued.value.size == 1 }
+    // The disk is slow: another write holds the store.
+    val holds = java.util.concurrent.CountDownLatch(1)
+    val slow = java.util.concurrent.CountDownLatch(1)
+    val other = Thread { store.update(id) { holds.countDown(); slow.await(3, java.util.concurrent.TimeUnit.SECONDS); it } }.apply { start() }
+    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { holds.await() }
+    val from = System.nanoTime()
+    assertTrue(session.removeQueued(session.queued.value.single().id))
+    assertTrue(System.nanoTime() - from < 1_000_000_000, "it waited for the disk")
+    slow.countDown()
+    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { other.join() }
+    await("noted") { state("wait-1") == DurableState.HANDED_OVER }
+    Files.writeString(go, "")
+    idle(session)
+    quiet(1)
+  }
+
+  @Test
+  fun `another answer after a rewind reaches the agent, and one to a question that a rewind took away does not`() = app {
+    val session = session()
+    asks()
+    session.send("Something else")
+    assertTrue(answerQuestionSet(store, id, set, listOf(QuestionAnswer("q1", "A")), 2))
+    session.drainDurableMessages()
+    await("the first answers") { got().size == 2 }
+    idle(session)
+    val from = items().last { it is TranscriptItem.UserMessage }.key
+    store.append(id, TranscriptItem.Cut("cut-1", from, 3))
+    assertEquals(set, j3.talk.openQuestionSet(items()))
+    assertTrue(answerQuestionSet(store, id, set, listOf(QuestionAnswer("q1", "B")), 4))
+    assertNull(j3.talk.openQuestionSet(items()))
+    session.drainDurableMessages()
+    await("the other answers") { got().size == 3 }
+    assertTrue("The user answered: B" in got()[2].text)
+    idle(session)
+    // Now the question itself is gone.
+    store.append(id, TranscriptItem.Cut("cut-2", "qset-q", 5))
+    assertFalse(answerQuestionSet(store, id, set, listOf(QuestionAnswer("q1", "A")), 6))
+    assertFalse(dismissQuestionSet(store, id, set, 6))
+    session.drainDurableMessages()
+    quiet(3)
+    assertTrue(thread().durableMessages.none { it.state != DurableState.HANDED_OVER })
   }
 }

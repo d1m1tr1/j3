@@ -405,6 +405,11 @@ open class ThreadStore(
     }
   }
 
+  /** Saves [item], the reply to [set], when that is still the question set that is open in the thread: a rewind or a settling can have ended it. */
+  internal fun saveQuestionReply(threadId: String, set: QuestionSet, item: TranscriptItem.Notice): Boolean = appendChecked(threadId, item) { thread ->
+    decisionsForWrite(thread) != null && item.key !in loaded(threadId) && j3.talk.openQuestionSet(shown.getValue(threadId), thread.questionsEndedAt) == set
+  }
+
   private fun decisionsForWrite(thread: J3Thread): List<DecisionEntry>? {
     if (thread.archivedAt != null || thread.state == ThreadState.SETTLED || !folder(thread.id).isDirectory()) return null
     if (!readable(thread.id) || thread.id in undecoded) return null

@@ -83,4 +83,15 @@ class FluentCardStatesTest {
     assertEquals("https://github.com/acme/shop/actions/runs/7", githubLink("https://github.com/acme/shop/actions/runs/7"))
     for (each in listOf("https://github.com.evil.example/x", "http://github.com/x", "file:///etc/passwd", null)) assertNull(githubLink(each))
   }
+
+  @Test
+  fun `Codex on e2116001be64 - words that begin as an option are the user's own`() {
+    val set = QuestionSet("s", listOf(j3.threads.AskedQuestion("q1", "Which colour?", listOf("Blue", "Red"))))
+    val typed = QuestionsCardState(set).setFreeText("q1", "Blue")
+    assertEquals(null to "Blue", typed.option("q1") to typed.ownWords("q1"))
+    val more = typed.setFreeText("q1", "Blue sky")
+    assertEquals("Blue sky", more.toAnswers().single().answer)
+    val picked = more.selectOption("q1", "Blue")
+    assertEquals("Blue" to "", picked.option("q1") to picked.ownWords("q1"))
+  }
 }

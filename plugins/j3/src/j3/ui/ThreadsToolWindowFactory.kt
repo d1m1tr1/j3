@@ -1402,6 +1402,7 @@ internal class ThreadsController(private val project: Project, private val scope
         bars.takeAway(threadId)
         return@launch
       }
+      sessions.settled(threadId)
       val settlement = bars.show(settleBar(threadId, thread.title, worktreeRemoved = false))
       if (thread.worktreePath == null) return@launch
       afterSettle(threadId, thread, settlement)

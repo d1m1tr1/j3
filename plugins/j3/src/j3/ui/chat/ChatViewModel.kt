@@ -212,9 +212,9 @@ data class ChatState(
   /** Saved choices never hold a turn open. */
   val pendingDecisions: List<ThreadDecision> = emptyList(),
   val decisionQuestions: Map<String, String> = emptyMap(),
-  /** The questions of the agent that the user has not answered; null for none. [questionsAside]: the user wrote a message since. */
+  /** The questions of the agent that the user has not answered; null for none. [questionsAside]: the key of the last message that the user wrote since. */
   val questions: j3.threads.QuestionSet? = null,
-  val questionsAside: Boolean = false,
+  val questionsAside: String? = null,
   /** All question sets of the thread, by id: an answer names its set. */
   val questionSets: Map<String, j3.threads.QuestionSet> = emptyMap(),
   /** What the thread waits for on GitHub. */
@@ -2588,7 +2588,7 @@ class ChatViewModel(
     // A task that left the running ones is not stopping any more, and a press is forgotten after its time.
     val runs = backgroundRunning(background, followed).map { it.taskId }.toSet()
     val stopping = live.live.filter { it.state == j3.sessions.LiveState.STOPPING && it.taskId in runs }.associate { it.taskId to it.lastSignalAt }
-    val asked = if (thread == null || thread.archivedAt != null || thread.state == ThreadState.SETTLED) null else j3.talk.openQuestionSet(items)
+    val asked = if (thread == null || thread.archivedAt != null || thread.state == ThreadState.SETTLED) null else j3.talk.openQuestionSet(items, thread.questionsEndedAt)
     return ChatState(
       // Of the whole transcript: a command that a cut hides still runs.
       live = live,
@@ -2599,7 +2599,7 @@ class ChatViewModel(
                          else decisions.filter { it.reply == null }.map { it.decision },
       decisionQuestions = decisions.associate { it.decision.id to it.decision.question },
       questions = asked,
-      questionsAside = asked != null && items.subList(items.indexOfLast { it.key == "qset-${asked.id}" } + 1, items.size).any { it is TranscriptItem.UserMessage },
+      questionsAside = asked?.let { items.subList(items.indexOfLast { item -> item.key == "qset-${it.id}" } + 1, items.size) }?.lastOrNull { it is TranscriptItem.UserMessage && !it.stop }?.key,
       questionSets = items.mapNotNull { (it as? TranscriptItem.Notice)?.questionSet }.associateBy { it.id },
       waits = thread?.waits?.filter { it.outcome == null }.orEmpty().takeIf { thread?.archivedAt == null && thread?.state != ThreadState.SETTLED }.orEmpty(),
       continueStrip = thread?.takeIf { it.archivedAt == null && it.state != ThreadState.SETTLED }?.let { ContinueStripState.from(it) },

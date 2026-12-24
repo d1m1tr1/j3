@@ -13,20 +13,29 @@ import java.util.concurrent.TimeUnit
 
 private const val GH_TIMEOUT_SECONDS = 20L
 private const val GH_MAX_BYTES = 1_048_576
-/** How many jobs GitHub gives at a time, and how often it is asked for more. */
+/** How many jobs or checks GitHub gives at a time, and how often it is asked for more. */
 private const val PAGE = 100
 private const val PAGES_MAX = 10
 
-/** All that [read] gives, page after page; null when a page could not be read, or when there are more than [most] pages: then nobody knows how many there are. */
-private fun allPages(most: Int, read: (page: Int) -> List<JsonObject>?): List<JsonObject>? {
-  val all = ArrayList<JsonObject>()
-  for (page in 1..most) {
-    val some = read(page) ?: return null
-    all += some
-    if (some.size < PAGE) return all
-  }
-  return null
+/** What one page holds of the list [key] in [json], and how many there are on all pages; null for what cannot be read. */
+private fun pageOf(json: String, key: String): Pair<List<JsonObject>, Int?>? = try {
+  GH_JSON.parseToJsonElement(json).jsonObject.let { page -> (page[key] as? JsonArray)?.map { it.jsonObject }.orEmpty() to page["total_count"]?.jsonPrimitive?.intOrNull }
 }
+catch (_: Exception) { null }
+
+/** All that [read] gives, page after page, and whether that is all there is. Null when a page could not be read. */
+private fun allPages(read: (page: Int) -> Pair<List<JsonObject>, Int?>?): Pair<List<JsonObject>, Boolean>? {
+  val all = ArrayList<JsonObject>()
+  for (page in 1..PAGES_MAX) {
+    val (some, total) = read(page) ?: return null
+    all += some
+    if (some.size < PAGE || (total != null && all.size >= total)) return all to true
+  }
+  return all to false
+}
+
+/** What `gh` and `git` say when there is no network. It is no answer of GitHub's. */
+private val NO_NETWORK = listOf("could not resolve host", "no such host", "error connecting", "dial tcp")
 
 /** How a job or a check ended that did not fail. JSON's null is no word here. */
 private val ENDED_WELL = setOf("success", "skipped", "neutral", "null", null)
@@ -81,6 +90,7 @@ internal fun ghWaitProbe(
   fun classifyError(stderr: String): WaitProbe {
     val lower = stderr.lowercase()
     return when {
+      NO_NETWORK.any { it in lower } -> WaitProbe.NetworkError
       "not logged in" in lower || "auth login" in lower || "http 401" in lower || "bad credentials" in lower ->
         WaitProbe.AuthLost("gh is not signed in.")
       "http 404" in lower || "not found" in lower || "could not resolve" in lower ->
@@ -106,13 +116,13 @@ internal fun ghWaitProbe(
         "success" -> WaitProbe.Completed(WaitOutcome.PASSED, url, name = name)
         "cancelled" -> WaitProbe.Completed(WaitOutcome.CANCELLED, url, name = name)
         else -> {
-          val jobs = allPages(PAGES_MAX) { page ->
-            val res = runner(listOf("api", "repos/$repo/actions/runs/$targetId/jobs?per_page=$PAGE&page=$page"))
-            if (res == null || res.exitCode != 0) null
-            else try { (GH_JSON.parseToJsonElement(res.stdout).jsonObject["jobs"] as? JsonArray)?.map { it.jsonObject } } catch (_: Exception) { null }
+          val read = allPages { page ->
+            runner(listOf("api", "repos/$repo/actions/runs/$targetId/jobs?per_page=$PAGE&page=$page"))?.takeIf { it.exitCode == 0 }?.let { pageOf(it.stdout, "jobs") }
           }
-          val failed = jobs?.filter { it["conclusion"]?.jsonPrimitive?.content?.lowercase() !in ENDED_WELL }
-          WaitProbe.Completed(WaitOutcome.FAILED, url, failed.orEmpty().mapNotNull { it["name"]?.jsonPrimitive?.content }.take(MAX_FAILED_NAMES), failed?.size, jobs?.size, name)
+          val failed = read?.first?.filter { it["conclusion"]?.jsonPrimitive?.content?.lowercase() !in ENDED_WELL }
+          // Without the last page nobody knows how many there are.
+          val jobs = read?.takeIf { it.second }?.first
+          WaitProbe.Completed(WaitOutcome.FAILED, url, failed.orEmpty().mapNotNull { it["name"]?.jsonPrimitive?.content }.take(MAX_FAILED_NAMES), failed?.size?.takeIf { jobs != null }, jobs?.size, name)
         }
       }
     }
@@ -123,21 +133,14 @@ internal fun ghWaitProbe(
       val sha = (pr["head"] as? JsonObject)?.get("sha")?.jsonPrimitive?.content ?: return WaitProbe.NetworkError
       val url = pr["html_url"]?.jsonPrimitive?.content
       if (boundTo != null && boundTo != sha) return WaitProbe.Changed(WaitOutcome.NEW_COMMIT, url)
-      val allRuns = ArrayList<JsonObject>()
-      var page = 1
-      while (page <= 10) {
-        val checksRes = runner(listOf("api", "repos/$repo/commits/$sha/check-runs?per_page=100&page=$page")) ?: return WaitProbe.NetworkError
-        if (checksRes.exitCode != 0) return classifyError(checksRes.stderr)
-        val pageRuns = try {
-          (GH_JSON.parseToJsonElement(checksRes.stdout).jsonObject["check_runs"] as? JsonArray)
-            ?.mapNotNull { it as? JsonObject }
-            .orEmpty()
-        }
-        catch (_: Exception) { return WaitProbe.NetworkError }
-        allRuns += pageRuns
-        if (pageRuns.size < 100) break
-        page++
-      }
+      var problem: WaitProbe = WaitProbe.NetworkError
+      val (allRuns, complete) = allPages { page ->
+        val res = runner(listOf("api", "repos/$repo/commits/$sha/check-runs?per_page=$PAGE&page=$page"))
+        if (res != null && res.exitCode != 0) problem = classifyError(res.stderr)
+        res?.takeIf { it.exitCode == 0 }?.let { pageOf(it.stdout, "check_runs") }
+      } ?: return problem
+      // Of checks that were not read nobody knows whether they passed.
+      if (!complete) return WaitProbe.StillRunning(sha, url)
       if (allRuns.isEmpty() || allRuns.any { it["status"]?.jsonPrimitive?.content?.lowercase() != "completed" }) {
         return WaitProbe.StillRunning(sha, url)
       }

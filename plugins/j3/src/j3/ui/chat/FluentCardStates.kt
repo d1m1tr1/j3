@@ -23,7 +23,9 @@ internal fun questionCount(count: Int, one: String, many: String): String = if (
 
 data class QuestionsCardState(
   val set: QuestionSet,
+  /** What each question has for an answer so far: an option, or the words of the user for those in [typed]. */
   val picks: Map<String, String> = emptyMap(),
+  val typed: Set<String> = emptySet(),
   val collapsed: Boolean = false,
   val errorLine: String? = null,
 ) {
@@ -40,11 +42,17 @@ data class QuestionsCardState(
       else -> questionCount(openCount, "openOne", "openMany")
     }
 
+  /** The option of [questionId] that is picked; null for none. */
+  fun option(questionId: String): String? = picks[questionId]?.takeIf { questionId !in typed }
+
+  /** What the user typed for [questionId]; empty for nothing, and when an option is picked. */
+  fun ownWords(questionId: String): String = picks[questionId].takeIf { questionId in typed }.orEmpty()
+
   fun selectOption(questionId: String, option: String): QuestionsCardState =
-    copy(picks = picks + (questionId to option), errorLine = null)
+    copy(picks = picks + (questionId to option), typed = typed - questionId, errorLine = null)
 
   fun setFreeText(questionId: String, text: String): QuestionsCardState =
-    copy(picks = picks + (questionId to text.take(MAX_ANSWER)), errorLine = null)
+    copy(picks = picks + (questionId to text.take(MAX_ANSWER)), typed = typed + questionId, errorLine = null)
 
   fun toggleCollapse(): QuestionsCardState = copy(collapsed = !collapsed)
 

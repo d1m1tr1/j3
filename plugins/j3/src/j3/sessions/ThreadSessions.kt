@@ -231,6 +231,9 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
   /** The session of [threadId]; null for a thread that is gone or is being deleted, which takes no new work. */
   fun getOrNull(threadId: String): ThreadSession? = if (store.get(threadId) == null) null else try { sessions.get(threadId) } catch (_: IllegalStateException) { null }
 
+  /** The thread was settled: the queue of its session, when it has one, keeps nothing that ended with that. */
+  internal fun settled(threadId: String) { sessions.existing(threadId)?.dropOwnThatEnded() }
+
   private fun canStopTurn(id: String): Boolean = !sessions.isDeleting(id) && sessions.existing(id)?.canStopRunningTurn == true
 
   private suspend fun approveNotes(id: String, prompt: Long, section: String, text: String, append: Boolean): Boolean =

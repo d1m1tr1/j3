@@ -224,20 +224,34 @@ internal fun stopWait(store: ThreadStore, threadId: String, waitId: String, now:
   var stopped: ThreadWait? = null
   store.update(threadId) { current ->
     val target = current.waits.firstOrNull { it.id == waitId && it.outcome == null } ?: return@update current
-    val msgId = "wait-${target.id}"
-    val done = target.copy(outcome = WaitOutcome.STOPPED, messageId = msgId, endedAt = now)
+    val done = target.copy(outcome = WaitOutcome.STOPPED, messageId = if (byUser) null else "wait-${target.id}", endedAt = now)
     stopped = done
-    val withWait = current.copy(waits = current.waits.map { if (it.id == waitId) done else it })
-    if (!byUser) return@update withWait
-    scheduleDurableMessage(withWait, DurableMessage(msgId, formatWaitOutcomeMessage(done, now), DurableKind.PASSIVE_NOTE, createdAt = now, sourceKey = done.sourceKey)).thread
+    current.copy(waits = current.waits.map { if (it.id == waitId) done else it })
   }
-  stopped?.takeIf { byUser }?.let { writeWaitEnd(store, threadId, it) }
+  stopped?.takeIf { byUser }?.let { finishWait(store, threadId, it, now) }
   return stopped
 }
 
-/** Writes the end of [wait] into the conversation, once: the same wait is the same line. */
-private fun writeWaitEnd(store: ThreadStore, threadId: String, wait: ThreadWait) =
-  store.append(threadId, j3.threads.TranscriptItem.Notice("wait-end-${wait.id}", maskedLine(waitEndWords(wait)), isError = false, waitEnd = wait))
+/**
+ * Says the end of [wait], which counts already and which nobody was told of: first its line in the conversation, on the disk, and then the message
+ * for the agent. When j3 ends in between, or the disk refuses the line, the next look at the waits does it again. The same wait is the same line.
+ */
+private fun finishWait(store: ThreadStore, threadId: String, wait: ThreadWait, now: Long, reason: String? = null) {
+  if (!store.appendFlushed(threadId, j3.threads.TranscriptItem.Notice("wait-end-${wait.id}", maskedLine(waitEndWords(wait)), isError = false, waitEnd = wait))) return
+  val id = "wait-${wait.id}"
+  val kind = if (wait.outcome == WaitOutcome.STOPPED) DurableKind.PASSIVE_NOTE else DurableKind.AUTO_CONTINUATION
+  store.update(threadId) { current ->
+    // Said by another look, or taken away by a rewind.
+    if (current.waits.none { it.id == wait.id && it.messageId == null }) return@update current
+    val told = current.copy(waits = current.waits.map { if (it.id == wait.id) it.copy(messageId = id) else it })
+    scheduleDurableMessage(told, DurableMessage(id, formatWaitOutcomeMessage(wait, now, reason), kind, createdAt = now, sourceKey = wait.sourceKey)).thread
+  }
+}
+
+/** The waits of a settled [thread] end with it, and nobody is told. */
+internal fun endWaitsOfSettled(thread: j3.threads.J3Thread): j3.threads.J3Thread =
+  if (thread.waits.all { it.messageId != null }) thread
+  else thread.copy(waits = thread.waits.map { if (it.messageId == null) it.copy(outcome = it.outcome ?: WaitOutcome.STOPPED, messageId = "wait-${it.id}") else it })
 
 /** `stop_waiting` of the agent. It starts no turn. */
 internal fun stopWaitingCall(
@@ -285,51 +299,55 @@ internal class WaitPoller(
     Thread(run, "j3-wait-poller").apply { isDaemon = true }
   }
   @Volatile private var closed = false
-  @Volatile private var scheduled = false
+  /** A look goes on, or is about to. Then it finds the next one by itself. */
+  private var running = false
+  private var next: java.util.concurrent.ScheduledFuture<*>? = null
+  private var nextAt = 0L
   private var consecutiveFailures = 0
+  private val times = PollTimes()
 
   /** j3 has started: each wait is asked for once, at once, and what was stored of one that ended goes to its thread. */
   @Synchronized fun resume() {
-    if (closed || scheduled) return
-    scheduled = true
+    if (closed || running) return
+    next?.cancel(false)
+    next = null
+    running = true
     executor.execute { runOnce(afterStart = true) }
   }
 
+  /** Something waits, or waits no more: the next look is when the first of the targets is due. */
   @Synchronized fun wake() {
-    if (closed || scheduled) return
-    val hasWork = store.list().any { t ->
-      t.archivedAt == null && t.waits.any { it.outcome == null || it.messageId == null }
-    }
-    if (!hasWork) return
-    scheduled = true
-    val kind = store.list().flatMap { it.waits }.firstOrNull { it.outcome == null }?.kind ?: WaitKind.RUN
-    val delayMs = nextPollDelayMs(kind, consecutiveFailures)
-    executor.schedule({ runOnce() }, delayMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+    if (closed || running) return
+    val now = clock()
+    val due = times.next(store, now) ?: return
+    // A look that failed as a whole is not tried again at once.
+    val at = if (consecutiveFailures == 0) due else maxOf(due, now + nextPollDelayMs(WaitKind.RUN, consecutiveFailures))
+    if (next?.isDone == false && nextAt <= at) return
+    next?.cancel(false)
+    nextAt = at
+    next = executor.schedule({ if (starts()) runOnce() }, (at - now).coerceAtLeast(0), java.util.concurrent.TimeUnit.MILLISECONDS)
   }
+
+  @Synchronized private fun starts(): Boolean = (!closed && !running).also { if (it) running = true }
 
   private fun runOnce(afterStart: Boolean = false) {
     if (closed) return
-    val hadNetworkError = java.util.concurrent.atomic.AtomicBoolean(false)
     val notifiedThreads = LinkedHashSet<String>()
     try {
-      pollWaitsOnce(store, { repo, kind, targetId, boundTo ->
-        val res = probe(repo, kind, targetId, boundTo)
-        if (res is WaitProbe.NetworkError) hadNetworkError.set(true)
-        res
-      }, clock(), afterStart)
+      pollWaitsOnce(store, probe, clock(), afterStart, times)
       for (t in store.list()) {
         if (t.archivedAt == null && t.durableMessages.any { it.state == j3.threads.DurableState.WAITING && it.kind != DurableKind.PASSIVE_NOTE }) {
           notifiedThreads += t.id
         }
       }
-      consecutiveFailures = if (hadNetworkError.get()) (consecutiveFailures + 1).coerceAtMost(10) else 0
+      consecutiveFailures = 0
     }
     catch (e: Exception) {
       com.intellij.diagnostic.rethrowControlFlowException(e)
       consecutiveFailures = (consecutiveFailures + 1).coerceAtMost(10)
     }
     finally {
-      synchronized(this) { scheduled = false }
+      synchronized(this) { running = false }
       if (!closed) {
         notifiedThreads.forEach { runCatching { onDurableWaiting(it) } }
         wake()
@@ -350,6 +368,30 @@ internal fun threadsWithStoredMessages(store: ThreadStore): List<String> = store
 
 private data class ProbeKey(val repo: String, val kind: WaitKind, val targetId: String, val boundTo: String)
 
+private fun keyOf(wait: ThreadWait) = ProbeKey(wait.repo, wait.kind, wait.targetId, wait.boundTo)
+
+/** When GitHub is asked next for each target: each has its own time, and one that cannot be reached is asked less and less often without holding up the others. */
+internal class PollTimes {
+  private class Asked(val next: Long, val failures: Int)
+  private val asked = HashMap<ProbeKey, Asked>()
+
+  private fun at(wait: ThreadWait): Long = minOf(wait.endsAt, asked[keyOf(wait)]?.next ?: ((wait.checkedAt ?: wait.startedAt) + nextPollDelayMs(wait.kind, 0)))
+
+  @Synchronized fun due(wait: ThreadWait, now: Long): Boolean = at(wait) <= now
+
+  @Synchronized fun note(wait: ThreadWait, failed: Boolean, now: Long) {
+    val failures = if (failed) ((asked[keyOf(wait)]?.failures ?: 0) + 1).coerceAtMost(10) else 0
+    asked[keyOf(wait)] = Asked(now + nextPollDelayMs(wait.kind, failures), failures)
+  }
+
+  /** When the next look is due, not before [now]; null when nothing waits. An end that is not said yet is tried again after a while. */
+  @Synchronized fun next(store: ThreadStore, now: Long): Long? {
+    val waits = store.list().filter { it.archivedAt == null }.flatMap { it.waits }
+    asked.keys.retainAll(waits.filter { it.outcome == null }.mapTo(HashSet(), ::keyOf))
+    return waits.mapNotNull { if (it.outcome == null) maxOf(at(it), now) else if (it.messageId == null) now + nextPollDelayMs(WaitKind.RUN, 0) else null }.minOrNull()
+  }
+}
+
 /**
  * Poll all active waits across threads once, sharing a single probe call per identical target.
  * Also recovers any wait whose outcome was saved before its durable message was written.
@@ -360,6 +402,8 @@ internal fun pollWaitsOnce(
   now: Long,
   /** The first look since j3 started: the time since the last look before was one in which j3 was closed. */
   afterStart: Boolean = false,
+  /** Whom to ask by now; null: all, as after a start. What was asked is noted there. */
+  times: PollTimes? = null,
 ) {
   val threads = store.list()
   val cache = HashMap<ProbeKey, WaitProbe>()
@@ -367,38 +411,21 @@ internal fun pollWaitsOnce(
     if (thread.waits.none { it.outcome == null || it.messageId == null }) continue
     if (thread.archivedAt != null || thread.state == j3.threads.ThreadState.SETTLED) {
       // Settled: its waits end with it, and nobody is told.
-      store.update(thread.id) { now -> if (now.archivedAt == null && now.state != j3.threads.ThreadState.SETTLED) now else now.copy(waits = now.waits.map { if (it.outcome == null) it.copy(outcome = WaitOutcome.STOPPED, messageId = "wait-${it.id}") else it }) }
+      store.update(thread.id) { now -> if (now.archivedAt == null && now.state != j3.threads.ThreadState.SETTLED) now else endWaitsOfSettled(now) }
       continue
     }
-    var changed = false
-    val updatedWaits = ArrayList<ThreadWait>(thread.waits.size)
-    val toSchedule = ArrayList<DurableMessage>()
+    // What this look found of each wait, and why an end is not known.
+    val found = HashMap<String, ThreadWait>()
+    val reasons = HashMap<String, String?>()
     for (wait in thread.waits) {
-      // Restart recovery: outcome stored with no messageId yet.
-      if (wait.outcome != null) {
-        if (wait.messageId == null) {
-          val msgId = "wait-${wait.id}"
-          val kind = if (wait.outcome == WaitOutcome.STOPPED) DurableKind.PASSIVE_NOTE else DurableKind.AUTO_CONTINUATION
-          updatedWaits += wait.copy(messageId = msgId)
-          toSchedule += DurableMessage(msgId, formatWaitOutcomeMessage(wait, now), kind, createdAt = now, sourceKey = wait.sourceKey)
-          changed = true
-        }
-        else {
-          updatedWaits += wait
-        }
-        continue
-      }
-
-      val key = ProbeKey(wait.repo, wait.kind, wait.targetId, wait.boundTo)
-      val res = cache.getOrPut(key) { probe(wait.repo, wait.kind, wait.targetId, wait.boundTo) }
+      if (wait.outcome != null || (!afterStart && times?.due(wait, now) == false)) continue
+      val res = cache.getOrPut(keyOf(wait)) { probe(wait.repo, wait.kind, wait.targetId, wait.boundTo).also { times?.note(wait, it is WaitProbe.NetworkError, now) } }
       val timedOut = now >= wait.endsAt
       val away = if (afterStart) (now - (wait.checkedAt ?: now)).takeIf { it >= CLOSED_FROM_MS } ?: 0 else 0
       val looked = wait.copy(checkedAt = now, closedMs = wait.closedMs + away)
       fun ends(outcome: WaitOutcome, url: String? = null, reason: String? = null, from: ThreadWait = looked) {
-        val done = from.copy(outcome = outcome, url = url ?: wait.url, messageId = "wait-${wait.id}", endedAt = now, whileClosed = away > 0)
-        updatedWaits += done
-        toSchedule += DurableMessage("wait-${wait.id}", formatWaitOutcomeMessage(done, now, reason), DurableKind.AUTO_CONTINUATION, createdAt = now, sourceKey = done.sourceKey)
-        changed = true
+        found[wait.id] = from.copy(outcome = outcome, url = url ?: wait.url, endedAt = now, whileClosed = away > 0)
+        reasons[wait.id] = reason
       }
       when (res) {
         is WaitProbe.Completed -> ends(res.outcome, res.url, from = looked.copy(
@@ -409,49 +436,14 @@ internal fun pollWaitsOnce(
         is WaitProbe.Deleted -> ends(WaitOutcome.NOT_KNOWN, reason = res.reason)
         WaitProbe.NetworkError ->
           if (timedOut) ends(WaitOutcome.NOT_KNOWN, reason = "GitHub could not be reached when the wait time ended.", from = looked.copy(lastErrorAt = wait.lastErrorAt ?: now))
-          else {
-            // Not a look: when j3 is closed now, the time counts from the last answer.
-            updatedWaits += wait.copy(lastErrorAt = wait.lastErrorAt ?: now, closedMs = looked.closedMs, checkedAt = now)
-            changed = true
-          }
+          else found[wait.id] = looked.copy(lastErrorAt = wait.lastErrorAt ?: now)
         is WaitProbe.StillRunning ->
           if (timedOut) ends(WaitOutcome.TIMED_OUT, res.url, from = looked.copy(lastErrorAt = null))
-          else {
-            updatedWaits += looked.copy(lastErrorAt = null, url = res.url ?: wait.url, name = wait.name ?: res.name?.let(::maskedLine))
-            changed = true
-          }
+          else found[wait.id] = looked.copy(lastErrorAt = null, url = res.url ?: wait.url, name = wait.name ?: res.name?.let(::maskedLine))
       }
     }
-    if (changed) {
-      val byId = updatedWaits.associateBy { it.id }
-      val msgByWaitId = toSchedule.associateBy { it.id.removePrefix("wait-") }
-      // In the conversation first: when j3 ends in between, the next look finds the wait open and writes the same line again.
-      for (each in updatedWaits) if (each.id in msgByWaitId && thread.waits.any { it.id == each.id && it.outcome == null }) writeWaitEnd(store, thread.id, each)
-      // What this look found counts for a wait that nobody ended meanwhile.
-      val taken = HashSet<String>()
-      store.update(thread.id) { current ->
-        taken.clear()
-        val mergedWaits = current.waits.map { live ->
-          val polled = byId[live.id] ?: return@map live
-          // Never overwrite a wait that was concurrently stopped or updated while probing.
-          if (live.outcome != null && live.messageId != null) live
-          else if (live.outcome != null && polled.outcome != live.outcome) live
-          else polled.also { taken += it.id }
-        }
-        var next = current.copy(waits = mergedWaits)
-        for (live in mergedWaits) {
-          val msg = msgByWaitId[live.id] ?: continue
-          if (live.id in taken && live.messageId == msg.id) {
-            next = scheduleDurableMessage(next, msg).thread
-          }
-        }
-        next
-      }
-      // Stopped in this moment: the line says that when the user did it, and goes when the agent did.
-      for (live in store.get(thread.id)?.waits.orEmpty()) if (live.id in msgByWaitId && live.id !in taken) {
-        val byUser = store.get(thread.id)?.durableMessages?.any { it.id == live.messageId } == true
-        if (byUser) writeWaitEnd(store, thread.id, live) else store.remove(thread.id, "wait-end-${live.id}")
-      }
-    }
+    // It counts for a wait that nobody ended while GitHub was asked. Then each end is said, also one that an earlier run of j3 did not get to say.
+    val counted = store.update(thread.id) { current -> if (found.isEmpty()) current else current.copy(waits = current.waits.map { live -> found[live.id]?.takeIf { live.outcome == null } ?: live }) }
+    for (wait in counted.waits) if (wait.outcome != null && wait.messageId == null) finishWait(store, thread.id, wait, now, reasons[wait.id])
   }
 }

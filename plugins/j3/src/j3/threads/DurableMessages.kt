@@ -204,7 +204,9 @@ fun markDurableHandedOver(thread: J3Thread, ids: Set<String>, countAuto: Boolean
 
 /** Reset the automatic continuation count after a user action (message, steering, answers, card main button, Continue). */
 fun resetAutoContinueOnUserAction(thread: J3Thread): J3Thread =
-  thread.copy(
+  // Nothing to begin anew: the thread as it is, so that nothing is written.
+  if (thread.autoContinueCount == 0 && !thread.continueWaiting && !thread.stopHeld && thread.durableMessages.none { it.held }) thread
+  else thread.copy(
     autoContinueCount = 0, continueWaiting = false, stopHeld = false,
     durableMessages = if (thread.durableMessages.any { it.held }) thread.durableMessages.map { it.copy(held = false) } else thread.durableMessages,
   )

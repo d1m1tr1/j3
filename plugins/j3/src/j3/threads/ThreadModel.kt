@@ -195,6 +195,8 @@ data class J3Thread(
   val stopHeld: Boolean = false,
   /** Active and completed GitHub waits started by `wait_for` (#92). */
   val waits: List<j3.talk.ThreadWait> = emptyList(),
+  /** When the thread was last settled: the questions that its agent had asked until then ended with it, also when it is opened again. */
+  val questionsEndedAt: Long? = null,
   /** The pull request of the thread's branch as `gh` last said, for its chip; null when none was read. */
   val pull: j3.pulls.PullRef? = null,
   /** `gh` was asked for the pull request of the thread's branch, of every state, and [pull] is its answer: none says `no PR`. */

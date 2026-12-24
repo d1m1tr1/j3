@@ -71,4 +71,16 @@ class WaitingThreadsTest {
     assertTrue(items.filterIsInstance<TranscriptItem.FromThread>().none { it.key in shown })
     assertEquals("release.yml passed", j3.threads.ownWordsLabel("[j3: wait w]\nrelease.yml passed"))
   }
+
+  @Test
+  fun `Codex on e2116001be64 - Continue comes before what runs in the background, and names the end that it gives`() {
+    val held = thread(wait("a", outcome = WaitOutcome.PASSED), wait("b", name = "deploy.yml", outcome = WaitOutcome.STOPPED).copy(endedAt = 20 * min)).copy(
+      continueWaiting = true, live = j3.threads.LiveCounts(commands = 1),
+      durableMessages = listOf(DurableMessage("wait-a", "x", DurableKind.AUTO_CONTINUATION, DurableState.WAITING), DurableMessage("wait-b", "x", DurableKind.PASSIVE_NOTE, DurableState.WAITING)),
+    )
+    assertTrue(held.liveWork > 0)
+    val (group, row) = row(held)
+    assertEquals("Needs you", group)
+    assertEquals("release.yml passed · press Continue", line2(row)?.text)
+  }
 }

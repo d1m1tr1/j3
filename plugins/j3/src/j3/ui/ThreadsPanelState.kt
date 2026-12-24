@@ -234,10 +234,10 @@ fun threadStatus(thread: J3Thread, selected: Boolean = false, nowMs: Long = Syst
     // Like a failure, shown whether or not it was seen; unlike one, over by itself when the limit resets.
     isLimited(thread, nowMs / 1000) -> ThreadStatus.LIMITED
     // A background command or subagent of the thread runs: the thread works, with no turn open (#79). A failure
-    // and a limit win (Ruling 18); the row still shows the live work ([ThreadRow.liveWork]).
-    // So it is while it waits for something on GitHub; and before that, when the user has to let it go on.
-    thread.liveWork > 0 -> ThreadStatus.WORKING
+    // and a limit win (Ruling 18), and so does what waits for the user to let it go on; the row still shows the live
+    // work ([ThreadRow.liveWork]). It works also while it waits for something on GitHub.
     j3.threads.showsContinueStrip(thread) -> ThreadStatus.CONTINUE
+    thread.liveWork > 0 -> ThreadStatus.WORKING
     j3.talk.isWaiting(thread) -> ThreadStatus.WORKING
     thread.outcome == TurnOutcome.DONE && !selected && (thread.lastEndAt ?: 0) > thread.readAt -> ThreadStatus.DONE_UNREAD
     else -> ThreadStatus.IDLE
@@ -1238,7 +1238,7 @@ fun threadsPanelState(
       model = thread.modelId,
       pinned = thread.pinned,
       lastSaid = thread.lastSaid,
-      now = j3.talk.waitRowWords(thread)?.takeIf { thread.state == ThreadState.IDLE && thread.liveWork == 0 }?.let { ThreadNow.OnGitHub(it) } ?: doing[thread.id],
+      now = j3.talk.waitRowWords(thread)?.takeIf { thread.state == ThreadState.IDLE && (thread.liveWork == 0 || j3.threads.showsContinueStrip(thread)) }?.let { ThreadNow.OnGitHub(it) } ?: doing[thread.id],
       branch = branch,
       place = when {
         scratch -> "scratch folder"
@@ -1485,11 +1485,14 @@ fun reviewsUnder(rows: List<ThreadRow>, reviewOf: Map<String, String>): List<Thr
 
 /**
  * Settles the thread [threadId] ([settle]) or brings it back, decided on the thread as it is at the write
- * ([stateAfterSettle]). Returns the thread when it is now in the asked state; null when it is gone or was left as it was.
+ * ([stateAfterSettle]). What a settled thread waited for, what j3 had to tell its agent and the questions of the agent end with it. Returns the thread when it is now in the asked state; null when it is gone or was left as it was.
  */
 fun settleInStore(store: j3.threads.ThreadStore, threadId: String, settle: Boolean): J3Thread? {
   val thread = try {
-    store.update(threadId) { now -> stateAfterSettle(now.state, settle)?.let { now.copy(state = it) } ?: now }
+    store.update(threadId) { now ->
+      val next = stateAfterSettle(now.state, settle)?.let { now.copy(state = it) } ?: return@update now
+      if (settle) j3.talk.endWaitsOfSettled(j3.threads.dropDurableOfSettled(next)).copy(questionsEndedAt = System.currentTimeMillis()) else next
+    }
   }
   catch (_: IllegalStateException) {
     return null

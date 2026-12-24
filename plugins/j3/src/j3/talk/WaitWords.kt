@@ -80,8 +80,9 @@ internal fun isWaiting(thread: j3.threads.J3Thread): Boolean = thread.waits.any 
 /** What the row of [thread] says of its waits: what ended while `Continue` is offered, else what it waits for. Null for neither. */
 internal fun waitRowWords(thread: j3.threads.J3Thread): String? {
   if (j3.threads.showsContinueStrip(thread)) {
-    val ids = thread.durableMessages.filter { it.state == j3.threads.DurableState.WAITING }.mapTo(HashSet()) { it.id }
-    val ended = thread.waits.lastOrNull { it.outcome != null && it.messageId in ids }
+    // Not a note, which goes with it and needs no `Continue`.
+    val ids = thread.durableMessages.filter { it.state == j3.threads.DurableState.WAITING && it.kind != j3.threads.DurableKind.PASSIVE_NOTE }.mapTo(HashSet()) { it.id }
+    val ended = thread.waits.filter { it.outcome != null && it.messageId in ids }.maxByOrNull { it.endedAt ?: 0 }
     return waitWord("row.press", ended?.let(::waitShortEnd) ?: waitWord("row.answers"))
   }
   val waits = thread.waits.filter { it.outcome == null }

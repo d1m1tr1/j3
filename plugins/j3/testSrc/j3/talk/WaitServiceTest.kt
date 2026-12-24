@@ -208,4 +208,49 @@ class WaitServiceTest {
     assertTrue(store.get(id)!!.durableMessages.isEmpty(), "${store.get(id)!!.durableMessages}")
     assertTrue(store.transcript(id).isEmpty(), "${store.transcript(id)}")
   }
+
+  @Test
+  fun `Codex on d5d3d6109f26 - the chat never shows an end that did not count, and a line that j3 did not get to write comes after a start`() = j3.withTempHome {
+    val store = ThreadStore()
+    val id = store.create("/repo", "worker", null, "T").id
+    val said = ArrayList<String>()
+    store.onItem = { _, _, now -> said += (now as j3.threads.TranscriptItem.Notice).text }
+    store.update(id) { it.copy(waits = listOf(ThreadWait("w", WaitKind.RUN, "7", "acme/shop", "1", 0L, 60_000L, name = "release.yml"))) }
+    pollWaitsOnce(store, { _, _, _, _ -> stopWait(store, id, "w", 10_000L, byUser = false); WaitProbe.Completed(WaitOutcome.PASSED) }, 30_000L)
+    assertEquals(emptyList<String>(), said)
+    // j3 ended after the end counted, and before anything was said of it.
+    store.update(id) { it.copy(waits = listOf(ThreadWait("v", WaitKind.RUN, "8", "acme/shop", "1", 0L, 60_000L, WaitOutcome.PASSED, name = "release.yml", endedAt = 60_000L))) }
+    pollWaitsOnce(store, { _, _, _, _ -> error("it ended") }, 90_000L)
+    assertEquals(listOf("wait-v"), store.get(id)!!.durableMessages.map { it.id })
+    assertEquals(listOf("release.yml passed"), said.map { it.substringBefore(" · ") })
+    // On the disk: another store reads it.
+    assertEquals(1, ThreadStore().transcript(id).size)
+  }
+
+  @Test
+  fun `each target has a time of its own - one that cannot be reached holds up no other`() = j3.withTempHome {
+    val store = ThreadStore()
+    val id = store.create("/repo", "worker", null, "T").id
+    store.update(id) { it.copy(waits = listOf(
+      ThreadWait("r", WaitKind.RELEASE, "v1", "acme/shop", "v1", 0L, 60 * 60_000L), ThreadWait("a", WaitKind.RUN, "7", "acme/shop", "1", 0L, 60 * 60_000L), ThreadWait("b", WaitKind.RUN, "8", "acme/shop", "1", 0L, 100_000L),
+    )) }
+    val times = PollTimes()
+    val asked = LinkedHashMap<String, ArrayList<Long>>()
+    var now = 0L
+    repeat(20) {
+      val due = times.next(store, now)!!
+      assertTrue(due >= now)
+      now = due
+      pollWaitsOnce(store, { _, _, target, _ ->
+        asked.getOrPut(target) { ArrayList() } += now
+        if (target == "8") WaitProbe.NetworkError else WaitProbe.StillRunning("1")
+      }, now, times = times)
+    }
+    val every = nextPollDelayMs(WaitKind.RUN, 0)
+    assertEquals(setOf(every), asked.getValue("7").zipWithNext { a, b -> b - a }.toSet())
+    assertEquals(setOf(nextPollDelayMs(WaitKind.RELEASE, 0)), asked.getValue("v1").zipWithNext { a, b -> b - a }.toSet())
+    // The one that failed is asked less often, and still at its end.
+    assertEquals(100_000L, asked.getValue("8").last())
+    assertEquals(WaitOutcome.NOT_KNOWN, store.get(id)!!.waits.last().outcome)
+  }
 }
