@@ -287,4 +287,17 @@ class WaitServiceTest {
     assertEquals(1, asked)
     assertEquals(listOf(WaitOutcome.PASSED, WaitOutcome.PASSED), ids.map { store.get(it)!!.waits.single().outcome })
   }
+
+  @Test
+  fun `Codex on the join - what looks like a secret is no target, and GitHub is not asked`() = j3.withTempHome {
+    val store = ThreadStore()
+    val id = store.create("/repo", "worker", null, "T").id
+    fun call(kind: String, target: String, mask: (String) -> String = { it }) =
+      waitForCall(store, id, buildJsonObject { put("kind", kind); put("id", target) }, "acme/shop", { _, _, _, _ -> error("asked GitHub") }, 1L, mask = mask) { true }
+    for (reply in listOf(call("release", "ghp_0123456789abcdefghij"), call("release", "sk-ant-0123456789abcdef"), call("release", "v1-known", mask = { it.replace("known", "…") }), call("run", "abc"), call("checks", "v1"))) {
+      denied(reply)
+      assertFalse("0123456789" in reply.toString() || "known" in reply.toString(), reply.toString())
+    }
+    assertTrue(store.get(id)!!.waits.isEmpty())
+  }
 }

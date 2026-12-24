@@ -155,7 +155,7 @@ private fun issueGitHub(gh: Path, sent: Path) {
       *"-X POST"*) echo "post" >> "$sent"; echo '{"id":1,"html_url":"https://github.com/acme/shop/issues/92#c"}' ;;
       *" user") echo '{"id":5,"login":"someone"}' ;;
       *issues/92) echo '{"number":92,"state":"open","title":"Checkout is slow","body":"","updated_at":"2026-12-24T10:00:00Z","html_url":"https://github.com/acme/shop/issues/92"}' ;;
-      *repos/acme/shop) echo '{"id":9,"private":false}' ;;
+      *repos/acme/shop) echo '{"id":9,"private":false,"full_name":"acme/shop"}' ;;
       *) echo "not found (HTTP 404)" >&2; exit 1 ;;
     esac
   """.trimIndent() + "\n")

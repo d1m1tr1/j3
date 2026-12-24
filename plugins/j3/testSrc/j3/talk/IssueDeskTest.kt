@@ -45,6 +45,7 @@ class IssueDeskTest {
     /** While j3 only reads: the path that is asked for. */
     var reads: (String) -> Unit = {}
     var account = 5
+    var fullName = "acme/shop"
     var commentId = "1"
     var moved: String? = null
 
@@ -74,7 +75,7 @@ class IssueDeskTest {
       }
       return when {
         path == "user" -> ok("""{"id":$account,"login":"someone"}""")
-        path == "repos/acme/shop" -> ok("""{"id":9,"private":${!public}}""")
+        path == "repos/acme/shop" || path == "repos/acme/new" -> ok("""{"id":9,"private":${!public},"full_name":"$fullName"}""")
         "/comments" in path -> ok(comments.joinToString(",", "[", "]") { """{"user":{"id":5},"created_at":"${java.time.Instant.now()}","body":${JsonPrimitive(it)},"html_url":"https://github.com/acme/shop/issues/92#c"}""" })
         else -> ok("""{"number":92,"state":"open","title":"$title","body":${JsonPrimitive(body)},"updated_at":"$updated","html_url":"https://github.com/acme/shop/issues/92","labels":[]}""")
       }
@@ -487,5 +488,60 @@ class IssueDeskTest {
     comment()
     desk.press(id, card().id, IssueCardAction.CONFIRM)
     assertEquals(0, thread().autoContinueCount)
+  }
+
+  // Codex on the join.
+
+  @Test
+  fun `a repository that was renamed gets nothing under the name on the card`() = app {
+    comment()
+    // The project follows it, and the old name can be somebody else's by now.
+    github.fullName = "acme/new"
+    repo = "acme/new"
+    desk.press(id, card().id, IssueCardAction.CONFIRM)
+    assertEquals(0 to listOf("Not posted. The repository changed."), github.writes.get() to lines())
+    // A new card names it as GitHub does.
+    comment("Again")
+    assertEquals("acme/new", card().repo)
+  }
+
+  @Test
+  fun `a new issue with no labels is the same as one with an empty list of them`() = app {
+    store.update(id) { it.copy(permissionMode = PermissionMode.FULL_ACCESS) }
+    github.fails = GhFailure.TIMED_OUT
+    call { put("act", "create"); put("title", "Same") }
+    call { put("act", "create"); put("title", "Same"); put("labels", kotlinx.serialization.json.JsonArray(emptyList())); put("body", "") }
+    assertEquals(1, github.writes.get())
+    assertTrue(card().duplicateWarning)
+  }
+
+  @Test
+  fun `the board of another thread's press waits for Continue in a thread that was stopped`() = app {
+    call { put("act", "move"); put("number", 92); put("column", "Ready for test"); put("version", version) }
+    val ask = thread().boardAsk!!
+    val others = List(2) { n -> store.create("/work/shop", "claude", null, "Other $n").id.also { o -> store.note(o) { it.copy(boardAsk = ask, autoContinueCount = 1) } } }
+    store.update(others[0]) { it.copy(outcome = j3.threads.TurnOutcome.STOPPED) }
+    store.update(id) { it.copy(state = ThreadState.IDLE, outcome = j3.threads.TurnOutcome.STOPPED) }
+    desk.pick(id, ask.boards.single())
+    // Pressed here: it goes. There the user stopped the agent.
+    assertTrue(j3.threads.nextDurableToDrain(thread()) != null)
+    assertNull(j3.threads.nextDurableToDrain(store.get(others[0])!!))
+    assertTrue(j3.threads.showsContinueStrip(store.get(others[0])!!))
+    // Not stopped: it goes, and counts as a turn without the user.
+    assertEquals(DurableKind.AUTO_CONTINUATION, j3.threads.nextDurableToDrain(store.get(others[1])!!)?.kind)
+    assertEquals(1, store.get(others[1])!!.autoContinueCount)
+  }
+
+  @Test
+  fun `the card names the agent that asked, and keeps no secret of the old text`() = app {
+    github.body = "The checkout takes 4 s.\npassword: hunter2-Private\nWe do not know why."
+    call { put("act", "edit"); put("number", 92); put("body", "The checkout takes 3 s."); put("version", version) }
+    assertEquals("claude" to "Claude", card().agentId to card().agentName)
+    assertFalse("hunter2" in card().oldBody!! || "hunter2" in java.nio.file.Files.readString(store.notesFile(id).parent.resolve("thread.json")))
+    assertTrue("The checkout takes 4 s." in card().oldBody!!)
+    store.update(id) { it.copy(agentId = "codex") }
+    assertEquals("claude", card().agentId)
+    desk.press(id, card().id, IssueCardAction.CANCEL)
+    assertNull(thread().issueChanges.single().oldBody)
   }
 }

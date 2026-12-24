@@ -226,13 +226,16 @@ internal class IssueDesk(
     val ask = thread.boardAsk ?: return
     if (picked != null && (picked !in ask.boards || !picked.hasStatusField)) return
     store.note(threadId) { j3.threads.resetAutoContinueOnAnswers(it) }
-    choose(thread.projectPath, picked)
+    choose(thread.projectPath, picked, pressedIn = threadId)
   }
 
   private val boardLock = Any()
 
-  /** Every thread of the project that asks for its board has the answer: [picked], or null for none. */
-  private fun answer(projectPath: String, picked: GitHubBoardOption?) {
+  /**
+   * Every thread of the project that asks for its board has the answer: [picked], or null for none. The press is the user's word in the thread
+   * [pressedIn] alone. In another one the agent goes on without them: it counts so, and waits for `Continue` where they stopped it.
+   */
+  private fun answer(projectPath: String, picked: GitHubBoardOption?, pressedIn: String?) {
     val name = projectName(projectPath)
     val said = if (picked == null) "The user says that $name has no board on GitHub. Nothing was moved."
       else "The user picked the board \"${picked.title}\" for $name. Nothing was moved. Its columns: ${picked.columns.joinToString(", ") { "\"$it\"" }}. Read the issue again and call issue_change to move it."
@@ -240,7 +243,7 @@ internal class IssueDesk(
     for (thread in store.list()) if (thread.projectPath == projectPath && thread.boardAsk != null) {
       store.note(thread.id) {
         val ask = it.boardAsk ?: return@note it
-        scheduleDurableMessage(it.copy(boardAsk = null), DurableMessage("board-${it.id}-$now", said, DurableKind.USER_PRESSED, createdAt = now, sourceKey = ask.sourceKey)).thread
+        scheduleDurableMessage(it.copy(boardAsk = null), DurableMessage("board-${it.id}-$now", said, if (it.id == pressedIn) DurableKind.USER_PRESSED else DurableKind.AUTO_CONTINUATION, createdAt = now, sourceKey = ask.sourceKey)).thread
       }
       onTold(thread.id)
     }
@@ -257,9 +260,9 @@ internal class IssueDesk(
   }
 
   /** Stores the board of a project: [picked], or with null that it has none. Another board ends the permission of every thread of the project. */
-  fun choose(projectPath: String, picked: GitHubBoardOption?) = synchronized(boardLock) {
+  fun choose(projectPath: String, picked: GitHubBoardOption?, pressedIn: String? = null) = synchronized(boardLock) {
     saveBoard(projectPath, if (picked == null) ProjectBoardChoice(none = true) else ProjectBoardChoice(picked.id, picked.title, picked.owner))
-    answer(projectPath, picked)
+    answer(projectPath, picked, pressedIn)
   }
 }
 

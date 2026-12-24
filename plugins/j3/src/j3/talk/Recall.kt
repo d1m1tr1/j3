@@ -61,9 +61,57 @@ internal fun maskKeyBlocks(text: String): String {
 /** An `Authorization:` header whose value starts on the next line. */
 private val authorizationNextLine = Regex("""(?i)\b(authorization\b\s*[:=]?)[ \t]*\r?\n[ \t]*\S[^\n]*""")
 
+/** The end of a name whose value is a secret: `db_password`, `apiKey`, `client_secret`, `AWS_SECRET_ACCESS_KEY`. `token_type` and `passwordPolicy` are none. */
+private const val SECRET_NAME =
+  "[A-Za-z0-9_.-]{0,40}(?:tokens?|secrets?|passwords?|passwd|passphrase|(?:api|private|access|secret)[_-]?key(?:[_-]?base)?|credentials?|[_-]pass|[_-]pwd)(?:[_-]?(?:value|\\d{1,3}))?"
+
+/** A string in quotes, or what is left of one that has no end on its line. */
+private const val STRING = """(?:"(?:\\.|[^"\\\n])*+"?|'(?:\\.|[^'\\\n])*+'?)"""
+
+/** `"password": "…"` in JSON, YAML and code, also with the value on the next line; `'password' => '…'`. */
+private val QUOTED_NAME = Regex("""(?i)((["'])$SECRET_NAME\2\s{0,200}(?::|=>?)\s{0,200})($STRING|[^\s,}\]"'{\[][^,}\]\n]*)""")
+
+/** The same inside a string of JSON: `\"password\":\"…\"`. */
+private val ESCAPED_NAME = Regex("""(?i)(\\+"$SECRET_NAME\\+"\s{0,20}:\s{0,20}\\+")[^"\\\n]*""")
+
+/** `{ password: '…' }` in code and YAML. With no quotes the value has to look like one: `{ password: string }` is a type. */
+private val NAME_IN_BRACES = Regex("""(?i)([{,(]\s{0,20}$SECRET_NAME\s{0,20}:\s{0,20})($STRING|(?=[^\s,}\]]*\d)[^\s,}\]"'{\[.(]+)""")
+
+/** A list or a diff before the name: `- password: …`, `+  api_key: …`. */
+private val LISTED_NAME = Regex("""(?im)^([ \t]*(?:[-+][ \t]*){1,3}$SECRET_NAME[ \t]*:[ \t]*)([^\s{\[|>].*)$""")
+
+/** `password: |` with the value on the lines under it, which stand further in. */
+private val BLOCK_VALUE = Regex("""(?im)^([ \t]*)((?:- +)?["']?$SECRET_NAME["']?[ \t]*:[ \t]*[|>][-+0-9]{0,3}[ \t]*)\n((?:\1[ \t]+\S.*(?:\n|$))+)""")
+
+/** The names of an env file that say `pass` or a key and are not known elsewhere: `DB_PASS=…`. */
+private val ENV_NAME = Regex("""(?m)^([ \t]*(?:export[ \t]+)?[A-Za-z0-9_]{0,40}(?:_PASS|_PWD|PASSPHRASE|PRIVATE_KEY|ACCESS_KEY)[ \t]*=[ \t]*)(\S.*)$""")
+
+/** What stands for no value, or for a number of tokens. */
+private val NO_SECRET = Regex("""(?i)["']{2}|null|nil|none|true|false|undefined""")
+private val COUNT_OF_TOKENS = Regex("""(?i)tokens["']?\s*(?::|=>?)\s*$""")
+
+private fun masked(name: String, value: String): String {
+  val bare = value.trim()
+  if (NO_SECRET.matches(bare) || (bare.all { it in '0'..'9' } && COUNT_OF_TOKENS.containsMatchIn(name))) return name + value
+  val quote = value.first().takeIf { it == '"' || it == '\'' } ?: return "$name…"
+  return "$name$quote…$quote"
+}
+
+/** [text] without the values of what is named like a secret in JSON, YAML, env files and code. The number of lines stays. */
+private fun maskNamed(text: String): String {
+  var out = BLOCK_VALUE.replace(text) { found ->
+    val (indent, name, lines) = found.destructured
+    "$indent$name\n" + lines.removeSuffix("\n").split('\n').joinToString("\n") { "$indent  …" } + if (lines.endsWith("\n")) "\n" else ""
+  }
+  for (known in listOf(QUOTED_NAME, NAME_IN_BRACES)) out = known.replace(out) { masked(it.groupValues[1], it.groupValues.last()) }
+  out = ESCAPED_NAME.replace(out) { it.groupValues[1] + "…" }
+  for (known in listOf(LISTED_NAME, ENV_NAME)) out = known.replace(out) { masked(it.groupValues[1], it.groupValues[2]) }
+  return out
+}
+
 /**
- * [text] with its private key blocks ([maskKeyBlocks]) and the secret patterns of the thread list on each line ([j3.git.maskedProse]), bearer tokens, and the token
+ * [text] with its private key blocks ([maskKeyBlocks]), the values of names of secrets in settings and code ([maskNamed]) and the secret patterns of the thread list on each line ([j3.git.maskedProse]), bearer tokens, and the token
  * shapes of [TOKEN_STARTS]. A bearer token on the next line also goes, so the number of lines can drop.
  */
 internal fun maskSecrets(text: String): String =
-  maskBearer(authorizationNextLine.replace(maskKeyBlocks(text)) { "${it.groupValues[1]} …" }).split('\n').joinToString("\n") { line -> TOKEN_SHAPE.replace(j3.git.maskedProse(line), "…") }
+  maskBearer(authorizationNextLine.replace(maskNamed(maskKeyBlocks(text))) { "${it.groupValues[1]} …" }).split('\n').joinToString("\n") { line -> TOKEN_SHAPE.replace(j3.git.maskedProse(line), "…") }

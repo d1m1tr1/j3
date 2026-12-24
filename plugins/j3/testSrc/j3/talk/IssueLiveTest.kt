@@ -195,7 +195,7 @@ class IssueLiveTest {
       case "$*" in
         *"repos/acme/shop/issues/5/comments"*) echo '[]' ;;
         *"repos/acme/shop/issues/5"*) echo '{"number":5,"title":"T","state":"open","user":{"login":"u"},"body":"b","labels":[],"updated_at":"2026-12-24T12:34:56Z"}' ;;
-        *"repos/acme/shop"*) echo '{"id":999,"private":true}' ;;
+        *"repos/acme/shop"*) echo '{"id":999,"private":true,"full_name":"acme/shop"}' ;;
         *"user"*) echo '{"id":42,"login":"u"}' ;;
       esac
     """.trimIndent())
@@ -527,7 +527,7 @@ class IssueLiveTest {
           case "$*" in
             *"repos/acme/shop/issues/5/comments"*) echo '{"number":5,"html_url":"https://github.com/acme/shop/issues/5#issuecomment-1"}' ;;
             *"repos/acme/shop/issues/5"*) echo '{"id":5,"number":5,"updated_at":"2026-12-24T12:00:00Z"}' ;;
-            *"repos/acme/shop"*) echo '{"id":100,"private":true}' ;;
+            *"repos/acme/shop"*) echo '{"id":100,"private":true,"full_name":"acme/shop"}' ;;
             *"user"*) echo '{"id":200,"login":"me"}' ;;
           esac ;;
       esac
@@ -680,7 +680,7 @@ class IssueLiveTest {
         *"-X POST repos/acme/shop/issues/1/comments"*)
           echo '{"number":1,"html_url":"https://github.com/acme/shop/issues/1#issuecomment-1"}' ;;
         *"repos/acme/shop"*)
-          echo '{"id":10,"private":true}' ;;
+          echo '{"id":10,"private":true,"full_name":"acme/shop"}' ;;
         *"user"*)
           echo '{"id":20,"login":"me"}' ;;
       esac
@@ -864,7 +864,7 @@ class IssueLiveTest {
           case "$*" in
             *"repos/acme/shop/issues/5/comments"*) echo '[]' ;;
             *"repos/acme/shop/issues/5"*) echo '{"id":5,"number":5,"title":"T","state":"open","user":{"login":"me"},"body":"b","labels":[],"updated_at":"2026-12-24T12:00:00Z"}' ;;
-            *"repos/acme/shop"*) echo '{"id":100,"private":true}' ;;
+            *"repos/acme/shop"*) echo '{"id":100,"private":true,"full_name":"acme/shop"}' ;;
             *"user"*) echo '{"id":200,"login":"me"}' ;;
           esac ;;
       esac

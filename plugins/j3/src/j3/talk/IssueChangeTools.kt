@@ -106,6 +106,9 @@ data class IssueChangeRecord(
   val projectBoardId: String? = null,
   val boardTitle: String? = null,
   val boardOwner: String? = null,
+  /** The agent that asked: the thread can have another one by the time the card is read. */
+  val agentId: String? = null,
+  val agentName: String? = null,
   /** An earlier change with the same text is not known. */
   val duplicateWarning: Boolean = false,
   /** The user was asked by a card. */
@@ -189,6 +192,9 @@ internal fun changeContentHash(
   labelsPresent: Boolean = labels.isNotEmpty(),
 ): String = sha256Hex(
   buildJsonObject {
+    // A new issue with no labels or no text is the same whether that was said or not. An edit takes them away.
+    val labelsPresent = if (act == IssueAct.CREATE) labels.isNotEmpty() else labelsPresent
+    val body = if (act == IssueAct.CREATE) body?.takeIf { it.isNotEmpty() } else body
     put("act", act.name)
     if (number != null) put("number", number)
     put("titlePresent", title != null)
@@ -417,7 +423,8 @@ internal fun revalidateBeforeSend(
     return issueWord("end.noGrant")
   }
   if (liveContext.isPullRequest) return issueWord("end.isPull", record.number ?: "")
-  if (liveContext.repoId != record.repoId) return issueWord("end.otherRepo")
+  // The change goes to the name on the card: it has to be the name of the repository that was looked at.
+  if (liveContext.repoId != record.repoId || !liveContext.repo.equals(record.repo, ignoreCase = true)) return issueWord("end.otherRepo")
   if (liveContext.accountHash != record.accountHash) return issueWord("end.otherAccount")
   if (!record.isPublic && liveContext.isPublic) return issueWord("end.public", record.repo)
   if (record.boardId != null && liveContext.boardId != record.boardId) return issueWord("end.otherBoard")

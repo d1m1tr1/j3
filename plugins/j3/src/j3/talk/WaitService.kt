@@ -124,6 +124,8 @@ internal fun waitForCall(
   probe: (repo: String, kind: WaitKind, targetId: String, boundTo: String?) -> WaitProbe,
   now: Long,
   sourceKey: String? = null,
+  /** Takes out the secrets that j3 knows of. */
+  mask: (String) -> String = { it },
   valid: () -> Boolean,
 ): JsonObject {
   fun err(msg: String) = toolResult(msg, true)
@@ -136,6 +138,9 @@ internal fun waitForCall(
     ?: return err("Supply kind as run, checks or release.")
   val targetId = (args["id"] as? JsonPrimitive)?.takeIf { it.isString && SAFE_TARGET_ID.matches(it.content) }?.content
     ?: return err("Supply a valid run id, pull request number or release tag.")
+  // It goes to GitHub in an address: a run and a pull request are numbers, and a tag that looks like a secret stays here.
+  if (kind != WaitKind.RELEASE && !targetId.all { it in '0'..'9' }) return err("Supply a valid run id, pull request number or release tag.")
+  if (maskedLine(mask(targetId)) != targetId) return err("Take out what looks like a secret from the id.")
   val minutes = if ("minutes" in args) {
     (args["minutes"] as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull?.takeIf { it in WAIT_MINUTES_MIN..WAIT_MINUTES_MAX }
       ?: return err("Supply minutes between $WAIT_MINUTES_MIN and $WAIT_MINUTES_MAX.")

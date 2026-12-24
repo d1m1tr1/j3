@@ -679,8 +679,10 @@ class TalkService(
         )
         /** With what a card says of it. */
         fun forCard(record: IssueChangeRecord) = record.copy(
-          sourceKey = j3.threads.visibleItems(store.peekTranscriptOrNull(self.id).orEmpty()).lastOrNull { j3.ui.chat.startsTurn(it) }?.key, issueTitle = liveCtx.issueTitle,
-          oldBody = if (record.act == IssueAct.EDIT && record.bodyShown != null) liveCtx.issueBody.orEmpty() else null,
+          sourceKey = j3.threads.visibleItems(store.peekTranscriptOrNull(self.id).orEmpty()).lastOrNull { j3.ui.chat.startsTurn(it) }?.key, agentId = initial.agentId, agentName = agentName(initial.agentId),
+          // The user compares with it. A secret that stands on GitHub is not written to this disk.
+          issueTitle = liveCtx.issueTitle?.let { maskIssueText(it, mask) },
+          oldBody = if (record.act == IssueAct.EDIT && record.bodyShown != null) maskSecrets(maskBearer(withoutSecrets(mask(liveCtx.issueBody.orEmpty()), emptyList()))) else null,
           fromColumn = effectiveMeta.column, projectBoardId = boardChoice?.boardId, boardTitle = boardChoice?.title, boardOwner = boardChoice?.owner,
         )
         when (decision) {
@@ -850,7 +852,7 @@ class TalkService(
     else {
       val items = store.peekTranscriptOrNull(self.id).orEmpty()
       val sourceKey = j3.threads.visibleItems(items).lastOrNull { j3.ui.chat.startsTurn(it) }?.key
-      val res = waitForCall(store, self.id, args, waitRepo(thread), waitProbe, clock(), sourceKey = sourceKey, valid = ::valid)
+      val res = waitForCall(store, self.id, args, waitRepo(thread), waitProbe, clock(), sourceKey = sourceKey, mask = server.maskActiveSecrets(setOf(self.id)), valid = ::valid)
       waitPoller.wake()
       res
     }

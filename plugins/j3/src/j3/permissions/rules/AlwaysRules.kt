@@ -10,13 +10,61 @@ data class AlwaysRule(val pattern: String, val label: String)
 private val NO_RULE_PROGRAMS = (RUNS_TEXT - "git") + setOf(
   "rm", "sudo", "doas", "su", "eval", "xargs", "env", "exec", "command", "builtin", "nohup", "time", "timeout", "nice", "watch", "ssh", "find", "parallel", "osascript",
   "source", ".", "trap", "alias", "function", "script", "flock", "chroot", "arch", "busybox", "launchctl", "at",
+  // Everything they do is on a service, and what reads there is not told by the first words.
+  "hub", "gcloud", "az",
 )
 
 /** Programs that run what they are given only with this subcommand: `uv run pytest` runs `pytest`, `uv pip list` does not. The subcommand may follow options. */
 private val NO_RULE_PAIRS = setOf("uv" to "run", "poetry" to "run", "bundle" to "exec", "npm" to "exec", "pnpm" to "exec", "yarn" to "exec")
 
-/** The subcommands of `gh pr` that post or change a pull request. */
-private val GH_PR_ACTS = setOf("create", "merge", "comment", "review", "close")
+/**
+ * Programs that work on a service that others see. Of these a rule is kept only for a command that reads, by its group and its verb: `gh issue list*`
+ * and not `gh issue*`, which lets `gh issue close` go as well. What is not here is asked for each time.
+ */
+private val SERVICE_READS: Map<String, Map<String, Set<String>>> = mapOf(
+  "gh" to mapOf(
+    "issue" to setOf("list", "view", "status"), "pr" to setOf("list", "view", "status", "checks", "diff"), "project" to setOf("list", "view", "item-list", "field-list"), "label" to setOf("list"),
+    "repo" to setOf("list", "view"), "run" to setOf("list", "view", "watch"), "workflow" to setOf("list", "view"), "release" to setOf("list", "view"), "cache" to setOf("list"),
+    "gist" to setOf("list", "view"), "ruleset" to setOf("list", "view", "check"), "search" to setOf("issues", "prs", "repos", "code", "commits"), "variable" to setOf("list"), "secret" to setOf("list"),
+  ),
+  "glab" to mapOf(
+    "issue" to setOf("list", "view"), "mr" to setOf("list", "view", "diff"), "ci" to setOf("list", "view", "status"), "label" to setOf("list"), "repo" to setOf("list", "view"), "release" to setOf("list", "view"),
+  ),
+  "aws" to mapOf("s3" to setOf("ls")),
+)
+
+private val READ_VERBS = setOf("get", "list", "ls", "show")
+
+/**
+ * The second words after which a third says whether the command reads or writes: a rule names all three (`git stash list*`). With a set, only these
+ * verbs are kept: the others write to a registry, or change what a later command runs. An empty set keeps none, as the words after it are names.
+ */
+private val GROUPS: Map<String, Map<String, Set<String>?>> = run {
+  val registry = listOf("config", "c", "access", "dist-tag", "dist-tags", "owner", "author", "token", "team", "org", "hook", "profile", "cache", "pkg", "npm").associateWith { READ_VERBS }
+  mapOf(
+    "git" to mapOf(
+      "stash" to null, "remote" to null, "worktree" to null, "submodule" to setOf("status", "summary"), "notes" to null, "bisect" to setOf("log", "view"), "reflog" to null, "config" to READ_VERBS,
+      "lfs" to setOf("ls-files", "status", "env"), "bundle" to null, "maintenance" to null, "sparse-checkout" to null, "branch" to emptySet(), "tag" to emptySet(), "symbolic-ref" to emptySet(),
+    ),
+    "npm" to registry, "pnpm" to registry, "yarn" to registry,
+    "pip" to mapOf("config" to READ_VERBS, "cache" to null), "pip3" to mapOf("config" to READ_VERBS, "cache" to null), "uv" to mapOf("pip" to null, "cache" to null, "python" to null, "tool" to setOf("list", "dir")),
+    "poetry" to mapOf("config" to emptySet(), "cache" to null, "source" to null, "env" to null, "self" to null), "composer" to mapOf("config" to emptySet(), "global" to emptySet()), "gem" to mapOf("owner" to emptySet(), "sources" to emptySet()),
+    "terraform" to mapOf("state" to null, "workspace" to null), "tofu" to mapOf("state" to null, "workspace" to null), "helm" to mapOf("repo" to null, "plugin" to READ_VERBS, "registry" to emptySet()),
+    "brew" to mapOf("services" to null, "bundle" to setOf("check", "list")), "go" to mapOf("mod" to null, "work" to null, "env" to emptySet()), "conda" to mapOf("env" to null, "config" to emptySet()),
+  )
+}
+
+/** The verbs that may follow [group] of [program] in a rule; null: any. No group: [NOT_GROUPED]. */
+private val NOT_GROUPED = setOf("")
+private fun verbsAfter(program: String, group: String?): Set<String>? {
+  SERVICE_READS[program]?.let { return it[group] ?: emptySet() }
+  val groups = GROUPS[program] ?: return NOT_GROUPED
+  val key = lowerAscii(group ?: return NOT_GROUPED)
+  return if (key in groups) groups.getValue(key) else NOT_GROUPED
+}
+
+/** Whether a rule for [program] with [group] after it has to name a third word too. */
+private fun grouped(program: String, group: String?): Boolean = verbsAfter(program, group) !== NOT_GROUPED
 
 private fun programWord(word: String): Boolean = word.isNotEmpty() && word != "." && word != ".." && word.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '_' || it == '.' || it == '+' || it == '-' }
 
@@ -25,9 +73,10 @@ private fun bareWord(word: String): Boolean =
 
 /**
  * Whether [command] is one for which no allow rule is ever offered or honoured (ruling 7): it pushes, merges, posts
- * or runs other text — `git push` (and git with options of its own before the subcommand), `gh pr
- * create|merge|comment|review|close`, `gh api`, `gh release`, `rm`, `sudo`, a shell, `eval`, `xargs`, `env`, an
- * interpreter given code to run (`python -c`, `node -e`), and the other programs that run what they are given.
+ * or runs other text — `git push` (and git with options of its own before the subcommand), all of `gh` but what
+ * reads ([SERVICE_READS]), `rm`, `sudo`, a shell, `eval`, `xargs`, `env`, an interpreter given code to run
+ * (`python -c`, `node -e`), and the other programs that run what they are given. So it is for a group of subcommands
+ * with no verb after it that says which one it is ([GROUPS]).
  * The program is told by its last name, whatever its case.
  */
 fun noAllowRule(command: String): Boolean {
@@ -44,16 +93,15 @@ fun noAllowRule(command: String): Boolean {
   // An option may come before the subcommand and may take a value (`npm --prefix x exec y`): any word that is the subcommand counts.
   if (args.any { (program to lowerAscii(it)) in NO_RULE_PAIRS }) return true
   // Where the words after the program say what it does, one written with a wildcard may become any of them (`git pus?`).
-  if ((program == "git" || program == "gh" || interpreter(program)) && scan.segments[0].words.any { it.wild }) return true
+  if ((program in GROUPS || program in SERVICE_READS || interpreter(program)) && scan.segments[0].words.any { it.wild }) return true
   if (program == "git") {
     val (subcommand, _) = gitCommandAt(words, first)
-    return subcommand != first + 1 || lowerAscii(words.getOrElse(subcommand) { "" }) == "push"
+    if (subcommand != first + 1 || lowerAscii(words.getOrElse(subcommand) { "" }) == "push") return true
   }
-  if (program == "gh") {
-    // With an option before the subcommand it is not told which it is.
-    if (args.take(2).any { it.startsWith("-") }) return true
-    val group = args.getOrNull(0)
-    return group == "api" || group == "release" || (group == "pr" && args.getOrNull(1) in GH_PR_ACTS)
+  if (grouped(program, args.getOrNull(0))) {
+    // An option before the verb, or none at all: it is not told what the command does.
+    val verb = args.getOrNull(1)?.takeIf { bareWord(it) } ?: return true
+    return verbsAfter(program, args[0])?.let { verb !in it } == true
   }
   if (interpreter(program)) return args.any { inlineFlag(it) }
   return false
@@ -61,7 +109,7 @@ fun noAllowRule(command: String): Boolean {
 
 /**
  * The rule j3 offers to keep for [command]: the program's name (a leading `./` kept: `./ls` is a file, not `ls`), plus the second word when
- * it is a bare word (`gradlew test*`, said `gradlew test`). Null when no rule is offered: for a command that is not
+ * it is a bare word (`gradlew test*`, said `gradlew test`), and the third where the second is a group (`gh issue list*`). Null when no rule is offered: for a command that is not
  * plain ([isPlainCommand]), for one of [noAllowRule], for one that sets a variable first, and for a program
  * written with a path or in quotes (a rule names a program, not a file somewhere).
  */
@@ -70,19 +118,24 @@ fun alwaysRule(command: String): AlwaysRule? {
   val words = squeezed(command).split(' ')
   if (!programWord(words[0].removePrefix("./")) || noAllowRule(command)) return null
   val second = words.getOrNull(1)?.takeIf { bareWord(it) }
-  val label = if (second == null) words[0] else "${words[0]} $second"
+  val third = words.getOrNull(2)?.takeIf { second != null && grouped(ruleProgram(words[0]), second) }
+  val label = listOfNotNull(words[0], second, third).joinToString(" ")
   if (label.length + 1 > RULE_CHARS_MAX) return null
   return AlwaysRule("$label*", label)
 }
 
+/** The name by which the program of a rule's first [word] is known here. */
+private fun ruleProgram(word: String): String = lowerAscii(programName(word))
+
 /**
  * Whether [pattern] has the shape of a rule j3 writes. It is a program's name, with a `./` before it or not.
- * At most one bare word follows, and a `*` ends it.
+ * At most one bare word follows, or two after a group of subcommands, and a `*` ends it.
  */
 fun isAllowPattern(pattern: String): Boolean {
   if (pattern.length < 2 || pattern.length > RULE_CHARS_MAX || !pattern.endsWith("*")) return false
   val words = pattern.substring(0, pattern.length - 1).split(' ')
-  return words.size <= 2 && programWord(words[0].removePrefix("./")) && (words.size == 1 || bareWord(words[1]))
+  if (words.size > 3 || !programWord(words[0].removePrefix("./")) || !words.drop(1).all(::bareWord)) return false
+  return words.size < 3 || grouped(ruleProgram(words[0]), words[1])
 }
 
 /** Whether [pattern] has the shape of a rule j3 writes, for a command for which j3 keeps no rule any more ([noAllowRule]). */
@@ -91,11 +144,14 @@ fun noAllowRulePattern(pattern: String): Boolean = isAllowPattern(pattern) && no
 /**
  * Whether the allow rule [pattern] covers [command]: the command is the rule's words, or goes on after them with a
  * blank (`ls*` covers `ls -la`, not `lsof`). Case kept. A rule for `ls` does not cover `./ls`, a file of that name. A pattern of another shape than j3 writes covers nothing.
- * The caller asks only for a command [alwaysRule] gives a rule for.
+ * A rule that says less than the group and the verb of a command that has them (`gh issue*`, `npm*` for `npm config set`) is of an
+ * earlier j3 and too wide: it does not cover it. The caller asks only for a command [alwaysRule] gives a rule for.
  */
 fun allowCovers(pattern: String, command: String): Boolean {
   if (!isAllowPattern(pattern)) return false
   val words = pattern.substring(0, pattern.length - 1)
   val text = squeezed(command)
+  val said = text.split(' ')
+  if (grouped(ruleProgram(said[0]), said.getOrNull(1)) && words.split(' ').size < 3) return false
   return text == words || text.startsWith("$words ")
 }

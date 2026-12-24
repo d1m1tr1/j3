@@ -34,7 +34,8 @@ class AllowRulesTest {
     assertTrue(noAllowRulePattern("docker exec*"))
     assertTrue(noAllowRulePattern("uv run*"))
     assertFalse(noAllowRulePattern("ls*"))
-    assertFalse(noAllowRulePattern("uv pip*"))
+    assertFalse(noAllowRulePattern("uv pip list*"))
+    assertTrue(noAllowRulePattern("uv pip*"), "it lets uv pip uninstall go as well")
   }
 
   @Test
@@ -182,5 +183,49 @@ class AllowRulesTest {
     val twice = "{\"version\": 1, \"projects\": {\"/p\": [\"ls*\"], \"/p\": []}}"
     assertEquals(ALLOW_FILE_BROKEN, allowProblem(twice))
     assertEquals(twice, withAllow(twice, "/q", "ls*"))
+  }
+
+  private val none = ProjectRules(emptyList(), emptyList(), null)
+
+  @Test
+  fun `Codex on the join - of gh only the exact reading command is kept, and it lets nothing else go`() {
+    for ((command, rule) in listOf(
+      "gh issue list --label bug" to "gh issue list*", "gh issue view 92" to "gh issue view*", "gh pr diff 45" to "gh pr diff*", "gh project item-list 3" to "gh project item-list*",
+      "gh run view 7 --log" to "gh run view*", "gh release list" to "gh release list*", "gh label list" to "gh label list*", "glab mr view 4" to "glab mr view*", "aws s3 ls" to "aws s3 ls*",
+    )) assertEquals(rule, alwaysRule(command)?.pattern, command)
+    val writes = listOf(
+      "gh issue close 92", "gh issue comment 92 --body x", "gh issue create", "gh issue edit 92", "gh issue delete 92", "gh project item-edit --id x", "gh project item-add 3", "gh label create bug", "gh label delete bug",
+      "gh pr edit 4", "gh pr ready 4", "gh pr merge 4", "gh release create v1", "gh release delete v1", "gh repo delete a/b", "gh repo edit", "gh workflow run x.yml", "gh run rerun 7", "gh run cancel 7", "gh secret set X", "gh variable set X",
+      "gh gist create f", "gh auth token", "gh extension exec x", "gh alias set a b", "gh cache delete 1", "gh api user", "gh", "gh issue", "gh co 4", "glab issue close 3", "aws s3 rm x", "aws ec2 terminate-instances", "gcloud compute instances delete x", "az group delete",
+      "hub issue create",
+    )
+    for (command in writes) {
+      assertNull(alwaysRule(command), command)
+      // Also not by a rule that an earlier j3 kept.
+      val words = command.split(' ')
+      for (n in 1..minOf(3, words.size)) assertEquals(RuleVerdict.None, ruleVerdict("execute", command, none, listOf(words.take(n).joinToString(" ") + "*")), command)
+    }
+    // The rule that was too wide does not count for the reading command either: it is asked for once more.
+    assertEquals(RuleVerdict.None, ruleVerdict("execute", "gh issue list", none, listOf("gh issue*", "gh*", "gh pr*")))
+    assertTrue(noAllowRulePattern("gh issue*") && noAllowRulePattern("gh pr*") && !noAllowRulePattern("gh issue list*"))
+    assertEquals(RuleVerdict.Allow("gh issue list*"), ruleVerdict("execute", "gh issue list --state closed", none, listOf("gh issue*", "gh issue list*")))
+    assertEquals(listOf("gh issue list*"), allowOf(withAllow(null, "/p", "gh issue list*"), "/p"))
+  }
+
+  @Test
+  fun `a subcommand that reads does not let its neighbour write`() {
+    for ((command, rule) in listOf(
+      "git stash list" to "git stash list*", "git worktree list" to "git worktree list*", "git remote show origin" to "git remote show*", "git config get user.name" to "git config get*", "npm config get registry" to "npm config get*",
+      "terraform state list" to "terraform state list*", "helm repo list" to "helm repo list*", "brew services list" to "brew services list*",
+      // One level, as before.
+      "git status" to "git status*", "git diff HEAD" to "git diff*", "npm run build" to "npm run*", "uv pip list" to "uv pip list*", "gradlew test" to "gradlew test*",
+    )) assertEquals(rule, alwaysRule(command)?.pattern, command)
+    for ((command, rule) in listOf(
+      "git stash drop" to "git stash*", "git stash drop" to "git stash list*", "git worktree remove x" to "git worktree*", "git remote set-url origin x" to "git remote*", "git config set core.pager x" to "git config*",
+      "git config set core.pager x" to "git config set*", "git branch -D main" to "git branch*", "git tag -d v1" to "git tag*", "git submodule foreach ls" to "git submodule*", "npm config set script-shell x" to "npm config*",
+      "npm config set script-shell x" to "npm*", "npm dist-tag add x" to "npm dist-tag*", "terraform state rm x" to "terraform state*", "brew services stop x" to "brew services list*", "npm owner add x" to "npm owner add*",
+    )) assertEquals(RuleVerdict.None, ruleVerdict("execute", command, none, listOf(rule)), "$command by $rule")
+    for (command in listOf("git branch", "git tag", "git remote -v", "git stash")) assertNull(alwaysRule(command), command)
+    assertFalse(isAllowPattern("ls a b*") || isAllowPattern("gh issue list more*"))
   }
 }

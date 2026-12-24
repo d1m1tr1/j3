@@ -513,7 +513,7 @@ fun ruleVerdict(kind: String, command: String?, rules: ProjectRules, allow: List
     if (written != null && written.skipped) reading.followed = false
     if (!reading.followed || reading.namesRules) return RuleVerdict.Ask("")
   }
-  if (alwaysRule(command) != null) for (pattern in allow) if (allowCovers(pattern, command)) return RuleVerdict.Allow(pattern)
+  if (alwaysRule(command) != null) for (pattern in allow) if (!noAllowRulePattern(pattern) && allowCovers(pattern, command)) return RuleVerdict.Allow(pattern)
   return RuleVerdict.None
 }
 

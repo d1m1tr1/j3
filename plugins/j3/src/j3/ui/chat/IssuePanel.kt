@@ -119,7 +119,7 @@ private fun IssueOf(
     }
   }
   IssueCard(
-    IssueChangeCardState(issue, mode, always, (pressed != null && pressed != IssueCardAction.CANCEL) || issue.underway || issue.status == IssueChangeStatus.SENDING), agentId, agentName, answerable && pressed == null, room, onAlways = { always = it },
+    IssueChangeCardState(issue, mode, always, (pressed != null && pressed != IssueCardAction.CANCEL) || issue.underway || issue.status == IssueChangeStatus.SENDING), issue.agentId ?: agentId, issue.agentName ?: agentName, answerable && pressed == null, room, onAlways = { always = it },
     onConfirm = { act(if (always) IssueCardAction.DONT_ASK_AGAIN else IssueCardAction.CONFIRM) }, onCancel = { act(IssueCardAction.CANCEL) },
   )
 }

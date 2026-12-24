@@ -376,7 +376,7 @@ class CommandRulesTest {
 
   @Test
   fun `Codex on the rules - quotes do not hide a command no rule is kept for`() {
-    for ((command, rule) in listOf("git 'push'" to "git*", "git \"push\" origin" to "git*", "gh pr 'create' --title x --body x" to "gh pr*", "gh 'api' user" to "gh*", "gh 'release' list" to "gh*", "gh \"pr\" merge 1" to "gh*",
+    for ((command, rule) in listOf("git 'push'" to "git*", "git \"push\" origin" to "git*", "gh pr 'create' --title x --body x" to "gh pr*", "gh 'api' user" to "gh*", "gh 'release' delete" to "gh*", "gh \"pr\" merge 1" to "gh*",
                                    "python3 '-c' pass" to "python3*", "node '-e' 0" to "node*", "python3 -c'pass' x" to "python3*", "perl -pe1 f" to "perl*", "git '-c' a=b status" to "git*")) {
       assertEquals(RuleVerdict.None, verdict(command, allow = listOf(rule)), "$command under $rule")
       assertTrue(noAllowRule(command), command)
