@@ -37,7 +37,7 @@ internal class ThreadTabLines(private val project: Project) : Disposable {
       // An editor window that stands apart has its tabs in another window: its lines are not drawn over this one.
       if (!tabsIn(tabs, of)) continue
       for (info in tabs.tabs) {
-        val thread = (info.`object` as? ThreadVirtualFile)?.let { store.get(it.threadId) } ?: continue
+        val thread = threadOfTab(info.`object`)?.let(store::get) ?: continue
         val argb = j3.ui.labelArgb(thread.label, dark) ?: continue
         val label = tabs.getTabLabel(info)?.takeIf { it.isShowing && it.width > 0 } ?: continue
         val at = SwingUtilities.convertRectangle(label.parent, label.bounds, of)
@@ -114,6 +114,13 @@ internal class ThreadTabLines(private val project: Project) : Disposable {
   override fun dispose() {
     over = null
   }
+}
+
+/** The id of the thread whose colour label the tab of [file] has: its own tab, and each browser tab of it. */
+internal fun threadOfTab(file: Any?): String? = when (file) {
+  is ThreadVirtualFile -> file.threadId
+  is j3.ui.web.BrowserTabFile -> file.threadId
+  else -> null
 }
 
 /**

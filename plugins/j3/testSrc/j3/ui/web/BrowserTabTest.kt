@@ -70,7 +70,7 @@ class BrowserTabTest {
     }
     try {
       test(BrowserPanel(view, ofFile, scope, showFile = { events += "file $it" }, motion = { null },
-                        showCard = { card, _ -> cards += card; { events += "close" } }, say = { _, words -> said += words }, ofFile = ofFile, home = { folder }, messages = messages, copyPicture = { copied += it.size }), view.state, events)
+                        showCard = { card, _ -> cards += card; { events += "close" } }, say = { _, words -> said += words }, ofFile = ofFile, home = { folder }, messages = messages, copyPicture = { copied += it.size }, agentName = { "Claude Code" }, openThread = { events += "thread" }), view.state, events)
     }
     finally {
       scope.cancel()
@@ -505,7 +505,7 @@ class BrowserTabTest {
   fun `Enter in an agent's tab goes there and never takes it over`() = withPanel(ofFile = false) { panel, _, events ->
     panel.showState(BrowserState(shop, control = BrowserControl.AGENT))
     val field = panel.field()
-    fun line() = parts(panel).filterIsInstance<javax.swing.JLabel>().any { it.text == "Agent controls this tab · localhost:5173" && it.parent.isVisible }
+    fun line() = parts(panel).filterIsInstance<javax.swing.JLabel>().any { it.text == "Claude Code controls this tab · localhost:5173" && it.parent.isVisible }
     field.focus(true)
     assertTrue(line())
     field.text = "localhost:3000/orders"
@@ -536,7 +536,7 @@ class BrowserTabTest {
     assertFalse(resume().isEnabled)
     panel.showState(mine)
     assertTrue(resume().isEnabled)
-    assertEquals("Give the tab back. Agent can then read and use this page, also where you signed in.", resume().toolTipText)
+    assertEquals("Give the tab back. Claude Code can then read and use this page, also where you signed in.", resume().toolTipText)
     answer = kotlinx.coroutines.CompletableDeferred()
     resume().doClick(0)
     assertFalse(resume().isEnabled)
@@ -610,6 +610,100 @@ class BrowserTabTest {
 
   private val shop = "http://localhost:5173/shop"
   private val orders = "http://localhost:3000/orders"
+
+  private val ownThread = j3.threads.J3Thread("t", "Round the cart totals", "/x", "claude", null, ThreadState.IDLE, null, 0, 0)
+  private val otherThread = ownThread.copy(id = "u", title = "Plan the release", agentId = "codex")
+  private fun BrowserPanel.threadButton() = parts(this).filterIsInstance<ThreadButton>().single()
+  private fun BrowserPanel.line() = parts(this).filterIsInstance<javax.swing.JLabel>().filter { it.parent.isVisible && it.isVisible }
+
+  @Test
+  fun `the mark of the thread stands after the address, under 560 as its badge alone`() = withPanel(ofFile = false) { panel, _, _ ->
+    panel.showState(BrowserState(longAddress))
+    panel.showThread(threadMark(ownThread, "t", works = false))
+    val mark = panel.threadButton()
+    for ((width, whole) in listOf(672 to true, 560 to true, 559 to false, 400 to false, 256 to false)) {
+      panel.sized(width)
+      fun left(part: java.awt.Component) = SwingUtilities.convertPoint(part, 0, 0, panel).x
+      assertEquals(!whole, mark.short, "$width")
+      if (!whole) assertEquals(px(30), mark.width, "$width")
+      assertTrue(left(panel.box()) + panel.box().width + px(8) == left(mark), "$width")
+      assertTrue(left(mark) + mark.width <= left(panel.button("More browser actions")) && mark.isShowingIn(panel), "$width")
+      assertEquals(px(40), panel.box().parent.parent.height, "$width")
+      assertEquals("Thread Round the cart totals", mark.accessibleContext.accessibleName, "$width")
+    }
+    panel.showThread(threadMark(ownThread.copy(title = "x".repeat(200)), "t", false))
+    panel.sized(672)
+    assertEquals(px(168), mark.width)
+    panel.showState(BrowserState("http://127.0.0.1:8765/a"))
+    panel.sized(256)
+    assertEquals("127.0.0.1:8765", panel.field().drawn().strong)
+  }
+
+  private fun java.awt.Component.isShowingIn(root: java.awt.Container): Boolean = generateSequence(this) { it.parent.takeIf { p -> p !== root } }.all { it.isVisible }
+
+  @Test
+  fun `a press opens the thread and does not take the tab over, a deleted thread cannot be pressed`() = withPanel(ofFile = false) { panel, _, events ->
+    panel.showState(BrowserState(shop, control = BrowserControl.AGENT))
+    panel.showThread(threadMark(otherThread, "t", works = false))
+    val mark = panel.threadButton()
+    assertEquals("Another thread. Go to Plan the release", mark.tip)
+    mark.doClick(0)
+    assertEquals(listOf("thread"), events)
+    panel.showThread(null)
+    assertEquals("The thread of this tab was deleted", mark.tip)
+    assertFalse(mark.isEnabled || mark.isFocusable)
+    mark.doClick(0)
+    assertEquals(listOf("thread"), events)
+    panel.showThread(threadMark(ownThread.copy(title = "<html><b>x"), "t", false))
+    assertFalse("<b>" in mark.toolTipText, "a title is no markup")
+  }
+
+  @Test
+  fun `the line says works while the agent uses the tab in the turn that runs, else controls`() = withPanel(ofFile = false) { panel, _, _ ->
+    val turn = ownThread.copy(state = ThreadState.WORKING, turnStartedAt = 1)
+    panel.showThread(threadMark(turn, "t", works = true))
+    panel.showState(BrowserState(shop, control = BrowserControl.AGENT))
+    fun words() = panel.line().mapNotNull { it.text }.filter { "this tab" in it }
+    fun badge() = panel.line().singleOrNull { it.icon is j3.ui.chat.ThreadTabIcon }?.icon
+    assertEquals(listOf("Claude Code works in this tab · localhost:5173"), words())
+    assertEquals(j3.ui.chat.ThreadTabIcon(threadMark(turn, "t", true)!!.tab!!), badge())
+    panel.showThread(threadMark(ownThread, "t", works = false))
+    assertEquals(listOf("Claude Code controls this tab · localhost:5173"), words())
+    assertEquals(j3.ui.chat.ThreadTabIcon(threadMark(ownThread, "t", false)!!.tab!!), badge())
+    panel.showState(BrowserState(shop, control = BrowserControl.USER))
+    assertEquals(listOf("You control this tab · localhost:5173"), words())
+    assertEquals(null, badge())
+  }
+
+  /** The frame B6 as it is built. */
+  @Test
+  fun `pictures of the thread of a tab`() = withPanel(ofFile = false) { panel, _, _ ->
+    val turn = ownThread.copy(state = ThreadState.WORKING, turnStartedAt = 1)
+    pictures("thread", 560) { draw ->
+      panel.showState(BrowserState(shop, control = BrowserControl.AGENT))
+      panel.showThread(threadMark(turn, "t", works = true))
+      panel.threadButton().model.isRollover = true
+      draw(panel, 24, 8, 672, 78)
+      panel.threadButton().model.isRollover = false
+      panel.showState(BrowserState(shop, control = BrowserControl.USER))
+      panel.showThread(threadMark(turn, "t", works = false))
+      draw(panel, 24, 94, 672, 78)
+      panel.showState(BrowserState("https://tern.example/coats/winter"))
+      var y = 180
+      for (mark in listOf(threadMark(ownThread, "t", false), threadMark(otherThread, "t", false), threadMark(turn, "t", true), null)) {
+        panel.showThread(mark)
+        draw(panel, 24, y, 672, 40)
+        y += 46
+      }
+      panel.showThread(threadMark(otherThread, "t", false))
+      draw(panel, 24, y, 328, 40)
+      draw(panel, 368, y, 256, 40)
+      y += 56
+      for ((x, works) in listOf(24 to false, 64 to true)) draw(JPanel(java.awt.BorderLayout()).apply { isOpaque = false; add(javax.swing.JLabel(WebTabIcon(works))) }, x, y, 24, 24)
+      val tip = javax.swing.JLabel("<html>" + browserTabTip(TabSeen("Winter coats, made to last", shop, null, threadMark(turn, "t", true), "Claude Code", false), dark = !com.intellij.ui.JBColor.isBright()) + "</html>")
+      draw(JPanel(java.awt.BorderLayout()).apply { isOpaque = false; tip.foreground = j3.ui.kit.KitSwing.color(j3.ui.kit.KitColor.Ink); add(tip) }, 120, y, 300, 90)
+    }
+  }
 
   /** Draws parts one below the other in both themes, for the eye: [name]-light.png and [name]-dark.png in the outputs of the test. */
   private fun pictures(name: String, high: Int, draw: ((java.awt.Container, x: Int, y: Int, width: Int, height: Int) -> Unit) -> Unit) {

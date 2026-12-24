@@ -131,6 +131,8 @@ internal data class NewTab(val address: String, val agentCreated: Boolean, val t
 /** What a tab asks of the app around it. A seam for tests. */
 internal class TabHost(
   val talk: () -> j3.talk.TalkService, val open: (NewTab) -> Boolean, val ui: () -> kotlin.coroutines.CoroutineContext, val close: (tabId: String) -> Unit = {},
+  /** The start of the turn that the thread is in; null when none runs. */
+  val turn: () -> Long? = { null },
 )
 
 private fun appHost(project: Project, thread: String) = TabHost(
@@ -138,7 +140,7 @@ private fun appHost(project: Project, thread: String) = TabHost(
   { openBrowserTab(project, thread, it.address, it.agentCreated, it.takenOver, it.segment, it.offered) != null }, { Dispatchers.EDT },
   { id ->
     if (!project.isDisposed) FileEditorManager.getInstance(project).run { openFiles.firstOrNull { it is BrowserTabFile && it.tabId == id }?.let(::closeFile) }
-  })
+  }, turn = { j3.sessions.ThreadSessions.getInstance().store.get(thread)?.turnStartedAt })
 
 internal fun createBrowserView(
   project: Project, threadId: String, tabId: String, address: String, agentCreated: Boolean, local: LocalHtml? = null,
@@ -397,7 +399,7 @@ internal class LiveTab(
     access.takeOver()
     keep(takenOver = true)
     page?.diagnosticsEnabled(false)
-    state.update { it.copy(control = BrowserControl.USER) }
+    state.update { it.copy(control = BrowserControl.USER, actedIn = null) }
   }
 
   /** Where the tab is, or where it failed to go: what Resume gives. */
@@ -455,7 +457,7 @@ internal class LiveTab(
     val target = page ?: return refused()
     fun allowed() = access.allows(thread, stamp) && available(thread) && valid() && (!preview || userPreview(thread, url))
     if (!allowed()) return refused()
-    state.update { it.copy(control = BrowserControl.AGENT) }
+    state.update { it.copy(control = BrowserControl.AGENT, actedIn = host.turn()) }
     return serial.withLock {
       show { it.copy(moving = true) }
       val began = target.startAgentVisit(url, ::allowed)
@@ -478,7 +480,7 @@ internal class LiveTab(
       if (!allowed() || revision != document) return@withLock refused()
       val target = withContext(host.ui()) {
         if (!allowed()) return@withContext null
-        state.update { it.copy(control = BrowserControl.AGENT) }
+        state.update { it.copy(control = BrowserControl.AGENT, actedIn = host.turn()) }
         page
       } ?: return@withLock refused()
       val result = target.perform(command, revision, ::allowed)

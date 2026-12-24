@@ -54,7 +54,7 @@ class LiveTabTest {
   }
 
   private fun Tabs.tab(agentCreated: Boolean = true, control: BrowserControl = BrowserControl.NONE, address: String = "https://tern.example/"): LiveTab {
-    val host = TabHost(talk = { talk }, open = { opened += it; true }, ui = { EmptyCoroutineContext }, close = { closed += it })
+    val host = TabHost(talk = { talk }, open = { opened += it; true }, ui = { EmptyCoroutineContext }, close = { closed += it }, turn = { store.get(thread)!!.turnStartedAt })
     val tab = createBrowserView(testProject(), thread, UUID.randomUUID().toString(), "", agentCreated, takenOver = control == BrowserControl.USER,
                                 engine = engine, segment = store.get(thread)!!.segment, segmentNow = { store.get(thread)!!.segment }, host = host).also(open::add)
     page.arrives(address)
@@ -546,4 +546,22 @@ class LiveTabTest {
     page.arrives(shop)
     assertTrue(tab.isPreview(shop))
   }
+
+  @Test
+  fun `a tab knows the turn in which the agent used it last, also when it only read`() = tabs {
+    val tab = tab()
+    assertEquals(null, tab.state.value.actedIn)
+    store.update(thread) { it.copy(turnStartedAt = 5) }
+    assertFalse(tab.acts(WebCommand.Read).error)
+    assertEquals(5L, tab.state.value.actedIn)
+    tab.takeOver()
+    assertEquals(null, tab.state.value.actedIn, "it is the user's now")
+    tab.resume()
+    assertEquals(null, tab.state.value.actedIn, "and nobody used it since")
+    store.update(thread) { it.copy(turnStartedAt = 6) }
+    assertFalse(tab.firstVisit(owner(tab), "https://tern.example/b", preview = false) { true }.error)
+    assertEquals(6L, tab.state.value.actedIn)
+  }
+
+  private fun owner(tab: LiveTab) = tab.owner
 }

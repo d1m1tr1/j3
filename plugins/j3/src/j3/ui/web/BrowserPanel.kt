@@ -13,6 +13,7 @@ import com.intellij.util.ui.UIUtil
 import j3.J3Paths
 import j3.browser.WebEdit
 import j3.browser.WebSpot
+import j3.ui.chat.ThreadTabIcon
 import j3.ui.kit.KitSizes
 import j3.ui.kit.KitSpace
 import j3.ui.kit.KitColor
@@ -122,6 +123,10 @@ private fun JComponent.bind(code: Int, modifiers: Int = 0, action: () -> Unit) {
   })
 }
 
+/** The path in the thread's folder of the page at [url], when the tab is one [ofFile]; null for any other address. */
+internal fun localPagePath(url: String, ofFile: Boolean): String? =
+  url.takeIf { ofFile }?.let(::browserUrl)?.let { java.net.URI(it) }?.takeIf { localHtmlHost(it.host) }?.let { it.path.orEmpty().removePrefix("/").ifEmpty { "/" } }
+
 internal class BrowserPanel(
   private val view: BrowserView,
   private val privateTab: Boolean,
@@ -138,6 +143,8 @@ internal class BrowserPanel(
   private val ofFile: Boolean = false,
   /** What takes something of the page for the next message of the tab's thread. */
   private val messages: PageToMessage? = null,
+  /** Brings the thread of the tab to the front. */
+  private val openThread: () -> Unit = {},
   private val copyPicture: suspend (ByteArray) -> Unit = ::copyPicture,
   /** The folder of the bookmarks and the history. */
   home: () -> java.nio.file.Path = J3Paths::home,
@@ -159,6 +166,9 @@ internal class BrowserPanel(
   private val reload = button("Reload", BrowserIcons.of("reload")) { if (state.loading) view.stop() else view.reload() }
   private val external = button(browserWord("open.system"), BrowserIcons.of("system")) { openInSystem() }
   private val tools = button(browserWord("tools"), BrowserIcons.of("tools")) { view.developerTools() }
+  /** Hidden until [showThread] says whose tab it is. */
+  private val thread = ThreadButton(UIUtil.getLabelFont()) { openThread() }.apply { isVisible = false }
+  private var threadMark: ThreadMark? = null
   private val more = button("More browser actions", BrowserIcons.of("more")) { showMenu() }
   /** What stands before the address: with nothing in it, it takes no room. */
   private val ways = middle(row().apply { add(back); add(forward); add(reload) })
@@ -173,6 +183,7 @@ internal class BrowserPanel(
     // As high as the button: the line has one height also without it.
     border = JBUI.Borders.empty(KitSpace.s1, 0)
   }
+  private val controlBadge = JLabel()
   private val controlButton = LineButton(smallFont()) {
     when (view.state.value.control) {
       BrowserControl.AGENT -> view.takeOver()
@@ -186,6 +197,7 @@ internal class BrowserPanel(
     border = BorderFactory.createCompoundBorder(
       BorderFactory.createMatteBorder(0, 0, px(1), 0, KitColor.Border.swing()), JBUI.Borders.empty(KitSpace.s1, KitSpace.s3, KitSpace.s1, KitSpace.s2),
     )
+    add(controlBadge, BorderLayout.WEST)
     add(controlText, BorderLayout.CENTER)
     add(controlButton, BorderLayout.EAST)
   }
@@ -245,7 +257,11 @@ internal class BrowserPanel(
       )
       add(ways, BorderLayout.WEST)
       add(middle(addressBox, fill = true), BorderLayout.CENTER)
-      add(middle(row().apply { add(external); add(tools); add(more) }), BorderLayout.EAST)
+      add(JPanel(BorderLayout(px(KitSpace.s2), 0)).apply {
+        isOpaque = false
+        add(thread, BorderLayout.WEST)
+        add(middle(row().apply { add(external); add(tools); add(more) }), BorderLayout.CENTER)
+      }, BorderLayout.EAST)
     }
     add(JPanel(VerticalLayout(0)).apply {
       add(bar)
@@ -316,11 +332,21 @@ internal class BrowserPanel(
     ways.isVisible = reload.isVisible
     external.isVisible = BarPart.OPEN in parts
     tools.isVisible = BarPart.TOOLS in parts
+    thread.short = BarPart.THREAD_NAME !in parts
     mark.words.isVisible = BarPart.MARK_WORDS in parts && !mark.words.text.isNullOrEmpty()
     super.doLayout()
   }
 
   fun canRetry() = !editing
+
+  /** The thread of the tab, for the bar and the line under it; null when it was deleted. */
+  fun showThread(next: ThreadMark?) {
+    threadMark = next
+    thread.isVisible = true
+    thread.show(next, agentName())
+    showControl()
+    revalidate()
+  }
 
   fun showRetry(waiting: Boolean) {
     retryWaits = waiting
@@ -355,13 +381,16 @@ internal class BrowserPanel(
     val beside = editing && path != null && address.text != path
     control.isVisible = beside || state.control != BrowserControl.NONE
     controlButton.isVisible = !beside
+    val badge = threadMark?.tab?.takeIf { !beside && state.control == BrowserControl.AGENT }
+    controlBadge.icon = badge?.let(::ThreadTabIcon)
+    controlBadge.isVisible = badge != null
     if (beside) {
       controlText.text = browserWord("file.enter")
       return
     }
     val agent = state.control == BrowserControl.AGENT
     val site = browserSite(state.address)?.takeIf { external.isEnabled }?.let { " · $it" }.orEmpty()
-    controlText.text = (if (agent) "${agentName()} controls this tab" else browserWord("control.user")) + site
+    controlText.text = (if (agent) browserWord(if (threadMark?.works == true) "control.works" else "control.agent", agentName()) else browserWord("control.user")) + site
     controlButton.text = if (agent) "Take over" else "Resume"
     controlButton.getAccessibleContext().accessibleName = controlButton.text
     controlButton.toolTipText = if (agent) controlButton.text else browserWord("control.resume.tip", agentName())
@@ -381,8 +410,7 @@ internal class BrowserPanel(
   }
 
   /** The path in the thread's folder of the page of a file; null for any other. Its private host is never shown. */
-  private fun localPath(url: String): String? =
-    url.takeIf { ofFile }?.let(::browserUrl)?.let { java.net.URI(it) }?.takeIf { localHtmlHost(it.host) }?.let { it.path.orEmpty().removePrefix("/").ifEmpty { "/" } }
+  private fun localPath(url: String): String? = localPagePath(url, ofFile)
 
   /** [state] with the path of a file in place of its address, for what is said of it. */
   private fun named(state: BrowserState) = localPath(state.address)?.let { state.copy(address = it) } ?: state

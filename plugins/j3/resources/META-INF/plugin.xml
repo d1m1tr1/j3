@@ -129,6 +129,8 @@
     <fileIconProvider implementation="j3.ui.files.FilePictureProvider" order="first"/>
     <!-- A thread's tab, its entry in the tab list and in the recent files show its agent's mark and a state dot. -->
     <fileIconProvider implementation="j3.ui.chat.ThreadTabIconProvider" order="first"/>
+    <!-- A browser tab shows a globe, with a dot while the agent of its thread works in it. -->
+    <fileIconProvider implementation="j3.ui.web.BrowserTabIconProvider" order="first"/>
     <statusBarWidgetFactory id="j3.Usage" implementation="j3.ui.UsageWidgetFactory" order="last"/>
     <notificationGroup displayType="BALLOON" id="j3.threads"/>
     <actionPromoter implementation="j3.ui.J3KeyPromoter" order="last"/>
@@ -210,6 +212,18 @@
       <reference ref="$Copy"/>
       <reference ref="j3.AddSelectionToMessage"/>
     </group>
+    <!-- The menu of a browser tab begins with rows of its own, and closes the browser tabs of its thread after the other close rows. -->
+    <group id="j3.BrowserTab">
+      <action id="j3.BrowserTab.Thread" class="j3.ui.web.GoToTabThreadAction" text="Go to Thread of Browser Tab"/>
+      <action id="j3.BrowserTab.New" class="j3.ui.web.NewTabAction" text="New Browser Tab"/>
+      <action id="j3.BrowserTab.Reload" class="j3.ui.web.ReloadTabAction" text="Reload Browser Tab"/>
+      <action id="j3.BrowserTab.Copy" class="j3.ui.web.CopyTabAddressAction" text="Copy Address of Browser Tab"/>
+      <separator/>
+      <add-to-group group-id="EditorTabPopupMenu" anchor="first"/>
+    </group>
+    <action id="j3.CloseThreadBrowserTabs" class="j3.ui.web.CloseThreadTabsAction" text="Close Browser Tabs of Thread">
+      <add-to-group group-id="EditorTabPopupMenu" anchor="after" relative-to-action="CloseEditorsGroup"/>
+    </action>
     <!-- At the right of the tab row of a file, as the boards draw it: Add file to message, then Tab options. -->
     <group id="j3.FileTab">
       <action id="j3.File.AddToMessage" class="j3.ui.files.AddFileToMessageAction" text="Add file to message"

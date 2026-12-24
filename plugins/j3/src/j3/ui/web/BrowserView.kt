@@ -28,6 +28,8 @@ internal data class BrowserState(
   /** In percent, one of [ZOOM_STEPS]. */
   val zoom: Int = 100,
   val control: BrowserControl = BrowserControl.NONE,
+  /** The start of the turn in which the agent used the tab last; null when it did not, or since the user took the tab over. */
+  val actedIn: Long? = null,
 )
 
 /** What a tab shows whose engine has no address yet: the one that it wants ([address]), as a page on its way. */

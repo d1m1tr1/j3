@@ -5,6 +5,7 @@ import com.intellij.icons.AllIcons
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.ModalityState
+import com.intellij.openapi.components.service
 import com.intellij.openapi.fileEditor.FileEditor
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileEditor.FileEditorManagerKeys
@@ -26,6 +27,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.util.UUID
@@ -58,6 +61,8 @@ internal class BrowserTabFile(
 ) : LightVirtualFile("browser-$tabId", BrowserFileType, "") {
   @Volatile var caption = browserTitle(local?.file?.fileName?.toString().orEmpty(), address)
   var currentAddress = address
+  /** What the tab shows and says; null before its editor is there. */
+  @Volatile var seen: TabSeen? = null
 
   init {
     isWritable = false
@@ -71,8 +76,19 @@ internal class BrowserTabTitleProvider : EditorTabTitleProvider {
     (file as? BrowserTabFile)?.let { j3.ui.chat.cutTabTitle(it.caption) + "  BETA" }
 
   override fun getEditorTabTooltipHtml(project: Project, virtualFile: VirtualFile): com.intellij.openapi.util.text.HtmlChunk? =
-    (virtualFile as? BrowserTabFile)?.let { com.intellij.openapi.util.text.HtmlChunk.text(it.caption) }
+    (virtualFile as? BrowserTabFile)?.let { browserTabTip(it.seen ?: firstSeen(it), j3.ui.darkTheme()) }
 }
+
+/** What a tab says before its editor is there: the platform asks for the tooltip while it opens the tab, and not again until something changes. */
+private fun firstSeen(tab: BrowserTabFile): TabSeen {
+  val thread = j3.sessions.ThreadSessions.getInstance().store.get(tab.threadId)
+  return seenOf(tab, threadMark(thread, tab.threadId, works = false), agentNameOf(thread), tab.takenOver)
+}
+
+private fun seenOf(tab: BrowserTabFile, mark: ThreadMark?, agent: String, user: Boolean) =
+  TabSeen(tab.caption, tab.currentAddress, localPagePath(tab.currentAddress, tab.local != null), mark?.copy(other = false), agent, user)
+
+private fun agentNameOf(thread: j3.threads.J3Thread?): String = thread?.agentId?.let(j3.agents.AgentDefinitions::byId)?.name ?: "Agent"
 
 internal class BrowserEditorProvider : FileEditorProvider, DumbAware {
   override fun accept(project: Project, file: VirtualFile) = file is BrowserTabFile && SystemInfo.isMac && J3Workspace.isWorkspace(project)
@@ -90,8 +106,7 @@ private class BrowserEditor(private val project: Project, private val tab: Brows
     tab.offered = it.offered
   }
   /** The agent that the thread has now: the user can change it while the tab is open. */
-  private fun agentName(): String =
-    j3.sessions.ThreadSessions.getInstance().store.get(tab.threadId)?.agentId?.let(j3.agents.AgentDefinitions::byId)?.name ?: "Agent"
+  private fun agentName(): String = agentNameOf(j3.sessions.ThreadSessions.getInstance().store.get(tab.threadId))
   /** The file at [path], as the address says it, in the Files window. */
   private fun showInFiles(path: String) {
     val file = tab.local?.fileAt(path)?.toString() ?: return
@@ -101,9 +116,53 @@ private class BrowserEditor(private val project: Project, private val tab: Brows
     }
   }
   private val panel = BrowserPanel(view, tab.agentCreated || tab.local != null, scope, project, ::agentName, ::showInFiles, ofFile = tab.local != null,
-                                   messages = pageToMessage(project, tab.threadId))
+                                   messages = pageToMessage(project, tab.threadId), openThread = ::openThread)
+  private fun openThread() {
+    if (!project.isDisposed) project.service<j3.ui.ThreadsController>().actions.open(tab.threadId)
+  }
+
+  private fun markOf(selected: String?, state: BrowserState): ThreadMark? = j3.sessions.ThreadSessions.getInstance().store.get(tab.threadId).let { threadMark(it, selected, worksHere(state.control, state.actedIn, it)) }
+
+  /** Draws the tab again when something that it shows or says is another one, and only then: a page tells of much more. */
+  private fun showTab(mark: ThreadMark? = tab.seen?.mark) {
+    val next = seenOf(tab, mark, agentName(), view.state.value.control == BrowserControl.USER)
+    if (next == tab.seen) return
+    tab.seen = next
+    FileEditorManager.getInstance(project).updateFilePresentation(tab)
+    nameTab()
+  }
+
+  /** The platform names a tab for the screen reader by its title alone. */
+  private fun nameTab() {
+    val seen = tab.seen ?: return
+    for (window in com.intellij.openapi.fileEditor.ex.FileEditorManagerEx.getInstanceEx(project).windows) {
+      val tabs = window.tabbedPane.tabs as? com.intellij.ui.tabs.impl.JBTabsImpl ?: continue
+      for (info in tabs.tabs) if (info.`object` === tab) tabs.getTabLabel(info)?.accessibleContext?.accessibleName = tabSaid(seen.title, seen.mark)
+    }
+  }
+
+  /** The tab is in the row by now, also after it moved to another split. */
+  override fun selectNotify() {
+    super.selectNotify()
+    nameTab()
+  }
 
   init {
+    val threads = project.service<j3.ui.panel.ThreadPanelController>()
+    markOf(threads.selectedThreadId(), view.state.value).let {
+      panel.showThread(it)
+      tab.seen = null
+      showTab(it)
+    }
+    scope.launch {
+      // The store tells of each word of a reply: only what the mark is made of goes on.
+      combine(view.state, j3.sessions.ThreadSessions.getInstance().store.revision, threads.selection) { state, _, selected -> markOf(selected, state) to agentName() }
+        .distinctUntilChanged().flowOn(Dispatchers.Default).collect { (mark, _) ->
+          if (project.isDisposed || isDisposed) return@collect
+          panel.showThread(mark)
+          showTab(mark)
+        }
+    }
     if (!tab.agentCreated && tab.local == null) scope.launch {
       val sessions = j3.sessions.ThreadSessions.getInstance()
       val scans = PreviewServers.get().found
@@ -124,10 +183,8 @@ private class BrowserEditor(private val project: Project, private val tab: Brows
         if (project.isDisposed || isDisposed) return@collect
         browserUrl(state.address)?.let { tab.currentAddress = it }
         val title = tabTitle(state.title, tab.currentAddress, tab.local)
-        if (tab.caption != title) {
-          tab.caption = title
-          FileEditorManager.getInstance(project).updateFilePresentation(tab)
-        }
+        tab.caption = title
+        showTab()
         panel.showState(wanted(state, tab.currentAddress))
       }
     }
