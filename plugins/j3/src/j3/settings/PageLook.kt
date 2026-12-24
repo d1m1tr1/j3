@@ -20,15 +20,11 @@ internal class PageLook(
   var own: AgentStates? by mutableStateOf(null)
     private set
 
-  /** What the page looks with, as long as it holds an edit; null before the first one. */
-  private var looksWith: List<AgentProgram>? = null
-
   /** The page looks for its agents with [programs]. */
   fun with(programs: List<AgentProgram>) {
-    looksWith = programs
     val now = stored()
     val wanted = editedPrograms(now, opened(), programs)
-    if (wanted.toSet() == now.toSet()) return end()
+    if (wanted.toSet() == now.toSet()) return showStored()
     val before = own
     if (before?.held?.toSet() == wanted.toSet()) return
     val made = make(wanted, before)
@@ -38,18 +34,8 @@ internal class PageLook(
     made.refresh(unasked = true)
   }
 
-  /** Another window can have stored programs: the page shows those that it did not change itself. */
-  fun storedChanged() {
-    looksWith?.let(::with)
-  }
-
-  /** The page holds no edit any more, and shows what the app knows. What its own states found is dropped with them. */
+  /** The page shows what the app knows. What its own states found is dropped with them. */
   fun showStored() {
-    looksWith = null
-    end()
-  }
-
-  private fun end() {
     own?.close()
     own = null
   }

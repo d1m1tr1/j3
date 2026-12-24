@@ -712,6 +712,14 @@ internal class J3AgentsConfigurable(
     else if (ownVersions.value == null) ownVersions.value = AgentVersionsService.getInstance().forPage()
   }
 
+  /** Shows and holds what is stored now, under what the user changed on the page. */
+  private fun followStored() {
+    val changed = model.rebase { stored, opened, held ->
+      AgentsEdited(editedCustom(stored.custom, opened.custom, held.custom), editedPrograms(stored.programs, opened.programs, held.programs))
+    }
+    if (changed) set(model.edited)
+  }
+
   /** The page shows what the app knows. */
   private fun showStored() {
     look.showStored()
@@ -860,11 +868,8 @@ internal class J3AgentsConfigurable(
       val revision by AgentDefinitions.revision.collectAsState()
       val held = edited.value
       val stored by J3SettingsService.getInstance().values.collectAsState()
-      // Another window can store programs while the page holds an edit.
-      androidx.compose.runtime.LaunchedEffect(stored.agentPrograms) {
-        look.storedChanged()
-        versionsAsStates()
-      }
+      // Another window can store agents and programs while the page is open.
+      androidx.compose.runtime.LaunchedEffect(stored.agentPrograms, stored.customAgents) { followStored() }
       val hidden = stored.hiddenAgents.toSet()
       val lookOn = stored.agentVersionLook
       val shown = revision.let { agentsShown(AgentDefinitions.all().map { AgentShown(it.id, it.name, it.custom?.command) }, held.custom) }

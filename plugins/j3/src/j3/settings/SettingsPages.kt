@@ -56,6 +56,16 @@ class PageModel<T>(private val read: () -> T, private val ready: () -> Boolean =
     held = stored
     return true
   }
+
+  /** Takes what is stored now also under the edits of the page: [edits] puts them on it. True when the page changed. */
+  fun rebase(edits: (stored: T, opened: T, held: T) -> T): Boolean {
+    val stored = read()
+    val now = edits(stored, shown, held)
+    if (stored == shown && now == held) return false
+    shown = stored
+    held = now
+    return true
+  }
 }
 
 /** One entry of a list to pick from. */
