@@ -14,4 +14,9 @@ class AcpSessionTitleTest {
     assertFalse(supportsSessionTitleJson("""{}"""))
     assertFalse(supportsSessionTitleJson("""not json"""))
   }
+
+  @Test
+  fun `supportsSessionTitle ignores session_info_update notifications`() {
+    assertFalse(supportsSessionTitleJson("""{"update":{"sessionUpdate":"session_info_update","title":"Agent Title"}}"""))
+  }
 }

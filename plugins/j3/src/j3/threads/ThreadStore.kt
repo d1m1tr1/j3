@@ -703,10 +703,10 @@ open class ThreadStore(
   /** Monotonic per-thread sequence counter for `session/set_title` (#99); never resets when `nameToSend` is cleared. */
   private val titleNumbers = HashMap<String, Long>()
 
-  private fun nextTitleNumber(id: String, current: J3Thread): Long {
+  internal fun nextTitleNumber(id: String, current: J3Thread): Long = synchronized(lock) {
     val next = maxOf(titleNumbers[id] ?: 0L, current.nameToSend?.number ?: 0L) + 1L
     titleNumbers[id] = next
-    return next
+    next
   }
 
   /**

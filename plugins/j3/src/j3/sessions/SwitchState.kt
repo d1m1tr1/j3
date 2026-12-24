@@ -68,11 +68,13 @@ internal fun switched(thread: J3Thread, from: AgentDefinition, to: AgentDefiniti
     permissionMode = thread.permissionMode, modeBeforePlan = thread.modeBeforePlan, switchedMode = mode,
     usage = thread.usage, handoffDue = thread.handoffDue,
     limited = if (limited) LimitedState(thread.limitedUntil, thread.limitDismissed, thread.problem) else null,
+    nameToSend = thread.nameToSend,
   )
   return fresh(thread).copy(
     agentId = to.id, segment = thread.segment + 1, previous = back, handoffDue = true, opening = true, openingAs = identityOf(to), handoffIfNew = false, agentStandIn = false,
     permissionMode = mode, modeBeforePlan = null,
     outcome = if (limited) null else thread.outcome, problem = if (limited) null else thread.problem,
+    nameToSend = j3.threads.nameFor(thread)?.let { j3.threads.NameToSend(it, (thread.nameToSend?.number ?: 0L) + 1L, thread.title) },
   )
 }
 
@@ -98,6 +100,7 @@ internal fun renewed(thread: J3Thread, to: AgentDefinition, mode: PermissionMode
 internal fun sessionEnded(thread: J3Thread, settled: String?): J3Thread = thread.copy(
   sessionId = null, handoffDue = true, handoffSettled = settled ?: thread.handoffSettled, usage = thread.usage?.afterSession(),
   previous = thread.previous?.let { it.copy(sessionId = null, handoffDue = true, usage = it.usage?.afterSession()) },
+  nameToSend = thread.nameToSend ?: j3.threads.nameFor(thread)?.let { j3.threads.NameToSend(it, 1L, thread.title) },
 )
 
 /** [thread] without what a session, or the agent that had it, left on it. */
@@ -128,6 +131,7 @@ internal fun returned(thread: J3Thread, back: AgentDefinition): J3Thread {
     permissionMode = mode, modeBeforePlan = afterPlan,
     // Its own agent that still waits for the conversation starts with the user's message alone, as before the change.
     handoffDue = before.handoffDue, opening = opens, openingAs = identityOf(back), handoffIfNew = true,
+    nameToSend = before.nameToSend,
     outcome = if (limited != null) TurnOutcome.LIMITED else thread.outcome, problem = if (limited != null) limited.problem else thread.problem,
     limitedUntil = limited?.limitedUntil, limitDismissed = limited?.limitDismissed == true,
   )

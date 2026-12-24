@@ -28,6 +28,8 @@ data class PreviousAgent(
   /** The mode that the change of agent gave the thread. */
   val switchedMode: j3.permissions.PermissionMode = j3.permissions.PermissionMode.SUPERVISED,
   val usage: ThreadUsage? = null, val handoffDue: Boolean = false, val limited: LimitedState? = null, val tried: Boolean = false,
+  /** Pending session name for the previous agent's own session (#99); sent only if the user returns. */
+  val nameToSend: NameToSend? = null,
 )
 
 /** How far the text of a [SentHandover] got. */

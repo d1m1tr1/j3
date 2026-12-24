@@ -2703,7 +2703,7 @@ class ThreadSession(
       val nextOwn = if (existingOwn != null && autoTitle != null) existingOwn.copy(automatic = autoTitle) else it.ownName
       val nextNameToSend = if (first && !it.isReview && from == null && existingOwn == null && autoTitle != null && text.isNotBlank()) {
         j3.threads.maskedSessionName(autoTitle, text.take(j3.threads.FIRST_PROMPT_MAX_CHARS), talk.secretsOf(threadId))?.let { masked ->
-          j3.threads.NameToSend(masked, (it.nameToSend?.number ?: 0L) + 1L, nextTitle)
+          j3.threads.NameToSend(masked, store.nextTitleNumber(threadId, it), nextTitle)
         }
       }
       else it.nameToSend
@@ -2804,7 +2804,9 @@ class ThreadSession(
     return true
   }
 
-  private class TitleSend(val entry: j3.threads.NameToSend, val sessionId: String?, val agentId: String)
+  private class TitleSend(val entry: j3.threads.NameToSend, val sessionId: String?, val agentId: String, val retryOnEnd: Boolean)
+
+  @Volatile private var titleRetryDue: Long? = null
 
   private val titleQueue = TitleQueue(
     scope,
@@ -2812,9 +2814,19 @@ class ThreadSession(
       val conn = connection ?: return@TitleQueue false
       val snapshot = store.get(threadId) ?: return@TitleQueue false
       if (!conn.canSetTitle) return@TitleQueue false
-      val sentFor = TitleSend(entry, snapshot.sessionId, snapshot.agentId)
+      val retry = titleRetryDue == entry.number
+      val sentFor = TitleSend(entry, snapshot.sessionId, snapshot.agentId, retry)
       lastTitleSend = sentFor
-      conn.setTitle(entry.text)
+      val ok = conn.setTitle(entry.text)
+      if (!ok && retry) {
+        // Refused during the first event: retry once after the reply finishes cleanly.
+        titleRefusedForRetry = entry
+      }
+      else if (ok && retry) {
+        titleRetryDue = null
+        titleRefusedForRetry = null
+      }
+      ok
     },
     onSent = { entry ->
       val sentFor = lastTitleSend?.takeIf { it.entry.number == entry.number } ?: return@TitleQueue
@@ -2823,10 +2835,27 @@ class ThreadSession(
   )
 
   @Volatile private var lastTitleSend: TitleSend? = null
+  @Volatile private var titleRefusedForRetry: j3.threads.NameToSend? = null
 
   /** Sends [entry] to the active agent connection if it supports session titles (#99). Never starts an agent. */
-  internal fun sendTitleIfActive(entry: j3.threads.NameToSend) {
+  internal fun sendTitleIfActive(entry: j3.threads.NameToSend, allowRetry: Boolean = false) {
+    if (allowRetry) titleRetryDue = entry.number
     if (connection?.canSetTitle == true) titleQueue.offer(entry)
+  }
+
+  /** Sends a pending name when the first non-failure event of a turn arrives (or good end). */
+  private fun sendDueTitleOnFirstEvent() {
+    val due = store.get(threadId)?.let { j3.threads.effectiveNameToSend(it) } ?: return
+    sendTitleIfActive(due, allowRetry = true)
+  }
+
+  /** If the first-event title send was refused, retry it once after a clean turn end. */
+  private fun retryRefusedTitleIfDue() {
+    val retry = titleRefusedForRetry ?: return
+    titleRefusedForRetry = null
+    titleRetryDue = null
+    val current = store.get(threadId)?.let { j3.threads.effectiveNameToSend(it) } ?: return
+    if (current.number == retry.number) sendTitleIfActive(current, allowRetry = false)
   }
 
   /** Gets the agent for the message. False when there is none, and after a Stop. */
@@ -3641,7 +3670,10 @@ class ThreadSession(
                   event is AgentEvent.QuestionAsked
       // A word with nothing in it is no work: the agent can still refuse the message.
       val empty = (event as? AgentEvent.MessageChunk)?.text?.isEmpty() == true || (event as? AgentEvent.ThoughtChunk)?.text?.isEmpty() == true
-      if (ofPrompt && ((works && !empty) || (event as? AgentEvent.TurnEnded)?.reason == "end_turn")) onTaken()
+      if (ofPrompt && ((works && !empty) || (event as? AgentEvent.TurnEnded)?.reason == "end_turn")) {
+        onTaken()
+        sendDueTitleOnFirstEvent()
+      }
       if (ofPrompt && (works || event is AgentEvent.TurnEnded)) onWork()
       if (ofPrompt && event is AgentEvent.Failed && event.signIn) signInRefused = true
       // A Stop can reach the agent before the message does, and an agent ignores a cancel for a turn it has not
@@ -3787,7 +3819,10 @@ class ThreadSession(
             }
           }
           if (stopRequested) store.append(threadId, reducer.notice("Stopped.", isError = false))
-          else if (event.reason == "end_turn") endedNormally = true
+          else if (event.reason == "end_turn") {
+            endedNormally = true
+            retryRefusedTitleIfDue()
+          }
           // Ended for a reason of the agent's own in a turn in which it reported a limit as reached: said in words.
           else if (limits.values.any { it.status == REJECTED }) store.append(threadId, reducer.notice("Usage limit reached.", isError = true))
         }
@@ -6411,9 +6446,10 @@ class ThreadSession(
       modeDue = null
       // A close since the publish took the agent and closed it: it is not used.
       if (connection !== fresh) return endedNotice()
-      // Only send a user-given name or a resumed session's pending name before dispatch; never expose a new prompt's first line before it is sent.
-      store.get(threadId)?.takeIf { j3.threads.effectiveOwnName(it) != null || thread.sessionId != null }
-        ?.let { j3.threads.effectiveNameToSend(it) }?.let(::sendTitleIfActive)
+      // Only send on connect when resuming an existing session; a new session gets its name after the first non-failure event of the turn.
+      if (thread.sessionId != null && made.info.resumed) {
+        store.get(threadId)?.let { j3.threads.effectiveNameToSend(it) }?.let(::sendTitleIfActive)
+      }
       // From here on: what the agent says about its mode before j3 put it in the thread's mode is not news.
       announcements = scope.launch { fresh.modeAnnouncements.collect { modeAnnouncedBetweenTurns(fresh, it.modeId) } }
       listings = scope.launch { fresh.modelAnnouncements.collect { modelsListed(fresh, it) } }
@@ -6471,8 +6507,12 @@ class ThreadSession(
       // What a session cost and how full its context was belongs to that session. Account limits do not. In the write
       // that has the new session: a crash between two would count the old one twice when it is resumed after all.
       val nextOpeningAs = if (it.openingAs == null && agent.custom != null) identityOf(agent) else it.openingAs
+      val nextNameToSend = if (lost && it.nameToSend == null) {
+        j3.threads.nameFor(it, talk.secretsOf(threadId))?.let { m -> j3.threads.NameToSend(m, store.nextTitleNumber(threadId, it), it.title) }
+      }
+      else it.nameToSend
       it.copy(sessionId = made.info.sessionId, usage = if (made.info.resumed) it.usage else it.usage?.afterSession(), modelId = made.model, modelUnlisted = made.modelUnlisted,
-              effortId = made.effort, handoffDue = it.handoffDue || lost, openingAs = nextOpeningAs)
+              effortId = made.effort, handoffDue = it.handoffDue || lost, openingAs = nextOpeningAs, nameToSend = nextNameToSend)
     }
     if (!takes) return false
     if (lost) sessionLost = true
