@@ -207,7 +207,13 @@ open class ThreadStore(
     return thread to null
   }
 
-  fun update(id: String, change: (J3Thread) -> J3Thread): J3Thread {
+  /** Changes the thread [id]. When the disk refuses, the running app has the change all the same, and the error goes to the caller. */
+  fun update(id: String, change: (J3Thread) -> J3Thread): J3Thread = update(id, flushed = false, change)
+
+  /** As [update], or not at all: when the disk refuses, the thread stays as it was, and the error goes to the caller. */
+  fun updateFlushed(id: String, change: (J3Thread) -> J3Thread): J3Thread = update(id, flushed = true, change)
+
+  private fun update(id: String, flushed: Boolean, change: (J3Thread) -> J3Thread): J3Thread {
     var refused: Exception? = null
     var before: J3Thread? = null
     val updated = settled(id) {
@@ -223,6 +229,11 @@ open class ThreadStore(
       // Only a settled thread is archived: one that works again, by a link or a message, is back in the list.
       val wanted = if (waits.state != ThreadState.SETTLED && waits.archivedAt != null) waits.copy(archivedAt = null) else waits
       wanted.copy(id = id, updatedAt = maxOf(System.currentTimeMillis(), current.updatedAt + 1)).also {
+        if (flushed) {
+          write(it)
+          threads[id] = it
+          return@also
+        }
         // In memory first: if the disk refuses, the running app still shows what happened, and the error goes to
         // the caller. The file catches up with the next update that can be written.
         threads[id] = it

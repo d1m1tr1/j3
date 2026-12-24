@@ -72,6 +72,29 @@ class RestartSessionTest {
   }
 
   @Test
+  fun `a new session that the disk does not take is not the thread's, and the next try takes the old one up`() = restartTest { scope, home ->
+    val f = spentThread(scope, home)
+    val before = f.kept()
+    f.next { it.models = models; it.efforts = efforts; it.resumes = { false } }
+    val folder = j3.J3Paths.threads().resolve(f.id).toFile()
+    f.session.restartStep = { if (it == RestartStep.STORING) folder.setWritable(false) }
+    f.session.beforeTurnEnds = { folder.setWritable(true) }
+    try { f.says("second") }
+    finally {
+      folder.setWritable(true)
+      f.session.restartStep = null
+      f.session.beforeTurnEnds = null
+    }
+    assertEquals(before, f.kept())
+    assertEquals(emptyList<String>(), f.made.last().prompts.toList())
+    f.next { it.models = models; it.efforts = efforts }
+    f.says("third")
+    assertEquals(before.first(), f.made.last().askedToResume)
+    assertEquals(before, f.kept())
+    assertTrue("third" in f.made.last().prompts, "${f.made.last().prompts}")
+  }
+
+  @Test
   fun `j3 that ends before the write finds the old session, and right after it the new one with the conversation due`() = restartTest { scope, home ->
     for (step in listOf(RestartStep.STORING, RestartStep.STORED)) {
       val f = spentThread(scope, home)

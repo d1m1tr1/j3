@@ -909,6 +909,27 @@ class ThreadStoreTest {
   }
 
   @Test
+  fun `an update that must be on the disk is seen when it is there, or not at all`() = withTempHome { home ->
+    val store = ThreadStore()
+    val id = store.create("/x", "replay", null, "New thread").id
+    store.updateFlushed(id) { it.copy(sessionId = "one") }
+    assertEquals("one" to "one", store.get(id)!!.sessionId to ThreadStore().get(id)!!.sessionId)
+    val before = store.get(id)!!
+    val folder = home.resolve("threads").resolve(id).toFile()
+    folder.setWritable(false)
+    try {
+      assertTrue(runCatching { store.updateFlushed(id) { it.copy(sessionId = "two") } }.isFailure)
+      assertEquals(before, store.get(id))
+    }
+    finally {
+      folder.setWritable(true)
+    }
+    // Nothing of it comes with the next write.
+    store.update(id) { it.copy(title = "Another") }
+    assertEquals("one" to "one", store.get(id)!!.sessionId to ThreadStore().get(id)!!.sessionId)
+  }
+
+  @Test
   fun `an update that cannot be saved still shows in the running app`() = withTempHome { home ->
     val store = ThreadStore()
     val id = store.create("/x", "replay", null, "New thread").id

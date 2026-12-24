@@ -6302,16 +6302,17 @@ class ThreadSession(
 
   /**
    * Gives the thread the session [made], which can be used now, in one write: a crash finds the earlier one or this one
-   * whole. When the agent did not take up the session of [before], the conversation is due with it. False when a Stop or a
-   * close ([closesBefore]) came first, or the agent is not the session's any more: then the thread keeps what it had.
+   * whole. A disk that refuses it leaves the earlier one, also in memory. When the agent did not take up the session of
+   * [before], the conversation is due with it. False when a Stop or a close ([closesBefore]) came first, or the agent is
+   * not the session's any more: then the thread keeps what it had.
    */
   private suspend fun stored(made: NewSession, before: j3.threads.J3Thread, closesBefore: Int): Boolean = pickOrder.withLock {
     val lost = before.sessionId != null && !made.info.resumed
     var takes = false
-    store.update(threadId) {
+    store.updateFlushed(threadId) {
       // One step with the write, which can wait for the store.
       takes = connection === made.connection && !stopRequested && closes.get() == closesBefore
-      if (!takes) return@update it
+      if (!takes) return@updateFlushed it
       // What a session cost and how full its context was belongs to that session. Account limits do not. In the write
       // that has the new session: a crash between two would count the old one twice when it is resumed after all.
       it.copy(sessionId = made.info.sessionId, usage = if (made.info.resumed) it.usage else it.usage?.afterSession(), modelId = made.model, modelUnlisted = made.modelUnlisted,
