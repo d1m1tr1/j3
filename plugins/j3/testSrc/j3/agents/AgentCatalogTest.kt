@@ -233,4 +233,17 @@ class AgentCatalogTest {
     assertEquals(listOf(RowControl.UPDATE), rowControls(AgentRowState.NoAcpMode("1.2.6"), canSignIn = true))
     assertTrue(handshakeFailed(AgentState(true, null, null, NO_ACP_MODE)), "no Use on the welcome page, no Ready")
   }
+
+  @Test
+  fun `restartNotice uses canResume when known and Antigravity sets usageCommand`() {
+    assertEquals(RESTARTED_NOTICE, restartNotice("antigravity", "Antigravity", canResume = true))
+    assertEquals(cannotResumeNotice("Antigravity"), restartNotice("antigravity", "Antigravity", canResume = false))
+    // Fallback when canResume is unknown keeps previous catalogue rule.
+    assertEquals(cannotResumeNotice("OpenCode"), restartNotice("opencode", "OpenCode"))
+    assertEquals(RESTARTED_NOTICE, restartNotice("claude", "Claude Code"))
+
+    val agyEntry = entry("antigravity")
+    assertEquals("/usage", agyEntry.usageCommand)
+    assertEquals("/usage", catalogDefinition(agyEntry)?.usageCommand)
+  }
 }

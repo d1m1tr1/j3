@@ -2889,7 +2889,8 @@ class ThreadSession(
     val handoffDue = asked.handoffDue
     val handsOver = handoffDue && origin == MessageOrigin.USER && !command
     if (anew && !resumed && !handoffDue) {
-      store.append(threadId, reducer.notice(j3.agents.restartNotice(agent.id, agent.name), isError = false))
+      val canResume = synchronized(gate) { startedWith?.second }
+      store.append(threadId, reducer.notice(j3.agents.restartNotice(agent.id, agent.name, canResume), isError = false))
     }
     // No secret that j3 knows goes with a conversation: those of its own tools, in this thread and in the one that is continued, too.
     val secrets = talk.secretsOf(threadId) + other?.id?.let(talk::secretsOf).orEmpty()
