@@ -86,12 +86,15 @@ internal fun switched(
  * the session, the model and what the user allowed were the other program's. There is no way back to a command that is
  * gone from Settings; the way back to another agent stays while nothing was sent.
  */
-internal fun renewed(thread: J3Thread, to: AgentDefinition, mode: PermissionMode): J3Thread {
+internal fun renewed(
+  thread: J3Thread, to: AgentDefinition, mode: PermissionMode,
+  secrets: Collection<String>, nextTitleNumber: () -> Long,
+): J3Thread {
   if (thread.opening) return thread.copy(
     segment = thread.segment + 1, openingAs = identityOf(to), sessionId = null, usage = thread.usage?.afterSession(), modelId = null, modelUnlisted = false, effortId = null,
     permissionMode = mode, modeBeforePlan = if (mode == thread.permissionMode) thread.modeBeforePlan else null,
   )
-  val next = switched(thread, to, to, mode, secrets = emptyList(), nextTitleNumber = { (thread.nameToSend?.number ?: 0L) + 1L })
+  val next = switched(thread, to, to, mode, secrets, nextTitleNumber)
   return reached(next, next.segment)
 }
 
@@ -136,7 +139,8 @@ internal fun returned(thread: J3Thread, back: AgentDefinition): J3Thread {
     permissionMode = mode, modeBeforePlan = afterPlan,
     // Its own agent that still waits for the conversation starts with the user's message alone, as before the change.
     handoffDue = before.handoffDue, opening = opens, openingAs = identityOf(back), handoffIfNew = true,
-    nameToSend = before.nameToSend,
+    // Keep whichever pending title is newer so a rename made while switched away reaches the original session too.
+    nameToSend = listOfNotNull(before.nameToSend, thread.nameToSend).maxByOrNull { it.number },
     outcome = if (limited != null) TurnOutcome.LIMITED else thread.outcome, problem = if (limited != null) limited.problem else thread.problem,
     limitedUntil = limited?.limitedUntil, limitDismissed = limited?.limitDismissed == true,
   )

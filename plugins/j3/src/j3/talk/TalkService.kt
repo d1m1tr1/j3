@@ -1235,7 +1235,7 @@ class TalkService(
         false
       }
       // The session found no turn that runs: the store was a moment behind it.
-      if (!caught) REFUSED_NOT_RUNNING to null else stoppedReply(thread!!.title) to thread
+      if (!caught) REFUSED_NOT_RUNNING to null else stoppedReply(titleFor(factsOf(thread!!), from.id)) to thread
       }
     }
     if (stopped == null) return reply

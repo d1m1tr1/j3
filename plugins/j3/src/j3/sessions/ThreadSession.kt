@@ -1475,7 +1475,7 @@ class ThreadSession(
     return change(reservation, seen) { current, _ ->
       val again = agentNow(target.id)
       if (current.segment != seen.segment || current.agentId != target.id || again == null || identityOf(again) != seen.to) SwitchResult.LookAgain to null
-      else SwitchResult.Done to Changed(renewed(current, target, seen.mode), again)
+      else SwitchResult.Done to Changed(renewed(current, target, seen.mode, talk.secretsOf(threadId)) { store.nextTitleNumber(threadId, current) }, again)
     }
   }
 
@@ -2831,6 +2831,7 @@ class ThreadSession(
       val conn = connection ?: return@TitleQueue false
       val snapshot = store.get(threadId) ?: return@TitleQueue false
       if (!conn.canSetTitle) return@TitleQueue false
+      if (j3.threads.effectiveNameToSend(snapshot)?.number != entry.number) return@TitleQueue false
       val state = titleStateFor(conn)
       synchronized(state.lock) { state.lastSend = TitleSend(entry, snapshot.sessionId, snapshot.agentId) }
       val ok = conn.setTitle(entry.text)
@@ -6499,6 +6500,8 @@ class ThreadSession(
       if (connection !== fresh) return endedNotice()
       // Only send on connect when resuming an existing session; a new session gets its name after the first non-failure event of the turn.
       if (thread.sessionId != null && made.info.resumed) {
+        val state = titleStateFor(fresh)
+        synchronized(state.lock) { state.sentThisTurn = true }
         store.get(threadId)?.let { j3.threads.effectiveNameToSend(it) }?.let(::sendTitleIfActive)
       }
       // From here on: what the agent says about its mode before j3 put it in the thread's mode is not news.
