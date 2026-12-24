@@ -141,7 +141,8 @@ class ThreadSessionTitleTest {
     assertEquals("First", switched.nameToSend?.text)
     assertTrue(switched.nameToSend!!.number > second.number)
     val back = returned(switched, from)
-    assertEquals(second, back.nameToSend)
+    // Newer pending title (number 3) wins over the older saved one (number 2).
+    assertEquals(switched.nameToSend, back.nameToSend)
 
     // Session secret is masked in switched() and sessionEnded().
     val secret = "sess-tok-secret-not-token-shaped-123456"

@@ -42,8 +42,8 @@ internal class ThreadRenameField(
   val field: JBTextField = JBTextField(currentTitle).apply {
     emptyText.text = placeholder
     font = KitSwingType().secondary
-    preferredSize = Dimension(preferredSize.width, JBUI.scale(20))
-    minimumSize = Dimension(JBUI.scale(60), JBUI.scale(20))
+    preferredSize = Dimension(preferredSize.width, KitSwing.space(KitSpace.s4 + KitSpace.s1))
+    minimumSize = Dimension(KitSwing.space(KitSpace.s6 * 2 + KitSpace.s3), KitSwing.space(KitSpace.s4 + KitSpace.s1))
     border = JBUI.Borders.compound(
       RoundedLineBorder(KitSwing.color(KitColor.FocusRing), JBUI.scale(KitRadius.control * 2), 1),
       KitSwing.horizontalInsets(KitSpace.s1_5),

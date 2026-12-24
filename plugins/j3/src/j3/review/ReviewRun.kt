@@ -28,7 +28,7 @@ private const val TITLE_SHOWN = 120
 private const val PATH_SHOWN = 500
 
 private fun title(text: String, firstPrompt: String? = null, secrets: Collection<String> = emptyList()): String =
-  lineOf(j3.sessions.titleWithoutSecrets(text, firstPrompt, secrets).take(4 * TITLE_SHOWN), TITLE_SHOWN).replace('"', '\'')
+  lineOf(j3.sessions.titleWithoutSecrets(text.take(4 * TITLE_SHOWN), firstPrompt, secrets), TITLE_SHOWN).replace('"', '\'')
 
 private fun counted(files: Int): String = if (files == 1) "1 file" else "$files files"
 
