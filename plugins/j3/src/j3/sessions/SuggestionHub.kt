@@ -1,6 +1,8 @@
 package j3.sessions
 
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import java.util.concurrent.ConcurrentHashMap
 
 /** The message box of a thread in one window: whether it is in sight, whether its window has the focus, and whether there is nothing in it. */
@@ -14,6 +16,14 @@ class SuggestionHub(
   /** How long after a reply a request waits. */
   val pauseMs: Long = SuggestionRequests.PAUSE_MS,
 ) {
+  private val _asking = MutableStateFlow<Map<String, String>>(emptyMap())
+
+  /** The threads whose agent runs and was told at its start that it may propose: the id of the agent by that of the thread. It goes on until it starts again. */
+  val asking: StateFlow<Map<String, String>> = _asking
+
+  fun asks(threadId: String, agentId: String): Unit = _asking.update { it + (threadId to agentId) }
+  fun asksNoMore(threadId: String): Unit = _asking.update { it - threadId }
+
   /** The agents that proposed something by themselves since j3 started. */
   private val own: MutableSet<String> = ConcurrentHashMap.newKeySet()
 

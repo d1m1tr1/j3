@@ -111,6 +111,22 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
   /** The threads whose session was made: read with no lock, as phase 2 of a restart writes under the store's. */
   private val opened: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
+  private val suggests = kotlinx.coroutines.flow.MutableStateFlow(false)
+
+  /** The suggested next message (#91): the user's switch, and Codex, which j3 asks by itself. Off until the settings were read. */
+  val suggesting: SuggestionHub = SuggestionHub(
+    suggests,
+    SuggestionRequests(
+      mapOf("codex" to j3.agents.CodexSuggestion()),
+      // Only what is known already: nobody is asked for it.
+      limits = { id ->
+        com.intellij.openapi.application.ApplicationManager.getApplication().getServiceIfCreated(j3.usage.AccountUsageService::class.java)
+          ?.usage?.value?.firstOrNull { it.agent.equals(id, ignoreCase = true) }?.limits.orEmpty()
+      },
+      version = { id -> j3.agents.AgentPrograms.installed(id).second },
+    ),
+  )
+
   private val sessions = SessionRegistry { id ->
     opened += id
     val thread = store.get(id) ?: error("Thread $id does not exist.")
@@ -130,10 +146,24 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
       // The user's standing choice for a limit, as stored at the moment a turn ends; Pause and ask until the settings were read.
       onLimit = { j3.settings.J3SettingsService.getInstance().let { if (it.isLoaded) it.values.value.onLimit else j3.settings.OnLimit.PAUSE } },
       talk = talk,
+      suggesting = suggesting,
     )
   }
 
   init {
+    val settings = j3.settings.J3SettingsService.getInstance()
+    settings.whenLoaded {
+      scope.launch {
+        settings.values.collect { now ->
+          val before = suggests.value
+          if (now.suggestNextMessage == before) return@collect
+          suggests.value = now.suggestNextMessage
+          if (now.suggestNextMessage) suggesting.requests?.switchedOn()
+          // What is offered goes at once, and a request that runs is cancelled.
+          else for (session in sessions.all()) session.suggestionsOff()
+        }
+      }
+    }
     com.intellij.openapi.application.ApplicationManager.getApplication().addApplicationListener(
       QueueExit(count = { sessions.all().sumOf { it.queued.value.size } }), this,
     )

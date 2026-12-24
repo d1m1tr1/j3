@@ -6731,6 +6731,7 @@ class ThreadSession(
       if (connection !== fresh) return endedNotice()
       // From here on: what the agent says about its mode before j3 put it in the thread's mode is not news.
       askedForSuggestions = fresh.takeIf { suggests }
+      if (suggests) suggesting.asks(threadId, agent.id)
       if (suggests) proposals = scope.launch { fresh.suggestionUpdates.collect { agentProposed(fresh, it) } }
       announcements = scope.launch { fresh.modeAnnouncements.collect { modeAnnouncedBetweenTurns(fresh, it.modeId) } }
       listings = scope.launch { fresh.modelAnnouncements.collect { modelsListed(fresh, it) } }
@@ -7586,6 +7587,10 @@ class ThreadSession(
     // The published agent, and one that is still starting: its start ends, and it is never published.
     val taken = synchronized(gate) { listOfNotNull(connection, starting?.connection).filter { (only == null || it === only) && takeOut(it) } }
     if (only != null && taken.isEmpty()) return
+    if (askedForSuggestions?.let { asked -> taken.any { it === asked } } == true) {
+      askedForSuggestions = null
+      suggesting?.asksNoMore(threadId)
+    }
     var kept = false
     for (agent in taken) {
       agent.close()

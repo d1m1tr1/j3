@@ -371,14 +371,38 @@ class SuggestionTest {
   }
 
   @Test
-  fun `a request for a decision blocks even a commit or plan suggestion`() {
+  fun `a request for a decision blocks what is only read from the reply, and a question at its end blocks all that hangs on an answer`() {
     val state = ended.copy(uncommitted = true, planWaits = true)
-    for (reply in listOf(
-      "Which branch? The changes are ready for review.",
-      "Ready for review. Should I push? The branch is local.",
-      "Ready for review. Please confirm before I continue.",
-      "I need your approval to run the tests.", "Ready for review. Which branch should I use？",
-    )) assertEquals(emptyList<String>(), suggestionsFor(state.copy(lastMessage = reply)), reply)
+    val certain = listOf("Go ahead with the plan", "Commit these changes")
+    for ((reply, rest) in listOf(
+      "Which branch? The changes are ready for review." to certain,
+      "Ready for review. Should I push? The branch is local." to certain,
+      "Ready for review. Please confirm before I continue." to certain,
+      "Ready for review. Let me know if you want more." to certain,
+      "Should I push?\n\nThe branch is local." to certain,
+      "Ready for review. Which branch should I use？" to emptyList(),
+      "Done.\n\nShall I push? \n " to emptyList(),
+      "Done.\n\n**Shall I push?**" to emptyList(),
+    )) assertEquals(rest, suggestionsFor(state.copy(lastMessage = reply)), reply)
+    assertEquals(emptyList<String>(), suggestionsFor(ended.copy(testsFailed = true, lastMessage = "Two fail. Shall I fix them?")))
+    assertEquals(listOf("Fix the failing tests"), suggestionsFor(ended.copy(testsFailed = true, lastMessage = "Two fail. Tell me what you think.")))
+  }
+
+  @Test
+  fun `a Stop and an error say what comes next, whatever stands in the reply that was cut off`() {
+    for (reply in listOf("Which one do you want?", "Let me know if", "x".repeat(20_000) + "?")) {
+      assertEquals(listOf("Continue"), suggestionsFor(ended.copy(stopped = true, lastMessage = reply)))
+      assertEquals(listOf("Try again"), suggestionsFor(ended.copy(failed = true, lastMessage = reply)))
+    }
+  }
+
+  @Test
+  fun `a long reply blocks only the sentences that are read from it`() {
+    fun reply(length: Int) = "Ready for review.\n".let { it + "\n".repeat(length - it.length) }
+    val state = ended.copy(uncommitted = true, testsFailed = false)
+    assertEquals(listOf("Review the changes", "Commit these changes"), suggestionsFor(state.copy(lastMessage = reply(16_384))))
+    assertEquals(listOf("Commit these changes"), suggestionsFor(state.copy(lastMessage = reply(16_385))))
+    assertEquals(listOf("Fix the failing tests", "Commit these changes"), suggestionsFor(state.copy(testsFailed = true, lastMessage = reply(16_385))))
   }
 
   @Test

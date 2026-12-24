@@ -46,7 +46,7 @@ const val SUGGESTION_DRAWN = 120
 private const val CLOSING = "*_~`\"'”’)]»"
 
 /** Whether [message] ends with a question: its last sign that is no blank and no closing mark is a question mark. */
-private fun endsWithQuestion(message: String?): Boolean = message?.trimEnd { it.isWhitespace() || it in CLOSING }?.endsWith('?') == true
+private fun endsWithQuestion(message: String?): Boolean = message?.trimEnd { it.isWhitespace() || it in CLOSING }?.lastOrNull().let { it == '?' || it == '？' }
 
 /**
  * What the box offers after the reply of [offers], in order: what the agent or a request of j3's proposes, then the fixed
@@ -65,19 +65,23 @@ fun suggestionsAfter(offers: j3.sessions.ReplyOffers, state: SuggestionInput): L
 
 /**
  * The fixed sentences for the next message, in order: every rule that matches in the order of the rules, without doubles,
- * [SUGGESTIONS_MOST] at most. None while a turn runs or something waits for an answer, and none when the agent's last
- * message ends with a question: the answer is the user's.
+ * [SUGGESTIONS_MOST] at most. None while a turn runs or something waits for an answer.
+ *
+ * What the agent wrote stops a sentence only as far as the sentence hangs on it. A Stop and an error are certain whatever
+ * the cut-off reply says. Failed tests, changes and a plan are certain too, but a reply that ends with a question wants its
+ * answer first. What is only read from the words of the reply needs a reply that asks for nothing at all.
  */
 fun suggestionsFor(state: SuggestionInput): List<String> {
-  if (!state.turnEnded || state.waits || endsWithQuestion(state.lastMessage)) return emptyList()
-  if (state.lastMessage?.let(::needsAnswer) == true) return emptyList()
+  if (!state.turnEnded || state.waits) return emptyList()
+  val asks = endsWithQuestion(state.lastMessage)
+  val wants = asks || state.lastMessage?.let(::needsAnswer) == true
   return buildList {
-    if (state.planWaits) add(SUGGEST_PLAN)
-    if (state.testsFailed) add(SUGGEST_FIX_TESTS)
+    if (state.planWaits && !asks) add(SUGGEST_PLAN)
+    if (state.testsFailed && !asks) add(SUGGEST_FIX_TESTS)
     if (state.stopped) add(SUGGEST_CONTINUE)
     if (state.failed) add(SUGGEST_AGAIN)
-    addAll(nextMessages(state))
-    if (state.uncommitted) add(SUGGEST_COMMIT)
+    if (!wants) addAll(nextMessages(state))
+    if (state.uncommitted && !asks) add(SUGGEST_COMMIT)
   }.distinctBy { it.lowercase() }.take(SUGGESTIONS_MOST)
 }
 

@@ -187,8 +187,12 @@ class SuggestionIntakeTest {
         f.await("they are withdrawn") { texts() == emptyList<String>() }
         f.session.send("again")
         assertEquals(true, f.session.replies.now.value!!.waits)
+        // Settings can say that this one goes on until it starts again.
+        assertEquals(mapOf(f.id to "scripted"), hub.asking.value)
         f.session.suggestionsOff()
         assertNull(f.session.replies.now.value)
+        f.session.close()
+        assertEquals(emptyMap<String, String>(), hub.asking.value)
       }
       finally { f.session.close() }
     }
