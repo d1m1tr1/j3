@@ -17,7 +17,7 @@ fun meterColor(level: MeterLevel): Color = when (level) {
 @Composable
 fun statusColor(status: ThreadStatus): Color = when (status) {
   ThreadStatus.WORKING -> Kit.colors.success
-  ThreadStatus.APPROVAL, ThreadStatus.QUESTION -> Kit.colors.warning
+  ThreadStatus.APPROVAL, ThreadStatus.QUESTION, ThreadStatus.CONTINUE -> Kit.colors.warning
   ThreadStatus.DONE_UNREAD -> Kit.colors.link
   ThreadStatus.FAILED, ThreadStatus.LIMITED -> Kit.colors.danger
   ThreadStatus.IDLE, ThreadStatus.SETTLED -> Kit.colors.inkMuted

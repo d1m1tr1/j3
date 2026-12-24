@@ -253,6 +253,8 @@ fun Composer(
   showSelection: () -> Unit = {},
   /** What the box held left it: as a message, sent, queued or steered, or as the answer to a question. On the UI thread. */
   onSent: () -> Unit = {},
+  /** Goes up when the box is to have the keyboard. */
+  focusAsked: Int = 0,
 ) {
   val input = rememberTextFieldState()
   // The suggested next message of the turn that ended: view state, and gone with the next turn. Nothing of it is stored.
@@ -545,6 +547,7 @@ fun Composer(
   var pickerOpen by remember { mutableStateOf(false) }
   val pickerFocus = remember { androidx.compose.ui.focus.FocusRequester() }
   val boxFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+  LaunchedEffect(focusAsked) { if (focusAsked > 0) runCatching { boxFocus.requestFocus() } }
   // The form's box has the keyboard when its tab opens, and keeps it when the form gives way to the conversation.
   var wasForm by remember { mutableStateOf(form) }
   LaunchedEffect(form) {
@@ -832,7 +835,11 @@ fun Composer(
     }
     // How an update of the agent stands, or that a new version is out: only when no other line speaks of the agent.
     val versionLine by model.versionLine.collectAsState()
-    versionLine?.takeIf { state.installLine == null && state.switchLine == null }?.let { line ->
+    // The agent waits for the user to let it go on: this goes before a new version.
+    state.continueStrip?.let { strip ->
+      BoxStrip({ StripWarnDot() }, strip.words, listOf(StripLinkOf(strip.buttonLabel) { model.continueAgent() }))
+    }
+    versionLine?.takeIf { state.installLine == null && state.switchLine == null && state.continueStrip == null }?.let { line ->
       VersionStrip(line, onLink = model::versionAction) {
         model.hideVersion(it)
         runCatching { boxFocus.requestFocus() }

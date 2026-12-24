@@ -217,6 +217,12 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
         openArtifact = { row -> act(project, artifactsReader, row, "Open") },
         allArtifacts = { threadId?.let { id -> showArtifactsOf(project, id, sessions.store.get(id)?.projectPath) } },
         openTerminal = controller.actions.openTerminal,
+        openWait = { row -> row.url?.let { com.intellij.ide.BrowserUtil.browse(it) } },
+        stopWait = { row ->
+          facts.threadId?.let { id ->
+            com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread { j3.talk.stopWait(sessions.store, id, row.id, System.currentTimeMillis(), byUser = true) }
+          }
+        },
         versionLink = { link ->
           val update = link.update
           if (update == null) j3.settings.installPage(link.agentId)?.let { com.intellij.ide.BrowserUtil.browse(it) }

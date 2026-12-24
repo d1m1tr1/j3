@@ -36,6 +36,7 @@ internal fun activityHeader(thread: J3Thread, turns: Int, started: Boolean, nowM
   fun preview(text: String?): String? = text?.lineSequence()?.firstOrNull()?.let { visible(shownLine(it)) }?.takeIf { it.isNotBlank() }
   return when (val status = threadStatus(thread, selected = true, nowMs = nowMs)) {
     ThreadStatus.APPROVAL, ThreadStatus.QUESTION -> ActivityHeader(BlockId.NEEDS_YOU.title, DotState.Waiting, turn)
+    ThreadStatus.CONTINUE -> ActivityHeader(status.label, DotState.Waiting, turn, j3.talk.waitRowWords(thread))
     ThreadStatus.WORKING -> {
       val label = if (worksBehind(thread, status)) detailsText("activity.background") else status.label
       ActivityHeader(label, DotState.Working, turn)
@@ -135,5 +136,6 @@ internal fun ThreadActivity(facts: DetailsFacts, actions: DetailsActions, onFold
     }
     if (live == null || (!live.reply && live.background == null && live.ended == null)) steps()
     else LiveGroupsView(live, actions.live, steps)
+    WaitGroup(facts.waits, actions)
   }
 }

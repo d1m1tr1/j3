@@ -212,6 +212,15 @@ data class ChatState(
   /** Saved choices never hold a turn open. */
   val pendingDecisions: List<ThreadDecision> = emptyList(),
   val decisionQuestions: Map<String, String> = emptyMap(),
+  /** The questions of the agent that the user has not answered; null for none. [questionsAside]: the user wrote a message since. */
+  val questions: j3.threads.QuestionSet? = null,
+  val questionsAside: Boolean = false,
+  /** All question sets of the thread, by id: an answer names its set. */
+  val questionSets: Map<String, j3.threads.QuestionSet> = emptyMap(),
+  /** What the thread waits for on GitHub. */
+  val waits: List<j3.talk.ThreadWait> = emptyList(),
+  /** `Continue` over the box; null while the agent needs none. */
+  val continueStrip: ContinueStripState? = null,
 ) {
   /**
    * Whether the queue, the approval card and the question are drawn with their buttons, and take a press: not while
@@ -944,6 +953,30 @@ class ChatViewModel(
       false
     }
   }
+
+  /**
+   * `Send answers` of [set], or with null [answers] `Dismiss`. Answers go to the agent at once, or start its next turn; a dismissal goes
+   * with the next message. False when nothing was saved: the picks stay.
+   */
+  internal suspend fun answerQuestions(set: j3.threads.QuestionSet, answers: List<j3.threads.QuestionAnswer>?): Boolean = withContext(Dispatchers.IO) {
+    val state = _state.value
+    if (!state.takesAnswers || state.settled || set.id != state.questions?.id) return@withContext false
+    try {
+      val now = System.currentTimeMillis()
+      if (answers == null) j3.talk.dismissQuestionSet(store, threadId, set, now)
+      else j3.talk.answerQuestionSet(store, threadId, set, answers, now).also { if (it) session.drainDurableMessages() }
+    }
+    catch (e: Exception) {
+      com.intellij.diagnostic.rethrowControlFlowException(e)
+      false
+    }
+  }
+
+  /** `Stop waiting` for the wait [id]. */
+  internal fun stopWaiting(id: String): Job = scope.launch(Dispatchers.IO) { j3.talk.stopWait(store, threadId, id, System.currentTimeMillis(), byUser = true) }
+
+  /** `Continue` over the box. */
+  internal fun continueAgent(): Job = scope.launch(Dispatchers.IO) { session.continueFromHold() }
 
   /** The folder of this thread's project, for a new thread beside it; null for a thread with no project. */
   fun projectOfThread(): String? = store.get(threadId)?.projectPath?.takeIf { !Scratch.isScratch(it) }
@@ -2555,6 +2588,7 @@ class ChatViewModel(
     // A task that left the running ones is not stopping any more, and a press is forgotten after its time.
     val runs = backgroundRunning(background, followed).map { it.taskId }.toSet()
     val stopping = live.live.filter { it.state == j3.sessions.LiveState.STOPPING && it.taskId in runs }.associate { it.taskId to it.lastSignalAt }
+    val asked = if (thread == null || thread.archivedAt != null || thread.state == ThreadState.SETTLED) null else j3.talk.openQuestionSet(items)
     return ChatState(
       // Of the whole transcript: a command that a cut hides still runs.
       live = live,
@@ -2564,6 +2598,11 @@ class ChatViewModel(
       pendingDecisions = if (thread == null || thread.archivedAt != null || thread.state == ThreadState.SETTLED) emptyList()
                          else decisions.filter { it.reply == null }.map { it.decision },
       decisionQuestions = decisions.associate { it.decision.id to it.decision.question },
+      questions = asked,
+      questionsAside = asked != null && items.subList(items.indexOfLast { it.key == "qset-${asked.id}" } + 1, items.size).any { it is TranscriptItem.UserMessage },
+      questionSets = items.mapNotNull { (it as? TranscriptItem.Notice)?.questionSet }.associateBy { it.id },
+      waits = thread?.waits?.filter { it.outcome == null }.orEmpty().takeIf { thread?.archivedAt == null && thread?.state != ThreadState.SETTLED }.orEmpty(),
+      continueStrip = thread?.takeIf { it.archivedAt == null && it.state != ThreadState.SETTLED }?.let { ContinueStripState.from(it) },
       reviewOf = thread?.reviewOf,
       reviewedThere = thread?.reviewOf?.let { store.get(it.threadId) } != null,
       readOnlyTip = thread?.takeIf { it.isReview }?.let { j3.review.readOnlyTip(it.agentId, j3.agents.AgentDefinitions.byId(it.agentId)?.name ?: it.agentId, it.permissionMode) }.orEmpty(),

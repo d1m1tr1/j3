@@ -59,7 +59,8 @@ fun attentionEvents(before: J3Thread?, after: J3Thread, detail: String? = null, 
   return when (after.outcome) {
     // A background subagent of the thread still runs: the thread is not finished. The end of the last one writes a
     // new time of the end, and that is told. A failure and a limit are told at once.
-    TurnOutcome.DONE -> if (after.liveWork > 0) emptyList() else event(AttentionKind.FINISHED, before.turnStartedAt?.let { elapsed((finishedAt - it) / 1000) })
+    // So it is while the thread waits for something on GitHub.
+    TurnOutcome.DONE -> if (after.liveWork > 0 || j3.talk.isWaiting(after)) emptyList() else event(AttentionKind.FINISHED, before.turnStartedAt?.let { elapsed((finishedAt - it) / 1000) })
     // What went wrong is an error text that can hold anything. It stays in the app.
     TurnOutcome.FAILED -> event(AttentionKind.FAILED, null)
     TurnOutcome.LIMITED -> event(AttentionKind.LIMITED, after.limitedUntil?.let { "resets in ${duration(it - nowMs / 1000)}" })

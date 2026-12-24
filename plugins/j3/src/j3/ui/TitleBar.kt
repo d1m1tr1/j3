@@ -87,6 +87,7 @@ fun runWidget(thread: J3Thread?, nowMs: Long = System.currentTimeMillis()): RunW
   val (status, tone) = when (threadStatus(thread, selected = true, nowMs = nowMs)) {
     ThreadStatus.APPROVAL -> "needs approval" to Tone.AMBER
     ThreadStatus.QUESTION -> "question" to Tone.AMBER
+    ThreadStatus.CONTINUE -> ThreadStatus.CONTINUE.label.lowercase() to Tone.AMBER
     ThreadStatus.WORKING -> (thread.turnStartedAt?.let { "working · ${runElapsed((nowMs - it) / 1000)}" } ?: "working") to Tone.GREEN
     ThreadStatus.FAILED -> "failed" to Tone.DIM
     ThreadStatus.LIMITED -> "limited" to Tone.DIM

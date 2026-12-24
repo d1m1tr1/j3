@@ -266,6 +266,8 @@ fun chatBlocks(
     if (item is TranscriptItem.Notice && item.taskReport != null && (item.link to item.key) in delivered) continue
     // The state of a background command: the line over the message box shows it, and the conversation does not.
     if (item is TranscriptItem.Background) continue
+    // The questions stand over the box until they are answered. What j3 told the agent in a running turn stands where it is about.
+    if ((item is TranscriptItem.Notice && item.questionSet != null) || (item is TranscriptItem.FromThread && item.j3 && item.steer)) continue
     if (fromAnotherThread(item)) {
       aside += item
       continue
@@ -292,6 +294,8 @@ fun chatBlocks(
       }
       // The same turn goes on after the message that was steered into it.
     }
+    // It starts a turn, and the line of the answers or of the wait above says what it is about.
+    if (item is TranscriptItem.FromThread && item.j3) continue
     val isStep = item is TranscriptItem.Thought || item is TranscriptItem.Plan || item is TranscriptItem.ToolCall || item is TranscriptItem.Permission
     when {
       isStep -> {

@@ -9,6 +9,15 @@ internal object ChatPanelSize {
   val stepsHeight = 360.dp
   val outputHeight = 240.dp
   val choicesHeight = 260.dp
+
+  /** The questions of the agent: the most room of the questions and the picture, the picture beside them, and an answer at the end of a line. */
+  val questionsHeight = 320.dp
+  val questionsLeast = 96.dp
+
+  /** What of a tab the box, the queue, and the head and foot of the card take. */
+  val questionsRest = 380.dp
+  val questionPicture = 232.dp
+  val questionAnswer = 140.dp
   val talkWidth = 520.dp
   val talkLabelWidth = 90.dp
 }
