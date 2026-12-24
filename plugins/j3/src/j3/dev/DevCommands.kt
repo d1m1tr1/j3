@@ -313,6 +313,7 @@ internal class DevCommands : ProjectActivity {
           "codex-background-real" -> LOG.info("j3 dev codex-background-real: " + codexBackgroundReal())
           "browser-shots" -> LOG.info("j3 dev browser-shots: " + browserShots())
           "browser-pass" -> LOG.info("j3 dev browser-pass: " + browserPass(project) { name -> frame(project, name, quiet = true) })
+          "review-modes" -> LOG.info("j3 dev review-modes: " + reviewModesDev().joinToString(" || "))
           "rename-shots" -> LOG.info("j3 dev rename-shots: " + renameShots(project, ::rememberDevThread) { frame(project, it, quiet = true, logs = false) })
           "usage-shots" -> LOG.info("j3 dev usage-shots: " + usageShots())
           "tooltip-edge" -> LOG.info("j3 dev tooltip-edge: " + tooltipEdge())
