@@ -1,20 +1,14 @@
 package j3.ui.right
 
-import com.intellij.ui.RoundedLineBorder
 import com.intellij.ui.components.JBTextField
 import com.intellij.util.ui.JBUI
 import j3.ui.kit.KitColor
-import j3.ui.kit.KitRadius
 import j3.ui.kit.KitSpace
 import j3.ui.kit.KitSwing
 import j3.ui.kit.KitSwingType
 import java.awt.Rectangle
-import java.awt.event.FocusAdapter
-import java.awt.event.FocusEvent
-import java.awt.event.KeyEvent
 import javax.swing.JComponent
 import javax.swing.JTextArea
-import javax.swing.KeyStroke
 
 const val RENAME_NO_NAME = "Type a name."
 const val RENAME_SPACE = "A name cannot begin or end with a space."
@@ -85,19 +79,11 @@ internal class RenameField(
   private val ignoresCase: Boolean,
   private val keep: (String) -> Unit,
   /** Leaves with no rename; true for Esc, false for a click elsewhere. */
-  private val leave: (byKey: Boolean) -> Unit,
+  leave: (byKey: Boolean) -> Unit,
 ) {
   private val now = renamedName(target.path)
-  private var ended = false
-
-  val field: JBTextField = JBTextField(now).apply {
-    font = tree.font
-    border = JBUI.Borders.compound(RoundedLineBorder(KitSwing.color(KitColor.FocusRing), JBUI.scale(KitRadius.control * 2), 1), KitSwing.horizontalInsets(FilesLook.GAP - 1))
-    background = KitSwing.color(KitColor.SurfaceIsland)
-    selectionColor = KitSwing.color(KitColor.Selection)
-    selectedTextColor = KitSwing.color(KitColor.Ink)
-    putClientProperty("JTextField.variant", null)
-  }
+  private val edit = j3.ui.NameField(now, tree.font, FilesLook.GAP - 1, onEnter = ::enter, leave = leave)
+  val field: JBTextField get() = edit.field
 
   /** The refusal, under the field. */
   val said: JTextArea = JTextArea().apply {
@@ -117,14 +103,6 @@ internal class RenameField(
     field.document.addDocumentListener(object : com.intellij.ui.DocumentAdapter() {
       override fun textChanged(e: javax.swing.event.DocumentEvent) = showRefusal()
     })
-    field.registerKeyboardAction({ enter() }, KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, 0), JComponent.WHEN_FOCUSED)
-    field.registerKeyboardAction({ end(byKey = true) }, KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0), JComponent.WHEN_FOCUSED)
-    field.addFocusListener(object : FocusAdapter() {
-      override fun focusLost(e: FocusEvent) {
-        // A click elsewhere leaves; a window of the system that takes the focus a moment does not.
-        if (!e.isTemporary) end(byKey = false)
-      }
-    })
   }
 
   /** The refusal of the typed name; null when it can be tried. */
@@ -141,16 +119,11 @@ internal class RenameField(
     val typed = field.text
     if (typed == now) return end(byKey = true)
     if (refusal() != null) return showRefusal()
-    ended = true
-    keep(typed)
+    if (edit.close()) keep(typed)
   }
 
   /** Leaves the field: nothing is renamed. */
-  fun end(byKey: Boolean) {
-    if (ended) return
-    ended = true
-    leave(byKey)
-  }
+  fun end(byKey: Boolean) = edit.end(byKey)
 
   /** Puts the field at [bounds] of the tree, and the refusal under it. */
   fun place(bounds: Rectangle) {
@@ -174,7 +147,7 @@ internal class RenameField(
 
   /** Takes the field out of the tree. */
   fun remove() {
-    ended = true
+    edit.close()
     tree.remove(field)
     tree.remove(said)
     tree.repaint()
