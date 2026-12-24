@@ -276,6 +276,96 @@ class ThreadSessionUpdateWaitTest {
   }
 
   @Test
+  fun `an automatic message makes room for a turn of the agent's own, and goes after it with its condition asked once`() = withTempHome {
+    agentTest { background ->
+      val f = ThreadSessionOwnTurnTest.fixture(background, folder = "/tmp", agentId = "own-auto")
+      try {
+        f.session.send("go")
+        val asked = java.util.concurrent.atomic.AtomicInteger()
+        val dropped = java.util.concurrent.atomic.AtomicInteger()
+        val hold = closeGate("own-auto")
+        try {
+          assertTrue(f.session.submitIfIdle("continue", onlyIf = { asked.incrementAndGet() == 1 }, onDropped = { dropped.incrementAndGet() }))
+          f.await("it waits") { f.notices().any { it.text.startsWith("Updating") } }
+          val own = f.agent().wake()
+          own.send(j3.agents.AgentEvent.MessageChunk("by itself"))
+          f.await("the own turn is read during the update") { f.items().any { it is TranscriptItem.AgentMessage && it.text == "by itself" } }
+          assertEquals(listOf("continue"), f.session.queued.value.map { it.text })
+          own.finish()
+          f.await("the message waits again") { f.session.queued.value.isEmpty() && f.notices().count { it.text.startsWith("Updating") } == 1 }
+        }
+        finally { hold.end() }
+        f.awaitIdle()
+        assertEquals(listOf("go", "continue"), f.items().filterIsInstance<TranscriptItem.UserMessage>().map { it.text })
+        assertEquals(1 to 0, asked.get() to dropped.get())
+        assertEquals(GateHeld(), AGENT_GATE.held("own-auto"))
+      }
+      finally { f.session.close() }
+    }
+  }
+
+  @Test
+  fun `a Stop's message makes room too, does not go into the turn that subagents hold, and stays the message of that Stop`() = withTempHome {
+    agentTest { background ->
+      val f = ThreadSessionOwnTurnTest.fixture(background, folder = "/tmp", agentId = "own-stop", steers = true)
+      f.session.heldQuietMs = 10
+      f.session.heldPollMs = 10
+      try {
+        f.session.send("go")
+        val given = java.util.concurrent.atomic.AtomicInteger()
+        val dropped = java.util.concurrent.atomic.AtomicInteger()
+        fun stops() = f.session.submitIfIdle("Stop the command", control = true, onAccepted = { given.incrementAndGet() }, onDropped = { dropped.incrementAndGet() })
+        val hold = closeGate("own-stop")
+        try {
+          assertTrue(stops())
+          f.await("it waits") { f.notices().any { it.text.startsWith("Updating") } }
+          val own = f.agent().wake()
+          own.send(*OPEN_SUBAGENT.toTypedArray(), j3.agents.AgentEvent.MessageChunk("by itself"))
+          f.await("the own turn is read during the update") { f.items().any { it is TranscriptItem.AgentMessage && it.text == "by itself" } }
+          delay(300)
+          assertEquals(emptyList<String>(), f.agent().steered.toList())
+          assertEquals(listOf("Stop the command"), f.session.queued.value.map { it.text })
+          assertEquals(0 to 0, given.get() to dropped.get())
+          own.finish()
+          f.await("the message waits again") { f.notices().count { it.text.startsWith("Updating") } == 1 && f.items().any { it is TranscriptItem.UserMessage && it.stop } }
+        }
+        finally { hold.end() }
+        f.awaitIdle()
+        val message = f.items().filterIsInstance<TranscriptItem.UserMessage>().last()
+        assertEquals("Stop the command" to true, message.text to message.stop)
+        assertEquals(1 to 0, given.get() to dropped.get())
+      }
+      finally { f.session.close() }
+    }
+  }
+
+  @Test
+  fun `a Stop's message that made room is dropped when the own turn is stopped`() = withTempHome {
+    agentTest { background ->
+      val f = ThreadSessionOwnTurnTest.fixture(background, folder = "/tmp", agentId = "own-stopped")
+      try {
+        f.session.send("go")
+        val dropped = java.util.concurrent.atomic.AtomicInteger()
+        val hold = closeGate("own-stopped")
+        try {
+          assertTrue(f.session.submitIfIdle("Stop the command", control = true, onDropped = { dropped.incrementAndGet() }))
+          f.await("it waits") { f.notices().any { it.text.startsWith("Updating") } }
+          val own = f.agent().wake()
+          own.send(j3.agents.AgentEvent.MessageChunk("by itself"))
+          f.await("the own turn is read during the update") { f.items().any { it is TranscriptItem.AgentMessage && it.text == "by itself" } }
+          f.agent().onCancel = { own.finish(j3.agents.AgentEvent.TurnEnded("cancelled"), by = "stop") }
+          f.session.stop()
+          f.awaitIdle()
+          assertEquals(1, dropped.get())
+          assertEquals(listOf("go"), f.items().filterIsInstance<TranscriptItem.UserMessage>().map { it.text })
+        }
+        finally { hold.end() }
+      }
+      finally { f.session.close() }
+    }
+  }
+
+  @Test
   fun `a turn that the agent opens by itself during an update goes on`() = withTempHome {
     agentTest { background ->
       val f = ThreadSessionOwnTurnTest.fixture(background, folder = "/tmp")

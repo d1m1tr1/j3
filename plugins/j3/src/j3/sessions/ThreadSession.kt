@@ -1881,7 +1881,7 @@ class ThreadSession(
    * nothing is sent, nothing is written, and the thread stays as it is. [onDropped] is called once if the message is
    * taken out of the queue unsent, or its turn ends before the agent got it. [onAccepted] is called once when it goes
    * to the agent. A [control] message, a Stop's, is only for the agent that is connected now, and never stays in the
-   * queue: when it cannot go it is dropped.
+   * queue: when it cannot go it is dropped. It only makes room for a turn that the agent opens by itself.
    */
   fun submitIfIdle(
     text: String, onlyIf: (j3.threads.J3Thread) -> Boolean = { true }, onDropped: () -> Unit = {}, control: Boolean = false,
@@ -2285,14 +2285,14 @@ class ThreadSession(
 
   /**
    * Whether the first message that waits may go into the running turn without a press: not after a Stop, not one of
-   * another thread's agent, not one that the agent did not take before, and not a command of the agent's own, which
-   * starts a turn. A message behind such a one waits with it. Call under [gate].
+   * another thread's agent, not a Stop's, which has a turn of its own, not one that the agent did not take before, and
+   * not a command of the agent's own, which starts a turn. A message behind such a one waits with it. Call under [gate].
    */
   private fun mayGive(): Boolean {
     // What was meant for an agent before is passed over, as by the worker.
     val next = pending.firstOrNull { !forAnother(it) } ?: return false
     return !retired && switching == null && openingSegment() == null && !conversationDue() && running.get() && !noAgentYet && !stopRequested && !preempt && !heldForUser && _canSteer.value && givingNow() == null &&
-           (modeDue == null || modeDue !== connection) && !next.immediate && !next.takenBack && next.refusedIn != turnNumber && next.message.from == null && !next.message.text.trimStart().startsWith("/")
+           (modeDue == null || modeDue !== connection) && !next.immediate && next.origin != MessageOrigin.CONTROL && !next.takenBack && next.refusedIn != turnNumber && next.message.from == null && !next.message.text.trimStart().startsWith("/")
   }
 
   /**
@@ -2411,12 +2411,16 @@ class ThreadSession(
         var accepted = false
         var held = false
         val tellHeld = ArrayList<() -> Unit>()
-        /** With [tellLater] its sender is told when the turn is over: the thread is made as it was first, and what the sender writes of it stays. */
-        fun hold(tellLater: Boolean = false) {
+        /**
+         * With [tellLater] its sender is told when the turn is over: the thread is made as it was first, and what the sender
+         * writes of it stays. With [yields] the message only makes room for a turn of the agent's own, and goes after it.
+         */
+        fun hold(tellLater: Boolean = false, yields: Boolean = false) {
           held = true
           val tell = synchronized(gate) {
-            // Its schedule is used up, and was asked whether it may go: it waits as a message of its own, until the user acts.
-            val waits = if (next.origin == MessageOrigin.AUTO) Pending(next.message, next.onAccepted, next.onDropped, origin = next.origin).also { it.takenBack = true } else next
+            // Its schedule is used up, and was asked whether it may go: it waits as a message of its own, until the user acts
+            // when it did not only make room.
+            val waits = if (next.origin == MessageOrigin.AUTO) Pending(next.message, next.onAccepted, next.onDropped, origin = next.origin).also { it.takenBack = !yields || stopRequested } else next
             // Behind the one that the user pressed `Send now` on meanwhile.
             pending.add(if (preempt && pending.firstOrNull().let { it != null && it === pressed }) 1 else 0, waits)
             next.releasedFor = null
@@ -2443,7 +2447,7 @@ class ThreadSession(
             lastEndedNormally = false
             continue
           }
-          lastEndedNormally = runTurn(next.message, next.origin, onHeld = { hold(it) }, onlyIf = next.onlyIf, onNotStarted = next.onNotStarted, sentNow = next.sentNow) {
+          lastEndedNormally = runTurn(next.message, next.origin, onHeld = { later, yields -> hold(later, yields) }, onlyIf = next.onlyIf, onNotStarted = next.onNotStarted, sentNow = next.sentNow) {
             accepted = true
             handedOver(next)
           }
@@ -2478,7 +2482,7 @@ class ThreadSession(
    * it alone, and by the end of the turn ([endTurn]).
    */
   private class TurnRun(
-    val message: QueuedMessage, val origin: MessageOrigin, val onHeld: (tellLater: Boolean) -> Unit, val onlyIf: ((j3.threads.J3Thread) -> Boolean)?, val onNotStarted: ((String) -> Unit)?,
+    val message: QueuedMessage, val origin: MessageOrigin, val onHeld: (tellLater: Boolean, yields: Boolean) -> Unit, val onlyIf: ((j3.threads.J3Thread) -> Boolean)?, val onNotStarted: ((String) -> Unit)?,
     /** As [Pending.sentNow]. */
     val sentNow: Boolean, val onAccepted: () -> Unit,
     /** The conversation before this turn. */
@@ -2594,7 +2598,7 @@ class ThreadSession(
    * attachment gone, an agent that takes no images): nothing went to the agent and the message is to be kept.
    */
   private suspend fun runTurn(
-    message: QueuedMessage, origin: MessageOrigin, onHeld: (tellLater: Boolean) -> Unit, onlyIf: ((j3.threads.J3Thread) -> Boolean)? = null, onNotStarted: ((String) -> Unit)? = null, sentNow: Boolean = false, onAccepted: () -> Unit,
+    message: QueuedMessage, origin: MessageOrigin, onHeld: (tellLater: Boolean, yields: Boolean) -> Unit, onlyIf: ((j3.threads.J3Thread) -> Boolean)? = null, onNotStarted: ((String) -> Unit)? = null, sentNow: Boolean = false, onAccepted: () -> Unit,
   ): Boolean {
     // The sweep of the session's start decides first what of an earlier run still lives: a reply that ends before
     // it would write its end time with work that is restored after it (#79 Call 4).
@@ -2699,7 +2703,7 @@ class ThreadSession(
         return false
       }
       // Not sent and not dropped: it waits in the queue, where the user can edit or remove it.
-      run.onHeld(false)
+      run.onHeld(false, false)
       if (target != null) _switchProblem.value = target.problem?.copy(inQueue = true)
       store.append(threadId, TranscriptItem.Notice("settled-${System.nanoTime()}", notSent(target?.words ?: "this thread is settled."), isError = true))
       store.flush(threadId)
@@ -2816,10 +2820,9 @@ class ThreadSession(
     val reducer = run.reducer
     fun agentsGate() = j3.agents.gateId(store.get(threadId)?.agentId ?: agent.id)
     fun ends() = stopRequested || closes.get() != run.closesBefore
-    // The user can be asked something in a turn of the agent's own, and an update can take long.
-    val canYield = run.origin != MessageOrigin.CONTROL && run.origin != MessageOrigin.AUTO
     var waited = false
-    fun ownFirst() = canYield && waited && synchronized(gate) { ownDue && connection != null }
+    // The user can be asked something in a turn of the agent's own, and an update can take long: no message holds it up.
+    fun ownFirst() = waited && synchronized(gate) { ownDue && connection != null }
     while (true) {
       val id = agentsGate()
       val name = agentNow(id)?.name ?: agent.name
@@ -2953,7 +2956,7 @@ class ThreadSession(
       // Back in the queue first, then out of the transcript: the message is always in one of the two. Nothing
       // went to the agent, so it is not recorded as said; it is written again when it does go out.
       run.backInQueue = true
-      run.onHeld(false)
+      run.onHeld(false, false)
       store.remove(threadId, "t$turn-u")
       store.append(threadId, TranscriptItem.Notice("attach-${System.nanoTime()}", notSent(refusal), isError = true))
       return false
@@ -2966,7 +2969,7 @@ class ThreadSession(
         run.diskRefused = true
         run.backInQueue = true
         if (notesResult?.made == true) other?.context?.takeBackNotes(store, threadId)
-        run.onHeld(false)
+        run.onHeld(false, false)
         store.remove(threadId, row)
         try { store.append(threadId, TranscriptItem.Notice("handover-${System.nanoTime()}", notSent(HANDOVER_NOT_SAVED), isError = true)) }
         catch (_: java.io.IOException) {}
@@ -3233,10 +3236,17 @@ class ThreadSession(
       // After a change of agent, one of the queue that met no program waits in its place too.
       val failed = run.waitsFor?.problem?.takeIf { it.kind.ofStart && !switches && (!old.opening || (it.kind.ofProgram && !run.sentNow)) }
       val back = run.onNotStarted?.takeIf { if (failed == null) opened else run.sentNow }
-      // One of j3's own is kept when its agent did not start. What a change of agent took back was for the one before.
-      val kept = origin != MessageOrigin.CONTROL && (origin != MessageOrigin.AUTO || (run.waitsFor != null && !switches))
+      // One of j3's own is kept when it made room for a turn of the agent's own, and an automatic one when its agent did not
+      // start. What a change of agent took back was for the one before.
+      val kept = when (origin) {
+        MessageOrigin.USER, MessageOrigin.THREAD, MessageOrigin.NOTE -> true
+        MessageOrigin.CONTROL -> run.yields && !switches
+        MessageOrigin.AUTO -> (run.yields || run.waitsFor != null) && !switches
+      }
+      // It stays the message of its Stop, for the connection that the Stop was for.
+      if (kept) run.stopFor?.let { controlIds[run.message.id] = it }
       // Given back first, and then taken out of the chat: it is always in one of the two.
-      takeBackStart(turn, old, run.liveBefore, run.taken?.ownNotices.orEmpty(), if (back != null) ({ back(run.waitsFor?.words.orEmpty()) }) else if (kept) ({ run.onHeld(true) }) else null, if (failed != null) run.ofFolder else emptySet())
+      takeBackStart(turn, old, run.liveBefore, run.taken?.ownNotices.orEmpty(), if (back != null) ({ back(run.waitsFor?.words.orEmpty()) }) else if (kept) ({ run.onHeld(true, run.yields) }) else null, if (failed != null) run.ofFolder else emptySet())
       // What was said of the files in the snapshot is gone from the chat: the next try says it.
       run.unnamedBefore?.let { unnamedSaid = it }
       // The commit that the work is measured from is looked up anew when the thread starts.
