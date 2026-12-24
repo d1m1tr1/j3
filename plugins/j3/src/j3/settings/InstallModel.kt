@@ -32,10 +32,10 @@ internal sealed interface InstallShown {
 /**
  * The window Install of the agent [agentId], without a window. It begins with the install that runs, or with the last one
  * when [last] says so, else with the ways. [offer] looks what can be offered now, [start] runs what was shown, and [runs]
- * are the installs of all agents.
+ * are the installs of all agents. It ends with its window; an install that began goes on.
  */
 internal class InstallModel(
-  private val scope: CoroutineScope, private val agentId: String, private val offer: suspend () -> InstallOffer,
+  private val scope: CoroutineScope, private val agentId: String, private val offer: suspend (again: Boolean) -> InstallOffer,
   private val start: suspend (ShownCommand) -> InstallStart, private val runs: StateFlow<Map<String, InstallOf>>, last: Boolean = false,
 ) {
   private val _shown = MutableStateFlow<InstallShown>(InstallShown.Looking)
@@ -49,12 +49,12 @@ internal class InstallModel(
 
   init {
     val now = runs.value[agentId]
-    if (now != null && (now.run.isOpen || last)) follow(now) else look()
+    if (now != null && (now.run.isOpen || last)) follow(now) else look(again = false)
     scope.launch { runs.collect { all -> all[agentId]?.let(::changed) } }
   }
 
-  /** Looks for the tools again, and shows the ways. */
-  fun look() {
+  /** Looks for the tools, [again] also in folders that are new on the PATH, and shows the ways. */
+  fun look(again: Boolean = true) {
     synchronized(this) {
       follows = null
       command?.void()
@@ -62,7 +62,7 @@ internal class InstallModel(
       _shown.value = InstallShown.Looking
     }
     scope.launch {
-      val found = offer()
+      val found = offer(again)
       synchronized(this@InstallModel) {
         // Another window began an install meanwhile, or it was looked again.
         if (_shown.value != InstallShown.Looking) return@launch

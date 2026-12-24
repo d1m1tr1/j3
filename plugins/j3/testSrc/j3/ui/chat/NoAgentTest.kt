@@ -27,7 +27,7 @@ class NoAgentTest {
     Readiness(id, ProgramFound.There(InstalledProgram(id, "/x/$id", "/x/$id", FileMark("/x/$id", 1, 1), located = false, script = false)), version, null, AgentState(true, null, signedIn, ""))
   private fun missing(id: String) = Readiness(id, ProgramFound.Missing, null, null, AgentState(false, null, null, ""))
 
-  private class Fixture(val store: ThreadStore, val id: String, val model: ChatViewModel, val agents: SwitchAgents, val ready: MutableStateFlow<Map<String, Readiness>>) {
+  private class Fixture(val store: ThreadStore, val id: String, val model: ChatViewModel, val agents: SwitchAgents, val ready: MutableStateFlow<Map<String, Readiness>>, val hidden: MutableStateFlow<Set<String>>) {
     val state get() = model.state.value
     suspend fun await(what: String, condition: () -> Boolean) = withTimeout(10_000) { while (!condition()) delay(5) }.also { check(condition()) { what } }
   }
@@ -38,8 +38,9 @@ class NoAgentTest {
     val id = store.create("/tmp", agents.claude.id, null, "New thread", agentStandIn = standIn).id
     val session = ThreadSession(id, store, agents.claude, scope, currentAgent = agents::byId, claudeConfig = { java.nio.file.Path.of("/nonexistent-j3-test-config") })
     val ready = MutableStateFlow(listOf(missing(agents.claude.id), missing(agents.codex.id)).associateBy { it.agentId })
-    val model = ChatViewModel(id, store, session, "Claude Code", agents.claude.modes, scope, allAgents = { listOf(agents.claude, agents.codex) }, agentsThere = AgentsThere(ready) { hidden }).loaded()
-    return Fixture(store, id, model, agents, ready)
+    val off = MutableStateFlow(hidden)
+    val model = ChatViewModel(id, store, session, "Claude Code", agents.claude.modes, scope, allAgents = { listOf(agents.claude, agents.codex) }, agentsThere = AgentsThere(ready, off)).loaded()
+    return Fixture(store, id, model, agents, ready, off)
   }
 
   @Test
@@ -129,5 +130,32 @@ class NoAgentTest {
     // Nothing that j3 can help with, and nothing known yet.
     assertNull(hint(missing("gemini")) { false })
     assertNull(hint(there("claude")))
+  }
+
+  @Test
+  fun `an agent that the user turns on again answers`() = withTempHome {
+    agentTest { scope ->
+      val f = fixture(scope, hidden = setOf("codex-test"))
+      f.ready.value += "codex-test" to there("codex-test")
+      delay(100)
+      assertTrue(f.state.noAgent)
+      f.hidden.value = emptySet()
+      f.await("Codex answers") { f.store.get(f.id)!!.agentId == "codex-test" && !f.state.noAgent }
+    }
+  }
+
+  @Test
+  fun `the agent that j3 takes never replaces the one that the user picked`() = withTempHome {
+    agentTest { scope ->
+      repeat(20) {
+        val f = fixture(scope)
+        // Both in the same moment: the pick is on its way when the other one is found.
+        f.model.setAgent("codex-test")
+        f.ready.value += "claude-test" to there("claude-test")
+        f.await("the pick counts") { !f.store.get(f.id)!!.agentStandIn }
+        delay(10)
+        assertEquals("codex-test", f.store.get(f.id)!!.agentId)
+      }
+    }
   }
 }

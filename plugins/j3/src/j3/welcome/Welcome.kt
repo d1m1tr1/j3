@@ -67,7 +67,9 @@ fun welcomeActions(agentId: String, ready: Readiness?): List<WelcomeAction> {
 fun welcomeAgents(all: List<Pair<String, String>>): List<Pair<String, String>> = all.filter { it.first != "replay" }
 
 /** An installed agent on the welcome page: its [row], what it [offers], and its switch in the pickers (null while j3 looks). [used]: new threads start with it. */
-internal data class WelcomeInstalled(val row: j3.settings.WelcomeAgentRow, val offers: List<WelcomeAction>, val switch: j3.settings.PickerSwitch?, val used: Boolean)
+internal data class WelcomeInstalled(val row: j3.settings.WelcomeAgentRow, val offers: List<WelcomeAction>, val switch: j3.settings.PickerSwitch?, val used: Boolean,
+                                     /** What `Update` in it is for. */
+                                     val update: j3.settings.UpdateOffer? = null)
 
 /** An agent that is not there: who makes it and which account it needs. [installs]: j3 can help to install it. */
 internal data class WelcomeOther(val id: String, val name: String, val line: String, val installs: Boolean)
@@ -95,7 +97,7 @@ internal fun welcomeGroups(all: List<Pair<String, String>>, ready: Map<String, R
     val offers = if (old && j3.settings.canUpdate(known)) listOf(WelcomeAction.RUN_UPDATE) else welcomeActions(id, known).filter { it != WelcomeAction.USE || on }
     WelcomeInstalled(
       j3.settings.welcomeAgentRow(id, name, known), offers, j3.settings.PickerSwitch(on, runs, if (old) j3.agents.versionWord("switch.updateFirst", name) else null),
-      used = id == used,
+      used = id == used, update = j3.settings.updateOf(id, name, known),
     )
   }
   // Two rows say enough of a look that takes a moment.

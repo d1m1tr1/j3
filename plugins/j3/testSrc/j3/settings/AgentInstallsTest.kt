@@ -14,6 +14,7 @@ import j3.agents.agentTest
 import j3.agents.fakeCalls
 import j3.agents.fakeCli
 import j3.agents.fakeInstaller
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -64,6 +65,8 @@ class AgentInstallsTest {
     @Volatile var working = 0
     @Volatile var commands = emptyMap<String, List<MakerCommand>>()
     @Volatile var sees = true
+    /** What the making of a terminal fails with. */
+    @Volatile var breaks: Exception? = null
     val gate = AgentGate(checkEndMs = 300)
     val book = ReadinessBook()
     val changed = CopyOnWriteArrayList<String>()
@@ -75,12 +78,15 @@ class AgentInstallsTest {
     }
     fun env() = mapOf("PATH" to agentPath(login, null, "$dir", windows = false) { it.startsWith("$dir") && Files.isDirectory(Path.of(it)) }, "SHELL" to "$shell", "HOME" to "$dir")
     val asked = java.util.concurrent.atomic.AtomicInteger()
-    private val askShell: suspend () -> Unit = { asked.incrementAndGet(); loginNext?.let { login = it } }
-    val finder = AgentProgramFinder(::env, { stored }, askShell, book = { book }, home = "$dir", gate = gate)
+    @Volatile var onAsk: suspend () -> Unit = {}
+    /** Runs once, when the version of a program is read. */
+    @Volatile var finderReads: (() -> Unit)? = null
+    private val askShell: suspend () -> Unit = { onAsk(); asked.incrementAndGet(); loginNext?.let { login = it } }
+    val finder = AgentProgramFinder(::env, { stored }, askShell, read = { program, env -> finderReads?.also { finderReads = null }?.invoke(); j3.agents.readVersion(program, env) }, book = { book }, home = "$dir", gate = gate)
     val installs = AgentInstalls(scope, InstallWorld(
       env = ::env, home = "$dir", finder = { finder }, askShell = askShell, gate = gate, working = { working }, located = { programOf(stored, it) },
       dropLocated = { id, path -> if (programOf(stored, id) == path) stored = withProgramOf(stored, id, null) }, hidden = { it in hidden }, changed = { changed += it },
-      launch = { _, start, watch -> starts += start; Runs(start, watch, sees).also { terminals += it } }, ui = kotlinx.coroutines.Dispatchers.Default, commands = { commands },
+      launch = { _, start, watch -> breaks?.let { throw it }; starts += start; Runs(start, watch, sees).also { terminals += it } }, ui = kotlinx.coroutines.Dispatchers.Default, commands = { commands },
     ))
 
     /** The next install of [id] runs [command]. */
@@ -89,6 +95,7 @@ class AgentInstallsTest {
       // Found, and never run: the installers of this test need it.
       Files.writeString(bin.resolve("npm"), "#!/bin/sh\nexit 9\n")
       bin.resolve("npm").toFile().setExecutable(true)
+      Files.writeString(bin.resolve("node"), "#!/bin/sh\necho v22.0.0\n").toFile().setExecutable(true)
       return ShownCommand(id, command)
     }
     fun installer(program: String? = "claude", version: String = "2.1.357", into: Path = bin, exit: Int = 0, seconds: Double = 0.0): MakerCommand =
@@ -121,11 +128,15 @@ class AgentInstallsTest {
   }
 
   @Test
-  fun `the environment of the command is the given one, and only what is the terminal's is added`() {
-    // As the platform leaves it for a project that sets variables of its own.
-    val changed = mapOf("PATH" to "/project", "ZDOTDIR" to "/its", "SECRET" to "x", "TERM" to "xterm-256color", "LC_CTYPE" to "UTF-8")
-    assertEquals(mapOf("PATH" to "/p", "ZDOTDIR" to "/mine", "TERM" to "xterm-256color", "LC_CTYPE" to "UTF-8"), terminalEnvironment(mapOf("PATH" to "/p", "ZDOTDIR" to "/mine"), changed))
-    assertEquals(mapOf("LANG" to "de_DE.UTF-8", "TERM" to "xterm-256color"), terminalEnvironment(mapOf("LANG" to "de_DE.UTF-8"), changed))
+  fun `the environment of the command is the given one, and only what a terminal says of itself is added`() {
+    val given = mapOf("PATH" to "/p", "ZDOTDIR" to "/mine", "TERM" to "dumb")
+    val made = terminalEnvironment(given, mac = true)
+    assertEquals("/p" to "/mine", made["PATH"] to made["ZDOTDIR"])
+    assertEquals(listOf("xterm-256color", "truecolor", "UTF-8"), listOf(made["TERM"], made["COLORTERM"], made["LC_CTYPE"]))
+    assertEquals(setOf("PATH", "ZDOTDIR", "TERM", "COLORTERM", "LC_CTYPE", "TERM_SESSION_ID", "TERMINAL_EMULATOR"), made.keys)
+    // The user's own encoding stays.
+    assertEquals(null, terminalEnvironment(mapOf("LANG" to "de_DE.UTF-8"), mac = true)["LC_CTYPE"])
+    assertEquals(null, terminalEnvironment(emptyMap(), mac = false)["LC_CTYPE"])
   }
 
   @Test
@@ -277,5 +288,71 @@ class AgentInstallsTest {
     assertTrue(gate.changing.value.isEmpty())
     assertFalse(installs.runs.value.getValue("claude").run.isOpen)
     assertNull(installs.terminal("codex"))
+  }
+
+  @Test
+  fun `a terminal that cannot be made leaves the gate open, and the next press is a new one`(@TempDir dir: Path) = place(dir) {
+    breaks = IllegalStateException("no terminal")
+    assertEquals("no terminal", runCatching { start(offers(installer())) }.exceptionOrNull()?.message)
+    assertTrue(gate.changing.value.isEmpty())
+    assertTrue(installs.runs.value.values.none { it.run.isOpen }, "${installs.runs.value}")
+    breaks = null
+    assertEquals(InstallStart.STARTED, start(offers(installer())))
+    assertTrue(ended() is InstallRun.Installed)
+  }
+
+  @Test
+  fun `a window that closes right after Run does not take the install with it`(@TempDir dir: Path) = place(dir) {
+    val shown = offers(installer())
+    val held = CompletableDeferred<Unit>()
+    val looked = CompletableDeferred<Unit>()
+    onAsk = { looked.complete(Unit); held.await() }
+    val window = scope.async { start(shown) }
+    // It still looks for the program.
+    looked.await()
+    window.cancel()
+    held.complete(Unit)
+    assertTrue(ended() is InstallRun.Installed)
+    assertEquals(1, ran())
+  }
+
+  @Test
+  fun `Look again asks for the PATH once more, and Run uses the one of now`(@TempDir dir: Path) = place(dir) {
+    val tools = Files.createDirectories(this.dir.resolve("node/bin"))
+    val command = installer()
+    val shown = offers(command)
+    Files.move(bin.resolve("npm"), tools.resolve("npm"))
+    Files.writeString(tools.resolve("node"), "#!/bin/sh\necho v22.0.0\n").toFile().setExecutable(true)
+    loginNext = "$bin:$tools"
+    assertTrue(installs.offer("claude", again = true) is InstallOffer.Can)
+    // The folder goes on the PATH only by the look right before the command.
+    login = "$bin:$tools"
+    val newer = this.dir.resolve("newer").also { Files.createDirectories(it) }
+    loginNext = "$newer:$bin:$tools"
+    assertEquals(InstallStart.STARTED, start(shown))
+    ended()
+    assertTrue(starts.single().env.getValue("PATH").startsWith("$newer:"), starts.single().env["PATH"])
+  }
+
+  @Test
+  fun `with no tool for any way the PATH is asked for before that is said`(@TempDir dir: Path) = place(dir) {
+    val tools = Files.createDirectories(this.dir.resolve("node/bin"))
+    offers(installer())
+    Files.move(bin.resolve("npm"), tools.resolve("npm"))
+    Files.writeString(tools.resolve("node"), "#!/bin/sh\necho v22.0.0\n").toFile().setExecutable(true)
+    loginNext = "$bin:$tools"
+    assertTrue(installs.offer("claude") is InstallOffer.Can)
+  }
+
+  @Test
+  fun `a located program that is back stays the agent's`(@TempDir dir: Path) = place(dir) {
+    val old = this.dir.resolve("old")
+    stored = listOf(AgentProgram("claude", "$old/claude"))
+    fakeCli(bin, "claude", "2.1.357")
+    // It comes back while j3 looks at the other one.
+    finderReads = { fakeCli(old, "claude", "2.1.340") }
+    assertEquals(InstallStart.THERE_ALREADY, start(offers(installer())))
+    assertEquals("$old/claude", programOf(stored, "claude"))
+    assertEquals(InstallRun.Installed("2.1.340", tooOld = false, on = true, exit = null, ran = false), ended())
   }
 }

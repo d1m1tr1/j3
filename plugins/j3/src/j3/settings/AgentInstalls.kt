@@ -29,6 +29,7 @@ import j3.agents.waysFor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -152,18 +153,31 @@ internal class AgentInstalls(private val scope: CoroutineScope, private val worl
     }
   }
 
-  /** What can be offered for [agentId] on this computer now. Starts nothing but `node --version`. */
-  suspend fun offer(agentId: String): InstallOffer = installOffer(agentId, toolsHere(world.env()), world.commands())
+  /**
+   * What can be offered for [agentId] on this computer now. Starts nothing but `node --version`. The login shell is asked for its
+   * PATH once more [again], and before it is said that no way can be run: a tool can have been installed since j3 started.
+   */
+  suspend fun offer(agentId: String, again: Boolean = false): InstallOffer {
+    if (again) world.askShell()
+    val offer = installOffer(agentId, toolsHere(world.env()), world.commands())
+    if (again || offer !is InstallOffer.ToolsMissing) return offer
+    world.askShell()
+    return installOffer(agentId, toolsHere(world.env()), world.commands())
+  }
 
   /**
    * Runs the command of [shown] and no other, once, when this computer can still run it. [show] opens the window with the
    * terminal. With the gate of the agent closed j3 looks for the program once more: when it is there by now, nothing runs.
+   * A press that was taken goes on when whoever asked goes away.
    */
   suspend fun start(project: Project?, shown: ShownCommand, show: (CommandTerminal) -> Unit): InstallStart {
-    val id = shown.agentId
     if (!shown.use()) return InstallStart.NOT_OFFERED
-    val env = world.env()
-    if (shown.command !in waysFor(id, toolsHere(env), world.commands()).offered) return InstallStart.NOT_OFFERED
+    return scope.async { startNow(project, shown, show) }.await()
+  }
+
+  private suspend fun startNow(project: Project?, shown: ShownCommand, show: (CommandTerminal) -> Unit): InstallStart {
+    val id = shown.agentId
+    if (!offered(shown, world.env())) return InstallStart.NOT_OFFERED
     val hold = when (val begun = world.gate.begin(ProgramChange.INSTALL, gateId(id)) { world.working(id) }) {
       is Begun.Yes -> begun.hold
       Begun.Held -> return if (gateId(id) in world.gate.changing.value) InstallStart.CHANGING else InstallStart.IN_USE
@@ -178,24 +192,32 @@ internal class AgentInstalls(private val scope: CoroutineScope, private val worl
       }
       // What the look itself started has ended too.
       if (!hold.isQuiet()) return InstallStart.IN_USE
+      // The look asked the login shell again: the command gets the PATH of now, and has to be one that this can run.
+      val env = world.env()
+      if (!offered(shown, env)) return InstallStart.NOT_OFFERED
       withContext(NonCancellable + world.ui) {
+        val terminal = prepared(project, shown, env, hold)
+        // From here the end of the command opens the gate, or its terminal that did not open.
         runs = true
-        run(project, shown, env, hold, show)
+        terminal.begin { show(terminal) }
       }
       return InstallStart.STARTED
     }
     finally {
-      if (!runs) hold.end()
-      // The look can have found another program, or none where one was.
-      if (!runs) world.changed(id)
+      if (!runs) {
+        hold.end()
+        // The look can have found another program, or none where one was.
+        world.changed(id)
+      }
     }
   }
 
-  /** Runs the command under its [hold]. In [InstallWorld.ui]. */
-  private fun run(project: Project?, shown: ShownCommand, env: Map<String, String>, hold: AgentGate.UpdateHold, show: (CommandTerminal) -> Unit) {
+  private suspend fun offered(shown: ShownCommand, env: Map<String, String>): Boolean = shown.command in waysFor(shown.agentId, toolsHere(env), world.commands()).offered
+
+  /** The terminal for the command, which has not begun. Its end opens the gate that [hold] keeps closed. In [InstallWorld.ui]. */
+  private fun prepared(project: Project?, shown: ShownCommand, env: Map<String, String>, hold: AgentGate.UpdateHold): CommandTerminal {
     val id = shown.agentId
     val number = numbers.incrementAndGet()
-    kept.remove(id)?.let { Disposer.dispose(it.terminal) }
     val run = ProgramRun(scope, hold, look = { lookAfter(id) }) { end, found ->
       val exit = (end as? CommandEnd.Exit)?.code
       // Another install of it has begun since: this one is of the past.
@@ -207,9 +229,9 @@ internal class AgentInstalls(private val scope: CoroutineScope, private val worl
     val watch = CommandWatch(sees = run::sees) { run.ends(it) }
     val terminal = world.launch(project, SignInStart(installArgv(installShell(env), shown.command), env, world.home), watch)
     Disposer.register(this, terminal)
-    kept[id] = Kept(number, terminal, run)
+    kept.put(id, Kept(number, terminal, run))?.let { Disposer.dispose(it.terminal) }
     note(id, number, InstallRun.Running(terminalShown = true), shown.command)
-    terminal.begin { show(terminal) }
+    return terminal
   }
 
   private fun note(agentId: String, number: Long, run: InstallRun, command: MakerCommand? = null) = _runs.update { it + (agentId to InstallOf(number, run, command)) }
@@ -229,7 +251,8 @@ internal class AgentInstalls(private val scope: CoroutineScope, private val worl
     val found = finder.afterInstall(agentId)
     if (found.program == null) return Looked(false, null, null)
     val gone = found.gone ?: return Looked(true, found.version, null)
-    world.dropLocated(agentId, gone)
+    // It can be back by now: then it stays the agent's.
+    if (programProblem(gone) != null) world.dropLocated(agentId, gone)
     // Now the program on the PATH is the agent's, unless the user located another one meanwhile.
     val (now, version) = finder.installed(agentId)
     if (now !is j3.agents.ProgramFound.There) return Looked(false, null, null)

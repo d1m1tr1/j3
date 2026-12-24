@@ -65,7 +65,7 @@ class InstallWindowUiTest {
 
   private val calls = ArrayList<String>()
   private val actions = InstallWindowActions(
-    pick = { calls += "pick $it" }, run = { calls += "run" }, look = { calls += "look" }, close = { calls += "close" }, act = { calls += it.name }, browse = { calls += it },
+    pick = { calls += "pick $it" }, run = { calls += "run" }, look = { calls += "look" }, close = { calls += "close" }, act = { action, _ -> calls += action.name }, browse = { calls += it },
   )
 
   private fun ComposeUiTest.show(name: String, shown: InstallShown, end: InstallEnd? = null, mode: KitMode = KitMode.Light) {

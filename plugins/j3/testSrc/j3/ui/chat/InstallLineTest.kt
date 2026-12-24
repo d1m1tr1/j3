@@ -80,8 +80,8 @@ class InstallLineTest {
     val runs = MutableStateFlow<Map<String, InstallOf>>(emptyMap())
     val ready = MutableStateFlow<Map<String, Readiness>>(emptyMap())
     val did = CopyOnWriteArrayList<String>()
-    val installs = ThreadInstalls(runs, act = { action, agent, name -> did += "$action $agent $name" }, open = { did += "open $it" }, signInOffered = { true })
-    val model = ChatViewModel(id, store, session, "Claude Code", agents.claude.modes, scope, allAgents = { listOf(agents.claude, agents.codex) }, agentsThere = AgentsThere(ready) { emptySet() }, installs = installs).loaded()
+    val installs = ThreadInstalls(runs, act = { action, agent, name, _ -> did += "$action $agent $name" }, open = { did += "open $it" }, signInOffered = { true })
+    val model = ChatViewModel(id, store, session, "Claude Code", agents.claude.modes, scope, allAgents = { listOf(agents.claude, agents.codex) }, agentsThere = AgentsThere(ready, kotlinx.coroutines.flow.flowOf(emptySet())), installs = installs).loaded()
     return Fixture(store, id, session, model, agents, runs, ready, did)
   }
 
@@ -195,5 +195,16 @@ class InstallLineTest {
       f.model.setAgent(f.agents.codex.id)
       f.await("Codex answers, and it is not installed yet") { f.agentId == f.agents.codex.id && f.state.installLine == null }
     }
+  }
+
+  @Test
+  fun `an install that is over is not said again when the thread comes back to its agent`() {
+    val over = InstallOf(1, InstallRun.Installed("2.1.357", false, true, 0))
+    val followed = FollowedInstall(null)
+    assertEquals(InstallRun.Running(false), followed.shown(InstallOf(1, InstallRun.Running(false)), needs = true, running = false, agentId = "claude"))
+    assertEquals(over.run, followed.shown(over, needs = false, running = false, agentId = "claude"))
+    // Codex was never installed by j3.
+    assertNull(followed.shown(null, needs = false, running = false, agentId = "codex"))
+    assertNull(followed.shown(over, needs = false, running = false, agentId = "claude"))
   }
 }

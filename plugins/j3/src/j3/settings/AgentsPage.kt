@@ -706,9 +706,6 @@ internal class J3AgentsConfigurable(
   private val edited = mutableStateOf(model.edited)
   private val warnings = mutableStateOf(0)
 
-  /** By agent: its install, but for one that had ended when the page opened. */
-  private val installs = mutableStateOf<Map<String, InstallRun>>(emptyMap())
-
   /** The installs that had ended when the page opened, by number. */
   private var endedBefore: Set<Long> = emptySet()
   private val loaded = mutableStateOf(service.isLoaded)
@@ -796,9 +793,8 @@ internal class J3AgentsConfigurable(
         )
       }
       AgentButton.INSTALL_HERE -> openInstall(project, component, row.id)
-      // One of the two runs, or failed last: they never run together.
-      AgentButton.OPEN_TERMINAL -> if (installs.value[row.id] != null) openInstall(project, component, row.id, last = true) else AgentUpdatesService.getInstance().open(component, row.id)
-      AgentButton.HAS_ENDED -> if (installs.value[row.id] != null) AgentInstallsService.getInstance().installs.saidEnded(row.id) else AgentUpdatesService.getInstance().saidEnded(row.id)
+      AgentButton.OPEN_TERMINAL -> if (row.ofInstall) openInstall(project, component, row.id, last = true) else AgentUpdatesService.getInstance().open(component, row.id)
+      AgentButton.HAS_ENDED -> if (row.ofInstall) AgentInstallsService.getInstance().installs.saidEnded(row.id) else AgentUpdatesService.getInstance().saidEnded(row.id)
       // A press for this agent: its program is started and asked who it is.
       AgentButton.RETRY -> states.refresh(row.id, anew = true, handshake = true)
       AgentButton.LOCATE -> {
@@ -892,7 +888,6 @@ internal class J3AgentsConfigurable(
       val updates by AgentUpdatesService.getInstance().updates.collectAsState()
       val installRuns by AgentInstallsService.getInstance().runs.collectAsState()
       val installsNow = installRuns.filterValues { it.number !in endedBefore }.mapValues { it.value.run }
-      androidx.compose.runtime.SideEffect { installs.value = installsNow }
       val newest by versions.newest.collectAsState()
       // `checked … ago` is said anew each minute while the page is open; nothing is read for it.
       val now by androidx.compose.runtime.produceState(System.currentTimeMillis()) {

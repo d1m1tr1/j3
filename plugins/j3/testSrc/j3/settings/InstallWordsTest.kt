@@ -88,4 +88,19 @@ class InstallWordsTest {
     assertEquals(InstallEnd("j3 cannot see whether the installation has ended.", OutcomeTone.WARN, "", listOf(OPEN_TERMINAL, HAS_ENDED)), end(InstallRun.Unseen(false)))
     assertEquals(listOf(HAS_ENDED), end(InstallRun.Unseen(true)).actions)
   }
+
+  @Test
+  fun `Update is for the program and the version that the words name`() {
+    fun ready(version: String, updates: Boolean = true) = j3.agents.Readiness(
+      "claude", j3.agents.ProgramFound.There(j3.agents.InstalledProgram("claude", "/x/claude", "/x/claude", j3.agents.FileMark("/x/claude", 1, 1), located = false, script = false)), version, "2.1.327", null, updates,
+    )
+    val old = installed("2.1.290", tooOld = true)
+    val offer = installEndNow("claude", "Claude Code", old, ready("2.1.290"), emptyList())!!
+    assertEquals(listOf(UPDATE) to "2.1.290", offer.actions to offer.update?.version)
+    // Another one was found since, or it cannot update itself: nothing is run for the words that are on show.
+    for (now in listOf(ready("2.1.300"), ready("2.1.290", updates = false), null)) {
+      val end = installEndNow("claude", "Claude Code", old, now, emptyList())!!
+      assertEquals(listOf(HOW_TO_UPDATE) to null, end.actions to end.update)
+    }
+  }
 }

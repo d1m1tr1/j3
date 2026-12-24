@@ -57,7 +57,7 @@ class WelcomeCardUiTest {
   private val calls = mutableListOf<String>()
   private val actions = WelcomeActions(
     use = { calls += "use $it" }, signIn = { calls += "sign in $it" }, addAgent = { calls += "agent" }, install = { calls += "install $it" },
-    addProject = { calls += "project" }, startWithoutProject = { calls += "scratch" }, page = { calls += "page $it" }, update = { calls += "update $it" },
+    addProject = { calls += "project" }, startWithoutProject = { calls += "scratch" }, page = { calls += "page $it" }, update = { calls += "update ${it.agentId}" },
     lookAgain = { calls += "look" }, locate = { calls += "locate" }, flip = { calls += "flip $it" },
   )
 
@@ -74,7 +74,8 @@ class WelcomeCardUiTest {
 
   private val claude = WelcomeInstalled(WelcomeAgentRow("claude", "Claude Code", AgentDot.READY, "Found · 2.1.357 · sign-in not checked"), listOf(WelcomeAction.SIGN_IN, WelcomeAction.USE), PickerSwitch(true, true), used = true)
   private val opencode = WelcomeInstalled(WelcomeAgentRow("opencode", "OpenCode", AgentDot.ATTENTION, "Found · 2.6.7 · not signed in"), listOf(WelcomeAction.SIGN_IN, WelcomeAction.USE), PickerSwitch(true, true), used = false)
-  private val codex = WelcomeInstalled(WelcomeAgentRow("codex", "Codex", AgentDot.ATTENTION, "Too old: 0.160.0, needs 0.166.0"), listOf(WelcomeAction.RUN_UPDATE), PickerSwitch(false, false, "Update Codex first."), used = false)
+  private val codex = WelcomeInstalled(WelcomeAgentRow("codex", "Codex", AgentDot.ATTENTION, "Too old: 0.160.0, needs 0.166.0"), listOf(WelcomeAction.RUN_UPDATE), PickerSwitch(false, false, "Update Codex first."), used = false,
+    update = j3.settings.UpdateOffer("codex", "Codex", j3.agents.InstalledProgram("codex", "/x/codex", "/x/codex", j3.agents.FileMark("/x/codex", 1, 1), located = false, script = false), "0.160.0"))
   private fun other(id: String, name: String, installs: Boolean = true) = WelcomeOther(id, name, j3.agents.makerLine(id)!!, installs)
   private val others = listOf(other("antigravity", "Antigravity"), other("gemini", "Gemini CLI"), other("copilot", "GitHub Copilot CLI"))
 

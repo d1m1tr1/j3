@@ -277,6 +277,8 @@ data class AgentsPageRow(
   val source: SourceLine? = null,
   /** The program and the version that the row shows: a press of Update is for these. Null: no program that can update itself. */
   val update: UpdateOffer? = null,
+  /** Its words and its `Open terminal` are those of an install, and not of an update. */
+  val ofInstall: Boolean = false,
   /** Which group of the list it stands in. */
   val group: AgentGroup = AgentGroup.INSTALLED,
 )
@@ -373,7 +375,7 @@ fun catalogPageRow(
         RowAction(AgentButton.OPEN_TERMINAL, AgentButton.OPEN_TERMINAL.label, true).takeIf { !shown },
         RowAction(AgentButton.HAS_ENDED, AgentButton.HAS_ENDED.label, true, tip = j3.agents.versionWord("gate.hasEndedTip")).takeIf { unseen },
       ),
-      installFirst, group = AgentGroup.OTHERS,
+      installFirst, group = AgentGroup.OTHERS, ofInstall = true,
     )
   }
   if (state == null && running == null) {
@@ -445,7 +447,7 @@ fun catalogPageRow(
   }
   val group = if (state is j3.agents.AgentRowState.NotSupported) AgentGroup.UNSUPPORTED else if (missing) AgentGroup.OTHERS else AgentGroup.INSTALLED
   if (installFailed != null) return AgentsPageRow(
-    entry.id, name, mark, installFailed.exit?.let { j3.agents.versionWord("install.rowFailed", "$it") } ?: j3.agents.versionWord("install.rowFailedNoCode"), j3.agents.RowTone.BAD, actions, switch, group = group,
+    entry.id, name, mark, installFailed.exit?.let { j3.agents.versionWord("install.rowFailed", "$it") } ?: j3.agents.versionWord("install.rowFailedNoCode"), j3.agents.RowTone.BAD, actions, switch, group = group, ofInstall = true,
   )
   return AgentsPageRow(entry.id, name, mark, words, tone, actions, switch, group = group, strong = said?.strong, wordsTip = said?.tip, extraLine = said?.extraLine,
                        update = cli?.program?.takeIf { cli.updates }?.let { shown -> UpdateOffer(entry.id, name, shown, cli.version, newest?.version?.takeIf { newest.place != null && !newest.failed && newest.program == shown.path }) })

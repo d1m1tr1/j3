@@ -6,6 +6,13 @@ import j3.threads.J3Thread
 import j3.threads.Scratch
 import j3.ui.ProjectChoice
 import j3.ui.SCRATCH_PROJECT
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 
 /** Where a thread works and who answers, as the first line of the form of an empty thread offers it ([WhereLine]). */
 data class NewThreadChoices(
@@ -218,13 +225,18 @@ fun checkedDefaults(defaults: NewThreadStart, isRepository: Boolean, branches: L
   return defaults.copy(wantsWorktree = worktree, baseBranch = defaults.baseBranch?.takeIf { worktree && it in branches })
 }
 
-/** What j3 knows of the agents now ([ready], null: this view follows nothing), and which the user turned off ([hidden]). A test gives its own. */
-class AgentsThere(ready: kotlinx.coroutines.flow.StateFlow<Map<String, j3.agents.Readiness>>? = null, hidden: (() -> Set<String>)? = null) {
+/** What j3 knows of the agents now ([ready]), and which the user turned off ([hidden]); null for the app's. A test gives its own. */
+class AgentsThere(ready: StateFlow<Map<String, j3.agents.Readiness>>? = null, hidden: Flow<Set<String>>? = null) {
   private val app = com.intellij.openapi.application.ApplicationManager.getApplication() != null
 
-  val ready: kotlinx.coroutines.flow.StateFlow<Map<String, j3.agents.Readiness>> by lazy {
-    ready ?: if (app) j3.settings.AgentStatesService.getInstance().book.all else kotlinx.coroutines.flow.MutableStateFlow(emptyMap())
+  val ready: StateFlow<Map<String, j3.agents.Readiness>> by lazy {
+    ready ?: if (app) j3.settings.AgentStatesService.getInstance().book.all else MutableStateFlow(emptyMap())
   }
 
-  val hidden: () -> Set<String> = hidden ?: { if (app) j3.settings.J3SettingsService.getInstance().values.value.hiddenAgents.toSet() else emptySet() }
+  private val hidden: Flow<Set<String>> by lazy {
+    hidden ?: if (app) j3.settings.J3SettingsService.getInstance().values.map { it.hiddenAgents.toSet() }.distinctUntilChanged() else flowOf(emptySet())
+  }
+
+  /** Both, each time that one of them changes. */
+  val now: Flow<Pair<Map<String, j3.agents.Readiness>, Set<String>>> by lazy { this.ready.combine(this.hidden) { ready, hidden -> ready to hidden } }
 }

@@ -90,8 +90,9 @@ class MakerCommandsTest {
     assertEquals(mapOf(MakerWay.NPM to NotOffered.NodeTooOld(18, 22)), ways("copilot", all.copy(node = 18)).second)
     assertEquals(emptyMap<MakerWay, NotOffered>(), ways("copilot", all.copy(node = 22)).second)
     assertEquals(mapOf(MakerWay.NPM to NotOffered.NodeTooOld(null, 22)), ways("copilot", all.copy(node = null)).second)
-    // Its maker names no version.
-    assertEquals(emptyMap<MakerWay, NotOffered>(), ways("opencode", all.copy(node = null)).second)
+    // Its maker names no version: any that runs will do, and one that says nothing does not count.
+    assertEquals(emptyMap<MakerWay, NotOffered>(), ways("opencode", all.copy(node = 12)).second)
+    assertEquals(setOf(MakerWay.NPM), ways("opencode", all.copy(node = null)).second.keys)
   }
 
   @Test

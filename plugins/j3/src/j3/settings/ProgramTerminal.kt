@@ -18,27 +18,23 @@ private const val NO_CONNECTOR_MS = 15_000L
 
 /** The terminal of one command that changes the program of an agent. The command is started once, whatever window shows it. */
 internal interface CommandTerminal : Disposable {
-  /** What a window shows. The first call starts the command. Null when that failed. On the UI thread. */
+  /** What a window shows. The command starts when the first window that has it is shown. Null when that failed. On the UI thread. */
   val component: JComponent?
 
   /** Runs [show], which opens the first window with [component] in it. On the UI thread. */
   fun begin(show: () -> Unit)
 }
 
-/** The variables that a terminal gives its program, whatever the environment says. */
-private val OF_THE_TERMINAL = setOf("TERM", "COLORTERM", "TERMINAL_EMULATOR", "TERM_SESSION_ID")
-
-/** The encoding that a terminal gives its program when the environment names none. */
-private val ENCODING = setOf("LANG", "LC_ALL", "LC_CTYPE")
-
 /**
- * The environment of a command in a terminal: [env] as it is, and of what the platform made of it ([configured]) only what a
- * terminal has to say. The platform lets the variables that a project sets for its terminals win.
+ * The environment of a command in a terminal: [env] as it is, and what a terminal has to say of itself. The platform would let
+ * the variables win that a project sets for its terminals, also those of a terminal.
  */
-internal fun terminalEnvironment(env: Map<String, String>, configured: Map<String, String>): Map<String, String> {
-  val encoding = if (ENCODING.any { it in env }) emptyMap() else configured.filterKeys { it in ENCODING }
-  return env + encoding + configured.filterKeys { it in OF_THE_TERMINAL }
-}
+internal fun terminalEnvironment(env: Map<String, String>, mac: Boolean = System.getProperty("os.name").orEmpty().startsWith("Mac", ignoreCase = true)): Map<String, String> = env + mapOf(
+  "TERM" to "xterm-256color", "COLORTERM" to "truecolor", "TERMINAL_EMULATOR" to "JetBrains-JediTerm", "TERM_SESSION_ID" to java.util.UUID.randomUUID().toString(),
+) + if (mac && ENCODING.none { it in env }) mapOf("LC_CTYPE" to "UTF-8") else emptyMap()
+
+/** The variables that name an encoding. A Mac app started from the Dock has none of them. */
+private val ENCODING = setOf("LANG", "LC_ALL", "LC_CTYPE")
 
 /** Runs [start] in a terminal of the platform. j3 types nothing into it, and reads and keeps nothing of it. [watch] follows its process. */
 internal class ProgramTerminal(private val project: Project?, private val start: SignInStart, private val watch: CommandWatch) : CommandTerminal {
@@ -58,7 +54,7 @@ internal class ProgramTerminal(private val project: Project?, private val start:
         override fun configureStartupOptions(baseOptions: ShellStartupOptions): ShellStartupOptions =
           super.configureStartupOptions(baseOptions).let { made ->
             // Put back last: the platform can also change the words of a shell.
-            made.builder().shellCommand(start.argv).envVariables(terminalEnvironment(start.env, made.envVariables)).build()
+            made.builder().shellCommand(start.argv).envVariables(terminalEnvironment(start.env)).build()
           }
       }
       val options = shellStartupOptions(start.folder) { it.shellCommand(start.argv).envVariables(start.env).processType(TerminalProcessType.NON_SHELL) }

@@ -74,7 +74,7 @@ import javax.swing.JPanel
 
 /** What the window can do. */
 internal class InstallWindowActions(
-  val pick: (Int) -> Unit, val run: () -> Unit, val look: () -> Unit, val close: () -> Unit, val act: (InstallAction) -> Unit, val browse: (String) -> Unit,
+  val pick: (Int) -> Unit, val run: () -> Unit, val look: () -> Unit, val close: () -> Unit, val act: (InstallAction, UpdateOffer?) -> Unit, val browse: (String) -> Unit,
 )
 
 /** The width of the window, and of its names of facts (board `.win`, `.fx`). */
@@ -197,7 +197,7 @@ internal fun InstallBottom(name: String, shown: InstallShown, end: InstallEnd?, 
     is InstallShown.Ran -> end != null && InstallAction.HOW_TO_INSTALL in end.actions
     else -> true
   }
-  Foot(link = { if (page) LinkText(InstallAction.HOW_TO_INSTALL.label) { actions.act(InstallAction.HOW_TO_INSTALL) } }) {
+  Foot(link = { if (page) LinkText(InstallAction.HOW_TO_INSTALL.label) { actions.act(InstallAction.HOW_TO_INSTALL, null) } }) {
     when (shown) {
       is InstallShown.Choose -> {
         val cancel = remember { FocusRequester() }
@@ -217,7 +217,7 @@ internal fun InstallBottom(name: String, shown: InstallShown, end: InstallEnd?, 
         for (action in end?.actions.orEmpty()) if (action != InstallAction.HOW_TO_INSTALL && action != InstallAction.OPEN_TERMINAL) {
           val tip = if (action == InstallAction.HAS_ENDED) versionWord("gate.hasEndedTip") else ""
           KitTooltip(tip, enabled = tip.isNotEmpty()) {
-            KitButton(action.label, { actions.act(action) }, kind = if (action == InstallAction.SIGN_IN) ButtonKind.Primary else ButtonKind.Default)
+            KitButton(action.label, { actions.act(action, end?.update) }, kind = if (action == InstallAction.SIGN_IN) ButtonKind.Primary else ButtonKind.Default)
           }
         }
       }
@@ -248,18 +248,24 @@ internal fun canUpdate(ready: Readiness?): Boolean = ready != null && ready.upda
 
 /** The words of [run] of the agent [agentId], with what the app knows of it now. */
 internal fun installEndNow(agentId: String, name: String, run: InstallRun, ready: Readiness?, hidden: Collection<String>): InstallEnd? =
-  installEnd(run, name, minimumOf(agentId), System.getProperty("user.home"), SignInTerminal.offered(agentId), canUpdate(ready), agentId !in hidden)
+  updateOf(agentId, name, run, ready).let { update ->
+    installEnd(run, name, minimumOf(agentId), System.getProperty("user.home"), SignInTerminal.offered(agentId), update != null, agentId !in hidden)?.copy(update = update)
+  }
 
-/** Does [action] for the agent [agentId], in the window, in Settings and in a thread alike. On the UI thread. */
-internal fun runInstallAction(action: InstallAction, project: Project?, parent: Component?, agentId: String, name: String) {
+/** The update of the program that [ready] names; null when it cannot update itself. A press is for what was shown, and is refused when that has changed. */
+internal fun updateOf(agentId: String, name: String, ready: Readiness?): UpdateOffer? =
+  (ready?.found as? ProgramFound.There)?.program?.takeIf { canUpdate(ready) }?.let { UpdateOffer(agentId, name, it, ready.version) }
+
+/** As above, for the program that [run] installed: none when another one, or another version, is known by now. */
+internal fun updateOf(agentId: String, name: String, run: InstallRun, ready: Readiness?): UpdateOffer? =
+  updateOf(agentId, name, ready)?.takeIf { run is InstallRun.Installed && it.version == run.version }
+
+/** Does [action] for the agent [agentId], in the window and in a thread alike. [update]: what `Update` was drawn for. On the UI thread. */
+internal fun runInstallAction(action: InstallAction, project: Project?, parent: Component?, agentId: String, name: String, update: UpdateOffer? = null) {
   when (action) {
     InstallAction.SIGN_IN -> SignInTerminal.open(project, parent, agentId, name)
     InstallAction.TURN_ON -> J3SettingsService.getInstance().change { it.copy(hiddenAgents = it.hiddenAgents - agentId) }
-    InstallAction.UPDATE -> {
-      val ready = AgentStatesService.getInstance().book.all.value[agentId]
-      val program = (ready?.found as? ProgramFound.There)?.program ?: return
-      AgentUpdatesService.getInstance().press(project, parent, UpdateOffer(agentId, name, program, ready.version))
-    }
+    InstallAction.UPDATE -> if (update != null) AgentUpdatesService.getInstance().press(project, parent, update)
     InstallAction.HOW_TO_UPDATE, InstallAction.HOW_TO_INSTALL -> installPage(agentId)?.let { BrowserUtil.browse(it) }
     InstallAction.LOCATE -> locateProgram(project, parent, agentId, name)
     InstallAction.TRY_AGAIN -> openInstall(project, parent, agentId)
@@ -314,11 +320,11 @@ private class InstallWindow(private val project: Project?, parent: Component?, p
   DialogWrapper(project, parent, true, IdeModalityType.IDE) {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.EDT + ModalityState.any().asContextElement())
   private val installs = AgentInstallsService.getInstance().installs
-  private val model = InstallModel(scope, agentId, { installs.offer(agentId) }, { shown -> installs.start(project, shown) { place(it) } }, installs.runs, last)
+  private val model = InstallModel(scope, agentId, { again -> installs.offer(agentId, again) }, { shown -> installs.start(project, shown) { place(it) } }, installs.runs, last)
   private val middle = JPanel(BorderLayout())
   private val panels = ArrayList<JComponent>()
 
-  private val actions = InstallWindowActions(pick = model::pick, run = model::run, look = model::look, close = { close(CANCEL_EXIT_CODE) }, act = ::act, browse = { BrowserUtil.browse(it) })
+  private val actions = InstallWindowActions(pick = model::pick, run = model::run, look = { model.look() }, close = { close(CANCEL_EXIT_CODE) }, act = ::act, browse = { BrowserUtil.browse(it) })
 
   init {
     title = versionWord("install.title", name)
@@ -337,17 +343,20 @@ private class InstallWindow(private val project: Project?, parent: Component?, p
 
   override fun getPreferredFocusedComponent(): JComponent? = panels.firstOrNull()
 
-  /** Puts the [terminal] into the window. The first call starts its command, also when the window was closed meanwhile. */
+  /**
+   * Puts the [terminal] into the window. The command starts when it is on show: when this window was closed right after Run, another
+   * one shows it. A terminal without a window would wait for every modal window to close.
+   */
   private fun place(terminal: CommandTerminal) {
+    if (isDisposed) return openInstall(project, null, agentId, last = true)
     val component = terminal.component ?: return
-    if (isDisposed) return
     middle.removeAll()
     component.preferredSize = Dimension(KitSwing.space(INSTALL_WIDTH), KitSwing.space(TERMINAL_HEIGHT))
     middle.add(component, BorderLayout.CENTER)
     repack()
   }
 
-  private fun act(action: InstallAction) {
+  private fun act(action: InstallAction, update: UpdateOffer?) {
     when (action) {
       // The ways again, in this window: nothing runs before Run.
       InstallAction.TRY_AGAIN -> {
@@ -360,7 +369,7 @@ private class InstallWindow(private val project: Project?, parent: Component?, p
       InstallAction.SIGN_IN, InstallAction.UPDATE -> {
         val over = window?.owner
         close(OK_EXIT_CODE)
-        runInstallAction(action, project, over, agentId, name)
+        runInstallAction(action, project, over, agentId, name, update)
       }
       InstallAction.LOCATE -> if (locateProgram(project, contentPane, agentId, name)) close(OK_EXIT_CODE)
     }

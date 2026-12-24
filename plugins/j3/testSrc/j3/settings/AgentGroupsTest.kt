@@ -85,6 +85,9 @@ class AgentGroupsTest {
     val failed = row("antigravity", install = InstallRun.NotThere(1))
     assertEquals("The installation did not finish (exit 1) · see the terminal" to RowTone.BAD, failed.words to failed.tone)
     assertEquals(listOf(AgentButton.OPEN_TERMINAL, AgentButton.LOCATE, AgentButton.INSTALL_HERE), failed.buttons())
+    // Its terminal is the install's; that of a row about anything else is the update's.
+    assertTrue(failed.ofInstall && row("antigravity", install = InstallRun.Unseen(false)).ofInstall)
+    assertFalse(row("antigravity", "1.6.3", install = InstallRun.Installed("1.6.3", false, true, 0)).ofInstall)
     assertEquals("The installation did not finish · see the terminal", row("antigravity", install = InstallRun.NotThere(null)).words)
     assertEquals("Not found on PATH", row("antigravity", install = InstallRun.NotThere(0)).words)
     // It was installed in another way since.

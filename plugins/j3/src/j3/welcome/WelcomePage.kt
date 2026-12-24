@@ -87,7 +87,7 @@ internal class WelcomeActions(
   val addProject: () -> Unit, val startWithoutProject: () -> Unit,
   /** The maker's page: how to install or to update. */
   val page: (agentId: String) -> Unit = {},
-  val update: (agentId: String) -> Unit = {},
+  val update: (j3.settings.UpdateOffer) -> Unit = {},
   val lookAgain: () -> Unit = {},
   /** Opens the settings where the program of an agent is located. */
   val locate: () -> Unit = {},
@@ -192,7 +192,7 @@ internal fun WelcomeCard(agents: WelcomeAgents, signInNote: String?, actions: We
               when (action) {
                 WelcomeAction.USE -> if (!shown.used) KitButton(action.label, { actions.use(shown.row.id) })
                 WelcomeAction.INSTALL, WelcomeAction.UPDATE -> KitButton(action.label, { actions.page(shown.row.id) })
-                WelcomeAction.RUN_UPDATE -> KitButton(action.label, { actions.update(shown.row.id) })
+                WelcomeAction.RUN_UPDATE -> KitButton(action.label, { shown.update?.let(actions.update) })
                 WelcomeAction.SIGN_IN -> KitButton(action.label, { actions.signIn(shown.row.id) })
               }
             }
@@ -267,7 +267,7 @@ private fun EmptyArea(project: Project) {
             addAgent = { showJ3Settings(project, SettingsPage.AGENTS) },
             install = { id -> j3.settings.openInstall(project, null, id) },
             page = { id -> j3.settings.installPage(id)?.let { com.intellij.ide.BrowserUtil.browse(it) } },
-            update = { id -> j3.settings.runInstallAction(j3.settings.InstallAction.UPDATE, project, null, id, nameOf(id)) },
+            update = { offer -> j3.settings.AgentUpdatesService.getInstance().press(project, null, offer) },
             lookAgain = { states.refresh(anew = true) },
             locate = { showJ3Settings(project, SettingsPage.AGENTS, j3.settings.AGENTS_TO_INSTALL) },
             flip = { id -> settings.change { it.copy(hiddenAgents = j3.settings.flipped(it.hiddenAgents, id)) } },

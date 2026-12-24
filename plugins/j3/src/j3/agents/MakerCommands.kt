@@ -121,7 +121,8 @@ private fun notOffered(command: MakerCommand, tools: ToolsHere): NotOffered? {
     }
     MakerWay.NPM -> when {
       !tools.npm -> NotOffered.Missing("npm")
-      command.node != null && (tools.node == null || tools.node < command.node) -> NotOffered.NodeTooOld(tools.node, command.node)
+      // npm runs on Node.js: one that says no version does not count, whatever the maker asks for.
+      tools.node == null || (command.node != null && tools.node < command.node) -> NotOffered.NodeTooOld(tools.node, command.node ?: 0)
       else -> null
     }
   }

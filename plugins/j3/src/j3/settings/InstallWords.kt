@@ -19,7 +19,9 @@ enum class InstallAction(val label: String) {
 }
 
 /** Where an install stands, in words: the [line] in the colour of its [tone], what stands under it, and what can be done. */
-data class InstallEnd(val line: String, val tone: OutcomeTone, val more: String, val actions: List<InstallAction>)
+data class InstallEnd(val line: String, val tone: OutcomeTone, val more: String, val actions: List<InstallAction>,
+                      /** The program and the version that the words name: `Update` is for these. */
+                      val update: UpdateOffer? = null)
 
 /** What the command of [command] does, before it runs. */
 fun whatItDoes(command: MakerCommand): String = when (command.way) {

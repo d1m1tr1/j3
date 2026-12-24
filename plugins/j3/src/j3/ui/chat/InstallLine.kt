@@ -24,7 +24,9 @@ import kotlinx.coroutines.flow.StateFlow
 enum class InstallMark { RING, BADGE, WARN }
 
 /** The line over the box of a thread about the install of its agent (board V15). [close]: the user can hide it. */
-data class InstallLine(val agentId: String, val agentName: String, val mark: InstallMark, val text: String, val links: List<InstallAction>, val close: Boolean)
+data class InstallLine(val agentId: String, val agentName: String, val mark: InstallMark, val text: String, val links: List<InstallAction>, val close: Boolean,
+                       /** What `Update` in it is for. */
+                       val update: j3.settings.UpdateOffer? = null)
 
 /**
  * The line for [run]. [signedIn] is what the agent said of its sign-in, [signIn] whether j3 can open that, [canUpdate] whether
@@ -61,10 +63,17 @@ internal fun installLine(run: InstallRun, agentId: String, agentName: String, mi
 internal class FollowedInstall(known: InstallOf?) {
   private var known: Long? = known?.number
   private var follows: Long? = null
+  private var agent: String? = null
 
   /** What of [install] the thread shows now; null for nothing. [needs]: its agent has no program to start. [running]: a message is on its way, or a turn runs. */
   @Synchronized
-  fun shown(install: InstallOf?, needs: Boolean, running: Boolean): InstallRun? {
+  fun shown(install: InstallOf?, needs: Boolean, running: Boolean, agentId: String): InstallRun? {
+    if (agent != agentId) {
+      // Another agent: what became of its installs before is nothing new.
+      if (agent != null) known = install?.number
+      follows = null
+      agent = agentId
+    }
     if (install == null) return null
     val new = install.number != known
     known = install.number
@@ -85,7 +94,7 @@ internal class FollowedInstall(known: InstallOf?) {
 /** The installs as a thread sees them. A test gives its own. */
 class ThreadInstalls(
   runs: StateFlow<Map<String, InstallOf>>? = null,
-  val act: (InstallAction, agentId: String, agentName: String) -> Unit = { action, id, name -> runInstallAction(action, null, null, id, name) },
+  val act: (InstallAction, agentId: String, agentName: String, update: j3.settings.UpdateOffer?) -> Unit = { action, id, name, update -> runInstallAction(action, null, null, id, name, update) },
   val open: (agentId: String) -> Unit = { openInstall(null, null, it) },
   val signInOffered: (agentId: String) -> Boolean = SignInTerminal::offered,
 ) {

@@ -24,7 +24,7 @@ class InstallModelTest {
     val runs = MutableStateFlow(if (before == null) emptyMap() else mapOf(agentId to before))
     val started = CopyOnWriteArrayList<ShownCommand>()
     @Volatile var answer: suspend (ShownCommand) -> InstallStart = { InstallStart.STARTED }
-    val model = InstallModel(scope, agentId, { installOffer(agentId, tools) }, { started += it; answer(it) }, runs, last)
+    val model = InstallModel(scope, agentId, { _ -> installOffer(agentId, tools) }, { started += it; answer(it) }, runs, last)
     fun says(number: Long, run: InstallRun) { runs.value += agentId to InstallOf(number, run, MAKER_COMMANDS.getValue(agentId).first()) }
     suspend fun choose() = model.shown.first { it is InstallShown.Choose && !it.pressed } as InstallShown.Choose
   }
