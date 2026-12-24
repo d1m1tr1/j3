@@ -1211,7 +1211,10 @@ fun threadsPanelState(
       // The count comes first: the end of a long subtitle is cut off.
       // A check that runs is said before the count: it is what the thread is doing now.
       checkMarks = thread.checkedBy.take(CHECK_MARKS).map { agentMark(it) to "Checked by $it" },
-      talked = thread.talked.firstOrNull()?.let { j3.talk.talkedTo(it.title) }.orEmpty(),
+      talked = thread.talked.firstOrNull()?.let { talked ->
+        val live = runCatching { j3.sessions.ThreadSessions.getInstance().store.get(talked.thread)?.title }.getOrNull() ?: talked.title
+        j3.talk.talkedTo(live)
+      }.orEmpty(),
       startedBy = starter(thread),
       projectLabel = if (scratch) NO_PROJECT else project(thread),
       projectMark = if (scratch) null else projectColor(project(thread)),

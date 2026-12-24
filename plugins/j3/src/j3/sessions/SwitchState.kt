@@ -55,7 +55,10 @@ internal fun identityOf(agent: AgentDefinition): AgentIdentity = AgentIdentity(a
  * continues; [J3Thread.checkedBy], the last answer, and an outcome DONE, FAILED or STOPPED with its problem and
  * subagents, which are facts of the last turn. [J3Thread.live] is the live work's own to write.
  */
-internal fun switched(thread: J3Thread, from: AgentDefinition, to: AgentDefinition, mode: PermissionMode): J3Thread {
+internal fun switched(
+  thread: J3Thread, from: AgentDefinition, to: AgentDefinition, mode: PermissionMode,
+  secrets: Collection<String>, nextTitleNumber: () -> Long,
+): J3Thread {
   val limited = thread.outcome == TurnOutcome.LIMITED
   // A mode that the user picked since the last change is what they want in this thread, also after a return.
   val back = thread.previous?.let { before ->
@@ -74,7 +77,7 @@ internal fun switched(thread: J3Thread, from: AgentDefinition, to: AgentDefiniti
     agentId = to.id, segment = thread.segment + 1, previous = back, handoffDue = true, opening = true, openingAs = identityOf(to), handoffIfNew = false, agentStandIn = false,
     permissionMode = mode, modeBeforePlan = null,
     outcome = if (limited) null else thread.outcome, problem = if (limited) null else thread.problem,
-    nameToSend = j3.threads.nameFor(thread)?.let { j3.threads.NameToSend(it, (thread.nameToSend?.number ?: 0L) + 1L, thread.title) },
+    nameToSend = j3.threads.nameFor(thread, secrets)?.let { j3.threads.NameToSend(it, nextTitleNumber(), thread.title) },
   )
 }
 
@@ -88,7 +91,7 @@ internal fun renewed(thread: J3Thread, to: AgentDefinition, mode: PermissionMode
     segment = thread.segment + 1, openingAs = identityOf(to), sessionId = null, usage = thread.usage?.afterSession(), modelId = null, modelUnlisted = false, effortId = null,
     permissionMode = mode, modeBeforePlan = if (mode == thread.permissionMode) thread.modeBeforePlan else null,
   )
-  val next = switched(thread, to, to, mode)
+  val next = switched(thread, to, to, mode, secrets = emptyList(), nextTitleNumber = { (thread.nameToSend?.number ?: 0L) + 1L })
   return reached(next, next.segment)
 }
 
@@ -97,10 +100,12 @@ internal fun renewed(thread: J3Thread, to: AgentDefinition, mode: PermissionMode
  * carries the conversation. The session of the agent before a change that waits knows what the rewind hid, and is
  * over too: the way back then carries the visible conversation. [settled] is the newest attempt of a handover so far.
  */
-internal fun sessionEnded(thread: J3Thread, settled: String?): J3Thread = thread.copy(
+internal fun sessionEnded(
+  thread: J3Thread, settled: String?, secrets: Collection<String>, nextTitleNumber: () -> Long,
+): J3Thread = thread.copy(
   sessionId = null, handoffDue = true, handoffSettled = settled ?: thread.handoffSettled, usage = thread.usage?.afterSession(),
   previous = thread.previous?.let { it.copy(sessionId = null, handoffDue = true, usage = it.usage?.afterSession()) },
-  nameToSend = thread.nameToSend ?: j3.threads.nameFor(thread)?.let { j3.threads.NameToSend(it, 1L, thread.title) },
+  nameToSend = thread.nameToSend ?: j3.threads.nameFor(thread, secrets)?.let { j3.threads.NameToSend(it, nextTitleNumber(), thread.title) },
 )
 
 /** [thread] without what a session, or the agent that had it, left on it. */

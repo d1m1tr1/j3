@@ -136,11 +136,115 @@ class ThreadSessionTitleTest {
 
     val from = j3.agents.AgentDefinitions.claude
     val to = j3.agents.AgentDefinitions.codex
-    val switched = switched(store.get(t.id)!!, from, to, PermissionMode.SUPERVISED)
+    val switched = switched(store.get(t.id)!!, from, to, PermissionMode.SUPERVISED, emptyList()) { store.nextTitleNumber(t.id, store.get(t.id)!!) }
     assertEquals(second, switched.previous?.nameToSend)
     assertEquals("First", switched.nameToSend?.text)
+    assertTrue(switched.nameToSend!!.number > second.number)
     val back = returned(switched, from)
     assertEquals(second, back.nameToSend)
+
+    // Session secret is masked in switched() and sessionEnded().
+    val secret = "sess-tok-secret-not-token-shaped-123456"
+    val withSecret = store.get(t.id)!!.copy(title = "Use $secret", firstPrompt = "Use $secret", nameToSend = null)
+    val swSecret = switched(withSecret, from, to, PermissionMode.SUPERVISED, listOf(secret)) { 99L }
+    assertTrue(swSecret.nameToSend == null || !swSecret.nameToSend!!.text.contains("sess-tok-secret"))
+    val endedSecret = sessionEnded(withSecret, null, listOf(secret)) { 100L }
+    assertTrue(endedSecret.nameToSend == null || !endedSecret.nameToSend!!.text.contains("sess-tok-secret"))
+    val endedPlain = sessionEnded(store.get(t.id)!!.copy(nameToSend = null), null, emptyList()) { 101L }
+    assertEquals(101L, endedPlain.nameToSend?.number)
+  }
+
+  @Test
+  fun `agent that always refuses across 50 chunks gets exactly 2 setTitle calls, and one that hangs gets 1`() = withTempHome {
+    agentTest { bg ->
+      val store = ThreadStore()
+      val refusingCalls = AtomicInteger(0)
+      val refusing = AgentDefinition("custom:ref50", "Ref50", learnsModes = true) {
+        object : AgentConnection {
+          override val canSetTitle: Boolean = true
+          override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit) = SessionInfo("s1", emptyList(), null)
+          override fun prompt(text: String): Flow<AgentEvent> = flow {
+            repeat(50) { emit(AgentEvent.MessageChunk("c$it ")) }
+            delay(30)
+            emit(AgentEvent.TurnEnded("end_turn"))
+          }
+          override suspend fun setTitle(title: String): Boolean {
+            refusingCalls.incrementAndGet()
+            return false
+          }
+          override suspend fun answerPermission(requestId: String, choiceId: String?) {}
+          override suspend fun selectModel(modelId: String) {}
+          override suspend fun selectEffort(effortId: String) {}
+          override suspend fun selectMode(modeId: String) = true
+          override suspend fun cancel() {}
+          override fun close() {}
+        }
+      }
+      val t1 = store.create("/tmp", "custom:ref50", null, "New thread")
+      ThreadSession(t1.id, store, refusing, bg).send("Flood test message")
+      delay(60)
+      assertEquals(2, refusingCalls.get(), "expected 1 at first event + 1 retry after end_turn")
+
+      // Refusal arriving AFTER end_turn still triggers exactly 1 retry.
+      val lateCalls = AtomicInteger(0)
+      val lateRefusal = CompletableDeferred<Unit>()
+      val late = AgentDefinition("custom:late", "Late", learnsModes = true) {
+        object : AgentConnection {
+          override val canSetTitle: Boolean = true
+          override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit) = SessionInfo("s2", emptyList(), null)
+          override fun prompt(text: String): Flow<AgentEvent> = flow {
+            emit(AgentEvent.MessageChunk("hi"))
+            emit(AgentEvent.TurnEnded("end_turn"))
+          }
+          override suspend fun setTitle(title: String): Boolean {
+            if (lateCalls.incrementAndGet() == 1) lateRefusal.await()
+            return false
+          }
+          override suspend fun answerPermission(requestId: String, choiceId: String?) {}
+          override suspend fun selectModel(modelId: String) {}
+          override suspend fun selectEffort(effortId: String) {}
+          override suspend fun selectMode(modeId: String) = true
+          override suspend fun cancel() {}
+          override fun close() {}
+        }
+      }
+      val t2 = store.create("/tmp", "custom:late", null, "New thread")
+      ThreadSession(t2.id, store, late, bg).send("Late refusal test")
+      delay(20)
+      lateRefusal.complete(Unit)
+      delay(50)
+      assertEquals(2, lateCalls.get(), "late refusal after end_turn must still retry once")
+
+      // Agent that never answers gets exactly 1 request.
+      val hangingCalls = AtomicInteger(0)
+      val hangGate = CompletableDeferred<Unit>()
+      val hanging = AgentDefinition("custom:hang", "Hang", learnsModes = true) {
+        object : AgentConnection {
+          override val canSetTitle: Boolean = true
+          override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit) = SessionInfo("s3", emptyList(), null)
+          override fun prompt(text: String): Flow<AgentEvent> = flow {
+            repeat(10) { emit(AgentEvent.MessageChunk("h$it")) }
+            emit(AgentEvent.TurnEnded("end_turn"))
+          }
+          override suspend fun setTitle(title: String): Boolean {
+            hangingCalls.incrementAndGet()
+            hangGate.await()
+            return false
+          }
+          override suspend fun answerPermission(requestId: String, choiceId: String?) {}
+          override suspend fun selectModel(modelId: String) {}
+          override suspend fun selectEffort(effortId: String) {}
+          override suspend fun selectMode(modeId: String) = true
+          override suspend fun cancel() {}
+          override fun close() {}
+        }
+      }
+      val t3 = store.create("/tmp", "custom:hang", null, "New thread")
+      ThreadSession(t3.id, store, hanging, bg).send("Hang test message")
+      delay(50)
+      assertEquals(1, hangingCalls.get(), "hanging agent must get only 1 setTitle request")
+      hangGate.complete(Unit)
+    }
   }
 
   @Test

@@ -1455,7 +1455,7 @@ class ThreadSession(
       when (val fit = switchFit(current, target, known)) {
         is SwitchFit.Refused -> SwitchResult.Refused(fit.reason) to null
         is SwitchFit.Fits -> if (again == null || identityOf(again) != seen.to || fit.mode != seen.mode || fit.note != seen.modeNote || current.segment != seen.segment || cutsNow() != seen.cuts) SwitchResult.LookAgain to null
-                             else SwitchResult.Done to Changed(switched(current, from, target, fit.mode), again)
+                             else SwitchResult.Done to Changed(switched(current, from, target, fit.mode, talk.secretsOf(threadId)) { store.nextTitleNumber(threadId, current) }, again)
       }
     }
   }
@@ -2694,6 +2694,7 @@ class ThreadSession(
         return@update it
       }
       run.was = it
+      titleState?.let { st -> synchronized(st.lock) { st.sentThisTurn = false; st.turnEndedNormally = false; st.retried = false; st.refused = null } }
       val autoTitle = if (first && !it.isReview && from == null) {
         text.trim().lineSequence().first().ifBlank { message.attachments.firstOrNull()?.name ?: message.quotes.firstOrNull()?.let { q -> quoteHead(q.title, q.turn, q.plain) } ?: "" }.take(TITLE_LENGTH)
       }
@@ -2804,9 +2805,25 @@ class ThreadSession(
     return true
   }
 
-  private class TitleSend(val entry: j3.threads.NameToSend, val sessionId: String?, val agentId: String, val retryOnEnd: Boolean)
+  private class TitleSend(val entry: j3.threads.NameToSend, val sessionId: String?, val agentId: String)
 
-  @Volatile private var titleRetryDue: Long? = null
+  /** Per-connection state for `session/set_title` (#99); reset whenever a new connection starts so nothing leaks across agents. */
+  private class TitleConnState(val connection: AgentConnection) {
+    val lock = Any()
+    var sentThisTurn = false
+    var refused: j3.threads.NameToSend? = null
+    var turnEndedNormally = false
+    var retried = false
+    var lastSend: TitleSend? = null
+  }
+
+  @Volatile private var titleState: TitleConnState? = null
+
+  private fun titleStateFor(conn: AgentConnection): TitleConnState {
+    val existing = titleState
+    if (existing != null && existing.connection === conn) return existing
+    return TitleConnState(conn).also { titleState = it }
+  }
 
   private val titleQueue = TitleQueue(
     scope,
@@ -2814,48 +2831,77 @@ class ThreadSession(
       val conn = connection ?: return@TitleQueue false
       val snapshot = store.get(threadId) ?: return@TitleQueue false
       if (!conn.canSetTitle) return@TitleQueue false
-      val retry = titleRetryDue == entry.number
-      val sentFor = TitleSend(entry, snapshot.sessionId, snapshot.agentId, retry)
-      lastTitleSend = sentFor
+      val state = titleStateFor(conn)
+      synchronized(state.lock) { state.lastSend = TitleSend(entry, snapshot.sessionId, snapshot.agentId) }
       val ok = conn.setTitle(entry.text)
-      if (!ok && retry) {
-        // Refused during the first event: retry once after the reply finishes cleanly.
-        titleRefusedForRetry = entry
+      if (!ok) {
+        val retryNow = synchronized(state.lock) {
+          if (state.connection !== connection) false
+          else if (state.turnEndedNormally && !state.retried) {
+            state.retried = true
+            state.refused = null
+            true
+          }
+          else {
+            state.refused = entry
+            false
+          }
+        }
+        if (retryNow) {
+          val current = store.get(threadId)?.let { j3.threads.effectiveNameToSend(it) }
+          if (current != null && current.number == entry.number) sendTitleIfActive(current)
+        }
       }
-      else if (ok && retry) {
-        titleRetryDue = null
-        titleRefusedForRetry = null
+      else {
+        synchronized(state.lock) {
+          if (state.refused?.number == entry.number) state.refused = null
+        }
       }
       ok
     },
     onSent = { entry ->
-      val sentFor = lastTitleSend?.takeIf { it.entry.number == entry.number } ?: return@TitleQueue
+      val state = titleState ?: return@TitleQueue
+      val sentFor = synchronized(state.lock) { state.lastSend?.takeIf { it.entry.number == entry.number } } ?: return@TitleQueue
       store.clearNameToSendIfMatch(threadId, entry.number, sentFor.sessionId, sentFor.agentId)
     },
   )
 
-  @Volatile private var lastTitleSend: TitleSend? = null
-  @Volatile private var titleRefusedForRetry: j3.threads.NameToSend? = null
-
   /** Sends [entry] to the active agent connection if it supports session titles (#99). Never starts an agent. */
-  internal fun sendTitleIfActive(entry: j3.threads.NameToSend, allowRetry: Boolean = false) {
-    if (allowRetry) titleRetryDue = entry.number
+  internal fun sendTitleIfActive(entry: j3.threads.NameToSend) {
     if (connection?.canSetTitle == true) titleQueue.offer(entry)
   }
 
-  /** Sends a pending name when the first non-failure event of a turn arrives (or good end). */
+  /** Sends a pending name at most once per turn, on the first non-failure event (or good end). */
   private fun sendDueTitleOnFirstEvent() {
+    val conn = connection ?: return
+    val state = titleStateFor(conn)
+    val shouldSend = synchronized(state.lock) {
+      if (state.sentThisTurn) false else {
+        state.sentThisTurn = true
+        true
+      }
+    }
+    if (!shouldSend) return
     val due = store.get(threadId)?.let { j3.threads.effectiveNameToSend(it) } ?: return
-    sendTitleIfActive(due, allowRetry = true)
+    sendTitleIfActive(due)
   }
 
-  /** If the first-event title send was refused, retry it once after a clean turn end. */
+  /** If the first-event title send was refused (or finishes refused later), retry it once after a clean turn end. */
   private fun retryRefusedTitleIfDue() {
-    val retry = titleRefusedForRetry ?: return
-    titleRefusedForRetry = null
-    titleRetryDue = null
+    val conn = connection ?: return
+    val state = titleStateFor(conn)
+    val retry = synchronized(state.lock) {
+      state.turnEndedNormally = true
+      val pending = state.refused
+      if (pending != null && !state.retried) {
+        state.retried = true
+        state.refused = null
+        pending
+      }
+      else null
+    } ?: return
     val current = store.get(threadId)?.let { j3.threads.effectiveNameToSend(it) } ?: return
-    if (current.number == retry.number) sendTitleIfActive(current, allowRetry = false)
+    if (current.number == retry.number) sendTitleIfActive(current)
   }
 
   /** Gets the agent for the message. False when there is none, and after a Stop. */
@@ -4300,7 +4346,7 @@ class ThreadSession(
     settleAside()
     val newest = newestHandover(store.transcript(threadId), store.get(threadId)?.segment)
     // What that session cost and how full its context was is over with it. The account's limits are not.
-    store.update(threadId) { sessionEnded(it, newest?.attempt) }
+    store.update(threadId) { sessionEnded(it, newest?.attempt, talk.secretsOf(threadId)) { store.nextTitleNumber(threadId, it) } }
   }
 
   /**
@@ -6422,6 +6468,7 @@ class ThreadSession(
             startedWith = info.programVersion to info.canResume
             modeDue = fresh
             connection = fresh
+            titleState = TitleConnState(fresh)
           }
         }
       }

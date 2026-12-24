@@ -55,7 +55,7 @@ internal class ArtifactsReader(
       val memory = store.transcriptInMemory(thread.id)
       val known = kept[thread.id]?.takeIf { it.updatedAt == thread.updatedAt && it.folder == thread.workDir && it.memory === memory && it.hosts == asked && now - it.at in 0 until KEPT_MS }
       // Looked at before the read: a transcript that changes during the read is read again at the next look.
-      facts += known?.facts ?: factsOf(thread, now, asked).also { kept[thread.id] = Kept(thread.updatedAt, thread.workDir, now, it, memory, asked) }
+      facts += known?.facts?.copy(threadTitle = thread.title) ?: factsOf(thread, now, asked).also { kept[thread.id] = Kept(thread.updatedAt, thread.workDir, now, it, memory, asked) }
     }
     return ArtifactsRead(artifactsOf(facts), facts.mapNotNull { thread -> j3.artifacts.moreLine(thread)?.let { thread.threadId to it } })
   }

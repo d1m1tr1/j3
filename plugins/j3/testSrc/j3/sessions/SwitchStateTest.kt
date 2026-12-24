@@ -41,7 +41,10 @@ class SwitchStateTest {
   )
   private val limited = thread.copy(outcome = TurnOutcome.LIMITED, problem = "limit", limitedUntil = 5_000, continueAt = 5_000, continueAskedAt = 7, limitDismissed = true)
 
-  private fun toCodex(from: J3Thread = thread, mode: PermissionMode = PermissionMode.AUTO) = switched(from, claude, codex, mode)
+  private fun sw(from: J3Thread, a: AgentDefinition, b: AgentDefinition, mode: PermissionMode) =
+    switched(from, a, b, mode, emptyList()) { (from.nameToSend?.number ?: 0L) + 1L }
+
+  private fun toCodex(from: J3Thread = thread, mode: PermissionMode = PermissionMode.AUTO) = sw(from, claude, codex, mode)
 
   @Test
   fun `a switch clears the session, model, effort, usage and the mode after Plan`() {
@@ -88,7 +91,7 @@ class SwitchStateTest {
 
   @Test
   fun `a second switch before anything was sent keeps the first agent as the way back`() {
-    val now = switched(toCodex(), codex, added, PermissionMode.SUPERVISED)
+    val now = sw(toCodex(), codex, added, PermissionMode.SUPERVISED)
     assertEquals(2 to "custom:mine", now.segment to now.agentId)
     assertEquals(AgentIdentity("claude") to PermissionMode.SUPERVISED, now.previous!!.let { it.agent to it.switchedMode })
     assertEquals(PermissionMode.AUTO, now.previous!!.permissionMode)
@@ -97,7 +100,7 @@ class SwitchStateTest {
 
   @Test
   fun `the identity of an added agent has a fingerprint of its command, and nothing of the command`() {
-    val back = switched(thread.copy(agentId = "custom:mine"), added, codex, PermissionMode.SUPERVISED).previous!!
+    val back = sw(thread.copy(agentId = "custom:mine"), added, codex, PermissionMode.SUPERVISED).previous!!
     assertEquals(identityOf(added), back.agent)
     assertTrue(back.agent.command!!.matches(Regex("[0-9a-f]{64}")))
     assertFalse(identityOf(added.copyWith(listOf("/opt/other"))) == back.agent)
@@ -107,9 +110,9 @@ class SwitchStateTest {
 
   @Test
   fun `the way back is to the program that the user confirmed, also when Settings has another one by now`() {
-    val first = switched(thread, claude, added, PermissionMode.SUPERVISED)
+    val first = sw(thread, claude, added, PermissionMode.SUPERVISED)
     val answered = delivered(first, first.segment, carried = true, attempt = null)
-    val before = switched(answered, added.copyWith(listOf("/opt/other")), codex, PermissionMode.SUPERVISED).previous!!
+    val before = sw(answered, added.copyWith(listOf("/opt/other")), codex, PermissionMode.SUPERVISED).previous!!
     assertEquals(identityOf(added), before.agent)
   }
 
@@ -126,24 +129,24 @@ class SwitchStateTest {
   @Test
   fun `a return to a learning agent that was in Plan keeps Plan instead of falling back to Supervised`() {
     val inPlan = thread.copy(agentId = added.id, permissionMode = PermissionMode.PLAN, modeBeforePlan = PermissionMode.AUTO_ACCEPT_EDITS)
-    val away = switched(inPlan, added, claude, PermissionMode.SUPERVISED)
+    val away = sw(inPlan, added, claude, PermissionMode.SUPERVISED)
     val back = returned(away, added)
     assertEquals(PermissionMode.PLAN, back.permissionMode)
     assertEquals(PermissionMode.AUTO_ACCEPT_EDITS, back.modeBeforePlan)
     // Also keeps modeBeforePlan when it is Plan.
     val planAfter = thread.copy(agentId = added.id, permissionMode = PermissionMode.SUPERVISED, modeBeforePlan = PermissionMode.PLAN)
-    val away2 = switched(planAfter, added, claude, PermissionMode.SUPERVISED)
+    val away2 = sw(planAfter, added, claude, PermissionMode.SUPERVISED)
     assertEquals(PermissionMode.PLAN, returned(away2, added).modeBeforePlan)
   }
 
   @Test
   fun `a return keeps a mode that the user picked meanwhile, and gives Supervised when the old agent lacks it`() {
-    val waiting = switched(thread.copy(agentId = "codex"), codex, claude, PermissionMode.AUTO)
+    val waiting = sw(thread.copy(agentId = "codex"), codex, claude, PermissionMode.AUTO)
     assertEquals(PermissionMode.FULL_ACCESS, returned(waiting.copy(permissionMode = PermissionMode.FULL_ACCESS), codex).permissionMode)
     val planned = returned(waiting.copy(permissionMode = PermissionMode.PLAN, modeBeforePlan = PermissionMode.AUTO), codex)
     assertEquals(PermissionMode.SUPERVISED, planned.permissionMode)
     // The mode that the switch changed comes back.
-    val changed = switched(thread, claude, added, PermissionMode.SUPERVISED)
+    val changed = sw(thread, claude, added, PermissionMode.SUPERVISED)
     assertEquals(PermissionMode.AUTO to PermissionMode.AUTO_ACCEPT_EDITS, returned(changed, claude).let { it.permissionMode to it.modeBeforePlan })
     // A mode after Plan that the agent has no more is none.
     assertNull(returned(changed.copy(previous = changed.previous!!.copy(modeBeforePlan = PermissionMode.AUTO)), AgentDefinition("claude", "Claude Code") { error("not started") }).modeBeforePlan)
@@ -152,17 +155,17 @@ class SwitchStateTest {
   @Test
   fun `a mode that the user picked between two switches is the mode of the return`() {
     val picked = toCodex().copy(permissionMode = PermissionMode.SUPERVISED)
-    val again = switched(picked, codex, added, PermissionMode.SUPERVISED)
+    val again = sw(picked, codex, added, PermissionMode.SUPERVISED)
     assertEquals(PermissionMode.SUPERVISED to null, returned(again, claude).let { it.permissionMode to it.modeBeforePlan })
     // One that the agent does not have is Supervised there.
-    val planned = switched(switched(thread.copy(agentId = "codex"), codex, claude, PermissionMode.AUTO).copy(permissionMode = PermissionMode.PLAN), claude, AgentDefinitions.replay, PermissionMode.PLAN)
+    val planned = sw(sw(thread.copy(agentId = "codex"), codex, claude, PermissionMode.AUTO).copy(permissionMode = PermissionMode.PLAN), claude, AgentDefinitions.replay, PermissionMode.PLAN)
     assertEquals(PermissionMode.SUPERVISED, returned(planned, codex).permissionMode)
   }
 
   @Test
   fun `an agent that itself waited for the conversation waits for it again after a return`() {
     val given = delivered(toCodex(), 1, carried = true, attempt = "a").copy(sessionId = "x-1", handoffDue = true)
-    val now = returned(switched(given, codex, claude, PermissionMode.AUTO), codex)
+    val now = returned(sw(given, codex, claude, PermissionMode.AUTO), codex)
     assertTrue(now.handoffDue && now.opening)
     // A thread that was only cut back has one agent, and others may start it as before.
     assertEquals(true to false, returned(toCodex(thread.copy(handoffDue = true)), claude).let { it.handoffDue to it.opening })
@@ -174,7 +177,7 @@ class SwitchStateTest {
     assertEquals(listOf(AgentSegment(0, AgentIdentity("claude"), "Claude Code", used)), once.segments)
     assertSame(once, delivered(once, 1, carried = true, attempt = "a"))
     // For a segment that is over it does nothing.
-    val again = switched(once, codex, claude, PermissionMode.AUTO)
+    val again = sw(once, codex, claude, PermissionMode.AUTO)
     assertSame(again, delivered(again, 1, carried = true, attempt = "a"))
     assertSame(again, reached(again, 1))
   }
@@ -237,7 +240,7 @@ class SwitchStateTest {
     val id = store.create("/repo", "claude", null, "Limited").id
     store.update(id) { it.copy(outcome = TurnOutcome.LIMITED, limitedUntil = 100) }
     store.setContinueAt(id, 100)
-    store.update(id) { switched(it, claude, codex, PermissionMode.SUPERVISED) }
+    store.update(id) { sw(it, claude, codex, PermissionMode.SUPERVISED) }
     j3.usage.ContinueAtReset(store, now = { 200 }) { _, _, _ -> error("sent") }.tick()
     assertNull(store.get(id)!!.continueAt)
   }

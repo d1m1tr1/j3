@@ -52,7 +52,7 @@ class SwitchQueueTest {
     /** The change of the thread itself, as the change of agent makes it. */
     fun change(reservation: Long, from: String = "claude", to: String = "codex") {
       val (old, new) = agents.byId("$from-test")!! to agents.byId("$to-test")!!
-      store.update(id) { switched(it, old, new, PermissionMode.SUPERVISED) }
+      store.update(id) { switched(it, old, new, PermissionMode.SUPERVISED, emptyList()) { 1L } }
       session.takeAgent(new)
       session.endSwitch(reservation, changed = true)
     }

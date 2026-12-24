@@ -594,7 +594,10 @@ fun now(thread: J3Thread, items: List<TranscriptItem>, nowMs: Long, /** The resu
   val progress = plan?.let { taskProgress(it.entries) }
   val all = agentRows(items, nowMs, live)
   val skills = skillsOfTurn(items).take(SKILL_CHIPS).map { name -> plain(pluginOf(name)?.role ?: name.trim(), 40, oneLine = true) }
-  val talked = thread.talked.firstOrNull()
+  val talked = thread.talked.firstOrNull()?.let { t ->
+    val live = runCatching { j3.sessions.ThreadSessions.getInstance().store.get(t.thread)?.title }.getOrNull()
+    if (live != null) t.copy(title = live) else t
+  }
   if (!live && progress == null && all.isEmpty() && skills.isEmpty() && evidence.isEmpty() && talked == null) return null
   val time = thread.turnStartedAt?.takeIf { live }?.let { shortElapsed(((nowMs - it) / 1000).coerceAtLeast(0)) }
   val head = listOfNotNull(detailsText("now.turn").format(turn), time).joinToString(" · ")
