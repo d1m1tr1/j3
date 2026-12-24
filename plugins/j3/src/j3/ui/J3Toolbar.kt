@@ -64,7 +64,7 @@ internal class J3ProjectAction : com.intellij.openapi.wm.impl.ExpandableComboAct
   }
 
   /** The app's mark, as a rounded square before the name. */
-  private val mark = WordMark("j3", brand = true)
+  private val mark = WordMark("J3", brand = true)
 
   override fun updateCustomComponent(component: JComponent, presentation: Presentation) {
     component.putClientProperty("html.disable", true)
