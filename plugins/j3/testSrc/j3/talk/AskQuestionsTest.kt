@@ -207,7 +207,8 @@ class AskQuestionsTest {
         val store = ThreadStore(jdkFileSystem().getPath(home.toString(), "threads"))
         val id = store.create("/repo", "worker", null, "List").id
         val thread = store.update(id) { it.copy(state = ThreadState.WORKING, turnStartedAt = 10L) }
-        TalkService(store, home, { it }, { _, _, _, _, _ -> error("no") }, levels = { Level.OFF }, browserTurn = { 1L }, artifactsEnabled = true).use { talk ->
+        var gone = emptySet<String>()
+        TalkService(store, home, { it }, { _, _, _, _, _ -> error("no") }, levels = { Level.OFF }, browserTurn = { 1L }, artifactsEnabled = true, removed = { gone }).use { talk ->
           val handle = talk.toolsFor(thread)!!
           val ch = java.nio.channels.SocketChannel.open(java.net.StandardProtocolFamily.UNIX).apply {
             connect(java.net.UnixDomainSocketAddress.of(talkSocket(home, id)))
@@ -223,15 +224,22 @@ class AskQuestionsTest {
             send("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}""")
             val tools = Json.parseToJsonElement(r.readLine()).jsonObject.getValue("result").jsonObject.getValue("tools").jsonArray.map { it.jsonObject }
             val names = tools.map { it.getValue("name").jsonPrimitive.content }
-            // While FLUENT_CARDS_ENABLED is false, ask_questions/wait_for/stop_waiting stay hidden and ask_decision stays listed.
-            assertFalse(FLUENT_CARDS_ENABLED)
-            assertFalse(TOOL_ASK_QUESTIONS in names)
-            assertFalse(TOOL_WAIT_FOR in names)
-            assertFalse(TOOL_STOP_WAITING in names)
-            assertTrue(TOOL_ASK_DECISION in names)
-            assertFalse("ask_questions" in instructions)
-            assertFalse("Ask up to four" in instructions)
-            assertFalse("Wait for a run" in instructions)
+            // The cards are built: the agent gets their tools, and ask_decision no more.
+            assertTrue(TOOL_ASK_QUESTIONS in names)
+            assertTrue(TOOL_WAIT_FOR in names)
+            assertTrue(TOOL_STOP_WAITING in names)
+            assertFalse(TOOL_ASK_DECISION in names)
+            assertTrue(names.none { it.startsWith("issue_") }, "$names")
+            assertTrue("Ask up to four" in instructions)
+            assertTrue("Wait for a run" in instructions)
+            // Not in a project that was taken out of j3, and not in a thread that is archived.
+            val facts = talk.facts(id)!!
+            assertTrue(waitToolNames.all { it in talk.tools(facts) })
+            gone = setOf("/repo")
+            assertEquals(emptySet<String>(), talk.tools(facts))
+            gone = emptySet()
+            assertEquals(emptySet<String>(), talk.tools(facts.copy(archived = true)))
+            assertTrue(instructions.lines().size <= 3 && instructions.length <= INSTRUCTIONS_MAX, instructions)
           }
           finally {
             ch.close()

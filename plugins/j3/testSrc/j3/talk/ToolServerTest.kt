@@ -700,9 +700,8 @@ class ToolServerTest {
     val schemas = here.ask(LIST).getValue("result").jsonObject.getValue("tools").jsonArray.associate {
       it.jsonObject.getValue("name").jsonPrimitive.content to it.jsonObject.getValue("inputSchema").jsonObject
     }
-    val schema = schemas.getValue("ask_decision")
-    assertEquals("question", schema.getValue("required").jsonArray.single().jsonPrimitive.content)
-    assertFalse(schema.getValue("additionalProperties").jsonPrimitive.boolean)
+    // Not offered beside ask_questions. An agent that read the list of an older j3 can still call it.
+    assertFalse("ask_decision" in schemas)
     assertEquals(1, schemas.getValue("list_decisions").getValue("maxProperties").jsonPrimitive.int)
     fun ask() = here.runData("ask_decision", request).getValue("decision").jsonObject
     val first = ask()
@@ -1065,7 +1064,7 @@ class ToolServerTest {
   @Test
   fun artifactIdsBelongToOneThreadEvenForTheSameFile() = withArtifactClients { store, thread, file, here, other ->
     assertEquals(setOf("list_artifacts", "read_artifact", "show_artifact", "show_file", "compare_previews", "editor_context", "show_location") +
-                 codeToolNames + feedbackTools + (decisionTools - TOOL_ASK_QUESTIONS),
+                 codeToolNames + feedbackTools + waitToolNames + (decisionTools - TOOL_ASK_DECISION),
                  names(here.ask(LIST)).toSet())
     val doc = here.listedDocument()
     assertEquals("Picker", doc.getValue("title").jsonPrimitive.content)

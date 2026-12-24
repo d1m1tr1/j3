@@ -164,10 +164,10 @@ private val strictArguments = setOf(TOOL_LIST_STARTED, TOOL_REPORT, TOOL_UPDATES
                               notesToolNames + fileToolNames + browserToolNames + waitToolNames + issueToolNames
 
 /**
- * Gate for tools that require Compose cards/strips (ask_questions, wait_for, stop_waiting).
- * Kept false until the UI cards (F2, F3) are built so agents never see a tool whose card nobody can see.
+ * Gate for tools that require Compose cards/strips (ask_questions, wait_for, stop_waiting): their cards F2 and F3 are built.
+ * `ask_decision` is not offered beside them.
  */
-internal const val FLUENT_CARDS_ENABLED = false
+internal const val FLUENT_CARDS_ENABLED = true
 
 /**
  * Gate for GitHub issue & board tools (issue_list, issue_read, issue_change).
