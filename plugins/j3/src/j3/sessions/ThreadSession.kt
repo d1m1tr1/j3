@@ -6176,6 +6176,11 @@ class ThreadSession(
   /** The segment of the thread that the connection was started for. */
   @Volatile private var connectionSegment = 0
 
+  private val _ranVersion = MutableStateFlow<RanVersion?>(null)
+
+  /** What the last agent of the session that could be used was started with. It stays when that agent is gone, until the next one is there. */
+  val ranVersion: StateFlow<RanVersion?> = _ranVersion
+
   /** The version of the program that the connection was started with, and whether its agent can take up a session. Guarded by [gate]. */
   private var startedWith: Pair<String?, Boolean> = null to false
 
@@ -6339,6 +6344,7 @@ class ThreadSession(
       restartStep?.invoke(RestartStep.STORED)
       // Not before: an agent that refused its mode, or that nobody waits for, never takes a message.
       modeDue = null
+      _ranVersion.value = RanVersion(agent.id, info.programVersion, info.canResume)
       // A close since the publish took the agent and closed it: it is not used.
       if (connection !== fresh) return endedNotice()
       // From here on: what the agent says about its mode before j3 put it in the thread's mode is not news.

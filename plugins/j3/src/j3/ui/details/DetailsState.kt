@@ -70,6 +70,8 @@ data class FactRow(
   val icon: String? = null,
   /** The agent whose badge stands before the value, by its id; null for none. */
   val agent: String? = null,
+  /** The link after the value; null for none. */
+  val link: FactLink? = null,
 )
 
 /** What the panel says of a worktree whose folder is gone. */
@@ -747,6 +749,8 @@ fun threadRows(
   thread: J3Thread, agentName: String, turns: Int, nowMs: Long, zone: java.time.ZoneId, started: Boolean, choices: ThreadChoices = ThreadChoices(),
   /** The agents of a thread that had more than one; null for one agent. */
   agents: ThreadAgents? = null,
+  /** The row Version ([versionRow]); null for none. */
+  version: FactRow? = null,
 ): List<FactRow> {
   val model = listOfNotNull(j3.agents.listedModel(thread.agentId, thread.modelId, choices.models)?.let { id -> choices.models.firstOrNull { it.id == id }?.label?.takeIf { it.isNotBlank() } ?: id },
                             thread.effortId?.let { id -> choices.efforts.firstOrNull { it.id == id }?.label?.takeIf { it.isNotBlank() } ?: id }).joinToString(" · ")
@@ -756,6 +760,7 @@ fun threadRows(
     if (agents == null) FactRow("Agent", agentName)
     else FactRow("Agent", agents.now.name, agents.since?.let { "· since turn $it" } ?: "· no turn yet", agent = agents.now.id),
     *agents?.before.orEmpty().map { FactRow("Before", it.name, if (it.turns.isEmpty()) "" else "· ${it.turns}", agent = it.id) }.toTypedArray(),
+    version,
     model.takeIf { it.isNotEmpty() }?.let { FactRow("Model", it) },
     // In plan mode the row says `Plan`, and after it the mode the thread comes back to.
     if (planning) FactRow("Mode", PermissionMode.PLAN.label, thread.modeBeforePlan?.let { "· was ${it.label}" }.orEmpty())

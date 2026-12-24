@@ -79,6 +79,7 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
               session?.models?.value.orEmpty(), session?.efforts?.value.orEmpty(),
             )
           },
+          version = { thread -> j3.ui.details.versionFactsNow(thread, sessions.getOrNull(thread.id)) },
         )
       }
       // The conversation changes many times a second while an agent writes: looked at once a second at most. A clock moves what runs.
@@ -93,7 +94,12 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
       val spaces by j3.workspaces.WorkspacesService.getInstance().changes.collectAsState()
       // The hosts of pages: a host removed takes its pages out of Details › Artifacts at once.
       val pageHosts by j3.settings.J3SettingsService.getInstance().values.collectAsState()
-      val made by produceState<j3.ui.details.DetailsFacts?>(null, state, setup, filter, picked, revision, tick, again, spaces, pageHosts.artifactHosts) {
+      // The row Version changes also with no word in the thread: an update, a look, a command that ended.
+      val versions by produceState(0L, threadId) {
+        val session = threadId?.let { id -> kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { sessions.getOrNull(id) } }
+        j3.ui.details.versionChanges(session).collect { value++ }
+      }
+      val made by produceState<j3.ui.details.DetailsFacts?>(null, state, setup, filter, picked, revision, tick, again, spaces, pageHosts.artifactHosts, versions, pageHosts.agentVersionLook) {
         value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
           model.facts(j3.ui.details.DetailsAsk(state, setup, filter, picked, windowSpace(project)))
         }
@@ -210,6 +216,13 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
         openArtifact = { row -> act(project, artifactsReader, row, "Open") },
         allArtifacts = { threadId?.let { id -> showArtifactsOf(project, id, sessions.store.get(id)?.projectPath) } },
         openTerminal = controller.actions.openTerminal,
+        versionLink = { link ->
+          val update = link.update
+          if (update == null) j3.settings.installPage(link.agentId)?.let { com.intellij.ide.BrowserUtil.browse(it) }
+          else j3.settings.AgentUpdatesService.getInstance().press(
+            project, null, update, newest = j3.settings.AgentVersionsService.getInstance().versions.newest.value[link.agentId]?.takeIf { it.program == update.program.path && it.version == update.wanted }, threadId = facts.threadId,
+          )
+        },
         pickLabel = { facts.threadId?.let { project.service<j3.ui.ThreadsController>().pickLabel(it) } },
         showFolder = { state?.folder?.let { revealFolder(java.nio.file.Path.of(it)) } },
         copyPath = { state?.folder?.let { copyText(it) } },

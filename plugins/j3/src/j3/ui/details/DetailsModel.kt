@@ -99,6 +99,8 @@ internal class DetailsModel(
   private val artifacts: (J3Thread) -> List<j3.artifacts.ArtifactRow>? = { null },
   /** What the session of a thread says of its models and its mode; nothing for none. */
   private val choices: (J3Thread) -> ThreadChoices = { ThreadChoices() },
+  /** What is known of the version that a thread runs; null for a caller that says none. */
+  private val version: (J3Thread) -> VersionFacts? = { null },
 ) {
   fun facts(ask: DetailsAsk, nowMs: Long = System.currentTimeMillis()): DetailsFacts {
     val state = ask.state
@@ -156,7 +158,7 @@ internal class DetailsModel(
       setup = setup,
       usage = usage(shown.usage, nowMs / 1000, agent?.usageCommand?.takeIf { started }, turns, agents),
       snapshots = snapshots(state.snapshots, messages, worktree != null),
-      thread = threadRows(shown, detailsAgentName(shown.agentId, agent?.name ?: shown.agentId), turns, nowMs, java.time.ZoneId.systemDefault(), started, choices(shown), agents),
+      thread = threadRows(shown, detailsAgentName(shown.agentId, agent?.name ?: shown.agentId), turns, nowMs, java.time.ZoneId.systemDefault(), started, choices(shown), agents, version(shown)?.let(::versionRow)),
       started = started,
       artifacts = (if (started) artifacts(shown) else null)?.let { detailsArtifacts(it) },
     ))
