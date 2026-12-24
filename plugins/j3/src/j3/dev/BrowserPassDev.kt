@@ -12,14 +12,21 @@ import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.CommonDataKeys
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.components.service
+import com.intellij.openapi.extensions.ExtensionPointName
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileEditor.ex.FileEditorManagerEx
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.util.Disposer
 import com.intellij.ui.tabs.impl.JBTabsImpl
 import com.intellij.ui.tabs.impl.TabLabel
 import com.intellij.util.ui.UIUtil
 import j3.J3Paths
 import j3.browser.WebCommand
+import j3.browser.WebEdit
+import j3.browser.WebEngine
+import j3.browser.WebEvents
+import j3.browser.WebPage
+import j3.browser.WebReply
 import j3.sessions.ThreadSessions
 import j3.talk.BrowserGate
 import j3.ui.chat.ThreadFiles
@@ -28,6 +35,7 @@ import j3.ui.web.BrowserControl
 import j3.ui.web.BrowserTabFile
 import j3.ui.web.ThreadButton
 import j3.ui.web.browserCall
+import j3.ui.web.browserEnabled
 import j3.ui.web.browserViewOf
 import j3.ui.web.openBrowserTab
 import kotlinx.coroutines.Dispatchers
@@ -40,15 +48,60 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.awt.event.MouseEvent
 import java.awt.image.BufferedImage
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import javax.imageio.ImageIO
+import javax.swing.JPanel
 
 private suspend fun until(what: String, seconds: Int = 20, done: suspend () -> Boolean) {
   check(withTimeoutOrNull(seconds * 1000L) { while (!done()) delay(60); true } == true) { what }
 }
 
+/** An engine that shows no page. It only tells of a navigation what the real one tells, on the event thread, with the last part of the address as the title. */
+private class StandInEngine : WebEngine {
+  /** How often each address was loaded. */
+  val loads = ConcurrentHashMap<String, Int>()
+  override val supportsLocalHtml get() = true
+  override fun closeThread(ownerThread: String) {}
+  override fun open(ownerThread: String, privateProfile: Boolean, events: WebEvents): WebPage = Page(events)
+
+  private inner class Page(private val events: WebEvents) : WebPage {
+    override val component = JPanel().apply { background = java.awt.Color.WHITE }
+    private var address = ""
+    private var document = 0L
+
+    override fun navigate(url: String) {
+      loads.merge(url, 1, Int::plus)
+      address = url
+      events.moved(url, ++document, fresh = true)
+      val title = if (url.endsWith("far")) "Far" else "Separate"
+      for (loading in listOf(true, false)) events.state(url, title, loading, false, false, document)
+    }
+
+    override fun reload() = navigate(address)
+    override suspend fun startAgentVisit(url: String, allowed: () -> Boolean): Boolean = allowed().also { if (it) withContext(Dispatchers.EDT) { navigate(url) } }
+    override suspend fun perform(command: WebCommand, document: Long, allowed: () -> Boolean) =
+      if (allowed() && document == this.document) WebReply("done") else WebReply("stale", error = true)
+    override fun back() {}
+    override fun forward() {}
+    override fun stop() {}
+    override fun find(text: String, forward: Boolean) {}
+    override fun zoomTo(percent: Int) {}
+    override fun developerTools() {}
+    override fun holds(spot: Long) = false
+    override fun edit(edit: WebEdit, spot: Long) = false
+    override suspend fun screenshot(document: Long): ByteArray? = null
+    override suspend fun picture(spot: Long): ByteArray? = null
+    override fun download(url: String, document: Long) {}
+    override fun dispose() {}
+  }
+}
+
 /**
  * browser-pass: the thread of a browser tab on real tabs (#94, B6), and a click of the agent on a page that is scrolled (#105). A Replay thread
  * works, and "its agent" uses the tab by the calls that the tools use. The pages are of a server of the run on loopback. [picture] draws the window.
+ *
+ * Only a packaged app has the engine that may show a page. In any other a stand-in takes its place ([StandInEngine]): then the click is left out, and
+ * the line says `pages=stand-in`.
  */
 internal suspend fun browserPass(project: Project, picture: suspend (String) -> Unit): String {
   val sessions = ThreadSessions.getInstance()
@@ -63,6 +116,9 @@ internal suspend fun browserPass(project: Project, picture: suspend (String) -> 
   fun row(): List<JBTabsImpl> = FileEditorManagerEx.getInstanceEx(project).windows.mapNotNull { it.tabbedPane.tabs as? JBTabsImpl }
   fun label(file: Any): TabLabel? = row().firstNotNullOfOrNull { all -> all.tabs.firstOrNull { it.`object` === file }?.let(all::getTabLabel) }
   fun mark(file: BrowserTabFile) = manager.getEditors(file).firstOrNull()?.component?.let { UIUtil.uiTraverser(it).filterIsInstance<ThreadButton>().firstOrNull() }
+  val standIn = if (browserEnabled()) null else StandInEngine()
+  val end = Disposer.newDisposable("j3 dev browser-pass")
+  if (standIn != null) ui { ExtensionPointName.create<WebEngine>("j3.webEngine").point.registerExtension(standIn, end) }
   try {
     val cart = new("Round the cart totals")
     val release = new("Plan the release")
@@ -74,26 +130,35 @@ internal suspend fun browserPass(project: Project, picture: suspend (String) -> 
         step = "working"
         val work = launch(Dispatchers.Default) { sessions.get(cart).send("talk-long") }
         until("the turn runs") { store.get(cart)?.state == j3.threads.ThreadState.WORKING }
+        // The first message named the thread. The user names it: its tabs follow.
+        store.update(cart) { it.copy(title = "Round the cart totals") }
         step = "tabs"
-        suspend fun tab(path: String, title: String) = ui { checkNotNull(openBrowserTab(project, cart, pages.base + path, offered = true)).also { tabs += it } }.also { until("the page $path") { it.caption == title } }
-        val other = tab("other", "Separate")
-        val far = tab("far", "Far")
+        suspend fun tab(path: String) = ui { checkNotNull(openBrowserTab(project, cart, pages.base + path, offered = true)).also { tabs += it } }
+        val other = tab("other")
+        val far = tab("far")
         val gate = BrowserGate { _, _ -> true }
         suspend fun call(op: String, command: WebCommand) = browserCall(cart, op, far.tabId, command, gate) { true }
-        step = "scrolled-click"
-        val outline = call("read", WebCommand.Read).text
-        fun ref(name: String) = outline.lineSequence().first { it.endsWith("] button $name") }.substringAfter('[').substringBefore(']')
-        val covered = call("click", WebCommand.Click(ref("Under a cover")))
-        check(covered.error && far.caption != "Unexpected") { "covered" }
-        // The page is scrolled by now. The words of this button are an element of their own.
-        check(!call("click", WebCommand.Click(ref("Far away"))).error) { "refused" }
-        until("the click arrived") { far.caption == "FarClicked" }
-        said += "scrolledClick=true coveredRefused=true"
+        until("the pages") { far.caption == "Far" && other.caption == "Separate" }
+        said += "pages=${if (standIn == null) "real" else "stand-in"}"
+        if (standIn == null) {
+          step = "scrolled-click"
+          val outline = call("read", WebCommand.Read).text
+          fun ref(name: String) = outline.lineSequence().first { it.endsWith("] button $name") }.substringAfter('[').substringBefore(']')
+          val covered = call("click", WebCommand.Click(ref("Under a cover")))
+          check(covered.error && far.caption != "Unexpected") { "covered" }
+          // The page is scrolled by now. The words of this button are an element of their own.
+          check(!call("click", WebCommand.Click(ref("Far away"))).error) { "refused" }
+          until("the click arrived") { far.caption == "FarClicked" }
+          said += "scrolledClick=true coveredRefused=true"
+        }
+        else check(!call("read", WebCommand.Read).error) { "read" }
 
         step = "works"
         until("the dot") { far.seen?.mark?.works == true }
+        until("the new name") { far.seen?.mark?.name == "Round the cart totals" }
         delay(600)
         ui {
+          said += "bar='${j3.ui.J3StatusWidgetFactory.describe(project)}'"
           val tabLabel = checkNotNull(label(far))
           val icon = tabLabel.info.icon
           said += "icon=${icon?.javaClass?.simpleName} tip=${tabLabel.info.tooltipHtmlText.toString().let { "Round the cart totals" in it && "Replay works in this tab" in it }}"
@@ -130,13 +195,14 @@ internal suspend fun browserPass(project: Project, picture: suspend (String) -> 
         ui {
           val action = ActionManager.getInstance().getAction("j3.BrowserTab.Reload")
           val event = AnActionEvent.createEvent(DataManager.getInstance().getDataContext(checkNotNull(label(other))), null, "EditorTabPopup", ActionUiKind.POPUP, null)
-          val asked = pages.asked.count { it == "other" }
+          fun loads() = if (standIn == null) pages.asked.count { it == "other" } else standIn.loads[pages.base + "other"] ?: 0
+          val asked = loads()
           action.update(event)
           check(event.presentation.isEnabledAndVisible) { "Reload is off" }
           action.actionPerformed(event)
-          until("Reload loads the clicked tab") { pages.asked.count { it == "other" } > asked }
+          until("Reload loads the clicked tab") { loads() > asked }
+          said += "reloadsClicked=true"
         }
-        said += "reloadsClicked=true"
 
         step = "take-over"
         ui { checkNotNull(browserViewOf(far.tabId)).takeOver() }
@@ -189,6 +255,7 @@ internal suspend fun browserPass(project: Project, picture: suspend (String) -> 
         ui { project.service<ThreadFiles>().close(id) }
         sessions.closeAndDelete(id)?.join()
       }
+      ui { Disposer.dispose(end) }
     }
   }
 }

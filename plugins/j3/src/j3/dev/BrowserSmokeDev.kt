@@ -46,23 +46,8 @@ private const val DIAGNOSTIC_FIXTURE = """
   <script>console.error("TypeError: j3-smoke-console")</script>
 """
 
-/**
- * Whether this is the dev build of a checkout in its own dev home, whose Chromium keeps its data in the folders of that build.
- * The engine must not have started: from here on it fetches no component of its own.
- */
-private fun devSmokeHome(): Boolean {
-  val user = Path.of(System.getProperty("user.home"))
-  if (devHomeProblem(System.getProperty("j3.home"), user.toString()) != null) return false
-  val system = PathManager.getSystemDir().toRealPath()
-  if (!system.startsWith(user) || system.none { it.toString() == "MonorepoDevData" } || System.getProperty("ide.browser.jcef.cache.path") != null) return false
-  if (Registry.intValue("ide.browser.jcef.debug.port", -1) != -1 || Registry.`is`("ide.browser.jcef.debug.port.random.enabled", false)) return false
-  Registry.get("ide.browser.jcef.component.update.disable").setValue(true)
-  return true
-}
-
 private fun smokeHome(): Boolean {
   if (!ApplicationManager.getApplication().isInternal) return false
-  if (devSmokeHome()) return true
   val user = Path.of(System.getProperty("user.home"))
   val root = user.resolve(".j3-dev-jcef")
   val paths = listOf(J3Paths.home(), PathManager.getConfigDir(), PathManager.getSystemDir(), PathManager.getPluginsDir(), PathManager.getLogDir())
@@ -614,7 +599,7 @@ internal suspend fun browserSmoke(project: Project, prior: String? = null): Stri
       fixture.start()
       val smoke = SmokeRun(project, fixture, run)
       try {
-        val done = withTimeoutOrNull(200_000) {
+        val done = withTimeoutOrNull(120_000) {
           smoke.run(prior != null)
           true
         }
