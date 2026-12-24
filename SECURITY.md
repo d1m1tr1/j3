@@ -17,7 +17,7 @@ A problem in the platform that j3 is built on belongs to its makers: see their [
 ## What j3 promises
 
 - j3 never asks for your API keys or tokens, and never stores or logs them itself. When your own `git` asks for a password, j3 shows the question and gives your answer to git. [`PRIVACY.md`](./PRIVACY.md) says where it is kept.
-- A thread is stored as written. A secret that you or an agent put into a message is in that file.
+- A thread is stored as written. A secret that you or an agent put into a message is in that file. While a card for a change of a GitHub issue is open, the thread also holds the old text of that issue, with the secrets that j3 recognizes hidden.
 - Agents sign in through their own CLIs. j3 opens a terminal with the CLI's own sign-in command and reads nothing back.
 - A cloned repository's `j3.json` can only make j3 stricter, never looser.
-- Nothing is pushed or posted without a button press that names it, except GitHub issue changes when the thread is in Full access or you chose "Don't ask again in this thread".
+- j3 itself pushes and posts nothing without a button press that names it, except GitHub issue changes when the thread is in Full access or you chose "Don't ask again in this thread". An agent can also run `git push` or `gh` itself, as any other command: then the thread's mode and the rules that you saved decide.

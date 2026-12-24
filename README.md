@@ -38,7 +38,7 @@ j3 does not replace your code editor: it is the place where you talk to the agen
 - **Use a browser beside the conversation** (macOS). Open your local site or any page. The agent can read a page, click and type. In a page from a file of your computer it can only read. Take over stops its access to that tab.
 - **Let threads work together.** An agent can start another thread. j3 asks you first, unless you allow it for the project. If you turn it on for a project, threads can also read each other and send messages.
 - **Let an agent ask, wait and get a second opinion.** It can show you a page or a picture and ask up to four questions at once. It can wait for a GitHub run without using tokens, and ask the thread's reviewer for a second opinion. When a wait or an opinion has ended, it goes on by itself, at most three times until you act.
-- **Let an agent work on GitHub issues.** It can read the issues of the project's repository, and create, edit, comment on, close and move them. j3 shows you each change first, unless the thread has Full access or you chose Don't ask again.
+- **Let an agent work on GitHub issues.** It can read the issues of the project's repository, and create, edit, comment on, close and move them. With these tools j3 shows you each change first, unless the thread has Full access or you chose Don't ask again. An agent can also run `gh` or `git push` itself, as any other command: then the thread's mode and the rules that you saved decide.
 - **Start your next message with one key.** After a reply, j3 can suggest it. Only you send it, and you can turn this off.
 
 ## Agents
