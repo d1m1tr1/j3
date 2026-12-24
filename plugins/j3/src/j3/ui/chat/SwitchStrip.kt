@@ -38,7 +38,7 @@ import j3.ui.kit.KitSpace.dp as S
 import j3.ui.kit.KitTooltip
 
 /** What the user can press in the line over the box after a change of agent. */
-enum class SwitchLink { SIGN_IN, TRY_AGAIN, BACK, INSTALL, SETTINGS, UPDATE, HOW_TO_UPDATE }
+enum class SwitchLink { SIGN_IN, TRY_AGAIN, BACK, INSTALL, SETTINGS, UPDATE, HOW_TO_UPDATE, INSTALL_AGENT }
 
 /**
  * The line over the box after a change to the agent [agentName] (board `SwitchAgent`, S3 and S5): its badge, or an amber
@@ -109,6 +109,9 @@ internal fun switchLine(thread: J3Thread, agentName: String, problem: SwitchProb
   ).joinToString(" ")
   return SwitchLine(thread.agentId, agentName, false, text, backLink, back?.agentName)
 }
+
+/** The line of a new thread that has no agent, after the user pressed Send. */
+internal fun noAgentLine(): SwitchLine = SwitchLine("", "", true, versionWord("strip.noAgent"), listOf(SwitchLink.INSTALL_AGENT))
 
 /** `Update` in the line: what it says under the pointer, and whether it can be pressed. */
 data class UpdatePress(val tip: String?, val enabled: Boolean)
@@ -190,6 +193,7 @@ private fun linkWords(link: SwitchLink, line: SwitchLine): String = when (link) 
   SwitchLink.SETTINGS -> versionWord("strip.settings")
   SwitchLink.UPDATE -> j3.agents.UPDATE_LABEL
   SwitchLink.HOW_TO_UPDATE -> RowControl.UPDATE.label
+  SwitchLink.INSTALL_AGENT -> versionWord("strip.installAgent")
 }
 
 @Composable

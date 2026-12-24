@@ -412,6 +412,8 @@ fun Composer(
     }
     // Nobody would answer: what was typed stays in the box.
     if (state.missingAgent != null) return
+    // Nor here, and the line over the box says how to get one.
+    if (state.noAgent) return model.askForAgent()
     // The folder is still being cloned: the thread starts when it is there, by itself when that was pressed.
     if (clone != null) return
     // No agent is started where there is no folder: what was typed stays in the box.
@@ -760,6 +762,7 @@ fun Composer(
           SwitchLink.BACK -> model.switchBack()
           SwitchLink.SETTINGS -> agents.setUp()
           SwitchLink.UPDATE -> line.update?.let(model.updates.press)
+          SwitchLink.INSTALL_AGENT -> agents.setUp()
           SwitchLink.INSTALL, SwitchLink.HOW_TO_UPDATE -> j3.settings.installPage(line.agentId)?.let { com.intellij.ide.BrowserUtil.browse(it) }
         }
       }

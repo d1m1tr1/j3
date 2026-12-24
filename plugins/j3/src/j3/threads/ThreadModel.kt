@@ -207,6 +207,8 @@ data class J3Thread(
    * conversation due again after it. After a crash j3 looks at the newest attempt, and not at this one.
    */
   val handoffSettled: String? = null,
+  /** [agentId] only stands in: the thread was made when no agent could run, and nobody chose one. Until one is there, or was picked. */
+  val agentStandIn: Boolean = false,
 ) {
   /** How many background subagents of the thread run now: [live]'s subagents. */
   val backgroundAgents: Int get() = live.subagents

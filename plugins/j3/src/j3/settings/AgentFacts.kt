@@ -495,9 +495,17 @@ fun pickerChoices(all: List<Pair<String, String>>, book: Map<String, Readiness>,
   return all.filter { it.first in kept } to more
 }
 
-/** What stands beside `More agents…`: how many of the agents of [ids] need a sign-in; null for none. */
-fun pickerHint(ids: List<String>, book: Map<String, Readiness>): String? =
-  j3.agents.moreAgentsHint(pickerStates(ids, book).filterKeys { id -> j3.agents.AGENT_CATALOG.any { it.id == id } })
+/**
+ * What stands beside `More agents…`: how many of the agents of [ids] need a sign-in; else how many can be installed here
+ * ([installs]), or `Install one` when the picker lists [none]; null for nothing.
+ */
+fun pickerHint(ids: List<String>, book: Map<String, Readiness>, none: Boolean = false, installs: (String) -> Boolean = { j3.agents.canInstallHere(it) }): String? =
+  pickerStates(ids, book).filterKeys { id -> j3.agents.AGENT_CATALOG.any { it.id == id } }.let { states ->
+    j3.agents.moreAgentsHint(states) ?: when (val count = states.count { (id, state) -> (state == j3.agents.AgentRowState.NotInstalled || state is j3.agents.AgentRowState.LocatedGone) && installs(id) }) {
+      0 -> null
+      else -> if (none) j3.ui.chat.pickerWord("installOne") else j3.ui.chat.pickerWord("canInstall", "$count")
+    }
+  }
 
 /** The order of the catalogue's rows on the Agents board (`docs/design/2026-12-01-phase-11/Agents`); the pickers keep the catalogue's. */
 val AGENTS_BOARD_ORDER: List<String> = listOf("claude", "codex", "opencode", "gemini", "cursor", "copilot", "grok", "antigravity")

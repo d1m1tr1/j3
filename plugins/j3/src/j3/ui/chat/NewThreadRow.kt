@@ -137,7 +137,7 @@ internal fun newThreadProject(
  * have ([modesOf]) gives Supervised. A start in Plan mode ([j3.settings.NewThreadDefaults.startInPlan]) is the mode
  * Plan with the chosen mode kept for after it.
  *
- * With no agent chosen and no thread yet it is the first one, in the order of the list, that is accepted by what is
+ * With no agent chosen and no thread that had one it is the first one, in the order of the list, that is accepted by what is
  * known of each ([ready]) and not turned off ([hidden]). An agent that was chosen stays, also when it is missing.
  */
 fun newThreadDefaults(
@@ -150,7 +150,7 @@ fun newThreadDefaults(
   val last = threads.maxByOrNull { it.createdAt }
   val asChosen = wanted.agentId?.takeIf { it in agentIds }
   val listed = AgentDefinitions.all().map { it.id }.filter { it in agentIds }
-  val picked = asChosen ?: last?.agentId?.takeIf { it in agentIds } ?: firstAccepted(listed, ready, hidden)
+  val picked = asChosen ?: last?.takeIf { !it.agentStandIn }?.agentId?.takeIf { it in agentIds } ?: firstAccepted(listed, ready, hidden)
   val agent = picked ?: listed.first()
   val lastProject = last?.projectPath?.trimEnd('/')?.takeIf { !isScratch(it) }
   val project = when (inFront) {
@@ -205,7 +205,7 @@ suspend fun newThreadStart(threads: List<J3Thread>, inFront: String?): NewThread
   val states = j3.settings.AgentStatesService.getInstance()
   val ids = AgentDefinitions.all().map { it.id }
   val hidden = values.hiddenAgents.toSet()
-  val ready = if (values.defaults.agentId == null && threads.isEmpty()) states.looked { firstIsKnown(ids, it, hidden) } else states.book.all.value
+  val ready = if (values.defaults.agentId == null && threads.all { it.agentStandIn }) states.looked { firstIsKnown(ids, it, hidden) } else states.book.all.value
   return newThreadDefaults(threads, inFront, ids.toSet(), chosen = values.defaults, ready = ready, hidden = hidden)
 }
 
@@ -216,4 +216,15 @@ suspend fun newThreadStart(threads: List<J3Thread>, inFront: String?): NewThread
 fun checkedDefaults(defaults: NewThreadStart, isRepository: Boolean, branches: List<String>): NewThreadStart {
   val worktree = defaults.project != null && defaults.wantsWorktree && isRepository
   return defaults.copy(wantsWorktree = worktree, baseBranch = defaults.baseBranch?.takeIf { worktree && it in branches })
+}
+
+/** What j3 knows of the agents now ([ready], null: this view follows nothing), and which the user turned off ([hidden]). A test gives its own. */
+class AgentsThere(ready: kotlinx.coroutines.flow.StateFlow<Map<String, j3.agents.Readiness>>? = null, hidden: (() -> Set<String>)? = null) {
+  private val app = com.intellij.openapi.application.ApplicationManager.getApplication() != null
+
+  val ready: kotlinx.coroutines.flow.StateFlow<Map<String, j3.agents.Readiness>> by lazy {
+    ready ?: if (app) j3.settings.AgentStatesService.getInstance().book.all else kotlinx.coroutines.flow.MutableStateFlow(emptyMap())
+  }
+
+  val hidden: () -> Set<String> = hidden ?: { if (app) j3.settings.J3SettingsService.getInstance().values.value.hiddenAgents.toSet() else emptySet() }
 }
