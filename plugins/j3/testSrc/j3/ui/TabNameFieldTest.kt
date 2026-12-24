@@ -72,15 +72,15 @@ class TabNameFieldTest {
   }
 
   @Test
-  fun `a tab whose name is longer than the field gets no wider, and the field covers all of the name`() = onUi {
+  fun `over a longer name the field covers all of it, with room for its edge and the caret - no letter is cut`() = onUi {
     tab.clear()
     tab.append("Round the totals per order, not per line, and keep the exact line prices for the three tax rates")
     lay()
-    val before = next.x
-    val field = field()
+    val field = field(text = tab.getCharSequence(false).toString())
     field.open()
     lay()
-    assertEquals(before, next.x)
+    told()
+    assertTrue(field.field.width >= field.field.preferredSize.width, "${field.field.width} of ${field.field.preferredSize.width}")
     assertEquals(SwingUtilities.convertPoint(tab, tab.width, 0, over).x, field.field.x + field.field.width)
     field.end()
   }

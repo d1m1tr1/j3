@@ -84,8 +84,9 @@ internal class TabNameField(
   /** Gives the label the room that the field needs beside its words, which can change while the field is open. */
   private fun widen() {
     // The words stand in the field where they stood in the tab.
-    val needs = wordsAt() - JBUI.scale(inset) - 1 + JBUI.scale(TAB_FIELD_WIDTH)
     val words = name.preferredSize.width - (name.ipad.right - pads.right)
+    // Behind a long name there is room for the edge of the field and the caret: else the field scrolls, and cuts the first letter.
+    val needs = maxOf(wordsAt() - JBUI.scale(inset) - 1 + JBUI.scale(TAB_FIELD_WIDTH), words - pads.right + JBUI.scale(inset) + JBUI.scale(2))
     val right = pads.right + (needs - words).coerceAtLeast(0)
     if (name.ipad.right == right) return
     name.ipad = Insets(pads.top, pads.left, pads.bottom, right)
