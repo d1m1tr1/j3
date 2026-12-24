@@ -57,6 +57,10 @@ internal class CodexBackground {
   // A new command can reuse an id while the previous command’s last updates are still in the queue.
   private var nextGeneration = 0L
   private val runningCommands = mutableMapOf<String, Long>()
+  /** Those of [runningCommands] whose call named its command: they are commands, whatever comes for their id. */
+  private val namedCommands = mutableSetOf<String>()
+  /** The ids that MCP calls had. What comes with the marker for a command that has one of them now is of the call before it. */
+  private val mcpCalls = linkedSetOf<String>()
   private val retiredCommands = linkedMapOf<String, Long>()
   private val endedChildren = linkedSetOf<String>()
 
@@ -76,12 +80,21 @@ internal class CodexBackground {
       consumedCalls.remove(id)
       retiredCommands.remove(id)
       // Stop can no longer address this command. The fresh call keeps its own routing and content.
+      namedCommands.remove(id)
       runningCommands.remove(id)?.also { lostCommand = true }
     }
     else null
+    if (call.mcp && id in runningCommands && id !in namedCommands && id !in mcpCalls) {
+      // It was taken for a command, because both have the same kind: it never was one, and it is over for Running now.
+      val generation = runningCommands.remove(id) ?: 0
+      consumedCalls.remember(id)
+      mcpCalls.remember(id)
+      return CodexRoute(true, listOf(CodexEnd(id, BackgroundState.GONE, kind = BackgroundKind.COMMAND)), generation = generation)
+    }
     if (call.mcp && (id in runningCommands || id in retiredCommands || executing[id]?.command != null)) {
       return CodexRoute(consume = true)
     }
+    if (call.mcp) mcpCalls.remember(id)
     retiredCommands[id]?.let { return CodexRoute(true, commandId = id, generation = it) }
     val generation = runningCommands[id]
     if (generation != null) {
@@ -91,6 +104,7 @@ internal class CodexBackground {
         else -> return CodexRoute(true, commandId = id, generation = generation)
       }
       runningCommands.remove(id)
+      namedCommands.remove(id)
       retiredCommands[id] = generation
       if (retiredCommands.size > MAX_RECENT) retiredCommands.remove(retiredCommands.keys.first())
       return CodexRoute(true, listOf(CodexEnd(id, state, kind = BackgroundKind.COMMAND)), id, generation)
@@ -176,6 +190,7 @@ internal class CodexBackground {
         if (call.status != ToolStatus.RUNNING || call.mcp) continue
         val generation = nextGeneration++
         runningCommands[id] = generation
+        if (call.command != null) namedCommands += id
         starts += CodexStart(id, BackgroundStart(id, ""), plainLine(shownCommand(call.command, call.title.orEmpty())), generation)
       }
     }

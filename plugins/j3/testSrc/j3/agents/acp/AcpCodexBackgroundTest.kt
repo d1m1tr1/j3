@@ -72,6 +72,66 @@ class AcpCodexBackgroundTest {
     assertEquals(first, events.updates.toList().single().toolResult?.tool)
   }
 
+  private val markerOfMcp = buildJsonObject { put("is_mcp_tool_call", true) }
+  private val endOfPrompt = JsonRpcSuccessResponse(RequestId.StringId("p"), buildJsonObject { put("stopReason", "end_turn") })
+
+  @Test
+  fun aMarkerOnTheFirstCallCountsWhenOnlyAnUpdateSaysExecute() = agentTest {
+    val events = CodexEvents()
+    val id = ToolCallId("early")
+    events.note(SessionUpdate.ToolCall(id, "notes", null, ToolCallStatus.PENDING, _meta = markerOfMcp), true)
+    events.note(SessionUpdate.ToolCallUpdate(id, kind = ToolKind.EXECUTE, status = ToolCallStatus.IN_PROGRESS), true)
+    events.result(endOfPrompt)
+    assertEquals(emptyList<Any>(), events.takeStarts(), "an MCP call is no command")
+    assertEquals("early", events.takeMissingTools().single().id)
+    events.close()
+  }
+
+  @Test
+  fun aMarkerThatComesBeforeTheKindIsKnownCounts() = agentTest {
+    val events = CodexEvents()
+    val id = ToolCallId("between")
+    events.note(SessionUpdate.ToolCall(id, "notes", null, ToolCallStatus.PENDING), true)
+    events.note(SessionUpdate.ToolCallUpdate(id, _meta = markerOfMcp), true)
+    events.note(SessionUpdate.ToolCallUpdate(id, kind = ToolKind.EXECUTE, status = ToolCallStatus.IN_PROGRESS), true)
+    events.result(endOfPrompt)
+    assertEquals(emptyList<Any>(), events.takeStarts(), "an MCP call is no command")
+    events.close()
+  }
+
+  @Test
+  fun aCommandThatALaterUpdateShowsToBeAnMcpCallGoesAway() = agentTest {
+    val events = CodexEvents()
+    val id = ToolCallId("late")
+    events.note(SessionUpdate.ToolCall(id, "notes", ToolKind.EXECUTE, ToolCallStatus.IN_PROGRESS), true)
+    events.result(endOfPrompt)
+    assertEquals("late", events.takeStarts().single().callId)
+    events.installed()
+    assertEquals(true, events.note(SessionUpdate.ToolCallUpdate(id, status = ToolCallStatus.COMPLETED, _meta = markerOfMcp), false))
+    assertEquals(true, events.note(SessionUpdate.ToolCallUpdate(id, status = ToolCallStatus.COMPLETED), false))
+    events.close()
+    val end = events.updates.toList().single().ends.single()
+    assertEquals(Triple("late", BackgroundState.GONE, BackgroundKind.COMMAND), Triple(end.taskId, end.state, end.kind))
+  }
+
+  @Test
+  fun aLateMarkerOfAnOldCallNeverEndsTheCommandThatHasItsId() = agentTest {
+    val events = CodexEvents()
+    val id = ToolCallId("same")
+    events.note(SessionUpdate.ToolCall(id, "notes", ToolKind.EXECUTE, ToolCallStatus.IN_PROGRESS, _meta = markerOfMcp), true)
+    events.result(endOfPrompt)
+    events.takeMissingTools()
+    events.installed()
+    // Its command is not in the input: only the id says that another call was before it.
+    events.note(SessionUpdate.ToolCall(id, "build", ToolKind.EXECUTE, ToolCallStatus.IN_PROGRESS), true)
+    events.result(endOfPrompt)
+    assertEquals("same", events.takeStarts().single().callId)
+    events.installed()
+    assertEquals(true, events.note(SessionUpdate.ToolCallUpdate(id, status = ToolCallStatus.FAILED, _meta = markerOfMcp), false))
+    events.close()
+    assertEquals(emptyList<Any>(), events.updates.toList().flatMap { it.ends })
+  }
+
   @Test
   fun aLateMcpResultGoesOnlyToTheHistoryReader() = agentTest { background ->
     val script = """

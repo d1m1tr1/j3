@@ -7,6 +7,7 @@ import j3.agents.ClaudeUpdates
 import j3.agents.Install
 import j3.agents.NewestFetch
 import j3.agents.Place
+import j3.agents.versionWord
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -36,7 +37,24 @@ import kotlinx.coroutines.withContext
 data class Newest(
   val place: Place?, val install: Install?, val version: String?, val failed: Boolean, val checkedAt: Long?, val claude: ClaudeUpdates?,
   val program: String? = null,
-)
+  /** What tells the place of the program again; null: only the path is compared. */
+  val places: j3.agents.InstallPlaces? = null,
+) {
+  /** Whether this is of the program that [cli] names now. Another package can stand at the same path since: it has another address. */
+  fun isOf(cli: CliInfo?): Boolean {
+    if (cli?.path == null || program != cli.path) return false
+    if (places == null) return true
+    val real = cli.program?.mark?.realPath ?: return false
+    if (place == null) {
+      // Claude's place can be missing because of its settings.
+      return places.install(real) == install && (claude != null || places.place(real, cli.version, null) == null)
+    }
+    return places.place(real, cli.version, place.channel)?.address == place.address
+  }
+}
+
+/** What the files on this computer tell of an agent's program: its [install], Claude's settings ([claude]; null for any other agent), and the [places] that told it. */
+data class ProgramFacts(val install: Install?, val claude: ClaudeUpdates?, val places: j3.agents.InstallPlaces? = null)
 
 /** How long an answer is kept. */
 const val ANSWER_KEPT_MS: Long = 6 * 60 * 60 * 1000L
@@ -57,7 +75,7 @@ class AgentVersions(
   private val fetch: suspend (String) -> Answer,
   private val now: () -> Long,
   private val on: () -> Boolean,
-  private val facts: suspend (agentId: String, cli: CliInfo) -> Pair<Install?, ClaudeUpdates?>,
+  private val facts: suspend (agentId: String, cli: CliInfo) -> ProgramFacts,
   /** Returns once the stored settings were read: before, the switch is not known. */
   private val ready: suspend () -> Unit = {},
 ) {
@@ -151,11 +169,11 @@ class AgentVersions(
     // Before the stored settings were read the switch is not known: nothing is asked until then.
     ready()
     if (synchronized(lock) { !current(agentId, number) }) return
-    val (install, claude) = withContext(Dispatchers.IO) { facts(agentId, cli) }
-    val first = Newest(null, install, null, failed = false, checkedAt = null, claude = claude, program = program)
+    val (install, claude, places) = withContext(Dispatchers.IO) { facts(agentId, cli) }
+    val first = Newest(null, install, null, failed = false, checkedAt = null, claude = claude, program = program, places = places)
     // Updates turned off, or Claude's settings not readable: nothing is asked.
     if (claude != null && (claude.updatesOff != null || claude.channel == null || claude.unknownSwitch)) return show(agentId, number, first)
-    val place = j3.agents.placeOf(agentId, install, claude?.channel) ?: return show(agentId, number, first)
+    val place = j3.agents.placeOf(agentId, install, claude?.channel, cli.version, places?.machine) ?: return show(agentId, number, first)
     synchronized(lock) {
       // Another place now (another channel): what the old one said is not shown while the new one is asked.
       if (current(agentId, number) && _newest.value[agentId]?.let { it.place?.address != place.address } == true) _newest.update { it - agentId }
@@ -264,14 +282,19 @@ private suspend fun realFetch(address: String): Answer {
 private fun devAnswer(answers: Map<String, String?>, address: String): Answer =
   answers[address]?.let { Answer.Body(it) } ?: Answer.Failed(runCatching { java.net.URI(address).host }.getOrNull().orEmpty())
 
+/** The install of the program at [real]. Null when that is not the file that was checked: the version of [cli] is of the other one, and a new check follows. */
+internal fun installNow(cli: CliInfo, real: String?, places: j3.agents.InstallPlaces): Install? =
+  real?.takeIf { cli.program == null || cli.program.mark.realPath == it }?.let(places::install)
+
 /** The install of [cli]'s program from its real path, and Claude's settings for Claude. Reads files: not on the UI thread. */
-private fun agentFacts(agentId: String, cli: CliInfo): Pair<Install?, ClaudeUpdates?> {
+private fun agentFacts(agentId: String, cli: CliInfo): ProgramFacts {
   val home = AgentVersionsDev.home ?: System.getProperty("user.home")
   val env = j3.agents.AgentDefinitions.envFor(agentId)
   val real = cli.path?.let { j3.agents.realProgram(it) }
-  val install = real?.let { j3.agents.installOf(agentId, it, home, brewPrefix = env["HOMEBREW_PREFIX"]) }
+  val places = j3.agents.InstallPlaces(agentId, home, env["HOMEBREW_PREFIX"], env["CODEX_HOME"], j3.agents.ON_WINDOWS, j3.agents.THIS_MACHINE)
+  val install = installNow(cli, real, places)
   val claude = if (agentId == "claude") j3.agents.readClaudeUpdates(home, env, managedDir = AgentVersionsDev.managedDir ?: j3.agents.managedDir(System.getProperty("os.name").orEmpty())) else null
-  return install to claude
+  return ProgramFacts(install, claude, places)
 }
 
 /** For dev runs: answers by address in place of the network ([answers]; null: the real fetch), and the folders to read. */
@@ -291,10 +314,12 @@ internal object AgentVersionsDev {
 /** The agents of [clis] that a look asks for: none with the switch off, and none whose program was not found. */
 fun pageLook(clis: Map<String, CliInfo>, on: Boolean): List<String> = if (!on) emptyList() else clis.filterValues { it.path != null }.keys.toList()
 
-/** The line under `Look for new versions of agents`: every place j3 can ask, and what they get. */
-fun switchNote(hosts: List<String>): String {
-  val places = if (hosts.size < 2) hosts.joinToString() else hosts.dropLast(1).joinToString(", ") + " or " + hosts.last()
-  return "When this page opens, j3 asks $places for the newest version. It sends no account and no id. As any site, they see your internet address."
+/** The line under `Look for new versions of agents`: every place j3 can ask, and what they get. Antigravity's is named in words, and a press opens its whole address. */
+fun switchNote(hosts: List<String>, machine: j3.agents.Machine?): SourceLine {
+  val after = " " + versionWord("look.note.sends")
+  // j3 knows no address of it for this computer, so it is not asked.
+  if (machine == null) return SourceLine(versionWord("look.note.asks", hosts.dropLast(1).joinToString(", "), hosts.last()), null, null, after)
+  return SourceLine(versionWord("look.note.asks", hosts.joinToString(", "), "").trimEnd() + " ", versionWord("look.antigravity"), j3.agents.antigravityAddress(machine), after)
 }
 
 /**
@@ -308,7 +333,7 @@ fun offerOf(cli: CliInfo?, newest: Newest?, switchOn: Boolean): j3.agents.Offer?
   if (!switchOn) return j3.agents.Offer.NotKnown(j3.agents.NotKnownWhy.SWITCH_OFF)
   if (newest == null) return null
   // An answer of another program is not of this one: not known, until the look of this program answers.
-  if (newest.program != cli.path) return j3.agents.Offer.NotKnown(j3.agents.NotKnownWhy.NO_ANSWER)
+  if (!newest.isOf(cli)) return j3.agents.Offer.NotKnown(j3.agents.NotKnownWhy.NO_ANSWER)
   val claude = newest.claude
   val why = when {
     claude != null && (claude.channel == null || claude.unknownSwitch) -> j3.agents.NotKnownWhy.SETTINGS

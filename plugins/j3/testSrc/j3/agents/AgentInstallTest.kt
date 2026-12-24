@@ -10,12 +10,12 @@ import java.nio.file.Path
 class AgentInstallTest {
   private val home = "/Users/me"
 
-  private fun mac(agentId: String, path: String, brewPrefix: String? = null) = installOf(agentId, path, home, brewPrefix, windows = false)
+  private fun mac(agentId: String, path: String, brewPrefix: String? = null, codexHome: String? = null) = installOf(agentId, path, home, brewPrefix, windows = false, codexHome = codexHome)
 
   @Test
   fun `Claude's own installer is known by its versions folder`() {
     assertEquals(Install(InstallWay.CLAUDE_INSTALLER), mac("claude", "/Users/me/.local/share/claude/versions/2.1.345"))
-    assertEquals(Install(InstallWay.CLAUDE_INSTALLER), installOf("claude", "/Users/me/.local/share/claude/versions/2.1.345", "/Users/me/", windows = false))
+    assertEquals(Install(InstallWay.CLAUDE_INSTALLER), installOf("claude", "/Users/me/.local/share/claude/versions/2.1.345", "/Users/me/", brewPrefix = null, windows = false, codexHome = null))
   }
 
   @Test
@@ -71,7 +71,56 @@ class AgentInstallTest {
   }
 
   @Test
-  fun `Codex by its own installer and other agents are not known`() {
+  fun `the makers' own installers are known by the files they write`() {
+    val vendor = Install(InstallWay.VENDOR)
+    assertEquals(vendor, mac("antigravity", "/Users/me/.local/bin/agy"))
+    assertEquals(vendor, mac("opencode", "/Users/me/.opencode/bin/opencode"))
+    assertEquals(vendor, mac("codex", "/Users/me/.codex/packages/standalone/releases/0.180.0-aarch64-apple-darwin/codex"))
+    assertEquals(vendor, mac("codex", "/Users/me/.codex/packages/standalone/releases/0.180.0-aarch64-apple-darwin/bin/codex"))
+    for ((id, path) in listOf(
+      "antigravity" to "/usr/local/bin/agy", "antigravity" to "/Users/me/bin/agy", "antigravity" to "/Users/other/.local/bin/agy", "antigravity" to "/Users/me/.local/bin/agy2", "antigravity" to "/Users/me/.local/bin/agy/x",
+      "opencode" to "/Users/me/.opencode/bin/opencode2", "opencode" to "/Users/me/.opencode/opencode", "opencode" to "/usr/local/bin/opencode",
+      "codex" to "/Users/me/.codex/packages/standalone/releases/codex", "codex" to "/Users/me/.codex/packages/standalone/releases/0.180.0/", "codex" to "/Users/me/.codex/packages/standalone/codex",
+      // Each installer is of its own agent.
+      "claude" to "/Users/me/.local/bin/agy", "copilot" to "/Users/me/.local/bin/copilot", "codex" to "/Users/me/.opencode/bin/opencode",
+    )) assertNull(mac(id, path), "$id $path")
+  }
+
+  @Test
+  fun `Codex's folder is CODEX_HOME of the agent's environment`() {
+    val path = "/Users/me/work/codex-home/packages/standalone/releases/0.180.0-x/codex"
+    for (folder in listOf("/Users/me/work/codex-home", "/Users/me/work/codex-home/")) assertEquals(Install(InstallWay.VENDOR), mac("codex", path, codexHome = folder))
+    for (folder in listOf(null, "", "/Users/me/work/codex", "/Users/me/work/codex-home-2", "work/codex-home")) assertNull(mac("codex", path, codexHome = folder), "$folder")
+    // Then nothing is in the usual folder.
+    assertNull(mac("codex", "/Users/me/.codex/packages/standalone/releases/0.180.0-x/codex", codexHome = "/Users/me/work/codex-home"))
+  }
+
+  @Test
+  fun `the casks, formulas and packages of the other agents`() {
+    val lib = "/opt/homebrew/lib/node_modules"
+    for ((id, path, install) in listOf(
+      Triple("gemini", "$lib/@google/gemini-cli/dist/index.js", Install(InstallWay.NPM, "@google/gemini-cli")),
+      Triple("gemini", "/opt/homebrew/Cellar/gemini-cli/0.74.1/libexec/lib/node_modules/@google/gemini-cli/dist/index.js", Install(InstallWay.HOMEBREW, "gemini-cli", formula = true)),
+      Triple("opencode", "$lib/@opencode/cli/bin/opencode", Install(InstallWay.NPM, "@opencode/cli")),
+      Triple("opencode", "$lib/opencode-ai/bin/opencode", Install(InstallWay.NPM, "opencode-ai")),
+      Triple("opencode", "/usr/local/Cellar/opencode/1.4.2/bin/opencode", Install(InstallWay.HOMEBREW, "opencode", formula = true)),
+      Triple("copilot", "$lib/@github/copilot/index.js", Install(InstallWay.NPM, "@github/copilot")),
+      Triple("copilot", "/opt/homebrew/Caskroom/copilot-cli/1.0.72/copilot", Install(InstallWay.HOMEBREW, "copilot-cli")),
+      Triple("antigravity", "/opt/homebrew/Caskroom/antigravity-cli/1.6.3,6436/agy", Install(InstallWay.HOMEBREW, "antigravity-cli")),
+    )) assertEquals(install, mac(id, path), path)
+    for ((id, path) in listOf(
+      "gemini" to "$lib/@google/gemini-cli-core/index.js", "gemini" to "$lib/gemini-cli/index.js", "gemini" to "/opt/homebrew/Cellar/gemini/1/bin/gemini", "gemini" to "/opt/homebrew/Caskroom/gemini-cli/1/gemini",
+      // The maker's own Homebrew list.
+      "opencode" to "/opt/homebrew/Cellar/opencode-v2/2.6.7/bin/opencode", "opencode" to "$lib/@opencode/cli-darwin-arm64/bin/opencode", "opencode" to "$lib/opencode/bin/opencode",
+      "copilot" to "$lib/@github/copilot-language-server/index.js", "copilot" to "/opt/homebrew/Cellar/copilot-cli/1/bin/copilot", "antigravity" to "/opt/homebrew/Caskroom/antigravity/1/agy",
+      "gemini" to "/Users/me/.bun/install/global/lib/node_modules/@google/gemini-cli/dist/index.js", "opencode" to "/Users/me/Library/pnpm/global/5/lib/node_modules/opencode-ai/bin/opencode",
+      "copilot" to "/Users/me/.volta/tools/image/packages/x/lib/node_modules/@github/copilot/index.js",
+      "copilot" to "/opt/homebrew/Cellar/other/1/libexec/lib/node_modules/@github/copilot/index.js",
+    )) assertNull(mac(id, path), path)
+  }
+
+  @Test
+  fun `a path outside the known folders is not known`() {
     assertNull(mac("codex", "/Users/me/.codex/bin/codex"))
     assertNull(mac("codex", "/usr/local/bin/codex"))
     assertNull(mac("antigravity", "/Users/me/.local/share/claude/versions/1.0"))
@@ -85,15 +134,16 @@ class AgentInstallTest {
   fun `Windows paths are read with back slashes`() {
     val home = "C:\\Users\\me"
     assertEquals(Install(InstallWay.NPM, "@anthropic-ai/claude-code"),
-                 installOf("claude", "C:\\Users\\me\\AppData\\Roaming\\npm\\node_modules\\@anthropic-ai\\claude-code\\cli.js", home, windows = true))
-    assertEquals(Install(InstallWay.CLAUDE_INSTALLER), installOf("claude", "C:\\Users\\me\\.local\\share\\claude\\versions\\2.1.345", home, windows = true))
-    assertNull(installOf("claude", "C:\\Users\\me\\AppData\\Roaming\\npm\\node_modules\\@anthropic-ai\\claude-code-x\\cli.js", home, windows = true))
-    assertNull(installOf("codex", "C:\\Program Files\\Caskroom\\codex\\1\\codex.exe", home, windows = true))
+                 installOf("claude", "C:\\Users\\me\\AppData\\Roaming\\npm\\node_modules\\@anthropic-ai\\claude-code\\cli.js", home, brewPrefix = null, windows = true, codexHome = null))
+    assertEquals(Install(InstallWay.CLAUDE_INSTALLER), installOf("claude", "C:\\Users\\me\\.local\\share\\claude\\versions\\2.1.345", home, brewPrefix = null, windows = true, codexHome = null))
+    assertNull(installOf("claude", "C:\\Users\\me\\AppData\\Roaming\\npm\\node_modules\\@anthropic-ai\\claude-code-x\\cli.js", home, brewPrefix = null, windows = true, codexHome = null))
+    assertNull(installOf("codex", "C:\\Program Files\\Caskroom\\codex\\1\\codex.exe", home, brewPrefix = null, windows = true, codexHome = null))
   }
 
   @Test
   fun `the words of each way`() {
     assertEquals("Installed by its own installer", installWords(Install(InstallWay.CLAUDE_INSTALLER)))
+    assertEquals("Installed by its own installer", installWords(Install(InstallWay.VENDOR)))
     assertEquals("Installed with npm", installWords(Install(InstallWay.NPM, "@openai/codex")))
     assertEquals("Installed with Homebrew", installWords(Install(InstallWay.HOMEBREW, "codex")))
   }

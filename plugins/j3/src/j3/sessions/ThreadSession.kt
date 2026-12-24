@@ -3239,9 +3239,8 @@ class ThreadSession(
       val goes = synchronized(gate) { turnNumber == number && !stopRequested && !retired && switching == null && this.connection === connection && modeDue !== connection && !autoBlocked }
       // The agent left the mode of its review since: the message waits for its next start.
       if (!goes && autoBlocked) {
-        val words = supervisedBlockedWords(_reportedModes.value)
-        run.waitsFor = Unstarted(words)
-        store.append(threadId, TranscriptItem.Notice("mode-${System.nanoTime()}", words, isError = true))
+        // Said once, with the message that goes back to the queue ([endTurn]).
+        run.waitsFor = Unstarted(supervisedBlockedWords(_reportedModes.value))
       }
       else if (!goes && (!inMode || modeDue === connection)) {
         run.waitsFor = Unstarted(switchWord("review.left", agent.name))
@@ -5045,14 +5044,14 @@ class ThreadSession(
         connection.selectMode(agentMode)
       }
       catch (e: CancellationException) {
-        switchEnded(before)
+        switchEnded(connection, before)
         throw e
       }
       catch (_: Exception) {
         false
       }
       // Noted also for a switch that was overtaken: the agent is where the switch left it, whatever the thread wants now.
-      if (switched) agentIsIn(agentMode) else switchEnded(before)
+      if (switched) agentIsIn(connection, agentMode) else switchEnded(connection, before)
       modeTold = ModeTold(mode, switched, revision)
       // The mode was written again meanwhile: what the agent said about the older one no longer counts.
       if (modeLock.withLock { modeRevision != revision }) continue
@@ -5137,18 +5136,15 @@ class ThreadSession(
   /** The agent's own mode for each j3 mode, as this thread knows it now: of the session for an agent the user added. */
   private fun modeIdsNow(): Map<PermissionMode, String> = if (agent.learnsModes) _reportedModes.value?.ids.orEmpty() else agent.modeIds
 
-  /** Notes that the agent is in the mode [modeId] of its own now. Only kept for an agent the user added. */
-  private fun agentIsIn(modeId: String) {
+  /** Notes that the agent of [connection] is in the mode [modeId] of its own now. Only kept for an agent the user added, and not for one that the session let go. */
+  private fun agentIsIn(connection: AgentConnection, modeId: String) {
     while (true) {
       val before = _reportedModes.value ?: return
-      if (before.current == modeId || _reportedModes.compareAndSet(before, before.copy(current = modeId))) break
+      // After the modes were read: those of the next agent are others, and are not written over.
+      if (this.connection !== connection) return
+      if (before.current == modeId || _reportedModes.compareAndSet(before, before.copy(current = modeId, leaving = null))) break
     }
-    // After the mode is known: until then a Supervised message is held.
-    switchingFromAuto = false
   }
-
-  /** True while a mode switch started from an automatic mode (`accept-edits`, `auto`, `full`) and has not yet resolved. */
-  @Volatile private var switchingFromAuto = false
 
   /**
    * A switch of the agent to the mode [to] of its own begins. Until it ends nothing says which of the two modes the
@@ -5158,21 +5154,17 @@ class ThreadSession(
     while (true) {
       val before = _reportedModes.value ?: return null
       if (before.current == to || before.current == null) return null
-      // Before the mode is unknown, so that no Supervised message goes out between the two.
-      switchingFromAuto = isAutomaticModeId(before.current)
-      if (_reportedModes.compareAndSet(before, before.copy(current = null))) return before
+      if (_reportedModes.compareAndSet(before, before.copy(current = null, leaving = before.current))) return before
     }
   }
 
-  /** The agent did not take the mode: it is where it was [before], unless it said something else meanwhile. */
-  private fun switchEnded(before: ReportedModes?) {
+  /** The agent of [connection] did not take the mode: it is where it was [before], unless it said something else meanwhile, or another agent is there now. */
+  private fun switchEnded(connection: AgentConnection, before: ReportedModes?) {
     if (before == null) return
     while (true) {
       val now = _reportedModes.value ?: return
-      if (now.current != null || _reportedModes.compareAndSet(now, now.copy(current = before.current))) {
-        switchingFromAuto = false
-        return
-      }
+      if (this.connection !== connection) return
+      if (now.current != null || _reportedModes.compareAndSet(now, now.copy(current = before.current, leaving = null))) return
     }
   }
 
@@ -5182,18 +5174,6 @@ class ThreadSession(
   /** A sentence on the mode the agent is in by its own account. */
   private fun whereTheAgentIs(reported: ReportedModes?): String =
     if (reported?.current == null) "It goes by its own permissions." else "It is in ${ownModePhrase(reported.current, reported.names)}."
-
-  private fun isAutomaticModeId(modeId: String?): Boolean {
-    val currentKnown = modeId?.let { j3.agents.customModeIds(listOf(it)).keys.singleOrNull() }
-    return currentKnown in setOf(PermissionMode.AUTO_ACCEPT_EDITS, PermissionMode.AUTO, PermissionMode.FULL_ACCESS)
-  }
-
-  /** True when [mode] is Supervised and [reported] places the agent in `accept-edits`, `auto` or `full` (including mid-switch). */
-  private fun supervisedInAutomaticMode(mode: PermissionMode, reported: ReportedModes?): Boolean {
-    if (mode != PermissionMode.SUPERVISED) return false
-    if (reported?.current == null && switchingFromAuto) return true
-    return isAutomaticModeId(reported?.current)
-  }
 
   /** Notice shown when a Supervised send is refused because the agent is in `accept-edits`, `auto` or `full`. */
   private fun supervisedBlockedWords(reported: ReportedModes?): String =
@@ -5324,7 +5304,7 @@ class ThreadSession(
    * picked: the thread keeps its mode and the agent is put back in it, so it never acts more freely than the thread shows.
    */
   private suspend fun modeChanged(connection: AgentConnection, modeId: String, reducer: TranscriptReducer, turn: Long) {
-    agentIsIn(modeId)
+    agentIsIn(connection, modeId)
     val putBack = modeLock.withLock {
       val current = store.get(threadId)?.permissionMode ?: return
       val ids = modeIdsNow()
@@ -5398,7 +5378,7 @@ class ThreadSession(
       // Of an agent that the session let go: it changes nothing of the one it has now. A change of agent writes under
       // this lock, so all of this is before it, or none.
       if (this.connection !== connection) return
-      agentIsIn(modeId)
+      agentIsIn(connection, modeId)
       val current = store.get(threadId)?.permissionMode ?: return
       val ids = modeIdsNow()
       if (ids[current] == modeId) {

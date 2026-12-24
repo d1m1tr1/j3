@@ -60,6 +60,7 @@ internal fun devLimitMs(command: String): Long = netWatchSeconds(command)?.let {
   "subagents-shots" -> 240_000L
   "worklog-shots" -> 300_000L
   "subagents-real" -> 420_000L
+  "versions-run" -> 300_000L
   "own-turn-real", "own-turn-real-supervised" -> 300_000L
   else -> 60_000L
 }

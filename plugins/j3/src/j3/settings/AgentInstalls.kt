@@ -304,7 +304,7 @@ internal class AgentInstalls(private val scope: CoroutineScope, private val worl
 /** The app's [AgentInstalls]. */
 @Service(Service.Level.APP)
 class AgentInstallsService(scope: CoroutineScope) : Disposable {
-  internal val installs = AgentInstalls(scope, InstallWorld(
+  private val own = AgentInstalls(scope, InstallWorld(
     env = { agentEnv() }, home = System.getProperty("user.home"), finder = { AgentPrograms.finder }, askShell = { LoginPath.askAgain() }, gate = AGENT_GATE,
     working = { workingByAgent()[it] ?: 0 },
     located = { programOf(J3SettingsService.getInstance().values.value.agentPrograms, it) },
@@ -323,6 +323,11 @@ class AgentInstallsService(scope: CoroutineScope) : Disposable {
     },
     ui = Dispatchers.EDT + ModalityState.any().asContextElement(),
   )).also { Disposer.register(this, it) }
+
+  /** For a dev run only: installs of fake programs, for the windows that open while it is set. */
+  @Volatile internal var standIn: AgentInstalls? = null
+
+  internal val installs: AgentInstalls get() = standIn ?: own
 
   /** By agent id: its last install in this run of j3. */
   val runs: StateFlow<Map<String, InstallOf>> get() = installs.runs

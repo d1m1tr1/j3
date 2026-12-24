@@ -3,9 +3,13 @@ package j3.settings
 import j3.agents.Answer
 import j3.agents.Channel
 import j3.agents.ClaudeUpdates
+import j3.agents.FileMark
 import j3.agents.Found
 import j3.agents.Install
+import j3.agents.InstallPlaces
 import j3.agents.InstallWay
+import j3.agents.InstalledProgram
+import j3.agents.Machine
 import j3.agents.NotKnownWhy
 import j3.agents.Offer
 import kotlinx.coroutines.CompletableDeferred
@@ -41,6 +45,7 @@ class AgentVersionsTest {
   @Volatile private var throwOnce = false
   @Volatile private var claude = claudeOf(Channel.LATEST)
   private val installs = HashMap<String, Install?>()
+  private val places = HashMap<String, InstallPlaces>()
 
   @AfterEach
   fun stop() = scope.cancel()
@@ -66,7 +71,7 @@ class AgentVersionsTest {
     ready = { readyGate?.await() },
     facts = { id, cli ->
       factsGate?.await()
-      (installs[cli.path] ?: installOf(id)) to (if (id == "claude") claude else null)
+      ProgramFacts(installs[cli.path] ?: installOf(id), if (id == "claude") claude else null, places[id])
     },
   )
 
@@ -306,16 +311,90 @@ class AgentVersionsTest {
 
   @Test
   fun `the line under the switch names every place j3 can ask`() {
+    val note = switchNote(j3.agents.NEWEST_HOSTS, Machine("darwin", "arm64"))
     assertEquals(
-      "When this page opens, j3 asks downloads.claude.ai, registry.npmjs.org or formulae.brew.sh for the newest version. It sends no account and no id. As any site, they see your internet address.",
-      switchNote(j3.agents.NEWEST_HOSTS),
+      "When this page opens, j3 asks downloads.claude.ai, releases.openai.com, opencode.ai, registry.npmjs.org, formulae.brew.sh or Antigravity's update server for the newest version. It sends no account and no id. As any site, they see your internet address.",
+      note.before + note.place + note.after,
     )
+    // The words name no host, so a press opens the whole address.
+    assertEquals("Antigravity's update server" to "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/darwin_arm64.json", note.place to note.address)
+    // On a computer for which it has no address it is not asked.
+    val other = switchNote(j3.agents.NEWEST_HOSTS, null)
+    assertEquals("When this page opens, j3 asks downloads.claude.ai, releases.openai.com, opencode.ai, registry.npmjs.org or formulae.brew.sh for the newest version.", (other.before + other.after).substringBefore(" It sends"))
+    assertEquals(null to null, other.place to other.address)
+  }
+
+  private fun at(id: String, path: String, real: String, version: String) =
+    CliInfo(path, version, false, true, program = InstalledProgram(id, path, path, FileMark(real, 1, 1), located = false, script = false))
+
+  @Test
+  fun `another package at the same path - the old answer is not used`() {
+    val path = "/opt/homebrew/bin/opencode"
+    val lib = "/opt/homebrew/lib/node_modules"
+    places["opencode"] = InstallPlaces("opencode", "/Users/me", null, null, windows = false, machine = null)
+    installs[path] = Install(InstallWay.NPM, "@opencode/cli")
+    val new = "https://registry.npmjs.org/@opencode/cli/latest"
+    val old = "https://registry.npmjs.org/opencode-ai/latest"
+    answers = mapOf(new to Answer.Body("""{"version":"2.7.0"}"""), old to Answer.Body("""{"version":"1.18.0"}"""))
+    val two = at("opencode", path, "$lib/@opencode/cli/bin/opencode", "2.6.7")
+    val known = lookAndWait(mapOf("opencode" to two)).getValue("opencode")
+    assertEquals(Offer.Newer("2.7.0"), offerOf(two, known, true))
+    // Another version of the same package has the same address.
+    assertEquals(Offer.Newer("2.7.0"), offerOf(at("opencode", path, "$lib/@opencode/cli/bin/opencode", "2.6.8"), known, true))
+    val one = at("opencode", path, "$lib/opencode-ai/bin/opencode", "1.17.9")
+    assertEquals(Offer.NotKnown(NotKnownWhy.NO_ANSWER), offerOf(one, known, true))
+    assertFalse(known.isOf(one))
+    installs[path] = Install(InstallWay.NPM, "opencode-ai")
+    val after = lookAndWait(mapOf("opencode" to one)).getValue("opencode")
+    assertEquals(old, after.place?.address)
+    assertEquals(Offer.Newer("1.18.0"), offerOf(one, after, true))
+  }
+
+  @Test
+  fun `what was known of an install with no place is not of another one`() {
+    val path = "/Users/me/bin/opencode"
+    val mine = "/Users/me/.opencode/bin/opencode"
+    val told = InstallPlaces("opencode", "/Users/me", null, null, windows = false, machine = null)
+    val none = Newest(null, Install(InstallWay.VENDOR), null, false, null, null, path, told)
+    assertTrue(none.isOf(at("opencode", path, mine, "1.17.9")))
+    assertFalse(none.isOf(at("opencode", path, "/opt/homebrew/lib/node_modules/@opencode/cli/bin/opencode", "2.6.7")))
+    // The same installer put version 2 there, which has a place.
+    assertFalse(none.isOf(at("opencode", path, mine, "2.6.7")))
+    // Claude's place was not asked because of its settings: that stays said.
+    val real = "/Users/me/.local/share/claude/versions/2.1.345"
+    val claudes = Newest(null, Install(InstallWay.CLAUDE_INSTALLER), null, false, null, claudeOf(null), "/c/claude", told.copy(agentId = "claude"))
+    assertTrue(claudes.isOf(at("claude", "/c/claude", real, "2.1.345")))
+  }
+
+  @Test
+  fun `a link that was changed after the check tells no install`() {
+    val told = InstallPlaces("opencode", "/Users/me", null, null, windows = false, machine = null)
+    val mine = "/Users/me/.opencode/bin/opencode"
+    val cli = at("opencode", "/Users/me/bin/opencode", "/opt/homebrew/lib/node_modules/@opencode/cli/bin/opencode", "2.6.7")
+    // The version is of the package that was checked, and the file is of another one by now.
+    assertNull(installNow(cli, mine, told))
+    assertEquals(Install(InstallWay.NPM, "@opencode/cli"), installNow(cli, cli.program!!.mark.realPath, told))
+    assertNull(installNow(cli, null, told))
+  }
+
+  @Test
+  fun `the place depends on the version that is installed`() {
+    val path = "/Users/me/.opencode/bin/opencode"
+    places["opencode"] = InstallPlaces("opencode", "/Users/me", null, null, windows = false, machine = null)
+    installs[path] = Install(InstallWay.VENDOR)
+    answers = mapOf("https://opencode.ai/update/api/latest/cli/npm" to Answer.Body("""{"version":"2.7.0"}"""))
+    val one = lookAndWait(mapOf("opencode" to at("opencode", path, path, "1.17.9"))).getValue("opencode")
+    assertEquals(null to 0, one.place to asked.size)
+    val two = lookAndWait(mapOf("opencode" to at("opencode", path, path, "2.6.7"))).getValue("opencode")
+    assertEquals("2.7.0", two.version)
+    // OpenCode 1 again at the same path: the newest version of the other package is never offered.
+    assertEquals(Offer.NotKnown(NotKnownWhy.NO_ANSWER), offerOf(at("opencode", path, path, "1.17.9"), two, true))
   }
 
   @Test
   fun `the offer of a row comes only from an answer of its own program`() {
     val cli = clis.getValue("codex")
-    val npm = j3.agents.placeOf("codex", Install(InstallWay.NPM, "@openai/codex"), null)
+    val npm = j3.agents.placeOf("codex", Install(InstallWay.NPM, "@openai/codex"), null, "0.170.0", null)
     val known = Newest(npm, Install(InstallWay.NPM, "@openai/codex"), "0.177.1", false, 1L, null, "/c/codex")
     assertEquals(Offer.Newer("0.177.1"), offerOf(cli, known, true))
     assertEquals(Offer.NotKnown(NotKnownWhy.SWITCH_OFF), offerOf(cli, known, false))

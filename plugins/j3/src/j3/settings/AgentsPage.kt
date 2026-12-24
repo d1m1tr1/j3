@@ -277,11 +277,11 @@ internal fun AgentsPageContent(
           AgentTab.SETUP -> AgentSetup(rows, dropped, actions, editable, look != null, pathSkip, reviewer, toOthers)
           AgentTab.UPDATES -> SettingsCard {
             if (look != null) {
-              VersionSwitch(LOOK_SETTING, switchNote(j3.agents.NEWEST_HOSTS), look, editable) { actions.flipLook(!look) }
+              VersionSwitch(LOOK_SETTING, switchNote(j3.agents.NEWEST_HOSTS, j3.agents.THIS_MACHINE), look, editable) { actions.flipLook(!look) }
             }
             if (look != null && j3Look != null) SettingsDivider()
             if (j3Look != null) {
-              VersionSwitch(J3_VERSIONS_SETTING, j3VersionsNote(j3.update.GITHUB_API_HOST), j3Look, editable) { actions.flipJ3Look(!j3Look) }
+              VersionSwitch(J3_VERSIONS_SETTING, SourceLine(j3VersionsNote(j3.update.GITHUB_API_HOST), null, null, ""), j3Look, editable) { actions.flipJ3Look(!j3Look) }
             }
           }
           AgentTab.ACCESS -> TalkRows(talk, pickTalk)
@@ -352,14 +352,14 @@ private fun AgentSetup(
 }
 
 @Composable
-private fun VersionSwitch(title: String, note: String, on: Boolean, editable: Boolean, flip: () -> Unit) {
+private fun VersionSwitch(title: String, note: SourceLine, on: Boolean, editable: Boolean, flip: () -> Unit) {
   Row(
     Modifier.fillMaxWidth(),
     horizontalArrangement = Arrangement.spacedBy(S.s3), verticalAlignment = Alignment.CenterVertically,
   ) {
     Column(Modifier.weight(1f)) {
       Text(title, color = Kit.colors.ink, style = Kit.type.body)
-      Text(note, color = Kit.colors.inkMuted, style = Kit.type.secondary)
+      SourceLineText(note)
     }
     PageSwitch(on, title, enabled = editable, flip = flip)
   }
@@ -914,7 +914,7 @@ internal class J3AgentsConfigurable(
         val entry = j3.agents.AGENT_CATALOG.firstOrNull { it.id == agent.id && agent.command == null }
         if (entry != null) {
           val cli = ready[agent.id]?.cli
-          val known = newest[agent.id]?.takeIf { cli?.path != null && it.program == cli.path }
+          val known = newest[agent.id]?.takeIf { it.isOf(cli) }
           return@pageRows catalogPageRow(
             entry, agent.name, rowCheck(ready[agent.id], checks[agent.id]), cli, hidden, after = signIns[agent.id], update = updates[agent.id], working = working[agent.id] ?: 0, home = home, requests = (holds[agent.id]?.oneOffs ?: 0) > 0,
             offer = offerOf(cli, newest[agent.id], lookOn), newest = known, refused = refused[agent.id],
