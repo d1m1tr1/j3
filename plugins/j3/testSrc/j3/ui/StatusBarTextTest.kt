@@ -104,6 +104,18 @@ class StatusBarTextTest {
                  breadcrumb(Front.File("j3", "/work/j3", "/work/j3/" + pageName("Repository Diff", "Commit 1a2b3c4 · a/b.go")), home = "/Users/me"))
   }
 
+  @Test
+  fun `a page of the browser is said by its title, under the project of its own thread alone, and never by its number`() {
+    val tab = j3.ui.web.BrowserTabFile("t", false, "https://tern.example/coats?token=SECRET")
+    val own = pageFront(tab, "t", "shop", "/work/shop/")
+    assertEquals(listOf("shop", "tern.example"), breadcrumb(own, home = "/Users/me"))
+    tab.caption = "Coats / made to last"
+    assertEquals(listOf("shop", "Coats ∕ made to last"), breadcrumb(pageFront(tab, "t", "shop", "/work/shop/"), home = "/Users/me"))
+    assertEquals(listOf("Coats ∕ made to last"), breadcrumb(pageFront(tab, "u", "other", "/work/other"), home = "/Users/me"))
+    assertEquals(listOf("Coats ∕ made to last"), breadcrumb(pageFront(tab, null, null, null), home = "/Users/me"))
+    assertEquals("Coats / made to last", tab.captions.value)
+  }
+
   // --- N0.7 -------------------------------------------------------------------------------------------------------
 
   @Test

@@ -27,6 +27,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.launch
 import javax.swing.JButton
 import javax.swing.JComponent
@@ -70,9 +73,16 @@ internal fun frontOf(file: VirtualFile?, state: ThreadPanelState?, owner: j3.ui.
   file is j3.ui.diff.DiffTabFile -> state?.takeIf { it.threadId == file.threadId }?.let { thread ->
     file.shownPath?.let { Front.File(thread.project, thread.folder, thread.folder.trimEnd('/') + "/" + it) }
   }
+  file is j3.ui.web.BrowserTabFile -> pageFront(file, state?.threadId, state?.project, state?.folder)
   // A diff, or another page that is no file on disk: its name, under the project of the thread it came from.
   state != null -> Front.File(state.project, state.folder, state.folder.trimEnd('/') + "/" + pageName(file.name, tabTitle))
   else -> Front.File(null, null, "/" + pageName(file.name, tabTitle))
+}
+
+/** A page of the browser: its title, under the [project] and the [folder] of the thread the windows are about, when the tab is of that one ([threadId]). */
+internal fun pageFront(file: j3.ui.web.BrowserTabFile, threadId: String?, project: String?, folder: String?): Front {
+  val own = threadId == file.threadId && project != null && folder != null
+  return Front.File(project.takeIf { own }, folder.takeIf { own }, (if (own) folder.orEmpty().trimEnd('/') else "") + "/" + pageName(file.name, file.caption))
 }
 
 /** The name of a page that is no file, as the bar says it: the [title] of its tab when j3 has words for it, one part of the path whatever it holds. */
@@ -183,7 +193,9 @@ private class J3StatusWidget(private val project: Project, private val scope: Co
         val unlocked = j3.ui.files.UnlockedFiles.of(project).unlocked.flow
         // The window follows what is selected in its files from here on.
         j3.ui.files.LiveSelectionWatcher.of(project).start()
-        combine(front, panels.state, threads.state, unlocked, j3.ui.files.LiveSelections.shared.changes) { file, thread, all, _, _ -> Triple(file, thread, all) }.collect { (file, thread, all) -> show(file, thread, all) }
+        // The title of a page comes after its tab, and changes with the page.
+        val shownFront = front.flatMapLatest { file -> (file as? j3.ui.web.BrowserTabFile)?.captions?.map { file } ?: flowOf(file) }
+        combine(shownFront, panels.state, threads.state, unlocked, j3.ui.files.LiveSelections.shared.changes) { file, thread, all, _, _ -> Triple(file, thread, all) }.collect { (file, thread, all) -> show(file, thread, all) }
       }
     }
   }

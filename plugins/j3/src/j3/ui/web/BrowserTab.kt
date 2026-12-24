@@ -26,6 +26,7 @@ import j3.workspace.J3Workspace
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
@@ -59,7 +60,9 @@ internal class BrowserTabFile(
   /** The origin that the user typed or pressed in this tab, while the tab stays there: see [Shown]. */
   @Volatile var offered: String? = null,
 ) : LightVirtualFile("browser-$tabId", BrowserFileType, "") {
-  @Volatile var caption = browserTitle(local?.file?.fileName?.toString().orEmpty(), address)
+  /** The title of the page, or its site: what the tab says, and the bottom bar. */
+  val captions = MutableStateFlow(browserTitle(local?.file?.fileName?.toString().orEmpty(), address))
+  var caption: String by captions::value
   var currentAddress = address
   /** What the tab shows and says; null before its editor is there. */
   @Volatile var seen: TabSeen? = null
