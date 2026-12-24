@@ -200,13 +200,39 @@ class ComposerSentUiTest {
   }
 
   @Test
-  fun `Send now and a message of another thread do not`() = box { model, session, _ ->
+  fun `Send now on a message of the user that waits counts`() = box { model, _, _ ->
     busy(model)
     model.send("count")
     await("it waits") { model.state.value.queued.size == 1 }
-    model.sendNow(model.state.value.queued.single().id)
-    await("it left the queue") { model.state.value.queued.isEmpty() }
     assertEquals(0, sent)
+    onNodeWithText("Send now").performClick()
+    await("it left the queue") { model.state.value.queued.isEmpty() }
+    waitForIdle()
+    assertEquals(1, sent)
+  }
+
+  @Test
+  fun `Send now on a message of another thread does not`() = box { model, session, _ ->
+    busy(model)
+    session.deliverFromThread(j3.talk.ThreadFacts("other", "Plan the release", "Codex", "/tmp", j3.threads.ThreadState.IDLE, null, false), "It has ended.", onDropped = {})
+    await("it waits") { model.state.value.queued.size == 1 }
+    onNodeWithText("Send now").performClick()
+    await("it left the queue") { model.state.value.queued.isEmpty() }
+    waitForIdle()
+    assertEquals(0, sent)
+  }
+
+  @Test
+  fun `Try again on the message that waits for an agent that did not start counts`() = box { model, _, _ ->
+    busy(model)
+    model.send("count")
+    await("it waits") { model.state.value.queued.size == 1 }
+    val id = model.state.value.queued.single().id
+    change = { it.copy(queued = emptyList(), switchLine = SwitchLine("replay", "Replay", true, "Replay did not start.", listOf(SwitchLink.TRY_AGAIN), queued = id)) }
+    onNodeWithText("Try again").performClick()
+    await("it left the queue") { model.state.value.queued.isEmpty() }
+    waitForIdle()
+    assertEquals(1, sent)
   }
 
   @Test

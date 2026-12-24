@@ -746,6 +746,11 @@ fun Composer(
     show(text)
     return true
   }
+  /** Sends the waiting message [id] now. One of the user's own shows the end of the conversation, as a send from the box does; one of another thread moves nothing. */
+  fun sendWaiting(id: String) {
+    val own = state.queued.firstOrNull { it.id == id }?.from == null
+    if (model.sendNow(id) && own) onSent()
+  }
   Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(S.s2)) {
     // A command of this thread that waits for something another thread holds, and what this thread was asked to release.
     ResourceLines(model.threadId) { id -> model.titleOf(id) }
@@ -756,7 +761,7 @@ fun Composer(
       SwitchStrip(line, update = updatePress(line.update?.program, line.agentName, held[j3.agents.gateId(line.agentId)] ?: j3.agents.GateHeld(), refused[line.agentId]), canTry = state.mustPickAgain || line.queued != null || input.text.isNotBlank() || attachments.isNotEmpty() || state.comments.isNotEmpty() || state.quotes.isNotEmpty()) { link ->
         when (link) {
           SwitchLink.SIGN_IN -> model.signInNew()
-          SwitchLink.TRY_AGAIN -> if (state.mustPickAgain) model.pickAgain() else line.queued?.let { model.sendNow(it) } ?: send()
+          SwitchLink.TRY_AGAIN -> if (state.mustPickAgain) model.pickAgain() else line.queued?.let(::sendWaiting) ?: send()
           SwitchLink.BACK -> model.switchBack()
           SwitchLink.SETTINGS -> agents.setUp()
           SwitchLink.UPDATE -> line.update?.let(model.updates.press)
@@ -767,7 +772,7 @@ fun Composer(
     // What waits behind the running turn, over the box and not in it.
     if (state.queued.isNotEmpty()) {
       QueuePanel(state.queued, state.takesAnswers, state.running, state.canSteer,
-                 { model.sendNow(it) }, { editQueued(it) }, { model.removeQueued(it) },
+                 ::sendWaiting, { editQueued(it) }, { model.removeQueued(it) },
                  QueueSwitch(state.approvedForOther, state.opening, state.agentName) { model.sendToAgent(it, state.answers) })
     }
     val planAvailable = planAvailable(state.shownModes, state.permissionMode)
