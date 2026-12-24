@@ -24,6 +24,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performFirstLinkClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performMouseInput
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.test.runComposeUiTest
@@ -144,6 +145,8 @@ class OpinionViewTest {
     onNode(hasText("src/cart/Totals.kt:48", substring = true)).performFirstLinkClick()
     onNodeWithText("Add to message").assertDoesNotExist()
     val row = onNode(hasContentDescription("High. The tax line still uses the old rounding", substring = true) and hasContentDescription("sure", substring = true))
+    // A screen reader finds no link inside the words: the row itself opens the place.
+    row.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
     row.performMouseInput { moveTo(center) }
     waitForIdle()
     onNodeWithContentDescription("Add to message. ${high.title}").performClick()
@@ -156,7 +159,7 @@ class OpinionViewTest {
     waitForIdle()
     onNodeWithContentDescription("Dismiss. ${medium.title}").performKeyInput { pressKey(Key.Enter) }
     waitForIdle()
-    assertEquals(listOf("open", "src/cart/Totals.kt:48", "add ${high.title}", "dismiss 0 true", "dismiss 1 true"), said)
+    assertEquals(listOf("open", "src/cart/Totals.kt:48", "src/cart/Totals.kt:48", "add ${high.title}", "dismiss 0 true", "dismiss 1 true"), said)
   }
 
   @Test

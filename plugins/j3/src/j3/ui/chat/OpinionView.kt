@@ -36,6 +36,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -199,7 +200,12 @@ private fun FindingRow(finding: Finding, narrow: Boolean, actions: OpinionAction
   }
   Column(
     Modifier.fillMaxWidth().background(if (acts) colors.surfaceControl else colors.surfaceIsland).hoverable(source)
-      .onFocusChanged { inside = it.hasFocus }.focusable().semantics { contentDescription = spoken }.padding(horizontal = S.s3, vertical = S.s2),
+      .onFocusChanged { inside = it.hasFocus }.focusable().semantics {
+        contentDescription = spoken
+        // The place is a link inside the words, which a screen reader cannot press.
+        val open = actions.openPlace
+        if (finding.path != null && open != null) onClick(reviewerWord("find.open", finding.place!!)) { open(finding.path, finding.line); true }
+      }.padding(horizontal = S.s3, vertical = S.s2),
     verticalArrangement = Arrangement.spacedBy(S.s0_5),
   ) {
     Row(horizontalArrangement = Arrangement.spacedBy(S.s2)) {

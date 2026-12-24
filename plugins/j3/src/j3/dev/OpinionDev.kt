@@ -121,9 +121,11 @@ internal suspend fun opinionPresses(project: Project, repository: String, rememb
     val x = on.x + com.intellij.util.ui.JBUI.scale(110)
     val y = on.y + row.size.height - com.intellij.util.ui.JBUI.scale(16)
     val window = javax.swing.SwingUtilities.getWindowAncestor(front())
-    val inWindow = java.awt.Point(x, y).also { javax.swing.SwingUtilities.convertPointFromScreen(it, window) }
-    val target = javax.swing.SwingUtilities.getDeepestComponentAt(window, inWindow.x, inWindow.y) ?: return@ui "NO TARGET"
-    val at = javax.swing.SwingUtilities.convertPoint(window, inWindow, target)
+    // Under the glass pane, which hands on only what the system sends.
+    val content = (window as javax.swing.RootPaneContainer).contentPane
+    val inContent = java.awt.Point(x, y).also { javax.swing.SwingUtilities.convertPointFromScreen(it, content) }
+    val target = javax.swing.SwingUtilities.getDeepestComponentAt(content, inContent.x, inContent.y) ?: return@ui "NO TARGET"
+    val at = javax.swing.SwingUtilities.convertPoint(content, inContent, target)
     for ((kind, button) in listOf(java.awt.event.MouseEvent.MOUSE_MOVED to 0, java.awt.event.MouseEvent.MOUSE_PRESSED to 1, java.awt.event.MouseEvent.MOUSE_RELEASED to 1, java.awt.event.MouseEvent.MOUSE_CLICKED to 1)) {
       target.dispatchEvent(java.awt.event.MouseEvent(target, kind, System.currentTimeMillis(), if (kind == java.awt.event.MouseEvent.MOUSE_PRESSED) java.awt.event.InputEvent.BUTTON1_DOWN_MASK else 0, at.x, at.y, if (button == 0) 0 else 1, false, button))
     }
