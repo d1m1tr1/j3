@@ -147,6 +147,7 @@ fun chatPanel(model: ChatViewModel, project: Project, threadId: String): JCompon
       showBackground = { j3.ui.windows.DetailsReveal.getInstance(project).request(threadId) },
       pullReviewCard = { project.service<PullReviews>().card(threadId) },
       showLook = { look -> project.service<j3.ui.panel.ThreadPanelController>().showLook(threadId, look) },
+      pickReviewer = { host, bounds -> project.service<j3.ui.panel.ReviewerPicks>().pickForThread(threadId, host, bounds) { project.service<j3.ui.ThreadsController>().visibleId() == threadId } },
       postComment = { text, confirmation -> project.service<PullReviews>().post(threadId, text, confirmation) },
       // A script runs in a new terminal of the thread, named after it.
       runScript = { script -> project.service<j3.ui.panel.ThreadPanelController>().runScript(threadId, script.name, script.command) },
@@ -287,7 +288,7 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
     }
   }
   androidx.compose.runtime.CompositionLocalProvider(
-    LocalApprovalSight provides sight, LocalOpenLines provides tab.openLines, LocalOpenPicture provides tab.openPicture, LocalSendTo provides tab.sendTo, LocalOpenThread provides tab.openThread, LocalShowLook provides tab.showLook, LocalOpenRules provides tab.openRules,
+    LocalApprovalSight provides sight, LocalOpenLines provides tab.openLines, LocalOpenPicture provides tab.openPicture, LocalSendTo provides tab.sendTo, LocalOpenThread provides tab.openThread, LocalShowLook provides tab.showLook, LocalPickReviewer provides tab.pickReviewer, LocalOpenRules provides tab.openRules,
     LocalMarkdownPlace provides place, j3.ui.LocalBoxDrops provides drops,
   ) {
   ProvideChatMarkdown {
@@ -645,6 +646,7 @@ private fun ItemView(item: TranscriptItem, model: ChatViewModel, onOpenDiff: (Fi
                                 else if (item.signIn) SignInNotice(item, model)
                                 else if (item.location != null || item.artifactId != null) FileNotice(item, model.threadId, onOpenDiff)
                                 else if (item.opens != null) RuleNotice(item.text)
+                                else if (item.opinion != null) OpinionRow(item.key, item.opinion, model)
                                 else if (item.look != null) LookNotice(item.text, item.look)
                                 else if (item.link != null) LinkLine(item.text, item.link)
                                 else if (item.isError) Text(item.text, color = colors.danger)
@@ -987,6 +989,26 @@ private fun LookNotice(text: String, look: j3.review.FolderLook) {
     if (show != null && look.shows) DisableSelection { Text(j3.review.reviewerWord("look.show"), color = Kit.colors.link, maxLines = 1, softWrap = false, modifier = Modifier.clickable(role = androidx.compose.ui.semantics.Role.Button) { show(look) }) }
   }
 }
+
+/** The second opinion that this thread's agent asked for, with what its links do. */
+@Composable
+private fun OpinionRow(key: String, opinion: j3.review.SecondOpinion, model: ChatViewModel) {
+  val open = LocalOpenThread.current
+  val lines = LocalOpenLines.current
+  val pick = LocalPickReviewer.current
+  val host = j3.ui.LocalHostPanel.current
+  val there = opinion.review != null && opinion.review in model.state.collectAsState().value.startedThreads
+  OpinionView(opinion, OpinionActions(
+    openReview = if (open == null || !there) null else ({ open(opinion.review!!) }),
+    pick = pick?.let { { bounds -> it(host(), bounds) } },
+    openPlace = lines?.let { { path, line -> it(j3.threads.SelectionRef(path, line ?: 1, line ?: 1)) } },
+    add = { finding -> ComposerRequests.insertWhenShown(model.threadId, j3.review.findingMessage(opinion.reviewer, finding)) },
+    dismiss = { index, dismissed -> model.dismissFinding(key, index, dismissed) },
+  ))
+}
+
+/** Opens the picker of the row Reviewer for the thread shown; null where there is none. */
+internal val LocalPickReviewer = androidx.compose.runtime.staticCompositionLocalOf<UnderPress?> { null }
 
 /** Shows the folder before and after a message to a reviewer; null where that cannot be shown. */
 internal val LocalShowLook = androidx.compose.runtime.staticCompositionLocalOf<((j3.review.FolderLook) -> Unit)?> { null }

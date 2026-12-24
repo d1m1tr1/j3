@@ -960,6 +960,9 @@ class ChatViewModel(
 
   fun dismissOffer(key: String): Job = scope.launch(Dispatchers.IO) { settleOffer(key, used = false) }
 
+  /** `Dismiss` ([dismissed]) or `Undo` on the finding [index] of the second opinion [key]: the agent hears of it with the user's next message. */
+  fun dismissFinding(key: String, index: Int, dismissed: Boolean): Job = scope.launch(Dispatchers.IO) { j3.sessions.ThreadSessions.getInstance().opinions.dismiss(threadId, key, index, dismissed) }
+
   /** The user's press on the sender's card [key] of j3's messaging tools: `Send once` ([send]) or `Deny`. */
   fun answerTalk(key: String, send: Boolean): Job = scope.launch(Dispatchers.IO) { talk()?.answerAsk(threadId, key, send) }
 

@@ -171,3 +171,12 @@ internal fun opinionResult(opinion: SecondOpinion, started: Boolean, answer: Str
 
 /** The most files that the asking agent is told by name. */
 private const val FILES_NAMED = 5
+
+private val RESULT_HEAD = Regex("^\\[j3: [^\\]\n]* · id review-[^\\]\n]*]\n")
+
+/**
+ * Whether [item] is j3's message with the result of a second opinion and with nothing else: the line of the opinion shows all of it to the
+ * user, so the message has no card of its own. One that carries more, as after `Continue`, keeps it.
+ */
+internal fun isOpinionResult(item: j3.threads.TranscriptItem.FromThread): Boolean =
+  item.note && RESULT_HEAD.containsMatchIn(item.text) && "\n[j3: " !in item.text

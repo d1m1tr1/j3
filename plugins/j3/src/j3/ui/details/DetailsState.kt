@@ -604,7 +604,8 @@ fun now(thread: J3Thread, items: List<TranscriptItem>, nowMs: Long, /** The resu
     val live = runCatching { j3.sessions.ThreadSessions.getInstance().store.get(t.thread)?.title }.getOrNull()
     if (live != null) t.copy(title = live) else t
   }
-  if (!live && progress == null && all.isEmpty() && skills.isEmpty() && evidence.isEmpty() && talked == null) return null
+  val doing = j3.ui.threadNow(thread, items)
+  if (!live && progress == null && all.isEmpty() && skills.isEmpty() && evidence.isEmpty() && talked == null && doing == null) return null
   val time = thread.turnStartedAt?.takeIf { live }?.let { shortElapsed(((nowMs - it) / 1000).coerceAtLeast(0)) }
   val head = listOfNotNull(detailsText("now.turn").format(turn), time).joinToString(" · ")
   val (running, ended) = all.partition { it.tone == Tone.RUNNING || it.tone == Tone.ASK }
@@ -617,7 +618,6 @@ fun now(thread: J3Thread, items: List<TranscriptItem>, nowMs: Long, /** The resu
     for (count in agentCounts(running.filter { it.tone == Tone.RUNNING })) add(detailsText("now.running").format(count))
     endedCounts(ended)?.let { add(detailsText("now.ended").format(it)) }
   }.joinToString(" · ").ifEmpty { head }
-  val doing = j3.ui.threadNow(thread, items)
   return Now(
     head, progress, running + ended.take(ENDED_ROWS), hidden.size, skills, summary, evidence, doing, j3.ui.waitingLine(doing, nowMs), talked,
     earlier = earlier, skillsCaption = detailsText(if (live) "skills.current" else "skills.last"),

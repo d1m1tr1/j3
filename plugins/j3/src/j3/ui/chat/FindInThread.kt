@@ -19,11 +19,12 @@ private fun searchable(item: TranscriptItem, questions: Map<String, String>): St
   is TranscriptItem.Thought -> item.text
   // What a command is for is on the line of the opened command. The description of another call is not shown.
   is TranscriptItem.ToolCall -> listOfNotNull(item.title, item.description?.takeIf { stepKind(item.kind) == StepKind.COMMAND }).joinToString("\n")
-  is TranscriptItem.Notice -> decisionText(item, questions) ?: item.text
+  is TranscriptItem.Notice -> decisionText(item, questions) ?: item.opinion?.let { o -> (listOf(item.text) + o.findings.flatMap { listOfNotNull(it.title, it.place, it.why) }).joinToString("\n") } ?: item.text
   is TranscriptItem.Question -> item.message
   // The words of the card, not the answer it holds: that is the other thread's, and is found there.
   is TranscriptItem.AnswerOffer -> j3.sessions.offerOutcome(item) ?: j3.sessions.offerWords(item).let { it.first + it.second }
-  is TranscriptItem.FromThread -> item.text
+  // The result of a second opinion has no card: its line and its findings are on show.
+  is TranscriptItem.FromThread -> item.text.takeIf { !j3.review.isOpinionResult(item) }
   is TranscriptItem.TalkAsk -> item.text
   is TranscriptItem.TalkStart -> item.title + "\n" + item.text
   is TranscriptItem.CommandEnded -> commandEndedWords(item).text

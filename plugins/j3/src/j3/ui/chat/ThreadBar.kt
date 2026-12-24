@@ -117,6 +117,8 @@ class ThreadTabActions(
   val pullReviewCard: () -> Pair<StartCard, UnderPress>? = { null },
   /** `Show changes` of the line about a review: the folder before and after it. Null where that cannot be shown. */
   val showLook: ((j3.review.FolderLook) -> Unit)? = null,
+  /** `Pick a reviewer` of the line about a second opinion: the picker of the row Reviewer. A pick starts nothing. Null where there is none. */
+  val pickReviewer: UnderPress? = null,
   /** `Post comment` under the exact text shown, for this review thread of a pull request. */
   val postComment: (text: String, confirmation: String) -> Unit = { _, _ -> },
   /** `Commit & PR`: the sheet that commits, pushes and creates a pull request, saying all of it before it does it. Null where there is none. */

@@ -315,6 +315,7 @@ internal class DevCommands : ProjectActivity {
           "browser-pass" -> LOG.info("j3 dev browser-pass: " + browserPass(project) { name -> frame(project, name, quiet = true) })
           "reviewer-shots" -> LOG.info("j3 dev reviewer-shots: " + reviewerShots(
             project, devRepository(), ::rememberDevThread, { showThread(project, it) }, { showWindow(project, it) }, { changesTab(project) }) { frame(project, it, quiet = true, logs = false) })
+          "opinion-shots" -> LOG.info("j3 dev opinion-shots: " + opinionShots(project, devRepository(), ::rememberDevThread, { showThread(project, it) }, { showWindow(project, it) }) { frame(project, it, quiet = true, logs = false) })
           "review-modes" -> LOG.info("j3 dev review-modes: " + reviewModesDev().joinToString(" || "))
           "rename-shots" -> LOG.info("j3 dev rename-shots: " + renameShots(project, ::rememberDevThread) { frame(project, it, quiet = true, logs = false) })
           "usage-shots" -> LOG.info("j3 dev usage-shots: " + usageShots())

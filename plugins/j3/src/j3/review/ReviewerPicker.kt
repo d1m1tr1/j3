@@ -39,6 +39,8 @@ private val UNDER_MORE = setOf(ReviewNo.NOT_INSTALLED, ReviewNo.TOO_OLD, ReviewN
  */
 fun reviewerChoices(
   what: PickFor, threadAgent: String, picked: ReviewerPick?, agents: List<AgentDefinition>, off: Set<String>, book: Map<String, Readiness>, known: (AgentDefinition) -> Set<PermissionMode>?,
+  /** The agent of the thread can ask its reviewer too (#92). */
+  agentAsks: Boolean = false,
   hint: (ids: List<String>, none: Boolean) -> String? = { ids, none -> j3.settings.pickerHint(ids, book, none) },
 ): ReviewerChoices {
   val replay = j3.agents.AgentDefinitions.replay.id
@@ -72,7 +74,7 @@ fun reviewerChoices(
       is PickFor.Pull -> reviewerWord("pick.pull", what.number.toString())
     },
     asks = what != PickFor.Thread,
-    hint = if (nobody) reviewerWord("pick.nobody") else reviewerWord(when (what) { PickFor.Thread -> "pick.hint"; is PickFor.Changes -> "pick.files.hint"; is PickFor.Pull -> "pick.pull.hint" }),
+    hint = if (nobody) reviewerWord("pick.nobody") else reviewerWord(when (what) { PickFor.Thread -> if (agentAsks) "pick.hint.asks" else "pick.hint"; is PickFor.Changes -> "pick.files.hint"; is PickFor.Pull -> "pick.pull.hint" }),
     rows = listOfNotNull(none, gone) + rows,
     more = threadAgent != replay && j3.settings.pickerChoices(offered.map { it.id to it.name }, book, off, kept?.agent?.id).second,
     moreHint = hint(ids, nobody),

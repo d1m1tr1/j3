@@ -67,7 +67,7 @@ internal class ReviewerPicks(private val project: Project, private val scope: Co
 
   private fun choices(what: PickFor, thread: J3Thread): ReviewerChoices = reviewerChoices(
     what, thread.agentId, thread.reviewer, AgentDefinitions.all(), j3.settings.J3SettingsService.getInstance().values.value.hiddenAgents.toSet(),
-    j3.settings.AgentStatesService.getInstance().book.all.value, ::known,
+    j3.settings.AgentStatesService.getInstance().book.all.value, ::known, agentAsks = j3.talk.SECOND_OPINION_ENABLED,
   )
 
   /**

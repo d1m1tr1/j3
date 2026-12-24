@@ -18,6 +18,9 @@ sealed interface ThreadNow {
   /** The thread waits for the check of another agent ([agent] is `Codex`), which runs since [sinceMs]. */
   data class ForCheck(val agent: String, val sinceMs: Long?) : ThreadNow
 
+  /** The review by [agent] that the thread's agent asked for runs on [files] files since [sinceMs]; [waits]: it waits for the user. */
+  data class ForReview(val agent: String, val files: Int, val sinceMs: Long, val waits: Boolean = false) : ThreadNow
+
   /** A command of the thread waits for [name], which the thread called [holder] has held for [heldMs]. */
   data class ForResource(val name: String, val holder: String, val heldMs: Long?) : ThreadNow
 
@@ -52,6 +55,10 @@ fun waitingLine(state: ThreadNow?, nowMs: Long, short: Boolean = false): Waiting
     }
     is ThreadNow.ForUser -> WaitingLine("Waiting for you", "", since(state.sinceMs) + " · " + state.ask.words, forUser = true)
     is ThreadNow.ForCheck -> WaitingLine("Waiting for ${state.agent} check", "", since(state.sinceMs))
+    // Board `ThreadReviewer`, R6: `Codex reviews 4 files · 48s`.
+    is ThreadNow.ForReview -> WaitingLine(
+      j3.review.opinionLine(j3.review.SecondOpinion(j3.review.OpinionState.RUNS, state.sinceMs, j3.review.OpinionRequest(null, "", null), state.agent, files = state.files, waits = state.waits)), "", since(state.sinceMs),
+    )
     is ThreadNow.ForResource ->
       WaitingLine("Waiting for ", state.name, " · held by “${j3.ui.chat.plain(state.holder, 40, oneLine = true)}”" + state.heldMs?.let { " · " + j3.actions.heldFor(it) }.orEmpty())
   }
@@ -59,8 +66,8 @@ fun waitingLine(state: ThreadNow?, nowMs: Long, short: Boolean = false): Waiting
 
 /**
  * What [thread] does or waits for, from its transcript as shown ([items]): the user's answer first, then the check
- * of another agent that runs, then the newest command of the turn that still runs. Null for a thread with no turn
- * running, and for one that only thinks or writes. A wait for a resource is not in the transcript: [withResource].
+ * of another agent that runs, then the newest command of the turn that still runs, then the review that its agent asked
+ * for. Null for a thread with no turn and no such review running, and for one that only thinks or writes. A wait for a resource is not in the transcript: [withResource].
  */
 fun threadNow(thread: J3Thread, items: List<TranscriptItem>): ThreadNow? {
   if (thread.state == ThreadState.WAITING) {
@@ -75,10 +82,13 @@ fun threadNow(thread: J3Thread, items: List<TranscriptItem>): ThreadNow? {
     }
     return ThreadNow.ForUser(ask, tool?.startedAt ?: thread.updatedAt)
   }
-  if (thread.state != ThreadState.WORKING) return null
+  val opinion = items.lastOrNull { it is TranscriptItem.Notice && it.opinion?.state == j3.review.OpinionState.RUNS }?.let { (it as TranscriptItem.Notice).opinion!! }
+  val review = opinion?.let { ThreadNow.ForReview(it.reviewer, it.files, it.at, it.waits) }
+  // A review that the agent asked for goes on after its turn has ended.
+  if (thread.state != ThreadState.WORKING) return review
   thread.subagents.firstOrNull { it.state == SubagentState.RUNNING && checkOf(it) != null }?.let { sub -> return ThreadNow.ForCheck(checkOf(sub)!!.agent, sub.startedAt) }
   // The same commands as Running now's: the newest of them.
-  return j3.ui.chat.runningCommands(items).firstOrNull()?.let { ThreadNow.Running(j3.ui.chat.commandOf(it), it.startedAt) }
+  return j3.ui.chat.runningCommands(items).firstOrNull()?.let { ThreadNow.Running(j3.ui.chat.commandOf(it), it.startedAt) } ?: review
 }
 
 /**

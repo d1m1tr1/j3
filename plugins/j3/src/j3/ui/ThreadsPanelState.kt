@@ -449,6 +449,7 @@ fun line2OfNow(now: ThreadNow?, nowMs: Long): Line2? = when (now) {
     if (command.isEmpty()) Line2("Running a command") else Line2("Running ", code = command)
   }
   is ThreadNow.ForCheck -> Line2("Waiting for ${now.agent} check")
+  is ThreadNow.ForReview -> Line2(j3.review.reviewerWord(if (now.waits) "now.review.user" else "now.review", now.agent))
   is ThreadNow.ForResource ->
     Line2("Waiting for ", code = now.name, tail = " · held by “${j3.ui.chat.plain(now.holder, 40, oneLine = true)}”" + now.heldMs?.let { " · " + j3.actions.heldFor(it) }.orEmpty())
 }

@@ -162,9 +162,9 @@ internal fun GlyphButton(
 }
 
 @Composable
-internal fun LinkText(text: String, modifier: Modifier = Modifier, small: Boolean = false, enabled: Boolean = true, said: String = text, onClick: () -> Unit) {
+internal fun LinkText(text: String, modifier: Modifier = Modifier, small: Boolean = false, enabled: Boolean = true, said: String = text, style: androidx.compose.ui.text.TextStyle = if (small) Kit.type.secondary else Kit.type.body, onClick: () -> Unit) {
   val state = rememberRowShown()
-  Text(text, color = if (enabled) Kit.colors.link else Kit.colors.inkMuted, style = if (small) Kit.type.secondary else Kit.type.body, maxLines = 1, overflow = TextOverflow.Ellipsis,
+  Text(text, color = if (enabled) Kit.colors.link else Kit.colors.inkMuted, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis,
        modifier = modifier.kitFocusRing(state.partShown().ring, RoundedCornerShape(KitRadius.dp.control)).kitPress(state, said, Role.Button, enabled, onClick))
 }
 

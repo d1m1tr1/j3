@@ -291,6 +291,7 @@ fun chatBlocks(
         if (agentOf != null && showsSwitch(handover, onItsWay = turnRunning && turn == lastTurn)) blocks += ChatBlock.Switched(item.key, handover!!)
       }
       // The same turn goes on after the message that was steered into it.
+      if (item is TranscriptItem.FromThread && j3.review.isOpinionResult(item)) continue
     }
     val isStep = item is TranscriptItem.Thought || item is TranscriptItem.Plan || item is TranscriptItem.ToolCall || item is TranscriptItem.Permission
     when {
@@ -438,10 +439,10 @@ fun fromAnotherThread(item: TranscriptItem): Boolean = item is TranscriptItem.An
 
 /**
  * Whether [item] is no part of the work of a turn and does not end that work: what another thread wrote
- * ([fromAnotherThread]), and the notice that a background command ended.
+ * ([fromAnotherThread]), the line of a second opinion, and the notice that a background command ended.
  */
 fun standsAside(item: TranscriptItem): Boolean = fromAnotherThread(item) || item is TranscriptItem.CommandEnded ||
-  item is TranscriptItem.Notice && (item.decision != null || item.decisionReply != null)
+  item is TranscriptItem.Notice && (item.decision != null || item.decisionReply != null || item.opinion != null)
 
 /**
  * Background work of the thread, as the chat needs it: a command, or a subagent ([kind]). [exit] and [endedAt] are

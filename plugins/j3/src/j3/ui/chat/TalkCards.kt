@@ -182,7 +182,7 @@ data class StartedThread(val agentId: String, val agent: String, val status: Thr
 
 /**
  * The threads that the talk items of [items] link to, as they are in the store now ([get]): those the start items
- * made, and those a stop's lines name. [name] gives an agent's shown name. A thread that is gone is not in it.
+ * made, those a stop's lines name, and the reviews that this thread asked for. [name] gives an agent's shown name. A thread that is gone is not in it.
  */
 fun startedThreads(items: List<TranscriptItem>, get: (String) -> J3Thread?, name: (String) -> String?): Map<String, StartedThread> =
   items.asSequence().mapNotNull {
@@ -190,6 +190,7 @@ fun startedThreads(items: List<TranscriptItem>, get: (String) -> J3Thread?, name
       is TranscriptItem.TalkStart -> it.newThread
       is TranscriptItem.StartedStopped -> it.thread
       is TranscriptItem.StoppedBy -> it.byThread
+      is TranscriptItem.Notice -> it.opinion?.review
       else -> null
     }
   }.distinct()
