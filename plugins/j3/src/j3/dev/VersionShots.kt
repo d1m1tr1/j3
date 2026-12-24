@@ -13,7 +13,19 @@ import com.intellij.openapi.application.EDT
 import j3.J3Paths
 import j3.agents.AGENT_CATALOG
 import j3.agents.AgentState
+import j3.agents.Changing
 import j3.agents.Channel
+import j3.agents.GateHeld
+import j3.agents.ProgramChange
+import j3.agents.UpdatePhase
+import j3.sessions.RefusedModel
+import j3.settings.UpdateEnd
+import j3.settings.VersionNotice
+import j3.ui.chat.VersionLineFacts
+import j3.ui.chat.VersionStrip
+import j3.ui.chat.versionLine
+import j3.ui.details.Comes
+import j3.ui.details.WhenItComes
 import j3.agents.Found
 import j3.agents.Install
 import j3.agents.InstallWay
@@ -233,12 +245,37 @@ private fun lineShots(): List<VersionShot> {
   }
 }
 
+/** The lines over the box, V1, V2, V3, V7 and V8. */
+private fun versionLineShots(): List<VersionShot> {
+  fun ready(id: String, version: String, updates: Boolean = true) = readyForShots(id, signedIn = true).copy(version = version, found = ProgramFound.There(fakeProgram(id)), minimum = null, updates = updates)
+  val notice = VersionNotice("claude", "2.1.357", "2.1.352", "t", stable = false)
+  val out = VersionLineFacts("claude", "Claude Code", "t", notice, ready = ready("claude", "2.1.352"))
+  fun end(kind: UpdateEnd.Kind, after: String? = null, exit: Int? = 0) =
+    out.copy(notice = null, end = UpdateEnd("claude", "2.1.352", "2.1.357", kind, after, exit, fakeProgram("claude")), run = UpdateRun.Running(terminalShown = false).takeIf { kind == UpdateEnd.Kind.RUNS })
+  val changed = end(UpdateEnd.Kind.CHANGED, "2.1.357")
+  val scenes = listOf(
+    "v1-lines" to listOf(out, out.copy(notice = notice.copy(stable = true))),
+    "v2-lines" to listOf(out.copy(held = GateHeld(1)), out.copy(held = GateHeld(2))),
+    "v3-lines" to listOf(
+      end(UpdateEnd.Kind.RUNS), changed, changed.copy(comes = WhenItComes(Comes.COMMAND, "npm run dev")), end(UpdateEnd.Kind.FAILED, exit = 1), end(UpdateEnd.Kind.SAME, "2.1.352"), end(UpdateEnd.Kind.NOT_READ),
+      end(UpdateEnd.Kind.RUNS).copy(changing = Changing(ProgramChange.UPDATE, UpdatePhase.UNSEEN)),
+    ),
+    "v7-lines" to listOf(VersionLineFacts("gemini", "Gemini CLI", "t", VersionNotice("gemini", "0.74.1", "0.60.0", "t", false), ready = ready("gemini", "0.60.0", updates = false))),
+    "v8-lines" to listOf(out.copy(refusedModel = RefusedModel("claude", "claude-opus-5-6", "Opus 5.5"))),
+  )
+  return scenes.flatMap { (name, facts) ->
+    listOf(720, 320).map { width ->
+      VersionShot(name, width) { Column(verticalArrangement = Arrangement.spacedBy(S.s2)) { for (each in facts) versionLine(each)?.let { VersionStrip(it, { _, _ -> }) {} } } }
+    }
+  }
+}
+
 /**
- * `versions-shots` (#90): the frames V10 to V15, the rows of V4, V6 and V7 and those of Details in V1 and V3 of board `AgentVersions` from made-up states, drawn off screen in j3 Light and
+ * `versions-shots` (#90): the lines over the box of V1, V2, V3, V7 and V8, the frames V10 to V15, the rows of V4, V6 and V7 and those of Details in V1 and V3 of board `AgentVersions` from made-up states, drawn off screen in j3 Light and
  * j3 Dark (`dev-frame-versions-<v>-<variant>-<width>-<light|dark>.png`). No agent is looked for, and nothing is run.
  */
 internal suspend fun versionsShots(): String {
-  val shots = welcomeShots() + settingsShots() + rowShots() + detailsShots() + pickerShots() + windowShots() + lineShots()
+  val shots = welcomeShots() + settingsShots() + rowShots() + detailsShots() + pickerShots() + windowShots() + lineShots() + versionLineShots()
   val sizes = ArrayList<String>()
   inBothThemes { theme ->
     for (shot in shots) {

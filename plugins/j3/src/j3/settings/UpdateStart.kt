@@ -90,9 +90,15 @@ internal suspend fun versionAfter(offer: UpdateOffer, finder: AgentProgramFinder
          else AgentProbe().version(offer.agentId, finder.environment(offer.program.path), offer.program.path)
 }
 
+/** A press of `Update` on [offer] in the thread [threadId], which says how it stands. The facts over the terminal say where the version came from. */
+internal fun pressInThread(offer: UpdateOffer, threadId: String) {
+  val known = AgentVersionsService.getInstance().versions.newest.value[offer.agentId]?.takeIf { it.program == offer.program.path && it.version != null && it.version == offer.wanted }
+  AgentUpdatesService.getInstance().press(null, null, offer, newest = known, threadId = threadId)
+}
+
 /** The presses of `Update` in a thread. A test gives its own. */
 class UpdatePresses(
-  val press: (UpdateOffer) -> Unit = { AgentUpdatesService.getInstance().press(null, null, it) },
+  val press: (UpdateOffer, threadId: String) -> Unit = ::pressInThread,
   refused: kotlinx.coroutines.flow.StateFlow<Map<String, UpdateStart>>? = null,
 ) {
   /** By agent id: why the last press did not begin. */

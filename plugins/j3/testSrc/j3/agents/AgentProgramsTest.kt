@@ -305,4 +305,18 @@ class AgentProgramsTest {
     }
     assertEquals("0.179.0", finder.ready("codex").version)
   }
+
+  @Test
+  fun `Codex on 6a7e76ce13af - the finder of a dev run starts no located program that is outside its folder`(@org.junit.jupiter.api.io.TempDir folder: Path) = agentTest {
+    val dir = folder.toRealPath()
+    val outside = fakeCli(dir.resolve("outside"), "opencode", "2.6.0")
+    val inside = fakeCli(dir.resolve("inside"), "opencode", "2.6.1")
+    val link = Files.createSymbolicLink(dir.resolve("inside/link"), outside)
+    val finder = AgentProgramFinder({ mapOf("PATH" to "$dir/none") }, home = "$dir", onlyIn = dir.resolve("inside"))
+    suspend fun version(path: Path) = finder.cli("opencode", listOf(j3.settings.AgentProgram("opencode", "$path")))?.version
+    org.junit.jupiter.api.Assertions.assertEquals("2.6.1", version(inside))
+    org.junit.jupiter.api.Assertions.assertNull(version(outside))
+    org.junit.jupiter.api.Assertions.assertNull(version(link))
+    org.junit.jupiter.api.Assertions.assertEquals(emptyList<String>(), fakeCalls(dir.resolve("outside"), "opencode"))
+  }
 }

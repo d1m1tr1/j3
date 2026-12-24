@@ -51,6 +51,20 @@ data class VersionFacts(
   val unsettled: Boolean = false,
 )
 
+/** What has to happen before a thread runs the version that is installed: its next message, the end of one command ([WhenItComes.command]) or of other work, or another start of its agent. */
+enum class Comes { NEXT, COMMAND, WORK, AGENT }
+
+data class WhenItComes(val at: Comes, val command: String? = null)
+
+/** When a thread whose agent was started as [ran] (null: none ran) runs what is installed now. The rest is as in [VersionFacts]. */
+fun whenItComes(ran: RanVersion?, connected: Boolean, live: List<LiveEntry>, unsettled: Boolean): WhenItComes = when {
+  !connected || ran == null -> WhenItComes(Comes.NEXT)
+  !ran.canResume -> WhenItComes(Comes.AGENT)
+  live.isEmpty() -> WhenItComes(if (unsettled) Comes.WORK else Comes.NEXT)
+  live.size == 1 && live[0].kind == LiveKind.COMMAND && live[0].label.isNotBlank() -> WhenItComes(Comes.COMMAND, plainLine(live[0].label).take(LABEL_MAX))
+  else -> WhenItComes(Comes.WORK)
+}
+
 /** The row for [facts]; null before an agent has run, and when its version is not known. */
 fun versionRow(facts: VersionFacts): FactRow? {
   // A thread that changed its agent says nothing of the one before.
@@ -60,13 +74,12 @@ fun versionRow(facts: VersionFacts): FactRow? {
   // One that j3 would not start does not come.
   val installed = ready?.version?.takeIf { ready.state == ReadyState.CHECKED }
   if (installed != null && anotherVersion(running, installed)) {
-    val live = facts.live
-    val said = when {
-      !facts.connected -> versionWord("details.next", installed)
-      !ran.canResume -> versionWord("details.agent", installed)
-      live.isEmpty() -> versionWord(if (facts.unsettled) "details.work" else "details.next", installed)
-      live.size == 1 && live[0].kind == LiveKind.COMMAND && live[0].label.isNotBlank() -> versionWord("details.command", installed, plainLine(live[0].label).take(LABEL_MAX))
-      else -> versionWord("details.work", installed)
+    val comes = whenItComes(ran, facts.connected, facts.live, facts.unsettled)
+    val said = when (comes.at) {
+      Comes.NEXT -> versionWord("details.next", installed)
+      Comes.COMMAND -> versionWord("details.command", installed, comes.command.orEmpty())
+      Comes.WORK -> versionWord("details.work", installed)
+      Comes.AGENT -> versionWord("details.agent", installed)
     }
     return FactRow(VERSION_ROW, running, "· $said")
   }

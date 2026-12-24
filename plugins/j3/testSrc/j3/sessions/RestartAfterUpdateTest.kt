@@ -85,6 +85,8 @@ class RestartAfterUpdateTest {
     f.session.liveStop.termMs = 60_000
     assertTrue(f.session.stopLive(listOf(f.live().single().key)))
     f.await("it is being stopped") { f.live().singleOrNull()?.state == LiveState.STOPPING }
+    // The ask is a message of its own, and can go a moment after the press.
+    f.await("the agent was asked to stop it") { f.made.single().prompts.size == 3 }
     f.idle()
     val before = f.made.single().prompts.size
     f.says("third")

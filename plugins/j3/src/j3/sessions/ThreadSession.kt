@@ -210,6 +210,8 @@ class ThreadSession(
   private val processes: ProcessTable = RealProcesses,
   /** What the threads share about the suggested next message. Null: no agent is asked for one, and j3 has its fixed sentences. */
   private val suggesting: SuggestionHub? = null,
+  /** Told once for each press of the user that sent a message to the agent with this id: j3 looks for a new version of it then. It returns at once. Not when a message leaves the queue. */
+  private val onSent: (agentId: String, threadId: String) -> Unit = { _, _ -> },
 ) {
   /** Who answers in this thread. Fixed from the first message on; before that [useAgent] can change it. */
   @Volatile private var agent: AgentDefinition = agent
@@ -1005,8 +1007,6 @@ class ThreadSession(
      * thread, or fell back from steering, and from then on: it belongs to the queue, also at a second try. Guarded by the gate.
      */
     var sentNow: Boolean = false,
-    /** The press that sent it was the one that a look for a new version of the agent is made for. */
-    val looked: Boolean = false,
   ) {
     /** The number of the last turn that the message did not get into: j3 does not try that turn again by itself. Guarded by the gate. */
     var refusedIn = 0L
@@ -1950,6 +1950,7 @@ class ThreadSession(
     val refused = Any()
     // Asked of the store before the gate: the store answers under a lock of its own.
     val takes = takesMessage(store.get(threadId))
+    var changing = false
     val token = synchronized(gate) {
       // Decided in one step with taking the message: a thread that is being deleted takes none.
       if (retired || !takes || (pressedAt != null && pressedAt != reservations)) return@synchronized refused
@@ -1958,6 +1959,7 @@ class ThreadSession(
         return@synchronized refused
       }
       endOffers()
+      changing = switching != null
       val takenBack = (waitsAfter != null && waitsAfter != (stops to reservations)) || (forChange != null && switching != forChange && (lastChange != forChange || reservations != forChange))
       // While the agent changes nothing starts. A new agent is started by the user alone.
       val waits = workerActive || switching != null || takenBack || (origin != MessageOrigin.USER && openingSegment() != null)
@@ -1988,7 +1990,14 @@ class ThreadSession(
       return null
     }
     if (token is Long) launchWorker(token) else heldLook.trySend(Unit)
+    // One that did not get into a turn was told of there. During a change of agent the thread has the old one still.
+    if (origin == MessageOrigin.USER && !steered && !changing) sent()
     return Submitted(message, waiting = token == null)
+  }
+
+  /** The user's press sent a message to the agent that the thread has. */
+  private fun sent() {
+    store.get(threadId)?.let { onSent(it.agentId, threadId) }
   }
 
   /**
@@ -2135,6 +2144,7 @@ class ThreadSession(
       if (submit(message, onAccepted, onDropped, onWaiting, onNotStarted, from = null, waitsAfter = seen, steered = true)?.waiting == true) onWaiting()
       return
     }
+    sent()
     intoTurn(message, seen, { onAccepted(); userSent() }) {
       // The agent does not have it: only then is it safe to send it the ordinary way.
       // A message that is refused is told to its sender by [submit] itself. After a Stop that took it back it waits.
@@ -2711,6 +2721,15 @@ class ThreadSession(
 
   /** What the turn that waits at the gate of its agent says of it; null when none waits there. Guarded by [gate]. */
   private var gateWait: String? = null
+    set(words) {
+      field = words
+      _waitsForProgram.value = words != null
+    }
+
+  private val _waitsForProgram = MutableStateFlow(false)
+
+  /** Whether a message waits until the program of the agent was updated or installed. */
+  val waitsForProgram: StateFlow<Boolean> = _waitsForProgram
 
   /** The session is claimed with no turn: for a rewind or an undo. Guarded by [gate]. */
   private var claimedAside = false
@@ -6064,11 +6083,14 @@ class ThreadSession(
       // Stored only after the agent took it: the thread shows the model that runs.
       val live = connection
       val starts = newSession?.takeIf { it.connection === live }
-      if (live != null && !takes("model", modelId, _models.value, starts?.model ?: store.get(threadId)?.modelId) { live.selectModel(modelId) }) return
+      if (live != null && !takes(MODEL, modelId, _models.value, starts?.model ?: store.get(threadId)?.modelId) { live.selectModel(modelId) }) return
       // Before the start: what the agent listed last time. No list known says nothing of the model.
       val listed = if (live != null) _models.value
                    else withContext(Dispatchers.IO) { try { knownModels?.of(agent.id, agent.custom?.command)?.models } catch (_: Exception) { null } }.orEmpty()
-      if (live == null) modelPickedAtStart = true
+      if (live == null) {
+        modelPickedAtStart = true
+        _refusedModel.value = null
+      }
       else if (unlisted(modelId, listed)) ownModels += modelId
       // Its session is stored in a moment, with what it runs now.
       starts?.let { it.model = modelId; it.modelUnlisted = unlisted(modelId, listed) }
@@ -6084,16 +6106,24 @@ class ThreadSession(
   private suspend fun takes(what: String, wanted: String, choices: List<ModelChoice>, runs: String?, tell: suspend () -> Unit): Boolean {
     try {
       tell()
+      if (what == MODEL) _refusedModel.value = null
       return true
     }
     catch (e: Throwable) {
       rethrowControlFlowException(e)
       fun named(id: String) = choices.firstOrNull { it.id == id }?.label ?: id
+      // One of the agent's own list needs no newer version.
+      if (what == MODEL) _refusedModel.value = RefusedModel(j3.agents.gateId(agent.id), wanted, runs?.let(::named)).takeIf { choices.none { it.id == wanted } }
       val text = "${agent.name} did not take the $what ${named(wanted)}." + (runs?.let { " It runs ${named(it)}." } ?: "") + refusalReason(e)
       store.append(threadId, TranscriptItem.Notice("$what-refused-${System.nanoTime()}", text, isError = false))
       return false
     }
   }
+
+  private val _refusedModel = MutableStateFlow<RefusedModel?>(null)
+
+  /** The model that the user typed last and the agent did not take; null once it took one, or another one was picked. */
+  val refusedModel: StateFlow<RefusedModel?> = _refusedModel
 
   /** ` It said: …` with the words of the agent's refusal [e] on one line; nothing when it gave none. */
   private fun refusalReason(e: Throwable): String {
@@ -6894,6 +6924,10 @@ class ThreadSession(
   /** The segment of the thread that the connection was started for. */
   @Volatile private var connectionSegment = 0
 
+  /** For the dev commands: whether the last agent that could be used took its session up, gets the conversation, or began a new one. */
+  @Volatile internal var lastStartForDev: String? = null
+    private set
+
   private val _ranVersion = MutableStateFlow<RanVersion?>(null)
 
   /** What the last agent of the session that could be used was started with. It stays when that agent is gone, until the next one is there. */
@@ -7014,7 +7048,7 @@ class ThreadSession(
       // A model the agent refuses is not a failed start: the agent runs the model it started with, and the thread says so.
       val model =
         if (wanted == null || (wanted != info.currentModelId && !offered(wanted, thread.modelUnlisted))) info.currentModelId
-        else if (wanted == info.currentModelId || takes("model", wanted, info.models, info.currentModelId) { fresh.selectModel(wanted) }) wanted
+        else if (wanted == info.currentModelId || takes(MODEL, wanted, info.models, info.currentModelId) { fresh.selectModel(wanted) }) wanted
         else info.currentModelId
       _efforts.value = info.efforts
       val wantedEffort = thread.effortId?.takeIf { id -> info.efforts.any { it.id == id } }
@@ -7047,7 +7081,7 @@ class ThreadSession(
       // A model or an effort picked while the agent started is kept: it is newer than what the start read.
       store.get(threadId)?.let { now ->
         val pickedModel = now.modelId?.takeIf { it != thread.modelId || modelPickedAtStart }
-        if (pickedModel != null && offered(pickedModel, now.modelUnlisted) && takes("model", pickedModel, info.models, model) { fresh.selectModel(pickedModel) }) {
+        if (pickedModel != null && offered(pickedModel, now.modelUnlisted) && takes(MODEL, pickedModel, info.models, model) { fresh.selectModel(pickedModel) }) {
           made.model = pickedModel
           made.modelUnlisted = now.modelUnlisted
         }
@@ -7067,6 +7101,7 @@ class ThreadSession(
       // Not before: an agent that refused its mode, or that nobody waits for, never takes a message.
       modeDue = null
       _ranVersion.value = RanVersion(agent.id, info.programVersion, info.canResume)
+      lastStartForDev = if (made.info.resumed) "resumed" else if (store.get(threadId)?.handoffDue == true) "handed over" else "new"
       // A close since the publish took the agent and closed it: it is not used.
       if (connection !== fresh) return endedNotice()
       // Only send on connect when resuming an existing session; a new session gets its name after the first non-failure event of the turn.
@@ -8111,6 +8146,8 @@ class ThreadSession(
 
     /** How many steps of background subagents the session keeps for a subagent whose start it has not read yet. */
     const val EARLY_STEPS_MAX = 2_000
+
+    private const val MODEL = "model"
 
     /** How many characters of an agent's reason for a refused model or effort the thread shows. */
     const val REFUSAL_MAX = 300

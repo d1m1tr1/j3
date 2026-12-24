@@ -329,8 +329,8 @@ class ChatViewModel(
   private val agentsThere: AgentsThere = AgentsThere(),
   /** Asks the user before a change of agent, and returns when the question is over. A view that has no window asks nothing, and changes nothing. */
   private val askSwitch: SwitchAsker = SwitchAsker { _, _ -> },
-  /** Told when this view opens and closes: a new version is said in a thread that is open. Null for a view that says none. */
-  private val notices: j3.settings.AgentNotices? = null,
+  /** The versions of the agents. Its notices are told when this view opens and closes: a new version is said in a thread that is open. Null for a view that says none. */
+  private val versions: ThreadVersions? = null,
 ) {
   /** The install that the thread shows. */
   private val followed = FollowedInstall(store.get(threadId)?.let { installs.runs.value[j3.agents.gateId(it.agentId)] })
@@ -1829,7 +1829,63 @@ class ChatViewModel(
   internal fun installAction(action: j3.settings.InstallAction, shown: InstallLine? = _state.value.installLine) {
     // The line as it was drawn: another one can stand there by now.
     val line = shown ?: return
-    installs.act(action, j3.agents.gateId(line.agentId), line.agentName, line.update)
+    val update = line.update
+    if (action == j3.settings.InstallAction.UPDATE && update != null) updates.press(update, threadId)
+    else installs.act(action, j3.agents.gateId(line.agentId), line.agentName, update)
+  }
+
+  private val _versionLine = MutableStateFlow<VersionLine?>(null)
+
+  /** What stands over the box about the version of the thread's agent: an update, or a new version. Null for nothing, and beside another line of the agent. */
+  val versionLine: StateFlow<VersionLine?> = _versionLine
+
+  /** The new version that the line named before the turn that runs. */
+  private var versionSeen: String? = null
+
+  @Synchronized
+  private fun lookAtVersions(from: ThreadVersions) {
+    // Until the thread was read nobody knows whether a turn runs.
+    if (_state.value.loading) return
+    // The store knows of a turn a moment before the view shows it. Its end changes what the view shows, so it is looked at again then.
+    fun runs() = _state.value.running || store.get(threadId)?.state.let { it == ThreadState.WORKING || it == ThreadState.WAITING }
+    var running = runs()
+    var line = versionLineNow(from, running)
+    // A turn began while this was put together: what is new in the line was not there before it.
+    if (!running && runs()) {
+      running = true
+      line = versionLineNow(from, true)
+    }
+    if (!running) versionSeen = line?.version
+    _versionLine.value = line
+  }
+
+  private fun versionLineNow(from: ThreadVersions, running: Boolean): VersionLine? {
+    val shown = _state.value
+    val thread = store.get(threadId) ?: return null
+    if (thread.state == ThreadState.SETTLED || thread.archivedAt != null || shown.noAgent || shown.missingAgent != null || shown.installLine != null || shown.switchLine != null) return null
+    val id = j3.agents.gateId(thread.agentId)
+    val changing = from.gate.changing.value[id]
+    return versionLine(VersionLineFacts(
+      id, shown.agentName, threadId, from.notices.notices.value[id], from.notices.ends.value[threadId], from.updates.value[id], changing,
+      waits = session.waitsForProgram.value, running, versionSeen, from.gate.held(id), from.refused.value[id], from.ready.value[id], session.refusedModel.value,
+      session.ranVersion.value?.version?.takeIf { session.agentConnected() },
+      j3.ui.details.whenItComes(session.ranVersion.value, session.agentConnected(), session.liveWork.value.live, session.waitsForWork()),
+    ))
+  }
+
+  /** Does what [link] of the drawn [line] says. On the UI thread. */
+  internal fun versionAction(link: VersionLink, line: VersionLine) {
+    versions?.act?.invoke(link, line, threadId)
+  }
+
+  /** The × of [line]. */
+  internal fun hideVersion(line: VersionLine) {
+    val notices = versions?.notices ?: return
+    when (line.hide) {
+      VersionHide.NOTICE -> line.version?.let { notices.hide(line.agentId, it) }
+      VersionHide.END -> notices.hideEnd(threadId)
+      null -> {}
+    }
   }
 
   /** `Install…` in the line over the box. */
@@ -2323,7 +2379,7 @@ class ChatViewModel(
    */
   fun closed() {
     isClosed = true
-    notices?.viewClosed(threadId, this)
+    versions?.notices?.viewClosed(threadId, this)
     gate.close()
     // By the thread and not by its folder: this view may not have heard yet which folder that is.
     cloneTabs.revokeStarts(threadId)
@@ -2632,7 +2688,13 @@ class ChatViewModel(
   // other threads, and a property written further down would still be nothing for it then (a thread that "could
   // not be read" for no reason of its own).
   init {
-    notices?.viewOpened(threadId, this)
+    versions?.let { v ->
+      v.notices.viewOpened(threadId, this)
+      scope.launch(Dispatchers.IO) {
+        kotlinx.coroutines.flow.merge(_state, v.notices.notices, v.notices.ends, v.ready, v.updates, v.refused, v.gate.holds, v.gate.changing, session.ranVersion, session.liveWork, session.refusedModel, session.waitsForProgram)
+          .collect { lookAtVersions(v) }
+      }
+    }
     // A card that says it runs, from a run of the app before this one: its command is not this app's to wait for.
     scope.launch(Dispatchers.IO) { runCards.settleStale(threadId) }
     scope.launch(Dispatchers.IO) { refresh() }

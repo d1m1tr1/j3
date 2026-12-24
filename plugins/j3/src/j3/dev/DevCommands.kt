@@ -605,8 +605,11 @@ internal class DevCommands : ProjectActivity {
           "versions-shots" -> LOG.info("j3 dev versions-shots: ${versionsShots()}")
           "versions-run" -> {
             toFront(project)
-            LOG.info("j3 dev versions-run: " + versionsRun(project) { LOG.info("j3 dev versions-run $it") })
+            val installs = versionsRun(project) { LOG.info("j3 dev versions-run $it") }
+            val threads = versionsThreads(project, ::rememberDevThread) { LOG.info("j3 dev versions-run $it") }
+            LOG.info("j3 dev versions-run: installs: $installs; threads: $threads")
           }
+          "versions-state" -> LOG.info("j3 dev versions-state: ${versionsState()}")
           "switch-run" -> LOG.info("j3 dev switch-run: ${switchRunDev()}")
           "switch-dialog" -> {
             toFront(project)

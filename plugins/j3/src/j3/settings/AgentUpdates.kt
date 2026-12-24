@@ -144,8 +144,8 @@ class AgentUpdatesService(private val scope: CoroutineScope) : Disposable {
       val facts = j3.agents.updateFacts(offer.agentName, offer.program.path, System.getProperty("user.home"), offer.version, newest)
       withContext(kotlinx.coroutines.NonCancellable + Dispatchers.EDT + ModalityState.any().asContextElement()) {
         runs = true
-        run(project, parent, offer, start, facts, hold)
-        AgentNoticesService.getInstance().notices.updateBegins(j3.agents.gateId(id), threadId, offer.version, offer.wanted)
+        run(project, parent, offer, start, facts, hold, finder)
+        AgentNoticesService.getInstance().notices.updateBegins(j3.agents.gateId(id), threadId, offer.version, offer.wanted, offer.program)
       }
       return UpdateStart.Started
     }
@@ -166,12 +166,12 @@ class AgentUpdatesService(private val scope: CoroutineScope) : Disposable {
   }
 
   /** Runs the command of an update under its [hold]. On the UI thread. */
-  private fun run(project: Project?, parent: Component?, offer: UpdateOffer, start: SignInStart, facts: List<Pair<String, String>>, hold: AgentGate.UpdateHold) {
+  private fun run(project: Project?, parent: Component?, offer: UpdateOffer, start: SignInStart, facts: List<Pair<String, String>>, hold: AgentGate.UpdateHold, finder: j3.agents.AgentProgramFinder) {
     val (agentId, agentName, _, before, wanted) = offer
     runs.remove(agentId)?.let { Disposer.dispose(it.terminal) }
     quietTerminalStarts()
     lateinit var terminal: UpdateTerminal
-    val run = ProgramRun(scope, hold, look = { versionAfter(offer, AgentPrograms.finder) }) { end, after ->
+    val run = ProgramRun(scope, hold, look = { versionAfter(offer, finder) }) { end, after ->
       val exit = end.exit(before, after)
       ApplicationManager.getApplication().invokeLater({
         // What the user said to have ended is said as that: j3 saw no failure.

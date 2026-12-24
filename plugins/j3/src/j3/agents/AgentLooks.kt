@@ -104,9 +104,9 @@ class AgentLooks(
     synchronized(lock) { change(agentId) { it.copy(address = address, newest = newest ?: it.newest.takeIf { _ -> it.address == address }) } }
   }
 
-  /** The user does not want to hear of [version] of [agentId] any more. */
+  /** The user does not want to hear of [version] of [agentId] any more. A higher one that was hidden stays: of two presses the later one can be written first. */
   fun hide(agentId: String, version: String) {
-    synchronized(lock) { change(agentId) { it.copy(hidden = version) } }
+    synchronized(lock) { change(agentId) { look -> if (look.hidden?.let { compareVersions(version, it) }?.let { it < 0 } == true) look else look.copy(hidden = version) } }
   }
 
   /** The switch went off: the addresses and versions go. The times stay, so that off and on again gives no second look, and so does what was hidden. */

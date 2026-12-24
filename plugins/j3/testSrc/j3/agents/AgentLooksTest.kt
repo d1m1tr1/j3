@@ -64,6 +64,16 @@ class AgentLooksTest {
   }
 
   @Test
+  fun `of two hidden versions the higher one stays, whichever is written last`(@TempDir dir: Path) {
+    val looks = looks(dir)
+    looks.hide("claude", "2.1.360")
+    looks.hide("claude", "2.1.357")
+    assertEquals("2.1.360", looks(dir).all.value["claude"]?.hidden)
+    looks.hide("claude", "2.1.361")
+    assertEquals("2.1.361", looks(dir).all.value["claude"]?.hidden)
+  }
+
+  @Test
   fun `Settings always may, and moves the day`(@TempDir dir: Path) = agentTest {
     val looks = looks(dir)
     assertTrue(looks.reserve("claude", message = true))

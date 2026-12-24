@@ -39,12 +39,18 @@ internal class ThreadEditor(project: Project, private val threadFile: ThreadVirt
                               uncommitted = { folder -> j3.git.hasUncommitted(folder) },
                               confirmStop = { question -> j3.sessions.askToStop(project, question) },
                               askSwitch = SwitchAsker { asking, key -> askSwitch(project, asking, key) },
-                              notices = j3.settings.AgentNoticesService.getInstance().notices)
+                              versions = ThreadVersions.ofApp())
     component = chatPanel(model, project, threadFile.threadId)
   }
 
   /** For the dev commands: a press of Send in the box of this tab with [text] in it. */
   internal suspend fun sendForDev(text: String): Boolean = model.sendFromBox(text)
+
+  /** For the dev commands: the lines over the box of this tab about its agent, and the presses in the one about its version. */
+  internal val stateForDev: ChatState get() = model.state.value
+  internal val versionLineForDev: VersionLine? get() = model.versionLine.value
+  internal fun versionActionForDev(link: VersionLink) = model.versionLine.value?.let { model.versionAction(link, it) }
+  internal fun hideVersionForDev() = model.versionLine.value?.let(model::hideVersion)
 
   /** For the dev commands: the presses of a card "Run this yourself" of this tab, as the card makes them. */
   internal fun runYourselfForDev(key: String) = model.runYourself(key)

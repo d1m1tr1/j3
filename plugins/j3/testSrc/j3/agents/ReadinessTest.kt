@@ -74,6 +74,22 @@ class ReadinessTest {
     assertEquals(emptyMap<String, Readiness>(), book.all.value)
   }
 
+  @Test
+  fun `a start that finds the same program does not take away what a check that began before it says of updates`() {
+    val book = ReadinessBook()
+    val check = book.ticket()
+    book.found("claude", there(), "2.1.340", null)
+    assertFalse(book.knowsUpdates("claude"))
+    book.found("claude", there(), "2.1.340", null, updates = true, ticket = check)
+    assertTrue(book.all.value.getValue("claude").updates)
+    assertTrue(book.knowsUpdates("claude"))
+    // Another file: what the check said is not of this one.
+    book.found("claude", there(size = 2), "2.1.350", null)
+    assertFalse(book.knowsUpdates("claude"))
+    book.found("claude", there(), "2.1.340", null, updates = true, ticket = check)
+    assertFalse(book.all.value.getValue("claude").updates)
+  }
+
   private val claude = AgentDefinition("claude", "Claude Code") { error("no connection is made") }
   private val codex = AgentDefinition("codex", "Codex") { error("no connection is made") }
 

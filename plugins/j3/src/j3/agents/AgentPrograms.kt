@@ -187,7 +187,7 @@ class ReadinessBook {
   /** By agent id. An agent that was never looked for is not in it. */
   val all: StateFlow<Map<String, Readiness>> = _all
 
-  private class Written(var found: Long = 0, var check: Long = 0)
+  private class Written(var found: Long = 0, var check: Long = 0, var updates: Long = 0, /** The program that was asked for them. */ var asked: ProgramFound? = null)
   private val written = HashMap<String, Written>()
   private var last = 0L
 
@@ -201,12 +201,25 @@ class ReadinessBook {
   @Synchronized
   fun found(agentId: String, found: ProgramFound, version: String?, minimum: String?, updates: Boolean? = null, updatesOff: Found? = null, ticket: Long = ticket()) {
     val order = written.getOrPut(agentId) { Written() }
-    if (ticket < order.found) return
-    order.found = ticket
     val known = _all.value[agentId]
+    val asked = updates != null && ticket >= order.updates
+    if (asked) {
+      order.updates = ticket
+      order.asked = found
+    }
+    if (ticket < order.found) {
+      // A start found the same program meanwhile, and did not ask whether it can update itself.
+      if (asked && known?.found == found) _all.value += agentId to known.copy(updates = updates == true, updatesOff = updatesOff)
+      return
+    }
+    order.found = ticket
     val before = known?.takeIf { it.found == found }
     _all.value += agentId to Readiness(agentId, found, version, minimum, before?.check, updates ?: before?.updates ?: false, if (updates != null) updatesOff else known?.updatesOff)
   }
+
+  /** Whether the program of [agentId] that is known now was asked for an update command: a start finds a new file and does not ask it. */
+  @Synchronized
+  fun knowsUpdates(agentId: String): Boolean = _all.value[agentId]?.found.let { it != null && it == written[agentId]?.asked }
 
   /** The agent [agentId] was asked, with the program [of] (null: it has none that j3 knows), and said [check]. An answer of another program than the one that is known now is dropped. */
   @Synchronized
@@ -255,6 +268,8 @@ class AgentProgramFinder(
   private val book: () -> ReadinessBook? = { null }, private val home: String = System.getProperty("user.home"),
   /** An update cuts a read of a version off, and it runs again after it. */
   private val gate: AgentGate = AGENT_GATE, now: () -> Long = System::currentTimeMillis,
+  /** For a dev run with programs of its own: a located program outside this folder is none. Null: each one counts. */
+  private val onlyIn: java.nio.file.Path? = null,
 ) {
   /** The versions of the programs that are stored or stand on the PATH. One that a page only holds is read each time. */
   val versions: ProgramVersions = ProgramVersions({ read(it, env()) }, now)
@@ -272,9 +287,13 @@ class AgentProgramFinder(
     }
   }
 
+  /** The path of the program that the user located. */
+  private suspend fun located(agentId: String, page: List<AgentProgram>?): String? =
+    programOf(page ?: stored(), agentId)?.takeIf { path -> onlyIn == null || realProgram(path)?.let { java.nio.file.Path.of(it).startsWith(onlyIn) } == true }
+
   /** The program of [agentId] now, with the programs of a [page] of the settings in place of the stored ones. With [again] the login shell is asked once more before there is none. */
   private suspend fun find(agentId: String, page: List<AgentProgram>?, again: Boolean): ProgramFound {
-    val located = programOf(page ?: stored(), agentId)
+    val located = located(agentId, page)
     val found = findProgram(agentId, env(), located)
     if (found != ProgramFound.Missing || !again || j3.settings.cliName(agentId) == null) return found
     askOnceMore()
@@ -336,7 +355,7 @@ class AgentProgramFinder(
   private suspend fun cliNow(agentId: String, page: List<AgentProgram>?): CliInfo? {
     if (find(agentId, page, again = true) == ProgramFound.Missing && j3.settings.cliName(agentId) == null) return null
     val before = versions.begin()
-    val found = AgentProbe().cli(agentId, env(), programOf(page ?: stored(), agentId))
+    val found = AgentProbe().cli(agentId, env(), located(agentId, page))
     // Read this moment: the next start need not read it again. Not over what an update or another look put in meanwhile.
     if (page == null && found?.version != null) found.program?.let { versions.put(it, found.version, began = before) }
     return found?.copy(updatesOff = updatesOff(agentId))

@@ -621,8 +621,9 @@ class ThreadSessionWorktreeTest {
 
   @Test
   fun `an answer to the setup question that comes after Stop is not recorded, and nothing runs`() = withTempHome { home ->
-    agentTest { background ->
-      repeat(25) { round ->
+    // Each round makes a repository: on a busy computer all of them do not fit in one time limit.
+    repeat(25) { round ->
+      agentTest { background ->
         val f = fixture(background, home.resolve("r$round").also { Files.createDirectories(it) }, wantsWorktree = true, setup = listOf("touch setup-ran"))
         val turn = launch { f.session.send("pwd") }
         val ask = f.awaitOpenPermission()

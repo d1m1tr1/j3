@@ -26,6 +26,10 @@ class AgentNoticesTest {
     val looks = AgentLooks(dir.resolve("agent-versions.json"), { 1L }, {})
     val notices = AgentNotices(scope, { looks }) { reads++; gate?.await(); has }
 
+    init {
+      for (id in listOf("a", "b")) notices.viewOpened(id, this)
+    }
+
     fun out(version: String = "2.1.357", installed: String? = has, stable: Boolean = false) = notices.offered("claude", Offer.Newer(version), installed, stable)
     suspend fun owner(): VersionNotice = withTimeout(5_000) { notices.notices.first { "claude" in it }.getValue("claude") }
     suspend fun none() = withTimeout(5_000) { notices.notices.first { "claude" !in it } }
@@ -73,9 +77,9 @@ class AgentNoticesTest {
   fun `two views of one thread - closing one keeps it, closing both lets it go, and the next thread that sends has it`(@TempDir dir: Path) = app(dir) {
     val one = Any()
     val two = Any()
+    notices.viewClosed("a", this)
     notices.viewOpened("a", one)
     notices.viewOpened("a", two)
-    notices.viewOpened("b", this)
     notices.sent("claude", "a")
     out()
     owner()
@@ -109,7 +113,7 @@ class AgentNoticesTest {
     first.notices.sent("claude", "a")
     first.out()
     first.owner()
-    first.notices.hide("claude")
+    first.notices.hide("claude", "2.1.357")
     // At once, and in every thread.
     assertTrue(first.notices.notices.value.isEmpty())
     first.out()
@@ -221,11 +225,12 @@ class AgentNoticesTest {
     // The write of the × waits.
     var asked = 0
     val notices = AgentNotices(scope, { if (++asked == 2) kotlinx.coroutines.runBlocking { behind.await() }; looks }) { "2.1.352" }
+    notices.viewOpened("a", this)
     try {
       notices.sent("claude", "a")
       notices.offered("claude", Offer.Newer("2.1.357"), "2.1.352")
       withTimeout(5_000) { notices.notices.first { "claude" in it } }
-      notices.hide("claude")
+      notices.hide("claude", "2.1.357")
       withTimeout(5_000) { while (asked < 2) delay(5) }
       notices.offered("claude", Offer.NotKnown(NotKnownWhy.SWITCH_OFF), "2.1.352")
       notices.offered("claude", Offer.Newer("2.1.357"), "2.1.352")
@@ -247,6 +252,7 @@ class AgentNoticesTest {
     var reads = 0
     val looks = AgentLooks(dir.resolve("agent-versions.json"), { 1L }, {})
     val notices = AgentNotices(scope, { looks }) { if (++reads == 1) first.await() else "2.1.354" }
+    for (id in listOf("a", "b")) notices.viewOpened(id, this)
     notices.sent("claude", "a")
     notices.offered("claude", Offer.Newer("2.1.357"), "2.1.352")
     withTimeout(5_000) { while (reads < 1) delay(5) }
@@ -273,13 +279,43 @@ class AgentNoticesTest {
   }
 
   @Test
+  fun `Codex on f26fe9f5ed9f - a thread that nobody sees takes no notice, and has it when it opens during the look`(@TempDir dir: Path) = app(dir) {
+    // Steered, and its last view closed before the session told of the press.
+    notices.viewClosed("a", this)
+    notices.sent("claude", "a")
+    out()
+    stays(null)
+    notices.sent("claude", "b")
+    assertEquals("b", owner().threadId)
+    notices.viewClosed("b", this)
+    none()
+    // A thread that is sent to first and opened then.
+    notices.sent("claude", "c")
+    stays(null)
+    notices.viewOpened("c", this)
+    assertEquals("c", owner().threadId)
+  }
+
+  @Test
+  fun `Codex on f26fe9f5ed9f - the x of a line that was drawn before a higher version came hides only its own`(@TempDir dir: Path) = app(dir) {
+    notices.sent("claude", "a")
+    out()
+    owner()
+    out("2.1.358")
+    withTimeout(5_000) { notices.notices.first { it["claude"]?.version == "2.1.358" } }
+    notices.hide("claude", "2.1.357")
+    withTimeout(5_000) { looks.all.first { it["claude"]?.hidden == "2.1.357" } }
+    assertEquals("2.1.358", owner().version)
+  }
+
+  @Test
   fun `what a thread is told is what the row offers`() {
     val program = j3.agents.InstalledProgram("claude", "/x/claude", "/x/claude", j3.agents.FileMark("/x/claude", 1, 1), located = false, script = false)
     val ready = mapOf("claude" to j3.agents.Readiness("claude", j3.agents.ProgramFound.There(program), "2.1.352", null, null, updates = true))
     fun newest(channel: j3.agents.Channel) = Newest(j3.agents.Place("https://x/", "x", j3.agents.AnswerKind.PLAIN, channel), null, "2.1.357", false, 1, null, program.path)
     fun now(channel: j3.agents.Channel, on: Boolean = true) = offersNow(mapOf("claude" to newest(channel)), ready, on)["claude"]
-    assertEquals(OfferNow(Offer.Newer("2.1.357"), "2.1.352", stable = false), now(j3.agents.Channel.LATEST))
-    assertEquals(OfferNow(Offer.Newer("2.1.357"), "2.1.352", stable = true), now(j3.agents.Channel.STABLE))
+    assertEquals(OfferNow(Offer.Newer("2.1.357"), "2.1.352", stable = false, program), now(j3.agents.Channel.LATEST))
+    assertEquals(OfferNow(Offer.Newer("2.1.357"), "2.1.352", stable = true, program), now(j3.agents.Channel.STABLE))
     assertEquals(Offer.NotKnown(NotKnownWhy.SWITCH_OFF), now(j3.agents.Channel.LATEST, on = false)?.offer)
   }
 
