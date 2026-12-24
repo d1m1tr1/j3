@@ -138,11 +138,11 @@ class ComposerKitUiTest {
           items(40) { BasicText("Completed step $it", modifier = Modifier.padding(S.s1), style = j3.ui.kit.Kit.type.body.copy(color = j3.ui.kit.Kit.colors.inkMuted)) }
         }
         RunningPanel(runningLines(commands, live, turnRuns = false, queued = false), RunningActions(details = { details = true }, stopBackground = { stopped = it == listOf("x", "y") }))
-        QueuePanel(listOf(queued), answerable = true, running = true, canSteer = true, {}, {}, {})
+        QueuePanel(listOf(queued), answerable = true, running = true, {}, {}, {})
       }
     }
     val header = onNodeWithText("Running now · 11")
-    val queue = onNodeWithText(queuedLabel(queued))
+    val queue = onNodeWithText(queued.text)
     val before = header.getBoundsInRoot()
     val bottom = queue.getBoundsInRoot()
     onNodeWithTag("history").performScrollToIndex(24)
@@ -191,13 +191,14 @@ class ComposerKitUiTest {
     var compact by mutableStateOf(true)
     setContent {
       Panel(if (compact) KitMode.Dark else KitMode.Light, if (compact) 18 else 13, if (compact) 260 else 580, 240) {
-        QueuePanel(listOf(message), answerable = true, running = true, canSteer = compact,
+        QueuePanel(listOf(message), answerable = true, running = true,
                    { events.add("send $it") }, { events.add("edit $it") }, { events.add("remove $it") })
       }
     }
-    val label = onNodeWithText(queuedLabel(message))
+    onNodeWithContentDescription("You, ${message.text}", substring = true).performClick()
+    val label = onNodeWithText(message.text)
     val send = onNodeWithText("Send now")
-    onNodeWithText("Steer guides the current turn. Send now can stop it.").assertExists()
+    onNodeWithText("Send now can stop the current turn.").assertExists()
     capturePanel("sample", "queue-compact", 260, 240)
     assertTrue(send.getBoundsInRoot().top >= label.getBoundsInRoot().bottom)
     send.performClick()
@@ -209,7 +210,7 @@ class ComposerKitUiTest {
     }
     onNodeWithText("Send now can stop the current turn.").assertExists()
     capturePanel("sample", "queue-wide", 580, 240)
-    assertTrue(send.getBoundsInRoot().left >= label.getBoundsInRoot().right)
+    assertTrue(send.getBoundsInRoot().top >= label.getBoundsInRoot().bottom)
   }
 
   @Test
@@ -217,7 +218,7 @@ class ComposerKitUiTest {
     var hold by mutableStateOf<j3.sessions.QueueHold?>(null)
     setContent {
       Panel(KitMode.Dark, 13, 580, 240) {
-        QueuePanel(listOf(j3.sessions.QueuedMessage("m", "next")), answerable = true, running = true, canSteer = false, {}, {}, {}, head = queueHead(hold, null, emptyMap(), null, "Codex"))
+        QueuePanel(listOf(j3.sessions.QueuedMessage("m", "next")), answerable = true, running = true, {}, {}, {}, head = queueHead(hold, null, emptyMap(), null, "Codex"))
       }
     }
     val words = "This agent can’t take messages until the turn ends."

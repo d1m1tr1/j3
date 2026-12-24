@@ -205,6 +205,7 @@ class ComposerSentUiTest {
     model.send("count")
     await("it waits") { model.state.value.queued.size == 1 }
     assertEquals(0, sent)
+    onNodeWithContentDescription("message 1 of 1", substring = true).performClick()
     onNodeWithText("Send now").performClick()
     await("it left the queue") { model.state.value.queued.isEmpty() }
     waitForIdle()
@@ -216,6 +217,7 @@ class ComposerSentUiTest {
     busy(model)
     session.deliverFromThread(j3.talk.ThreadFacts("other", "Plan the release", "Codex", "/tmp", j3.threads.ThreadState.IDLE, null, false), "It has ended.", onDropped = {})
     await("it waits") { model.state.value.queued.size == 1 }
+    onNodeWithContentDescription("message 1 of 1", substring = true).performClick()
     onNodeWithText("Send now").performClick()
     await("it left the queue") { model.state.value.queued.isEmpty() }
     waitForIdle()

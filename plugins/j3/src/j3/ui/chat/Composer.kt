@@ -117,14 +117,6 @@ fun commentChip(comment: ReviewComment): String {
 /** The queued message that ⌥↑ takes back into the box: the one that was queued last. */
 fun newestQueued(queued: List<QueuedMessage>): QueuedMessage? = queued.lastOrNull()
 
-/** A waiting follow-up as one line: `Queued: Also cover drag-and-drop of images.` */
-fun queuedLabel(message: QueuedMessage): String {
-  val first = message.text.lineSequence().first()
-  val files = message.attachments.size
-  return "Queued: " + (if (first.length > 80) first.take(80) + "…" else first) +
-         (if (files == 0) "" else if (files == 1) " · ${message.attachments[0].name}" else " · $files attachments")
-}
-
 /**
  * The box after a queued message was taken back into it: what was in the [box] stays in front, a blank line between,
  * and the message's files join the ones already attached. Two copies of one file are one.
@@ -776,11 +768,13 @@ fun Composer(
       }
     }
     // What waits behind the running turn, over the box and not in it.
-    if (state.queued.isNotEmpty()) {
-      QueuePanel(state.queued, state.takesAnswers, state.running, state.canSteer,
-                 ::sendWaiting, { editQueued(it) }, { model.removeQueued(it) },
-                 QueueSwitch(state.approvedForOther, state.opening, state.agentName) { model.sendToAgent(it, state.answers) },
-                 queueHead(state.queueHold, state.queueReason, state.approvedForOther, state.switchLine, state.agentName))
+    // Not one of the thread before: what is folded and where the focus is belong to the thread.
+    androidx.compose.runtime.key(model.threadId) {
+      QueuePanel(
+        state.queued, state.takesAnswers, state.running, ::sendWaiting, { editQueued(it) }, { model.removeQueued(it) },
+        QueueSwitch(state.approvedForOther, state.opening, state.agentName) { model.sendToAgent(it, state.answers) },
+        queueHead(state.queueHold, state.queueReason, state.approvedForOther, state.switchLine, state.agentName), QueueFold.of(model.threadId),
+      ) { runCatching { boxFocus.requestFocus() } }
     }
     val planAvailable = planAvailable(state.shownModes, state.permissionMode)
     var boxFocused by remember { mutableStateOf(false) }
@@ -1173,91 +1167,6 @@ private fun PermissionsButton(state: ChatState, model: ChatViewModel) {
 internal fun monotonicMs(): Long = System.nanoTime() / 1_000_000
 
 private val queueWords by lazy { java.util.ResourceBundle.getBundle("messages.J3Chat") }
-
-@Composable
-internal fun QueuePanel(
-  messages: List<QueuedMessage>, answerable: Boolean, running: Boolean, canSteer: Boolean,
-  sendNow: (String) -> Unit, edit: (String) -> Unit, remove: (String) -> Unit, switch: QueueSwitch = QueueSwitch(), head: QueueHead = QueueHead(QueueStatus.PLAIN),
-) {
-  Text(listOfNotNull(queueTitle(messages.size), head.status.words).joinToString(" · "), style = Kit.type.secondary, color = if (head.status == QueueStatus.REVIEW) Kit.colors.warning else Kit.colors.inkMuted)
-  Column(Modifier.heightIn(max = (Kit.px.body.line * 7).dp).verticalScroll(rememberScrollState()),
-         verticalArrangement = Arrangement.spacedBy(S.s1)) {
-    for (message in messages) androidx.compose.runtime.key(message.id) {
-      QueuedRow(message, answerable, switch, { sendNow(message.id) }, { edit(message.id) }, { remove(message.id) })
-    }
-  }
-  head.reason?.let { Text(it, style = Kit.type.secondary, color = Kit.colors.inkMuted) }
-  if (running && answerable) {
-    val key = if (canSteer) "queue.compare" else "queue.interrupt"
-    Text(queueWords.getString(key), style = Kit.type.secondary, color = Kit.colors.inkMuted)
-  }
-}
-
-/**
- * What a change of agent does to the queue: the messages of other threads that were [approvedForOther], each with the
- * sentence that says so, whether the agent [agentName] has taken no message yet ([opening]), and the way to give it one.
- */
-internal class QueueSwitch(val approvedForOther: Map<String, String> = emptyMap(), val opening: Boolean = false, val agentName: String = "", val sendTo: (String) -> Unit = {})
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun QueuedRow(message: QueuedMessage, answerable: Boolean, switch: QueueSwitch, onSendNow: () -> Unit, onEdit: () -> Unit, onRemove: () -> Unit) {
-  val label = message.from?.let { "From ${it.title}: ${queuedLabel(message)}" } ?: queuedLabel(message)
-  val send = queueWords.getString("queue.send")
-  val edit = queueWords.getString("queue.edit")
-  val remove = queueWords.getString("queue.remove")
-  val other = switch.approvedForOther[message.id]
-  val sendTo = j3.sessions.switchWord("queued.sendTo", switch.agentName)
-  // Another thread's message does not start an agent that has taken nothing yet: it goes after the user's own.
-  val waits = message.from != null && other == null && switch.opening
-  val actions = if (other != null) listOf(sendTo, remove) else if (waits) listOf(remove) else if (message.from == null) listOf(send, edit, remove) else listOf(send, remove)
-  val measurer = androidx.compose.ui.text.rememberTextMeasurer()
-  val style = Kit.type.body
-  val border = Kit.colors.borderStrong
-  androidx.compose.foundation.layout.BoxWithConstraints(
-    Modifier.fillMaxWidth().drawBehind {
-      val stroke = KitSpace.stroke.toPx()
-      drawRoundRect(border, topLeft = androidx.compose.ui.geometry.Offset(stroke / 2, stroke / 2),
-                    size = androidx.compose.ui.geometry.Size(size.width - stroke, size.height - stroke),
-                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(S.s2.toPx()),
-                    style = androidx.compose.ui.graphics.drawscope.Stroke(stroke, pathEffect =
-                      androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(S.s1.toPx(), S.s1.toPx()))))
-    }.padding(horizontal = S.s2, vertical = S.s1),
-  ) {
-    @Composable fun summary(modifier: Modifier) {
-      KitTooltip(label) {
-        Text(label, color = Kit.colors.ink, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = modifier)
-      }
-    }
-    @Composable fun action(name: String, key: String, tip: String = queueWords.getString(key), onClick: () -> Unit) {
-      KitTooltip(tip) {
-        Text(name, color = Kit.colors.link, style = style, maxLines = 1, softWrap = false,
-             modifier = Modifier.clickable(onClickLabel = tip, role = androidx.compose.ui.semantics.Role.Button, onClick = onClick)
-               .padding(vertical = S.s1))
-      }
-    }
-    @Composable fun buttons() {
-      FlowRow(horizontalArrangement = Arrangement.spacedBy(S.s3)) {
-        if (other != null) action(sendTo, "", j3.sessions.switchWord("queued.sendTo.tip", switch.agentName)) { switch.sendTo(message.id) }
-        else if (!waits) action(send, "queue.send.tip", onClick = onSendNow)
-        if (message.from == null) action(edit, "queue.edit.tip", onClick = onEdit)
-        action(remove, "queue.remove.tip", onClick = onRemove)
-      }
-    }
-    val gap = with(androidx.compose.ui.platform.LocalDensity.current) { S.s3.roundToPx() }
-    val needed = actions.sumOf { measurer.measure(it, style).size.width + gap } + measurer.measure("Queued: Message", style).size.width
-    Column { when {
-      !answerable -> summary(Modifier.fillMaxWidth())
-      this@BoxWithConstraints.constraints.maxWidth < needed -> Column { summary(Modifier.fillMaxWidth()); buttons() }
-      else -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(S.s3), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.weight(1f)) { summary(Modifier.fillMaxWidth()) }
-        buttons()
-      }
-    }
-      other?.let { Text(it, color = Kit.colors.warning, style = Kit.type.secondary) }
-    }
-  }
-}
 
 /**
  * Asks the composer of a thread to do something, from outside its composable. [text] replaces what is in the box;
