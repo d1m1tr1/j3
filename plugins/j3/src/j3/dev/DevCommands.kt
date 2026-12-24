@@ -658,7 +658,22 @@ internal class DevCommands : ProjectActivity {
           "worktree-files" -> worktreeFiles(project)
           "selects" -> selects(project)
           "queue-edit" -> queueEdit(project)
-          "queue-panel" -> queuePanel(project)
+          "queue-panel" -> {
+            val laf = com.intellij.ide.ui.LafManager.getInstance()
+            val before = withContext(Dispatchers.EDT) { laf.currentUIThemeLookAndFeel }
+            val said = ArrayList<String>()
+            try {
+              for ((theme, name) in listOf(j3.ui.J3_LIGHT to "light", j3.ui.J3_DARK to "dark")) {
+                withContext(Dispatchers.EDT) { laf.setCurrentLookAndFeel(laf.installedThemes.first { it.id == theme }, false); laf.updateUI() }
+                delay(1500)
+                said += queuePanel(project, name)
+              }
+            }
+            finally {
+              withContext(kotlinx.coroutines.NonCancellable + Dispatchers.EDT) { if (before != null) { laf.setCurrentLookAndFeel(before, false); laf.updateUI() } }
+            }
+            LOG.info("j3 dev queue-panel: $said home=${J3Paths.home()}")
+          }
           "steer" -> steer(project)
           "at" -> at(project)
           "picker" -> {
@@ -4973,11 +4988,11 @@ internal class DevCommands : ProjectActivity {
 
   /**
    * The queue over the box in the running app (#103): a Replay turn that waits for its approval, with messages of two threads, a note of
-   * j3 and one of the user behind it. The front tab is drawn to `queue-panel-<n>.png` in the dev home: as it comes, with a message
+   * j3 and one of the user behind it. The front tab is drawn to `queue-panel-<theme>-<n>.png` in the dev home: as it comes, with a message
    * read, folded, and after a Stop. `dev-clean` removes the thread.
    */
-  private suspend fun queuePanel(project: Project) {
-    devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home"))?.let { LOG.info("j3 dev queue-panel: not run: $it"); return }
+  private suspend fun queuePanel(project: Project, theme: String): String {
+    devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home"))?.let { return "not run: $it" }
     val sessions = ThreadSessions.getInstance()
     val thread = sessions.store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, null, "Queued messages")
     rememberDevThread(thread.id)
@@ -5001,7 +5016,7 @@ internal class DevCommands : ProjectActivity {
           BufferedImage(tab.width, tab.height, BufferedImage.TYPE_INT_RGB).also { image -> image.createGraphics().let { tab.paint(it); it.dispose() } }
         }
       } ?: return
-      ImageIO.write(image, "png", J3Paths.home().resolve("queue-panel-${++pictures}.png").toFile())
+      ImageIO.write(image, "png", J3Paths.home().resolve("queue-panel-$theme-${++pictures}.png").toFile())
     }
     val seen = ArrayList<String>()
     suspend fun look(what: String, change: () -> Unit = {}) {
@@ -5016,7 +5031,7 @@ internal class DevCommands : ProjectActivity {
     session.stop()
     withTimeoutOrNull(20_000) { while (session.busy) delay(20) }
     look("stopped")
-    LOG.info("j3 dev queue-panel: pictures=$pictures $seen home=${J3Paths.home()}")
+    return "$theme: pictures=$pictures $seen"
   }
 
   /** A slow Replay turn with a message steered into it: the message must show as steered and the turn must go on. */
