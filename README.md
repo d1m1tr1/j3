@@ -5,10 +5,7 @@
   <p>A desktop app for working with coding agents.</p>
 </div>
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/screenshot-dark.png">
-  <img src=".github/assets/screenshot-light.png" alt="The j3 window. Left: a list of threads, one waiting for approval, one working, two done. Middle: a conversation in which the agent asks to run a command. Right: the files that the thread changed.">
-</picture>
+<img src=".github/assets/screenshot.png" alt="The j3 window, half in the light theme and half in the dark one. Left: a list of threads, one waiting for approval, one working, two done. Middle: a conversation in which the agent asks to run a command. Right: the files that the thread changed.">
 
 j3 runs coding agents such as Claude Code and Codex in threads, side by side.
 A thread is one conversation, usually about one project.
@@ -60,6 +57,7 @@ j3 talks to agents through the [Agent Client Protocol](https://agentclientprotoc
 - Threads run the program that you installed, and you sign in with that program. If an agent is missing, j3 shows the maker's own install command and runs it when you press Run. On Windows it shows the maker's page.
 - When a new version of an agent is out, a thread says so and offers Update. j3 updates no agent by itself.
 - Claude Code and Codex also need an adapter, a small program between j3 and the agent. It is downloaded once, when it is first needed.
+- Gemini CLI no longer works with personal Google accounts. It needs a paid API key, Vertex AI or a company licence.
 - Claude Code, Codex, Antigravity and most agents that you add can review. OpenCode, Gemini CLI and GitHub Copilot CLI cannot yet: j3 has not tested whether they ask before they change a file.
 
 ## Privacy
