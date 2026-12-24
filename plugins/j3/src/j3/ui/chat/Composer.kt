@@ -283,12 +283,19 @@ fun Composer(
       refusal = null
     }
   }
-  LaunchedEffect(state.suggestionsOf, state.suggestions) {
+  /** What was offered is over: a take that nobody changed leaves the box. What the user wrote stays. */
+  fun withdraw() {
+    if (suggesting.stands(input.text.toString())) input.clearText()
+    suggesting = suggesting.written()
+  }
+  LaunchedEffect(state.suggestionsOf, state.suggestions, state.offers) {
+    // A turn, a card or a message in the queue came since: also when the next suggestions are there already.
+    if (suggesting.at != state.offers) withdraw()
     if (suggestingOf != state.suggestionsOf) {
       suggestingOf = state.suggestionsOf
       // With something in the prompt when the turn ends, the user is writing their own: nothing is suggested for this turn.
       // And with a file attached, it has what it needs too.
-      suggesting = Suggesting(state.suggestions).edited(input.text.toString()).let { if (attachments.isNotEmpty()) it.attached() else it }
+      suggesting = Suggesting(state.suggestions, at = state.offers).edited(input.text.toString()).let { if (attachments.isNotEmpty()) it.attached() else it }
     }
     else suggesting = suggesting.withAll(state.suggestions)
   }
@@ -373,6 +380,9 @@ fun Composer(
   fun send(steer: Boolean = false) {
     // A message on its way is a touch of the box, whoever sends it: the key, a button, a click on Steer.
     touched()
+    // An unchanged suggestion goes as one: it answers nothing, and the session refuses it when its moment is over.
+    val take = if (suggesting.stands(input.text.toString())) j3.sessions.SuggestionTake(suggesting.at) else null
+    if (take != null && (state.question != null || state.offers != take.offered)) return withdraw()
     // A question of one field that takes free text waits: what is typed answers it, in the user's own words. The mode
     // is not touched. With anything else in the box, or a command, the press is a message as ever ([boxAnswers]).
     val asked = state.question
@@ -436,7 +446,11 @@ fun Composer(
     val quoted = model.quoteIds()
     scope.launch {
       try {
-        val press = model.pressFromBox(leaving, going, steer, quoted)
+        val press = model.pressFromBox(leaving, going, steer, quoted, take)
+        if (take?.withdrawn == true) {
+          withdraw()
+          return@launch
+        }
         if (press.problem != null) {
           // Nothing is sent and nothing leaves the box.
           refusal = "Not sent: ${press.problem} Remove it from the message, or put the file back."
@@ -482,12 +496,16 @@ fun Composer(
       scope.launch { facts = facts + model.facts(after.box.attachments) }
     }
     draftShown.complete(Unit)
-    snapshotFlow { input.text.toString() to attachments }.drop(1).collect { (text, files) -> model.saveDraft(text, files) }
+    // A suggestion that was only taken is not the user's writing: it is no draft before the first change.
+    snapshotFlow { input.text.toString() to attachments }.drop(1).collect { (text, files) -> if (!suggesting.stands(text)) model.saveDraft(text, files) }
   }
   // Read when the box goes away, not when this was composed.
   val attachedNow by rememberUpdatedState(attachments)
   DisposableEffect(model.threadId) {
-    onDispose { if (draftShown.isCompleted) model.closeDraft(input.text.toString(), attachedNow) else model.closeUnshown(input.text.toString(), attachedNow) }
+    onDispose {
+      val left = input.text.toString().takeUnless { suggesting.stands(it) }.orEmpty()
+      if (draftShown.isCompleted) model.closeDraft(left, attachedNow) else model.closeUnshown(left, attachedNow)
+    }
   }
   var pickerOpen by remember { mutableStateOf(false) }
   val pickerFocus = remember { androidx.compose.ui.focus.FocusRequester() }
@@ -869,6 +887,8 @@ fun Composer(
           androidx.compose.foundation.text.BasicTextField(
             state = input,
             enabled = state.missingAgent == null,
+            // At the change itself: a change that is taken back before the next look at the box is one too.
+            inputTransformation = { if (!asCharSequence().contentEquals(originalText)) suggesting = suggesting.written() },
             textStyle = Kit.type.chat.copy(color = Kit.colors.ink),
             cursorBrush = androidx.compose.ui.graphics.SolidColor(Kit.colors.ink),
             decorator = { inner ->

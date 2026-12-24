@@ -158,7 +158,17 @@ data class EscapeDid(val taken: Boolean, val clears: Boolean)
  * they are [over] for this turn. Nothing of it is stored: it lives with the view and goes when the next turn ends.
  * Every step is given the text of the prompt as it is, and nothing here sends anything.
  */
-data class Suggesting(val all: List<String>, val taken: Int? = null, val over: Boolean = false) {
+data class Suggesting(
+  val all: List<String>, val taken: Int? = null, val over: Boolean = false,
+  /** [j3.sessions.ThreadSession.offers] when they were offered: once it has moved, they are over. */
+  val at: Long = 0,
+) {
+  /** Whether the prompt, which reads [text], holds a take that nobody changed: j3's words, and not yet the user's. */
+  fun stands(text: String): Boolean = !over && standing(text)
+
+  /** The user wrote in the prompt: what stands there is theirs from here on, also when it reads as the suggestion does. */
+  fun written(): Suggesting = if (over) this else copy(over = true)
+
   /** The text of the take while it stands untouched in the prompt. */
   private fun standing(text: String): Boolean = taken != null && all.getOrNull(taken) == text
 
@@ -201,9 +211,15 @@ data class Suggesting(val all: List<String>, val taken: Int? = null, val over: B
   /**
    * The suggestions of the same ended turn are now [list]: something of the thread was read a moment later. They
    * take the place of what was offered. After a take, and once the suggestions are over, nothing changes: nothing
-   * that went comes back before the next turn ends.
+   * that went comes back before the next turn ends. With an empty [list] they were withdrawn: after a take Tab goes
+   * round them no more, and the take itself stays.
    */
-  fun withAll(list: List<String>): Suggesting = if (over || taken != null || list == all) this else copy(all = list)
+  fun withAll(list: List<String>): Suggesting = when {
+    over || list == all -> this
+    taken == null -> copy(all = list)
+    list.isEmpty() -> all.getOrNull(taken)?.let { copy(all = listOf(it), taken = 0) } ?: this
+    else -> this
+  }
 
   /** A file was attached: the suggestion goes for this turn. */
   fun attached(): Suggesting = if (over) this else copy(over = true)

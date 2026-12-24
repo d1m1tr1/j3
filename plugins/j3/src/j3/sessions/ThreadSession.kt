@@ -1792,6 +1792,7 @@ class ThreadSession(
   /** Claims the session for a new worker. Call under [gate]. */
   private fun claim(): Long {
     workerActive = true
+    _offers.value++
     stopRequested = false
     return ++workerToken
   }
@@ -1855,8 +1856,19 @@ class ThreadSession(
   fun submit(text: String, onAccepted: () -> Unit = {}, onDropped: () -> Unit = {}): Submitted? = submit(Message(text), onAccepted, onDropped)
 
   /** [submit] with attachments. Attachments alone are a message; blank text without any is not. */
-  fun submit(message: Message, onAccepted: () -> Unit = {}, onDropped: () -> Unit = {}, onWaiting: () -> Unit = {}, onNotStarted: ((String) -> Unit)? = null, pressedAt: Long? = null): Submitted? =
-    submit(message, onAccepted, onDropped, onWaiting, onNotStarted, from = null, pressedAt = pressedAt)
+  fun submit(message: Message, onAccepted: () -> Unit = {}, onDropped: () -> Unit = {}, onWaiting: () -> Unit = {}, onNotStarted: ((String) -> Unit)? = null, pressedAt: Long? = null, take: SuggestionTake? = null): Submitted? =
+    submit(message, onAccepted, onDropped, onWaiting, onNotStarted, from = null, pressedAt = pressedAt, take = take)
+
+  private val _offers = MutableStateFlow(0L)
+
+  /**
+   * Goes up when a suggested message that was offered before is over: a turn starts, a card waits for the user, or a message
+   * joins the queue. Written under [gate], in one step with what ends it, so a [SuggestionTake] cannot pass by it.
+   */
+  val offers: StateFlow<Long> = _offers
+
+  /** What was offered as the next message is over. */
+  private fun endOffers() = synchronized(gate) { _offers.value++; Unit }
 
   /** The number of the last change of agent that began. A press that is handed over later says with it which agent the user saw. */
   internal val changeMark: Long get() = synchronized(gate) { reservations }
@@ -1884,6 +1896,8 @@ class ThreadSession(
     pressedAt: Long? = null,
     /** It was to go into a running turn, and the agent did not take it. */
     steered: Boolean = false,
+    /** The message is a suggestion that the user took and did not change: it goes only while that still stands. */
+    take: SuggestionTake? = null,
   ): Submitted? {
     if (message.text.isBlank() && message.attachments.isEmpty() && message.quotes.isEmpty()) return null
     if (onlyOtherProjects(message)) {
@@ -1902,6 +1916,11 @@ class ThreadSession(
     val token = synchronized(gate) {
       // Decided in one step with taking the message: a thread that is being deleted takes none.
       if (retired || !takes || (pressedAt != null && pressedAt != reservations)) return@synchronized refused
+      if (take != null && take.offered != _offers.value) {
+        take.withdrawn = true
+        return@synchronized refused
+      }
+      _offers.value++
       val takenBack = (waitsAfter != null && waitsAfter != (stops to reservations)) || (forChange != null && switching != forChange && (lastChange != forChange || reservations != forChange))
       // While the agent changes nothing starts. A new agent is started by the user alone.
       val waits = workerActive || switching != null || takenBack || (origin != MessageOrigin.USER && openingSegment() != null)
@@ -2499,6 +2518,7 @@ class ThreadSession(
             }
             stopRequested = false
             turnNumber++
+            _offers.value++
             heldForUser = holds
             runsCommand = false
             publishHold()
@@ -2531,6 +2551,7 @@ class ThreadSession(
             preempt = false
             stopRequested = false
             turnNumber++
+            _offers.value++
             // A worker that holds the messages for the user goes on doing so after the one that the user sent out of them.
             heldForUser = holds
             if (!holds) leftBy = null
@@ -4589,6 +4610,7 @@ class ThreadSession(
           return@withLock
         }
         // One step with a change of the tool call ([requestChanged]): the content is read as the request is written.
+        endOffers()
         synchronized(transcriptOrder) {
           val now = store.transcript(threadId).firstOrNull { it.key == item.toolCallKey } as? TranscriptItem.ToolCall
           openPermissions[item.key] = OpenPermission(event.requestId, request, turn, j3.threads.requestContent(item, now), verdict = verdict, command = command)
@@ -4883,6 +4905,7 @@ class ThreadSession(
       cancelQuestions(connection, listOf(event.requestId))
       return@withLock
     }
+    endOffers()
     // Taken in before it is shown: an answer given the moment it shows finds it.
     openQuestions[item.key] = event.requestId
     synchronized(transcriptOrder) {
@@ -5703,6 +5726,7 @@ class ThreadSession(
     try {
       answerGate.withLock {
         if (pendingNotes != null || !request.current()) return false
+        endOffers()
         pendingNotes = request
         store.append(threadId, TranscriptItem.Permission(request.key, "", title, choices, kind = "edit", paths = notesPaths()))
         store.flush(threadId)
@@ -6152,6 +6176,7 @@ class ThreadSession(
     val key = "setup-t$turn"
     val title = "Run this repository's setup scripts in the new worktree?\n" + commands.joinToString("\n") { "`$it`" }
     val answer = CompletableDeferred<String?>()
+    endOffers()
     pendingSetup = key to answer
     store.append(threadId, TranscriptItem.Permission(key, "", title, listOf(PermissionChoice("run", "Run", true), PermissionChoice("skip", "Skip", false))))
     store.flush(threadId)

@@ -157,6 +157,8 @@ data class ChatState(
   val suggestions: List<String> = emptyList(),
   /** The end of the turn the suggestions are for: with another turn ended, they are other suggestions. */
   val suggestionsOf: Long? = null,
+  /** [ThreadSession.offers] when the suggestions were made: once it has moved, they are over, and a take of them too. */
+  val offers: Long = 0,
   /** What is selected in a file of the thread and goes with its next message; null for none. */
   val selection: j3.ui.files.LiveSelection? = null,
   /** The selections the user pinned for the next message, oldest first. */
@@ -804,8 +806,10 @@ class ChatViewModel(
     pressedAt: Long = session.changeMark,
     /** The quoted blocks that stood in the box at the press, by their names; null for those of the moment in which the message leaves. */
     quotesAtPress: Set<String>? = null,
+    /** The message is a suggestion that the user took and did not change. */
+    take: j3.sessions.SuggestionTake? = null,
   ): Boolean =
-    when (deliver(text, attachments, steer, seen, byItself = false, runCard = runCard, onHanded = onHanded, fromBox = fromBox, pressedAt = pressedAt, quotesAtPress = quotesAtPress)) {
+    when (deliver(text, attachments, steer, seen, byItself = false, runCard = runCard, onHanded = onHanded, fromBox = fromBox, pressedAt = pressedAt, quotesAtPress = quotesAtPress, take = take)) {
       Passed.SENT -> true
       Passed.ALREADY_SENT -> {
         // The caller empties the box: what is typed next is a new writing, also the same words. Until it does, the box
@@ -823,14 +827,14 @@ class ChatViewModel(
 
   /**
    * Which writing [inBox] is: the one the box was last known to hold, or a new one when the box moved on and this
-   * view was not told yet. The box tells of a change a moment after it.
+   * view was not told yet. The box tells of a change a moment after it. [draft]: it is the user's own, and is kept.
    */
-  private fun boxWriting(inBox: Draft): Long = synchronized(draftLock) {
+  private fun boxWriting(inBox: Draft, draft: Boolean = true): Long = synchronized(draftLock) {
     boxSeen?.takeIf { it.second == inBox }?.first ?: (++draftNumber).also { number ->
       boxSeen = number to inBox
       // Not noted as seen on the disk: a press that never reaches the gate leaves these words to be written when the box goes.
       // A write that waits carries this writing.
-      if (unsavedDraft != null) {
+      if (unsavedDraft != null && draft) {
         unsavedDraft = number to inBox
         unsavedHandover = DraftWrites.handedOver(threadId, inBox)
       }
@@ -851,7 +855,7 @@ class ChatViewModel(
     /** See [pressed]; null for a start that nobody pressed for. */
     pressedAt: Long? = null,
     /** See [pressed]. */
-    quotesAtPress: Set<String>? = null,
+    quotesAtPress: Set<String>? = null, take: j3.sessions.SuggestionTake? = null,
   ): Passed {
     // A thread that could not be read takes no message: the user has not seen what it holds.
     if (_state.value.readProblem != null) return Passed.NOTHING
@@ -884,7 +888,8 @@ class ChatViewModel(
       gate.submit(seen) {
         whileSubmitting?.invoke()
         if (!admit()) false
-        else if (steer) {
+        // A suggestion is for the end of a turn: with a turn to steer it is over, and without one it is an ordinary message.
+        else if (steer && take == null) {
           handed = true
           if (j3.sessions.takesSelection(text)) picked.set(selections.take(threadId, store.get(threadId)?.workDir.also { pickedIn = it }).also(::sayDropped))
           if (fromBox && j3.sessions.takesSelection(text)) quoted.set(takeQuotes(quotesAtPress))
@@ -906,7 +911,7 @@ class ChatViewModel(
           if (!byItself && j3.sessions.takesSelection(text)) picked.set(selections.take(threadId, store.get(threadId)?.workDir.also { pickedIn = it }).also(::sayDropped))
           // A start nobody pressed for takes no quoted block either: a block goes on the user's own send.
           if (fromBox && !byItself && j3.sessions.takesSelection(text)) quoted.set(takeQuotes(quotesAtPress))
-          handOver(text, attachments, taken, seen, byItself, picked.get()?.payloads.orEmpty(), pickedIn, unpick, runCard, quoted.get(), pressedAt) { afterwards += it }.also { if (!it) unpick() }
+          handOver(text, attachments, taken, seen, byItself, picked.get()?.payloads.orEmpty(), pickedIn, unpick, runCard, quoted.get(), pressedAt, take) { afterwards += it }.also { if (!it) unpick() }
         }.also { sent ->
           // In the gate: a box that goes away before it was emptied still holds this, and it is not a draft again ([closeDraft]).
           if (sent) synchronized(draftLock) { leftBox = Draft(text, attachments) }
@@ -1014,15 +1019,16 @@ class ChatViewModel(
    * A press of Send or Steer in the box. [text] and [attachments] are what the box held at the press: which writing
    * that is, is said then, on the caller's thread. The files are looked at once more off it, before anything leaves:
    * one may have gone or grown. What is typed or taken out meanwhile is another writing, and this one does not leave.
+   * [take]: the text is a suggestion that the user did not change; it is refused, and said so in it, once its moment is over.
    * [quoted]: the blocks that the box held at the press ([quoteIds]). One that is added later is for the next message.
    */
-  suspend fun pressFromBox(text: String, attachments: List<Attachment> = emptyList(), steer: Boolean = false, quoted: Set<String> = quoteIds()): BoxPress {
-    val seen = boxWriting(Draft(text, attachments))
+  suspend fun pressFromBox(text: String, attachments: List<Attachment> = emptyList(), steer: Boolean = false, quoted: Set<String> = quoteIds(), take: j3.sessions.SuggestionTake? = null): BoxPress {
+    val seen = boxWriting(Draft(text, attachments), draft = take == null)
     // The files are looked at after this: the user can change the agent meanwhile, and the message was not for that one.
     val pressedAt = session.changeMark
     return withContext(Dispatchers.IO) {
       val problem = if (attachments.isEmpty()) null else firstProblem(attachments)
-      if (problem != null) BoxPress(sent = false, problem = problem) else BoxPress(pressed(text, attachments, steer, seen, pressedAt = pressedAt, quotesAtPress = quoted))
+      if (problem != null) BoxPress(sent = false, problem = problem) else BoxPress(pressed(text, attachments, steer, seen, pressedAt = pressedAt, quotesAtPress = quoted, take = take))
     }
   }
 
@@ -1090,7 +1096,7 @@ class ChatViewModel(
   private fun handOver(
     text: String, attachments: List<Attachment>, taken: j3.review.TakenComments, seen: Long, byItself: Boolean,
     picked: List<j3.sessions.SelectionPayload>, pickedIn: String?, unpick: () -> Unit, runCard: j3.threads.RunRef? = null,
-    quoted: List<j3.sessions.ThreadQuote> = emptyList(), pressedAt: Long? = null, later: (() -> Unit) -> Unit,
+    quoted: List<j3.sessions.ThreadQuote> = emptyList(), pressedAt: Long? = null, take: j3.sessions.SuggestionTake? = null, later: (() -> Unit) -> Unit,
   ): Boolean {
     // A message that did not start the thread, or the agent the user changed to, comes back: to the draft, and to the box when there is one.
     // Asked before the message is handed over: it can come back at any moment after that.
@@ -1101,7 +1107,7 @@ class ChatViewModel(
     val restored = java.util.concurrent.atomic.AtomicBoolean()
     val back = { unpick(); runCard?.let { from -> if (restored.compareAndSet(false, true)) afterDrop { runCards.leftQueue(threadId, from.card, from.run) } }; Unit }
     val press = Press(pressLimitMs)
-    val sent = j3.review.sendTaken(session, comments, threadId, taken, text, attachments, later = later, selections = picked, dropped = back, selectionsFolder = pickedIn, runCard = runCard, quotes = quoted, pressedAt = pressedAt,
+    val sent = j3.review.sendTaken(session, comments, threadId, taken, text, attachments, later = later, selections = picked, dropped = back, selectionsFolder = pickedIn, runCard = runCard, quotes = quoted, pressedAt = pressedAt, take = take,
                                    notStarted = { _, whole -> press.comesBack(); back(); cameBack(Draft(whole ?: text, attachments), firstOfProject) })
     afterHanded?.invoke()
     // The session has the message from here on; what was typed is no longer a draft. After a message that left by
@@ -2416,6 +2422,8 @@ class ChatViewModel(
   }
 
   private fun read(look: StoreLook): ChatState {
+    // Before anything else is read: what is offered from a state that is older than its mark would pass for a new one.
+    val offers = session.offers.value
     // One look: the messages and what holds them are of one moment.
     val waiting = session.queueNow()
     rebuilds++
@@ -2575,7 +2583,7 @@ class ChatViewModel(
       // Made from what is known of the thread, by fixed rules: no model is asked, and nothing is sent.
       suggestions = if (thread == null || missing != null || first != null) emptyList()
                     else suggestionsFor(suggestionInput(thread, items, running, requests.count, uncommittedAfterTurn(thread, running))),
-      suggestionsOf = thread?.finishedAt,
+      suggestionsOf = thread?.finishedAt, offers = offers,
     )
   }
 
@@ -2609,6 +2617,7 @@ class ChatViewModel(
     scope.launch { session.reportedModes.collect { refresh() } }
     scope.launch { comments.revision.collect { refresh() } }
     scope.launch { session.queue.collect { refresh() } }
+    scope.launch { session.offers.collect { refresh() } }
     // The live work can change with no write of the store (a turn's end): the view reads it again.
     scope.launch { session.liveWork.collect { refresh() } }
     scope.launch { session.commands.collect { refresh() } }

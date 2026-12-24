@@ -221,6 +221,26 @@ class SuggestionTest {
   }
 
   @Test
+  fun `suggestions that are withdrawn after a take end the round, and the take stays`() {
+    val (took, text) = three.tab("")
+    val after = took.withAll(emptyList())
+    assertNull(after.mark(text!!))
+    assertEquals(after to null, after.tab(text))
+    assertEquals(true, after.stands(text))
+    // Before a take nothing is left to offer.
+    assertNull(three.withAll(emptyList()).offered(""))
+  }
+
+  @Test
+  fun `a take that the user wrote in is theirs, also when it reads the same again`() {
+    val (took, text) = three.tab("")
+    assertEquals(true, took.stands(text!!))
+    assertEquals(false, took.stands("$text."))
+    assertEquals(false, took.written().stands(text))
+    assertEquals(false, three.stands(three.all.first()), "typed, and not taken")
+  }
+
+  @Test
   fun `every colour of a suggestion is readable on the box, in both themes`() {
     for (dark in listOf(true, false)) {
       val inks = suggestionInks(dark)

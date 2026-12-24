@@ -84,6 +84,8 @@ fun sendTaken(
   quotes: List<j3.sessions.ThreadQuote> = emptyList(),
   /** [ThreadSession.changeMark] at the press: a message for an agent that the thread has no more is not taken. */
   pressedAt: Long? = null,
+  /** The text is a suggestion that the user took and did not change. Not for a message that is steered. */
+  take: j3.sessions.SuggestionTake? = null,
 ): Sent {
   val pending = taken.pending
   if (text.isBlank() && pending.isEmpty() && attachments.isEmpty() && quotes.isEmpty()) return Sent.NOTHING
@@ -118,7 +120,7 @@ fun sendTaken(
   }
   // Sent to start at once and waiting after all (stopped first, or an attachment that cannot go): the comments
   // are in its text, as for any waiting message, and are not kept beside it.
-  val submitted = session.submit(message, onAccepted = gone, onDropped = back, onWaiting = gone, onNotStarted = notStarted?.let { tell -> { reason -> tell(reason, whole()) } }, pressedAt = pressedAt)
+  val submitted = session.submit(message, onAccepted = gone, onDropped = back, onWaiting = gone, onNotStarted = notStarted?.let { tell -> { reason -> tell(reason, whole()) } }, pressedAt = pressedAt, take = take)
   if (submitted == null) {
     release()
     return Sent.NOTHING
