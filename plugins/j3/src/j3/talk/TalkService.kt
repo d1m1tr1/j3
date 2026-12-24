@@ -857,7 +857,7 @@ class TalkService(
   }
 
   /** The title of [of] as the thread [reader] is told it: without the secrets that j3 knows in both threads. */
-  private fun titleFor(of: ThreadFacts, reader: String): String =
+  override fun titleFor(of: ThreadFacts, reader: String): String =
     j3.sessions.titleWithoutSecrets(of.title, store.get(of.id)?.firstPrompt, secretsOf(of.id) + secretsOf(reader))
 
   override fun userSpoke(threadId: String) {
@@ -892,7 +892,7 @@ class TalkService(
     val ownTurn = turnCounts[from.id]?.takeIf { it.first == start }?.second ?: 0
     val byHops = countsOf(hops, from.id, to.id, start, now)
     val counts = byHops.copy(thisTurn = maxOf(byHops.thisTurn, ownTurn), chain = if (pair in paused) CHAIN_LIMIT else chains[pair] ?: 0)
-    val decision = mayDeliver(levelOf(from.project), from, to, counts)
+    val decision = mayDeliver(levelOf(from.project), from, to, counts, titleFor(to, from.id))
     // A message the user let go with `Send once` is not asked about a second time.
     val goes = decision == Delivery.Deliver || (asked && decision == Delivery.Ask)
     val hop = if (goes) Hop(from.id, to.id, now, byUser = false).also(::record) else null

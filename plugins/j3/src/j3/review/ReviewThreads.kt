@@ -42,19 +42,21 @@ private val PRESSES = Any()
  * [reviewPrompt] as its first message. Decided in one step: two presses make one thread.
  */
 fun startReview(
-  store: ThreadStore, ask: ReviewAsk, reviewer: AgentDefinition, scopeWords: String, startCommit: String? = null, send: (threadId: String, prompt: String) -> Unit,
+  store: ThreadStore, ask: ReviewAsk, reviewer: AgentDefinition, scopeWords: String, startCommit: String? = null,
+  secrets: Collection<String> = emptyList(),
+  send: (threadId: String, prompt: String) -> Unit,
 ): ReviewStarted? {
   val made = synchronized(PRESSES) {
     openReview(store.list(), ask.threadId)?.let { return ReviewStarted(it.id, made = false) }
     val reviewed = store.get(ask.threadId) ?: return null
     val mode = reviewMode(reviewer)
     val thread = store.create(
-      ask.folder, reviewer.id, null, reviewTitle(ask.title, firstPrompt = reviewed.firstPrompt), wantsWorktree = false, permissionMode = mode,
+      ask.folder, reviewer.id, null, reviewTitle(ask.title, firstPrompt = reviewed.firstPrompt, secrets = secrets), wantsWorktree = false, permissionMode = mode,
       modeBeforePlan = PermissionMode.SUPERVISED.takeIf { mode == PermissionMode.PLAN },
     )
     store.update(thread.id) { it.copy(reviewOf = ReviewOf(ask.threadId, ask.title, reviewNote(scopeWords, ask.files))) }
   }
-  send(made.id, reviewPromptFor(ask, startCommit, firstPrompt = store.get(ask.threadId)?.firstPrompt))
+  send(made.id, reviewPromptFor(ask, startCommit, firstPrompt = store.get(ask.threadId)?.firstPrompt, secrets = secrets))
   return ReviewStarted(made.id, made = true)
 }
 

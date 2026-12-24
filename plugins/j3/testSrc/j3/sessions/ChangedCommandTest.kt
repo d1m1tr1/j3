@@ -22,7 +22,7 @@ class ChangedCommandTest {
     AgentDefinition("custom:mine", "My agent", learnsModes = true, custom = CustomAgent("custom:mine", "My agent", cmd)) {
       object : AgentConnection {
         override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit) =
-          SessionInfo("s-${cmd.joinToString("-")}", emptyList(), null)
+          SessionInfo("s-${cmd.joinToString("-")}", emptyList(), null, modeIds = listOf("default"), currentModeId = "default")
 
         override fun prompt(text: String): Flow<AgentEvent> = flow {
           prompts += text
@@ -64,6 +64,18 @@ class ChangedCommandTest {
       assertEquals(emptyList<String>(), prompts2.toList())
       assertEquals(SwitchProblem.Kind.CHANGED, session.switchProblem.value?.kind)
       assertNotNull(store.get(t.id)!!.openingAs)
+
+      // Confirming via switchSeen + switchAgent writes the new openingAs disk-first, clears the strip, and allows the next message.
+      val seen = session.switchSeen(v2)!!
+      val switched = session.switchAgent(v2, seen)
+      assertEquals(SwitchResult.Done, switched)
+      assertEquals(identityOf(v2), store.get(t.id)!!.openingAs)
+      assertNull(session.switchProblem.value)
+      session.send("third")
+      // Both the queued "second" (with handover) and "third" are delivered to v2 after confirmation.
+      assertEquals(2, prompts2.size)
+      assertEquals(true, prompts2.any { it.contains("second") })
+      assertEquals(true, prompts2.any { it.endsWith("third") })
     }
   }
 }

@@ -86,6 +86,9 @@ interface TalkHost {
   /** The server supplies both the caller and its socket generation. */
   fun browser(self: ThreadFacts, name: String, args: JsonObject, generation: Long): JsonObject = toolResult(BROWSER_REFUSED, true)
 
+  /** Returns [of]'s title masked for [reader] (including cut-at-60 and active session secrets). */
+  fun titleFor(of: ThreadFacts, reader: String): String = j3.sessions.titleWithoutSecrets(of.title, null, emptyList())
+
   /** Why [self] may not use [tool] now; null when it may. */
   fun refusal(self: ThreadFacts, tool: String): String? = null
 }
@@ -506,7 +509,7 @@ private fun call(name: String, arguments: JsonObject, threadId: String, host: Ta
         host.listStarted(self, generation)
       }
     }
-    when (val answer = toolAnswer(name, arguments, self, host.all(), TOOL_NAMES.filter { it in allowed })) {
+    when (val answer = toolAnswer(name, arguments, self, host.all(), TOOL_NAMES.filter { it in allowed }) { host.titleFor(it, self.id) }) {
       is ToolReply.Text -> toolResult(answer.text, false)
       is ToolReply.Error -> toolResult(answer.message, true)
       is ToolReply.Send -> gated(gate) { toolResult(host.send(self, answer.to, answer.text, gate.generation), false) }

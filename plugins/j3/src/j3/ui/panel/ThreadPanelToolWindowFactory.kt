@@ -388,7 +388,7 @@ internal class ThreadPanelController(private val project: Project, private val s
       val id = when {
         open != null -> open.id
         reviewer == null || files <= 0 || !j3.review.reviewOffered(scope, thread.isReview).first -> return@launch
-        else -> j3.review.startReview(sessions.store, j3.review.ReviewAsk(threadId, thread.title, scope, base, files, thread.workDir), reviewer, scopeWords, thread.baseCommit) { made, prompt ->
+        else -> j3.review.startReview(sessions.store, j3.review.ReviewAsk(threadId, thread.title, scope, base, files, thread.workDir), reviewer, scopeWords, thread.baseCommit, secrets = sessions.talk.secretsOf(threadId)) { made, prompt ->
           sessions.get(made).start(prompt)
         }?.threadId ?: return@launch
       }

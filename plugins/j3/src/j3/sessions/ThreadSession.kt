@@ -2990,7 +2990,11 @@ class ThreadSession(
     // The pieces of other threads stand first, each under the line that says whose words they are.
     val told = when {
       from != null && message.note -> j3.talk.wrapNote(text)
-      from != null -> j3.talk.wrapForAgent(from, text)
+      from != null -> j3.talk.wrapForAgent(
+        from,
+        text,
+        title = titleWithoutSecrets(from.title, store.get(from.id)?.firstPrompt, talk.secretsOf(from.id) + talk.secretsOf(threadId)),
+      )
       else -> withQuotes(quotes, withSelections(selections, text))
     }
     // The notes of the thread: made once, with their headings, and the agent is told where they are in front of
