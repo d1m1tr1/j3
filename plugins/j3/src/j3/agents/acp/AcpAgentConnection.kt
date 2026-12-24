@@ -1976,7 +1976,6 @@ class AcpAgentConnection(
     }
   }
 
-  /** What the agent may ask of j3: permission for a tool call, and an answer to a question. j3 advertises nothing else. */
   /** What the newest session says comes through here. One that was asked for before it, and did not come to be, says nothing of the mode any more. */
   @Volatile private var operations: ClientSessionOperations? = null
 
@@ -1990,6 +1989,7 @@ class AcpAgentConnection(
     }
   }
 
+  /** What the agent may ask of j3: permission for a tool call, and an answer to a question. j3 advertises nothing else. */
   private inner class Operations : ClientSessionOperations {
     override suspend fun requestPermissions(
       toolCall: SessionUpdate.ToolCallUpdate,
