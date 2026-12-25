@@ -108,6 +108,19 @@ class LiveWorkTest {
   }
 
   @Test
+  fun `a command that a signal ended after the user's Stop is stopped, also when its agent says that it failed`() {
+    // As Codex 0.180.0 told it in the trial of #89 and #90: it was asked to stop the command, and said failed with 130.
+    val asked = afterReply().with(LiveSignal.StopAsked("bg-a", owner, StopAttempt(7, StopStep.ASKED), 400))
+    fun end(exit: Int?, from: LiveWorkState = asked, by: EndedBy = EndedBy.CODEX) = from.with(LiveSignal.RecordEnded("bg-a", owner, LiveState.FAILED, exit, 900, by)).of().let { it.state to it.endedBy }
+    for (exit in listOf(129, 130, 137, 143)) assertEquals(LiveState.STOPPED to EndedBy.STOP_AGENT, end(exit), "$exit")
+    assertEquals(LiveState.STOPPED to EndedBy.STOP_AGENT, end(143, by = EndedBy.RECORD))
+    // It failed by itself in that moment, or nobody pressed Stop.
+    assertEquals(LiveState.FAILED to EndedBy.CODEX, end(1))
+    assertEquals(LiveState.FAILED to EndedBy.CODEX, end(null))
+    assertEquals(LiveState.FAILED to EndedBy.CODEX, end(130, from = afterReply()))
+  }
+
+  @Test
   fun `a Codex end does not correct a check end`() {
     val checked = afterReply().with(LiveSignal.ProcessGone("bg-a", owner, pid, 300, 4, 5))
     assertSame(checked, checked.with(LiveSignal.CodexEnded("bg-a", owner, LiveState.FAILED, 1, 900)))

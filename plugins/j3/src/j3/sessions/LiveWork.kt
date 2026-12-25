@@ -365,10 +365,15 @@ private fun stoppingOr(entry: LiveEntry, state: LiveState, exit: Int?, at: Long,
     state == LiveState.STOPPED -> LiveState.STOPPED to EndedBy.STOP_AGENT
     // The agent was closed for the stop: its subagents, and a command that went with it, are stopped by that.
     entry.stop?.closes == true && by == EndedBy.SESSION -> LiveState.STOPPED to EndedBy.STOP_AGENT
+    // The agent was asked, and a signal ended the command: that was the stop. Codex calls such an end failed.
+    state == LiveState.FAILED && exit in ENDED_BY_SIGNAL -> LiveState.STOPPED to EndedBy.STOP_AGENT
     else -> state to by
   } else state to by
   return entry.copy(state = end, exit = exit, endedAt = at, endedBy = endedBy, lastSignalAt = at)
 }
+
+/** What a shell gives for a command that SIGHUP, SIGINT, SIGKILL or SIGTERM ended. */
+private val ENDED_BY_SIGNAL = setOf(129, 130, 137, 143)
 
 /**
  * [entry], whose process was found gone, corrected by a later end: state, exit and cause; its end
