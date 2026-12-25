@@ -40,12 +40,16 @@ internal enum class TabRow(val icon: String?) {
   fun look(file: VirtualFile?, host: BrowserTabHost): TabRowLook? {
     val tab = file as? BrowserTabFile ?: return null
     val live = host.live(tab.tabId)
+    val noThread = !hasThread(tab.threadId)
     return when (this) {
-      THREAD -> threadMark(host.thread(tab.threadId), tab.threadId, works = false).let { TabRowLook(browserWord("tab.thread"), it != null, threadMarkTip(it, "")) }
+      THREAD -> {
+        val mark = if (noThread) null else threadMark(host.thread(tab.threadId), tab.threadId, works = false)
+        TabRowLook(browserWord("tab.thread"), mark != null, threadMarkTip(mark, "", noThread))
+      }
       NEW -> TabRowLook(browserWord("menu.new"), live)
       RELOAD -> TabRowLook(browserWord("menu.reload"), live && tab.currentAddress.isNotBlank())
       COPY -> TabRowLook(browserWord(if (tab.local != null) "menu.copy.path" else "menu.copy.address"), tab.currentAddress.isNotBlank())
-      CLOSE_ALL -> TabRowLook(browserWord("tab.close.thread"), true)
+      CLOSE_ALL -> TabRowLook(browserWord("tab.close.thread"), !noThread)
     }
   }
 
@@ -88,3 +92,71 @@ internal class NewTabAction : BrowserTabAction(TabRow.NEW)
 internal class ReloadTabAction : BrowserTabAction(TabRow.RELOAD)
 internal class CopyTabAddressAction : BrowserTabAction(TabRow.COPY)
 internal class CloseThreadTabsAction : BrowserTabAction(TabRow.CLOSE_ALL)
+
+/** The owner id for a user-opened browser tab when [frontThreadId] is in front (or none). */
+internal fun newTabOwner(frontThreadId: String?): String = frontThreadId?.takeIf(::hasThread) ?: NO_THREAD_OWNER
+
+/** The entries shown by the `+` button at the end of editor tabs (#124, N1). */
+internal enum class TabsAddKind { THREAD, BROWSER }
+
+internal fun tabsAddEntries(browserEnabled: Boolean): List<TabsAddKind> =
+  if (browserEnabled) listOf(TabsAddKind.THREAD, TabsAddKind.BROWSER) else listOf(TabsAddKind.THREAD)
+
+/** Opens an empty browser tab owned by the thread in front, or by no thread; starts in the user's hands (#124). */
+internal class NewBrowserTabAction : j3.ui.J3WindowAction() {
+  override fun shown(e: AnActionEvent): Boolean = browserEnabled()
+  override fun enabled(controller: j3.ui.ThreadsController): Boolean = browserEnabled()
+  override fun look(e: AnActionEvent) {
+    e.presentation.icon = WebTabIcon(works = false)
+  }
+
+  override fun perform(project: Project, controller: j3.ui.ThreadsController) {
+    openBrowserTab(project, newTabOwner(controller.frontNow()?.threadId), address = "", agentCreated = false, takenOver = true, userOnly = true)
+  }
+}
+
+/** The `+` button at the end of the editor tabs (#124, N1): opens New thread or New browser tab. */
+internal class EditorTabsAddAction : DumbAwareAction() {
+  override fun getActionUpdateThread() = ActionUpdateThread.EDT
+
+  override fun update(e: AnActionEvent) {
+    val visible = e.project?.takeUnless { it.isDisposed }?.let { j3.workspace.J3Workspace.isWorkspace(it) } == true
+    e.presentation.isEnabledAndVisible = visible
+    if (!visible) return
+    e.presentation.setText("New Tab", false)
+    e.presentation.icon = BrowserIcons.of("plus")
+  }
+
+  override fun actionPerformed(e: AnActionEvent) {
+    val project = e.project?.takeUnless { it.isDisposed } ?: return
+    val controller = project.service<j3.ui.ThreadsController>()
+    val entries = tabsAddEntries(browserEnabled())
+    val group = com.intellij.openapi.actionSystem.DefaultActionGroup()
+    val manager = com.intellij.openapi.actionSystem.ActionManager.getInstance()
+    for (entry in entries) {
+      val (text, icon, actionId) = when (entry) {
+        TabsAddKind.THREAD -> Triple(browserWord("tabs.add.thread"), BrowserIcons.of("thread"), "j3.NewThread")
+        TabsAddKind.BROWSER -> Triple(browserWord("tabs.add.browser"), WebTabIcon(works = false), "j3.NewBrowserTab")
+      }
+      group.add(object : DumbAwareAction(text, null, icon) {
+        init {
+          manager.getAction(actionId)?.let { copyShortcutFrom(it) }
+        }
+
+        override fun actionPerformed(ev: AnActionEvent) {
+          when (entry) {
+            TabsAddKind.THREAD -> controller.actions.newThread()
+            TabsAddKind.BROWSER -> openBrowserTab(
+              project, newTabOwner(controller.frontNow()?.threadId),
+              address = "", agentCreated = false, takenOver = true, userOnly = true,
+            )
+          }
+        }
+      })
+    }
+    val popup = j3.ui.selectPopup(null, group, e.dataContext, icons = true)
+    val input = e.inputEvent?.component
+    if (input != null && input.isShowing) popup.showUnderneathOf(input)
+    else popup.showCenteredInCurrentWindow(project)
+  }
+}

@@ -119,7 +119,7 @@ internal class ThreadTabLines(private val project: Project) : Disposable {
 /** The id of the thread whose colour label the tab of [file] has: its own tab, and each browser tab of it. */
 internal fun threadOfTab(file: Any?): String? = when (file) {
   is ThreadVirtualFile -> file.threadId
-  is j3.ui.web.BrowserTabFile -> file.threadId
+  is j3.ui.web.BrowserTabFile -> file.threadId.takeIf { j3.ui.web.hasThread(it) }
   else -> null
 }
 

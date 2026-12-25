@@ -448,7 +448,7 @@ class LiveTabTest {
   fun `New tab is one of the user in the same thread, Close closes this one only, and zoom goes in steps`() = tabs {
     val tab = tab(control = BrowserControl.USER)
     tab.newTab()
-    assertEquals(listOf(NewTab("", agentCreated = false, takenOver = false, segment = 0, offered = false)), opened)
+    assertEquals(listOf(NewTab("", agentCreated = false, takenOver = true, segment = 0, offered = false, userOnly = true)), opened)
     tab.close()
     assertEquals(listOf(tab.id), closed)
     tab.zoom(1)

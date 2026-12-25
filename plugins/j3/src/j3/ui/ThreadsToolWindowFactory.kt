@@ -1120,7 +1120,7 @@ internal class ThreadsController(private val project: Project, private val scope
         RowAct.ARCHIVE -> archive(threadId)
         RowAct.NEW_ON_BRANCH -> newFrom(threadId, continues = false)
         RowAct.CONTINUE -> newFrom(threadId, continues = true)
-        RowAct.BROWSER -> if (sessions.store.get(threadId) != null) j3.ui.web.openBrowserTab(project, threadId)
+        RowAct.BROWSER -> if (sessions.store.get(threadId) != null) j3.ui.web.openBrowserTab(project, threadId, takenOver = true, userOnly = true)
         RowAct.PREVIEW -> j3.ui.web.openPreviewPopup(project, threadId)
         RowAct.DELETE -> delete(threadId)
         RowAct.LABEL -> pickLabel(threadId)

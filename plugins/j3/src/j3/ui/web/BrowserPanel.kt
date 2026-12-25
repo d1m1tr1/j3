@@ -148,6 +148,29 @@ private fun JComponent.bind(code: Int, modifiers: Int = 0, action: () -> Unit) {
 internal fun localPagePath(url: String, ofFile: Boolean): String? =
   url.takeIf { ofFile }?.let(::browserUrl)?.let { java.net.URI(it) }?.takeIf { localHtmlHost(it.host) }?.let { it.path.orEmpty().removePrefix("/").ifEmpty { "/" } }
 
+/** What the control strip under the address shows; null when the strip is hidden. */
+internal data class ControlStripLook(val text: String, val button: String, val tip: String)
+
+internal fun controlStripLook(
+  state: BrowserState, agentName: String, noThread: Boolean, gone: Boolean, works: Boolean, showSite: Boolean = true,
+): ControlStripLook? {
+  if (noThread || gone || state.control == BrowserControl.NONE) return null
+  if (state.control == BrowserControl.USER && state.userOnly) {
+    if (state.address.isBlank()) return null
+    return ControlStripLook(
+      text = browserWord("control.onlyYou"),
+      button = browserWord("control.share", agentName),
+      tip = browserWord("control.share.tip", agentName),
+    )
+  }
+  val agent = state.control == BrowserControl.AGENT
+  val site = browserSite(state.address)?.takeIf { showSite }?.let { " · $it" }.orEmpty()
+  val text = (if (agent) browserWord(if (works) "control.works" else "control.agent", agentName) else browserWord("control.user")) + site
+  val button = if (agent) "Take over" else "Resume"
+  val tip = if (agent) button else browserWord("control.resume.tip", agentName)
+  return ControlStripLook(text, button, tip)
+}
+
 internal class BrowserPanel(
   private val view: BrowserView,
   private val privateTab: Boolean,
@@ -169,6 +192,8 @@ internal class BrowserPanel(
   private val copyPicture: suspend (ByteArray) -> Unit = ::copyPicture,
   /** The folder of the bookmarks and the history. */
   home: () -> java.nio.file.Path = J3Paths::home,
+  /** True when this tab belongs to no thread (#124). */
+  private val noThread: Boolean = false,
 ) : JPanel(BorderLayout()) {
   private var state = view.state.value
   private var dismissed: String? = null
@@ -379,11 +404,11 @@ internal class BrowserPanel(
   /** Where the focus goes from the page: to the start of the bar after its last part, or back to the part before it. */
   internal fun stopAfterPage(next: Boolean): Component? = barStops().let { if (next) it.firstOrNull() else it.lastOrNull() }
 
-  /** The thread of the tab, for the bar and the line under it; null when it was deleted. */
+  /** The thread of the tab, for the bar and the line under it; null when it was deleted or has none. */
   fun showThread(next: ThreadMark?) {
     threadMark = next
     thread.isVisible = true
-    thread.show(next, agentName())
+    thread.show(next, agentName(), noThread)
     showControl()
     revalidate()
   }
@@ -419,9 +444,10 @@ internal class BrowserPanel(
   private fun showControl() {
     val path = localPath(state.address)
     val beside = editing && path != null && address.text != path
-    // A thread that was deleted controls nothing, and gets nothing back.
+    // A thread that was deleted or a no-thread tab controls nothing, and gets nothing back.
     val gone = thread.isVisible && threadMark == null
-    control.isVisible = beside || state.control != BrowserControl.NONE && !gone
+    val look = if (beside) null else controlStripLook(state, agentName(), noThread, gone, threadMark?.works == true, showSite = external.isEnabled)
+    control.isVisible = beside || look != null
     controlButton.isVisible = !beside
     val badge = threadMark?.tab?.takeIf { !beside && state.control == BrowserControl.AGENT }
     controlBadge.icon = badge?.let(::ThreadTabIcon)
@@ -430,12 +456,12 @@ internal class BrowserPanel(
       controlText.text = browserWord("file.enter")
       return
     }
+    if (look == null) return
     val agent = state.control == BrowserControl.AGENT
-    val site = browserSite(state.address)?.takeIf { external.isEnabled }?.let { " · $it" }.orEmpty()
-    controlText.text = (if (agent) browserWord(if (threadMark?.works == true) "control.works" else "control.agent", agentName()) else browserWord("control.user")) + site
-    controlButton.text = if (agent) "Take over" else "Resume"
-    controlButton.getAccessibleContext().accessibleName = controlButton.text
-    controlButton.toolTipText = if (agent) controlButton.text else browserWord("control.resume.tip", agentName())
+    controlText.text = look.text
+    controlButton.text = look.button
+    controlButton.getAccessibleContext().accessibleName = look.button
+    controlButton.toolTipText = look.tip
     controlButton.isEnabled = agent || !state.moving && !resuming
   }
 

@@ -28,6 +28,8 @@ internal data class BrowserState(
   /** In percent, one of [ZOOM_STEPS]. */
   val zoom: Int = 100,
   val control: BrowserControl = BrowserControl.NONE,
+  /** True while this tab was opened by the user and has never been shared with an agent (#124). */
+  val userOnly: Boolean = false,
   /** The start of the turn in which the agent used the tab last; null when it did not, or since the user took the tab over. */
   val actedIn: Long? = null,
 )

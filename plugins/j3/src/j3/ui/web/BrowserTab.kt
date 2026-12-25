@@ -62,6 +62,8 @@ internal class BrowserTabFile(
   @Volatile var segment: Int = 0,
   /** The origin that the user typed or pressed in this tab, while the tab stays there: see [Shown]. */
   @Volatile var offered: String? = null,
+  /** True while the tab was opened by the user and has never been shared with an agent (#124). */
+  @Volatile var userOnly: Boolean = false,
 ) : LightVirtualFile("browser-$tabId", BrowserFileType, "") {
   /** The title of the page, or its site: what the tab says, and the bottom bar. */
   val captions = MutableStateFlow(browserTitle(local?.file?.fileName?.toString().orEmpty(), address))
@@ -87,12 +89,13 @@ internal class BrowserTabTitleProvider : EditorTabTitleProvider {
 
 /** What a tab says before its editor is there: the platform asks for the tooltip while it opens the tab, and not again until something changes. */
 private fun firstSeen(tab: BrowserTabFile): TabSeen {
-  val thread = threadThere(tab.threadId)
-  return seenOf(tab, threadMark(thread, tab.threadId, works = false), agentNameOf(thread), tab.takenOver)
+  val noThread = !hasThread(tab.threadId)
+  val thread = if (noThread) null else threadThere(tab.threadId)
+  return seenOf(tab, threadMark(thread, tab.threadId, works = false), agentNameOf(thread), tab.takenOver, tab.userOnly, noThread)
 }
 
-private fun seenOf(tab: BrowserTabFile, mark: ThreadMark?, agent: String, user: Boolean) =
-  TabSeen(tab.caption, tab.currentAddress, localPagePath(tab.currentAddress, tab.local != null), mark?.copy(other = false), agent, user)
+private fun seenOf(tab: BrowserTabFile, mark: ThreadMark?, agent: String, user: Boolean, userOnly: Boolean = false, noThread: Boolean = !hasThread(tab.threadId)) =
+  TabSeen(tab.caption, tab.currentAddress, localPagePath(tab.currentAddress, tab.local != null), mark?.copy(other = false), agent, user, userOnly, noThread)
 
 private fun agentNameOf(thread: j3.threads.J3Thread?): String = thread?.agentId?.let(j3.agents.AgentDefinitions::byId)?.name ?: "Agent"
 
@@ -106,13 +109,15 @@ internal class BrowserEditorProvider : FileEditorProvider, DumbAware {
 
 private class BrowserEditor(private val project: Project, private val tab: BrowserTabFile) : FileEditorBase() {
   private val scope = CoroutineScope(Dispatchers.EDT)
-  private val view = createBrowserView(project, tab.threadId, tab.tabId, tab.currentAddress, tab.agentCreated, tab.local, tab.takenOver, tab.segment, tab.offered) {
+  private val noThread = !hasThread(tab.threadId)
+  private val view = createBrowserView(project, tab.threadId, tab.tabId, tab.currentAddress, tab.agentCreated, tab.local, tab.takenOver, tab.segment, tab.offered, userOnly = tab.userOnly) {
     tab.takenOver = it.takenOver
     tab.segment = it.segment
     tab.offered = it.offered
+    tab.userOnly = it.userOnly
   }
   /** The agent that the thread has now: the user can change it while the tab is open. */
-  private fun agentName(): String = agentNameOf(j3.sessions.ThreadSessions.getInstance().store.get(tab.threadId))
+  private fun agentName(): String = if (noThread) "Agent" else agentNameOf(j3.sessions.ThreadSessions.getInstance().store.get(tab.threadId))
   /** The file at [path], as the address says it, in the Files window. */
   private fun showInFiles(path: String) {
     val file = tab.local?.fileAt(path)?.toString() ?: return
@@ -122,16 +127,18 @@ private class BrowserEditor(private val project: Project, private val tab: Brows
     }
   }
   private val panel = BrowserPanel(view, tab.agentCreated || tab.local != null, scope, project, ::agentName, ::showInFiles, ofFile = tab.local != null,
-                                   messages = pageToMessage(project, tab.threadId), openThread = ::openThread)
+                                   messages = if (noThread) null else pageToMessage(project, tab.threadId), openThread = ::openThread, noThread = noThread)
   private fun openThread() {
-    if (!project.isDisposed) project.service<j3.ui.ThreadsController>().actions.open(tab.threadId)
+    if (!noThread && !project.isDisposed) project.service<j3.ui.ThreadsController>().actions.open(tab.threadId)
   }
 
-  private fun markOf(selected: String?, state: BrowserState): ThreadMark? = threadThere(tab.threadId).let { threadMark(it, selected, worksHere(state.control, state.actedIn, it)) }
+  private fun markOf(selected: String?, state: BrowserState): ThreadMark? =
+    if (noThread) null else threadThere(tab.threadId).let { threadMark(it, selected, worksHere(state.control, state.actedIn, it)) }
 
   /** Draws the tab again when something that it shows or says is another one, and only then: a page tells of much more. */
   private fun showTab(mark: ThreadMark? = tab.seen?.mark) {
-    val next = seenOf(tab, mark, agentName(), view.state.value.control == BrowserControl.USER)
+    val state = view.state.value
+    val next = seenOf(tab, mark, agentName(), state.control == BrowserControl.USER, state.userOnly, noThread)
     if (next == tab.seen) return
     tab.seen = next
     FileEditorManager.getInstance(project).updateFilePresentation(tab)
@@ -143,7 +150,7 @@ private class BrowserEditor(private val project: Project, private val tab: Brows
     val seen = tab.seen ?: return
     for (window in com.intellij.openapi.fileEditor.ex.FileEditorManagerEx.getInstanceEx(project).windows) {
       val tabs = window.tabbedPane.tabs as? com.intellij.ui.tabs.impl.JBTabsImpl ?: continue
-      for (info in tabs.tabs) if (info.`object` === tab) tabs.getTabLabel(info)?.accessibleContext?.accessibleName = tabSaid(seen.title, seen.mark)
+      for (info in tabs.tabs) if (info.`object` === tab) tabs.getTabLabel(info)?.accessibleContext?.accessibleName = tabSaid(seen.title, seen.mark, noThread)
     }
   }
 
@@ -220,12 +227,16 @@ internal fun tabTitle(title: String, address: String, local: LocalHtml?): String
  */
 internal fun openBrowserTab(
   project: Project, threadId: String, address: String = "", agentCreated: Boolean = false, takenOver: Boolean = false,
-  segment: Int = threadSegment(threadId), offered: Boolean = false,
+  segment: Int = threadSegment(threadId), offered: Boolean = false, userOnly: Boolean = false,
 ): BrowserTabFile? {
   ApplicationManager.getApplication().assertIsDispatchThread()
   if (!SystemInfo.isMac || project.isDisposed || !J3Workspace.isWorkspace(project) || !browserEnabled()) return null
   val url = if (address.isEmpty()) "" else browserUrl(address) ?: return null
-  val file = BrowserTabFile(threadId, agentCreated, url, takenOver = takenOver, segment = segment, offered = if (offered) browserOrigin(url) else null)
+  val locked = takenOver || !hasThread(threadId)
+  val file = BrowserTabFile(
+    threadId, agentCreated, url, takenOver = locked, segment = segment,
+    offered = if (offered) browserOrigin(url) else null, userOnly = locked && (userOnly || !hasThread(threadId)),
+  )
   val editors = FileEditorManager.getInstance(project).openFile(file, true)
   return file.takeIf { editors.any { it is BrowserEditor } }
 }
