@@ -164,6 +164,9 @@ class SnapshotComparison(val from: Checkpoint, val now: Checkpoint, val paths: L
 private const val JOINED_MESSAGES = 10
 private const val JOINED_CHARACTERS = 60_000
 
+/** Of how many messages the session knows where they went. */
+private const val HANDED_KEPT = 200
+
 private const val NO_IMAGES = "This agent does not take images."
 
 /** The kinds of a tool call that change a file. */
@@ -1992,6 +1995,46 @@ class ThreadSession(
   fun deliverFromThread(from: j3.talk.ThreadFacts, text: String, onDropped: () -> Unit, note: Boolean = false, onHeld: () -> Unit = {}, onAccepted: () -> Unit = {}): Boolean? =
     submit(Message(text), onAccepted = onAccepted, onDropped = onDropped, from = from, note = note, onHeld = onHeld)?.waiting
 
+  /** As [deliverFromThread] of a message, with the id for [standing] and [replaceWaiting]. */
+  internal fun receiveFromThread(from: j3.talk.ThreadFacts, text: String, onDropped: () -> Unit): j3.talk.Deliverer.Received? =
+    submit(Message(text), onAccepted = {}, onDropped = onDropped, from = from)?.let { j3.talk.Deliverer.Received(it.message.id, it.waiting) }
+
+  /** The last messages that the agent got, and whether each went into a turn that ran. Guarded by [gate]. */
+  private val handed = LinkedHashMap<String, Boolean>()
+
+  /** Where the message [id] is now, by the rules that say when it goes; null for one that never came or was dropped. */
+  internal fun standing(id: String): j3.talk.Standing? = synchronized(gate) {
+    handed[id]?.let { return if (it) j3.talk.Standing.InTurn else j3.talk.Standing.Started }
+    if (givingPending?.message?.id == id) return j3.talk.Standing.OnWay
+    if (runningBatch.any { it.message.id == id }) return j3.talk.Standing.Started
+    val message = pending.firstOrNull { it.message.id == id } ?: return null
+    if (message.immediate) return j3.talk.Standing.Started
+    val stopped = stopRequested || leftBy == QueueHold.STOPPED
+    when {
+      message.takenBack || heldForUser || !workerActive || stopRequested || openingSegment() != null || forAnother(message) -> j3.talk.Standing.Held(stopped)
+      _canSteer.value && message.refusedIn != turnNumber && waitingForUser() -> j3.talk.Standing.AfterAnswer
+      followsIntoTurn(message) && (mayGiveOfThread(message) || (givingPending != null && _canSteer.value)) -> j3.talk.Standing.OnWay
+      else -> j3.talk.Standing.Waits(pending.count { it !== message && !forAnother(it) })
+    }
+  }
+
+  /** Whether neither [message] nor one of a thread before it, which keeps its place, was refused by the turn that runs. Call under [gate]. */
+  private fun followsIntoTurn(message: Pending): Boolean {
+    for (each in pending) {
+      if (each.message.from != null && !each.message.durable && !forAnother(each) && (each.refusedIn == turnNumber || each.takenBack)) return false
+      if (each === message) return true
+    }
+    return false
+  }
+
+  /** Gives the message [id], which the thread [sender] sent and which still waits, the words [text]: in its place and with its id. False when it waits no more. */
+  internal fun replaceWaiting(id: String, sender: String, text: String): Boolean = synchronized(gate) {
+    val waiting = pending.firstOrNull { it.message.id == id && it.message.from?.id == sender && !it.message.note && !it.message.durable && !it.immediate } ?: return false
+    waiting.message = waiting.message.copy(text = text, approvedFor = receivedFor.get() ?: identityNow())
+    publishQueued()
+    true
+  }
+
   private fun submit(
     message: Message, onAccepted: () -> Unit, onDropped: () -> Unit, onWaiting: () -> Unit = {}, onNotStarted: ((String) -> Unit)? = null, from: j3.talk.ThreadFacts?,
     note: Boolean = false, onHeld: () -> Unit = {},
@@ -2697,6 +2740,8 @@ class ThreadSession(
   private fun handedOver(next: Pending) {
     val hadHeld = synchronized(gate) {
       if (givingPending === next) givingPending = null
+      handed[next.message.id] = runningBatch.none { it === next }
+      if (handed.size > HANDED_KEPT) handed.remove(handed.keys.first())
       runningBatch = runningBatch.filter { it !== next }
       val mine = next.heldOnDisk && next.heldAtClose == closes.get()
       next.heldOnDisk = false
