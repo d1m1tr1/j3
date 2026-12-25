@@ -85,6 +85,8 @@ fun placeOf(agentId: String, install: Install?, channel: Channel?, installed: St
       if (install.formula) Place("https://$BREW_HOST/api/formula/$name.json", BREW_HOST, AnswerKind.JSON_FORMULA, null)
       else Place("https://$BREW_HOST/api/cask/$name.json", BREW_HOST, AnswerKind.JSON_VERSION, null)
     }
+    // Its list is no page that j3 could ask.
+    InstallWay.WINGET -> null
     InstallWay.VENDOR -> when (agentId) {
       "codex" -> Place("https://$CODEX_HOST/codex/channels/latest", CODEX_HOST, AnswerKind.JSON_TAG, null)
       "opencode" -> if ((majorOf(installed) ?: 0) < 2) null else Place("https://$OPENCODE_HOST/update/api/latest/cli/npm", OPENCODE_HOST, AnswerKind.JSON_VERSION, null)

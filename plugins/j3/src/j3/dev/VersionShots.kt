@@ -254,13 +254,20 @@ private fun windowShots(): List<VersionShot> {
   val nothing = InstallWindowActions(pick = {}, run = {}, look = {}, close = {}, act = { _, _ -> }, browse = {})
   val tools = ToolsHere("mac", curl = true, shells = setOf("bash", "sh"), brew = true, npm = true, node = 24)
   val left = tools.copy(npm = false, node = null)
+  val windows = ToolsHere("windows", curl = true, shells = emptySet(), brew = false, npm = true, node = 24, powershell = true, winget = true)
   fun choose(id: String, with: ToolsHere = tools, at: Int = 0) = InstallShown.Choose(waysFor(id, with), at)
   fun ran(run: InstallRun) = InstallShown.Ran(InstallOf(1, run, MAKER_COMMANDS.getValue("claude").first()))
+  fun there(id: String, at: Int, run: InstallRun) = InstallShown.Ran(InstallOf(1, run, waysFor(id, windows).offered[at]))
   val states = listOf(
     Triple("v13-ways", "Claude Code", choose("claude")), Triple("v13-another", "Claude Code", choose("claude", at = 1)), Triple("v13-missing", "Codex", choose("codex", left)),
     Triple("v13-notool", "Gemini CLI", InstallShown.NoTools(waysFor("gemini", left.copy(brew = false)).left)),
     Triple("v14-runs", "Claude Code", ran(InstallRun.Running(true))), Triple("v14-installed", "Claude Code", ran(InstallRun.Installed("2.1.357", tooOld = false, on = true, exit = 0))),
     Triple("v14-failed", "Claude Code", ran(InstallRun.NotThere(1))), Triple("v14-notfound", "Claude Code", ran(InstallRun.NotThere(0))),
+    // E4 and E5 of board `2026-12-25-easy-start-screens` (#113): Windows.
+    Triple("e4-claude", "Claude Code", choose("claude", windows)), Triple("e4-winget", "Claude Code", choose("claude", windows, at = 1)),
+    Triple("e4-codex", "Codex", choose("codex", windows.copy(npm = false, node = null))), Triple("e4-antigravity", "Antigravity", choose("antigravity", windows)),
+    Triple("e5-runs", "Claude Code", there("claude", 1, InstallRun.Running(true))), Triple("e5-installed", "Claude Code", there("claude", 1, InstallRun.Installed("2.1.356", tooOld = false, on = true, exit = 0))),
+    Triple("e5-failed", "Antigravity", there("antigravity", 0, InstallRun.NotThere(1))),
   )
   return states.map { (file, name, shown) ->
     val end = (shown as? InstallShown.Ran)?.let { installEnd(it.install.run, name, minimumOf("claude"), "/Users/me", signIn = true, canUpdate = true, on = true) }

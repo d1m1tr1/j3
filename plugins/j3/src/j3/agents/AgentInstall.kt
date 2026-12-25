@@ -12,6 +12,9 @@ import java.nio.file.Path
 enum class InstallWay {
   CLAUDE_INSTALLER, HOMEBREW, NPM,
 
+  /** WinGet of Windows. Such a program does not update itself, and its own `update` says that it is the newest. */
+  WINGET,
+
   /** The maker's own installer of another agent than Claude Code. */
   VENDOR,
 }
@@ -49,6 +52,7 @@ fun installOf(agentId: String, realPath: String, home: String, brewPrefix: Strin
   if (agentId == "claude" && folder.isNotEmpty() && path.startsWith("$folder/.local/share/claude/versions/") && !path.endsWith("/")) {
     return Install(InstallWay.CLAUDE_INSTALLER)
   }
+  if (windows && agentId == "claude" && WINGET_CLAUDE_PATH in path && !path.endsWith("/")) return Install(InstallWay.WINGET)
   if (!windows) {
     if (folder.isNotEmpty() && ofVendor(agentId, path, folder, codexHome)) return Install(InstallWay.VENDOR)
     val prefixes = (listOfNotNull(brewPrefix?.trimEnd('/')?.takeIf { it.startsWith("/") && it.length > 1 }) + BREW_PREFIXES).distinct()
@@ -66,6 +70,9 @@ fun installOf(agentId: String, realPath: String, home: String, brewPrefix: Strin
     at >= 0 && path.length > at + inside.length
   }?.let { Install(InstallWay.NPM, it) }
 }
+
+/** In the real path of a Claude Code that WinGet installed, as [slashed] writes it. */
+private const val WINGET_CLAUDE_PATH = "/microsoft/winget/packages/anthropic.claudecode_"
 
 /** Whether [path] is where the maker's own installer of [agentId] puts the program, under the user's folder [home]. */
 private fun ofVendor(agentId: String, path: String, home: String, codexHome: String?): Boolean = when (agentId) {
@@ -116,4 +123,5 @@ fun installWords(install: Install): String = when (install.way) {
   InstallWay.CLAUDE_INSTALLER, InstallWay.VENDOR -> "Installed by its own installer"
   InstallWay.NPM -> "Installed with npm"
   InstallWay.HOMEBREW -> "Installed with Homebrew"
+  InstallWay.WINGET -> "Installed with WinGet"
 }

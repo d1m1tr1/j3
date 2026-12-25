@@ -109,6 +109,10 @@ internal fun installShell(env: Map<String, String>, mac: Boolean = System.getPro
   return env["SHELL"]?.takeIf(::runs) ?: if (mac) "/bin/zsh" else "/bin/sh"
 }
 
+/** What a terminal starts for [command]: the user's shell with it, and on [windows] what the maker wrote it for. */
+internal fun installStart(env: Map<String, String>, command: MakerCommand, windows: Boolean = j3.agents.ON_WINDOWS): List<String> =
+  if (windows) j3.agents.windowsInstallArgv(command, env) else installArgv(installShell(env), command)
+
 /** What an install asks of j3 and of this computer. A test gives its own of each: then nothing of the user's is looked at or run. */
 internal class InstallWorld(
   val env: () -> Map<String, String>, val home: String, val finder: () -> AgentProgramFinder,
@@ -243,7 +247,7 @@ internal class AgentInstalls(private val scope: CoroutineScope, private val worl
       }
     }
     val watch = CommandWatch(sees = run::sees) { run.ends(it) }
-    val terminal = world.launch(project, SignInStart(installArgv(installShell(env), shown.command), env, world.home), watch)
+    val terminal = world.launch(project, SignInStart(installStart(env, shown.command), env, world.home), watch)
     Disposer.register(this, terminal)
     kept.put(id, Kept(number, terminal, run))?.let { Disposer.dispose(it.terminal) }
     note(id, number, InstallRun.Running(terminalShown = true), shown.command)

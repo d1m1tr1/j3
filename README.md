@@ -54,7 +54,7 @@ j3 talks to agents through the [Agent Client Protocol](https://agentclientprotoc
 | Cursor, Grok Build | Not supported |
 | Any other agent | Add its ACP command in Settings › Agents |
 
-- Threads run the program that you installed, and you sign in with that program. If an agent is missing, j3 shows the maker's own install command and runs it when you press Run. On Windows it shows the maker's page.
+- Threads run the program that you installed, and you sign in with that program. If an agent is missing, j3 shows the maker's own install command and runs it when you press Run. On Windows it does this for Claude Code, Codex and Antigravity, and shows the maker's page for the others.
 - When a new version of an agent is out, a thread says so and offers Update. j3 updates no agent by itself.
 - Claude Code and Codex also need an adapter, a small program between j3 and the agent. Codex's is part of j3. Claude Code's, about 11 MB, is downloaded once for each version, in the background when Claude Code is installed. They run on Node.js 22 or newer (20 for Codex). When this computer has none, j3 downloads its own, 34 to 59 MB, for the adapters only.
 - Gemini CLI no longer works with personal Google accounts. It needs a paid API key, Vertex AI or a company licence.
