@@ -780,6 +780,86 @@ class KitThreadRowUiTest {
   }
 
   @Test
+  fun `settled row stays one line and shows project square and name before time, dropping name when narrow`() {
+    val settled = ThreadRow(
+      "s1", "Build #90: installed agents", "", ThreadStatus.SETTLED, "3h", kind = RowKind.SETTLED,
+      projectLabel = "j3", projectMark = 0, agentId = "claude", agentName = "Claude Code",
+    )
+    val settledOther = ThreadRow(
+      "s2", "Checkout migration cleanup", "", ThreadStatus.SETTLED, "1d", kind = RowKind.SETTLED,
+      projectLabel = "shop", projectMark = 2, agentId = "codex", agentName = "Codex",
+      prTone = PrTone.Merged, prNumber = "#41", pull = "#41 merged",
+    )
+    val settledScratch = ThreadRow(
+      "s3", "Quick regex scratchpad", "", ThreadStatus.SETTLED, "4d", kind = RowKind.SETTLED,
+      projectLabel = "No project", projectMark = null, agentId = "antigravity", agentName = "Antigravity",
+    )
+    for (mode in listOf(KitMode.Light, KitMode.Dark)) runComposeUiTest {
+      val colors = kitValues(mode, base = 13).colors
+      val squareColor = colors.projects[0]
+      setContent {
+        CompositionLocalProvider(LocalKit provides kitValues(mode, base = 13)) {
+          Column(Modifier.width(334.dp).height(260.dp).background(Kit.colors.surfaceIsland).testTag("settled-wide").padding(8.dp),
+                 verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            val shown = RowShown(over = false, ring = false, inside = false)
+            SectionLabel("Settled", count = 3, expanded = true, onToggle = {}, inList = shown)
+            KitThreadRow(settled, Modifier.testTag("s1"))
+            KitThreadRow(settledOther, Modifier.testTag("s2"))
+            KitThreadRow(settledScratch, Modifier.testTag("s3"))
+            androidx.compose.foundation.layout.Spacer(Modifier.height(10.dp))
+            Column(Modifier.width(220.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+              SectionLabel("Settled (narrow)", count = 2, expanded = true, onToggle = {}, inList = shown)
+              KitThreadRow(settled, Modifier.testTag("s1-narrow-shot"))
+              KitThreadRow(settledScratch, Modifier.testTag("s3-narrow-shot"))
+            }
+          }
+        }
+      }
+      // One line tall, no line 2.
+      assertEquals(KitSizes.ROW1.dp, onNodeWithTag("s1").getUnclippedBoundsInRoot().let { it.bottom - it.top })
+      assertEquals(0, onAllNodes(hasAnyAncestor(hasTestTag("s1")) and hasTestTag(THREAD_ROW_LINE2), useUnmergedTree = true).fetchSemanticsNodes().size)
+      // Project name is shown before the time.
+      val projBounds = onNodeWithText("j3", useUnmergedTree = true).getUnclippedBoundsInRoot()
+      val timeBounds = onAllNodes(hasAnyAncestor(hasTestTag("s1")) and SemanticsMatcher.expectValue(SemanticsProperties.Text, listOf(androidx.compose.ui.text.AnnotatedString("3h"))), useUnmergedTree = true).fetchSemanticsNodes().single().boundsInRoot
+      assertTrue(projBounds.right.value < timeBounds.left, "project name must appear before time: $projBounds vs $timeBounds")
+      // Project color square is drawn in the row pixels.
+      val map = onNodeWithTag("s1").captureToImage().toPixelMap()
+      var matchedSquare = 0
+      for (y in 0 until map.height) for (x in 0 until map.width) {
+        val c = map[x, y]
+        if (kotlin.math.abs(c.red - squareColor.red) < 0.05f && kotlin.math.abs(c.green - squareColor.green) < 0.05f && kotlin.math.abs(c.blue - squareColor.blue) < 0.05f) {
+          matchedSquare++
+        }
+      }
+      assertTrue(matchedSquare >= PROJECT_MARK * PROJECT_MARK / 2, "expected project square pixels in settled row, got $matchedSquare")
+      capturePanel("settled-wide", "settled-${mode.name.lowercase()}", 334, 260, "threads")
+    }
+    // Narrow panel (< 260): project name goes, project square and time stay.
+    runComposeUiTest {
+      val squareColor = kitValues(KitMode.Dark, base = 13).colors.projects[0]
+      setContent {
+        CompositionLocalProvider(LocalKit provides kitValues(KitMode.Dark, base = 13)) {
+          Column(Modifier.width(220.dp).background(Kit.colors.surfaceIsland).padding(8.dp)) {
+            KitThreadRow(settled, Modifier.testTag("s1-narrow"))
+          }
+        }
+      }
+      assertEquals(KitSizes.ROW1.dp, onNodeWithTag("s1-narrow").getUnclippedBoundsInRoot().let { it.bottom - it.top })
+      onAllNodesWithText("j3", useUnmergedTree = true).assertCountEquals(0)
+      onNodeWithText("3h", useUnmergedTree = true).assertExists()
+      val map = onNodeWithTag("s1-narrow").captureToImage().toPixelMap()
+      var matchedSquare = 0
+      for (y in 0 until map.height) for (x in 0 until map.width) {
+        val c = map[x, y]
+        if (kotlin.math.abs(c.red - squareColor.red) < 0.05f && kotlin.math.abs(c.green - squareColor.green) < 0.05f && kotlin.math.abs(c.blue - squareColor.blue) < 0.05f) {
+          matchedSquare++
+        }
+      }
+      assertTrue(matchedSquare >= PROJECT_MARK * PROJECT_MARK / 2, "expected project square pixels in narrow settled row, got $matchedSquare")
+    }
+  }
+
+  @Test
   fun `Codex on a15e761697a0 - in a list that settles only a row that came with the change fades in, not one that a scroll shows`() = runComposeUiTest {
     var order by mutableStateOf((0 until 40).toList())
     var settle by mutableStateOf(false)
