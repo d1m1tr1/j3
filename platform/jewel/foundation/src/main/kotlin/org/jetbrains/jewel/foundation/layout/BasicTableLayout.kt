@@ -21,8 +21,8 @@ import org.jetbrains.jewel.foundation.modifier.thenIf
 
 /**
  * A simple table that sizes columns to take as much room as they need. If the horizontal space available is less than
- * what the cells would take, all columns are sized proportionally to their intrinsic width so that they still can fit
- * the available width.
+ * what the cells would take, each column gets the width of its longest word first, and the room that is left is shared
+ * by how much more each column would take. Words are only cut when not even the longest words fit side by side.
  *
  * Cells **must** only contain one top-level component. If you need your cells to contain more than one, wrap your cell
  * content in a [`Box`][Box], [`Column`][androidx.compose.foundation.layout.Column],
@@ -66,6 +66,7 @@ public fun BasicTableLayout(
             }
 
             val intrinsicColumnWidths = IntArray(columnCount)
+            val minColumnWidths = IntArray(columnCount)
             val measurablesByRow = measurables.chunked(columnCount)
             for ((rowIndex, rowCells) in rows.withIndex()) {
                 require(rowCells.size == columnCount) {
@@ -81,6 +82,8 @@ public fun BasicTableLayout(
                     val intrinsicCellWidth = measurable.maxIntrinsicWidth(height = Int.MAX_VALUE)
                     intrinsicColumnWidths[columnIndex] =
                         max(intrinsicColumnWidths[columnIndex].or(0), intrinsicCellWidth)
+                    minColumnWidths[columnIndex] =
+                        max(minColumnWidths[columnIndex], measurable.minIntrinsicWidth(height = Int.MAX_VALUE))
                 }
             }
 
@@ -94,26 +97,11 @@ public fun BasicTableLayout(
             val minTableIntrinsicWidth = intrinsicColumnWidths.sum() + totalHorizontalBordersWidth
             val availableWidth = incomingConstraints.maxWidth
 
-            // We want to size the columns as a ratio of their intrinsic size to the available width
-            // if there is not enough room to show them all, or as their intrinsic width if they all
-            // fit
-            var tableWidth = 0
-
-            if (minTableIntrinsicWidth <= availableWidth) {
-                // We have enough room for all columns, use intrinsic column sizes
-                tableWidth = minTableIntrinsicWidth
-            } else {
-                // We can't fit all columns in the available width; set their size proportionally
-                // to the intrinsic width, so they all fit within the available horizontal space
-                val scaleRatio = availableWidth.toFloat() / minTableIntrinsicWidth
-                for (i in 0 until columnCount) {
-                    // By truncating the decimal side, we may end up a few pixels short than the
-                    // available width, but at least we're never exceeding it.
-                    intrinsicColumnWidths[i] = (intrinsicColumnWidths[i] * scaleRatio).toInt()
-                    tableWidth += intrinsicColumnWidths[i]
-                }
-                tableWidth += totalHorizontalBordersWidth
+            // With enough room for all columns, use intrinsic column sizes; else share what there is
+            if (minTableIntrinsicWidth > availableWidth) {
+                fitColumns(intrinsicColumnWidths, minColumnWidths, availableWidth - totalHorizontalBordersWidth)
             }
+            val tableWidth = intrinsicColumnWidths.sum() + totalHorizontalBordersWidth
             columnWidths = intrinsicColumnWidths.toList()
 
             // The height of each row is the maximum intrinsic height of their cells, calculated
@@ -166,6 +154,32 @@ public fun BasicTableLayout(
             }
         },
     )
+}
+
+/**
+ * Makes [widths], which take more than [available] together, fit in it. No column gets less than its longest word takes
+ * ([minWidths]) while these fit side by side; when they do not, only the widest columns give way.
+ */
+private fun fitColumns(widths: IntArray, minWidths: IntArray, available: Int) {
+    val room = max(available, 0)
+    val minSum = minWidths.sumOf { it.toLong() }
+    if (minSum <= room) {
+        val spare = room - minSum
+        val wanted = widths.indices.sumOf { (widths[it] - minWidths[it]).toLong() }
+        for (i in widths.indices) {
+            val more = if (wanted > 0) (widths[i] - minWidths[i]) * spare / wanted else 0
+            widths[i] = minWidths[i] + more.toInt()
+        }
+        return
+    }
+    // From the narrowest column to the widest: each takes its longest word, but at most an equal share of what is left.
+    var left = room
+    var columnsLeft = widths.size
+    for (i in minWidths.indices.sortedBy { minWidths[it] }) {
+        widths[i] = minOf(minWidths[i], left / columnsLeft)
+        left -= widths[i]
+        columnsLeft--
+    }
 }
 
 private fun Modifier.drawTableBorders(
