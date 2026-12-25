@@ -4,6 +4,7 @@ import com.intellij.diagnostic.rethrowControlFlowException
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.PathManager
+import com.intellij.openapi.application.asContextElement
 import com.intellij.openapi.components.service
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.project.Project
@@ -157,12 +158,23 @@ internal class LocalPages(private val run: String) : AutoCloseable {
   }
 }
 
+/** A press of the mouse in the middle of this part, by the events that the window gets for one. */
+internal fun java.awt.Component.press() {
+  for (id in listOf(java.awt.event.MouseEvent.MOUSE_ENTERED, java.awt.event.MouseEvent.MOUSE_PRESSED, java.awt.event.MouseEvent.MOUSE_RELEASED)) {
+    val held = if (id == java.awt.event.MouseEvent.MOUSE_PRESSED) java.awt.event.InputEvent.BUTTON1_DOWN_MASK else 0
+    dispatchEvent(java.awt.event.MouseEvent(this, id, System.currentTimeMillis(), held, width / 2, height / 2, 1, false, java.awt.event.MouseEvent.BUTTON1))
+  }
+}
+
 private class SmokeRun(private val project: Project, private val fixture: LocalPages, private val run: String) {
   private val tabs = mutableListOf<BrowserTabFile>()
-  private val first = UUID.randomUUID().toString()
-  private val second = UUID.randomUUID().toString()
+  // Threads that are there: of a deleted one the bar hides who has the tab, with its buttons.
+  private val first = thread("Browser trial")
+  private val second = thread("Another trial")
   var step = "start"
     private set
+
+  private fun thread(title: String) = j3.sessions.ThreadSessions.getInstance().store.create(J3Paths.workspace().toString(), "replay", null, title).id
 
   private suspend fun open(path: String, expected: String, privateProfile: Boolean = false, owner: String = first): BrowserTabFile {
     step = "open-$path"
@@ -192,15 +204,19 @@ private class SmokeRun(private val project: Project, private val fixture: LocalP
   }
 
   private suspend fun read(tab: BrowserTabFile): String {
-    step = "read"
+    val before = step
+    val place = "read-${tab.caption}"
+    step = place
     return checkNotNull(withTimeoutOrNull(5_000) {
       var text: String? = null
       while (text == null) {
         val reply = browserCall(tab.threadId, "read", tab.tabId, WebCommand.Read, trial(tab.threadId)) { true }
+        // The pages are of this check: what they say can stand in its line.
+        step = "$place-error=${reply.error}-'${reply.text.take(160).replace('\n', '|')}'"
         if (!reply.error && "button Activate" in reply.text) text = reply.text else delay(100)
       }
       text
-    })
+    }).also { step = before }
   }
 
   private fun ref(text: String, label: String): String {
@@ -348,9 +364,10 @@ private class SmokeRun(private val project: Project, private val fixture: LocalP
     return ids
   }
 
+  /** Presses the button of [tab] that a screen reader calls [name]: its tooltip can say more. It must be there to press, as for the user. */
   private suspend fun clickToolbar(tab: BrowserTabFile, name: String) = withContext(Dispatchers.EDT) {
     fun find(c: java.awt.Component): javax.swing.AbstractButton? {
-      if (c is javax.swing.AbstractButton && c.toolTipText == name) return c
+      if (c is javax.swing.AbstractButton && c.isShowing && c.isEnabled && c.accessibleContext.accessibleName == name) return c
       return (c as? java.awt.Container)?.components?.firstNotNullOfOrNull(::find)
     }
     val panel = FileEditorManager.getInstance(project).getEditors(tab).first().component
@@ -366,11 +383,44 @@ private class SmokeRun(private val project: Project, private val fixture: LocalP
     checkNotNull(button).doClick()
   }
 
+  /** Presses the row [name] behind the three dots of [tab]. */
+  private suspend fun clickMenu(tab: BrowserTabFile, name: String) {
+    clickToolbar(tab, "More browser actions")
+    withContext(Dispatchers.EDT) {
+      val row = withTimeoutOrNull(3_000) {
+        fun find() = (javax.swing.MenuSelectionManager.defaultManager().selectedPath.firstOrNull()?.component as? javax.swing.JPopupMenu)
+          ?.components?.filterIsInstance<javax.swing.JMenuItem>()?.firstOrNull { it.isShowing && it.isEnabled && it.text == name }
+        var found = find()
+        while (found == null) {
+          delay(30)
+          found = find()
+        }
+        found
+      }
+      checkNotNull(row).press()
+    }
+  }
+
+  /** Answers the question of Resume for a local page with yes. It is modal: what waits for it must run beside it. */
+  private suspend fun allowResume() = withContext(Dispatchers.EDT + com.intellij.openapi.application.ModalityState.any().asContextElement()) {
+    fun find(c: java.awt.Component): javax.swing.JButton? =
+      (c as? javax.swing.JButton)?.takeIf { it.isShowing && it.text == "Allow" } ?: (c as? java.awt.Container)?.components?.firstNotNullOfOrNull(::find)
+    val button = withTimeoutOrNull(5_000) {
+      var found: javax.swing.JButton? = null
+      while (found == null) {
+        delay(30)
+        found = java.awt.Window.getWindows().filterIsInstance<javax.swing.JDialog>().firstOrNull { it.isShowing && it.title == "Browser Access" }?.let(::find)
+      }
+      found
+    }
+    checkNotNull(button).doClick()
+  }
+
   private suspend fun inspector(tab: BrowserTabFile) {
     step = "developer-tools"
-    suspend fun click() = withContext(Dispatchers.EDT) {
-      clickToolbar(tab, "Developer tools")
-      check(java.awt.Window.getWindows().none { it is javax.swing.JDialog && it.isShowing && it.title == "Developer Tools" })
+    suspend fun click() {
+      clickMenu(tab, j3.ui.web.browserWord("tools"))
+      check(withContext(Dispatchers.EDT) { java.awt.Window.getWindows().none { it is javax.swing.JDialog && it.isShowing && it.title == "Developer Tools" } })
     }
     click()
     while (inspectors().isEmpty()) delay(100)
@@ -407,8 +457,14 @@ private class SmokeRun(private val project: Project, private val fixture: LocalP
     waitTitle(tab, "Separate")
     check(!click())
     waitTitle(tab, "Clicked")
-    step = "typed-again"
+    step = "typed-same"
+    // Enter on the address of the page itself loads it again, and counts no more than Reload.
     type(tab, other.base + "other")
+    waitTitle(tab, "Separate")
+    check(!click())
+    waitTitle(tab, "Clicked")
+    step = "typed-again"
+    type(tab, other.base + "other?typed")
     waitTitle(tab, "Separate")
     check(click())
   }
@@ -506,6 +562,7 @@ private class SmokeRun(private val project: Project, private val fixture: LocalP
       open("other", "Separate", true)
       return
     }
+    comeToFront(project)
     localHtml()
     boardCheck()
     val user = open("start", "Controls")
@@ -515,7 +572,10 @@ private class SmokeRun(private val project: Project, private val fixture: LocalP
     step = "diagnostics-take-over"
     clickToolbar(user, "Take over")
     check(browserCall(first, "diagnostics", user.tabId, WebCommand.Diagnostics, trial(first)) { true }.error)
+    step = "diagnostics-resume"
     clickToolbar(user, "Resume")
+    // A local page that nobody typed: the agent gets it only after a yes.
+    allowResume()
     diagnostics(user, broken = false)
     inspector(user)
     val text = read(user)
@@ -581,7 +641,22 @@ private class SmokeRun(private val project: Project, private val fixture: LocalP
       val manager = FileEditorManager.getInstance(project)
       tabs.asReversed().forEach { manager.closeFile(it) }
     }
+    for (id in listOf(first, second)) j3.sessions.ThreadSessions.getInstance().store.delete(id)
   }
+}
+
+/**
+ * `browser-quit`: ends the app of a trial as ⌘Q does, without its question. Once the engine is loaded, the first request of the system to end the
+ * process does nothing, and the second one saves nothing. Only in a dev home, and never of j3 itself.
+ */
+internal suspend fun browserQuit(): String {
+  val home = J3Paths.home()
+  val dev = Path.of(System.getProperty("user.home"))
+  val isolated = generateSequence(home) { it.parent }.any { it.parent == dev && it.fileName.toString().startsWith(".j3-dev-") }
+  if (!isolated) return "not run: not a dev home"
+  ApplicationManager.getApplication().invokeLater({ com.intellij.openapi.application.ex.ApplicationManagerEx.getApplicationEx().exit(false, true) },
+                                                  com.intellij.openapi.application.ModalityState.nonModal())
+  return "ends"
 }
 
 /** browser-smoke, then browser-smoke-restart <run> in a new process. Report only fixed labels and a synthetic run id. */
