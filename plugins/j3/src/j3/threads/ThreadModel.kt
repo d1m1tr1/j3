@@ -337,7 +337,7 @@ sealed interface TranscriptItem {
     override val key: String, val text: String, val seconds: Long? = null,
     /** What was attached, by name and place. The files' bytes are not kept here. */
     val attachments: List<Attachment> = emptyList(),
-    /** Handed to the agent in the middle of a turn, not at the start of one. */
+    /** It started no turn: it was handed to the agent in the middle of one, or it went [joined] with the message that did. */
     val steer: Boolean = false,
     /** The number of the snapshot of the thread's folder taken just before this message went to the agent; null when none was taken. */
     val checkpoint: Int? = null,
@@ -355,6 +355,8 @@ sealed interface TranscriptItem {
     val stop: Boolean = false,
     /** How the turn that this message started ended; null while it runs, and in an older file: see [outcomeOfTurn]. */
     val outcome: TurnOutcome? = null,
+    /** It waited, and went in one turn with others: the first of them started the turn. [steer] is set too, as 0.1.8 counts the turns by it. */
+    val joined: Boolean = false,
   ) : TranscriptItem
 
   @Serializable @SerialName("AgentMessage")
@@ -554,6 +556,8 @@ sealed interface TranscriptItem {
     val steer: Boolean = false,
     /** j3's own word to this thread (#92): the answers of the user, or the end of a wait. [fromThread] is this thread itself. The chat says what it is about elsewhere. */
     val j3: Boolean = false,
+    /** As in [UserMessage]. */
+    val joined: Boolean = false,
   ) : TranscriptItem
 
   /**
@@ -684,4 +688,17 @@ fun cutIsLast(items: List<TranscriptItem>, cutKey: String): Boolean {
   val at = items.indexOfFirst { it.key == cutKey }
   if (at < 0 || items[at] !is TranscriptItem.Cut) return false
   return (at + 1 until items.size).all { items[it].key.startsWith("$cutKey-") }
+}
+
+/** The key of the message that started the turn [turn]. */
+fun turnKey(turn: Int): String = "t$turn-u"
+
+/**
+ * The messages of the user's that went to the agent with the start of the turn of [message], in their order: [message] alone, or all of a
+ * turn that several messages started. Empty for a message that was steered into a turn.
+ */
+fun startingWith(items: List<TranscriptItem>, message: TranscriptItem.UserMessage): List<TranscriptItem.UserMessage> {
+  if (message.steer && !message.joined) return emptyList()
+  val turn = turnNumberOf(message.key) ?: return listOf(message)
+  return items.filterIsInstance<TranscriptItem.UserMessage>().filter { turnNumberOf(it.key) == turn && (!it.steer || it.joined) }
 }

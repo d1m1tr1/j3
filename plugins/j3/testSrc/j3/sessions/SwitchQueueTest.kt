@@ -464,8 +464,8 @@ class SwitchQueueTest {
       assertFalse(f.session.busy)
       assertEquals(emptyList<String>() to listOf("second", "third"), f.toCodex() to f.waiting())
       f.submit("fourth")
-      f.await("all went") { f.toCodex().size == 3 }
-      assertEquals(listOf("fourth", "second", "third"), f.toCodex())
+      f.await("all went") { f.toCodex().size == 2 }
+      assertEquals(listOf("fourth", "second\n\nthird"), f.toCodex())
       assertEquals(1, f.agents.claimed.count { HANDOFF_START in it.second })
       assertEquals(listOf("first"), f.toClaude())
     }
@@ -499,10 +499,10 @@ class SwitchQueueTest {
       assertFalse(f.session.busy)
       assertEquals(emptyList<String>() to listOf("for Claude", "Which file?", "It ended."), f.toCodex() to f.waiting())
       f.submit("go on")
-      f.await("the rest follows") { f.toCodex().size == 3 }
+      f.await("the rest follows") { f.toCodex().size == 2 }
       f.idle()
       assertEquals("go on", f.toCodex()[0])
-      assertTrue("Which file?" in f.toCodex()[1] && "It ended." in f.toCodex()[2])
+      assertTrue("Which file?" in f.toCodex()[1] && "It ended." in f.toCodex()[1])
       // It was meant for Claude Code: it is passed over and holds up nobody.
       assertEquals(listOf("for Claude"), f.waiting())
       f.session.sendNow(f.id("for Claude")).join()
@@ -591,8 +591,8 @@ class SwitchQueueTest {
       f.await("the new agent starts") { f.agents.of("codex-test").isNotEmpty() }
       f.session.sendNow(f.id("third")).join()
       held.complete(Unit)
-      f.await("all went") { f.toCodex().size == 3 }
-      assertEquals(listOf("go on", "third", "second"), f.toCodex())
+      f.await("all went") { f.toCodex().size == 2 }
+      assertEquals(listOf("go on", "third\n\nsecond"), f.toCodex())
       assertEquals(0, f.agents.of("codex-test").single().cancels.get())
     }
   }
@@ -614,8 +614,8 @@ class SwitchQueueTest {
       assertFalse(f.session.busy)
       assertEquals(listOf("second", "typed meanwhile"), f.waiting())
       f.submit("go on")
-      f.await("all went") { f.toClaude().size == 4 }
-      assertEquals(listOf("first", "go on", "second", "typed meanwhile"), f.toClaude())
+      f.await("all went") { f.toClaude().size == 3 }
+      assertEquals(listOf("first", "go on", "second\n\ntyped meanwhile"), f.toClaude())
       assertNotNull(f.session.beginSwitch())
     }
   }
@@ -710,11 +710,11 @@ class SwitchQueueTest {
         f.idle()
         assertEquals(pressed, f.toClaude(), "round $round: nothing went to the old agent after the press")
         // Each message is with the old agent, or waits; never both, never neither.
-        assertEquals(all.sorted(), (f.toClaude().filter { it != "first" } + f.waiting()).sorted(), "round $round")
+        assertEquals(all.sorted(), (f.toClaude().flatMap { it.split("\n\n") }.filter { it != "first" } + f.waiting()).sorted(), "round $round")
         f.change(reservation!!)
         if (f.waiting().isNotEmpty()) f.submit("go on")
         f.await("the rest went in round $round") { f.waiting().isEmpty() && !f.session.busy }
-        assertEquals(all.sorted(), f.sent().map { it.second }.filter { it in all }.sorted(), "round $round")
+        assertEquals(all.sorted(), f.sent().flatMap { it.second.split("\n\n") }.filter { it in all }.sorted(), "round $round")
       }
     }
   }

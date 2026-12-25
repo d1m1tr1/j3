@@ -161,7 +161,7 @@ class NotStartedTest {
       f.works()
       f.session.sendNow(f.session.queued.value.first().id).join()
       f.idle()
-      assertEquals(listOf("first", "second", "third"), f.sent())
+      assertEquals(listOf("first", "second\n\nthird"), f.sent())
       assertNull(f.problem())
     }
   }
@@ -175,7 +175,8 @@ class NotStartedTest {
       f.agents.next.holds = { it == "first" }
       f.submit("first")
       f.await("the turn runs") { f.agents.made.lastOrNull()?.holding?.isCompleted == true }
-      for (text in listOf("a", "b", "c")) f.submit(text)
+      // A command goes alone, so the others wait behind it.
+      for (text in listOf("/a", "b", "c")) f.submit(text)
       f.fails { throw failures.getValue(Kind.START)() }
       f.session.betweenTurns = { f.session.betweenTurns = null; f.ends() }
       f.session.beforeTurnEnds = {
@@ -191,7 +192,7 @@ class NotStartedTest {
       f.agents.made.last().finish()
       f.await("the agent did not start") { f.session.beforeTurnEnds == null }
       f.idle()
-      assertEquals(if (removed) listOf("first") to listOf("a", "b") else listOf("first", "c", "a", "b") to emptyList(), f.sent() to f.queue())
+      assertEquals(if (removed) listOf("first") to listOf("/a", "b") else listOf("first", "c", "/a", "b") to emptyList(), f.sent() to f.queue())
       }
     }
   }
@@ -306,8 +307,8 @@ class NotStartedTest {
       f.await("it waits") { f.queue() == listOf("a", CONTINUE) }
       f.session.beforeTurnEnds = { f.session.beforeTurnEnds = null; f.submit("b") }
       f.session.sendNow(f.session.queued.value.last().id).join()
-      f.await("all went") { f.sent().size == 5 }
-      assertEquals(listOf(CONTINUE, "a", "b"), f.sent().takeLast(3))
+      f.await("all went") { f.sent().size == 4 }
+      assertEquals(listOf(CONTINUE, "a\n\nb"), f.sent().takeLast(2))
     }
   }
 

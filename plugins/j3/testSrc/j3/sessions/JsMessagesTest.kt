@@ -357,9 +357,12 @@ class JsMessagesTest {
     session.drainDurableMessages()
     session.submit(Message("user-words"))
     Files.writeString(go, "")
-    await("all") { got().size == 4 }
+    await("all") { got().size == 2 }
     idle(session)
-    assertEquals(listOf("thread-words", "wait-1", "user-words"), got().drop(1).map { each -> listOf("thread-words", "wait-1", "user-words").single { it in each.text } })
+    val words = listOf("thread-words", "[j3: wait 1]", "user-words")
+    val text = got().last().text
+    assertTrue(words.all { it in text }, text)
+    assertEquals(words, words.sortedBy { text.indexOf(it) })
   }
 
   @Test

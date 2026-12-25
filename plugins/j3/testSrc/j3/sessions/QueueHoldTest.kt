@@ -140,7 +140,8 @@ class QueueHoldTest {
           own.send(AgentEvent.MessageChunk("by itself"))
           f.await("both wait behind the own turn") { f.session.queue.value.let { it.messages.map { m -> m.text } == listOf("second", "third") && it.hold == QueueHold.AFTER_TURN } }
           own.finish()
-          f.await("the same one waits for the update again") { f.session.queue.value.let { it.messages.map { m -> m.text } == listOf("third") && it.hold == QueueHold.UPDATE } }
+          // Both go in one turn, which waits at the gate: no message is left behind it.
+          f.await("they wait for the update again") { f.session.waitsForProgram.value && f.session.queue.value == QueueView() }
         }
         finally { hold.end() }
         f.awaitIdle()

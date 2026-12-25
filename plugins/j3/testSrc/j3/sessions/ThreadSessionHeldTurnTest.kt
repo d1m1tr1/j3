@@ -33,7 +33,7 @@ internal val OPEN_SUBAGENT: List<AgentEvent> = listOf(
 )
 
 /**
- * An agent whose prompt `first` gives [opening] and stays open, as Claude's adapter holds a prompt while a subagent
+ * An agent whose prompt `first` (or the command `/first`) gives [opening] and stays open, as Claude's adapter holds a prompt while a subagent
  * runs. A test sends more events with [say] and ends the turn with [end]. Each other prompt is answered at once.
  */
 internal class HeldAgent(private val canSteer: Boolean, @Volatile var opening: List<AgentEvent>) : AgentConnection {
@@ -54,7 +54,7 @@ internal class HeldAgent(private val canSteer: Boolean, @Volatile var opening: L
   override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit) = SessionInfo("s-1", emptyList(), null, canSteer = canSteer)
   override fun prompt(text: String): Flow<AgentEvent> = flow {
     prompts += text
-    if (text != "first") {
+    if (text != "first" && text != "/first") {
       emit(AgentEvent.MessageChunk("answer to $text"))
       emit(AgentEvent.TurnEnded("end_turn"))
       return@flow
@@ -201,10 +201,10 @@ class ThreadSessionHeldTurnTest {
         SteerOutcome.NO_RUNNING_TURN
       }
       f.session.sendNow(id).join()
-      f.await("both are answered") { f.agent.prompts.size == 3 }
+      f.await("both are answered") { f.agent.prompts.size == 2 }
       f.awaitIdle()
-      assertEquals(listOf("first", "second", "third"), f.agent.prompts.toList())
-      assertEquals(listOf("first" to false, "second" to false, "third" to false), f.users())
+      assertEquals(listOf("first", "second\n\nthird"), f.agent.prompts.toList())
+      assertEquals(listOf("first" to false, "second" to false, "third" to true), f.users())
       assertEquals(listOf("accepted second", "accepted third"), events.toList())
       assertEquals(0, f.agent.cancels.get())
       assertEquals(emptyList<String>(), f.notices())
@@ -223,9 +223,9 @@ class ThreadSessionHeldTurnTest {
       assertEquals(listOf("first" to false), f.users())
       assertEquals(0, f.agent.cancels.get())
       f.agent.end()
-      f.await("both are answered") { f.agent.prompts.size == 3 }
+      f.await("both are answered") { f.agent.prompts.size == 2 }
       f.awaitIdle()
-      assertEquals(listOf("first", "second", "third"), f.agent.prompts.toList())
+      assertEquals(listOf("first", "second\n\nthird"), f.agent.prompts.toList())
       assertEquals(listOf("accepted second", "accepted third"), events.toList())
     }
   }
@@ -266,9 +266,9 @@ class ThreadSessionHeldTurnTest {
         assertEquals(listOf("The message waits: sending it now would stop a running subagent. Press Stop to stop the turn."), f.notices())
         assertEquals(emptyList<String>(), events.toList())
         f.agent.end()
-        f.await("both are answered") { f.agent.prompts.size == 3 }
+        f.await("both are answered") { f.agent.prompts.size == 2 }
         f.awaitIdle()
-        assertEquals(listOf("first", "second", "third"), f.agent.prompts.toList())
+        assertEquals(listOf("first", "second\n\nthird"), f.agent.prompts.toList())
       }
     }
   }
@@ -564,9 +564,9 @@ class ThreadSessionHeldTurnTest {
       assertEquals(listOf("Which file?", "second"), f.waiting())
       assertEquals(emptyList<String>(), f.agent.steered.toList())
       f.agent.end()
-      f.await("both have their turns") { f.agent.prompts.size == 3 }
+      f.await("both have their turn") { f.agent.prompts.size == 2 }
       f.awaitIdle()
-      assertEquals(listOf("first", told("Which file?"), "second"), f.agent.prompts.toList())
+      assertEquals(listOf("first", told("Which file?") + "\n\nsecond"), f.agent.prompts.toList())
       assertEquals(false, f.rows().single().steer)
       assertEquals(listOf("accepted Which file?", "accepted second"), events.toList())
     }
@@ -707,9 +707,9 @@ class ThreadSessionHeldTurnTest {
         assertEquals(1, f.agent.steered.size)
         assertEquals(listOf("Which file?", "second"), f.waiting())
         f.agent.end()
-        f.await("both have their turns") { f.agent.prompts.size == 3 }
+        f.await("both have their turn") { f.agent.prompts.size == 2 }
         f.awaitIdle()
-        assertEquals(listOf("first", told("Which file?"), "second"), f.agent.prompts.toList())
+        assertEquals(listOf("first", told("Which file?") + "\n\nsecond"), f.agent.prompts.toList())
         assertEquals(1, f.rows().size)
         assertEquals(listOf("accepted Which file?", "accepted second"), events.toList())
       }
@@ -732,9 +732,9 @@ class ThreadSessionHeldTurnTest {
         // Nobody pressed Send now: nothing is said about it.
         assertEquals(emptyList<String>(), f.notices())
         f.agent.end()
-        f.await("both are answered") { f.agent.prompts.size == 3 }
+        f.await("both are answered") { f.agent.prompts.size == 2 }
         f.awaitIdle()
-        assertEquals(listOf("first", "second", "third"), f.agent.prompts.toList())
+        assertEquals(listOf("first", "second\n\nthird"), f.agent.prompts.toList())
         assertEquals(listOf("accepted second", "accepted third"), events.toList())
       }
     }
@@ -785,10 +785,9 @@ class ThreadSessionHeldTurnTest {
       f.waits("third")
       f.await("it is said") { f.session.queue.value.hold == QueueHold.AGENT_TAKES_NONE }
       f.agent.end()
-      f.await("the next is with the agent") { f.agent.prompts.size == 2 }
-      f.await("all are answered") { f.agent.prompts.size == 3 }
+      f.await("all are answered") { f.agent.prompts.size == 2 }
       f.awaitIdle()
-      assertEquals(listOf("first", "second", "third"), f.agent.prompts.toList())
+      assertEquals(listOf("first", "second\n\nthird"), f.agent.prompts.toList())
       assertEquals(QueueView(), f.session.queue.value)
     }
   }
@@ -933,7 +932,8 @@ class ThreadSessionHeldTurnTest {
     agentTest { background ->
       val f = held(background, emptyList())
       f.agent.opening = OPEN_SUBAGENT
-      f.waits("first")
+      // A command goes alone: the other one still waits in its turn.
+      f.waits("/first")
       val id = f.waits("second")
       f.session.heldStep = { step ->
         if (step == ThreadSession.HeldStep.LOOKED) {
@@ -944,7 +944,7 @@ class ThreadSessionHeldTurnTest {
       }
       f.session.sendNow(id).join()
       assertEquals(0, f.agent.cancels.get())
-      assertEquals(listOf("first" to false, "first" to false, "second" to true), f.users())
+      assertEquals(listOf("first" to false, "/first" to false, "second" to true), f.users())
     }
   }
 }

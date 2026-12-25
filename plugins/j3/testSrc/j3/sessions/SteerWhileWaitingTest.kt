@@ -307,7 +307,7 @@ class SteerWhileWaitingTest {
       turn2.join()
       withTimeout(10_000) { while (store.get(id2)?.state != ThreadState.IDLE || s2.queued.value.isNotEmpty()) delay(10) }
       assertEquals(emptyList<String>(), agent2.steers.toList())
-      assertEquals(listOf("first", "queued first", "steered second"), agent2.prompts.toList())
+      assertEquals(listOf("first", "queued first\n\nsteered second"), agent2.prompts.toList())
     }
   }
 

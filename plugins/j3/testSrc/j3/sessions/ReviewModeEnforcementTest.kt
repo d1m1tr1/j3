@@ -218,6 +218,27 @@ class ReviewModeEnforcementTest {
   }
 
   @Test
+  fun `in a review that an agent asked for, messages that were to go together all stay in the queue when the agent left the mode`() = withTempHome {
+    agentTest { scope ->
+      val r = rig(scope)
+      r.agents.next.holds = { it == "hold" }
+      r.agents.next.answer = { if (it == "hold") listOf(said) else listOf(said, ended) }
+      r.says("review it")
+      r.store.update(r.id) { it.copy(asked = j3.review.AskedOpinion("k")) }
+      val agent = r.agents.made.single()
+      r.session.submit(Message("hold"))
+      r.await("the turn runs") { agent.holding.isCompleted }
+      for (text in listOf("a", "b")) r.session.submit(Message(text), onDropped = { r.back += "dropped $text" }, onNotStarted = { r.back += text })
+      agent.asked = { agent.asked = {}; agent.saysMode("auto") }
+      agent.plan.takesMode = { false }
+      agent.finish()
+      r.await("the agent is closed") { agent.closed && !r.session.busy }
+      assertEquals(emptyList<String>() to listOf("a", "b"), r.back.toList() to r.session.queued.value.map { it.text })
+      assertEquals(listOf("review it", "hold"), agent.prompts.toList())
+    }
+  }
+
+  @Test
   fun `an agent that says in its reply that it left the mode is stopped, also one that j3 knows from its sessions alone and that has no asking mode`() = withTempHome {
     agentTest { scope ->
       for (own in listOf(false, true)) {
