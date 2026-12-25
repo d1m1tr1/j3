@@ -1304,19 +1304,30 @@ fun threadsPanelState(
   val drafts = threads.filter { isDraft(it) && it.id !in needingIds }
   if (drafts.isNotEmpty()) groups += ThreadGroup("", drafts.map { row(it, RowKind.DRAFT, inPinned = true) }, DRAFT_ID)
   val draftIds = drafts.mapTo(HashSet()) { it.id }
-  // A thread whose background subagent runs is in Working: not in Pinned, not in Done, and in no project's section.
+  // A thread whose background subagent runs counts as working, not Done, and not in a project's section.
   val behindIds = threads.filter { worksBehind(it, status(it)) }.mapTo(HashSet()) { it.id }
+  val working = threads.filter { (it.state == ThreadState.WORKING && it.id !in needingIds) || it.id in behindIds }
+  val workingIds = working.mapTo(HashSet()) { it.id }
   val idle = threads.filter { it.state == ThreadState.IDLE && it.id !in needingIds && it.id !in draftIds && it.id !in behindIds }
-  val pinned = idle.filter { it.pinned }
-  if (pinned.isNotEmpty()) groups += ThreadGroup(PINNED, pinned.map { row(it, RowKind.DONE, inPinned = true) }, PINNED_ID)
+  // Pinned threads that are not settled stand at the very top (above Needs you and Working) and keep their live state.
+  // Settling a pinned thread moves it to Settled.
+  val pinned = threads.filter { it.pinned && it.state != ThreadState.SETTLED && it.id !in draftIds }
+  val pinnedIds = pinned.mapTo(HashSet()) { it.id }
+  fun pinnedKind(thread: J3Thread): RowKind = when {
+    thread.id in needingIds -> RowKind.NEEDS_YOU
+    thread.id in workingIds -> RowKind.WORKING
+    else -> RowKind.DONE
+  }
+  if (pinned.isNotEmpty()) groups += ThreadGroup(PINNED, pinned.map { row(it, pinnedKind(it), inPinned = true) }, PINNED_ID)
   // By kind, then the longest wait first; a wait whose start is not known comes last in its kind.
   fun waitedFrom(thread: J3Thread): Long? = if (thread.state == ThreadState.WAITING) waiting[thread.id]?.since else thread.finishedAt
-  val needingRows = needing.map { it to row(it, RowKind.NEEDS_YOU) }
+  val needingRows = needing.map { it to row(it, RowKind.NEEDS_YOU, inPinned = it.id in pinnedIds) }
     .sortedWith(compareBy({ needsYouRank(it.second) }, { waitedFrom(it.first) ?: Long.MAX_VALUE })).map { it.second }
-  if (needing.isNotEmpty()) groups += ThreadGroup("Needs you", needingRows, NEEDS_YOU_ID)
-  val working = threads.filter { (it.state == ThreadState.WORKING && it.id !in needingIds) || it.id in behindIds }
-  if (working.isNotEmpty()) groups += ThreadGroup("Working", working.map { row(it, RowKind.WORKING) }, WORKING_ID)
-  val done = idle.filter { !it.pinned }
+  val shownNeeding = needingRows.filter { it.threadId !in pinnedIds }
+  if (shownNeeding.isNotEmpty()) groups += ThreadGroup("Needs you", shownNeeding, NEEDS_YOU_ID)
+  val shownWorking = working.filter { it.id !in pinnedIds }
+  if (shownWorking.isNotEmpty()) groups += ThreadGroup("Working", shownWorking.map { row(it, RowKind.WORKING) }, WORKING_ID)
+  val done = idle.filter { it.id !in pinnedIds }
   if (!byProject) {
     if (done.isNotEmpty()) groups += ThreadGroup("Done", done.map { row(it, RowKind.DONE) }, DONE_ID)
   }

@@ -780,6 +780,51 @@ class KitThreadRowUiTest {
   }
 
   @Test
+  fun `pinned section stands on top with live working and needs-you rows, while settled pinned moves to Settled`() {
+    val now = 1_800_000_000_000L
+    val threads = listOf(
+      j3.threads.J3Thread("p-ask", "Review 0.1.9 release plan", "/x/j3", "claude", null, j3.threads.ThreadState.WAITING, null, 0, now - 120_000, turnStartedAt = now - 120_000, pinned = true),
+      j3.threads.J3Thread("p-work", "Build #109 steer queue", "/x/j3", "antigravity", null, j3.threads.ThreadState.WORKING, null, 0, now - 300_000, turnStartedAt = now - 300_000, pinned = true),
+      j3.threads.J3Thread("p-done", "Working to 0.2.0", "/x/j3", "claude", null, j3.threads.ThreadState.IDLE, null, 0, now - 600_000, outcome = j3.threads.TurnOutcome.DONE, finishedAt = now - 600_000, readAt = now, lastSaid = "Accepted #110 and #108.", pinned = true),
+      j3.threads.J3Thread("u-work", "Check Linux CI run", "/x/shop", "codex", null, j3.threads.ThreadState.WORKING, null, 0, now - 60_000, turnStartedAt = now - 60_000),
+      j3.threads.J3Thread("p-settled", "Release 0.1.8", "/x/j3", "claude", null, j3.threads.ThreadState.SETTLED, null, 0, now - 86_400_000, finishedAt = now - 86_400_000, pinned = true),
+    )
+    val waiting = mapOf("p-ask" to Waiting("Plan", "plan ready for review", since = now - 120_000))
+    val doing = mapOf(
+      "p-work" to ThreadNow.Running("bazel test //plugins/j3:j3-tests_test", now - 300_000),
+      "u-work" to ThreadNow.Running("gh run watch", now - 60_000),
+    )
+    val panelState = j3.ui.threadsPanelState(threads, now, waiting = waiting, doing = doing)
+    assertEquals(listOf("Pinned", "Working", "Settled"), panelState.groups.map { it.title })
+    assertEquals(listOf("p-ask", "p-work", "p-done"), panelState.groups[0].rows.map { it.threadId })
+    assertEquals(listOf("p-settled"), panelState.groups[2].rows.map { it.threadId })
+    for (mode in listOf(KitMode.Light, KitMode.Dark)) runComposeUiTest {
+      setContent {
+        CompositionLocalProvider(LocalKit provides kitValues(mode, base = 13)) {
+          Column(Modifier.width(334.dp).height(340.dp).background(Kit.colors.surfaceIsland).testTag("pinned-top").padding(8.dp),
+                 verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            val shown = RowShown(over = false, ring = false, inside = false)
+            for (group in panelState.groups) {
+              SectionLabel(group.title, count = group.rows.size.takeIf { group.id != j3.ui.PINNED_ID }, expanded = true, chevron = group.id == j3.ui.SETTLED_ID, onToggle = {}, inList = shown)
+              for (row in group.rows) KitThreadRow(row, Modifier.testTag("row-${row.threadId}"))
+            }
+          }
+        }
+      }
+      // Pinned live rows stand above unpinned Working row and keep their state words.
+      val pAskTop = onNodeWithTag("row-p-ask").getUnclippedBoundsInRoot().top
+      val pWorkTop = onNodeWithTag("row-p-work").getUnclippedBoundsInRoot().top
+      val uWorkTop = onNodeWithTag("row-u-work").getUnclippedBoundsInRoot().top
+      val settledTop = onNodeWithTag("row-p-settled").getUnclippedBoundsInRoot().top
+      assertTrue(pAskTop < uWorkTop && pWorkTop < uWorkTop && uWorkTop < settledTop)
+      onNodeWithText("Plan", useUnmergedTree = true).assertExists()
+      onNode(hasAnyAncestor(hasTestTag("row-p-work")) and SemanticsMatcher.expectValue(SemanticsProperties.Text, listOf(androidx.compose.ui.text.AnnotatedString("Working"))), useUnmergedTree = true).assertExists()
+      onNode(hasAnyAncestor(hasTestTag("row-u-work")) and SemanticsMatcher.expectValue(SemanticsProperties.Text, listOf(androidx.compose.ui.text.AnnotatedString("Working"))), useUnmergedTree = true).assertExists()
+      capturePanel("pinned-top", "pinned-${mode.name.lowercase()}", 334, 340, "threads")
+    }
+  }
+
+  @Test
   fun `settled row stays one line and shows project square and name before time, dropping name when narrow`() {
     val settled = ThreadRow(
       "s1", "Build #90: installed agents", "", ThreadStatus.SETTLED, "3h", kind = RowKind.SETTLED,
