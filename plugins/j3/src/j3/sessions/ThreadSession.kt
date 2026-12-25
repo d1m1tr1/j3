@@ -237,6 +237,8 @@ class ThreadSession(
   private val processes: ProcessTable = RealProcesses,
   /** What the threads share about the suggested next message. Null: no agent is asked for one, and j3 has its fixed sentences. */
   private val suggesting: SuggestionHub? = null,
+  /** The user's switch for messages that go to Antigravity as a second prompt (#120). */
+  private val secondPrompts: () -> Boolean = { true },
   /** Told once for each press of the user that sent a message to the agent with this id: j3 looks for a new version of it then. It returns at once. Not when a message leaves the queue. */
   private val onSent: (agentId: String, threadId: String) -> Unit = { _, _ -> },
 ) {
@@ -7877,6 +7879,7 @@ class ThreadSession(
       // Not in a review, nor in a thread that an agent started: nobody writes there, and each proposal can cost a request.
       val suggests = suggesting?.isOn == true && usersThread(thread)
       if (suggests) fresh.askForSuggestions { suggesting.isOn }
+      fresh.takeSecondPrompts(secondPrompts)
       val info = if (tools == null) fresh.start(Path.of(thread.workDir), thread.sessionId, said) else fresh.start(Path.of(thread.workDir), thread.sessionId, said, tools)
       if (fresh is j3.agents.acp.ProcessAgentConnection) {
         fresh.started?.process?.let { j3.ui.web.PreviewRoots.started(threadId, it, agent = true) }

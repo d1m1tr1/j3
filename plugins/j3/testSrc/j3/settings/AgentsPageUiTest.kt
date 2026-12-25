@@ -91,7 +91,7 @@ class AgentsPageUiTest {
     val calls = mutableListOf<String>()
     val actions = AgentsPageActions(
       press = { row, button -> calls += "${row.id} $button" }, add = { calls += "add" }, dismiss = { calls += "dismiss" },
-      flip = { calls += it.id }, checkAgain = { calls += "check" }, flipLook = { calls += "agents $it" }, flipJ3Look = { calls += "j3 $it" }, flipSuggest = { calls += "suggest $it" }, flipAdapters = { calls += "adapters $it" },
+      flip = { calls += it.id }, checkAgain = { calls += "check" }, flipLook = { calls += "agents $it" }, flipJ3Look = { calls += "j3 $it" }, flipSuggest = { calls += "suggest $it" }, flipAntigravity = { calls += "antigravity $it" }, flipAdapters = { calls += "adapters $it" },
     )
     var tab by mutableStateOf(AgentTab.SETUP)
     var suggest by mutableStateOf(true)
@@ -108,7 +108,7 @@ class AgentsPageUiTest {
               AgentsPageContent(
                 rows, 0, actions, editable,
                 talk = listOf(TalkRow("j3", "j3", Level.ASK)), pickTalk = { _, setting, level -> calls += "$setting $level" },
-                look = true, adapters = true, j3Look = false, suggest = suggest, stillAsks = stillAsks, tab = tab,
+                look = true, adapters = true, j3Look = false, suggest = suggest, stillAsks = stillAsks, steerAntigravity = true, tab = tab,
               )
             }
           }
@@ -135,6 +135,8 @@ class AgentsPageUiTest {
     assertTrue(onNodeWithText(SUGGEST_SETTING).getBoundsInRoot().bottom < onNodeWithText(J3_VERSIONS_SETTING).getBoundsInRoot().top)
     onNodeWithText(open, substring = true).assertDoesNotExist()
     onNodeWithContentDescription(SUGGEST_SETTING).performClick()
+    assertTrue(onNodeWithText(SUGGEST_SETTING).getBoundsInRoot().bottom < onNodeWithText(STEER_ANTIGRAVITY_SETTING).getBoundsInRoot().top)
+    onNodeWithContentDescription(STEER_ANTIGRAVITY_SETTING).performClick()
     runOnIdle { suggest = false }
     onNodeWithText(open, substring = true).assertExists()
     capturePanel("agents", "$name-suggest-off", 620, 720, "settings")
@@ -148,7 +150,7 @@ class AgentsPageUiTest {
     onNodeWithText("Reviewer").assertDoesNotExist()
     onNodeWithText("Automatic", substring = true).assertDoesNotExist()
     runOnIdle {
-      assertEquals(listOf("check", "codex RUN_UPDATE", "codex", "agents false", "j3 true", "adapters false", "suggest false"), calls)
+      assertEquals(listOf("check", "codex RUN_UPDATE", "codex", "agents false", "j3 true", "adapters false", "suggest false", "antigravity false"), calls)
       narrow = true
     }
     capturePanel("agents", "$name-narrow", 300, 720, "settings")
