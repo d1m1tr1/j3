@@ -6547,6 +6547,7 @@ class ThreadSession(
     }
     catch (e: Throwable) {
       rethrowControlFlowException(e)
+      if (stopRequested) return false
       fun named(id: String) = choices.firstOrNull { it.id == id }?.label ?: id
       // One of the agent's own list needs no newer version.
       if (what == MODEL) _refusedModel.value = RefusedModel(j3.agents.gateId(agent.id), wanted, runs?.let(::named)).takeIf { choices.none { it.id == wanted } }
@@ -7531,7 +7532,7 @@ class ThreadSession(
         // Nothing has been sent yet, so this can still be refused cleanly: an agent left in the mode it started in
         // could act without asking while the thread shows a stricter one.
         dropConnection()
-        return null
+        return if (ended()) endedNotice() else null
       }
       restartStep?.invoke(RestartStep.STORING)
       if (!stored(made, thread, closesBefore)) return endedNotice()

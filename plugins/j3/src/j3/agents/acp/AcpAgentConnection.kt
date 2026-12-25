@@ -1240,6 +1240,18 @@ class AcpAgentConnection(
   }
 
   /**
+   * Runs a protocol call that cancels with a [CancellationException] when the protocol closes. Only the caller's own
+   * cancellation stays a cancellation; a closed protocol becomes an [java.io.IOException] with [closedMessage].
+   */
+  private suspend fun <T> protocolCall(closedMessage: String = "The agent closed the conversation.", block: suspend () -> T): T = try {
+    block()
+  }
+  catch (e: CancellationException) {
+    currentCoroutineContext().ensureActive()
+    throw java.io.IOException(closedMessage, e)
+  }
+
+  /**
    * Starts the protocol and greets the agent. It sets [protocol], [implementation] and [canSteer]. The greeting is
    * the same for a thread and for a check.
    */
@@ -1249,13 +1261,8 @@ class AcpAgentConnection(
     val client = Client(protocol)
     protocol.start()
     // Without this the agents do not ask: Claude switches its question tool off, Codex answers itself with nothing.
-    val agent = try {
+    val agent = protocolCall(AGENT_ENDED_AT_START) {
       client.initialize(ClientInfo(capabilities = ClientCapabilities(elicitation = ElicitationCapabilities(form = ElicitationFormCapabilities()))))
-    }
-    catch (e: CancellationException) {
-      // A protocol that closes under the greeting ends it with a cancellation: the agent ended. Only the caller's own cancellation is one.
-      currentCoroutineContext().ensureActive()
-      throw java.io.IOException(AGENT_ENDED_AT_START)
     }
     implementation = agent.implementation?.let { it.name to it.version }
     canSteer = steeringAnnounced(agent._meta) || steeringAnnounced(agent.capabilities._meta)
@@ -1270,22 +1277,27 @@ class AcpAgentConnection(
     val parameters = SessionCreationParameters(cwd.toString(), toolServers(tools), _meta = meta)
     var resumed = false
     val session = if (resumeSessionId != null && agent.capabilities.sessionCapabilities.resume != null) {
-      try {
+      val resumedSession = try {
         // Resume, not load: the transcript is already on j3's side, so the agent must not replay its history.
         client.resumeSession(SessionId(resumeSessionId), parameters) { _, _ -> newOperations() }.also { resumed = true }
       }
       catch (e: CancellationException) {
-        throw e
+        // A protocol that closes under resume ends it with a cancellation: do not fall back to a new session.
+        currentCoroutineContext().ensureActive()
+        throw java.io.IOException(AGENT_ENDED_AT_START, e)
       }
       catch (e: Exception) {
         LOG.info("j3 agent resume: the earlier session could not be resumed (${errorForLog(e)}); starting a new session")
+        null
+      }
+      resumedSession ?: protocolCall(AGENT_ENDED_AT_START) {
         // A fresh secret for the new session: the agent may have started the failed resume's tool server with the old one.
         val fresh = if (tools?.renew != null) SessionCreationParameters(cwd.toString(), toolServers(tools.renew.invoke())) else parameters
         client.newSession(fresh) { _, _ -> newOperations() }
       }
     }
     else {
-      client.newSession(parameters) { _, _ -> newOperations() }
+      protocolCall(AGENT_ENDED_AT_START) { client.newSession(parameters) { _, _ -> newOperations() } }
     }
     this.session = session
     if (session.modesSupported) synchronized(modeRecord) {
@@ -1508,7 +1520,8 @@ class AcpAgentConnection(
       true
     }
     catch (e: kotlinx.coroutines.CancellationException) {
-      throw e
+      currentCoroutineContext().ensureActive()
+      false
     }
     catch (e: Exception) {
       // Never log the thread title; only event kind / exception class.
@@ -1537,7 +1550,7 @@ class AcpAgentConnection(
   override suspend fun selectModel(modelId: String) {
     val session = session ?: return
     val configId = models.modelOption
-    if (configId != null) session.setConfigOption(configId, SessionConfigValueId(modelId)) else session.setModel(ModelId(modelId))
+    protocolCall { if (configId != null) session.setConfigOption(configId, SessionConfigValueId(modelId)) else session.setModel(ModelId(modelId)) }
   }
 
   private fun isModeOption(option: SessionConfigOption.Select) = option.category == SessionConfigOptionCategory.MODE || option.id.value == "mode"
@@ -1557,7 +1570,9 @@ class AcpAgentConnection(
       synchronized(modeRecord) { if (modeAnnouncementCount == saidBefore) knownMode = modeId }
     }
     catch (e: CancellationException) {
-      throw e
+      currentCoroutineContext().ensureActive()
+      LOG.info("j3 agent mode: ${modeForLog(before)} -> ${modeForLog(modeId)} refused: ${errorForLog(e)}")
+      return false
     }
     catch (e: Exception) {
       LOG.info("j3 agent mode: ${modeForLog(before)} -> ${modeForLog(modeId)} refused: ${errorForLog(e)}")
@@ -1598,7 +1613,7 @@ class AcpAgentConnection(
     val session = session ?: return
     // Refused, so that the thread does not show a level that the agent was never told.
     val configId = models.effortOption ?: throw IllegalStateException("The agent gives no way to change its effort.")
-    session.setConfigOption(configId, SessionConfigValueId(effortId))
+    protocolCall { session.setConfigOption(configId, SessionConfigValueId(effortId)) }
   }
 
   override suspend fun cancel() {
