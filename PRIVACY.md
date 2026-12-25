@@ -10,9 +10,8 @@ j3 has no online service and no account of its own. The app framework under it c
 
 | When | Where | What |
 |-|-|-|
-| You use Claude Code for the first time, and again when a new j3 brings a new adapter | `github.com/agentclientprotocol` | j3 downloads the adapter for your system and checks its checksum |
-| You use Codex for the first time, and again when a new j3 brings a new adapter | The npm registry, through your own `npx` | `npx` downloads the adapter |
-| You open an empty thread or its model picker | The agent's own service | j3 starts Claude Code or Codex without a message, or runs `agy models` for Antigravity, to learn the models. About once a day for each agent, and again after a new version. If the adapter is not there yet, this can download it. An agent that is not installed is not started |
+| Claude Code is installed and shown in the pickers, and the adapter that this version of j3 needs is not there yet: when j3 starts, when you install Claude Code or turn it on, or with your first message | `registry.npmjs.org`, or the registry in your npm settings. Without Node.js 22 or newer, or when npm fails: `github.com/agentclientprotocol` | Your own `npm` downloads the adapter into j3's folder, about 11 MB. From GitHub j3 downloads it itself, about 230 MB. Each file is checked by its checksum. After a failure j3 tries again at its next start, with a message, or when you press Try again. Codex's adapter is part of j3, and nothing is downloaded for it |
+| You open an empty thread or its model picker | The agent's own service | j3 starts Claude Code or Codex without a message, or runs `agy models` for Antigravity, to learn the models. About once a day for each agent, and again after a new version. If the adapter is not there yet, this waits for it and downloads nothing. An agent that is not installed is not started |
 | You send a message, at most once in 24 hours for the agent of that thread. Also when you open Settings › Agents, update an agent there, or press Check again | `downloads.claude.ai`, `registry.npmjs.org`, `formulae.brew.sh`, `releases.openai.com`, `opencode.ai` or Antigravity's update server | j3 asks for the newest version of the agent, at the place that belongs to the way you installed it. Settings use an answer again for 6 hours. j3 does not ask when it starts, and not on a timer |
 | You press Run in the Install window | The maker's server, Homebrew or npm | The maker's own command runs in a terminal. You see the command first. Some commands download a script and run it |
 | After a reply in a thread | The agent's own service | Claude Code makes a suggestion for your next message by itself. For Codex, while the thread is in view, j3 sends a separate short request to a small model of Codex: the end of your last message and of the last reply. j3 hides the secrets that it recognizes. This can use a little of your plan. Other agents are not asked |
@@ -20,10 +19,13 @@ j3 has no online service and no account of its own. The app framework under it c
 | You open the usage popup or press Refresh in it, and every five minutes while a Codex thread works | Codex's own service, through your own `codex` | j3 asks for your usage limits |
 | You open the usage popup or press Refresh in it, and every five minutes while an Antigravity thread works | Antigravity's own service, through your own `agy` | j3 runs `agy usage --json` to read your usage limits (no model call, no conversation entry) |
 
-The check for new versions and the suggestions are on at first. Each has a switch in Settings › Agents › Updates:
+The download in the background, the check for new versions and the suggestions are on at first. Each has a switch in Settings › Agents › Updates:
 
 - **Look for new versions of agents** turns off the check and the notice in threads. j3 sends no account and no id with it. As any site, those places see your internet address.
+- **Download the adapter of Claude Code in the background** turns off the download before your first message. The adapter then comes with that message, or when you press Download now.
 - **Suggest the next message** turns off the suggestions. Claude Code goes on making them in open threads until it starts again.
+
+The download of the adapter from GitHub uses the proxy of j3's settings, or that of your environment. npm uses its own settings.
 
 ### For git and GitHub
 
@@ -68,6 +70,8 @@ To turn off Check for Updates, use **Look for new versions of j3** in Settings �
 ## What j3 starts on your computer
 
 - At its start, j3 runs your login shell to read your `PATH` (macOS and Linux). It does so again when a program is not found, and after an install. Your shell profile runs then, with all that is in it.
+- At its start, j3 also looks for Claude Code and asks it for its `--version`, to know if it needs the adapter. This does not start an agent. It does not happen when the download in the background is off, or when Claude Code is not shown in the pickers.
+- The adapters of Claude Code and Codex run on your own Node.js. When Claude Code's came from GitHub, it needs none.
 - The welcome page, Settings › Agents, the agent picker and the start of a thread look for the agents and ask each program for its `--version` and `--help`.
 - j3 checks a sign-in only after you press Try again or Check Again, sign in, or update an agent. This sends no message.
 - On macOS, j3 looks for local servers to offer as a preview, and checks the signature of a new j3 that you downloaded. It uses the system's own programs for this.
@@ -84,7 +88,7 @@ To turn off Check for Updates, use **Look for new versions of j3** in Settings �
 - **Your repositories:** snapshots for going back, as git refs under `refs/j3/`, accepted plans in `docs/plans`, and project commands in `j3.json`.
 - **`j3-projects` in your home folder:** repositories that you clone in j3, unless you choose another folder.
 - **Your system's folders for app data:** window settings, logs, caches, and the browser's cookies and site data. Clear Browsing Data… in the browser's menu clears the history at once, and cookies and site data at the next start.
-- **npm's cache:** the adapter of Codex.
+- **npm's cache:** the parts of Claude Code's adapter, as npm keeps all that it downloads. The Codex adapter of j3 0.1.7 can still be there.
 
 Threads are stored as they were written. If you or an agent put a secret into a message, it is in that file.
 While a card for a change of a GitHub issue is open, the thread also holds the old text of that issue. j3 hides the secrets that it recognizes in it.
