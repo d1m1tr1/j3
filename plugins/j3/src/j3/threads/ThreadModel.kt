@@ -193,6 +193,8 @@ data class J3Thread(
   val continueWaiting: Boolean = false,
   /** A message of another thread is held for `Continue`, for the same reason (#120). */
   val threadsHeld: Boolean = false,
+  /** The user stopped the thread and did not go on since: a message of another thread starts no turn (#120). Not for a Stop of the thread that started it. */
+  val userStopped: Boolean = false,
   /** What waits for `Continue` waits because the user pressed Stop (#92). */
   val stopHeld: Boolean = false,
   /** Active and completed GitHub waits started by `wait_for` (#92). */

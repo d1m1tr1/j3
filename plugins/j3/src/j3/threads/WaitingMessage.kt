@@ -15,6 +15,8 @@ data class WaitingMessage(
   val note: Boolean = false,
   /** The agent that it is for; another agent of the thread is not given it. Null for a note. */
   val approvedFor: AgentIdentity? = null,
+  /** A Stop of the user keeps it: after a restart it waits, and does not go by itself. */
+  val held: Boolean = false,
 )
 
 /** The messages of other threads that wait for the agent of a thread. */

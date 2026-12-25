@@ -1055,6 +1055,9 @@ class ThreadSession(
     /** The turn into which the user steered this message while an answer waited; 0 for any other. Guarded by [gate]. */
     var steerTurn: Long = 0L
 
+    /** The Stop of its own sender after which it came, by number, while the stopped turn was not over; 0 for none. Guarded by [gate]. */
+    var afterStarterStop: Int = 0
+
     /** True while this message is kept on disk so a close or abrupt kill restores it to the message box. Guarded by [gate]. */
     var heldOnDisk: Boolean = false
 
@@ -1127,13 +1130,27 @@ class ThreadSession(
   private fun nextToGo(): Int {
     if (switching != null) return -1
     openingSegment()?.let { opens -> return pending.indexOfFirst { it.origin == MessageOrigin.USER && it.releasedFor == opens } }
-    val at = pending.indexOfFirst { !forAnother(it) && !heldByCount(it) }
+    val at = pending.indexOfFirst { !forAnother(it) && !heldForWord(it) }
     return if (at >= 0 && pending[at].takenBack) -1 else at
   }
 
   /** Whether [message] starts no turn before a word of the user, as [j3.threads.AUTO_CONTINUE_LIMIT] turns in a row went without one. */
   private fun heldByCount(message: Pending): Boolean =
     withoutUser(message) && (store.get(threadId)?.autoContinueCount ?: 0) >= j3.threads.AUTO_CONTINUE_LIMIT
+
+  /** Whether [message] of another thread starts no turn, as the user stopped this one and did not go on since. */
+  private fun heldByStop(message: Pending): Boolean =
+    (message.origin == MessageOrigin.THREAD || (message.origin == MessageOrigin.NOTE && !message.message.durable)) && store.get(threadId)?.userStopped == true
+
+  /** Whether [message] waits for a word of the user: after a Stop, or as too many turns went without one. */
+  private fun heldForWord(message: Pending): Boolean = heldByStop(message) || heldByCount(message)
+
+  /** The Stop, by its number ([stops]), that the thread made which started this one; 0 for none. Guarded by [gate]. */
+  private var starterStop = 0
+
+  /** Whether [message] came after the Stop of the thread that wrote it, and before the stopped turn was over: it starts the thread again. Call under [gate]. */
+  private fun startsAgain(message: Pending): Boolean =
+    message.afterStarterStop != 0 && message.afterStarterStop == stops && starterStop == stops && !message.takenBack && !forAnother(message) && !heldForWord(message)
 
   /** Whether a turn of [message] alone is one without a word of the user: another thread wrote it, or j3 by itself. What the user arranged for a time is theirs. */
   private fun withoutUser(message: Pending): Boolean =
@@ -1198,6 +1215,8 @@ class ThreadSession(
    * the thread has now; nothing when that is not the one that the user saw ([seen]). It starts no agent that has taken nothing yet: it goes after the user's own message.
    */
   fun sendTo(id: String, seen: j3.threads.AgentIdentity? = null) {
+    // The press is a word of the user.
+    if (synchronized(gate) { pending.any { it.message.id == id && heldByStop(it) } }) store.note(threadId) { j3.threads.resetAutoContinueOnUserAction(it) }
     val token = synchronized(gate) {
       // Read once: the settings can change at any moment, and the word was for the agent that is compared.
       val now = identityNow()
@@ -1313,13 +1332,81 @@ class ThreadSession(
     else (runningBatch + listOfNotNull(givingPending) + pending).filter { it.heldOnDisk && it.heldAtClose == mark }.mapTo(HashSet()) { it.message.id }
   }
 
-  /** Persists the current held steered messages atomically to disk. Never called under [gate]. */
+  /** The messages of other threads that an earlier run of j3 left, until [takeUpWaiting]. Read once. */
+  private val leftWaiting: List<j3.threads.WaitingMessage> by lazy { j3.threads.ThreadWaitingMessages.read(store, threadId) }
+  @Volatile private var tookUpWaiting = false
+
+  /** One write of the messages of other threads at a time, each with what waits then. */
+  private val waitingWrites = Any()
+
+  /** Whether a Stop of the user keeps [message], a message of another thread. Call under [gate]. */
+  private fun heldByUser(message: Pending): Boolean = message.takenBack || stopRequested || leftBy == QueueHold.STOPPED || heldByStop(message)
+
+  /** What waits changed since it was written to disk. A close writes it before it ends. Guarded by [gate]. */
+  private var diskDue = false
+
+  /** The messages of other threads on disk that a Stop holds, as they were written last. Guarded by [gate]. */
+  private var heldWritten: Set<String> = emptySet()
+
+  /**
+   * Has each message that waits kept on disk: the user's own go back into the box after a restart, those of other threads go out. Not what
+   * j3 itself says, which is kept elsewhere, and not the result of a card, which its card keeps. Call under [gate].
+   */
+  private fun keepWaiting() {
+    if (closing || threadDeleted) return
+    var changed = false
+    for (each in pending) if (!each.heldOnDisk && !each.immediate && !each.message.durable && each.message.runCard == null &&
+                              (each.origin == MessageOrigin.USER || each.origin == MessageOrigin.THREAD)) {
+      each.heldOnDisk = true
+      changed = true
+    }
+    val held = pending.filter { it.origin == MessageOrigin.THREAD && it.heldOnDisk && heldByUser(it) }.mapTo(HashSet()) { it.message.id }
+    if (!changed && held == heldWritten) return
+    heldWritten = held
+    for (each in pending) if (each.heldOnDisk) each.heldAtClose = closes.get()
+    diskDue = true
+    scope.launch(Dispatchers.IO) { syncHeldOnDisk() }
+  }
+
+  /** The messages of other threads that an earlier run of j3 left: they wait again with their ids, or go out. [onGone]: this one cannot. */
+  internal fun takeUpWaiting(onGone: (j3.threads.WaitingMessage) -> Unit, now: (j3.threads.WaitingMessage) -> j3.talk.ThreadFacts?) {
+    try {
+      for (left in leftWaiting) {
+        val from = now(left) ?: j3.talk.ThreadFacts(left.fromId, left.fromTitle, left.fromAgent, left.fromProject, ThreadState.IDLE, null, false)
+        submit(Message(left.text), onAccepted = {}, onDropped = { onGone(left) }, from = from, left = left)
+      }
+    }
+    finally {
+      tookUpWaiting = true
+      if (leftWaiting.isNotEmpty()) syncHeldOnDisk()
+    }
+  }
+
+  /** Writes the messages that wait to disk ([keepWaiting]). Never called under [gate]. */
   private fun syncHeldOnDisk() {
+    val left = leftWaiting
+    synchronized(waitingWrites) {
+      // Taken before the file's own lock and the store's, which are never asked for under [gate].
+      val waiting = synchronized(gate) {
+        val mark = closes.get()
+        if (closing || threadDeleted) null
+        else {
+          diskDue = false
+          val mine = (runningBatch + listOfNotNull(givingPending) + pending).distinct().filter { it.heldOnDisk && it.heldAtClose == mark && it.origin == MessageOrigin.THREAD }.mapNotNull { each ->
+            val from = each.message.from ?: return@mapNotNull null
+            j3.threads.WaitingMessage(each.message.id, each.message.text, from.id, from.title, from.agent, from.project, each.message.queuedAt, approvedFor = each.message.approvedFor, held = heldByUser(each))
+          }
+          // What was not taken up yet stays in the file.
+          if (tookUpWaiting) mine else left.filter { old -> mine.none { it.id == old.id } } + mine
+        }
+      }
+      if (waiting != null) j3.threads.ThreadWaitingMessages.change(store, threadId) { waiting }
+    }
     HeldSteers.shared.sync(store, threadId) {
       synchronized(gate) {
         val mark = closes.get()
         if (closing || threadDeleted) null
-        else (runningBatch + listOfNotNull(givingPending) + pending).distinct().filter { it.heldOnDisk && it.heldAtClose == mark }.map { it.message.toHeldSteer() }
+        else (runningBatch + listOfNotNull(givingPending) + pending).distinct().filter { it.heldOnDisk && it.heldAtClose == mark && it.message.from == null }.map { it.message.toHeldSteer() }
       }
     }
   }
@@ -2029,9 +2116,10 @@ class ThreadSession(
     if (runningBatch.any { it.message.id == id }) return j3.talk.Standing.Started
     val message = pending.firstOrNull { it.message.id == id } ?: return null
     if (message.immediate) return j3.talk.Standing.Started
-    val stopped = stopRequested || leftBy == QueueHold.STOPPED
+    val stopped = stopRequested || leftBy == QueueHold.STOPPED || heldByStop(message)
     when {
-      message.takenBack || heldForUser || !workerActive || stopRequested || openingSegment() != null || forAnother(message) -> j3.talk.Standing.Held(stopped)
+      startsAgain(message) -> j3.talk.Standing.OnWay
+      message.takenBack || heldByStop(message) || heldForUser || !workerActive || stopRequested || openingSegment() != null || forAnother(message) -> j3.talk.Standing.Held(stopped)
       _canSteer.value && message.refusedIn != turnNumber && waitingForUser() -> j3.talk.Standing.AfterAnswer
       followsIntoTurn(message) && (mayGiveOfThread(message) || (givingPending != null && _canSteer.value)) -> j3.talk.Standing.OnWay
       else -> j3.talk.Standing.Waits(pending.count { it !== message && !forAnother(it) })
@@ -2048,7 +2136,9 @@ class ThreadSession(
   }
 
   /** Gives the message [id], which the thread [sender] sent and which still waits, the words [text]: in its place and with its id. False when it waits no more. */
-  internal fun replaceWaiting(id: String, sender: String, text: String): Boolean = synchronized(gate) {
+  internal fun replaceWaiting(id: String, sender: String, text: String): Boolean = putInPlace(id, sender, text).also { if (it) syncHeldOnDisk() }
+
+  private fun putInPlace(id: String, sender: String, text: String): Boolean = synchronized(gate) {
     val waiting = pending.firstOrNull { it.message.id == id && it.message.from?.id == sender && !it.message.note && !it.message.durable && !it.immediate } ?: return false
     waiting.message = waiting.message.copy(text = text, approvedFor = receivedFor.get() ?: identityNow())
     publishQueued()
@@ -2072,6 +2162,8 @@ class ThreadSession(
     durable: Boolean = false,
     durableIds: Set<String> = emptySet(),
     durableSourceKeys: Set<String> = emptySet(),
+    /** The message is one that an earlier run of j3 left. */
+    left: j3.threads.WaitingMessage? = null,
   ): Submitted? {
     if (message.text.isBlank() && message.attachments.isEmpty() && message.quotes.isEmpty()) return null
     if (onlyOtherProjects(message)) {
@@ -2079,18 +2171,19 @@ class ThreadSession(
       return null
     }
     @Suppress("NAME_SHADOWING") val message = QueuedMessage(
-      UUID.randomUUID().toString(), message.text, message.attachments, message.selections, message.selectionsFolder, message.runCard, message.quotes, from, note,
+      left?.id ?: UUID.randomUUID().toString(), message.text, message.attachments, message.selections, message.selectionsFolder, message.runCard, message.quotes, from, note,
       durable = durable,
       durableIds = durableIds,
       durableSourceKeys = durableSourceKeys,
       // A note is j3's own, and is for whoever the thread's agent is.
-      approvedFor = if (from != null && !note && !durable) receivedFor.get() ?: identityNow() else null, typed = message.typed,
-      comments = message.comments, rawText = message.rawText, queuedAt = System.currentTimeMillis(),
+      approvedFor = if (from != null && !note && !durable) left?.approvedFor ?: receivedFor.get() ?: identityNow() else null, typed = message.typed,
+      comments = message.comments, rawText = message.rawText, queuedAt = left?.queuedAt ?: System.currentTimeMillis(),
     )
     val origin = if (from == null) MessageOrigin.USER else if (note) MessageOrigin.NOTE else MessageOrigin.THREAD
     val refused = Any()
     // Asked of the store before the gate: the store answers under a lock of its own.
     val takes = takesMessage(store.get(threadId))
+    val startedBy = store.get(threadId)?.startedBy?.threadId
     var changing = false
     // Whether the messages that wait stay where they are after this one: j3's own frees none that a Stop holds back.
     var alone = false
@@ -2104,9 +2197,10 @@ class ThreadSession(
       }
       endOffers()
       changing = switching != null
-      val takenBack = (waitsAfter != null && waitsAfter != (stops to reservations)) || (forChange != null && switching != forChange && (lastChange != forChange || reservations != forChange))
+      if (left?.held == true && !workerActive) leftBy = QueueHold.STOPPED
+      val takenBack = left?.held == true || (waitsAfter != null && waitsAfter != (stops to reservations)) || (forChange != null && switching != forChange && (lastChange != forChange || reservations != forChange))
       // While the agent changes nothing starts. A new agent is started by the user alone.
-      val waits = workerActive || switching != null || takenBack || (origin != MessageOrigin.USER && (openingSegment() != null || heldByCount(Pending(message, onAccepted, origin = origin))))
+      val waits = workerActive || switching != null || takenBack || (origin != MessageOrigin.USER && (openingSegment() != null || heldForWord(Pending(message, onAccepted, origin = origin))))
       val token = if (waits) null else claim()
       alone = durable && token != null && pending.isNotEmpty()
       if (alone) behindOwn = true
@@ -2121,6 +2215,7 @@ class ThreadSession(
       if (token != null) pending.addFirst(Pending(message, onAccepted, onDropped, immediate = true, onWaiting = onWaiting, onNotStarted = onNotStarted, onHeld = onHeld, origin = origin, sentNow = origin == MessageOrigin.USER && !steered).also { it.releasedFor = opens })
       else pending.addLast(Pending(message, onAccepted, onDropped, onNotStarted = onNotStarted, onHeld = onHeld, origin = origin).also {
         it.takenBack = takenBack
+        if (origin == MessageOrigin.THREAD && stopRequested && starterStop == stops && from?.id == startedBy) it.afterStarterStop = stops
         if (origin == MessageOrigin.USER && !takenBack) {
           it.releasedFor = opens
           it.duringSwitch = switching
@@ -2591,7 +2686,7 @@ class ThreadSession(
     return scope.launch {
       steerPicked?.invoke()
       // The press is a word of the user: the count that holds the message begins anew.
-      if (synchronized(gate) { pending.any { it.message.id == id && heldByCount(it) } }) store.note(threadId) { j3.threads.resetAutoContinueOnUserAction(it) }
+      if (synchronized(gate) { pending.any { it.message.id == id && heldForWord(it) } }) store.note(threadId) { j3.threads.resetAutoContinueOnUserAction(it) }
       sendNow(id, pressed)
     }
   }
@@ -2919,7 +3014,7 @@ class ThreadSession(
    * Whether [message], which another thread wrote, may go into the turn that runs now: not while the user is asked something, and not
    * before the agent wrote its first word of the turn, as it would say that no turn runs. Call under [gate].
    */
-  private fun mayGiveOfThread(message: Pending): Boolean = takesNow(message) && !waitingForUser() && !heldForUser && !closing && agentSpokeAt != null
+  private fun mayGiveOfThread(message: Pending): Boolean = takesNow(message) && !heldByStop(message) && !waitingForUser() && !heldForUser && !closing && agentSpokeAt != null
 
   /** Whether the running turn can take [message] by itself. Call under [gate]. */
   private fun takesNow(message: Pending): Boolean =
@@ -3015,6 +3110,8 @@ class ThreadSession(
           // So it does after a Stop, when the user let the agent go on before this worker was done with the stopped turn.
           val ownNext = at < 0 && takes && (if (stopRequested) goneOnAfter == stops else lastEndedNormally) && openingSegment() == null
           if (ownNext) at = pending.indexOfFirst { it.message.durable && !it.takenBack && !heldByCount(it) }
+          // The thread that stopped this one wrote again: nobody else would go on. The rest goes after it, as when the turn was over before.
+          if (at < 0 && takes && stopRequested && openingSegment() == null) at = pending.indexOfFirst(::startsAgain)
           val picked = if (at >= 0) pending.removeAt(at) else null
           if (picked == null) {
             // Decided and released in one step, so a message arriving now either sees this worker or starts its own.
@@ -3202,7 +3299,7 @@ class ThreadSession(
     var characters = lengthOf(first.message)
     var userSpoke = first.message.from == null
     for (next in pending) {
-      if (forAnother(next) || (ownOnly && !next.message.durable)) continue
+      if (forAnother(next) || (ownOnly && !next.message.durable) || (first.origin != MessageOrigin.USER && heldByStop(next))) continue
       if (!joins(next) || (userSpoke && next.message.from != null)) break
       pictures += picturesOf(next.message)
       characters += lengthOf(next.message)
@@ -3226,6 +3323,7 @@ class ThreadSession(
 
   /** Says anew what holds the messages that wait. Call under [gate]. */
   private fun publishHold() {
+    keepWaiting()
     val messages = _queued.value
     val hold = if (messages.isEmpty()) null else queueHold()
     _queue.value = QueueView(messages, hold, gateWait.takeIf { hold == QueueHold.UPDATE })
@@ -3263,12 +3361,12 @@ class ThreadSession(
     if (retired || switching != null) return null
     val first = firstToGo() ?: return null
     // Kept for the user, by the message itself or by the worker.
-    val left = if (first.origin == MessageOrigin.AUTO && first.takenBack) QueueHold.AUTO else leftBy ?: QueueHold.WAITS
+    val left = if (first.origin == MessageOrigin.AUTO && first.takenBack) QueueHold.AUTO else leftBy ?: if (store.get(threadId)?.userStopped == true) QueueHold.STOPPED else QueueHold.WAITS
     return when {
       store.get(threadId)?.state == ThreadState.SETTLED -> QueueHold.WAITS
       !workerActive -> if (openingSegment() != null) QueueHold.NEW_AGENT else left
       claimedAside || preempt || givingNow() != null -> null
-      stopRequested -> QueueHold.STOPPED
+      stopRequested || heldByStop(first) -> QueueHold.STOPPED
       gateWait != null -> QueueHold.UPDATE
       openingSegment() != null && runsCommand && nextToGo() < 0 -> QueueHold.NEW_AGENT
       heldForUser || (first.takenBack && openingSegment() == null) -> left
@@ -7186,6 +7284,7 @@ class ThreadSession(
       if (!stoppableUnderGate()) return false
       stopSawRunning?.invoke()
       stops++
+      starterStop = stops
       stopRequested = true
       preempt = false
       publishHold()
@@ -7213,6 +7312,8 @@ class ThreadSession(
       publishHold()
       turnNumber
     }
+    // The user's own Stop, and not one of j3 for a change of agent.
+    if (only == null) store.note(threadId) { it.copy(userStopped = true) }
     // A turn that waits for its folder has no agent to cancel: its wait is ended.
     folderWait?.complete(Unit)
     cancelTurn(turn)
@@ -7274,6 +7375,8 @@ class ThreadSession(
    * ends and starts no agent: the session is out of the registry by now, and its agent would be seen by no clean-up.
    */
   fun close() {
+    // What waits is on disk before the close: nothing is written from there on.
+    if (synchronized(gate) { diskDue }) syncHeldOnDisk()
     // Counted before the wait is ended: the turn that wakes up finds the number changed. Under the gate an agent is
     // published under: a start sees the close, or its agent is published and taken below.
     synchronized(gate) {

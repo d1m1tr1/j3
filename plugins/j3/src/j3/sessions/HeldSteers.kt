@@ -18,7 +18,7 @@ import java.nio.file.StandardCopyOption
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * A steered message held in the queue while a plan, an approval, or a question waited for the user's answer.
+ * A message of the user that waits in the queue (#109, #120).
  * Stored on disk until handed to the agent or removed, so a close or abrupt kill restores it to the message box.
  */
 @Serializable
@@ -55,7 +55,7 @@ internal fun mergeRestoredDraft(existing: Draft, restored: Draft): Draft {
 }
 
 /**
- * Persists held steered messages in `<threadDir>/held-steer.json` using atomic replace, and restores them into
+ * Persists the user's waiting messages in `<threadDir>/held-steer.json` using atomic replace, and restores them into
  * the message box (draft, attachments, review comments, and quotes) on the next start without sending anything.
  */
 internal class HeldSteers {
