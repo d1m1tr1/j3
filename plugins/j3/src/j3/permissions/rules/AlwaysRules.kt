@@ -59,7 +59,7 @@ private val GROUPS: Map<String, Map<String, Set<String>?>> = run {
 }
 
 /** The subcommands of git that send, run other text or tell a password. */
-private val GIT_ACTS = setOf("push", "send-email", "send-pack", "http-push", "imap-send", "subtree", "filter-branch", "credential", "hook", "svn", "p4")
+private val GIT_ACTS = setOf("push", "send-email", "send-pack", "http-push", "imap-send", "subtree", "filter-branch", "credential", "hook", "svn", "p4", "clean", "reset")
 
 /** The verbs that may follow [group] of [program] in a rule; null: any. No group: [NOT_GROUPED]. */
 private val NOT_GROUPED = setOf("")
@@ -106,8 +106,11 @@ fun noAllowRule(command: String): Boolean {
   if (program == "git") {
     val (subcommand, _) = gitCommandAt(words, first)
     if (subcommand != first + 1 || subcommand >= words.size || lowerAscii(words[subcommand]) in GIT_ACTS) return true
-    // `rebase --exec` runs a command, and `diff --output=…` writes a file.
-    if (gitRunsText(scan.segments[0].words, subcommand).isNotEmpty() || args.any { it.length >= 5 && (it == "--output" || it.startsWith("--output=") || "--output".startsWith(it)) }) return true
+    // `rebase --exec` runs a command, and `diff --output=…` / `archive -o …` / `format-patch -o …` write a file.
+    if (gitRunsText(scan.segments[0].words, subcommand).isNotEmpty() || args.any { arg ->
+        val opt = arg.substringBefore('=')
+        (opt.length >= 5 && "--output".startsWith(opt)) || arg == "-o" || (arg.startsWith("-o") && arg.length > 2 && !arg.startsWith("--"))
+      }) return true
   }
   // A program with groups of subcommands: one word says too little (`npm*`), and an option before the group hides it.
   if ((program in GROUPS || program in SERVICE_READS) && args.getOrNull(0)?.startsWith("-") != false) return true

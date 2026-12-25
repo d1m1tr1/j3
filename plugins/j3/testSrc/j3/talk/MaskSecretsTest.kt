@@ -81,11 +81,48 @@ class MaskSecretsTest {
     for (part in listOf(
       "{password: abc ", "{password: ", "\"password\": /a ", "\"pwd\": /a ", "\"pwd\":\"/a\" ", "\"secrets\":[ ", "\"secrets\":[\"a\",", "password: abc ", "password=abc ", "{password:abc{", ",token: x", "const token = '", "\\\"password\\\":\\\"a ", "--token ", "designToken: a ",
       "a", " ", "token", "\"", "/", "-", "\t{", "authorization ", "bearer ", "://a", "sk-",
+      "const passphrase = `", "DB_PASS=a ", "https://u:p@h ", "password:\n", "design_token=a PASS=b ",
     )) {
       val text = part.repeat(1_000_000 / part.length)
       val from = System.nanoTime()
       maskSecrets(text)
       assertTrue(System.nanoTime() - from < 5_000_000_000, "<$part> took ${(System.nanoTime() - from) / 1_000_000} ms")
+    }
+  }
+
+  @Test
+  fun `review findings A1_1 to A1_5 hide secrets and A2_1 leaves bearer prose`() {
+    // A1.1: value in backticks
+    for (text in listOf("const passphrase = `my-secret-value`", "const db_pwd = `my-secret-value`", "const db_pass = `my-secret-value`", "const apiKey = `my-secret-value`")) {
+      assertFalse("my-secret-value" in maskSecrets(text), "A1.1: $text -> ${maskSecrets(text)}")
+    }
+    // A1.2: _PASS, _PWD, PASSPHRASE, PRIVATE_KEY, ACCESS_KEY anywhere on a line
+    for (text in listOf(
+      "cd app && DB_PASS=hunter2-x",
+      "FOO=1 PRIVATE_KEY=hunter2-x",
+      "FOO=1 DB_PWD=hunter2-x",
+      "FOO=1 SSH_PASSPHRASE=hunter2-x",
+      "FOO=1 AWS_ACCESS_KEY=hunter2-x",
+    )) {
+      assertFalse("hunter2-x" in maskSecrets(text), "A1.2: $text -> ${maskSecrets(text)}")
+    }
+    // A1.3: ' and @ in password of an address, up to last @ before host
+    assertFalse("p'ss" in maskSecrets("https://user:p'ss@example.com/repo"), "A1.3 quote: ${maskSecrets("https://user:p'ss@example.com/repo")}")
+    assertFalse("p@ss" in maskSecrets("postgres://user:p@ss@db.example.com/app"), "A1.3 at: ${maskSecrets("postgres://user:p@ss@db.example.com/app")}")
+    assertFalse("ss@" in maskSecrets("postgres://user:p@ss@db.example.com/app"), "A1.3 tail: ${maskSecrets("postgres://user:p@ss@db.example.com/app")}")
+    // A1.4: YAML value on the next, deeper line
+    val yamlNextLine = "password:\n  hunter2-Private\nport: 5"
+    assertFalse("hunter2-Private" in maskSecrets(yamlNextLine), "A1.4: ${maskSecrets(yamlNextLine)}")
+    assertTrue("port: 5" in maskSecrets(yamlNextLine), "A1.4 kept port: ${maskSecrets(yamlNextLine)}")
+    // A1.5: bare PASS= behind a harmless name
+    assertFalse("mySecret" in maskSecrets("design_token=blue PASS=mySecret"), "A1.5: ${maskSecrets("design_token=blue PASS=mySecret")}")
+
+    // A2.1: "bearer" in prose stays; real bearer tokens and Authorization: Bearer stay hidden
+    for (prose in listOf("OAuth uses bearer tokens in the header.", "The bearer of bad news.", "bearer auth is common")) {
+      assertEquals(prose, maskSecrets(prose), "A2.1 prose: $prose")
+    }
+    for (secret in listOf("Authorization: Bearer abcdef123456", "Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig", "Bearer ghp_0123456789abcdef", "Bearer sk-1234567890")) {
+      assertFalse(secret.substringAfter("Bearer ").substringBefore(' ') in maskSecrets(secret), "A2.1 real: $secret -> ${maskSecrets(secret)}")
     }
   }
 }

@@ -22,9 +22,11 @@ internal fun historyRequest(args: JsonObject, self: String): HistoryRequest? {
 
 private val historyKeys = setOf("id", "query", "limit", "before")
 
-private val bearer = Regex("""(?i)\bbearer\s+\S+""")
+private val bearer = Regex("""(?i)\b(bearer)\s+(\S+)""")
 
-internal fun maskBearer(text: String): String = bearer.replace(text, "Bearer …")
+internal fun maskBearer(text: String): String = bearer.replace(text) { match ->
+  if (j3.git.looksLikeBearerToken(match.groupValues[2])) "${match.groupValues[1]} …" else match.value
+}
 
 /** The starts of tokens that known services give out. [RunSummary] refuses a name with one of them. */
 internal const val TOKEN_STARTS = "gh[pousr]_|github_pat_|sk-|AKIA[A-Z0-9]{16}|xox[a-z]-"
@@ -74,17 +76,17 @@ private val ESCAPED_NAME = Regex("""(?i)(?<!\\)(\\{1,8})"(?:$SECRET_NAME|pass|pw
 /** `{ password:` in code and YAML. */
 private val NAME_IN_BRACES = Regex("""(?i)[{,(]\s{0,20}$SECRET_NAME\s{0,20}:\s{0,20}""")
 
-/** `const privateKey =` in code: with a string after it. */
-private val NAME_IN_CODE = Regex("""(?i)(?<![A-Za-z0-9_.-])$SECRET_NAME[ \t]{0,20}:?=[ \t]{0,20}(?=["'])""")
+/** `const privateKey =` in code: with a string or template literal after it. */
+private val NAME_IN_CODE = Regex("""(?i)(?<![A-Za-z0-9_.-])$SECRET_NAME[ \t]{0,20}:?=[ \t]{0,20}(?=["'`])""")
 
 /** At the start of a line, also in a list or a diff: `private_key:`, `- password:`, `+  api_key:`. */
 private val NAME_ON_LINE = Regex("""(?im)^[ \t]{0,200}(?:[-+][ \t]{0,20}){0,3}$SECRET_NAME[ \t]{0,20}:[ \t]{1,20}(?=[^\s{\[|>])""")
 
-/** The names of an env file that are not known elsewhere: `DB_PASS=`. */
-private val ENV_NAME = Regex("""(?im)^[ \t]{0,200}(?:export[ \t]{1,20})?[A-Za-z0-9_]{0,40}(?:_PASS|_PWD|PASSPHRASE|PRIVATE_KEY|ACCESS_KEY)[ \t]{0,20}=[ \t]{0,20}(?=\S)""")
+/** The names of an env file that are not known elsewhere: `DB_PASS=` anywhere on a line. */
+private val ENV_NAME = Regex("""(?i)(?<![A-Za-z0-9_])(?:export[ \t]{1,20})?[A-Za-z0-9_]{0,40}(?:_PASS|_PWD|PASSPHRASE|PRIVATE_KEY|ACCESS_KEY)[ \t]{0,20}=[ \t]{0,20}(?=\S)""")
 
-/** `password: |`: the value is on the lines under it, which stand further in. */
-private val BLOCK_NAME = Regex("""(?i)^([ \t]{0,200})(?:- {1,20})?["']?$SECRET_NAME["']?[ \t]{0,20}:[ \t]{0,20}[|>][-+0-9]{0,3}[ \t]{0,200}\r?$""")
+/** `password: |` or `password:` at end of line: the value is on the lines under it, which stand further in. */
+private val BLOCK_NAME = Regex("""(?i)^([ \t]{0,200})(?:- {1,20})?["']?$SECRET_NAME["']?[ \t]{0,20}:(?:[ \t]{0,20}[|>][-+0-9]{0,3})?[ \t]{0,200}\r?$""")
 
 /** What stands for no value. */
 private val NO_SECRET = Regex("""(?i)["']{2}|null|nil|none|true|false|undefined""")
@@ -97,7 +99,7 @@ private val PATH = Regex("""["']?~?/[^"'\n]{0,400}["']?""")
 private val SECRET_TOKEN = Regex(
   "(?i)(?:^|[^A-Za-z0-9_.-])tokens?(?:[_-]?(?:value|\\d{1,3}))?$|(?:access|refresh|auth|api|bearer|session|secret|bot|deploy|personal|security|csrf|xsrf|jwt|npm|github|gitlab|slack)[_.-]?tokens?(?:[_-]?(?:value|\\d{1,3}))?$",
 )
-private val OTHER_SECRET = Regex("(?i)secret|password|passwd|passphrase|credential|(?:api|private|access)[_-]?key|[_-]pass|[_-]pwd")
+private val OTHER_SECRET = Regex("""(?i)secret|password|passwd|passphrase|credential|(?:api|private|access)[_-]?key|[_-]pass|[_-]pwd|\b(?:pass|pwd)[ \t]{0,20}=""")
 private val NAME_WORDS = Regex("[A-Za-z0-9_.-]+(?=[^A-Za-z0-9_.-]*$)")
 
 /** Whether the name at the end of [name] only has `token` in it, so that its value decides. */
@@ -146,7 +148,7 @@ private fun isNoSecret(name: String, value: String): Boolean =
 /** What stands in [text] in place of the value at [from], and where the value ends; null when none is there or it is no secret. */
 private fun maskedValue(text: String, name: String, from: Int, ends: Ends, bare: (String) -> Boolean): Pair<String, Int>? {
   val first = text.getOrNull(from) ?: return null
-  if (first == '"' || first == '\'') {
+  if (first == '"' || first == '\'' || first == '`') {
     val end = stringEnd(text, from)
     return if (isNoSecret(name, text.substring(from, end))) null else "$first…$first" to end
   }
@@ -214,9 +216,9 @@ private fun maskEscaped(text: String): String {
   return out.append(text, at, text.length).toString()
 }
 
-/** The lines under a `password: |`, each as `…`. */
+/** The lines under a `password: |` or `password:`, each as `…`. */
 private fun maskBlocks(text: String): String {
-  if ('|' !in text && '>' !in text) return text
+  if ('|' !in text && '>' !in text && ':' !in text) return text
   var indent: Int? = null
   return text.split('\n').joinToString("\n") { line ->
     val deep = line.length - line.trimStart(' ', '\t').length
