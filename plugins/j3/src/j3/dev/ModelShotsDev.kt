@@ -31,7 +31,7 @@ private const val CHANGED_MODEL_WIDTH = 560
  * `model-shots` (part 46): the picker of a new thread in the states of board `ModelAtStart`, drawn off screen from
  * made-up states in J3 Light and J3 Dark (`dev-frame-model-start-<light|dark>.png`): 1 looking and filled, 2 no
  * models, 3 a pick no longer offered with the line over the box, 4 Claude Code then Codex. A typed model ID that is not in the list (board `SwitchAgent`, S1) goes to
- * `dev-frame-model-id-<light|dark>.png`. No thread, no agent.
+ * `dev-frame-model-id-<light|dark>.png`, the list of an older adapter (#111) to `dev-frame-model-adapter-<light|dark>.png`. No thread, no agent.
  */
 internal suspend fun modelShotsDev(): String {
   val agents = listOf("claude" to "Claude Code", "codex" to "Codex", "antigravity" to "Antigravity")
@@ -90,6 +90,18 @@ internal suspend fun modelShotsDev(): String {
         }
       }
     }
+    // Board `2026-12-25-adapters`, A4 (#111): while the new adapter downloads, and a moment after.
+    val opus = { version: String -> listOf("default" to "Default (recommended)", "opus" to "Opus $version", "sonnet" to "Sonnet $version").map { ModelChoice(it.first, it.second) } }
+    val adapter = withContext(Dispatchers.EDT) {
+      listOf(state("claude", opus("5.5"), "default", emptyList()).copy(modelsKept = true, modelsOlder = true), state("claude", opus("5.6"), "default", emptyList())).map { scene ->
+        StatesSheet.compose(330, 500) {
+          Box(Modifier.background(Kit.colors.surfaceFrame).padding(S.s3)) {
+            j3.ui.chat.PickerSections(scene, checks, onAgent = {}, onModel = {}, onEffort = {}, onSetUp = {})
+          }
+        }
+      }
+    }
+    ImageIO.write(StatesSheet.beside(adapter), "png", J3Paths.home().resolve("dev-frame-model-adapter-$theme.png").toFile())
     ImageIO.write(StatesSheet.beside(typed), "png", J3Paths.home().resolve("dev-frame-model-id-$theme.png").toFile())
     val sheet = StatesSheet.stack(listOf(StatesSheet.beside(pictures.take(2)), pictures[2], StatesSheet.beside(listOf(pictures[3], line)), StatesSheet.beside(pictures.drop(4))),
                                   listOf("1 · The list is not known yet", "2 · The agent lists no models", "3 · A pick that the agent no longer offers", "4 · The agent changes before the first message"))

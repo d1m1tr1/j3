@@ -60,7 +60,7 @@ internal class FetchedAdapter(
       report.say(versionWord("adapter.getting", npm.name))
       try {
         npmInstaller().install(npm, npmProgram, env)
-        installed(env)?.let { return it }
+        return installed(env) ?: throw AgentInstallException(versionWord("adapter.brokenAgain", npm.name))
       }
       catch (e: InstallStopped) {
         throw e
@@ -73,7 +73,8 @@ internal class FetchedAdapter(
     if (archive == null) throw problem(node(env))
     report.say(downloadText(archive))
     report.read(0, archive.megabytes * 1_000_000L)
-    return listOf(archiveInstaller().install(archive) { report.read(it, archive.megabytes * 1_000_000L) }.toString())
+    archiveInstaller().install(archive) { report.read(it, archive.megabytes * 1_000_000L) }
+    return installed(env) ?: throw AgentInstallException(versionWord("adapter.brokenAgain", npm.name))
   }
 }
 

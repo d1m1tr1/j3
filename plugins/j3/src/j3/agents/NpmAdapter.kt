@@ -3,6 +3,11 @@ package j3.agents
 import com.intellij.openapi.diagnostic.logger
 import j3.J3Paths
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -30,6 +35,12 @@ class NpmAdapter(
 ) {
   internal val manifest: ByteArray get() = file("package.json")
   internal val lock: ByteArray get() = file("package-lock.json")
+
+  /** The folders of the packages that an install must have. An optional one is for one system only, and never installed ([NPM_ARGUMENTS]). A lock file that names none asks for none. */
+  internal val packages: List<String> by lazy {
+    val named = try { (Json.parseToJsonElement(lock.decodeToString()) as? JsonObject)?.get("packages") as? JsonObject } catch (_: SerializationException) { null }
+    named.orEmpty().filter { (folder, about) -> folder.isNotEmpty() && ((about as? JsonObject)?.get("optional") as? JsonPrimitive)?.booleanOrNull != true }.keys.toList()
+  }
 
   /** What an install is marked with: it was made of this lock file. */
   internal val mark: String by lazy { "npm " + MessageDigest.getInstance("SHA-256").digest(lock).joinToString("") { "%02x".format(it) } }
@@ -71,15 +82,17 @@ private const val NPM_LIMIT_MINUTES = 5L
 
 /**
  * The arguments of npm. `ci`: exactly the lock file, or nothing. No optional package: they are copies of the agents. No
- * script of a package runs. No audit: npm would send the list of packages. The layout is said, because [NpmAdapter.script] counts on it.
+ * script of a package runs. No audit: npm would send the list of packages. The layout is said, because [NpmAdapter.script] counts on it,
+ * and the peers, because most packages are such and a setting of the user can leave them out.
  */
 internal val NPM_ARGUMENTS: List<String> =
-  listOf("ci", "--omit=optional", "--ignore-scripts", "--no-audit", "--no-fund", "--no-update-notifier", "--install-strategy=hoisted", "--global=false", "--dry-run=false", "--loglevel=error")
+  listOf("ci", "--omit=optional", "--ignore-scripts", "--no-audit", "--no-fund", "--no-update-notifier", "--install-strategy=hoisted", "--global=false", "--legacy-peer-deps=false", "--dry-run=false", "--loglevel=error")
 
 /** Installs [NpmAdapter]s into `<root>/<id>/<version>/`, beside the archives of [AgentInstaller] and by its rules. [run] runs npm in a folder. */
 internal class NpmInstaller(
   private val root: Path = J3Paths.agents(),
   private val run: (command: List<String>, folder: Path, env: Map<String, String>) -> NpmEnd = ::runNpm,
+  private val running: () -> List<String>? = ::runningCommands,
 ) {
   /** The script of an installed [adapter]; null when it is not there whole, or was made of another lock file. */
   fun installed(adapter: NpmAdapter): Path? {
@@ -89,13 +102,15 @@ internal class NpmInstaller(
 
   private fun folderOf(adapter: NpmAdapter): Path = root.resolve(adapter.id).resolve(adapter.version)
 
-  /** npm writes its record of the packages at the end of an install. */
-  private fun whole(folder: Path, adapter: NpmAdapter) = Files.isRegularFile(folder.resolve(adapter.script)) && Files.isRegularFile(folder.resolve("node_modules/.package-lock.json"))
+  /** npm writes its record of the packages at the end of an install. Only names are looked at, no contents. */
+  private fun whole(folder: Path, adapter: NpmAdapter) =
+    Files.isRegularFile(folder.resolve(adapter.script)) && Files.isRegularFile(folder.resolve("node_modules/.package-lock.json")) && adapter.packages.all { Files.isDirectory(folder.resolve(it)) }
 
   /** Runs [npm] in the environment [env]. The user's settings of npm count: its registry and its proxy. */
   @OptIn(ExperimentalPathApi::class)
   fun install(adapter: NpmAdapter, npm: String, env: Map<String, String>): Path = synchronized(INSTALL_LOCK) {
     installed(adapter)?.let { return it }
+    refuseInUse(folderOf(adapter), adapter.name, running)
     val agentDir = root.resolve(adapter.id)
     val existedBefore = Files.exists(agentDir)
     try {

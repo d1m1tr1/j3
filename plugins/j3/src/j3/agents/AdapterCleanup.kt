@@ -70,9 +70,7 @@ fun removeOldAdapters(root: Path, id: String, pinned: String, running: () -> Lis
     val commands = running() ?: return emptyList()
     for (each in old) {
       val version = each.fileName.toString()
-      // As j3 writes the path, and as the system does.
-      val places = listOf(each, root.resolve(id).resolve(version)).map { it.toString() + java.io.File.separator }
-      if (commands.any { command -> places.any { it in command } }) continue
+      if (runsFrom(listOf(each, root.resolve(id).resolve(version)), commands)) continue
       if (each.toRealPath() != each) continue
       // Out of the way in one step: half a folder is never found by its version.
       val going = Files.move(each, goingPlace(each), StandardCopyOption.ATOMIC_MOVE)
@@ -89,6 +87,16 @@ fun removeOldAdapters(root: Path, id: String, pinned: String, running: () -> Lis
 @OptIn(ExperimentalPathApi::class)
 private fun delete(folder: Path) {
   try { folder.deleteRecursively() } catch (e: Exception) { LOG.info("j3 adapters: an old one was not deleted whole (${e.javaClass.simpleName})") }
+}
+
+/** Whether one of [commands] names something in one of [places]: a folder as j3 writes its path, and as the system does. */
+private fun runsFrom(places: List<Path>, commands: List<String>): Boolean = places.map { it.toString() + java.io.File.separator }.any { place -> commands.any { place in it } }
+
+/** A broken adapter [name] in [folder] is not taken away under a process that runs from it, nor when the processes cannot be listed ([running]). */
+internal fun refuseInUse(folder: Path, name: String, running: () -> List<String>?) {
+  if (!Files.exists(folder)) return
+  val commands = running()
+  if (commands == null || runsFrom(listOf(folder, folder.toRealPath()), commands)) throw AgentInstallException(versionWord("adapter.inUse", name))
 }
 
 /** The programs and the words of all processes that this user can see; null when the list cannot be right. */

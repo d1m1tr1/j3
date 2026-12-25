@@ -154,6 +154,7 @@ class AgentInstaller(
   private val root: Path = J3Paths.agents(),
   /** Told how many bytes are there so far. */
   private val download: (url: String, target: Path, read: (Long) -> Unit) -> Unit = ::httpDownload,
+  private val running: () -> List<String>? = ::runningCommands,
 ) {
   /**
    * The executable of an installed package, or null when it is not installed. One of the same version that was unpacked
@@ -167,6 +168,7 @@ class AgentInstaller(
   @OptIn(ExperimentalPathApi::class)
   private fun installLocked(pkg: AgentPackage, read: (Long) -> Unit): Path {
     installed(pkg)?.let { return it }
+    refuseInUse(versionDir(pkg), pkg.name, running)
     val agentDir = root.resolve(pkg.id)
     val existedBefore = agentDir.exists()
     Files.createDirectories(agentDir)

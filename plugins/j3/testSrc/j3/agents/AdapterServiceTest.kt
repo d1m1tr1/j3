@@ -42,7 +42,9 @@ class AdapterServiceTest {
       Triple("it runs", idle.copy(install = running), false to AdapterState.Downloading(84, 226)),
       Triple("a message began it while the switch is off", idle.copy(install = running, background = false), false to AdapterState.Downloading(84, 226)),
       Triple("it failed in this run", idle.copy(install = InstallState.Failed("no network")), false to AdapterState.Failed("no network")),
-      Triple("it came and was deleted since", idle.copy(install = InstallState.Done), false to AdapterState.Later),
+      Triple("it came and is broken since", idle.copy(install = InstallState.Done), true to AdapterState.Downloading(0, null)),
+      Triple("it came and is broken since, with the switch off", idle.copy(install = InstallState.Done, background = false), false to AdapterState.Later),
+      Triple("it was repaired and is broken again", idle.copy(install = InstallState.Done, repaired = true), false to AdapterState.Failed(versionWord("adapter.brokenAgain", "adapter"))),
       Triple("part of j3", idle.copy(shipped = true, ready = true), false to AdapterState.PartOfJ3),
       Triple("part of j3, with the switch off", idle.copy(shipped = true, ready = true, background = false), false to AdapterState.PartOfJ3),
       Triple("part of j3, and no Node.js", idle.copy(shipped = true, canInstall = false, node = NodeHere.Missing), false to AdapterState.NeedsNode(NodeHere.Missing, 22)),
@@ -176,6 +178,28 @@ class AdapterServiceTest {
     fetches.press("claude")
     await("claude") { it == AdapterState.Ready }
     assertEquals(4 to listOf("claude"), calls().size to came.toList())
+  }
+
+  @Test
+  fun `a broken one is repaired by itself once, and the next time waits for a press`(@TempDir dir: Path) = place(dir) {
+    settings.value = AdapterSettings(true, emptySet())
+    there("claude")
+    await("claude") { it == AdapterState.Ready }
+    val script = dir.resolve("agents/claude-acp/1.0.0/node_modules/a/index.js")
+    Files.delete(script)
+    fetches.lookAgain()
+    withTimeout(10_000) { while (calls().size < 4) delay(10) }
+    await("claude") { it == AdapterState.Ready }
+    assertTrue(Files.exists(script))
+    Files.delete(script)
+    fetches.lookAgain()
+    await("claude") { it is AdapterState.Failed }
+    fetches.lookAgain()
+    delay(300)
+    assertEquals(4, calls().size)
+    fetches.press("claude")
+    await("claude") { it == AdapterState.Ready }
+    assertEquals(6, calls().size)
   }
 
   @Test

@@ -90,6 +90,11 @@ class ShippedAdapterTest {
     val text = code.decodeToString()
     assertTrue("  version: \"$CODEX_ADAPTER_VERSION\"," in text)
     assertTrue("Apache License" in resource("LICENSE").decodeToString())
+    val source = resource("SOURCE.txt").decodeToString().lines()
+    for (line in listOf(
+      "package: @agentclientprotocol/codex-acp@$CODEX_ADAPTER_VERSION", "sha256 of codex-acp.mjs: $CODEX_ADAPTER_SHA256",
+      "checksum of the package: sha512-7Xnm2t5fqT2pU3TIzHA1Mck4mZj6yBHO+N0I0JssANxXnmAYG18YSG09BwoY055tFdTAJ+3GHi1RcxO4c1lREA==",
+    )) assertTrue(line in source, line)
     val licences = resource("LICENSES.txt").decodeToString()
     val inside = Regex("(?m)^\\s*// node_modules/((?:@[^/\\s]+/)?[^/\\s]+)").findAll(text).map { it.groupValues[1] }.toSet()
     assertTrue(inside.size > 10)

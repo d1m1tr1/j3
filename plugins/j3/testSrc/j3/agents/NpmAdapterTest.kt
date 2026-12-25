@@ -60,7 +60,7 @@ class NpmAdapterTest {
     assertEquals(listOf("$node", "$script"), get(source).getOrThrow())
     val (folder, arguments, mine, files) = calls().single().split('|')
     assertTrue(Regex(".*/agents/claude-acp/installing-\\d+/made").matches(folder), folder)
-    assertEquals("ci --omit=optional --ignore-scripts --no-audit --no-fund --no-update-notifier --install-strategy=hoisted --global=false --dry-run=false --loglevel=error", arguments)
+    assertEquals("ci --omit=optional --ignore-scripts --no-audit --no-fund --no-update-notifier --install-strategy=hoisted --global=false --legacy-peer-deps=false --dry-run=false --loglevel=error", arguments)
     assertEquals("kept" to "the package.jsonthe package-lock.json", mine to files)
     assertEquals(listOf("Getting the Claude Code adapter…"), said.toList())
     assertEquals(listOf("0.119.2"), folders())
@@ -72,6 +72,62 @@ class NpmAdapterTest {
     assertNull(NpmInstaller(root).installed(NpmAdapter("claude-acp", "x", "0.119.2", "node_modules/a/index.js", 22) { "another $it".toByteArray() }))
     Files.delete(root.resolve("claude-acp/0.119.2/node_modules/.package-lock.json"))
     assertNull(source.shared.ready(env))
+  }
+
+  private val two = "{\"packages\":{\"\":{},\"node_modules/a\":{},\"node_modules/b\":{\"peer\":true},\"node_modules/other-system\":{\"optional\":true}}}"
+  private fun ofTwo(archive: AgentPackage? = null, running: () -> List<String>? = { listOf("/sbin/launchd") }) = FetchedAdapter(
+    "claude", NpmAdapter("claude-acp", "Claude Code adapter", "0.119.2", "node_modules/a/index.js", 22) { if (it == "package-lock.json") two.toByteArray() else "{}".toByteArray() },
+    archive, { AgentStartProblem("node: $it") }, { NpmInstaller(root, running = running) }, { AgentInstaller(root, running = running, download = { _, _, _ -> archives++; throw java.io.IOException("no") }) },
+  )
+
+  @Test
+  fun `an adapter with a part gone does not count, and is installed anew once`() {
+    node()
+    npm("$good; /bin/mkdir -p node_modules/b")
+    val folder = root.resolve("claude-acp/0.119.2")
+    val source = ofTwo()
+    get(source).getOrThrow()
+    val parts = listOf("node_modules/a/index.js", ".j3-archive", "node_modules/b", "node_modules/.package-lock.json")
+    for ((at, part) in parts.withIndex()) {
+      Files.delete(folder.resolve(part))
+      assertNull(source.shared.ready(env), part)
+      assertFalse(source.isWhole(), part)
+      get(source).getOrThrow()
+      assertTrue(source.isWhole() && Files.exists(folder.resolve(part)), part)
+      assertEquals(at + 2, calls().size, part)
+    }
+    assertEquals(listOf("0.119.2"), folders())
+  }
+
+  @Test
+  fun `npm that leaves a package out has not installed it, and one that is broken again at once is a failure`() {
+    node()
+    npm(good)
+    assertEquals("Could not download the Claude Code adapter: npm left it unfinished.", get(ofTwo()).exceptionOrNull()?.message)
+    assertNull(folders())
+    // As a guard of the system does that takes a file away: gone when it is looked at again.
+    npm("$good; /bin/mkdir -p node_modules/b; (while [ ! -e '${root.resolve("claude-acp/0.119.2/.j3-archive")}' ]; do :; done; /bin/rm '${root.resolve("claude-acp/0.119.2/.j3-archive")}') >/dev/null 2>&1 &")
+    val source = FetchedAdapter("claude", NpmAdapter("claude-acp", "Claude Code adapter", "0.119.2", "node_modules/a/index.js", 22) { "{}".toByteArray() }, null, { AgentStartProblem("node: $it") }, {
+      NpmInstaller(root).also { if (Files.exists(root.resolve("claude-acp/0.119.2"))) Thread.sleep(300) }
+    })
+    assertEquals(versionWord("adapter.brokenAgain", "Claude Code adapter"), get(source).exceptionOrNull()?.message)
+    assertEquals(2, calls().size)
+  }
+
+  @Test
+  fun `a broken one that a process still runs from stays where it is`() {
+    node()
+    npm("$good; /bin/mkdir -p node_modules/b")
+    val folder = root.resolve("claude-acp/0.119.2")
+    get(ofTwo()).getOrThrow()
+    Files.delete(folder.resolve("node_modules/b"))
+    for (running in listOf<() -> List<String>?>({ listOf("/usr/bin/node $folder/node_modules/a/index.js") }, { null })) {
+      assertEquals(versionWord("adapter.inUse", "Claude Code adapter"), get(ofTwo(archive, running)).exceptionOrNull()?.message)
+      assertTrue(Files.exists(folder.resolve("node_modules/a/index.js")))
+      assertEquals(1 to 0, calls().size to archives)
+    }
+    get(ofTwo { listOf("/usr/bin/node /elsewhere/0.119.2/node_modules/a/index.js") }).getOrThrow()
+    assertEquals(2, calls().size)
   }
 
   @Test
@@ -179,6 +235,9 @@ class NpmAdapterTest {
     assertEquals(version, packages.getValue("node_modules/$name").text("version"))
     assertEquals("node_modules/$name/dist/index.js", CLAUDE_NPM.script)
     assertTrue(packages.size > 20)
+    // What must be there: all but the copies of the agent, which are made for one system each.
+    assertEquals(packages.filterValues { it["optional"] == null }.keys, CLAUDE_NPM.packages.toSet())
+    assertTrue(CLAUDE_NPM.packages.size > 100 && CLAUDE_NPM.packages.none { "claude-agent-sdk-" in it })
     for ((path, each) in packages) {
       assertTrue(each.text("integrity")!!.startsWith("sha512-"), path)
       assertTrue(each.text("resolved")!!.startsWith("https://registry.npmjs.org/"), path)

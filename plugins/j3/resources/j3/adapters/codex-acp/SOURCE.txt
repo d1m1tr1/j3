@@ -1,0 +1,5 @@
+codex-acp.mjs is dist/index.js of the published package, unchanged. tools/adapters.sh wrote it.
+package: @agentclientprotocol/codex-acp@2.17.0
+address: https://registry.npmjs.org/@agentclientprotocol/codex-acp/-/codex-acp-2.17.0.tgz
+checksum of the package: sha512-7Xnm2t5fqT2pU3TIzHA1Mck4mZj6yBHO+N0I0JssANxXnmAYG18YSG09BwoY055tFdTAJ+3GHi1RcxO4c1lREA==
+sha256 of codex-acp.mjs: 812b89aafbf686423fce75a108e2d62b9d074f28f91141361ddc2b188e63e008

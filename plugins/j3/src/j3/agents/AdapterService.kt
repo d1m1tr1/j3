@@ -67,11 +67,14 @@ internal data class AdapterFacts(
   val background: Boolean?, val shown: Boolean,
   /** The adapter is on the disk, and can be started. */
   val ready: Boolean, val canInstall: Boolean, val node: NodeHere, val minNode: Int, val install: InstallState, val shipped: Boolean = false,
+  /** One that was broken after it came was installed anew by itself in this run: that is done once. */
+  val repaired: Boolean = false,
 )
 
-/** Whether j3 fetches the adapter now, with no press and no message. After a failure it does not, until its next start. */
+/** Whether j3 fetches the adapter now, with no press and no message. After a failure it does not, until its next start; one that came and is broken since is repaired once. */
 internal fun fetchesNow(facts: AdapterFacts): Boolean =
-  !facts.shipped && facts.background == true && facts.shown && facts.program == ReadyState.CHECKED && !facts.ready && facts.canInstall && facts.install == InstallState.Idle
+  !facts.shipped && facts.background == true && facts.shown && facts.program == ReadyState.CHECKED && !facts.ready && facts.canInstall &&
+  (facts.install == InstallState.Idle || facts.install == InstallState.Done && !facts.repaired)
 
 /** What the row says; null for an agent whose program is not there, or that j3 does not start. */
 internal fun adapterState(facts: AdapterFacts): AdapterState? = when {
@@ -82,6 +85,7 @@ internal fun adapterState(facts: AdapterFacts): AdapterState? = when {
   !facts.canInstall -> AdapterState.NeedsNode(facts.node, facts.minNode)
   facts.install is InstallState.Failed -> AdapterState.Failed(facts.install.message)
   fetchesNow(facts) -> AdapterState.Downloading(0, null)
+  facts.install == InstallState.Done && facts.repaired -> AdapterState.Failed(versionWord("adapter.brokenAgain", "adapter"))
   else -> AdapterState.Later
 }
 
@@ -108,13 +112,19 @@ internal class AdapterFetches(
   /** The agents whose download waits for its turn or runs. Used by the one collector, and by a download at its end. */
   private val begun = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
+  /** The agents whose broken adapter was installed anew by itself. Used by the one collector. */
+  private val repaired = HashSet<String>()
+
   fun start() {
     scope.launch(Dispatchers.IO) {
       val installs = combine(sources.map { it.shared.state }) { it.toList() }
       combine(readiness, settings, installs, looks) { known, set, states, _ -> Triple(known, set, states) }.conflate().collect { (known, set, states) ->
         val facts = sources.mapIndexed { index, source -> factsOf(source, known, set, states[index]) }
         // The queue first, in the order of the agents: what waits for its turn says that it downloads.
-        for ((source, its) in sources.zip(facts)) if (fetchesNow(its) && begun.add(source.agentId)) fetch(source)
+        for ((source, its) in sources.zip(facts)) if (fetchesNow(its) && begun.add(source.agentId)) {
+          if (its.install == InstallState.Done) repaired += source.agentId
+          fetch(source)
+        }
         val before = _states.value
         val now = sources.zip(facts).mapNotNull { (source, its) -> adapterState(its)?.let { source.agentId to it } }.toMap()
         _states.value = now
@@ -135,7 +145,7 @@ internal class AdapterFetches(
     }
     return AdapterFacts(
       program, set.background, source.agentId !in set.hidden, ready = looks && source.shared.ready(env) != null, canInstall = looks && source.canInstall(env),
-      node = if (looks) source.node(env) else NodeHere.Missing, minNode = source.minNode, install = install,
+      node = if (looks) source.node(env) else NodeHere.Missing, minNode = source.minNode, install = install, repaired = source.agentId in repaired,
     )
   }
 
