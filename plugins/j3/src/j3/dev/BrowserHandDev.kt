@@ -596,8 +596,10 @@ private class Hand(
     repeat(3) { ui { mouse(address(), Point(10, 10)) }; delay(200); ui { mouse(address(second), Point(10, 10)) }; delay(200) }
     check(loads() == before) { "a look loads: $before > ${loads()}" }
     said += "looks load nothing ($before)"
-    said += "drag=${drag(tab)} windows=${ui { manager.windows.map { w -> w.fileList.count { it is BrowserTabFile } } }} ${ui { seen() }} lines=${ui { project.service<ThreadTabLines>().lines(manager.splitters).size }}"
+    val moved = drag(tab)
+    said += "drag=$moved windows=${ui { manager.windows.map { w -> w.fileList.count { it is BrowserTabFile } } }} ${ui { seen() }} lines=${ui { project.service<ThreadTabLines>().lines(manager.splitters).size }}"
     frame("hand-split-after")
+    check(moved) { said.last() + " " + dragged }
     val after = loads()
     ui { manager.openFile(second, true) }
     delay(500)
@@ -611,6 +613,8 @@ private class Hand(
     return said.joinToString("; ")
   }
 
+  private var dragged = ""
+
   /** Drags the tab of [file] into the middle of the other editor window, by the events of a mouse. True when it is there after it. */
   private suspend fun drag(file: BrowserTabFile): Boolean {
     val label = ui {
@@ -620,6 +624,7 @@ private class Hand(
     }
     val from = ui { manager.windows.first { file in it.fileList } }
     val to = ui { manager.windows.first { it !== from } }
+    // The middle of the other editor: at its edge a drop makes a third one.
     val goal = ui { to.tabbedPane.component.let { all -> SwingUtilities.convertPoint(all, all.width / 2, all.height / 2, label) } }
     fun send(id: Int, x: Int, y: Int, mask: Int) = IdeEventQueue.getInstance().postEvent(MouseEvent(label, id, System.currentTimeMillis(), mask, x, y, 1, false, MouseEvent.BUTTON1))
     val start = Point(label.width / 2, label.height / 2)
@@ -628,6 +633,9 @@ private class Hand(
       ui { send(MouseEvent.MOUSE_DRAGGED, start.x + (goal.x - start.x) * step / 20, start.y + (goal.y - start.y) * step / 20, InputEvent.BUTTON1_DOWN_MASK) }
       delay(40)
     }
+    // The platform takes the tab out of its row a moment after the pointer left it.
+    delay(400)
+    dragged = ui { "from ${label.locationOnScreen} by $goal, label ${label.size}, showing ${label.isShowing}, front $front" }
     ui { send(MouseEvent.MOUSE_RELEASED, goal.x, goal.y, 0) }
     delay(2500)
     return ui { manager.windows.any { it !== from && file in it.fileList } && (file !in from.fileList) }
@@ -635,7 +643,8 @@ private class Hand(
 
   suspend fun narrow(): String {
     val windows = ToolWindowManager.getInstance(project)
-    ui { windows.getToolWindow("Threads")?.show(); windows.getToolWindow("Files")?.show() }
+    // One on each side.
+    ui { for (id in listOf("Threads", "Changes")) checkNotNull(windows.getToolWindow(id)) { "no window $id" }.show() }
     delay(1200)
     val least = ui { window.minimumSize }
     val said = ArrayList<String>()
@@ -653,7 +662,8 @@ private class Hand(
       }
     }
     check(said.all { "badge=true dots=true pageCovered=false" in it } && said.take(2).all { "hostWhole=true" in it }) { "least=${least.width} " + said.joinToString("; ") }
-    return "least=${least.width} " + said.joinToString("; ")
+    val open = ui { listOf("Threads", "Changes").filter { windows.getToolWindow(it)?.isVisible == true } }
+    return "least=${least.width} sides=$open " + said.joinToString("; ")
   }
 
   private suspend fun room(): String {

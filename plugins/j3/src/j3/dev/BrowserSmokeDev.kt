@@ -385,6 +385,8 @@ private class SmokeRun(private val project: Project, private val fixture: LocalP
 
   /** Presses the row [name] behind the three dots of [tab]. */
   private suspend fun clickMenu(tab: BrowserTabFile, name: String) {
+    // The window of the developer tools can be in front: a menu of j3 closes when the user is elsewhere.
+    comeToFront(project)
     clickToolbar(tab, "More browser actions")
     withContext(Dispatchers.EDT) {
       val row = withTimeoutOrNull(3_000) {
