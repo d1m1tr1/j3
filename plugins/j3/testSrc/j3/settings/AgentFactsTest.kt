@@ -434,6 +434,22 @@ class AgentFactsTest {
   }
 
   @Test
+  fun `Claude Code of WinGet says how to update and has no Update, though its help lists one`() {
+    fun cli(realPath: String, version: String) = CliInfo("C:\\x\\claude.exe", version, false, updates = true, program = j3.agents.InstalledProgram(
+      "claude", "C:\\x\\claude.exe", "C:\\x\\claude.exe", j3.agents.FileMark(realPath, 1, 1), located = false, script = false))
+    fun buttons(cli: CliInfo, offer: j3.agents.Offer) =
+      catalogPageRow(entry("claude"), "Claude Code", known(true, null, true), j3.agents.updatedByWinGet("claude", cli, "C:\\Users\\me", windows = true), emptySet(), offer = offer).actions.map { it.button }
+    val unknown = j3.agents.Offer.NotKnown(j3.agents.NotKnownWhy.NO_PLACE)
+    val winget = "C:\\Users\\me\\AppData\\Local\\Microsoft\\WinGet\\Packages\\Anthropic.ClaudeCode_Microsoft.Winget.Source_8wekyb3d8bbwe\\claude.exe"
+    assertEquals(listOf(AgentButton.UPDATE), buttons(cli(winget, "2.1.290"), unknown))
+    assertEquals(listOf(AgentButton.CONFIGURE), buttons(cli(winget, "2.1.357"), unknown))
+    // The maker's own installer: the program updates itself.
+    val own = "C:\\Users\\me\\.local\\share\\claude\\versions\\2.1.290"
+    assertEquals(listOf(AgentButton.RUN_UPDATE), buttons(cli(own, "2.1.290"), unknown))
+    assertEquals(listOf(AgentButton.CHECK_FOR_UPDATES, AgentButton.CONFIGURE), buttons(cli(own, "2.1.357"), unknown))
+  }
+
+  @Test
   fun `N90 - the rows of V7 - an agent that cannot update itself says how to, and one with no known place offers the look of its own`() {
     val gemini = catalogPageRow(entry("gemini"), "Gemini CLI", known(true, null, null), CliInfo("/x/gemini", "0.60.0", false, updates = false), emptySet(),
                                 offer = j3.agents.Offer.Newer("0.74.1"), newest = newest(npm, "0.74.1"))
