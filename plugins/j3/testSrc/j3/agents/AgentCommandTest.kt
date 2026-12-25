@@ -63,12 +63,6 @@ class AgentCommandTest {
   }
 
   @Test
-  fun `the codex command runs the pinned adapter through npx`(@TempDir dir: Path) {
-    val npx = program(dir, "npx")
-    assertEquals(listOf(npx.toString(), "--prefer-offline", "--omit=optional", "-y", "@agentclientprotocol/codex-acp@2.17.0"), codexCommand(mapOf("PATH" to dir.toString())))
-  }
-
-  @Test
   fun `the pinned Claude adapter is a release, not a preview, and the download text says adapter and its size`() {
     val pkg = claudePackageFor("Mac OS X", "aarch64")!!
     assertEquals("0.119.2", pkg.version)
@@ -105,28 +99,6 @@ class AgentCommandTest {
   }
 
   @Test
-  fun `N90 - an adapter that npx fetched with its copy of Codex is started just as one without, and is told the installed one`(@TempDir dir: Path) {
-    val bin = dir.resolve("bin")
-    val node = program(bin, "node")
-    val codex = program(bin, "codex")
-    for (copy in listOf(true, false)) {
-      val cache = dir.resolve("cache-$copy")
-      val script = fetched(cache)
-      if (copy) program(cache.resolve("_npx/1ffbc09f8df82f1f/node_modules/@openai/codex/bin"), "codex")
-      val env = mapOf("PATH" to bin.toString(), "npm_config_cache" to cache.toString())
-      val found = (findProgram("codex", env, null) as ProgramFound.There).program
-      assertEquals(listOf(node.toString(), script.toString()), codexCommand(env))
-      assertEquals(codex.toString(), programEnv(found, env)["CODEX_PATH"])
-    }
-  }
-
-  @Test
-  fun `without npx the codex command says what to install`() {
-    val error = assertThrows(IllegalStateException::class.java) { codexCommand(mapOf("PATH" to "/nonexistent-j3")) }
-    assertEquals("Codex needs Node.js: npx was not found on your PATH. Install Node.js, then try again.", error.message)
-  }
-
-  @Test
   fun `codex has all four permission modes and is offered for new threads`() {
     // Plan is not among them: Codex plans through an option of its own.
     assertEquals(j3.permissions.PermissionMode.entries - j3.permissions.PermissionMode.PLAN, AgentDefinitions.codex.modes)
@@ -139,62 +111,6 @@ class AgentCommandTest {
     )
     assertEquals(listOf("claude", "codex", "opencode", "gemini", "copilot", "antigravity", "replay"), AgentDefinitions.all().map { it.id })
     assertEquals("Codex", AgentDefinitions.byId("codex")?.name)
-  }
-  /** The adapter as npx leaves it in [cache] once it has fetched it whole. */
-  private fun fetched(cache: Path, version: String = "2.17.0"): Path {
-    // npx's folder for one package is the first 16 hex digits of the SHA-512 of its spec.
-    val folder = cache.resolve("_npx/1ffbc09f8df82f1f")
-    val pkg = Files.createDirectories(folder.resolve("node_modules/@agentclientprotocol/codex-acp/dist"))
-    Files.writeString(pkg.parent.resolve("package.json"), """{"name":"@agentclientprotocol/codex-acp","version":"$version","bin":{"codex-acp":"dist/index.js"}}""")
-    Files.writeString(pkg.resolve("index.js"), "")
-    Files.writeString(folder.resolve("node_modules/.package-lock.json"), "{}")
-    return pkg.resolve("index.js")
-  }
-
-  @Test
-  fun `AG3 - an adapter that npx fetched whole is started by node itself, with no npm and no network`(@TempDir dir: Path) {
-    val bin = dir.resolve("bin")
-    program(bin, "npx")
-    val node = program(bin, "node")
-    val script = fetched(dir.resolve("cache"))
-    val env = mapOf("PATH" to bin.toString(), "npm_config_cache" to dir.resolve("cache").toString())
-    assertEquals(listOf(node.toString(), script.toString()), codexCommand(env))
-    assertNull(codexFetchNote(env))
-  }
-
-  @Test
-  fun `AG3 - an adapter that is not fetched, half fetched or of another version goes through npx, and the check says it is being fetched`(@TempDir dir: Path) {
-    val bin = dir.resolve("bin")
-    val npx = program(bin, "npx")
-    program(bin, "node")
-    val cache = dir.resolve("cache")
-    val env = mapOf("PATH" to bin.toString(), "npm_config_cache" to cache.toString())
-    val viaNpx = listOf(npx.toString(), "--prefer-offline", "--omit=optional", "-y", "@agentclientprotocol/codex-acp@2.17.0")
-    assertEquals(viaNpx, codexCommand(env))
-    assertEquals("Getting the Codex adapter…", codexFetchNote(env))
-    fetched(cache, version = "2.12.1")
-    assertEquals(viaNpx, codexCommand(env))
-    fetched(cache)
-    // npx holds its lock while it installs: the tree is not whole yet.
-    Files.createDirectories(cache.resolve("_npx/1ffbc09f8df82f1f/concurrency.lock"))
-    assertEquals(viaNpx, codexCommand(env))
-    Files.delete(cache.resolve("_npx/1ffbc09f8df82f1f/concurrency.lock"))
-    Files.delete(cache.resolve("_npx/1ffbc09f8df82f1f/node_modules/.package-lock.json"))
-    assertEquals(viaNpx, codexCommand(env))
-    // A check never takes that way ([codexProbeCommand]): it starts the adapter only as it lies whole on the disk.
-    assertNull(codexProbeCommand(env))
-    val whole = fetched(cache)
-    assertEquals(listOf(bin.resolve("node").toString(), whole.toString()), codexProbeCommand(env))
-    // Whole, and no node to start it with: a thread goes through npx, a check starts nothing.
-    Files.delete(bin.resolve("node"))
-    assertEquals(viaNpx, codexCommand(env))
-    assertNull(codexProbeCommand(env))
-    // Neither the adapter nor npx: what to install.
-    assertEquals("Codex needs Node.js: npx was not found on your PATH. Install Node.js, then try again.",
-                 assertThrows(IllegalStateException::class.java) { codexProbeCommand(mapOf("PATH" to "/nonexistent-j3")) }.message)
-    // The cache of npm is the home's `.npm` when nothing else is said.
-    assertEquals(Path.of("/Users/me/.npm"), npmCache(mapOf("HOME" to "/Users/me")))
-    assertNull(npmCache(emptyMap()))
   }
 
   @Test

@@ -75,7 +75,7 @@ private const val NPM_LIMIT_MINUTES = 5L
  * script of a package runs. No audit: npm would send the list of packages. The layout is said, because [NpmAdapter.script] counts on it.
  */
 internal val NPM_ARGUMENTS: List<String> =
-  listOf("ci", "--omit=optional", "--ignore-scripts", "--no-audit", "--no-fund", "--no-update-notifier", "--install-strategy=hoisted", "--global=false", "--loglevel=error")
+  listOf("ci", "--omit=optional", "--ignore-scripts", "--no-audit", "--no-fund", "--no-update-notifier", "--install-strategy=hoisted", "--global=false", "--dry-run=false", "--loglevel=error")
 
 /** Installs [NpmAdapter]s into `<root>/<id>/<version>/`, beside the archives of [AgentInstaller] and by its rules. [run] runs npm in a folder. */
 internal class NpmInstaller(
@@ -160,6 +160,13 @@ private fun runNpm(command: List<String>, folder: Path, env: Map<String, String>
   return NpmEnd(process.exitValue(), NPM_CODE.find(text)?.groupValues?.get(1))
 }
 
+/** Why there is no adapter for the agent [name], which has no archive: what is missing of Node.js. */
+internal fun nodeProblem(name: String, minimum: Int, node: NodeHere): AgentStartProblem = AgentStartProblem(when (node) {
+  NodeHere.Missing -> versionWord("adapter.needsNode", name, "$minimum")
+  is NodeHere.TooOld -> versionWord("adapter.nodeTooOld", name, "$minimum", "${node.major}")
+  is NodeHere.Good -> versionWord("adapter.needsNpm", name)
+})
+
 /**
  * The adapter of the agent [agentId] in each way in which j3 can get it: by [npm] where there is a Node.js for it, else as the
  * [archive] of its makers (null: there is none for this computer, or for this agent). Either is as good when it is there.
@@ -178,6 +185,9 @@ internal class AdapterSource(
 
   /** Whether j3 can get the adapter on this computer now; else what is missing is said by [node]. */
   fun canInstall(env: Map<String, String>): Boolean = archive != null || npmFor(env) != null
+
+  /** Whether the adapter lies whole on the disk, in either kind. */
+  fun isWhole(): Boolean = npmInstaller().installed(npm) != null || archive?.let { archiveInstaller().installed(it) } != null
 
   /** What the adapter is started with, as it is on the disk; null when it is not there, or there is nothing to run it with. */
   private fun installed(env: Map<String, String>): List<String>? {

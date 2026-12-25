@@ -9,7 +9,6 @@ import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.io.path.ExperimentalPathApi
 import kotlin.io.path.deleteRecursively
 
@@ -47,29 +46,32 @@ fun removeHalfInstalls(root: Path): Unit = synchronized(INSTALL_LOCK) {
 
 private fun isVersion(name: String): Boolean = '.' in name && VERSION.matches(name)
 
+/** As the other one, once the version of [pkg] is there whole. */
+fun removeOldAdapters(root: Path, pkg: AgentPackage, running: () -> List<String>?): List<String> =
+  if (AgentInstaller(root).installed(pkg) == null) emptyList() else removeOldAdapters(root, pkg.id, pkg.version, running)
+
 /**
- * Deletes the folders of other versions of [pkg] than its own under [root], and gives those versions. Nothing goes
- * before the version of [pkg] is there whole, and none that a process runs from: [running] gives the commands of the
+ * Deletes the folders of other versions of the adapter [id] than [pinned] under [root], and gives those versions. Only
+ * once [pinned] is there whole, which whoever calls has made sure of, and none that a process runs from: [running] gives the commands of the
  * processes that j3 can see, null when they cannot be listed. No link is followed or deleted, and nothing whose name is no version.
  * One that could not be deleted is tried again the next time.
  */
 @OptIn(ExperimentalPathApi::class)
-fun removeOldAdapters(root: Path, pkg: AgentPackage, running: () -> List<String>?): List<String> {
-  if (AgentInstaller(root).installed(pkg) == null) return emptyList()
+fun removeOldAdapters(root: Path, id: String, pinned: String, running: () -> List<String>?): List<String> {
   val gone = ArrayList<String>()
   try {
     // The folder itself, and each in it, by its real place at this moment.
-    val folder = root.toRealPath().resolve(pkg.id)
+    val folder = root.toRealPath().resolve(id)
     if (!Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) return emptyList()
     val there = Files.newDirectoryStream(folder).use { it.toList() }.filter { Files.isDirectory(it, LinkOption.NOFOLLOW_LINKS) }
     for (left in there) if (isLeftover(left.fileName.toString())) delete(left)
-    val old = there.filter { it.fileName.toString().let { name -> name != pkg.version && isVersion(name) } }
+    val old = there.filter { it.fileName.toString().let { name -> name != pinned && isVersion(name) } }
     if (old.isEmpty()) return emptyList()
     val commands = running() ?: return emptyList()
     for (each in old) {
       val version = each.fileName.toString()
       // As j3 writes the path, and as the system does.
-      val places = listOf(each, root.resolve(pkg.id).resolve(version)).map { it.toString() + java.io.File.separator }
+      val places = listOf(each, root.resolve(id).resolve(version)).map { it.toString() + java.io.File.separator }
       if (commands.any { command -> places.any { it in command } }) continue
       if (each.toRealPath() != each) continue
       // Out of the way in one step: half a folder is never found by its version.
@@ -100,19 +102,19 @@ catch (_: Exception) {
   null
 }
 
-/** The clean-up of the old adapters of Claude Code, once in each run of j3. */
+/** The clean-up of the old adapters, once for each agent in each run of j3. */
 internal object AdapterCleanup {
-  private val done = AtomicBoolean()
+  private val done = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
-  /** The pinned adapter opened a session: it works, and the ones before it are needed no more. Off the caller's thread. */
-  fun afterSession() {
+  /** The pinned adapter of [source] opened a session: it works, and the ones before it are needed no more. Off the caller's thread. */
+  fun afterSession(source: AdapterSource) {
     // A test has no app, and folders of its own.
     val app = ApplicationManager.getApplication()?.takeIf { !it.isUnitTestMode } ?: return
-    val pkg = AgentDefinitions.claudePackage ?: return
-    if (!done.compareAndSet(false, true)) return
+    if (!done.add(source.agentId)) return
     app.executeOnPooledThread {
       HomeGuard.ensureOwned()
-      val gone = removeOldAdapters(J3Paths.agents(), pkg, ::runningCommands)
+      if (!source.isWhole()) return@executeOnPooledThread
+      val gone = removeOldAdapters(J3Paths.agents(), source.npm.id, source.npm.version, ::runningCommands)
       if (gone.isNotEmpty()) LOG.info("j3 adapters: deleted ${gone.size} of other versions")
     }
   }

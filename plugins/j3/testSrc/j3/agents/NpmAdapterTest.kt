@@ -61,7 +61,7 @@ class NpmAdapterTest {
     assertEquals(listOf("$node", "$script"), get(source).getOrThrow())
     val (folder, arguments, mine, files) = calls().single().split('|')
     assertTrue(Regex(".*/agents/claude-acp/installing-\\d+/made").matches(folder), folder)
-    assertEquals("ci --omit=optional --ignore-scripts --no-audit --no-fund --no-update-notifier --install-strategy=hoisted --global=false --loglevel=error", arguments)
+    assertEquals("ci --omit=optional --ignore-scripts --no-audit --no-fund --no-update-notifier --install-strategy=hoisted --global=false --dry-run=false --loglevel=error", arguments)
     assertEquals("kept" to "the package.jsonthe package-lock.json", mine to files)
     assertEquals(listOf("Getting the Claude Code adapter…"), said.toList())
     assertEquals(listOf("0.119.2"), folders())

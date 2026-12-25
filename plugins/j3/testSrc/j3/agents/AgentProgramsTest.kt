@@ -62,13 +62,13 @@ class AgentProgramsTest {
       Files.writeString(command.resolveSibling(".j3-archive"), claudePackageHere()!!.sha256)
     }
 
-    /** The adapter as npx leaves it, and a `node` that is the adapter whatever it is given. */
+    /** The adapter as npm leaves it in j3's folder, and a `node` that is the adapter when it is given the script. */
     fun codexAdapter() {
-      val folder = home.resolve("npm/_npx/1ffbc09f8df82f1f/node_modules")
-      program(folder.resolve("@agentclientprotocol/codex-acp/dist/index.js"), "")
-      Files.writeString(folder.resolve("@agentclientprotocol/codex-acp/package.json"), """{"version":"2.17.0"}""")
-      Files.writeString(folder.resolve(".package-lock.json"), "{}")
-      program(bin.resolve("node"), adapter)
+      val folder = J3Paths.agents().resolve("codex-acp/$CODEX_ADAPTER_VERSION")
+      program(folder.resolve(CODEX_NPM.script), "")
+      Files.writeString(folder.resolve("node_modules/.package-lock.json"), "{}")
+      Files.writeString(folder.resolve(".j3-archive"), CODEX_NPM.mark)
+      program(bin.resolve("node"), adapter.replace("#!/bin/sh\n", "#!/bin/sh\n[ \"\$1\" = --version ] && { echo v26.8.2; exit; }\n"))
     }
     fun seen(): List<String> = if (Files.exists(seen)) Files.readAllLines(seen) else emptyList()
   }
@@ -164,12 +164,12 @@ class AgentProgramsTest {
 
   @Test
   fun `with no program nothing is started and nothing is downloaded`() = place { scope ->
-    // Codex's adapter would be fetched by this npx.
-    val npx = fakeCli(bin, "npx", "1")
+    // Codex's adapter would be fetched by this npm.
+    val npm = fakeCli(bin, "npm", "1")
     assertEquals(ProgramProblem.Kind.NOT_INSTALLED to "Claude Code was not found on this computer.", problem(start(AgentDefinitions.claude, scope, home)))
     assertEquals(ProgramProblem.Kind.NOT_INSTALLED to "Codex was not found on this computer.", problem(start(AgentDefinitions.codex, scope, home)))
     assertFalse(Files.exists(J3Paths.agents().resolve("claude-acp")))
-    assertEquals(emptyList<String>(), fakeCalls(npx.parent, "npx"))
+    assertEquals(emptyList<String>(), fakeCalls(npm.parent, "npm"))
     claudeAdapter(); codexAdapter()
     for (agent in listOf(AgentDefinitions.claude, AgentDefinitions.codex)) {
       start(agent, scope, home)
@@ -268,15 +268,18 @@ class AgentProgramsTest {
   }
 
   @Test
-  fun `an adapter that comes without its copy is fetched once the program was found, by npx with no optional package`() = place { scope ->
-    val npx = fakeCli(bin, "npx", "1")
+  fun `an adapter that is not there is fetched once the program was found, by npm with no optional package`() = place { scope ->
+    // This npm knows no `ci`: it ends with 2.
+    val npm = fakeCli(bin, "npm", "1")
+    fakeCli(bin, "node", "v26.8.2")
     fakeCli(bin, "codex", "0.179.0")
     val said = java.util.concurrent.CopyOnWriteArrayList<String>()
     val connection = AgentDefinitions.codex.connect(scope)
-    assertTrue(runCatching { connection.start(home, null) { said += it } }.isFailure)
+    val failure = runCatching { connection.start(home, null) { said += it } }.exceptionOrNull()
     connection.close()
-    assertEquals(listOf(CODEX_FETCHING), said.toList())
-    assertEquals(listOf("--prefer-offline --omit=optional -y @agentclientprotocol/codex-acp@2.17.0 CODEX_PATH=$bin/codex CLAUDE_CODE_EXECUTABLE=/the/shell/claude"), fakeCalls(npx.parent, "npx"))
+    assertEquals("Could not download the Codex adapter: npm ended with exit code 2.", failure?.message)
+    assertEquals(listOf("Getting the Codex adapter…"), said.toList())
+    assertEquals(listOf(NPM_ARGUMENTS.joinToString(" ") + " CODEX_PATH=$bin/codex CLAUDE_CODE_EXECUTABLE=/the/shell/claude"), fakeCalls(npm.parent, "npm"))
   }
 
   @Test

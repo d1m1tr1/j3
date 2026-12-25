@@ -94,6 +94,15 @@ class AdapterCleanupTest {
   }
 
   @Test
+  fun `N111 - Codex's old ones go the same way, with the node that runs one kept, and Claude's stay`(@TempDir root: Path) {
+    for (name in listOf("2.12.1", "2.16.0", "2.17.0")) Files.createDirectories(root.resolve("codex-acp/$name/node_modules"))
+    version(root, "0.112.0")
+    val running = "/opt/homebrew/bin/node $root/codex-acp/2.16.0/node_modules/@agentclientprotocol/codex-acp/dist/index.js"
+    assertEquals(listOf("2.12.1"), removeOldAdapters(root, "codex-acp", "2.17.0") { listOf(running) })
+    assertTrue(Files.exists(root.resolve("codex-acp/2.16.0/node_modules")) && Files.exists(root.resolve("claude-acp/0.112.0")))
+  }
+
+  @Test
   fun `the processes of this computer can be listed, this one among them`() {
     val java = ProcessHandle.current().info().command().get()
     assertTrue(java in runningCommands()!!)

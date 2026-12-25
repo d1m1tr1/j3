@@ -115,7 +115,6 @@ private val SYSTEM_PATH = listOf("/usr/bin", "/bin")
 
 const val CODEX_ADAPTER = "@agentclientprotocol/codex-acp@2.17.0"
 
-private const val CODEX_ADAPTER_NAME = j3.agents.acp.CODEX_IMPLEMENTATION
 const val CODEX_ADAPTER_VERSION = "2.17.0"
 
 /** The version of the adapter that j3 pins for the agent [agentId]; null for an agent that j3 starts with no adapter. */
@@ -128,93 +127,43 @@ fun adapterVersion(agentId: String): String? = when (agentId) {
 /** What a thread says while j3 downloads the adapter [pkg]. */
 internal fun downloadText(pkg: AgentPackage): String = "Downloading the ${pkg.name} ${pkg.version} (about ${pkg.megabytes} MB). This happens once for each version."
 
-/** What a thread says while npx fetches the Codex adapter the first time. */
-const val CODEX_FETCHING = "Getting the Codex adapter…"
-
-/** npm's cache folder in [env]: `npm_config_cache` when it is set, else `~/.npm`; null with neither. */
-fun npmCache(env: Map<String, String>): Path? {
-  val folder = env["npm_config_cache"]?.takeIf { it.startsWith("/") } ?: env["HOME"]?.takeIf { it.startsWith("/") }?.let { "${it.trimEnd('/')}/.npm" }
-  return folder?.let { runCatching { Path.of(it) }.getOrNull() }
-}
-
-/**
- * The script of the Codex adapter when npx fetched it whole into the cache of [env]: npx's folder for the spec
- * (the first 16 hex digits of its SHA-512), the adapter of the pinned version in it, npm's record of a finished
- * install, and no lock of an install that runs. Null otherwise. Only names and the version are read.
- *
- * npx uses this one folder for an adapter with a copy of Codex, as j3 fetched it before, and for one without
- * (`--omit=optional`), and this does not tell them apart. That is safe only while `CODEX_PATH` is always set
- * ([programEnv]): then the copy is never started.
- */
-internal fun cachedCodexAdapter(env: Map<String, String>): Path? = try {
-  val digest = java.security.MessageDigest.getInstance("SHA-512").digest(CODEX_ADAPTER.toByteArray()).joinToString("") { "%02x".format(it) }
-  val folder = npmCache(env)?.resolve("_npx")?.resolve(digest.take(16))
-  val pkg = folder?.resolve("node_modules/$CODEX_ADAPTER_NAME")
-  val script = pkg?.resolve("dist/index.js")
-  when {
-    folder == null || pkg == null || script == null -> null
-    Files.exists(folder.resolve("concurrency.lock")) || !Files.isRegularFile(folder.resolve("node_modules/.package-lock.json")) -> null
-    !Files.isRegularFile(script) -> null
-    else -> {
-      val manifest = Files.readString(pkg.resolve("package.json")).take(64 * 1024)
-      val version = Regex("\"version\"\\s*:\\s*\"([^\"]*)\"").find(manifest)?.groupValues?.get(1)
-      script.takeIf { version == CODEX_ADAPTER_VERSION }
-    }
-  }
-}
-catch (_: Exception) {
-  null
-}
-
-/** [CODEX_FETCHING] when the Codex adapter is not fetched whole yet; null when it is. For a thread that starts: a check fetches nothing. */
-fun codexFetchNote(env: Map<String, String>): String? = if (cachedCodexAdapter(env) != null && resolveCommand("node", env["PATH"]) != null) null else CODEX_FETCHING
-
-/**
- * How the Codex adapter is started in the environment [env]: once npx has fetched it whole, by node itself, with no
- * npm, no lock of npm and no network; else through npx, which uses what it has without asking the registry again, and
- * fetches no copy of Codex: that is an optional package of the adapter.
- * Fails with what to do when Node.js is not there.
- */
-fun codexCommand(env: Map<String, String>): List<String> {
-  val node = resolveCommand("node", env["PATH"])
-  cachedCodexAdapter(env)?.let { script -> if (node != null) return listOf(node, script.toString()) }
-  val npx = resolveCommand("npx", env["PATH"])
-            ?: throw AgentStartProblem(NODE_NEEDED)
-  return listOf(npx, "--prefer-offline", "--omit=optional", "-y", CODEX_ADAPTER)
-}
-
-/** What a check says of a Codex that is there while its adapter is not on the disk yet: a check fetches nothing. */
-const val CODEX_ADAPTER_LATER: String = "its adapter is fetched when the first thread starts"
-
-private const val NODE_NEEDED = "Codex needs Node.js: npx was not found on your PATH. Install Node.js, then try again."
-
-/**
- * How the Codex adapter is started for a check ([AgentProbe]): by node itself, and only once npx has fetched it
- * whole. Null when it is not on the disk yet: a check never goes through npx, which may ask the registry and fetch
- * the adapter. That is a thread's to do, when the user starts one ([codexCommand]). Fails with what to install when
- * the adapter is not there and npx is not either.
- */
-fun codexProbeCommand(env: Map<String, String>): List<String>? {
-  val node = resolveCommand("node", env["PATH"])
-  cachedCodexAdapter(env)?.let { script -> if (node != null) return listOf(node, script.toString()) }
-  if (resolveCommand("npx", env["PATH"]) == null) throw AgentStartProblem(NODE_NEEDED)
-  return null
-}
+/** What a check says of an agent that is there while its adapter is not on the disk yet: a check fetches nothing. */
+const val ADAPTER_LATER: String = "its adapter is downloaded when the first thread starts"
 
 /** How long a built-in agent may take to open its session, counted from the end of its adapter's download. */
 const val BUILT_IN_START_LIMIT_MS = 120_000L
 
-/**
- * The limit on a start of Codex. npx fetches a missing adapter inside the agent's own process, so the fetch and the
- * start cannot be told apart. A start that [fetching] gets the time of a download too.
- */
-internal fun codexStartLimitMs(fetching: Boolean): Long =
-  if (fetching) DOWNLOAD_LIMIT_MINUTES * 60_000 + BUILT_IN_START_LIMIT_MS else BUILT_IN_START_LIMIT_MS
-
 /** [connection] of the built-in agent [name] with the limit [limit] on its start, counted from [downloaded]. */
 private fun builtInStartLimit(
-  connection: AgentConnection, name: String, downloaded: Deferred<Unit>, limit: () -> Long = { BUILT_IN_START_LIMIT_MS },
-): AgentConnection = StartLimit(connection, limit, { "$name did not start within ${startTime(it)}. Send the message again." }, downloaded)
+  connection: AgentConnection, name: String, downloaded: Deferred<Unit>,
+): AgentConnection = StartLimit(connection, { BUILT_IN_START_LIMIT_MS }, { "$name did not start within ${startTime(it)}. Send the message again." }, downloaded)
+
+/** What a check of a built-in agent starts: its adapter as it lies on the disk. A check downloads nothing. */
+private fun adapterProbe(source: AdapterSource): ProbeWay = ProbeWay.Handshake(ADAPTER_LATER, { held ->
+  val ready = AgentPrograms.ready(source.agentId, held, again = false)
+  ProbeStart(ready.env, withContext(Dispatchers.IO) { source.shared.ready(ready.env) })
+})
+
+/** A thread's connection to the built-in agent [name] through the adapter of [source], which is installed first where it is not there. */
+private fun adapterConnection(scope: CoroutineScope, source: AdapterSource, name: String): AgentConnection {
+  val downloaded = CompletableDeferred<Unit>()
+  val process = ProcessAgentConnection(scope, onSession = { AdapterCleanup.afterSession(source) }) { _, onStatus ->
+    // The program first: with none, no adapter is fetched.
+    var ready = AgentPrograms.ready(source.agentId)
+    var waited = false
+    val command = withContext(Dispatchers.IO) {
+      source.shared.command(ready.env) {
+        waited = true
+        onStatus(it)
+      }
+    }
+    // A download takes minutes: what was found before it can be gone, or another one.
+    if (waited) ready = AgentPrograms.ready(source.agentId)
+    downloaded.complete(Unit)
+    AgentLaunch(command, ready.env, ready.version)
+  }
+  return builtInStartLimit(process, name, downloaded)
+}
 
 object AgentDefinitions {
   /** Plays recorded turns. Costs nothing; used for trying the app out and for tests. */
@@ -246,11 +195,14 @@ object AgentDefinitions {
   /** The ACP adapter for Claude Code on this computer; null when none is made for it. */
   val claudePackage: AgentPackage? = claudePackageHere()
 
-  /** The install of [claudePackage]: a start that stops waiting for it leaves it running for the next one. */
-  private val claudeInstall = claudePackage?.let { pkg -> SharedInstall({ AgentInstaller().installed(pkg) }, { _, report ->
-    report.say(downloadText(pkg))
-    AgentInstaller().install(pkg) { report.read(it, pkg.megabytes * 1_000_000L) }
-  }) }
+  /** The adapter of Claude Code: by npm, or as the archive [claudePackage]. */
+  internal val claudeAdapter: AdapterSource = AdapterSource("claude", CLAUDE_NPM, claudePackage, { noClaudeAdapter() })
+
+  /** The adapter of Codex: by npm alone, for its makers give no archive. */
+  internal val codexAdapter: AdapterSource = AdapterSource("codex", CODEX_NPM, null, { nodeProblem("Codex", CODEX_NPM.minNode, it) })
+
+  /** The adapters that j3 fetches, in the order in which it does. */
+  internal val adapters: List<AdapterSource> = listOf(claudeAdapter, codexAdapter)
 
   /** Claude Code, using the sign-in the user already has. The adapter is downloaded the first time it is needed. */
   val claude = AgentDefinition(
@@ -272,34 +224,12 @@ object AgentDefinitions {
       "exit-plan-auto" to PermissionMode.AUTO, "exit-plan-clear-auto" to PermissionMode.AUTO,
       "exit-plan-bypass" to PermissionMode.FULL_ACCESS, "exit-plan-clear-bypass" to PermissionMode.FULL_ACCESS,
     ),
-    // The adapter as it lies on the disk. A probe downloads nothing.
-    probe = ProbeWay.Handshake("its adapter is downloaded when the first thread starts", { held ->
-      val ready = AgentPrograms.ready("claude", held, again = false)
-      val pkg = claudePackage ?: throw noClaudeAdapter()
-      ProbeStart(ready.env, withContext(Dispatchers.IO) { AgentInstaller().installed(pkg)?.let { listOf(it.toString()) } })
-    }),
-  ) { scope ->
-    val downloaded = CompletableDeferred<Unit>()
-    val process = ProcessAgentConnection(scope, onSession = AdapterCleanup::afterSession) { _, onStatus ->
-      // The program first: with none, no adapter is fetched.
-      var ready = AgentPrograms.ready("claude")
-      if (claudePackage == null || claudeInstall == null) throw noClaudeAdapter()
-      var waited = false
-      val command = claudeInstall.command {
-        waited = true
-        onStatus(it)
-      }
-      // A download takes minutes: what was found before it can be gone, or another one.
-      if (waited) ready = AgentPrograms.ready("claude")
-      downloaded.complete(Unit)
-      AgentLaunch(listOf(command.toString()), ready.env, ready.version)
-    }
-    builtInStartLimit(process, "Claude Code", downloaded)
-  }
+    probe = adapterProbe(claudeAdapter),
+  ) { scope -> adapterConnection(scope, claudeAdapter, "Claude Code") }
 
   /**
-   * Codex, through its ACP adapter (registry entry `codex-acp`, read 2026-11-26), run with npx so nothing is installed
-   * by j3: npx fetches it when the first thread of Codex starts, and never before. It uses the Codex sign-in the user already has. The modes are the ones the adapter reported on 2026-11-26, and 2.17.0 has them too.
+   * Codex, through its ACP adapter (registry entry `codex-acp`, read 2026-11-26), which npm
+   * installs into j3's own folder ([CODEX_NPM]). It uses the Codex sign-in the user already has. The modes are the ones the adapter reported on 2026-11-26, and 2.17.0 has them too.
    */
   val codex = AgentDefinition(
     "codex", "Codex",
@@ -313,27 +243,8 @@ object AgentDefinitions {
     usageCommand = "/status",
     // "Implement this plan?" names no mode: Codex goes on as it was before planning.
     planOptionsAsBefore = setOf("implement_plan"),
-    // The adapter as it lies on the disk, as Claude's: a check runs no npx and fetches nothing.
-    probe = ProbeWay.Handshake(CODEX_ADAPTER_LATER, { held ->
-      val ready = AgentPrograms.ready("codex", held, again = false)
-      ProbeStart(ready.env, codexProbeCommand(ready.env))
-    }),
-  ) { scope ->
-    val resolved = CompletableDeferred<Unit>()
-    // Set before [resolved] is: the limit is asked for after it.
-    val fetches = java.util.concurrent.atomic.AtomicBoolean()
-    val process = ProcessAgentConnection(scope) { _, onStatus ->
-      // The program first: with none, no adapter is fetched.
-      val ready = AgentPrograms.ready("codex")
-      val fetching = codexFetchNote(ready.env)
-      val command = codexCommand(ready.env)
-      fetches.set(fetching != null)
-      onStatus(fetching ?: "Starting Codex.")
-      resolved.complete(Unit)
-      AgentLaunch(command, ready.env, ready.version)
-    }
-    builtInStartLimit(process, "Codex", resolved) { codexStartLimitMs(fetching = fetches.get()) }
-  }
+    probe = adapterProbe(codexAdapter),
+  ) { scope -> adapterConnection(scope, codexAdapter, "Codex") }
 
   /**
    * The agents of the catalogue that have a command ([AGENT_CATALOG]: OpenCode, Gemini CLI, GitHub Copilot CLI,

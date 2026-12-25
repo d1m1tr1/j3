@@ -537,30 +537,21 @@ class AgentProbeTest {
   }
 
   @Test
-  fun `part 20 - a check of Codex runs no npx - without the adapter on the disk nothing is started, and the agent is found by its own program`(@TempDir folder: Path) {
+  fun `part 20 - a check of Codex runs no npm - without the adapter on the disk nothing is started, and the agent is found by its own program`(@TempDir folder: Path) = j3.withTempHome {
     val bin = Files.createDirectories(folder.resolve("bin"))
-    val ran = folder.resolve("npx-ran")
-    // An npx that says it ran: a check must never start it.
-    val npx = bin.resolve("npx")
-    Files.writeString(npx, "#!/bin/sh\n/usr/bin/touch '$ran'\nsleep 30\n")
-    npx.toFile().setExecutable(true)
-    for (name in listOf("node", "codex")) {
+    val ran = folder.resolve("npm-ran")
+    for (name in listOf("npm", "node", "codex")) {
       val program = bin.resolve(name)
-      Files.writeString(program, "#!/bin/sh\nexit 0\n")
+      // An npm that says it ran: a check must never start it.
+      Files.writeString(program, if (name == "npm") "#!/bin/sh\n/usr/bin/touch '$ran'\nsleep 30\n" else "#!/bin/sh\nexit 0\n")
       program.toFile().setExecutable(true)
     }
-    fun codexLike(path: String) = AgentDefinition(
-      "fake", "Fake",
-      probe = mapOf("PATH" to path, "npm_config_cache" to folder.resolve("cache").toString()).let { env -> ProbeWay.Handshake(CODEX_ADAPTER_LATER, { ProbeStart(env, codexProbeCommand(env)) }) },
-    ) { error("a probe makes no connection") }
-    assertEquals(AgentState(true, null, null, "its adapter is fetched when the first thread starts"), probe(codexLike(bin.toString())))
-    assertFalse(Files.exists(ran))
-    // Without Node.js the row says what to install, as before; still nothing is started.
-    assertEquals(AgentState(false, null, null, "Codex needs Node.js: npx was not found on your PATH. Install Node.js, then try again."), probe(codexLike(folder.resolve("none").toString())))
-    // The check of the real Codex is made the same way.
-    AgentPrograms.forTest = AgentProgramFinder({ mapOf("PATH" to bin.toString(), "npm_config_cache" to folder.resolve("cache").toString()) })
+    AgentPrograms.forTest = AgentProgramFinder({ mapOf("PATH" to bin.toString()) })
     try {
-      assertEquals(AgentState(true, null, null, "its adapter is fetched when the first thread starts"), probe(AgentDefinitions.codex))
+      assertEquals(AgentState(true, null, null, ADAPTER_LATER), probe(AgentDefinitions.codex))
+      // Without Node.js the agent is there all the same: the line of its adapter says what to install.
+      Files.delete(bin.resolve("node"))
+      assertEquals(AgentState(true, null, null, ADAPTER_LATER), probe(AgentDefinitions.codex))
     }
     finally {
       AgentPrograms.forTest = null
