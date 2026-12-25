@@ -179,7 +179,7 @@ class RunningNowChatUiTest {
 
   @Test
   fun `background work of the thread is one line, its Details asks for the group, and its Stop waits for the turn`() = chat("claude-command-held") { model, calls ->
-    await("the background line") { names("Background, ").isNotEmpty() }
+    await("the background line") { names("Background, ").isNotEmpty() && names("Current turn, $command").isNotEmpty() }
     assertEquals(model.state.value.live.live.size, model.state.value.live.counts.let { it.commands + it.subagents })
     onNode(hasContentDescription("Background, ", substring = true)).requestFocus()
     waitForIdle()
