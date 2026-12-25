@@ -237,7 +237,7 @@ class JsMessagesTest {
   }
 
   @Test
-  fun `answers go into the running turn at once, and the end of a wait counts there too`() = app {
+  fun `answers go into the running turn at once, and the end of a wait does too and is no turn without the user`() = app {
     val session = session()
     session.submit(Message("hold it"))
     await("it runs") { got().size == 1 && session.canSteer.value }
@@ -249,7 +249,7 @@ class JsMessagesTest {
     session.drainDurableMessages()
     await("the wait") { got().size == 3 }
     assertEquals(listOf("prompt", "steer", "steer"), got().map { it.how })
-    await("counted") { thread().autoContinueCount == 1 }
+    assertEquals(0, thread().autoContinueCount)
     Files.writeString(go, "")
     idle(session)
     quiet(3)
@@ -272,19 +272,22 @@ class JsMessagesTest {
   }
 
   @Test
-  fun `the fourth end without the user waits for Continue, which gives all that waits as one message`() = app {
+  fun `what ends after the last turn without the user waits for Continue, which gives all that waits as one message`() = app {
     val session = session()
-    for (n in 1..5) store(wait(n))
+    store.update(id) { it.copy(autoContinueCount = j3.threads.AUTO_CONTINUE_LIMIT - 1) }
+    store(wait(3))
     session.drainDurableMessages()
-    await("three turns") { got().size == 3 }
+    await("the last turn") { got().size == 1 }
     idle(session)
-    quiet(3)
+    for (n in 4..5) store(wait(n))
+    session.drainDurableMessages()
+    quiet(1)
     assertTrue(showsContinueStrip(thread()))
-    assertEquals(3, thread().autoContinueCount)
+    assertEquals(j3.threads.AUTO_CONTINUE_LIMIT, thread().autoContinueCount)
     assertTrue(session.continueFromHold())
-    await("the rest") { got().size == 4 }
+    await("the rest") { got().size == 2 }
     idle(session)
-    assertTrue("wait-4" in got()[3].text && "wait-5" in got()[3].text)
+    assertTrue("wait-4" in got()[1].text && "wait-5" in got()[1].text)
     assertFalse(showsContinueStrip(thread()))
     assertEquals(0, thread().autoContinueCount)
   }
@@ -507,7 +510,7 @@ class JsMessagesTest {
 
   @Test
   fun `a message that j3 sends by itself at the reset of a limit is no act of the user`() = app {
-    store.update(id) { it.copy(autoContinueCount = 3) }
+    store.update(id) { it.copy(autoContinueCount = j3.threads.AUTO_CONTINUE_LIMIT) }
     store(wait(1))
     assertTrue(showsContinueStrip(thread()))
     val session = session()
@@ -516,7 +519,7 @@ class JsMessagesTest {
     idle(session)
     quiet(1)
     assertTrue(showsContinueStrip(thread()))
-    assertEquals(3, thread().autoContinueCount)
+    assertEquals(j3.threads.AUTO_CONTINUE_LIMIT, thread().autoContinueCount)
   }
 
   @Test

@@ -11,6 +11,7 @@ import j3.threads.combinedContinuePayload
 import j3.threads.dropRewoundDurableMessages
 import j3.threads.formatDurableText
 import j3.threads.markDurableHandedOver
+import j3.threads.turnWithoutUser
 import j3.threads.pendingDurableAfterRestart
 import j3.threads.resetAutoContinueOnUserAction
 import j3.threads.scheduleDurableMessage
@@ -75,7 +76,7 @@ class DurableMessageTest {
   }
 
   @Test
-  fun fourthAutoContinuationHoldsForContinueAcrossRestartsAndUserActionResets() {
+  fun autoContinuationAfterTheLastHoldsForContinueAcrossRestartsAndUserActionResets() {
     val home = Files.createTempDirectory(Path.of("/tmp"), "j3dur3")
     try {
       withHome(home.toString()) {
@@ -90,12 +91,12 @@ class DurableMessageTest {
           // Persist first, then count only when handed over (accepted).
           store.update(id) { res.thread }
           assertEquals(i - 1, store.get(id)!!.autoContinueCount)
-          store.update(id) { markDurableHandedOver(it, setOf("auto-$i")) }
+          store.update(id) { turnWithoutUser(markDurableHandedOver(it, setOf("auto-$i"))) }
           assertEquals(i, store.get(id)!!.autoContinueCount)
         }
         // Restart does NOT reset the count.
         val restarted = ThreadStore(dir)
-        val fourth = scheduleDurableMessage(restarted.get(id)!!, DurableMessage("auto-4", "Wait 4 passed", DurableKind.AUTO_CONTINUATION))
+        val fourth = scheduleDurableMessage(restarted.get(id)!!, DurableMessage("auto-next", "The next wait passed", DurableKind.AUTO_CONTINUATION))
         assertFalse(fourth.shouldDeliverNow)
         assertTrue(fourth.heldForContinue)
         restarted.update(id) { fourth.thread }
@@ -105,8 +106,8 @@ class DurableMessageTest {
         val combined = combinedContinuePayload(restarted.get(id)!!)
         assertNotNull(combined)
         val (ids, payloadText) = combined!!
-        assertTrue("auto-4" in ids)
-        assertTrue("Wait 4 passed" in payloadText)
+        assertTrue("auto-next" in ids)
+        assertTrue("The next wait passed" in payloadText)
 
         // User action resets count and clears strip.
         restarted.update(id) { resetAutoContinueOnUserAction(markDurableHandedOver(it, ids)) }

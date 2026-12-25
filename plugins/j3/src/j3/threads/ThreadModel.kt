@@ -187,10 +187,12 @@ data class J3Thread(
   val turnArtifacts: List<TurnArtifactRecord> = emptyList(),
   /** Durable id-tracked messages from j3 (answers, waits, GitHub outcomes, reviews) (#92). */
   val durableMessages: List<DurableMessage> = emptyList(),
-  /** Sequential automatic wait/review continuations delivered since the user last acted (#92). */
+  /** The turns in a row without a word of the user, whatever woke the thread (#92, #120). */
   val autoContinueCount: Int = 0,
-  /** True when the 4th automatic continuation is held for the user to press `Continue` (#92). */
+  /** What j3 has to tell is held for the user to press `Continue`: [AUTO_CONTINUE_LIMIT] turns went without them (#92). */
   val continueWaiting: Boolean = false,
+  /** A message of another thread is held for `Continue`, for the same reason (#120). */
+  val threadsHeld: Boolean = false,
   /** What waits for `Continue` waits because the user pressed Stop (#92). */
   val stopHeld: Boolean = false,
   /** Active and completed GitHub waits started by `wait_for` (#92). */
