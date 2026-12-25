@@ -93,6 +93,8 @@ internal class WelcomeActions(
   val locate: () -> Unit = {},
   /** The switch of an agent in the pickers. */
   val flip: (agentId: String) -> Unit = {},
+  /** Opens the maker's page of the plans. */
+  val plans: (page: String) -> Unit = {},
 )
 
 /** Keep the name and state together. Actions wrap below them in a narrow editor. */
@@ -131,6 +133,7 @@ private fun WelcomeRow(shown: WelcomeInstalled, buttons: @Composable () -> Unit)
 }
 
 /** The agents that are not there, in one frame: who makes each, which account it needs, and the way to it. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun OtherAgents(others: List<WelcomeOther>, actions: WelcomeActions) {
   val shape = RoundedCornerShape(KitRadius.dp.card)
@@ -142,7 +145,10 @@ private fun OtherAgents(others: List<WelcomeOther>, actions: WelcomeActions) {
           AgentBadge(other.id, other.name)
           Column {
             Text(other.name, style = Kit.type.bodyStrong, color = Kit.colors.ink)
-            if (other.line.isNotEmpty()) Text(other.line, style = Kit.type.secondary, color = Kit.colors.inkMuted)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(S.s1_5)) {
+              if (other.line.isNotEmpty()) Text(other.line, style = Kit.type.secondary, color = Kit.colors.inkMuted)
+              other.plans?.let { page -> LinkText(versionWord("welcome.plans"), small = true, said = versionWord("welcome.plans") + " " + other.name) { actions.plans(page) } }
+            }
           }
         }
         if (other.installs) KitButton(versionWord("install.button"), { actions.install(other.id) }, said = versionWord("install.button") + " " + other.name)
@@ -271,6 +277,7 @@ private fun EmptyArea(project: Project) {
             lookAgain = { states.refresh(anew = true) },
             locate = { showJ3Settings(project, SettingsPage.AGENTS, j3.settings.AGENTS_TO_INSTALL) },
             flip = { id -> settings.change { it.copy(hiddenAgents = j3.settings.flipped(it.hiddenAgents, id)) } },
+            plans = { com.intellij.ide.BrowserUtil.browse(it) },
             addProject = { leave(); controller.addProject() },
             startWithoutProject = { leave(); controller.actions.startWithoutProject() },
           ),

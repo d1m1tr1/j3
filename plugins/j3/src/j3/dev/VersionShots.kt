@@ -54,6 +54,7 @@ import j3.agents.InstalledProgram
 import j3.agents.MAKER_COMMANDS
 import j3.agents.ToolsHere
 import j3.agents.makerLine
+import j3.agents.makerPlans
 import j3.agents.minimumOf
 import j3.agents.waysFor
 import j3.permissions.PermissionMode
@@ -106,13 +107,16 @@ private fun welcomeShots(): List<VersionShot> {
   val opencode = WelcomeInstalled(WelcomeAgentRow("opencode", "OpenCode", AgentDot.ATTENTION, "Found · 2.6.7 · not signed in"), listOf(WelcomeAction.SIGN_IN, WelcomeAction.USE), PickerSwitch(true, true), used = false)
   val codex = WelcomeInstalled(WelcomeAgentRow("codex", "Codex", AgentDot.ATTENTION, "Too old: 0.160.0, needs 0.166.0"), listOf(WelcomeAction.RUN_UPDATE), PickerSwitch(false, false, "Update Codex first."), used = false,
                                update = UpdateOffer("codex", "Codex", fakeProgram("codex"), "0.160.0"))
-  fun others(vararg ids: Pair<String, String>) = ids.map { (id, name) -> WelcomeOther(id, name, makerLine(id).orEmpty(), true) }
+  fun others(vararg ids: Pair<String, String>, installs: (String) -> Boolean = { true }) = ids.map { (id, name) -> WelcomeOther(id, name, makerLine(id).orEmpty(), installs(id), makerPlans(id)) }
   val some = WelcomeAgents(listOf(claude, opencode, codex), others("antigravity" to "Antigravity", "gemini" to "Gemini CLI", "copilot" to "GitHub Copilot CLI"))
-  val none = WelcomeAgents(emptyList(), others("antigravity" to "Antigravity", "claude" to "Claude Code", "codex" to "Codex", "gemini" to "Gemini CLI", "copilot" to "GitHub Copilot CLI", "opencode" to "OpenCode"))
+  val all = arrayOf("antigravity" to "Antigravity", "claude" to "Claude Code", "codex" to "Codex", "gemini" to "Gemini CLI", "copilot" to "GitHub Copilot CLI", "opencode" to "OpenCode")
+  val none = WelcomeAgents(emptyList(), others(*all))
+  // E6 of board `2026-12-25-easy-start-screens` (#115): the same on Windows.
+  val windows = WelcomeAgents(emptyList(), others(*all) { j3.agents.canInstallHere(it, "windows") })
   val looking = WelcomeAgents(listOf("claude" to "Claude Code", "codex" to "Codex").map { (id, name) ->
     WelcomeInstalled(WelcomeAgentRow(id, name, AgentDot.OFF, "Checking…"), emptyList(), switch = null, used = false)
   }, emptyList(), looking = true, more = 4)
-  return listOf(Triple("some", 592, some), Triple("some", 360, some), Triple("none", 592, none), Triple("looking", 592, looking)).map { (name, width, agents) ->
+  return listOf(Triple("some", 592, some), Triple("some", 360, some), Triple("none", 592, none), Triple("e6", 592, windows), Triple("e6", 360, windows), Triple("looking", 592, looking)).map { (name, width, agents) ->
     VersionShot("v10-$name", width) { WelcomeCard(agents, null, nothing) }
   }
 }

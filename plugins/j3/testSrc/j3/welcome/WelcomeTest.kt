@@ -79,11 +79,12 @@ class WelcomeTest {
     assertEquals(listOf("Antigravity", "Claude Code", "Codex", "Gemini CLI", "GitHub Copilot CLI", "OpenCode"), shown.others.map { it.name })
     assertEquals(
       listOf(
-        "By Google · needs a Google account", "By Anthropic · needs a paid Claude plan or a Console account", "By OpenAI · needs a ChatGPT plan or an API key",
+        "By Google · free plan with a personal Google account", "By Anthropic · needs a paid Claude plan or a Console account", "By OpenAI · needs a ChatGPT plan or an API key",
         "By Google · needs a Gemini Code Assist licence of a company", "By GitHub · needs a Copilot subscription", "By Anomaly · works with the model service you choose",
       ), shown.others.map { it.line },
     )
     assertEquals(listOf("gemini"), shown.others.filter { !it.installs }.map { it.id })
+    assertEquals(listOf("antigravity", "claude", "codex"), shown.others.filter { it.plans != null }.map { it.id })
   }
 
   @Test

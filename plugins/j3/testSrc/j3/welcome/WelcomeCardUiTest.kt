@@ -58,7 +58,7 @@ class WelcomeCardUiTest {
   private val actions = WelcomeActions(
     use = { calls += "use $it" }, signIn = { calls += "sign in $it" }, addAgent = { calls += "agent" }, install = { calls += "install $it" },
     addProject = { calls += "project" }, startWithoutProject = { calls += "scratch" }, page = { calls += "page $it" }, update = { calls += "update ${it.agentId}" },
-    lookAgain = { calls += "look" }, locate = { calls += "locate" }, flip = { calls += "flip $it" },
+    lookAgain = { calls += "look" }, locate = { calls += "locate" }, flip = { calls += "flip $it" }, plans = { calls += "plans $it" },
   )
 
   private fun androidx.compose.ui.test.ComposeUiTest.show(mode: KitMode, agents: WelcomeAgents, width: Int, height: Int, base: Int) {
@@ -76,7 +76,7 @@ class WelcomeCardUiTest {
   private val opencode = WelcomeInstalled(WelcomeAgentRow("opencode", "OpenCode", AgentDot.ATTENTION, "Found · 2.6.7 · not signed in"), listOf(WelcomeAction.SIGN_IN, WelcomeAction.USE), PickerSwitch(true, true), used = false)
   private val codex = WelcomeInstalled(WelcomeAgentRow("codex", "Codex", AgentDot.ATTENTION, "Too old: 0.160.0, needs 0.166.0"), listOf(WelcomeAction.RUN_UPDATE), PickerSwitch(false, false, "Update Codex first."), used = false,
     update = j3.settings.UpdateOffer("codex", "Codex", j3.agents.InstalledProgram("codex", "/x/codex", "/x/codex", j3.agents.FileMark("/x/codex", 1, 1), located = false, script = false), "0.160.0"))
-  private fun other(id: String, name: String, installs: Boolean = true) = WelcomeOther(id, name, j3.agents.makerLine(id)!!, installs)
+  private fun other(id: String, name: String, installs: Boolean = true) = WelcomeOther(id, name, j3.agents.makerLine(id)!!, installs, j3.agents.makerPlans(id))
   private val others = listOf(other("antigravity", "Antigravity"), other("gemini", "Gemini CLI"), other("copilot", "GitHub Copilot CLI"))
 
   private fun welcome(mode: KitMode) = runComposeUiTest {
@@ -100,7 +100,11 @@ class WelcomeCardUiTest {
       onNodeWithText("No coding agent was found on this computer").assertExists()
       onNodeWithText("j3 needs one to work. Pick the one whose account you already have. You can add others at any time.").assertExists()
       onNodeWithContentDescription("How to install Gemini CLI").performClick()
-      assertEquals(listOf("page gemini"), calls)
+      // A free plan is a plain fact, where the maker's page names it. The words of the others are those of their pages.
+      for (line in listOf("By Google · free plan with a personal Google account", "By Anthropic · needs a paid Claude plan or a Console account", "By OpenAI · needs a ChatGPT plan or an API key")) onNodeWithText(line).assertExists()
+      for (name in listOf("Antigravity", "Claude Code", "Codex")) onNodeWithContentDescription("Plans $name").performClick()
+      for (name in listOf("Gemini CLI", "GitHub Copilot CLI", "OpenCode")) onNodeWithContentDescription("Plans $name").assertDoesNotExist()
+      assertEquals(listOf("page gemini", "plans https://antigravity.google/pricing", "plans https://claude.com/pricing", "plans https://learn.chatgpt.com/docs/pricing"), calls)
     }
     runComposeUiTest {
       val row = { id: String, name: String -> WelcomeInstalled(WelcomeAgentRow(id, name, AgentDot.OFF, "Checking…"), emptyList(), switch = null, used = false) }
@@ -117,7 +121,7 @@ class WelcomeCardUiTest {
   fun `in a narrow editor every button stays inside`() = runComposeUiTest {
     show(KitMode.Light, WelcomeAgents(listOf(claude, codex), others), 360, 760, 13)
     capturePanel("welcome", "v10-narrow-light", 360, 760, group = "settings")
-    for (label in listOf("Sign in…", "Update", "Install… Gemini CLI", "Add a project", "Start without a project", "Show in pickers Claude Code")) {
+    for (label in listOf("Sign in…", "Update", "Install… Gemini CLI", "Plans Antigravity", "Add a project", "Start without a project", "Show in pickers Claude Code")) {
       val bounds = onNodeWithContentDescription(label).getBoundsInRoot()
       assertTrue(bounds.left >= 0.dp && bounds.right <= 360.dp && bounds.right > bounds.left, label)
     }
