@@ -119,7 +119,7 @@ class SwitchQueueTest {
   @Test
   fun `a thread's message that a held turn is about to take goes to no other agent and to no other program`() = withTempHome {
     agentTest { scope ->
-      for (step in listOf("JUDGED", "TAKEN", "CLAIMING")) for (what in listOf("switch", "program")) {
+      for (step in listOf("TAKEN", "CLAIMING")) for (what in listOf("switch", "program")) {
         settings = null
         val f = fixture(scope)
         f.agents.next.answer = { if (it == "first") OPEN_SUBAGENT + said else listOf(said, ended) }

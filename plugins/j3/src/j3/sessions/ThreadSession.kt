@@ -125,6 +125,9 @@ enum class QueueHold {
   /** Only subagents hold the turn open, and the agent takes no message into it: they go when it ends. */
   AGENT_TAKES_NONE,
 
+  /** The user's answer to a plan, an approval or a question: the user steered the first, and it goes into the running turn then. */
+  AFTER_ANSWER,
+
   /** The user stopped the turn before them. */
   STOPPED,
 
@@ -2592,10 +2595,9 @@ class ThreadSession(
 
   /**
    * A message that left the queue for the running turn: [next], the number of Stops before it ([stops]), and [over],
-   * completed when it has its place. [pressed] says that the user pressed `Send now`. [quietSince]: the last word of the
-   * agent when j3 gives a message by itself.
+   * completed when it has its place. [pressed] says that the user pressed `Send now`.
    */
-  private class Given(val next: Pending, val seen: Pair<Int, Long>, /** The turn that it is for. */ val turn: Long, val over: CompletableDeferred<Unit>, val pressed: Boolean, val quietSince: Long? = null,
+  private class Given(val next: Pending, val seen: Pair<Int, Long>, /** The turn that it is for. */ val turn: Long, val over: CompletableDeferred<Unit>, val pressed: Boolean,
     /** Its place in the queue, which it gets back when it does not go. */ val at: Int = 0) {
     /** The agent spoke or asked something since the look, or the turn is over: it did not refuse the message, and is asked again when it is quiet. */
     @Volatile var early = false
@@ -2662,7 +2664,9 @@ class ThreadSession(
       else {
         // It is for the turn that was looked at, and not for one that the agent opened since; and for no program that is being changed.
         val may = {
-          (turnNumber == given.turn && agentEndedTurn != given.turn && running.get() && !agentChanges() && (given.quietSince == null || next.message.from == null || stillQuiet(given.quietSince)))
+          (turnNumber == given.turn && agentEndedTurn != given.turn && running.get() && !agentChanges() &&
+            // Asked under the lock of the claim: what a thread wrote stays in the queue until the user has answered.
+            (given.pressed || next.message.from == null || next.message.durable || !waitingForUser()))
             .also { given.early = !it }
         }
         if (next.message.from == null) intoTurn(message, given.seen, { placed = true; handedOver(next) }, may = may, notTaken = ::comesBack)
@@ -2773,6 +2777,30 @@ class ThreadSession(
         }
         continue
       }
+      // What another thread wrote is for the agent now: it goes by itself, also before what the user left for the end of the turn.
+      val ofThread = synchronized(gate) {
+        if (turnNumber != number) return
+        val next = pending.firstOrNull { it.message.from != null && !it.message.durable && !forAnother(it) }
+        if (next != null && mayGiveOfThread(next)) {
+          val at = pending.indexOf(next)
+          Given(pending.removeAt(at), stops to reservations, number, CompletableDeferred(), pressed = false, at = at).also {
+            giving = it.over
+            givingPending = next
+            publishQueued()
+          }
+        }
+        else null
+      }
+      if (ofThread != null) {
+        try {
+          giveToTurn(ofThread)
+        }
+        catch (e: Exception) {
+          rethrowControlFlowException(e)
+          LOG.warn("j3: a message of a thread for a running turn was not written (${e.javaClass.simpleName})")
+        }
+        continue
+      }
       val held = if (looks) heldSince() else null
       synchronized(gate) {
         if (turnNumber != number) return
@@ -2787,7 +2815,7 @@ class ThreadSession(
         if (turnNumber != number || !mayGive() || !stillQuiet(quietSince)) null
         else {
           val next = pending.removeAt(pending.indexOfFirst { !forAnother(it) })
-          Given(next, stops to reservations, number, CompletableDeferred(), pressed = false, quietSince).also {
+          Given(next, stops to reservations, number, CompletableDeferred(), pressed = false).also {
             giving = it.over
             givingPending = next
             publishQueued()
@@ -2816,8 +2844,17 @@ class ThreadSession(
   private fun mayGive(): Boolean = couldGive() && _canSteer.value && firstToGo()?.refusedIn != turnNumber
 
   /** Whether [message], which is j3's own, may go into the turn that runs now. Call under [gate]. */
-  private fun mayGiveOwn(message: Pending): Boolean =
-    message.message.durable && !message.takenBack && !message.immediate && message.refusedIn != turnNumber && _canSteer.value && !retired && switching == null && openingSegment() == null &&
+  private fun mayGiveOwn(message: Pending): Boolean = message.message.durable && takesNow(message)
+
+  /**
+   * Whether [message], which another thread wrote, may go into the turn that runs now: not while the user is asked something, and not
+   * before the agent wrote its first word of the turn, as it would say that no turn runs. Call under [gate].
+   */
+  private fun mayGiveOfThread(message: Pending): Boolean = takesNow(message) && !waitingForUser() && !heldForUser && !closing && agentSpokeAt != null
+
+  /** Whether the running turn can take [message] by itself. Call under [gate]. */
+  private fun takesNow(message: Pending): Boolean =
+    !message.takenBack && !message.immediate && message.refusedIn != turnNumber && _canSteer.value && !retired && switching == null && openingSegment() == null &&
     !conversationDue() && running.get() && !noAgentYet && !stopRequested && !preempt && givingNow() == null && !agentChanges() && (modeDue == null || modeDue !== connection)
 
   /** The first message that waits for the agent of now: what was meant for an agent before is passed over, as by the worker. Call under [gate]. */
@@ -3160,6 +3197,7 @@ class ThreadSession(
       gateWait != null -> QueueHold.UPDATE
       openingSegment() != null && runsCommand && nextToGo() < 0 -> QueueHold.NEW_AGENT
       heldForUser || (first.takenBack && openingSegment() == null) -> left
+      first.steerTurn == turnNumber && _canSteer.value && waitingForUser() -> QueueHold.AFTER_ANSWER
       heldTurn == turnNumber && couldGive() && !mayGive() -> QueueHold.AGENT_TAKES_NONE
       else -> QueueHold.AFTER_TURN
     }
