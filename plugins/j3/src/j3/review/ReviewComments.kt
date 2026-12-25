@@ -78,6 +78,17 @@ class ReviewComments(private val root: Path = J3Paths.threads()) {
     if (kept.size != current.size) write(threadId, kept)
   }
 
+  /** Puts [restored] back ahead of any comments waiting for [threadId], once per id. Writes nothing if the thread's folder is gone. */
+  @Synchronized
+  fun restore(threadId: String, restored: List<ReviewComment>) {
+    if (restored.isEmpty()) return
+    val dir = root.resolve(threadId)
+    if (!Files.isDirectory(dir)) return
+    val current = list(threadId)
+    val merged = (restored + current).distinctBy { it.id }
+    if (merged != current) write(threadId, merged)
+  }
+
   private fun file(threadId: String): Path = root.resolve(threadId).resolve("comments.json")
 
   private fun write(threadId: String, comments: List<ReviewComment>) {
