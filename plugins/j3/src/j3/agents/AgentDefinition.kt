@@ -116,7 +116,7 @@ private val SYSTEM_PATH = listOf("/usr/bin", "/bin")
 const val CODEX_ADAPTER = "@agentclientprotocol/codex-acp@2.17.0"
 
 private const val CODEX_ADAPTER_NAME = j3.agents.acp.CODEX_IMPLEMENTATION
-private const val CODEX_ADAPTER_VERSION = "2.17.0"
+const val CODEX_ADAPTER_VERSION = "2.17.0"
 
 /** The version of the adapter that j3 pins for the agent [agentId]; null for an agent that j3 starts with no adapter. */
 fun adapterVersion(agentId: String): String? = when (agentId) {
