@@ -103,6 +103,9 @@ internal fun pageRowOf(row: AgentRowView, hidden: Set<String>): AgentsPageRow {
 const val CHECK_AGAIN: String = "Check again"
 const val LOOK_SETTING: String = "Look for new versions of agents"
 
+/** The switch of the adapter that comes in the background (#111). */
+val ADAPTER_SETTING: String = settingsPageWord("adapters.title")
+
 /** The switch of the suggested next message (#91), and what it says under it. */
 val SUGGEST_SETTING: String = settingsPageWord("suggest.title")
 
@@ -122,7 +125,7 @@ internal fun SectionHeading(text: String) {
 /** Keep the actions at the right while there is room for the name and status. Otherwise let them wrap underneath. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun AgentRow(row: AgentsPageRow, editable: Boolean, press: (AgentButton) -> Unit, flip: () -> Unit) {
+internal fun AgentRow(row: AgentsPageRow, editable: Boolean, press: (AgentButton) -> Unit, flip: () -> Unit, adapter: (AdapterLink) -> Unit = {}) {
   val room = (Kit.size.controlH * 6).dp
   Layout(
     modifier = Modifier.fillMaxWidth().padding(horizontal = S.s4, vertical = S.s1_5),
@@ -134,6 +137,7 @@ internal fun AgentRow(row: AgentsPageRow, editable: Boolean, press: (AgentButton
           RowWords(row)
           row.extraLine?.let { Text(it, color = Kit.colors.inkMuted, style = Kit.type.secondary) }
           row.source?.let { SourceLineText(it) }
+          row.adapter?.let { AdapterLineText(it, adapter) }
         }
       }
       FlowRow(horizontalArrangement = Arrangement.spacedBy(S.s2), verticalArrangement = Arrangement.spacedBy(S.s1)) {
@@ -216,6 +220,26 @@ private fun SourceLineText(line: SourceLine) {
   })
 }
 
+/** How the adapter of the agent stands, and what can be done about it. The link is pressed also before the settings were read: it changes none. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AdapterLineText(line: AdapterLine, press: (AdapterLink) -> Unit) {
+  FlowRow(horizontalArrangement = Arrangement.spacedBy(S.s1_5)) {
+    val text = androidx.compose.ui.text.buildAnnotatedString {
+      append(line.before)
+      withStyle(androidx.compose.ui.text.SpanStyle(color = toneColor(line.tone))) { append(line.words) }
+    }
+    KitTooltip(line.tip.orEmpty(), enabled = line.tip != null) {
+      Text(text, color = Kit.colors.inkMuted, style = Kit.type.secondary, modifier = Modifier.semantics {
+        line.tip?.let { contentDescription = "$text. $it" }
+      })
+    }
+    line.link?.let { link ->
+      Text(link.label, color = Kit.colors.link, style = Kit.type.secondary, modifier = Modifier.clickable(role = Role.Button) { press(link) })
+    }
+  }
+}
+
 /** A warning that stays until it is closed. */
 @Composable
 private fun WarningRow(text: String, onDismiss: () -> Unit) {
@@ -238,6 +262,10 @@ internal class AgentsPageActions(
   val flipJ3Look: (Boolean) -> Unit = {},
   /** A press of `Suggest the next message`. */
   val flipSuggest: (Boolean) -> Unit = {},
+  /** A press of `Download the adapter of Claude Code in the background`. */
+  val flipAdapters: (Boolean) -> Unit = {},
+  /** A press of the link in the line of an adapter. */
+  val adapter: (AgentsPageRow, AdapterLink) -> Unit = { _, _ -> },
 )
 
 /** The settings window supplies the page title. Keep agent rows closer together than the cards below. */
@@ -256,6 +284,8 @@ internal fun AgentsPageContent(
   pathSkip: String? = null,
   /** `Look for new versions of agents`: on or off. Null: no such row. */
   look: Boolean? = null,
+  /** The adapter comes in the background (#111): on or off. Null: no such row. */
+  adapters: Boolean? = null,
   /** `Look for new versions of j3` (issue #18): on or off. Null: no such row. */
   j3Look: Boolean? = null,
   /** `Suggest the next message` (#91): on or off. Null: no such row. */
@@ -287,11 +317,15 @@ internal fun AgentsPageContent(
             if (look != null) {
               VersionSwitch(LOOK_SETTING, switchNote(j3.agents.NEWEST_HOSTS, j3.agents.THIS_MACHINE), look, editable) { actions.flipLook(!look) }
             }
-            if (suggest != null) {
+            if (adapters != null) {
               if (look != null) SettingsDivider()
+              VersionSwitch(ADAPTER_SETTING, SourceLine(settingsPageWord("adapters.note"), null, null, ""), adapters, editable) { actions.flipAdapters(!adapters) }
+            }
+            if (suggest != null) {
+              if (look != null || adapters != null) SettingsDivider()
               VersionSwitch(SUGGEST_SETTING, SourceLine(listOfNotNull(settingsPageWord("suggest.note"), settingsPageWord("suggest.restart").takeIf { !suggest && stillAsks }).joinToString("\n"), null, null, ""), suggest, editable) { actions.flipSuggest(!suggest) }
             }
-            if ((look != null || suggest != null) && j3Look != null) SettingsDivider()
+            if ((look != null || adapters != null || suggest != null) && j3Look != null) SettingsDivider()
             if (j3Look != null) {
               VersionSwitch(J3_VERSIONS_SETTING, SourceLine(j3VersionsNote(j3.update.GITHUB_API_HOST), null, null, ""), j3Look, editable) { actions.flipJ3Look(!j3Look) }
             }
@@ -340,7 +374,7 @@ private fun AgentSetup(
     fun Rows(group: List<AgentsPageRow>) {
       for (row in group) androidx.compose.runtime.key(row.id) {
         SettingsDividerLine()
-        AgentRow(row, editable, press = { actions.press(row, it) }, flip = { actions.flip(row) })
+        AgentRow(row, editable, press = { actions.press(row, it) }, flip = { actions.flip(row) }, adapter = { actions.adapter(row, it) })
       }
     }
     Rows(installed)
@@ -685,6 +719,8 @@ internal class J3AgentsConfigurable(
   private val service = J3SettingsService.getInstance()
   private val statesService = AgentStatesService.getInstance()
 
+  private val adapters get() = j3.agents.AdapterService.getInstance().fetches
+
   /** The page has states of its own while it holds a program that is not stored. */
   private val look = PageLook({ service.values.value.agentPrograms }, { model.shown.programs }) { programs, before ->
     statesService.forPage(programs, from = before ?: statesService.states)
@@ -841,6 +877,7 @@ internal class J3AgentsConfigurable(
       }
       // Looked at when the page opens: nothing of an agent is started in its agent mode. Never on a timer.
       states.refresh()
+      adapters.lookAgain()
       AgentUpdatesService.getInstance().forgetEnded()
       endedBefore = AgentInstallsService.getInstance().runs.value.values.filterNot { it.run.isOpen }.mapTo(HashSet()) { it.number }
       // The places of the agents are asked once their programs are known; the page does not wait for them.
@@ -857,6 +894,7 @@ internal class J3AgentsConfigurable(
       checkAgain = {
         // A new version on the disk changes the answer: the programs are looked at again, then the places asked anew.
         states.refresh(anew = true)
+        adapters.lookAgain()
         lookForVersions(j3.agents.AGENT_CATALOG.map { it.id }, anew = true)
       },
       // Stored at the press, as the fetch of Settings › Git: off asks nobody from now on and forgets what was said.
@@ -872,6 +910,14 @@ internal class J3AgentsConfigurable(
       flipJ3Look = { on -> service.change { it.copy(j3VersionLook = on) } },
       // Stored at the press. The threads hear of it at once ([j3.sessions.ThreadSessions]).
       flipSuggest = { on -> service.change { it.copy(suggestNextMessage = on) } },
+      // Stored at the press. A download that runs goes on: it is the user's own to have.
+      flipAdapters = { on -> service.change { it.copy(adapterFetch = on) } },
+      adapter = { row, link ->
+        when (link) {
+          AdapterLink.GET_NODE -> com.intellij.ide.BrowserUtil.browse(NODE_PAGE)
+          AdapterLink.TRY_AGAIN, AdapterLink.DOWNLOAD -> adapters.press(row.id)
+        }
+      },
     )
     org.jetbrains.jewel.foundation.enableNewSwingCompositing()
     val home = System.getProperty("user.home")
@@ -885,6 +931,7 @@ internal class J3AgentsConfigurable(
       val installRuns by AgentInstallsService.getInstance().runs.collectAsState()
       val installsNow = installRuns.filterValues { it.number !in endedBefore }.mapValues { it.value.run }
       val newest by versions.newest.collectAsState()
+      val adapterStates by adapters.states.collectAsState()
       // `checked … ago` is said anew each minute while the page is open; nothing is read for it.
       val now by androidx.compose.runtime.produceState(System.currentTimeMillis()) {
         while (true) {
@@ -916,7 +963,12 @@ internal class J3AgentsConfigurable(
             entry, agent.name, rowCheck(ready[agent.id], checks[agent.id]), cli, hidden, after = signIns[agent.id], update = updates[agent.id], working = working[agent.id] ?: 0, home = home, requests = (holds[agent.id]?.oneOffs ?: 0) > 0,
             offer = offerOf(cli, newest[agent.id], lookOn), newest = known, refused = refused[agent.id],
             installs = j3.agents.canInstallHere(agent.id), install = installsNow[agent.id],
-          ).let { row -> row.copy(source = sourceLine(known, lookOn, now, home).takeIf { updates[agent.id] !is UpdateRun.Running }) }
+          ).let { row ->
+            row.copy(
+              source = sourceLine(known, lookOn, now, home).takeIf { updates[agent.id] !is UpdateRun.Running },
+              adapter = adapterStates[agent.id]?.let { state -> j3.agents.adapterVersion(agent.id)?.let { adapterLine(it, state) } },
+            )
+          }
         }
         // An agent of the page that is not set up yet was never asked about: its program is looked for when the page is applied.
         val check = checks[agent.id] ?: AgentCheck.Known(j3.agents.AgentState(true, null, null, "")).takeIf { agent.command != null }
@@ -940,7 +992,7 @@ internal class J3AgentsConfigurable(
       }.value
       AgentsPageContent(
         rows, warnings.value, actions, editable = loaded.value, measured = { AgentsPageSeen.measured = it },
-        talk = talkRows, pathSkip = pathSkip, look = lookOn, j3Look = stored.j3VersionLook,
+        talk = talkRows, pathSkip = pathSkip, look = lookOn, adapters = stored.adapterFetch, j3Look = stored.j3VersionLook,
         suggest = stored.suggestNextMessage, stillAsks = asking.values.any { it == AgentDefinitions.claude.id },
         pickTalk = talk::pick, tab = tab, toOthers = toOthers,
       )

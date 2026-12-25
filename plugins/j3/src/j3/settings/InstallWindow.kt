@@ -131,7 +131,7 @@ private fun ChooseFacts(name: String, shown: InstallShown.Choose, actions: Insta
   }
 }
 
-private const val NODE_PAGE = "https://nodejs.org"
+internal const val NODE_PAGE = "https://nodejs.org"
 private const val BREW_PAGE = "https://brew.sh"
 
 /** No way can be run here: what is missing, and where to get it. */

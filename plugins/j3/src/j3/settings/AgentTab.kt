@@ -12,7 +12,7 @@ internal const val AGENTS_TO_INSTALL: String = "agents.others"
 
 internal fun agentTabFor(id: String): AgentTab = when (id) {
   "agents", AGENTS_TO_INSTALL -> AgentTab.SETUP
-  "agents.j3versions", "agents.suggest" -> AgentTab.UPDATES
+  "agents.j3versions", "agents.suggest", "agents.adapters" -> AgentTab.UPDATES
   else -> AgentTab.DEFAULTS
 }
 

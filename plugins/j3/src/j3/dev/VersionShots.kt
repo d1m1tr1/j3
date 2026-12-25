@@ -169,6 +169,40 @@ private fun rowShots(): List<VersionShot> {
   }
 }
 
+/** The frames A1 to A3 of board `2026-12-25-adapters` (#111), from the views of the app. */
+private fun adapterShots(): List<VersionShot> {
+  val now = System.currentTimeMillis()
+  val home = System.getProperty("user.home")
+  val machine = Machine("darwin", "arm64")
+  fun row(id: String, version: String, signedIn: Boolean?, install: Install?, state: j3.agents.AdapterState?): AgentsPageRow {
+    val entry = AGENT_CATALOG.first { it.id == id }
+    val newest = install?.let { Newest(placeOf(id, it, if (id == "claude") Channel.LATEST else null, version, machine), it, version, false, now - 120_000, null, fakeProgram(id).path) }
+    val cli = CliInfo(fakeProgram(id).path, version, false, updates = true, program = fakeProgram(id))
+    return catalogPageRow(entry, if (id == "claude") "Claude Code" else entry.name, AgentCheck.Known(AgentState(true, null, signedIn, "")), cli, emptySet(), home = home, offer = Offer.Newest, newest = newest)
+      .copy(source = sourceLine(newest, true, now, home), adapter = state?.let { s -> j3.agents.adapterVersion(id)?.let { j3.settings.adapterLine(it, s) } })
+  }
+  fun claude(state: j3.agents.AdapterState) = row("claude", "2.1.358", true, Install(InstallWay.CLAUDE_INSTALLER), state)
+  fun codex(state: j3.agents.AdapterState) = row("codex", "0.180.0", true, Install(InstallWay.NPM, "@openai/codex"), state)
+  val nothing = AgentsPageActions(press = { _, _ -> }, add = {}, dismiss = {})
+  val frames = listOf(
+    "a1" to listOf(claude(j3.agents.AdapterState.Ready), codex(j3.agents.AdapterState.PartOfJ3), row("antigravity", "1.6.4", null, null, null)),
+    "a2" to listOf(
+      claude(j3.agents.AdapterState.Downloading(84_000_000, 226_000_000)), claude(j3.agents.AdapterState.Downloading(0, null)), claude(j3.agents.AdapterState.Failed("Could not download the Claude Code adapter.")),
+    ),
+    "a2-more" to listOf(
+      codex(j3.agents.AdapterState.NeedsNode(j3.agents.NodeHere.Missing, 20)), codex(j3.agents.AdapterState.NeedsNode(j3.agents.NodeHere.TooOld(18), 20)), claude(j3.agents.AdapterState.Later),
+    ),
+  )
+  return frames.map { (name, rows) ->
+    VersionShot(name, 672) {
+      Column(verticalArrangement = Arrangement.spacedBy(S.s3)) {
+        // Two rows of one agent cannot stand in one list.
+        if (name == "a1") AgentsPageContent(rows, 0, nothing, look = true) else for (row in rows) AgentsPageContent(listOf(row), 0, nothing, look = true)
+      }
+    }
+  } + VersionShot("a3", 672) { AgentsPageContent(emptyList(), 0, nothing, look = true, adapters = true, suggest = true, j3Look = true, tab = AgentTab.UPDATES) }
+}
+
 /** The row Version of Details, V1 and V3. */
 private fun detailsShots(): List<VersionShot> {
   fun facts(version: String, installed: String, newer: String? = null, updates: Boolean = true, live: List<String> = emptyList(), press: UpdatePress = UpdatePress("Runs: claude update", true)) = VersionFacts(
@@ -275,7 +309,7 @@ private fun versionLineShots(): List<VersionShot> {
  * j3 Dark (`dev-frame-versions-<v>-<variant>-<width>-<light|dark>.png`). No agent is looked for, and nothing is run.
  */
 internal suspend fun versionsShots(): String {
-  val shots = welcomeShots() + settingsShots() + rowShots() + detailsShots() + pickerShots() + windowShots() + lineShots() + versionLineShots()
+  val shots = welcomeShots() + settingsShots() + rowShots() + adapterShots() + detailsShots() + pickerShots() + windowShots() + lineShots() + versionLineShots()
   val sizes = ArrayList<String>()
   inBothThemes { theme ->
     for (shot in shots) {

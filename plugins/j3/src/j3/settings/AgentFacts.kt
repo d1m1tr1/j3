@@ -281,6 +281,8 @@ data class AgentsPageRow(
   val ofInstall: Boolean = false,
   /** Which group of the list it stands in. */
   val group: AgentGroup = AgentGroup.INSTALLED,
+  /** The last line, of an agent that j3 starts through an adapter. Null: none. */
+  val adapter: AdapterLine? = null,
 )
 
 /** The groups of the agents: those that are there, those that are not, and those that j3 cannot run yet, which stand last. */

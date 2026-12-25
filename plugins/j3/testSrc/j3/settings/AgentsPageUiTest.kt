@@ -1,5 +1,8 @@
 package j3.settings
 
+import androidx.compose.ui.test.onAllNodesWithText
+import j3.agents.NodeHere
+import j3.agents.AdapterState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
@@ -88,7 +91,7 @@ class AgentsPageUiTest {
     val calls = mutableListOf<String>()
     val actions = AgentsPageActions(
       press = { row, button -> calls += "${row.id} $button" }, add = { calls += "add" }, dismiss = { calls += "dismiss" },
-      flip = { calls += it.id }, checkAgain = { calls += "check" }, flipLook = { calls += "agents $it" }, flipJ3Look = { calls += "j3 $it" }, flipSuggest = { calls += "suggest $it" },
+      flip = { calls += it.id }, checkAgain = { calls += "check" }, flipLook = { calls += "agents $it" }, flipJ3Look = { calls += "j3 $it" }, flipSuggest = { calls += "suggest $it" }, flipAdapters = { calls += "adapters $it" },
     )
     var tab by mutableStateOf(AgentTab.SETUP)
     var suggest by mutableStateOf(true)
@@ -105,7 +108,7 @@ class AgentsPageUiTest {
               AgentsPageContent(
                 rows, 0, actions, editable,
                 talk = listOf(TalkRow("j3", "j3", Level.ASK)), pickTalk = { _, setting, level -> calls += "$setting $level" },
-                look = true, j3Look = false, suggest = suggest, stillAsks = stillAsks, tab = tab,
+                look = true, adapters = true, j3Look = false, suggest = suggest, stillAsks = stillAsks, tab = tab,
               )
             }
           }
@@ -126,7 +129,9 @@ class AgentsPageUiTest {
     onNodeWithContentDescription(J3_VERSIONS_SETTING).performClick()
     // Under the versions of the agents, as M6 has it, with what it costs. The note about open threads is there only when it is off and one is open.
     val open = "Claude Code threads that are open now stop asking when their agent starts again."
-    assertTrue(onNodeWithText(LOOK_SETTING).getBoundsInRoot().bottom < onNodeWithText(SUGGEST_SETTING).getBoundsInRoot().top)
+    assertTrue(onNodeWithText(LOOK_SETTING).getBoundsInRoot().bottom < onNodeWithText(ADAPTER_SETTING).getBoundsInRoot().top)
+    assertTrue(onNodeWithText(ADAPTER_SETTING).getBoundsInRoot().bottom < onNodeWithText(SUGGEST_SETTING).getBoundsInRoot().top)
+    onNodeWithContentDescription(ADAPTER_SETTING).performClick()
     assertTrue(onNodeWithText(SUGGEST_SETTING).getBoundsInRoot().bottom < onNodeWithText(J3_VERSIONS_SETTING).getBoundsInRoot().top)
     onNodeWithText(open, substring = true).assertDoesNotExist()
     onNodeWithContentDescription(SUGGEST_SETTING).performClick()
@@ -143,7 +148,7 @@ class AgentsPageUiTest {
     onNodeWithText("Reviewer").assertDoesNotExist()
     onNodeWithText("Automatic", substring = true).assertDoesNotExist()
     runOnIdle {
-      assertEquals(listOf("check", "codex RUN_UPDATE", "codex", "agents false", "j3 true", "suggest false"), calls)
+      assertEquals(listOf("check", "codex RUN_UPDATE", "codex", "agents false", "j3 true", "adapters false", "suggest false"), calls)
       narrow = true
     }
     capturePanel("agents", "$name-narrow", 300, 720, "settings")
@@ -196,7 +201,7 @@ class AgentsPageUiTest {
     for ((term, tab) in listOf(
       "effort" to AgentTab.DEFAULTS, "message each other" to AgentTab.ACCESS,
       "updates" to AgentTab.UPDATES, "new threads" to AgentTab.DEFAULTS, "check for updates" to AgentTab.UPDATES,
-      "suggestion" to AgentTab.UPDATES, "predict" to AgentTab.UPDATES, "tab" to AgentTab.UPDATES, "next prompt" to AgentTab.UPDATES,
+      "suggestion" to AgentTab.UPDATES, "predict" to AgentTab.UPDATES, "tab" to AgentTab.UPDATES, "next prompt" to AgentTab.UPDATES, "adapter" to AgentTab.UPDATES, "npm" to AgentTab.UPDATES,
     )) {
       assertTrue(SettingsPage.AGENTS in sectionsFor(term, SETTING_ENTRIES))
       assertEquals(tab, agentSearchTab(term))
@@ -215,6 +220,38 @@ class AgentsPageUiTest {
       val html = outcomeHtml(result, dark)
       assertTrue(html.contains("&lt;script&gt;") && html.contains("A &amp; B"))
       assertTrue(html.contains(String.format("#%06X", KitColor.Danger.of(dark))))
+    }
+  }
+
+  @Test
+  fun `A1 and A2 - the line of the adapter stands last, and its link is pressed`() {
+    fun row(id: String, state: AdapterState) = AgentsPageRow(
+      id, id, agentMark(id, id), "Ready · 2.1.358", RowTone.GOOD, listOf(RowAction(AgentButton.CONFIGURE, "Configure", false)), PickerSwitch(true, true),
+      source = SourceLine("Installed by its own installer · newest version from ", "downloads.claude.ai", "https://downloads.claude.ai", " · checked 2m ago"), adapter = adapterLine("0.119.2", state),
+    )
+    val rows = listOf(row("claude", AdapterState.Failed("Could not download it: no network.")), row("codex", AdapterState.NeedsNode(NodeHere.Missing, 20)), row("other", AdapterState.Later), row("last", AdapterState.Ready))
+    for ((mode, width) in listOf(KitMode.Light to 620, KitMode.Dark to 620, KitMode.Light to 300)) runComposeUiTest {
+      val calls = mutableListOf<String>()
+      val kit = kitValues(mode, base = 13)
+      setContent {
+        JewelTheme(testTheme(kit), swingCompatMode = false) {
+          CompositionLocalProvider(LocalKit provides kit, LocalDensity provides Density(1f)) {
+            Column(Modifier.size(width.dp, 720.dp).testTag("agents").background(kit.colors.surfaceIsland).padding(12.dp)) {
+              // The links go on before the settings were read, as the pages of the vendors do.
+              AgentsPageContent(rows, 0, AgentsPageActions(press = { _, _ -> }, add = {}, dismiss = {}, adapter = { row, link -> calls += "${row.id} $link" }), editable = false, look = true)
+            }
+          }
+        }
+      }
+      capturePanel("agents", "adapter-line-${mode.name.lowercase()}-$width", width, 720, "settings")
+      val failed = onNodeWithText("the download failed", substring = true).getBoundsInRoot()
+      val sources = onAllNodesWithText("Installed by its own installer", substring = true)
+      assertTrue(sources[0].getBoundsInRoot().bottom <= failed.top)
+      onNodeWithContentDescription("Adapter 0.119.2 · the download failed. Could not download it: no network.").assertExists()
+      onNodeWithText("Try again").performScrollTo().performClick()
+      onNodeWithText("Get Node.js").performScrollTo().performClick()
+      onNodeWithText("Download now").performScrollTo().performClick()
+      runOnIdle { assertEquals(listOf("claude TRY_AGAIN", "codex GET_NODE", "other DOWNLOAD"), calls) }
     }
   }
 

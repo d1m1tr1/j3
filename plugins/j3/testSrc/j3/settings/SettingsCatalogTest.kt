@@ -17,7 +17,7 @@ class SettingsCatalogTest {
         "Settings › Agents › Agent and model", "Settings › Agents › Effort", "Settings › Agents › Mode", "Settings › Agents › Works in", "Settings › Agents › Start in Plan",
         "Settings › Agents › When a limit is reached",
         "Settings › Agents › Selection in a file goes with the next message",
-        "Settings › Agents › Suggest the next message", "Settings › Agents › Look for new versions of j3",
+        "Settings › Agents › Download the adapter of Claude Code in the background", "Settings › Agents › Suggest the next message", "Settings › Agents › Look for new versions of j3",
         "Settings › Worktrees › Worktree folder", "Settings › Worktrees › Branch prefix",
         "Settings › Worktrees › Remove the worktree of a settled thread when nothing in it would be lost",
         "Settings › Worktrees › Remove the worktree of a deleted thread when nothing in it would be lost",
@@ -142,6 +142,15 @@ class SettingsCatalogTest {
       j3VersionsNote("api.github.com"),
     )
     assertEquals("Look for new versions of j3", J3_VERSIONS_SETTING)
+  }
+
+  @Test
+  fun `the switch of the adapter is found by what it does, and says whether it is on`() = j3.withTempHome {
+    for (query in listOf("adapter", "npm", "download the adapter", "background")) {
+      val found = settingItems(SettingsValues(), query, 50).firstOrNull { it.settingId == "agents.adapters" }
+      assertEquals(PaletteItem.SettingItem(SettingsPage.AGENTS.id, "agents.adapters", "Settings › Agents › Download the adapter of Claude Code in the background", "on"), found, query)
+    }
+    assertEquals("off", settingItems(SettingsValues(adapterFetch = false), "adapter", 50).first { it.settingId == "agents.adapters" }.value)
   }
 
   @Test
