@@ -6,6 +6,8 @@ import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.components.service
+import com.intellij.openapi.fileChooser.FileChooserFactory
+import com.intellij.openapi.fileChooser.FileSaverDescriptor
 import com.intellij.openapi.fileEditor.FileEditor
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileEditor.FileEditorManagerKeys
@@ -32,6 +34,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import java.nio.file.Path
 import java.util.UUID
 import kotlin.coroutines.resume
 import javax.swing.Icon
@@ -235,6 +238,15 @@ internal fun confirmBrowserDownload(project: Project, address: String, name: Str
   val file = plainPrompt(name.substringAfterLast('/').substringAfterLast('\\'))
   return Messages.showYesNoDialog(project, "Download “$file” from $origin?", "Download File", "Download", "Cancel", null) == Messages.YES
 }
+
+/** Where a download goes: the user is asked [whether], then [where], each only while the page is still [there]. Null saves nothing. */
+internal fun placeOfDownload(there: () -> Boolean, whether: () -> Boolean, where: () -> Path?): Path? =
+  if (there() && whether() && there()) where()?.takeIf { there() } else null
+
+/** The panel of the system in which the user picks the folder and the name of a download. */
+internal fun chooseDownloadPlace(project: Project, name: String): Path? =
+  if (project.isDisposed) null
+  else FileChooserFactory.getInstance().createSaveFileDialog(FileSaverDescriptor(browserWord("download.title"), ""), project).save(null as Path?, name)?.file?.toPath()
 
 internal fun confirmBrowserPermission(project: Project, address: String, permission: String): Boolean {
   val origin = browserSite(address) ?: return false

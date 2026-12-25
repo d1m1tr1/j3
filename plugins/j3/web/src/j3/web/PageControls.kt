@@ -2,6 +2,7 @@ package j3.web
 
 import com.intellij.diagnostic.rethrowControlFlowException
 import com.intellij.openapi.application.EDT
+import com.intellij.openapi.diagnostic.logger
 import j3.browser.Clip
 import j3.browser.WebCommand
 import j3.browser.WebReply
@@ -88,6 +89,8 @@ internal class PageControls(private val page: ChromiumPage, private val browser:
     }
     catch (e: Exception) {
       rethrowControlFlowException(e)
+      // The kind of the error only: its words can be of the page.
+      logger<PageControls>().info("j3 browser: ${command.javaClass.simpleName} failed: ${e.javaClass.simpleName}")
       WebReply("The browser could not complete that request. Read the page again.", error = true)
     }
   }
