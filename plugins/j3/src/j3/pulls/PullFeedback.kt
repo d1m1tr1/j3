@@ -3,6 +3,7 @@ package j3.pulls
 import j3.git.isBranchName
 import j3.git.withoutSecrets as cleanGitUrl
 import j3.projects.safeLine
+import j3.projects.safePath
 import j3.talk.maskBearer
 import j3.talk.validCodePath
 import j3.talk.withoutSecrets
@@ -91,10 +92,15 @@ private fun JsonObject.author(): String? =
 private fun JsonObject.association(): String? =
   (this["authorAssociation"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf(ENUM_VALUE::matches)
 
-internal fun cleanFeedback(value: String): String {
+internal fun cleanFeedback(value: String): String = safeLine(maskedFeedback(value)).trim()
+
+/** [cleanFeedback] for the path of a file, whose name can be long ([safePath]). */
+internal fun cleanFeedbackPath(value: String): String = safePath(maskedFeedback(value)).trim()
+
+private fun maskedFeedback(value: String): String {
   val plain = invisible.replace(value, " ")
   val prose = webAddress.replace(plain) { cleanGitUrl(it.value) }
-  return safeLine(maskBearer(withoutSecrets(prose, emptyList()))).trim()
+  return maskBearer(withoutSecrets(prose, emptyList()))
 }
 
 private fun String.bounded(max: Int): String = if (length <= max) this else take(max - 1).dropLastWhile { it.isHighSurrogate() } + "…"
@@ -122,7 +128,7 @@ private class FeedbackReader(private val head: String) {
     commentsPartial = threads.obj("pageInfo").flag("hasPreviousPage") || reviews.obj("pageInfo").flag("hasPreviousPage")
     for (thread in threads.nodes().asReversed()) {
       val path = thread.text("path")
-      if (!validCodePath(path) || cleanFeedback(path) != path) {
+      if (!validCodePath(path) || cleanFeedbackPath(path) != path) {
         commentsPartial = true
         continue
       }

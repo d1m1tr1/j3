@@ -110,6 +110,21 @@ class NavigationLookupTest {
     assertTrue(limited.rows().size <= 1)
   }
 
+  @Test fun aLongNameOfPlainWordsIsFoundAndAKeyIsNot() {
+    val root = checkout("here")
+    val plain = "LaunchThreadArtifactsServiceConfigurable"
+    val key = "LaunchqWeRtYuIoPaSdFgHjKlZxCvBnMqWeRtYu"
+    Files.writeString(Path.of(root, "two.ts"), "export function $plain() {}\nexport function $key() {}\n$plain()\n")
+    val index = index(root)
+    val found = call(root, query) { index }.report()
+    assertEquals(setOf("Launch", plain), found.rows().map { it.field("name") }.toSet())
+    assertFalse(key in found.toString())
+    assertEquals("true", found.field("partial"))
+    val uses = call(root, "{\"path\":\"two.ts\",\"line\":1,\"column\":17}", TOOL_FIND_USAGES) { index }.report()
+    assertEquals("ready", uses.field("status"))
+    assertEquals("3", uses.rows().single().field("line"))
+  }
+
   @Test fun distinguishIndexingUnsupportedAndDetachedRoots() {
     val root = checkout("here")
     val queue = ArrayDeque<Runnable>()

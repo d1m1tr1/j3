@@ -2,6 +2,7 @@ package j3.talk
 
 import j3.git.originSlug
 import j3.pulls.cleanFeedback
+import j3.pulls.cleanFeedbackPath
 import j3.pulls.feedbackMatches
 import j3.pulls.lineBasis
 import j3.threads.J3Thread
@@ -56,7 +57,7 @@ internal fun feedbackCall(
       putJsonArray("comments") {
         for (comment in feedback.comments) addJsonObject {
           put("text", clean(comment.text))
-          put("path", comment.path?.let(::clean))
+          put("path", comment.path?.let { cleanFeedbackPath(mask(it)) })
           put("line", comment.line)
           put("side", comment.side)
           put("line_basis", comment.lineBasis)
