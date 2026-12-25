@@ -448,13 +448,24 @@ fun KitThreadRow(
         val dropped = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
         val reported by androidx.compose.runtime.rememberUpdatedState(onWordDropped)
         androidx.compose.runtime.LaunchedEffect(dropped.value) { reported(dropped.value) }
+        val settledProject = one && row.projectLabel.isNotEmpty()
+        val settledProjectName = settledProject && room >= NAME_GOES
         TitleAndChip(
           Modifier.weight(1f), titleKept, gap,
           // A row of two lines has its chip on line 2, after the project (ThreadListA.png A4).
           chip = if (one && !onLine1 && dropWords == null && room >= CHIP_GOES && row.prTone != null) ({ RowChip(row, look) }) else null,
-          end = if (one && dropWords != null) ({ KitDropTag(dropWords) }) else if (onLine1) null else ({ RowEnd(row, look, word?.word, word?.dot, frozen = still) }),
-          endShort = if (onLine1 || word == null || (one && dropWords != null)) null else ({ RowEnd(row, look, word.word, word.dot, wordShown = false, frozen = still) }),
-          dropped = dropped, wordKept = wordKept, endWidthFull = endWidth(row, word?.word, measurer),
+          end = if (one && dropWords != null) ({ KitDropTag(dropWords) }) else if (onLine1) null else ({
+            RowEnd(row, look, word?.word, word?.dot, frozen = still, projectShown = settledProject, projectNameShown = settledProjectName)
+          }),
+          endShort = when {
+            onLine1 || (one && dropWords != null) -> null
+            word != null -> ({ RowEnd(row, look, word.word, word.dot, wordShown = false, frozen = still) })
+            settledProjectName -> ({ RowEnd(row, look, null, null, frozen = still, projectShown = true, projectNameShown = false) })
+            else -> null
+          },
+          dropped = if (word != null) dropped else null,
+          wordKept = if (settledProjectName && word == null) titleKept else wordKept,
+          endWidthFull = endWidth(row, word?.word, measurer, projectShown = settledProject, projectNameShown = settledProjectName),
         ) {
           if (nameField != null) nameField()
           else Row(horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s1), verticalAlignment = Alignment.CenterVertically) {
@@ -532,17 +543,26 @@ private fun actionsGroup(inList: RowShown, reachable: Boolean, requested: Boolea
 /** How much of a title stays beside a chip: its start and the ellipsis. */
 private const val TITLE_KEPT = "Mmm…"
 
-/** The width of [RowEnd] with [word]: the dot, the word and the time, `s1_5` between them, measured from their words. */
+/** The width of [RowEnd] with [word] or a settled row's project, measured from their words. */
 @Composable
-private fun endWidth(row: ThreadRow, word: String?, measurer: androidx.compose.ui.text.TextMeasurer): androidx.compose.ui.unit.Dp {
+private fun endWidth(
+  row: ThreadRow, word: String?, measurer: androidx.compose.ui.text.TextMeasurer,
+  projectShown: Boolean = false, projectNameShown: Boolean = false,
+): androidx.compose.ui.unit.Dp {
   val density = androidx.compose.ui.platform.LocalDensity.current
   val time = if (row.kind == RowKind.DRAFT) row.chip else row.time
+  val projectWidth = if (projectShown && row.projectLabel.isNotEmpty()) {
+    PROJECT_MARK.dp + if (projectNameShown) KitSpace.dp.s1 + with(density) { measurer.measure(row.projectLabel, Kit.type.secondary).size.width.toDp() } else 0.dp
+  }
+  else null
   val parts = listOfNotNull(
+    projectWidth,
     word?.let { Kit.size.dot.dp },
     word?.let { with(density) { measurer.measure(it, Kit.type.secondary).size.width.toDp() } },
     time.takeIf { it.isNotEmpty() }?.let { with(density) { measurer.measure(it, Kit.type.secondaryTnum).size.width.toDp() } },
   )
-  return parts.fold(0.dp) { sum, it -> sum + it } + KitSpace.dp.s1_5 * (parts.size - 1).coerceAtLeast(0)
+  val gap = if (projectShown) KitSpace.dp.s2 else KitSpace.dp.s1_5
+  return parts.fold(0.dp) { sum, it -> sum + it } + gap * (parts.size - 1).coerceAtLeast(0)
 }
 
 /** The least of a title that line 1 keeps beside the state word is its first letter and this (ThreadListA.png A1 at 200: "R…"). */
@@ -601,10 +621,19 @@ private fun RowChip(row: ThreadRow, look: ThreadRowLook) {
   Chip(row.prNumber.orEmpty(), icon = if (tone == PrTone.Merged) MERGED_ICON else PULL_ICON, iconColor = look.prGlyph)
 }
 
-/** The end of line 1: the state word with its dot (a Working one pulses until it is [frozen]) and the time; else the time, or `draft`. */
+/** The end of line 1: the state word with its dot (a Working one pulses until it is [frozen]) and the time; or for a settled row its project square (and name when wide) before the time. */
 @Composable
-private fun RowEnd(row: ThreadRow, look: ThreadRowLook, word: String?, dot: DotState?, wordShown: Boolean = true, frozen: Boolean = false) {
-  Row(horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s1_5), verticalAlignment = Alignment.CenterVertically) {
+private fun RowEnd(
+  row: ThreadRow, look: ThreadRowLook, word: String?, dot: DotState?, wordShown: Boolean = true, frozen: Boolean = false,
+  projectShown: Boolean = false, projectNameShown: Boolean = false,
+) {
+  Row(horizontalArrangement = Arrangement.spacedBy(if (projectShown) KitSpace.dp.s2 else KitSpace.dp.s1_5), verticalAlignment = Alignment.CenterVertically) {
+    if (projectShown && row.projectLabel.isNotEmpty()) {
+      Row(horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s1), verticalAlignment = Alignment.CenterVertically) {
+        ProjectMark(row.projectMark, look)
+        if (projectNameShown) BasicText(row.projectLabel, style = Kit.type.secondary.copy(color = look.meta), maxLines = 1, softWrap = false)
+      }
+    }
     if (word != null && dot != null) {
       Box(Modifier.livePulse(live = dot == DotState.Working, frozen = frozen).size(Kit.size.dot.dp).clip(CircleShape).background(look.dot, CircleShape).clearAndSetSemantics {})
       if (wordShown) BasicText(word, style = Kit.type.secondary.copy(color = look.word), maxLines = 1, softWrap = false)

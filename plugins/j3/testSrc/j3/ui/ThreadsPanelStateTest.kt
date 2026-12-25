@@ -235,9 +235,16 @@ class ThreadsPanelStateTest {
   }
 
   @Test
-  fun `a pinned thread with a running background subagent is in Working, not in Pinned`() {
+  fun `a pinned thread with a running background subagent stays in Pinned and keeps its Working state`() {
     val state = threadsPanelState(listOf(behind().copy(pinned = true), thread("B", "/x/alpha", ThreadState.IDLE)), now)
-    assertEquals(listOf("Working" to listOf("A"), "Done" to listOf("B")), state.groups.map { group -> group.title to group.rows.map { it.threadId } })
+    assertEquals(listOf("Pinned" to listOf("A"), "Done" to listOf("B")), state.groups.map { group -> group.title to group.rows.map { it.threadId } })
+    val row = rowOf(state, "A")
+    assertEquals(RowKind.WORKING, row.kind)
+    assertEquals(ThreadStatus.WORKING, row.status)
+    assertEquals(StateWord("Working", RowTone.Success, j3.ui.kit.DotState.Working), stateWord(row))
+    assertFalse(row.pinMark)
+    assertEquals(1, state.workingCount)
+    assertEquals("1 working", state.summary)
   }
 
   @Test
@@ -807,19 +814,33 @@ class ThreadsPanelStateTest {
   }
 
   @Test
-  fun `a pinned thread that works is in Working, one that needs the user in Needs you, a settled one in Settled, and all carry the pin mark`() {
+  fun `pinned threads that are not settled stand at the very top keeping their live state, and settling moves a pinned thread to Settled`() {
     val state = threadsPanelState(listOf(
       thread("A", "/x/alpha", ThreadState.WORKING).copy(pinned = true),
       thread("B", "/x/alpha", ThreadState.WAITING).copy(pinned = true),
       thread("C", "/x/alpha", ThreadState.SETTLED).copy(pinned = true),
       thread("D", "/x/alpha", ThreadState.SETTLED),
       failed("F").copy(pinned = true),
+      thread("W", "/x/beta", ThreadState.WORKING),
+      thread("N", "/x/beta", ThreadState.WAITING),
     ), now)
-    assertEquals(listOf("Needs you", "Working", "Settled"), state.groups.map { it.title })
-    // Each thread is in one section.
-    assertEquals(listOf("B" to true, "F" to true), state.groups[0].rows.map { it.threadId to it.pinMark })
-    assertEquals(listOf("A" to true), state.groups[1].rows.map { it.threadId to it.pinMark })
-    assertEquals(listOf("C" to true, "D" to false), state.groups[2].rows.map { it.threadId to it.pinMark })
+    assertEquals(listOf("Pinned", "Needs you", "Working", "Settled"), state.groups.map { it.title })
+    // All non-settled pinned threads stay in Pinned at the very top and keep their live RowKind and status.
+    assertEquals(
+      listOf(Triple("A", RowKind.WORKING, false), Triple("B", RowKind.NEEDS_YOU, false), Triple("F", RowKind.NEEDS_YOU, false)),
+      state.groups[0].rows.map { Triple(it.threadId, it.kind, it.pinMark) },
+    )
+    assertEquals(listOf(ThreadStatus.WORKING, ThreadStatus.APPROVAL, ThreadStatus.FAILED), state.groups[0].rows.map { it.status })
+    // Unpinned live threads stand below Pinned without duplicating pinned ones.
+    assertEquals(listOf("N" to false), state.groups[1].rows.map { it.threadId to it.pinMark })
+    assertEquals(listOf("W" to false), state.groups[2].rows.map { it.threadId to it.pinMark })
+    // Settling a pinned thread moves it to Settled, carrying the pin mark.
+    assertEquals(listOf("C" to true, "D" to false), state.groups[3].rows.map { it.threadId to it.pinMark })
+    // Bottom-bar counts and needsYouId still include pinned live threads.
+    assertEquals(3, state.needsYouCount)
+    assertEquals(2, state.workingCount)
+    assertEquals("2 working · 3 need you", state.summary)
+    assertTrue(state.needsYouId in setOf("B", "N"))
   }
 
   @Test
@@ -1821,17 +1842,22 @@ class ThreadsPanelStateTest {
   }
 
   @Test
-  fun `a pinned row inside Pinned offers Unpin and says pinned, and so does one outside Pinned`() {
-    val inside = rowOf(doneThread(read = true) { it.copy(pinned = true) })
-    assertTrue(inside.pinned)
-    assertFalse(inside.pinMark)
-    assertEquals(listOf(HoverButton.Settle, HoverButton.Unpin, HoverButton.More), hoverButtons(inside))
-    assertTrue(", pinned" in rowSaid(inside), rowSaid(inside))
-    val outside = rowOf(working { it.copy(pinned = true) })
-    assertTrue(outside.pinned)
-    assertTrue(outside.pinMark)
-    assertEquals(listOf(HoverButton.Unpin, HoverButton.More), hoverButtons(outside))
-    assertTrue(", pinned" in rowSaid(outside), rowSaid(outside))
+  fun `a pinned row inside Pinned offers Unpin and says pinned, and a settled pinned row outside Pinned carries pinMark`() {
+    val insideDone = rowOf(doneThread(read = true) { it.copy(pinned = true) })
+    assertTrue(insideDone.pinned)
+    assertFalse(insideDone.pinMark)
+    assertEquals(listOf(HoverButton.Settle, HoverButton.Unpin, HoverButton.More), hoverButtons(insideDone))
+    assertTrue(", pinned" in rowSaid(insideDone), rowSaid(insideDone))
+    val insideWorking = rowOf(working { it.copy(pinned = true) })
+    assertTrue(insideWorking.pinned)
+    assertFalse(insideWorking.pinMark)
+    assertEquals(RowKind.WORKING, insideWorking.kind)
+    assertEquals(listOf(HoverButton.Unpin, HoverButton.More), hoverButtons(insideWorking))
+    assertTrue(", pinned" in rowSaid(insideWorking), rowSaid(insideWorking))
+    val settledOutside = rowOf(doneThread(read = true) { it.copy(state = ThreadState.SETTLED, pinned = true) })
+    assertTrue(settledOutside.pinned)
+    assertTrue(settledOutside.pinMark)
+    assertTrue(", pinned" in rowSaid(settledOutside), rowSaid(settledOutside))
   }
 
   @Test
