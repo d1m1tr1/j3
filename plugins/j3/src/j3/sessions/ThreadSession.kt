@@ -2340,6 +2340,8 @@ class ThreadSession(
   private fun actsAgain() {
     synchronized(gate) { goneOnAfter = stops }
     store.note(threadId) { j3.threads.resetAutoContinueOnUserAction(it) }
+    // The Stop that the line over the queue named is over.
+    synchronized(gate) { publishHold() }
     drainDurableMessages()
   }
 
@@ -3361,7 +3363,7 @@ class ThreadSession(
     if (retired || switching != null) return null
     val first = firstToGo() ?: return null
     // Kept for the user, by the message itself or by the worker.
-    val left = if (first.origin == MessageOrigin.AUTO && first.takenBack) QueueHold.AUTO else leftBy ?: if (store.get(threadId)?.userStopped == true) QueueHold.STOPPED else QueueHold.WAITS
+    val left = if (first.origin == MessageOrigin.AUTO && first.takenBack) QueueHold.AUTO else leftBy ?: if (heldByStop(first)) QueueHold.STOPPED else QueueHold.WAITS
     return when {
       store.get(threadId)?.state == ThreadState.SETTLED -> QueueHold.WAITS
       !workerActive -> if (openingSegment() != null) QueueHold.NEW_AGENT else left
@@ -7299,6 +7301,8 @@ class ThreadSession(
   /** Stops the turn that runs. With [only] it stops nothing when that turn is over. */
   private suspend fun stop(only: Long?) {
     if (only != null && synchronized(gate) { turnNumber != only || !running.get() }) return
+    // The user's own Stop, and not one of j3 for a change of agent or a deletion. Noted before the mark: nothing comes between the mark and the cancel.
+    if (only == null && synchronized(gate) { workerActive && !retired }) store.note(threadId) { it.copy(userStopped = true) }
     // A card of j3's messaging tools that waits for the user is withdrawn first: the agent's call ends, and so can the turn.
     talk.stopped(threadId)
     val turn = synchronized(gate) {
@@ -7312,8 +7316,6 @@ class ThreadSession(
       publishHold()
       turnNumber
     }
-    // The user's own Stop, and not one of j3 for a change of agent.
-    if (only == null) store.note(threadId) { it.copy(userStopped = true) }
     // A turn that waits for its folder has no agent to cancel: its wait is ended.
     folderWait?.complete(Unit)
     cancelTurn(turn)

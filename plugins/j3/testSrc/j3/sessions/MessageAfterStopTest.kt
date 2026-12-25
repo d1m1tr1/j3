@@ -88,6 +88,20 @@ class MessageAfterStopTest {
   }
 
   @Test
+  fun `the line over the queue names the Stop no more when the user went on`() = run {
+    running()
+    session.stop()
+    idle()
+    from("a", "words of a")
+    assertEquals(QueueHold.STOPPED, session.queue.value.hold)
+    agent.cancelled = CompletableDeferred()
+    session.submit(Message("hold"))
+    until("the agent has the user's message") { agent.prompts.size == 2 && store.get(id)?.userStopped == false }
+    until("the line is the ordinary one") { session.queue.value.hold == QueueHold.AFTER_TURN }
+    assertEquals(listOf("words of a"), session.queued.value.map { it.text })
+  }
+
+  @Test
   fun `Send now is the user's word for it`() = run {
     running()
     session.stop()
