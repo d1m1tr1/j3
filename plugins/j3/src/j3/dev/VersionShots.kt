@@ -54,6 +54,7 @@ import j3.agents.InstalledProgram
 import j3.agents.MAKER_COMMANDS
 import j3.agents.ToolsHere
 import j3.agents.makerLine
+import j3.agents.makerPlans
 import j3.agents.minimumOf
 import j3.agents.waysFor
 import j3.permissions.PermissionMode
@@ -106,13 +107,16 @@ private fun welcomeShots(): List<VersionShot> {
   val opencode = WelcomeInstalled(WelcomeAgentRow("opencode", "OpenCode", AgentDot.ATTENTION, "Found · 2.6.7 · not signed in"), listOf(WelcomeAction.SIGN_IN, WelcomeAction.USE), PickerSwitch(true, true), used = false)
   val codex = WelcomeInstalled(WelcomeAgentRow("codex", "Codex", AgentDot.ATTENTION, "Too old: 0.160.0, needs 0.166.0"), listOf(WelcomeAction.RUN_UPDATE), PickerSwitch(false, false, "Update Codex first."), used = false,
                                update = UpdateOffer("codex", "Codex", fakeProgram("codex"), "0.160.0"))
-  fun others(vararg ids: Pair<String, String>) = ids.map { (id, name) -> WelcomeOther(id, name, makerLine(id).orEmpty(), true) }
+  fun others(vararg ids: Pair<String, String>, installs: (String) -> Boolean = { true }) = ids.map { (id, name) -> WelcomeOther(id, name, makerLine(id).orEmpty(), installs(id), makerPlans(id)) }
   val some = WelcomeAgents(listOf(claude, opencode, codex), others("antigravity" to "Antigravity", "gemini" to "Gemini CLI", "copilot" to "GitHub Copilot CLI"))
-  val none = WelcomeAgents(emptyList(), others("antigravity" to "Antigravity", "claude" to "Claude Code", "codex" to "Codex", "gemini" to "Gemini CLI", "copilot" to "GitHub Copilot CLI", "opencode" to "OpenCode"))
+  val all = arrayOf("antigravity" to "Antigravity", "claude" to "Claude Code", "codex" to "Codex", "gemini" to "Gemini CLI", "copilot" to "GitHub Copilot CLI", "opencode" to "OpenCode")
+  val none = WelcomeAgents(emptyList(), others(*all))
+  // E6 of board `2026-12-25-easy-start-screens` (#115): the same on Windows.
+  val windows = WelcomeAgents(emptyList(), others(*all) { j3.agents.canInstallHere(it, "windows") })
   val looking = WelcomeAgents(listOf("claude" to "Claude Code", "codex" to "Codex").map { (id, name) ->
     WelcomeInstalled(WelcomeAgentRow(id, name, AgentDot.OFF, "Checking…"), emptyList(), switch = null, used = false)
   }, emptyList(), looking = true, more = 4)
-  return listOf(Triple("some", 592, some), Triple("some", 360, some), Triple("none", 592, none), Triple("looking", 592, looking)).map { (name, width, agents) ->
+  return listOf(Triple("some", 592, some), Triple("some", 360, some), Triple("none", 592, none), Triple("e6", 592, windows), Triple("e6", 360, windows), Triple("looking", 592, looking)).map { (name, width, agents) ->
     VersionShot("v10-$name", width) { WelcomeCard(agents, null, nothing) }
   }
 }
@@ -169,7 +173,7 @@ private fun rowShots(): List<VersionShot> {
   }
 }
 
-/** The frames A1 to A3 of board `2026-12-25-adapters` (#111), from the views of the app. */
+/** The frames A1 to A3 of board `2026-12-25-adapters` (#111) and E1 to E3 of `2026-12-25-easy-start-screens` (#112), from the views of the app. */
 private fun adapterShots(): List<VersionShot> {
   val now = System.currentTimeMillis()
   val home = System.getProperty("user.home")
@@ -185,12 +189,23 @@ private fun adapterShots(): List<VersionShot> {
   fun codex(state: j3.agents.AdapterState) = row("codex", "0.180.0", true, Install(InstallWay.NPM, "@openai/codex"), state)
   val nothing = AgentsPageActions(press = { _, _ -> }, add = {}, dismiss = {})
   val frames = listOf(
-    "a1" to listOf(claude(j3.agents.AdapterState.Ready), codex(j3.agents.AdapterState.PartOfJ3), row("antigravity", "1.6.4", null, null, null)),
+    "a1" to listOf(claude(j3.agents.AdapterState.Ready()), codex(j3.agents.AdapterState.PartOfJ3()), row("antigravity", "1.6.4", null, null, null)),
     "a2" to listOf(
       claude(j3.agents.AdapterState.Downloading(84_000_000, 226_000_000)), claude(j3.agents.AdapterState.Downloading(0, null)), claude(j3.agents.AdapterState.Failed("Could not download the Claude Code adapter.")),
     ),
     "a2-more" to listOf(
       codex(j3.agents.AdapterState.NeedsNode(j3.agents.NodeHere.Missing, 20)), codex(j3.agents.AdapterState.NeedsNode(j3.agents.NodeHere.TooOld(18), 20)), claude(j3.agents.AdapterState.Later),
+    ),
+    "e1" to listOf(false, true).flatMap { own ->
+      val node = j3.agents.NodeHere.Good("node", if (own) j3.agents.NODE_VERSION else "26.8.2", own = own)
+      listOf(claude(j3.agents.AdapterState.Ready(node)), codex(j3.agents.AdapterState.PartOfJ3(node)))
+    },
+    "e2" to listOf(
+      claude(j3.agents.AdapterState.GettingNode(12_000_000, 53_000_000, first = true)), codex(j3.agents.AdapterState.GettingNode(12_000_000, 53_000_000, first = false)),
+      codex(j3.agents.AdapterState.NodeFailed("", j3.agents.NodeTrouble.DOWNLOAD)), codex(j3.agents.AdapterState.NodeFailed("", j3.agents.NodeTrouble.CHECK)),
+    ),
+    "e2-more" to listOf(
+      claude(j3.agents.AdapterState.Ready()), codex(j3.agents.AdapterState.NeedsNode(j3.agents.NodeHere.Missing, 20)), codex(j3.agents.AdapterState.NodeLater),
     ),
   )
   return frames.map { (name, rows) ->
@@ -245,13 +260,20 @@ private fun windowShots(): List<VersionShot> {
   val nothing = InstallWindowActions(pick = {}, run = {}, look = {}, close = {}, act = { _, _ -> }, browse = {})
   val tools = ToolsHere("mac", curl = true, shells = setOf("bash", "sh"), brew = true, npm = true, node = 24)
   val left = tools.copy(npm = false, node = null)
+  val windows = ToolsHere("windows", curl = true, shells = emptySet(), brew = false, npm = true, node = 24, powershell = true, winget = true)
   fun choose(id: String, with: ToolsHere = tools, at: Int = 0) = InstallShown.Choose(waysFor(id, with), at)
   fun ran(run: InstallRun) = InstallShown.Ran(InstallOf(1, run, MAKER_COMMANDS.getValue("claude").first()))
+  fun there(id: String, at: Int, run: InstallRun) = InstallShown.Ran(InstallOf(1, run, waysFor(id, windows).offered[at]))
   val states = listOf(
     Triple("v13-ways", "Claude Code", choose("claude")), Triple("v13-another", "Claude Code", choose("claude", at = 1)), Triple("v13-missing", "Codex", choose("codex", left)),
     Triple("v13-notool", "Gemini CLI", InstallShown.NoTools(waysFor("gemini", left.copy(brew = false)).left)),
     Triple("v14-runs", "Claude Code", ran(InstallRun.Running(true))), Triple("v14-installed", "Claude Code", ran(InstallRun.Installed("2.1.357", tooOld = false, on = true, exit = 0))),
     Triple("v14-failed", "Claude Code", ran(InstallRun.NotThere(1))), Triple("v14-notfound", "Claude Code", ran(InstallRun.NotThere(0))),
+    // E4 and E5 of board `2026-12-25-easy-start-screens` (#113): Windows.
+    Triple("e4-claude", "Claude Code", choose("claude", windows)), Triple("e4-winget", "Claude Code", choose("claude", windows, at = 1)),
+    Triple("e4-codex", "Codex", choose("codex", windows.copy(npm = false, node = null))), Triple("e4-antigravity", "Antigravity", choose("antigravity", windows)),
+    Triple("e5-runs", "Claude Code", there("claude", 1, InstallRun.Running(true))), Triple("e5-installed", "Claude Code", there("claude", 1, InstallRun.Installed("2.1.356", tooOld = false, on = true, exit = 0))),
+    Triple("e5-failed", "Antigravity", there("antigravity", 0, InstallRun.NotThere(1))),
   )
   return states.map { (file, name, shown) ->
     val end = (shown as? InstallShown.Ran)?.let { installEnd(it.install.run, name, minimumOf("claude"), "/Users/me", signIn = true, canUpdate = true, on = true) }

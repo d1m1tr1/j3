@@ -87,6 +87,18 @@ val AGENT_CATALOG: List<AgentCatalogEntry> = listOf(
 /** Who makes the agent [agentId] and which account it needs; null for one that j3 does not help to install. */
 fun makerLine(agentId: String): String? = if (agentId in MAKER_COMMANDS) versionWord("maker.$agentId") else null
 
+/**
+ * The maker's page of the plans of the agent [agentId]; null where j3 links none. Read on 2026-12-25, and read again for each
+ * release as the install commands are. Antigravity's names a plan for nothing with a personal Google account; Claude Code is not in
+ * the free plan of Claude; OpenAI's pages do not agree about Codex in the free plan, so that its line does not name one.
+ */
+fun makerPlans(agentId: String): String? = when (agentId) {
+  "antigravity" -> "https://antigravity.google/pricing"
+  "claude" -> "https://claude.com/pricing"
+  "codex" -> "https://learn.chatgpt.com/docs/pricing"
+  else -> null
+}
+
 private const val MARK_INK = 0x1E1F22L
 
 /** The letter mark of [entry] as the board draws it: the letter in dark ink on the agent's colour. */

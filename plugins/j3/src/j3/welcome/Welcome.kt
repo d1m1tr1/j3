@@ -71,8 +71,8 @@ internal data class WelcomeInstalled(val row: j3.settings.WelcomeAgentRow, val o
                                      /** What `Update` in it is for. */
                                      val update: j3.settings.UpdateOffer? = null)
 
-/** An agent that is not there: who makes it and which account it needs. [installs]: j3 can help to install it. */
-internal data class WelcomeOther(val id: String, val name: String, val line: String, val installs: Boolean)
+/** An agent that is not there: who makes it and which account it needs. [installs]: j3 can help to install it. [plans]: the maker's page of its plans. */
+internal data class WelcomeOther(val id: String, val name: String, val line: String, val installs: Boolean, val plans: String? = null)
 
 /** The agents of the welcome page (board V10). [looking]: j3 still looks for some, [more] of them have no row yet. */
 internal data class WelcomeAgents(val installed: List<WelcomeInstalled>, val others: List<WelcomeOther>, val looking: Boolean = false, val more: Int = 0) {
@@ -105,7 +105,7 @@ internal fun welcomeGroups(all: List<Pair<String, String>>, ready: Map<String, R
     WelcomeInstalled(j3.settings.welcomeAgentRow(id, name, null), emptyList(), switch = null, used = false)
   }
   if (open > 0) return WelcomeAgents(installed + checking, emptyList(), looking = true, more = open - checking.size)
-  val others = all.filter { missing(it.first) }.map { (id, name) -> WelcomeOther(id, name, j3.agents.makerLine(id).orEmpty(), installs(id)) }
+  val others = all.filter { missing(it.first) }.map { (id, name) -> WelcomeOther(id, name, j3.agents.makerLine(id).orEmpty(), installs(id), j3.agents.makerPlans(id)) }
   return WelcomeAgents(installed, others.sortedBy { it.name.lowercase() })
 }
 

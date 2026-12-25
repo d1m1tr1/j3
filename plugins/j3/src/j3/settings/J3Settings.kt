@@ -122,6 +122,8 @@ data class SettingsValues(
   val suggestNextMessage: Boolean = true,
   /** Settings › Agents › Send messages to Antigravity while it works (#120): they go as a second prompt. On by default; off: they wait for the end of the turn. */
   val steerAntigravity: Boolean = true,
+  /** Settings › Agents › Keep the computer awake while agents work (#132). On by default. */
+  val keepAwake: Boolean = true,
   /** Settings › Appearance › Motion: System follows macOS Reduce motion, power save and remote sessions; On always moves; Off never does. */
   val motion: j3.ui.kit.MotionSetting = j3.ui.kit.MotionSetting.SYSTEM,
   /** Saved GitHub Projects v2 board choice per project path (#92). */

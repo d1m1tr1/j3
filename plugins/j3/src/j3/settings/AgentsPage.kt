@@ -106,6 +106,9 @@ const val LOOK_SETTING: String = "Look for new versions of agents"
 /** The switch of the adapter that comes in the background (#111). */
 val ADAPTER_SETTING: String = settingsPageWord("adapters.title")
 
+/** The switch that keeps the computer awake (#132). */
+val AWAKE_SETTING: String = settingsPageWord("awake.title")
+
 /** The switch of the suggested next message (#91), and what it says under it. */
 val SUGGEST_SETTING: String = settingsPageWord("suggest.title")
 
@@ -267,8 +270,10 @@ internal class AgentsPageActions(
   val flipSuggest: (Boolean) -> Unit = {},
   /** A press of `Send messages to Antigravity while it works`. */
   val flipAntigravity: (Boolean) -> Unit = {},
-  /** A press of `Download the adapter of Claude Code in the background`. */
+  /** A press of `Download adapters in the background`. */
   val flipAdapters: (Boolean) -> Unit = {},
+  /** A press of `Keep the computer awake while agents work`. */
+  val flipAwake: (Boolean) -> Unit = {},
   /** A press of the link in the line of an adapter. */
   val adapter: (AgentsPageRow, AdapterLink) -> Unit = { _, _ -> },
 )
@@ -299,6 +304,10 @@ internal fun AgentsPageContent(
   stillAsks: Boolean = false,
   /** `Send messages to Antigravity while it works` (#120): on or off. Null: no such row. */
   steerAntigravity: Boolean? = null,
+  /** `Keep the computer awake while agents work` (#132): on or off. Null: no such card. */
+  awake: Boolean? = null,
+  /** It is on, and this system does not let j3 do it. */
+  awakeCannot: Boolean = false,
   tab: AgentTab = AgentTab.SETUP,
   /** Shows the group `Not installed` first, once. */
   toOthers: Boolean = false,
@@ -319,7 +328,11 @@ internal fun AgentsPageContent(
         verticalArrangement = Arrangement.spacedBy(S.s3),
       ) {
         when (tab) {
-          AgentTab.SETUP -> AgentSetup(rows, dropped, actions, editable, look != null, pathSkip, toOthers)
+          AgentTab.SETUP -> AgentSetup(rows, dropped, actions, editable, look != null, pathSkip, toOthers) {
+            if (awake != null) SettingsCard {
+              VersionSwitch(AWAKE_SETTING, SourceLine(settingsPageWord("awake.note"), null, null, ""), awake, editable, warning = settingsPageWord("awake.cannot").takeIf { awake && awakeCannot }) { actions.flipAwake(!awake) }
+            }
+          }
           AgentTab.UPDATES -> SettingsCard {
             if (look != null) {
               VersionSwitch(LOOK_SETTING, switchNote(j3.agents.NEWEST_HOSTS, j3.agents.THIS_MACHINE), look, editable) { actions.flipLook(!look) }
@@ -365,6 +378,8 @@ private fun SettingsDividerLine() = Box(Modifier.fillMaxWidth().height(KitSpace.
 private fun AgentSetup(
   rows: List<AgentsPageRow>, dropped: Int, actions: AgentsPageActions, editable: Boolean, canCheck: Boolean, pathSkip: String?,
   toOthers: Boolean,
+  /** What stands under the list. */
+  under: @Composable () -> Unit,
 ) {
   val (installed, others) = grouped(rows)
   if (dropped > 0) WarningRow(droppedAgentWarning(dropped)) { actions.dismiss() }
@@ -405,10 +420,11 @@ private fun AgentSetup(
   }
   pathSkip?.let { PathSkipLine(it) }
   PageButton("Add agent…", enabled = editable, press = actions.add)
+  under()
 }
 
 @Composable
-private fun VersionSwitch(title: String, note: SourceLine, on: Boolean, editable: Boolean, flip: () -> Unit) {
+private fun VersionSwitch(title: String, note: SourceLine, on: Boolean, editable: Boolean, warning: String? = null, flip: () -> Unit) {
   Row(
     Modifier.fillMaxWidth(),
     horizontalArrangement = Arrangement.spacedBy(S.s3), verticalAlignment = Alignment.CenterVertically,
@@ -416,6 +432,7 @@ private fun VersionSwitch(title: String, note: SourceLine, on: Boolean, editable
     Column(Modifier.weight(1f)) {
       Text(title, color = Kit.colors.ink, style = Kit.type.body)
       SourceLineText(note)
+      warning?.let { Text(it, Modifier.padding(top = S.s1), color = Kit.colors.warning, style = Kit.type.secondary) }
     }
     PageSwitch(on, title, enabled = editable, flip = flip)
   }
@@ -922,6 +939,8 @@ internal class J3AgentsConfigurable(
       // Stored at the press. The threads hear of it at once ([j3.sessions.ThreadSessions]).
       flipSuggest = { on -> service.change { it.copy(suggestNextMessage = on) } },
       flipAntigravity = { on -> service.change { it.copy(steerAntigravity = on) } },
+      // Stored at the press. The lock is let go or taken at once ([j3.power.KeepAwakeService]).
+      flipAwake = { on -> service.change { it.copy(keepAwake = on) } },
       // Stored at the press. A download that runs goes on: it is the user's own to have.
       flipAdapters = { on -> service.change { it.copy(adapterFetch = on) } },
       adapter = { row, link ->
@@ -964,6 +983,7 @@ internal class J3AgentsConfigurable(
       androidx.compose.runtime.LaunchedEffect(stored.agentPrograms, stored.customAgents) { followStored() }
       val hidden = stored.hiddenAgents.toSet()
       val lookOn = stored.agentVersionLook
+      val awakeCannot by j3.power.KeepAwakeService.getInstance().cannot.collectAsState()
       val asking by j3.sessions.ThreadSessions.getInstance().suggesting.asking.collectAsState()
       val shown = revision.let { agentsShown(AgentDefinitions.all().map { AgentShown(it.id, it.name, it.custom?.command) }, held.custom) }
       val rows = pageRows(shown, j3.agents.AGENT_CATALOG) { agent ->
@@ -1007,6 +1027,7 @@ internal class J3AgentsConfigurable(
         talk = talkRows, pathSkip = pathSkip, look = lookOn, adapters = stored.adapterFetch, j3Look = stored.j3VersionLook,
         suggest = stored.suggestNextMessage, stillAsks = asking.values.any { it == AgentDefinitions.claude.id },
         steerAntigravity = stored.steerAntigravity,
+        awake = stored.keepAwake, awakeCannot = awakeCannot,
         pickTalk = talk::pick, tab = tab, toOthers = toOthers,
       )
     }.also {

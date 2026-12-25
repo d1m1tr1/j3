@@ -358,7 +358,9 @@ class AgentProgramFinder(
     val found = AgentProbe().cli(agentId, env(), located(agentId, page))
     // Read this moment: the next start need not read it again. Not over what an update or another look put in meanwhile.
     if (page == null && found?.version != null) found.program?.let { versions.put(it, found.version, began = before) }
-    return found?.copy(updatesOff = updatesOff(agentId))
+    // What WinGet installed is updated by WinGet alone, whatever the program's help lists.
+    val byWinGet = found?.program?.let { installOf(agentId, it.mark.realPath, home, null, ON_WINDOWS, null)?.way } == InstallWay.WINGET
+    return found?.copy(updates = found.updates && !byWinGet, updatesOff = updatesOff(agentId))
   }
 
   /**

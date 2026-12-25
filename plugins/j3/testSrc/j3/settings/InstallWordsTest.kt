@@ -33,6 +33,18 @@ class InstallWordsTest {
   }
 
   @Test
+  fun `what each command does on Windows`() {
+    fun command(id: String, way: MakerWay) = MAKER_COMMANDS.getValue(id).first { it.way == way && it.system == j3.agents.MakerSystem.WINDOWS }
+    val seen = "Downloads a script from claude.ai and runs it in PowerShell at once. You do not see the script first."
+    assertEquals(seen, whatItDoes(command("claude", MakerWay.INSTALLER)))
+    assertEquals(seen.replace("claude.ai", "antigravity.google"), whatItDoes(command("antigravity", MakerWay.INSTALLER)))
+    assertEquals(seen.replace("claude.ai", "chatgpt.com") + " It adds its folder to your PATH.", whatItDoes(command("codex", MakerWay.INSTALLER)))
+    assertEquals("WinGet, the package manager of Windows, downloads the program, compares its checksum and installs it.", whatItDoes(command("claude", MakerWay.WINGET)))
+    assertEquals("WinGet, because it was not found", notOfferedWords(command("claude", MakerWay.WINGET), NotOffered.Missing("winget"), "Claude Code"))
+    assertEquals("Installer, because PowerShell was not found", notOfferedWords(command("claude", MakerWay.INSTALLER), NotOffered.Missing("PowerShell"), "Claude Code"))
+  }
+
+  @Test
   fun `why a way is not offered`() {
     val npm = command("copilot", MakerWay.NPM)
     fun words(why: NotOffered) = notOfferedWords(npm, why, "GitHub Copilot CLI")
