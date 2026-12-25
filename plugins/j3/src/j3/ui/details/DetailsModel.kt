@@ -103,7 +103,20 @@ internal class DetailsModel(
   private val version: (J3Thread) -> VersionFacts? = { null },
   /** Whether the reviewer of a thread can review (reads a file); null for a thread that has none, and for a caller that does not look. */
   private val reviewer: (J3Thread) -> j3.review.ReviewFit? = { null },
+  /** The background runs of a thread (`runs.json`); empty for a caller that does not read them. */
+  private val runs: (String) -> List<j3.threads.RunRecord> = { emptyList() },
+  /** The waiting messages of other threads (`waiting-messages.json`); empty for a caller that does not read them. */
+  private val waitingFiles: (String) -> List<j3.threads.WaitingMessage> = { emptyList() },
 ) {
+  /** The findings of the last ended review that was looked at, with when it changed: its conversation can stand on disk, and Details looks every second. */
+  @Volatile private var lastFindings: Triple<String, Long, Int?>? = null
+
+  private fun findingsOf(review: J3Thread): Int? {
+    val changed = review.lastEndAt ?: review.updatedAt
+    lastFindings?.let { (id, at, count) -> if (id == review.id && at == changed) return count }
+    return reviewFindings(visibleItems(transcript(review.id))).also { lastFindings = Triple(review.id, changed, it) }
+  }
+
   fun facts(ask: DetailsAsk, nowMs: Long = System.currentTimeMillis()): DetailsFacts {
     val state = ask.state
     val shown = state?.let { thread(it.threadId) }
@@ -146,6 +159,20 @@ internal class DetailsModel(
     val card = needsYou(shown, items, nowMs)
     val agents = j3.ui.threadAgents(shown, items) { AgentDefinitions.byId(it)?.name }
     val place = ask.space?.let { space -> SpacePlace(space.name, if (state.scratch) "" else alsoIn(shown.projectPath, space.id, space.all)) }
+    val evidence = j3.ui.chat.evidenceRows(items, state.scripts, nowMs, live = shown.state == j3.threads.ThreadState.WORKING || shown.state == j3.threads.ThreadState.WAITING)
+    val allThreads = threads()
+    val reviewerFit = reviewer(shown)
+    val work = threadWork(
+      thread = shown,
+      items = items,
+      evidence = evidence,
+      runs = runs(shown.id),
+      waitingFiles = waitingFiles(shown.id),
+      reviewerFit = reviewerFit,
+      reviews = allThreads,
+      findings = ::findingsOf,
+      threadTitle = { id -> thread(id)?.title },
+    )
     return quietFacts(DetailsFacts(
       title = state.title, threadId = shown.id,
       needsYou = card,
@@ -153,7 +180,7 @@ internal class DetailsModel(
       lastSaid = shown.lastSaid?.lineSequence()?.firstOrNull()?.let { j3.ui.chat.visible(j3.git.shownLine(it)) }?.takeIf { it.isNotBlank() },
       workspace = workspace(state, home, commandRows(state.scripts, emptyMap()), place),
       waits = shown.waits.filter { it.outcome == null }.map { WaitRow(it.id, j3.talk.waitTarget(it), it.startedAt, j3.ui.chat.githubLink(it.url), it.lastErrorAt != null) },
-      now = nowBesideCard(now(shown, items, nowMs, j3.ui.chat.evidenceRows(items, state.scripts, nowMs, live = shown.state == j3.threads.ThreadState.WORKING || shown.state == j3.threads.ThreadState.WAITING)), card),
+      now = nowBesideCard(now(shown, items, nowMs, evidence), card),
       documents = documents,
       // The notes of a thread that has started: read here, bounded, never through a link. Show a short preview of open items on request.
       notes = (if (started) notes(shown.id) else null)?.takeIf { Files.isRegularFile(it, LinkOption.NOFOLLOW_LINKS) }
@@ -162,9 +189,10 @@ internal class DetailsModel(
       usage = usage(shown.usage, nowMs / 1000, agent?.usageCommand?.takeIf { started }, turns, agents),
       snapshots = snapshots(state.snapshots, messages, worktree != null),
       thread = threadRows(shown, detailsAgentName(shown.agentId, agent?.name ?: shown.agentId), turns, nowMs, java.time.ZoneId.systemDefault(), started, choices(shown), agents, version(shown)?.let(::versionRow),
-                          j3.review.reviewerRow(shown, reviewer(shown), if (shown.reviewer == null) null else j3.review.runningReview(threads(), shown.id))),
+                          j3.review.reviewerRow(shown, reviewerFit, if (shown.reviewer == null) null else j3.review.runningReview(allThreads, shown.id))),
       started = started,
       artifacts = (if (started) artifacts(shown) else null)?.let { detailsArtifacts(it) },
+      work = work,
     ))
   }
 
