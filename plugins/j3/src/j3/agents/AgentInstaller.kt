@@ -2,8 +2,8 @@ package j3.agents
 
 import com.intellij.openapi.diagnostic.logger
 import j3.J3Paths
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.asExecutor
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.future.asDeferred
 import java.io.IOException
 import java.net.URI
@@ -12,6 +12,7 @@ import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.nio.file.FileSystems
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.PosixFilePermission
@@ -40,27 +41,110 @@ data class AgentPackage(
   val leftOut: Set<String> = emptySet(),
 )
 
+/** How the install of an adapter stands in this run of j3. */
+internal sealed interface InstallState {
+  data object Idle : InstallState
+
+  /** [done] bytes of [of] are there; null: not counted. */
+  data class Running(val done: Long, val of: Long?) : InstallState
+  data object Done : InstallState
+  data class Failed(val message: String) : InstallState
+}
+
+/** What an install says while it runs, on its own thread. */
+internal interface InstallReport {
+  /** What a thread that waits shows. */
+  fun say(text: String)
+  fun read(done: Long, of: Long?)
+}
+
 /**
  * An adapter that j3 installs once for the whole app. The install runs on a thread of its own, one at a time. A start
- * that waits for it can stop waiting at any moment: the install goes on, and the next start gets what it made.
+ * that waits for it can stop waiting at any moment: the install goes on, and the next start gets what it made. Both
+ * [installed] and [install] get the environment of the one that asks first.
  */
-internal class SharedInstall(private val installed: () -> Path?, private val install: () -> Path) {
-  /** The install that runs or ran last. Guarded by this. */
-  private var running: CompletableFuture<Path>? = null
+internal class SharedInstall<T : Any>(private val installed: (Map<String, String>) -> T?, private val install: (Map<String, String>, InstallReport) -> T) {
+  private class Run<T>(val future: CompletableFuture<T>) {
+    lateinit var thread: Thread
+    var words: String? = null
+    val hearers = ArrayList<(String) -> Unit>()
+  }
 
-  /** The program of the adapter: the one on the disk, or the one the install makes. [downloading] is called before the wait. */
-  suspend fun command(downloading: () -> Unit): Path {
-    installed()?.let { return it }
-    downloading()
-    val pending = synchronized(this) {
-      running?.takeIf { !it.isDone } ?: CompletableFuture.supplyAsync(install, Dispatchers.IO.asExecutor()).also { running = it }
+  /** The install that runs or ran last. Guarded by this. */
+  private var running: Run<T>? = null
+  private var stopped = false
+
+  private val _state = MutableStateFlow<InstallState>(InstallState.Idle)
+  val state: StateFlow<InstallState> = _state
+
+  /** What is on the disk now; it installs nothing. Not on the UI thread. */
+  fun ready(env: Map<String, String> = emptyMap()): T? = installed(env)
+
+  /** The adapter: the one on the disk, or the one the install makes. [say] gets the words of the install while this waits. */
+  suspend fun command(env: Map<String, String> = emptyMap(), say: (String) -> Unit): T {
+    installed(env)?.let { return it }
+    val run = synchronized(this) {
+      if (stopped) throw InstallStopped()
+      val run = running?.takeIf { !it.future.isDone } ?: begin(env)
+      run.words?.let(say)
+      run.hearers += say
+      run
     }
-    return pending.asDeferred().await()
+    try {
+      return run.future.asDeferred().await()
+    }
+    finally {
+      synchronized(this) { run.hearers -= say }
+    }
+  }
+
+  /** Begins an install. Under this. */
+  private fun begin(env: Map<String, String>): Run<T> {
+    val run = Run<T>(CompletableFuture())
+    val report = object : InstallReport {
+      override fun say(text: String) = synchronized(this@SharedInstall) {
+        run.words = text
+        run.hearers.toList().forEach { it(text) }
+      }
+
+      override fun read(done: Long, of: Long?) {
+        _state.value = InstallState.Running(done, of)
+      }
+    }
+    _state.value = InstallState.Running(0, null)
+    // Of its own, so that the end of j3 can interrupt it and nothing else.
+    run.thread = Thread({
+      try {
+        val made = install(env, report)
+        _state.value = InstallState.Done
+        run.future.complete(made)
+      }
+      catch (e: Throwable) {
+        _state.value = InstallState.Failed(e.message.orEmpty())
+        run.future.completeExceptionally(e)
+      }
+    }, "j3 adapter install").apply { isDaemon = true }
+    running = run
+    run.thread.start()
+    return run
+  }
+
+  /** j3 ends: ends the install that runs, waits [waitMs] at most until it took its half away, and begins none any more. */
+  fun stop(waitMs: Long) {
+    val thread = synchronized(this) {
+      stopped = true
+      running?.thread
+    } ?: return
+    thread.interrupt()
+    thread.join(waitMs)
   }
 }
 
 /** Something went wrong installing an agent. The message is written for the user and shown in the thread as it is. */
-class AgentInstallException(message: String) : Exception(message)
+open class AgentInstallException(message: String) : Exception(message)
+
+/** j3 ends while an adapter is installed. */
+internal class InstallStopped : AgentInstallException("The download was stopped, because j3 is closing.")
 
 /**
  * Downloads an agent adapter into `<root>/<id>/<version>/`, after checking the archive against its published checksum.
@@ -68,7 +152,8 @@ class AgentInstallException(message: String) : Exception(message)
  */
 class AgentInstaller(
   private val root: Path = J3Paths.agents(),
-  private val download: (url: String, target: Path) -> Unit = ::httpDownload,
+  /** Told how many bytes are there so far. */
+  private val download: (url: String, target: Path, read: (Long) -> Unit) -> Unit = ::httpDownload,
 ) {
   /**
    * The executable of an installed package, or null when it is not installed. One of the same version that was unpacked
@@ -76,29 +161,21 @@ class AgentInstaller(
    */
   fun installed(pkg: AgentPackage): Path? = commandPath(pkg).takeIf { Files.isExecutable(it) && madeOf(versionDir(pkg)).equals(pkg.sha256, ignoreCase = true) }
 
-  /** The sum of the archive that [folder] was unpacked from; null when it does not say. */
-  private fun madeOf(folder: Path): String? = try {
-    Files.readString(folder.resolve(MADE_OF)).trim()
-  }
-  catch (_: IOException) {
-    null
-  }
-
   /** One install at a time in the whole app: two threads that both need the agent must not download it twice or undo each other. */
-  fun install(pkg: AgentPackage): Path = synchronized(INSTALL_LOCK) { installLocked(pkg) }
+  fun install(pkg: AgentPackage, read: (Long) -> Unit = {}): Path = synchronized(INSTALL_LOCK) { installLocked(pkg, read) }
 
   @OptIn(ExperimentalPathApi::class)
-  private fun installLocked(pkg: AgentPackage): Path {
+  private fun installLocked(pkg: AgentPackage, read: (Long) -> Unit): Path {
     installed(pkg)?.let { return it }
     val agentDir = root.resolve(pkg.id)
     val existedBefore = agentDir.exists()
     Files.createDirectories(agentDir)
     // Unpack beside the final place and move in one step, so a half-installed agent is never found by installed().
-    val staging = Files.createTempDirectory(agentDir, "installing-")
+    val staging = Files.createTempDirectory(agentDir, STAGING)
     try {
       val archive = staging.resolve("archive")
       try {
-        download(pkg.archiveUrl, archive)
+        download(pkg.archiveUrl, archive, read)
       }
       catch (e: IOException) {
         throw AgentInstallException("Could not download the ${pkg.name}: ${e.message}")
@@ -120,9 +197,7 @@ class AgentInstaller(
       }
       command.toFile().setExecutable(true)
       Files.writeString(unpacked.resolve(MADE_OF), pkg.sha256)
-      val target = versionDir(pkg)
-      target.deleteRecursively()
-      Files.move(unpacked, target, StandardCopyOption.ATOMIC_MOVE)
+      replaceFolder(unpacked, versionDir(pkg))
       return commandPath(pkg)
     }
     finally {
@@ -133,10 +208,6 @@ class AgentInstaller(
 
   private companion object {
     val LOG = logger<AgentInstaller>()
-    val INSTALL_LOCK = Any()
-
-    /** The file of j3's in the folder of an adapter. */
-    const val MADE_OF = ".j3-archive"
   }
 
   private fun unsafe(pkg: AgentPackage) = AgentInstallException("The ${pkg.name} archive is not safe to unpack. Nothing was installed.")
@@ -219,27 +290,93 @@ class AgentInstaller(
   }
 }
 
+/** One install, and one clean-up of half ones, at a time in the whole app. */
+internal val INSTALL_LOCK = Any()
+
+/** The file of j3's in the folder of an adapter: the sum of the archive it was unpacked from, or [NpmAdapter.mark]. */
+internal const val MADE_OF = ".j3-archive"
+
+/** What the adapter in [folder] was made of; null when it does not say. */
+internal fun madeOf(folder: Path): String? = try {
+  Files.readString(folder.resolve(MADE_OF)).trim()
+}
+catch (_: IOException) {
+  null
+}
+
+/** What the folder of an install that runs begins with. The rest is a number. */
+internal const val STAGING = "installing-"
+
+/** Puts [made] in the place of [target]. What was there goes out of the way first and is deleted only when the new one is in its place. */
+@OptIn(ExperimentalPathApi::class)
+internal fun replaceFolder(made: Path, target: Path) {
+  val old = if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) Files.move(target, goingPlace(target), StandardCopyOption.ATOMIC_MOVE) else null
+  try {
+    Files.move(made, target, StandardCopyOption.ATOMIC_MOVE)
+  }
+  catch (e: IOException) {
+    old?.let { Files.move(it, target, StandardCopyOption.ATOMIC_MOVE) }
+    throw e
+  }
+  // One that cannot be deleted whole is no version any more, and goes at the next start.
+  old?.let { runCatching { it.deleteRecursively() } }
+}
+
 /** How long the download of an adapter may take. */
 internal const val DOWNLOAD_LIMIT_MINUTES = 15L
 
-private fun httpDownload(url: String, target: Path) {
-  val client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NORMAL).connectTimeout(Duration.ofSeconds(30)).build()
+/** How many bytes come between two words of a download. */
+private const val READ_STEP = 256 * 1024L
+
+private fun httpDownload(url: String, target: Path, read: (Long) -> Unit) {
+  val client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NORMAL).connectTimeout(Duration.ofSeconds(30))
+    .proxy(withEnvironmentProxy(settingsProxy(), System.getenv())).also { builder -> settingsProxyLogin()?.let(builder::authenticator) }.build()
   val request = HttpRequest.newBuilder(URI.create(url)).GET().build()
   // The request's own timeout only covers the wait for the first byte; this bounds the whole download.
-  val pending = client.sendAsync(request, HttpResponse.BodyHandlers.ofFile(target))
+  val pending = client.sendAsync(request) { info ->
+    if (info.statusCode() == 200) Counted(HttpResponse.BodySubscribers.ofFile(target), read) else HttpResponse.BodySubscribers.replacing(target)
+  }
   val response = try {
     pending.get(DOWNLOAD_LIMIT_MINUTES, TimeUnit.MINUTES)
   }
-  catch (e: TimeoutException) {
+  catch (_: TimeoutException) {
     pending.cancel(true)
     throw IOException("it took longer than $DOWNLOAD_LIMIT_MINUTES minutes")
   }
-  catch (e: InterruptedException) {
+  catch (_: InterruptedException) {
     pending.cancel(true)
-    throw IOException("the download was interrupted")
+    throw InstallStopped()
   }
   catch (e: ExecutionException) {
     throw IOException(e.cause?.message ?: "the connection failed")
   }
+  finally {
+    // Not close(), which waits for what still runs.
+    client.shutdownNow()
+  }
   if (response.statusCode() != 200) throw IOException("the server answered ${response.statusCode()}")
+}
+
+/** Hands the body on to [to], and tells [read] how many bytes came: at each [READ_STEP] and at the end. */
+private class Counted(private val to: HttpResponse.BodySubscriber<Path>, private val read: (Long) -> Unit) : HttpResponse.BodySubscriber<Path> {
+  private var done = 0L
+  private var told = 0L
+
+  override fun getBody() = to.body
+  override fun onSubscribe(subscription: java.util.concurrent.Flow.Subscription) = to.onSubscribe(subscription)
+
+  override fun onNext(item: List<java.nio.ByteBuffer>) {
+    done += item.sumOf { it.remaining() }
+    to.onNext(item)
+    if (done - told < READ_STEP) return
+    told = done
+    read(done)
+  }
+
+  override fun onError(problem: Throwable) = to.onError(problem)
+
+  override fun onComplete() {
+    if (told != done) read(done)
+    to.onComplete()
+  }
 }

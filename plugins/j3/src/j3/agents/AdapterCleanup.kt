@@ -25,6 +25,26 @@ private fun isLeftover(name: String): Boolean {
   return isVersion(version) && name.substringAfterLast('-').let { it.length == 19 && it.all(Char::isDigit) }
 }
 
+/** The place that the folder [version] goes to while it is deleted, beside it. */
+internal fun goingPlace(version: Path): Path = version.resolveSibling(GOING + version.fileName + "-" + "%019d".format(System.nanoTime().coerceAtLeast(0)))
+
+/** The folders of the adapters under `agents`: j3 cleans up in no other. */
+private val ADAPTER_FOLDERS = listOf("claude-acp", "codex-acp")
+
+/** Deletes what an abrupt end of j3 left under [root]: the folders of installs that ended half, and of versions that were being deleted. For the start of j3; an install that runs already is not touched. */
+fun removeHalfInstalls(root: Path): Unit = synchronized(INSTALL_LOCK) {
+  for (id in ADAPTER_FOLDERS) {
+    val folder = root.resolve(id)
+    if (!Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) continue
+    val there = try { Files.newDirectoryStream(folder).use { it.toList() } } catch (_: IOException) { continue }
+    for (each in there) {
+      val name = each.fileName.toString()
+      val half = name.startsWith(STAGING) && name.length > STAGING.length && name.removePrefix(STAGING).all(Char::isDigit)
+      if ((half || isLeftover(name)) && Files.isDirectory(each, LinkOption.NOFOLLOW_LINKS)) delete(each)
+    }
+  }
+}
+
 private fun isVersion(name: String): Boolean = '.' in name && VERSION.matches(name)
 
 /**
@@ -53,7 +73,7 @@ fun removeOldAdapters(root: Path, pkg: AgentPackage, running: () -> List<String>
       if (commands.any { command -> places.any { it in command } }) continue
       if (each.toRealPath() != each) continue
       // Out of the way in one step: half a folder is never found by its version.
-      val going = Files.move(each, folder.resolve(GOING + version + "-" + "%019d".format(System.nanoTime().coerceAtLeast(0))), StandardCopyOption.ATOMIC_MOVE)
+      val going = Files.move(each, goingPlace(each), StandardCopyOption.ATOMIC_MOVE)
       gone += version
       delete(going)
     }

@@ -247,7 +247,10 @@ object AgentDefinitions {
   val claudePackage: AgentPackage? = claudePackageHere()
 
   /** The install of [claudePackage]: a start that stops waiting for it leaves it running for the next one. */
-  private val claudeInstall = claudePackage?.let { pkg -> SharedInstall({ AgentInstaller().installed(pkg) }, { AgentInstaller().install(pkg) }) }
+  private val claudeInstall = claudePackage?.let { pkg -> SharedInstall({ AgentInstaller().installed(pkg) }, { _, report ->
+    report.say(downloadText(pkg))
+    AgentInstaller().install(pkg) { report.read(it, pkg.megabytes * 1_000_000L) }
+  }) }
 
   /** Claude Code, using the sign-in the user already has. The adapter is downloaded the first time it is needed. */
   val claude = AgentDefinition(
@@ -284,7 +287,7 @@ object AgentDefinitions {
       var waited = false
       val command = claudeInstall.command {
         waited = true
-        onStatus(downloadText(claudePackage))
+        onStatus(it)
       }
       // A download takes minutes: what was found before it can be gone, or another one.
       if (waited) ready = AgentPrograms.ready("claude")

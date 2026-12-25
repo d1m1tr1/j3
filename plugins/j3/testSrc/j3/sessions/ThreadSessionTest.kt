@@ -461,7 +461,7 @@ class ThreadSessionTest {
       val downloading = CompletableDeferred<Unit>()
       val release = java.util.concurrent.CountDownLatch(1)
       // As the Claude adapter's download: a blocking install, shared by the app.
-      val install = j3.agents.SharedInstall({ null }, {
+      val install = j3.agents.SharedInstall<java.nio.file.Path>({ null }, { _, _ ->
         downloading.complete(Unit)
         release.await()
         program
