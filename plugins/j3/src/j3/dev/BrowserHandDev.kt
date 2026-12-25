@@ -109,6 +109,8 @@ private class HandPages : AutoCloseable {
 
 private enum class Place(val y: Int) { PAGE(420), LINK(130), FIELD(172), PASSWORD(212), WORDS(250), PICTURE(300) }
 
+private val SIDES = listOf("Threads", "Files", "Changes")
+
 /** What the clipboard held, kept whole: after a change its owner gives nothing more. */
 private class KeptClip(from: Transferable?) : Transferable {
   private val data = listOf(DataFlavor.stringFlavor, DataFlavor.imageFlavor, DataFlavor.javaFileListFlavor)
@@ -133,10 +135,15 @@ internal suspend fun browserHand(project: Project, only: List<String>, remember:
   val bounds = window.bounds
   val pages = HandPages().also { it.start() }
   val hand = Hand(project, pages, window, remember, frame)
+  // As a person finds it first: the side windows shut. They are put back at the end, also what a part opens.
+  val sides = withContext(Dispatchers.EDT) { ToolWindowManager.getInstance(project).let { all -> SIDES.mapNotNull(all::getToolWindow).filter { it.isVisible } } }
+  withContext(Dispatchers.EDT) { hand.shutSides() }
   val failed = ArrayList<String>()
   val parts = listOf<Pair<String, suspend () -> String>>(
-    "menus" to hand::menus, "edit" to hand::edit, "copy" to hand::copy, "zoom" to hand::zoom, "save" to hand::save, "message" to hand::message, "keys" to hand::keys, "tab" to hand::tabKeys,
-    "split" to hand::split, "narrow" to hand::narrow, "rename" to hand::rename)
+    "menus" to hand::menus, "edit" to hand::edit, "copy" to hand::copy, "zoom" to hand::zoom, "message" to hand::message, "keys" to hand::keys, "tab" to hand::tabKeys,
+    "split" to hand::split, "narrow" to hand::narrow, "rename" to hand::rename,
+    // Last: its dialogs take the focus with them.
+    "save" to hand::save)
   try {
     withContext(Dispatchers.EDT) { window.toFront(); window.requestFocus() }
     for ((name, run) in parts) {
@@ -156,6 +163,8 @@ internal suspend fun browserHand(project: Project, only: List<String>, remember:
     withContext(NonCancellable + Dispatchers.EDT + ModalityState.any().asContextElement()) {
       MenuSelectionManager.defaultManager().clearSelectedPath()
       hand.close()
+      hand.shutSides()
+      for (side in sides) side.show()
       window.bounds = bounds
       if (theme != null) { laf.setCurrentLookAndFeel(theme, false); laf.updateUI() }
       CopyPasteManager.getInstance().setContents(if (clip.transferDataFlavors.isEmpty()) StringSelection("") else clip)
@@ -225,6 +234,10 @@ private class Hand(
     tab = open("hand", thread)
     until("the picture") { pages.asked.count { it == "four-colours.png" } > before }
     delay(300)
+  }
+
+  fun shutSides() {
+    for (id in SIDES) ToolWindowManager.getInstance(project).getToolWindow(id)?.hide()
   }
 
   fun close() {
@@ -413,11 +426,15 @@ private class Hand(
     try {
       val button = over {
         val (names, places) = UIUtil.uiTraverser(dialog).filterIsInstance<JTextComponent>().filter { it.isShowing && it.isEditable }.partition { it.text == "four-colours.png" }
-        places.first().text = file.parent.toString()
-        names.single().text = file.toString()
+        // The folder, and Enter in its field; then the name.
+        val place = places.single()
+        place.text = file.parent.toString()
+        for (listener in place.keyListeners) listener.keyPressed(KeyEvent(place, KeyEvent.KEY_PRESSED, System.currentTimeMillis(), 0, KeyEvent.VK_ENTER, '\n'))
+        names.single().text = file.fileName.toString()
         checkNotNull(dialog.rootPane.defaultButton) { "no default button" }
       }
-      until("Save stays off") { button.isEnabled }
+      val fields = over { UIUtil.uiTraverser(dialog).filterIsInstance<JTextComponent>().map { "${it.javaClass.name.substringAfterLast('.')}(${it.isShowing},${it.text.takeLast(20)})" }.toList() }
+      until("'${button.text}' stays off, fields=$fields") { button.isEnabled }
       over { button.doClick() }
       until("the save dialog stays") { !dialog.isShowing }
     }
@@ -675,7 +692,8 @@ private class Hand(
           "$id=${event.presentation.isEnabled}"
         }
       }
-      key(KeyEvent.VK_F6, InputEvent.SHIFT_DOWN_MASK)
+      // In the list the key is for the row with the focus, which `rename-shots` has: here only the click counts.
+      if (place == "tab") key(KeyEvent.VK_F6, InputEvent.SHIFT_DOWN_MASK) else ui { controller.renames.begin(thread, j3.ui.RenamePlace.ROW) }
       delay(900)
       val opened = ui { controller.renames.now.value?.place?.name }
       type("Not kept")
@@ -684,10 +702,10 @@ private class Hand(
       // A click into the chat, which is no part of the field.
       ui { panelOf(files.file(thread)).let { mouse(it, Point(it.width / 2, it.height / 3)) } }
       delay(900)
-      said += "$place: from=$began ⇧F6=$opened afterClick=${ui { controller.renames.now.value?.place?.name ?: "closed" }} title=${store.get(thread)?.title}"
+      said += "$place: from=$began field=$opened afterClick=${ui { controller.renames.now.value?.place?.name ?: "closed" }} title=${store.get(thread)?.title}"
       if (ui { controller.renames.now.value } != null) key(KeyEvent.VK_ESCAPE)
     }
-    check(said.all { "closed title=Round the cart totals" in it && "⇧F6=null" !in it }) { said.joinToString("; ") }
+    check(said.all { "closed title=Round the cart totals" in it && "field=null" !in it }) { said.joinToString("; ") }
     return said.joinToString("; ")
   }
 
