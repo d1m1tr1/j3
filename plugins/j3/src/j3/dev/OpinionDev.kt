@@ -158,7 +158,7 @@ internal suspend fun opinionPresses(project: Project, repository: String, rememb
         java.awt.Window.getWindows().filter { it.isShowing }.firstNotNullOfOrNull { window -> named(window.accessibleContext) { it.startsWith("Replay") && "new session" in it } }?.let { it.accessibleAction.doAccessibleAction(0); "pressed" } ?: "NOT FOUND"
       }
       until("the pick is kept", 10_000) { store.get(id)?.reviewer != null }
-      // Three times it went on by itself already: the next result waits for the user.
+      // It went on by itself as often as it may already: the next result waits for the user.
       store.note(id) { it.copy(autoContinueCount = j3.threads.AUTO_CONTINUE_LIMIT) }
       said += "asked=${ask().javaClass.simpleName}"
       val review = store.list().firstOrNull { it.reviewOf?.threadId == id } ?: return (said + "NO REVIEW").joinToString(" | ")

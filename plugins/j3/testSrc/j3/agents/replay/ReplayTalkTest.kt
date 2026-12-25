@@ -25,7 +25,7 @@ class ReplayTalkTest {
     override fun facts(id: String) = ThreadFacts(id, "T", "Replay", "/p", j3.threads.ThreadState.IDLE, null, false)
     override fun all() = listOf(facts("a"), facts("b"))
     // A call that hangs, as one waiting for the user's answer does, until the test ends.
-    override fun send(from: ThreadFacts, to: ThreadFacts, text: String, generation: Long?): String {
+    override fun send(from: ThreadFacts, to: ThreadFacts, text: String, generation: Long?, replaces: String?): String {
       try { Thread.sleep(20_000) } catch (_: InterruptedException) {}
       return "x"
     }

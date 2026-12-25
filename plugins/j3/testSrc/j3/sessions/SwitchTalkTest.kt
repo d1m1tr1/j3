@@ -130,6 +130,7 @@ class SwitchTalkTest {
       assertEquals(emptyList<Pair<String, String>>(), f.heard())
       // One that waits already is not given to the other program either.
       f.level.set(Level.ALLOWED)
+      f.agents.next.canSteer = false
       f.agents.next.holds = { true }
       f.agents.next.answer = { listOf(said) }
       f.receiver.submit("first")
@@ -200,6 +201,8 @@ class SwitchTalkTest {
   @Test
   fun `a queued message of another thread is held for its agent, the sender is told, and Send to Codex gives it to Codex without a start`() = run { f ->
     f.level.set(Level.ALLOWED)
+    // It takes none into a turn, so the message waits.
+    f.agents.next.canSteer = false
     f.agents.next.holds = { it == "first" }
     f.agents.next.answer = { if (it == "first") listOf(said) else listOf(said, ended) }
     f.receiver.submit("first")
@@ -231,6 +234,8 @@ class SwitchTalkTest {
   @Test
   fun `Send to counts for the agent that the user saw on the link`() = run { f ->
     f.level.set(Level.ALLOWED)
+    // It takes none into a turn, so the message waits.
+    f.agents.next.canSteer = false
     f.agents.next.holds = { it == "first" }
     f.agents.next.answer = { if (it == "first") listOf(said) else listOf(said, ended) }
     f.receiver.submit("first")
@@ -247,6 +252,8 @@ class SwitchTalkTest {
   @Test
   fun `after a return a message goes to the agent it was meant for with no new press`() = run { f ->
     f.level.set(Level.ALLOWED)
+    // It takes none into a turn, so the message waits.
+    f.agents.next.canSteer = false
     f.agents.next.holds = { it == "first" }
     f.agents.next.answer = { if (it == "first") listOf(said) else listOf(said, ended) }
     f.receiver.submit("first")
@@ -378,6 +385,8 @@ class SwitchTalkTest {
   fun `a title with a token in it is not told to another thread as it is`() = run { f ->
     f.store.update(f.b) { it.copy(title = "API_KEY=abc123def456 is wrong") }
     f.level.set(Level.ALLOWED)
+    // It takes none into a turn, so the message waits.
+    f.agents.next.canSteer = false
     f.agents.next.holds = { it == "first" }
     f.agents.next.answer = { if (it == "first") listOf(said) else listOf(said, ended) }
     f.receiver.submit("first")

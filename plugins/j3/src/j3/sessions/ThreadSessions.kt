@@ -379,6 +379,13 @@ fun sessionDeliverer(session: (String) -> ThreadSession?): j3.talk.Deliverer = o
   override fun deliver(to: String, from: j3.talk.ThreadFacts, text: String, onDropped: () -> Unit, note: Boolean): Boolean? =
     session(to)?.deliverFromThread(from, text, onDropped, note)
 
+  override fun deliverMessage(to: String, from: j3.talk.ThreadFacts, text: String, onDropped: () -> Unit): j3.talk.Deliverer.Received? =
+    session(to)?.receiveFromThread(from, text, onDropped)
+
+  override fun standing(to: String, id: String): j3.talk.Standing? = session(to)?.standing(id)
+
+  override fun replace(to: String, id: String, sender: String, text: String): Boolean = session(to)?.replaceWaiting(id, sender, text) == true
+
   override fun <T> whileAgentIs(to: String, agent: j3.threads.AgentIdentity, give: () -> T): j3.talk.Deliverer.Held<T>? =
     session(to)?.whileAgentIs(agent, give)
 

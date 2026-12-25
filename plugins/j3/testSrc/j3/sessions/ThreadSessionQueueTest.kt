@@ -140,7 +140,7 @@ class ThreadSessionQueueTest {
   }
 
   @Test
-  fun `queued messages go one per turn in order`() = withTempHome {
+  fun `queued messages go in one turn, in order`() = withTempHome {
     agentTest { background ->
       val f = fixture(background)
       val turn = launch { f.session.send("long") }
@@ -148,9 +148,12 @@ class ThreadSessionQueueTest {
       f.session.queue("count")
       f.session.queue("mode")
       f.session.queue("count")
+      // The agent knows no such text and asks for a permission: what the turn was given is seen before its end.
+      withTimeout(20_000) { while (f.userMessages().size < 4) delay(10) }
+      f.session.stop()
       turn.join()
       assertEquals(listOf("long", "count", "mode", "count"), f.userMessages())
-      assertEquals(listOf("2", "ask", "4"), f.answers().takeLast(3))
+      assertEquals(2, f.store.transcript(f.id).count { j3.ui.chat.startsTurn(it) })
     }
   }
 
@@ -220,10 +223,12 @@ class ThreadSessionQueueTest {
       f.session.queue("mode")
       val now = f.session.queue("count")
       f.session.sendNow(now.id).join()
+      withTimeout(20_000) { while (f.userMessages().size < 3) delay(10) }
+      f.session.stop()
       f.awaitIdle()
       assertEquals(listOf("long", "count", "mode"), f.userMessages())
       assertTrue("Stopped." in f.notices())
-      assertEquals(listOf("2", "ask"), f.answers().takeLast(2))
+      assertEquals(2, f.store.transcript(f.id).count { j3.ui.chat.startsTurn(it) })
       assertTrue((f.answers().first()).length < 200 * 5, "the long turn must have been cut short")
     }
   }

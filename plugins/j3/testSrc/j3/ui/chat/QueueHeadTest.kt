@@ -19,6 +19,7 @@ class QueueHeadTest {
       head(null) to (QueueStatus.PLAIN to null),
       head(QueueHold.AFTER_TURN) to (QueueStatus.AFTER_TURN to null),
       head(QueueHold.AGENT_TAKES_NONE) to (QueueStatus.AFTER_TURN to "This agent can’t take messages until the turn ends."),
+      head(QueueHold.AFTER_ANSWER) to (QueueStatus.PLAIN to "Goes to the agent after you answer."),
       head(QueueHold.STOPPED) to (QueueStatus.PAUSED to "You stopped the turn. Send a message or select Send now to go on."),
       head(QueueHold.FAILED) to (QueueStatus.PAUSED to "The last turn did not end normally. Send a message or select Send now to go on."),
       head(QueueHold.WAITS) to (QueueStatus.PAUSED to "These messages wait for you. Send a message or select Send now to go on."),

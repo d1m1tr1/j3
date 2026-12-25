@@ -82,6 +82,18 @@ fun interface Deliverer {
    */
   fun deliver(to: String, from: ThreadFacts, text: String, onDropped: () -> Unit, note: Boolean): Boolean?
 
+  /** As [deliver] of a message, with the id under which [standing] and [replace] know it. */
+  fun deliverMessage(to: String, from: ThreadFacts, text: String, onDropped: () -> Unit): Received? = deliver(to, from, text, onDropped, note = false)?.let { Received(null, it) }
+
+  /** What was taken: its [id], null when it is not known, and whether it [waits] behind a running turn. */
+  class Received(val id: String?, val waits: Boolean)
+
+  /** Where the message [id] for the thread [to] is now; null for one that is not there. */
+  fun standing(to: String, id: String): Standing? = null
+
+  /** Gives the message [id] that the thread [sender] sent to [to] the words [text]. False when it does not wait there any more. */
+  fun replace(to: String, id: String, sender: String, text: String): Boolean = false
+
   /**
    * Runs [give], which saves and delivers one message to the thread [to], while that thread is sure to keep the agent
    * [agent]. Null, and nothing run, when it has another one or is being given another one. [give] must be short: the
@@ -171,7 +183,45 @@ sealed interface Started {
 fun delivered(title: String): String = "Delivered to \"${oneLine(title)}\"."
 
 /** The same for a message that waits behind the receiver's running turn. */
-fun queued(title: String): String = "Delivered to \"${oneLine(title)}\": it is read when that thread's turn ends."
+fun queued(title: String): String = "Waits in \"${oneLine(title)}\": it goes to the agent when the turn ends."
+
+/** Where a message for a thread is. */
+sealed interface Standing {
+  /** It started a turn. */
+  data object Started : Standing
+
+  /** The agent has it in the turn that runs. */
+  data object InTurn : Standing
+
+  /** It is on its way into the running turn, and the agent has not said that it takes it. */
+  data object OnWay : Standing
+
+  /** It goes when the turn ends, with [others]. */
+  data class Waits(val others: Int) : Standing
+
+  /** It goes into the running turn once the user has answered what the agent asked. */
+  data object AfterAnswer : Standing
+
+  /** It waits for the user: they [stopped] the thread, or it waits for them for another reason. */
+  data class Held(val stopped: Boolean) : Standing
+}
+
+/** What the sender is told of its message for the thread [title]. That the agent read it is never said: nobody knows it. */
+fun standingWords(standing: Standing, title: String): String {
+  val name = oneLine(title)
+  return when (standing) {
+    Standing.Started -> delivered(title)
+    Standing.InTurn -> "Handed to the running turn of \"$name\"."
+    Standing.OnWay -> "On its way to \"$name\": it goes into the running turn, or when that turn ends."
+    is Standing.Waits -> if (standing.others <= 0) queued(title) else "Waits in \"$name\": it goes to the agent with ${standing.others} other${if (standing.others == 1) "" else "s"} when the turn ends."
+    Standing.AfterAnswer -> "Waits in \"$name\": the user is asked something there. It goes to the agent after the answer."
+    is Standing.Held -> if (standing.stopped) "Held: the user stopped \"$name\". The message waits there until the user goes on." else "Held: \"$name\" waits for the user. The message goes when the user goes on there."
+  }
+}
+
+/** The reply to `replaces` with an id that waits no more. */
+fun notChanged(title: String): String =
+  "Not changed: no message of yours with this id waits in \"${oneLine(title)}\". It went to the agent, or it was removed. Send a new message if it is still needed."
 
 /** The sender's notice for a message that waited in a thread and was dropped there unread: the thread deleted, or the message removed. */
 fun goneNotice(title: String): String = "Not delivered: the message was dropped before \"${oneLine(title)}\" read it."
@@ -217,6 +267,8 @@ class TalkService(
   private val levels: (project: String) -> Level = { TalkStore().level(it) },
   /** How long the sender's card waits for the user under `Ask each time`. */
   private val askLimitMs: Long = 10 * 60_000L,
+  /** How long `send_message` waits for the receiver's agent to say whether it takes the message into its turn. */
+  private val settleMs: Long = 3_000L,
   private val clock: () -> Long = System::currentTimeMillis,
   /** The folders taken out of j3 ([j3.projects.RemovedProjects]): their threads are as threads of a project turned off. */
   private val removed: () -> Set<String> = { emptySet() },
@@ -1282,8 +1334,8 @@ class TalkService(
   /** How often the thread [id] was stopped. */
   private fun stopsOf(id: String): Long = synchronized(lock) { stops[id] ?: 0L }
 
-  /** What the rules say now of a message of [from] for [to], and the hop of it recorded when it goes: one step. */
-  private fun decide(from: ThreadFacts, to: ThreadFacts, asked: Boolean, stopsSeen: Long? = null, generation: Long? = null): Pair<Delivery, Hop?> = synchronized(lock) {
+  /** What the rules say now of a message of [from] for [to], and the hop of it recorded when it goes: one step. New words for one that waits are no message more: with [replaces] nothing is counted. */
+  private fun decide(from: ThreadFacts, to: ThreadFacts, asked: Boolean, stopsSeen: Long? = null, generation: Long? = null, replaces: Boolean = false): Pair<Delivery, Hop?> = synchronized(lock) {
     if (!live(from.id, generation)) return@synchronized Delivery.Refuse(TOOLS_CLOSED) to null
     // A card answered after its thread was stopped: nobody's answer, in one step with the decision.
     if (stopsSeen != null && (stops[from.id] ?: 0L) != stopsSeen) return@synchronized Delivery.Refuse(NOT_ANSWERED) to null
@@ -1292,31 +1344,32 @@ class TalkService(
     val start = turnStart(from.id, now)
     val ownTurn = turnCounts[from.id]?.takeIf { it.first == start }?.second ?: 0
     val byHops = countsOf(hops, from.id, to.id, start, now)
-    val counts = byHops.copy(thisTurn = maxOf(byHops.thisTurn, ownTurn), chain = if (pair in paused) CHAIN_LIMIT else chains[pair] ?: 0)
+    val counts = if (replaces) Counts(0, 0, if (pair in paused) CHAIN_LIMIT else 0)
+      else byHops.copy(thisTurn = maxOf(byHops.thisTurn, ownTurn), chain = if (pair in paused) CHAIN_LIMIT else chains[pair] ?: 0, answers = answers(hops, from.id, to.id, start))
     val decision = mayDeliver(levelOf(from.project), from, to, counts, titleFor(to, from.id))
     // A message the user let go with `Send once` is not asked about a second time.
     val goes = decision == Delivery.Deliver || (asked && decision == Delivery.Ask)
-    val hop = if (goes) Hop(from.id, to.id, now, byUser = false).also(::record) else null
-    if (goes) turnCounts[from.id] = start to ownTurn + 1
+    val hop = if (goes && !replaces) Hop(from.id, to.id, now, byUser = false, answer = counts.answers).also(::record) else null
+    if (hop != null && !hop.answer) turnCounts[from.id] = start to ownTurn + 1
     (if (goes) Delivery.Deliver else decision) to hop
   }
 
-  override fun send(from: ThreadFacts, to: ThreadFacts, text: String, generation: Long?): String =
-    refusedInReview(from.id, TOOL_SEND) ?: sendMessage(from, to, text, generation)
+  override fun send(from: ThreadFacts, to: ThreadFacts, text: String, generation: Long?, replaces: String?): String =
+    refusedInReview(from.id, TOOL_SEND) ?: sendMessage(from, to, text, generation, replaces)
 
   private fun sendMessage(
-    from: ThreadFacts, to: ThreadFacts, text: String, generation: Long?, save: (() -> Boolean)? = null,
+    from: ThreadFacts, to: ThreadFacts, text: String, generation: Long?, replaces: String? = null, save: (() -> Boolean)? = null,
   ): String {
     if (from.archived || from.state == ThreadState.SETTLED) return REFUSED_SENDER_SETTLED.also { notice(from.id, it) }
     // Its project was taken out of j3 after the list was given.
     if (j3.projects.hiddenByRemoval(to.project, removedNow())) return GONE_FROM_J3
     val stopsSeen = stopsOf(from.id)
-    val (decision, hop) = decide(from, to, asked = false, generation = generation)
+    val (decision, hop) = decide(from, to, asked = false, generation = generation, replaces = replaces != null)
     return when (decision) {
-      Delivery.Deliver -> handOver(from, to, text, hop!!, generation, stopsSeen, save).reply
+      Delivery.Deliver -> handOver(from, to, text, hop, generation, stopsSeen, replaces, save).reply
       is Delivery.Refuse -> decision.reason.also { if (it != TOOLS_CLOSED) notice(from.id, it) }
       Delivery.Paused -> paused(from, to)
-      Delivery.Ask -> ask(from, to, text, generation, save)
+      Delivery.Ask -> ask(from, to, text, generation, replaces, save)
     }
   }
 
@@ -1798,16 +1851,16 @@ class TalkService(
   /**
    * Gives the message to the receiver's session, in one step with a last look that the sender's socket is still its
    * own, that the sender was not stopped since [stopsSeen], and that the receiver has the agent that [to] names. [save] runs in the same step: nothing is saved for
-   * another agent either.
+   * another agent either. With [replaces] the message of that id gets the words, and nothing new is delivered.
    */
   private fun handOver(
-    from: ThreadFacts, to: ThreadFacts, text: String, hop: Hop, generation: Long?, stopsSeen: Long, save: (() -> Boolean)?,
+    from: ThreadFacts, to: ThreadFacts, text: String, hop: Hop?, generation: Long?, stopsSeen: Long, replaces: String?, save: (() -> Boolean)?,
   ): Handed {
     val taken = AtomicBoolean(false)
     var closed = false
     var stopped = false
     var changed = false
-    val waits = synchronized(lock) {
+    val received = synchronized(lock) {
       if (!live(from.id, generation)) {
         closed = true
         null
@@ -1817,39 +1870,61 @@ class TalkService(
         null
       }
       else {
-        val give = {
-          if (save != null && !save()) {
+        val give: () -> Deliverer.Received? = {
+          if (replaces != null) Deliverer.Received(replaces, waits = true).takeIf { deliverer.replace(to.id, replaces, from.id, text) }
+          else if (save != null && !save()) {
             closed = true
             null
           }
-          else deliverer.deliver(to.id, from, text, onDropped = {
+          else deliverer.deliverMessage(to.id, from, text) {
             // Only a message that was taken and then never reached the agent: a refusal is answered below.
             if (taken.get()) notice(from.id, goneNotice(titleFor(to, from.id)))
-          }, note = false)
+          }
         }
         val held = to.identity?.let { deliverer.whileAgentIs(to.id, it, give) } ?: if (to.identity == null) Deliverer.Held(give()) else null
         changed = held == null
         held?.value
       }
     }
-    if (waits == null && save != null && !closed && !stopped && !changed) return Handed("The report was saved. The notification could not be queued.", taken = true)
-    if (waits == null) {
-      synchronized(lock) {
+    if (received == null && save != null && !closed && !stopped && !changed) return Handed("The report was saved. The notification could not be queued.", taken = true)
+    if (received == null) {
+      if (hop != null) synchronized(lock) {
         hops.remove(hop)
         // Not taken: its place in the sender's turn is given back.
-        turnCounts[from.id]?.let { (start, count) -> if (count > 0) turnCounts[from.id] = start to count - 1 }
+        if (!hop.answer) turnCounts[from.id]?.let { (start, count) -> if (count > 0) turnCounts[from.id] = start to count - 1 }
       }
       if (closed) return Handed(TOOLS_CLOSED, taken = false)
       if (stopped) return Handed(NOT_ANSWERED, taken = false)
+      if (replaces != null && !changed && facts(to.id)?.let { !it.archived && it.state != ThreadState.SETTLED } == true) return Handed(notChanged(titleFor(to, from.id)), taken = false)
       val why = if (changed && facts(to.id) != null) changedAgent(titleFor(to, from.id)) else notDelivered(titleFor(to, from.id))
       notice(from.id, why)
       return Handed(why, taken = false, changed = changed)
     }
     taken.set(true)
+    val title = titleFor(to, from.id)
+    if (replaces != null) return Handed("Changed. " + said(to.id, replaces, title), taken = true)
     val at = clock()
     tally(from.id) { j3.threads.talkedWith(it, to.id, to.title, sent = true, at) }
     tally(to.id) { j3.threads.talkedWith(it, from.id, from.title, sent = false, at) }
-    return Handed(if (waits) queued(titleFor(to, from.id)) else delivered(titleFor(to, from.id)), taken = true)
+    // A report is saved whatever becomes of its message: nobody waits for the agent there.
+    val id = received.id?.takeIf { save == null } ?: return Handed(if (received.waits) queued(title) else delivered(title), taken = true)
+    return Handed(said(to.id, id, title), taken = true)
+  }
+
+  /** Where the message [id] for the thread [to] is, in words for its sender, with the id. The agent of [to] gets [settleMs] to take it. Not under [lock]. */
+  private fun said(to: String, id: String, title: String): String {
+    val until = System.nanoTime() + settleMs * 1_000_000
+    var standing = deliverer.standing(to, id)
+    try {
+      while (standing == Standing.OnWay && System.nanoTime() < until) {
+        Thread.sleep(20)
+        standing = deliverer.standing(to, id)
+      }
+    }
+    catch (_: InterruptedException) {
+      Thread.currentThread().interrupt()
+    }
+    return (standing?.let { standingWords(it, title) } ?: return goneNotice(title)) + " Id: $id."
   }
 
   /** Counts a message in [threadId]'s record of whom it talked to. A thread deleted meanwhile has none to count in. */
@@ -1871,7 +1946,7 @@ class TalkService(
   }
 
   /** `Ask each time`: the sender's card, and nothing leaves before the user's answer. Interrupted, it delivers nothing. */
-  private fun ask(from: ThreadFacts, to: ThreadFacts, text: String, generation: Long?, save: (() -> Boolean)?): String {
+  private fun ask(from: ThreadFacts, to: ThreadFacts, text: String, generation: Long?, replaces: String?, save: (() -> Boolean)?): String {
     val key = "talk-ask-${UUID.randomUUID()}"
     // The turn the agent asked in: a press after it ended (Stop, a failure) is answered by nobody.
     val answer = CompletableFuture<Boolean>()
@@ -1920,9 +1995,9 @@ class TalkService(
           state = "changed"
           return changedAgent(titleFor(receiver, from.id)).also { notice(from.id, it) }
         }
-        val (decision, hop) = decide(now, receiver, asked = true, stopsSeen = stopsSeen, generation = generation)
+        val (decision, hop) = decide(now, receiver, asked = true, stopsSeen = stopsSeen, generation = generation, replaces = replaces != null)
         return when (decision) {
-          Delivery.Deliver -> handOver(now, receiver, text, hop!!, generation, stopsSeen, save).let {
+          Delivery.Deliver -> handOver(now, receiver, text, hop, generation, stopsSeen, replaces, save).let {
             state = if (it.taken) "sent" else if (it.changed) "changed" else if (it.reply == NOT_ANSWERED) "gone" else "refused"
             it.reply
           }

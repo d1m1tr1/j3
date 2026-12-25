@@ -342,8 +342,8 @@ internal suspend fun fluentRun(project: Project, remember: (String) -> Unit, say
       until("a turn of its own", seconds = 60) { turns() == 3 && !session.busy }
       listOf("the thread was $status".takeIf { status != j3.ui.ThreadStatus.WORKING }, "the user's messages are ${ofUser()}".takeIf { ofUser() != 1 }, "count=${store.get(id)!!.autoContinueCount}".takeIf { store.get(id)!!.autoContinueCount != 1 })
     }
-    step("the fourth end waits for Continue") {
-      store.update(id) { it.copy(autoContinueCount = 3) }
+    step("the end after the last turn without the user waits for Continue") {
+      store.update(id) { it.copy(autoContinueCount = j3.threads.AUTO_CONTINUE_LIMIT) }
       waits("w2")
       until("the strip is there", seconds = 60) { tab.stateForDev.continueStrip != null }
       delay(500)

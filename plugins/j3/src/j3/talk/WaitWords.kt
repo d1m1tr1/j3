@@ -87,7 +87,7 @@ internal fun waitRowWords(thread: j3.threads.J3Thread): String? {
     // The result of a review that the agent asked for (#92) says what it is itself.
     val result = thread.durableMessages.lastOrNull { it.id in ids && it.id.startsWith(j3.review.RESULT_ID) }
     val name = if (result != null && result.createdAt >= (ended?.endedAt ?: 0)) j3.threads.ownWordsLabel(result.text) else ended?.let(::waitShortEnd)
-    return waitWord("row.press", name ?: waitWord("row.answers"))
+    return waitWord("row.press", name ?: waitWord(if (thread.threadsHeld && ids.isEmpty()) "row.thread" else "row.answers"))
   }
   val waits = thread.waits.filter { it.outcome == null }
   val first = waits.firstOrNull() ?: return null

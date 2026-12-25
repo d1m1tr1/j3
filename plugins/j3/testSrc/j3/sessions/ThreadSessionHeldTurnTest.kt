@@ -33,7 +33,7 @@ internal val OPEN_SUBAGENT: List<AgentEvent> = listOf(
 )
 
 /**
- * An agent whose prompt `first` gives [opening] and stays open, as Claude's adapter holds a prompt while a subagent
+ * An agent whose prompt `first` (or the command `/first`) gives [opening] and stays open, as Claude's adapter holds a prompt while a subagent
  * runs. A test sends more events with [say] and ends the turn with [end]. Each other prompt is answered at once.
  */
 internal class HeldAgent(private val canSteer: Boolean, @Volatile var opening: List<AgentEvent>) : AgentConnection {
@@ -54,7 +54,7 @@ internal class HeldAgent(private val canSteer: Boolean, @Volatile var opening: L
   override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit) = SessionInfo("s-1", emptyList(), null, canSteer = canSteer)
   override fun prompt(text: String): Flow<AgentEvent> = flow {
     prompts += text
-    if (text != "first") {
+    if (text != "first" && text != "/first") {
       emit(AgentEvent.MessageChunk("answer to $text"))
       emit(AgentEvent.TurnEnded("end_turn"))
       return@flow
@@ -201,10 +201,10 @@ class ThreadSessionHeldTurnTest {
         SteerOutcome.NO_RUNNING_TURN
       }
       f.session.sendNow(id).join()
-      f.await("both are answered") { f.agent.prompts.size == 3 }
+      f.await("both are answered") { f.agent.prompts.size == 2 }
       f.awaitIdle()
-      assertEquals(listOf("first", "second", "third"), f.agent.prompts.toList())
-      assertEquals(listOf("first" to false, "second" to false, "third" to false), f.users())
+      assertEquals(listOf("first", "second\n\nthird"), f.agent.prompts.toList())
+      assertEquals(listOf("first" to false, "second" to false, "third" to true), f.users())
       assertEquals(listOf("accepted second", "accepted third"), events.toList())
       assertEquals(0, f.agent.cancels.get())
       assertEquals(emptyList<String>(), f.notices())
@@ -223,9 +223,9 @@ class ThreadSessionHeldTurnTest {
       assertEquals(listOf("first" to false), f.users())
       assertEquals(0, f.agent.cancels.get())
       f.agent.end()
-      f.await("both are answered") { f.agent.prompts.size == 3 }
+      f.await("both are answered") { f.agent.prompts.size == 2 }
       f.awaitIdle()
-      assertEquals(listOf("first", "second", "third"), f.agent.prompts.toList())
+      assertEquals(listOf("first", "second\n\nthird"), f.agent.prompts.toList())
       assertEquals(listOf("accepted second", "accepted third"), events.toList())
     }
   }
@@ -266,9 +266,9 @@ class ThreadSessionHeldTurnTest {
         assertEquals(listOf("The message waits: sending it now would stop a running subagent. Press Stop to stop the turn."), f.notices())
         assertEquals(emptyList<String>(), events.toList())
         f.agent.end()
-        f.await("both are answered") { f.agent.prompts.size == 3 }
+        f.await("both are answered") { f.agent.prompts.size == 2 }
         f.awaitIdle()
-        assertEquals(listOf("first", "second", "third"), f.agent.prompts.toList())
+        assertEquals(listOf("first", "second\n\nthird"), f.agent.prompts.toList())
       }
     }
   }
@@ -293,6 +293,7 @@ class ThreadSessionHeldTurnTest {
         events.clear()
         val f = held(background)
         f.session.sendNow(f.fromOther("Which file?", note)).join()
+        f.await("the agent has it") { events.isNotEmpty() }
         assertEquals(emptyList<String>(), f.waiting())
         assertEquals(listOf(told("Which file?", note)), f.agent.steered.toList())
         assertEquals(listOf("first" to false), f.users())
@@ -528,17 +529,12 @@ class ThreadSessionHeldTurnTest {
   }
 
   @Test
-  fun `one message of a thread alone, a note alone, and one that came before the quiet time go by themselves`() = withTempHome {
+  fun `one message of a thread alone and a note alone go by themselves, also before the quiet time`() = withTempHome {
     agentTest { background ->
-      for (note in listOf(false, true)) for (early in listOf(false, true)) {
+      for (note in listOf(false, true)) for (quiet in listOf(50L, 60_000L)) {
         events.clear()
-        val f = heldAndQuiet(background, quietMs = if (early) 60_000 else 50)
+        val f = heldAndQuiet(background, quietMs = quiet)
         f.fromOther("It has ended.", note)
-        if (early) {
-          delay(100)
-          assertEquals(listOf("It has ended."), f.waiting(), "the agent may still speak")
-          f.session.heldQuietMs = 50
-        }
         f.await("it is delivered") { events.isNotEmpty() }
         assertEquals(emptyList<String>(), f.waiting())
         assertEquals(listOf(told("It has ended.", note)), f.agent.steered.toList())
@@ -564,22 +560,22 @@ class ThreadSessionHeldTurnTest {
       assertEquals(listOf("Which file?", "second"), f.waiting())
       assertEquals(emptyList<String>(), f.agent.steered.toList())
       f.agent.end()
-      f.await("both have their turns") { f.agent.prompts.size == 3 }
+      f.await("both have their turn") { f.agent.prompts.size == 2 }
       f.awaitIdle()
-      assertEquals(listOf("first", told("Which file?"), "second"), f.agent.prompts.toList())
+      assertEquals(listOf("first", told("Which file?") + "\n\nsecond"), f.agent.prompts.toList())
       assertEquals(false, f.rows().single().steer)
       assertEquals(listOf("accepted Which file?", "accepted second"), events.toList())
     }
   }
 
   @Test
-  fun `a message of a thread waits for a command, a request, a question, a word of the agent, and an agent that takes none`() = withTempHome {
+  fun `a message of a thread waits for a request and a question, and for no quiet time, no subagent and no call of the agent`() = withTempHome {
     agentTest { background ->
-      class Case(val what: String, val opening: List<AgentEvent>, val quietMs: Long = 50, val text: String = "Which file?")
+      class Case(val what: String, val opening: List<AgentEvent>, val quietMs: Long = 50, val text: String = "Which file?", val goes: Boolean = true)
       for (case in listOf(
         Case("no subagent", emptyList()),
-        Case("a request waits for the user", OPEN_SUBAGENT + AgentEvent.PermissionAsked("r1", "sub-1", "Run it?", listOf(j3.agents.PermissionChoice("allow", "Allow", true)))),
-        Case("a question waits for the user", OPEN_SUBAGENT + AgentEvent.QuestionAsked("q1", null, "Which one?", emptyList())),
+        Case("a request waits for the user", OPEN_SUBAGENT + AgentEvent.PermissionAsked("r1", "sub-1", "Run it?", listOf(j3.agents.PermissionChoice("allow", "Allow", true))), goes = false),
+        Case("a question waits for the user", OPEN_SUBAGENT + AgentEvent.QuestionAsked("q1", null, "Which one?", emptyList()), goes = false),
         Case("a call of the agent is open", OPEN_SUBAGENT + AgentEvent.ToolCallStarted("own-1", "make test", "execute", toolName = "Bash")),
         Case("the agent wrote just now", OPEN_SUBAGENT, quietMs = 60_000),
         Case("words that read as a command", OPEN_SUBAGENT, text = " \n/compact"),
@@ -588,6 +584,13 @@ class ThreadSessionHeldTurnTest {
         val f = heldAndQuiet(background, case.opening, case.quietMs)
         delay(80)
         f.fromOther(case.text)
+        // A command in the words of a thread stands in j3's frame: it is none of the agent's own.
+        if (case.goes) {
+          f.await("it is delivered, ${case.what}") { events.isNotEmpty() }
+          assertEquals(listOf(told(case.text)), f.agent.steered.toList(), case.what)
+          assertEquals(emptyList<String>(), f.waiting(), case.what)
+          continue
+        }
         delay(150)
         assertEquals(listOf(case.text), f.waiting(), case.what)
         assertEquals(emptyList<String>(), f.agent.steered.toList(), case.what)
@@ -598,21 +601,21 @@ class ThreadSessionHeldTurnTest {
   }
 
   @Test
-  fun `a stop, a word or a question of the agent between the look and the claim keeps the message, once, at the head`() = withTempHome {
+  fun `a stop or a question of the agent before the claim keeps the message, once, at the head`() = withTempHome {
     agentTest { background ->
       val question = AgentEvent.QuestionAsked("q1", null, "Which one?", emptyList())
-      for (step in listOf(ThreadSession.HeldStep.JUDGED, ThreadSession.HeldStep.TAKEN)) for (what in listOf("stop", "word", "question")) {
+      for (what in listOf("stop", "question")) {
         events.clear()
         val f = held(background)
         f.session.heldPollMs = 10
         f.session.heldStep = {
-          if (it == step) {
+          if (it == ThreadSession.HeldStep.TAKEN) {
             f.session.heldStep = null
             f.session.heldQuietMs = 60_000
             if (what == "stop") f.session.stop()
             else {
-              f.agent.say(if (what == "word") AgentEvent.MessageChunk("one more word") else question)
-              f.await("the event is read") { f.store.transcript(f.id).any { item -> item is TranscriptItem.Question || (item is TranscriptItem.AgentMessage && "more" in item.text) } }
+              f.agent.say(question)
+              f.await("the event is read") { f.store.transcript(f.id).any { item -> item is TranscriptItem.Question } }
             }
           }
         }
@@ -621,17 +624,11 @@ class ThreadSessionHeldTurnTest {
         f.session.heldQuietMs = 50
         f.await("the turn was looked at") { f.session.heldStep == null }
         delay(150)
-        assertEquals(listOf("Which file?", "second"), f.waiting(), "$step $what")
+        assertEquals(listOf("Which file?", "second"), f.waiting(), "$what")
         assertEquals(id, f.session.queued.value.first().id)
-        assertEquals(emptyList<String>(), f.agent.steered.toList(), "$step $what")
-        assertEquals(emptyList<TranscriptItem.FromThread>(), f.rows(), "$step $what")
-        assertEquals(emptyList<String>(), events.toList(), "$step $what")
-        // The agent only spoke: it is quiet again later, and the message is not lost for this turn.
-        if (what == "word") {
-          f.session.heldQuietMs = 50
-          f.await("both go when it is quiet again") { f.waiting().isEmpty() }
-          assertEquals(listOf(told("Which file?"), "second"), f.agent.steered.toList(), "$step")
-        }
+        assertEquals(emptyList<String>(), f.agent.steered.toList(), "$what")
+        assertEquals(emptyList<TranscriptItem.FromThread>(), f.rows(), "$what")
+        assertEquals(emptyList<String>(), events.toList(), "$what")
       }
     }
   }
@@ -707,9 +704,9 @@ class ThreadSessionHeldTurnTest {
         assertEquals(1, f.agent.steered.size)
         assertEquals(listOf("Which file?", "second"), f.waiting())
         f.agent.end()
-        f.await("both have their turns") { f.agent.prompts.size == 3 }
+        f.await("both have their turn") { f.agent.prompts.size == 2 }
         f.awaitIdle()
-        assertEquals(listOf("first", told("Which file?"), "second"), f.agent.prompts.toList())
+        assertEquals(listOf("first", told("Which file?") + "\n\nsecond"), f.agent.prompts.toList())
         assertEquals(1, f.rows().size)
         assertEquals(listOf("accepted Which file?", "accepted second"), events.toList())
       }
@@ -732,9 +729,9 @@ class ThreadSessionHeldTurnTest {
         // Nobody pressed Send now: nothing is said about it.
         assertEquals(emptyList<String>(), f.notices())
         f.agent.end()
-        f.await("both are answered") { f.agent.prompts.size == 3 }
+        f.await("both are answered") { f.agent.prompts.size == 2 }
         f.awaitIdle()
-        assertEquals(listOf("first", "second", "third"), f.agent.prompts.toList())
+        assertEquals(listOf("first", "second\n\nthird"), f.agent.prompts.toList())
         assertEquals(listOf("accepted second", "accepted third"), events.toList())
       }
     }
@@ -785,10 +782,9 @@ class ThreadSessionHeldTurnTest {
       f.waits("third")
       f.await("it is said") { f.session.queue.value.hold == QueueHold.AGENT_TAKES_NONE }
       f.agent.end()
-      f.await("the next is with the agent") { f.agent.prompts.size == 2 }
-      f.await("all are answered") { f.agent.prompts.size == 3 }
+      f.await("all are answered") { f.agent.prompts.size == 2 }
       f.awaitIdle()
-      assertEquals(listOf("first", "second", "third"), f.agent.prompts.toList())
+      assertEquals(listOf("first", "second\n\nthird"), f.agent.prompts.toList())
       assertEquals(QueueView(), f.session.queue.value)
     }
   }
@@ -933,7 +929,8 @@ class ThreadSessionHeldTurnTest {
     agentTest { background ->
       val f = held(background, emptyList())
       f.agent.opening = OPEN_SUBAGENT
-      f.waits("first")
+      // A command goes alone: the other one still waits in its turn.
+      f.waits("/first")
       val id = f.waits("second")
       f.session.heldStep = { step ->
         if (step == ThreadSession.HeldStep.LOOKED) {
@@ -944,7 +941,7 @@ class ThreadSessionHeldTurnTest {
       }
       f.session.sendNow(id).join()
       assertEquals(0, f.agent.cancels.get())
-      assertEquals(listOf("first" to false, "first" to false, "second" to true), f.users())
+      assertEquals(listOf("first" to false, "/first" to false, "second" to true), f.users())
     }
   }
 }
