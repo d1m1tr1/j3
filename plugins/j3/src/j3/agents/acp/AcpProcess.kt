@@ -283,7 +283,8 @@ internal suspend fun stop(family: j3.git.Family, ended: CompletableFuture<AgentE
         }
         catch (_: InterruptedException) {
         }
-        // Once more, before anything is killed: what a helper started is tied to the agent through that helper only.
+        // Once more, before anything is killed: what the agent or a helper started is tied through it only.
+        list("a look at the agent's processes") { family.look() }
         list("a look at the agent's processes") { family.lookUnder() }
         held = members
         list("the list of the agent's processes") { held = family.held() }

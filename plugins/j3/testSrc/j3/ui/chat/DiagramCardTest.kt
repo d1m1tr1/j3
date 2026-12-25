@@ -16,7 +16,6 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.requestFocus
-import androidx.compose.ui.test.runComposeUiTest
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import j3.diagram.DiagramKind
@@ -33,6 +32,7 @@ import j3.ui.kit.KitMode
 import j3.ui.kit.LocalKit
 import j3.ui.kit.awaitSwingTimers
 import j3.ui.kit.kitValues
+import j3.ui.kit.runJ3ComposeUiTest
 import org.jetbrains.jewel.foundation.theme.OverrideDarkMode
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -68,7 +68,7 @@ class DiagramCardTest {
   fun narrowCardKeepsBothButtonLabelsAtLargeType() {
     val key = DiagramKey(DiagramLanguage.MERMAID, "graph LR\nA --> Narrow", "Dialog")
     try {
-      runComposeUiTest {
+      runJ3ComposeUiTest {
         setContent {
           OverrideDarkMode(false) {
             CompositionLocalProvider(LocalKit provides kitValues(KitMode.Light, 18)) {
@@ -105,7 +105,7 @@ class DiagramCardTest {
     var jobs = 0
     var copied = ""
     try {
-      runComposeUiTest {
+      runJ3ComposeUiTest {
         setContent {
           OverrideDarkMode(false) {
             val block = MarkdownPart.Code("mermaid", key.code, arriving.value)
@@ -154,7 +154,7 @@ class DiagramCardTest {
     val code = mutableStateOf(original)
     var copied = ""
     try {
-      runComposeUiTest {
+      runJ3ComposeUiTest {
         setContent {
           OverrideDarkMode(false) {
             val block = MarkdownPart.Code("mermaid", code.value)

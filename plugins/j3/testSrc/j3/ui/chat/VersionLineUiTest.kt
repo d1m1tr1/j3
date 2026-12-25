@@ -33,7 +33,6 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.requestFocus
-import androidx.compose.ui.test.runComposeUiTest
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import j3.agents.AgentDefinitions
@@ -59,6 +58,7 @@ import j3.ui.kit.LocalKit
 import j3.ui.kit.awaitSwingTimers
 import j3.ui.kit.capturePanel
 import j3.ui.kit.kitValues
+import j3.ui.kit.runJ3ComposeUiTest
 import j3.ui.kit.testTheme
 import j3.withTempHome
 import kotlinx.coroutines.delay
@@ -98,7 +98,7 @@ class VersionLineUiTest {
       out, out.copy(held = GateHeld(2)), runs, runs.copy(end = UpdateEnd("claude", "2.1.352", "2.1.357", UpdateEnd.Kind.FAILED, exit = 1, program = (ready().found as ProgramFound.There).program)),
       out.copy(refusedModel = RefusedModel("claude", "claude-opus-5-6", "Opus 5.5")),
     ).map { versionLine(it)!! }
-    for (mode in listOf(KitMode.Light, KitMode.Dark)) for ((width, height) in listOf(720 to 260, 320 to 420)) runComposeUiTest {
+    for (mode in listOf(KitMode.Light, KitMode.Dark)) for ((width, height) in listOf(720 to 260, 320 to 420)) runJ3ComposeUiTest {
       val did = ArrayList<String>()
       val kit = kitValues(mode, base = 13)
       setContent {
@@ -142,7 +142,7 @@ class VersionLineUiTest {
       withTimeout(10_000) { model.versionLine.first { it != null } }
       val command = "./bazel.cmd test //plugins/j3:j3-tests_test"
       val card = ApprovalCard("Run the tests", "Ask before running commands", command, listOf(ApprovalButton("allow", "Allow once", true), ApprovalButton("deny", "Deny", false)), null, pieces = visiblePieces(command))
-      runComposeUiTest {
+      runJ3ComposeUiTest {
         val kit = kitValues(KitMode.Light, base = 13)
         setContent {
           JewelTheme(testTheme(kit), swingCompatMode = false) {

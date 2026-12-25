@@ -31,7 +31,6 @@ import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.requestFocus
-import androidx.compose.ui.test.runComposeUiTest
 import androidx.compose.ui.test.withKeyDown
 import androidx.compose.ui.unit.dp
 import j3.agents.AgentDefinitions
@@ -43,6 +42,7 @@ import j3.ui.kit.KitMode
 import j3.ui.kit.LocalKit
 import j3.ui.kit.awaitSwingTimers
 import j3.ui.kit.kitValues
+import j3.ui.kit.runJ3ComposeUiTest
 import j3.ui.kit.testTheme
 import j3.withTempHome
 import org.jetbrains.jewel.foundation.theme.JewelTheme
@@ -82,7 +82,7 @@ class ComposerSentUiTest {
       val model = ChatViewModel(id, store, session, agent.name, agent.modes, background).loaded()
       val kit = kitValues(KitMode.Dark)
       try {
-        runComposeUiTest {
+        runJ3ComposeUiTest {
           setContent {
             val state by model.state.collectAsState()
             JewelTheme(testTheme(kit), swingCompatMode = false) {
@@ -251,7 +251,7 @@ class ComposerSentUiTest {
       val list = LazyListState()
       val follow = ListFollow(list)
       try {
-        runComposeUiTest {
+        runJ3ComposeUiTest {
           setContent {
             val state by model.state.collectAsState()
             val sends = remember { mutableIntStateOf(0) }

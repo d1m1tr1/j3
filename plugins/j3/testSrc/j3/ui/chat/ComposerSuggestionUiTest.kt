@@ -24,7 +24,6 @@ import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.requestFocus
-import androidx.compose.ui.test.runComposeUiTest
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import j3.agents.AgentDefinitions
@@ -37,6 +36,7 @@ import j3.ui.kit.LocalKit
 import j3.ui.kit.awaitSwingTimers
 import j3.ui.kit.capturePanel
 import j3.ui.kit.kitValues
+import j3.ui.kit.runJ3ComposeUiTest
 import j3.ui.kit.testTheme
 import j3.withTempHome
 import org.jetbrains.jewel.foundation.theme.JewelTheme
@@ -73,7 +73,7 @@ class ComposerSuggestionUiTest {
       val choices = listOf("Run the tests", "Review the changes", "Commit these changes")
       val ready = model.state.value.copy(newThread = null, running = false, canSend = true, suggestions = choices, suggestionsOf = 1L)
       val kit = kitValues(KitMode.Dark)
-      runComposeUiTest {
+      runJ3ComposeUiTest {
         var state by mutableStateOf(ready)
         var width by mutableStateOf(640)
         setContent {
@@ -157,7 +157,7 @@ class ComposerSuggestionUiTest {
       // Under 120 characters: only the width cuts it.
       val long = "Run the tests for the totals and for the invoices, then show me every place that still rounds a line"
       val ready = model.state.value.copy(newThread = null, running = false, canSend = true)
-      for (mode in listOf(KitMode.Dark, KitMode.Light)) for ((base, wide) in listOf(13 to 620, 13 to 300, 18 to 380)) runComposeUiTest {
+      for (mode in listOf(KitMode.Dark, KitMode.Light)) for ((base, wide) in listOf(13 to 620, 13 to 300, 18 to 380)) runJ3ComposeUiTest {
         val kit = kitValues(mode, base)
         val name = "${mode.name.lowercase()}-suggestion-$base-$wide"
         var state by mutableStateOf(ready.copy(suggestions = listOf(short), suggestionsOf = 1L))

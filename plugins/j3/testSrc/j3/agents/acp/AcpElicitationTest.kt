@@ -88,10 +88,27 @@ class AcpElicitationTest {
   }
 
   @Test
-  fun `a question asked after the turn was cancelled is cancelled without being shown`() = duringATurn { c, events ->
+  fun `a question asked after the turn was cancelled is cancelled without being shown`() = agentTest { background ->
+    val c = ReplayAgent.connect(background) as AcpAgentConnection
+    c.start(Path.of("/tmp"))
+    val events = CopyOnWriteArrayList<AgentEvent>()
+    val entered = kotlinx.coroutines.CompletableDeferred<Unit>()
+    val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+    // Held open inside the prompt until the question is asked, so the cancelled turn cannot end first.
+    val turn = async {
+      c.prompt(j3.agents.Message("count"), j3.agents.Dispatch {
+        entered.complete(Unit)
+        release.await()
+        false
+      }).collect { events += it }
+    }
+    withTimeout(10_000) { entered.await() }
     c.cancel()
     assertEquals(ElicitationAction.Cancel, c.elicit(request(form)).action)
     assertEquals(0, events.count { it is AgentEvent.QuestionAsked && it.message == "Which colour?" })
+    release.complete(Unit)
+    turn.await()
+    c.close()
   }
 
   @Test

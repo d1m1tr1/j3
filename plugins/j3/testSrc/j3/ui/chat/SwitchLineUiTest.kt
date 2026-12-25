@@ -19,7 +19,6 @@ import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.runComposeUiTest
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import j3.threads.HandoverState
@@ -29,6 +28,7 @@ import j3.ui.kit.KitMode
 import j3.ui.kit.LocalKit
 import j3.ui.kit.awaitSwingTimers
 import j3.ui.kit.kitValues
+import j3.ui.kit.runJ3ComposeUiTest
 import j3.ui.kit.testTheme
 import org.jetbrains.jewel.foundation.theme.JewelTheme
 import org.junit.jupiter.api.AfterEach
@@ -65,7 +65,7 @@ class SwitchLineUiTest {
 
   @Test
   fun `Show opens the very text, as it was sent, and Hide closes it`() {
-    for (width in listOf(624, 296)) runComposeUiTest {
+    for (width in listOf(624, 296)) runJ3ComposeUiTest {
       show(width) {
         var open by remember { mutableStateOf(false) }
         SwitchLineView(sent, open) { open = !open }
@@ -86,7 +86,7 @@ class SwitchLineUiTest {
   }
 
   @Test
-  fun `a screen reader hears the agent before the head of its turn`() = runComposeUiTest {
+  fun `a screen reader hears the agent before the head of its turn`() = runJ3ComposeUiTest {
     val step = TranscriptItem.ToolCall("t1-c", "ls", "execute", j3.agents.ToolStatus.DONE, null, null)
     show(624) {
       WorkLogView(ChatBlock.Activity("a", listOf(step), false, seconds = 72, agent = TurnAgent("claude", "Claude Code")), false, {}, null, null, HashMap(), {}) {}

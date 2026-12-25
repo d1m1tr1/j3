@@ -28,7 +28,6 @@ import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.pressKey
-import androidx.compose.ui.test.runComposeUiTest
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import j3.agents.agentTest
@@ -39,6 +38,7 @@ import j3.ui.kit.LocalKit
 import j3.ui.kit.awaitSwingTimers
 import j3.ui.kit.capturePanel
 import j3.ui.kit.kitValues
+import j3.ui.kit.runJ3ComposeUiTest
 import j3.ui.kit.testTheme
 import org.jetbrains.jewel.foundation.theme.JewelTheme
 import org.junit.jupiter.api.AfterEach
@@ -81,7 +81,7 @@ class RowNameFieldUiTest {
     focusedRow = { focused = it },
   )
 
-  private fun list(test: ComposeUiTest.() -> Unit) = runComposeUiTest {
+  private fun list(test: ComposeUiTest.() -> Unit) = runJ3ComposeUiTest {
     setContent {
       val kit = kitValues(mode)
       JewelTheme(testTheme(kit), swingCompatMode = false) {

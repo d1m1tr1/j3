@@ -23,7 +23,6 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.requestFocus
-import androidx.compose.ui.test.runComposeUiTest
 import androidx.compose.ui.test.withKeyDown
 import androidx.compose.ui.unit.dp
 import j3.ui.MotionSignalsSource
@@ -41,6 +40,7 @@ import j3.ui.kit.kitColors
 import j3.ui.kit.motionFrames
 import j3.ui.kit.motionSurface
 import j3.ui.kit.passMs
+import j3.ui.kit.runJ3ComposeUiTest
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -102,7 +102,7 @@ class AppearanceMotionUiTest {
   }
 
   @Test
-  fun `Appearance shows Motion with System chosen at first, in the board's words`() = runComposeUiTest {
+  fun `Appearance shows Motion with System chosen at first, in the board's words`() = runJ3ComposeUiTest {
     card(SystemSignals(reduceMotion = false, simplifiedUi = false)) { rig, _ ->
       onNodeWithText("Motion").assertExists()
       onNodeWithText("System follows macOS Reduce motion. Off keeps every ring and dot still.").assertExists()
@@ -114,7 +114,7 @@ class AppearanceMotionUiTest {
   }
 
   @Test
-  fun `choosing Off stops every mark at once`() = runComposeUiTest {
+  fun `choosing Off stops every mark at once`() = runJ3ComposeUiTest {
     card(SystemSignals(reduceMotion = false, simplifiedUi = false)) { rig, setting ->
       onNodeWithText("Off").performClick()
       mainClock.advanceTimeByFrame()
@@ -128,7 +128,7 @@ class AppearanceMotionUiTest {
   }
 
   @Test
-  fun `choosing On moves marks under Reduce motion`() = runComposeUiTest {
+  fun `choosing On moves marks under Reduce motion`() = runJ3ComposeUiTest {
     card(SystemSignals(reduceMotion = true, simplifiedUi = true)) { rig, setting ->
       assertEquals(0, rig.motion.subscribers, "System follows macOS")
       onNodeWithText("On").performClick()
@@ -139,7 +139,7 @@ class AppearanceMotionUiTest {
   }
 
   @Test
-  fun `the control is one Tab stop, says Motion, and Left and Right choose`() = runComposeUiTest {
+  fun `the control is one Tab stop, says Motion, and Left and Right choose`() = runJ3ComposeUiTest {
     card(SystemSignals(reduceMotion = false, simplifiedUi = false)) { _, setting ->
       val control = onNodeWithContentDescription("Motion")
       val before = onNodeWithTag("before")
@@ -168,7 +168,7 @@ class AppearanceMotionUiTest {
   }
 
   @Test
-  fun `Codex on 21f65944bd03 - the palette's way to the setting puts the keyboard on the control, each time`() = runComposeUiTest {
+  fun `Codex on 21f65944bd03 - the palette's way to the setting puts the keyboard on the control, each time`() = runJ3ComposeUiTest {
     card(SystemSignals(reduceMotion = false, simplifiedUi = false)) { _, _ ->
       repeat(2) {
         onNodeWithTag("before").requestFocus()

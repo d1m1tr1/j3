@@ -19,7 +19,6 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.pressKey
-import androidx.compose.ui.test.runComposeUiTest
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import j3.permissions.PermissionMode
@@ -30,6 +29,7 @@ import j3.ui.kit.KitMode
 import j3.ui.kit.LocalKit
 import j3.ui.kit.awaitSwingTimers
 import j3.ui.kit.kitValues
+import j3.ui.kit.runJ3ComposeUiTest
 import j3.ui.kit.testTheme
 import org.jetbrains.jewel.foundation.theme.JewelTheme
 import org.junit.jupiter.api.AfterEach
@@ -69,7 +69,7 @@ class SwitchDialogUiTest {
   }
 
   @Test
-  fun `Cancel has the focus, and Enter and Esc cancel`() = runComposeUiTest {
+  fun `Cancel has the focus, and Enter and Esc cancel`() = runJ3ComposeUiTest {
     val answers = ArrayList<String>()
     show(answers)
     onNodeWithContentDescription("Cancel").assertIsFocused()
@@ -79,7 +79,7 @@ class SwitchDialogUiTest {
   }
 
   @Test
-  fun `Tab, then Enter or Space, switches`() = runComposeUiTest {
+  fun `Tab, then Enter or Space, switches`() = runJ3ComposeUiTest {
     val answers = ArrayList<String>()
     show(answers)
     val root = onNodeWithTag("question")
@@ -92,7 +92,7 @@ class SwitchDialogUiTest {
   }
 
   @Test
-  fun `the Enter that made the pick does nothing, held down or let go, and the next one counts`() = runComposeUiTest {
+  fun `the Enter that made the pick does nothing, held down or let go, and the next one counts`() = runJ3ComposeUiTest {
     val answers = ArrayList<String>()
     var held = true
     show(answers, held = { held })
@@ -112,7 +112,7 @@ class SwitchDialogUiTest {
   }
 
   @Test
-  fun `a pick key that was let go before the window came does not swallow the first Enter`() = runComposeUiTest {
+  fun `a pick key that was let go before the window came does not swallow the first Enter`() = runJ3ComposeUiTest {
     val answers = ArrayList<String>()
     var held = true
     show(answers, held = { held })
@@ -122,7 +122,7 @@ class SwitchDialogUiTest {
   }
 
   @Test
-  fun `a held Enter presses once, on its way up`() = runComposeUiTest {
+  fun `a held Enter presses once, on its way up`() = runJ3ComposeUiTest {
     val answers = ArrayList<String>()
     show(answers)
     val root = onNodeWithTag("question")
@@ -133,7 +133,7 @@ class SwitchDialogUiTest {
   }
 
   @Test
-  fun `a question that is higher than the screen scrolls, and its buttons stay`() = runComposeUiTest {
+  fun `a question that is higher than the screen scrolls, and its buttons stay`() = runJ3ComposeUiTest {
     val kit = kitValues(KitMode.Light)
     setContent {
       JewelTheme(testTheme(kit), swingCompatMode = false) {
@@ -149,7 +149,7 @@ class SwitchDialogUiTest {
   }
 
   @Test
-  fun `at 320 the names stand above the text, what stops is one sentence, and a click works`() = runComposeUiTest {
+  fun `at 320 the names stand above the text, what stops is one sentence, and a click works`() = runJ3ComposeUiTest {
     val answers = ArrayList<String>()
     show(answers, narrow = true)
     val name = onNodeWithText("Sent").getBoundsInRoot()

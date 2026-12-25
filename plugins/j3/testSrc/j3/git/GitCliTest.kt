@@ -361,6 +361,62 @@ class GitCliTest {
   }
 
   @Test
+  fun `a child started while the group is listed is in members`() {
+    val dir = Files.createTempDirectory("j3-git")
+    val wake = dir.resolve("wake")
+    val ready = dir.resolve("ready")
+    val childFile = dir.resolve("child.pid")
+    val count = dir.resolve("count")
+    val agent = dir.resolve("agent.sh")
+    assertEquals(0, ProcessBuilder("mkfifo", wake.toString()).start().waitFor())
+    Files.writeString(agent, """#!/bin/sh
+( exec 3<>'$wake'
+  : > '$ready'
+  if IFS= read -r _ <&3; then
+    /bin/sleep 60 &
+    echo ${'$'}! > '${childFile}.tmp'
+    /bin/mv '${childFile}.tmp' '$childFile'
+  fi
+  exec /bin/sleep 60 ) &
+wait
+""")
+    agent.toFile().setExecutable(true)
+    val (launch, grouped) = inOwnGroup(listOf(agent.toString()))
+    org.junit.jupiter.api.Assumptions.assumeTrue(grouped)
+    val process = ProcessBuilder(launch).directory(dir.toFile()).redirectError(ProcessBuilder.Redirect.DISCARD).start()
+    val ps = dir.resolve("ps.sh")
+    Files.writeString(ps, """#!/bin/sh
+if [ ! -e '$count' ]; then
+  echo 1 > '$count'
+  exec /bin/ps -A -o pid=,pgid=
+elif [ "$(/bin/cat '$count')" = "1" ]; then
+  echo 2 > '$count'
+  echo go > '$wake'
+  while [ ! -e '$childFile' ]; do /bin/sleep 0.01; done
+  exec /bin/ps -A -o pid=,pgid=
+else
+  exec /bin/ps -A -o pid=,pgid=
+fi
+""")
+    ps.toFile().setExecutable(true)
+    var child: ProcessHandle? = null
+    try {
+      val until = System.currentTimeMillis() + 5_000
+      while (!Files.exists(ready) && System.currentTimeMillis() < until) Thread.sleep(10)
+      val family = Family(process, grouped = true, began = process.info().startInstant().get(), ps = listOf(ps.toString()))
+      val members = family.members()
+      child = ProcessHandle.of(Files.readString(childFile).trim().toLong()).get()
+      assertTrue(child in members, "child started during inGroup was missed by members")
+    }
+    finally {
+      process.descendants().forEach { it.destroyForcibly() }
+      process.destroyForcibly()
+      child?.destroyForcibly()
+      dir.toFile().deleteRecursively()
+    }
+  }
+
+  @Test
   fun `the end of a group leaves a process that began after the listing that names it`() {
     // The listing was made before the child began: the number it names was another process's then.
     val grouped = Grouped(Files.createTempDirectory("j3-git"), clock = { it.minusMillis(1) })

@@ -14,7 +14,6 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.requestFocus
-import androidx.compose.ui.test.runComposeUiTest
 import androidx.compose.ui.unit.dp
 import j3.agents.agentTest
 import j3.agents.AgentDefinitions
@@ -28,6 +27,7 @@ import j3.ui.kit.LocalMotion
 import j3.ui.kit.MotionEnv
 import j3.ui.kit.awaitSwingTimers
 import j3.ui.kit.kitValues
+import j3.ui.kit.runJ3ComposeUiTest
 import j3.ui.kit.testTheme
 import j3.withTempHome
 import kotlinx.coroutines.CoroutineScope
@@ -80,7 +80,7 @@ class RunningNowChatUiTest {
       model.send(prompt)
       model.await { it.items.any { item -> item is j3.threads.TranscriptItem.ToolCall } }
       try {
-        runComposeUiTest {
+        runJ3ComposeUiTest {
           setContent {
             val scope: CoroutineScope = androidx.compose.runtime.rememberCoroutineScope()
             val env = androidx.compose.runtime.remember { MotionEnv(LiveMotion(CoroutineTickTimer(scope)).also { motion = it }, androidx.compose.runtime.mutableStateOf(true)) }
