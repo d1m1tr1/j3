@@ -262,7 +262,7 @@ internal class AgentsPageActions(
   val flipJ3Look: (Boolean) -> Unit = {},
   /** A press of `Suggest the next message`. */
   val flipSuggest: (Boolean) -> Unit = {},
-  /** A press of `Download the adapter of Claude Code in the background`. */
+  /** A press of `Download adapters in the background`. */
   val flipAdapters: (Boolean) -> Unit = {},
   /** A press of the link in the line of an adapter. */
   val adapter: (AgentsPageRow, AdapterLink) -> Unit = { _, _ -> },

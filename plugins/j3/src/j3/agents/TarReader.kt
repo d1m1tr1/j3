@@ -8,8 +8,8 @@ import java.io.OutputStream
 /** What an entry of a tar archive is. [OTHER]: a link, a device, or an extension that [TarReader] does not read. */
 internal enum class TarKind { FILE, FOLDER, OTHER }
 
-/** One entry of a tar archive: its [name] as it is written there, and whether its owner may run it. */
-internal class TarEntry(val name: String, val kind: TarKind, val executable: Boolean)
+/** One entry of a tar archive: its [name] as it is written there, and whether its owner may run it. [link]: it is a symbolic link, one of [TarKind.OTHER]. */
+internal class TarEntry(val name: String, val kind: TarKind, val executable: Boolean, val link: Boolean = false)
 
 /**
  * Reads the entries of a tar archive from [input], one after another ([next]), and the bytes of a file ([copyTo]). It
@@ -43,7 +43,7 @@ internal class TarReader(private val input: InputStream) : Closeable {
       '5' -> TarKind.FOLDER
       else -> TarKind.OTHER
     }
-    return TarEntry(name, kind, number(100, 8) and OWNER_RUNS != 0L)
+    return TarEntry(name, kind, number(100, 8) and OWNER_RUNS != 0L, link = type == '2')
   }
 
   /** The bytes of the file that [next] gave last. */

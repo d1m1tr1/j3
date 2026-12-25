@@ -10,7 +10,8 @@ j3 has no online service and no account of its own. The app framework under it c
 
 | When | Where | What |
 |-|-|-|
-| Claude Code is installed and shown in the pickers, and the adapter that this version of j3 needs is not there yet: when j3 starts, when you install Claude Code or turn it on, or with your first message | `registry.npmjs.org`, or the registry in your npm settings. Without Node.js 22 or newer, or when npm fails: `github.com/agentclientprotocol` | Your own `npm` downloads the adapter into j3's folder, about 11 MB. From GitHub j3 downloads it itself, about 230 MB. Each file is checked by its checksum. After a failure j3 tries again at its next start, with a message, or when you press Try again. Codex's adapter is part of j3, and nothing is downloaded for it |
+| Claude Code is installed and shown in the pickers, and the adapter that this version of j3 needs is not there yet: when j3 starts, when you install Claude Code or turn it on, or with your first message | `registry.npmjs.org`, or the registry in your npm settings. When no Node.js runs on this system, or when npm fails: `github.com/agentclientprotocol` | `npm`, your own or that of j3's Node.js, downloads the adapter into j3's folder, about 11 MB. From GitHub j3 downloads it itself, about 230 MB. Each file is checked by its checksum. After a failure j3 tries again at its next start, with a message, or when you press Try again. Codex's adapter is part of j3 |
+| Claude Code or Codex is installed and shown in the pickers, and this computer has no Node.js that is new enough for its adapter: when j3 starts, when you install the agent or turn it on, or with your first message | `nodejs.org` | j3 downloads a Node.js of its own into its folder, 34 to 59 MB, once for both agents, and checks it by its checksum. Only the adapters use it. The adapter of Claude Code then comes through its npm |
 | You open an empty thread or its model picker | The agent's own service | j3 starts Claude Code or Codex without a message, or runs `agy models` for Antigravity, to learn the models. About once a day for each agent, and again after a new version. If the adapter is not there yet, this waits for it and downloads nothing. An agent that is not installed is not started |
 | You send a message, at most once in 24 hours for the agent of that thread. Also when you open Settings › Agents, update an agent there, or press Check again | `downloads.claude.ai`, `registry.npmjs.org`, `formulae.brew.sh`, `releases.openai.com`, `opencode.ai` or Antigravity's update server | j3 asks for the newest version of the agent, at the place that belongs to the way you installed it. Settings use an answer again for 6 hours. j3 does not ask when it starts, and not on a timer |
 | You press Run in the Install window | The maker's server, Homebrew or npm | The maker's own command runs in a terminal. You see the command first. Some commands download a script and run it |
@@ -22,10 +23,10 @@ j3 has no online service and no account of its own. The app framework under it c
 The download in the background, the check for new versions and the suggestions are on at first. Each has a switch in Settings › Agents › Updates:
 
 - **Look for new versions of agents** turns off the check and the notice in threads. j3 sends no account and no id with it. As any site, those places see your internet address.
-- **Download the adapter of Claude Code in the background** turns off the download before your first message. The adapter then comes with that message, or when you press Download now.
+- **Download adapters in the background** turns off the downloads before your first message, of the adapter and of Node.js. They then come with that message, or when you press Download now.
 - **Suggest the next message** turns off the suggestions. Claude Code goes on making them in open threads until it starts again.
 
-The download of the adapter from GitHub uses the proxy of j3's settings, or that of your environment. npm uses its own settings.
+The downloads of Node.js and of the adapter from GitHub use the proxy of j3's settings, or that of your environment. npm uses its own settings, and that proxy where they name none.
 
 ### For git and GitHub
 
@@ -70,8 +71,8 @@ To turn off Check for Updates, use **Look for new versions of j3** in Settings �
 ## What j3 starts on your computer
 
 - At its start, j3 runs your login shell to read your `PATH` (macOS and Linux). It does so again when a program is not found, and after an install. Your shell profile runs then, with all that is in it.
-- At its start, j3 also looks for Claude Code and asks it for its `--version`, to know if it needs the adapter. This does not start an agent. It does not happen when the download in the background is off, or when Claude Code is not shown in the pickers.
-- The adapters of Claude Code and Codex run on your own Node.js. When Claude Code's came from GitHub, it needs none.
+- At its start, j3 also looks for Claude Code and asks it for its `--version`, to know if it needs the adapter. When this computer has no Node.js that is new enough, it does the same for Codex. This does not start an agent. It does not happen when the download in the background is off, or for an agent that is not shown in the pickers.
+- The adapters of Claude Code and Codex run on your own Node.js, or on j3's own when yours is missing or too old. j3's own is on nobody's `PATH`. When Claude Code's came from GitHub, it needs none.
 - The welcome page, Settings › Agents, the agent picker and the start of a thread look for the agents and ask each program for its `--version` and `--help`.
 - j3 checks a sign-in only after you press Try again or Check Again, sign in, or update an agent. This sends no message.
 - On macOS, j3 looks for local servers to offer as a preview, and checks the signature of a new j3 that you downloaded. It uses the system's own programs for this.
@@ -84,7 +85,7 @@ To turn off Check for Updates, use **Look for new versions of j3** in Settings �
 
 ## What j3 stores
 
-- **`~/.j3`:** threads with their attachments, messages that you typed and did not send yet, settings, permission rules, workspaces, adapters, worktrees, and the browser's history and bookmarks. The file `agent-versions.json` there says when j3 last asked for the version of each agent, where, and the answer. You can choose another folder for worktrees.
+- **`~/.j3`:** threads with their attachments, messages that you typed and did not send yet, settings, permission rules, workspaces, adapters, j3's own Node.js, worktrees, and the browser's history and bookmarks. The file `agent-versions.json` there says when j3 last asked for the version of each agent, where, and the answer. You can choose another folder for worktrees.
 - **Your repositories:** snapshots for going back, as git refs under `refs/j3/`, accepted plans in `docs/plans`, and project commands in `j3.json`.
 - **`j3-projects` in your home folder:** repositories that you clone in j3, unless you choose another folder.
 - **Your system's folders for app data:** window settings, logs, caches, and the browser's cookies and site data. Clear Browsing Data… in the browser's menu clears the history at once, and cookies and site data at the next start.

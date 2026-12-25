@@ -31,8 +31,8 @@ internal fun goingPlace(version: Path): Path = version.resolveSibling(GOING + ve
 private val ADAPTER_FOLDERS = listOf("claude-acp", "codex-acp")
 
 /** Deletes what an abrupt end of j3 left under [root]: the folders of installs that ended half, and of versions that were being deleted. For the start of j3; an install that runs already is not touched. */
-fun removeHalfInstalls(root: Path): Unit = synchronized(INSTALL_LOCK) {
-  for (id in ADAPTER_FOLDERS) {
+fun removeHalfInstalls(root: Path, folders: List<String> = ADAPTER_FOLDERS): Unit = synchronized(INSTALL_LOCK) {
+  for (id in folders) {
     val folder = root.resolve(id)
     if (!Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) continue
     val there = try { Files.newDirectoryStream(folder).use { it.toList() } } catch (_: IOException) { continue }
@@ -124,6 +124,8 @@ internal object AdapterCleanup {
       if (!source.isWhole()) return@executeOnPooledThread
       val gone = removeOldAdapters(J3Paths.agents(), source.id, source.version, ::runningCommands)
       if (gone.isNotEmpty()) LOG.info("j3 adapters: deleted ${gone.size} of other versions")
+      val node = source.own.build?.takeIf { source.own.shared.ready() != null } ?: return@executeOnPooledThread
+      removeOldAdapters(J3Paths.home(), node.id, node.version, ::runningCommands)
     }
   }
 }

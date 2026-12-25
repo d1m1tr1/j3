@@ -169,7 +169,7 @@ private fun rowShots(): List<VersionShot> {
   }
 }
 
-/** The frames A1 to A3 of board `2026-12-25-adapters` (#111), from the views of the app. */
+/** The frames A1 to A3 of board `2026-12-25-adapters` (#111) and E1 to E3 of `2026-12-25-easy-start-screens` (#112), from the views of the app. */
 private fun adapterShots(): List<VersionShot> {
   val now = System.currentTimeMillis()
   val home = System.getProperty("user.home")
@@ -185,12 +185,21 @@ private fun adapterShots(): List<VersionShot> {
   fun codex(state: j3.agents.AdapterState) = row("codex", "0.180.0", true, Install(InstallWay.NPM, "@openai/codex"), state)
   val nothing = AgentsPageActions(press = { _, _ -> }, add = {}, dismiss = {})
   val frames = listOf(
-    "a1" to listOf(claude(j3.agents.AdapterState.Ready), codex(j3.agents.AdapterState.PartOfJ3), row("antigravity", "1.6.4", null, null, null)),
+    "a1" to listOf(claude(j3.agents.AdapterState.Ready()), codex(j3.agents.AdapterState.PartOfJ3()), row("antigravity", "1.6.4", null, null, null)),
     "a2" to listOf(
       claude(j3.agents.AdapterState.Downloading(84_000_000, 226_000_000)), claude(j3.agents.AdapterState.Downloading(0, null)), claude(j3.agents.AdapterState.Failed("Could not download the Claude Code adapter.")),
     ),
     "a2-more" to listOf(
       codex(j3.agents.AdapterState.NeedsNode(j3.agents.NodeHere.Missing, 20)), codex(j3.agents.AdapterState.NeedsNode(j3.agents.NodeHere.TooOld(18), 20)), claude(j3.agents.AdapterState.Later),
+    ),
+    "e1" to listOf(false, true).flatMap { own ->
+      val node = j3.agents.NodeHere.Good("node", if (own) j3.agents.NODE_VERSION else "26.8.2", own = own)
+      listOf(claude(j3.agents.AdapterState.Ready(node)), codex(j3.agents.AdapterState.PartOfJ3(node)))
+    },
+    "e2" to listOf(
+      claude(j3.agents.AdapterState.GettingNode(12_000_000, 53_000_000, first = true)), codex(j3.agents.AdapterState.GettingNode(12_000_000, 53_000_000, first = false)),
+      codex(j3.agents.AdapterState.NodeFailed("", j3.agents.NodeTrouble.DOWNLOAD)), codex(j3.agents.AdapterState.NodeFailed("", j3.agents.NodeTrouble.CHECK)),
+      claude(j3.agents.AdapterState.Ready()), codex(j3.agents.AdapterState.NeedsNode(j3.agents.NodeHere.Missing, 20)), codex(j3.agents.AdapterState.NodeLater),
     ),
   )
   return frames.map { (name, rows) ->

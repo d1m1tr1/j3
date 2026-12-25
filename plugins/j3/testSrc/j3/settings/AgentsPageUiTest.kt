@@ -229,7 +229,7 @@ class AgentsPageUiTest {
       id, id, agentMark(id, id), "Ready · 2.1.358", RowTone.GOOD, listOf(RowAction(AgentButton.CONFIGURE, "Configure", false)), PickerSwitch(true, true),
       source = SourceLine("Installed by its own installer · newest version from ", "downloads.claude.ai", "https://downloads.claude.ai", " · checked 2m ago"), adapter = adapterLine("0.119.2", state),
     )
-    val rows = listOf(row("claude", AdapterState.Failed("Could not download it: no network.")), row("codex", AdapterState.NeedsNode(NodeHere.Missing, 20)), row("other", AdapterState.Later), row("last", AdapterState.Ready))
+    val rows = listOf(row("claude", AdapterState.Failed("Could not download it: no network.")), row("codex", AdapterState.NeedsNode(NodeHere.Missing, 20)), row("other", AdapterState.Later), row("last", AdapterState.Ready()))
     for ((mode, width) in listOf(KitMode.Light to 620, KitMode.Dark to 620, KitMode.Light to 300)) runComposeUiTest {
       val calls = mutableListOf<String>()
       val kit = kitValues(mode, base = 13)
