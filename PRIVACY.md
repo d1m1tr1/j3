@@ -75,6 +75,7 @@ To turn off Check for Updates, use **Look for new versions of j3** in Settings �
 - The adapters of Claude Code and Codex run on your own Node.js, or on j3's own when yours is missing or too old. j3's own is on nobody's `PATH`. When Claude Code's came from GitHub, it needs none.
 - The welcome page, Settings › Agents, the agent picker and the start of a thread look for the agents and ask each program for its `--version` and `--help`.
 - j3 checks a sign-in only after you press Try again or Check Again, sign in, or update an agent. This sends no message.
+- While agents work, j3 asks the system not to go to sleep by itself. On Linux it starts `systemd-inhibit` for that. **Keep the computer awake while agents work** in Settings › Agents turns it off.
 - On macOS, j3 looks for local servers to offer as a preview, and checks the signature of a new j3 that you downloaded. It uses the system's own programs for this.
 
 ## Passwords, keys and sign-ins

@@ -197,11 +197,45 @@ class AgentsPageUiTest {
   }
 
   @Test
+  fun `the switch that keeps the computer awake stands under the list, and says when it cannot be done`() {
+    for (mode in listOf(KitMode.Light, KitMode.Dark)) runComposeUiTest {
+      val calls = mutableListOf<Boolean>()
+      var on by mutableStateOf(true)
+      var cannot by mutableStateOf(false)
+      val kit = kitValues(mode, base = 13)
+      setContent {
+        JewelTheme(testTheme(kit), swingCompatMode = false) {
+          CompositionLocalProvider(LocalKit provides kit, LocalDensity provides Density(1f)) {
+            Column(Modifier.size(672.dp, 220.dp).testTag("agents").background(kit.colors.surfaceFrame).padding(12.dp)) {
+              AgentsPageContent(emptyList(), 0, AgentsPageActions({ _, _ -> }, {}, {}, flipAwake = { calls += it }), awake = on, awakeCannot = cannot)
+            }
+          }
+        }
+      }
+      assertTrue(onNodeWithText("Add agent…").getBoundsInRoot().bottom < onNodeWithText(AWAKE_SETTING).getBoundsInRoot().top)
+      onNodeWithText("The screen can still turn off. Closing the lid still sleeps.").assertExists()
+      val no = "This system does not let j3 do this."
+      onNodeWithText(no).assertDoesNotExist()
+      capturePanel("agents", "awake-on-${mode.name.lowercase()}", 672, 220, "settings")
+      onNodeWithContentDescription(AWAKE_SETTING).performClick()
+      runOnIdle { cannot = true }
+      onNodeWithText(no).assertExists()
+      capturePanel("agents", "awake-cannot-${mode.name.lowercase()}", 672, 220, "settings")
+      // It is off: nobody asks for it.
+      runOnIdle { on = false }
+      onNodeWithText(no).assertDoesNotExist()
+      capturePanel("agents", "awake-off-${mode.name.lowercase()}", 672, 220, "settings")
+      onNodeWithContentDescription(AWAKE_SETTING).performClick()
+      assertEquals(listOf(false, true), calls)
+    }
+  }
+
+  @Test
   fun searchRoutesToTheMatchingTab() {
     for ((term, tab) in listOf(
       "effort" to AgentTab.DEFAULTS, "message each other" to AgentTab.ACCESS,
       "updates" to AgentTab.UPDATES, "new threads" to AgentTab.DEFAULTS, "check for updates" to AgentTab.UPDATES,
-      "suggestion" to AgentTab.UPDATES, "predict" to AgentTab.UPDATES, "tab" to AgentTab.UPDATES, "next prompt" to AgentTab.UPDATES, "adapter" to AgentTab.UPDATES, "npm" to AgentTab.UPDATES,
+      "suggestion" to AgentTab.UPDATES, "predict" to AgentTab.UPDATES, "tab" to AgentTab.UPDATES, "next prompt" to AgentTab.UPDATES, "adapter" to AgentTab.UPDATES, "npm" to AgentTab.UPDATES, "awake" to AgentTab.SETUP, "caffeinate" to AgentTab.SETUP,
     )) {
       assertTrue(SettingsPage.AGENTS in sectionsFor(term, SETTING_ENTRIES))
       assertEquals(tab, agentSearchTab(term))

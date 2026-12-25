@@ -185,7 +185,18 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
   }
 
   /** [openIn], and then [command], a command of the project that the user clicked, is typed there and run. */
-  fun runIn(owner: String, folder: String, name: String, command: String) = openIn(owner, folder, name) { it?.widget?.widget?.sendCommandToExecute(command) }
+  fun runIn(owner: String, folder: String, name: String, command: String) = openIn(owner, folder, name) { entry -> entry?.widget?.let { type(it, command) } }
+
+  /** Types [command], a project's own that the user clicked, into [terminal] and runs it. The computer stays awake while the shell has something running. */
+  private fun type(terminal: RunningTerminal, command: String) {
+    val ended = j3.power.KeepAwakeService.getInstance().runs.began()
+    Disposer.register(terminal.disposable) { ended() }
+    terminal.widget.ttyConnectorAccessor.executeWithTtyConnector { connector ->
+      val shell = org.jetbrains.plugins.terminal.ShellTerminalWidget.getProcessTtyConnector(connector)?.process?.toHandle()
+      scope.launch(Dispatchers.IO) { j3.power.awaitQuietShell { shell != null && shell.isAlive && shell.children().findAny().isPresent } }.invokeOnCompletion { ended() }
+    }
+    terminal.widget.sendCommandToExecute(command)
+  }
 
   /** What the next terminal is started with in place of a shell: taken by [start]. On the UI thread. */
   private var startWith: GuardedRun? = null
@@ -270,9 +281,11 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
         entry.widget.closing = { ending.closed() }
         val goneSaid = java.util.concurrent.atomic.AtomicBoolean()
         commandFolders[entry.id] = folder
+        val awake = j3.power.KeepAwakeService.getInstance().runs.began()
         fun processGone() {
           if (!goneSaid.compareAndSet(false, true)) return
           commandFolders.remove(entry.id)
+          awake()
           // What the command wrote is there now. Its folder by the name that was asked for, as the windows know it.
           j3.changes.FolderAsks.getInstance().ask(folder, j3.changes.AskWhy.COMMAND_ENDED)
           gone()
@@ -375,7 +388,7 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
             _problem.value = null
             book.open(threadId, start.folder, name ?: j3.ui.windows.terminalTabName(shellName(), sessions.store.get(threadId)?.title, null)).also {
               watchStart(threadId, it, start.folder)
-              if (command != null) it.widget.widget.sendCommandToExecute(command)
+              if (command != null) type(it.widget, command)
             }
           }
           catch (e: Exception) {

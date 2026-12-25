@@ -120,6 +120,8 @@ data class SettingsValues(
   val j3VersionLook: Boolean = true,
   /** Settings › Agents › Suggest the next message: after a reply the empty box offers one. On by default; off: none is shown and none is asked for. */
   val suggestNextMessage: Boolean = true,
+  /** Settings › Agents › Keep the computer awake while agents work (#132). On by default. */
+  val keepAwake: Boolean = true,
   /** Settings › Appearance › Motion: System follows macOS Reduce motion, power save and remote sessions; On always moves; Off never does. */
   val motion: j3.ui.kit.MotionSetting = j3.ui.kit.MotionSetting.SYSTEM,
   /** Saved GitHub Projects v2 board choice per project path (#92). */
