@@ -318,7 +318,7 @@ internal fun PickerSections(
     // Without an agent there is no model to pick.
     if (state.noAgent) return@Column
     PickerLabel("Model")
-    val kept = if (state.modelsKept && state.models.isNotEmpty()) keptLine(state.agentName) else null
+    val kept = if (state.models.isEmpty()) null else if (state.modelsOlder) pickerWord("older") else if (state.modelsKept) keptLine(state.agentName) else null
     val gone = state.gonePick
     if (state.models.isEmpty()) {
       // Never an empty, silent section (part 46): while it is looked for, when the agent lists none, and why it comes later.

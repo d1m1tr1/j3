@@ -177,6 +177,8 @@ data class ChatState(
   val recent: List<Pair<StartCard, String>> = emptyList(),
   /** [models] and [efforts] are what the agent listed the last time it ran: its session has not started and listed none. */
   val modelsKept: Boolean = false,
+  /** The list came from the adapter of an earlier j3, and the new one comes with the adapter that is not there yet. */
+  val modelsOlder: Boolean = false,
   /** What the Model section says while it has no list (part 46); null when it has one. */
   val modelsNote: ModelsNote? = null,
   /** A check of the thread's agent before its start was seen to leave a conversation in its history. */
@@ -532,7 +534,9 @@ class ChatViewModel(
   @Volatile private var knownNow: KnownOf? = null
 
   /** What was kept for the agent [agentId] as it was set up with [command] (null for a built-in agent). */
-  private class KnownOf(val agentId: String, val command: List<String>?, val known: j3.agents.Known?, val mark: j3.agents.ModelCheckMark? = null)
+  private class KnownOf(val agentId: String, val command: List<String>?, val known: j3.agents.Known?, val mark: j3.agents.ModelCheckMark? = null,
+                        /** The list waits for the adapter that this j3 starts the agent through. */
+                        val waitsForAdapter: Boolean = false)
 
   // The first steps of a project that has had no thread yet. Declared before the listeners below, which read them.
   /** Whether the block is drawn: decided off the UI thread with [rowFacts]. */
@@ -2198,7 +2202,8 @@ class ChatViewModel(
     val thread = store.get(threadId) ?: return
     val command = allAgents().firstOrNull { it.id == thread.agentId }?.custom?.command
     val mark = if (command != null) null else try { kept.lastCheck(thread.agentId) } catch (_: Exception) { null }
-    knownNow = KnownOf(thread.agentId, command, try { kept.of(thread.agentId, command) } catch (_: Exception) { null }, mark)
+    knownNow = KnownOf(thread.agentId, command, try { kept.of(thread.agentId, command) } catch (_: Exception) { null }, mark,
+                       waitsForAdapter = checks?.waitsForAdapter(thread.agentId, mark) == true)
     // A custom agent is never checked; a thread that has a message, or whose agent runs, needs no check.
     if (ask && command == null && session.promptCapabilities.value == null && !hasMessages(thread, store.transcript(threadId))) checks?.request(thread.agentId)
   }
@@ -2672,6 +2677,8 @@ class ChatViewModel(
       missingAgent = missing,
       models = withOwnModel(models, modelId, gone = gonePicked != null),
       modelsKept = modelsKept || effortsKept,
+      // Also while the new list is read.
+      modelsOlder = modelsKept && models.isNotEmpty() && ofThread != null && (ofThread.waitsForAdapter || checking && checks?.isOfOtherAdapter(ofThread.agentId, ofThread.mark) == true),
       modelsNote = note,
       modelsLeaveHistory = thread != null && j3.agents.checkLeavesHistory(thread.agentId),
       gonePick = gonePicked,

@@ -123,6 +123,7 @@ class ModelPickerTest {
   @Test
   fun `a kept list says whose it is and that it is from last time`() {
     assertEquals("As Claude Code listed them last time.", keptLine("Claude Code"))
+    assertEquals("An older list. The new one comes when the adapter is downloaded.", pickerWord("older"))
   }
 
   @Test

@@ -258,6 +258,29 @@ class ModelCheckTest {
   }
 
   @Test
+  fun `N111 - a check starts nothing while the adapter is not there, leaves no mark, and runs when it came`() = withTempHome { home ->
+    agentTest { background ->
+      val kept = KnownModels(home.resolve("agent-models.json"))
+      kept.put("claude", null, listOf(ModelChoice("old", "Opus 5.5")), emptyList())
+      kept.checked("claude", 4L, "1.0", listedNone = false, adapter = "0.112.0")
+      val runs = AtomicInteger()
+      var there = false
+      val checks = ModelChecks(background, kept, version = { "1.0" }, now = { 5L }, folder = { home.resolve("model-check") }, adapter = { if (it == "claude") "0.119.2" else null },
+                               adapterThere = { there }, check = { _, _ -> runs.incrementAndGet(); Known(listOf(ModelChoice("new", "Opus 5.6")), emptyList(), null) })
+      val old = kept.lastCheck("claude")
+      checks.request("claude", again = true)?.join()
+      assertEquals(0 to "0.112.0", runs.get() to kept.lastCheck("claude")?.adapter)
+      assertEquals(true to true, checks.isOfOtherAdapter("claude", old) to checks.waitsForAdapter("claude", old))
+      assertEquals(false to false, checks.waitsForAdapter("claude", null) to checks.waitsForAdapter("antigravity", old))
+      there = true
+      assertEquals(false, checks.waitsForAdapter("claude", old))
+      checks.requestAfter("claude").join()
+      assertEquals(Triple(1, "0.119.2", listOf("new")), Triple(runs.get(), kept.lastCheck("claude")?.adapter, kept.of("claude", null)?.models?.map { it.id }))
+      assertEquals(false, checks.isOfOtherAdapter("claude", kept.lastCheck("claude")))
+    }
+  }
+
+  @Test
   fun `Codex on 35e6eb4 - options and a session whose models cannot be kept learn nothing, and a real empty list still does`() = withTempHome { home ->
     agentTest { background ->
       val oversized = listOf(ModelChoice("x".repeat(201), "X"), ModelChoice("y".repeat(201), "Y"))

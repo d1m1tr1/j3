@@ -59,6 +59,7 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
     version = { id -> AgentPrograms.installed(id).second },
     adapter = { id -> j3.agents.adapterVersion(id) },
     folder = { j3.J3Paths.home().resolve("model-check") },
+    adapterThere = { id -> AgentDefinitions.adapters.firstOrNull { it.agentId == id }?.let { it.shared.ready(j3.agents.agentEnv()) != null } ?: true },
     check = { id, folder ->
       // Without its program nothing is started, and no login shell is asked for a check that nobody pressed.
       AgentDefinitions.byId(id)?.takeIf { AgentPrograms.installed(id).first is j3.agents.ProgramFound.There }?.let { definition ->

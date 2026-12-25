@@ -1384,6 +1384,32 @@ class ChatViewModelTest {
   }
 
   @Test
+  fun `N111 - a list of the adapter before says so until the new adapter came, and then fills in by itself`() = withTempHome { home ->
+    agentTest { background ->
+      val kept = j3.agents.KnownModels(home.resolve("agent-models.json"))
+      kept.put("claude", null, listOf(j3.agents.ModelChoice("opus", "Opus 5.5")), emptyList())
+      kept.checked("claude", System.currentTimeMillis(), "2.1.358", listedNone = false, adapter = "0.112.0")
+      val there = java.util.concurrent.atomic.AtomicBoolean()
+      val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+      val checks = j3.agents.ModelChecks(background, kept, version = { "2.1.358" }, folder = { home.resolve("model-check") }, adapter = { "0.119.2" }, adapterThere = { there.get() }, check = { _, _ ->
+        gate.await()
+        j3.agents.Known(listOf(j3.agents.ModelChoice("opus", "Opus 5.6")), emptyList(), current = "opus")
+      })
+      val claude = AgentDefinition("claude", "Claude Code") { error("never started") }
+      val store = ThreadStore()
+      val id = store.create("/tmp", "claude", null, "New thread").id
+      val model = ChatViewModel(id, store, ThreadSession(id, store, claude, background), "Claude Code", emptyList(), background, agents = listOf(claude), known = kept, checks = checks)
+      assertEquals(listOf("Opus 5.5"), model.await { it.modelsOlder }.models.map { it.label })
+      there.set(true)
+      checks.requestAfter("claude")
+      withTimeout(10_000) { checks.running.first { "claude" in it } }
+      assertTrue(model.await { it.models.isNotEmpty() }.modelsOlder, "it is read now")
+      gate.complete(Unit)
+      assertEquals(listOf("Opus 5.6"), model.await { !it.modelsOlder && it.models.isNotEmpty() }.models.map { it.label })
+    }
+  }
+
+  @Test
   fun `Antigravity says it is looking while its list is checked`() = withTempHome { home ->
     agentTest { background ->
       val kept = j3.agents.KnownModels(home.resolve("agent-models.json"))

@@ -193,6 +193,8 @@ class ModelChecks(
   private val adapter: (String) -> String? = { null },
   /** An update of the agent cuts a check off, and the check runs again after it. */
   private val gate: AgentGate = AGENT_GATE,
+  /** Whether the adapter of the agent is on the disk; true for an agent that has none. It can read the disk, off the UI thread. */
+  private val adapterThere: (String) -> Boolean = { true },
 ) {
   /** Per agent: the time from which a check is due again, after a short list. In memory only, for this run. */
   private val relistAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
@@ -221,6 +223,18 @@ class ModelChecks(
     }
   }
 
+  /** As [request], once the check of [agentId] that runs now has ended: it can have begun before the adapter was there. */
+  fun requestAfter(agentId: String): Job = scope.launch {
+    _running.first { agentId !in it }
+    request(agentId)?.join()
+  }
+
+  /** Whether the list that was checked with [mark] came from another adapter than the one that j3 starts [agentId] through. */
+  fun isOfOtherAdapter(agentId: String, mark: ModelCheckMark?): Boolean = mark != null && adapter(agentId).let { it != null && it != mark.adapter }
+
+  /** Whether the list of [mark] is an older one that waits for the adapter of [agentId] to come. Off the UI thread. */
+  fun waitsForAdapter(agentId: String, mark: ModelCheckMark?): Boolean = isOfOtherAdapter(agentId, mark) && !adapterThere(agentId)
+
   private suspend fun run(agentId: String, again: Boolean) {
     val at = now()
     val agentVersion = try { version(agentId) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
@@ -231,6 +245,8 @@ class ModelChecks(
       listed(agentId, at, agentVersion)
       return
     }
+    // A check downloads no adapter: it runs when the adapter came ([requestAfter]), and leaves no mark now.
+    if (!adapterThere(agentId)) return
     val place = ready(folder()) ?: return
     val found = check(agentId, place) ?: return
     // Models that the file cannot keep are no models: a list of only such models is not learned. Only a list of none is none.
