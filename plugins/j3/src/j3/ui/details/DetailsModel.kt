@@ -108,6 +108,15 @@ internal class DetailsModel(
   /** The waiting messages of other threads (`waiting-messages.json`); empty for a caller that does not read them. */
   private val waitingFiles: (String) -> List<j3.threads.WaitingMessage> = { emptyList() },
 ) {
+  /** The findings of the last ended review that was looked at, with when it changed: its conversation can stand on disk, and Details looks every second. */
+  @Volatile private var lastFindings: Triple<String, Long, Int?>? = null
+
+  private fun findingsOf(review: J3Thread): Int? {
+    val changed = review.lastEndAt ?: review.updatedAt
+    lastFindings?.let { (id, at, count) -> if (id == review.id && at == changed) return count }
+    return reviewFindings(visibleItems(transcript(review.id))).also { lastFindings = Triple(review.id, changed, it) }
+  }
+
   fun facts(ask: DetailsAsk, nowMs: Long = System.currentTimeMillis()): DetailsFacts {
     val state = ask.state
     val shown = state?.let { thread(it.threadId) }
@@ -161,7 +170,7 @@ internal class DetailsModel(
       waitingFiles = waitingFiles(shown.id),
       reviewerFit = reviewerFit,
       reviews = allThreads,
-      reviewTranscript = { id -> visibleItems(transcript(id)) },
+      findings = ::findingsOf,
       threadTitle = { id -> thread(id)?.title },
     )
     return quietFacts(DetailsFacts(

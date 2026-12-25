@@ -163,7 +163,7 @@ class ThreadWorkModelTest {
     val steers = threadWork(thread(state = ThreadState.WORKING), emptyList(), queued = queued, waitingFiles = fileMsgs, takesSteer = true)
     assertEquals(
       listOf(
-        WorkMessage("q1", null, null, "First line", 10_000L, WorkRead.AFTER_STEP),
+        WorkMessage("q1", null, null, "First line", 10_000L, WorkRead.AFTER_TURN),
         WorkMessage("q2", "working to 0.2.0", "claude", "Body", 12_000L, WorkRead.AFTER_STEP),
         WorkMessage("q3", "line 3", "codex", "From file", 14_000L, WorkRead.AFTER_STEP),
       ),
@@ -224,7 +224,7 @@ class ThreadWorkModelTest {
     )
     val ended = threadWork(
       thread(reviewer = pick), emptyList(), reviewerFit = ReviewFit.Can(AgentDefinitions.codex, pick.agent),
-      reviews = listOf(doneRev), reviewTranscript = { if (it == "rev2") reviewItems else emptyList() },
+      reviews = listOf(doneRev), findings = { if (it.id == "rev2") reviewFindings(reviewItems) else null },
     )
     assertEquals(WorkReviewer(WorkReview.ENDED, agentId = "codex", since = 15_000L, findings = 2), ended.reviewer)
   }
@@ -248,5 +248,72 @@ class ThreadWorkModelTest {
     assertEquals(WorkStep("c1", "./bazel.cmd test", command = true, since = 2_000L), facts.work.step)
     assertEquals(2, facts.work.tasks!!.now.size)
     assertEquals(WorkReviewer(WorkReview.NONE), facts.work.reviewer)
+  }
+
+  @Test
+  fun `a task that a later list finished is not left open`() {
+    val items = listOf(
+      TranscriptItem.UserMessage("t1-u", "turn 1"),
+      TranscriptItem.Plan("p1", listOf(PlanEntry("Fix race", false), PlanEntry("Write notes", false))),
+      TranscriptItem.UserMessage("t2-u", "turn 2"),
+      TranscriptItem.Plan("p2", listOf(PlanEntry("Fix race", true))),
+      TranscriptItem.UserMessage("t3-u", "turn 3"),
+      TranscriptItem.Plan("p3", listOf(PlanEntry("Run suite", false))),
+    )
+    assertEquals(listOf("Write notes"), threadWork(thread(), items).tasks!!.leftOpen.map { it.text })
+  }
+
+  @Test
+  fun `a turn without a list of its own runs no task of an earlier one`() {
+    val items = listOf(
+      TranscriptItem.UserMessage("t1-u", "turn 1"),
+      TranscriptItem.Plan("p1", listOf(PlanEntry("Write test", true), PlanEntry("Fix race", false))),
+      TranscriptItem.UserMessage("t2-u", "turn 2"),
+    )
+    assertEquals(WorkTasks(now = emptyList(), leftOpen = listOf(WorkTask("Fix race", done = false))), threadWork(thread(), items).tasks)
+    val allDone = listOf(items[0], TranscriptItem.Plan("p1", listOf(PlanEntry("Write test", true))), items[2])
+    assertNull(threadWork(thread(), allDone).tasks)
+  }
+
+  @Test
+  fun `each child that Codex started in one call has its row`() {
+    fun child(id: String) = TranscriptItem.Background("bg-codex-$id:t1-c", id, "t1-c", "Child $id", "", startedAt = 1_000L, kind = BackgroundKind.SUBAGENT.word, codex = true)
+    val work = threadWork(thread(agentId = "codex"), listOf(TranscriptItem.UserMessage("t1-u", "work"), child("a"), child("b")))
+    assertEquals(listOf("Child a", "Child b"), work.background.map { it.label })
+  }
+
+  @Test
+  fun `a check that was stopped did not fail, and the newest that ended counts`() {
+    fun row(kind: CommandKind, state: EvidenceState, turn: Int) = EvidenceRow(kind, Evidence(kind, "./x", state, "", tookMs = 1L), turn)
+    assertNull(threadWork(thread(), emptyList(), evidence = listOf(row(CommandKind.TEST, EvidenceState.STOPPED, 3))).checks)
+    val both = listOf(row(CommandKind.BUILD, EvidenceState.ENDED, 2), row(CommandKind.TEST, EvidenceState.FAILED, 2))
+    assertEquals(false, threadWork(thread(), emptyList(), evidence = both).checks!!.passed)
+  }
+
+  @Test
+  fun `a review that runs is shown also when its agent could not start a new one`() {
+    val pick = reviewerPick(AgentDefinitions.codex)
+    val review = thread(id = "rev", state = ThreadState.WORKING, agentId = "codex", reviewOf = ReviewOf("t1", "Fix", "Branch"), turnStartedAt = 9_000L)
+    val work = threadWork(thread(reviewer = pick), emptyList(), reviewerFit = ReviewFit.No(ReviewNo.SIGNED_OUT, "Codex is signed out"), reviews = listOf(review))
+    assertEquals(WorkReview.RUNS, work.reviewer!!.state)
+  }
+
+  @Test
+  fun `the conversation of an ended review is read once, until it changes`() {
+    val pick = reviewerPick(AgentDefinitions.codex)
+    val t = thread(reviewer = pick)
+    var review = thread(id = "rev", state = ThreadState.IDLE, agentId = "codex", outcome = TurnOutcome.DONE, reviewOf = ReviewOf("t1", "Fix", "Branch"), turnFinishedAt = 15_000L)
+    val said = listOf(TranscriptItem.UserMessage("t1-u", "Review", seconds = 5), TranscriptItem.AgentMessage("t1-a", "## Findings\n- Missing lock\n- Typo"))
+    var reads = 0
+    val model = DetailsModel(
+      thread = { id -> listOf(t, review).firstOrNull { it.id == id } }, threads = { listOf(t, review) },
+      transcript = { id -> if (id == "rev") { reads++; said } else emptyList() }, projects = { listOf("/repo") }, repos = { emptyList() },
+    )
+    val ask = DetailsAsk(threadPanelState(t, null, null), emptyList(), null, null)
+    repeat(3) { assertEquals(2, model.facts(ask, nowMs = 20_000L).work.reviewer!!.findings) }
+    assertEquals(1, reads)
+    review = review.copy(updatedAt = 900L, turnFinishedAt = 30_000L)
+    model.facts(ask, nowMs = 31_000L)
+    assertEquals(2, reads)
   }
 }

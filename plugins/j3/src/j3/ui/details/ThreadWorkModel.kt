@@ -60,7 +60,8 @@ internal fun threadWork(
   files: WorkFiles? = null,
   reviewerFit: ReviewFit? = null,
   reviews: List<J3Thread> = emptyList(),
-  reviewTranscript: (String) -> List<TranscriptItem> = { emptyList() },
+  /** How many findings the ended review has; null when its answer gave no list. */
+  findings: (J3Thread) -> Int? = { null },
   threadTitle: (String) -> String? = { null },
 ): ThreadWork {
   val (background, ended) = workBackgrounds(thread, items, live, runs)
@@ -73,7 +74,7 @@ internal fun threadWork(
     checks = workCheck(evidence),
     files = files?.takeIf { it.count > 0 },
     threads = thread.talked.map { t -> WorkThread(t.thread, threadTitle(t.thread) ?: t.title, t.sent, t.received) },
-    reviewer = workReviewer(thread, reviewerFit, reviews, reviewTranscript),
+    reviewer = workReviewer(thread, reviewerFit, reviews, findings),
   )
 }
 
@@ -88,10 +89,10 @@ internal fun withLiveWork(
   if (facts.threadId == null) return facts
   val current = facts.work
   val (background, ended) = if (live == null) current.background to current.ended else mergeLiveBackgrounds(current, live)
-  val read = workRead(queue.hold, waitingForUser, takesSteer)
-  val fromQueue = queue.messages.map { it.toWorkMessage(read) }
+  fun read(ofThread: Boolean) = workRead(queue.hold, waitingForUser, takesSteer, ofThread)
+  val fromQueue = queue.messages.map { it.toWorkMessage(read(it.from != null)) }
   val seen = fromQueue.mapTo(HashSet()) { it.id }
-  val kept = current.waiting.filter { it.id !in seen }.map { it.copy(read = read) }
+  val kept = current.waiting.filter { it.id !in seen }.map { it.copy(read = read(it.from != null)) }
   return facts.copy(work = current.copy(background = background, ended = ended, waiting = fromQueue + kept))
 }
 
@@ -122,38 +123,26 @@ private fun workStep(thread: J3Thread, items: List<TranscriptItem>): WorkStep? {
   return WorkStep(running.key, label, command = false, since = running.startedAt)
 }
 
+/** The list of the turn of now, and what the lists of earlier turns left open: a task counts as its newest list says. */
 private fun workTasks(thread: J3Thread, items: List<TranscriptItem>): WorkTasks? {
-  val plansPerTurn = ArrayList<List<PlanEntry>>()
-  var latestInTurn: List<PlanEntry>? = null
+  val earlier = ArrayList<List<PlanEntry>>()
+  var latest: List<PlanEntry> = emptyList()
   for (item in items) {
     if (j3.ui.chat.startsTurn(item)) {
-      latestInTurn?.let { plansPerTurn += it }
-      latestInTurn = null
+      if (latest.isNotEmpty()) earlier += latest
+      latest = emptyList()
     }
-    else if (item is TranscriptItem.Plan && item.entries.isNotEmpty()) {
-      latestInTurn = item.entries
-    }
+    else if (item is TranscriptItem.Plan && item.entries.isNotEmpty()) latest = item.entries
   }
-  latestInTurn?.let { plansPerTurn += it }
-  if (plansPerTurn.isEmpty()) return null
   val live = thread.state == ThreadState.WORKING || thread.state == ThreadState.WAITING
-  val latest = plansPerTurn.last()
   val activeIndex = latest.indexOfFirst { !it.done }
-  val now = latest.mapIndexed { index, entry ->
-    WorkTask(plainLine(entry.text), done = entry.done, running = live && index == activeIndex)
-  }
+  val now = latest.mapIndexed { index, entry -> WorkTask(plainLine(entry.text), done = entry.done, running = live && index == activeIndex) }
   val seen = now.mapTo(HashSet()) { it.text.trim() }
-  val leftOpen = ArrayList<WorkTask>()
-  for (earlier in plansPerTurn.dropLast(1)) {
-    for (entry in earlier) {
-      if (entry.done) continue
-      val text = plainLine(entry.text)
-      if (text.isNotEmpty() && seen.add(text.trim())) {
-        leftOpen += WorkTask(text, done = false, running = false)
-      }
-    }
-  }
-  return WorkTasks(now, leftOpen)
+  // The newest list first, and what it finished too: an older list knows nothing of that.
+  val leftOpen = earlier.asReversed().map { list ->
+    list.filter { entry -> plainLine(entry.text).trim().let { it.isNotEmpty() && seen.add(it) } && !entry.done }.map { WorkTask(plainLine(it.text), done = false) }
+  }.asReversed().flatten()
+  return WorkTasks(now, leftOpen).takeIf { now.isNotEmpty() || leftOpen.isNotEmpty() }
 }
 
 private fun LiveEntry.toWorkBackground(): WorkBackground {
@@ -238,7 +227,8 @@ private fun workBackgrounds(
     if (j3.ui.chat.startsTurn(item)) turn++
     when (item) {
       is TranscriptItem.Background -> {
-        if (item.key in coveredKeys || (item.toolKey.isNotEmpty() && item.toolKey in coveredTools)) continue
+        // Codex starts several children in one call: only their own keys tell them apart.
+        if (item.key in coveredKeys || (!item.codex && item.toolKey.isNotEmpty() && item.toolKey in coveredTools)) continue
         val kind = backgroundKind(item.kind)
         val state = backgroundState(item.state)
         all += WorkBackground(
@@ -304,10 +294,11 @@ private fun partitionBackgrounds(all: List<WorkBackground>): Pair<List<WorkBackg
   return running to ended
 }
 
-private fun workRead(hold: QueueHold?, waitingForUser: Boolean, takesSteer: Boolean): WorkRead = when {
+/** When the agent reads a message. One [ofThread] goes into the running turn by itself; the user's own goes when the turn ends, or when they press Send now. */
+private fun workRead(hold: QueueHold?, waitingForUser: Boolean, takesSteer: Boolean, ofThread: Boolean): WorkRead = when {
   hold == QueueHold.STOPPED || hold == QueueHold.FAILED || hold == QueueHold.WAITS -> WorkRead.HELD
   waitingForUser -> WorkRead.AFTER_ANSWER
-  takesSteer && hold != QueueHold.AGENT_TAKES_NONE -> WorkRead.AFTER_STEP
+  ofThread && takesSteer && hold != QueueHold.AGENT_TAKES_NONE -> WorkRead.AFTER_STEP
   else -> WorkRead.AFTER_TURN
 }
 
@@ -327,11 +318,11 @@ private fun workWaiting(
   queueHold: QueueHold?,
   takesSteer: Boolean,
 ): List<WorkMessage> {
-  val read = workRead(queueHold, waitingForUser = thread.state == ThreadState.WAITING, takesSteer = takesSteer)
+  fun read(ofThread: Boolean) = workRead(queueHold, waitingForUser = thread.state == ThreadState.WAITING, takesSteer = takesSteer, ofThread)
   val out = ArrayList<WorkMessage>(queued.size + waitingFiles.size)
   val seen = HashSet<String>()
   for (msg in queued) {
-    if (seen.add(msg.id)) out += msg.toWorkMessage(read)
+    if (seen.add(msg.id)) out += msg.toWorkMessage(read(msg.from != null))
   }
   for (msg in waitingFiles) {
     if (seen.add(msg.id)) {
@@ -341,38 +332,42 @@ private fun workWaiting(
         fromAgent = msg.fromAgent,
         firstLine = plainLine(msg.text.lineSequence().firstOrNull().orEmpty()),
         since = msg.queuedAt,
-        read = read,
+        read = read(true),
       )
     }
   }
   return out
 }
 
+/** The newest check that ended. One that was stopped says nothing; of two in one turn the one that failed counts. */
 private fun workCheck(evidence: List<EvidenceRow>): WorkCheck? {
-  val newest = evidence.filter { it.evidence != null && it.evidence.state != EvidenceState.RUNNING }.maxByOrNull { it.turn }
-    ?: return null
-  val ev = newest.evidence!!
+  val newest = evidence.filter { it.evidence?.state == EvidenceState.ENDED || it.evidence?.state == EvidenceState.FAILED }
+    .maxWithOrNull(compareBy({ it.turn }, { it.evidence?.state == EvidenceState.FAILED })) ?: return null
+  val ev = newest.evidence ?: return null
   return WorkCheck(name = newest.kind.label, passed = ev.state == EvidenceState.ENDED, exitCode = ev.exit, at = null)
 }
+
+/** The number of findings in the last answer of a review with the conversation [items]; null when it gave no list. */
+internal fun reviewFindings(items: List<TranscriptItem>): Int? = j3.talk.lastAnswer(items, running = false)?.let { findingsCount(it) }
 
 private fun workReviewer(
   thread: J3Thread,
   fit: ReviewFit?,
   reviews: List<J3Thread>,
-  reviewTranscript: (String) -> List<TranscriptItem>,
+  findings: (J3Thread) -> Int?,
 ): WorkReviewer? {
   if (thread.isReview) return null
   val pick = thread.reviewer ?: return WorkReviewer(WorkReview.NONE)
-  if (fit is ReviewFit.No) return WorkReviewer(WorkReview.CANNOT, agentId = pick.agent.id, reason = fit.words)
   val matching = reviews.filter { it.reviewOf?.threadId == thread.id && it.agentId == pick.agent.id }
   val running = matching.firstOrNull {
     it.state != ThreadState.SETTLED && (it.state == ThreadState.WORKING || it.state == ThreadState.WAITING)
   }
   if (running != null) return WorkReviewer(WorkReview.RUNS, agentId = pick.agent.id, since = running.turnStartedAt ?: running.createdAt)
+  // After the one that runs: that can still be opened and stopped.
+  if (fit is ReviewFit.No) return WorkReviewer(WorkReview.CANNOT, agentId = pick.agent.id, reason = fit.words)
   val ended = matching.filter { it.outcome == TurnOutcome.DONE }.maxByOrNull { it.lastEndAt ?: it.updatedAt }
   if (ended != null) {
-    val count = j3.talk.lastAnswer(reviewTranscript(ended.id), running = false)?.let { findingsCount(it) }
-    return WorkReviewer(WorkReview.ENDED, agentId = pick.agent.id, since = ended.lastEndAt ?: ended.updatedAt, findings = count)
+    return WorkReviewer(WorkReview.ENDED, agentId = pick.agent.id, since = ended.lastEndAt ?: ended.updatedAt, findings = findings(ended))
   }
   return WorkReviewer(WorkReview.CHOSEN, agentId = pick.agent.id)
 }
