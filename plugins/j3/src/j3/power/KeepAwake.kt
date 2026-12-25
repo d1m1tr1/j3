@@ -35,11 +35,28 @@ internal const val AWAKE_AFTER_MS = 60_000L
 internal const val AWAKE_AGAIN_MS = 300_000L
 
 /**
- * Whether [thread] has work that a sleeping computer would stop: a running turn, a command or a subagent in the background, or a wait
+ * Whether [thread] has work that a sleeping computer would stop, commands in the background aside: a running turn, a subagent, or a wait
  * for GitHub. A turn that waits for the user is none, nor is a thread that waits for a limit to end.
  */
-internal fun worksNow(thread: J3Thread): Boolean =
-  thread.state == ThreadState.WORKING || thread.live.commands + thread.live.subagents > 0 || thread.waits.any { it.outcome == null }
+private fun worksWithoutCommands(thread: J3Thread): Boolean =
+  thread.state == ThreadState.WORKING || thread.live.subagents > 0 || thread.waits.any { it.outcome == null }
+
+/** How long commands alone hold the lock: a dev server that was left running never ends. */
+internal const val AWAKE_COMMANDS_MS = 2 * 3_600_000L
+
+/** Work with no end that j3 could name, for [awakeUntil]. */
+internal const val AWAKE_OPEN = Long.MAX_VALUE
+
+/**
+ * Until when the work of [threads] and of the commands of projects, which began at [runs], holds the lock, in epoch milliseconds: null when
+ * nothing works. [starts] gives the starts of the commands that live in a thread.
+ */
+internal fun awakeUntil(threads: List<J3Thread>, runs: List<Long>, starts: (J3Thread) -> List<Long>): Long? {
+  if (threads.any(::worksWithoutCommands)) return AWAKE_OPEN
+  val commands = runs + threads.filter { it.live.commands > 0 }.flatMap(starts)
+  if (commands.isEmpty()) return null
+  return (commands + threads.mapNotNull { it.turnEnd }).max() + AWAKE_COMMANDS_MS
+}
 
 /** The lock of a system on its sleep. It ends with j3, whatever ends j3. Called from one coroutine at a time, off the UI thread. */
 internal interface AwakeLock {
@@ -50,10 +67,10 @@ internal interface AwakeLock {
   fun release()
 }
 
-/** Holds [lock] while [works] and for [afterMs] after it, when the user has it [on]. */
+/** Holds [lock] while there is work, until the time that [works] gives ([awakeUntil]), and for [afterMs] after work that ended, when the user has it [on]. */
 internal class KeepAwake(
-  scope: CoroutineScope, on: Flow<Boolean>, works: Flow<Boolean>, private val lock: AwakeLock,
-  private val afterMs: Long = AWAKE_AFTER_MS, private val againMs: Long = AWAKE_AGAIN_MS,
+  scope: CoroutineScope, on: Flow<Boolean>, works: Flow<Long?>, private val lock: AwakeLock,
+  private val afterMs: Long = AWAKE_AFTER_MS, private val againMs: Long = AWAKE_AGAIN_MS, private val now: () -> Long = System::currentTimeMillis,
 ) {
   private val _cannot = MutableStateFlow(false)
 
@@ -70,10 +87,15 @@ internal class KeepAwake(
           // Tried once here, also when nothing works: Settings can then say that it cannot be done. It is not tried again until the switch is turned on.
           if (!take()) return@collectLatest
           var first = true
-          works.distinctUntilChanged().collectLatest { now ->
-            if (now) {
+          works.distinctUntilChanged().collectLatest { until ->
+            if (until != null && now() < until) {
               first = false
-              while (!_cannot.value && take()) delay(againMs)
+              while (now() < until) {
+                if (_cannot.value || !take()) return@collectLatest
+                delay(minOf(againMs, until - now()).coerceAtLeast(1))
+              }
+              // Commands alone had their time. They go on, and the computer may sleep.
+              lock.release()
             }
             else {
               if (!first) delay(afterMs)
@@ -93,15 +115,18 @@ internal class KeepAwake(
 }
 
 /** The commands of projects that run now, which no thread knows of. */
-internal class ProjectRuns {
-  private val _count = MutableStateFlow(0)
-  val count: StateFlow<Int> = _count
+internal class ProjectRuns(private val now: () -> Long = System::currentTimeMillis) {
+  private val _starts = MutableStateFlow<List<Long>>(emptyList())
+
+  /** When each of them began, in epoch milliseconds. */
+  val starts: StateFlow<List<Long>> = _starts
 
   /** A command began. What is given back says its end; a second call does nothing. */
   fun began(): () -> Unit {
     val ended = AtomicBoolean()
-    _count.update { it + 1 }
-    return { if (ended.compareAndSet(false, true)) _count.update { it - 1 } }
+    val start = now()
+    _starts.update { it + start }
+    return { if (ended.compareAndSet(false, true)) _starts.update { it - start } }
   }
 }
 
@@ -121,9 +146,14 @@ internal class KeepAwakeService(private val scope: CoroutineScope) {
     if (!started.compareAndSet(false, true)) return
     val settings = j3.settings.J3SettingsService.getInstance()
     settings.whenLoaded {
-      val store = j3.sessions.ThreadSessions.getInstance().store
+      val sessions = j3.sessions.ThreadSessions.getInstance()
+      val store = sessions.store
+      // A thread with live commands has its session. Without one the start of their reply says the least.
+      val starts = { thread: J3Thread ->
+        sessions.getOrNull(thread.id)?.liveWork?.value?.live.orEmpty().filter { it.kind == j3.sessions.LiveKind.COMMAND }.map { it.startedAt }.ifEmpty { listOfNotNull(thread.live.since) }
+      }
       // A thread changes many times in a second while it works.
-      val works = combine(store.revision.sample(LOOK_MS), runs.count) { _, running -> running > 0 || store.list().any(::worksNow) }
+      val works = combine(store.revision.sample(LOOK_MS), runs.starts) { _, running -> awakeUntil(store.list(), running, starts) }
       val awake = KeepAwake(scope, settings.values.map { it.keepAwake }, works, awakeLock())
       scope.launch { awake.cannot.collect { _cannot.value = it } }
     }
