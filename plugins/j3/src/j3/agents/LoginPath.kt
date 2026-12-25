@@ -89,14 +89,15 @@ fun readLoginPath(shell: String, limitMs: Long = LOGIN_PATH_LIMIT_MS): String? {
  * own PATH that it does not have, then `~/.local/bin`, `~/.opencode/bin` (OpenCode's installer names it in a file that a
  * login shell does not read), `/opt/homebrew/bin` and `/usr/local/bin` when they exist and are not on it yet: the search for a program looks there also when it passes over an entry ([skippedPathEntry]).
  * Relative and empty entries are left out. Each folder once. On [windows] the entries are split and joined at `;`, a
- * whole one starts with a drive (`C:\`) or is a share (`\\server`), and only `~\.local\bin` is added.
+ * whole one starts with a drive (`C:\`) or is a share (`\\server`), and `~\.local\bin` is added, with the folders of the makers'
+ * installers under [local], its `%LOCALAPPDATA%` ([windowsInstallFolders]).
  */
-fun agentPath(login: String?, app: String?, home: String, windows: Boolean = ON_WINDOWS, exists: (String) -> Boolean): String {
+fun agentPath(login: String?, app: String?, home: String, windows: Boolean = ON_WINDOWS, local: String? = null, exists: (String) -> Boolean): String {
   val separator = if (windows) ";" else ":"
   val whole: (String) -> Boolean = if (windows) { entry -> isWholeWindowsPath(entry) } else { entry -> entry.startsWith("/") }
   val out = LinkedHashSet<String>()
   for (path in listOf(login, app)) path?.split(separator)?.filter(whole)?.let(out::addAll)
-  val extra = if (windows) listOf("${home.trimEnd('\\', '/')}\\.local\\bin") else listOf("${home.trimEnd('/')}/.local/bin", "${home.trimEnd('/')}/.opencode/bin", "/opt/homebrew/bin", "/usr/local/bin")
+  val extra = if (windows) listOf("${home.trimEnd('\\', '/')}\\.local\\bin") + local?.let { windowsInstallFolders(it) }.orEmpty() else listOf("${home.trimEnd('/')}/.local/bin", "${home.trimEnd('/')}/.opencode/bin", "/opt/homebrew/bin", "/usr/local/bin")
   for (folder in extra) if (folder !in out && exists(folder)) out += folder
   return out.joinToString(separator)
 }
@@ -109,14 +110,14 @@ fun isWholeWindowsPath(path: String): Boolean = WINDOWS_WHOLE.containsMatchIn(pa
 
 /** [env] with the PATH of [agentPath]; everything else as it is. On [windows] a `Path` of other letters is that PATH. */
 fun withAgentPath(env: Map<String, String>, login: String?, home: String, windows: Boolean = ON_WINDOWS, exists: (String) -> Boolean): Map<String, String> {
-  val path = agentPath(login, pathOf(env, windows), home, windows, exists)
+  val path = agentPath(login, pathOf(env, windows), home, windows, if (windows) env.entries.firstOrNull { it.key.equals("LOCALAPPDATA", ignoreCase = true) }?.value else null, exists)
   val rest = if (windows) env.filterKeys { !it.equals("PATH", ignoreCase = true) } else env
   return rest + ("PATH" to path)
 }
 
 /**
  * The login shell asked for its PATH: `SHELL` of [env] when it is a whole path, else zsh on a [mac] and sh elsewhere.
- * Null on [windows], which has no login shell: the app's own PATH is used there.
+ * Null on [windows], which has no login shell: its PATH is read from the registry ([windowsPathNow]).
  */
 fun loginShell(env: Map<String, String>, windows: Boolean, mac: Boolean): String? = when {
   windows -> null
@@ -170,6 +171,7 @@ object LoginPath {
     // Tests and a j3 without its app never run the user's shell.
     val app = com.intellij.openapi.application.ApplicationManager.getApplication()
     if (app == null || app.isUnitTestMode) null
+    else if (ON_WINDOWS) windowsPathNow()
     else {
       val mac = System.getProperty("os.name").orEmpty().startsWith("Mac", ignoreCase = true)
       loginShell(System.getenv(), ON_WINDOWS, mac)?.let { readLoginPath(it) }

@@ -36,7 +36,6 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.DialogWrapper
 import com.intellij.openapi.util.Disposer
 import j3.agents.AgentDefinitions
-import j3.agents.COMMANDS_READ_ON
 import j3.agents.MAKER_COMMANDS
 import j3.agents.MakerCommand
 import j3.agents.MakerWay
@@ -120,7 +119,7 @@ private fun ChooseFacts(name: String, shown: InstallShown.Choose, actions: Insta
     InstallFact(versionWord("install.from")) {
       FlowRow(horizontalArrangement = Arrangement.spacedBy(S.s1)) {
         LinkText(shownPage(command.page)) { actions.browse(command.page) }
-        Note(versionWord("install.readOn", COMMANDS_READ_ON), Modifier.align(Alignment.CenterVertically))
+        Note(versionWord("install.readOn", command.readOn), Modifier.align(Alignment.CenterVertically))
       }
     }
     InstallFact(versionWord("install.whatItDoes")) { Said(whatItDoes(command)) }

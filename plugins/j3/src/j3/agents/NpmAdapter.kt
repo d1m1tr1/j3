@@ -50,15 +50,16 @@ val CLAUDE_NPM: NpmAdapter = NpmAdapter("claude-acp", "Claude Code adapter", CLA
 
 /** What there is of Node.js for an adapter. */
 internal sealed interface NodeHere {
-  data class Good(val node: String) : NodeHere
+  /** [own]: it is j3's own ([OwnNode]), and not one of this computer. */
+  data class Good(val node: String, val version: String = "", val own: Boolean = false) : NodeHere
   data object Missing : NodeHere
 
   /** Older than the adapter asks for. */
   data class TooOld(val major: Int) : NodeHere
 }
 
-/** By the file of a `node`: its major version. Asked once while the file is the same. */
-private val nodeVersions = ConcurrentHashMap<Triple<String, Long, Long>, Int>()
+/** By the file of a `node`: its version. Asked once while the file is the same. */
+private val nodeVersions = ConcurrentHashMap<Triple<String, Long, Long>, String>()
 
 /** The `node` on the PATH of [env], for an adapter that needs [minimum]. One that says no version counts as none. Not on the UI thread. */
 internal fun nodeHere(env: Map<String, String>, minimum: Int): NodeHere {
@@ -70,8 +71,9 @@ internal fun nodeHere(env: Map<String, String>, minimum: Int): NodeHere {
   catch (_: IOException) {
     return NodeHere.Missing
   }
-  val major = nodeVersions[key] ?: runBlocking { AgentProbe().versionOf(node, withWholePath(env)) }?.substringBefore('.')?.toIntOrNull()?.also { nodeVersions[key] = it } ?: return NodeHere.Missing
-  return if (major >= minimum) NodeHere.Good(node) else NodeHere.TooOld(major)
+  val version = nodeVersions[key] ?: runBlocking { AgentProbe().versionOf(node, withWholePath(env)) }?.also { nodeVersions[key] = it } ?: return NodeHere.Missing
+  val major = version.substringBefore('.').toIntOrNull() ?: return NodeHere.Missing
+  return if (major >= minimum) NodeHere.Good(node, version) else NodeHere.TooOld(major)
 }
 
 /** How npm ended: its [exit] (null: it took too long), and the word it gives for what went wrong. */
@@ -93,6 +95,8 @@ internal class NpmInstaller(
   private val root: Path = J3Paths.agents(),
   private val run: (command: List<String>, folder: Path, env: Map<String, String>) -> NpmEnd = ::runNpm,
   private val running: () -> List<String>? = ::runningCommands,
+  /** The environment of npm with the proxy and the certificates of j3. */
+  private val network: (env: Map<String, String>, folder: Path) -> Map<String, String> = { env, folder -> npmEnvironment(env, folder) },
 ) {
   /** The script of an installed [adapter]; null when it is not there whole, or was made of another lock file. */
   fun installed(adapter: NpmAdapter): Path? {
@@ -106,9 +110,9 @@ internal class NpmInstaller(
   private fun whole(folder: Path, adapter: NpmAdapter) =
     Files.isRegularFile(folder.resolve(adapter.script)) && Files.isRegularFile(folder.resolve("node_modules/.package-lock.json")) && adapter.packages.all { Files.isDirectory(folder.resolve(it)) }
 
-  /** Runs [npm] in the environment [env]. The user's settings of npm count: its registry and its proxy. */
+  /** Runs [npm], the program or a node with npm's script, in the environment [env]. The user's settings of npm count: its registry and its proxy. */
   @OptIn(ExperimentalPathApi::class)
-  fun install(adapter: NpmAdapter, npm: String, env: Map<String, String>): Path = synchronized(INSTALL_LOCK) {
+  fun install(adapter: NpmAdapter, npm: List<String>, env: Map<String, String>): Path = synchronized(INSTALL_LOCK) {
     installed(adapter)?.let { return it }
     refuseInUse(folderOf(adapter), adapter.name, running)
     val agentDir = root.resolve(adapter.id)
@@ -120,7 +124,7 @@ internal class NpmInstaller(
         val made = Files.createDirectory(staging.resolve("made"))
         Files.write(made.resolve("package.json"), adapter.manifest)
         Files.write(made.resolve("package-lock.json"), adapter.lock)
-        val end = run(listOf(npm) + NPM_ARGUMENTS, made, withWholePath(env))
+        val end = run(npm + NPM_ARGUMENTS, made, network(withWholePath(env), staging))
         if (end.exit != 0) throw AgentInstallException("Could not download the ${adapter.name}: ${wordsOf(end)}")
         if (!whole(made, adapter)) throw AgentInstallException("Could not download the ${adapter.name}: npm left it unfinished.")
         Files.writeString(made.resolve(MADE_OF), adapter.mark)

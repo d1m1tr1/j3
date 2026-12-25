@@ -165,7 +165,17 @@ private fun withoutHeaders(line: String): String {
  * `secret` unless it is one of git's own ordinary words; and anything as long as a token. git prints the address it
  * was given in its errors, and an error may quote what a server said.
  */
-fun safeLine(text: String): String {
+fun safeLine(text: String): String = TOKEN.replace(withoutNamedSecrets(text), "…")
+
+/**
+ * A path or the name of a file as [safeLine] gives it, but a long run of plain words stays ([isPlainWords]): a name such as
+ * `2026-12-25-every-agent-design.md` is as long as a token. Nothing stays of a [text] that holds the known beginning of a key.
+ */
+internal fun safePath(text: String): String =
+  if (j3.talk.TOKEN_SHAPE.containsMatchIn(text)) safeLine(text)
+  else TOKEN.replace(withoutNamedSecrets(text)) { if (isPlainWords(it.value)) it.value else "…" }
+
+private fun withoutNamedSecrets(text: String): String {
   var line = CREDENTIALS.replace(text) { it.groupValues[1] + "…@" }
   line = QUERY_VALUE.replace(line) { it.groupValues[1] + "…" }
   line = withoutHeaders(line)
@@ -180,5 +190,5 @@ fun safeLine(text: String): String {
     val word = found.groupValues[2].trimEnd('.', ',', ':', ';', '!', '?', ')', '\'', '"').lowercase()
     if (word in ORDINARY) found.value else found.groupValues[1] + "…"
   }
-  return TOKEN.replace(line, "…")
+  return line
 }

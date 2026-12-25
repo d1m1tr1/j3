@@ -141,7 +141,18 @@ class AgentInstallTest {
   }
 
   @Test
+  fun `Claude Code of WinGet is known by the folder of its package`() {
+    val packages = "C:\\Users\\me\\AppData\\Local\\Microsoft\\WinGet\\Packages"
+    fun windows(id: String, path: String, windows: Boolean = true) = installOf(id, path, "C:\\Users\\me", brewPrefix = null, windows = windows, codexHome = null)
+    assertEquals(Install(InstallWay.WINGET), windows("claude", "$packages\\Anthropic.ClaudeCode_Microsoft.Winget.Source_8wekyb3d8bbwe\\claude.exe"))
+    assertNull(windows("claude", "$packages\\Anthropic.Claude_x\\claude.exe"))
+    assertNull(windows("codex", "$packages\\Anthropic.ClaudeCode_x\\codex.exe"))
+    assertNull(windows("claude", "/Microsoft/WinGet/Packages/Anthropic.ClaudeCode_x/claude", windows = false))
+  }
+
+  @Test
   fun `the words of each way`() {
+    assertEquals("Installed with WinGet", installWords(Install(InstallWay.WINGET)))
     assertEquals("Installed by its own installer", installWords(Install(InstallWay.CLAUDE_INSTALLER)))
     assertEquals("Installed by its own installer", installWords(Install(InstallWay.VENDOR)))
     assertEquals("Installed with npm", installWords(Install(InstallWay.NPM, "@openai/codex")))

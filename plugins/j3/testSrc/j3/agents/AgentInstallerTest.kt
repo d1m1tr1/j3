@@ -297,22 +297,9 @@ class AgentInstallerTest {
     assertEquals("set:9", chosen(mapOf("HTTPS_PROXY" to "http://p:1"), settings = java.net.ProxySelector.of(java.net.InetSocketAddress.createUnresolved("set", 9))))
   }
 
-  /** One entry of a tar archive as the first tar writes it: [type] `0` a file, `5` a folder, `1` and `2` links. */
-  private fun entry(name: String, content: String = "", mode: String = "0000644", type: Char = '0', link: String = "", prefix: String = "", size: Int = content.toByteArray().size): ByteArray {
-    val header = ByteArray(512)
-    fun put(at: Int, text: String) = text.toByteArray().copyInto(header, at)
-    put(0, name); put(100, mode); put(124, "%011o".format(size)); put(156, "$type"); put(157, link); put(257, "ustar"); put(263, "00"); put(345, prefix)
-    put(148, "        ")
-    put(148, "%06o".format(header.sumOf { it.toInt() and 0xFF }) + "\u0000 ")
-    val bytes = content.toByteArray()
-    return header + bytes + ByteArray((512 - bytes.size % 512) % 512)
-  }
-
-  private fun tarGz(vararg entries: ByteArray, end: ByteArray = ByteArray(1024)): ByteArray {
-    val bytes = ByteArrayOutputStream()
-    java.util.zip.GZIPOutputStream(bytes).use { out -> entries.forEach(out::write); out.write(end) }
-    return bytes.toByteArray()
-  }
+  private fun entry(name: String, content: String = "", mode: String = "0000644", type: Char = '0', link: String = "", prefix: String = "", size: Int = content.toByteArray().size) =
+    tarEntry(name, content, mode, type, link, prefix, size)
+  private fun tarGz(vararg entries: ByteArray, end: ByteArray = ByteArray(1024)) = tarGzOf(*entries, end = end)
 
   private fun tarPkg(archive: ByteArray) = pkg(archive).copy(archiveUrl = "https://example.invalid/agent.tar.gz", leftOut = setOf("claude"))
 

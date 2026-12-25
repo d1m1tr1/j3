@@ -25,7 +25,11 @@ data class InstallEnd(val line: String, val tone: OutcomeTone, val more: String,
 
 /** What the command of [command] does, before it runs. */
 fun whatItDoes(command: MakerCommand): String = when (command.way) {
-  MakerWay.INSTALLER -> listOfNotNull(versionWord("install.does.script", command.from), if (command.editsShell) versionWord("install.does.editsShell") else null).joinToString(" ")
+  MakerWay.INSTALLER -> listOfNotNull(
+    versionWord(if (command.system == j3.agents.MakerSystem.WINDOWS) "install.does.powershell" else "install.does.script", command.from),
+    if (command.editsShell) versionWord("install.does.editsShell") else null, if (command.addsPath) versionWord("install.does.addsPath") else null,
+  ).joinToString(" ")
+  MakerWay.WINGET -> versionWord("install.does.winget")
   MakerWay.HOMEBREW -> versionWord("install.does.homebrew")
   MakerWay.NPM -> versionWord("install.does.npm")
 }

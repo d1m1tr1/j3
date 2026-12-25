@@ -2,6 +2,7 @@ package j3.talk
 
 import j3.checkpoints.jdkFileSystem
 import j3.projects.safeLine
+import j3.projects.safePath
 import j3.threads.AskedQuestion
 import j3.threads.QuestionAnswer
 import j3.threads.QuestionSet
@@ -171,7 +172,7 @@ internal fun askQuestionsCall(
     val p = (args["picture"] as? JsonPrimitive)?.takeIf { it.isString }?.content
       ?: return err("Supply a valid picture path (PNG, JPEG, GIF or WebP, at most 8 MiB).")
     if (hasForbiddenChars(p)) return err("The picture path contains forbidden characters.")
-    if (safeLine(maskSecrets(maskBearer(withoutSecrets(mask(p), emptyList())))) != p) {
+    if (safePath(maskSecrets(maskBearer(withoutSecrets(mask(p), emptyList())))) != p) {
       return err("Take out what looks like a secret from the picture path.")
     }
     p

@@ -1,6 +1,6 @@
 package j3.artifacts
 
-import j3.projects.safeLine
+import j3.projects.safePath
 import j3.talk.maskBearer
 import j3.talk.maskSecrets
 import j3.talk.withoutSecrets
@@ -32,7 +32,7 @@ fun isArtifactDocumentOrPicture(path: String): String? = when {
 
 /** True when [relativePath] contains any known secret or token pattern (never stored or listed). */
 internal fun pathHasSecret(relativePath: String, mask: (String) -> String): Boolean =
-  safeLine(maskSecrets(maskBearer(withoutSecrets(mask(relativePath), emptyList())))) != relativePath
+  safePath(maskSecrets(maskBearer(withoutSecrets(mask(relativePath), emptyList())))) != relativePath
 
 /**
  * Drop whole oldest turns until the total number of stored files across [records] is at most [maxFiles].

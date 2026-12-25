@@ -59,6 +59,7 @@ class InstallWindowUiTest {
   }
 
   private val all = ToolsHere("mac", curl = true, shells = setOf("bash", "sh"), brew = true, npm = true, node = 24)
+  private val windows = ToolsHere("windows", curl = true, shells = emptySet(), brew = false, npm = true, node = 24, powershell = true, winget = true)
   private fun choose(id: String, tools: ToolsHere = all, at: Int = 0) = InstallShown.Choose(waysFor(id, tools), at)
   private fun ran(run: InstallRun, id: String = "claude") = InstallShown.Ran(InstallOf(1, run, MAKER_COMMANDS.getValue(id).first()))
   private fun end(run: InstallRun, name: String = "Claude Code", signIn: Boolean = true, on: Boolean = true) = installEnd(run, name, "2.1.327", "/Users/me", signIn, true, on)
@@ -107,6 +108,24 @@ class InstallWindowUiTest {
     onNodeWithContentDescription("How to install").performClick()
     onNodeWithContentDescription("Copy command").assertExists()
     runOnIdle { assertEquals(listOf("pick 1", "https://github.com/openai/codex", "HOW_TO_INSTALL"), calls) }
+  }
+
+  @Test
+  fun `on Windows the maker's commands for it are shown, with the day they were read`() {
+    runComposeUiTest {
+      show("Claude Code", choose("claude", windows))
+      for (text in listOf("irm https://claude.ai/install.ps1 | iex", "· read on 2026-12-25", "Anthropic recommends this way. Claude Code then updates itself.")) onNodeWithText(text).assertExists()
+      onNodeWithText("WinGet").performClick()
+      runOnIdle { assertEquals(listOf("pick 1"), calls) }
+    }
+    runComposeUiTest {
+      show("Claude Code", choose("claude", windows, at = 1))
+      for (text in listOf("winget install Anthropic.ClaudeCode", "Claude Code does not update itself this way.")) onNodeWithText(text).assertExists()
+    }
+    runComposeUiTest {
+      show("Codex", choose("codex", windows.copy(npm = false, node = null)))
+      for (text in listOf("npm, because it was not found", "At the end it asks “Start Codex now?”. Answer n: j3 goes on by itself.")) onNodeWithText(text).assertExists()
+    }
   }
 
   @Test

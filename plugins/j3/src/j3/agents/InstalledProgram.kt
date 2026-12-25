@@ -33,8 +33,8 @@ sealed interface ProgramFound {
   data class LocatedGone(val path: String) : ProgramFound
 }
 
-/** The first bytes of a native program: Mach-O of one processor, Mach-O of more than one, ELF. */
-private val NATIVE = listOf(byteArrayOf(0xCF.toByte(), 0xFA.toByte(), 0xED.toByte(), 0xFE.toByte()), byteArrayOf(0xCA.toByte(), 0xFE.toByte(), 0xBA.toByte(), 0xBE.toByte()), byteArrayOf(0x7F, 0x45, 0x4C, 0x46))
+/** The first bytes of a native program: Mach-O of one processor, Mach-O of more than one, ELF, and `MZ` of Windows. */
+private val NATIVE = listOf(byteArrayOf(0xCF.toByte(), 0xFA.toByte(), 0xED.toByte(), 0xFE.toByte()), byteArrayOf(0xCA.toByte(), 0xFE.toByte(), 0xBA.toByte(), 0xBE.toByte()), byteArrayOf(0x7F, 0x45, 0x4C, 0x46), byteArrayOf(0x4D, 0x5A))
 
 /** Native programs that start another one, by the name of the link they are called through: called by their own name they are no agent. */
 private val BY_LINK_NAME = setOf("mise", "volta-shim")
@@ -66,7 +66,7 @@ catch (_: IOException) {
 /** Whether [file] begins as a native program does. One that cannot be read counts as none: it is then started as it was found. */
 private fun isNative(file: Path): Boolean = try {
   val first = Files.newInputStream(file).use { it.readNBytes(4) }
-  NATIVE.any { it.contentEquals(first) }
+  NATIVE.any { it.size <= first.size && it.contentEquals(first.copyOf(it.size)) }
 }
 catch (_: IOException) {
   false
