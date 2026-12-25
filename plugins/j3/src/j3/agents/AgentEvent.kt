@@ -196,6 +196,10 @@ data class Message(
   val quotes: List<j3.sessions.ThreadQuote> = emptyList(),
   /** What of [text] the user typed, without the review comments that go with it. Kept in memory only. Null when nobody said. */
   val typed: String? = null,
+  /** Review comments folded into [text], kept so a steered message held for an answer can restore them as chips after a restart. */
+  val comments: List<j3.review.ReviewComment> = emptyList(),
+  /** What the user typed without the formatted [comments] preamble; null when [comments] is empty. */
+  val rawText: String? = null,
 )
 
 /** What an agent takes in a message beside text. A link to a file is part of the protocol's base; images are not. */

@@ -21,7 +21,6 @@ import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.requestFocus
-import androidx.compose.ui.test.runComposeUiTest
 import androidx.compose.ui.test.withKeyDown
 import androidx.compose.ui.unit.dp
 import j3.agents.AgentDefinitions
@@ -33,6 +32,7 @@ import j3.ui.kit.KitMode
 import j3.ui.kit.LocalKit
 import j3.ui.kit.awaitSwingTimers
 import j3.ui.kit.kitValues
+import j3.ui.kit.runJ3ComposeUiTest
 import j3.ui.kit.testTheme
 import j3.withTempHome
 import kotlinx.coroutines.runBlocking
@@ -74,7 +74,7 @@ class ComposerTakeUiTest {
       val model = ChatViewModel(id, store, session, agent.name, agent.modes, background).loaded()
       val kit = kitValues(KitMode.Dark)
       try {
-        runComposeUiTest {
+        runJ3ComposeUiTest {
           setContent {
             val state by model.state.collectAsState()
             JewelTheme(testTheme(kit), swingCompatMode = false) {
@@ -261,6 +261,40 @@ class ComposerTakeUiTest {
       assertEquals("", typed(), "taken before the draft was there")
       goes.countDown()
       waitUntil("the draft is there", 15_000) { "My words of before" in typed() }
+    }
+  }
+
+  /**
+   * Draft reads and view-model flows run off the UI thread. Without a test dispatcher for effects, they resume on
+   * those background threads and write Compose state while the test observes snapshots.
+   */
+  @Test
+  fun `the state of the box changes on a thread of the test`() {
+    val goes = java.util.concurrent.CountDownLatch(1)
+    box { model, _ ->
+      val elsewhere = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+      val own = setOf(Thread.currentThread(), runOnUiThread { Thread.currentThread() })
+      val writes = androidx.compose.runtime.snapshots.Snapshot.registerGlobalWriteObserver {
+        if (Thread.currentThread() !in own) elsewhere += Thread.currentThread().name
+      }
+      try {
+        shown = false
+        waitForIdle()
+        Drafts().write(model.threadId, "My words of before", emptyList())
+        model.beforeDraftRead = { goes.await() }
+        shown = true
+        waitForIdle()
+        field().requestFocus()
+        key(Key.Tab)
+        waitForIdle()
+        goes.countDown()
+        waitUntil("the draft is there", 15_000) { "My words of before" in typed() }
+        waitForIdle()
+      }
+      finally {
+        writes.dispose()
+      }
+      assertEquals(emptySet<String>(), elsewhere)
     }
   }
 

@@ -1012,10 +1012,11 @@ internal open class Family(
   open fun members(): List<ProcessHandle> {
     look()
     val group = inGroup()
-    return synchronized(seen) {
-      seen += group
-      ArrayList(seen) + process.toHandle()
-    }
+    synchronized(seen) { seen += group }
+    // Once more after the group listing, so a child started during it is seen before anything is ended.
+    look()
+    lookUnder()
+    return synchronized(seen) { ArrayList(seen) + process.toHandle() }
   }
 }
 

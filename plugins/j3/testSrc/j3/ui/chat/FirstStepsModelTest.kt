@@ -334,6 +334,7 @@ class FirstStepsModelTest {
       clone.done(target.toString())
       // The closed view still hears of the clone here: its scope is the test's. It takes the folder and starts nothing.
       f.model.await { it.firstSteps?.look?.worktrees == Found.Value(true) && it.firstSteps?.clone == null }
+      withTimeout(20_000) { clone.state.first { it[target.toString()]?.startAfter == false } }
       assertTrue(f.store.transcript(f.id).isEmpty())
       assertFalse(clone.of(target.toString())!!.startAfter)
       assertEquals("count", f.model.draft())

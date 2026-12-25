@@ -21,7 +21,6 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.requestFocus
-import androidx.compose.ui.test.runComposeUiTest
 import androidx.compose.ui.unit.dp
 import j3.agents.ToolStatus
 import j3.threads.TranscriptItem
@@ -38,6 +37,7 @@ import j3.ui.kit.motionSurface
 import j3.ui.kit.passMs
 import j3.ui.kit.phaseTo
 import j3.ui.kit.pixelsOf
+import j3.ui.kit.runJ3ComposeUiTest
 import j3.ui.kit.testTheme
 import org.jetbrains.jewel.foundation.theme.JewelTheme
 import org.junit.jupiter.api.AfterEach
@@ -101,7 +101,7 @@ class WorkLogRingUiTest {
     onNode(hasContentDescription(words, substring = true)).fetchSemanticsNode().config.getOrNull(SemanticsProperties.ContentDescription)!!.single()
 
   @Test
-  fun `the line whose call runs has the ring in place of its icon, and the icon comes back with no shift of the words`() = runComposeUiTest {
+  fun `the line whose call runs has the ring in place of its icon, and the icon comes back with no shift of the words`() = runJ3ComposeUiTest {
     val rig = MotionRig()
     var status by mutableStateOf(ToolStatus.RUNNING)
     log(rig, { listOf(call("a", "Read a.go", "read", ToolStatus.DONE, "/w/a.go"), call("b", "Search totals", "search", status)) })
@@ -123,7 +123,7 @@ class WorkLogRingUiTest {
   }
 
   @Test
-  fun `it holds still under the pointer, with the focus and while its own words are selected`() = runComposeUiTest {
+  fun `it holds still under the pointer, with the focus and while its own words are selected`() = runJ3ComposeUiTest {
     val rig = MotionRig()
     log(rig, { listOf(call("a", "Read a.go", "read", ToolStatus.RUNNING, "/w/a.go"), call("b", "Search totals", "search", ToolStatus.RUNNING)) })
     passMs(rig, 400)
@@ -149,7 +149,7 @@ class WorkLogRingUiTest {
   @Test
   fun `Codex on b39d23ab8da4 - a selected word or time of its own holds it still, and another line goes on`() {
     // The verb at the left, and the clock at the right.
-    for (word in listOf("Searching", "0:03")) runComposeUiTest {
+    for (word in listOf("Searching", "0:03")) runJ3ComposeUiTest {
       val rig = MotionRig()
       // Lines with nothing to open: a drag in them selects.
       log(rig, { listOf(call("a", "Read a.go", "read", ToolStatus.RUNNING, "/w/a.go"), call("b", "Search totals", "search", ToolStatus.RUNNING)) })
@@ -169,7 +169,7 @@ class WorkLogRingUiTest {
   }
 
   @Test
-  fun `a line that waits for the user, failed or ended has the icon of its kind and never holds the ticker`() = runComposeUiTest {
+  fun `a line that waits for the user, failed or ended has the icon of its kind and never holds the ticker`() = runJ3ComposeUiTest {
     val rig = MotionRig()
     log(rig, {
       listOf(
@@ -184,7 +184,7 @@ class WorkLogRingUiTest {
   }
 
   @Test
-  fun `the line says its kind and running, once`() = runComposeUiTest {
+  fun `the line says its kind and running, once`() = runJ3ComposeUiTest {
     val rig = MotionRig()
     var status by mutableStateOf(ToolStatus.RUNNING)
     log(rig, { listOf(call("a", "Read a.go", "read", status, "/w/a.go"), call("b", "npm test", "execute", status)) })
@@ -196,7 +196,7 @@ class WorkLogRingUiTest {
   }
 
   @Test
-  fun `a call that Claude Code announces and runs has the ring until it ends`() = runComposeUiTest {
+  fun `a call that Claude Code announces and runs has the ring until it ends`() = runJ3ComposeUiTest {
     // Its wire (live-work-wire.jsonl): the call comes as pending, no word says that it is in progress, then it is completed.
     val rig = MotionRig()
     var status by mutableStateOf(ToolStatus.PENDING)
@@ -212,7 +212,7 @@ class WorkLogRingUiTest {
   }
 
   @Test
-  fun `a line whose call Running now shows keeps its icon, so no command has a ring in both places`() = runComposeUiTest {
+  fun `a line whose call Running now shows keeps its icon, so no command has a ring in both places`() = runJ3ComposeUiTest {
     val rig = MotionRig()
     var pinned by mutableStateOf(emptySet<String>())
     // Two running commands. After 2 s Running now has them, and Show in chat brought the first line back.

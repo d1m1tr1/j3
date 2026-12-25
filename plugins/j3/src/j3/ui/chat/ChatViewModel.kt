@@ -1281,6 +1281,8 @@ class ChatViewModel(
 
   /** What was left in this thread's box the last time, attachments included. Reads a file: not for the UI thread. */
   fun fullDraft(): Draft {
+    // Restore any steered messages held while a plan, approval, or question waited before an earlier close or kill.
+    j3.sessions.HeldSteers.shared.restore(store, threadId, drafts, comments, quotes, keepIds = session.heldOnDiskIds())
     // Taken before the read: the disk holds this draft or a newer one.
     val onDisk = DraftWrites.written(threadId)
     val read = drafts.readChecked(threadId)

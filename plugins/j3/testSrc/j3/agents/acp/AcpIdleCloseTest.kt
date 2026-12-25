@@ -24,11 +24,14 @@ class AcpIdleCloseTest {
   private class Fake(private val folder: Path) {
     private val go = folder.resolve("go")
     private val said = folder.resolve("said")
+    private val wake = folder.resolve("wake").also {
+      assertEquals(0, ProcessBuilder("mkfifo", it.toString()).start().waitFor())
+    }
     val program: Path = folder.resolve("agent.sh").also {
       Files.writeString(it, """#!/bin/sh
-( while :; do
+exec 3<>'$wake'
+( while IFS= read -r _ <&3; do
     if [ -e '$go' ]; then /bin/cat '$go'; /bin/rm '$go'; : > '$said'; fi
-    /bin/sleep 0.02
   done ) &
 while read line; do
   id=$(printf '%s' "${'$'}line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
@@ -53,6 +56,7 @@ done
       Files.deleteIfExists(said)
       Files.writeString(folder.resolve("next"), text)
       Files.move(folder.resolve("next"), go, StandardCopyOption.ATOMIC_MOVE)
+      Files.writeString(wake, "1\n")
       withTimeout(10_000) { while (!Files.exists(said)) delay(1) }
     }
   }

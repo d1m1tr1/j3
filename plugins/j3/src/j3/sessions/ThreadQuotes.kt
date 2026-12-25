@@ -26,6 +26,7 @@ data class QuoteRef(
  * put there by the user's own press of `Send to thread…` or `Ask another thread…` ([ask]), and goes nowhere until
  * the user sends the message of that box.
  */
+@Serializable
 data class ThreadQuote(
   val id: String, val fromThread: String, val title: String, val turn: Int, val text: String, val ask: Boolean = false,
   /** The folder of the project the thread it is from was of when the block was made; null for not said, and such a block goes nowhere. */

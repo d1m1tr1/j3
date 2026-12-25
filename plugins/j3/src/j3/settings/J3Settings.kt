@@ -429,6 +429,58 @@ class J3Settings(
   }
 
   /**
+   * [was] updated with what [after] took from the file, while keeping every local change in [before] relative to [was]
+   * unsaved. Used so a failed write does not turn values read from another j3 into local changes on the next save.
+   */
+  private fun adoptedBase(was: JsonObject, before: JsonObject, after: JsonObject): JsonObject {
+    fun adoptedObject(w: JsonObject?, b: JsonObject, a: JsonObject): JsonObject {
+      val out = LinkedHashMap<String, kotlinx.serialization.json.JsonElement>()
+      for (field in (w?.keys.orEmpty() + b.keys + a.keys)) {
+        val value = if (b[field] != w?.get(field)) w?.get(field) else a[field]
+        if (value != null) out[field] = value
+      }
+      return JsonObject(out)
+    }
+    fun adoptedList(w: JsonArray?, b: JsonArray, a: JsonArray): JsonArray? {
+      if ((b + w.orEmpty() + a).none { idOf(it) != null } || b.any { idOf(it) == null }) return if (b != w) w else a
+      val wasById = w.orEmpty().filter { idOf(it) != null }.associateBy { idOf(it)!! }
+      val beforeById = b.associateBy { idOf(it)!! }
+      val afterById = a.filter { idOf(it) != null }.associateBy { idOf(it)!! }
+      val ids = beforeById.keys.toList()
+      val reordered = ids.filter { it in wasById } != wasById.keys.filter { it in beforeById } ||
+                      ids.indexOfFirst { it !in wasById }.let { first -> first >= 0 && first < ids.indexOfLast { it in wasById } }
+      fun kept(id: String): JsonObject? {
+        val wEntry = wasById[id] as? JsonObject
+        val bEntry = beforeById[id] as? JsonObject
+        val aEntry = afterById[id] as? JsonObject
+        return when {
+          wEntry == null && bEntry != null -> null
+          wEntry == null -> aEntry
+          bEntry == null -> wEntry
+          aEntry == null -> null
+          bEntry == wEntry -> aEntry
+          else -> adoptedObject(wEntry, bEntry, aEntry)
+        }
+      }
+      val order = if (reordered) (wasById.keys + afterById.keys) else (afterById.keys + wasById.keys)
+      return JsonArray(order.mapNotNull(::kept))
+    }
+    val out = LinkedHashMap<String, kotlinx.serialization.json.JsonElement>()
+    for ((key, bVal) in before) {
+      val wVal = was[key]
+      val aVal = after[key]
+      val next = when {
+        bVal is JsonObject && aVal is JsonObject -> adoptedObject(wVal as? JsonObject, bVal, aVal)
+        bVal is JsonArray && aVal is JsonArray -> adoptedList(wVal as? JsonArray, bVal, aVal)
+        bVal != wVal -> wVal
+        else -> aVal
+      }
+      if (next != null) out[key] = next
+    }
+    return JsonObject(out)
+  }
+
+  /**
    * Writes the settings as they are now. Only what was changed here since the file was last read or written is
    * changed in the file: what another j3 or the user wrote meanwhile stays, and so do the fields this version does
    * not know. What the file held beside that is taken into memory: true when that changed the settings in memory.
@@ -443,9 +495,10 @@ class J3Settings(
       val there = fileNow() ?: return false
       while (true) {
         val mine = _values.value
+        val mineEncoded = encoded(mine)
         // The agents that were taken out for a key leave the file with this write. Their count stays in it.
         val dropped = synchronized(lock) { droppedIds.toSet() }
-        val whole = merged(there, encoded(mine), dropped)
+        val whole = merged(there, mineEncoded, dropped)
         val taken = try {
           json.decodeFromJsonElement(SettingsValues.serializer(), whole)
         }
@@ -459,6 +512,8 @@ class J3Settings(
           if (taken != mine) put(taken)
           _values.value
         } ?: continue
+        // What was taken into memory from the file counts as already known, so a failed write does not mistake it for a local change later.
+        if (settled != mine) base = adoptedBase(base, mineEncoded, encoded(settled.copy(droppedAgentCount = taken.droppedAgentCount)))
         val text = json.encodeToString(JsonObject.serializer(), whole)
         val temp = Files.createTempFile(file.parent, "settings", ".tmp")
         try {

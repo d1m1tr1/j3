@@ -9,11 +9,11 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.runComposeUiTest
 import j3.ui.kit.KitMode
 import j3.ui.kit.LocalKit
 import j3.ui.kit.awaitSwingTimers
 import j3.ui.kit.kitValues
+import j3.ui.kit.runJ3ComposeUiTest
 import j3.ui.kit.testTheme
 import org.jetbrains.jewel.foundation.theme.JewelTheme
 import org.junit.jupiter.api.AfterEach
@@ -48,7 +48,7 @@ class PictureViewUiTest {
   }.toByteArray()
 
   @Test
-  fun aPictureOfTheProjectThatCannotBeDrawnOpensItsFileOnClick() = runComposeUiTest {
+  fun aPictureOfTheProjectThatCannotBeDrawnOpensItsFileOnClick() = runJ3ComposeUiTest {
     val folder = Files.createDirectories(dir.toRealPath().resolve("project"))
     Files.writeString(folder.resolve("broken.png"), "not an image")
     val opened = mutableListOf<FileTarget>()
@@ -67,7 +67,7 @@ class PictureViewUiTest {
   }
 
   @Test
-  fun aPictureOutsideTheProjectIsReadOnlyWhenAsked() = runComposeUiTest {
+  fun aPictureOutsideTheProjectIsReadOnlyWhenAsked() = runJ3ComposeUiTest {
     val folder = Files.createDirectories(dir.toRealPath().resolve("project"))
     val file = Files.write(dir.toRealPath().resolve("outside.png"), png)
     val revealed = mutableListOf<Path>()
@@ -91,7 +91,7 @@ class PictureViewUiTest {
   }
 
   @Test
-  fun theSizeAnImageAsksDoesNotHideItsPathAndButtons() = runComposeUiTest {
+  fun theSizeAnImageAsksDoesNotHideItsPathAndButtons() = runJ3ComposeUiTest {
     val folder = Files.createDirectories(dir.toRealPath().resolve("project"))
     val file = Files.write(dir.toRealPath().resolve("small.png"), png)
     val place = MarkdownPlace(folder, reveal = {}) {}

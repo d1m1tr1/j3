@@ -239,6 +239,19 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
     scope.launch(kotlinx.coroutines.Dispatchers.IO) {
       if (store.list().any { it.asked != null }) opinions.resume()
     }
+    // Restore any steered messages that waited on a plan, approval, or question when j3 closed or stopped abruptly.
+    scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+      val drafts = j3.ui.chat.Drafts()
+      for (thread in store.list()) {
+        try {
+          HeldSteers.shared.restore(store, thread.id, drafts, comments, ThreadQuotes.shared, keepIds = sessions.existing(thread.id)?.heldOnDiskIds().orEmpty())
+        }
+        catch (e: Exception) {
+          com.intellij.diagnostic.rethrowControlFlowException(e)
+          com.intellij.openapi.diagnostic.Logger.getInstance(ThreadSessions::class.java).warn("j3: held steered messages were not restored: ${e.javaClass.simpleName}")
+        }
+      }
+    }
     // What j3 has to tell agents and an earlier run did not deliver goes out, once each, and the waits go on.
     scope.launch(kotlinx.coroutines.Dispatchers.IO) {
       for (id in j3.talk.threadsWithStoredMessages(store)) {

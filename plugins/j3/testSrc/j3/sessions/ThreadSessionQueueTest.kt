@@ -8,6 +8,8 @@ import j3.agents.SessionInfo
 import j3.agents.agentTest
 import j3.agents.replay.ReplayAgent
 import j3.threads.ThreadState
+import j3.threads.TurnOutcome
+import kotlinx.coroutines.flow.receiveAsFlow
 import j3.threads.ThreadStore
 import j3.threads.TranscriptItem
 import j3.withTempHome
@@ -962,6 +964,97 @@ class ThreadSessionQueueTest {
       f.session.stop()
       withTimeout(10_000) { while (f.state() != ThreadState.IDLE) delay(10) }
       assertEquals(listOf("first"), prompts.toList())
+    }
+  }
+
+  /**
+   * Issue #118: pressing Send now while the first turn's agent is still in `session/new` (or `session/resume`, or
+   * selecting its model before publish) ends that start via `endStart()` -> `close()`. The protocol's cancellation of
+   * the pending request must not abort the worker coroutine and leave the waiting message stuck in `QueueHold.FAILED`.
+   */
+  @Test
+  fun `Send now while the agent is still opening its session stops the first turn and sends the waiting message`() = withTempHome {
+    agentTest { background ->
+      val inNewSession = kotlinx.coroutines.CompletableDeferred<Unit>()
+      val starts = java.util.concurrent.atomic.AtomicInteger(0)
+      val agent = AgentDefinition("replay", "Replay") { scope ->
+        if (starts.incrementAndGet() > 1) return@AgentDefinition AgentDefinitions.replay.connect(scope)
+        // A real AcpAgentConnection whose agent answers `initialize` and then holds `session/new` until closed.
+        j3.agents.acp.AcpAgentConnection(scope) { connectionScope ->
+          val clientToAgent = kotlinx.coroutines.channels.Channel<String>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+          val agentToClient = kotlinx.coroutines.channels.Channel<String>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+          connectionScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            for (line in clientToAgent) {
+              val id = Regex("\"id\"\\s*:\\s*(\\d+)").find(line)?.groupValues?.get(1) ?: continue
+              when {
+                "\"initialize\"" in line -> agentToClient.send("""{"jsonrpc":"2.0","id":$id,"result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{}}}}}""")
+                "\"session/new\"" in line -> {
+                  inNewSession.complete(Unit)
+                  kotlinx.coroutines.awaitCancellation()
+                }
+              }
+            }
+          }
+          com.agentclientprotocol.transport.StdioTransport(connectionScope, kotlinx.coroutines.Dispatchers.IO, agentToClient.receiveAsFlow(), clientToAgent::send, "j3-hold-start")
+        }
+      }
+      val f = fixture(background, agent, slow = false)
+      launch { f.session.send("two-asks") }
+      withTimeout(10_000) { inNewSession.await() }
+      val waiting = f.session.queue("count")
+      assertEquals(listOf("count"), f.session.queued.value.map { it.text })
+      f.session.sendNow(waiting.id).join()
+      withTimeout(10_000) { while (f.session.busy || f.state() != ThreadState.IDLE) delay(10) }
+      assertEquals(emptyList<String>(), f.session.queued.value.map { it.text }, "queue hold: ${f.session.queue.value.hold}")
+      assertEquals(null, f.session.queue.value.hold)
+      assertEquals(listOf("two-asks", "count"), f.users().map { it.text })
+      assertEquals(TurnOutcome.STOPPED, f.users().first().outcome)
+      assertEquals(TurnOutcome.DONE, f.users().last().outcome)
+      assertEquals(listOf("1"), f.answers())
+    }
+  }
+
+  @Test
+  fun `Send now while the agent is still selecting its model at start stops the first turn and sends the waiting message`() = withTempHome {
+    agentTest { background ->
+      val inSetModel = kotlinx.coroutines.CompletableDeferred<Unit>()
+      val starts = java.util.concurrent.atomic.AtomicInteger(0)
+      val agent = AgentDefinition("replay", "Replay") { scope ->
+        if (starts.incrementAndGet() > 1) return@AgentDefinition AgentDefinitions.replay.connect(scope)
+        j3.agents.acp.AcpAgentConnection(scope) { connectionScope ->
+          val clientToAgent = kotlinx.coroutines.channels.Channel<String>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+          val agentToClient = kotlinx.coroutines.channels.Channel<String>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+          connectionScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            for (line in clientToAgent) {
+              val id = Regex("\"id\"\\s*:\\s*(\\d+)").find(line)?.groupValues?.get(1) ?: continue
+              when {
+                "\"initialize\"" in line -> agentToClient.send("""{"jsonrpc":"2.0","id":$id,"result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{}}}}}""")
+                "\"session/new\"" in line -> agentToClient.send(
+                  """{"jsonrpc":"2.0","id":$id,"result":{"sessionId":"s1","models":{"currentModelId":"replay-fast","availableModels":[{"modelId":"replay-fast","name":"Replay Fast"},{"modelId":"replay-slow","name":"Replay Slow"}]}}}"""
+                )
+                "\"session/set_model\"" in line -> {
+                  inSetModel.complete(Unit)
+                  kotlinx.coroutines.awaitCancellation()
+                }
+              }
+            }
+          }
+          com.agentclientprotocol.transport.StdioTransport(connectionScope, kotlinx.coroutines.Dispatchers.IO, agentToClient.receiveAsFlow(), clientToAgent::send, "j3-hold-model")
+        }
+      }
+      val f = fixture(background, agent, slow = false)
+      f.store.update(f.id) { it.copy(modelId = j3.agents.replay.ReplayAgent.SLOW) }
+      launch { f.session.send("two-asks") }
+      withTimeout(10_000) { inSetModel.await() }
+      val waiting = f.session.queue("count")
+      f.session.sendNow(waiting.id).join()
+      withTimeout(10_000) { while (f.session.busy || f.state() != ThreadState.IDLE) delay(10) }
+      assertEquals(emptyList<String>(), f.session.queued.value.map { it.text }, "queue hold: ${f.session.queue.value.hold}")
+      assertEquals(null, f.session.queue.value.hold)
+      assertEquals(listOf("two-asks", "count"), f.users().map { it.text })
+      assertEquals(TurnOutcome.STOPPED, f.users().first().outcome)
+      assertEquals(TurnOutcome.DONE, f.users().last().outcome)
+      assertTrue(f.notices().none { "did not take" in it }, "notices: ${f.notices()}")
     }
   }
 }

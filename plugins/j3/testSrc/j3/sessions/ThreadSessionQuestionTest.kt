@@ -674,24 +674,26 @@ class ThreadSessionQuestionTest {
   }
 
   @Test
-  fun `a message steered into the turn leaves an open question open, and its answer then reaches the agent once`() = withTempHome {
+  fun `a message steered into the turn waits while a question is open, and goes after the answer reaches the agent`() = withTempHome {
     agentTest { background ->
       val f = fixture(background)
       val turn = launch { f.session.send("question") }
       val open = f.awaitOpenQuestion()
       assertEquals(true, f.session.canSteer.value)
-      f.session.steer(j3.agents.Message("also keep the old getter")).join()
-      // Steering does not end the turn, so nothing about the question changes: open, waited on, nothing cancelled.
+      f.session.steer(j3.agents.Message("count")).join()
+      // While the question waits, nothing is handed to the agent: the question stays open and the message waits in the queue.
       assertEquals(listOf(open), f.questions())
       assertEquals(ThreadState.WAITING to true, f.thread().let { it.state to it.question })
-      assertEquals(listOf(true), f.store.transcript(f.id).filterIsInstance<TranscriptItem.UserMessage>().drop(1).map { it.steer })
+      assertEquals(emptyList<Boolean>(), f.store.transcript(f.id).filterIsInstance<TranscriptItem.UserMessage>().drop(1).map { it.steer })
+      assertEquals(listOf("count"), f.session.queued.value.map { it.text })
       assertNull(ReplayAgent.questionOutcomes[f.thread().sessionId!!])
       f.session.answerQuestion(open.key, mapOf("question_0" to listOf("joda")))
       turn.join()
+      f.awaitIdle()
       assertEquals("accept", f.awaitOutcome())
       val said = f.messages().joinToString(" ")
       assertEquals(1, said.split("You answered: question_0 = joda").size - 1, said)
-      assertEquals(1, said.split("[steered: also keep the old getter]").size - 1, said)
+      assertEquals(listOf("question", "count"), f.store.transcript(f.id).filterIsInstance<TranscriptItem.UserMessage>().map { it.text })
       val item = f.questions().single()
       assertTrue(item.resolved && !item.dismissed)
       assertEquals(TurnOutcome.DONE, f.thread().outcome)

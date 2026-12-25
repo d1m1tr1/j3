@@ -205,11 +205,12 @@ class ThreadSessionNotesTest {
       val first = fixture(background)
       first.session.send("markdown")
       val notes = first.store.notesFile(first.id).toString()
-      // The app was started again: another session object for the same thread.
+      // The app was started again and the earlier session was lost, so the agent starts anew.
+      j3.agents.replay.ReplayAgent.forget(first.store.get(first.id)!!.sessionId!!)
       Files.writeString(first.store.notesFile(first.id), "## Decisions\n- a word nobody sends\n")
       val again = fixture(background, first.store, first.id)
       again.session.send("markdown")
-      assertEquals(notesAgain(notes) + "\n\nmarkdown", again.sent.single())
+      assertTrue(again.sent.single().startsWith(notesAgain(notes) + "\n\n"), again.sent.single())
       assertEquals(1, notices(again).count { it == NOTES_AFTER_RESUME })
       assertTrue(again.sent.none { "nobody sends" in it })
       // A session that keeps no notes makes none and says nothing of them.
@@ -231,6 +232,26 @@ class ThreadSessionNotesTest {
   }
 
   @Test
+  fun `a session that is resumed after a restart gets no new-session notice and is not pointed to its notes again`() = withTempHome {
+    agentTest { background ->
+      val first = fixture(background)
+      first.session.send("markdown")
+      val notes = first.store.notesFile(first.id).toString()
+      // The app was started again and the agent resumed its session.
+      val again = fixture(background, first.store, first.id)
+      again.session.send("markdown")
+      assertEquals(listOf("markdown"), again.sent.toList())
+      assertEquals(0, notices(again).count { it == NOTES_AFTER_RESUME })
+      // A pending summary notice from before the restart is still delivered on a resumed session.
+      first.store.update(first.id) { it.copy(notesDue = NOTES_DUE_SUMMARY) }
+      val afterSummary = fixture(background, first.store, first.id)
+      afterSummary.session.send("markdown")
+      assertEquals(listOf(notesAgain(notes) + "\n\nmarkdown"), afterSummary.sent.toList())
+      assertEquals(1, notices(afterSummary).count { it == NOTES_AFTER_SUMMARY })
+    }
+  }
+
+  @Test
   fun `no message tells the agent to stay in its folder, also in a thread of a version that did`() = withTempHome { home ->
     agentTest { background ->
       val f = fixture(background)
@@ -241,9 +262,10 @@ class ThreadSessionNotesTest {
       Files.writeString(file, kotlinx.serialization.json.JsonObject(kept + ("stayTold" to kotlinx.serialization.json.JsonPrimitive(true))).toString())
       val later = fixture(background, ThreadStore(), f.id)
       assertTrue(later.store.get(f.id)!!.notesTold)
+      j3.agents.replay.ReplayAgent.forget(later.store.get(f.id)!!.sessionId!!)
       later.session.send("markdown")
       later.session.send("markdown")
-      assertEquals(notesAgain(later.store.notesFile(f.id).toString()) + "\n\nmarkdown", later.sent.first())
+      assertTrue(later.sent.first().startsWith(notesAgain(later.store.notesFile(f.id).toString()) + "\n\n"), later.sent.first())
       assertEquals("markdown", later.sent.last())
       assertTrue((f.sent + later.sent).none { "[j3] Stay" in it || "Do not search" in it })
     }
@@ -262,10 +284,11 @@ class ThreadSessionNotesTest {
       session.send("markdown")
       session.send("markdown")
       assertEquals("markdown", sent.last())
-      // The user changed the agent's command: the open connection is let go inside the next send.
+      // The user changed the agent's command: the open connection is let go and the new program has no session of the old one.
+      j3.agents.replay.ReplayAgent.forget(store.get(id)!!.sessionId!!)
       now = program()
       session.send("markdown")
-      assertEquals(notesAgain(store.notesFile(id).toString()) + "\n\nmarkdown", sent.last())
+      assertTrue(sent.last().startsWith(notesAgain(store.notesFile(id).toString()) + "\n\n"), sent.last())
     }
   }
 
