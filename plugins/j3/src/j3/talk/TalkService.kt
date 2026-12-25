@@ -1328,6 +1328,13 @@ class TalkService(
     store.append(threadId, TranscriptItem.Notice("talk-${System.nanoTime()}", text, isError = false))
   }
 
+  /** The message of thread [from] that waited for thread [to] when j3 was closed cannot go out after the start: [from] is told. */
+  internal fun goneAfterStart(from: String, to: String) {
+    if (facts(from) != null) notice(from, goneNotice(titleOf(to, from)))
+  }
+
+  private fun titleOf(id: String, reader: String): String = facts(id)?.let { titleFor(it, reader) } ?: id
+
   /** Whether a call over the socket of [generation] of thread [id] may still act: null came over no socket. Under [lock]. */
   private fun live(id: String, generation: Long?): Boolean = generation == null || current[id] == generation
 

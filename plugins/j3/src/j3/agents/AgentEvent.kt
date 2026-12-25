@@ -405,6 +405,12 @@ interface AgentConnection {
     wanted: () -> Boolean = { true },
   ) {}
 
+  /**
+   * Call before start: a message for the running turn may go as a second prompt to an agent that is known to take one (#120).
+   * [wanted] is looked at again for each message: the user can turn it off.
+   */
+  fun takeSecondPrompts(wanted: () -> Boolean) {}
+
   /** Whether the agent was asked: it goes on until its process ends. */
   val asksSuggestions: Boolean get() = false
 

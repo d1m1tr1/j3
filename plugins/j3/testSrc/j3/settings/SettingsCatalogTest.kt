@@ -18,7 +18,7 @@ class SettingsCatalogTest {
         "Settings › Agents › When a limit is reached",
         "Settings › Agents › Selection in a file goes with the next message",
         "Settings › Agents › Keep the computer awake while agents work",
-        "Settings › Agents › Download adapters in the background", "Settings › Agents › Suggest the next message", "Settings › Agents › Look for new versions of j3",
+        "Settings › Agents › Download adapters in the background", "Settings › Agents › Suggest the next message", "Settings › Agents › Send messages to Antigravity while it works", "Settings › Agents › Look for new versions of j3",
         "Settings › Worktrees › Worktree folder", "Settings › Worktrees › Branch prefix",
         "Settings › Worktrees › Remove the worktree of a settled thread when nothing in it would be lost",
         "Settings › Worktrees › Remove the worktree of a deleted thread when nothing in it would be lost",
@@ -180,5 +180,19 @@ class SettingsCatalogTest {
     assertEquals(false, J3Settings(file).also { it.load() }.values.value.suggestNextMessage)
     val note = settingsPageWord("suggest.note")
     for (word in listOf("Only you send it", "can use some of your plan or credit", "small model of Codex", "OpenCode and the other agents get fixed sentences")) org.junit.jupiter.api.Assertions.assertTrue(word in note, word)
+  }
+
+  @Test
+  fun `the switch of the messages for Antigravity is found by what it does, is on at first and is kept`() = j3.withTempHome {
+    for (query in listOf("antigravity", "steer", "second prompt")) {
+      val found = settingItems(SettingsValues(), query, 50).firstOrNull { it.settingId == "agents.antigravity" }
+      assertEquals(PaletteItem.SettingItem(SettingsPage.AGENTS.id, "agents.antigravity", "Settings › Agents › Send messages to Antigravity while it works", "on"), found, query)
+    }
+    val file = j3.J3Paths.home().resolve("settings.json")
+    java.nio.file.Files.createDirectories(file.parent)
+    java.nio.file.Files.writeString(file, """{"version":1}""")
+    assertEquals(true, J3Settings(file).also { it.load() }.values.value.steerAntigravity)
+    J3Settings(file).also { it.load(); it.change { now -> now.copy(steerAntigravity = false) }; it.save() }
+    assertEquals(false, J3Settings(file).also { it.load() }.values.value.steerAntigravity)
   }
 }

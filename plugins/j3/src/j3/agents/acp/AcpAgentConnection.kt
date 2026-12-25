@@ -543,6 +543,7 @@ class AcpAgentConnection(
 ) : AgentConnection {
   private val scope = CoroutineScope(parentScope.coroutineContext + SupervisorJob(parentScope.coroutineContext.job))
   private var protocol: Protocol? = null
+  @Volatile private var wire: WatchedTransport? = null
   @Volatile private var session: ClientSession? = null
 
   /** The models and the effort levels of the agent, and the ones it runs. */
@@ -551,6 +552,17 @@ class AcpAgentConnection(
   /** Whether the agent announced that it takes a message in the middle of a turn. */
   @Volatile
   private var canSteer = false
+
+  /** Whether a second prompt may go to an agent that takes one (#120): the user's switch. */
+  @Volatile private var secondPrompts: () -> Boolean = { false }
+
+  /** The agent takes a second prompt in place of a steering request. */
+  @Volatile private var steersByPrompt = false
+
+  /** The time without an answer to the open prompt after which it is not known whether the agent took the second one. */
+  @Volatile internal var secondPromptMs = 15_000L
+
+  override fun takeSecondPrompts(wanted: () -> Boolean) { secondPrompts = wanted }
 
   /** Guards the writes of [turn], and [own], [ownWaiting], [settledCalls], [backgroundCalls] and [closed]. */
   private val turnLock = Any()
@@ -612,6 +624,9 @@ class AcpAgentConnection(
 
   private var promptOnWire = PromptOnWire.NOT_SENT
 
+  /** The prompts of the turn that the agent has not answered. Read and written with [turnLock] held. */
+  private val openPrompts = OpenPrompts()
+
   @Volatile private var codex: CodexEvents? = null
 
   override fun enableCodexBackground() {
@@ -658,6 +673,7 @@ class AcpAgentConnection(
         if (turn != null && promptOnWire == PromptOnWire.NOT_SENT) {
           promptRequest = message.id
           promptOnWire = PromptOnWire.SENT
+          openPrompts.opened(message.id)
           suggestions.prompted()
         }
       }
@@ -668,6 +684,15 @@ class AcpAgentConnection(
   private fun frameReceived(frame: TransportFrame): TransportFrame? {
     heardAt = System.nanoTime()
     messages(frame).forEach(models::received)
+    // The answer to a prompt, as the library gets it. Null: it gets none, as the turn goes on under another prompt.
+    fun promptAnswer(message: com.agentclientprotocol.rpc.JsonRpcMessage): com.agentclientprotocol.rpc.JsonRpcMessage? {
+      if (message !is com.agentclientprotocol.rpc.JsonRpcResponse) return message
+      return synchronized(turnLock) {
+        val own = openPrompts.isOwn(message.id)
+        if (promptOnWire == PromptOnWire.SENT && (own || message.id == promptRequest)) openPrompts.answered(message, turnCancelled)
+        else message.takeUnless { own }
+      }
+    }
     fun consumed(message: com.agentclientprotocol.rpc.JsonRpcMessage): Boolean {
       if (message is com.agentclientprotocol.rpc.JsonRpcResponse) {
         if (initRequestId != null && message.id == initRequestId) {
@@ -690,12 +715,16 @@ class AcpAgentConnection(
         !closed && events.note(update, promptOnWire == PromptOnWire.SENT && turn != null)
       }
     }
+    fun passed(entry: TransportFrame.Single): TransportFrame.Single? {
+      val message = promptAnswer(entry.message) ?: return null
+      return if (consumed(message)) null else if (message === entry.message) entry else TransportFrame.Single(message)
+    }
     return when (frame) {
-      is TransportFrame.Single -> frame.takeUnless { consumed(it.message) }
+      is TransportFrame.Single -> passed(frame)
       is TransportFrame.Batch -> {
-        val left = frame.entries.filterNot { it is TransportFrame.Single && consumed(it.message) }
+        val left = frame.entries.mapNotNull { if (it is TransportFrame.Single) passed(it) else it }
         when {
-          left.size == frame.entries.size -> frame
+          left == frame.entries -> frame
           left.isEmpty() -> null
           else -> TransportFrame.Batch(left)
         }
@@ -706,6 +735,9 @@ class AcpAgentConnection(
 
   /** [delegate], and the connection is told of each frame before the protocol library handles it. */
   private inner class WatchedTransport(private val delegate: Transport) : Transport by delegate {
+    /** Writes [message] past the protocol library, which does not learn of it. */
+    fun sendUnseen(message: com.agentclientprotocol.rpc.JsonRpcRequest) = delegate.send(TransportFrame.Single(message))
+
     override fun send(frame: TransportFrame) {
       frameSent(frame)
       delegate.send(suggestions.outgoing(frame))
@@ -1256,7 +1288,8 @@ class AcpAgentConnection(
    * the same for a thread and for a check.
    */
   private suspend fun greet(): Pair<Client, AgentInfo> {
-    val protocol = Protocol(scope, WatchedTransport(transport(scope)))
+    val wire = WatchedTransport(transport(scope)).also { this.wire = it }
+    val protocol = Protocol(scope, wire)
     this.protocol = protocol
     val client = Client(protocol)
     protocol.start()
@@ -1265,7 +1298,9 @@ class AcpAgentConnection(
       client.initialize(ClientInfo(capabilities = ClientCapabilities(elicitation = ElicitationCapabilities(form = ElicitationFormCapabilities()))))
     }
     implementation = agent.implementation?.let { it.name to it.version }
-    canSteer = steeringAnnounced(agent._meta) || steeringAnnounced(agent.capabilities._meta)
+    val announced = steeringAnnounced(agent._meta) || steeringAnnounced(agent.capabilities._meta)
+    steersByPrompt = !announced && takesSecondPrompt(implementation)
+    canSteer = announced || (steersByPrompt && secondPrompts())
     return client to agent
   }
 
@@ -1489,6 +1524,7 @@ class AcpAgentConnection(
       // The requests of the prompt wait until its reader has read the last event ([prompt]).
       synchronized(turnLock) {
         codex?.abortPending()
+        openPrompts.over()
         turn = null
       }
     }
@@ -1499,12 +1535,34 @@ class AcpAgentConnection(
   override suspend fun steer(message: Message, dispatch: j3.agents.Dispatch): SteerOutcome {
     val session = session ?: return SteerOutcome.UNSUPPORTED
     val protocol = protocol ?: return SteerOutcome.UNSUPPORTED
-    if (!canSteer) return SteerOutcome.UNSUPPORTED
+    if (!canSteer || (steersByPrompt && !secondPrompts())) return SteerOutcome.UNSUPPORTED
     // A message that cannot be read is not steered; sent the ordinary way, it is refused there with the reason.
     val params = withContext(Dispatchers.IO) { steeringParams(session.sessionId.value, message) } ?: return SteerOutcome.UNSUPPORTED
     if (!dispatch.claim()) return SteerOutcome.NO_RUNNING_TURN
     // Up to here nothing went to the agent. From here the request may have reached it, whatever comes back.
+    if (steersByPrompt) return secondPrompt(JsonObject(params - "_meta"))
     return steerAnswer { protocol.sendRequestRaw(MethodName(STEERING), params) }
+  }
+
+  /** Sends a prompt with [params] into the open turn. The library allows one prompt at a time, so this one goes past it. */
+  private suspend fun secondPrompt(params: JsonObject): SteerOutcome {
+    val taken = synchronized(turnLock) {
+      if (turn == null || turnCancelled || promptOnWire != PromptOnWire.SENT) return SteerOutcome.NO_RUNNING_TURN
+      val wire = wire ?: return SteerOutcome.NO_RUNNING_TURN
+      val (id, taken) = openPrompts.add()
+      try {
+        // With the lock held: the answer to the open prompt is read after this one is noted and sent.
+        wire.sendUnseen(com.agentclientprotocol.rpc.JsonRpcRequest(id, PROMPT_METHOD, params))
+      }
+      catch (e: Exception) {
+        // The channel to the agent is closed: nothing went out.
+        openPrompts.notSent(id)
+        LOG.info("j3 agent steer: the second prompt was not sent: ${errorForLog(e)}")
+        return SteerOutcome.NO_RUNNING_TURN
+      }
+      taken
+    }
+    return withTimeoutOrNull(secondPromptMs) { taken.await() } ?: SteerOutcome.UNKNOWN
   }
 
   override suspend fun setTitle(title: String): Boolean {

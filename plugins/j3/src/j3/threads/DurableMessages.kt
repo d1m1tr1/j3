@@ -208,15 +208,15 @@ fun markDurableHandedOver(thread: J3Thread, ids: Set<String>): J3Thread {
 /** Reset the count of turns without the user after a user action (message, steering, answers, card main button, Continue). */
 fun resetAutoContinueOnUserAction(thread: J3Thread): J3Thread =
   // Nothing to begin anew: the thread as it is, so that nothing is written.
-  if (thread.autoContinueCount == 0 && !thread.continueWaiting && !thread.threadsHeld && !thread.stopHeld && thread.durableMessages.none { it.held }) thread
+  if (thread.autoContinueCount == 0 && !thread.continueWaiting && !thread.threadsHeld && !thread.userStopped && !thread.stopHeld && thread.durableMessages.none { it.held }) thread
   else thread.copy(
-    autoContinueCount = 0, continueWaiting = false, threadsHeld = false, stopHeld = false,
+    autoContinueCount = 0, continueWaiting = false, threadsHeld = false, userStopped = false, stopHeld = false,
     durableMessages = if (thread.durableMessages.any { it.held }) thread.durableMessages.map { it.copy(held = false) } else thread.durableMessages,
   )
 
 /** The user sent answers: the count of automatic continuations begins anew. What a Stop holds stays held: only `Continue` and a message of the user's let it go. */
 fun resetAutoContinueOnAnswers(thread: J3Thread): J3Thread =
-  if (!thread.stopHeld) resetAutoContinueOnUserAction(thread) else thread.copy(autoContinueCount = 0, threadsHeld = false)
+  if (!thread.stopHeld) resetAutoContinueOnUserAction(thread).copy(userStopped = thread.userStopped) else thread.copy(autoContinueCount = 0, threadsHeld = false)
 
 /** A settled or archived thread is told nothing more: what still waits goes with it. */
 fun dropDurableOfSettled(thread: J3Thread): J3Thread =
