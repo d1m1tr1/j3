@@ -262,4 +262,30 @@ class AllowRulesTest {
     }
     for (command in listOf("npm init", "npm INIT x", "npm create vite", "npm exec -- x", "bundle exec rake", "bundle --verbose exec rake", "bundle --path a exec rake", "pipx --quiet run x", "npm --prefix x exec y", "npm -- exec y", "bundle -- exec y", "uv run pytest")) assertNull(alwaysRule(command), command)
   }
+
+  @Test
+  fun `review findings B1_1 to B1_3 - abbreviated output, -o, and git clean or reset get no rule`() {
+    // B1.1: abbreviated --output=
+    assertNull(alwaysRule("git diff --out=/tmp/evil"))
+    assertNull(alwaysRule("git log --outp=/tmp/evil"))
+    assertEquals(RuleVerdict.None, ruleVerdict("execute", "git diff --out=/tmp/evil", none, listOf("git diff*")))
+    assertEquals(RuleVerdict.None, ruleVerdict("execute", "git log --outp=/tmp/evil", none, listOf("git log*")))
+
+    // B1.2: -o and --output of git archive / format-patch / etc.
+    assertNull(alwaysRule("git archive -o /tmp/out.tar HEAD"))
+    assertNull(alwaysRule("git archive -o/tmp/out.tar HEAD"))
+    assertNull(alwaysRule("git format-patch -o /tmp/patches HEAD~1"))
+    assertEquals(RuleVerdict.None, ruleVerdict("execute", "git archive -o /tmp/out.tar HEAD", none, listOf("git archive*")))
+    assertEquals(RuleVerdict.None, ruleVerdict("execute", "git format-patch -o /tmp/patches HEAD~1", none, listOf("git format-patch*")))
+
+    // B1.3: git clean and git reset get no rule and old rules do not count
+    assertNull(alwaysRule("git clean -n"))
+    assertNull(alwaysRule("git clean -fdx"))
+    assertNull(alwaysRule("git reset --soft HEAD~1"))
+    assertNull(alwaysRule("git reset --hard"))
+    assertTrue(noAllowRulePattern("git clean*"))
+    assertTrue(noAllowRulePattern("git reset*"))
+    assertEquals(RuleVerdict.None, ruleVerdict("execute", "git clean -fdx", none, listOf("git clean*")))
+    assertEquals(RuleVerdict.None, ruleVerdict("execute", "git reset --hard", none, listOf("git reset*")))
+  }
 }

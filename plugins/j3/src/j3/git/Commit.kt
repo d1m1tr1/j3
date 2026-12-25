@@ -146,11 +146,28 @@ internal fun maskedLine(line: String): String = maskedWords(withoutSecrets(line)
  */
 internal fun maskedProse(line: String, hides: (name: String, value: String) -> Boolean = { _, _ -> true }): String = maskedWords(line.replace(ADDRESS_CREDENTIALS, "://…@"), hides)
 
-internal val ADDRESS_CREDENTIALS = Regex("://[^@/\\s']*@")
+internal val ADDRESS_CREDENTIALS = Regex("://[^/\\s]+@")
+
+private val BEARER_PROSE_WORDS = setOf(
+  "token", "tokens", "auth", "authentication", "authorization", "header", "headers",
+  "scheme", "flow", "format", "string", "prefix", "value", "values", "check",
+  "of", "is", "in", "for", "with", "from", "to", "the", "a", "an", "and", "or",
+  "not", "must", "should", "can", "will", "are", "was", "were", "has", "have", "no", "as", "by", "on", "at",
+)
+
+internal fun looksLikeBearerToken(value: String): Boolean {
+  val bare = value.trim().trim('"', '\'', ',', ';')
+  if (bare.isEmpty()) return false
+  return bare.lowercase() !in BEARER_PROSE_WORDS
+}
 
 private fun maskedWords(line: String, hides: (name: String, value: String) -> Boolean = { _, _ -> true }): String {
   val options = OPTION_SECRET.replace(line) { "${it.groupValues[1]} …" }
-  val plain = BEARER.replace(AUTHORIZATION.replace(options) { "${it.groupValues[1].trimEnd()} …" }) { "${it.groupValues[1]} …" }
+  val auth = AUTHORIZATION.replace(options) { "${it.groupValues[1].trimEnd()} …" }
+  val plain = BEARER.replace(auth) { match ->
+    val value = match.value.substring(match.groupValues[1].length).trimStart()
+    if (looksLikeBearerToken(value)) "${match.groupValues[1]} …" else match.value
+  }
   fun masked(found: MatchResult, sign: Char, shown: String): String {
     val name = found.groupValues[1]
     val value = found.value.substring(name.length).trimStart().removePrefix("$sign")
