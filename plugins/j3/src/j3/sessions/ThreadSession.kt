@@ -3536,7 +3536,7 @@ class ThreadSession(
     // anew, also when [connect] let an open agent go for a changed program. The path only: j3 never sends what is in them, and never writes in them again.
     // Not in a thread that changed its agent and shows a rewind: the notes can say what the rewind hid.
     // Nor with a message that leaves the other conversation due: the one that carries it makes the notes.
-    var notes = if ((segment > 0 && shownBefore.any { it is TranscriptItem.Cut }) || (asked.continues != null && other == null)) null else notesNote(text, anew = anew)
+    var notes = if ((segment > 0 && shownBefore.any { it is TranscriptItem.Cut }) || (asked.continues != null && other == null)) null else notesNote(text, anew = anew && !resumed)
     // The project's rules, read now from its own j3.json: in front of the first message this agent session gets,
     // and again when they changed since. Not in front of a command of the agent's own, which must stand at the start.
     val rules = if (from == null && text.trimStart().startsWith("/")) null else store.get(threadId)?.let { projectRulesOf(it.projectPath) }
