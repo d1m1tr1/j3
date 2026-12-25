@@ -6,6 +6,7 @@ import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.diagnostic.rethrowControlFlowException
+import com.intellij.openapi.util.ShutDownTracker
 import j3.J3Paths
 import j3.settings.AgentStatesService
 import j3.settings.J3SettingsService
@@ -178,6 +179,8 @@ class AdapterService(private val scope: CoroutineScope) : Disposable {
   /** Once in a run: takes away what an abrupt end left, waits for the settings, and looks once for the agents that count. That look starts no agent. */
   fun start() {
     if (ApplicationManager.getApplication().isUnitTestMode || !began.compareAndSet(false, true)) return
+    // A signal, as at the end of a session of the system, ends j3 without [dispose].
+    ShutDownTracker.getInstance().registerShutdownTask(::endInstalls)
     scope.launch(Dispatchers.IO) {
       HomeGuard.ensureOwned()
       removeHalfInstalls(J3Paths.agents())
@@ -189,7 +192,9 @@ class AdapterService(private val scope: CoroutineScope) : Disposable {
     }
   }
 
-  override fun dispose() {
+  override fun dispose(): Unit = endInstalls()
+
+  private fun endInstalls() {
     for (source in AgentDefinitions.adapters) source.shared.stop(STOP_LIMIT_MS)
   }
 

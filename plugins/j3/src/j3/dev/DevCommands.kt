@@ -141,6 +141,7 @@ internal class DevCommands : ProjectActivity {
           LOG.info("j3 dev top-bar-column: " + topBarColumn(project, name, "full-screen" in words) { LOG.info("j3 top-bar-column $it") })
           return@watched
         }
+        if (command == "adapters" || command.startsWith("adapters ")) return@watched LOG.info("j3 dev adapters: " + adaptersDev(command.removePrefix("adapters").trim()))
         if (command.startsWith("settings ")) return@watched settings(project, command.removePrefix("settings ").trim())
         // `frame <name>` writes `dev-frame-<name>.png`, so one run can keep several pictures.
         if (command.startsWith("frame ")) return@watched frame(project, command.removePrefix("frame ").trim().filter { it.isLetterOrDigit() || it == '-' })
