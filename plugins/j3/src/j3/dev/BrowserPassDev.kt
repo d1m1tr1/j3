@@ -142,7 +142,9 @@ internal suspend fun browserPass(project: Project, picture: suspend (String) -> 
         said += "pages=${if (standIn == null) "real" else "stand-in"}"
         if (standIn == null) {
           step = "scrolled-click"
-          val outline = call("read", WebCommand.Read).text
+          var outline = ""
+          // The title is there before the page is.
+          until("the outline") { call("read", WebCommand.Read).let { outline = it.text; !it.error && "button Under a cover" in it.text } }
           fun ref(name: String) = outline.lineSequence().first { it.endsWith("] button $name") }.substringAfter('[').substringBefore(']')
           val covered = call("click", WebCommand.Click(ref("Under a cover")))
           check(covered.error && far.caption != "Unexpected") { "covered" }
@@ -170,6 +172,11 @@ internal suspend fun browserPass(project: Project, picture: suspend (String) -> 
           val stops = ArrayList<String>()
           var part: java.awt.Component? = policy.getFirstComponent(panel)
           while (part != null && javax.swing.SwingUtilities.isDescendingFrom(part, panel) && stops.size < 12) {
+            // The page of the real engine keeps a round of its own: the walk of the bar ends there.
+            if (part.focusCycleRootAncestor !== panel) {
+              stops += "page"
+              break
+            }
             stops += part.accessibleContext?.accessibleName.orEmpty().ifEmpty { part.javaClass.name.substringAfterLast('.') + "/" + part.parent?.javaClass?.name?.substringAfterLast('.') }
             part = policy.getComponentAfter(panel, part).takeIf { it !== policy.getFirstComponent(panel) }
           }

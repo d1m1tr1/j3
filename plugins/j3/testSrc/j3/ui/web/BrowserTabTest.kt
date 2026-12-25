@@ -55,6 +55,7 @@ class BrowserTabTest {
       override fun forward() { events += "forward" }
       override fun developerTools() { events += "tools" }
       override var onMenu: ((WebSpot) -> Unit)? = null
+      override var onLeave: ((Boolean) -> Unit)? = null
       override fun still(spot: WebSpot) = (spot.document == 1L).also { if (!it) events += "changed" }
       override fun openInTab(url: String, spot: WebSpot) = still(spot).also { if (it) events += "tab $url" }
       override fun edit(edit: WebEdit, spot: WebSpot) = still(spot).also { if (it) events += "$edit" }
@@ -291,6 +292,32 @@ class BrowserTabTest {
     val bookmark = (panel.row("Bookmarks", saved) as javax.swing.JMenu).popupMenu.rows().single() as javax.swing.JMenu
     assertEquals(listOf("Open", "Remove bookmark"), bookmark.popupMenu.rows().map { it.text })
     assertFalse(panel.row("Bookmarks", BrowserEntries()).isEnabled || panel.row("History", BrowserEntries()).isEnabled)
+  }
+
+  @Test
+  fun `a change of theme gives the address no frame of its own`() = withPanel { panel, _, _ ->
+    val field = panel.field()
+    javax.swing.UIManager.getDefaults().let { ui ->
+      val was = ui["TextField.border"]
+      ui["TextField.border"] = javax.swing.plaf.BorderUIResource(javax.swing.border.LineBorder(java.awt.Color.RED, 5))
+      try { field.updateUI() } finally { ui["TextField.border"] = was }
+    }
+    assertEquals(java.awt.Insets(0, 0, 0, 0), field.insets)
+  }
+
+  @Test
+  fun `a download asks whether, then where, and no more once its page is gone`() {
+    val file = java.nio.file.Path.of("/tmp/four.png")
+    fun ask(yes: Boolean = true, picks: java.nio.file.Path? = file, goneAfter: Int = 9): Pair<java.nio.file.Path?, List<String>> {
+      val asked = ArrayList<String>()
+      return placeOfDownload({ asked.size < goneAfter }, { asked += "whether"; yes }, { asked += "where"; picks }) to asked
+    }
+    assertEquals(file to listOf("whether", "where"), ask())
+    assertEquals(null to listOf("whether"), ask(yes = false))
+    assertEquals(null to listOf("whether", "where"), ask(picks = null))
+    assertEquals(null to emptyList<String>(), ask(goneAfter = 0))
+    assertEquals(null to listOf("whether"), ask(goneAfter = 1))
+    assertEquals(null to listOf("whether", "where"), ask(goneAfter = 2))
   }
 
   @Test
@@ -691,8 +718,10 @@ class BrowserTabTest {
 
   @Test
   fun `Tab goes from part to part of the panel, and not back to the page each time as the editor area has it`() = withPanel(ofFile = false) { panel, _, _ ->
-    // The parts are followed in the app only (`browser-pass`): a policy asks for a window.
-    assertTrue(!panel.isFocusable && panel.isFocusCycleRoot && panel.focusTraversalPolicy is javax.swing.LayoutFocusTraversalPolicy)
+    // The parts are followed in the app only (`browser-pass`, and with real keys `browser-hand`): a policy asks for a window.
+    // Java passes over a round whose root cannot have the focus. The panel can, and still is no stop.
+    assertTrue(panel.isFocusable && panel.isFocusCycleRoot && panel.focusTraversalPolicy is javax.swing.LayoutFocusTraversalPolicy)
+    assertFalse(panel in panel.barStops())
   }
 
   /** [part] in the size that it has, drawn [scale] times as large, on the ground of the bar. */

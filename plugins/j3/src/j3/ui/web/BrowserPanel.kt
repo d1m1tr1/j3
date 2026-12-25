@@ -28,6 +28,7 @@ import kotlinx.coroutines.sync.withLock
 import java.awt.AlphaComposite
 import java.awt.BorderLayout
 import java.awt.CardLayout
+import java.awt.Component
 import java.awt.Dimension
 import java.awt.FlowLayout
 import java.awt.Graphics
@@ -52,6 +53,7 @@ import javax.swing.JTextPane
 import javax.swing.KeyStroke
 import javax.swing.LayoutFocusTraversalPolicy
 import javax.swing.SwingConstants
+import javax.swing.SwingUtilities
 import javax.swing.event.DocumentEvent
 import javax.swing.event.DocumentListener
 import javax.swing.text.SimpleAttributeSet
@@ -268,9 +270,10 @@ internal class BrowserPanel(
     minimumSize = java.awt.Dimension(0, 0)
     // The editor area sends each Tab to the page. Here it goes on from part to part, as they stand.
     isFocusCycleRoot = true
-    focusTraversalPolicy = LayoutFocusTraversalPolicy()
-    // Its keys are for the parts in it.
-    isFocusable = false
+    // It must be able to have the focus, or Java passes over this round. But it is no stop: its keys are for the parts in it.
+    focusTraversalPolicy = object : LayoutFocusTraversalPolicy() {
+      override fun accept(part: Component) = part !== this@BrowserPanel && super.accept(part)
+    }
     val bar = object : JPanel(BorderLayout(px(KitSpace.s2), 0)) {
       // The middle of the line for each part; the border is a part of the height.
       override fun getPreferredSize() = Dimension(super.getPreferredSize().width, maxOf(px(BAR_HEIGHT), super.getPreferredSize().height))
@@ -345,6 +348,7 @@ internal class BrowserPanel(
       bind(KeyEvent.VK_0, modifier) { view.zoom(0) }
     }
     view.onMenu = ::showPageMenu
+    view.onLeave = { next -> stopAfterPage(next)?.requestFocusInWindow() }
     showState(state)
   }
 
@@ -362,6 +366,18 @@ internal class BrowserPanel(
   }
 
   fun canRetry() = !editing
+
+  /** The parts above the page that a Tab goes to, in its order. */
+  internal fun barStops(): List<Component> {
+    val policy = focusTraversalPolicy
+    val first = policy.getFirstComponent(this) ?: return emptyList()
+    // The page has a round of its own in the real engine: what comes after it is not asked for.
+    return generateSequence(first) { policy.getComponentAfter(this, it) }.takeWhile { !SwingUtilities.isDescendingFrom(it, pages) }
+      .let { all -> val seen = HashSet<Component>(); all.takeWhile(seen::add).toList() }
+  }
+
+  /** Where the focus goes from the page: to the start of the bar after its last part, or back to the part before it. */
+  internal fun stopAfterPage(next: Boolean): Component? = barStops().let { if (next) it.firstOrNull() else it.lastOrNull() }
 
   /** The thread of the tab, for the bar and the line under it; null when it was deleted. */
   fun showThread(next: ThreadMark?) {

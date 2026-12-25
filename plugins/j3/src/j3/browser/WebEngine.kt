@@ -1,6 +1,7 @@
 package j3.browser
 
 import com.intellij.openapi.Disposable
+import java.nio.file.Path
 import javax.swing.JComponent
 
 /** The platform may load this interface without installing the optional Chromium plugin. */
@@ -63,10 +64,13 @@ interface WebEvents {
    */
   fun began(): Int? = null
   fun stands(began: Int?): Boolean = true
+  /** The user pressed Tab on the last part of the page, or with [next] false ⇧Tab on the first one: the focus goes out of the page. Call on the event thread. */
+  fun leaves(next: Boolean) {}
   /** The user made a right click in the page. Call on the event thread. */
   fun menu(spot: WebSpot) {}
+  /** Answer on the event thread with the file to save to, or null to deny. */
+  fun download(address: String, name: String, answer: (Path?) -> Unit) = answer(null)
   /** Answer on the event thread. Discard the callback to deny. */
-  fun download(address: String, name: String, answer: (Boolean) -> Unit) = answer(false)
   fun permission(address: String, permission: String, answer: (Boolean) -> Unit) = answer(false)
 }
 

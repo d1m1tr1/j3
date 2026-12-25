@@ -53,6 +53,8 @@ internal interface BrowserView : Disposable {
   fun newTab()
   /** Called for a right click in the page. */
   var onMenu: ((WebSpot) -> Unit)?
+  /** Called when Tab, or ⇧Tab with false, goes out of the page. */
+  var onLeave: ((next: Boolean) -> Unit)?
   /** Whether the page of [spot] is still there; says so when it is not. What follows does nothing then, and gives false. */
   fun still(spot: WebSpot): Boolean
   /** Opens [url], which was under [spot], beside this tab. */

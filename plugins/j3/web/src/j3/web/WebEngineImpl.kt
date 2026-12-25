@@ -42,6 +42,7 @@ import org.cef.browser.CefRequestContext
 import org.cef.handler.CefRequestContextHandlerAdapter
 import org.cef.network.CefCookieManager
 import java.awt.BorderLayout
+import java.awt.event.HierarchyEvent
 import java.net.URI
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
@@ -177,6 +178,8 @@ internal class ChromiumPage(
   @Volatile var canForward = false
 
   fun start() {
+    // Another tab with the same site can have changed the zoom of both.
+    component.addHierarchyListener { event -> if (event.changeFlags and HierarchyEvent.SHOWING_CHANGED.toLong() != 0L && component.isShowing) keepZoom() }
     scope.launch {
       try {
         val profile = withContext(Dispatchers.IO) { prepareProfile() }
@@ -398,18 +401,17 @@ internal class ChromiumPage(
     if (!closed) browser?.cefBrowser?.stopLoad()
   }
 
-  /** The zoom of this tab; null while nobody changed it. */
-  private var zoom: Int? = null
+  /** The zoom that this tab says it has. */
+  private var zoom = 100
 
   override fun zoomTo(percent: Int) {
     zoom = percent
     keepZoom()
   }
 
-  /** The engine keeps the zoom by the site: a page of another one gets that of the tab. */
+  /** The engine keeps the zoom by the site, for all tabs and also after a restart: each page gets that of its tab. */
   private fun keepZoom() {
-    val percent = zoom ?: return
-    if (usable()) browser?.zoomLevel = percent / 100.0
+    if (usable()) browser?.zoomLevel = zoom / 100.0
   }
 
   override fun find(text: String, forward: Boolean) {

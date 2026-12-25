@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.nio.file.Path
 import java.util.concurrent.ConcurrentHashMap
 import javax.swing.JComponent
 import javax.swing.JLabel
@@ -301,9 +302,9 @@ internal class LiveTab(
     state.update { it.copy(notice = reason) }
   }
 
-  override fun download(address: String, name: String, answer: (Boolean) -> Unit) {
+  override fun download(address: String, name: String, answer: (Path?) -> Unit) {
     val before = document
-    answer(!closed && webAddress(address) && confirmBrowserDownload(project, address, name) && !closed && document == before)
+    answer(placeOfDownload({ !closed && webAddress(address) && document == before }, { confirmBrowserDownload(project, address, name) }, { chooseDownloadPlace(project, name) }))
   }
 
   override fun permission(address: String, permission: String, answer: (Boolean) -> Unit) {
@@ -363,6 +364,10 @@ internal class LiveTab(
     page?.zoomTo(next)
   }
   override var onMenu: ((WebSpot) -> Unit)? = null
+  override var onLeave: ((next: Boolean) -> Unit)? = null
+  override fun leaves(next: Boolean) {
+    if (!closed) onLeave?.invoke(next)
+  }
   override fun menu(spot: WebSpot) {
     if (closed || spot.document != document) return
     // The host of a page from a file is j3's own, and leads nowhere outside of its tab.

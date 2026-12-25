@@ -52,7 +52,8 @@ internal class AddressField(font: Font) : JTextField() {
 
   init {
     isOpaque = false
-    border = null
+    // Not null: a change of the theme would give the field the frame of that theme, inside the one of the box.
+    border = JBUI.Borders.empty()
     this.font = font
     foreground = KitSwing.color(KitColor.Ink)
     caretColor = foreground

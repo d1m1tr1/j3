@@ -93,6 +93,7 @@ private class StillView(initial: BrowserState) : BrowserView {
   override fun find(text: String, forward: Boolean) {}
   override fun zoom(delta: Int) {}
   override var onMenu: ((WebSpot) -> Unit)? = null
+  override var onLeave: ((Boolean) -> Unit)? = null
   override fun still(spot: WebSpot) = true
   override fun openInTab(url: String, spot: WebSpot) = true
   override fun edit(edit: WebEdit, spot: WebSpot) = true

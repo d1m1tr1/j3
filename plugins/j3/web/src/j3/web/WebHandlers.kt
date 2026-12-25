@@ -17,6 +17,7 @@ import org.cef.callback.CefMediaAccessCallback.MediaPermissionFlags
 import org.cef.callback.CefMenuModel
 import org.cef.handler.CefContextMenuHandlerAdapter
 import org.cef.handler.CefDisplayHandlerAdapter
+import org.cef.handler.CefFocusHandlerAdapter
 import org.cef.handler.CefDownloadHandlerAdapter
 import org.cef.handler.CefJSDialogHandler
 import org.cef.handler.CefJSDialogHandlerAdapter
@@ -44,6 +45,10 @@ internal fun installHandlers(page: ChromiumPage, client: JBCefClient, cef: CefBr
   client.addDownloadHandler(Downloads(page), cef)
   client.addJSDialogHandler(ScriptDialogs(), cef)
   client.addContextMenuHandler(PageMenu(page), cef)
+  client.addFocusHandler(object : CefFocusHandlerAdapter() {
+    // The engine itself gives the focus back to its own part of the window: this comes after that.
+    override fun onTakeFocus(browser: CefBrowser, next: Boolean) = page.onEdt { page.events.leaves(next) }
+  }, cef)
   client.addDragHandler({ _, data, _ -> data == null || data.isFile }, cef)
   client.addDialogHandler({ _, _, _, _, _, _, _, callback ->
     callback.Cancel()
@@ -274,8 +279,9 @@ private class Downloads(private val page: ChromiumPage) : CefDownloadHandlerAdap
     if (webUri(url) != null) page.onEdt {
       if (stands()) {
         val answered = AtomicBoolean()
-        page.events.download(url, name) { accepted ->
-          if (answered.compareAndSet(false, true) && accepted && stands()) callback.Continue(name, true)
+        // With a place of j3's: the engine's own question for one is a file window, and none of those opens for a page.
+        page.events.download(url, name) { place ->
+          if (answered.compareAndSet(false, true) && place != null && stands()) callback.Continue(place.toString(), false)
         }
       }
     }

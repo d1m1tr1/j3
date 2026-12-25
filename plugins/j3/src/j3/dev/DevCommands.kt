@@ -111,6 +111,10 @@ internal class DevCommands : ProjectActivity {
           LOG.info("j3 dev browser-smoke: " + browserSmoke(project, command.substringAfter(' ', "").ifEmpty { null }))
           return@watched
         }
+        if (command == "browser-quit") {
+          LOG.info("j3 dev browser-quit: " + browserQuit())
+          return@watched
+        }
         // What makes threads and pictures of its own runs in the dev home only: asked here, before anything of it runs.
         devOnlyProblem(command, System.getProperty("j3.home"), System.getProperty("user.home"))?.let {
           val reason = if (command == "codex-background-real") "not a dev home" else it
@@ -119,6 +123,12 @@ internal class DevCommands : ProjectActivity {
         }
         // Each command acts as the user in j3: a popup it opens is not closed for a leave of the app before it.
         withContext(Dispatchers.EDT) { j3.ui.LeaveApp.getInstance().cameBack() }
+        // `browser-hand [part…]`: one line for each part, and the count of those that failed at the end.
+        if (command.substringBefore(' ') == "browser-hand") {
+          val parts = command.split(' ').drop(1).filter { it.isNotEmpty() }
+          LOG.info("j3 dev browser-hand: " + browserHand(project, parts, ::rememberDevThread, { LOG.info("j3 browser-hand $it") }) { frame(project, it, quiet = true, logs = false) })
+          return@watched
+        }
         if (command.startsWith("motion-parts")) {
           val only = command.removePrefix("motion-parts").trim().split(' ').filter { it.isNotEmpty() }
           LOG.info("j3 dev motion-parts: " + motionParts(only) { LOG.info("j3 dev motion-parts $it") })
