@@ -146,8 +146,8 @@ class ReadinessTest {
     val answer = CompletableDeferred<Unit>()
     val pages = Pages(scope, listOf(claude), { emptyList() }) { if (it == "/held/claude") answer.await() }
     pages.app.refresh()
-    pages.app.known("claude")
-    val before = pages.app.book.all.value
+    // The book hears of an answer a moment after [checks].
+    val before = pages.app.book.all.first { it["claude"]?.check != null }
     val page = pages.page(listOf(AgentProgram("claude", "/held/claude")))
     page.refresh("claude", handshake = true)
     while (pages.asked.none { it.second == "/held/claude" }) delay(5)

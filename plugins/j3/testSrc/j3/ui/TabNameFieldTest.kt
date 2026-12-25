@@ -85,6 +85,23 @@ class TabNameFieldTest {
     field.end()
   }
 
+  /** Linux measures the same words narrower in the label than in the field. */
+  @Test
+  fun `a field whose words are wider than those of the label is as wide as its own`() = onUi {
+    val narrow = object : SimpleColoredComponent() {
+      override fun getPreferredSize() = super.getPreferredSize().also { it.width -= 40 }
+    }.apply { ipad = java.awt.Insets(0, 0, 0, 0); append("Round the totals per order, not per line, and keep the exact line prices for the three tax rates") }
+    row.removeAll()
+    row.add(narrow)
+    lay()
+    val field = TabNameField(narrow, over, Renaming("t", narrow.getCharSequence(false).toString(), "Round", RenamePlace.TAB), {}, {}, { true })
+    field.open()
+    lay()
+    narrow.componentListeners.forEach { it.componentResized(java.awt.event.ComponentEvent(narrow, java.awt.event.ComponentEvent.COMPONENT_RESIZED)) }
+    assertTrue(field.field.width >= field.field.preferredSize.width, "${field.field.width} of ${field.field.preferredSize.width}")
+    field.end()
+  }
+
   @Test
   fun `an empty field shows the automatic name also while it has the focus`() = onUi {
     val field = field(text = "").field

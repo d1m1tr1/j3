@@ -48,6 +48,9 @@ internal class TabNameField(
   private val hides = HierarchyListener { e -> if (e.changeFlags and HierarchyEvent.SHOWING_CHANGED.toLong() != 0L && !name.isShowing) edit.end(byKey = false) }
   private val watched = ArrayList<Component>()
 
+  /** What the field needs for the name that it opened with. The label can measure the same words narrower, as on Linux. */
+  private var least = 0
+
   init {
     field.emptyText.text = renaming.automatic
     // Also with the caret in it: it says what Enter brings back.
@@ -71,6 +74,7 @@ internal class TabNameField(
     if (edit.ended) return
     if (!showing()) return edit.end(byKey = false)
     over.add(field, JLayeredPane.PALETTE_LAYER)
+    least = field.preferredSize.width
     // The tab moves with the tabs before it: each part around the label is looked at.
     var at: Component? = name
     while (at != null && at !== over && at !is JBTabsImpl) { at.addComponentListener(moves); watched += at; at = at.parent }
@@ -86,7 +90,7 @@ internal class TabNameField(
     // The words stand in the field where they stood in the tab.
     val words = name.preferredSize.width - (name.ipad.right - pads.right)
     // Behind a long name there is room for the edge of the field and the caret: else the field scrolls, and cuts the first letter.
-    val needs = maxOf(wordsAt() - JBUI.scale(inset) - 1 + JBUI.scale(TAB_FIELD_WIDTH), words - pads.right + JBUI.scale(inset) + JBUI.scale(KitSpace.s0_5))
+    val needs = maxOf(wordsAt() - JBUI.scale(inset) - 1 + maxOf(JBUI.scale(TAB_FIELD_WIDTH), least), words - pads.right + JBUI.scale(inset) + JBUI.scale(KitSpace.s0_5))
     val right = pads.right + (needs - words).coerceAtLeast(0)
     if (name.ipad.right == right) return
     name.ipad = Insets(pads.top, pads.left, pads.bottom, right)

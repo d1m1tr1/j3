@@ -116,6 +116,8 @@ class ComposerSentUiTest {
   private fun ComposeUiTest.busy(model: ChatViewModel, prompt: String = "two-asks") {
     model.send(prompt)
     await("the turn runs") { model.state.value.running && model.state.value.items.any { it is TranscriptItem.UserMessage } }
+    // A press while the agent still starts is another case.
+    await("it waits for an answer") { model.state.value.openRequests > 0 }
   }
 
   @Test

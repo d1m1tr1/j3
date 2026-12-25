@@ -1,6 +1,7 @@
 package j3.ui
 
 import com.intellij.openapi.util.IconLoader
+import com.intellij.ui.JreHiDpiUtil
 import com.intellij.ui.scale.ScaleContext
 import com.intellij.ui.scale.ScaleType
 import com.intellij.ui.svg.renderSvg
@@ -33,7 +34,8 @@ class LogoSizeTest {
     URLClassLoader(arrayOf(resources.toUri().toURL()), null).use { loader ->
       IconLoader.activate()
       try {
-        for (scale in listOf(1.0, 2.0)) {
+        // Without the scale of the system, as on a Linux with no sharp screen, there is no second size to ask for.
+        for (scale in if (JreHiDpiUtil.isJreHiDPIEnabled()) listOf(1.0, 2.0) else listOf(1.0)) {
           val icon = IconLoader.getIcon("/j3_16.svg", loader)
           val image = IconLoader.toImage(icon, ScaleContext.create(ScaleType.SYS_SCALE.of(scale)))!!
           val pixels = (16 * scale).toInt()
