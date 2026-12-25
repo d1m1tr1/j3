@@ -203,6 +203,8 @@ private fun adapterShots(): List<VersionShot> {
     "e2" to listOf(
       claude(j3.agents.AdapterState.GettingNode(12_000_000, 53_000_000, first = true)), codex(j3.agents.AdapterState.GettingNode(12_000_000, 53_000_000, first = false)),
       codex(j3.agents.AdapterState.NodeFailed("", j3.agents.NodeTrouble.DOWNLOAD)), codex(j3.agents.AdapterState.NodeFailed("", j3.agents.NodeTrouble.CHECK)),
+    ),
+    "e2-more" to listOf(
       claude(j3.agents.AdapterState.Ready()), codex(j3.agents.AdapterState.NeedsNode(j3.agents.NodeHere.Missing, 20)), codex(j3.agents.AdapterState.NodeLater),
     ),
   )
