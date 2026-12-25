@@ -278,6 +278,8 @@ data class DetailsFacts(
   val waits: List<WaitRow> = emptyList(),
   /** The first line of the agent's last words, shown: what a `Reply · done` fold holds when the reply listed nothing (Ruling 14). */
   val lastSaid: String? = null,
+  /** Plan 2.1: the thread's work in the agent-agnostic model. Not drawn yet until the Details board is approved. */
+  val work: j3.threads.ThreadWork = j3.threads.ThreadWork.NONE,
 )
 
 /** One wait of the thread in Now: [what] it waits for, [since] when, and its page on GitHub ([url]; null for none). [offline]: GitHub cannot be reached. */

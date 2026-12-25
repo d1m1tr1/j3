@@ -81,6 +81,8 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
           },
           version = { thread -> j3.ui.details.versionFactsNow(thread, sessions.getOrNull(thread.id)) },
           reviewer = { thread -> project.service<j3.ui.panel.ReviewerPicks>().fit(thread) },
+          runs = { id -> runCatching { j3.threads.ThreadRuns.read(sessions.store, id) }.getOrDefault(emptyList()) },
+          waitingFiles = { id -> runCatching { j3.threads.ThreadWaitingMessages.read(sessions.store, id) }.getOrDefault(emptyList()) },
         )
       }
       // The conversation changes many times a second while an agent writes: looked at once a second at most. A clock moves what runs.
@@ -144,6 +146,12 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
       }
       val queuedNow = androidx.compose.runtime.key(liveSession) {
         remember { liveSession?.queued ?: kotlinx.coroutines.flow.MutableStateFlow(emptyList()) }.collectAsState().value
+      }
+      val queueView = androidx.compose.runtime.key(liveSession) {
+        remember { liveSession?.queue ?: kotlinx.coroutines.flow.MutableStateFlow(j3.sessions.QueueView()) }.collectAsState().value
+      }
+      val canSteerNow = androidx.compose.runtime.key(liveSession) {
+        remember { liveSession?.canSteer ?: kotlinx.coroutines.flow.MutableStateFlow(false) }.collectAsState().value
       }
       // While something lives its time says seconds: a clock of a second, only then.
       val liveClock by produceState(0L, liveState.live.isNotEmpty()) {
@@ -297,7 +305,14 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
       // What the thread holds and waits for, of the things only one thread may hold.
       val held by j3.actions.ResourceHolders.shared.revision.collectAsState()
       val resources = remember(held, facts.threadId) { facts.threadId?.let { j3.actions.ResourceHolders.shared.view(it) } }
-      j3.ui.details.DetailsView(j3.ui.details.withResources(j3.ui.details.withTerminals(facts.copy(live = shownLive), open), resources) { id -> sessions.store.get(id)?.title ?: id }, forced ?: folded, actions)
+      val withWork = j3.ui.details.withLiveWork(
+        facts.copy(live = shownLive),
+        liveSession?.let { liveState },
+        queueView,
+        canSteerNow,
+        waitingForUser = facts.needsYou != null || facts.now?.waiting?.forUser == true,
+      )
+      j3.ui.details.DetailsView(j3.ui.details.withResources(j3.ui.details.withTerminals(withWork, open), resources) { id -> sessions.store.get(id)?.title ?: id }, forced ?: folded, actions)
     }
     // Beside the title, dim: the thread the details are of, or the project.
     (toolWindow as? ToolWindowEx)?.setTabActions(header)
