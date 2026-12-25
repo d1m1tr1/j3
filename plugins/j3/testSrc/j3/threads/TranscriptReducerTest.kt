@@ -538,4 +538,10 @@ class TranscriptReducerTest {
     val done = r.applyInOrder(updated(3, ToolStatus.DONE, "full"))!!
     assertEquals(listOf(ToolStatus.DONE, false, "full"), listOf(done.status, done.interrupted, done.output))
   }
+
+  @Test
+  fun `the end of background work leaves no row of its own`() {
+    val ended = j3.agents.AgentEvent.BackgroundEnded("task", BackgroundState.GONE)
+    assertEquals(null, TranscriptReducer(1).apply(ended))
+  }
 }

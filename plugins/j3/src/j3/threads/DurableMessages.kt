@@ -41,6 +41,8 @@ data class DurableMessage(
   val tries: Int = 0,
   /** It waited when the user pressed Stop: it goes with `Continue` or after a message of the user's. */
   val held: Boolean = false,
+  /** The command of j3 whose end this message tells ([RunRecord.id]); null for any other. No [DurableKind] of its own: 0.1.8 could not read the thread. */
+  val runId: String? = null,
 )
 
 /** One line for the user about the messages that wait. */

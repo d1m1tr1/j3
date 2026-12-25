@@ -109,6 +109,12 @@ sealed interface AgentEvent {
    * the id is kept of what the agent sent. The report itself is not read.
    */
   data class BackgroundReported(val taskId: String) : AgentEvent
+  /**
+   * The background work [taskId], a command or a subagent, has ended: any agent can say it. A [state] of
+   * [j3.threads.BackgroundState.GONE] says that it runs no more and that nobody knows how it ended. [exitCode] is that of
+   * a command, null when not known. Not part of the transcript.
+   */
+  data class BackgroundEnded(val taskId: String, val state: j3.threads.BackgroundState, val exitCode: Int? = null) : AgentEvent
   /** The commands the agent offers from now on, replacing any list sent before. Not part of the transcript. */
   data class CommandsAvailable(val commands: List<AgentCommand>) : AgentEvent
   data class TurnEnded(

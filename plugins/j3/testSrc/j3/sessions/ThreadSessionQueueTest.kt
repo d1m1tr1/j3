@@ -126,6 +126,20 @@ class ThreadSessionQueueTest {
   }
 
   @Test
+  fun `a message that waits says since when`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      val turn = launch { f.session.send("long") }
+      f.awaitRunning()
+      val before = System.currentTimeMillis()
+      f.session.queue("count")
+      val since = f.session.queued.value.single().queuedAt
+      assertTrue(since in before..System.currentTimeMillis(), "$since")
+      turn.join()
+    }
+  }
+
+  @Test
   fun `queued messages go one per turn in order`() = withTempHome {
     agentTest { background ->
       val f = fixture(background)

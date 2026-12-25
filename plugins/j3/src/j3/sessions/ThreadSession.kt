@@ -113,6 +113,8 @@ data class QueuedMessage(
   val comments: List<j3.review.ReviewComment> = emptyList(),
   /** As [Message.rawText]. */
   val rawText: String? = null,
+  /** When the message was given to the thread, in epoch milliseconds; 0 when not known. */
+  val queuedAt: Long = 0,
 )
 
 /** What the messages that wait are waiting for, as the session knows it. */
@@ -2011,7 +2013,7 @@ class ThreadSession(
       durableSourceKeys = durableSourceKeys,
       // A note is j3's own, and is for whoever the thread's agent is.
       approvedFor = if (from != null && !note && !durable) receivedFor.get() ?: identityNow() else null, typed = message.typed,
-      comments = message.comments, rawText = message.rawText,
+      comments = message.comments, rawText = message.rawText, queuedAt = System.currentTimeMillis(),
     )
     val origin = if (from == null) MessageOrigin.USER else if (note) MessageOrigin.NOTE else MessageOrigin.THREAD
     val refused = Any()
