@@ -1015,4 +1015,35 @@ class J3SettingsTest {
     val text = Files.readString(file)
     assertEquals(false to true, ("reviewerAgent" in text) to ("\"other\"" in text), text)
   }
+
+  @Test
+  fun `issue 108 - a failed save does not make a change of another j3 overwrite a newer one later`() = withTempHome { home ->
+    val file = home.resolve("settings.json")
+    val first = J3Settings(file).also { it.load() }
+    val second = J3Settings(file).also { it.load() }
+    // 1. The second j3 changes a setting, a nested setting and a custom agent, and writes them.
+    val agentV1 = CustomAgent("custom:a", "Alpha", listOf("/bin/echo", "v1"))
+    second.updateAll { it.copy(motion = j3.ui.kit.MotionSetting.OFF, notify = it.notify.copy(finished = false), customAgents = listOf(agentV1)) }
+    // 2. The first j3 saves something of its own, and the write fails.
+    first.change { it.copy(welcomed = true) }
+    assertTrue(home.toFile().setWritable(false))
+    try {
+      var failed = false
+      try { first.save() } catch (_: java.io.IOException) { failed = true }
+      assertTrue(failed, "the write in a read-only folder must fail")
+    }
+    finally {
+      home.toFile().setWritable(true)
+    }
+    // 3. The second j3 changes the same settings again.
+    val agentV2 = agentV1.copy(name = "Beta", command = listOf("/bin/echo", "v2"))
+    second.updateAll { it.copy(motion = j3.ui.kit.MotionSetting.ON, notify = it.notify.copy(finished = true), customAgents = listOf(agentV2)) }
+    // 4. The first j3 saves once more: the newer values stay, and its own change is saved too.
+    first.save()
+    val saved = J3Settings(file).also { it.load() }.values.value
+    assertEquals(j3.ui.kit.MotionSetting.ON to true, saved.motion to saved.welcomed)
+    assertEquals(true, saved.notify.finished)
+    assertEquals(listOf(agentV2), saved.customAgents)
+    assertEquals(saved, first.values.value)
+  }
 }
