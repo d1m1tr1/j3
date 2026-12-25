@@ -1,0 +1,138 @@
+package j3.agents
+
+import com.intellij.openapi.diagnostic.logger
+import j3.J3Paths
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
+import kotlin.io.path.ExperimentalPathApi
+import kotlin.io.path.deleteRecursively
+
+private val LOG = logger<AdapterSource>()
+
+/** The adapter of the agent [agentId], and how j3 comes to it. It lies in `agents/<id>/<version>`, and needs a Node.js of [minNode] or newer ([nodeHere]). */
+internal abstract class AdapterSource(val agentId: String, val id: String, val version: String, val minNode: Int) {
+  /** The one install of it in the app, for a thread, the background and a check. */
+  val shared: SharedInstall<List<String>> = SharedInstall(::installed, ::install)
+
+  /** It is a part of j3: nothing is fetched. */
+  open val shipped: Boolean get() = false
+
+  fun node(env: Map<String, String>): NodeHere = nodeHere(env, minNode)
+
+  /** Whether j3 can get the adapter on this computer now; else what is missing is said by [node]. */
+  abstract fun canInstall(env: Map<String, String>): Boolean
+
+  /** Whether the adapter lies whole on the disk, in any kind. */
+  abstract fun isWhole(): Boolean
+
+  /** What the adapter is started with, as it is on the disk; null when it is not there, or there is nothing to run it with. */
+  protected abstract fun installed(env: Map<String, String>): List<String>?
+
+  protected abstract fun install(env: Map<String, String>, report: InstallReport): List<String>
+}
+
+/**
+ * An adapter that j3 fetches, in each way in which it can: by [npm] where there is a Node.js for it, else as the
+ * [archive] of its makers (null: there is none for this computer, or for this agent). Either is as good when it is there.
+ */
+internal class FetchedAdapter(
+  agentId: String, val npm: NpmAdapter, val archive: AgentPackage?, private val problem: (NodeHere) -> AgentStartProblem,
+  private val npmInstaller: () -> NpmInstaller = { NpmInstaller() }, private val archiveInstaller: () -> AgentInstaller = { AgentInstaller() },
+) : AdapterSource(agentId, npm.id, npm.version, npm.minNode) {
+  /** The npm to install with; null when j3 would not go that way. */
+  private fun npmFor(env: Map<String, String>): String? = if (node(env) is NodeHere.Good) resolveCommand("npm", pathOf(env)) else null
+
+  override fun canInstall(env: Map<String, String>): Boolean = archive != null || npmFor(env) != null
+
+  override fun isWhole(): Boolean = npmInstaller().installed(npm) != null || archive?.let { archiveInstaller().installed(it) } != null
+
+  override fun installed(env: Map<String, String>): List<String>? {
+    npmInstaller().installed(npm)?.let { script -> (node(env) as? NodeHere.Good)?.let { return listOf(it.node, script.toString()) } }
+    return archive?.let { archiveInstaller().installed(it) }?.let { listOf(it.toString()) }
+  }
+
+  override fun install(env: Map<String, String>, report: InstallReport): List<String> {
+    val npmProgram = npmFor(env)
+    if (npmProgram != null) {
+      report.say(versionWord("adapter.getting", npm.name))
+      try {
+        npmInstaller().install(npm, npmProgram, env)
+        installed(env)?.let { return it }
+      }
+      catch (e: InstallStopped) {
+        throw e
+      }
+      catch (e: AgentInstallException) {
+        if (archive == null) throw e
+        LOG.info("j3: ${e.message} The archive is used.")
+      }
+    }
+    if (archive == null) throw problem(node(env))
+    report.say(downloadText(archive))
+    report.read(0, archive.megabytes * 1_000_000L)
+    return listOf(archiveInstaller().install(archive) { report.read(it, archive.megabytes * 1_000_000L) }.toString())
+  }
+}
+
+/**
+ * The adapter of the agent [name] that is a part of j3 (#111): one file that needs Node.js and nothing else, made by
+ * `tools/adapters.sh`. j3's jar holds it, as it holds the grammars, and node cannot run a file in a jar: it is laid into
+ * j3's folder, and before each start it must still have the checksum [sha256], else it is laid out anew. It ends with
+ * `.mjs`, for a Node.js that takes a lone `.js` for a script of the old kind.
+ */
+internal class ShippedAdapter(
+  agentId: String, private val name: String, id: String, version: String, minNode: Int, private val sha256: String,
+  private val root: () -> Path = { J3Paths.agents() },
+  private val code: () -> ByteArray = { checkNotNull(ShippedAdapter::class.java.getResourceAsStream("/j3/adapters/$id/$id.mjs")) { "no adapter $id" }.use { it.readBytes() } },
+) : AdapterSource(agentId, id, version, minNode) {
+  override val shipped: Boolean get() = true
+
+  private fun script(): Path = root().resolve(id).resolve(version).resolve("$id.mjs")
+
+  override fun canInstall(env: Map<String, String>): Boolean = node(env) is NodeHere.Good
+
+  override fun isWhole(): Boolean = try {
+    val script = script()
+    Files.isRegularFile(script) && MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(script)).joinToString("") { "%02x".format(it) } == sha256
+  }
+  catch (_: IOException) {
+    false
+  }
+
+  override fun installed(env: Map<String, String>): List<String>? {
+    val node = node(env) as? NodeHere.Good ?: return null
+    return try {
+      listOf(node.node, laidOut().toString())
+    }
+    catch (e: IOException) {
+      LOG.warn("j3: an adapter was not laid out (${e.javaClass.simpleName})")
+      null
+    }
+  }
+
+  /** Comes here only when [installed] gave nothing: this says why. */
+  override fun install(env: Map<String, String>, report: InstallReport): List<String> = installed(env) ?: throw when (val node = node(env)) {
+    NodeHere.Missing -> AgentStartProblem(versionWord("adapter.needsNode", name, "$minNode"))
+    is NodeHere.TooOld -> AgentStartProblem(versionWord("adapter.nodeTooOld", name, "$minNode", "${node.major}"))
+    is NodeHere.Good -> AgentInstallException("Could not lay out the $name adapter: its folder could not be written.")
+  }
+
+  @OptIn(ExperimentalPathApi::class)
+  private fun laidOut(): Path = synchronized(INSTALL_LOCK) {
+    val script = script()
+    if (isWhole()) return script
+    Files.createDirectories(script.parent)
+    val staging = Files.createTempDirectory(script.parent.parent, STAGING)
+    try {
+      // In one step: a node of another thread can be reading the file.
+      Files.move(Files.write(staging.resolve("$id.mjs"), code()), script, StandardCopyOption.ATOMIC_MOVE)
+    }
+    finally {
+      staging.deleteRecursively()
+    }
+    return script
+  }
+}

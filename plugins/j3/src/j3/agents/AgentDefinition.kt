@@ -113,9 +113,9 @@ val ON_WINDOWS: Boolean = System.getProperty("os.name").orEmpty().startsWith("Wi
 /** The folders of the system's own programs, for a `PATH` that names no whole folder. */
 private val SYSTEM_PATH = listOf("/usr/bin", "/bin")
 
-const val CODEX_ADAPTER = "@agentclientprotocol/codex-acp@2.17.0"
-
+/** The adapter of Codex that is a part of j3, and the checksum of its file: `tools/adapters.sh` gives both. */
 const val CODEX_ADAPTER_VERSION = "2.17.0"
+internal const val CODEX_ADAPTER_SHA256 = "812b89aafbf686423fce75a108e2d62b9d074f28f91141361ddc2b188e63e008"
 
 /** The version of the adapter that j3 pins for the agent [agentId]; null for an agent that j3 starts with no adapter. */
 fun adapterVersion(agentId: String): String? = when (agentId) {
@@ -196,12 +196,12 @@ object AgentDefinitions {
   val claudePackage: AgentPackage? = claudePackageHere()
 
   /** The adapter of Claude Code: by npm, or as the archive [claudePackage]. */
-  internal val claudeAdapter: AdapterSource = AdapterSource("claude", CLAUDE_NPM, claudePackage, { noClaudeAdapter() })
+  internal val claudeAdapter: AdapterSource = FetchedAdapter("claude", CLAUDE_NPM, claudePackage, { noClaudeAdapter() })
 
-  /** The adapter of Codex: by npm alone, for its makers give no archive. */
-  internal val codexAdapter: AdapterSource = AdapterSource("codex", CODEX_NPM, null, { nodeProblem("Codex", CODEX_NPM.minNode, it) })
+  /** The adapter of Codex: a part of j3. Its packages ask for Node.js 20. */
+  internal val codexAdapter: AdapterSource = ShippedAdapter("codex", "Codex", "codex-acp", CODEX_ADAPTER_VERSION, 20, CODEX_ADAPTER_SHA256)
 
-  /** The adapters that j3 fetches, in the order in which it does. */
+  /** The adapters that j3 starts agents through, in the order in which it fetches what it must. */
   internal val adapters: List<AdapterSource> = listOf(claudeAdapter, codexAdapter)
 
   /** Claude Code, using the sign-in the user already has. The adapter is downloaded the first time it is needed. */
@@ -228,8 +228,8 @@ object AgentDefinitions {
   ) { scope -> adapterConnection(scope, claudeAdapter, "Claude Code") }
 
   /**
-   * Codex, through its ACP adapter (registry entry `codex-acp`, read 2026-11-26), which npm
-   * installs into j3's own folder ([CODEX_NPM]). It uses the Codex sign-in the user already has. The modes are the ones the adapter reported on 2026-11-26, and 2.17.0 has them too.
+   * Codex, through its ACP adapter (registry entry `codex-acp`, read 2026-11-26), which is
+   * a part of j3 ([ShippedAdapter]). It uses the Codex sign-in the user already has. The modes are the ones the adapter reported on 2026-11-26, and 2.17.0 has them too.
    */
   val codex = AgentDefinition(
     "codex", "Codex",

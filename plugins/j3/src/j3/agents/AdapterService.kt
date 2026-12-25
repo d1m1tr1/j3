@@ -29,7 +29,7 @@ import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
 
 /*
- * The adapters of Claude Code and Codex, fetched before the first message (#111, spec 2026-12-25-j3-adapters-design). An
+ * The adapter of Claude Code, fetched before the first message, and how that of Codex stands, which is a part of j3 (#111, spec 2026-12-25-j3-adapters-design). An
  * agent that is there and shown in the pickers gets the adapter that this j3 pins, never the newest.
  */
 
@@ -38,6 +38,9 @@ private val LOG = logger<AdapterService>()
 /** How the adapter of an agent stands, for its row in the settings. */
 internal sealed interface AdapterState {
   data object Ready : AdapterState
+
+  /** Nothing is fetched, and there is a Node.js for it. */
+  data object PartOfJ3 : AdapterState
 
   /** It comes with the first message. */
   data object Later : AdapterState
@@ -50,6 +53,8 @@ internal sealed interface AdapterState {
   data class NeedsNode(val node: NodeHere, val minimum: Int) : AdapterState
 }
 
+private val AdapterState.isThere: Boolean get() = this == AdapterState.Ready || this == AdapterState.PartOfJ3
+
 /** The settings that count for a download. Known only once the file was read. */
 internal data class AdapterSettings(val background: Boolean, val hidden: Set<String>)
 
@@ -60,16 +65,17 @@ internal data class AdapterFacts(
   /** Null while the settings were not read. */
   val background: Boolean?, val shown: Boolean,
   /** The adapter is on the disk, and can be started. */
-  val ready: Boolean, val canInstall: Boolean, val node: NodeHere, val minNode: Int, val install: InstallState,
+  val ready: Boolean, val canInstall: Boolean, val node: NodeHere, val minNode: Int, val install: InstallState, val shipped: Boolean = false,
 )
 
 /** Whether j3 fetches the adapter now, with no press and no message. After a failure it does not, until its next start. */
 internal fun fetchesNow(facts: AdapterFacts): Boolean =
-  facts.background == true && facts.shown && facts.program == ReadyState.CHECKED && !facts.ready && facts.canInstall && facts.install == InstallState.Idle
+  !facts.shipped && facts.background == true && facts.shown && facts.program == ReadyState.CHECKED && !facts.ready && facts.canInstall && facts.install == InstallState.Idle
 
 /** What the row says; null for an agent whose program is not there, or that j3 does not start. */
 internal fun adapterState(facts: AdapterFacts): AdapterState? = when {
   facts.program != ReadyState.CHECKED -> null
+  facts.shipped -> if (facts.ready) AdapterState.PartOfJ3 else AdapterState.NeedsNode(facts.node, facts.minNode)
   facts.install is InstallState.Running -> AdapterState.Downloading(facts.install.done, facts.install.of)
   facts.ready -> AdapterState.Ready
   !facts.canInstall -> AdapterState.NeedsNode(facts.node, facts.minNode)
@@ -111,7 +117,7 @@ internal class AdapterFetches(
         val before = _states.value
         val now = sources.zip(facts).mapNotNull { (source, its) -> adapterState(its)?.let { source.agentId to it } }.toMap()
         _states.value = now
-        for ((id, state) in now) if (state == AdapterState.Ready && before[id].let { it != null && it != AdapterState.Ready }) becameReady(id)
+        for ((id, state) in now) if (state.isThere && before[id]?.isThere == false) becameReady(id)
       }
     }
   }
@@ -119,11 +125,16 @@ internal class AdapterFetches(
   private fun factsOf(source: AdapterSource, known: Map<String, Readiness>, set: AdapterSettings, install: InstallState): AdapterFacts {
     val program = known[source.agentId]?.state ?: ReadyState.NOT_CHECKED
     // The disk and the PATH are read only for an agent that has a line, and not at each step of a download.
-    val looks = program == ReadyState.CHECKED && install !is InstallState.Running
+    val looks = program == ReadyState.CHECKED && (source.shipped || install !is InstallState.Running)
     val env = if (looks) env() else emptyMap()
+    if (source.shipped) {
+      // Its file is laid out when it is started, and not for a row.
+      val node = if (looks) source.node(env) else NodeHere.Missing
+      return AdapterFacts(program, set.background, source.agentId !in set.hidden, node is NodeHere.Good, node is NodeHere.Good, node, source.minNode, install, shipped = true)
+    }
     return AdapterFacts(
       program, set.background, source.agentId !in set.hidden, ready = looks && source.shared.ready(env) != null, canInstall = looks && source.canInstall(env),
-      node = if (looks) source.node(env) else NodeHere.Missing, minNode = source.npm.minNode, install = install,
+      node = if (looks) source.node(env) else NodeHere.Missing, minNode = source.minNode, install = install,
     )
   }
 
@@ -145,7 +156,7 @@ internal class AdapterFetches(
 
   /** `Try again` or `Download now`. */
   fun press(agentId: String) {
-    sources.firstOrNull { it.agentId == agentId }?.takeIf { begun.add(agentId) }?.let(::fetch)
+    sources.firstOrNull { it.agentId == agentId && !it.shipped }?.takeIf { begun.add(agentId) }?.let(::fetch)
   }
 
   /** The program, Node.js or a folder can be another one now. */
@@ -174,7 +185,7 @@ class AdapterService(private val scope: CoroutineScope) : Disposable {
       val first = service.loadedValues()
       scope.launch { service.values.map { AdapterSettings(it.adapterFetch, it.hiddenAgents.toSet()) }.distinctUntilChanged().collect { settings.value = it } }
       fetches.start()
-      if (first.adapterFetch) for (source in AgentDefinitions.adapters) if (source.agentId !in first.hiddenAgents) AgentPrograms.installed(source.agentId)
+      if (first.adapterFetch) for (source in AgentDefinitions.adapters) if (!source.shipped && source.agentId !in first.hiddenAgents) AgentPrograms.installed(source.agentId)
     }
   }
 

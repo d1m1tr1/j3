@@ -114,7 +114,7 @@ internal object AdapterCleanup {
     app.executeOnPooledThread {
       HomeGuard.ensureOwned()
       if (!source.isWhole()) return@executeOnPooledThread
-      val gone = removeOldAdapters(J3Paths.agents(), source.npm.id, source.npm.version, ::runningCommands)
+      val gone = removeOldAdapters(J3Paths.agents(), source.id, source.version, ::runningCommands)
       if (gone.isNotEmpty()) LOG.info("j3 adapters: deleted ${gone.size} of other versions")
     }
   }

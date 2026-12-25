@@ -195,6 +195,8 @@ class ModelChecks(
   private val gate: AgentGate = AGENT_GATE,
   /** Whether the adapter of the agent is on the disk; true for an agent that has none. It can read the disk, off the UI thread. */
   private val adapterThere: (String) -> Boolean = { true },
+  /** False for an agent whose adapter is part of j3: its list never waits for a download. */
+  private val adapterFetched: (String) -> Boolean = { true },
 ) {
   /** Per agent: the time from which a check is due again, after a short list. In memory only, for this run. */
   private val relistAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
@@ -229,8 +231,8 @@ class ModelChecks(
     request(agentId)?.join()
   }
 
-  /** Whether the list that was checked with [mark] came from another adapter than the one that j3 starts [agentId] through. */
-  fun isOfOtherAdapter(agentId: String, mark: ModelCheckMark?): Boolean = mark != null && adapter(agentId).let { it != null && it != mark.adapter }
+  /** Whether the list that was checked with [mark] came from another adapter than the one that j3 fetches for [agentId]. */
+  fun isOfOtherAdapter(agentId: String, mark: ModelCheckMark?): Boolean = mark != null && adapterFetched(agentId) && adapter(agentId).let { it != null && it != mark.adapter }
 
   /** Whether the list of [mark] is an older one that waits for the adapter of [agentId] to come. Off the UI thread. */
   fun waitsForAdapter(agentId: String, mark: ModelCheckMark?): Boolean = isOfOtherAdapter(agentId, mark) && !adapterThere(agentId)

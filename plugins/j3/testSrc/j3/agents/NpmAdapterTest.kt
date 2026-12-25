@@ -2,7 +2,6 @@ package j3.agents
 
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
-import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -37,7 +36,7 @@ class NpmAdapterTest {
   private fun folders() = if (!Files.exists(root.resolve("claude-acp"))) null else Files.list(root.resolve("claude-acp")).use { all -> all.map { it.fileName.toString() }.toList() }
 
   private var archives = 0
-  private fun source(archive: AgentPackage? = null) = AdapterSource(
+  private fun source(archive: AgentPackage? = null) = FetchedAdapter(
     "claude", adapter, archive, { AgentStartProblem("node: $it") }, { NpmInstaller(root) },
     { AgentInstaller(root, download = { _, _, _ -> archives++; throw java.io.IOException("the archive was asked for") }) },
   )
@@ -48,7 +47,7 @@ class NpmAdapterTest {
     override fun read(done: Long, of: Long?) = Unit
   }
 
-  private fun get(source: AdapterSource, env: Map<String, String> = this.env): Result<List<String>> = kotlinx.coroutines.runBlocking { runCatching { source.shared.command(env) { said += it } } }
+  private fun get(source: FetchedAdapter, env: Map<String, String> = this.env): Result<List<String>> = kotlinx.coroutines.runBlocking { runCatching { source.shared.command(env) { said += it } } }
   private val said = java.util.concurrent.CopyOnWriteArrayList<String>()
 
   @Test
@@ -170,23 +169,21 @@ class NpmAdapterTest {
   }
 
   @Test
-  fun `the lock files of j3 name the pinned versions, a checksum for each package and one place`() {
-    for ((npm, pinned) in listOf(CLAUDE_NPM to "@agentclientprotocol/claude-agent-acp@$CLAUDE_ADAPTER_VERSION", CODEX_NPM to CODEX_ADAPTER)) {
-      val (name, version) = pinned.substringBeforeLast('@') to pinned.substringAfterLast('@')
-      assertEquals(version, npm.version)
-      val lock = kotlinx.serialization.json.Json.parseToJsonElement(npm.lock.decodeToString()) as kotlinx.serialization.json.JsonObject
-      fun kotlinx.serialization.json.JsonObject.text(key: String) = (this[key] as? kotlinx.serialization.json.JsonPrimitive)?.content
-      val packages = (lock["packages"] as kotlinx.serialization.json.JsonObject).filterKeys { it.isNotEmpty() }.mapValues { it.value as kotlinx.serialization.json.JsonObject }
-      assertEquals(version, packages.getValue("node_modules/$name").text("version"))
-      assertEquals("node_modules/$name/dist/index.js", npm.script)
-      assertTrue(packages.size > 20)
-      for ((path, each) in packages) {
-        assertTrue(each.text("integrity")!!.startsWith("sha512-"), path)
-        assertTrue(each.text("resolved")!!.startsWith("https://registry.npmjs.org/"), path)
-        assertNull(each["hasInstallScript"], path)
-      }
-      assertTrue("\"$name\": \"$version\"" in npm.manifest.decodeToString())
+  fun `the lock file of j3 names the pinned version, a checksum for each package and one place`() {
+    val pinned = "@agentclientprotocol/claude-agent-acp@$CLAUDE_ADAPTER_VERSION"
+    val (name, version) = pinned.substringBeforeLast('@') to pinned.substringAfterLast('@')
+    assertEquals(version, CLAUDE_NPM.version)
+    val lock = kotlinx.serialization.json.Json.parseToJsonElement(CLAUDE_NPM.lock.decodeToString()) as kotlinx.serialization.json.JsonObject
+    fun kotlinx.serialization.json.JsonObject.text(key: String) = (this[key] as? kotlinx.serialization.json.JsonPrimitive)?.content
+    val packages = (lock["packages"] as kotlinx.serialization.json.JsonObject).filterKeys { it.isNotEmpty() }.mapValues { it.value as kotlinx.serialization.json.JsonObject }
+    assertEquals(version, packages.getValue("node_modules/$name").text("version"))
+    assertEquals("node_modules/$name/dist/index.js", CLAUDE_NPM.script)
+    assertTrue(packages.size > 20)
+    for ((path, each) in packages) {
+      assertTrue(each.text("integrity")!!.startsWith("sha512-"), path)
+      assertTrue(each.text("resolved")!!.startsWith("https://registry.npmjs.org/"), path)
+      assertNull(each["hasInstallScript"], path)
     }
-    assertNotEquals(CLAUDE_NPM.mark, CODEX_NPM.mark)
+    assertTrue("\"$name\": \"$version\"" in CLAUDE_NPM.manifest.decodeToString())
   }
 }

@@ -277,6 +277,9 @@ class ModelCheckTest {
       checks.requestAfter("claude").join()
       assertEquals(Triple(1, "0.119.2", listOf("new")), Triple(runs.get(), kept.lastCheck("claude")?.adapter, kept.of("claude", null)?.models?.map { it.id }))
       assertEquals(false, checks.isOfOtherAdapter("claude", kept.lastCheck("claude")))
+      // One that is part of j3 is not waited for: no list says that it comes with a download.
+      val ships = ModelChecks(background, kept, version = { "1.0" }, folder = { home.resolve("model-check") }, adapter = { "2.17.0" }, adapterThere = { false }, adapterFetched = { it != "codex" }, check = { _, _ -> null })
+      assertEquals(Triple(false, false, true), Triple(ships.isOfOtherAdapter("codex", old), ships.waitsForAdapter("codex", old), ships.waitsForAdapter("claude", old)))
     }
   }
 
@@ -366,7 +369,7 @@ class ModelCheckTest {
   @Test
   fun `the adapters that j3 pins have a version`() {
     assertEquals(CLAUDE_ADAPTER_VERSION, adapterVersion("claude"))
-    assertEquals(CODEX_ADAPTER.substringAfterLast('@'), adapterVersion("codex"))
+    assertEquals(CODEX_ADAPTER_VERSION, adapterVersion("codex"))
     assertNull(adapterVersion("antigravity"))
   }
 

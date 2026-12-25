@@ -14,8 +14,8 @@ import kotlin.io.path.ExperimentalPathApi
 import kotlin.io.path.deleteRecursively
 
 /*
- * The adapters of Claude Code and Codex as npm packages (#111, spec 2026-12-25). j3 ships a `package.json` and a
- * `package-lock.json` for each, made by `tools/adapter-locks.sh`: names, addresses and checksums only. npm fetches
+ * The adapter of Claude Code as npm packages (#111, spec 2026-12-25). j3 ships a `package.json` and a
+ * `package-lock.json` for it, made by `tools/adapters.sh`: names, addresses and checksums only. npm fetches
  * the packages to the user's computer and checks each by its checksum, and node runs the adapter.
  */
 
@@ -36,7 +36,6 @@ class NpmAdapter(
 }
 
 val CLAUDE_NPM: NpmAdapter = NpmAdapter("claude-acp", "Claude Code adapter", CLAUDE_ADAPTER_VERSION, "node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js", minNode = 22)
-val CODEX_NPM: NpmAdapter = NpmAdapter("codex-acp", "Codex adapter", CODEX_ADAPTER_VERSION, "node_modules/@agentclientprotocol/codex-acp/dist/index.js", minNode = 20)
 
 /** What there is of Node.js for an adapter. */
 internal sealed interface NodeHere {
@@ -158,62 +157,4 @@ private fun runNpm(command: List<String>, folder: Path, env: Map<String, String>
   if (!ended) return NpmEnd(null, null)
   val text = printed.inputStream().use { it.readNBytes(64 * 1024) }.decodeToString()
   return NpmEnd(process.exitValue(), NPM_CODE.find(text)?.groupValues?.get(1))
-}
-
-/** Why there is no adapter for the agent [name], which has no archive: what is missing of Node.js. */
-internal fun nodeProblem(name: String, minimum: Int, node: NodeHere): AgentStartProblem = AgentStartProblem(when (node) {
-  NodeHere.Missing -> versionWord("adapter.needsNode", name, "$minimum")
-  is NodeHere.TooOld -> versionWord("adapter.nodeTooOld", name, "$minimum", "${node.major}")
-  is NodeHere.Good -> versionWord("adapter.needsNpm", name)
-})
-
-/**
- * The adapter of the agent [agentId] in each way in which j3 can get it: by [npm] where there is a Node.js for it, else as the
- * [archive] of its makers (null: there is none for this computer, or for this agent). Either is as good when it is there.
- */
-internal class AdapterSource(
-  val agentId: String, val npm: NpmAdapter, val archive: AgentPackage?, private val problem: (NodeHere) -> AgentStartProblem,
-  private val npmInstaller: () -> NpmInstaller = { NpmInstaller() }, private val archiveInstaller: () -> AgentInstaller = { AgentInstaller() },
-) {
-  /** The one install of it in the app, for a thread, the background and a check. */
-  val shared: SharedInstall<List<String>> = SharedInstall(::installed, ::install)
-
-  fun node(env: Map<String, String>): NodeHere = nodeHere(env, npm.minNode)
-
-  /** The npm to install with; null when j3 would not go that way. */
-  private fun npmFor(env: Map<String, String>): String? = if (node(env) is NodeHere.Good) resolveCommand("npm", pathOf(env)) else null
-
-  /** Whether j3 can get the adapter on this computer now; else what is missing is said by [node]. */
-  fun canInstall(env: Map<String, String>): Boolean = archive != null || npmFor(env) != null
-
-  /** Whether the adapter lies whole on the disk, in either kind. */
-  fun isWhole(): Boolean = npmInstaller().installed(npm) != null || archive?.let { archiveInstaller().installed(it) } != null
-
-  /** What the adapter is started with, as it is on the disk; null when it is not there, or there is nothing to run it with. */
-  private fun installed(env: Map<String, String>): List<String>? {
-    npmInstaller().installed(npm)?.let { script -> (node(env) as? NodeHere.Good)?.let { return listOf(it.node, script.toString()) } }
-    return archive?.let { archiveInstaller().installed(it) }?.let { listOf(it.toString()) }
-  }
-
-  private fun install(env: Map<String, String>, report: InstallReport): List<String> {
-    val npmProgram = npmFor(env)
-    if (npmProgram != null) {
-      report.say(versionWord("adapter.getting", npm.name))
-      try {
-        npmInstaller().install(npm, npmProgram, env)
-        installed(env)?.let { return it }
-      }
-      catch (e: InstallStopped) {
-        throw e
-      }
-      catch (e: AgentInstallException) {
-        if (archive == null) throw e
-        LOG.info("j3: ${e.message} The archive is used.")
-      }
-    }
-    if (archive == null) throw problem(node(env))
-    report.say(downloadText(archive))
-    report.read(0, archive.megabytes * 1_000_000L)
-    return listOf(archiveInstaller().install(archive) { report.read(it, archive.megabytes * 1_000_000L) }.toString())
-  }
 }

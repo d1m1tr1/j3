@@ -272,6 +272,75 @@ val COMMUNITY_LICENSES_LIST: List<LibraryLicense> = listOf(
   LibraryLicense("CMake For VisualStudio Code", version = "0.0.17", attachedTo = "intellij.textmate", url = "https://github.com/twxs/vs.language.cmake")
     .mit("https://github.com/twxs/vs.language.cmake/blob/master/LICENSE"),
 
+  LibraryLicense("Codex ACP adapter", version = "2.17.0", attachedTo = "intellij.j3", url = "https://github.com/agentclientprotocol/codex-acp")
+    .apache("https://unpkg.com/@agentclientprotocol/codex-acp@2.17.0/LICENSE"),
+
+  LibraryLicense("@agentclientprotocol/sdk (in the Codex ACP adapter)", version = "2.15.0", attachedTo = "intellij.j3", url = "https://github.com/agentclientprotocol/typescript-sdk")
+    .apache("https://unpkg.com/@agentclientprotocol/sdk@2.15.0/LICENSE"),
+
+  LibraryLicense("bundle-name (in the Codex ACP adapter)", version = "4.1.1", attachedTo = "intellij.j3", url = "https://github.com/sindresorhus/bundle-name")
+    .mit("https://unpkg.com/bundle-name@4.1.1/license"),
+
+  LibraryLicense("cross-spawn (in the Codex ACP adapter)", version = "7.1.2", attachedTo = "intellij.j3", url = "https://github.com/moxystudio/node-cross-spawn")
+    .mit("https://unpkg.com/cross-spawn@7.1.2/LICENSE"),
+
+  LibraryLicense("default-browser (in the Codex ACP adapter)", version = "5.5.1", attachedTo = "intellij.j3", url = "https://github.com/sindresorhus/default-browser")
+    .mit("https://unpkg.com/default-browser@5.5.1/license"),
+
+  LibraryLicense("default-browser-id (in the Codex ACP adapter)", version = "5.0.1", attachedTo = "intellij.j3", url = "https://github.com/sindresorhus/default-browser-id")
+    .mit("https://unpkg.com/default-browser-id@5.0.1/license"),
+
+  LibraryLicense("define-lazy-prop (in the Codex ACP adapter)", version = "3.0.0", attachedTo = "intellij.j3", url = "https://github.com/sindresorhus/define-lazy-prop")
+    .mit("https://unpkg.com/define-lazy-prop@3.0.0/license"),
+
+  LibraryLicense("diff (in the Codex ACP adapter)", version = "9.0.0", attachedTo = "intellij.j3", url = "https://github.com/kpdecker/jsdiff")
+    .newBsd("https://unpkg.com/diff@9.0.0/LICENSE"),
+
+  LibraryLicense("is-docker (in the Codex ACP adapter)", version = "3.0.0", attachedTo = "intellij.j3", url = "https://github.com/sindresorhus/is-docker")
+    .mit("https://unpkg.com/is-docker@3.0.0/license"),
+
+  LibraryLicense("is-in-ssh (in the Codex ACP adapter)", version = "1.0.0", attachedTo = "intellij.j3", url = "https://github.com/sindresorhus/is-in-ssh")
+    .mit("https://unpkg.com/is-in-ssh@1.0.0/license"),
+
+  LibraryLicense("is-inside-container (in the Codex ACP adapter)", version = "1.0.0", attachedTo = "intellij.j3", url = "https://github.com/sindresorhus/is-inside-container")
+    .mit("https://unpkg.com/is-inside-container@1.0.0/license"),
+
+  LibraryLicense("is-wsl (in the Codex ACP adapter)", version = "3.1.1", attachedTo = "intellij.j3", url = "https://github.com/sindresorhus/is-wsl")
+    .mit("https://unpkg.com/is-wsl@3.1.1/license"),
+
+  LibraryLicense("isexe (in the Codex ACP adapter)", version = "2.0.0", attachedTo = "intellij.j3", url = "https://github.com/isaacs/isexe")
+    .license("ISC", "https://unpkg.com/isexe@2.0.0/LICENSE", spdxIdentifier = "ISC"),
+
+  LibraryLicense("open (in the Codex ACP adapter)", version = "11.0.4", attachedTo = "intellij.j3", url = "https://github.com/sindresorhus/open")
+    .mit("https://unpkg.com/open@11.0.4/license"),
+
+  LibraryLicense("path-key (in the Codex ACP adapter)", version = "3.1.1", attachedTo = "intellij.j3", url = "https://github.com/sindresorhus/path-key")
+    .mit("https://unpkg.com/path-key@3.1.1/license"),
+
+  LibraryLicense("powershell-utils (in the Codex ACP adapter)", version = "0.2.1", attachedTo = "intellij.j3", url = "https://github.com/sindresorhus/powershell-utils")
+    .mit("https://unpkg.com/powershell-utils@0.2.1/license"),
+
+  LibraryLicense("run-applescript (in the Codex ACP adapter)", version = "7.1.0", attachedTo = "intellij.j3", url = "https://github.com/sindresorhus/run-applescript")
+    .mit("https://unpkg.com/run-applescript@7.1.0/license"),
+
+  LibraryLicense("shebang-command (in the Codex ACP adapter)", version = "2.0.0", attachedTo = "intellij.j3", url = "https://github.com/kevva/shebang-command")
+    .mit("https://unpkg.com/shebang-command@2.0.0/license"),
+
+  LibraryLicense("shebang-regex (in the Codex ACP adapter)", version = "3.0.0", attachedTo = "intellij.j3", url = "https://github.com/sindresorhus/shebang-regex")
+    .mit("https://unpkg.com/shebang-regex@3.0.0/license"),
+
+  LibraryLicense("vscode-jsonrpc (in the Codex ACP adapter)", version = "9.0.3", attachedTo = "intellij.j3", url = "https://github.com/Microsoft/vscode-languageserver-node")
+    .mit("https://unpkg.com/vscode-jsonrpc@9.0.3/License.txt"),
+
+  LibraryLicense("which (in the Codex ACP adapter)", version = "2.0.2", attachedTo = "intellij.j3", url = "https://github.com/isaacs/node-which")
+    .license("ISC", "https://unpkg.com/which@2.0.2/LICENSE", spdxIdentifier = "ISC"),
+
+  LibraryLicense("wsl-utils (in the Codex ACP adapter)", version = "1.0.1", attachedTo = "intellij.j3", url = "https://github.com/sindresorhus/wsl-utils")
+    .mit("https://unpkg.com/wsl-utils@1.0.1/license"),
+
+  LibraryLicense("zod (in the Codex ACP adapter)", version = "4.6.7", attachedTo = "intellij.j3", url = "https://github.com/colinhacks/zod")
+    .mit("https://unpkg.com/zod@4.6.7/LICENSE"),
+
   // For loading images in Compose (used in Markdown preview, for example)
   LibraryLicense("Coil", libraryName = "io.coil.kt.coil3.compose.jvm", url = "https://github.com/coil-kt/coil")
     .additionalLibraryNames(

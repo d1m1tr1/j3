@@ -43,21 +43,26 @@ class AdapterServiceTest {
       Triple("a message began it while the switch is off", idle.copy(install = running, background = false), false to AdapterState.Downloading(84, 226)),
       Triple("it failed in this run", idle.copy(install = InstallState.Failed("no network")), false to AdapterState.Failed("no network")),
       Triple("it came and was deleted since", idle.copy(install = InstallState.Done), false to AdapterState.Later),
+      Triple("part of j3", idle.copy(shipped = true, ready = true), false to AdapterState.PartOfJ3),
+      Triple("part of j3, with the switch off", idle.copy(shipped = true, ready = true, background = false), false to AdapterState.PartOfJ3),
+      Triple("part of j3, and no Node.js", idle.copy(shipped = true, canInstall = false, node = NodeHere.Missing), false to AdapterState.NeedsNode(NodeHere.Missing, 22)),
+      Triple("part of j3, and Codex is not there", idle.copy(shipped = true, program = ReadyState.NOT_INSTALLED), false to null),
     )
     for ((what, facts, wanted) in table) assertEquals(wanted, fetchesNow(facts) to adapterState(facts), what)
   }
 
-  private inner class Place(val dir: Path) {
+  private inner class Place(val dir: Path, ships: Boolean) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val bin: Path = Files.createDirectories(dir.resolve("bin"))
     val readiness = MutableStateFlow<Map<String, Readiness>>(emptyMap())
     val settings = MutableStateFlow<AdapterSettings?>(null)
     val came = java.util.concurrent.CopyOnWriteArrayList<String>()
     val seen = java.util.concurrent.CopyOnWriteArrayList<Map<String, AdapterState>>()
-    private fun source(id: String) = AdapterSource(
-      id, NpmAdapter("$id-acp", id, "1.0.0", "node_modules/a/index.js", 20) { "$it of $id".toByteArray() }, null, { nodeProblem(id, 20, it) }, { NpmInstaller(dir.resolve("agents")) },
+    private fun source(id: String) = FetchedAdapter(
+      id, NpmAdapter("$id-acp", id, "1.0.0", "node_modules/a/index.js", 20) { "$it of $id".toByteArray() }, null, { AgentStartProblem("$it") }, { NpmInstaller(dir.resolve("agents")) },
     )
-    val sources = listOf(source("claude"), source("codex"))
+    private val shipped = ShippedAdapter("codex", "Codex", "codex-acp", "2.17.0", 20, "00", { dir.resolve("agents") }) { error("a row lays out no file") }
+    val sources = listOf(source("claude"), if (ships) shipped else source("codex"))
     val fetches = AdapterFetches(scope, sources, { mapOf("PATH" to "$bin") }, readiness, settings.filterNotNull()) { came += it }
 
     init {
@@ -88,7 +93,7 @@ class AdapterServiceTest {
     suspend fun await(id: String, wanted: (AdapterState?) -> Boolean) = withTimeout(10_000) { fetches.states.first { wanted(it[id]) } }
   }
 
-  private fun place(dir: Path, body: suspend Place.() -> Unit) = Place(dir).run {
+  private fun place(dir: Path, ships: Boolean = false, body: suspend Place.() -> Unit) = Place(dir, ships).run {
     try { runBlocking { withTimeout(40_000) { body() } } }
     finally {
       sources.forEach { it.shared.stop(2_000) }
@@ -118,7 +123,7 @@ class AdapterServiceTest {
 
   @Test
   fun `what is there already is fetched by nobody, and tells of no news`(@TempDir dir: Path) = place(dir) {
-    NpmInstaller(dir.resolve("agents")).install(sources[0].npm, "$bin/npm", emptyMap())
+    NpmInstaller(dir.resolve("agents")).install((sources[0] as FetchedAdapter).npm, "$bin/npm", emptyMap())
     settings.value = AdapterSettings(true, emptySet())
     there("claude")
     await("claude") { it == AdapterState.Ready }
@@ -186,5 +191,21 @@ class AdapterServiceTest {
     program("node", "echo v22.10.0")
     fetches.lookAgain()
     await("codex") { it == AdapterState.Ready }
+  }
+
+  @Test
+  fun `the adapter that is part of j3 is never fetched, needs Node_js alone, and its models are read when that came`(@TempDir dir: Path) = place(dir, ships = true) {
+    Files.delete(bin.resolve("node"))
+    Files.delete(bin.resolve("npm"))
+    settings.value = AdapterSettings(true, emptySet())
+    there("codex")
+    await("codex") { it == AdapterState.NeedsNode(NodeHere.Missing, 20) }
+    fetches.press("codex")
+    program("node", "echo v22.10.0")
+    fetches.lookAgain()
+    await("codex") { it == AdapterState.PartOfJ3 }
+    withTimeout(5_000) { while (came.isEmpty()) delay(10) }
+    assertEquals(listOf("codex") to InstallState.Idle, came.toList() to sources[1].shared.state.value)
+    assertTrue(!Files.exists(dir.resolve("agents")))
   }
 }

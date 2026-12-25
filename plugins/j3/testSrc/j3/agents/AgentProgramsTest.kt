@@ -62,13 +62,9 @@ class AgentProgramsTest {
       Files.writeString(command.resolveSibling(".j3-archive"), claudePackageHere()!!.sha256)
     }
 
-    /** The adapter as npm leaves it in j3's folder, and a `node` that is the adapter when it is given the script. */
+    /** A `node` that is the adapter when it is given the script that j3 lays out. */
     fun codexAdapter() {
-      val folder = J3Paths.agents().resolve("codex-acp/$CODEX_ADAPTER_VERSION")
-      program(folder.resolve(CODEX_NPM.script), "")
-      Files.writeString(folder.resolve("node_modules/.package-lock.json"), "{}")
-      Files.writeString(folder.resolve(".j3-archive"), CODEX_NPM.mark)
-      program(bin.resolve("node"), adapter.replace("#!/bin/sh\n", "#!/bin/sh\n[ \"\$1\" = --version ] && { echo v26.8.2; exit; }\n"))
+      program(bin.resolve("node"), adapter.replace("#!/bin/sh\n", "#!/bin/sh\n[ \"\$1\" = --version ] && { echo v26.8.2; exit; }\necho \"\$1\" >> '$home/scripts'\n"))
     }
     fun seen(): List<String> = if (Files.exists(seen)) Files.readAllLines(seen) else emptyList()
   }
@@ -268,18 +264,15 @@ class AgentProgramsTest {
   }
 
   @Test
-  fun `an adapter that is not there is fetched once the program was found, by npm with no optional package`() = place { scope ->
-    // This npm knows no `ci`: it ends with 2.
+  fun `Codex starts with the adapter that is part of j3, and no npm runs`() = place { scope ->
     val npm = fakeCli(bin, "npm", "1")
-    fakeCli(bin, "node", "v26.8.2")
+    codexAdapter()
     fakeCli(bin, "codex", "0.179.0")
     val said = java.util.concurrent.CopyOnWriteArrayList<String>()
     val connection = AgentDefinitions.codex.connect(scope)
-    val failure = runCatching { connection.start(home, null) { said += it } }.exceptionOrNull()
-    connection.close()
-    assertEquals("Could not download the Codex adapter: npm ended with exit code 2.", failure?.message)
-    assertEquals(listOf("Getting the Codex adapter…"), said.toList())
-    assertEquals(listOf(NPM_ARGUMENTS.joinToString(" ") + " CODEX_PATH=$bin/codex CLAUDE_CODE_EXECUTABLE=/the/shell/claude"), fakeCalls(npm.parent, "npm"))
+    try { connection.start(home, null) { said += it } } finally { connection.close() }
+    assertEquals(listOf("${J3Paths.agents().resolve("codex-acp/$CODEX_ADAPTER_VERSION/codex-acp.mjs")}"), Files.readAllLines(home.resolve("scripts")))
+    assertEquals(emptyList<String>() to emptyList<String>(), said.toList() to fakeCalls(npm.parent, "npm"))
   }
 
   @Test
