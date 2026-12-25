@@ -25,6 +25,8 @@ internal class J3Startup : ProjectActivity {
       j3.usage.ContinueAtResetService.getInstance()
       // The settings are read from the start: where worktrees are made is one of them.
       j3.settings.J3SettingsService.getInstance()
+      // The adapters of Claude Code and Codex, for the agents that are there. It waits for the settings and runs on the side.
+      j3.agents.AdapterService.getInstance().start()
       // Worktrees that the settings say are removed without a question. It waits for the settings and runs on the side.
       j3.worktrees.WorktreeCleanupService.getInstance().auto()
       // Threads whose record does not match its folder are not loaded. The user is told once, and the folders stay.

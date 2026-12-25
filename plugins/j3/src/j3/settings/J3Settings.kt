@@ -114,6 +114,8 @@ data class SettingsValues(
   val artifactPins: List<String> = emptyList(),
   /** Settings › Agents › Look for new versions of agents: the page asks the public places for the newest versions. On by default; off: nobody is asked. */
   val agentVersionLook: Boolean = true,
+  /** Settings › Agents › Download adapters in the background: an agent that is there gets its adapter before the first message. On by default; off: it comes with that message. */
+  val adapterFetch: Boolean = true,
   /** Settings › Agents › Look for new versions of j3: Check for Updates asks GitHub for j3's newest release. On by default; off: nothing is asked. */
   val j3VersionLook: Boolean = true,
   /** Settings › Agents › Suggest the next message: after a reply the empty box offers one. On by default; off: none is shown and none is asked for. */
@@ -207,9 +209,9 @@ class J3Settings(
           base = encoded(_values.value.copy(droppedAgentCount = loaded.values.droppedAgentCount))
           put(before.fold(_values.value) { values, change -> change(values) })
         }
-        // The file has the user's choices, and nobody can read them: what would send words of theirs somewhere counts as refused, until
+        // The file has the user's choices, and nobody can read them: what would send words of theirs somewhere, or download something, counts as refused, until
         // they say yes on the page, which shows it as off.
-        else if (before != null && refused) put(before.fold(SettingsValues(suggestNextMessage = false)) { values, change -> change(values) })
+        else if (before != null && refused) put(before.fold(SettingsValues(suggestNextMessage = false, adapterFetch = false)) { values, change -> change(values) })
       }
     }
   }
@@ -227,10 +229,10 @@ class J3Settings(
   /** [whole] without the one reviewer for all threads that an earlier j3 kept: each thread has its own now, and the next write takes it out (#93). */
   private fun withoutReviewer(whole: JsonObject): JsonObject = if (REVIEWER_FOR_ALL in whole) JsonObject(whole - REVIEWER_FOR_ALL) else whole
 
-  /** [whole] with the suggestions off when it has a value for them that is not `true`, such as `null`: only a missing one is the default, on. */
+  /** [whole] with each of [ASKS_FIRST] off when it has a value for it that is not `true`, such as `null`: only a missing one is the default, on. */
   private fun withClearNo(whole: JsonObject): JsonObject {
-    val said = whole[SUGGESTS] ?: return whole
-    return if (said == JsonPrimitive(true)) whole else JsonObject(whole + (SUGGESTS to JsonPrimitive(false)))
+    val unclear = ASKS_FIRST.filter { key -> whole[key].let { it != null && it != JsonPrimitive(true) } }
+    return if (unclear.isEmpty()) whole else JsonObject(whole + unclear.associateWith { JsonPrimitive(false) })
   }
 
   private fun hashOf(bytes: ByteArray): String = java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
@@ -339,6 +341,7 @@ class J3Settings(
       // As at the start: that file can hold a no that nobody can read. A yes that the user gives with this very write stands.
       synchronized(lock) {
         if (base[SUGGESTS] == JsonPrimitive(true)) put(_values.value.copy(suggestNextMessage = false))
+        if (base[ADAPTERS] == JsonPrimitive(true)) put(_values.value.copy(adapterFetch = false))
       }
       return if (blocked) null else noFile()
     }
@@ -512,6 +515,10 @@ class J3Settings(
 /** The field an earlier j3 wrote the names of the agents it took out into. It is never written, and leaves the file at the next write. */
 private const val DROPPED_NAMES = "droppedAgents"
 private const val SUGGESTS = "suggestNextMessage"
+private const val ADAPTERS = "adapterFetch"
+
+/** The switches that are on by default and send or fetch something: a no to them that cannot be read counts as one. */
+private val ASKS_FIRST = listOf(SUGGESTS, ADAPTERS)
 private const val REVIEWER_FOR_ALL = "reviewerAgent"
 private const val DROPPED_COUNT = "droppedAgentCount"
 

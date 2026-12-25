@@ -373,13 +373,13 @@ class J3SettingsTest {
     val notices = ArrayList<String>()
     val settings = J3Settings(notice = { notices += it }).also { it.load() }
     // All but the suggestions: the user may have refused them in that file.
-    assertEquals(SettingsValues(suggestNextMessage = false), settings.values.value)
+    assertEquals(SettingsValues(suggestNextMessage = false, adapterFetch = false), settings.values.value)
     assertEquals(1, notices.size, notices.toString())
     assertEquals(broken, Files.readString(home.resolve("settings.json.bad")))
     assertFalse(Files.exists(home.resolve("settings.json")))
     settings.updateAll { it.copy(welcomed = true) }
     assertEquals(broken, Files.readString(home.resolve("settings.json.bad")))
-    assertEquals(SettingsValues(welcomed = true, suggestNextMessage = false), J3Settings().also { it.load() }.values.value)
+    assertEquals(SettingsValues(welcomed = true, suggestNextMessage = false, adapterFetch = false), J3Settings().also { it.load() }.values.value)
   }
 
   @Test
@@ -859,6 +859,26 @@ class J3SettingsTest {
   }
 
   @Test
+  fun `N111 - adapters come in the background with an old file, off stays off, and a no that cannot be read is one`() = withTempHome { home ->
+    val file = home.resolve("settings.json")
+    fun read() = J3Settings().also { it.load() }.values.value.adapterFetch
+    assertTrue(read(), "no file")
+    Files.writeString(file, """{"notify":{"finished":false}}""")
+    assertTrue(read())
+    J3Settings().also { it.load() }.updateAll { it.copy(adapterFetch = false) }
+    assertFalse(read())
+    J3Settings().also { it.load() }.updateAll { it.copy(adapterFetch = true) }
+    assertTrue(read())
+    for (value in listOf("null", "\"no\"", "0")) {
+      Files.writeString(file, """{"adapterFetch":$value,"suggestNextMessage":true}""")
+      assertEquals(false to true, J3Settings().also { it.load() }.values.value.let { it.adapterFetch to it.suggestNextMessage }, value)
+    }
+    Files.writeString(file, "{ this is not json")
+    assertFalse(read())
+    assertFalse(read(), "nor in the next run, when the file stands aside")
+  }
+
+  @Test
   fun `issue 18 - the look for new versions of j3 is on in an old file, and off stays off`() = withTempHome { home ->
     Files.writeString(home.resolve("settings.json"), """{"notify":{"finished":false}}""")
     assertTrue(J3Settings().also { it.load() }.values.value.j3VersionLook)
@@ -885,7 +905,7 @@ class J3SettingsTest {
       val settings = J3Settings(keepAside = { if (moves) Files.delete(it) else throw java.io.IOException("no") }).also { it.load() }
       assertEquals(false, settings.values.value.suggestNextMessage, "$text moves=$moves")
       // All else is as in a first start, and a yes of the user's own is a yes.
-      assertEquals(SettingsValues(suggestNextMessage = false), settings.values.value)
+      assertEquals(SettingsValues(suggestNextMessage = false, adapterFetch = "no way" in text), settings.values.value)
       settings.change { it.copy(suggestNextMessage = true) }
       assertEquals(true, settings.values.value.suggestNextMessage)
       Files.deleteIfExists(home.resolve("settings.json"))
