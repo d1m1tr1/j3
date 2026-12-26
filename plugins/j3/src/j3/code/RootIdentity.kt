@@ -2,10 +2,8 @@ package j3.code
 
 import j3.form
 import java.io.IOException
-import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
-import java.nio.file.attribute.BasicFileAttributes
 
 /**
  * What a root was when it was attached: its real path then ([real]), and what the system knows the folder by
@@ -17,7 +15,7 @@ data class RootIdentity(val real: String, val key: Any)
 /** What the folder [given] is now, looked at without following a link at its own name; null for a link, for what is no folder, and where the system gives no key. Asks the disk. */
 fun rootIdentity(given: Path): RootIdentity? = try {
   val root = ownPath(given)
-  val attributes = Files.readAttributes(root, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+  val attributes = j3.disk.attributesOf(root, LinkOption.NOFOLLOW_LINKS)
   val key = attributes.fileKey()
   if (!attributes.isDirectory || attributes.isSymbolicLink || key == null) null else RootIdentity(root.toRealPath().form(), key)
 }

@@ -196,7 +196,7 @@ private enum class Way { FOLDER, FILE, LINK, GONE, UNKNOWN }
 
 /** What is at [path] below [folder], no link followed. */
 private fun lookAt(folder: Path, path: String): Way = try {
-  val found = Files.readAttributes(folder.resolve(path), java.nio.file.attribute.BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+  val found = j3.disk.attributesOf(folder.resolve(path), LinkOption.NOFOLLOW_LINKS)
   if (found.isSymbolicLink) Way.LINK else if (found.isDirectory) Way.FOLDER else Way.FILE
 }
 catch (_: java.nio.file.NoSuchFileException) { Way.GONE }
@@ -244,7 +244,7 @@ fun emptyFolders(
   var read = 0
   var looked = 0
   fun attributes(path: String): java.nio.file.attribute.BasicFileAttributes? = try {
-    Files.readAttributes(folder.resolve(path), java.nio.file.attribute.BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+    j3.disk.attributesOf(folder.resolve(path), LinkOption.NOFOLLOW_LINKS)
   }
   catch (_: IOException) { null }
   catch (_: SecurityException) { null }

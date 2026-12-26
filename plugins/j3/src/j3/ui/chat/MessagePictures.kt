@@ -211,7 +211,7 @@ fun messagePictureStamp(path: String): PictureStamp? = try {
   if (path.isEmpty()) null
   else {
     // The file itself is looked at, not what a link leads to.
-    val facts = java.nio.file.Files.readAttributes(java.nio.file.Path.of(path), java.nio.file.attribute.BasicFileAttributes::class.java, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+    val facts = j3.disk.attributesOf(java.nio.file.Path.of(path), java.nio.file.LinkOption.NOFOLLOW_LINKS)
     if (facts.isRegularFile) PictureStamp(facts.size(), facts.lastModifiedTime().to(java.util.concurrent.TimeUnit.NANOSECONDS), facts.fileKey()?.toString()) else null
   }
 }

@@ -50,7 +50,7 @@ fun isLaunchReceipt(text: String?): Boolean {
  * most 1024 characters. With no such path, the path is empty. Only the first 4 000 characters are read. An id that
  * goes on after them gives null, and such a path is empty.
  */
-fun parseSubagentStart(text: String?): BackgroundStart? {
+fun parseSubagentStart(text: String?, windows: Boolean = j3.agents.ON_WINDOWS): BackgroundStart? {
   if (text == null || !isLaunchReceipt(text)) return null
   val read = text.take(RECEIPT_READ_MAX)
   // The character after the part that is read. A field that it continues was cut by the limit, and is not whole.
@@ -58,7 +58,7 @@ fun parseSubagentStart(text: String?): BackgroundStart? {
   val id = RECEIPT_AGENT.find(read)?.takeUnless { it.range.last == read.lastIndex && next != null && (next.isLetterOrDigit() || next == '_' || next == '-') }
              ?.groupValues?.get(1) ?: return null
   val path = RECEIPT_OUTPUT.find(read)?.takeUnless { it.range.last == read.lastIndex && next != null && next != '\r' && next != '\n' }
-    ?.groupValues?.get(1)?.takeIf { it.startsWith("/") && it.length <= OUTPUT_PATH_MAX }.orEmpty()
+    ?.groupValues?.get(1)?.takeIf { j3.isWholePath(it, windows) && it.length <= OUTPUT_PATH_MAX }?.let { j3.pathForm(it, windows) }.orEmpty()
   return BackgroundStart(id, path, BackgroundKind.SUBAGENT)
 }
 
@@ -69,19 +69,25 @@ private const val OUTPUT_PATH_MAX = 1024
  * The words of the agent's tool for a command that now runs in the background. The path is on one line. It ends
  * before the first full stop that a space, a line break or the end of the text follows.
  */
-private val BACKGROUND_START = Regex(
+private val BACKGROUND_START = backgroundStart("/", 1)
+
+/** As [BACKGROUND_START], with a path of Windows: a drive and a slash of either kind, or a share. */
+private val BACKGROUND_START_WINDOWS = backgroundStart("(?:[A-Za-z]:[\\\\/]|\\\\\\\\)", 3)
+
+/** The words with a path that begins with [root], of [rootLength] characters at the most. */
+private fun backgroundStart(root: String, rootLength: Int) = Regex(
   "Command running in background with ID: ([A-Za-z0-9_-]{1,$TASK_ID_MAX})\\. " +
-  "Output is being written to: (/[^\\r\\n]{0,${OUTPUT_PATH_MAX - 1}}?)\\.(?=[ \\r\\n]|\\z)"
+  "Output is being written to: ($root[^\\r\\n]{0,${OUTPUT_PATH_MAX - rootLength}}?)\\.(?=[ \\r\\n]|\\z)"
 )
 
 /**
  * The task that [text] names, when [text] is the output of a tool call that started a background command. Null when
  * the text names no task, or names one without an absolute output path of at most 1024 characters.
  */
-fun parseBackgroundStart(text: String?): BackgroundStart? {
+fun parseBackgroundStart(text: String?, windows: Boolean = j3.agents.ON_WINDOWS): BackgroundStart? {
   if (text.isNullOrEmpty()) return null
-  val found = BACKGROUND_START.find(text) ?: return null
-  return BackgroundStart(found.groupValues[1], found.groupValues[2])
+  val found = (if (windows) BACKGROUND_START_WINDOWS else BACKGROUND_START).find(text) ?: return null
+  return BackgroundStart(found.groupValues[1], j3.pathForm(found.groupValues[2], windows))
 }
 
 /**

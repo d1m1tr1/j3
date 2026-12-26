@@ -12,10 +12,8 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import java.io.ByteArrayOutputStream
-import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
-import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.HexFormat
@@ -52,18 +50,18 @@ internal fun artifactStamp(root: Path, file: Path): ArtifactStamp? {
     add(relative)
     var current = top
     for (part in relative) {
-      val folder = Files.readAttributes(current, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
+      val folder = j3.disk.attributesOf(current, NOFOLLOW_LINKS)
       if (!folder.isDirectory) return null
       add(folder.fileKey() ?: return null)
       current = current.resolve(part)
     }
-    val attrs = Files.readAttributes(current, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
+    val attrs = j3.disk.attributesOf(current, NOFOLLOW_LINKS)
     if (!attrs.isRegularFile) return null
     add(attrs.fileKey() ?: return null)
     add(attrs.creationTime())
     add(attrs.lastModifiedTime())
     add(attrs.size())
-    if ("unix" in fs.supportedFileAttributeViews()) add(Files.getAttribute(current, "unix:ctime", NOFOLLOW_LINKS))
+    if (j3.agents.ON_WINDOWS || "unix" in fs.supportedFileAttributeViews()) add(j3.disk.changedAt(current, NOFOLLOW_LINKS) ?: return null)
     return ArtifactStamp(HexFormat.of().formatHex(digest.digest()), attrs.size())
   }
   catch (e: Exception) {

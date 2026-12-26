@@ -2162,7 +2162,7 @@ internal class FilesTab(
     // Whether a disk takes a name in another case as the same is not asked here: the rename refuses a taken name on the disk.
     // What the row is now on the disk, to tell it at the rename from a file that took its place meanwhile.
     val seen = scope.async(Dispatchers.IO) { keyOf(target) }
-    val field = RenameField(tree, target, namesBeside(target.path, at), ignoresCase = false, keep = { name -> closeRename(); renameTo(target, at, name, seen) }, leave = { byKey ->
+    val field = RenameField(tree, target, namesBeside(target.path, at), ignoresCase = j3.agents.ON_WINDOWS, keep = { name -> closeRename(); renameTo(target, at, name, seen) }, leave = { byKey ->
       closeRename()
       if (byKey) tree.requestFocusInWindow()
     })

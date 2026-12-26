@@ -139,8 +139,11 @@ class ChangesReader(
   /** A seam for tests: runs after the files were looked at and before they are read to be compared with a snapshot. */
   internal var beforeHash: (() -> Unit)? = null
 
+  /** A seam for tests: modes count as they do on Windows. */
+  internal var windows = j3.agents.ON_WINDOWS
+
   /** A seam for tests: the time the system last noted a change of a file. */
-  internal var changeTimeOf: (Path) -> FileTime? = { Files.getAttribute(it, "unix:ctime", LinkOption.NOFOLLOW_LINKS) as? FileTime }
+  internal var changeTimeOf: (Path) -> FileTime? = { j3.disk.changedAt(it, LinkOption.NOFOLLOW_LINKS) }
 
   fun read(workDir: String, baseCommit: String?, showJunk: Boolean = false): ThreadChanges =
     gitTurn(workDir) { turn -> readNow(turn, baseCommit, showJunk = showJunk) }
@@ -518,14 +521,14 @@ class ChangesReader(
       val file = root.resolve(path).normalize()
       // Behind a link the file is not the folder's: nothing lies at the path then, as git said.
       if (!leadsThroughFolders(root, file, folders)) continue
-      val attributes = try { Files.readAttributes(file, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS) } catch (_: Exception) { continue }
+      val attributes = try { j3.disk.attributesOf(file, LinkOption.NOFOLLOW_LINKS) } catch (_: Exception) { continue }
       when {
         attributes.isDirectory -> {}
         attributes.isSymbolicLink ->
           answer[path] = was.mode == LINK && try { Files.readSymbolicLink(file).toString() == beforeNow(turn, was.id, null, MAX_LINK_BYTES) } catch (_: Exception) { false }
         !attributes.isRegularFile || was.mode == LINK -> answer[path] = false
-        // A program that became a plain file, or the other way round, is changed.
-        (was.mode == PROGRAM) != Files.isExecutable(file) -> answer[path] = false
+        // A program that became a plain file, or the other way round, is changed. Windows has no such mode.
+        !windows && (was.mode == PROGRAM) != Files.isExecutable(file) -> answer[path] = false
         else -> {
           val known = compared["$workDir\u0000$path\u0000${was.id}"]
           val changed = changeTime(file)

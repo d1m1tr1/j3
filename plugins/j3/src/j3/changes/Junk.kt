@@ -3,7 +3,6 @@ package j3.changes
 import j3.checkpoints.jdkFileSystem
 import java.io.IOException
 import java.nio.ByteBuffer
-import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.NoSuchFileException
 import java.nio.file.Path
@@ -130,10 +129,10 @@ private fun addToGitignoreNow(folder: Path, lines: List<String>, seam: ((step: S
   return try {
     val place = files.getPath(folder.toString())
     val name = files.getPath(GITIGNORE)
-    val named = Files.readAttributes(place, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+    val named = j3.disk.attributesOf(place, LinkOption.NOFOLLOW_LINKS)
     if (named.isSymbolicLink) return GitignoreWrite.FolderLink
     if (!named.isDirectory) return GitignoreWrite.Failed
-    Files.newDirectoryStream(place).use { stream ->
+    j3.disk.openFolder(place).use { stream ->
       val secure = stream as? SecureDirectoryStream<Path> ?: return GitignoreWrite.Failed
       // The folder that was opened is the folder that was looked at, not a link put in its place since.
       val opened = secure.getFileAttributeView(BasicFileAttributeView::class.java).readAttributes().fileKey()

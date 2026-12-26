@@ -6,7 +6,6 @@ import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.NoSuchFileException
 import java.nio.file.Path
-import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.PosixFileAttributes
 import java.security.MessageDigest
 
@@ -48,7 +47,7 @@ private fun stamp(file: Path): String {
       Files.readAttributes(file, PosixFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
     }
     catch (_: UnsupportedOperationException) {
-      Files.readAttributes(file, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+      j3.disk.attributesOf(file, LinkOption.NOFOLLOW_LINKS)
     }
   }
   catch (_: NoSuchFileException) {
@@ -75,14 +74,14 @@ private fun stamp(file: Path): String {
   return "$kind ${seen.fileKey()} $mode ${seen.size()} ${seen.lastModifiedTime().toInstant()} $bytes"
 }
 
-/** The file of [path] below [top], when each folder on the way is a folder and no link; null when one is not, or the path leaves [top] or names `.git`. */
-internal fun placed(top: Path, path: String): Path? {
+/** The file of [path] below [top], when each folder on the way is a folder and no link; null when one is not, the path leaves [top] or names `.git`, or [windows] cannot hold a name of it. */
+internal fun placed(top: Path, path: String, windows: Boolean = j3.agents.ON_WINDOWS): Path? {
   val names = path.split('/')
-  if (names.any { it.isEmpty() || it == "." || it == ".." || it.equals(".git", ignoreCase = true) }) return null
+  if (names.any { it.isEmpty() || it == "." || it == ".." || j3.disk.isGitName(it, windows) || windows && j3.disk.windowsNameProblem(it) != null }) return null
   var at = top
   for (name in names.dropLast(1)) {
     at = at.resolve(name)
-    val seen = try { Files.readAttributes(at, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS) } catch (_: IOException) { return null }
+    val seen = try { j3.disk.attributesOf(at, LinkOption.NOFOLLOW_LINKS) } catch (_: IOException) { return null }
     if (!seen.isDirectory) return null
   }
   return at.resolve(names.last())

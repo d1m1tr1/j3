@@ -151,8 +151,8 @@ class Fingerprints(private val hash: (Path, String) -> String? = { folder, path 
     val file = folder.resolve(path)
     if (j3.changes.namesOf(path) == null || !j3.changes.leadsThroughFolders(folder, file)) null
     else {
-      val facts = Files.readAttributes(file, java.nio.file.attribute.BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
-      val noted = try { Files.getAttribute(file, "unix:ctime", LinkOption.NOFOLLOW_LINKS) } catch (_: Exception) { null }
+      val facts = j3.disk.attributesOf(file, LinkOption.NOFOLLOW_LINKS)
+      val noted = try { j3.disk.changedAt(file, LinkOption.NOFOLLOW_LINKS) } catch (_: Exception) { null }
       if (!facts.isRegularFile) null else Stamp(facts.size(), facts.lastModifiedTime().toMillis(), noted, facts.fileKey())
     }
   }

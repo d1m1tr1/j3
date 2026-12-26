@@ -100,7 +100,7 @@ class WorkspaceStore(
   }
 
   private fun readCurrent(): String? {
-    if (Files.isSymbolicLink(workspaces)) return null
+    if (j3.disk.isLink(workspaces)) return null
     val file = workspaces.resolve(CURRENT)
     return try {
       if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) > CURRENT_MAX) return null
@@ -117,7 +117,7 @@ class WorkspaceStore(
    */
   fun folder(id: String): Path? = synchronized(lock) {
     val folder = folderOf(home, id) ?: return null
-    if (id == DEFAULT_ID) return folder.takeIf { !Files.isSymbolicLink(it) && (!Files.exists(it, LinkOption.NOFOLLOW_LINKS) || Files.isDirectory(it, LinkOption.NOFOLLOW_LINKS)) }
+    if (id == DEFAULT_ID) return folder.takeIf { !j3.disk.isLink(it) && (!Files.exists(it, LinkOption.NOFOLLOW_LINKS) || Files.isDirectory(it, LinkOption.NOFOLLOW_LINKS)) }
     folder.takeIf { ownFolder(it) && read(it.resolve(RECORD), id) is Read.Ok }
   }
 
@@ -127,7 +127,7 @@ class WorkspaceStore(
    */
   fun create(name: String): Workspace = synchronized(lock) {
     nameProblem(name, list().map { it.name })?.let { throw IllegalArgumentException(it) }
-    check(!Files.isSymbolicLink(workspaces)) { "the workspaces folder is a link" }
+    check(!j3.disk.isLink(workspaces)) { "the workspaces folder is a link" }
     owned()
     Files.createDirectories(workspaces)
     // Every name in the folder is taken, broken records too: their folders are not reused.
@@ -244,7 +244,7 @@ class WorkspaceStore(
     val system = j3.code.ownFileSystem(path = start.toString()) ?: return false
     val names = start.map { it.toString() } + "workspaces"
     return try {
-      var opened: java.nio.file.DirectoryStream<Path> = Files.newDirectoryStream(system.getPath(start.root.toString()))
+      var opened: java.nio.file.DirectoryStream<Path> = j3.disk.openFolder(system.getPath(start.root.toString()))
       try {
         for (name in names) {
           val at = opened as? SecureDirectoryStream<Path> ?: return false
@@ -277,7 +277,7 @@ class WorkspaceStore(
 
   /** Applies [edit] to [id] and writes the result; [edit] gives null for no change. False when nothing was written. */
   private fun change(id: String, edit: (Workspace) -> Workspace?): Boolean = synchronized(lock) {
-    if (folderOf(home, id) == null || Files.isSymbolicLink(workspaces)) return false
+    if (folderOf(home, id) == null || j3.disk.isLink(workspaces)) return false
     val file = recordOf(id)
     val current = when (val read = read(file, id)) {
       is Read.Ok -> read.workspace
@@ -301,16 +301,16 @@ class WorkspaceStore(
     names().filter { it != DEFAULT_ID && isWorkspaceId(it) }.map { workspaces.resolve(it) }.filter { ownFolder(it) }
 
   private fun names(): List<String> {
-    if (Files.isSymbolicLink(workspaces) || !Files.isDirectory(workspaces)) return emptyList()
+    if (j3.disk.isLink(workspaces) || !Files.isDirectory(workspaces)) return emptyList()
     return Files.newDirectoryStream(workspaces).use { stream -> stream.map { it.fileName.toString() } }
   }
 
   /** A folder right inside `workspaces/`, which is itself no link. */
   private fun ownFolder(folder: Path): Boolean =
-    !Files.isSymbolicLink(workspaces) && folder.parent == workspaces && Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)
+    !j3.disk.isLink(workspaces) && folder.parent == workspaces && j3.disk.isRealFolder(folder)
 
   private fun read(file: Path, id: String): Read {
-    if (Files.isSymbolicLink(workspaces)) return if (Files.exists(file, LinkOption.NOFOLLOW_LINKS)) Read.Broken else Read.Missing
+    if (j3.disk.isLink(workspaces)) return if (Files.exists(file, LinkOption.NOFOLLOW_LINKS)) Read.Broken else Read.Missing
     if (!Files.exists(file, LinkOption.NOFOLLOW_LINKS)) return Read.Missing
     return try {
       if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) > RECORD_MAX) return Read.Broken
@@ -336,7 +336,7 @@ class WorkspaceStore(
   private fun writeText(file: Path, text: String): Boolean {
     owned()
     if (text.toByteArray(Charsets.UTF_8).size > RECORD_MAX) return false
-    if (Files.isSymbolicLink(workspaces)) return false
+    if (j3.disk.isLink(workspaces)) return false
     realHome()
     Files.createDirectories(file.parent)
     val temp = Files.createTempFile(file.parent, ".${file.fileName}", ".tmp", *j3.ownerOnly(file.parent, folder = false))

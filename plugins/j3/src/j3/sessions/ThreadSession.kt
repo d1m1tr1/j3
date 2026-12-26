@@ -7635,7 +7635,7 @@ class ThreadSession(
     if (!keepsNotes) return null
     val thread = store.get(threadId) ?: return null
     val file = try { store.notesFile(threadId) } catch (_: Exception) { return null }
-    if (Files.isSymbolicLink(file.parent)) return null
+    if (j3.disk.isLink(file.parent)) return null
     if (!thread.notesTold && thread.continues == null) try { store.makeNotes(threadId) } catch (_: Exception) {}
     // A continuation creates its notes only after the agent accepts the attachments.
     val pending = thread.continues != null && Files.notExists(file, LinkOption.NOFOLLOW_LINKS)

@@ -18,12 +18,13 @@ const val COPY_MAX_PATHS = 64
  * [path] of a `copyToWorktree` list as the names from the top of the project folder, exactly as it is written;
  * null for one that is not copied: empty, from the root of the disk or of the home, with `..` or `.` in it, with a
  * character no file name of a project has, or with a `.git` anywhere in it: what git keeps for a folder is that
- * folder's, and a copy of it would make the worktree work on another checkout's store. Only the text is looked at.
+ * folder's, and a copy of it would make the worktree work on another checkout's store. On [windows] a name that no
+ * file can have there is not copied either. Only the text is looked at.
  */
-fun copyNames(path: String): List<String>? {
+fun copyNames(path: String, windows: Boolean = j3.agents.ON_WINDOWS): List<String>? {
   if (path.isBlank() || path.startsWith("/") || path.startsWith("~") || '\\' in path || path.any { it.code < 0x20 || it.code == 0x7f }) return null
   val names = path.split('/')
-  if (names.any { it.isEmpty() || it == "." || it == ".." || it.equals(".git", ignoreCase = true) }) return null
+  if (names.any { it.isEmpty() || it == "." || it == ".." || j3.disk.isGitName(it, windows) || windows && j3.disk.windowsNameProblem(it) != null }) return null
   return names
 }
 
@@ -210,7 +211,7 @@ private fun lookAt(root: Path, names: List<String>): Looked {
   for ((index, name) in names.withIndex()) {
     at = at.resolve(name)
     val attributes = try {
-      Files.readAttributes(at, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+      j3.disk.attributesOf(at, LinkOption.NOFOLLOW_LINKS)
     }
     catch (_: NoSuchFileException) {
       return Looked.MISSING
@@ -238,7 +239,7 @@ private fun foldersFor(top: Top, names: List<String>, onFolder: (FolderStep, Pat
     val parent = at
     at = at.resolve(name)
     val attributes = try {
-      Files.readAttributes(at, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+      j3.disk.attributesOf(at, LinkOption.NOFOLLOW_LINKS)
     }
     catch (_: NoSuchFileException) {
       // Nothing is made under a name that is no longer the worktree: a link there would take the folder elsewhere.
@@ -259,7 +260,7 @@ private fun foldersFor(top: Top, names: List<String>, onFolder: (FolderStep, Pat
         left()
         return null
       }
-      Files.readAttributes(at, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+      j3.disk.attributesOf(at, LinkOption.NOFOLLOW_LINKS)
     }
     if (attributes.isSymbolicLink || !attributes.isDirectory) return null
     above = attributes.fileKey()
@@ -269,7 +270,7 @@ private fun foldersFor(top: Top, names: List<String>, onFolder: (FolderStep, Pat
 
 /** Whether [folder] is a folder and no link, and the folder the disk knew by [key]. */
 private fun isFolderSeen(folder: Path, key: Any?): Boolean = try {
-  val now = Files.readAttributes(folder, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+  val now = j3.disk.attributesOf(folder, LinkOption.NOFOLLOW_LINKS)
   now.isDirectory && !now.isSymbolicLink && now.fileKey() == key
 }
 catch (_: IOException) {
@@ -304,7 +305,7 @@ private fun copyOne(
   val posix = try { Files.getPosixFilePermissions(looked.path, LinkOption.NOFOLLOW_LINKS) } catch (_: UnsupportedOperationException) { null }
   Files.newByteChannel(looked.path, setOf(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)).use { input ->
     // The file that was opened is the one that was looked at: one put in its place in between is not copied.
-    val now = Files.readAttributes(looked.path, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+    val now = j3.disk.attributesOf(looked.path, LinkOption.NOFOLLOW_LINKS)
     if (!now.isRegularFile || now.fileKey() != looked.attributes.fileKey() || !isAt(looked.path, from, names)) return Copied.CHANGED
     val output = try {
       // Made new or not at all: a file, a folder or a link that is there is never written to or through.
@@ -339,7 +340,7 @@ private fun writeOne(
   // the way that became a link in between has led elsewhere: nothing is written there.
   if (!isAt(target, to, names)) return Copied.CHANGED
   // What the disk knows the new file by: the permissions go to this file and to no other under its name.
-  val made = Files.readAttributes(target, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).fileKey()
+  val made = j3.disk.attributesOf(target, LinkOption.NOFOLLOW_LINKS).fileKey()
   val buffer = java.nio.ByteBuffer.allocate(64 * 1024)
   var total = 0L
   try {
@@ -359,7 +360,7 @@ private fun writeOne(
   }
   beforeFinish()
   // Still the file that was written, in its place. One that was moved away meanwhile is not a copy at that place.
-  val now = Files.readAttributes(target, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+  val now = j3.disk.attributesOf(target, LinkOption.NOFOLLOW_LINKS)
   if (made == null || !now.isRegularFile || now.fileKey() != made || !isAt(target, to, names)) return Copied.CHANGED
   return Copied.DONE
 }
@@ -384,7 +385,7 @@ fun isInsideByIdentity(names: List<String>, kindOf: (List<String>) -> StepKind, 
 
 private fun kindAt(path: Path): StepKind {
   val attributes = try {
-    Files.readAttributes(path, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+    j3.disk.attributesOf(path, LinkOption.NOFOLLOW_LINKS)
   }
   catch (_: NoSuchFileException) {
     return StepKind.NONE
@@ -400,7 +401,7 @@ private fun kindAt(path: Path): StepKind {
 /** A folder the copy works in: its [path] without links as it was at the start, and what the disk knew it by then ([key]; null where a disk gives none). */
 private class Top(val path: Path, val key: Any?)
 
-private fun keyOf(folder: Path): Any? = Files.readAttributes(folder, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).fileKey()
+private fun keyOf(folder: Path): Any? = j3.disk.attributesOf(folder, LinkOption.NOFOLLOW_LINKS).fileKey()
 
 /**
  * Whether [top] is still the folder it was at the start: its path leads through no link, also not above it, a
@@ -408,7 +409,7 @@ private fun keyOf(folder: Path): Any? = Files.readAttributes(folder, BasicFileAt
  */
 private fun isStill(top: Top): Boolean {
   if (top.path.toRealPath() != top.path) return false
-  val now = Files.readAttributes(top.path, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+  val now = j3.disk.attributesOf(top.path, LinkOption.NOFOLLOW_LINKS)
   return now.isDirectory && !now.isSymbolicLink && now.fileKey() == top.key
 }
 

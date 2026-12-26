@@ -112,7 +112,7 @@ private val UNPACKED_NAME = Regex("[0-9a-f]{16}")
  * removed. Only a folder of [root] named as [unpackedName] names one is removed, and never [current] under any spelling.
  * Every folder is opened from the one it is in, without following a link, so nothing outside [root] is reached: a link
  * is removed as a link, and a [root] or [current] that is a link removes nothing. Where the file system cannot open
- * a folder that way (Windows), nothing is removed. Done under the lock of [unpackGrammars], and [current] is checked
+ * a folder that way, nothing is removed. Done under the lock of [unpackGrammars], and [current] is checked
  * again under it. A failure is given to [failed] with the folder it happened in, never thrown, and the rest still go.
  */
 fun removeOlderGrammars(root: Path, current: Path, failed: (Path, java.io.IOException) -> Unit = { _, _ -> }): List<Path> {
@@ -125,12 +125,11 @@ fun removeOlderGrammars(root: Path, current: Path, failed: (Path, java.io.IOExce
   val removed = ArrayList<Path>()
   try {
     synchronized(PUBLISHING) {
-      Files.newDirectoryStream(parent).use { opened ->
+      j3.disk.openFolder(parent).use { opened ->
         val above = opened as? SecureDirectoryStream<Path> ?: return emptyList()
         above.newDirectoryStream(rootName, LinkOption.NOFOLLOW_LINKS).use { folder ->
           // The lock is opened from the folder that is held, so a link in place of the folder or of the lock is not followed.
-          val options = setOf(StandardOpenOption.CREATE, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)
-          (folder.newByteChannel(fs.getPath(UNPACK_LOCK), options) as? FileChannel ?: return emptyList()).use { channel ->
+          (openLock(folder, jdkRoot) ?: return emptyList()).use { channel ->
             channel.lock().use {
               val key = wholeFolderKey(folder, fs.getPath(currentName)) ?: return emptyList()
               val names = folder.map { it.fileName }.filter { name ->
@@ -165,6 +164,27 @@ fun removeOlderGrammars(root: Path, current: Path, failed: (Path, java.io.IOExce
     failed(root, e.cause ?: java.io.IOException(e))
   }
   return removed
+}
+
+/**
+ * The lock file in the held [folder], which lies at [root], open for a file lock; null when there is none to be had.
+ * A file opened from a held folder takes no such lock on Windows. There it is opened by its path, and it must be the
+ * file that the held folder has.
+ */
+private fun openLock(folder: SecureDirectoryStream<Path>, root: Path): FileChannel? {
+  val name = root.fileSystem.getPath(UNPACK_LOCK)
+  val opened = folder.newByteChannel(name, setOf(StandardOpenOption.CREATE, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS))
+  if (opened is FileChannel) return opened
+  opened.use {
+    if (!j3.agents.ON_WINDOWS) return null
+    val path = root.resolve(UNPACK_LOCK)
+    val lock = FileChannel.open(path, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)
+    // Both are open while they are compared. A folder put in the place of this one has another file of that name.
+    val same = try { j3.disk.fileKeyOf(it).let { key -> key != null && key == j3.disk.fileKeyOf(path, LinkOption.NOFOLLOW_LINKS) } } catch (e: java.io.IOException) { lock.close(); throw e }
+    if (same) return lock
+    lock.close()
+    return null
+  }
 }
 
 /** The attributes of [name] in [folder], the link itself when it is one; null when it is not there. */

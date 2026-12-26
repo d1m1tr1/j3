@@ -21,7 +21,7 @@ internal fun leadsThroughFolders(root: Path, file: Path, known: MutableMap<Path,
   val folder = file.parent ?: return false
   if (folder == root) return true
   if (!folder.startsWith(root)) return false
-  return known.getOrPut(folder) { Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS) && leadsThroughFolders(root, folder, known) }
+  return known.getOrPut(folder) { j3.disk.isRealFolder(folder) && leadsThroughFolders(root, folder, known) }
 }
 
 /**
@@ -146,13 +146,13 @@ internal fun <T> readInsideNow(
   val rootPath = try { files.getPath(root.toString()) } catch (_: java.nio.file.InvalidPathException) { gone() }
   // The root opened is the folder it was looked at as: one swapped between the look and the open is no way in. A root
   // the caller resolved ([rootIsReal]) is no link either, at its last name too.
-  // Asked only where a folder can be held open (a system without that has no key, as Windows, and reads as before).
+  // Asked only where a folder can be held open (a system without that has no key, and reads as before).
   val rootKey = try {
     val follow = if (rootIsReal) arrayOf(LinkOption.NOFOLLOW_LINKS) else emptyArray()
-    Files.readAttributes(rootPath, BasicFileAttributes::class.java, *follow).takeIf { it.isDirectory }?.fileKey()
+    j3.disk.attributesOf(rootPath, *follow).takeIf { it.isDirectory }?.fileKey()
   }
   catch (_: IOException) { null }
-  val top = Files.newDirectoryStream(rootPath)
+  val top = j3.disk.openFolder(rootPath)
   var opened = (top as? SecureDirectoryStream<Path>).takeIf { secure }
   if (opened != null) {
     val openedKey = try { opened.getFileAttributeView(BasicFileAttributeView::class.java).readAttributes().fileKey() } catch (_: IOException) { null }

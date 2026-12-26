@@ -100,6 +100,8 @@ internal fun readTrashFacts(
         }
 
         override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+          // A junction of Windows is a link: one entry, and not entered.
+          if (dir != at.file && attrs.isOther && j3.disk.isLink(dir)) return visitFile(dir, attrs).let { if (it == FileVisitResult.CONTINUE) FileVisitResult.SKIP_SUBTREE else it }
           // Folders count toward the limit too: a tree of empty folders ends the walk as well.
           if (++count > COUNT_LIMIT * 4) over = true
           return if (over) FileVisitResult.TERMINATE else FileVisitResult.CONTINUE
@@ -152,7 +154,7 @@ internal fun moveToTrash(target: FileTarget, trash: (Path) -> Unit, fromKey: Any
     is Look.Refused -> return look.reason
     is Look.Found -> look.at
   }
-  fun keyNow(): Any? = try { Files.readAttributes(at.file, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).fileKey() } catch (_: IOException) { null }
+  fun keyNow(): Any? = try { j3.disk.attributesOf(at.file, LinkOption.NOFOLLOW_LINKS).fileKey() } catch (_: IOException) { null }
   // The file the question was about, by its key: one that took its place meanwhile is not moved.
   val seen = keyNow()
   if (fromKey != null && seen?.toString() != fromKey.toString()) return "${target.path} is another file now. Nothing was done."

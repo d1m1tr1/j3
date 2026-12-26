@@ -21,17 +21,19 @@ const val RENAME_TAKEN = "A file with this name is already there."
 /**
  * Why [typed] is refused as the new name of a row called [now]; null when it can be tried. [there] are the names in
  * its folder, [now] among them. The same name, and the same name in another case, are not refused: the first does
- * nothing, the second changes the case alone. [ignoresCase] says whether the disk takes a name in another case as
+ * nothing, the second changes the case alone. A name that no file can have on [windows] is refused with its reason.
+ * [ignoresCase] says whether the disk takes a name in another case as
  * the same name. The disk decides at the rename: a name that is taken there is refused then too.
  */
-fun renameRefusal(now: String, typed: String, there: Set<String>, ignoresCase: Boolean): String? = when {
+fun renameRefusal(now: String, typed: String, there: Set<String>, ignoresCase: Boolean, windows: Boolean = j3.agents.ON_WINDOWS): String? = when {
   typed.isBlank() -> RENAME_NO_NAME
   typed != typed.trim() -> RENAME_SPACE
   '/' in typed -> RENAME_SLASH
   typed == "." || typed == ".." -> RENAME_DOTS
   typed.any { it.isISOControl() } -> RENAME_CONTROL
-  typed.equals(".git", ignoreCase = true) -> WHY_GIT
+  j3.disk.isGitName(typed, windows) -> WHY_GIT
   typed.toByteArray(Charsets.UTF_8).size > NAME_BYTES -> RENAME_LONG
+  windows && j3.disk.windowsNameProblem(typed) != null -> "$typed ${j3.disk.windowsNameProblem(typed)}."
   typed != now && typed in there -> RENAME_TAKEN
   typed.equals(now, ignoreCase = true) -> null
   ignoresCase && there.any { it.equals(typed, ignoreCase = true) } -> RENAME_TAKEN
@@ -40,13 +42,13 @@ fun renameRefusal(now: String, typed: String, there: Set<String>, ignoresCase: B
 
 /** The file key of the row of [target] as it is now; null when it cannot be read. Reads the disk: not for the UI thread. */
 internal fun keyOf(target: FileTarget): Any? = (lookAgain(target) as? Look.Found)?.at?.let { at ->
-  try { java.nio.file.Files.readAttributes(at.file, java.nio.file.attribute.BasicFileAttributes::class.java, java.nio.file.LinkOption.NOFOLLOW_LINKS).fileKey() } catch (_: java.io.IOException) { null }
+  try { j3.disk.attributesOf(at.file, java.nio.file.LinkOption.NOFOLLOW_LINKS).fileKey() } catch (_: java.io.IOException) { null }
 }
 
 /** Why the row [at] is not the file whose key was [seen] when the field opened; null when it is. Reads the disk. */
 internal fun changedSince(seen: Any?, at: OnDisk, act: String = "renamed"): String? {
   val now = try {
-    java.nio.file.Files.readAttributes(at.file, java.nio.file.attribute.BasicFileAttributes::class.java, java.nio.file.LinkOption.NOFOLLOW_LINKS).fileKey()
+    j3.disk.attributesOf(at.file, java.nio.file.LinkOption.NOFOLLOW_LINKS).fileKey()
   }
   catch (_: java.io.IOException) {
     null

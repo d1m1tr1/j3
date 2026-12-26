@@ -169,7 +169,7 @@ fun cloneFailure(errors: String): String? = errors.lines().firstOrNull { it.star
 private class MadeFolder(val path: Path, val key: Any?) {
   /** Whether [path] is still the folder that was made: a directory, not a link, with the same identity. */
   fun isStillThere(): Boolean = try {
-    val now = Files.readAttributes(path, java.nio.file.attribute.BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+    val now = j3.disk.attributesOf(path, LinkOption.NOFOLLOW_LINKS)
     now.isDirectory && key != null && now.fileKey() == key
   }
   catch (_: java.io.IOException) {
@@ -180,7 +180,7 @@ private class MadeFolder(val path: Path, val key: Any?) {
 /** Makes [path] as a new folder; null when something is there already. The folder is then this caller's, and nobody else's. */
 private fun make(path: Path): MadeFolder? = try {
   Files.createDirectory(path)
-  MadeFolder(path, Files.readAttributes(path, java.nio.file.attribute.BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).fileKey())
+  MadeFolder(path, j3.disk.attributesOf(path, LinkOption.NOFOLLOW_LINKS).fileKey())
 }
 catch (_: FileAlreadyExistsException) {
   null
