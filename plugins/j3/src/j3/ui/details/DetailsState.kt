@@ -52,7 +52,7 @@ enum class BlockId {
 data class Block(val id: BlockId, val folded: Boolean, val summary: String = "")
 
 /** The blocks that are folded before the user has folded or opened any, by the names of their ids. */
-val DEFAULT_FOLDED: Set<String> = setOf(BlockId.SETUP.name, BlockId.USAGE.name, BlockId.SNAPSHOTS.name, BlockId.THREAD.name)
+val DEFAULT_FOLDED: Set<String> = setOf(BlockId.NOTES.name, BlockId.SETUP.name, BlockId.USAGE.name, BlockId.SNAPSHOTS.name, BlockId.THREAD.name)
 
 /** How the value of a fact is drawn: plain, in the fixed-width letters of a name, as a path, or dim as a whole. */
 enum class FactStyle { PLAIN, MONO, PATH, DIM }
@@ -246,6 +246,12 @@ fun middleCut(text: String, width: Int, measure: (String) -> Int): String {
   return "…"
 }
 
+/** One changed file of the thread for Details › Results › Files (board J4). */
+data class ChangedFileRow(val path: String, val added: Int, val removed: Int)
+
+/** When this thread is itself a review, what it reviews and how many findings it gave (board J3). */
+data class ReviewTargetInfo(val threadId: String, val title: String, val findings: Int?)
+
 /**
  * Everything the Details window shows, as one value. With a thread in front [threadId] is set. With none,
  * [project] is the project that is shown, or [projects] lists them all. A part with nothing to say is null or empty.
@@ -278,8 +284,27 @@ data class DetailsFacts(
   val waits: List<WaitRow> = emptyList(),
   /** The first line of the agent's last words, shown: what a `Reply · done` fold holds when the reply listed nothing (Ruling 14). */
   val lastSaid: String? = null,
-  /** Plan 2.1: the thread's work in the agent-agnostic model. Not drawn yet until the Details board is approved. */
+  /** Plan 2.1: the thread's work in the agent-agnostic model. */
   val work: j3.threads.ThreadWork = j3.threads.ThreadWork.NONE,
+  /** Changed files of the thread for Results › Files (board J1-J4). */
+  val changedFiles: List<ChangedFileRow> = emptyList(),
+  /** Background subagent keys currently waiting for an approval. */
+  val waitingBackgroundKeys: Set<String> = emptySet(),
+  /** Sequential turns without user input (shown from 8 onward). */
+  val turnsWithoutUser: Int = 0,
+  /** Why waiting messages are held (for Stop vs Waiting wording). */
+  val queueHold: j3.sessions.QueueHold? = null,
+  /** Non-null when this thread is itself a review thread (board J3). */
+  val reviewTarget: ReviewTargetInfo? = null,
+  /** Id of the running or latest finished review thread of this thread, for opening/stopping. */
+  val reviewThreadId: String? = null,
+  /** True when the picked reviewer cannot review specifically because it is signed out. */
+  val reviewerSignIn: Boolean = false,
+  /** Failure detail for J2 Failed state. */
+  val failedProblem: String? = null,
+  /** Limit reached note and optional reset time label (e.g. "23:10") for J2 Limit reached state. */
+  val limitNote: String? = null,
+  val limitResetAt: String? = null,
 )
 
 /** One wait of the thread in Now: [what] it waits for, [since] when, and its page on GitHub ([url]; null for none). [offline]: GitHub cannot be reached. */

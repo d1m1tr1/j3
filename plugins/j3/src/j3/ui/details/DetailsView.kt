@@ -95,6 +95,23 @@ class DetailsActions(
   val pickLabel: () -> Unit = {},
   /** Opens the list of reviewers under the value of the row, whose place in the panel is given. */
   val pickReviewer: (javax.swing.JComponent?, androidx.compose.ui.geometry.Rect?) -> Unit = { _, _ -> },
+  /** Starts or re-runs a review of this thread's changes (`Review now` / `Review again`). */
+  val startReview: () -> Unit = {},
+  /** Stops the running review thread with this id. */
+  val stopReview: (String) -> Unit = {},
+  /** Opens sign-in / Settings › Agents for a reviewer that is signed out. */
+  val signInReviewer: (String) -> Unit = {},
+  /** Opens the Changes panel for Files / Checks. */
+  val openChanges: () -> Unit = {},
+  /** Sends a waiting message now (`Send now`). */
+  val sendQueuedNow: (String) -> Unit = {},
+  /** Clears open tasks from earlier turns (`Clear`). */
+  val clearEarlierTasks: () -> Unit = {},
+  /** Retries a failed turn (`Try again`). */
+  val retryTurn: () -> Unit = {},
+  /** Resumes after a usage limit or switches agent. */
+  val resumeAfterLimit: () -> Unit = {},
+  val changeAgent: () -> Unit = {},
   /** `Update` or `How to update` after the version of the thread. */
   val versionLink: (FactLink) -> Unit = {},
   /** Opens the page of a wait on GitHub, and stops waiting for it. */
@@ -714,7 +731,10 @@ private fun ThreadSection(content: @Composable () -> Unit) {
 /** Keep the scroll position and the expanded rows with their own thread. */
 @Composable
 fun DetailsView(facts: DetailsFacts, folded: Set<String>, actions: DetailsActions = DetailsActions()) {
-  androidx.compose.runtime.key(facts.threadId) { DetailsPanel(facts, folded, actions) }
+  androidx.compose.runtime.key(facts.threadId) {
+    if (facts.threadId != null) DetailsJoinedPanel(facts, folded, actions)
+    else DetailsPanel(facts, folded, actions)
+  }
 }
 
 @Composable

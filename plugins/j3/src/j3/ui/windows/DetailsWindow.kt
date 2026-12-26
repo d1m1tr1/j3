@@ -83,6 +83,7 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
           reviewer = { thread -> project.service<j3.ui.panel.ReviewerPicks>().fit(thread) },
           runs = { id -> runCatching { j3.threads.ThreadRuns.read(sessions.store, id) }.getOrDefault(emptyList()) },
           waitingFiles = { id -> runCatching { j3.threads.ThreadWaitingMessages.read(sessions.store, id) }.getOrDefault(emptyList()) },
+          changes = { thread -> readChangedFiles(thread) },
         )
       }
       // The conversation changes many times a second while an agent writes: looked at once a second at most. A clock moves what runs.
@@ -245,6 +246,27 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
         },
         pickLabel = { facts.threadId?.let { project.service<j3.ui.ThreadsController>().pickLabel(it) } },
         pickReviewer = { host, bounds -> facts.threadId?.let { id -> project.service<j3.ui.panel.ReviewerPicks>().pickForThread(id, host, bounds) { shownDocuments.get().first == id } } },
+        startReview = {
+          facts.threadId?.let { id ->
+            val count = facts.work.files?.count ?: facts.changedFiles.size
+            val base = state?.baseBranch
+            val scope = if (state?.worktree == true && base != null) j3.ui.right.ChangeScope.BRANCH else j3.ui.right.ChangeScope.UNCOMMITTED
+            val label = j3.ui.right.scopeLabel(scope, base)
+            project.service<j3.ui.panel.ReviewerPicks>().review(id, scope, base, count, label, { null }, { count })
+          }
+        },
+        stopReview = { reviewId ->
+          com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread {
+            kotlinx.coroutines.runBlocking { sessions.getOrNull(reviewId)?.stop() }
+          }
+        },
+        signInReviewer = { _ -> j3.settings.showJ3Settings(project, j3.settings.SettingsPage.AGENTS) },
+        openChanges = {
+          com.intellij.openapi.wm.ToolWindowManager.getInstance(project).getToolWindow(j3.ui.windows.J3Window.CHANGES.id)?.activate(null)
+        },
+        sendQueuedNow = { messageId ->
+          liveSession?.sendNow(messageId)
+        },
         showFolder = { state?.folder?.let { revealFolder(java.nio.file.Path.of(it)) } },
         copyPath = { state?.folder?.let { copyText(it) } },
         runCommand = { row ->
@@ -482,4 +504,18 @@ internal fun windowSpace(project: com.intellij.openapi.project.Project): j3.ui.d
   val service = j3.workspaces.WorkspacesService.getInstance()
   val all = runCatching { service.all() }.getOrDefault(emptyList())
   return j3.ui.details.windowSpaceOf(id, all) { runCatching { service.projectsOf(id) }.getOrDefault(emptyList()) }
+}
+
+/** Reads the changed files of [thread] off the UI thread for Details › Results › Files (Plan 2.3). */
+private fun readChangedFiles(thread: j3.threads.J3Thread): List<j3.ui.details.ChangedFileRow> = try {
+  val reader = j3.changes.ChangesReader()
+  val base = thread.baseBranch
+  val read = when {
+    thread.worktreePath != null && !base.isNullOrBlank() -> reader.readBranch(thread.workDir, base)
+    else -> reader.readUncommitted(thread.workDir)
+  }
+  read.files.map { j3.ui.details.ChangedFileRow(it.path, it.added, it.removed) }
+}
+catch (_: Exception) {
+  emptyList()
 }

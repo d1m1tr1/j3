@@ -47,6 +47,70 @@ import j3.threads.waitingCalls
  * Pure functions; nothing here reads disk or draws UI.
  */
 
+/** Maximum ended background commands and subagents kept in Details so long threads stay bounded. */
+internal const val ENDED_CAP: Int = 20
+
+/** Shown in Details Card 1 from the 8th turn in a row without the user (spec B). */
+internal fun turnsWithoutUserNote(count: Int): String? = if (count >= 8) "$count of 10 turns without you" else null
+
+/** What the right side of the Reviewer row shows (board J3). */
+internal data class ReviewerRightAction(
+  val label: String,
+  val clickable: Boolean,
+  val stopIcon: Boolean = false,
+  val againIcon: Boolean = false,
+  val tip: String? = null,
+)
+
+internal fun reviewerRightAction(
+  reviewer: WorkReviewer,
+  hasChanges: Boolean,
+  signIn: Boolean,
+  runningAge: String? = null,
+): ReviewerRightAction = when (reviewer.state) {
+  WorkReview.NONE -> ReviewerRightAction("", clickable = false)
+  WorkReview.CHOSEN -> if (hasChanges) ReviewerRightAction("Review now", clickable = true)
+                       else ReviewerRightAction("no changes yet", clickable = false)
+  WorkReview.RUNS -> ReviewerRightAction("Reviewing", clickable = true, stopIcon = true, tip = runningAge?.let { "Running for $it" })
+  WorkReview.ENDED -> {
+    val label = when (reviewer.findings) {
+      null -> "Show"
+      0 -> "no findings"
+      1 -> "1 finding"
+      else -> "${reviewer.findings} findings"
+    }
+    ReviewerRightAction(label, clickable = true, againIcon = true)
+  }
+  WorkReview.CANNOT -> ReviewerRightAction(if (signIn) "Sign in" else "Choose another", clickable = true, tip = reviewer.reason)
+}
+
+/** Keys and toolKeys of background subagents that currently have an unresolved approval waiting under them. */
+internal fun waitingBackgroundKeys(items: List<TranscriptItem>, live: Boolean): Set<String> {
+  if (!live) return emptySet()
+  val asking = HashSet<String>()
+  val calls = HashMap<String, TranscriptItem.ToolCall>()
+  val backgrounds = ArrayList<TranscriptItem.Background>()
+  for (item in items) {
+    when (item) {
+      is TranscriptItem.Permission -> if (!item.resolved) asking += item.toolCallKey
+      is TranscriptItem.ToolCall -> calls[item.key] = item
+      is TranscriptItem.Background -> backgrounds += item
+      else -> {}
+    }
+  }
+  if (asking.isEmpty()) return emptySet()
+  val waiting = waitingCalls(asking) { calls[it]?.parent }
+  val out = HashSet<String>()
+  for (call in calls.values) if (call.key in waiting && call.toolName in SUBAGENT_TOOLS) out += call.key
+  for (bg in backgrounds) {
+    if (bg.toolKey in waiting) {
+      out += bg.key
+      if (bg.toolKey.isNotEmpty()) out += bg.toolKey
+    }
+  }
+  return out
+}
+
 internal fun threadWork(
   thread: J3Thread,
   items: List<TranscriptItem>,
@@ -71,7 +135,7 @@ internal fun threadWork(
     background = background,
     ended = ended,
     waiting = workWaiting(thread, queued, waitingFiles, queueHold, takesSteer),
-    checks = workCheck(evidence),
+    checks = workCheck(thread, items, evidence),
     files = files?.takeIf { it.count > 0 },
     threads = thread.talked.map { t -> WorkThread(t.thread, threadTitle(t.thread) ?: t.title, t.sent, t.received) },
     reviewer = workReviewer(thread, reviewerFit, reviews, findings),
@@ -93,7 +157,10 @@ internal fun withLiveWork(
   val fromQueue = queue.messages.map { it.toWorkMessage(read(it.from != null)) }
   val seen = fromQueue.mapTo(HashSet()) { it.id }
   val kept = current.waiting.filter { it.id !in seen }.map { it.copy(read = read(it.from != null)) }
-  return facts.copy(work = current.copy(background = background, ended = ended, waiting = fromQueue + kept))
+  return facts.copy(
+    queueHold = queue.hold,
+    work = current.copy(background = background, ended = ended, waiting = fromQueue + kept),
+  )
 }
 
 private fun workStep(thread: J3Thread, items: List<TranscriptItem>): WorkStep? {
@@ -290,14 +357,16 @@ private fun mergeLiveBackgrounds(current: ThreadWork, live: LiveWorkState): Pair
 
 private fun partitionBackgrounds(all: List<WorkBackground>): Pair<List<WorkBackground>, List<WorkBackground>> {
   val running = all.filter { it.state == BackgroundState.RUNNING }
-  val ended = all.filter { it.state != BackgroundState.RUNNING }.sortedByDescending { it.endedAt ?: it.startedAt ?: 0L }
+  val ended = all.filter { it.state != BackgroundState.RUNNING }
+    .sortedByDescending { it.endedAt ?: it.startedAt ?: 0L }
+    .take(ENDED_CAP)
   return running to ended
 }
 
 /** When the agent reads a message. One [ofThread] goes into the running turn by itself; the user's own goes when the turn ends, or when they press Send now. */
 private fun workRead(hold: QueueHold?, waitingForUser: Boolean, takesSteer: Boolean, ofThread: Boolean): WorkRead = when {
   hold == QueueHold.STOPPED || hold == QueueHold.FAILED || hold == QueueHold.WAITS -> WorkRead.HELD
-  waitingForUser -> WorkRead.AFTER_ANSWER
+  waitingForUser || hold == QueueHold.AFTER_ANSWER -> WorkRead.AFTER_ANSWER
   ofThread && takesSteer && hold != QueueHold.AGENT_TAKES_NONE -> WorkRead.AFTER_STEP
   else -> WorkRead.AFTER_TURN
 }
@@ -340,11 +409,14 @@ private fun workWaiting(
 }
 
 /** The newest check that ended. One that was stopped says nothing; of two in one turn the one that failed counts. */
-private fun workCheck(evidence: List<EvidenceRow>): WorkCheck? {
+private fun workCheck(thread: J3Thread, items: List<TranscriptItem>, evidence: List<EvidenceRow>): WorkCheck? {
   val newest = evidence.filter { it.evidence?.state == EvidenceState.ENDED || it.evidence?.state == EvidenceState.FAILED }
     .maxWithOrNull(compareBy({ it.turn }, { it.evidence?.state == EvidenceState.FAILED })) ?: return null
   val ev = newest.evidence ?: return null
-  return WorkCheck(name = newest.kind.label, passed = ev.state == EvidenceState.ENDED, exitCode = ev.exit, at = null)
+  val matchedCall = items.filterIsInstance<TranscriptItem.ToolCall>()
+    .lastOrNull { it.command != null && ev.command.isNotEmpty() && (it.command == ev.command || it.command.contains(ev.command)) }
+  val at = matchedCall?.startedAt?.let { start -> if (ev.tookMs >= 0) start + ev.tookMs else start } ?: thread.lastEndAt
+  return WorkCheck(name = newest.kind.label, passed = ev.state == EvidenceState.ENDED, exitCode = ev.exit, at = at)
 }
 
 /** The number of findings in the last answer of a review with the conversation [items]; null when it gave no list. */

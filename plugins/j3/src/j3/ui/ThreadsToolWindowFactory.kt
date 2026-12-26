@@ -1124,6 +1124,7 @@ internal class ThreadsController(private val project: Project, private val scope
         RowAct.PREVIEW -> j3.ui.web.openPreviewPopup(project, threadId)
         RowAct.DELETE -> delete(threadId)
         RowAct.LABEL -> pickLabel(threadId)
+        RowAct.REVIEWER -> project.service<j3.ui.panel.ReviewerPicks>().pickForThread(threadId, null, null) { true }
         RowAct.COPY -> {}
       }
     }

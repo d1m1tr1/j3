@@ -27,7 +27,7 @@ class RowMenuTest {
   @Test
   fun `the menu of a done thread is the board's, top to bottom`() {
     val menu = rowMenu(thread(), unread = false, scratch = false)
-    assertEquals(listOf("Rename", "Pin", "Mark Unread", "Colour label ›", "Copy ›", "| Settle", "New Thread on This Branch", "Continue in New Thread", "| Delete…"), texts(menu))
+    assertEquals(listOf("Rename", "Pin", "Mark Unread", "Colour label ›", "Reviewer… ›", "Copy ›", "| Settle", "New Thread on This Branch", "Continue in New Thread", "| Delete…"), texts(menu))
     assertEquals(listOf("Thread link", "Folder path", "Branch", "Agent session id"), menu.first { it.act == RowAct.COPY }.sub.map { it.text })
     assertEquals(listOf(RowAct.COPY_LINK, RowAct.COPY_FOLDER, RowAct.COPY_BRANCH, RowAct.COPY_SESSION), menu.first { it.act == RowAct.COPY }.sub.map { it.act })
   }
@@ -42,17 +42,17 @@ class RowMenuTest {
     val working = rowMenu(thread(ThreadState.WORKING), unread = false, scratch = false)
     assertEquals(emptyList<String>(), texts(working).filter { "Reopen" in it || "Settle" in it })
     // The line above the group of the thread's own steps stands above its first entry, whichever that is.
-    assertEquals("| New Thread on This Branch", texts(working)[5])
+    assertEquals("| New Thread on This Branch", texts(working)[6])
   }
 
   @Test
   fun `a settled thread's menu gains Archive, first of its own steps, and no other thread's does`() {
     val settled = rowMenu(thread(ThreadState.SETTLED), unread = false, scratch = false)
-    assertEquals(listOf("Rename", "Pin", "Colour label ›", "Copy ›", "| Archive", "Reopen", "New Thread on This Branch", "Continue in New Thread", "| Delete…"), texts(settled))
+    assertEquals(listOf("Rename", "Pin", "Colour label ›", "Reviewer… ›", "Copy ›", "| Archive", "Reopen", "New Thread on This Branch", "Continue in New Thread", "| Delete…"), texts(settled))
     // A settled thread is never unread (isUnread): the board's menu has neither Mark Unread nor Mark Read for it.
     assertEquals(false, rowMenu(thread(ThreadState.SETTLED), unread = true, scratch = false).any { it.act == RowAct.MARK_UNREAD || it.act == RowAct.MARK_READ })
     assertEquals(false, isUnread(thread(ThreadState.SETTLED).copy(unreadWhenLeft = true, readAt = 0), inFront = false))
-    assertEquals(RowAct.ARCHIVE, settled[4].act)
+    assertEquals(RowAct.ARCHIVE, settled[5].act)
     for (state in listOf(ThreadState.IDLE, ThreadState.WORKING, ThreadState.WAITING)) assertEquals(false, rowMenu(thread(state), unread = false, scratch = false).any { it.act == RowAct.ARCHIVE }, "$state")
     // An archived thread is archived already.
     assertEquals(false, rowMenu(thread(ThreadState.SETTLED).copy(archivedAt = 5), unread = false, scratch = false).any { it.act == RowAct.ARCHIVE })

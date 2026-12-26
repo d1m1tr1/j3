@@ -107,6 +107,8 @@ internal class DetailsModel(
   private val runs: (String) -> List<j3.threads.RunRecord> = { emptyList() },
   /** The waiting messages of other threads (`waiting-messages.json`); empty for a caller that does not read them. */
   private val waitingFiles: (String) -> List<j3.threads.WaitingMessage> = { emptyList() },
+  /** The changed files of the thread for Results › Files; empty for a caller that does not read git. */
+  private val changes: (J3Thread) -> List<ChangedFileRow> = { emptyList() },
 ) {
   /** The findings of the last ended review that was looked at, with when it changed: its conversation can stand on disk, and Details looks every second. */
   @Volatile private var lastFindings: Triple<String, Long, Int?>? = null
@@ -162,12 +164,26 @@ internal class DetailsModel(
     val evidence = j3.ui.chat.evidenceRows(items, state.scripts, nowMs, live = shown.state == j3.threads.ThreadState.WORKING || shown.state == j3.threads.ThreadState.WAITING)
     val allThreads = threads()
     val reviewerFit = reviewer(shown)
+    val changedFiles = if (started) changes(shown) else emptyList()
+    val workFiles = if (changedFiles.isEmpty()) null else j3.threads.WorkFiles(changedFiles.size, changedFiles.sumOf { it.added }, changedFiles.sumOf { it.removed })
+    val liveTurn = shown.state == j3.threads.ThreadState.WORKING || shown.state == j3.threads.ThreadState.WAITING
+    val pick = shown.reviewer
+    val matchingReviews = if (pick == null) emptyList() else allThreads.filter { it.reviewOf?.threadId == shown.id && it.agentId == pick.agent.id }
+    val runningRev = matchingReviews.firstOrNull { it.state != j3.threads.ThreadState.SETTLED && (it.state == j3.threads.ThreadState.WORKING || it.state == j3.threads.ThreadState.WAITING) }
+    val endedRev = matchingReviews.filter { it.outcome == j3.threads.TurnOutcome.DONE }.maxByOrNull { it.lastEndAt ?: it.updatedAt }
+    val reviewThreadId = runningRev?.id ?: endedRev?.id
+    val reviewTarget = shown.reviewOf?.let { rev ->
+      val liveTitle = thread(rev.threadId)?.title ?: rev.title
+      val count = if (shown.outcome == j3.threads.TurnOutcome.DONE) findingsOf(shown) else null
+      ReviewTargetInfo(rev.threadId, liveTitle, count)
+    }
     val work = threadWork(
       thread = shown,
       items = items,
       evidence = evidence,
       runs = runs(shown.id),
       waitingFiles = waitingFiles(shown.id),
+      files = workFiles,
       reviewerFit = reviewerFit,
       reviews = allThreads,
       findings = ::findingsOf,
@@ -189,10 +205,18 @@ internal class DetailsModel(
       usage = usage(shown.usage, nowMs / 1000, agent?.usageCommand?.takeIf { started }, turns, agents),
       snapshots = snapshots(state.snapshots, messages, worktree != null),
       thread = threadRows(shown, detailsAgentName(shown.agentId, agent?.name ?: shown.agentId), turns, nowMs, java.time.ZoneId.systemDefault(), started, choices(shown), agents, version(shown)?.let(::versionRow),
-                          j3.review.reviewerRow(shown, reviewerFit, if (shown.reviewer == null) null else j3.review.runningReview(allThreads, shown.id))),
+                          reviewer = null),
       started = started,
       artifacts = (if (started) artifacts(shown) else null)?.let { detailsArtifacts(it) },
       work = work,
+      changedFiles = changedFiles,
+      waitingBackgroundKeys = waitingBackgroundKeys(items, liveTurn),
+      turnsWithoutUser = shown.autoContinueCount,
+      reviewTarget = reviewTarget,
+      reviewThreadId = reviewThreadId,
+      reviewerSignIn = (reviewerFit as? j3.review.ReviewFit.No)?.why == j3.review.ReviewNo.SIGNED_OUT,
+      failedProblem = shown.problem?.takeIf { shown.outcome == j3.threads.TurnOutcome.FAILED },
+      limitNote = shown.problem?.takeIf { shown.outcome == j3.threads.TurnOutcome.LIMITED },
     ))
   }
 
