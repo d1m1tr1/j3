@@ -1137,4 +1137,132 @@ class DetailsJoinedUiTest {
       }
     }
   }
+
+  @Test
+  fun `K3 review mends 1 to 6 - long agent name, long source, capped Usage key, spoken names, and stable section keys`() {
+    val longAgent = "Super long custom enterprise coding agent display name"
+    val longSource = "Plugin organization-super-long-workflow-plugin-name"
+    val longUsageAgent = "Very long custom enterprise agent name here"
+    val edgeSetup = realSizeFacts().setup!!.copy(
+      agent = longAgent,
+      missing = emptyList(),
+      groups = listOf(
+        SetupGroupView(
+          SetupGroup.SKILLS, SetupGroup.SKILLS.title, 28,
+          listOf(
+            SetupRow("verification-before-completion", detail = "Check outputs before claiming done", source = longSource),
+          ) + (2..28).map { i -> SetupRow("skill-workflow-helper-$i", detail = "Helper $i", source = "User") },
+          collapsed = false,
+        ),
+        SetupGroupView(
+          SetupGroup.COMMANDS, SetupGroup.COMMANDS.title, 2,
+          listOf(SetupRow("/review-branch", detail = "Review branch changes", source = "Project")),
+          collapsed = true,
+        ),
+      ),
+      used = setOf("verification-before-completion", "organization-super-long-workflow-plugin-name:verification-before-completion"),
+    )
+    val twoAgentUsage = UsageFacts(
+      62, "124k", "of 200k · $longAgent", emptyList(), command = "usage", summary = "124k of 200k",
+      grid = listOf(
+        FactRow("This turn", "18k"),
+        FactRow(longUsageAgent, "$1.24", "· 12 turns"),
+        FactRow("Codex", "$0.40", "· 4 turns"),
+      ),
+    )
+    val baseEdge = realSizeFacts().copy(
+      threadId = "t-k3-edge",
+      agentId = "custom-long",
+      agentName = longAgent,
+      usage = twoAgentUsage,
+      setup = edgeSetup,
+      thread = listOf(
+        FactRow("Agent", longAgent),
+        FactRow("Model", "Opus · High"),
+        FactRow("Mode", "Supervised"),
+        FactRow("Started", "today 14:00"),
+        FactRow("Turns", "16"),
+      ),
+    )
+
+    // Points 1, 2, 3, 4, 5 at narrow 240px width!
+    runDesktopComposeUiTest(width = 280, height = 2200) {
+      setContent {
+        BoardFrame(KitMode.Light, "k3-edge-240", "K3 edge 240") {
+          ColumnShot("240px edge", 240, 2100, baseEdge, folded = emptySet())
+        }
+      }
+      waitForIdle()
+
+      // Point 1: long agent name leaves a readable share for model & spoken head says both in full.
+      val headNode = onNodeWithContentDescription("$longAgent · Opus · High").fetchSemanticsNode()
+      assertTrue(headNode.boundsInRoot.width > 0f)
+      val modelNode = onNodeWithText("Opus · High", useUnmergedTree = true).fetchSemanticsNode()
+      assertTrue(modelNode.boundsInRoot.width >= 48f, "Model must keep a readable share at 240px, got ${modelNode.boundsInRoot.width}")
+
+      // Point 2: long source cannot squeeze setup item name; source <= ~42% of row, name keeps readable width.
+      val nameNode = onNodeWithText("verification-before-completion", useUnmergedTree = true).fetchSemanticsNode()
+      val sourceNode = onNodeWithText("organization-super-long-workflow-plugin-name", substring = true, useUnmergedTree = true).fetchSemanticsNode()
+      val rowWidth = 240f - 16f - 16f // card inner width
+      assertTrue(nameNode.boundsInRoot.width >= 55f, "Setup name squeezed by long source: ${nameNode.boundsInRoot.width}")
+      assertTrue(sourceNode.boundsInRoot.width <= rowWidth * 0.45f, "Long source took too much width: ${sourceNode.boundsInRoot.width} of $rowWidth")
+
+      // Point 3: Usage key column capped around 45% so numbers stay readable.
+      val usageKeyNode = onNodeWithText(longUsageAgent, useUnmergedTree = true).fetchSemanticsNode()
+      val usageValNode = onNodeWithText("$1.24 · 12 turns", useUnmergedTree = true).fetchSemanticsNode()
+      assertTrue(usageKeyNode.boundsInRoot.width <= rowWidth * 0.48f, "Usage key column not capped: ${usageKeyNode.boundsInRoot.width}")
+      assertTrue(usageValNode.boundsInRoot.width >= 60f, "Usage value squeezed: ${usageValNode.boundsInRoot.width}")
+
+      // Point 4: spoken name of setup row includes name, source, description, and "used here"; Commands includes "From the agent".
+      onNodeWithContentDescription("verification-before-completion", substring = true).assertExists()
+      val setupSpoken = onNodeWithContentDescription("Check outputs before claiming done", substring = true).fetchSemanticsNode()
+        .config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.ContentDescription)!!.single()
+      assertTrue("used here" in setupSpoken, setupSpoken)
+      onNodeWithContentDescription("Commands, 2, collapsed, From the agent").assertExists()
+
+      // Point 5: Snapshots spoken names for Compare and Go back (Turn 312 & Start).
+      onNodeWithContentDescription("Compare turn 312 with now").assertExists()
+      onNodeWithContentDescription("Compare start with now").assertExists()
+      onNodeWithContentDescription("Go back to before turn 312").assertExists()
+      onNodeWithContentDescription("Go back to start").assertExists()
+    }
+
+    // Point 6: when Usage appears during the first turn, Agent setup preserves open groups and "Show more"!
+    var withUsage by androidx.compose.runtime.mutableStateOf(false)
+    runDesktopComposeUiTest(width = 380, height = 2200) {
+      setContent {
+        val current = if (withUsage) baseEdge else baseEdge.copy(usage = null)
+        BoardFrame(KitMode.Light, "k3-stable-keys", "K3 stable keys") {
+          ColumnShot("Stable keys", 340, 2100, current, folded = emptySet())
+        }
+      }
+      // Open Commands group and expand Skills ("Show 23 more") while Usage is absent.
+      onNodeWithContentDescription("Commands, 2, collapsed, From the agent").performClick()
+      onNodeWithText("/review-branch", useUnmergedTree = true).assertExists()
+      onNodeWithText("Show 23 more").performClick()
+      onNodeWithText("skill-workflow-helper-28", useUnmergedTree = true).assertExists()
+
+      // Now Usage arrives -> Agent setup moves to 2nd position in AgentCard, MUST NOT lose open Commands or expanded Skills!
+      withUsage = true
+      waitForIdle()
+      onNodeWithText("Usage").assertExists()
+      onNodeWithText("/review-branch", useUnmergedTree = true).assertExists()
+      onNodeWithText("skill-workflow-helper-28", useUnmergedTree = true).assertExists()
+    }
+
+    // Edge-case pictures at 240px and 340px in Light and Dark (very long agent name, long sources, two agents in Usage)!
+    for (mode in listOf(KitMode.Light, KitMode.Dark)) {
+      runDesktopComposeUiTest(width = 660, height = 1900) {
+        setContent {
+          BoardFrame(mode, "k3-edge-board", "K3 · Long agent name, long sources & two-agent Usage") {
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+              ColumnShot("240px all open", 240, 1800, baseEdge, folded = emptySet())
+              ColumnShot("340px all open", 340, 1800, baseEdge, folded = emptySet())
+            }
+          }
+        }
+        capture("k3-edge-board", "k3-edge-${mode.name.lowercase()}")
+      }
+    }
+  }
 }

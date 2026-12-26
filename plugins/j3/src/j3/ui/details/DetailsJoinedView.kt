@@ -4,6 +4,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -33,6 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
@@ -43,15 +46,19 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Popup
 import j3.agents.AgentDefinitions
 import j3.sessions.QueueHold
 import j3.setup.SetupFile
 import j3.setup.SetupGroup
+import j3.ui.kit.KitTooltipBody
 import java.nio.file.Path
 import j3.threads.BackgroundKind
 import j3.threads.BackgroundState
@@ -691,36 +698,45 @@ private fun ResultsCard(
     else if (hasReviewer) add("Reviewer")
     if (hasThread) add("Thread")
   }
-  val keyW = measuredColumnWidth(resultKeys, Kit.type.secondary, minWidth = if (narrow) KEY_W_NARROW_PX.dp else KEY_W_WIDE_PX.dp)
   val (filesOpen, toggleFiles) = rememberGroupOpen(facts.threadId, "files", defaultOpen = false, actions = actions)
 
   JoinedCard {
-    work.checks?.let { check -> ChecksRow(check, keyW, nowMs, actions) }
-    if (hasFiles) {
-      FilesRow(facts, threadFiles, keyW, narrow, filesOpen, onToggle = toggleFiles, actions = actions)
-    }
-    if (hasReviews) {
-      val target = facts.reviewTarget!!
-      KvRow("Reviews", keyW, narrow = false,
-            value = { LinkText(target.title, small = true) { actions.openThread(target.threadId) } },
-            trailing = {
-              val findingsText = when (target.findings) {
-                null -> ""
-                0 -> "no findings"
-                1 -> "1 finding"
-                else -> "${target.findings} findings"
-              }
-              if (findingsText.isNotEmpty()) Text(findingsText, color = Kit.colors.inkMuted, style = Kit.type.secondaryTnum, maxLines = 1, softWrap = false)
-            })
-    }
-    else if (hasReviewer) {
-      ReviewerResultRow(work.reviewer!!, facts, keyW, narrow, nowMs, actions)
-    }
-    work.threads.firstOrNull()?.let { rel ->
-      val counts = "${rel.sent} sent · ${rel.received} back"
-      KvRow("Thread", keyW, narrow = false,
-            value = { LinkText(rel.title, small = true) { actions.openThread(rel.id) } },
-            trailing = { Text(counts, color = Kit.colors.inkMuted, style = Kit.type.secondaryTnum, maxLines = 1, softWrap = false) })
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+      val keyW = measuredColumnWidth(
+        resultKeys,
+        Kit.type.secondary,
+        minWidth = if (narrow) KEY_W_NARROW_PX.dp else KEY_W_WIDE_PX.dp,
+        maxWidth = maxWidth * 0.45f,
+      )
+      Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(S.s1_5)) {
+        work.checks?.let { check -> ChecksRow(check, keyW, nowMs, actions) }
+        if (hasFiles) {
+          FilesRow(facts, threadFiles, keyW, narrow, filesOpen, onToggle = toggleFiles, actions = actions)
+        }
+        if (hasReviews) {
+          val target = facts.reviewTarget!!
+          KvRow("Reviews", keyW, narrow = false,
+                value = { LinkText(target.title, small = true) { actions.openThread(target.threadId) } },
+                trailing = {
+                  val findingsText = when (target.findings) {
+                    null -> ""
+                    0 -> "no findings"
+                    1 -> "1 finding"
+                    else -> "${target.findings} findings"
+                  }
+                  if (findingsText.isNotEmpty()) Text(findingsText, color = Kit.colors.inkMuted, style = Kit.type.secondaryTnum, maxLines = 1, softWrap = false)
+                })
+        }
+        else if (hasReviewer) {
+          ReviewerResultRow(work.reviewer!!, facts, keyW, narrow, nowMs, actions)
+        }
+        work.threads.firstOrNull()?.let { rel ->
+          val counts = "${rel.sent} sent · ${rel.received} back"
+          KvRow("Thread", keyW, narrow = false,
+                value = { LinkText(rel.title, small = true) { actions.openThread(rel.id) } },
+                trailing = { Text(counts, color = Kit.colors.inkMuted, style = Kit.type.secondaryTnum, maxLines = 1, softWrap = false) })
+        }
+      }
     }
   }
 }
@@ -916,7 +932,7 @@ private fun KvRow(
 ) {
   Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(S.s0_5)) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(S.s2)) {
-      Text(key, color = Kit.colors.inkMuted, style = Kit.type.secondary, maxLines = 1, softWrap = false, modifier = Modifier.width(keyW))
+      Text(key, color = Kit.colors.inkMuted, style = Kit.type.secondary, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, modifier = Modifier.width(keyW))
       Box(Modifier.weight(1f)) { value() }
       if (!narrow) trailing()
     }
@@ -1029,7 +1045,7 @@ private fun ProjectCommandsStrip(threadId: String?, space: Workspace, actions: D
   }
 }
 
-private class CardSection(val open: Boolean, val content: @Composable () -> Unit)
+private class CardSection(val id: BlockId, val open: Boolean, val content: @Composable () -> Unit)
 
 @Composable
 private fun CardHairline() {
@@ -1037,6 +1053,12 @@ private fun CardHairline() {
     Modifier.testTag("k3-hairline").fillMaxWidth().padding(vertical = S.s0_5).height(KitStroke).background(Kit.colors.border),
   )
 }
+
+internal fun snapshotCompareSaid(turn: String): String =
+  if (turn.equals("Start", ignoreCase = true)) "Compare start with now" else "Compare ${turn.lowercase()} with now"
+
+internal fun snapshotRestoreSaid(turn: String): String =
+  if (turn.equals("Start", ignoreCase = true)) "Go back to start" else "Go back to before ${turn.lowercase()}"
 
 /**
  * K3 reference cards under the project card: one card for the agent (head + Usage + Agent setup) and one card for
@@ -1063,11 +1085,11 @@ private fun ReferenceCards(facts: DetailsFacts, folded: Set<String>, actions: De
   val headShowsAgent = resolvedAgentName != null
   val headShowsModel = headShowsAgent && modelInHead.isNotEmpty()
 
-  // Card 4 (K3): Agent card — badge + name (strong) + model/effort (muted, ellipsized), then Usage and Agent setup.
+  // Card 4 (K3): Agent card — badge + name (strong, ellipsized) + model/effort (muted, readable share), then Usage and Agent setup.
   val agentSections = buildList {
     facts.usage?.let { usage ->
       val open = refOpen(BlockId.USAGE)
-      add(CardSection(open) {
+      add(CardSection(BlockId.USAGE, open) {
         val turnVal = usage.grid.firstOrNull { it.name == "This turn" && it.value != "not reported" }?.value
         val contextPair = if (usage.used != null && usage.size != null) "${usage.used} ${usage.size}" else null
         val summary = if (narrow) {
@@ -1095,17 +1117,19 @@ private fun ReferenceCards(facts: DetailsFacts, folded: Set<String>, actions: De
             if (usage.used != null && usage.size != null) add("Context")
             for (row in usage.grid) if (row.value != "not reported") add(row.name)
           }
-          val usageKeyW = measuredColumnWidth(usageKeys, Kit.type.secondary, minWidth = KV_KEY_W_PX.dp)
-          Column(Modifier.fillMaxWidth().padding(start = S.s4 + S.s1_5, bottom = S.s1), verticalArrangement = Arrangement.spacedBy(S.s1)) {
-            if (usage.used != null && usage.size != null) {
-              SimpleKv("Context", "${usage.used} ${usage.size}", usageKeyW)
+          BoxWithConstraints(Modifier.fillMaxWidth().padding(start = S.s4 + S.s1_5, bottom = S.s1)) {
+            val usageKeyW = measuredColumnWidth(usageKeys, Kit.type.secondary, minWidth = KV_KEY_W_PX.dp, maxWidth = maxWidth * 0.45f)
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(S.s1)) {
+              if (usage.used != null && usage.size != null) {
+                SimpleKv("Context", "${usage.used} ${usage.size}", usageKeyW)
+              }
+              for (row in usage.grid) {
+                if (row.value == "not reported") continue
+                SimpleKv(row.name, listOf(row.value, row.dim).filter { it.isNotBlank() }.joinToString(" "), usageKeyW)
+              }
+              for (line in usage.lines) Text(line, color = Kit.colors.ink, style = Kit.type.secondary)
+              usage.command?.let { LinkText("Account limits", small = true, onClick = actions.askUsage) }
             }
-            for (row in usage.grid) {
-              if (row.value == "not reported") continue
-              SimpleKv(row.name, listOf(row.value, row.dim).filter { it.isNotBlank() }.joinToString(" "), usageKeyW)
-            }
-            for (line in usage.lines) Text(line, color = Kit.colors.ink, style = Kit.type.secondary)
-            usage.command?.let { LinkText("Account limits", small = true, onClick = actions.askUsage) }
           }
         }
       })
@@ -1113,7 +1137,7 @@ private fun ReferenceCards(facts: DetailsFacts, folded: Set<String>, actions: De
 
     facts.setup?.let { setup ->
       val open = refOpen(BlockId.SETUP)
-      add(CardSection(open) {
+      add(CardSection(BlockId.SETUP, open) {
         val skillsCount = setup.groups.firstOrNull { it.group == SetupGroup.SKILLS }?.count ?: 0
         val summary = if (open) "" else if (skillsCount > 0) "$skillsCount ${if (skillsCount == 1) "skill" else "skills"}" else ""
         RefRow(
@@ -1137,15 +1161,48 @@ private fun ReferenceCards(facts: DetailsFacts, folded: Set<String>, actions: De
   if (headShowsAgent || agentSections.isNotEmpty()) {
     JoinedCard(Modifier.testTag("k3-agent-card")) {
       if (headShowsAgent) {
-        Row(
-          Modifier.fillMaxWidth().heightIn(min = Kit.size.row1.dp).padding(horizontal = S.s1),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(S.s2),
-        ) {
-          AgentBadge(resolvedAgentId, resolvedAgentName!!, size = BadgeSize.Inline)
-          Text(resolvedAgentName, color = Kit.colors.ink, style = Kit.type.bodyStrong, maxLines = 1, softWrap = false)
-          if (modelInHead.isNotEmpty()) {
-            Text(modelInHead, color = Kit.colors.inkMuted, style = Kit.type.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        val fullHead = listOf(resolvedAgentName!!, modelInHead).filter { it.isNotEmpty() }.joinToString(" · ")
+        KitTooltip(fullHead) {
+          Row(
+            Modifier.fillMaxWidth().heightIn(min = Kit.size.row1.dp).padding(horizontal = S.s1)
+              .semantics(mergeDescendants = true) { contentDescription = fullHead },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(S.s2),
+          ) {
+            AgentBadge(resolvedAgentId, resolvedAgentName, size = BadgeSize.Inline)
+            BoxWithConstraints(Modifier.weight(1f)) {
+              val headMaxW = maxWidth
+              if (modelInHead.isNotEmpty()) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(S.s2)) {
+                  Text(
+                    resolvedAgentName,
+                    color = Kit.colors.ink,
+                    style = Kit.type.bodyStrong,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = headMaxW * 0.58f),
+                  )
+                  Text(
+                    modelInHead,
+                    color = Kit.colors.inkMuted,
+                    style = Kit.type.secondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                  )
+                }
+              }
+              else {
+                Text(
+                  resolvedAgentName,
+                  color = Kit.colors.ink,
+                  style = Kit.type.bodyStrong,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                  modifier = Modifier.fillMaxWidth(),
+                )
+              }
+            }
           }
         }
       }
@@ -1153,7 +1210,7 @@ private fun ReferenceCards(facts: DetailsFacts, folded: Set<String>, actions: De
         val prevOpen = index > 0 && agentSections[index - 1].open
         val hasAbove = index > 0 || headShowsAgent
         if (hasAbove && (section.open || prevOpen)) CardHairline()
-        section.content()
+        androidx.compose.runtime.key(section.id) { section.content() }
       }
     }
   }
@@ -1169,7 +1226,7 @@ private fun ReferenceCards(facts: DetailsFacts, folded: Set<String>, actions: De
   val threadSections = buildList {
     facts.notes?.let { notes ->
       val open = refOpen(BlockId.NOTES)
-      add(CardSection(open) {
+      add(CardSection(BlockId.NOTES, open) {
         val summary = if (!notes.kept) "None yet"
         else if (narrow) notes.fact.split(" · ").firstOrNull { it.endsWith("open") } ?: notes.fact
         else notes.fact
@@ -1178,15 +1235,17 @@ private fun ReferenceCards(facts: DetailsFacts, folded: Set<String>, actions: De
             if (notes.decisionItems.isNotEmpty()) add("Decision")
             if (notes.openItems.isNotEmpty()) add("Open")
           }
-          val notesKeyW = measuredColumnWidth(notesKeys, Kit.type.secondary, minWidth = KV_KEY_W_PX.dp)
-          Column(Modifier.fillMaxWidth().padding(start = S.s4 + S.s1_5, bottom = S.s1), verticalArrangement = Arrangement.spacedBy(S.s1)) {
-            for (item in notes.decisionItems) {
-              SimpleKv("Decision", item, notesKeyW)
+          BoxWithConstraints(Modifier.fillMaxWidth().padding(start = S.s4 + S.s1_5, bottom = S.s1)) {
+            val notesKeyW = measuredColumnWidth(notesKeys, Kit.type.secondary, minWidth = KV_KEY_W_PX.dp, maxWidth = maxWidth * 0.45f)
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(S.s1)) {
+              for (item in notes.decisionItems) {
+                SimpleKv("Decision", item, notesKeyW)
+              }
+              for (item in notes.openItems) {
+                SimpleKv("Open", item, notesKeyW)
+              }
+              LinkText("Open notes", small = true, onClick = actions.openNotes)
             }
-            for (item in notes.openItems) {
-              SimpleKv("Open", item, notesKeyW)
-            }
-            LinkText("Open notes", small = true, onClick = actions.openNotes)
           }
         }
       })
@@ -1194,25 +1253,36 @@ private fun ReferenceCards(facts: DetailsFacts, folded: Set<String>, actions: De
 
     facts.snapshots?.takeIf { it.rows.isNotEmpty() }?.let { snaps ->
       val open = refOpen(BlockId.SNAPSHOTS)
-      add(CardSection(open) {
+      add(CardSection(BlockId.SNAPSHOTS, open) {
         val totalSnaps = snaps.rows.size + snaps.older
         RefRow("Snapshots", totalSnaps.toString(), open = open, onToggle = { toggleRef(BlockId.SNAPSHOTS) }) {
           val turnColW = measuredColumnWidth(snaps.rows.map { it.turn }, Kit.type.secondaryTnum)
           Column(Modifier.fillMaxWidth().padding(start = S.s4 + S.s1_5, bottom = S.s1), verticalArrangement = Arrangement.spacedBy(S.s1)) {
             for (row in snaps.rows) {
-              val compare = if (snaps.whyNotCompare == null) Modifier.clickable { actions.compareSnapshot(row.index) } else Modifier
+              val cmpState = rememberRowShown()
+              val cmpSaid = snapshotCompareSaid(row.turn)
+              val cmpTip = snaps.whyNotCompare?.let { "$cmpSaid. $it" } ?: cmpSaid
+              val restoreSaid = snapshotRestoreSaid(row.turn)
               Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(KitRadius.dp.control)).then(compare).padding(end = S.s1),
+                Modifier.fillMaxWidth().padding(end = S.s1),
                 horizontalArrangement = Arrangement.spacedBy(S.s2),
                 verticalAlignment = Alignment.CenterVertically,
               ) {
-                Text(row.turn, color = Kit.colors.inkMuted, style = Kit.type.secondaryTnum, maxLines = 1, softWrap = false, modifier = Modifier.width(turnColW))
                 Box(Modifier.weight(1f)) {
-                  KitTooltip(snaps.whyNotCompare?.let { "Compare with now. $it" } ?: "Compare with now") {
-                    Text(row.what, color = Kit.colors.ink, style = Kit.type.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                  KitTooltip(cmpTip) {
+                    Row(
+                      Modifier.fillMaxWidth()
+                        .kitFocusRing(cmpState.partShown().ring, RoundedCornerShape(KitRadius.dp.control))
+                        .kitPress(cmpState, cmpSaid, Role.Button, snaps.whyNotCompare == null, onClick = { actions.compareSnapshot(row.index) }),
+                      horizontalArrangement = Arrangement.spacedBy(S.s2),
+                      verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                      Text(row.turn, color = Kit.colors.inkMuted, style = Kit.type.secondaryTnum, maxLines = 1, softWrap = false, modifier = Modifier.width(turnColW))
+                      Text(row.what, color = Kit.colors.ink, style = Kit.type.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    }
                   }
                 }
-                LinkText("Go back", small = true, enabled = snaps.whyNotRestore == null) { actions.restoreSnapshot(row.index) }
+                LinkText("Go back", small = true, enabled = snaps.whyNotRestore == null, said = restoreSaid) { actions.restoreSnapshot(row.index) }
               }
             }
             if (snaps.older > 0) {
@@ -1225,7 +1295,7 @@ private fun ReferenceCards(facts: DetailsFacts, folded: Set<String>, actions: De
 
     if (displayInfoRows.isNotEmpty()) {
       val open = refOpen(BlockId.THREAD)
-      add(CardSection(open) {
+      add(CardSection(BlockId.THREAD, open) {
         val modeSummary = rawInfoRows.firstOrNull { it.name == "Mode" }?.value?.takeIf { it.isNotBlank() }
         val turnsSummary = rawInfoRows.firstOrNull { it.name == "Turns" }?.value?.toIntOrNull()?.let { "$it ${if (it == 1) "turn" else "turns"}" }
         val summary = modeSummary ?: turnsSummary ?: ""
@@ -1247,7 +1317,7 @@ private fun ReferenceCards(facts: DetailsFacts, folded: Set<String>, actions: De
       threadSections.forEachIndexed { index, section ->
         val prevOpen = index > 0 && threadSections[index - 1].open
         if (index > 0 && (section.open || prevOpen)) CardHairline()
-        section.content()
+        androidx.compose.runtime.key(section.id) { section.content() }
       }
     }
   }
@@ -1284,7 +1354,8 @@ private fun K3SetupBody(threadId: String, setup: Setup, actions: DetailsActions)
       val usedCount = if (group.group == SetupGroup.SKILLS) group.rows.count { skillUsed(it, setup.used) } else 0
       val countText = if (group.group == SetupGroup.SKILLS && usedCount > 0) "${group.count} · $usedCount used here" else group.count.toString()
       val state = rememberRowShown()
-      val desc = "${group.title}, ${group.count}, ${if (closed) "collapsed" else "expanded"}"
+      val groupNote = if (group.group == SetupGroup.COMMANDS) detailsText("setup.commands") else null
+      val desc = listOfNotNull(group.title, group.count.toString(), if (closed) "collapsed" else "expanded", groupNote).joinToString(", ")
       Column(Modifier.fillMaxWidth()) {
         Row(
           Modifier.fillMaxWidth().height(Kit.size.row1.dp)
@@ -1300,39 +1371,77 @@ private fun K3SetupBody(threadId: String, setup: Setup, actions: DetailsActions)
         }
         if (!closed) {
           val (rows, more) = shownRows(if (group.group == SetupGroup.SKILLS) usedFirst(group.rows, setup.used) else group.rows, group.group in expanded)
-          for ((index, row) in rows.withIndex()) {
-            val gone = row.file != null && row.file in moved
-            val file = row.file?.takeIf { !gone }
-            val source = if (gone) "moved" else sourceShown(group.group, row.source)
-            val name = setupName(group.group, row.name, index)
-            val detail = setupDetail(group.group, row.detail)
-            val isUsed = group.group == SetupGroup.SKILLS && skillUsed(row, setup.used)
-            val openMod = if (file == null) Modifier else Modifier.clip(RoundedCornerShape(KitRadius.dp.control)).clickable {
-              actions.openSetupFile(SetupFile(group.group, file, group.roots)) { moved = moved + file }
-            }
-            KitTooltip(listOf(name, source, detail).filter { it.isNotBlank() }.joinToString("\n")) {
-              Row(
-                Modifier.fillMaxWidth().height(Kit.size.row1.dp).padding(start = indent2, end = S.s1),
-                horizontalArrangement = Arrangement.spacedBy(S.s1_5),
-                verticalAlignment = Alignment.CenterVertically,
-              ) {
-                Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(S.s1_5), verticalAlignment = Alignment.CenterVertically) {
-                  Text(
-                    name,
-                    style = Kit.type.secondary,
-                    color = if (file != null) Kit.colors.link else Kit.colors.ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false).then(openMod),
-                  )
-                  if (isUsed) {
-                    KitTooltip(setup.skillsCaption) {
-                      Box(Modifier.size(S.s1_5).background(Kit.colors.success, CircleShape))
+          BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val sourceMaxW = (maxWidth - indent2 - S.s1).coerceAtLeast(S.s8) * 0.4f
+            Column(Modifier.fillMaxWidth()) {
+              for ((index, row) in rows.withIndex()) {
+                val gone = row.file != null && row.file in moved
+                val file = row.file?.takeIf { !gone }
+                val source = if (gone) "moved" else sourceShown(group.group, row.source)
+                val name = setupName(group.group, row.name, index)
+                val detail = setupDetail(group.group, row.detail)
+                val isUsed = group.group == SetupGroup.SKILLS && skillUsed(row, setup.used)
+                val tipText = listOf(name, source, detail).filter { it.isNotBlank() }.joinToString("\n")
+                val spoken = listOfNotNull(
+                  name,
+                  source.takeIf { it.isNotEmpty() },
+                  detail.takeIf { it.isNotEmpty() },
+                  if (isUsed) "used here" else null,
+                ).joinToString(", ")
+                val rowState = rememberRowShown()
+                val interactMod = if (file != null) {
+                  Modifier
+                    .kitFocusRing(rowState.partShown().ring, RoundedCornerShape(KitRadius.dp.control))
+                    .kitPress(rowState, spoken, Role.Button, true, onClick = {
+                      actions.openSetupFile(SetupFile(group.group, file, group.roots)) { moved = moved + file }
+                    })
+                }
+                else {
+                  Modifier
+                    .onFocusChanged { rowState.focused = it.isFocused }
+                    .focusable(interactionSource = rowState.source)
+                    .kitFocusRing(rowState.partShown().ring, RoundedCornerShape(KitRadius.dp.control))
+                    .semantics(mergeDescendants = true) { contentDescription = spoken }
+                }
+                Box(Modifier.fillMaxWidth()) {
+                  KitTooltip(tipText, enabled = tipText.isNotEmpty()) {
+                    Row(
+                      Modifier.fillMaxWidth().height(Kit.size.row1.dp).padding(start = indent2, end = S.s1).then(interactMod),
+                      horizontalArrangement = Arrangement.spacedBy(S.s1_5),
+                      verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                      Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(S.s1_5), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                          name,
+                          style = Kit.type.secondary,
+                          color = if (file != null) Kit.colors.link else Kit.colors.ink,
+                          maxLines = 1,
+                          overflow = TextOverflow.Ellipsis,
+                          modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (isUsed) {
+                          Box(Modifier.size(S.s1_5).background(Kit.colors.success, CircleShape))
+                        }
+                      }
+                      if (source.isNotEmpty()) {
+                        Text(
+                          source,
+                          color = Kit.colors.inkMuted,
+                          style = Kit.type.secondary,
+                          maxLines = 1,
+                          softWrap = false,
+                          overflow = TextOverflow.Ellipsis,
+                          textAlign = TextAlign.End,
+                          modifier = Modifier.widthIn(max = sourceMaxW),
+                        )
+                      }
                     }
                   }
-                }
-                if (source.isNotEmpty()) {
-                  Text(source, color = Kit.colors.inkMuted, style = Kit.type.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.End)
+                  if (rowState.focused && tipText.isNotEmpty()) {
+                    Popup(alignment = Alignment.BottomStart) {
+                      KitTooltipBody(tipText)
+                    }
+                  }
                 }
               }
             }
@@ -1400,20 +1509,26 @@ private fun RefRow(
 }
 
 @Composable
-private fun measuredColumnWidth(labels: List<String>, style: androidx.compose.ui.text.TextStyle, minWidth: Dp? = null): Dp {
+private fun measuredColumnWidth(
+  labels: List<String>,
+  style: androidx.compose.ui.text.TextStyle,
+  minWidth: Dp? = null,
+  maxWidth: Dp? = null,
+): Dp {
   val measurer = androidx.compose.ui.text.rememberTextMeasurer()
   val density = androidx.compose.ui.platform.LocalDensity.current
-  return remember(labels, style, minWidth, density) {
+  return remember(labels, style, minWidth, maxWidth, density) {
     val maxPx = labels.maxOfOrNull { measurer.measure(it, style = style, maxLines = 1, softWrap = false).size.width } ?: 0
     val measuredDp = with(density) { maxPx.toDp() } + S.s0_5
-    if (minWidth != null) maxOf(minWidth, measuredDp) else measuredDp
+    val atLeast = if (minWidth != null) maxOf(minWidth, measuredDp) else measuredDp
+    if (maxWidth != null) minOf(atLeast, maxWidth) else atLeast
   }
 }
 
 @Composable
 private fun SimpleKv(key: String, value: String, keyW: Dp = KV_KEY_W_PX.dp) {
   Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically) {
-    Text(key, color = Kit.colors.inkMuted, style = Kit.type.secondary, maxLines = 1, softWrap = false, modifier = Modifier.width(keyW))
+    Text(key, color = Kit.colors.inkMuted, style = Kit.type.secondary, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, modifier = Modifier.width(keyW))
     Text(value, color = Kit.colors.ink, style = Kit.type.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
   }
 }

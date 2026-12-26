@@ -24,5 +24,16 @@ internal fun awaitSwingTimers(maxMs: Long = 2000) {
   val shared = queueClass.getMethod("sharedInstance").also { it.isAccessible = true }.invoke(null)
   val queue = com.intellij.util.ReflectionUtil.getField(queueClass, shared, java.util.concurrent.DelayQueue::class.java, "queue")
   val end = System.currentTimeMillis() + maxMs
-  while (queue.peek() != null && System.currentTimeMillis() < end) Thread.sleep(10)
+  fun flushEdt() {
+    if (!javax.swing.SwingUtilities.isEventDispatchThread()) runCatching { javax.swing.SwingUtilities.invokeAndWait {} }
+  }
+  // Flush EDT first so any SwingDispatcher timer queued by a closing Compose scene enters TimerQueue before we inspect it.
+  flushEdt()
+  while (System.currentTimeMillis() < end) {
+    if (queue.peek() == null) {
+      flushEdt()
+      if (queue.peek() == null) break
+    }
+    Thread.sleep(10)
+  }
 }

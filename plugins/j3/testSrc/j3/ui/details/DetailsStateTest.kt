@@ -900,14 +900,16 @@ class DetailsStateTest {
   }
 
   @Test
-  fun `the setup that was read for one thread is not the setup of another`() {
+  fun `the setup that was read for one thread, folder, or agent is not the setup of another`() {
     val groups = listOf(SetupGroupView(SetupGroup.SKILLS, "Skills", 1, listOf(SetupRow("tdd")), collapsed = false))
-    val read = SetupRead("a", "/w/a", groups)
-    assertEquals(groups, setupFor(read, "a", "/w/a"))
-    assertEquals(emptyList<SetupGroupView>(), setupFor(read, "b", "/w/b"))
+    val read = SetupRead("a", "/w/a", "claude", groups)
+    assertEquals(groups, setupFor(read, "a", "/w/a", "claude"))
+    assertEquals(emptyList<SetupGroupView>(), setupFor(read, "b", "/w/b", "claude"))
     // The same thread in another folder: it got its worktree since.
-    assertEquals(emptyList<SetupGroupView>(), setupFor(read, "a", "/w/wt"))
-    assertEquals(emptyList<SetupGroupView>(), setupFor(null, "a", "/w/a"))
+    assertEquals(emptyList<SetupGroupView>(), setupFor(read, "a", "/w/wt", "claude"))
+    // The same thread in the same folder after changing the agent: must not show the old agent's setup.
+    assertEquals(emptyList<SetupGroupView>(), setupFor(read, "a", "/w/a", "codex"))
+    assertEquals(emptyList<SetupGroupView>(), setupFor(null, "a", "/w/a", "claude"))
   }
 
   @Test
