@@ -132,7 +132,7 @@ internal object NativeFolders {
   }
 
   /** Whether this system has the calls. Without them a restore makes folders and links as the JDK lets it. */
-  val supported: Boolean get() = calls != null
+  val supported: Boolean get() = j3.agents.ON_WINDOWS || calls != null
 
   /**
    * Holds [root] open, for making folders and links below it. Null on a system the calls are not known for. Fails
@@ -140,6 +140,7 @@ internal object NativeFolders {
    * has them could not be loaded.
    */
   fun open(root: Path, rootKey: Any): FolderOps? {
+    if (j3.agents.ON_WINDOWS) return j3.disk.WindowsFolderOps.open(j3.disk.CoreDisk.get(), root, rootKey)
     val system = calls.takeUnless { notLoaded }
                  // A system that has the calls is never served the weaker way because they did not load.
                  ?: if (expected) throw IOException("the system's calls for making a folder in an open folder could not be loaded") else return null
@@ -165,6 +166,7 @@ internal object NativeFolders {
    * [java.nio.file.FileAlreadyExistsException] when [toName] is taken. Null on a system the calls are not known for.
    */
   fun renameExclusive(fromFolder: Path, fromKey: Any?, fromName: String, toFolder: Path, toKey: Any?, toName: String, lastMoment: (() -> Unit)? = null): Renamed? {
+    if (j3.agents.ON_WINDOWS) return j3.disk.WindowsFolderOps.renameExclusive(j3.disk.CoreDisk.get(), fromFolder, fromKey, fromName, toFolder, toKey, toName, lastMoment)
     val system = calls.takeUnless { notLoaded }
                  ?: if (expected) throw IOException("the system's calls for a rename in an open folder could not be loaded") else return null
     for (part in listOf(fromName, toName)) if (part.isEmpty() || part == "." || part == ".." || '/' in part) throw IOException("$part is not the name of one file")
