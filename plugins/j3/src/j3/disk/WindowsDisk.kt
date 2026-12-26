@@ -141,6 +141,9 @@ private fun problemOf(status: Int, name: String): IOException = when (status) {
 /** An open file or folder with what was seen of it when it was opened. */
 internal class Opened(val handle: Long, val facts: WindowsFacts)
 
+/** The reason of the refusal of a link or junction where a file or folder was asked for. */
+internal const val IT_IS_A_LINK = "it is a link"
+
 /** What an open has to find; anything else is closed again and refused. */
 internal enum class Wanted { ANYTHING, FOLDER, FILE }
 
@@ -181,7 +184,7 @@ private fun refused(facts: WindowsFacts, given: String, wanted: Wanted): IOExcep
   val name = given.removePrefix("\\??\\")
   return when {
     wanted == Wanted.ANYTHING -> null
-    facts.isLink -> FileSystemException(name, null, "it is a link")
+    facts.isLink -> FileSystemException(name, null, IT_IS_A_LINK)
     wanted == Wanted.FOLDER && !facts.isDirectory -> NotDirectoryException(name)
     wanted == Wanted.FILE && !facts.isRegularFile -> FileSystemException(name, null, "it is not a file")
     else -> null

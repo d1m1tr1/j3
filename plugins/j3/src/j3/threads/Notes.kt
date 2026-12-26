@@ -27,7 +27,7 @@ const val NOTES_MAX_BYTES = 1_048_576
  */
 fun makeNotes(folder: Path, initial: String = notesTemplate()): Boolean = try {
   // The thread's own folder, and no other that a link put in its place leads to.
-  if (Files.isSymbolicLink(folder)) throw IOException("the folder of the thread is a link")
+  if (j3.disk.isLink(folder)) throw IOException("the folder of the thread is a link")
   Files.createDirectories(folder)
   Files.newByteChannel(folder.resolve(NOTES_FILE), setOf(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)).use {
     val bytes = java.nio.ByteBuffer.wrap(initial.toByteArray())
@@ -85,7 +85,7 @@ fun notesSeenOf(bytes: ByteArray): NotesSeen =
  */
 fun notesSeen(folder: Path): NotesSeen? = try {
   val file = folder.resolve(NOTES_FILE)
-  if (Files.isSymbolicLink(folder) || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) null
+  if (j3.disk.isLink(folder) || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) null
   else Files.newByteChannel(file, setOf(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)).use { seenIn(it) }
 }
 catch (_: IOException) {
@@ -141,14 +141,14 @@ internal fun saveAgentNotes(folder: Path, bytes: ByteArray, base: NotesSeen, val
 
 private fun writeNotes(folder: Path, bytes: ByteArray, check: ((NotesSeen?) -> Boolean)?, beforeMove: (() -> Unit)?): NotesSave {
   try {
-    if (Files.isSymbolicLink(folder)) return NotesSave.Failed
-    Files.newDirectoryStream(folder).use { opened ->
+    if (j3.disk.isLink(folder)) return NotesSave.Failed
+    j3.disk.openFolder(folder).use { opened ->
       // The folder is held open, and every name below is a name in that folder, whatever is put at its path meanwhile.
       // Where the system cannot hold a folder so, nothing is written.
       @Suppress("UNCHECKED_CAST") val held = opened as? java.nio.file.SecureDirectoryStream<Path> ?: return NotesSave.Failed
       val key = held.getFileAttributeView(java.nio.file.attribute.BasicFileAttributeView::class.java).readAttributes().fileKey() ?: return NotesSave.Failed
       fun stillThere(): Boolean {
-        val now = Files.readAttributes(folder, java.nio.file.attribute.BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+        val now = j3.disk.attributesOf(folder, LinkOption.NOFOLLOW_LINKS)
         return now.isDirectory && now.fileKey() == key
       }
       // Names of the folder's own file system: a folder that is held open takes no other.
@@ -204,7 +204,7 @@ private fun writeNotes(folder: Path, bytes: ByteArray, check: ((NotesSeen?) -> B
 
 /** The text of the notes file [file], bounded; null when it is not there, is a link or no plain file, is too large, or cannot be read. Not for the UI thread. */
 fun readNotes(file: Path): String? = try {
-  if (file.parent?.let { Files.isSymbolicLink(it) } != false || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) null
+  if (file.parent?.let { j3.disk.isLink(it) } != false || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) null
   else Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS).use { it.readNBytes(NOTES_MAX_BYTES + 1) }.takeIf { it.size <= NOTES_MAX_BYTES }?.let { String(it, Charsets.UTF_8) }
 }
 catch (_: IOException) {
@@ -444,11 +444,11 @@ fun yoursName(n: Int): String = if (n <= 1) "notes (yours).md" else "notes (your
 fun saveYours(folder: Path, bytes: ByteArray): String? {
   if (bytes.size > NOTES_MAX_BYTES) return null
   try {
-    if (Files.isSymbolicLink(folder)) return null
-    Files.newDirectoryStream(folder).use { opened ->
+    if (j3.disk.isLink(folder)) return null
+    j3.disk.openFolder(folder).use { opened ->
       @Suppress("UNCHECKED_CAST") val held = opened as? java.nio.file.SecureDirectoryStream<Path> ?: return null
       val key = held.getFileAttributeView(java.nio.file.attribute.BasicFileAttributeView::class.java).readAttributes().fileKey() ?: return null
-      val now = Files.readAttributes(folder, java.nio.file.attribute.BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+      val now = j3.disk.attributesOf(folder, LinkOption.NOFOLLOW_LINKS)
       if (!now.isDirectory || now.fileKey() != key) return null
       val closed = j3.ownerOnly(folder, folder = false)
       for (n in 1..YOURS_NAMES) {

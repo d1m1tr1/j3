@@ -65,7 +65,7 @@ internal class ArtifactsReader(
     val items = visibleItems(store.peekTranscript(thread.id))
     val folder = Path.of(thread.workDir)
     // The notes of the thread: read here, bounded, never through a link; only counted.
-    val notes = runCatching { store.notesFile(thread.id) }.getOrNull()?.takeIf { Files.isRegularFile(it, LinkOption.NOFOLLOW_LINKS) && !Files.isSymbolicLink(it.parent) }
+    val notes = runCatching { store.notesFile(thread.id) }.getOrNull()?.takeIf { Files.isRegularFile(it, LinkOption.NOFOLLOW_LINKS) && !j3.disk.isLink(it.parent) }
     val scripts = if (j3.threads.Scratch.isScratch(thread.projectPath)) emptyList() else runCatching {
       fun has(at: String?) = at != null && Files.isRegularFile(Path.of(at, j3.actions.ProjectActions.FILE_NAME))
       j3.actions.ProjectActions.load(j3.ui.chat.commandsFolder(thread.projectPath, thread.worktreePath, has(thread.worktreePath), has(thread.projectPath))).scripts

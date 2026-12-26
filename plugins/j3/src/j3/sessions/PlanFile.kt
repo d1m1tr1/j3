@@ -14,7 +14,6 @@ import java.nio.file.NoSuchFileException
 import java.nio.file.SecureDirectoryStream
 import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributeView
-import java.nio.file.attribute.BasicFileAttributes
 import j3.checkpoints.NativeFolders
 import java.time.LocalDate
 
@@ -110,7 +109,7 @@ internal class PlanSeams(
   val write: (java.io.OutputStream, ByteArray) -> Unit = { out, bytes -> out.write(bytes); out.flush() },
   val delete: (SecureDirectoryStream<Path>, Path) -> Unit = { folder, file -> folder.deleteFile(file) },
   /** Opens the thread's folder: a system may give a folder that nothing can be made in while it is held open. */
-  val open: (Path) -> java.nio.file.DirectoryStream<Path> = { Files.newDirectoryStream(it) },
+  val open: (Path) -> java.nio.file.DirectoryStream<Path> = { j3.disk.openFolder(it) },
 )
 
 internal fun savePlan(folder: Path, name: String, text: String, seams: PlanSeams): PlanSaved {
@@ -120,7 +119,7 @@ internal fun savePlan(folder: Path, name: String, text: String, seams: PlanSeams
   val root = try { folder.toRealPath() } catch (_: IOException) { return PlanSaved.NotSaved(PLAN_NO_FOLDER) }
   if (!Files.isDirectory(root)) return PlanSaved.NotSaved(PLAN_NO_FOLDER)
   // Which folder this is, as the look finds it: what is opened below has to be this very folder.
-  val rootKey = try { Files.readAttributes(root, BasicFileAttributes::class.java).fileKey() } catch (_: IOException) { return PlanSaved.NotSaved(PLAN_NO_FOLDER) }
+  val rootKey = try { j3.disk.attributesOf(root).fileKey() } catch (_: IOException) { return PlanSaved.NotSaved(PLAN_NO_FOLDER) }
   // Where `docs/plans` is, links followed as far as it exists: it has to be inside the folder.
   val plans = when (val found = lookInside(root, PLANS_FOLDER)) {
     is Inside.Found -> found.file.file
@@ -169,7 +168,7 @@ internal fun savePlan(folder: Path, name: String, text: String, seams: PlanSeams
       // at the second.
       val held = opened.drop(1).map { keyOf(it) }
       val reached = try {
-        Files.readAttributes(root, BasicFileAttributes::class.java).fileKey() == rootKey && namesLeadTo(root, steps, held, seams.duringCheck)
+        j3.disk.attributesOf(root).fileKey() == rootKey && namesLeadTo(root, steps, held, seams.duringCheck)
         && namesLeadTo(root, steps, held, null)
       } catch (_: IOException) { false }
       if (!reached) return PlanSaved.NotSaved(PLAN_LEAVES_FOLDER)
@@ -191,8 +190,8 @@ internal fun savePlan(folder: Path, name: String, text: String, seams: PlanSeams
         val looked = lookInside(root, "$PLANS_FOLDER/$name")
         val there = (looked as? Inside.Found)?.file?.file
         // By the folder's own path too: it is still the folder it was.
-        val rootIsRoot = try { folder.toRealPath() == root && Files.readAttributes(root, BasicFileAttributes::class.java).fileKey() == rootKey } catch (_: IOException) { false }
-        val same = rootIsRoot && there != null && made != null && try { Files.readAttributes(there, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).fileKey() == made } catch (_: IOException) { false }
+        val rootIsRoot = try { folder.toRealPath() == root && j3.disk.attributesOf(root).fileKey() == rootKey } catch (_: IOException) { false }
+        val same = rootIsRoot && there != null && made != null && try { j3.disk.attributesOf(there, LinkOption.NOFOLLOW_LINKS).fileKey() == made } catch (_: IOException) { false }
         if (!same) {
           val gone = runCatching { seams.delete(current, file) }.isSuccess
           // A look that failed says nothing of where the file lies.
@@ -215,7 +214,7 @@ internal fun savePlan(folder: Path, name: String, text: String, seams: PlanSeams
   catch (e: java.nio.file.FileSystemException) {
     // A step of the way that is a link now, or is gone: it was a folder inside the thread's folder when it was looked
     // at. Any other refusal of the disk, a full one or one that is only read, is that it could not be written.
-    val link = e is NoSuchFileException || e.reason?.contains("symbolic link", ignoreCase = true) == true
+    val link = e is NoSuchFileException || e.reason?.contains("symbolic link", ignoreCase = true) == true || e.reason == j3.disk.IT_IS_A_LINK
     return PlanSaved.NotSaved(if (link) PLAN_LEAVES_FOLDER else PLAN_NOT_WRITABLE)
   }
   catch (_: IOException) {
@@ -243,7 +242,7 @@ private fun namesLeadTo(root: Path, steps: List<String>, held: List<Any?>, after
   var at = root
   for ((index, step) in steps.withIndex()) {
     at = at.resolve(step)
-    val attributes = try { Files.readAttributes(at, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS) } catch (_: IOException) { return false }
+    val attributes = try { j3.disk.attributesOf(at, LinkOption.NOFOLLOW_LINKS) } catch (_: IOException) { return false }
     val key = attributes.fileKey()
     if (!attributes.isDirectory || key == null || key != held[index]) return false
     afterStep?.invoke(step)

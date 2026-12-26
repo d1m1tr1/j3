@@ -302,7 +302,7 @@ internal class NotesTabs(private val project: Project, private val scope: kotlin
       try {
         val bytes = try { java.nio.file.Files.newInputStream(folder.resolve(NOTES_FILE), java.nio.file.LinkOption.NOFOLLOW_LINKS).use { it.readNBytes(j3.threads.NOTES_MAX_BYTES + 1) } } catch (_: java.io.IOException) { null }
         // Notes that are gone, or are no notes any more, are not taken: the strip stays or comes.
-        if (bytes == null || bytes.size > j3.threads.NOTES_MAX_BYTES || java.nio.file.Files.isSymbolicLink(folder)) {
+        if (bytes == null || bytes.size > j3.threads.NOTES_MAX_BYTES || j3.disk.isLink(folder)) {
           kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.EDT) { if (file.isValid && !project.isDisposed) ask(file) }
           return@launch
         }
