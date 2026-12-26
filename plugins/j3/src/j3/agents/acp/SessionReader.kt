@@ -12,6 +12,7 @@ import com.agentclientprotocol.rpc.MethodName
 import com.agentclientprotocol.rpc.RequestId
 import com.agentclientprotocol.rpc.TransportFrame
 import com.agentclientprotocol.transport.Transport
+import j3.agents.AgentEnd
 import j3.agents.AgentLaunch
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -59,7 +60,7 @@ private val LOG: java.util.logging.Logger = java.util.logging.Logger.getLogger("
 
 /**
  * Reads the record of a session without opening it (#30): a connection of its own to the agent's adapter, which is
- * started for the read by [launch] and is gone when [read] returns. It sends the greeting and `_session/read` and
+ * started for the read by [launch] and is stopped when [read] returns; one that outlives its stop is named in the log. It sends the greeting and `_session/read` and
  * nothing else, so it is no writer of the session and touches no connection of a thread.
  */
 internal class SessionReader(private val limitMs: Long = READ_LIMIT_MS, private val launch: suspend () -> AgentLaunch) {
@@ -72,7 +73,7 @@ internal class SessionReader(private val limitMs: Long = READ_LIMIT_MS, private 
    */
   suspend fun read(sessionId: String, cwd: Path, after: ReadPlace? = null): SessionRead? {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    var ended: CompletableFuture<*>? = null
+    var ended: CompletableFuture<AgentEnd>? = null
     return try {
       val read = withTimeoutOrNull(limitMs) {
         val start = launch()
@@ -95,9 +96,10 @@ internal class SessionReader(private val limitMs: Long = READ_LIMIT_MS, private 
     }
   }
 
-  private fun waitForEnd(ended: CompletableFuture<*>) {
+  private fun waitForEnd(ended: CompletableFuture<AgentEnd>) {
     try {
-      ended.get(STOP_LIMIT_MS, TimeUnit.MILLISECONDS)
+      val left = ended.get(STOP_LIMIT_MS, TimeUnit.MILLISECONDS).notEnded.filter { it.isAlive }
+      if (left.isNotEmpty()) LOG.info("j3 session read: ${left.size} of the adapter's processes did not end")
     }
     catch (_: TimeoutException) {
       LOG.info("j3 session read: the adapter did not end in time")

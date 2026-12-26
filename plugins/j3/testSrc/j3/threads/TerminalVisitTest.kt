@@ -37,6 +37,16 @@ class TerminalVisitTest {
   }
 
   @Test
+  fun `a visit begins in the terminal, whatever it was made with, so that its end is noted`() = withTempHome {
+    val store = ThreadStore()
+    val id = thread(store)
+    assertTrue(store.beginVisit(id, TerminalVisit("v1", "claude", "s1", startedAt = 100, endedAt = 7)))
+    assertEquals(TerminalVisit("v1", "claude", "s1", startedAt = 100, state = VisitState.IN_TERMINAL), store.get(id)!!.visit)
+    assertTrue(store.visitReturns(id, "v1", 500))
+    assertEquals(500, store.get(id)!!.visit!!.endedAt)
+  }
+
+  @Test
   fun `a visit begins once, and only for the session that the thread has`() = withTempHome {
     val store = ThreadStore()
     val id = thread(store)

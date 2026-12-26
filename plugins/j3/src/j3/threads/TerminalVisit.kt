@@ -49,7 +49,8 @@ data class TerminalVisit(
  */
 fun ThreadStore.beginVisit(threadId: String, visit: TerminalVisit): Boolean =
   changeVisit(threadId, flushed = true) { thread ->
-    if (thread.visit != null || thread.agentId != visit.agentId || thread.sessionId != visit.sessionId) null else thread.copy(visit = visit)
+    if (thread.visit != null || thread.agentId != visit.agentId || thread.sessionId != visit.sessionId) null
+    else thread.copy(visit = visit.copy(state = VisitState.IN_TERMINAL, endedAt = null))
   }
 
 /** The program of the visit is gone, at [at], or the return is tried again. The first end that is said counts. Whether that changed anything. */
@@ -76,7 +77,6 @@ internal fun J3Thread.visitAfterStart(): J3Thread =
  * leaves the thread as it was. Without it the running app has the change, and the file gets it with the next one.
  */
 private fun ThreadStore.changeVisit(threadId: String, flushed: Boolean = false, change: (J3Thread) -> J3Thread?): Boolean {
-  if (get(threadId) == null) return false
   var changed = false
   val apply = { thread: J3Thread -> change(thread)?.also { changed = true } ?: thread }
   try {
@@ -85,6 +85,11 @@ private fun ThreadStore.changeVisit(threadId: String, flushed: Boolean = false, 
   catch (e: IOException) {
     logger<TerminalVisit>().warn("j3: the visit of the thread $threadId in the terminal was not written", e)
     if (flushed) return false
+  }
+  catch (e: IllegalStateException) {
+    // It was deleted, maybe in this moment: there is nothing to note.
+    if (get(threadId) == null) return false
+    throw e
   }
   return changed
 }
