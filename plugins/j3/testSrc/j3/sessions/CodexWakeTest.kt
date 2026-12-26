@@ -62,6 +62,8 @@ class CodexWakeTest {
       }
       emit(AgentEvent.MessageChunk("answer $n"))
       if (n >= holdFrom) go.await()
+      // The command runs in the turn for a moment before it is left behind.
+      if (n == 1) delay(60)
       emit(AgentEvent.TurnEnded("end_turn", if (n == 1) ids.map { CodexStart(it, BackgroundStart(it, ""), "./build.sh $it") } else emptyList()))
     }
     override suspend fun steer(message: Message): SteerOutcome {
@@ -359,5 +361,115 @@ class CodexWakeTest {
     quiet()
     assertEquals(1, agent.prompts.size)
     assertTrue(messages().isEmpty(), "${messages()}")
+  }
+
+  @Test
+  fun `a command that j3 was asked to stop and that ends as failed with no exit code wakes nobody`() = run {
+    assertTrue(session.stopLive(listOf(rows().single().key)))
+    await("the agent is asked") { agent.prompts.size == 2 }
+    idle()
+    end("a", BackgroundState.FAILED, null)
+    ended()
+    check(agent.updates.trySend(CodexUpdate(emptyList(), "a", 143)).isSuccess)
+    quiet()
+    assertEquals(2, agent.prompts.size, "${agent.prompts}")
+    assertTrue(messages().isEmpty(), "${messages()}")
+  }
+
+  @Test
+  fun `a command that finished by itself while j3 asked to stop it is told`() = run {
+    assertTrue(session.stopLive(listOf(rows().single().key)))
+    await("the agent is asked") { agent.prompts.size == 2 }
+    idle()
+    end("a", BackgroundState.FINISHED, 0)
+    prompts(3)
+    assertTrue("finished after" in agent.prompts.last(), agent.prompts.last())
+  }
+
+  @Test
+  fun `a command that ends long after a stop that failed wakes nobody`() = run {
+    session.liveStop.termMs = 100
+    session.liveStop.killMs = 50
+    session.liveStop.lookMs = 20
+    assertTrue(session.stopLive(listOf(rows().single().key)))
+    await("the stop failed") { session.liveWork.value.live.singleOrNull()?.stop?.failure != null }
+    idle()
+    end("a", BackgroundState.FAILED, null)
+    ended()
+    quiet()
+    assertEquals(2, agent.prompts.size, "${agent.prompts}")
+  }
+
+  @Test
+  fun `what comes after the end is in the message while it waits`() = run {
+    store.update(id) { it.copy(autoContinueCount = AUTO_CONTINUE_LIMIT) }
+    end("a", exit = null)
+    ended()
+    val first = messages().single().text
+    assertTrue("not known" in first && "no output" in first, first)
+    check(agent.updates.trySend(CodexUpdate(emptyList(), "a", 0, "all good")).isSuccess)
+    await("it is written anew") { messages().single().text != first && "all good" in messages().single().text }
+    val now = messages().single()
+    assertTrue("exit code 0." in now.text && now.text.endsWith("> all good") && "no output" !in now.text, now.text)
+    assertEquals(DurableState.WAITING, now.state)
+    session.continueFromHold()
+    prompts(2)
+    assertTrue(agent.prompts.last().endsWith("> all good"), agent.prompts.last())
+  }
+
+  @Test
+  fun `the text of a told end goes from the thread's record and stays in the conversation`() = run {
+    end("a", output = "all good")
+    prompts(2)
+    await("the text is gone") { messages().single().text.isEmpty() }
+    assertEquals(DurableState.HANDED_OVER, messages().single().state)
+    val row = store.transcript(id).filterIsInstance<TranscriptItem.FromThread>().single()
+    assertTrue("build.sh a` finished" in row.text && row.text.endsWith("> all good"), row.text)
+  }
+
+  @Test
+  fun `the text of an end that went into a running turn goes too, after its row is written`() = run(canSteer = true) {
+    agent.holdFrom = 2
+    val turn = scope.launch { session.send("and this") }
+    await("the turn runs") { agent.prompts.size == 2 }
+    end("a", output = "all good")
+    await("the text is gone") { messages().singleOrNull()?.text?.isEmpty() == true }
+    assertTrue(store.transcript(id).filterIsInstance<TranscriptItem.FromThread>().single().text.endsWith("> all good"))
+    agent.go.complete(Unit)
+    turn.join()
+  }
+
+  @Test
+  fun `the time of a command counts from the start of its call`() = run {
+    val call = store.transcript(id).filterIsInstance<TranscriptItem.ToolCall>().single()
+    assertEquals(call.startedAt, rows().single().startedAt)
+    assertEquals(call.startedAt, session.liveWork.value.live.single().startedAt)
+  }
+
+  private fun item(command: String) = TranscriptItem.Background("k", "command:a", "t", command, "", startedAt = 0, codex = true)
+
+  @Test
+  fun `values of names of secrets are masked in the command and the output, and no key block is cut open`() {
+    val key = listOf("-----BEGIN PRIVATE KEY-----") + List(45) { "c2hvcnQrbGluZQ$it" } + "-----END PRIVATE KEY-----"
+    val text = j3.talk.commandEndMessage(item("DB_PASS=short ./run"), BackgroundState.FINISHED, 0, 60_000, (key + "DB_PASS=tiny" + "done").joinToString("\n"))!!.text
+    for (secret in listOf("short", "tiny", "c2hvcnQ")) assertFalse(secret in text, "$secret: $text")
+    assertTrue(text.endsWith("> done"), text)
+  }
+
+  @Test
+  fun `j3 ended while a Stop was on its way - what waits is held for Continue at the next start`() = run {
+    fun wait(n: Int) = DurableMessage("wait-$n", "wait $n is over", DurableKind.AUTO_CONTINUATION, createdAt = 1)
+    for (byUser in listOf(true, false)) {
+      val other = store.create("/repo", "codex", null, "Stopped").id
+      store.update(other) { j3.threads.scheduleDurableMessage(it.copy(state = ThreadState.WORKING, userStopped = byUser), wait(1)).thread }
+      store.flush(other)
+      val later = ThreadStore().get(other)!!
+      assertEquals(TurnOutcome.FAILED, later.outcome)
+      assertEquals(byUser, later.durableMessages.single().held)
+      assertEquals(byUser, showsContinueStrip(later))
+      assertEquals(byUser, j3.threads.nextDurableToDrain(later) == null)
+      // One that ends after the start is held as well.
+      assertEquals(byUser, j3.threads.scheduleDurableMessage(later.copy(durableMessages = emptyList(), continueWaiting = false, stopHeld = false), wait(2)).heldForContinue)
+    }
   }
 }

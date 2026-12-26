@@ -30,6 +30,26 @@ import kotlinx.serialization.json.decodeFromJsonElement
 private val codexJson = Json { ignoreUnknownKeys = true }
 private const val DELIVERY_LIMIT = 400
 
+/** Output that comes in pieces is read at most this often: its end is cleaned and masked as a whole each time. */
+private const val PIECES_MS = 250L
+
+/** The commands whose pieces of output are kept. */
+private const val PIECES_KEPT = 64
+
+/** The output of one command that comes in pieces, each added to those before. Only its end is kept. */
+private class Pieces {
+  private val text = StringBuilder()
+
+  @Synchronized
+  fun add(piece: String) {
+    text.append(piece)
+    // Cut seldom, and by much: not at each piece.
+    if (text.length > 4 * TAIL_MAX_BYTES) text.delete(0, text.length - TAIL_MAX_BYTES - 1)
+  }
+
+  fun tail(): String? = (commandTail(synchronized(this) { text.substring((text.length - TAIL_MAX_BYTES - 1).coerceAtLeast(0)) }) as? TailRead.Text)?.text
+}
+
 /** Read only tool notifications from this session. The SDK still receives all unrelated traffic. */
 internal class CodexEvents {
   private val tracker = CodexBackground()
@@ -39,7 +59,12 @@ internal class CodexEvents {
   private var missing = emptyList<CodexTool>()
   private var starts = emptyList<CodexStart>()
   private var pendingStarts: CompletableDeferred<Unit>? = null
-  private data class Delivery(val ready: CompletableDeferred<Unit>?, val update: CodexUpdate)
+  private data class Delivery(val ready: CompletableDeferred<Unit>?, val update: CodexUpdate, val pieces: Pieces? = null) {
+    /** With the output as it is when it is read. */
+    fun read(): CodexUpdate = if (pieces == null || update.output != null) update else update.copy(output = pieces.tail())
+  }
+  /** By the id of the call, the one that was used last at the end. A fresh call begins anew. */
+  private val pieces = LinkedHashMap<String, Pieces>()
   private val deliveries = ArrayDeque<Delivery>()
   private val available = Channel<Unit>(Channel.CONFLATED)
   private var draining: CompletableDeferred<Unit>? = null
@@ -52,12 +77,18 @@ internal class CodexEvents {
   }
 
   val updates = flow {
+    var read = 0L
     for (signal in available) {
       while (true) {
+        // Before it is taken: what comes meanwhile goes with it. An end waits for no more than this.
+        if (synchronized(deliveries) { deliveries.firstOrNull() }?.let { it.pieces != null && it.update.ends.isEmpty() } == true) {
+          kotlinx.coroutines.delay(PIECES_MS - (System.nanoTime() / 1_000_000 - read).coerceIn(0, PIECES_MS))
+        }
         val delivery = synchronized(deliveries) { deliveries.removeFirstOrNull() } ?: break
         try {
           delivery.ready?.await()
-          emit(delivery.update)
+          if (delivery.pieces != null) read = System.nanoTime() / 1_000_000
+          emit(delivery.read())
         }
         finally {
           val done = synchronized(deliveries) {
@@ -100,19 +131,36 @@ internal class CodexEvents {
       }
     }
     val route = tracker.note(call, inPrompt)
+    val meta = when (update) {
+      is SessionUpdate.ToolCall -> update._meta
+      is SessionUpdate.ToolCallUpdate -> update._meta
+      else -> null
+    }
+    val piece = outputPiece(meta)
+    if (call.fresh) pieces.remove(call.id)
+    if (piece != null) {
+      val all = pieces.remove(call.id) ?: Pieces()
+      all.add(piece)
+      pieces[call.id] = all
+      if (pieces.size > PIECES_KEPT) pieces.remove(pieces.keys.first())
+    }
     if (route.commandId != null) {
       val (raw, content) = when (update) {
         is SessionUpdate.ToolCall -> update.rawOutput to update.content
         is SessionUpdate.ToolCallUpdate -> update.rawOutput to update.content
         else -> return route.consume
       }
-      val code = exitCode(raw)
+      val code = exitCode(raw) ?: terminalExit(meta)
       val output = lateOutput(content) ?: rawCommandTail(raw)
-      if (route.ends.isNotEmpty() || code != null || output != null) {
-        deliver(CodexUpdate(route.ends, route.commandId, code, output, route.generation))
+      if (route.ends.isNotEmpty() || code != null || output != null || piece != null) {
+        deliver(CodexUpdate(route.ends, route.commandId, code, output, route.generation), if (output == null && (piece != null || route.ends.isNotEmpty())) pieces[call.id] else null)
       }
     }
-    else if (route.ends.isNotEmpty()) deliver(CodexUpdate(route.ends, generation = route.generation))
+    else {
+      if (route.ends.isNotEmpty()) deliver(CodexUpdate(route.ends, generation = route.generation))
+      // It ended in its turn: nobody asks for its output here.
+      if (call.status == ToolStatus.DONE || call.status == ToolStatus.FAILED) pieces.remove(call.id)
+    }
     return route.consume
   }
 
@@ -137,7 +185,7 @@ internal class CodexEvents {
   fun takeStarts() = starts.also { starts = emptyList() }
 
   /** ACP output replaces the previous text. Keep one pending update per running command, in wire order. */
-  private fun deliver(update: CodexUpdate) {
+  private fun deliver(update: CodexUpdate, pieces: Pieces? = null) {
     synchronized(deliveries) {
       val id = update.commandId
       val old = if (id == null) null else deliveries.lastOrNull {
@@ -145,7 +193,7 @@ internal class CodexEvents {
       }
       if (old != null) deliveries.remove(old)
       val merged = if (old == null) update else update.copy(
-        output = update.output ?: old.update.output, exitCode = update.exitCode ?: old.update.exitCode,
+        output = update.output ?: old.update.output.takeIf { pieces == null }, exitCode = update.exitCode ?: old.update.exitCode,
       )
       // Only progress can use a place reserved for an end. Never evict an end.
       if (deliveries.size >= DELIVERY_LIMIT) {
@@ -154,7 +202,7 @@ internal class CodexEvents {
         else if (merged.ends.isEmpty()) return
       }
       if (draining == null) draining = CompletableDeferred()
-      deliveries.addLast(Delivery(pendingStarts, merged))
+      deliveries.addLast(Delivery(pendingStarts, merged, pieces ?: old?.pieces.takeIf { merged.output == null }))
     }
     available.trySend(Unit)
   }
@@ -179,6 +227,18 @@ internal class CodexEvents {
     available.close()
   }
 }
+
+private fun JsonElement?.named(name: String): JsonObject? = (this as? JsonObject)?.get(name) as? JsonObject
+
+/**
+ * A piece of the output of a command in the [meta] of an update. The adapter sends it so to each client that names no other way,
+ * as j3 does, also what a command printed that did not stream: then as one piece with its end.
+ */
+private fun outputPiece(meta: JsonElement?): String? =
+  (meta.named("terminal_output_delta")?.get("data") as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotEmpty() }
+
+/** The exit code of a command that shows a terminal: it stands in the [meta], and not in the raw output. Null when it is not known. */
+private fun terminalExit(meta: JsonElement?): Int? = exitCode(meta.named("terminal_exit"))
 
 /** Read from the last block first. Never join all the blocks of a large output in memory. */
 private fun lateOutput(content: List<ToolCallContent>?): String? {
