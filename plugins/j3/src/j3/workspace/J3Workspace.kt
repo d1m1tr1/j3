@@ -138,55 +138,62 @@ internal class J3WorkspaceOpener(private val scope: CoroutineScope) {
         return@launch
       }
       // Before anything opens: the window that is replaced may have a thread in the terminal.
-      if (replacing != null && !kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.EDT) { replacing.isDisposed || j3.sessions.ThreadSessions.getInstance().mayClose(replacing) }) return@launch
-      // Threads are watched from before the window opens: nothing that happens is lost to a late start. Off the UI
-      // thread: the threads are read from the disk.
-      // The window opens whether or not that worked.
-      try {
-        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { j3.attention.AttentionService.getInstance() }
+      if (replacing == null) openWanted(id, null)
+      else j3.sessions.ThreadSessions.getInstance().let { sessions ->
+        sessions.visitExit.during({ kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.EDT) { replacing.isDisposed || sessions.mayClose(replacing) } }) { openWanted(id, replacing) }
       }
-      catch (e: kotlinx.coroutines.CancellationException) {
-        throw e
+    }
+  }
+
+  /** Opens the workspace [id] as [open] does, and closes the window [replacing] at the end. */
+  private suspend fun openWanted(id: String?, replacing: Project?) {
+    // Threads are watched from before the window opens: nothing that happens is lost to a late start. Off the UI
+    // thread: the threads are read from the disk.
+    // The window opens whether or not that worked.
+    try {
+      kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { j3.attention.AttentionService.getInstance() }
+    }
+    catch (e: kotlinx.coroutines.CancellationException) {
+      throw e
+    }
+    catch (e: Exception) {
+      LOG.warn("j3: threads that need the user are not watched", e)
+    }
+    // The look of the window is set on the UI thread, before the window is built. The window opens whether or
+    // not that worked.
+    try {
+      kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.EDT + com.intellij.openapi.application.ModalityState.any().asContextElement()) { windowLook() }
+    }
+    catch (e: kotlinx.coroutines.CancellationException) {
+      throw e
+    }
+    catch (e: Exception) {
+      LOG.warn("j3: the look of the window was not set", e)
+    }
+    val (wanted, folder) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { folderToOpen(id) } ?: run {
+      LOG.warn("j3: the folder of the workspace Default is not j3's own; nothing was opened")
+      return
+    }
+    val open = com.intellij.openapi.project.ProjectManager.getInstance().openProjects.firstOrNull { !it.isDisposed && J3Workspace.workspaceIdOf(it) == wanted }
+    if (open != null) {
+      kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.EDT) {
+        ProjectUtil.focusProjectWindow(open, true)
+        // The window it was to replace goes, as after an open.
+        if (replacing != null && replacing != open && !replacing.isDisposed) com.intellij.openapi.project.ProjectManager.getInstance().closeAndDispose(replacing)
       }
-      catch (e: Exception) {
-        LOG.warn("j3: threads that need the user are not watched", e)
-      }
-      // The look of the window is set on the UI thread, before the window is built. The window opens whether or
-      // not that worked.
-      try {
-        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.EDT + com.intellij.openapi.application.ModalityState.any().asContextElement()) { windowLook() }
-      }
-      catch (e: kotlinx.coroutines.CancellationException) {
-        throw e
-      }
-      catch (e: Exception) {
-        LOG.warn("j3: the look of the window was not set", e)
-      }
-      val (wanted, folder) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { folderToOpen(id) } ?: run {
-        LOG.warn("j3: the folder of the workspace Default is not j3's own; nothing was opened")
-        return@launch
-      }
-      val open = com.intellij.openapi.project.ProjectManager.getInstance().openProjects.firstOrNull { !it.isDisposed && J3Workspace.workspaceIdOf(it) == wanted }
-      if (open != null) {
-        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.EDT) {
-          ProjectUtil.focusProjectWindow(open, true)
-          // The window it was to replace goes, as after an open.
-          if (replacing != null && replacing != open && !replacing.isDisposed) com.intellij.openapi.project.ProjectManager.getInstance().closeAndDispose(replacing)
-        }
-        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { setCurrent(wanted) }
-        return@launch
-      }
-      // Without this the platform blocks on a "trust this folder?" dialog for a folder the user never chose.
-      TrustedPathsSettings.getInstance().addTrustedPath(J3Paths.home().toString())
-      kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { J3Workspace.checkBeforeOpen(folder) }
-      // A workspace gets a window of its own: the platform never asks where. A window it replaces is closed only once
-      // the new one is open, and becomes current then: an open that was cancelled or failed changes nothing.
-      val task = com.intellij.ide.impl.OpenProjectTask { forceOpenInNewFrame = true }
-      if (ProjectUtil.openOrImportAsync(folder, task) == null) return@launch
       kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { setCurrent(wanted) }
-      if (replacing != null) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.EDT) {
-        if (!replacing.isDisposed) com.intellij.openapi.project.ProjectManager.getInstance().closeAndDispose(replacing)
-      }
+      return
+    }
+    // Without this the platform blocks on a "trust this folder?" dialog for a folder the user never chose.
+    TrustedPathsSettings.getInstance().addTrustedPath(J3Paths.home().toString())
+    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { J3Workspace.checkBeforeOpen(folder) }
+    // A workspace gets a window of its own: the platform never asks where. A window it replaces is closed only once
+    // the new one is open, and becomes current then: an open that was cancelled or failed changes nothing.
+    val task = com.intellij.ide.impl.OpenProjectTask { forceOpenInNewFrame = true }
+    if (ProjectUtil.openOrImportAsync(folder, task) == null) return
+    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { setCurrent(wanted) }
+    if (replacing != null) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.EDT) {
+      if (!replacing.isDisposed) com.intellij.openapi.project.ProjectManager.getInstance().closeAndDispose(replacing)
     }
   }
 

@@ -106,6 +106,31 @@ class VisitReadersTest {
   }
 
   @Test
+  fun `a yes to a change of the workspace counts for that change only`() = kotlinx.coroutines.runBlocking {
+    var asked = 0
+    var answer = 1
+    val there = setOf("v1")
+    val exit = VisitExit({ there }, now = { 0L }) { asked++; answer }
+    // The window that is replaced closes in it, and does not ask again.
+    assertTrue(exit.during({ exit.mayClose(there) }) { assertTrue(exit.mayClose(there)) })
+    assertEquals(1, asked)
+    // The new workspace did not open, or the change was stopped: the window is still there, and asks when it closes.
+    exit.during({ exit.mayClose(there) }) { }
+    assertEquals(2, asked)
+    exit.mayClose(there)
+    assertEquals(3, asked)
+    exit.during({ true }) { }
+    val failing = VisitExit({ there }, now = { 0L }) { asked++; answer }
+    runCatching { failing.during({ failing.mayClose(there) }) { throw java.util.concurrent.CancellationException("stopped") } }
+    assertEquals(4, asked)
+    answer = 0
+    assertEquals(false, failing.mayClose(there))
+    assertEquals(5, asked)
+    // A no changes nothing.
+    assertEquals(false, failing.during({ failing.mayClose(there) }) { error("it does not run") })
+  }
+
+  @Test
   fun `a long stay is found by its last words, and each message on its own`() {
     val long = listOf(TranscriptItem.UserMessage("t1-u", "Hello"), TranscriptItem.Visit("visit-v1", "claude", 1, 2, messages = List(4) { VisitMessage(it % 2 == 0, "part $it " + "x".repeat(20_000)) } + VisitMessage(false, "the last words")))
     val found = searchHistory("t", long, "last words", 10, null)!!

@@ -354,11 +354,12 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
    * Runs [program], the agent's own, as the process of a new terminal of the thread [threadId] with the name [name],
    * in the thread's folder [folder] (#30). No shell and no words for one: the process is the program, so its end is the
    * end of the visit. The folder is looked at off the UI thread, and once more right before the start ([OwnProgramRunner]).
+   * When [stopped] says so before the program is launched, none is, and its tab goes again.
    * [started] gets null once the terminal is there, or why none is. After null, [ended] comes once, when the
    * process is gone: by itself, by [closeOwnProgram], or with the terminal that the user closed. It gets the exit code;
    * null when that is not known or no process came, on any thread. The computer is not kept awake: j3 does not see whether the agent works there.
    */
-  fun runOwnProgram(threadId: String, name: String, folder: String, program: j3.agents.OwnTerminal, started: (String?) -> Unit, ended: (Int?) -> Unit) {
+  fun runOwnProgram(threadId: String, name: String, folder: String, program: j3.agents.OwnTerminal, stopped: () -> Boolean, started: (String?) -> Unit, ended: (Int?) -> Unit) {
     val told = java.util.concurrent.atomic.AtomicBoolean()
     fun started(why: String?) {
       if (told.compareAndSet(false, true)) started.invoke(why)
@@ -370,16 +371,18 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
         if (start !is StartFolder.Start) return@withContext started((start as StartFolder.Refused).reason)
         val identity = inode ?: return@withContext started("${j3.repos.folderName(folder)} is gone")
         if (ownerFolder(threadId) != folder) return@withContext started("the thread's folder changed")
+        if (stopped()) return@withContext started("it was stopped")
         // The one of the last visit says nothing any more. While its process runs no second one starts: the session has one writer.
         ownPrograms[threadId]?.let { last ->
           if (commandFolders.containsKey(last)) return@withContext started("it runs in a terminal of this thread already")
           book.close(threadId, last)
         }
         val number = java.util.concurrent.CompletableFuture<Int>()
-        val process = OwnProcess { exit ->
+        val process = OwnProcess(stopped) { exit ->
           // After [started], which is said below on this thread, in the moment in which the number is known.
           number.thenAccept { id ->
             commandFolders.remove(id)
+            if (exit == null && stopped()) scope.launch(Dispatchers.EDT) { book.close(threadId, id) }
             j3.changes.FolderAsks.getInstance().ask(folder, j3.changes.AskWhy.COMMAND_ENDED)
             ended(exit)
           }
@@ -428,6 +431,9 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
 
   /** Whether the agent's own program of [threadId] has its terminal here. On the UI thread. */
   internal fun hasOwnProgram(threadId: String): Boolean = ownPrograms[threadId]?.let { id -> book.of(threadId).any { it.id == id } } == true
+
+  /** Whether the agent's own program of [threadId] runs here, or is about to. On the UI thread. */
+  internal fun runsOwnProgram(threadId: String): Boolean = ownPrograms[threadId]?.let(commandFolders::containsKey) == true
 
   /** The stays in the terminal whose program runs here, by their ids. On the UI thread. */
   internal fun visitsHere(): Set<String> = ownPrograms.filterValues { commandFolders.containsKey(it) }.keys.mapNotNullTo(HashSet()) { id ->

@@ -109,9 +109,9 @@ fun ThreadStore.undoVisit(threadId: String, visitId: String, before: TerminalVis
   if (thread.visit?.id == visitId) thread.copy(visit = before) else null
 }
 
-/** Nothing is left of the visit, and [also] is changed in the same write. False when it was over already. */
+/** The user gives the conversation of the visit up: nothing is left of the visit, and [also] is changed in the same write. False, and nothing is changed, when it is over or being tried again. */
 fun ThreadStore.endVisit(threadId: String, visitId: String, also: (J3Thread) -> J3Thread = { it }): Boolean = changeVisit(threadId) { thread ->
-  if (thread.visit?.id == visitId) also(thread).copy(visit = null) else null
+  if (thread.visit?.id == visitId && thread.visit.state == VisitState.CANNOT_RETURN) also(thread).copy(visit = null) else null
 }
 
 /** The thread as a start of j3 finds it: no terminal outlives j3, so one that was in a terminal returns. What waits for the user waits on. */

@@ -21,6 +21,7 @@ import j3.threads.TranscriptItem
 import j3.threads.VisitMessage
 import j3.threads.VisitState
 import j3.threads.away
+import j3.threads.endVisit
 import j3.threads.scheduleDurableMessage
 import j3.withTempHome
 import kotlinx.coroutines.CompletableDeferred
@@ -610,10 +611,108 @@ class ThreadVisitTest {
 
   @Test
   fun `End and return before the terminal is there takes the hand over back, with no complaint`() = visitTest { run ->
-    val result = run.go { assertFalse(run.link.endAsked(run.id)); run.link.askEnd(run.id); assertTrue(run.link.endAsked(run.id)); VisitStart(null) }
+    val result = run.go { assertFalse(run.link.launchOver(run.id)); run.link.askEnd(run.id); assertTrue(run.link.launchOver(run.id)); VisitStart(null) }
     assertEquals(HandOver.Ended, result)
     assertNull(run.thread.visit)
     assertNull(run.session.visitProblem.value)
-    assertFalse(run.link.endAsked(run.id))
+    assertFalse(run.link.launchOver(run.id))
+  }
+
+  @Test
+  fun `an agent whose stop is over and left a process, or could not tell, starts nothing`() = visitTest { run ->
+    val old = run.agents.made.single()
+    old.plan.endsAtClose = false
+    run.session.close()
+    // Its stop gave up while a process of it still ran.
+    val left = ProcessBuilder("/bin/sh", "-c", "exec /bin/sleep 60").start()
+    try {
+      old.ended.complete(AgentEnd(listOf(left.toHandle())))
+      val again = Run(run.scope, run.store, run.id, run.agents, run.link, run.ending)
+      again.session.closingWaitMs = 200
+      assertEquals(HandOver.NotClosed, again.go())
+      assertEquals(HandOver.NotClosed, again.session.visitProblem.value)
+      assertEquals(emptyList<TerminalVisit>(), again.begun)
+      assertNull(again.thread.visit)
+      // It went since.
+      left.destroyForcibly().waitFor()
+      assertEquals(HandOver.InTerminal, again.go())
+    }
+    finally {
+      left.destroyForcibly()
+    }
+  }
+
+  @Test
+  fun `an agent whose stop could not tell or failed starts nothing, also when the thread moved to another folder`() {
+    for (failed in listOf(false, true)) visitTest { run ->
+      val old = run.agents.made.single()
+      old.plan.endsAtClose = false
+      run.session.close()
+      if (failed) old.ended.completeExceptionally(java.io.IOException("the stop failed")) else old.ended.complete(AgentEnd(unsure = true))
+      val moved = Files.createDirectories(j3.J3Paths.home().resolve("moved"))
+      run.store.update(run.id) { it.copy(worktreePath = moved.toString()) }
+      val again = Run(run.scope, run.store, run.id, run.agents, run.link, run.ending)
+      again.session.closingWaitMs = 200
+      assertEquals(HandOver.NotClosed, again.go(), "failed $failed")
+      assertEquals(emptyList<TerminalVisit>(), again.begun)
+    }
+  }
+
+  @Test
+  fun `the agent of another thread in the same folder holds no hand over`() = visitTest { run ->
+    val other = Run(run.scope, run.store, run.store.create(run.thread.projectPath, "claude-test", null, "Other").id, run.agents, run.link, run.ending)
+    run.agents.next = SwitchAgents.Plan().also { it.endsAtClose = false }
+    other.says("Hello")
+    other.session.close()
+    run.session.closingWaitMs = 200
+    assertEquals(HandOver.InTerminal, run.go())
+  }
+
+  @Test
+  fun `a new conversation is claimed before anything of the old one is ended`() = visitTest { run ->
+    val agent = run.agents.made.single()
+    run.store.update(run.id) { it.copy(visit = TerminalVisit("v1", "claude-test", it.sessionId!!, state = VisitState.CANNOT_RETURN)) }
+    var atClose: Pair<TerminalVisit?, String?>? = null
+    agent.ended.whenComplete { _, _ ->
+      atClose = run.thread.visit to run.thread.sessionId
+      // The other window tries again in this moment: it comes too late, and nothing goes to the agent that is ended.
+      run.session.tryReturnAgain()
+      run.hears("From the other")
+    }
+    assertTrue(run.session.startNewAfterVisit())
+    assertEquals(null to null, atClose)
+    run.await("the message went") { run.sent().size == 2 && !run.session.busy }
+    assertEquals(null to false, run.agents.made.last().let { it.askedToResume to it.onlyResume })
+    assertFalse(run.session.startNewAfterVisit(), "once")
+  }
+
+  @Test
+  fun `a second try that came first keeps the conversation`() = visitTest { run ->
+    val session = run.thread.sessionId!!
+    run.store.update(run.id) { it.copy(visit = TerminalVisit("v1", "claude-test", session, state = VisitState.BACK)) }
+    assertFalse(run.store.endVisit(run.id, "v1") { it.copy(sessionId = null) })
+    assertEquals(VisitState.BACK to session, run.state to run.thread.sessionId)
+  }
+
+  @Test
+  fun `a Stop while the terminal is being started reaches the start, and there is no complaint`() = visitTest { run ->
+    val result = run.go {
+      assertFalse(run.link.launchOver(run.id))
+      run.session.stop()
+      assertTrue(run.link.launchOver(run.id), "whoever launches the program is told")
+      VisitStart(null, "it was stopped")
+    }
+    assertEquals(HandOver.Ended, result)
+    assertNull(run.thread.visit)
+    assertNull(run.session.visitProblem.value)
+    // The tab is there already, and its program was not launched yet.
+    assertEquals(HandOver.InTerminal, run.go())
+    run.session.stop()
+    assertTrue(run.link.launchOver(run.id))
+    run.program.complete(null)
+    run.await("it is as before") { run.thread.visit == null && run.link.runs.isEmpty() }
+    assertNull(run.session.visitProblem.value)
+    run.says("Again")
+    assertEquals(listOf("Hello", "Again"), run.sent())
   }
 }

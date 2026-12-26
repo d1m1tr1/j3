@@ -19,24 +19,40 @@ internal class VisitExit(
                         arrayOf(question.keep, question.leave), 0, 0, Messages.getWarningIcon())
   },
 ) : ApplicationListener {
-  /** The stays that the user agreed to end, and when: the windows close after j3 has asked, and a window after its workspace was changed. */
-  private var agreed = emptySet<String>()
-  private var agreedAt = 0L
+  /** The [stays] that the user agreed to end, [at] that time. */
+  private class Agreed(val stays: Set<String>, val at: Long)
+
+  /** What the user agreed to last: the windows close after j3 has asked, and a window after its workspace was changed. */
+  @Volatile private var agreed: Agreed? = null
 
   override fun canExitApplication(): Boolean = confirm("quit", there())
   override fun canRestartApplication(): Boolean = confirm("restart", there())
 
   /** Whether a window may close in whose terminals the stays [here] go on. */
-  fun mayClose(here: Set<String>): Boolean = (agreed.containsAll(here) && now() - agreedAt <= AGREED_MS) || confirm("close", here)
+  fun mayClose(here: Set<String>): Boolean = agreed?.let { it.stays.containsAll(here) && now() - it.at <= AGREED_MS } == true || confirm("close", here)
+
+  /**
+   * Runs [change], which may close a window at its end, when [may], which asks about it, says so. What the user agreed
+   * to for it counts for as long as it runs. Whether it ran.
+   */
+  suspend fun during(may: suspend () -> Boolean, change: suspend () -> Unit): Boolean {
+    if (!may()) return false
+    val mine = agreed
+    try {
+      change()
+    }
+    finally {
+      // It failed or was stopped: the window is still there, and asks when it closes.
+      if (agreed === mine) agreed = null
+    }
+    return true
+  }
 
   private fun confirm(how: String, ending: Set<String>): Boolean {
     if (ending.isEmpty()) return true
     val window = if (how == "close") ".close" else ""
     val yes = ask(VisitQuestion(visitWord("exit.$how", ending.size), visitWord("exit.text$window", ending.size), visitWord("exit.keep$window"), visitWord("exit.leave.$how"))) == 1
-    if (yes) {
-      agreed = ending
-      agreedAt = now()
-    }
+    if (yes) agreed = Agreed(ending, now())
     return yes
   }
 }

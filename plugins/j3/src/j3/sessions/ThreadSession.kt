@@ -5520,11 +5520,14 @@ class ThreadSession(
     val session = thread.sessionId ?: return HandOver.Refused(VisitRefusal.NO_SESSION)
     val folder = thread.workDir
     if (!Files.isDirectory(Path.of(folder))) return HandOver.Refused(VisitRefusal.FOLDER)
-    // A session of this thread that was closed before this one was made can have an agent that still ends: j3 knows it by its folder.
+    // A session of this thread that was closed before this one was made can have an agent that still ends. One whose stop
+    // is over and left a process is waited for, too; one whose stop could not tell will never be known to be gone.
     val until = System.nanoTime() + closingWaitMs * 1_000_000
-    while (ending.endsIn { it == folder }.any { !it.isDone }) {
+    while (true) {
+      val left = ending.endsOf(threadId)
+      if (left.isEmpty()) break
       if (over()) return HandOver.Ended
-      if (System.nanoTime() >= until) return HandOver.NotClosed
+      if (System.nanoTime() >= until || left.any(::cannotTell)) return HandOver.NotClosed
       delay(20)
     }
     val (place, taken) = coroutineScope {
@@ -5536,7 +5539,7 @@ class ThreadSession(
     val visit = j3.threads.TerminalVisit(UUID.randomUUID().toString(), thread.agentId, session, place?.cursor, place?.lastId, taken?.index, System.currentTimeMillis(), j3.threads.VisitState.IN_TERMINAL)
     val before = thread.visit
     // Known before it is noted: a session of the thread that is made meanwhile waits for it, and does not take the thread back.
-    val run = VisitLink.Run(visit.id, before)
+    val run = VisitLink.Run(visit.id, before, over)
     if (visits.runs.putIfAbsent(threadId, run) != null) return HandOver.Refused(VisitRefusal.AWAY)
     fun none() {
       store.undoVisit(threadId, visit.id, before)
@@ -5552,7 +5555,7 @@ class ThreadSession(
       }
       if (over()) return HandOver.Ended
       val started = start(visit, folder)
-      ended = started.ended ?: return if (run.endAsked) HandOver.Ended else HandOver.NotStarted(started.problem)
+      ended = started.ended ?: return if (run.over) HandOver.Ended else HandOver.NotStarted(started.problem)
     }
     catch (e: Exception) {
       rethrowControlFlowException(e)
@@ -5570,6 +5573,10 @@ class ThreadSession(
     return HandOver.InTerminal
   }
 
+  /** Whether the stop behind [end] is over and does not know what is left of its agent. */
+  private fun cannotTell(end: java.util.concurrent.CompletableFuture<j3.agents.AgentEnd>): Boolean =
+    end.isDone && (end.isCompletedExceptionally || end.getNow(null)?.unsure != false)
+
   /** Waits for the end of the program of [run], and takes the thread back then. A session that was closed meanwhile only notes the end: the next one takes the thread back. */
   private fun follow(run: VisitLink.Run, closesBefore: Int) {
     scope.launch(Dispatchers.IO) {
@@ -5577,7 +5584,7 @@ class ThreadSession(
       try {
         if (exit != null) store.visitReturns(threadId, run.visitId, System.currentTimeMillis())
         // Nothing ever ran there: there is nothing to come back from.
-        else if (store.undoVisit(threadId, run.visitId, run.before)) _visitProblem.value = HandOver.NotStarted(null)
+        else if (store.undoVisit(threadId, run.visitId, run.before) && !run.over) _visitProblem.value = HandOver.NotStarted(null)
       }
       finally {
         visits.runs.remove(threadId, run)
@@ -5680,10 +5687,29 @@ class ThreadSession(
   /** The user gives the conversation that does not open again up: the agent begins a new one, and gets what the thread shows. False when that is not the case any more. */
   internal suspend fun startNewAfterVisit(): Boolean {
     val visit = store.get(threadId)?.visit?.takeIf { it.state == j3.threads.VisitState.CANNOT_RETURN } ?: return false
-    endAgentSession()
-    if (!store.endVisit(threadId, visit.id)) return false
-    goOn(closes.get())
-    return true
+    val closesBefore = synchronized(gate) {
+      if (leaving || retired) return false
+      // Nothing goes to an agent before the one of the old conversation is gone.
+      leaving = true
+      closes.get()
+    }
+    return try {
+      withContext(NonCancellable) {
+        // Another window may try again in this moment: one write says who was first, and only then something is ended.
+        val newest = newestHandover(store.transcript(threadId), store.get(threadId)?.segment)
+        store.endVisit(threadId, visit.id) { sessionOver(it, newest?.attempt) }.also { mine ->
+          if (mine) {
+            dropConnection()
+            settleAside()
+          }
+        }
+      }
+    }
+    finally {
+      synchronized(gate) { leaving = false }
+      // Also what the other window let go meanwhile.
+      goOn(closesBefore)
+    }
   }
 
   /** How long the looks at the folder of a review may take at one end, the waits for other git commands of j3 included: the next message waits for them. */
@@ -6151,9 +6177,12 @@ class ThreadSession(
     // Before the thread says that it was cut back: work of the old agent that is read later would stand after the cut.
     settleAside()
     val newest = newestHandover(store.transcript(threadId), store.get(threadId)?.segment)
-    // What that session cost and how full its context was is over with it. The account's limits are not.
-    store.update(threadId) { sessionEnded(it, newest?.attempt, talk.secretsOf(threadId)) { store.nextTitleNumber(threadId, it) } }
+    store.update(threadId) { sessionOver(it, newest?.attempt) }
   }
+
+  /** [thread] without its agent's session. What that session cost and how full its context was is over with it. The account's limits are not. */
+  private fun sessionOver(thread: j3.threads.J3Thread, settled: String?): j3.threads.J3Thread =
+    sessionEnded(thread, settled, talk.secretsOf(threadId)) { store.nextTitleNumber(threadId, thread) }
 
   /**
    * Reads what the agent did by itself in the turns that no worker took, now that its connection is closed: into the
@@ -9406,7 +9435,7 @@ class ThreadSession(
       }
       else -> return false
     }
-    folder?.let { ending.note(it, agent.ended) }
+    folder?.let { ending.note(it, agent.ended, threadId) }
     if (agent.ended != null) {
       val closing = Closing(this.agent.name, agent.ended, agent.exited, emptyList())
       letGo.removeAll(::hasEnded)
@@ -9564,14 +9593,14 @@ class ThreadSession(
  */
 class EndingAgents {
   /** [ended] is the agent's own end, or [UNSURE] once that end is over and could not tell: no process is held then. */
-  private class Entry(val folder: String, @Volatile var ended: java.util.concurrent.CompletableFuture<j3.agents.AgentEnd>)
+  private class Entry(val folder: String, val threadId: String?, @Volatile var ended: java.util.concurrent.CompletableFuture<j3.agents.AgentEnd>)
 
   private val entries = ArrayList<Entry>()
 
-  /** Notes an agent that was started in [folder] and is let go now. Nothing is noted without [ended]. */
-  fun note(folder: String, ended: java.util.concurrent.CompletableFuture<j3.agents.AgentEnd>?) {
+  /** Notes an agent of the thread [threadId] that was started in [folder] and is let go now. Nothing is noted without [ended]. */
+  fun note(folder: String, ended: java.util.concurrent.CompletableFuture<j3.agents.AgentEnd>?, threadId: String? = null) {
     if (ended == null) return
-    val entry = Entry(folder, ended)
+    val entry = Entry(folder, threadId, ended)
     synchronized(entries) {
       prune()
       entries += entry
@@ -9611,6 +9640,10 @@ class EndingAgents {
   /** The ends of the agents that are not known to have ended and were started in a folder that [same] accepts. */
   fun endsIn(same: (folder: String) -> Boolean): List<java.util.concurrent.CompletableFuture<j3.agents.AgentEnd>> =
     open().filter { same(it.folder) }.map { it.ended }
+
+  /** The ends of the agents of the thread [threadId] that are not known to have ended, whichever of its sessions let them go. */
+  internal fun endsOf(threadId: String): List<java.util.concurrent.CompletableFuture<j3.agents.AgentEnd>> =
+    open().filter { it.threadId == threadId }.map { it.ended }
 }
 
 /** Waits until all of [ends] are complete, for at most [limitMs] in all. False on a timeout, an interrupt, or a failed end. */

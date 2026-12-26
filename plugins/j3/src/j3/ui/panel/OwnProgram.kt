@@ -17,23 +17,28 @@ internal class OwnStart(val program: OwnTerminal, val folder: String, val identi
 internal fun sameFolder(folder: String, identity: String): Boolean =
   stillProven(runCatching { Path.of(folder).toRealPath().toString() }.getOrNull(), folder) && folderIdentity(Path.of(folder)) == identity
 
+/** The one of the [open] windows whose terminal `Show terminal` shows: where the program runs, and one with the tab of a program that ended only when none runs. Null when none has one. */
+internal fun <W> windowToShow(open: List<W>, runs: (W) -> Boolean, hasTab: (W) -> Boolean): W? = open.firstOrNull(runs) ?: open.firstOrNull(hasTab)
+
 /**
  * The process of the agent's own program, from before its start to its end, whatever becomes of its tab: [ended] comes
  * once, when the process is gone, with its exit code, or with null when none came. The tab does not say it: a process
  * can be there before the terminal has it, and one whose tab was closed meanwhile never gets there. For any thread.
  */
-internal class OwnProcess(private val ended: (Int?) -> Unit) {
+internal class OwnProcess(private val stopped: () -> Boolean = { false }, private val ended: (Int?) -> Unit) {
   private enum class At { WAITING, STARTING, OVER }
 
   private var at = At.WAITING
 
-  /** The process that [make] gives. It is not asked when the tab was closed before. */
-  fun start(make: () -> Process): Process {
+  /** The process that [make] gives, after [look] found nothing against it. It is not asked when the tab was closed before, or when a Stop came until then ([stopped]). */
+  fun start(look: () -> Unit = {}, make: () -> Process): Process {
     synchronized(this) {
       if (at != At.WAITING) throw java.io.IOException("the terminal was closed")
       at = At.STARTING
     }
     val process = try {
+      look()
+      if (stopped()) throw java.io.IOException("it was stopped")
       make()
     }
     catch (e: Throwable) {
@@ -66,9 +71,8 @@ internal class OwnProgramRunner(project: Project, val start: OwnStart) : LocalTe
   override fun createTtyConnector(startupOptions: ShellStartupOptions): TtyConnector {
     val size = startupOptions.initialTermSize
     val argv = start.program.argv
-    val process = start.process.start {
-      // A folder that went, or was replaced, since it was looked at: the program would go on in another place.
-      if (!sameFolder(start.folder, start.identity)) throw java.io.IOException("the folder is gone")
+    // A folder that went, or was replaced, since it was looked at: the program would go on in another place.
+    val process = start.process.start(look = { if (!sameFolder(start.folder, start.identity)) throw java.io.IOException("the folder is gone") }) {
       val line = PtyCommandLine(argv)
         .withInitialColumns(size?.columns ?: 80).withInitialRows(size?.rows ?: 24)
         .withWorkingDirectory(Path.of(start.folder))

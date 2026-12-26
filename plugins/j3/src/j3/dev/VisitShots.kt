@@ -189,7 +189,7 @@ private suspend fun window(project: Project, repository: String, theme: String, 
     val started = CompletableDeferred<String?>()
     val result = withContext(Dispatchers.IO) {
       sessions.getOrNull(id)?.handOver { _, folder ->
-        terminals.runOwnProgram(id, visitWord("tab.name", "Claude Code", TITLE), folder, OwnTerminal(listOf(program), mapOf("TERM" to "xterm-256color")), { started.complete(it) }, { ended.complete(it) })
+        terminals.runOwnProgram(id, visitWord("tab.name", "Claude Code", TITLE), folder, OwnTerminal(listOf(program), mapOf("TERM" to "xterm-256color")), { false }, { started.complete(it) }, { ended.complete(it) })
         started.await()?.let { VisitStart(null, it) } ?: VisitStart(ended)
       }
     }

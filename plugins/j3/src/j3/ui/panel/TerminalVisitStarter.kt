@@ -61,21 +61,23 @@ class TerminalVisitStarter(private val project: Project, private val scope: Coro
 
   private suspend fun start(threadId: String, name: String, visit: TerminalVisit, folder: String): VisitStart {
     val program = ownTerminal(visit.agentId, visit.sessionId) ?: return VisitStart(null)
-    // The line over the box offered `End and return` meanwhile.
-    if (VisitLink.shared.endAsked(threadId)) return VisitStart(null)
+    // The line over the box offered `End and return` meanwhile, or a Stop came. It is asked again right before the launch.
+    val stopped = { VisitLink.shared.launchOver(threadId) }
+    if (stopped()) return VisitStart(null)
     val started = CompletableDeferred<String?>()
     val ended = CompletableDeferred<Int?>()
     val title = ThreadSessions.getInstance().store.get(threadId)?.title.orEmpty()
-    project.service<ThreadTerminals>().runOwnProgram(threadId, visitWord("tab.name", name, title), folder, program, { started.complete(it) }, { ended.complete(it) })
+    project.service<ThreadTerminals>().runOwnProgram(threadId, visitWord("tab.name", name, title), folder, program, stopped, { started.complete(it) }, { ended.complete(it) })
     started.await()?.let { return VisitStart(null, it) }
-    if (VisitLink.shared.endAsked(threadId)) end(threadId)
+    if (stopped()) end(threadId)
     return VisitStart(ended)
   }
 
   /** `Show terminal`. The terminal is in the window in which it was opened: that one comes to the front. */
   fun show(threadId: String) {
     scope.launch(Dispatchers.EDT) {
-      val there = ProjectManager.getInstance().openProjects.firstOrNull { !it.isDisposed && it.serviceIfCreated<ThreadTerminals>()?.hasOwnProgram(threadId) == true } ?: project
+      val open = ProjectManager.getInstance().openProjects.filter { !it.isDisposed }
+      val there = windowToShow(open, { it.serviceIfCreated<ThreadTerminals>()?.runsOwnProgram(threadId) == true }, { it.serviceIfCreated<ThreadTerminals>()?.hasOwnProgram(threadId) == true }) ?: project
       if (there != project) ProjectUtil.focusProjectWindow(there, true)
       front(there, threadId)
     }

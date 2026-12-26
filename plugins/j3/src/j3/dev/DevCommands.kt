@@ -3410,7 +3410,7 @@ internal class DevCommands : ProjectActivity {
     suspend fun run(argv: List<String>): Pair<String?, kotlinx.coroutines.CompletableDeferred<Int?>> {
       val started = kotlinx.coroutines.CompletableDeferred<String?>()
       val ended = kotlinx.coroutines.CompletableDeferred<Int?>()
-      terminals.runOwnProgram(thread.id, name, thread.projectPath, j3.agents.OwnTerminal(argv, env), { started.complete(it) }) { ended.complete(it) }
+      terminals.runOwnProgram(thread.id, name, thread.projectPath, j3.agents.OwnTerminal(argv, env), { false }, { started.complete(it) }) { ended.complete(it) }
       return started.await() to ended
     }
     suspend fun process() = withContext(Dispatchers.EDT) { terminals.shown(thread.id)?.let { com.intellij.terminal.JBTerminalWidget.asJediTermWidget(it.widget.widget)?.processTtyConnector?.process } }

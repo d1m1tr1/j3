@@ -68,4 +68,22 @@ class OwnProcessTest {
     own.closed()
     assertEquals(listOf<Int?>(null), said)
   }
+
+  @Test
+  fun `a Stop while the folder is looked at launches nothing`() {
+    var stopped = false
+    val own = OwnProcess({ stopped }) { exit -> said += exit; first.complete(Unit) }
+    var made = false
+    assertThrows(IOException::class.java) { own.start(look = { stopped = true }) { made = true; shell("exit 3") } }
+    assertFalse(made)
+    assertEquals(listOf<Int?>(null), said)
+  }
+
+  @Test
+  fun `the window whose program runs is shown, and one with an ended tab only when none runs`() {
+    val open = listOf("a", "b", "c")
+    assertEquals("b", windowToShow(open, runs = { it == "b" }, hasTab = { it == "a" || it == "b" }))
+    assertEquals("a", windowToShow(open, runs = { false }, hasTab = { it == "a" || it == "b" }))
+    assertEquals(null, windowToShow(open, runs = { false }, hasTab = { false }))
+  }
 }

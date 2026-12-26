@@ -83,19 +83,23 @@ class VisitStart(val ended: Deferred<Int?>?, val problem: String? = null)
 /** What a stay in the terminal needs of the world around the session. */
 open class VisitLink internal constructor() {
   /** The programs that run in terminals now, by thread. One for the app: a session that is made anew finds the one of its thread. */
-  internal class Run(val visitId: String, val before: TerminalVisit?) {
+  internal class Run(val visitId: String, val before: TerminalVisit?, private val stopped: () -> Boolean = { false }) {
     /** The exit code of the program, or null when none ever ran. */
     val ended = CompletableDeferred<Int?>()
 
     @Volatile var endAsked = false
+
+    /** Whether the program is not to be launched any more: the user asked for the end of the stay, or a Stop or a close of the thread came since it was prepared. */
+    val over: Boolean get() = endAsked || stopped()
   }
 
   internal val runs = ConcurrentHashMap<String, Run>()
 
-  /** The user ends the stay of [threadId]. Its terminal may not be there yet: whoever starts it asks [endAsked]. */
+  /** The user ends the stay of [threadId]. Its terminal may not be there yet: whoever starts it asks [launchOver]. */
   internal fun askEnd(threadId: String) { runs[threadId]?.endAsked = true }
 
-  internal fun endAsked(threadId: String): Boolean = runs[threadId]?.endAsked == true
+  /** Whether the program of [threadId] is not to be launched any more ([Run.over]): asked up to the moment of its launch. For any thread. */
+  internal fun launchOver(threadId: String): Boolean = runs[threadId]?.over == true
 
   /** One return at a time for each thread, whichever of its sessions does it. */
   internal val returning = ConcurrentHashMap<String, Mutex>()
