@@ -1704,6 +1704,7 @@ class ThreadSession(
       thread == null || synchronized(gate) { retired } -> "closed.deleted"
       thread.archivedAt != null -> "closed.archived"
       thread.state == ThreadState.SETTLED -> "closed.settled"
+      thread.away -> "closed.terminal"
       else -> "fit.closed"
     })
   }
@@ -1715,8 +1716,8 @@ class ThreadSession(
     return switchWord("back.taken", agent.name, last.agentName)
   }
 
-  /** Whether another agent can be put on [thread] at all: not on one that is settled or archived. */
-  private fun takesAgent(thread: j3.threads.J3Thread): Boolean = thread.state != ThreadState.SETTLED && thread.archivedAt == null
+  /** Whether another agent can be put on [thread] at all: not on one that is settled, archived or in the terminal. */
+  private fun takesAgent(thread: j3.threads.J3Thread): Boolean = thread.state != ThreadState.SETTLED && thread.archivedAt == null && !thread.away
 
   /** Whether a new agent finds more in the notes than their empty headings. After a rewind they are kept from it. Notes that cannot be read count as notes. */
   private fun namesNotes(visible: List<TranscriptItem>): Boolean {
@@ -2301,7 +2302,7 @@ class ThreadSession(
     }
     if (persistHeld) syncHeldOnDisk()
     if (token == null && origin != MessageOrigin.USER) noteThreadsHeld()
-    if (origin == MessageOrigin.USER) _visitNotStarted.value = false
+    if (origin == MessageOrigin.USER) _visitProblem.value = null
     if (token is Long) launchWorker(token, alone = alone) else heldLook.trySend(Unit)
     // One that did not get into a turn was told of there. During a change of agent the thread has the old one still.
     if (origin == MessageOrigin.USER && !steered && !changing) sent()
@@ -5444,9 +5445,9 @@ class ThreadSession(
     }
   }
 
-  /** Whether the last try to go on in a terminal started no program: the chat says so until the next message or try. */
-  val visitNotStarted: StateFlow<Boolean> get() = _visitNotStarted
-  private val _visitNotStarted = MutableStateFlow(false)
+  /** What came of the last try to go on in a terminal when it started no program: the chat says it until the next message or try. Null for nothing to say. */
+  val visitProblem: StateFlow<HandOver?> get() = _visitProblem
+  private val _visitProblem = MutableStateFlow<HandOver?>(null)
 
   internal fun referredForTest(): Set<Int> = referredCheckpoints()
 
@@ -5510,11 +5511,11 @@ class ThreadSession(
       publishHold()
       stops to closes.get()
     } }
-    _visitNotStarted.value = false
+    _visitProblem.value = null
     fun over() = synchronized(gate) { retired || (stops to closes.get()) != seen }
     try {
       val result = withContext(NonCancellable) { leave(::over, seen.second, start) }
-      if (result is HandOver.NotStarted) _visitNotStarted.value = true
+      if (result is HandOver.NotStarted || result is HandOver.NotClosed) _visitProblem.value = result
       result
     }
     finally {
@@ -5586,7 +5587,7 @@ class ThreadSession(
       try {
         if (exit != null) store.visitReturns(threadId, run.visitId, System.currentTimeMillis())
         // Nothing ever ran there: there is nothing to come back from.
-        else if (store.undoVisit(threadId, run.visitId, run.before)) _visitNotStarted.value = true
+        else if (store.undoVisit(threadId, run.visitId, run.before)) _visitProblem.value = HandOver.NotStarted(null)
       }
       finally {
         visits.runs.remove(threadId, run)
@@ -6057,6 +6058,19 @@ class ThreadSession(
       val target = snapshots.list().firstOrNull { it.index == number } ?: return@withContext null
       val now = snapshots.snapshot("when compared") ?: return@withContext null
       SnapshotComparison(target, now, snapshots.changedPaths(target, now))
+    }
+  }
+
+  /** What changed between the snapshots with the numbers [from] and [to]. Null when they are not kept any more. */
+  suspend fun compareSnapshots(from: Int, to: Int): SnapshotComparison? {
+    val folder = snapshotFolder() ?: return null
+    return withContext(Dispatchers.IO) {
+      afterSnapshot?.join()
+      val snapshots = checkpoints(folder)
+      val kept = snapshots.list()
+      val first = kept.firstOrNull { it.index == from } ?: return@withContext null
+      val second = kept.firstOrNull { it.index == to } ?: return@withContext null
+      (snapshots.compare(first, second) as? j3.checkpoints.ComparisonResult.Done)?.let { SnapshotComparison(first, second, it.paths) }
     }
   }
 

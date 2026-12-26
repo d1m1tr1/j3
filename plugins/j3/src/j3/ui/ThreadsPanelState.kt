@@ -231,6 +231,8 @@ fun threadStatus(thread: J3Thread, selected: Boolean = false, nowMs: Long = Syst
   ThreadState.WAITING -> if (thread.question) ThreadStatus.QUESTION else ThreadStatus.APPROVAL
   ThreadState.SETTLED -> ThreadStatus.SETTLED
   ThreadState.IDLE -> when {
+    // It goes on in the terminal: whatever was before that is not what the thread is at.
+    inTerminal(thread) -> ThreadStatus.WORKING
     j3.talk.asksOnGitHub(thread) != null -> ThreadStatus.CONTINUE
     thread.outcome == TurnOutcome.FAILED -> ThreadStatus.FAILED
     // Like a failure, shown whether or not it was seen; unlike one, over by itself when the limit resets.
@@ -252,8 +254,11 @@ fun threadStatus(thread: J3Thread, selected: Boolean = false, nowMs: Long = Syst
  */
 fun worksBehind(thread: J3Thread, status: ThreadStatus): Boolean = thread.state == ThreadState.IDLE && status == ThreadStatus.WORKING
 
-/** Since when what a thread does behind its last reply goes on: its live work, else what it waits for on GitHub. Null when not known. */
-private fun behindSince(thread: J3Thread): Long? = thread.live.since ?: thread.waits.filter { it.outcome == null }.minOfOrNull { it.startedAt }
+/** Whether [thread] goes on in the agent's own terminal program, or comes back from there in this moment (#30). */
+fun inTerminal(thread: J3Thread): Boolean = thread.visit?.state.let { it == j3.threads.VisitState.IN_TERMINAL || it == j3.threads.VisitState.RETURNING }
+
+/** Since when what a thread does behind its last reply goes on: its stay in the terminal, its live work, else what it waits for on GitHub. Null when not known. */
+private fun behindSince(thread: J3Thread): Long? = if (inTerminal(thread)) thread.visit?.startedAt else thread.live.since ?: thread.waits.filter { it.outcome == null }.minOfOrNull { it.startedAt }
 
 data class ThreadRow(
   val threadId: String, val title: String, val subtitle: String,
@@ -268,6 +273,8 @@ data class ThreadRow(
   val replyDone: Boolean = false,
   /** How [time] is said, when it is said in words of its own (`22 minutes`); null: as it is drawn. */
   val timeSaid: String? = null,
+  /** The thread goes on in the agent's own terminal program (#30). */
+  val inTerminal: Boolean = false,
   /** The project's name, for searching. */
   val project: String = "",
   /** Something short about the status, at the row's right: `resets in 1h 12m`. */
@@ -354,8 +361,8 @@ data class ThreadRow(
 /** The tone of a state word and of the second line of a row. */
 enum class RowTone { Quiet, Success, Warning, Danger }
 
-/** The state word on line 1 of a row, its [tone], and the [dot] beside it. */
-data class StateWord(val word: String, val tone: RowTone, val dot: j3.ui.kit.DotState)
+/** The state word on line 1 of a row, its [tone], and the [dot] beside it; none for a thread in the terminal, where j3 sees no work. */
+data class StateWord(val word: String, val tone: RowTone, val dot: j3.ui.kit.DotState?)
 
 /**
  * Line 2 of a row: [lead], then [code] in the code style, then [tail], all in [tone]. With [starter] the words are
@@ -432,6 +439,7 @@ fun tipParts(line: TipLine): TipParts {
 /** The state word of [row]: for a thread that needs the user, works, or was found by a message in such a state. Null for no word. */
 fun stateWord(row: ThreadRow): StateWord? {
   if (row.kind != RowKind.NEEDS_YOU && row.kind != RowKind.WORKING && row.kind != RowKind.FOUND) return null
+  if (row.inTerminal) return StateWord(j3.ui.chat.visitWord("row.state"), RowTone.Quiet, null)
   return when (row.status) {
     ThreadStatus.APPROVAL, ThreadStatus.QUESTION, ThreadStatus.CONTINUE -> StateWord(row.chip.ifEmpty { row.status.label }, RowTone.Warning, j3.ui.kit.DotState.Waiting)
     ThreadStatus.FAILED, ThreadStatus.LIMITED -> StateWord(row.status.label, RowTone.Danger, j3.ui.kit.DotState.Failed)
@@ -478,6 +486,7 @@ fun line2(row: ThreadRow): Line2? {
   if (row.kind == RowKind.FOUND) return Line2(row.subtitle)
   if (row.kind == RowKind.DRAFT) return row.startedBy?.let { Line2("$STARTED_BY ", starter = it) } ?: Line2("not started")
   if (oneLine(row)) return null
+  if (row.inTerminal) return Line2(j3.ui.chat.visitWord("line.went"))
   return when (row.status) {
     // After the reply, while its work lives: what is left (#79 L1).
     ThreadStatus.WORKING -> if (row.replyDone) Line2("", background = row.liveWork, replyDone = true) else {
@@ -1282,6 +1291,7 @@ fun threadsPanelState(
       subtitle = listOfNotNull(j3.threads.checkingText(thread.subagents).takeIf { kept(thread) && live }, subagentsText(thread), detail, "read-only".takeIf { thread.isReview }).joinToString(" · "),
       unread = isUnread(thread, inFront = thread.id == selectedId),
       liveWork = thread.liveWork,
+      inTerminal = inTerminal(thread),
       replyDone = worksBehind(thread, status) && thread.liveWork > 0,
       timeSaid = if (worksBehind(thread, status)) behindSince(thread)?.let { j3.ui.details.liveDurationSaid(nowMs - it) } else null,
       time = when {
@@ -1509,6 +1519,8 @@ internal fun endedWithSettle(settled: J3Thread): J3Thread = j3.talk.endIssuesOfS
 fun settleInStore(store: j3.threads.ThreadStore, threadId: String, settle: Boolean): J3Thread? {
   val thread = try {
     store.update(threadId) { now ->
+      // Its program works in the folder, and what it did is still to come back.
+      if (settle && inTerminal(now)) return@update now
       val next = stateAfterSettle(now.state, settle)?.let { now.copy(state = it) } ?: return@update now
       if (settle) endedWithSettle(next) else next
     }

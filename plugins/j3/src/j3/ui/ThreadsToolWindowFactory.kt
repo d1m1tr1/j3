@@ -1070,7 +1070,10 @@ internal class ThreadsController(private val project: Project, private val scope
   }
 
   /** The name that is edited now, in the list or on a tab. */
-  internal val renames = ThreadRenaming(sessions.store::get, sessions.nameSaves) { words -> bars.say(SettleBar(RENAME_BAR, words, canUndo = false)) }
+  internal val renames = ThreadRenaming(sessions.store::get, sessions.nameSaves) { words -> sayBar(words) }
+
+  /** Says [words] in the bar of the list for a few seconds. */
+  internal fun sayBar(words: String) = bars.say(SettleBar(RENAME_BAR, words, canUndo = false))
 
   /** The thread whose row has the focus of the list, as the list says it. On the UI thread. */
   internal var focusedRow: String? = null
@@ -1088,23 +1091,38 @@ internal class ThreadsController(private val project: Project, private val scope
 
   /** Everything that can be done with a thread (board `RowMenu`), at the pointer. */
   fun showRowMenu(threadId: String) {
-    val popup = rowMenuPopup(threadId) ?: return
+    val at = java.awt.MouseInfo.getPointerInfo()?.location
+    scope.launch(Dispatchers.IO) {
+      // The session says whether the thread can go on in the terminal: it looks at the disk, so not on the UI thread.
+      val entry = visitEntryOf(threadId)
+      withContext(Dispatchers.EDT) { showRowMenu(threadId, entry, at) }
+    }
+  }
+
+  /** `Continue in Terminal` for the thread [threadId] as it is now; null when it can never go. Not for the UI thread. */
+  internal fun visitEntryOf(threadId: String): j3.ui.chat.VisitEntry? {
+    val thread = sessions.store.get(threadId)?.takeIf { j3.agents.goesOnInTerminal(it.agentId) } ?: return null
+    return j3.ui.chat.visitEntry((sessions.getOrNull(threadId) ?: return null).visitRefusal(), j3.agents.AgentDefinitions.byId(thread.agentId)?.name ?: thread.agentId)
+  }
+
+  private fun showRowMenu(threadId: String, terminal: j3.ui.chat.VisitEntry?, at: java.awt.Point?) {
+    val popup = rowMenuPopup(threadId, terminal) ?: return
     rowMenuFor.value = threadId
     popup.addListener(object : com.intellij.openapi.ui.popup.JBPopupListener {
       override fun onClosed(event: com.intellij.openapi.ui.popup.LightweightWindowEvent) {
         rowMenuFor.compareAndSet(threadId, null)
       }
     })
-    java.awt.MouseInfo.getPointerInfo()?.location?.let { popup.show(com.intellij.ui.awt.RelativePoint(it)) } ?: popup.showCenteredInCurrentWindow(project)
+    at?.let { popup.show(com.intellij.ui.awt.RelativePoint(it)) } ?: popup.showCenteredInCurrentWindow(project)
   }
 
   /** The menu of the row of the thread [threadId], as [rowMenu] lists it; null for a thread that is gone. On the UI thread. */
-  fun rowMenuPopup(threadId: String): com.intellij.openapi.ui.popup.ListPopup? {
+  fun rowMenuPopup(threadId: String, terminal: j3.ui.chat.VisitEntry? = null): com.intellij.openapi.ui.popup.ListPopup? {
     val thread = sessions.store.get(threadId) ?: return null
     // By the path alone: no file system here.
     val scratch = java.nio.file.Path.of(thread.projectPath).startsWith(j3.J3Paths.scratch())
     val browser = com.intellij.openapi.util.SystemInfo.isMac && j3.ui.web.browserEnabled()
-    val entries = rowMenu(thread, isUnread(thread, inFront = visibleId() == threadId), scratch, browser, com.intellij.openapi.util.SystemInfo.isMac)
+    val entries = rowMenu(thread, isUnread(thread, inFront = visibleId() == threadId), scratch, browser, com.intellij.openapi.util.SystemInfo.isMac, terminal)
     fun run(act: RowAct) {
       when (act) {
         RowAct.RENAME -> renames.begin(threadId, RenamePlace.ROW)
@@ -1120,6 +1138,7 @@ internal class ThreadsController(private val project: Project, private val scope
         RowAct.ARCHIVE -> archive(threadId)
         RowAct.NEW_ON_BRANCH -> newFrom(threadId, continues = false)
         RowAct.CONTINUE -> newFrom(threadId, continues = true)
+        RowAct.TERMINAL -> project.service<j3.ui.panel.TerminalVisitStarter>().go(threadId)
         RowAct.BROWSER -> if (sessions.store.get(threadId) != null) j3.ui.web.openBrowserTab(project, threadId)
         RowAct.PREVIEW -> j3.ui.web.openPreviewPopup(project, threadId)
         RowAct.DELETE -> delete(threadId)
@@ -1136,7 +1155,8 @@ internal class ThreadsController(private val project: Project, private val scope
         else if (entry.opens) group.add(object : DumbAwareAction(entry.text), OpensList {
           override fun actionPerformed(e: AnActionEvent) = run(entry.act)
         })
-        else group.add(object : DumbAwareAction(entry.text), RowIcon {
+        else group.add(object : DumbAwareAction(entry.text), RowIcon, RowWhy {
+          override val why: String? = entry.why
           override val rowIcon: javax.swing.Icon? = when (entry.act) {
             RowAct.BROWSER -> com.intellij.icons.AllIcons.General.Web
             RowAct.PREVIEW -> j3.ui.MenuIcons.of("terminal")
@@ -1145,13 +1165,15 @@ internal class ThreadsController(private val project: Project, private val scope
           init {
             keys[entry.act]?.let { id -> com.intellij.openapi.actionSystem.ActionManager.getInstance().getAction(id)?.let { copyShortcutFrom(it) } }
           }
+          override fun getActionUpdateThread() = com.intellij.openapi.actionSystem.ActionUpdateThread.BGT
+          override fun update(e: AnActionEvent) { e.presentation.isEnabled = entry.why == null }
           override fun actionPerformed(e: AnActionEvent) = run(entry.act)
         })
       }
     }
     val group = DefaultActionGroup().also { fill(it, entries) }
     val component = com.intellij.openapi.wm.WindowManager.getInstance().getFrame(project)?.rootPane ?: return null
-    return j3.ui.selectPopup(null, group, com.intellij.ide.DataManager.getInstance().getDataContext(component), icons = true)
+    return j3.ui.selectPopup(null, group, com.intellij.ide.DataManager.getInstance().getDataContext(component), showDisabled = true, icons = true)
   }
 
   /** The swatches of the colour labels for the thread [threadId], at the pointer: a pick is kept with the thread. On the UI thread. */
@@ -1517,6 +1539,8 @@ internal class ThreadsController(private val project: Project, private val scope
                                   scratch = scratch, ownFolder = scratch && Scratch.isOwnFolder(thread.projectPath))
     val answer = Messages.showYesNoDialog(project, question, "Delete Thread", "Delete", "Cancel", null)
     if (answer != Messages.YES) return
+    // It may have gone to the terminal while the question stood.
+    if (sessions.store.get(threadId)?.let(::inTerminal) == true) return
     project.service<ThreadFiles>().close(threadId)
     project.service<j3.ui.diff.DiffTabs>().close(threadId)
     // Not here: this is the UI thread, and closing a session can wait.

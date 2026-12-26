@@ -80,12 +80,38 @@ internal object SwitchDialogSize {
   const val narrowWindow = 520
 }
 
+/** The question before a change of agent. */
+@Composable
+internal fun SwitchQuestionView(question: SwitchQuestion, pressed: Boolean, narrow: Boolean = false, held: () -> Boolean = { false }, maxHeight: Int = Int.MAX_VALUE, onCancel: () -> Unit, onSwitch: (SwitchQuestion) -> Unit) =
+  AgentQuestionView(question.agentId, question.agentName, question.title, switchWord("ask.cancel"), switchWord("ask.switch"), pressed, narrow, held, maxHeight, onCancel, { onSwitch(question) }) {
+    question.stops?.let { stops ->
+      QuestionRow(switchWord("ask.stops"), narrow, Kit.colors.warning, Modifier.semantics { liveRegion = LiveRegionMode.Polite }) { StopsWords(stops, narrow) }
+    }
+    question.keeps?.let { keeps ->
+      QuestionRow(switchWord("ask.keeps"), narrow, Kit.colors.warning) { KeepsWords(keeps, question.keepsCommand, narrow) }
+    }
+    QuestionRow(switchWord("ask.sent"), narrow) { Said(question.sent) }
+    QuestionRow(switchWord("ask.notTold"), narrow) { Said(question.notTold) }
+    question.mode?.let { QuestionRow(switchWord("ask.mode"), narrow) { Said(it) } }
+  }
+
+/** The question before a thread goes on in the terminal program of the agent [agentName] (board `ContinueInTerminal`, C1). */
+@Composable
+internal fun VisitQuestionView(agentId: String, agentName: String, narrow: Boolean = false, maxHeight: Int = Int.MAX_VALUE, onCancel: () -> Unit, onOpen: () -> Unit) =
+  AgentQuestionView(agentId, agentName, visitWord("ask.title", agentName), visitWord("ask.cancel"), visitWord("ask.open"), false, narrow, { false }, maxHeight, onCancel, onOpen) {
+    QuestionRow(visitWord("ask.here"), narrow) { Said(visitWord("ask.here.text")) }
+    QuestionRow(visitWord("ask.there"), narrow) { Said(visitWord("ask.there.text", agentName)) }
+  }
+
 /**
- * The question before a change of agent. Cancel has the focus. Enter presses the button that has it, on its way up, and
+ * A question about the agent [agentName] with its [title] and [rows], a button that cancels and one that goes on. Cancel has the focus. Enter presses the button that has it, on its way up, and
  * Esc cancels. While [held] says that the key of the pick is still down, that key does nothing until it was let go.
  */
 @Composable
-internal fun SwitchQuestionView(question: SwitchQuestion, pressed: Boolean, narrow: Boolean = false, held: () -> Boolean = { false }, maxHeight: Int = Int.MAX_VALUE, onCancel: () -> Unit, onSwitch: (SwitchQuestion) -> Unit) {
+private fun AgentQuestionView(
+  agentId: String, agentName: String, title: String, cancelWord: String, goWord: String, pressed: Boolean, narrow: Boolean, held: () -> Boolean, maxHeight: Int,
+  onCancel: () -> Unit, onGo: () -> Unit, rows: @Composable () -> Unit,
+) {
   val cancel = remember { FocusRequester() }
   val switch = remember { FocusRequester() }
   val onIt = rememberRowShown()
@@ -113,7 +139,7 @@ internal fun SwitchQuestionView(question: SwitchQuestion, pressed: Boolean, narr
       if (armed && down == null) down = key
     }
     else if (event.type == KeyEventType.KeyUp) {
-      if (armed && down == key) { if (onIt.focused) onSwitch(question) else onCancel() }
+      if (armed && down == key) { if (onIt.focused) onGo() else onCancel() }
       down = null
     }
     return true
@@ -122,23 +148,15 @@ internal fun SwitchQuestionView(question: SwitchQuestion, pressed: Boolean, narr
     val side = if (narrow) S.s4 else S.s6
     Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(start = side, end = side, top = side, bottom = S.s4), verticalArrangement = Arrangement.spacedBy(S.s3)) {
       Row(horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically) {
-        AgentBadge(question.agentId, question.agentName, size = BadgeSize.Inline)
-        BasicText(question.title, Modifier.semantics { heading() }, style = Kit.type.title.copy(color = Kit.colors.ink))
+        AgentBadge(agentId, agentName, size = BadgeSize.Inline)
+        BasicText(title, Modifier.semantics { heading() }, style = Kit.type.title.copy(color = Kit.colors.ink))
       }
-      question.stops?.let { stops ->
-        QuestionRow(switchWord("ask.stops"), narrow, Kit.colors.warning, Modifier.semantics { liveRegion = LiveRegionMode.Polite }) { StopsWords(stops, narrow) }
-      }
-      question.keeps?.let { keeps ->
-        QuestionRow(switchWord("ask.keeps"), narrow, Kit.colors.warning) { KeepsWords(keeps, question.keepsCommand, narrow) }
-      }
-      QuestionRow(switchWord("ask.sent"), narrow) { Said(question.sent) }
-      QuestionRow(switchWord("ask.notTold"), narrow) { Said(question.notTold) }
-      question.mode?.let { QuestionRow(switchWord("ask.mode"), narrow) { Said(it) } }
+      rows()
     }
     Box(Modifier.fillMaxWidth().height(KitSpace.stroke).background(Kit.colors.border))
     Row(Modifier.fillMaxWidth().padding(horizontal = side, vertical = S.s3), horizontalArrangement = Arrangement.spacedBy(S.s2, Alignment.End)) {
-      KitButton(switchWord("ask.cancel"), onCancel, Modifier.focusRequester(cancel), state = onCancelIt)
-      KitButton(switchWord("ask.switch"), { if (!pressed) onSwitch(question) }, Modifier.focusRequester(switch), state = onIt)
+      KitButton(cancelWord, onCancel, Modifier.focusRequester(cancel), state = onCancelIt)
+      KitButton(goWord, { if (!pressed) onGo() }, Modifier.focusRequester(switch), state = onIt)
     }
   }
 }
@@ -224,25 +242,47 @@ internal class PickKey private constructor(private val code: Int) : AutoCloseabl
 
 /** The window of the question. It is modal: no message can go to the old agent while it asks. */
 internal class SwitchDialog(project: Project?, private val asking: SwitchAsking, private val key: PickKey?, private val narrow: Boolean, modal: Boolean = true) :
-  DialogWrapper(project, true, if (modal) IdeModalityType.IDE else IdeModalityType.MODELESS) {
-  private var panel: JComponent? = null
+  AgentQuestionDialog(project, switchWord("ask.window"), narrow, modal) {
+  init { init() }
 
-  init {
-    title = switchWord("ask.window")
-    isResizable = false
-    init()
-  }
-
-  override fun createCenterPanel(): JComponent = j3.ui.j3ComposePanel {
+  @Composable
+  override fun Question(maxHeight: Int) {
     LaunchedEffect(asking) {
       asking.over.await()
       close(OK_EXIT_CODE)
     }
     val question by asking.question.collectAsState()
     val pressed by asking.pressed.collectAsState()
-    Box(Modifier.fillMaxWidth().wrapContentHeight(Alignment.Top, unbounded = true).onSizeChanged { fit(it.height) }) {
-      question?.let { SwitchQuestionView(it, pressed, narrow, { key?.held == true }, maxHeight = mostHigh(), onCancel = asking::cancel, onSwitch = asking::press) }
-    }
+    question?.let { SwitchQuestionView(it, pressed, narrow, { key?.held == true }, maxHeight = maxHeight, onCancel = asking::cancel, onSwitch = asking::press) }
+  }
+
+  override fun doCancelAction() = asking.cancel()
+}
+
+/** The window of the question before a thread goes on in the terminal: [showAndGet] says whether it does. */
+internal class VisitDialog(project: Project?, private val agentId: String, private val agentName: String, private val narrow: Boolean, modal: Boolean = true) :
+  AgentQuestionDialog(project, visitWord("ask.window"), narrow, modal) {
+  init { init() }
+
+  @Composable
+  override fun Question(maxHeight: Int) = VisitQuestionView(agentId, agentName, narrow, maxHeight, onCancel = ::doCancelAction) { close(OK_EXIT_CODE) }
+}
+
+/** A window that is as high as its question. */
+internal abstract class AgentQuestionDialog(project: Project?, words: String, private val narrow: Boolean, modal: Boolean) :
+  DialogWrapper(project, true, if (modal) IdeModalityType.IDE else IdeModalityType.MODELESS) {
+  private var panel: JComponent? = null
+
+  init {
+    title = words
+    isResizable = false
+  }
+
+  @Composable
+  protected abstract fun Question(maxHeight: Int)
+
+  override fun createCenterPanel(): JComponent = j3.ui.j3ComposePanel {
+    Box(Modifier.fillMaxWidth().wrapContentHeight(Alignment.Top, unbounded = true).onSizeChanged { fit(it.height) }) { Question(mostHigh()) }
   }.also {
     panel = it
     it.preferredSize = JBUI.size(if (narrow) SwitchDialogSize.narrow else SwitchDialogSize.width, FIRST_HEIGHT)
@@ -277,8 +317,6 @@ internal class SwitchDialog(project: Project?, private val asking: SwitchAsking,
   override fun createActions(): Array<Action> = emptyArray()
   override fun createSouthPanel(): JComponent? = null
   override fun getPreferredFocusedComponent(): JComponent? = panel
-
-  override fun doCancelAction() = asking.cancel()
 
   private companion object {
     const val FIRST_HEIGHT = 250

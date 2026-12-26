@@ -229,6 +229,9 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
     com.intellij.openapi.application.ApplicationManager.getApplication().addApplicationListener(
       QueueExit(count = { sessions.all().sumOf { it.queued.value.size } }), this,
     )
+    com.intellij.openapi.application.ApplicationManager.getApplication().addApplicationListener(
+      VisitExit(count = { store.list().count { it.visit?.state == j3.threads.VisitState.IN_TERMINAL } }), this,
+    )
     // Below [sessions]: the notes that a quit or a crash lost are given once, off the UI thread.
     scope.launch(kotlinx.coroutines.Dispatchers.IO) {
       try {

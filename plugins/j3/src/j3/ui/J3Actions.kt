@@ -28,7 +28,7 @@ fun frontThread(thread: J3Thread?): FrontThread? {
     thread.id,
     project = thread.projectPath,
     // As in the thread's menu: only a thread with no turn running is settled.
-    canSettle = thread.state == ThreadState.IDLE,
+    canSettle = thread.state == ThreadState.IDLE && !inTerminal(thread),
     canStop = thread.state == ThreadState.WORKING || thread.state == ThreadState.WAITING,
     // As in the thread's menu: only a settled thread that is not archived yet.
     canArchive = j3.threads.canArchive(thread),

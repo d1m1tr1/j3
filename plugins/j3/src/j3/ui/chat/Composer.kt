@@ -251,6 +251,8 @@ fun Composer(
   agents: AgentPickerActions = AgentPickerActions(),
   /** A click of the chip of the selection: its tab comes forward at the lines. */
   showSelection: () -> Unit = {},
+  /** What the line about a stay in the terminal does (#30). */
+  visit: VisitActions = VisitActions(),
   /** What the box held left it: as a message, sent, queued or steered, or as the answer to a question. On the UI thread. */
   onSent: () -> Unit = {},
   /** Goes up when the box is to have the keyboard. */
@@ -814,10 +816,21 @@ fun Composer(
   Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(S.s2)) {
     // A command of this thread that waits for something another thread holds, and what this thread was asked to release.
     ResourceLines(model.threadId) { id -> model.titleOf(id) }
+    // Where the conversation goes on now goes before all that is said of the agent here.
+    state.visit?.let { strip ->
+      VisitStrip(strip) { link ->
+        when (link) {
+          VisitLinkWord.SHOW -> visit.show()
+          VisitLinkWord.END -> visit.end()
+          VisitLinkWord.AGAIN -> if (strip.locked) model.returnAgain() else visit.again()
+          VisitLinkWord.NEW -> model.startNewAfterVisit()
+        }
+      }
+    }
     // The install of the agent goes first: it is what the line of a failed start asked for.
-    state.installLine?.let { line -> InstallStrip(line, onLink = model::installAction, onHide = model::hideInstall) }
+    state.installLine?.takeIf { state.visit == null }?.let { line -> InstallStrip(line, onLink = model::installAction, onHide = model::hideInstall) }
     // Who answers next after a change of agent, and the way back.
-    state.switchLine?.takeIf { state.installLine == null }?.let { line ->
+    state.switchLine?.takeIf { state.installLine == null && state.visit == null }?.let { line ->
       val held by j3.agents.AGENT_GATE.holds.collectAsState()
       val refused by model.updates.refused.collectAsState()
       SwitchStrip(line, update = updatePress(line.update?.program, line.agentName, held[j3.agents.gateId(line.agentId)] ?: j3.agents.GateHeld(), refused[line.agentId]), canTry = state.mustPickAgain || line.queued != null || input.text.isNotBlank() || attachments.isNotEmpty() || state.comments.isNotEmpty() || state.quotes.isNotEmpty()) { link ->
@@ -836,10 +849,10 @@ fun Composer(
     // How an update of the agent stands, or that a new version is out: only when no other line speaks of the agent.
     val versionLine by model.versionLine.collectAsState()
     // The agent waits for the user to let it go on: this goes before a new version.
-    state.continueStrip?.let { strip ->
+    state.continueStrip?.takeIf { state.visit == null }?.let { strip ->
       BoxStrip({ StripWarnDot() }, strip.words, listOf(StripLinkOf(strip.buttonLabel) { model.continueAgent() }))
     }
-    versionLine?.takeIf { state.installLine == null && state.switchLine == null && state.continueStrip == null }?.let { line ->
+    versionLine?.takeIf { state.visit == null && state.installLine == null && state.switchLine == null && state.continueStrip == null }?.let { line ->
       VersionStrip(line, onLink = model::versionAction) {
         model.hideVersion(it)
         runCatching { boxFocus.requestFocus() }
@@ -860,7 +873,9 @@ fun Composer(
     state.gonePick?.let { GoneLine(goneLine(it, state.agentName)) }
     // The skills `$` offers, over the box as their board draws them.
     if (skillMenu) SkillsMenu(skills.map { skillRow(it, state.usedSkills) }, selected, trigger?.query.orEmpty()) { pick(it) }
-    j3.ui.kit.ComposerWell(
+    // What the box holds stays with it while it is shut.
+    if (state.visit?.locked == true) ShutBox()
+    else j3.ui.kit.ComposerWell(
       modifier = Modifier.fillMaxWidth()
         .then(if (boxFocused) Modifier.border(KitSpace.stroke, boxOutline(boxFocused, Kit.colors), RoundedCornerShape(KitRadius.dp.card)) else Modifier),
       field = {

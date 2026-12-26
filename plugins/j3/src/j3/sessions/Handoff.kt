@@ -2,6 +2,7 @@ package j3.sessions
 
 import j3.permissions.isPlanReview
 import j3.threads.TranscriptItem
+import j3.threads.withTerminalMessages
 
 /** The line that begins the conversation handed to a new agent session, and the line that ends it. */
 const val HANDOFF_START = "[j3: the conversation so far]"
@@ -87,7 +88,7 @@ fun handoffText(shown: List<TranscriptItem>, mask: (String) -> String, maxChars:
   val kept = ArrayDeque<String>()
   var length = 0
   var cut = false
-  for (item in shown.asReversed()) {
+  for (item in withTerminalMessages(shown).asReversed()) {
     val entry = when (item) {
       is TranscriptItem.UserMessage -> mask(item.text).trim().takeIf { it.isNotEmpty() }?.let { "User: $it" }
       is TranscriptItem.AgentMessage -> mask(item.text).trim().takeIf { it.isNotEmpty() }?.let { "Agent: $it" }
@@ -163,14 +164,15 @@ private fun acceptedPlan(visible: List<TranscriptItem>): String? {
 }
 
 /**
- * The conversation in [visible], as text for another agent: the first request, the last accepted plan and the latest
+ * The conversation in [shown], as text for another agent: the first request, the last accepted plan and the latest
  * messages, each line of them a quote. When all fits in [maxChars], every message stands in its place and the first
  * request has no line of its own. [maxChars] counts the quotes and their line ends, and not the lines of j3. [mask]
  * takes the secrets out of each whole field ([handoffMask]). Null when there is nothing to hand over.
  *
- * [visible] is the transcript as the thread shows it: nothing that a rewind hid is read here.
+ * [shown] is the transcript as the thread shows it: nothing that a rewind hid is read here.
  */
-internal fun switchText(visible: List<TranscriptItem>, mask: (String) -> String, maxChars: Int = HANDOFF_MAX_CHARS): Handover? {
+internal fun switchText(shown: List<TranscriptItem>, mask: (String) -> String, maxChars: Int = HANDOFF_MAX_CHARS): Handover? {
+  val visible = withTerminalMessages(shown)
   fun said(item: TranscriptItem): Said? = when (item) {
     is TranscriptItem.UserMessage -> Said(item.key, "User", mask(item.text).trim())
     is TranscriptItem.AgentMessage -> Said(item.key, "Agent", mask(item.text).trim())

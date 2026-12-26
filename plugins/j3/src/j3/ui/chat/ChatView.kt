@@ -147,6 +147,9 @@ fun chatPanel(model: ChatViewModel, project: Project, threadId: String): JCompon
       showBackground = { j3.ui.windows.DetailsReveal.getInstance(project).request(threadId) },
       pullReviewCard = { project.service<PullReviews>().card(threadId) },
       showLook = { look -> project.service<j3.ui.panel.ThreadPanelController>().showLook(threadId, look) },
+      visit = project.service<j3.ui.panel.TerminalVisitStarter>().let { starter ->
+        VisitActions({ starter.show(threadId) }, { starter.end(threadId) }, { starter.go(threadId) }) { project.service<j3.ui.panel.ThreadPanelController>().showVisitChanges(threadId, it) }
+      },
       pickReviewer = { host, bounds -> project.service<j3.ui.panel.ReviewerPicks>().pickForThread(threadId, host, bounds) { project.service<j3.ui.ThreadsController>().visibleId() == threadId } },
       postComment = { text, confirmation -> project.service<PullReviews>().post(threadId, text, confirmation) },
       // A script runs in a new terminal of the thread, named after it.
@@ -258,12 +261,12 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
   val boxAsked = remember(model) { androidx.compose.runtime.mutableIntStateOf(0) }
   val box = remember(model) {
     androidx.compose.runtime.movableContentOf<BoxArgs> { args ->
-      Composer(args.state, model, chooseFiles, args.approvalSeenSince, args.startAfterClone, args.form, tab.addProject, tab.agents, tab.showSelection, onSent = { sends.intValue++ }, focusAsked = boxAsked.intValue)
+      Composer(args.state, model, chooseFiles, args.approvalSeenSince, args.startAfterClone, args.form, tab.addProject, tab.agents, tab.showSelection, visit = tab.visit, onSent = { sends.intValue++ }, focusAsked = boxAsked.intValue)
     }
   }
   // A drop on the form or anywhere on the conversation goes into the box.
   val drops = remember(model) { j3.ui.BoxDrops() }
-  val dropPlace = Modifier.fillMaxSize().boxDropTarget(drops, enabled = state.missingAgent == null && state.firstSteps?.clone == null)
+  val dropPlace = Modifier.fillMaxSize().boxDropTarget(drops, enabled = state.missingAgent == null && state.firstSteps?.clone == null && state.visit?.locked != true)
   // A thread with no message: the form. Also for a project that has had no thread yet, and one whose folder a clone makes.
   if (shows == TabShows.FORM) {
     androidx.compose.runtime.CompositionLocalProvider(j3.ui.LocalBoxDrops provides drops) {
@@ -290,7 +293,7 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
     }
   }
   androidx.compose.runtime.CompositionLocalProvider(
-    LocalApprovalSight provides sight, LocalOpenLines provides tab.openLines, LocalOpenPicture provides tab.openPicture, LocalSendTo provides tab.sendTo, LocalOpenThread provides tab.openThread, LocalShowLook provides tab.showLook, LocalPickReviewer provides tab.pickReviewer, LocalOpenRules provides tab.openRules,
+    LocalApprovalSight provides sight, LocalOpenLines provides tab.openLines, LocalOpenPicture provides tab.openPicture, LocalSendTo provides tab.sendTo, LocalOpenThread provides tab.openThread, LocalShowLook provides tab.showLook, LocalShowVisit provides tab.visit.changes, LocalPickReviewer provides tab.pickReviewer, LocalOpenRules provides tab.openRules,
     LocalMarkdownPlace provides place, j3.ui.LocalBoxDrops provides drops,
   ) {
   ProvideChatMarkdown {
@@ -390,6 +393,8 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
         val target = behind[key]?.takeIf { it.codex }?.itemKey ?: key
         for (opened in keysToOpen(rows, target)) toggled[opened] = true
       }
+      // What was said in the terminal is behind the fold of its line.
+      if ((state.blocks[index] as? ChatBlock.Single)?.item is TranscriptItem.Visit) toggled[key] = true
       follow.leave()
       revealing = scope.launch {
         list.glideToItem(index) { glides }
@@ -488,7 +493,7 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
             val mark = if (found) Modifier.border(KitSpace.stroke, Kit.colors.focusRing, RoundedCornerShape(KitRadius.dp.card)).padding(S.s1_5) else Modifier
             Box(mark) {
               when (block) {
-                is ChatBlock.Single -> ItemView(block.item, model, onOpenDiff)
+                is ChatBlock.Single -> androidx.compose.runtime.CompositionLocalProvider(LocalFolds provides toggled) { ItemView(block.item, model, onOpenDiff) }
                 is ChatBlock.Activity -> {
                   val open = toggled[block.key] ?: block.running
                   val history = remember(block, liveKeys, revealed) { historyActivity(block, liveKeys, revealed) }
@@ -669,7 +674,7 @@ private fun ItemView(item: TranscriptItem, model: ChatViewModel, onOpenDiff: (Fi
                                 else if (item.tip != null) KitTooltip(item.tip) { Text(styled(item.text), color = colors.inkMuted) }
                                 else Text(styled(item.text), color = colors.inkMuted)
     is TranscriptItem.Cut -> CutView(item, model)
-    is TranscriptItem.Visit -> {}
+    is TranscriptItem.Visit -> VisitLineRow(item, LocalShowVisit.current)
     is TranscriptItem.RunYourself -> RunYourselfView(item, model)
     is TranscriptItem.AnswerOffer -> AnswerOfferCard(item, onBack = { model.sendAnswerBack(item.key) }, onDismiss = { model.dismissOffer(item.key) }, notSaved = item.key in model.state.collectAsState().value.offersNotSaved)
     is TranscriptItem.FromThread -> FromThreadCard(item, LocalOpenThread.current)
@@ -1084,10 +1089,12 @@ private fun UserMessageRow(item: TranscriptItem.UserMessage, model: ChatViewMode
   val colors = Kit.colors
   // Only whether a turn runs: a row is not drawn again for each piece of an answer that arrives.
   val running by remember(model) { model.state.map { it.running }.distinctUntilChanged() }.collectAsState(model.state.value.running)
+  // Nothing is cut while the thread is in the terminal.
+  val shut by remember(model) { model.state.map { it.visit?.locked == true }.distinctUntilChanged() }.collectAsState(model.state.value.visit?.locked == true)
   val source = remember { MutableInteractionSource() }
   val hovered by source.collectIsHoveredAsState()
   var focused by remember { mutableStateOf(false) }
-  val offer = userRowOffer(item, running, hovered, focused)
+  val offer = userRowOffer(item, running || shut, hovered, focused)
   val focus = userRowFocus(item)
   val ring = if (focused) colors.focusRing else androidx.compose.ui.graphics.Color.Transparent
   // The bubble is at most 80 percent of the column: see [bubbleMaxWidth].

@@ -11,7 +11,7 @@ import j3.threads.ThreadState
 /** What an entry of the row's menu does. */
 enum class RowAct {
   RENAME, PIN, UNPIN, MARK_UNREAD, MARK_READ, LABEL, COPY, COPY_LINK, COPY_FOLDER, COPY_BRANCH, COPY_SESSION,
-  SETTLE, REOPEN, ARCHIVE, NEW_ON_BRANCH, CONTINUE, BROWSER, PREVIEW, DELETE
+  SETTLE, REOPEN, ARCHIVE, NEW_ON_BRANCH, CONTINUE, TERMINAL, BROWSER, PREVIEW, DELETE
 }
 
 /** One entry: what it does, its [text], whether a line stands above it ([lineAbove]), and the entries it opens ([sub]). */
@@ -19,6 +19,8 @@ data class RowMenuEntry(
   val act: RowAct, val text: String, val lineAbove: Boolean = false, val sub: List<RowMenuEntry> = emptyList(),
   /** The entry opens a list that is not made of entries (the swatches of the labels): it is drawn with the mark of one that opens. */
   val opens: Boolean = false,
+  /** Why the entry cannot be pressed now: it is dim, and says this under its words. Null for one that can. */
+  val why: String? = null,
 )
 
 /** The link of the thread [id]: `j3://thread/<id>`. It names the thread and nothing else: no account, no machine, no folder. */
@@ -46,8 +48,11 @@ private const val LINK_ID_MAX = 100
  */
 fun rowMenu(
   thread: J3Thread, unread: Boolean, scratch: Boolean, browser: Boolean = false, preview: Boolean = false,
+  /** `Continue in Terminal` (#30); null for a thread that cannot. */
+  terminal: j3.ui.chat.VisitEntry? = null,
 ): List<RowMenuEntry> {
   val out = ArrayList<RowMenuEntry>()
+  val there = if (inTerminal(thread)) j3.ui.chat.visitWord("row.first") else null
   out += RowMenuEntry(RowAct.RENAME, "Rename")
   out += if (thread.pinned) RowMenuEntry(RowAct.UNPIN, "Unpin") else RowMenuEntry(RowAct.PIN, "Pin")
   // Unread means "a finished turn not looked at": a thread that has finished none has nothing to mark, and a settled
@@ -62,17 +67,18 @@ fun rowMenu(
   if (j3.threads.canArchive(thread)) steps += RowMenuEntry(RowAct.ARCHIVE, "Archive")
   when (thread.state) {
     ThreadState.SETTLED -> steps += RowMenuEntry(RowAct.REOPEN, "Reopen")
-    ThreadState.IDLE -> steps += RowMenuEntry(RowAct.SETTLE, "Settle")
+    ThreadState.IDLE -> steps += RowMenuEntry(RowAct.SETTLE, "Settle", why = there)
     else -> {}
   }
   if (!scratch && thread.branch != null) steps += RowMenuEntry(RowAct.NEW_ON_BRANCH, "New Thread on This Branch")
   // Not on the board: kept from the menu before it, so that nothing that could be reached is lost.
   if (!scratch && j3.projects.threadStarted(thread)) steps += RowMenuEntry(RowAct.CONTINUE, "Continue in New Thread")
+  if (terminal != null) steps += RowMenuEntry(RowAct.TERMINAL, "Continue in Terminal", why = terminal.why)
   if (browser) steps += RowMenuEntry(RowAct.BROWSER, "Open Browser…")
   if (preview) steps += RowMenuEntry(RowAct.PREVIEW, "Open Preview…")
   steps.firstOrNull()?.let { steps[0] = it.copy(lineAbove = true) }
   out += steps
-  out += RowMenuEntry(RowAct.DELETE, "Delete…", lineAbove = true)
+  out += RowMenuEntry(RowAct.DELETE, "Delete…", lineAbove = true, why = there)
   return out
 }
 

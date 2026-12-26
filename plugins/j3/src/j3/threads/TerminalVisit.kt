@@ -53,6 +53,23 @@ data class TerminalVisit(
 /** Whether the thread is in a terminal, or on its way back: no agent of j3's gets anything. */
 val J3Thread.away: Boolean get() = visit?.state?.holds == true
 
+/** What was said in the terminal, as one text to search in: a match is at the line of the stay. Null when nothing was read back. */
+val TranscriptItem.Visit.said: String? get() = messages.joinToString("\n\n") { it.text }.ifEmpty { null }
+
+/**
+ * [items] for whoever reads the conversation as a whole: what was said in the terminal stands as messages of the user
+ * and of the agent, in place of the line of the stay. The very list when there is no such line.
+ */
+fun withTerminalMessages(items: List<TranscriptItem>): List<TranscriptItem> {
+  if (items.none { it is TranscriptItem.Visit }) return items
+  return items.flatMap { item ->
+    if (item !is TranscriptItem.Visit) listOf(item)
+    else item.messages.mapIndexed { n, message ->
+      if (message.user) TranscriptItem.UserMessage("${item.key}-$n", message.text) else TranscriptItem.AgentMessage("${item.key}-$n", message.text)
+    }
+  }
+}
+
 /**
  * Notes that the thread [threadId] goes on in a terminal. True only when it is on the disk: the program is started
  * after that. False, and nothing is noted, when the thread is gone, has a visit already, or talks to another session

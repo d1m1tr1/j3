@@ -287,7 +287,18 @@ private class SelectPopupRenderer(private val popup: SelectActionPopup, private 
       border = JBUI.Borders.empty(menu.padY, menu.padX).let { inner -> javax.swing.BorderFactory.createCompoundBorder(javax.swing.BorderFactory.createEmptyBorder(if (captions == null) above else 0, 0, 0, 0), inner) }
       // A note stands right after the words, dim: the count of a project's threads.
       val note = (item?.action as? RowNote)?.note?.takeIf { it.isNotEmpty() }
-      if (note == null) add(words, BorderLayout.CENTER)
+      val why = (item?.action as? RowWhy)?.why?.takeIf { it.isNotEmpty() }
+      // The reason starts under the words, past the icon.
+      if (why != null) add(JPanel(BorderLayout()).apply {
+        isOpaque = false
+        add(words, BorderLayout.CENTER)
+        add(JLabel(why).apply {
+          font = type.secondary
+          foreground = hint
+          border = javax.swing.BorderFactory.createEmptyBorder(0, words.icon?.let { it.iconWidth + words.iconTextGap } ?: 0, 0, 0)
+        }, BorderLayout.SOUTH)
+      }, BorderLayout.CENTER)
+      else if (note == null) add(words, BorderLayout.CENTER)
       else add(JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 0, 0)).apply {
         isOpaque = false
         add(words)
@@ -308,6 +319,11 @@ private class SelectPopupRenderer(private val popup: SelectActionPopup, private 
 /** An action of a popup whose row says a little more after its words, dim: `j3  1`. */
 internal interface RowNote {
   val note: String
+}
+
+/** An action of a popup whose row says under its words, dim, why it cannot be used now. */
+internal interface RowWhy {
+  val why: String?
 }
 
 /** An action of a popup that says something under the pointer: why its row cannot be used. Its row shows it, also when the row is off. */

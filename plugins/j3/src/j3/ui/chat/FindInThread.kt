@@ -5,6 +5,7 @@ import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.project.DumbAwareAction
 import j3.threads.TranscriptItem
+import j3.threads.said
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -17,6 +18,8 @@ private fun searchable(item: TranscriptItem, questions: Map<String, String>): St
   is TranscriptItem.UserMessage -> item.text
   is TranscriptItem.AgentMessage -> item.text
   is TranscriptItem.Thought -> item.text
+  // Behind the fold of its line, which a match opens.
+  is TranscriptItem.Visit -> item.said
   // What a command is for is on the line of the opened command. The description of another call is not shown.
   is TranscriptItem.ToolCall -> listOfNotNull(item.title, item.description?.takeIf { stepKind(item.kind) == StepKind.COMMAND }).joinToString("\n")
   is TranscriptItem.Notice -> decisionText(item, questions) ?: item.opinion?.let { o -> (listOf(item.text) + o.findings.take(j3.review.FINDINGS_SHOWN).flatMap { listOfNotNull(it.title, it.place, it.why) }).joinToString("\n") } ?: item.text

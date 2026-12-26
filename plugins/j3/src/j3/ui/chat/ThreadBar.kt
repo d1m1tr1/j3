@@ -111,12 +111,17 @@ fun commandsFolder(projectPath: String, worktreePath: String?, inWorktree: Boole
 /** A press that opens something under the pressed thing: the panel that holds it, and where in its Compose content it is. */
 typealias UnderPress = (host: javax.swing.JComponent?, bounds: androidx.compose.ui.geometry.Rect?) -> Unit
 
+/** What the lines about a stay in the agent's terminal program do outside the conversation. */
+class VisitActions(val show: () -> Unit = {}, val end: () -> Unit = {}, val again: () -> Unit = {}, val changes: (j3.threads.TranscriptItem.Visit) -> Unit = {})
+
 /** What the thread's tab can do outside the conversation. Each is the user's click. */
 class ThreadTabActions(
   /** The card `Review PR #N` of the new-thread form, with what its press does; null when there is none to offer. */
   val pullReviewCard: () -> Pair<StartCard, UnderPress>? = { null },
   /** `Show changes` of the line about a review: the folder before and after it. Null where that cannot be shown. */
   val showLook: ((j3.review.FolderLook) -> Unit)? = null,
+  /** The terminal of the agent's own program, for this thread (#30): `Show terminal`, `End and return`, a new try, and what changed there. */
+  val visit: VisitActions = VisitActions(),
   /** `Pick a reviewer` of the line about a second opinion: the picker of the row Reviewer. A pick starts nothing. Null where there is none. */
   val pickReviewer: UnderPress? = null,
   /** `Post comment` under the exact text shown, for this review thread of a pull request. */

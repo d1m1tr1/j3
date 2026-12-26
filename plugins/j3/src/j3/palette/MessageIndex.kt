@@ -1,6 +1,7 @@
 package j3.palette
 
 import j3.threads.TranscriptItem
+import j3.threads.said
 import kotlinx.coroutines.flow.update
 
 /**
@@ -50,6 +51,7 @@ class MessageIndex(private val maxThreads: Int = 500, maxBytes: Int = MAX_BYTES,
       val whole = when (item) {
         is TranscriptItem.UserMessage -> item.text
         is TranscriptItem.AgentMessage -> item.text
+        is TranscriptItem.Visit -> item.said ?: continue
         else -> continue
       }
       if (whole.length > left && kept.isNotEmpty()) break

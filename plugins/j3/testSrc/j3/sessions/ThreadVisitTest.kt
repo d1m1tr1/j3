@@ -130,6 +130,7 @@ class ThreadVisitTest {
     old.plan.endsAtClose = false
     run.session.closingWaitMs = 200
     assertEquals(HandOver.NotClosed, run.go())
+    assertEquals(HandOver.NotClosed, run.session.visitProblem.value)
     assertEquals(emptyList<TerminalVisit>(), run.begun)
     assertNull(run.thread.visit)
     old.ended.complete(AgentEnd())
@@ -429,17 +430,17 @@ class ThreadVisitTest {
   fun `a terminal that does not start leaves the thread as it was`() = visitTest { run ->
     assertEquals(HandOver.NotStarted("the folder is gone"), run.go { VisitStart(null, "the folder is gone") })
     assertNull(run.thread.visit)
-    assertEquals(true, run.session.visitNotStarted.value)
+    assertTrue(run.session.visitProblem.value is HandOver.NotStarted)
     assertEquals(HandOver.InTerminal, run.go())
-    assertEquals(false, run.session.visitNotStarted.value)
+    assertNull(run.session.visitProblem.value)
     // No program ever ran in the terminal that was there.
     run.program.complete(null)
     run.await("it is as before") { run.thread.visit == null }
     assertEquals(emptyList<TranscriptItem.Visit>(), run.visits())
-    assertEquals(true, run.session.visitNotStarted.value)
+    assertTrue(run.session.visitProblem.value is HandOver.NotStarted)
     run.says("Again")
     assertEquals(listOf("Hello", "Again"), run.sent())
-    assertEquals(false, run.session.visitNotStarted.value)
+    assertNull(run.session.visitProblem.value)
   }
 
   @Test
@@ -575,5 +576,22 @@ class ThreadVisitTest {
         assertEquals(1, run.visits().size)
       }
     }
+  }
+
+  @Test
+  fun `the agent is not changed while the thread is away, and the next one gets what was said there`() = visitTest { run ->
+    run.link.after = { SessionRead(listOf(SaidMessage("m2", true, "Fix the tax line too."), SaidMessage("m3", false, "The tax line is fixed.")), ReadPlace("c2", "m3")) }
+    val seen = run.session.switchSeen(run.agents.codex)!!
+    run.go()
+    assertEquals(SwitchResult.Refused("This thread is not back from the terminal yet."), run.session.switchAgent(run.agents.codex, seen))
+    assertNull(run.session.switchSeen(run.agents.codex))
+    assertEquals("claude-test", run.thread.agentId)
+    run.program.complete(0)
+    run.back()
+    assertEquals(SwitchResult.Done, run.session.switchAgent(run.agents.codex, run.session.switchSeen(run.agents.codex)!!))
+    run.says("Go on")
+    assertFalse(run.agents.made.last().onlyResume, "it is another conversation")
+    val sent = run.sent().last()
+    assertTrue("Fix the tax line too." in sent && "The tax line is fixed." in sent, sent)
   }
 }

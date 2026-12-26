@@ -260,6 +260,8 @@ data class J3Thread(
   val agentStandIn: Boolean = false,
   /** The thread goes on in the agent's own terminal program, or is on its way back from it (#30). Null when it does not: then it can be written in. */
   val visit: TerminalVisit? = null,
+  /** The user has said yes once to going on in the terminal: this thread does not ask again (#30). */
+  val terminalAsked: Boolean = false,
   /** User-given thread name and automatic name to restore when cleared (#99). */
   val ownName: OwnName? = null,
   /** Who reviews this thread when the user asks for a review (#93); null for nobody, as in every new thread. A review has none. */

@@ -1003,6 +1003,16 @@ internal class ThreadPanelController(private val project: Project, private val s
     }
   }
 
+  /** `Show changes` of the line about a stay in the terminal (#30): the folder before and after it. */
+  fun showVisitChanges(threadId: String, visit: j3.threads.TranscriptItem.Visit) {
+    val (from, to) = (visit.before ?: return) to (visit.after ?: return)
+    scope.launch(Dispatchers.IO) {
+      val thread = sessions.store.get(threadId) ?: return@launch
+      val compared = sessions.get(threadId).compareSnapshots(from, to)
+      showCompared(thread, compared, j3.ui.chat.visitWord("changes.before"), j3.ui.chat.visitWord("changes.after"), j3.ui.chat.visitWord("changes.title"), j3.ui.chat.visitWord("changes.gone"))
+    }
+  }
+
   /** Shows [compared], two snapshots of [thread], file by file: called [title] and [nowTitle]. With nothing to compare it says [gone] in a box called [head]. */
   private suspend fun showCompared(thread: j3.threads.J3Thread, compared: j3.sessions.SnapshotComparison?, title: String, nowTitle: String, head: String, gone: String) {
     // Both sides from the two snapshots, read by commands tied to the thread's repository: a turn that starts now changes neither.

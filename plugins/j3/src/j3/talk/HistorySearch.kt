@@ -2,6 +2,7 @@ package j3.talk
 
 import j3.projects.safeLine
 import j3.threads.TranscriptItem
+import j3.threads.said
 import j3.threads.visibleItems
 import j3.ui.chat.startsTurn
 import j3.ui.chat.turnOf
@@ -20,6 +21,7 @@ private const val EXCERPT_CHARS = 360
 private fun messageText(item: TranscriptItem, includeReceived: Boolean): String? = when (item) {
   is TranscriptItem.UserMessage -> item.text
   is TranscriptItem.AgentMessage -> item.text
+  is TranscriptItem.Visit -> item.said
   is TranscriptItem.FromThread -> if (includeReceived && !item.j3) item.text else null
   else -> null
 }
@@ -78,6 +80,7 @@ internal fun searchHistory(
       when (item) {
         is TranscriptItem.UserMessage -> put("role", "user")
         is TranscriptItem.AgentMessage -> put("role", "agent")
+        is TranscriptItem.Visit -> put("role", "terminal")
         is TranscriptItem.FromThread -> {
           put("role", if (item.note) "note" else "thread")
           put("fromThread", item.fromThread.take(KEY_CHARS))

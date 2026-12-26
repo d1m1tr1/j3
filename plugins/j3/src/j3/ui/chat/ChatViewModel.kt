@@ -135,6 +135,8 @@ data class ChatState(
   val startProblem: String? = null,
   /** What stands over the box after a change of agent; null for nothing. */
   val switchLine: SwitchLine? = null,
+  /** The thread is in the agent's terminal program, or could not go there or come back (#30). It stands in place of the other lines; null for nothing. */
+  val visit: VisitStripState? = null,
   /** Where the install of the thread's agent stands. It stands in place of [switchLine]; null for nothing. */
   val installLine: InstallLine? = null,
   /** The thread is new and no agent can run: the box says `No agent`. What is written stays in the box. */
@@ -2734,6 +2736,7 @@ class ChatViewModel(
       notStarted = notStarted,
       startProblem = session.startProblem.value,
       noAgent = noAgent,
+      visit = thread?.let { visitStrip(it, agent?.name ?: agentName, session.visitProblem.value) },
       installLine = if (thread == null || missing != null || noAgent) null else installLineOf(thread, agent?.name ?: agentName, running),
       switchLine = if (thread == null || missing != null) null else if (noAgent) noAgentLine().takeIf { asksForAgent.value } else switchLine(
         thread, agent?.name ?: agentName, session.switchProblem.value, waiting.messages.count { it.from == null }, signIns.offered(agent?.id ?: thread.agentId),
@@ -2771,6 +2774,16 @@ class ChatViewModel(
     )
   }
 
+  /** `Try again` after a stay in the terminal whose conversation did not open again (#30). */
+  fun returnAgain() {
+    scope.launch(Dispatchers.IO) { session.tryReturnAgain() }
+  }
+
+  /** `Start new with the visible conversation`: the agent gets a new conversation, with the next message. */
+  fun startNewAfterVisit() {
+    scope.launch(Dispatchers.IO) { session.startNewAfterVisit() }
+  }
+
   // Last in the class, after every property has its value: what is started here reads the thread at once, on
   // other threads, and a property written further down would still be nothing for it then (a thread that "could
   // not be read" for no reason of its own).
@@ -2792,6 +2805,7 @@ class ChatViewModel(
     scope.launch { session.reportedModes.collect { refresh() } }
     scope.launch { comments.revision.collect { refresh() } }
     scope.launch { session.queue.collect { refresh() } }
+    scope.launch { session.visitProblem.collect { refresh() } }
     scope.launch { session.offers.collect { refresh() } }
     scope.launch { session.replies.now.collect { refresh() } }
     // The live work can change with no write of the store (a turn's end): the view reads it again.

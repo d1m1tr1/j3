@@ -117,7 +117,8 @@ fun threadRowLook(
     ground = ground,
     title = if (!quietTitle || selected) c.ink else c.inkMuted,
     titleStrong = !quietTitle,
-    word = if (selected) stateWordOnSelection(c) else toneColor(word ?: RowTone.Quiet, c),
+    // A word without a dot is no live state: it is as quiet as the time beside it.
+    word = if (dot == null) quietOnRow else if (selected) stateWordOnSelection(c) else toneColor(word ?: RowTone.Quiet, c),
     dot = dot?.let { dotColor(it, selected, mode, c) } ?: Color.Transparent,
     time = if (unread) c.ink else quietOnRow,
     line2 = when {
@@ -634,8 +635,8 @@ private fun RowEnd(
         if (projectNameShown) BasicText(row.projectLabel, style = Kit.type.secondary.copy(color = look.meta), maxLines = 1, softWrap = false)
       }
     }
-    if (word != null && dot != null) {
-      Box(Modifier.livePulse(live = dot == DotState.Working, frozen = frozen).size(Kit.size.dot.dp).clip(CircleShape).background(look.dot, CircleShape).clearAndSetSemantics {})
+    if (word != null) {
+      if (dot != null) Box(Modifier.livePulse(live = dot == DotState.Working, frozen = frozen).size(Kit.size.dot.dp).clip(CircleShape).background(look.dot, CircleShape).clearAndSetSemantics {})
       if (wordShown) BasicText(word, style = Kit.type.secondary.copy(color = look.word), maxLines = 1, softWrap = false)
     }
     val time = if (row.kind == RowKind.DRAFT) row.chip else row.time
