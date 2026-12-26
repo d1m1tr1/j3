@@ -689,7 +689,12 @@ class AcpAgentConnection(
       if (message !is com.agentclientprotocol.rpc.JsonRpcResponse) return message
       return synchronized(turnLock) {
         val own = openPrompts.isOwn(message.id)
-        if (promptOnWire == PromptOnWire.SENT && (own || message.id == promptRequest)) openPrompts.answered(message, turnCancelled)
+        if (promptOnWire == PromptOnWire.SENT && (own || message.id == promptRequest)) openPrompts.answered(message, turnCancelled)?.also {
+          // In one step with the last open prompt: no message goes into a turn that has its end.
+          promptOnWire = PromptOnWire.RESULTED
+          suggestions.answered()
+          codex?.result(it)
+        }
         else message.takeUnless { own }
       }
     }
@@ -698,13 +703,6 @@ class AcpAgentConnection(
         if (initRequestId != null && message.id == initRequestId) {
           initRequestId = null
           titleSupported = message is com.agentclientprotocol.rpc.JsonRpcSuccessResponse && supportsSessionTitle(message.result)
-        }
-        synchronized(turnLock) {
-          if (promptOnWire == PromptOnWire.SENT && message.id == promptRequest) {
-            promptOnWire = PromptOnWire.RESULTED
-            suggestions.answered()
-            codex?.result(message)
-          }
         }
       }
       if (suggestions.consumed(message, session?.sessionId?.value, synchronized(turnLock) { promptOnWire == PromptOnWire.SENT && turn != null })) return true
@@ -717,6 +715,7 @@ class AcpAgentConnection(
     }
     fun passed(entry: TransportFrame.Single): TransportFrame.Single? {
       val message = promptAnswer(entry.message) ?: return null
+      if (message is com.agentclientprotocol.rpc.JsonRpcResponse) answerRead?.invoke()
       return if (consumed(message)) null else if (message === entry.message) entry else TransportFrame.Single(message)
     }
     return when (frame) {
@@ -751,6 +750,9 @@ class AcpAgentConnection(
   /** When the agent said something last, as [System.nanoTime] gives it. */
   @Volatile
   private var heardAt = System.nanoTime()
+
+  /** A seam for tests: runs on the reader after an answer of the agent was looked at, and before the protocol library gets it. */
+  @Volatile internal var answerRead: (() -> Unit)? = null
 
   /** For tests: whether the result of the open prompt came over the wire. */
   internal val promptResulted: Boolean get() = synchronized(turnLock) { promptOnWire == PromptOnWire.RESULTED }
