@@ -170,6 +170,8 @@ class AgentWordsTest {
     assertNull(commandReminder("claude", listOf(user(1), call("a", 22, 10))))
     assertNull(commandReminder("claude", listOf(user(1), call("a", 22, 10), call("b", 9, 11, "fetch"))))
     assertTrue(commandReminder("claude", listOf(user(1), call("a", 22, 10), call("b", 11, 20))) != null)
+    // It takes nothing from the one beside it either, also where its start lies within that one.
+    assertTrue(commandReminder("claude", listOf(user(1), call("a", 18, 10), call("b", 11, 20))) != null)
     // Not a command, one that still runs, one of a subagent.
     assertNull(commandReminder("claude", listOf(user(1), call("a", 10, 22, "fetch"))))
     assertNull(commandReminder("claude", listOf(user(1), call("a", 10, null))))

@@ -65,7 +65,8 @@ internal fun heldByCommand(items: List<TranscriptItem>): Long {
     if (call.kind != "execute" || start == null || end == null || end < start || call.key in asked) 0L
     else end - calls.maxOf { other ->
       val began = other.startedAt
-      if (began == null || began > end) start
+      // One that ended before it began, as the clock was set back, says nothing of when it ran.
+      if (began == null || began > end || (other.endedAt ?: began) < began) start
       else (if (other.kind == "execute") began else other.endedAt ?: end).coerceIn(start, end)
     }
   } ?: 0L
