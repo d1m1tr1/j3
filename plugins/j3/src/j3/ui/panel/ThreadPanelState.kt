@@ -59,6 +59,8 @@ data class ThreadPanelState(
   val viewed: Set<String> = emptySet(),
   /** The agent with the model and effort picked for the thread. */
   val agent: String = "",
+  /** The active agent's id so Details re-reads Agent setup when the thread switches agents. */
+  val agentId: String = "",
   /** When the thread was made and how many turns it has had. */
   val started: String = "",
   /** How the folder's branch stands against the thread's base; null when that is not known. */
@@ -206,6 +208,7 @@ fun threadPanelState(
     head = if (scratch) null else head?.take(SHORT_ID),
     viewed = if (scratch) emptySet() else viewed,
     agent = listOfNotNull(AgentDefinitions.byId(thread.agentId)?.name ?: thread.agentId, thread.modelId, thread.effortId).joinToString(" · "),
+    agentId = thread.agentId,
     started = startedText(thread.createdAt, nowSeconds * 1000, turns, zone),
     folderReads = folderReads,
     branchState = if (scratch) null else branchState,

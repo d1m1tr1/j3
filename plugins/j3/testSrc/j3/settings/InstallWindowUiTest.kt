@@ -114,7 +114,7 @@ class InstallWindowUiTest {
   fun `on Windows the maker's commands for it are shown, with the day they were read`() {
     runComposeUiTest {
       show("Claude Code", choose("claude", windows))
-      for (text in listOf("irm https://claude.ai/install.ps1 | iex", "· read on 2026-12-25", "Anthropic recommends this way. Claude Code then updates itself.")) onNodeWithText(text).assertExists()
+      for (text in listOf("irm https://claude.ai/install.ps1 | iex", "· read on 2026-12-26", "Anthropic recommends this way. Claude Code then updates itself.")) onNodeWithText(text).assertExists()
       onNodeWithText("WinGet").performClick()
       runOnIdle { assertEquals(listOf("pick 1"), calls) }
     }

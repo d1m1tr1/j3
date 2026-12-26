@@ -568,81 +568,6 @@ private fun ThreadNotes(notes: NotesRow, actions: DetailsActions) {
   }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-internal fun SetupBody(threadId: String, setup: Setup, actions: DetailsActions) {
-  // What the user opened, closed or asked more of, for this thread.
-  var toggled by remember(threadId) { mutableStateOf<Map<SetupGroup, Boolean>>(emptyMap()) }
-  var expanded by remember(threadId) { mutableStateOf<Set<SetupGroup>>(emptySet()) }
-  // The files that were not where their rows said, until the setup is read again.
-  var moved by remember(threadId, setup.groups) { mutableStateOf<Set<Path>>(emptySet()) }
-  if (setup.missing.isNotEmpty()) {
-    val shape = RoundedCornerShape(KitRadius.dp.card)
-    Column(Modifier.fillMaxWidth().background(Kit.colors.surfaceSunken, shape).border(KitStroke, Kit.colors.border, shape).padding(horizontal = S.s3, vertical = S.s2),
-           verticalArrangement = Arrangement.spacedBy(S.s1_5)) {
-      Text(missingLine(setup.missing.size), style = Kit.type.body, color = Kit.colors.ink)
-      Text(setup.missing.joinToString(" · "), color = Kit.colors.inkMuted, style = Kit.type.code)
-      FlowRow(horizontalArrangement = Arrangement.spacedBy(S.s3)) {
-        LinkText("Copy now") { actions.copySetupFiles(setup.missing) }
-        LinkText("Always for this project") { actions.alwaysCopySetupFiles(setup.missing) }
-      }
-    }
-  }
-  for (group in setup.groups) {
-    val closed = toggled[group.group] ?: groupClosedAtFirst(group.group)
-    Column(verticalArrangement = Arrangement.spacedBy(S.s0_5)) {
-      val note = when (group.group) {
-        SetupGroup.SKILLS -> group.rows.count { skillUsed(it, setup.used) }.takeIf { it > 0 }?.let { "${setup.skillsCaption} · $it" }
-        SetupGroup.COMMANDS -> detailsText("setup.commands")
-        else -> null
-      }
-      SectionLabel(group.title, count = group.count, expanded = !closed, summary = note.orEmpty(), onToggle = { toggled = toggled + (group.group to !closed) }) {
-        if (note != null) Text(note, color = Kit.colors.inkMuted, style = Kit.type.secondary, textAlign = TextAlign.End,
-                               maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-      }
-      if (!closed) GroupRows(group, setup, group.group in expanded, moved, { expanded = expanded + group.group }, { moved = moved + it }, actions)
-    }
-  }
-}
-
-@Composable
-private fun GroupRows(group: SetupGroupView, setup: Setup, expanded: Boolean, moved: Set<Path>, onMore: () -> Unit, onMoved: (Path) -> Unit, actions: DetailsActions) {
-  // The skills the thread used stand first: their mark is in sight before `Show N more`.
-  val (rows, more) = shownRows(if (group.group == SetupGroup.SKILLS) usedFirst(group.rows, setup.used) else group.rows, expanded)
-  for ((index, row) in rows.withIndex()) {
-    val gone = row.file != null && row.file in moved
-    val file = row.file?.takeIf { !gone }
-    val source = if (gone) "moved" else sourceShown(group.group, row.source)
-    val name = setupName(group.group, row.name, index)
-    val detail = setupDetail(group.group, row.detail)
-    val open = if (file == null) Modifier else Modifier.clip(RoundedCornerShape(KitRadius.dp.control)).clickable {
-      actions.openSetupFile(SetupFile(group.group, file, group.roots)) { onMoved(file) }
-    }
-    KitTooltip(listOf(name, source, detail).filter { it.isNotBlank() }.joinToString("\n")) {
-      Column(Modifier.fillMaxWidth().padding(start = S.s3, top = S.s1, bottom = S.s1)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically) {
-          Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically) {
-            Text(name, style = Kit.type.body, color = if (file != null) Kit.colors.link else Kit.colors.ink,
-                 maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false).then(open))
-            if (group.group == SetupGroup.SKILLS && skillUsed(row, setup.used)) {
-              KitTooltip(setup.skillsCaption) { Box(Modifier.size(Kit.size.dot.dp).background(Kit.colors.success, CircleShape)) }
-            }
-          }
-          if (source.isNotEmpty()) {
-            Text(source, color = Kit.colors.inkMuted, style = Kit.type.secondary, maxLines = 2, textAlign = TextAlign.End,
-                 overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth(0.38f))
-          }
-        }
-        if (detail.isNotEmpty()) {
-          Text(detail, color = Kit.colors.inkMuted, style = Kit.type.body, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        }
-      }
-    }
-  }
-  if (more > 0) ShowMore(more, onMore, Modifier.padding(start = S.s4))
-  group.note?.let { Text("Names only. $it", color = Kit.colors.inkMuted, style = Kit.type.secondary, modifier = Modifier.padding(start = S.s4, top = S.s0_5, bottom = S.s0_5)) }
-}
-
 @Composable
 private fun UsageBody(usage: UsageFacts) {
   if (usage.percent != null) {
@@ -769,15 +694,7 @@ private fun DetailsPanel(facts: DetailsFacts, folded: Set<String>, actions: Deta
             Head(block, block.summary, toggle)
             if (!block.folded) ThreadFilesBody(facts, actions, files)
           }
-          BlockId.SETUP -> facts.setup?.let { setup ->
-            BlockView(block, first, last, S.s3, setup.agent, toggle, right = {
-              Row(horizontalArrangement = Arrangement.spacedBy(S.s0_5)) {
-                if (setup.folder != null) GlyphButton("Open the agent's setup folder", folderGlyph, onClick = actions.openSetupFolder)
-                if (setup.cli != null) GlyphButton("Manage in a terminal (the agent's own commands)", terminalGlyph, onClick = actions.manageSetup)
-                GlyphButton("Read again", againGlyph, onClick = actions.readSetupAgain)
-              }
-            }) { SetupBody(facts.threadId.orEmpty(), setup, actions) }
-          }
+          BlockId.SETUP -> Unit
           BlockId.USAGE -> facts.usage?.let { usage ->
             BlockView(block, first, last, S.s2, null, toggle, right = {
               usage.command?.let { command -> KitTooltip("Sends the agent's own command $command into the thread") { LinkText("Account limits", small = true, onClick = actions.askUsage) } }

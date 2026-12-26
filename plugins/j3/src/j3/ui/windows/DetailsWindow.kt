@@ -52,16 +52,17 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
       }
       // `Read again` reads the setup again.
       var again by remember { androidx.compose.runtime.mutableStateOf(0) }
-      // Read off the UI thread, once for a thread, its folder and its commands: not with every word of the agent.
-      val setupRead by produceState<j3.ui.details.SetupRead?>(null, threadId, state?.folder, commands, again) {
+      val agentId = state?.agentId
+      // Read off the UI thread, once for a thread, its folder, its agent, and its commands: not with every word of the agent.
+      val setupRead by produceState<j3.ui.details.SetupRead?>(null, threadId, state?.folder, agentId, commands, again) {
         val now = state
         value = if (now == null) null else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
           val agent = sessions.store.get(now.threadId)?.agentId.orEmpty()
-          j3.ui.details.SetupRead(now.threadId, now.folder, j3.setup.readSetupView(agent, now.folder, commands))
+          j3.ui.details.SetupRead(now.threadId, now.folder, agent, j3.setup.readSetupView(agent, now.folder, commands))
         }
       }
-      // What was read for the thread before this one stays until this one's is read: it is not this one's.
-      val setup = j3.ui.details.setupFor(setupRead, threadId, state?.folder)
+      // What was read for another thread, folder, or agent is never shown under the current one.
+      val setup = j3.ui.details.setupFor(setupRead, threadId, state?.folder, agentId)
       val threads = remember { project.service<j3.ui.ThreadsController>() }
       val filter by threads.projectFilter.collectAsState()
       var picked by remember { androidx.compose.runtime.mutableStateOf<String?>(null) }

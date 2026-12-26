@@ -223,6 +223,8 @@ internal class DetailsModel(
     else null
     return quietFacts(DetailsFacts(
       title = state.title, threadId = shown.id,
+      agentId = shown.agentId,
+      agentName = agent?.name ?: shown.agentId,
       needsYou = card,
       activity = activityHeader(shown, turns, started, nowMs),
       lastSaid = shown.lastSaid?.lineSequence()?.firstOrNull()?.let { j3.ui.chat.visible(j3.git.shownLine(it)) }?.takeIf { it.isNotBlank() },

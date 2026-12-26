@@ -280,6 +280,9 @@ data class ReviewTargetInfo(val threadId: String, val title: String, val finding
 data class DetailsFacts(
   val title: String,
   val threadId: String? = null,
+  /** The thread's active agent id and display name for the K3 Agent card head; null when no thread is shown. */
+  val agentId: String? = null,
+  val agentName: String? = null,
   val needsYou: NeedsYou? = null,
   val workspace: Workspace? = null,
   val now: Now? = null,
@@ -1017,9 +1020,9 @@ fun codeLines(card: NeedsYou): Int = if (card.allowId != null || card.denyId != 
  */
 fun mayOpenDocument(lookedIn: String?, folderNow: String): Boolean = lookedIn != null && lookedIn == folderNow
 
-/** The setup as it was read for the thread [threadId] working in [folder]. */
-data class SetupRead(val threadId: String, val folder: String, val groups: List<SetupGroupView>)
+/** The setup as it was read for the thread [threadId] working in [folder] with [agentId]. */
+data class SetupRead(val threadId: String, val folder: String, val agentId: String, val groups: List<SetupGroupView>)
 
-/** The groups of [read] when it was read for this thread in this folder; none otherwise: one thread's setup is never shown under another. */
-fun setupFor(read: SetupRead?, threadId: String?, folder: String?): List<SetupGroupView> =
-  read?.takeIf { it.threadId == threadId && it.folder == folder }?.groups.orEmpty()
+/** The groups of [read] when it was read for this thread, folder, and agent; none otherwise. */
+fun setupFor(read: SetupRead?, threadId: String?, folder: String?, agentId: String?): List<SetupGroupView> =
+  read?.takeIf { it.threadId == threadId && it.folder == folder && it.agentId == agentId }?.groups.orEmpty()
