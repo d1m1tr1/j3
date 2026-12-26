@@ -106,6 +106,8 @@ sealed interface LinkAct {
 
 /** What a click on the link [url] does: an address of the web opens in the browser, a thread link opens its thread in this j3, anything else nothing. */
 fun linkAct(url: String): LinkAct {
-  if (j3.ui.chat.opensInBrowser(url)) return LinkAct.Browse(url)
+  if (j3.ui.web.decideLink(url, local = false, j3.ui.web.LinkButton.PRIMARY, modifier = false, j3.settings.LinkOpen.SYSTEM, browser = false) != j3.ui.web.LinkTarget.NOTHING) {
+    return LinkAct.Browse(url)
+  }
   return threadOfLink(url)?.let { LinkAct.Thread(it) } ?: LinkAct.Nothing
 }

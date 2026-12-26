@@ -186,7 +186,7 @@ internal class PaletteService(private val scope: CoroutineScope) {
     val values = j3.settings.J3SettingsService.getInstance().values.value
     val sources = PaletteSources(
       j3.projects.shownThreads(sessions.store.list()), { query, limit, only -> index.searchThreads(query, limit, only) { job?.isActive != false } }, commands,
-      files = listed?.paths, settings = { query, limit -> j3.settings.settingItems(values, query, limit) },
+      files = listed?.paths, settings = { query, limit -> j3.settings.settingItems(values, query, limit, browser = j3.ui.web.browserEnabled()) },
       // From the code index, which is in memory; a folder that was not read yet gives none, and is read for the next ask.
       symbols = { query, limit -> where.folder?.let { folder -> symbols(folder, query, limit).map(::symbolItem) }.orEmpty() },
       // j3's own reader over the names the listing gave, here off the UI thread: no program is started, a link is

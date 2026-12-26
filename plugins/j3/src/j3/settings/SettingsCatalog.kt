@@ -65,6 +65,11 @@ val SETTING_ENTRIES: List<SettingEntry> = listOf(
   SettingEntry(SettingsPage.GIT, "git.drafts", j3.pulls.DRAFTS_SETTING) { box(it.pullDrafts) },
   SettingEntry(SettingsPage.GIT, "git.fetch", j3.pulls.FETCH_SETTING) { box(it.gitBackgroundFetch) },
   SettingEntry(SettingsPage.ARTIFACTS, "artifacts.hosts", PAGES_FROM, words = listOf("artifact", "page", "host", "claude.ai")),
+  SettingEntry(
+    SettingsPage.BROWSER, "browser.links", LINK_OPEN_SETTING,
+    words = LinkOpen.entries.map { it.label },
+    also = listOf("link", "links", "browser", "system browser"),
+  ) { it.linkOpen.label },
 ) + NOTIFY_CHOICES.zip(listOf("approval", "finished", "failed", "limited", "sound", "active")).map { (choice, id) ->
   SettingEntry(SettingsPage.NOTIFICATIONS, "notifications.$id", choice.label) { box(choice.get(it.notify)) }
 } + listOf(
@@ -87,10 +92,11 @@ fun settingName(entry: SettingEntry): String = listOfNotNull("Settings", entry.p
  * The entries whose whole name holds [query], ranked as actions are (a name that starts with it, then a word that
  * does, then anywhere), [limit] at most, each with what it is set to in [values]. An empty query gives the first ones.
  */
-fun settingItems(values: SettingsValues, query: String, limit: Int): List<PaletteItem.SettingItem> {
+fun settingItems(values: SettingsValues, query: String, limit: Int, browser: Boolean = true): List<PaletteItem.SettingItem> {
+  val entries = if (browser) SETTING_ENTRIES else SETTING_ENTRIES.filter { it.page != SettingsPage.BROWSER }
   val wanted = query.trim()
-  val found = if (wanted.isEmpty()) SETTING_ENTRIES
-              else SETTING_ENTRIES.mapNotNull { entry ->
+  val found = if (wanted.isEmpty()) entries
+              else entries.mapNotNull { entry ->
                 val rank = j3.palette.rank(settingName(entry), wanted) ?: entry.also.mapNotNull { j3.palette.rank(it, wanted) }.minOrNull()?.plus(3)
                 rank?.let { it to entry }
               }.sortedBy { it.first }.map { it.second }

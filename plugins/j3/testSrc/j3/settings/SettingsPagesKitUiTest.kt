@@ -130,6 +130,7 @@ class SettingsPagesKitUiTest {
                 SettingsPage.ARTIFACTS -> ArtifactsPageContent(
                   listOf("claude.ai", "design.example.com"), { events += "add" }, { events += "remove $it" },
                 )
+                SettingsPage.BROWSER -> BrowserPageContent(LinkOpen.SYSTEM, { events += "link $it" })
                 SettingsPage.APPEARANCE -> PictureHostsContent(hosts) { events += "forget ${it.project} ${it.host}" }
                 SettingsPage.AGENTS, SettingsPage.WORKTREES, SettingsPage.QUICK_ACTIONS,
                 SettingsPage.NOTIFICATIONS, SettingsPage.KEYS -> error("Unexpected page")

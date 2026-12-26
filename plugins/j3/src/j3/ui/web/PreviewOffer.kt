@@ -33,13 +33,42 @@ import kotlinx.coroutines.launch
 internal val LocalPreview = compositionLocalOf<PreviewTarget?> { null }
 
 internal class PreviewTarget(val project: Project, val threadId: String, private val scope: CoroutineScope) {
-  fun link(url: String) {
+  fun link(url: String, button: LinkButton = LinkButton.PRIMARY, modifier: Boolean = false) {
     val address = browserUrl(url) ?: return
     scope.launch(Dispatchers.EDT) {
-      val local = browserEnabled() && localPreview(address)
+      val enabled = browserEnabled()
+      val local = enabled && localPreview(address)
       if (project.isDisposed) return@launch
-      if (local) openLocalPreview(project, threadId, address) else BrowserUtil.browse(address)
+      val setting = j3.settings.J3SettingsService.getInstance().values.value.linkOpen
+      when (decideLink(address, local, button, modifier, setting, enabled)) {
+        LinkTarget.J3_PREVIEW -> openLocalPreview(project, threadId, address)
+        LinkTarget.J3_USER -> openUserLink(project, threadId, address)
+        LinkTarget.SYSTEM -> BrowserUtil.browse(address)
+        LinkTarget.NOTHING -> Unit
+      }
     }
+  }
+
+  fun openInJ3(url: String) {
+    val address = browserUrl(url) ?: return
+    scope.launch(Dispatchers.EDT) {
+      val enabled = browserEnabled()
+      val local = enabled && localPreview(address)
+      if (project.isDisposed) return@launch
+      if (!enabled) BrowserUtil.browse(address)
+      else if (local) openLocalPreview(project, threadId, address)
+      else openUserLink(project, threadId, address)
+    }
+  }
+
+  fun openInSystem(url: String) {
+    val address = browserUrl(url) ?: return
+    BrowserUtil.browse(address)
+  }
+
+  fun copyAddress(url: String) {
+    val address = browserUrl(url) ?: url
+    j3.ui.chat.copyToClipboard(address)
   }
 
   fun open(server: FoundServer) {
