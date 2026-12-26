@@ -15,3 +15,4 @@ version (`j3.exe` is `bootstrapc.exe`, the one for a console), and `j364.dll` an
 
 All of them belong to one Chromium. The build of the package stops when `jcefBuild` is not the one of `version.txt`. Then:
 take the files of the new version, change the two versions in `src/bootstrap.rs` and `version.txt`, and run `build.sh`.
+`license/chromium-embedded-framework_license.txt` and `license/chromium-credits.zip` come from the same archive (`LICENSE.txt`, `CREDITS.html`).
