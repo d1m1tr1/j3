@@ -10,7 +10,6 @@ import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
-import java.nio.file.attribute.PosixFilePermissions
 
 /*
  * j3's own allow rules, by project path, kept outside every repository:
@@ -169,12 +168,7 @@ class AllowRulesStore(private val file: Path) {
     try {
       val dir = file.toAbsolutePath().parent ?: return false
       Files.createDirectories(dir)
-      temp = try {
-        Files.createTempFile(dir, ".allow-rules", ".tmp", PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))
-      }
-      catch (_: UnsupportedOperationException) {
-        Files.createTempFile(dir, ".allow-rules", ".tmp")
-      }
+      temp = dir.resolve(".allow-rules${java.util.UUID.randomUUID()}.tmp").also { j3.newFileForOwner(it) }
       Files.write(temp, text.toByteArray(StandardCharsets.UTF_8))
       try {
         Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)

@@ -38,8 +38,15 @@ internal interface OwnerDisk {
   fun inItsWords(rights: String): String
 }
 
-/** The rights of a folder or a file that is [user]'s alone. What is made in the folder later gets the same entry. */
-internal fun aloneRights(user: String, folder: Boolean): String = "O:${user}D:P(A;${if (folder) "OICI" else ""};FA;;;$user)"
+/**
+ * The rights of a folder or a file that is [user]'s alone. What is made in the folder later gets the same entry. With
+ * [admins], for an installer, Windows and its administrators have them too: a setup that asks for an administrator's
+ * password runs as that one, and could not read its own file.
+ */
+internal fun aloneRights(user: String, folder: Boolean, admins: Boolean = false): String {
+  val who = if (admins) listOf(user, "SY", "BA") else listOf(user)
+  return "O:${user}D:P" + who.joinToString("") { "(A;${if (folder) "OICI" else ""};FA;;;$it)" }
+}
 
 /** How a list came to be (`AI`, `AR`) says nothing about who is in it. `P`, closed to the folder above, does. */
 private val HOW_MADE = Regex("D:(P?)(?:AI|AR)+\\(")
@@ -60,8 +67,8 @@ internal fun makeForOwner(path: Path, folder: Boolean, disk: OwnerDisk) {
 }
 
 /** [keepForOwner] on Windows. */
-internal fun keepForOwner(path: Path, kind: OwnKind, disk: OwnerDisk) {
-  val wanted = aloneRights(disk.user(), kind == OwnKind.FOLDER)
+internal fun keepForOwner(path: Path, kind: OwnKind, disk: OwnerDisk, admins: Boolean = false) {
+  val wanted = aloneRights(disk.user(), kind == OwnKind.FOLDER, admins)
   val has = disk.close(path, kind, wanted)
   if (plainRights(has) != plainRights(disk.inItsWords(wanted))) throw IOException("this disk does not keep a file for its owner alone")
 }

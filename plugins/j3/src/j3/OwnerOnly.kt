@@ -49,3 +49,24 @@ fun keepForOwner(path: Path, kind: OwnKind, windows: Boolean = j3.agents.ON_WIND
   if (windows) return keepForOwner(path, kind, WindowsOwnerDisk)
   Files.setPosixFilePermissions(path, PosixFilePermissions.fromString(if (kind == OwnKind.FOLDER) "rwx------" else "rw-------"))
 }
+
+/**
+ * Makes the new empty file [path] for its owner alone. A disk that knows no owners makes it as it makes files; one that
+ * knows them and does not do it is an [java.io.IOException].
+ */
+fun newFileForOwner(path: Path, windows: Boolean = j3.agents.ON_WINDOWS) {
+  if (windows) {
+    if (knowsOwners(path)) makeForOwner(path, folder = false, windows = true) else Files.createFile(path)
+    return
+  }
+  try {
+    makeForOwner(path, folder = false, windows = false)
+  }
+  catch (_: UnsupportedOperationException) {
+    Files.createFile(path)
+  }
+}
+
+/** Whether the Windows disk of [path] keeps who may do what: FAT does not. */
+internal fun knowsOwners(path: Path): Boolean =
+  Files.getFileStore(path.toAbsolutePath().parent).supportsFileAttributeView(java.nio.file.attribute.AclFileAttributeView::class.java)

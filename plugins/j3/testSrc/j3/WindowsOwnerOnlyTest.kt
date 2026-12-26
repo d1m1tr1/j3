@@ -46,6 +46,25 @@ class WindowsOwnerOnlyTest {
   }
 
   @Test
+  fun `an installer is Windows' and its administrators' too, and nobody else's`(@TempDir dir: Path) {
+    assertEquals("O:${me}D:P(A;;FA;;;$me)(A;;FA;;;SY)(A;;FA;;;BA)", aloneRights(me, folder = false, admins = true))
+    val file = Files.createFile(dir.resolve("setup.exe.part"))
+    keepForOwner(file, OwnKind.FILE, Disk(me), admins = true)
+    assertThrows<IOException> { keepForOwner(file, OwnKind.FILE, Disk(me) { "$it(A;;FR;;;WD)" }, admins = true) }
+    // For everything else of j3 the administrators are others.
+    assertThrows<IOException> { keepForOwner(file, OwnKind.FILE, Disk(me) { aloneRights(me, false, admins = true) }) }
+  }
+
+  @Test
+  fun `a new file for its owner is that where the disk knows owners`(@TempDir dir: Path) {
+    val file = dir.resolve("new")
+    newFileForOwner(file)
+    assertTrue(Files.isRegularFile(file))
+    if (j3.agents.ON_WINDOWS) assertAlone(file) else assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(file)))
+    assertThrows<FileAlreadyExistsException> { newFileForOwner(file) }
+  }
+
+  @Test
   fun `it is closed from its first moment, and what the disk holds then is compared`(@TempDir dir: Path) {
     val disk = Disk(me)
     makeForOwner(dir.resolve("run"), folder = true, disk)
@@ -117,6 +136,16 @@ class WindowsOwnerOnlyTest {
     assertThrows<FileAlreadyExistsException> { makeForOwner(run, folder = true) }
     assertThrows<FileAlreadyExistsException> { makeForOwner(file, folder = false) }
     assertEquals("kept", Files.readString(file))
+  }
+
+  @Test
+  @EnabledOnOs(OS.WINDOWS)
+  fun `on Windows an installer that is held open is closed to other users, not to the administrators`(@TempDir dir: Path) {
+    val file = dir.resolve("setup.exe.part")
+    java.nio.channels.FileChannel.open(file, setOf(java.nio.file.StandardOpenOption.CREATE_NEW, java.nio.file.StandardOpenOption.WRITE, com.sun.nio.file.ExtendedOpenOption.NOSHARE_DELETE)).use {
+      keepForOwner(file, OwnKind.FILE, WindowsOwnerDisk, admins = true)
+      assertEquals(3, Files.getFileAttributeView(file, AclFileAttributeView::class.java).acl.size)
+    }
   }
 
   @Test

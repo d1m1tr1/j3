@@ -232,13 +232,7 @@ class KnownModels(private val file: Path = J3Paths.home().resolve("agent-models.
       val temp = file.resolveSibling(file.fileName.toString() + ".tmp")
       Files.deleteIfExists(temp)
       // The user's alone to read, as the file that holds the commands is: the fingerprint of a command says no more to anybody else than that file does.
-      try {
-        Files.createFile(temp, java.nio.file.attribute.PosixFilePermissions.asFileAttribute(java.nio.file.attribute.PosixFilePermissions.fromString("rw-------")))
-      }
-      catch (_: UnsupportedOperationException) {
-        // A disk that knows no such permissions: the file is written as that disk writes files.
-        Files.createFile(temp)
-      }
+      j3.newFileForOwner(temp)
       Files.writeString(temp, text, java.nio.file.StandardOpenOption.TRUNCATE_EXISTING)
       Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
     }
@@ -250,7 +244,7 @@ class KnownModels(private val file: Path = J3Paths.home().resolve("agent-models.
   /** Makes [path] readable and writable by the user alone, where the disk knows such permissions. A link is not followed. */
   private fun ownerOnly(path: Path) {
     try {
-      if (Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) Files.setPosixFilePermissions(path, java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"))
+      if (Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) j3.keepForOwner(path, j3.OwnKind.FILE)
     }
     catch (_: Exception) {
     }

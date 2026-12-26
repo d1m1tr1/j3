@@ -158,9 +158,13 @@ fun saysNothingRan(exit: Int?, text: String): Boolean = exit == RUN_GONE_EXIT &&
  */
 fun writeRunFile(dir: Path, command: String): Path {
   if (Files.isSymbolicLink(dir)) throw java.io.IOException("the folder for commands is a link")
-  Files.createDirectories(dir, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")))
-  Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("rwx------"))
-  val file = Files.createFile(dir.resolve(java.util.UUID.randomUUID().toString()), PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))
+  if (j3.agents.ON_WINDOWS) {
+    Files.createDirectories(dir.toAbsolutePath().parent)
+    try { j3.makeForOwner(dir, folder = true) } catch (_: java.nio.file.FileAlreadyExistsException) {}
+  }
+  else Files.createDirectories(dir, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")))
+  j3.keepForOwner(dir, j3.OwnKind.FOLDER)
+  val file = dir.resolve(java.util.UUID.randomUUID().toString()).also { j3.makeForOwner(it, folder = false) }
   try {
     Files.writeString(file, command)
   }
