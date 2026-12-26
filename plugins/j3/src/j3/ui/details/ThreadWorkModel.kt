@@ -82,7 +82,7 @@ internal fun reviewerRightAction(
       1 -> "1 finding"
       else -> "${reviewer.findings} findings"
     }
-    ReviewerRightAction(label, clickable = true, againIcon = true)
+    ReviewerRightAction(label, clickable = true, againIcon = hasChanges)
   }
   WorkReview.CANNOT -> ReviewerRightAction(if (signIn) "Sign in" else "Choose another", clickable = true, tip = reviewer.reason)
 }
@@ -144,8 +144,17 @@ internal fun threadWork(
     files = files?.takeIf { it.count > 0 },
     threads = thread.talked.map { t -> WorkThread(t.thread, threadTitle(t.thread) ?: t.title, t.sent, t.received) },
     reviewer = workReviewer(thread, reviewerFit, reviews, findings),
-    replySince = if (thread.state == ThreadState.WORKING) thread.turnStartedAt else null,
+    replySince = replyStartedAt(thread, items),
   )
+}
+
+/** Start timestamp of the current reply message, or null when not actively writing or unknown (never substitutes turnStartedAt). */
+private fun replyStartedAt(thread: J3Thread, items: List<TranscriptItem>): Long? {
+  if (thread.state != ThreadState.WORKING) return null
+  val from = items.indexOfLast { j3.ui.chat.startsTurn(it) }
+  val turnItems = if (from < 0) items else items.subList(from + 1, items.size)
+  val last = turnItems.lastOrNull() as? TranscriptItem.AgentMessage ?: return null
+  return last.startedAt
 }
 
 /** Merges live session state ([live], [queue], [takesSteer]) into [facts]'s [ThreadWork] without touching other fields. */
@@ -198,33 +207,55 @@ private fun workStep(thread: J3Thread, items: List<TranscriptItem>): WorkStep? {
 
 /** The list of the turn of now, and what the lists of earlier turns (after [clearedBeforeTurn]) left open: a task counts as its newest list says. */
 private fun workTasks(thread: J3Thread, items: List<TranscriptItem>, clearedBeforeTurn: Int = 0): WorkTasks? {
-  val earlier = ArrayList<List<PlanEntry>>()
+  val earlier = ArrayList<Pair<Int, List<PlanEntry>>>()
   var latest: List<PlanEntry> = emptyList()
-  var latestAt: Long? = null
-  var turn = 0
+  var latestTurn = 0
   for (item in items) {
     if (j3.ui.chat.startsTurn(item)) {
-      if (latest.isNotEmpty() && turn > clearedBeforeTurn) earlier += latest
+      if (latest.isNotEmpty() && latestTurn > clearedBeforeTurn) earlier += latestTurn to latest
       latest = emptyList()
-      latestAt = null
-      turn++
+      latestTurn = j3.threads.turnNumberOf(item.key) ?: (latestTurn + 1)
     }
     else if (item is TranscriptItem.Plan && item.entries.isNotEmpty()) {
       latest = item.entries
-      latestAt = item.at
     }
   }
   val live = thread.state == ThreadState.WORKING || thread.state == ThreadState.WAITING
   val now = latest.map { entry ->
     val isRunning = live && entry.running && !entry.done
-    WorkTask(plainLine(entry.text), done = entry.done, running = isRunning, since = if (isRunning) latestAt else null)
+    WorkTask(plainLine(entry.text), done = entry.done, running = isRunning, since = if (isRunning) entry.startedAt else null)
   }
   val seen = now.mapTo(HashSet()) { it.text.trim() }
   // The newest list first, and what it finished too: an older list knows nothing of that.
-  val leftOpen = earlier.asReversed().map { list ->
-    list.filter { entry -> plainLine(entry.text).trim().let { it.isNotEmpty() && seen.add(it) } && !entry.done }.map { WorkTask(plainLine(it.text), done = false) }
-  }.asReversed().flatten().take(EARLIER_TASKS_CAP)
-  return WorkTasks(now, leftOpen).takeIf { now.isNotEmpty() || leftOpen.isNotEmpty() }
+  val grouped = earlier.asReversed().mapNotNull { (turnNum, list) ->
+    val openInTurn = list.filter { entry -> plainLine(entry.text).trim().let { it.isNotEmpty() && seen.add(it) } && !entry.done }
+      .map { WorkTask(plainLine(it.text), done = false) }
+    if (openInTurn.isEmpty()) null else turnNum to openInTurn
+  }
+  val allLeftOpen = grouped.asReversed().flatMap { it.second }
+  val overflow = (allLeftOpen.size - EARLIER_TASKS_CAP).coerceAtLeast(0)
+  // Keep the NEWEST 50 open tasks, never the oldest 50.
+  val leftOpen = if (overflow > 0) allLeftOpen.takeLast(EARLIER_TASKS_CAP) else allLeftOpen
+  return WorkTasks(now, leftOpen, leftOpenOverflow = overflow)
+    .takeIf { now.isNotEmpty() || leftOpen.isNotEmpty() }
+}
+
+/** Actual transcript turn number of the newest earlier turn that has a plan list (used as the Clear cutoff). */
+internal fun maxEarlierTaskTurn(items: List<TranscriptItem>): Int {
+  var latestHasPlan = false
+  var latestTurn = 0
+  var maxEarlier = 0
+  for (item in items) {
+    if (j3.ui.chat.startsTurn(item)) {
+      if (latestHasPlan && latestTurn > maxEarlier) maxEarlier = latestTurn
+      latestHasPlan = false
+      latestTurn = j3.threads.turnNumberOf(item.key) ?: (latestTurn + 1)
+    }
+    else if (item is TranscriptItem.Plan && item.entries.isNotEmpty()) {
+      latestHasPlan = true
+    }
+  }
+  return maxEarlier
 }
 
 private fun LiveEntry.toWorkBackground(): WorkBackground {

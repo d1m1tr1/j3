@@ -66,10 +66,12 @@ class TranscriptReducer(private val turn: Int, part: Int = 0, private val agentI
 
   private var run = Run.NONE
   private var messages = 0
+  private var messageStartedAt: Long? = null
   private var thoughts = 0
   private var notices = 0
   private val text = StringBuilder()
   private val toolCalls = HashMap<String, TranscriptItem.ToolCall>()
+  private val runningTaskStartedAt = HashMap<String, Long>()
 
   /**
    * The new or replaced item, or null when the event leaves nothing to store. With [stopped] the user has asked for
@@ -77,9 +79,9 @@ class TranscriptReducer(private val turn: Int, part: Int = 0, private val agentI
    */
   fun apply(event: AgentEvent, stopped: Boolean = false, runRevision: String? = null): TranscriptItem? = when (event) {
     is AgentEvent.MessageChunk -> {
-      if (run != Run.MESSAGE) { run = Run.MESSAGE; messages++; text.setLength(0) }
+      if (run != Run.MESSAGE) { run = Run.MESSAGE; messages++; text.setLength(0); messageStartedAt = now() }
       text.append(event.text)
-      TranscriptItem.AgentMessage("$head-m$messages", text.toString())
+      TranscriptItem.AgentMessage("$head-m$messages", text.toString(), startedAt = messageStartedAt)
     }
     is AgentEvent.ThoughtChunk -> {
       if (run != Run.THOUGHT) { run = Run.THOUGHT; thoughts++; text.setLength(0) }
@@ -88,7 +90,19 @@ class TranscriptReducer(private val turn: Int, part: Int = 0, private val agentI
     }
     is AgentEvent.PlanUpdated -> {
       run = Run.NONE
-      TranscriptItem.Plan("$head-plan", event.entries, now())
+      val ts = now()
+      val activeKeys = HashSet<String>()
+      val stamped = event.entries.map { entry ->
+        if (entry.running && !entry.done) {
+          val k = plainLine(entry.text).trim()
+          activeKeys += k
+          val since = entry.startedAt ?: runningTaskStartedAt.getOrPut(k) { ts }
+          entry.copy(startedAt = since)
+        }
+        else entry.copy(startedAt = null)
+      }
+      runningTaskStartedAt.keys.retainAll(activeKeys)
+      TranscriptItem.Plan("$head-plan", stamped, ts)
     }
     is AgentEvent.ToolCallStarted -> {
       run = Run.NONE

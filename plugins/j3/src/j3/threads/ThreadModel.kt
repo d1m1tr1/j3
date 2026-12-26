@@ -368,7 +368,7 @@ sealed interface TranscriptItem {
   ) : TranscriptItem
 
   @Serializable @SerialName("AgentMessage")
-  data class AgentMessage(override val key: String, val text: String) : TranscriptItem
+  data class AgentMessage(override val key: String, val text: String, val startedAt: Long? = null) : TranscriptItem
 
   @Serializable @SerialName("Thought")
   data class Thought(override val key: String, val text: String) : TranscriptItem

@@ -15,15 +15,27 @@ import kotlinx.serialization.Serializable
 data class ReviewOf(val threadId: String, val title: String, val note: String)
 
 /**
+ * True when [thread] is an active review: currently running (`WORKING`/`WAITING`) or newly created and awaiting its
+ * first prompt (`IDLE` with `outcome == null`). Ended, failed, stopped, limited, and settled reviews return false.
+ */
+internal fun isActiveReview(thread: J3Thread): Boolean =
+  thread.state != ThreadState.SETTLED && (
+    thread.state == ThreadState.WORKING ||
+    thread.state == ThreadState.WAITING ||
+    (thread.state == ThreadState.IDLE && thread.outcome == null)
+  )
+
+/**
  * The review of [threadId] that is open: a review thread of it that is not settled. When [reviewerAgentId] is set,
- * matches only reviews by that agent; when [runningOnly] is true, matches only a review whose turn is still running.
+ * matches only reviews by that agent; when [runningOnly] is true, matches only an active review ([isActiveReview]).
+ * Failed, stopped, and limited reviews never block starting a new review.
  */
 fun openReview(
   threads: List<J3Thread>, threadId: String, reviewerAgentId: String? = null, runningOnly: Boolean = false,
 ): J3Thread? = threads.firstOrNull {
   it.reviewOf?.threadId == threadId && it.state != ThreadState.SETTLED &&
     (reviewerAgentId == null || it.agentId == reviewerAgentId) &&
-    (!runningOnly || it.state == ThreadState.WORKING || it.state == ThreadState.WAITING)
+    if (runningOnly) isActiveReview(it) else (isActiveReview(it) || it.outcome == j3.threads.TurnOutcome.DONE)
 }
 
 /** `Branch vs main · 18 files`: the head line's words after the title. */

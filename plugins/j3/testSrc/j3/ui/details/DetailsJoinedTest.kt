@@ -107,24 +107,26 @@ class DetailsJoinedTest {
   }
 
   @Test
-  fun `check carries exact tool key and endedAt and omits unknown age instead of matching unrelated commands`() {
+  fun `check carries exact tool key and endedAt via real evidenceRows and omits unknown age instead of matching unrelated commands`() {
     val items = listOf(
       TranscriptItem.UserMessage("t1-u", "test"),
-      TranscriptItem.ToolCall("c1", "Run tests", "execute", ToolStatus.DONE, startedAt = 10_000L, endedAt = 13_000L, command = "./test", toolName = "Bash"),
-      TranscriptItem.ToolCall("c2", "Echo command", "execute", ToolStatus.DONE, startedAt = 90_000L, endedAt = 91_000L, command = "echo ./test", toolName = "Bash"),
+      TranscriptItem.ToolCall("c1", "Run tests", "execute", ToolStatus.DONE, output = "FAIL", startedAt = 10_000L, endedAt = 13_000L, command = "./test", exitCode = 1, toolName = "Bash"),
+      TranscriptItem.ToolCall("c2", "Echo command", "execute", ToolStatus.DONE, output = "./test", startedAt = 90_000L, endedAt = 91_000L, command = "echo ./test", exitCode = 0, toolName = "Bash"),
     )
-    val evidence = listOf(
-      EvidenceRow(CommandKind.TEST, Evidence(CommandKind.TEST, "./test", EvidenceState.FAILED, "exit 1", exit = 1, tookMs = 3_000L), turn = 1, toolKey = "c1", endedAt = 13_000L),
-    )
+    val scripts = listOf(j3.actions.ProjectScript("Test", "./test", kind = CommandKind.TEST))
+    val evidence = j3.ui.chat.evidenceRows(items, scripts, nowMs = 100_000L, live = false)
     val check = threadWork(thread(state = ThreadState.IDLE), items, evidence = evidence).checks!!
     assertEquals(13_000L, check.at)
     assertEquals("c1", check.key)
+    assertFalse(check.passed)
 
     // Unknown endedAt is omitted rather than guessing from thread end or unrelated commands.
-    val unknownAge = listOf(
-      EvidenceRow(CommandKind.TEST, Evidence(CommandKind.TEST, "./test", EvidenceState.ENDED, "exit 0", exit = 0, tookMs = 3_000L), turn = 1, toolKey = "c1", endedAt = null),
+    val unknownAgeItems = listOf(
+      TranscriptItem.UserMessage("t1-u", "test"),
+      TranscriptItem.ToolCall("c1", "Run tests", "execute", ToolStatus.DONE, output = "ok", startedAt = 10_000L, endedAt = null, command = "./test", exitCode = 0, toolName = "Bash"),
     )
-    assertNull(threadWork(thread(state = ThreadState.IDLE), items, evidence = unknownAge).checks!!.at)
+    val unknownAge = j3.ui.chat.evidenceRows(unknownAgeItems, scripts, nowMs = 100_000L, live = false)
+    assertNull(threadWork(thread(state = ThreadState.IDLE), unknownAgeItems, evidence = unknownAge).checks!!.at)
   }
 
   @Test
@@ -167,50 +169,134 @@ class DetailsJoinedTest {
   }
 
   @Test
-  fun `Review again starts a new review after an ended one, changing reviewer ignores old reviewer, and running review still reopens`() = withTempHome {
+  fun `A4 and A10 - concurrent Review again submits one prompt, no dead button without changes, and failed or stopped reviews restart`() = withTempHome {
     val store = ThreadStore()
     val main = store.create("/tmp", "claude", null, "Main thread")
     val ask = ReviewAsk(main.id, main.title, ChangeScope.SINCE_START, null, 2, main.workDir)
 
-    val first = startReview(store, ask, AgentDefinitions.codex, "Since start") { _, _ -> }!!
-    assertTrue(first.made)
-    // Mark first review as ended (IDLE + DONE)
-    store.update(first.threadId) { it.copy(state = ThreadState.IDLE, outcome = TurnOutcome.DONE) }
+    // A4: hold the first submission inside send() while issuing a second restart -> must reuse the first review and submit only ONE prompt!
+    val inSend = java.util.concurrent.CountDownLatch(1)
+    val releaseSend = java.util.concurrent.CountDownLatch(1)
+    val promptsSent = java.util.concurrent.atomic.AtomicInteger(0)
+    var firstResult: j3.review.ReviewStarted? = null
+    val t1 = Thread {
+      firstResult = startReview(store, ask, AgentDefinitions.codex, "Since start", restart = true) { _, _ ->
+        promptsSent.incrementAndGet()
+        inSend.countDown()
+        releaseSend.await(3, java.util.concurrent.TimeUnit.SECONDS)
+      }
+    }
+    t1.start()
+    assertTrue(inSend.await(3, java.util.concurrent.TimeUnit.SECONDS))
+    // Second press while first review is still IDLE awaiting its first prompt!
+    val secondResult = startReview(store, ask, AgentDefinitions.codex, "Since start", restart = true) { _, _ ->
+      promptsSent.incrementAndGet()
+    }!!
+    releaseSend.countDown()
+    t1.join(3_000)
+    assertTrue(firstResult!!.made)
+    assertFalse(secondResult.made, "second press while first submission is held must reuse first review")
+    assertEquals(firstResult!!.threadId, secondResult.threadId)
+    assertEquals(1, promptsSent.get(), "two presses of Review again must submit only one prompt")
 
-    // Normal openReview for same reviewer finds ended review; restart=true starts a new review!
-    assertEquals(first.threadId, openReview(store.list(), main.id, reviewerAgentId = "codex", runningOnly = false)?.id)
+    // Mark first review as ended (IDLE + DONE) -> restart=true starts a new review; runningOnly=false still finds ended DONE review.
+    store.update(firstResult!!.threadId) { it.copy(state = ThreadState.IDLE, outcome = TurnOutcome.DONE) }
+    assertEquals(firstResult!!.threadId, openReview(store.list(), main.id, reviewerAgentId = "codex", runningOnly = false)?.id)
     assertNull(openReview(store.list(), main.id, reviewerAgentId = "codex", runningOnly = true))
 
-    val again = startReview(store, ask, AgentDefinitions.codex, "Since start", restart = true) { _, _ -> }!!
-    assertTrue(again.made)
-    assertNotEquals(first.threadId, again.threadId)
+    // A10: failed or stopped review must NOT block starting a fresh review even when restart=false!
+    store.update(firstResult!!.threadId) { it.copy(state = ThreadState.IDLE, outcome = TurnOutcome.FAILED) }
+    assertNull(openReview(store.list(), main.id, reviewerAgentId = "codex", runningOnly = false), "failed review must be restartable")
+    val afterFailed = startReview(store, ask, AgentDefinitions.codex, "Since start", restart = false) { _, _ -> }!!
+    assertTrue(afterFailed.made)
+    assertNotEquals(firstResult!!.threadId, afterFailed.threadId)
 
-    // While the second review is running (WORKING), restart=true reopens it instead of creating a duplicate.
-    store.update(again.threadId) { it.copy(state = ThreadState.WORKING) }
-    val reopened = startReview(store, ask, AgentDefinitions.codex, "Since start", restart = true) { _, _ -> }!!
-    assertFalse(reopened.made)
-    assertEquals(again.threadId, reopened.threadId)
+    store.update(afterFailed.threadId) { it.copy(state = ThreadState.IDLE, outcome = TurnOutcome.STOPPED) }
+    assertNull(openReview(store.list(), main.id, reviewerAgentId = "codex", runningOnly = false), "stopped review must be restartable")
+
+    // A10: Review again button is hidden/disabled when there are no changes!
+    val endedNoChanges = reviewerRightAction(WorkReviewer(WorkReview.ENDED, "codex", findings = 2), hasChanges = false, signIn = false)
+    assertFalse(endedNoChanges.againIcon, "Review again must not appear as a dead button when hasChanges=false")
+    val endedWithChanges = reviewerRightAction(WorkReviewer(WorkReview.ENDED, "codex", findings = 2), hasChanges = true, signIn = false)
+    assertTrue(endedWithChanges.againIcon)
 
     // Choosing a different reviewer (claude) starts its own review instead of opening codex's review.
     val other = startReview(store, ask, AgentDefinitions.claude, "Since start", restart = false) { _, _ -> }!!
     assertTrue(other.made)
-    assertNotEquals(again.threadId, other.threadId)
+    assertNotEquals(afterFailed.threadId, other.threadId)
   }
 
   @Test
-  fun `DetailsModel derives limit state from outcome and limitedUntil even when problem is null`() {
+  fun `A13 - DetailsModel derives active limit state and clears it once limitedUntil passes`() {
     val resetSec = 1_700_000_000L
     val t = thread(state = ThreadState.IDLE).copy(outcome = TurnOutcome.LIMITED, problem = null, limitedUntil = resetSec, continueAt = resetSec)
     val model = DetailsModel(
       thread = { t }, threads = { listOf(t) }, transcript = { listOf(TranscriptItem.UserMessage("t1-u", "hi")) },
       projects = { listOf("/repo") }, repos = { emptyList() },
     )
-    val facts = model.facts(DetailsAsk(threadPanelState(t, null, null), emptyList(), null, null), nowMs = (resetSec - 3600L) * 1000L)
-    assertNotNull(facts.limitNote)
-    assertNotNull(facts.limitResetAt)
-    assertTrue(facts.limitScheduled)
-    assertNull(facts.failedProblem)
-    assertEquals(TurnOutcome.LIMITED, facts.outcome)
+    val active = model.facts(DetailsAsk(threadPanelState(t, null, null), emptyList(), null, null), nowMs = (resetSec - 3600L) * 1000L)
+    assertNotNull(active.limitNote)
+    assertNotNull(active.limitResetAt)
+    assertTrue(active.limitScheduled)
+    assertNull(active.failedProblem)
+
+    // After resetSec passes, the limit is no longer active!
+    val expired = model.facts(DetailsAsk(threadPanelState(t, null, null), emptyList(), null, null), nowMs = (resetSec + 60L) * 1000L)
+    assertNull(expired.limitNote, "expired limit must clear limitNote")
+    assertNull(expired.limitResetAt, "expired limit must clear limitResetAt")
+    assertFalse(expired.limitScheduled, "expired limit must clear limitScheduled")
+  }
+
+  @Test
+  fun `A5 and A14 - keeps newest 50 earlier tasks, clears by actual transcript turn number after rewind, and preserves task and reply start times`() {
+    // A5a: 55 earlier unfinished tasks -> keeps the NEWEST 50 (tasks 6..55), not oldest 1..50!
+    val manyItems = ArrayList<TranscriptItem>()
+    for (n in 1..55) {
+      manyItems += TranscriptItem.UserMessage("t$n-u", "turn $n")
+      manyItems += TranscriptItem.Plan("t$n-plan", listOf(PlanEntry("Task $n", done = false)))
+    }
+    manyItems += TranscriptItem.UserMessage("t56-u", "turn 56")
+    val capped = threadWork(thread(state = ThreadState.WORKING), manyItems).tasks!!
+    assertEquals(EARLIER_TASKS_CAP, capped.leftOpen.size)
+    assertEquals("Task 6", capped.leftOpen.first().text, "must keep newest 50 tasks, not oldest")
+    assertEquals("Task 55", capped.leftOpen.last().text)
+
+    // A5b: after rewind (turns 2..4 cut away, leaving t1-u, t5-u, t6-u), clearing through actual turn 5 hides t1 and t5,
+    // while a post-rewind turn t6-u (only 3rd visible turn!) is NOT hidden!
+    val postRewind = listOf(
+      TranscriptItem.UserMessage("t1-u", "turn 1"),
+      TranscriptItem.Plan("t1-plan", listOf(PlanEntry("Before rewind", done = false))),
+      TranscriptItem.UserMessage("t5-u", "turn 5"),
+      TranscriptItem.Plan("t5-plan", listOf(PlanEntry("At cutoff", done = false))),
+      TranscriptItem.UserMessage("t6-u", "turn 6"),
+      TranscriptItem.Plan("t6-plan", listOf(PlanEntry("After rewind", done = false))),
+      TranscriptItem.UserMessage("t7-u", "turn 7"),
+    )
+    val clearedAfterRewind = threadWork(thread(state = ThreadState.WORKING), postRewind, clearedBeforeTurn = 5).tasks!!
+    assertEquals(listOf("After rewind"), clearedAfterRewind.leftOpen.map { it.text })
+
+    // A14: continuous running task keeps its original start time across plan republishes,
+    // and replySince comes from the first AgentMessage chunk, NOT turnStartedAt!
+    var clock = 10_000L
+    val reducer = j3.threads.TranscriptReducer(1) { clock }
+    val p1 = reducer.apply(j3.agents.AgentEvent.PlanUpdated(listOf(PlanEntry("Index files", done = false, running = true)))) as TranscriptItem.Plan
+    clock = 25_000L
+    val p2 = reducer.apply(
+      j3.agents.AgentEvent.PlanUpdated(listOf(PlanEntry("Index files", done = false, running = true), PlanEntry("Write tests", done = false))),
+    ) as TranscriptItem.Plan
+    clock = 605_000L
+    val msg1 = reducer.apply(j3.agents.AgentEvent.MessageChunk("Writing ")) as TranscriptItem.AgentMessage
+    clock = 610_000L
+    val msg2 = reducer.apply(j3.agents.AgentEvent.MessageChunk("the reply.")) as TranscriptItem.AgentMessage
+
+    val t = thread(state = ThreadState.WORKING).copy(turnStartedAt = 1_000L)
+    val workWithReply = threadWork(t, listOf(TranscriptItem.UserMessage("t1-u", "go"), p2, msg2))
+    assertEquals(10_000L, workWithReply.tasks!!.now.first().since, "continuous running task must preserve original start across plan republishes")
+    assertEquals(605_000L, workWithReply.replySince, "replySince must come from first reply chunk, not turnStartedAt")
+
+    // Before any reply chunk arrives, replySince is null (never falls back to turnStartedAt from tool work).
+    val workBeforeReply = threadWork(t, listOf(TranscriptItem.UserMessage("t1-u", "go"), p1))
+    assertNull(workBeforeReply.replySince, "replySince must be null before reply starts")
   }
 
   @Test
@@ -235,12 +321,14 @@ class DetailsJoinedTest {
       TranscriptItem.UserMessage("t2-u", "turn 2"),
       TranscriptItem.Plan("p2", listOf(PlanEntry("Newer unfinished", false))),
       TranscriptItem.UserMessage("t3-u", "turn 3"),
-      TranscriptItem.Plan("p3", listOf(PlanEntry("Current step", false, running = true)), at = 9_000L),
+      TranscriptItem.Plan("p3", listOf(PlanEntry("Current step", false, running = true, startedAt = 9_000L), PlanEntry("Unknown start", false, running = true)), at = 15_000L),
     )
     // Clear after turn 1 -> turn 1's old task is excluded, turn 2's newer task remains!
     val work = threadWork(thread(state = ThreadState.WORKING), items, clearedBeforeTurn = 1)
     assertEquals(listOf("Newer unfinished"), work.tasks!!.leftOpen.map { it.text })
-    assertEquals(9_000L, work.tasks.now.single().since)
+    assertEquals(2, maxEarlierTaskTurn(items))
+    assertEquals(9_000L, work.tasks.now[0].since)
+    assertNull(work.tasks.now[1].since, "task without recorded startedAt must omit elapsed time rather than using Plan.at")
   }
 
   @Test

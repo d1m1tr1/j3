@@ -248,13 +248,14 @@ internal class DetailsModel(
       reviewThreadId = reviewThreadId,
       reviewerSignIn = (reviewerFit as? j3.review.ReviewFit.No)?.why == j3.review.ReviewNo.SIGNED_OUT,
       failedProblem = failedProblem,
+      isLimited = isLimited,
       limitNote = limitNote,
       limitResetAt = limitResetAt,
       limitScheduled = isLimited && shown.continueAt != null,
       outcome = shown.outcome,
       changesProblem = changesProblem,
       changesNotListed = if (changesProblem == null) (threadChanges?.notListed ?: 0) + (threadChanges?.unnamed ?: 0) else 0,
-      currentTurn = turns,
+      currentTurn = maxEarlierTaskTurn(items),
     ))
   }
 

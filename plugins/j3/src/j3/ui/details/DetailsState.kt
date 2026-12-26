@@ -304,6 +304,8 @@ data class DetailsFacts(
   val reviewerSignIn: Boolean = false,
   /** Failure detail for J2 Failed state. */
   val failedProblem: String? = null,
+  /** True only while the thread's usage limit is currently active (false once limitedUntil has passed). */
+  val isLimited: Boolean = false,
   /** Limit reached note, optional reset time label (e.g. "23:10"), and whether continue-at-reset is scheduled. */
   val limitNote: String? = null,
   val limitResetAt: String? = null,

@@ -31,7 +31,11 @@ data class WorkStep(val key: String, val text: String, val command: Boolean, val
 data class WorkTask(val text: String, val done: Boolean, val running: Boolean = false, val since: Long? = null)
 
 /** The newest list of tasks, and the open ones of the lists before it. */
-data class WorkTasks(val now: List<WorkTask>, val leftOpen: List<WorkTask> = emptyList())
+data class WorkTasks(
+  val now: List<WorkTask>,
+  val leftOpen: List<WorkTask> = emptyList(),
+  val leftOpenOverflow: Int = 0,
+)
 
 /**
  * A command or a subagent in the background. A [state] of [BackgroundState.GONE] reads "end not known". [run] is the

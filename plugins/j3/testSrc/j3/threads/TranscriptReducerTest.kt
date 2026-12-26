@@ -11,9 +11,11 @@ import org.junit.jupiter.api.Test
 class TranscriptReducerTest {
   @Test
   fun `consecutive message chunks grow one item`() {
-    val r = TranscriptReducer(1)
-    assertEquals(TranscriptItem.AgentMessage("t1-m1", "He"), r.apply(AgentEvent.MessageChunk("He")))
-    assertEquals(TranscriptItem.AgentMessage("t1-m1", "Hello"), r.apply(AgentEvent.MessageChunk("llo")))
+    var clock = 10L
+    val r = TranscriptReducer(1) { clock }
+    assertEquals(TranscriptItem.AgentMessage("t1-m1", "He", startedAt = 10L), r.apply(AgentEvent.MessageChunk("He")))
+    clock = 25L
+    assertEquals(TranscriptItem.AgentMessage("t1-m1", "Hello", startedAt = 10L), r.apply(AgentEvent.MessageChunk("llo")))
   }
 
   @Test
@@ -78,9 +80,9 @@ class TranscriptReducerTest {
 
   @Test
   fun `thoughts and messages are separate runs`() {
-    val r = TranscriptReducer(2)
+    val r = TranscriptReducer(2) { 5L }
     assertEquals(TranscriptItem.Thought("t2-th1", "hm"), r.apply(AgentEvent.ThoughtChunk("hm")))
-    assertEquals(TranscriptItem.AgentMessage("t2-m1", "ok"), r.apply(AgentEvent.MessageChunk("ok")))
+    assertEquals(TranscriptItem.AgentMessage("t2-m1", "ok", startedAt = 5L), r.apply(AgentEvent.MessageChunk("ok")))
     assertEquals(TranscriptItem.Thought("t2-th2", "again"), r.apply(AgentEvent.ThoughtChunk("again")))
   }
 

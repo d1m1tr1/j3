@@ -127,7 +127,7 @@ sealed interface AgentEvent {
 }
 
 @Serializable
-data class PlanEntry(val text: String, val done: Boolean, val running: Boolean = false)
+data class PlanEntry(val text: String, val done: Boolean, val running: Boolean = false, val startedAt: Long? = null)
 
 enum class ToolStatus { PENDING, RUNNING, DONE, FAILED }
 
