@@ -21,6 +21,16 @@ internal fun takesSecondPrompt(implementation: Pair<String, String>?): Boolean =
 /** The ids of the prompts that j3 writes itself start above this. The protocol library counts its own from 1. */
 private const val OWN_IDS = 1_000_000_000
 
+/** What [OpenPrompts.answered] returns for an incoming `session/prompt` response. */
+internal sealed interface PromptReply {
+  /** Final response closing the turn; handed to the protocol library. */
+  data class Final(val response: JsonRpcResponse) : PromptReply
+  /** Matched successful intermediate prompt response; swallowed so the turn goes on, and its prompt's tokens can be settled. */
+  data class Settled(val result: JsonObject?) : PromptReply
+  /** Unknown id or refused second prompt; swallowed without settling any prompt's tokens. */
+  data object Ignored : PromptReply
+}
+
 /**
  * The prompts of one turn that the agent has not answered (#120). The protocol library knows the first one only, and its answer ends
  * the turn. So the answer to a prompt with another one open is kept from the library, and the last answer gets the id of the first.
@@ -54,12 +64,12 @@ internal class OpenPrompts {
   fun isOwn(id: RequestId): Boolean = id is RequestId.IntId && id.value > OWN_IDS
 
   /**
-   * What the library gets for [answer], the answer to an open prompt: the end of the turn, or null while another prompt is open.
-   * [stopped]: the user stopped the turn. Then an answer `cancelled` ends all, as the agent may never answer the others.
+   * Classifies [answer] for the open turn: [PromptReply.Final] when the turn ends, [PromptReply.Settled] only for a
+   * matched successful intermediate prompt response, or [PromptReply.Ignored] for an unknown ID or a refused second prompt.
    */
-  fun answered(answer: JsonRpcResponse, stopped: Boolean): JsonRpcResponse? {
+  fun answered(answer: JsonRpcResponse, stopped: Boolean): PromptReply {
     val at = open.indexOfFirst { it.id == answer.id }
-    if (at < 0) return null
+    if (at < 0) return PromptReply.Ignored
     val prompt = open.removeAt(at)
     val good = answer is JsonRpcSuccessResponse
     // A refused second prompt was not taken. Without another prompt, its failure is that of the turn.
@@ -68,14 +78,15 @@ internal class OpenPrompts {
     if (open.isNotEmpty() && !(stopped && cancelled)) {
       // The agent answers a prompt as it takes the next one.
       if (at == 0 && good) open.first().taken?.complete(SteerOutcome.INJECTED)
-      return null
+      return if (good) PromptReply.Settled(answer.result as? JsonObject) else PromptReply.Ignored
     }
-    val id = first ?: return null
+    val id = first ?: return PromptReply.Ignored
     over()
-    return when (answer) {
+    val final = when (answer) {
       is JsonRpcSuccessResponse -> answer.copy(id = id)
       is JsonRpcErrorResponse -> answer.copy(id = id)
     }
+    return PromptReply.Final(final)
   }
 
   /** The turn is over, however it ended. What the agent did not say of a message stays not known. */

@@ -73,6 +73,9 @@ interface TalkLink {
   /** A turn of [threadId] ended with [outcome]. Touches files: not for the UI thread. */
   fun turnEnded(threadId: String, outcome: j3.threads.TurnOutcome) {}
 
+  /** A turn of [threadId] (started at [turnStartedAt]) finished: used to clear turn-scoped browser emulation (#130). */
+  fun turnFinished(threadId: String, turnStartedAt: Long? = null) {}
+
   companion object {
     val NONE: TalkLink = object : TalkLink {}
   }
@@ -320,7 +323,7 @@ class TalkService(
   /** Tells the browser tabs of a thread that the user changed its agent. */
   private val browserAgentChanged: (thread: String) -> Unit = {},
   /** Tells the browser tabs of a thread that its turn ended, clearing any agent-set page size (#130). */
-  private val browserTurnEnded: (thread: String) -> Unit = {},
+  private val browserTurnEnded: (thread: String, turnStartedAt: Long?) -> Unit = { _, _ -> },
   /** Which program an agent is now, by its id: what the user approves is approved for it. */
   private val agentIdentity: (agentId: String) -> j3.threads.AgentIdentity = { j3.threads.AgentIdentity(it) },
   /** GitHub repository (`owner/repo`) for `wait_for`, null when the project has none on GitHub. */
@@ -1321,7 +1324,7 @@ class TalkService(
       asks.entries.filter { it.value.first == threadId }.mapNotNull { (key, ask) -> ask.takeIf { asks.remove(key, it) } }
     }
     for ((_, waiting) in withdrawn) waiting.cancel(false)
-    try { browserTurnEnded(threadId) }
+    try { browserTurnEnded(threadId, null) }
     catch (_: Exception) {}
   }
 
@@ -1789,6 +1792,11 @@ class TalkService(
    * The first turn of a started thread ended: its starter gets one note with [outcome]. The mark comes first, in one
    * step with the look at it, so only the call that marks the thread sends; a later turn finds it marked.
    */
+  override fun turnFinished(threadId: String, turnStartedAt: Long?) {
+    try { browserTurnEnded(threadId, turnStartedAt) }
+    catch (_: Exception) {}
+  }
+
   override fun turnEnded(threadId: String, outcome: j3.threads.TurnOutcome) {
     synchronized(lock) { workClaims.forget(threadId) }
     val now = store.get(threadId) ?: return

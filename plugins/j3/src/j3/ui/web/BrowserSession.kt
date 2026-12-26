@@ -148,13 +148,13 @@ internal fun browserAgentChanged(thread: String) {
   if (of.isNotEmpty()) com.intellij.openapi.application.ApplicationManager.getApplication()?.invokeLater { for (tab in of) tab.takeOverFromGone() }
 }
 
-/** An agent turn ended: clear any agent-set page size on tabs of [thread], keeping user-set page sizes (#130). */
-internal fun browserTurnEnded(thread: String) {
+/** An agent turn ended: clear any agent-set page size belonging to [turnStartedAt] (or any when null), keeping user-set page sizes (#130). */
+internal fun browserTurnEnded(thread: String, turnStartedAt: Long? = null) {
   val of = tabs.values.filter { it.owner == thread }
   if (of.isEmpty()) return
   val app = com.intellij.openapi.application.ApplicationManager.getApplication()
-  if (app != null) app.invokeLater { for (tab in of) tab.clearAgentPageSize() }
-  else for (tab in of) tab.clearAgentPageSize()
+  if (app != null) app.invokeLater { for (tab in of) tab.clearAgentPageSize(turnStartedAt) }
+  else for (tab in of) tab.clearAgentPageSize(turnStartedAt)
 }
 
 /** A tab that is to be opened beside another one, as [openBrowserTab] takes it. */
@@ -411,10 +411,13 @@ internal class LiveTab(
     page?.pageSize(size)
   }
 
-  /** Resets an agent-set page size while leaving a user-set page size intact (#130). */
-  internal fun clearAgentPageSize() {
+  /** Resets an agent-set page size for [turnStartedAt] (or any agent size when null) while leaving user-set or newer-turn sizes intact (#130). */
+  internal fun clearAgentPageSize(turnStartedAt: Long? = null) {
     if (closed) return
-    if (state.value.pageSize?.byAgent == true) setPageSize(null)
+    val current = state.value.pageSize ?: return
+    if (!current.byAgent) return
+    if (turnStartedAt != null && current.turnStartedAt != null && current.turnStartedAt != turnStartedAt) return
+    setPageSize(null)
   }
   override var onMenu: ((WebSpot) -> Unit)? = null
   override var onLeave: ((next: Boolean) -> Unit)? = null

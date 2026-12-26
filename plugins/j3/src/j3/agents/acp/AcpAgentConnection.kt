@@ -631,7 +631,22 @@ class AcpAgentConnection(
   private var lastPromptResult: JsonObject? = null
 
   private val translatorContext: TranslatorContext by lazy {
-    TranslatorContext(modeAnnounced = ::modeAnnounced, commands = ::commands)
+    TranslatorContext(
+      modeAnnounced = ::modeAnnounced,
+      commands = ::commands,
+      schedule = { delayMs, action ->
+        val job = scope.launch {
+          kotlinx.coroutines.delay(delayMs)
+          action()
+        }
+        val cancel: () -> Unit = { job.cancel() }
+        cancel
+      },
+      emitAsync = { ev ->
+        val sink = synchronized(turnLock) { turn }
+        if (sink != null && sink.trySend(ev).isSuccess) noteToolCall(ev)
+      },
+    )
   }
 
   /** The prompts of the turn that the agent has not answered. Read and written with [turnLock] held. */
@@ -700,19 +715,21 @@ class AcpAgentConnection(
       return synchronized(turnLock) {
         val own = openPrompts.isOwn(message.id)
         if (promptOnWire == PromptOnWire.SENT && (own || message.id == promptRequest)) {
-          val answered = openPrompts.answered(message, turnCancelled)
-          if (answered == null) {
-            val res = (message as? com.agentclientprotocol.rpc.JsonRpcSuccessResponse)?.result as? JsonObject
-            translator.onPromptResponse(res, final = false, cancelled = false, ctx = translatorContext)
+          when (val reply = openPrompts.answered(message, turnCancelled)) {
+            is PromptReply.Settled -> {
+              translator.onPromptResponse(reply.result, final = false, cancelled = false, ctx = translatorContext)
+              null
+            }
+            PromptReply.Ignored -> null
+            is PromptReply.Final -> {
+              // In one step with the last open prompt: no message goes into a turn that has its end.
+              promptOnWire = PromptOnWire.RESULTED
+              lastPromptResult = (reply.response as? com.agentclientprotocol.rpc.JsonRpcSuccessResponse)?.result as? JsonObject
+              suggestions.answered()
+              codex?.result(reply.response)
+              reply.response
+            }
           }
-          else {
-            // In one step with the last open prompt: no message goes into a turn that has its end.
-            promptOnWire = PromptOnWire.RESULTED
-            lastPromptResult = (answered as? com.agentclientprotocol.rpc.JsonRpcSuccessResponse)?.result as? JsonObject
-            suggestions.answered()
-            codex?.result(answered)
-          }
-          answered
         }
         else message.takeUnless { own }
       }

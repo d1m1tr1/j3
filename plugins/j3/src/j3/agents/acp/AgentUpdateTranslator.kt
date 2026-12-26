@@ -23,13 +23,18 @@ internal const val ANTIGRAVITY_IMPLEMENTATION: String = "Antigravity ACP Server"
 
 private const val MAX_COMMAND_LEN = 4_000
 private const val MAX_SUMMARY_LEN = 200
-private val VALID_STEP_STATUSES = setOf("pending", "in_progress", "done", "skipped", "failed")
+/** Only the three statuses observed in the Antigravity trial; unknown statuses fall back to the normal tool row. */
+private val VALID_STEP_STATUSES = setOf("pending", "in_progress", "done")
 
 /** Collaborators that an [AgentUpdateTranslator] reads from its connection without coupling to [AcpAgentConnection]. */
 internal data class TranslatorContext(
   val nowMs: () -> Long = System::currentTimeMillis,
   val modeAnnounced: (SessionUpdate) -> AgentEvent.ModeChanged? = { null },
   val commands: (SessionUpdate.AvailableCommandsUpdate) -> AgentEvent.CommandsAvailable = { AgentEvent.CommandsAvailable(emptyList()) },
+  /** Schedules [action] after [delayMs] and returns a cancel function. Used for elapsed-time background command promotion. */
+  val schedule: (delayMs: Long, action: () -> Unit) -> (() -> Unit) = { _, _ -> {} },
+  /** Emits an asynchronous event into the active turn (e.g. when a command's `WaitMsBeforeAsync` timer fires). */
+  val emitAsync: (AgentEvent) -> Unit = {},
 )
 
 /**
@@ -61,8 +66,6 @@ internal fun usageTokens(obj: JsonElement?): Long? {
 
 /** Shared ACP protocol mapping for any agent, including added custom agents. Tracks turn tokens summed across prompts. */
 internal open class BaseAgentTranslator : AgentUpdateTranslator {
-  protected var lastUsed: Long = 0L
-  protected var lastSize: Long = 0L
   protected var settledPromptTokens: Long = 0L
   protected var currentPromptTokens: Long? = null
   protected var sawTurnTokens: Boolean = false
@@ -77,13 +80,15 @@ internal open class BaseAgentTranslator : AgentUpdateTranslator {
   @Synchronized
   override fun map(update: SessionUpdate, ctx: TranslatorContext): List<AgentEvent> = when (update) {
     is SessionUpdate.AgentMessageChunk -> text(update.content)?.let { listOf(AgentEvent.MessageChunk(it)) } ?: emptyList()
-    is SessionUpdate.UsageUpdate -> {
-      lastUsed = update.used
-      lastSize = update.size
-      listOf(AgentEvent.Usage(j3.usage.ThreadUsage(update.used, update.size, update.cost?.amount, update.cost?.currency)))
-    }
+    is SessionUpdate.UsageUpdate -> listOf(
+      AgentEvent.Usage(j3.usage.ThreadUsage(update.used, update.size, update.cost?.amount, update.cost?.currency))
+    )
     is SessionUpdate.AgentThoughtChunk -> text(update.content)?.let { listOf(AgentEvent.ThoughtChunk(it)) } ?: emptyList()
-    is SessionUpdate.PlanUpdate -> listOf(AgentEvent.PlanUpdated(update.entries.map { PlanEntry(it.content, it.status == PlanEntryStatus.COMPLETED) }))
+    is SessionUpdate.PlanUpdate -> listOf(
+      AgentEvent.PlanUpdated(update.entries.map {
+        PlanEntry(it.content, done = it.status == PlanEntryStatus.COMPLETED, running = it.status == PlanEntryStatus.IN_PROGRESS)
+      })
+    )
     is SessionUpdate.ToolCall -> mapToolCall(update)
     is SessionUpdate.ToolCallUpdate -> mapToolCallUpdate(update)
     is SessionUpdate.AvailableCommandsUpdate -> listOf(ctx.commands(update))
@@ -106,7 +111,8 @@ internal open class BaseAgentTranslator : AgentUpdateTranslator {
     val finalPromptTokens = promptTokens ?: currentPromptTokens
     if (finalPromptTokens != null) sawTurnTokens = true
     val total = if (sawTurnTokens) settledPromptTokens + (finalPromptTokens ?: 0L) else null
-    return if (total != null) listOf(AgentEvent.Usage(j3.usage.ThreadUsage(lastUsed, lastSize, turnTokens = total))) else emptyList()
+    // Token-only update: never overwrites context size/used or triggers summary detection.
+    return if (total != null) listOf(AgentEvent.TurnTokens(total)) else emptyList()
   }
 
   protected open fun mapToolCall(update: SessionUpdate.ToolCall): List<AgentEvent> {
@@ -158,8 +164,6 @@ internal open class ClaudeAgentTranslator : BaseAgentTranslator() {
   @Synchronized
   override fun map(update: SessionUpdate, ctx: TranslatorContext): List<AgentEvent> = when (update) {
     is SessionUpdate.UsageUpdate -> {
-      lastUsed = update.used
-      lastSize = update.size
       val limits = j3.usage.limitsFromMeta(limitsMeta(update._meta))
       listOfNotNull(
         AgentEvent.Usage(j3.usage.ThreadUsage(
@@ -217,13 +221,21 @@ internal class CodexAgentTranslator : ClaudeAgentTranslator() {
 
 /**
  * Antigravity translator based on the real 1.6.4 wire log (`docs/research/2026-12-25-antigravity-trial/lines.jsonl`):
- * - `update_steps` (`rawInput.steps[]`) -> [AgentEvent.PlanUpdated], leaving no tool-call line in chat; unreadable calls fall back.
- * - `run_command` that outlives `WaitMsBeforeAsync` -> background command; ends with `exit_code` or [BackgroundState.GONE] at turn end.
+ * - `update_steps` (`rawInput.steps[]`, statuses `pending`/`in_progress`/`done`) -> [AgentEvent.PlanUpdated], leaving no
+ *   tool-call line in chat; unreadable or unknown-status calls fall back to the normal tool row.
+ * - `run_command` promotes to background ONLY after its own `WaitMsBeforeAsync` has elapsed since confirmed execution start
+ *   (`IN_PROGRESS`, cancelled while `PENDING` for permission or on completion/turn end), even if no other update arrives.
  * - `invoke_subagent` -> subagent row whose immediate `completed` update is its START, standing until the turn ends.
  * - `_meta.antigravity.turnUsage` + `PromptResponse.usage` -> turn tokens summed across prompts of a steered turn.
  */
 internal class AntigravityAgentTranslator : BaseAgentTranslator() {
-  private class TrackedCommand(var runningSinceMs: Long, val waitMs: Long, var waitingPermission: Boolean, var promoted: Boolean = false)
+  private class TrackedCommand(
+    var runningSinceMs: Long,
+    val waitMs: Long,
+    var waitingPermission: Boolean,
+    var promoted: Boolean = false,
+    var cancelTimer: (() -> Unit)? = null,
+  )
 
   private val swallowedStepCalls = HashSet<String>()
   private val trackedCommands = LinkedHashMap<String, TrackedCommand>()
@@ -233,10 +245,18 @@ internal class AntigravityAgentTranslator : BaseAgentTranslator() {
   @Synchronized
   override fun onTurnStart() {
     super.onTurnStart()
+    cancelAllTimers()
     swallowedStepCalls.clear()
     trackedCommands.clear()
     subagentCalls.clear()
     runningSubagents.clear()
+  }
+
+  private fun cancelAllTimers() {
+    for (cmd in trackedCommands.values) {
+      cmd.cancelTimer?.invoke()
+      cmd.cancelTimer = null
+    }
   }
 
   override fun commandOf(rawInput: JsonElement?): String? {
@@ -261,8 +281,8 @@ internal class AntigravityAgentTranslator : BaseAgentTranslator() {
     val promoted = promoteElapsedCommands(update, now)
     val mapped = when (update) {
       is SessionUpdate.UsageUpdate -> mapUsage(update)
-      is SessionUpdate.ToolCall -> mapAntigravityToolCall(update, now)
-      is SessionUpdate.ToolCallUpdate -> mapAntigravityToolCallUpdate(update, now)
+      is SessionUpdate.ToolCall -> mapAntigravityToolCall(update, now, ctx)
+      is SessionUpdate.ToolCallUpdate -> mapAntigravityToolCallUpdate(update, now, ctx)
       else -> super.map(update, ctx)
     }
     return if (promoted.isEmpty()) mapped else promoted + mapped
@@ -272,6 +292,7 @@ internal class AntigravityAgentTranslator : BaseAgentTranslator() {
   override fun onPromptResponse(result: JsonObject?, final: Boolean, cancelled: Boolean, ctx: TranslatorContext): List<AgentEvent> {
     val base = super.onPromptResponse(result, final, cancelled, ctx)
     if (!final) return base
+    cancelAllTimers()
     val out = ArrayList<AgentEvent>(base)
     val subState = if (cancelled) BackgroundState.STOPPED else BackgroundState.FINISHED
     for (id in runningSubagents) out += AgentEvent.BackgroundEnded(id, subState)
@@ -283,9 +304,24 @@ internal class AntigravityAgentTranslator : BaseAgentTranslator() {
     return out
   }
 
+  private fun schedulePromotion(id: String, cmd: TrackedCommand, ctx: TranslatorContext) {
+    cmd.cancelTimer?.invoke()
+    cmd.cancelTimer = ctx.schedule(cmd.waitMs) {
+      val event = synchronized(this@AntigravityAgentTranslator) {
+        val active = trackedCommands[id] ?: return@synchronized null
+        if (active !== cmd || active.promoted || active.waitingPermission) return@synchronized null
+        active.promoted = true
+        active.cancelTimer = null
+        AgentEvent.ToolCallUpdated(
+          id, status = null, title = null, output = null, diff = null,
+          backgroundAsked = true, background = BackgroundStart(id, "", BackgroundKind.COMMAND),
+        )
+      }
+      if (event != null) ctx.emitAsync(event)
+    }
+  }
+
   private fun mapUsage(update: SessionUpdate.UsageUpdate): List<AgentEvent> {
-    lastUsed = update.used
-    lastSize = update.size
     val agyMeta = (update._meta as? JsonObject)?.get("antigravity") as? JsonObject
     val turnTokens = usageTokens(agyMeta?.get("turnUsage"))
     if (turnTokens != null) {
@@ -296,7 +332,7 @@ internal class AntigravityAgentTranslator : BaseAgentTranslator() {
     return listOf(AgentEvent.Usage(j3.usage.ThreadUsage(update.used, update.size, update.cost?.amount, update.cost?.currency, turnTokens = combined)))
   }
 
-  private fun mapAntigravityToolCall(update: SessionUpdate.ToolCall, now: Long): List<AgentEvent> {
+  private fun mapAntigravityToolCall(update: SessionUpdate.ToolCall, now: Long, ctx: TranslatorContext): List<AgentEvent> {
     val id = update.toolCallId.value
     if (isUpdateStepsCall(update.title, update.rawInput)) {
       val entries = parseSteps(update.rawInput)
@@ -332,7 +368,10 @@ internal class AntigravityAgentTranslator : BaseAgentTranslator() {
     }
     val waitMs = waitMsBeforeAsync(update.rawInput)
     if (waitMs != null && commandOf(update.rawInput) != null) {
-      trackedCommands[id] = TrackedCommand(runningSinceMs = now, waitMs = waitMs, waitingPermission = update.status == ToolCallStatus.PENDING)
+      val waitingPerm = update.status == ToolCallStatus.PENDING
+      val cmd = TrackedCommand(runningSinceMs = now, waitMs = waitMs, waitingPermission = waitingPerm)
+      trackedCommands[id] = cmd
+      if (!waitingPerm && update.status == ToolCallStatus.IN_PROGRESS) schedulePromotion(id, cmd, ctx)
     }
     val started = AgentEvent.ToolCallStarted(
       id, update.title, update.kind?.name?.lowercase() ?: "other", paths(update.locations, update.content),
@@ -346,7 +385,7 @@ internal class AntigravityAgentTranslator : BaseAgentTranslator() {
     ) else listOf(started)
   }
 
-  private fun mapAntigravityToolCallUpdate(update: SessionUpdate.ToolCallUpdate, now: Long): List<AgentEvent> {
+  private fun mapAntigravityToolCallUpdate(update: SessionUpdate.ToolCallUpdate, now: Long, ctx: TranslatorContext): List<AgentEvent> {
     val id = update.toolCallId.value
     if (id in swallowedStepCalls) return emptyList()
     if (id in subagentCalls) {
@@ -371,12 +410,19 @@ internal class AntigravityAgentTranslator : BaseAgentTranslator() {
     )
     if (tracked != null) {
       when (update.status) {
-        ToolCallStatus.PENDING -> tracked.waitingPermission = true
+        ToolCallStatus.PENDING -> {
+          tracked.waitingPermission = true
+          tracked.cancelTimer?.invoke()
+          tracked.cancelTimer = null
+        }
         ToolCallStatus.IN_PROGRESS -> {
           tracked.waitingPermission = false
           tracked.runningSinceMs = now
+          if (!tracked.promoted) schedulePromotion(id, tracked, ctx)
         }
         ToolCallStatus.COMPLETED, ToolCallStatus.FAILED -> {
+          tracked.cancelTimer?.invoke()
+          tracked.cancelTimer = null
           trackedCommands.remove(id)
           if (tracked.promoted) {
             val state = if (update.status == ToolCallStatus.COMPLETED && (code == null || code == 0)) BackgroundState.FINISHED else BackgroundState.FAILED
@@ -389,6 +435,7 @@ internal class AntigravityAgentTranslator : BaseAgentTranslator() {
     return listOf(base)
   }
 
+  /** Fallback check on incoming updates: promotes ONLY when `now - runningSinceMs >= waitMs` (never early). */
   private fun promoteElapsedCommands(update: SessionUpdate, now: Long): List<AgentEvent> {
     if (trackedCommands.isEmpty()) return emptyList()
     val currentId = when (update) {
@@ -396,16 +443,15 @@ internal class AntigravityAgentTranslator : BaseAgentTranslator() {
       is SessionUpdate.ToolCallUpdate -> update.toolCallId.value
       else -> null
     }
-    val anotherStepMovedOn = update is SessionUpdate.AgentMessageChunk ||
-                             (update is SessionUpdate.ToolCall && update.toolCallId.value !in trackedCommands)
     val promoted = ArrayList<AgentEvent>()
     for ((id, cmd) in trackedCommands) {
       if (cmd.promoted || cmd.waitingPermission) continue
-      // Don't promote a command on its own completion update.
       if (id == currentId && update is SessionUpdate.ToolCallUpdate &&
           (update.status == ToolCallStatus.COMPLETED || update.status == ToolCallStatus.FAILED)) continue
-      if (now - cmd.runningSinceMs >= cmd.waitMs || anotherStepMovedOn) {
+      if (now - cmd.runningSinceMs >= cmd.waitMs) {
         cmd.promoted = true
+        cmd.cancelTimer?.invoke()
+        cmd.cancelTimer = null
         promoted += AgentEvent.ToolCallUpdated(
           id, status = null, title = null, output = null, diff = null,
           backgroundAsked = true, background = BackgroundStart(id, "", BackgroundKind.COMMAND),
@@ -427,7 +473,7 @@ internal class AntigravityAgentTranslator : BaseAgentTranslator() {
       val title = (obj["title"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.takeIf { it.isNotEmpty() } ?: return null
       val status = (obj["status"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.lowercase() ?: return null
       if (status !in VALID_STEP_STATUSES) return null
-      entries += PlanEntry(title, done = status == "done")
+      entries += PlanEntry(title, done = status == "done", running = status == "in_progress")
     }
     return entries
   }

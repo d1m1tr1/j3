@@ -43,6 +43,7 @@ import j3.threads.WorkThread
 import j3.ui.panel.threadPanelState
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 /** Plan 2.1: [ThreadWork] filled from what exists today, with no visible change. */
@@ -87,18 +88,18 @@ class ThreadWorkModelTest {
   }
 
   @Test
-  fun `tasks take the newest list of the thread and fold open items from earlier turns`() {
+  fun `tasks preserve explicit running state and never guess a pending task as running`() {
     val items = listOf(
       TranscriptItem.UserMessage("t1-u", "turn 1"),
       TranscriptItem.Plan("p1", listOf(PlanEntry("Investigate bug", true), PlanEntry("Update release notes", false))),
       TranscriptItem.UserMessage("t2-u", "turn 2"),
-      TranscriptItem.Plan("p2", listOf(PlanEntry("Write test", true), PlanEntry("Fix race", false), PlanEntry("Verify suite", false))),
+      TranscriptItem.Plan("p2", listOf(PlanEntry("Write test", false), PlanEntry("Fix race", false, running = true), PlanEntry("Verify suite", false))),
     )
     val tasks = threadWork(thread(state = ThreadState.WORKING), items).tasks
     assertEquals(
       WorkTasks(
         now = listOf(
-          WorkTask("Write test", done = true, running = false),
+          WorkTask("Write test", done = false, running = false),
           WorkTask("Fix race", done = false, running = true),
           WorkTask("Verify suite", done = false, running = false),
         ),
@@ -106,6 +107,13 @@ class ThreadWorkModelTest {
       ),
       tasks,
     )
+
+    // When all steps are pending, none is marked running.
+    val allPending = listOf(
+      TranscriptItem.UserMessage("t1-u", "turn 1"),
+      TranscriptItem.Plan("p1", listOf(PlanEntry("Step A", false), PlanEntry("Step B", false))),
+    )
+    assertTrue(threadWork(thread(state = ThreadState.WORKING), allPending).tasks!!.now.none { it.running })
 
     // When idle, no task is marked running, while earlier open tasks stay visible.
     val idleTasks = threadWork(thread(state = ThreadState.IDLE, outcome = TurnOutcome.DONE), items).tasks

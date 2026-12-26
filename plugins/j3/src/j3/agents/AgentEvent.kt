@@ -104,6 +104,8 @@ sealed interface AgentEvent {
   /** [reason] is the protocol's stop reason in lower case: `end_turn`, `cancelled`, `max_tokens`, `refusal`. */
   /** The agent's own report of context use, cost and limits. Not part of the transcript. */
   data class Usage(val usage: j3.usage.ThreadUsage) : AgentEvent
+  /** Token count spent in the latest turn alone; updates `turnTokens` without touching context size or summary detection. */
+  data class TurnTokens(val tokens: Long) : AgentEvent
   /**
    * The agent took the report of the background task [taskId]: the task is over. Not part of the transcript. Only
    * the id is kept of what the agent sent. The report itself is not read.
@@ -125,7 +127,7 @@ sealed interface AgentEvent {
 }
 
 @Serializable
-data class PlanEntry(val text: String, val done: Boolean)
+data class PlanEntry(val text: String, val done: Boolean, val running: Boolean = false)
 
 enum class ToolStatus { PENDING, RUNNING, DONE, FAILED }
 

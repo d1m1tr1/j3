@@ -1378,4 +1378,85 @@ class ThreadSessionBackgroundTest {
       f.awaitUnfollowed()
     }
   }
+
+  @Test
+  fun `BackgroundEnded preserves finished state and exit code instead of marking stopped`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background) {
+        listOf(
+          AgentEvent.ToolCallStarted("bg-cmd", "sleep 1", "execute", command = "sleep 1"),
+          AgentEvent.ToolCallUpdated("bg-cmd", null, null, null, null, backgroundAsked = true, background = BackgroundStart("bg-cmd", "", BackgroundKind.COMMAND)),
+          AgentEvent.BackgroundEnded("bg-cmd", j3.threads.BackgroundState.FINISHED, exitCode = 0),
+          AgentEvent.ToolCallStarted("bg-fail", "false", "execute", command = "false"),
+          AgentEvent.ToolCallUpdated("bg-fail", null, null, null, null, backgroundAsked = true, background = BackgroundStart("bg-fail", "", BackgroundKind.COMMAND)),
+          AgentEvent.BackgroundEnded("bg-fail", j3.threads.BackgroundState.FAILED, exitCode = 2),
+          AgentEvent.TurnEnded("end_turn"),
+        )
+      }
+      f.session.send("run both")
+      val bgs = f.background()
+      assertEquals(listOf("finished", "failed"), bgs.map { it.state })
+      assertEquals(listOf<Int?>(0, 2), bgs.map { it.exit })
+    }
+  }
+
+  @Test
+  fun `TurnTokens keeps resumed context without summary trigger, clears on next turn, records turnDurationMs, and notifies talk turnFinished`() = withTempHome {
+    agentTest { background ->
+      val store = ThreadStore()
+      val id = store.create("/tmp", "scripted", null, "Usage test").id
+      store.update(id) {
+        it.copy(
+          sessionId = "s-1",
+          usage = j3.usage.ThreadUsage(used = 120_000L, size = 200_000L),
+          notesTold = true,
+          notesDue = null,
+        )
+      }
+      val finishedTurns = java.util.concurrent.CopyOnWriteArrayList<Long?>()
+      val talk = object : j3.talk.TalkLink {
+        override fun turnFinished(threadId: String, turnStartedAt: Long?) { finishedTurns += turnStartedAt }
+      }
+      var turnIndex = 0
+      val agent = AgentDefinition("scripted", "Scripted") {
+        object : AgentConnection {
+          override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit) =
+            SessionInfo("s-1", emptyList(), null, resumed = resumeSessionId != null)
+          override fun prompt(text: String) = flow {
+            turnIndex++
+            if (turnIndex == 1) {
+              emit(AgentEvent.TurnTokens(12_000L))
+              emit(AgentEvent.TurnEnded("end_turn"))
+            }
+            else {
+              emit(AgentEvent.Usage(j3.usage.ThreadUsage(used = 125_000L, size = 200_000L)))
+              emit(AgentEvent.TurnEnded("end_turn"))
+            }
+          }
+          override suspend fun answerPermission(requestId: String, choiceId: String?) {}
+          override suspend fun selectModel(modelId: String) {}
+          override suspend fun selectEffort(effortId: String) {}
+          override suspend fun selectMode(modeId: String) = true
+          override suspend fun cancel() {}
+          override fun close() {}
+        }
+      }
+      val session = ThreadSession(id, store, agent, background, talk = talk)
+      session.send("turn 1")
+      val after1 = store.get(id)!!
+      assertEquals(120_000L, after1.usage?.used)
+      assertEquals(200_000L, after1.usage?.size)
+      assertEquals(12_000L, after1.usage?.turnTokens)
+      assertEquals(null, after1.notesDue)
+      assertTrue((after1.turnDurationMs ?: -1L) >= 0L)
+      assertEquals(1, finishedTurns.size)
+      assertTrue(finishedTurns[0] != null)
+
+      session.send("turn 2")
+      val after2 = store.get(id)!!
+      assertEquals(125_000L, after2.usage?.used)
+      assertEquals(null, after2.usage?.turnTokens)
+      assertEquals(2, finishedTurns.size)
+    }
+  }
 }

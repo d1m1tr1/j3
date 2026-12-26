@@ -165,7 +165,7 @@ class TranscriptReducer(private val turn: Int, part: Int = 0, private val agentI
     is AgentEvent.Notice -> notice(event.text, isError = false)
     is AgentEvent.Failed -> notice(event.message, isError = true).let { if (event.signIn) it.copy(signIn = true, agentId = agentId) else it }
     is AgentEvent.TurnEnded -> null
-    is AgentEvent.Usage -> null
+    is AgentEvent.Usage, is AgentEvent.TurnTokens -> null
     is AgentEvent.BackgroundReported, is AgentEvent.BackgroundEnded -> null
     is AgentEvent.CommandsAvailable -> null
   }

@@ -30,6 +30,7 @@ data class PageSize(
   val height: Int,
   val preset: SizePreset? = null,
   val owner: SizeOwner = SizeOwner.USER,
+  val turnStartedAt: Long? = null,
 ) {
   val touch: Boolean get() = preset?.mobile == true
   val byAgent: Boolean get() = owner == SizeOwner.AGENT

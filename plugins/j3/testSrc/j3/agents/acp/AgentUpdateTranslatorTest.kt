@@ -5,6 +5,10 @@ import com.agentclientprotocol.model.SessionUpdate
 import com.agentclientprotocol.model.ToolCallId
 import com.agentclientprotocol.model.ToolCallStatus
 import com.agentclientprotocol.model.ToolKind
+import com.agentclientprotocol.rpc.JsonRpcError
+import com.agentclientprotocol.rpc.JsonRpcErrorResponse
+import com.agentclientprotocol.rpc.JsonRpcSuccessResponse
+import com.agentclientprotocol.rpc.RequestId
 import j3.agents.AgentEvent
 import j3.agents.PlanEntry
 import j3.threads.BackgroundKind
@@ -55,7 +59,7 @@ class AgentUpdateTranslatorTest {
     )
     val startEvents = tr.map(start, ctx)
     assertEquals(
-      listOf(AgentEvent.PlanUpdated(listOf(PlanEntry("wait", done = false), PlanEntry("finish", done = false)))),
+      listOf(AgentEvent.PlanUpdated(listOf(PlanEntry("wait", done = false, running = true), PlanEntry("finish", done = false, running = false)))),
       startEvents,
     )
 
@@ -79,11 +83,11 @@ class AgentUpdateTranslatorTest {
       rawInput = doneRaw,
     )
     assertEquals(
-      listOf(AgentEvent.PlanUpdated(listOf(PlanEntry("wait", done = true), PlanEntry("finish", done = true)))),
+      listOf(AgentEvent.PlanUpdated(listOf(PlanEntry("wait", done = true, running = false), PlanEntry("finish", done = true, running = false)))),
       tr.map(second, ctx),
     )
 
-    // Unreadable update_steps falls back to a normal tool call.
+    // Unreadable or unknown-status update_steps falls back to a normal tool call.
     val bad = SessionUpdate.ToolCall(
       toolCallId = ToolCallId("call_steps_bad"),
       title = "Run update_steps",
@@ -93,12 +97,33 @@ class AgentUpdateTranslatorTest {
     )
     val fallback = tr.map(bad, ctx)
     assertTrue(fallback.any { it is AgentEvent.ToolCallStarted && it.title == "Run update_steps" }, "$fallback")
+
+    val unknownStatus = SessionUpdate.ToolCall(
+      toolCallId = ToolCallId("call_steps_unknown"),
+      title = "Run update_steps",
+      kind = ToolKind.OTHER,
+      status = ToolCallStatus.IN_PROGRESS,
+      rawInput = json("""{"steps":[{"status":"skipped","title":"wait"}]}"""),
+    )
+    assertTrue(tr.map(unknownStatus, ctx).any { it is AgentEvent.ToolCallStarted && it.title == "Run update_steps" })
   }
 
   @Test
-  fun `Antigravity run_command that outlives WaitMsBeforeAsync promotes to background and ends with exit code or GONE`() {
+  fun `Antigravity run_command promotes strictly after WaitMsBeforeAsync via schedule, not early on another tool or during permission wait`() {
     var now = 80_230L
-    val ctx = TranslatorContext(nowMs = { now })
+    val scheduled = ArrayList<Pair<Long, () -> Unit>>()
+    val asyncEvents = ArrayList<AgentEvent>()
+    val ctx = TranslatorContext(
+      nowMs = { now },
+      schedule = { delayMs, action ->
+        var cancelled = false
+        val pair = delayMs to { if (!cancelled) action() }
+        scheduled += pair
+        val cancel: () -> Unit = { cancelled = true }
+        cancel
+      },
+      emitAsync = { asyncEvents += it },
+    )
     val tr = AntigravityAgentTranslator()
 
     // Real trial payload (lines 33, 34, 37, 44 of lines.jsonl)
@@ -119,14 +144,23 @@ class AgentUpdateTranslatorTest {
     // Not promoted yet at start.
     assertFalse(started.filterIsInstance<AgentEvent.ToolCallUpdated>().any { it.background != null })
 
-    // Permission pending then approved -> in_progress at t=80230.
+    // Permission PENDING cancels the first scheduled promotion; firing it does nothing.
     tr.map(SessionUpdate.ToolCallUpdate(ToolCallId("call_bg_1"), status = ToolCallStatus.PENDING, rawInput = rawIn), ctx)
-    tr.map(SessionUpdate.ToolCallUpdate(ToolCallId("call_bg_1"), status = ToolCallStatus.IN_PROGRESS, rawInput = rawIn), ctx)
+    now = 80_800L
+    scheduled.first().second.invoke()
+    assertTrue(asyncEvents.isEmpty(), "permission wait must not promote: $asyncEvents")
 
-    // 510ms later (> WaitMsBeforeAsync=500), agent sends text -> run_command is promoted to background!
-    now = 80_740L
-    val promoted = tr.map(SessionUpdate.AgentMessageChunk(ContentBlock.Text("STARTED")), ctx)
-    val bgUpdate = promoted.filterIsInstance<AgentEvent.ToolCallUpdated>().single { it.id == "call_bg_1" }
+    // Approved -> IN_PROGRESS at t=80_800 restarts timer for 500ms.
+    tr.map(SessionUpdate.ToolCallUpdate(ToolCallId("call_bg_1"), status = ToolCallStatus.IN_PROGRESS, rawInput = rawIn), ctx)
+    // Another tool starting 100ms later (before WaitMsBeforeAsync=500) must NOT promote call_bg_1!
+    now = 80_900L
+    val other = tr.map(SessionUpdate.ToolCall(ToolCallId("call_other"), title = "read_file", kind = ToolKind.READ, status = ToolCallStatus.IN_PROGRESS), ctx)
+    assertFalse(other.filterIsInstance<AgentEvent.ToolCallUpdated>().any { it.id == "call_bg_1" && it.background != null })
+
+    // 500ms later, even with NO other update arriving, the scheduled timer promotes call_bg_1 via emitAsync!
+    now = 81_300L
+    scheduled.last().second.invoke()
+    val bgUpdate = asyncEvents.filterIsInstance<AgentEvent.ToolCallUpdated>().single { it.id == "call_bg_1" }
     assertTrue(bgUpdate.backgroundAsked)
     assertEquals(BackgroundStart("call_bg_1", "", BackgroundKind.COMMAND), bgUpdate.background)
 
@@ -147,8 +181,8 @@ class AgentUpdateTranslatorTest {
     now = 120_000L
     val rawIn2 = json("""{"CommandLine":"tail -f app.log","WaitMsBeforeAsync":500,"toolSummary":"Watch log"}""")
     tr.map(SessionUpdate.ToolCall(ToolCallId("call_bg_2"), title = "tail -f app.log", kind = ToolKind.EXECUTE, status = ToolCallStatus.IN_PROGRESS, rawInput = rawIn2), ctx)
-    now = 121_000L
-    tr.map(SessionUpdate.AgentMessageChunk(ContentBlock.Text("Running")), ctx)
+    now = 120_600L
+    scheduled.last().second.invoke()
     val endEvents = tr.onPromptResponse(json("""{"stopReason":"end_turn"}"""), final = true, cancelled = false, ctx = ctx)
     assertTrue(endEvents.contains(AgentEvent.BackgroundEnded("call_bg_2", BackgroundState.GONE)), "$endEvents")
   }
@@ -246,10 +280,37 @@ class AgentUpdateTranslatorTest {
       json("""{"stopReason":"end_turn","usage":{"inputTokens":9918,"outputTokens":450,"cachedReadTokens":45733,"totalTokens":56101}}"""),
       final = true, cancelled = false, ctx = ctx,
     )
-    val finalUsage = finalEvents.filterIsInstance<AgentEvent.Usage>().single()
-    assertEquals(69_446L, finalUsage.usage.turnTokens)
-    assertEquals(14_326L, finalUsage.usage.used)
-    assertEquals(1_048_576L, finalUsage.usage.size)
+    val finalUsage = finalEvents.filterIsInstance<AgentEvent.TurnTokens>().single()
+    assertEquals(69_446L, finalUsage.tokens)
+  }
+
+  @Test
+  fun `OpenPrompts distinguishes settled intermediate response from refused second prompt and unknown id`() {
+    val open = OpenPrompts()
+    val firstId = RequestId.create(1)
+    open.opened(firstId)
+    val (secondId, _) = open.add()
+    val okBody = json("""{"stopReason":"end_turn","usage":{"totalTokens":10000}}""")
+    val refused = JsonRpcErrorResponse(id = secondId, error = JsonRpcError(code = -32000, message = "busy"))
+    val unknown = JsonRpcSuccessResponse(id = RequestId.create(99), result = okBody)
+    val finalBody = json("""{"stopReason":"end_turn","usage":{"totalTokens":12000}}""")
+    val finalOk = JsonRpcSuccessResponse(id = firstId, result = finalBody)
+
+    // Refusal of prompt 2 returns Ignored (not Settled), so prompt 1's tokens are NOT double-counted.
+    assertEquals(PromptReply.Ignored, open.answered(refused, stopped = false))
+    // Unknown late response returns Ignored.
+    assertEquals(PromptReply.Ignored, open.answered(unknown, stopped = false))
+    // Real final answer of prompt 1 returns Final.
+    assertEquals(PromptReply.Final(finalOk), open.answered(finalOk, stopped = false))
+
+    // Two succeeding prompts: the first to finish returns Settled with its result, the last returns Final.
+    val open2 = OpenPrompts()
+    val p1 = RequestId.create(10)
+    open2.opened(p1)
+    val (p2, _) = open2.add()
+    assertEquals(PromptReply.Settled(okBody), open2.answered(JsonRpcSuccessResponse(id = p1, result = okBody), stopped = false))
+    val end2 = open2.answered(JsonRpcSuccessResponse(id = p2, result = finalBody), stopped = false)
+    assertEquals(PromptReply.Final(JsonRpcSuccessResponse(id = p1, result = finalBody)), end2)
   }
 
   @Test
@@ -262,11 +323,11 @@ class AgentUpdateTranslatorTest {
   }
 
   @Test
-  fun `non-Antigravity agent PromptResponse usage still populates turnTokens`() {
+  fun `non-Antigravity agent PromptResponse usage emits TurnTokens without zeroing context`() {
     val ctx = TranslatorContext(nowMs = { 5_000L })
     val tr = ClaudeAgentTranslator()
     tr.onTurnStart()
     val end = tr.onPromptResponse(json("""{"stopReason":"end_turn","usage":{"inputTokens":4000,"outputTokens":1000}}"""), final = true, cancelled = false, ctx = ctx)
-    assertEquals(5_000L, end.filterIsInstance<AgentEvent.Usage>().single().usage.turnTokens)
+    assertEquals(listOf(AgentEvent.TurnTokens(5_000L)), end)
   }
 }

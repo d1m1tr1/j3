@@ -98,6 +98,8 @@ data class J3Thread(
   val readAt: Long = 0,
   /** When the running turn started; null when none is running. */
   val turnStartedAt: Long? = null,
+  /** How long the last completed or stopped turn lasted in milliseconds; null when unknown or in an older file. */
+  val turnDurationMs: Long? = null,
   /** When the last turn ended and how. [problem] is the first line of what went wrong, for a failed one. */
   val finishedAt: Long? = null,
   val outcome: TurnOutcome? = null,

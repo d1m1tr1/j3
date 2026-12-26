@@ -202,8 +202,7 @@ private fun workTasks(thread: J3Thread, items: List<TranscriptItem>): WorkTasks?
     else if (item is TranscriptItem.Plan && item.entries.isNotEmpty()) latest = item.entries
   }
   val live = thread.state == ThreadState.WORKING || thread.state == ThreadState.WAITING
-  val activeIndex = latest.indexOfFirst { !it.done }
-  val now = latest.mapIndexed { index, entry -> WorkTask(plainLine(entry.text), done = entry.done, running = live && index == activeIndex) }
+  val now = latest.map { entry -> WorkTask(plainLine(entry.text), done = entry.done, running = live && entry.running && !entry.done) }
   val seen = now.mapTo(HashSet()) { it.text.trim() }
   // The newest list first, and what it finished too: an older list knows nothing of that.
   val leftOpen = earlier.asReversed().map { list ->
