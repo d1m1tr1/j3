@@ -6,11 +6,13 @@ import com.intellij.ide.util.PropertiesComponent
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.PathManager
+import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.SystemInfoRt
 import com.intellij.openapi.util.registry.Registry
 import com.intellij.ui.JBColor
 import com.intellij.ui.jcef.JBCefApp
+import com.intellij.ui.jcef.JBCefAppRequiredArgumentsProvider
 import com.intellij.ui.jcef.JBCefBrowser
 import com.intellij.ui.jcef.JBCefClient
 import com.intellij.ui.jcef.JBCefOSRHandlerFactory
@@ -129,6 +131,29 @@ private fun prepareProfile(): Path {
   return profile
 }
 
+/**
+ * The engine's library on Linux needs `libjawt.so` of the Java that j3 runs on, and the system does not look there. Once the
+ * library is loaded, the system takes it for the one that is asked for.
+ */
+private fun loadAwtLibrary() {
+  val library = Path.of(System.getProperty("java.home"), "lib", "libjawt.so")
+  try {
+    System.load(library.toString())
+  }
+  catch (e: UnsatisfiedLinkError) {
+    // Java has loaded it for its own use: that serves as well. When it has not, the engine does not start and the log says why.
+    logger<WebEngineImpl>().info("j3 browser: libjawt.so was not loaded here (${e.message})")
+  }
+}
+
+/**
+ * On Linux Chromium would ask the user for the password of a keyring, or to make one, before the first page. What it keeps
+ * there is the key of its cookies. On a Mac the engine does not ask either: the folder of the profile is the user's own.
+ */
+internal class LinuxEngineWords : JBCefAppRequiredArgumentsProvider {
+  override val options: List<String> get() = if (SystemInfoRt.isLinux) listOf("--password-store=basic") else emptyList()
+}
+
 class WebEngineImpl : WebEngine {
   override val supportsLocalHtml: Boolean get() = (!SystemInfoRt.isMac || CpuArch.isArm64()) && safeSettings()
 
@@ -195,6 +220,7 @@ internal class ChromiumPage(
         val profile = withContext(Dispatchers.IO) { prepareProfile() }
         // Chromium ends the whole program where it finds no sandbox on Linux.
         check(safeSettings() && j3.ui.web.sandboxCanWork() && JBCefApp.isSupported())
+        if (SystemInfoRt.isLinux) withContext(Dispatchers.IO) { loadAwtLibrary() }
         val engine = JBCefApp.getInstance()
         check(runtimeSafe())
         val cache = Path.of(checkNotNull(engine.cefSettings).cache_path)
@@ -219,15 +245,17 @@ internal class ChromiumPage(
       }
       catch (e: Exception) {
         rethrowControlFlowException(e)
-        failed()
+        failed(e)
       }
-      catch (_: LinkageError) {
-        failed()
+      catch (e: LinkageError) {
+        failed(e)
       }
     }
   }
 
-  private fun failed() {
+  private fun failed(why: Throwable) {
+    val state = try { CefApp.getState().toString() } catch (_: LinkageError) { "not there" }
+    logger<WebEngineImpl>().warn("j3 browser: no page was opened, the engine is $state", why)
     events.startupFailed("The browser could not verify its engine, profile or sandbox. Open the address in your system browser.")
     Disposer.dispose(this)
   }

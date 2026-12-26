@@ -67,13 +67,19 @@ fun browserPagesAreSafe(): Boolean = ProcessHandle.current().descendants().use {
       if (command.equals(ProcessHandle.current().info().command().orElse(null), ignoreCase = true)) seen += windowsProcess(process.pid()) ?: return@use false
     }
     else if (command.contains(if (SystemInfoRt.isMac) "jcef Helper" else "jcef_helper")) {
-      val args = process.info().arguments().orElse(null)?.toList() ?: return@use false
       // On a Mac the settings and the words of the process say it, as before.
-      seen += BrowserProcess(args, if (SystemInfoRt.isMac) true else seccompOn(systemFile("/proc/${process.pid()}/status").orEmpty()))
+      seen += if (SystemInfoRt.isMac) BrowserProcess(process.info().arguments().orElse(null)?.toList() ?: return@use false, true)
+      else BrowserProcess(linuxWords(systemFile("/proc/${process.pid()}/cmdline") ?: return@use false), seccompOn(systemFile("/proc/${process.pid()}/status").orEmpty()))
     }
   }
   pagesAreSafe(seen)
 }
+
+/**
+ * The words of the `cmdline` file of a process of Chromium. There it writes its words anew as one text with spaces, which Java
+ * does not part. A path with a space in it comes in pieces: no piece of it is looked for.
+ */
+internal fun linuxWords(cmdline: String): List<String> = cmdline.split('\u0000', ' ').filter(String::isNotEmpty)
 
 /** Whether the process whose `status` file is [status] has a filter on what it may ask of Linux; null when it does not say. */
 internal fun seccompOn(status: String): Boolean? =

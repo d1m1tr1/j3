@@ -16,6 +16,7 @@
   </dependencies>
   <extensions defaultExtensionNs="com.intellij">
     <applicationInitializedListener implementation="j3.web.BrowserDataStartup"/>
+    <jcef.appRequiredArgumentsProvider implementation="j3.web.LinuxEngineWords"/>
   </extensions>
   <extensions defaultExtensionNs="j3">
     <webEngine implementation="j3.web.WebEngineImpl"/>

@@ -80,4 +80,15 @@ class BrowserSandboxTest {
       process.destroyForcibly()
     }
   }
+
+  @Test
+  fun `a process of Linux tells its words, also when Chromium has written them as one`() {
+    val words = listOf("/home/me/j3/jcef_helper", "--type=renderer", "--lang=en-US")
+    assertEquals(words, linuxWords(words.joinToString("\u0000", postfix = "\u0000")))
+    assertEquals(words, linuxWords(words.joinToString(" ") + "  \u0000"))
+    assertEquals(emptyList<String>(), linuxWords(""))
+    // A process of a page that was started with a word that opens Chromium is seen in the long form too.
+    assertFalse(pagesAreSafe(listOf(BrowserProcess(linuxWords("/j3/jcef_helper --type=renderer --no-sandbox"), true))))
+    assertTrue(pagesAreSafe(listOf(BrowserProcess(linuxWords("/j3/jcef_helper --type=zygote --no-zygote-sandbox"), false), BrowserProcess(linuxWords("/j3/jcef_helper --type=renderer"), true))))
+  }
 }
