@@ -21,6 +21,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.captureToImage
@@ -703,6 +704,255 @@ class DetailsJoinedUiTest {
       }
       onNodeWithText(fullCmd).assertExists()
       onNodeWithText("Try again").assertDoesNotExist()
+    }
+  }
+
+  private fun realSizeFacts(): DetailsFacts {
+    val manySkills = (1..28).map { i ->
+      SetupRow(
+        name = if (i == 1) "verification-before-completion" else if (i == 2) "systematic-debugging" else "skill-workflow-helper-$i",
+        detail = if (i <= 3) "Check outputs and evidence before claiming completion" else "",
+        source = if (i % 3 == 0) "Project" else if (i % 2 == 0) "Plugin superpowers" else "User",
+      )
+    }
+    val fullSetup = Setup(
+      agent = "Claude Code",
+      groups = listOf(
+        SetupGroupView(
+          SetupGroup.INSTRUCTIONS, SetupGroup.INSTRUCTIONS.title, 3,
+          listOf(
+            SetupRow("CLAUDE.md", detail = "Repository coding and testing rules", source = "Project"),
+            SetupRow("AGENTS.md", detail = "Workspace agent guidance", source = "Project"),
+            SetupRow("~/.claude/CLAUDE.md", detail = "Personal preferences", source = "User"),
+          ),
+          collapsed = false,
+        ),
+        SetupGroupView(SetupGroup.SKILLS, SetupGroup.SKILLS.title, 28, manySkills, collapsed = false),
+        SetupGroupView(
+          SetupGroup.COMMANDS, SetupGroup.COMMANDS.title, 4,
+          listOf(
+            SetupRow("/review-branch", detail = "Review branch changes against main", source = "Project"),
+            SetupRow("/release-notes", detail = "Draft release notes", source = "Project"),
+            SetupRow("/bench-suite", detail = "Run performance checks", source = "User"),
+            SetupRow("/clean-worktrees", detail = "Remove merged worktrees", source = "User"),
+          ),
+          collapsed = true,
+        ),
+        SetupGroupView(
+          SetupGroup.PLUGINS, SetupGroup.PLUGINS.title, 3,
+          listOf(
+            SetupRow("superpowers", detail = "Structured brainstorming, TDD, and review", source = "User"),
+            SetupRow("kotlin-lsp-helpers", detail = "Symbol navigation helpers", source = "Project"),
+            SetupRow("git-release-kit", detail = "Tag and changelog automation", source = "User"),
+          ),
+          collapsed = true,
+        ),
+        SetupGroupView(
+          SetupGroup.MCP, SetupGroup.MCP.title, 3,
+          listOf(
+            SetupRow("j3", detail = "Thread notes, browser, and review tools", source = "j3"),
+            SetupRow("github-issues", detail = "Issue search and project board queries", source = "User"),
+            SetupRow("postgres-readonly-staging", detail = "Read-only schema inspection", source = "Project"),
+          ),
+          collapsed = true,
+        ),
+        SetupGroupView(
+          SetupGroup.HOOKS, SetupGroup.HOOKS.title, 2,
+          listOf(
+            SetupRow("PreToolUse · Bash", detail = "Block destructive git commands", source = "Project"),
+            SetupRow("PostToolUse · Edit", detail = "Verify trailing newline", source = "User"),
+          ),
+          collapsed = true,
+        ),
+        SetupGroupView(
+          SetupGroup.SUBAGENTS, SetupGroup.SUBAGENTS.title, 3,
+          listOf(
+            SetupRow("code-reviewer", detail = "Reviews architecture, tests, and maintainability", source = "Plugin superpowers"),
+            SetupRow("spec-reviewer", detail = "Checks implementation against specification", source = "Plugin superpowers"),
+            SetupRow("database-migration-verifier", detail = "Verifies reversible SQL migrations", source = "Project"),
+          ),
+          collapsed = true,
+        ),
+      ),
+      used = setOf("verification-before-completion", "systematic-debugging"),
+      missing = listOf(".env.local", "CLAUDE.local.md"),
+      summary = "3 instructions · 28 skills",
+      folder = Path.of("/Users/d1m1tr1/XcodeProjects/j3-nav/.claude"),
+      cli = "claude",
+    )
+    val manySnaps = Snapshots(
+      rows = listOf(
+        SnapRow(312, "Turn 312", "before “fix snapshot turn width and setup stacking”", "2m"),
+        SnapRow(311, "Turn 311", "before “check narrow 240px reference rows”", "14m"),
+        SnapRow(310, "Turn 310", "before “add coalesced git cache tests”", "1h"),
+        SnapRow(309, "Turn 309", "before “update reviewer restart guard”", "2h"),
+        SnapRow(300, "Turn 300", "before “migrate translator usage events”", "3h"),
+        SnapRow(1, "Start", "the folder before the first message", "1d"),
+      ),
+      older = 89,
+      whyNotCompare = null,
+      whyNotRestore = null,
+    )
+    return baseWorking(
+      "t-real",
+      "Claude Code",
+      WorkStep("s1", "./bazel.cmd test //plugins/j3:j3-tests_test --cache_test_results=no", command = true, since = nowMs - 14_000L),
+    ).copy(
+      setup = fullSetup,
+      snapshots = manySnaps,
+      notes = NotesRow(
+        "2 decisions · 3 open",
+        "2 decisions · 3 open · kept by the agent",
+        kept = true,
+        decisionItems = listOf("Use quiet cards instead of divider lines", "Keep setup groups vertically stacked with Kit spacing"),
+        openItems = listOf("Verify 340px and 240px with real-size setup and snapshots", "Check four-digit turn labels and large text"),
+      ),
+      usage = UsageFacts(
+        74, "148k", "of 200k", emptyList(), command = "usage", summary = "148k of 200k",
+        grid = listOf(FactRow("This turn", "24k"), FactRow("This thread", "312 turns")),
+      ),
+      thread = listOf(
+        FactRow("Agent", "Claude Code", "· 1.0.48"),
+        FactRow("Model", "Opus 4.1"),
+        FactRow("Mode", "Full access"),
+        FactRow("Started", "yesterday 14:12"),
+        FactRow("Turns", "312"),
+      ),
+    )
+  }
+
+  private fun androidx.compose.ui.semantics.SemanticsNode.hasTextOverflow(): Boolean {
+    val getLayout = config.getOrNull(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) ?: return false
+    val results = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+    getLayout.action?.invoke(results)
+    return results.any { it.hasVisualOverflow || it.didOverflowWidth }
+  }
+
+  @Test
+  fun `SetupBody groups and missing-files card never overlap and stand in order when open or closed`() {
+    val real = realSizeFacts()
+    runDesktopComposeUiTest(width = 380, height = 2600) {
+      setContent {
+        BoardFrame(KitMode.Light, "setup-order", "Setup order") {
+          ColumnShot("Real size 340px", 340, 2500, real, folded = emptySet())
+        }
+      }
+      fun assertSetupOrder() {
+        waitForIdle()
+        val missing = onNodeWithText("Copy now").fetchSemanticsNode().boundsInRoot
+        val groups = listOf("Instructions", "Skills", "Commands", "Plugins", "MCP servers", "Hooks", "Subagents")
+          .map { name -> name to onNodeWithContentDescription("$name, ", substring = true).fetchSemanticsNode().boundsInRoot }
+        assertTrue(
+          missing.bottom <= groups.first().second.top + 0.5f,
+          "Missing-files card (bottom=${missing.bottom}) overlaps first setup group ${groups.first().first} (top=${groups.first().second.top})",
+        )
+        for (i in 0 until groups.lastIndex) {
+          val (nameA, rectA) = groups[i]
+          val (nameB, rectB) = groups[i + 1]
+          assertTrue(
+            rectA.bottom <= rectB.top + 0.5f,
+            "Setup group $nameA (bottom=${rectA.bottom}) overlaps $nameB (top=${rectB.top})",
+          )
+        }
+      }
+
+      // Default open/closed mix (Instructions + Skills open, others closed).
+      assertSetupOrder()
+      // Open MCP servers and Subagents, collapse Skills -> still strictly ordered and non-overlapping!
+      onNodeWithContentDescription("MCP servers, ", substring = true).performClick()
+      onNodeWithContentDescription("Subagents, ", substring = true).performClick()
+      onNodeWithContentDescription("Skills, ", substring = true).performClick()
+      assertSetupOrder()
+    }
+  }
+
+  @Test
+  fun `Snapshots 3- and 4-digit turns and key columns never clip, align cleanly, and render real-size 340px and 240px shots`() {
+    val real = realSizeFacts()
+    val fourDigitSnaps = real.copy(
+      snapshots = Snapshots(
+        rows = listOf(
+          SnapRow(1234, "Turn 1234", "before “verify four-digit turn alignment”", "1m"),
+          SnapRow(309, "Turn 309", "before “verify three-digit turn alignment”", "5m"),
+          SnapRow(300, "Turn 300", "before “check second three-digit row”", "12m"),
+          SnapRow(1, "Start", "the folder before the first message", "1d"),
+        ),
+        older = 91,
+        whyNotCompare = null,
+        whyNotRestore = null,
+      ),
+    )
+
+    // 1. Snapshots: 3- and 4-digit turns (also at larger fontScale = 1.25f) must NOT clip and descriptions must align!
+    for (fontScale in listOf(1.0f, 1.25f)) {
+      runDesktopComposeUiTest(width = 380, height = 1800) {
+        setContent {
+          val kit = kitValues(KitMode.Light)
+          JewelTheme(testTheme(kit), swingCompatMode = false) {
+            CompositionLocalProvider(LocalKit provides kit, LocalDensity provides Density(1f, fontScale = fontScale)) {
+              Box(Modifier.size(340.dp, 1700.dp)) {
+                DetailsJoinedPanel(fourDigitSnaps, folded = emptySet(), actions = DetailsActions(), nowMs = nowMs)
+              }
+            }
+          }
+        }
+        waitForIdle()
+        val turnLabels = listOf("Turn 1234", "Turn 309", "Turn 300", "Start")
+        val descLabels = fourDigitSnaps.snapshots!!.rows.map { it.what }
+        val descLefts = mutableListOf<Float>()
+        for (i in turnLabels.indices) {
+          val turnNode = onNodeWithText(turnLabels[i]).fetchSemanticsNode()
+          val descNode = onNodeWithText(descLabels[i]).fetchSemanticsNode()
+          assertTrue(
+            !turnNode.hasTextOverflow(),
+            "Snapshot turn '${turnLabels[i]}' clipped at fontScale=$fontScale (bounds=${turnNode.boundsInRoot})",
+          )
+          assertTrue(
+            turnNode.boundsInRoot.right <= descNode.boundsInRoot.left + 0.5f,
+            "Snapshot turn '${turnLabels[i]}' (right=${turnNode.boundsInRoot.right}) overlaps description (left=${descNode.boundsInRoot.left})",
+          )
+          descLefts += descNode.boundsInRoot.left
+        }
+        for (left in descLefts) {
+          assertEquals(descLefts.first(), left, 1.0f, "Snapshot descriptions must align vertically at fontScale=$fontScale: $descLefts")
+        }
+        // Audit check: ResultsCard & SimpleKv keys must also never clip at larger fontScale!
+        for (keyLabel in listOf("Checks", "Files", "Reviewer", "Thread", "Decision", "This turn", "This thread")) {
+          val keyNode = onAllNodesWithText(keyLabel).fetchSemanticsNodes().first()
+          assertTrue(!keyNode.hasTextOverflow(), "Key '$keyLabel' clipped at fontScale=$fontScale (bounds=${keyNode.boundsInRoot})")
+        }
+      }
+    }
+
+    // 2. Real-size screenshots at 340px and 240px in Light and Dark with every section open!
+    val realLiveActions = DetailsActions(
+      live = LiveActions(groupFolded = { false }, itemOpen = { false }),
+    )
+    for (mode in listOf(KitMode.Light, KitMode.Dark)) {
+      runDesktopComposeUiTest(width = 660, height = 3500) {
+        setContent {
+          BoardFrame(mode, "realsize-board", "Real-size Details (all sections open)") {
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+              ColumnShot("240px all open", 240, 3400, real, folded = emptySet(), actions = realLiveActions)
+              ColumnShot("340px all open", 340, 3400, real, folded = emptySet(), actions = realLiveActions)
+            }
+          }
+        }
+        // Expand Files, Ended, and Left open in earlier turns on both columns so every single section is visible!
+        for (node in onAllNodesWithContentDescription("Files, collapsed").fetchSemanticsNodes().indices) {
+          onAllNodesWithContentDescription("Files, collapsed")[0].performClick()
+        }
+        for (node in onAllNodesWithContentDescription("Ended, 2, collapsed").fetchSemanticsNodes().indices) {
+          onAllNodesWithContentDescription("Ended, 2, collapsed")[0].performClick()
+        }
+        for (node in onAllNodesWithContentDescription("Left open in earlier turns, 1, collapsed").fetchSemanticsNodes().indices) {
+          onAllNodesWithContentDescription("Left open in earlier turns, 1, collapsed")[0].performClick()
+        }
+        // Also open MCP servers and Subagents on the 340px column to inspect multiple open setup groups.
+        onAllNodesWithContentDescription("MCP servers, ", substring = true)[1].performClick()
+        onAllNodesWithContentDescription("Subagents, ", substring = true)[1].performClick()
+        capture("realsize-board", "realsize-${mode.name.lowercase()}")
+      }
     }
   }
 }
