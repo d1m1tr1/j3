@@ -144,7 +144,8 @@ open class ThreadStore(
         val noLiveChildren = if (read.subagents.any { it.liveChild }) read.copy(subagents = read.subagents.filterNot { it.liveChild }) else read
         // Interrupted GitHub issue changes: close open cards and mark SENDING as NOT_KNOWN without bumping updatedAt.
         val recoveredIssues = j3.talk.closePendingIssueCardsOnRestart(noLiveChildren.issueChanges)
-        val loaded = if (recoveredIssues != noLiveChildren.issueChanges) noLiveChildren.copy(issueChanges = recoveredIssues) else noLiveChildren
+        val withIssues = if (recoveredIssues != noLiveChildren.issueChanges) noLiveChildren.copy(issueChanges = recoveredIssues) else noLiveChildren
+        val loaded = withIssues.visitAfterStart()
         if (loaded !== thread) {
           // The thread is shown as settled whatever the disk does: one folder that cannot be written must not stop the store.
           try {

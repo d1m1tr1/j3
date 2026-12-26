@@ -41,6 +41,8 @@ class AgentDefinition(
   val askingUnproven: Boolean = false,
   /** The entry of the settings this agent was made of; null for a built-in agent. */
   val custom: j3.settings.CustomAgent? = null,
+  /** What j3 starts to read a session of this agent without opening it ([j3.agents.acp.SessionReader]); null for an agent whose sessions cannot be read so. */
+  val reads: (suspend () -> AgentLaunch)? = null,
   val connect: (CoroutineScope) -> AgentConnection,
 ) {
   /**
@@ -144,23 +146,31 @@ private fun adapterProbe(source: AdapterSource): ProbeWay = ProbeWay.Handshake(A
   ProbeStart(ready.env, withContext(Dispatchers.IO) { source.shared.ready(ready.env) })
 })
 
-/** A thread's connection to the built-in agent [name] through the adapter of [source], which is installed first where it is not there. */
+/**
+ * What starts the adapter of [source]: it is installed first where it is not there. [onStatus] hears what is waited for,
+ * and [onReady] that nothing is any more.
+ */
+private suspend fun adapterLaunch(source: AdapterSource, onStatus: (String) -> Unit = {}, onReady: () -> Unit = {}): AgentLaunch {
+  // The program first: with none, no adapter is fetched.
+  var ready = AgentPrograms.ready(source.agentId)
+  var waited = false
+  val command = withContext(Dispatchers.IO) {
+    source.shared.command(ready.env) {
+      waited = true
+      onStatus(it)
+    }
+  }
+  // A download takes minutes: what was found before it can be gone, or another one.
+  if (waited) ready = AgentPrograms.ready(source.agentId)
+  onReady()
+  return AgentLaunch(command, ready.env, ready.version)
+}
+
+/** A thread's connection to the built-in agent [name] through the adapter of [source]. */
 private fun adapterConnection(scope: CoroutineScope, source: AdapterSource, name: String): AgentConnection {
   val downloaded = CompletableDeferred<Unit>()
   val process = ProcessAgentConnection(scope, onSession = { AdapterCleanup.afterSession(source) }) { _, onStatus ->
-    // The program first: with none, no adapter is fetched.
-    var ready = AgentPrograms.ready(source.agentId)
-    var waited = false
-    val command = withContext(Dispatchers.IO) {
-      source.shared.command(ready.env) {
-        waited = true
-        onStatus(it)
-      }
-    }
-    // A download takes minutes: what was found before it can be gone, or another one.
-    if (waited) ready = AgentPrograms.ready(source.agentId)
-    downloaded.complete(Unit)
-    AgentLaunch(command, ready.env, ready.version)
+    adapterLaunch(source, onStatus) { downloaded.complete(Unit) }
   }
   return builtInStartLimit(process, name, downloaded)
 }
@@ -225,6 +235,7 @@ object AgentDefinitions {
       "exit-plan-bypass" to PermissionMode.FULL_ACCESS, "exit-plan-clear-bypass" to PermissionMode.FULL_ACCESS,
     ),
     probe = adapterProbe(claudeAdapter),
+    reads = { adapterLaunch(claudeAdapter) },
   ) { scope -> adapterConnection(scope, claudeAdapter, "Claude Code") }
 
   /**
@@ -244,6 +255,7 @@ object AgentDefinitions {
     // "Implement this plan?" names no mode: Codex goes on as it was before planning.
     planOptionsAsBefore = setOf("implement_plan"),
     probe = adapterProbe(codexAdapter),
+    reads = { adapterLaunch(codexAdapter) },
   ) { scope -> adapterConnection(scope, codexAdapter, "Codex") }
 
   /**

@@ -368,6 +368,21 @@ class RunGuardTest {
   }
 
   @Test
+  fun `the agent's own program starts only in the very folder that was looked at`(@TempDir temp: Path) {
+    val folder = Files.createDirectory(temp.toRealPath().resolve("work"))
+    val identity = folderIdentity(folder)!!
+    assertTrue(sameFolder("$folder", identity))
+    Files.move(folder, temp.toRealPath().resolve("moved"))
+    assertFalse(sameFolder("$folder", identity))
+    // Another folder under the same name, and a link to the one that was meant.
+    Files.createDirectory(folder)
+    assertFalse(sameFolder("$folder", identity))
+    Files.delete(folder)
+    Files.createSymbolicLink(folder, temp.toRealPath().resolve("moved"))
+    assertFalse(sameFolder("$folder", identity))
+  }
+
+  @Test
   fun `a folder whose name ends in a line break is refused before the start, in plain words`() {
     // The guard asks the shell where it is, and a shell drops line breaks at the end of what it is told: such a name cannot be compared.
     assertEquals("The name of the folder ends in a line break, so j3 cannot check it; nothing was run", guardCannotCheck("/w/repo\n"))

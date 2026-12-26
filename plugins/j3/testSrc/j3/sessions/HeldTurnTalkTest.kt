@@ -37,7 +37,7 @@ class HeldTurnTalkTest {
     val made = HashMap<String, CopyOnWriteArrayList<HeldAgent>>()
     val sessions = HashMap<String, ThreadSession>()
     val clock = java.util.concurrent.atomic.AtomicLong(1_000_000_000L)
-    val talk = TalkService(store, home, agentName = { "Held" }, deliverer = sessionDeliverer { sessions[it] }, levels = { Level.ALLOWED }, clock = { clock.addAndGet(1_000) })
+    val talk = TalkService(store, home, remind = { false }, agentName = { "Held" }, deliverer = sessionDeliverer { sessions[it] }, levels = { Level.ALLOWED }, clock = { clock.addAndGet(1_000) })
     val a = thread("A", scope)
     val b = thread("B", scope)
 

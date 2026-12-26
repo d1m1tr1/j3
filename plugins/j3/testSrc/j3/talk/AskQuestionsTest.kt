@@ -212,7 +212,7 @@ class AskQuestionsTest {
         val id = store.create("/repo", "worker", null, "List").id
         val thread = store.update(id) { it.copy(state = ThreadState.WORKING, turnStartedAt = 10L) }
         var gone = emptySet<String>()
-        TalkService(store, home, { it }, { _, _, _, _, _ -> error("no") }, levels = { Level.OFF }, browserTurn = { 1L }, artifactsEnabled = true, removed = { gone }).use { talk ->
+        TalkService(store, home, { it }, { _, _, _, _, _ -> error("no") }, levels = { Level.OFF }, browserTurn = { 1L }, artifactsEnabled = true, removed = { gone }, waitRepo = { "acme/api" }).use { talk ->
           val handle = talk.toolsFor(thread)!!
           val ch = java.nio.channels.SocketChannel.open(java.net.StandardProtocolFamily.UNIX).apply {
             connect(java.net.UnixDomainSocketAddress.of(talkSocket(home, id)))
@@ -234,8 +234,8 @@ class AskQuestionsTest {
             assertTrue(TOOL_STOP_WAITING in names)
             assertFalse(TOOL_ASK_DECISION in names)
             assertTrue(names.containsAll(issueToolNames), "$names")
-            assertTrue("Ask up to four" in instructions)
-            assertTrue("Wait for a run" in instructions)
+            assertTrue(TOOL_ASK_QUESTIONS in instructions)
+            assertTrue(TOOL_WAIT_FOR in instructions)
             // Not in a project that was taken out of j3, and not in a thread that is archived.
             val facts = talk.facts(id)!!
             assertTrue(waitToolNames.all { it in talk.tools(facts) })

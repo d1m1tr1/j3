@@ -194,7 +194,7 @@ class ShownArtifactTest {
             send(handle.env.getValue(TALK_SECRET_ENV))
             send("""{"jsonrpc":"2.0","id":1,"method":"initialize"}""")
             val hello = Json.parseToJsonElement(reader.readLine()).jsonObject
-            assertTrue("Show a page, picture or document of the project." in hello.getValue("result").jsonObject.getValue("instructions").jsonPrimitive.content)
+            assertTrue("$TOOL_SHOW_FILE." in hello.getValue("result").jsonObject.getValue("instructions").jsonPrimitive.content)
             send("""{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"$TOOL_SHOW_FILE","arguments":{"path":"docs/shot.png","title":"Shot"}}}""")
             val callReply = Json.parseToJsonElement(reader.readLine()).jsonObject.getValue("result").jsonObject
             val shot = ok(callReply)

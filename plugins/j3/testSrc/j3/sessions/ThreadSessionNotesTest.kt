@@ -302,6 +302,115 @@ class ThreadSessionNotesTest {
     }
   }
 
+  /** A session whose agent is told of j3's tools with the message: [words] is what the tools' side gives, [open] whether the session got tools. */
+  private fun toolFixture(background: CoroutineScope, keepsNotes: Boolean = true, open: Boolean = true, reminds: () -> Boolean = { true }, words: () -> String?): Fixture {
+    val store = ThreadStore()
+    val id = store.create("/tmp", AgentDefinitions.replay.id, null, "New thread").id
+    val talk = object : j3.talk.TalkLink {
+      override fun toolsFor(thread: j3.threads.J3Thread) = if (open) j3.agents.AgentTools(listOf("/usr/bin/true")) else null
+      override fun toolWords(threadId: String) = words()
+      override fun reminds() = reminds()
+    }
+    val sent = CopyOnWriteArrayList<String>()
+    val session = ThreadSession(id, store, AgentDefinitions.replay, background, keepsNotes = keepsNotes, talk = talk)
+    session.sentToAgent = { sent += it }
+    return Fixture(store, id, session, sent)
+  }
+
+  private val toolWords = "${j3.talk.TOOLS_MARK} show_file shows a page."
+
+  @Test
+  fun `the words about the tools go with the first message and after a summary, beside the notes`() = withTempHome {
+    agentTest { background ->
+      val f = toolFixture(background) { toolWords }
+      f.session.send("markdown")
+      val notes = f.store.notesFile(f.id).toString()
+      assertEquals("${notesFirst(notes)}\n\n$toolWords\n\nmarkdown", f.sent.last())
+      // The agent heard the message as the user wrote it, and that is what the thread shows.
+      assertEquals("markdown", (f.store.transcript(f.id).first() as TranscriptItem.UserMessage).text)
+      assertTrue(f.store.transcript(f.id).any { it is TranscriptItem.AgentMessage })
+      f.session.send("markdown")
+      assertEquals("markdown", f.sent.last())
+      f.store.update(f.id) { it.copy(notesDue = NOTES_DUE_SUMMARY) }
+      f.session.send("/compact")
+      assertEquals("/compact", f.sent.last())
+      f.session.send("markdown")
+      assertEquals("${notesAgain(notes)}\n\n$toolWords\n\nmarkdown", f.sent.last())
+    }
+  }
+
+  @Test
+  fun `without words, or without tools, nothing is said of them, and without notes they go alone`() = withTempHome {
+    agentTest { background ->
+      val quiet = toolFixture(background, keepsNotes = false) { null }
+      quiet.session.send("markdown")
+      assertEquals(listOf("markdown"), quiet.sent.toList())
+      val closed = toolFixture(background, keepsNotes = false, open = false) { toolWords }
+      closed.session.send("markdown")
+      assertEquals(listOf("markdown"), closed.sent.toList())
+      val alone = toolFixture(background, keepsNotes = false) { toolWords }
+      alone.session.send("markdown")
+      alone.session.send("markdown")
+      assertEquals(listOf("$toolWords\n\nmarkdown", "markdown"), alone.sent.toList())
+    }
+  }
+
+  @Test
+  fun `a command that held the turn is reminded of with the next message, once`() = withTempHome {
+    agentTest { background ->
+      val f = toolFixture(background, keepsNotes = false) { null }
+      f.session.send("markdown")
+      f.store.append(f.id, TranscriptItem.ToolCall("long", "make test", "execute", j3.agents.ToolStatus.DONE, startedAt = 60_000L, endedAt = 60_000L * 13))
+      f.session.send("markdown")
+      assertEquals("${j3.talk.REMINDER_MARK} One command held your last turn for 12 minutes. ${j3.talk.longCommandWords(AgentDefinitions.replay.id)}\n\nmarkdown", f.sent.last())
+      f.session.send("markdown")
+      assertEquals("markdown", f.sent.last())
+      // Never in front of a command of the agent's own.
+      f.store.append(f.id, TranscriptItem.ToolCall("again", "make test", "execute", j3.agents.ToolStatus.DONE, startedAt = 60_000L, endedAt = 60_000L * 13))
+      f.session.send("/compact")
+      assertEquals("/compact", f.sent.last())
+    }
+  }
+
+  @Test
+  fun `the words about the tools come after a summary also where the notes do not, and wait for a message that can have them`() = withTempHome {
+    agentTest { background ->
+      val f = toolFixture(background, keepsNotes = false) { toolWords }
+      // A command of the agent's own keeps its place at the start: the next message has them.
+      f.session.send("/compact")
+      f.session.send("markdown")
+      assertEquals(listOf("/compact", "$toolWords\n\nmarkdown"), f.sent.toList())
+      f.session.send("markdown")
+      assertEquals("markdown", f.sent.last())
+      // The context falls to under half in this turn.
+      f.store.update(f.id) { it.copy(usage = j3.usage.ThreadUsage(150_000, 200_000)) }
+      f.session.send("usage")
+      assertEquals("usage", f.sent.last())
+      f.session.send("/compact")
+      f.session.send("markdown")
+      assertEquals("$toolWords\n\nmarkdown", f.sent.last())
+      f.session.send("markdown")
+      assertEquals("markdown", f.sent.last())
+    }
+  }
+
+  @Test
+  fun `with the switch off no command is reminded of, and with it on again the next message does`() = withTempHome {
+    agentTest { background ->
+      var on = false
+      val f = toolFixture(background, keepsNotes = false, reminds = { on }) { null }
+      fun long(key: String) = f.store.append(f.id, TranscriptItem.ToolCall(key, "make test", "execute", j3.agents.ToolStatus.DONE, startedAt = 60_000L, endedAt = 60_000L * 13))
+      f.session.send("markdown")
+      long("one")
+      f.session.send("markdown")
+      assertEquals("markdown", f.sent.last())
+      long("two")
+      on = true
+      f.session.send("markdown")
+      assertTrue(f.sent.last().startsWith(j3.talk.REMINDER_MARK), f.sent.last())
+    }
+  }
+
   @Test
   fun `the agent may write its notes as it writes its folder`() = withTempHome {
     agentTest { background ->

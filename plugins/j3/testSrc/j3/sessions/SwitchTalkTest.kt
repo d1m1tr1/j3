@@ -76,7 +76,7 @@ class SwitchTalkTest {
       val browser = java.util.concurrent.CopyOnWriteArrayList<Pair<String, Int>>()
       val atClock = AtomicReference<() -> Unit> {}
       val talk = TalkService(
-        store, home, agentName = { find(it)?.name ?: it }, agentIdentity = { id -> find(id)?.let(::identityOf)?.copy(id = id) ?: AgentIdentity(id) },
+        store, home, remind = { false }, agentName = { find(it)?.name ?: it }, agentIdentity = { id -> find(id)?.let(::identityOf)?.copy(id = id) ?: AgentIdentity(id) },
         deliverer = sessionDeliverer { sessions[it] }, levels = { level.get() }, isScratch = { false }, browserTurn = { 1L },
         clock = { atClock.get()(); System.currentTimeMillis() }, browserAgentChanged = { browser += it to store.get(it)!!.segment },
       )

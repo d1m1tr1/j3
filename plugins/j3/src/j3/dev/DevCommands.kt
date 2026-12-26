@@ -490,6 +490,8 @@ internal class DevCommands : ProjectActivity {
           }
           "changes-amend" -> changesPicture(project, "amend") { it.amendForDev(true) }
           "changes-long" -> changesPicture(project, "long", longNames = true) {}
+          "log-files" -> logFiles(project)
+          "own-program" -> ownProgram(project)
           "threads-filter-on" -> {
             devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home"))?.let { return@watched LOG.info("j3 dev threads-filter-on: not run: $it") }
             val controller = project.service<j3.ui.ThreadsController>()
@@ -2135,6 +2137,87 @@ internal class DevCommands : ProjectActivity {
     return many.takeIf { ok }
   }
 
+  /**
+   * The buttons over the changed files of the Git log (#133): `Show in Files` for no file, for one, and for one that is
+   * not on the disk, each as `dev-log-files-<state>-<theme>.png`, and what a press selects in Files.
+   */
+  private suspend fun logFiles(project: Project) {
+    val folder = devManyProject(project, "log-files") ?: return
+    showWindow(project, j3.ui.windows.J3Window.FILES)
+    showWindow(project, j3.ui.windows.J3Window.GIT_LOG)
+    project.service<j3.ui.ThreadsController>().showProject(folder)
+    // The log takes a moment to know new roots.
+    delay(8000)
+    val said = ArrayList<String>()
+    val file = java.nio.file.Path.of(folder, "web", "index.html")
+    val text = withContext(Dispatchers.IO) { Files.readString(file) }
+    val laf = com.intellij.ide.ui.LafManager.getInstance()
+    val before = withContext(Dispatchers.EDT) { laf.currentUIThemeLookAndFeel }
+    val ui = withContext(Dispatchers.EDT) {
+      com.intellij.vcs.log.impl.VcsLogContentUtil.findLogUi(project, com.intellij.vcs.log.ui.MainVcsLogUi::class.java, false) { it.id == com.intellij.vcs.log.impl.VcsLogManager.MAIN_LOG_ID }
+    } ?: return LOG.info("j3 dev log-files: no log")
+    val browser = withContext(Dispatchers.EDT) { com.intellij.util.ui.UIUtil.findComponentOfType(ui.mainComponent, com.intellij.vcs.log.ui.frame.VcsLogChangesBrowser::class.java) }
+                  ?: return LOG.info("j3 dev log-files: no list of files")
+    val tree = withContext(Dispatchers.EDT) { com.intellij.util.ui.UIUtil.findComponentOfType(browser, javax.swing.JTree::class.java) }
+               ?: return LOG.info("j3 dev log-files: no tree of files")
+    fun changed(): javax.swing.tree.TreePath? = com.intellij.util.ui.tree.TreeUtil.treePathTraverser(tree).firstOrNull { path ->
+      val node = path.lastPathComponent as? javax.swing.tree.DefaultMutableTreeNode
+      (node?.userObject as? com.intellij.openapi.vcs.changes.Change)?.afterRevision?.file?.name == "index.html"
+    }
+    var change: javax.swing.tree.TreePath? = null
+    for (row in 0 until withContext(Dispatchers.EDT) { ui.table.rowCount }) {
+      withContext(Dispatchers.EDT) { ui.table.selectionModel.setSelectionInterval(row, row) }
+      delay(1500)
+      change = withContext(Dispatchers.EDT) { changed() }
+      if (change != null) break
+    }
+    if (change == null) return LOG.info("j3 dev log-files: no commit with index.html in ${withContext(Dispatchers.EDT) { ui.table.rowCount }} rows")
+    val action = com.intellij.openapi.actionSystem.ActionManager.getInstance().getAction("j3.GitLog.ShowInFiles")
+    suspend fun picture(state: String, theme: String) {
+      withContext(Dispatchers.EDT) { browser.toolbar.updateActionsAsync() }
+      delay(1500)
+      withContext(Dispatchers.EDT) {
+        val buttons = com.intellij.util.ui.UIUtil.findComponentsOfType(browser.toolbar.component, com.intellij.openapi.actionSystem.impl.ActionButton::class.java)
+        said += "$state-$theme=" + buttons.map { "${it.presentation.text}:${if (it.isEnabled) "on" else "grey"}@${it.x}" }
+        val image = BufferedImage(browser.width * 2, browser.height * 2, BufferedImage.TYPE_INT_RGB)
+        val graphics = image.createGraphics()
+        graphics.scale(2.0, 2.0)
+        browser.paint(graphics)
+        graphics.dispose()
+        ImageIO.write(image, "png", J3Paths.home().resolve("dev-log-files-$state-$theme.png").toFile())
+      }
+    }
+    try {
+      for ((theme, name) in listOf(j3.ui.J3_LIGHT to "light", j3.ui.J3_DARK to "dark")) {
+        withContext(Dispatchers.EDT) { laf.setCurrentLookAndFeel(laf.installedThemes.first { it.id == theme }, false); laf.updateUI() }
+        delay(1500)
+        withContext(Dispatchers.EDT) { tree.clearSelection() }
+        picture("none", name)
+        withContext(Dispatchers.EDT) { tree.selectionPath = change }
+        picture("one", name)
+        withContext(Dispatchers.IO) { Files.delete(file) }
+        picture("gone", name)
+        withContext(Dispatchers.IO) { Files.writeString(file, text) }
+      }
+      // The file is back: the button learns of it with the next look at the row.
+      withContext(Dispatchers.EDT) { browser.toolbar.updateActionsAsync() }
+      delay(1000)
+      withContext(Dispatchers.EDT) {
+        val button = com.intellij.util.ui.UIUtil.findComponentsOfType(browser.toolbar.component, com.intellij.openapi.actionSystem.impl.ActionButton::class.java).first { it.action === action }
+        said += "pressed=${button.isEnabled}"
+        button.click()
+      }
+      delay(3000)
+      val tab = withContext(Dispatchers.EDT) { ToolWindowManager.getInstance(project).getToolWindow("Files")?.component?.let { com.intellij.util.ui.UIUtil.findComponentOfType(it, j3.ui.right.FilesTab::class.java) }?.describe() }
+      said += "files=[$tab]"
+    }
+    finally {
+      withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { if (!Files.exists(file)) Files.writeString(file, text) }
+      withContext(kotlinx.coroutines.NonCancellable + Dispatchers.EDT) { if (before != null) { laf.setCurrentLookAndFeel(before, false); laf.updateUI() } }
+    }
+    LOG.info("j3 dev log-files: $said")
+  }
+
   /** The j3 project `many`, scanned and attached. Gives its folder; null, with a line in the log, when it is not there. */
   private suspend fun devManyProject(project: Project, what: String): String? {
     val folder = withContext(Dispatchers.IO) { devManyFolder() }?.toString()
@@ -3291,6 +3374,60 @@ internal class DevCommands : ProjectActivity {
     val left = withContext(Dispatchers.EDT) { terminals.of(thread.id).size }
     val alive = shells.count { pid -> ProcessHandle.of(pid).map { it.isAlive }.orElse(false) }
     LOG.info("j3 dev terminal-tab: tab=[$seen] wrote=$wrote workDir=$repository userShell=${System.getenv("SHELL")} shells=${shells.size} $switched afterSettle=[terminals=$left shellsAlive=$alive]")
+  }
+
+  /**
+   * The agent's own program in a terminal of a thread (#30), with a stand-in for it: a script of the dev home that says
+   * what it was started with and ends with 3 at the first line it gets. What it is started with, a second start beside
+   * it, its end by itself, by the close, and with no program there; and that its environment is not in the log.
+   */
+  private suspend fun ownProgram(project: Project) {
+    devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home"))?.let { return LOG.info("j3 dev own-program: not run: $it") }
+    val thread = p7lThread(project, "Round the cart totals")
+    val folder = java.nio.file.Path.of(thread.projectPath).toRealPath().toString()
+    val terminals = project.service<j3.ui.panel.ThreadTerminals>()
+    val program = withContext(Dispatchers.IO) {
+      val file = Files.createDirectories(J3Paths.home().resolve("own-program")).resolve("claude")
+      Files.writeString(file, "#!/bin/sh\necho \"words: ${'$'}*\"\necho \"folder: ${'$'}(pwd -P)\"\ntest -t 0 && test -t 1 && echo \"a terminal: ${'$'}TERM\"\n" +
+                              "echo \"key: ${'$'}{#J3_DEV_OWN_KEY} letters\"\necho \"tools: ${'$'}(env | grep -ci mcp)\"\nread -r line\nexit 3\n")
+      Files.setPosixFilePermissions(file, java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"))
+      file.toString()
+    }
+    val key = java.util.UUID.randomUUID().toString()
+    val id = "01a2b03a-bb27-7c01-8914-1757300e5296"
+    val env = withContext(Dispatchers.IO) { AgentDefinitions.envFor("claude") } + mapOf("J3_DEV_OWN_KEY" to key, "TERM" to "xterm-256color")
+    val name = "Claude Code · ${thread.title}"
+    /** Starts [argv] and gives why it did not start, and what its end will say. */
+    suspend fun run(argv: List<String>): Pair<String?, kotlinx.coroutines.CompletableDeferred<Int?>> {
+      val started = kotlinx.coroutines.CompletableDeferred<String?>()
+      val ended = kotlinx.coroutines.CompletableDeferred<Int?>()
+      terminals.runOwnProgram(thread.id, name, thread.projectPath, j3.agents.OwnTerminal(argv, env), { started.complete(it) }) { ended.complete(it) }
+      return started.await() to ended
+    }
+    suspend fun process() = withContext(Dispatchers.EDT) { terminals.shown(thread.id)?.let { com.intellij.terminal.JBTerminalWidget.asJediTermWidget(it.widget.widget)?.processTtyConnector?.process } }
+    suspend fun arrived(): Process? = withTimeoutOrNull(10_000) { var found = process(); while (found == null) { delay(50); found = process() }; found }
+    suspend fun end(of: kotlinx.coroutines.CompletableDeferred<Int?>): String { val began = System.nanoTime(); return (withTimeoutOrNull(10_000) { "exit ${of.await()}" } ?: "none") + " after ${(System.nanoTime() - began) / 1_000_000} ms" }
+    val words = listOf(program, "--resume", id)
+    showWindow(project, j3.ui.windows.J3Window.TERMINAL)
+    val said = ArrayList<String>()
+    val (refused, first) = run(words)
+    val process = arrived()
+    delay(1500)
+    val text = withContext(Dispatchers.EDT) { terminals.shown(thread.id)?.widget?.widget?.getText()?.toString().orEmpty() }.lines().filter { it.isNotBlank() }
+    said += "refused=$refused text=$text inFolder=${"folder: $folder" in text} atWork=${withContext(Dispatchers.EDT) { terminals.foldersAtWork() }.contains(thread.projectPath)}"
+    frame(project, "own-program", quiet = true)
+    said += "second=[${run(words).first}]"
+    withContext(Dispatchers.IO) { process?.outputStream?.run { write("\n".toByteArray()); flush() } }
+    said += "itself=[${end(first)}] tabs=${withContext(Dispatchers.EDT) { terminals.of(thread.id).map { it.name } }}"
+    val (_, closed) = run(words)
+    val another = arrived()
+    delay(500)
+    val beside = withContext(Dispatchers.EDT) { terminals.of(thread.id).size }
+    terminals.closeOwnProgram(thread.id)
+    said += "tabsOfSecond=$beside closed=[${end(closed)}] alive=${another?.isAlive} tabs=${withContext(Dispatchers.EDT) { terminals.of(thread.id).size }}"
+    val (_, missing) = run(listOf("$program-gone", "--resume", id))
+    said += "missing=[${end(missing)}] atWork=${withContext(Dispatchers.EDT) { terminals.foldersAtWork() }.contains(thread.projectPath)}"
+    LOG.info("j3 dev own-program: $said keyInLog=${linesInLog(key)}")
   }
 
   /**

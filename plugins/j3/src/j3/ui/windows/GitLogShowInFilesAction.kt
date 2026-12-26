@@ -17,6 +17,12 @@ internal fun logFile(changes: Array<out Change>?): FilePath? {
   return file.takeUnless { it.isDirectory || it.isNonLocal }
 }
 
+/** Whether `Show in Files` is seen, and whether it can be pressed. In a menu only where it fits. The button over the changed files keeps its place and is grey. [onDisk] is asked for one file only. */
+internal fun showInFiles(workspace: Boolean, inMenu: Boolean, file: FilePath?, onDisk: (FilePath) -> Boolean): Pair<Boolean, Boolean> {
+  val shown = workspace && (file != null || !inMenu)
+  return shown to (shown && file != null && onDisk(file))
+}
+
 internal class GitLogShowInFilesAction : DumbAwareAction(
   bottomWords("log.showInFiles"), bottomWords("log.showInFiles.description"), J3Icons.Locate,
 ) {
@@ -24,8 +30,9 @@ internal class GitLogShowInFilesAction : DumbAwareAction(
 
   override fun update(e: AnActionEvent) {
     val file = logFile(e.getData(VcsDataKeys.SELECTED_CHANGES))
-    e.presentation.isVisible = file != null && e.project?.let(J3Workspace::isWorkspace) == true
-    e.presentation.isEnabled = e.presentation.isVisible && file?.ioFile?.isFile == true
+    val (shown, enabled) = showInFiles(e.project?.let(J3Workspace::isWorkspace) == true, e.isFromContextMenu, file) { it.ioFile.isFile }
+    e.presentation.isVisible = shown
+    e.presentation.isEnabled = enabled
   }
 
   override fun actionPerformed(e: AnActionEvent) {
