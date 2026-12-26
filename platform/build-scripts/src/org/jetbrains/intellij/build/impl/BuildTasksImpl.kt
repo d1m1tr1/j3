@@ -970,7 +970,8 @@ internal fun getLinuxFrameClass(context: BuildContext): String = linuxFrameClass
 
 // keep in sync with AppUIUtil#getFrameClass
 internal fun linuxFrameClass(productNameWithEdition: String): String {
-  val name = productNameWithEdition
+  // j3: no vendor in front
+  return productNameWithEdition
     .lowercase()
     .replace(' ', '-')
     .replace("intellij-idea", "idea")
@@ -978,7 +979,6 @@ internal fun linuxFrameClass(productNameWithEdition: String): String {
     .replace("-community-edition", "-ce")
     .replace("-ultimate-edition", "")
     .replace("-professional-edition", "")
-  return if (name.startsWith("jetbrains-")) name else "jetbrains-$name"
 }
 
 private fun crossPlatformZip(

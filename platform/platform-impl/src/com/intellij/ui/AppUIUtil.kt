@@ -76,7 +76,6 @@ import kotlin.io.path.absolutePathString
 import kotlin.io.path.extension
 import kotlin.math.roundToInt
 
-private const val VENDOR_PREFIX = "jetbrains-"
 private const val MAC_DOCK_ICON_BORDER = 25
 private var appIcons: List<Image>? = null
 private val isMacDocIconSet = AtomicBoolean(false)
@@ -221,7 +220,7 @@ object AppUIUtil {
       .replace(' ', '-')
       .replace("intellij-idea", "idea").replace("android-studio", "studio") // backward compatibility
       .replace("-community-edition", "-ce").replace("-ultimate-edition", "").replace("-professional-edition", "")
-    var wmClass = if (name.startsWith(VENDOR_PREFIX)) name else VENDOR_PREFIX + name
+    var wmClass = name // j3: no vendor in front; Linux shows this name where it finds no menu entry
     if (PluginManagerCore.isRunningFromSources()) {
       wmClass += "-debug"
     }

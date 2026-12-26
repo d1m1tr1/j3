@@ -77,6 +77,8 @@
                  description="j3: no advice at the start to take folders out of the antivirus of Windows"/>
     <applicationInitializedListener implementation="j3.settings.NoPluginServerAtStart"/>
     <applicationInitializedListener implementation="j3.ui.LeaveAppStarter"/>
+    <!-- Linux: the entry in the menu, from which the dock has the name and the icon of the window. -->
+    <applicationInitializedListener implementation="j3.setup.LinuxMenuEntryStarter"/>
     <fileEditorProvider implementation="j3.ui.chat.ThreadEditorProvider"/>
     <editorTabTitleProvider implementation="j3.ui.chat.ThreadTabTitleProvider"/>
     <fileEditorProvider implementation="j3.ui.diff.DiffTabEditorProvider"/>
