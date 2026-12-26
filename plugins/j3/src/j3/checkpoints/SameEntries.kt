@@ -4,13 +4,12 @@ import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
-import java.nio.file.attribute.BasicFileAttributes
 import java.text.Normalizer
 import java.util.Locale
 
-/** What the file system says the entry at [path] is, a link not followed; null when nothing is there or the system cannot tell. */
-private fun fileKey(path: Path): Any? = try {
-  Files.readAttributes(path, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).fileKey()
+/** What the file system says the entry [name] of [folder] is, a link not followed; null when nothing is there or the system cannot tell. */
+private fun fileKey(folder: Path, name: String): Any? = try {
+  j3.disk.attributesOf(folder.resolve(name), LinkOption.NOFOLLOW_LINKS).fileKey()
 }
 catch (_: IOException) {
   null
@@ -43,7 +42,7 @@ internal fun foldsCase(folder: Path, keyAt: (Path) -> Any? = ::keyAt): Boolean? 
 
 /** The file key of the entry at [path], a link not followed; null when nothing is there. Fails when the system cannot tell. */
 private fun keyAt(path: Path): Any? = try {
-  Files.readAttributes(path, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).fileKey() ?: throw IOException("the system gives no key for $path")
+  j3.disk.attributesOf(path, LinkOption.NOFOLLOW_LINKS).fileKey() ?: throw IOException("the system gives no key for $path")
 }
 catch (_: java.nio.file.NoSuchFileException) {
   null
@@ -118,19 +117,20 @@ internal class SameEntries(private val root: Path, private val folds: (Path) -> 
     return key
   }
 
-  private fun at(folder: String): Path = if (folder.isEmpty()) root else root.resolve(folder)
+  /** Where [folder] is; null when this system has no such path: then nothing is there. */
+  private fun at(folder: String): Path? = if (folder.isEmpty()) root else try { root.resolve(folder) } catch (_: java.nio.file.InvalidPathException) { null }
 
   /** The folder at the path [folder], the root for the empty path. Two paths that are one entry are one folder. */
   private fun folder(folder: String): Folder = folders.getOrPut(if (folder.isEmpty()) "" else key(folder)) {
     val at = at(folder)
     val above = if (folder.isEmpty()) null else folder(folder.substringBeforeLast('/', ""))
-    val real = above == null || above.real && Files.isDirectory(at, LinkOption.NOFOLLOW_LINKS)
-    val listed = if (real) listedIn(at) else null
+    val real = above == null || at != null && above.real && j3.disk.isRealFolder(at)
+    val listed = if (at != null && real) listedIn(at) else null
     val folds = when {
-      listed != null -> folds(at) ?: foldsCase(at, listed) ?: true
+      at != null && listed != null -> folds(at) ?: foldsCase(at, listed) ?: true
       // No folder is there: when one is made, it is made in the folder above.
       above != null && !real -> above.folds
-      else -> folds(at) ?: true
+      else -> at?.let(folds) ?: true
     }
     Folder(listed?.mapTo(HashSet()) { spelled(it, folds) }, folds, real)
   }
@@ -162,16 +162,17 @@ internal class SameEntries(private val root: Path, private val folds: (Path) -> 
     return found.mapValues { it.value.distinct() }
   }
 
-  private fun nameKey(folder: Folder, at: Path, name: String): String = folder.keys.getOrPut(name) {
+  private fun nameKey(folder: Folder, at: Path?, name: String): String = folder.keys.getOrPut(name) {
     val spelled = spelled(name, folder.folds)
     val listed = folder.listed
     if (listed != null && spelled in listed) return@getOrPut "=$spelled"
-    val file = (if (folder.real) fileKey(at.resolve(name)) else null) ?: return@getOrPut "~" + if (folder.folds) folded(name) else spelled
+    val file = if (at != null && folder.real) fileKey(at, name) else null
+    if (at == null || file == null) return@getOrPut "~" + if (folder.folds) folded(name) else spelled
     // It is there, and the folder does not list it under this name: it is one of the listed entries.
     val alike = (folder.byText ?: listed.orEmpty().groupBy { folded(it) }.also { folder.byText = it })[folded(name)].orEmpty()
     // The disk may fold a letter that this text does not: then the listed entries are asked, once for the folder.
-    val entry = alike.filter { fileKey(at.resolve(it)) == file }.singleOrNull()
-                ?: (folder.byFile ?: listed.orEmpty().mapNotNull { other -> fileKey(at.resolve(other))?.let { it to other } }.groupBy({ it.first }, { it.second }).also { folder.byFile = it })[file]?.minOrNull()
+    val entry = alike.filter { fileKey(at, it) == file }.singleOrNull()
+                ?: (folder.byFile ?: listed.orEmpty().mapNotNull { other -> fileKey(at, other)?.let { it to other } }.groupBy({ it.first }, { it.second }).also { folder.byFile = it })[file]?.minOrNull()
     // Not told which entry: the names that lead to this file count as one.
     if (entry == null) "#$file" else "=$entry"
   }

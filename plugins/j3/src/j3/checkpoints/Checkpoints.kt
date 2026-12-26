@@ -144,6 +144,12 @@ class Checkpoints(
   /** A seam for tests: the restore makes folders and links as it does on a system without [NativeFolders]. */
   internal var onlyJdk = false
 
+  /** A seam for tests: names and modes count as they do on Windows. */
+  internal var windows = j3.agents.ON_WINDOWS
+
+  /** A seam for tests: whether a link can be made, asked with a folder of j3's own. Windows lets only some users make one. */
+  internal var makesLinks: (Path) -> Boolean = { !j3.agents.ON_WINDOWS || canMakeLink(it) }
+
   /** A seam for tests: the folder counts as one on a disk that holds a file of any name. git is not asked which of the files it names are gone. */
   internal var holdsEveryName = false
 
@@ -207,8 +213,16 @@ class Checkpoints(
     ComparisonResult.Done(fields.chunked(2).mapNotNull { (status, name) ->
       val path = j3.git.textOrNull(name) ?: return@mapNotNull null
       // A folder in the place of the file is not the file.
-      path.takeUnless { status.decodeToString() == "D" && workDir.resolve(path).let { Files.exists(it, LinkOption.NOFOLLOW_LINKS) && !Files.isDirectory(it, LinkOption.NOFOLLOW_LINKS) } }
+      path.takeUnless { status.decodeToString() == "D" && fileThere(path) }
     })
+  }
+
+  /** Whether something that is no folder lies at [path] of the folder; false for a path this system does not have. */
+  private fun fileThere(path: String): Boolean = try {
+    workDir.resolve(path).let { Files.exists(it, LinkOption.NOFOLLOW_LINKS) && !Files.isDirectory(it, LinkOption.NOFOLLOW_LINKS) }
+  }
+  catch (_: java.nio.file.InvalidPathException) {
+    false
   }
 
   /** The commit and the branch that the folder is at; null when they could not be read. */
@@ -402,6 +416,8 @@ class Checkpoints(
         unnamed += nameKey(fields[n + 1])
         if (facts[4] != "D") textFolder(fields[n + 1])?.let { aboveUnnamed += it }
       }
+      // Windows has no mode for a program. An earlier snapshot can have one: the file is as it was all the same.
+      else if (windows && facts[0] in PLAIN && facts[1] in PLAIN && facts[2] == facts[3]) continue
       else changes += facts to path
     }
     // A repository inside the folder, in either snapshot: nothing at it or below it is touched.
@@ -471,7 +487,7 @@ class Checkpoints(
             return@withScratch RestoreResult(0, 0, safety, problem = "the folder is not the folder it was when the restore began, and no file was changed")
           }
           try {
-            secure(Files.newDirectoryStream(scratch)).use { own ->
+            secure(j3.disk.openFolder(scratch)).use { own ->
               val did = change(settings, Hands(root, top, scratch, own, otherVolume, native, keeps), safety, deletions, writes, skipped)
               changed = did
               afterChanges?.invoke()
@@ -520,7 +536,7 @@ class Checkpoints(
   }
 
   /** Whether the [names] of a path are all names of files or folders of the thread: none is empty, `.`, `..` or a `.git`. */
-  private fun plainNames(names: List<String>): Boolean = names.none { it.isEmpty() || it == "." || it == ".." || it.equals(".git", ignoreCase = true) }
+  private fun plainNames(names: List<String>): Boolean = names.none { it.isEmpty() || it == "." || it == ".." || j3.disk.isGitName(it, windows) }
 
   /**
    * The entries that a snapshot of a restore cannot have on this disk as it names them, where the restore would
@@ -545,11 +561,13 @@ class Checkpoints(
 
   /**
    * The links among [changes] that a restore does not make: the place is not valid UTF-8, so as text it would be
-   * another place; or this system cannot name it; or it is longer than a link can be. Read from the snapshot before
-   * anything is changed. Fails when git does not hand over a link.
+   * another place; or this system cannot name it; or it is longer than a link can be; or this user can make no link.
+   * Read from the snapshot before anything is changed. Fails when git does not hand over a link.
    */
   private fun linksNotMade(settings: Map<String, String>, scratch: Path, changes: List<Pair<List<String>, String>>): List<String> {
     val links = changes.filter { (facts, _) -> facts[4] != "D" && facts[1] == LINK && OBJECT_ID.matches(facts[3]) }.map { (facts, path) -> path to facts[3] }
+    if (links.isEmpty()) return emptyList()
+    if (!makesLinks(scratch)) return links.map { it.first }
     val not = ArrayList<String>()
     val pack = scratch.resolve("links")
     for (part in links.chunked(BLOBS_AT_ONCE)) {
@@ -630,7 +648,7 @@ class Checkpoints(
           when {
             !leadsThroughFolders(root, file) -> false
             // An empty folder where a file goes makes way. One that still holds something holds files git ignores.
-            Files.isDirectory(file, LinkOption.NOFOLLOW_LINKS) -> Files.list(file).use { it.findAny().isEmpty }
+            j3.disk.isRealFolder(file) -> Files.list(file).use { it.findAny().isEmpty }
             // The snapshot of the folder as it is does not have this file, and it is there: git ignores it. It stays.
             write.added -> !Files.exists(file, LinkOption.NOFOLLOW_LINKS)
             else -> true
@@ -705,9 +723,20 @@ class Checkpoints(
     }
   }
 
+  /** Whether this user can make a link in [folder]: one is made there and taken away. */
+  private fun canMakeLink(folder: Path): Boolean = try {
+    val probe = folder.resolve("probe")
+    Files.createSymbolicLink(probe, files.getPath("nowhere"))
+    Files.delete(probe)
+    true
+  }
+  catch (_: IOException) {
+    false
+  }
+
   /** What tells the folder at [folder] from every other folder; null when a link, a file or nothing lies there, or the system cannot tell. */
   private fun folderKey(folder: Path): Any? = try {
-    Files.readAttributes(folder, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).takeIf { it.isDirectory }?.fileKey()
+    j3.disk.attributesOf(folder, LinkOption.NOFOLLOW_LINKS).takeIf { it.isDirectory }?.fileKey()
   }
   catch (_: IOException) {
     null
@@ -717,7 +746,7 @@ class Checkpoints(
 
   /** Opens the thread's folder [root]; null when what was opened is not the folder that [key] names: its path leads elsewhere by now. */
   private fun openRoot(root: Path, key: Any): SecureDirectoryStream<Path>? {
-    val opened = try { secure(Files.newDirectoryStream(root)) } catch (_: IOException) { return null }
+    val opened = try { secure(j3.disk.openFolder(root)) } catch (_: IOException) { return null }
     val same = try { keyOf(opened) == key } catch (_: IOException) { false }
     if (!same) opened.close()
     return opened.takeIf { same }
@@ -891,7 +920,9 @@ class Checkpoints(
 
   /** [path] of a snapshot as a file inside [root]; null when it is not a plain path that stays inside the folder. */
   private fun inside(root: Path, path: String): Path? {
-    if (!plainNames(path.split('/'))) return null
+    val names = path.split('/')
+    // A name that Windows cannot hold leads to another file there, or to a device.
+    if (!plainNames(names) || windows && names.any { j3.disk.windowsNameProblem(it) != null }) return null
     val file = try { root.resolve(path).normalize() } catch (_: java.nio.file.InvalidPathException) { return null }
     return file.takeIf { it.startsWith(root) && it != root }
   }
@@ -908,7 +939,7 @@ class Checkpoints(
     var folder = file.parent
     while (folder != null && folder != root) {
       if (!folder.startsWith(root)) return false
-      if (Files.exists(folder, LinkOption.NOFOLLOW_LINKS) && !Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) return false
+      if (Files.exists(folder, LinkOption.NOFOLLOW_LINKS) && !j3.disk.isRealFolder(folder)) return false
       folder = folder.parent
     }
     return folder == root
@@ -983,14 +1014,14 @@ class Checkpoints(
       val file = inside(root, path) ?: continue
       if (insideNested(root, file, repositories) || !leadsThroughFolders(root, file)) continue
       try {
-        val attributes = Files.readAttributes(file, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+        val attributes = j3.disk.attributesOf(file, LinkOption.NOFOLLOW_LINKS)
         when {
           attributes.isSymbolicLink -> {
             // The place the link names, kept in a file of j3's own for git to hash: the link is never followed.
             val place = Files.readSymbolicLink(file).toString()
             entries += Entry(path, LINK, Files.writeString(scratch.resolve("link-${links++}"), place).toString(), file, place = place)
           }
-          attributes.isRegularFile -> entries += Entry(path, if (Files.isExecutable(file)) PROGRAM else FILE, file.toString(), file, attributes.fileKey())
+          attributes.isRegularFile -> entries += Entry(path, if (!windows && Files.isExecutable(file)) PROGRAM else FILE, file.toString(), file, attributes.fileKey())
         }
       }
       catch (_: java.nio.file.NoSuchFileException) {
@@ -1017,7 +1048,7 @@ class Checkpoints(
     for (entry in entries) {
       val same = try {
         if (entry.place != null) Files.readSymbolicLink(entry.file).toString() == entry.place
-        else Files.readAttributes(entry.file, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).let { it.isRegularFile && it.fileKey() == entry.fileKey }
+        else j3.disk.attributesOf(entry.file, LinkOption.NOFOLLOW_LINKS).let { it.isRegularFile && it.fileKey() == entry.fileKey }
       }
       catch (_: IOException) {
         false
@@ -1057,7 +1088,9 @@ class Checkpoints(
    * command here converts a file, so no setting about filters is needed, and none is read.
    */
   private fun settings(pinned: Map<String, String>): Map<String, String> {
-    val pairs = listOf("core.hooksPath" to "/dev/null", "core.fsmonitor" to "false")
+    val pairs = listOf("core.hooksPath" to "/dev/null", "core.fsmonitor" to "false") +
+                // git on Windows reads no path of more than 260 letters without this.
+                if (windows) listOf("core.longpaths" to "true") else emptyList()
     val environment = HashMap(pinned)
     environment["GIT_CONFIG_COUNT"] = pairs.size.toString()
     pairs.forEachIndexed { n, (key, value) ->
@@ -1136,6 +1169,9 @@ class Checkpoints(
     private const val LEFTOVER_AGE_MS = 24 * 60 * 60 * 1000L
     private const val FILE = "100644"
     private const val PROGRAM = "100755"
+
+    /** The modes of a file that is no link. */
+    private val PLAIN = setOf(FILE, PROGRAM)
     private const val LINK = "120000"
     private const val HASHES_AT_ONCE = 5_000
     private const val BLOBS_AT_ONCE = 200
