@@ -115,17 +115,23 @@ internal fun allowsNewBrowserTabHere(
   place: String,
 ): Boolean = !isKeyboardInvocation(inputEvent, place) || j3.ui.focusKind(context) != j3.ui.FocusKind.TERMINAL
 
+/** An empty tab in the user's hands, or the question that this Linux wants first. */
+private fun newBrowserTab(project: Project, controller: j3.ui.ThreadsController) {
+  if (browserEnabled()) openBrowserTab(project, newTabOwner(controller.frontNow()?.threadId), address = "", agentCreated = false, takenOver = true, userOnly = true)
+  else BrowserPermission.get().ask(project)
+}
+
 /** Opens an empty browser tab owned by the thread in front, or by no thread; starts in the user's hands (#124). */
 internal class NewBrowserTabAction : j3.ui.J3WindowAction() {
-  override fun shown(e: AnActionEvent): Boolean = browserEnabled()
+  override fun shown(e: AnActionEvent): Boolean = browserEnabled() || browserAllow().offers
   override fun here(e: AnActionEvent): Boolean = allowsNewBrowserTabHere(e.dataContext, e.inputEvent, e.place)
-  override fun enabled(controller: j3.ui.ThreadsController): Boolean = browserEnabled()
+  override fun enabled(controller: j3.ui.ThreadsController): Boolean = browserEnabled() || browserAllow().offers
   override fun look(e: AnActionEvent) {
     e.presentation.icon = WebTabIcon(works = false)
   }
 
   override fun perform(project: Project, controller: j3.ui.ThreadsController) {
-    openBrowserTab(project, newTabOwner(controller.frontNow()?.threadId), address = "", agentCreated = false, takenOver = true, userOnly = true)
+    newBrowserTab(project, controller)
   }
 }
 
@@ -144,7 +150,7 @@ internal class EditorTabsAddAction : DumbAwareAction() {
   override fun actionPerformed(e: AnActionEvent) {
     val project = e.project?.takeUnless { it.isDisposed } ?: return
     val controller = project.service<j3.ui.ThreadsController>()
-    val entries = tabsAddEntries(browserEnabled())
+    val entries = tabsAddEntries(browserEnabled() || browserAllow().offers)
     val group = com.intellij.openapi.actionSystem.DefaultActionGroup()
     val manager = com.intellij.openapi.actionSystem.ActionManager.getInstance()
     for (entry in entries) {
@@ -162,10 +168,7 @@ internal class EditorTabsAddAction : DumbAwareAction() {
         override fun actionPerformed(ev: AnActionEvent) {
           when (entry) {
             TabsAddKind.THREAD -> controller.actions.newThread()
-            TabsAddKind.BROWSER -> openBrowserTab(
-              project, newTabOwner(controller.frontNow()?.threadId),
-              address = "", agentCreated = false, takenOver = true, userOnly = true,
-            )
+            TabsAddKind.BROWSER -> newBrowserTab(project, controller)
           }
         }
       })

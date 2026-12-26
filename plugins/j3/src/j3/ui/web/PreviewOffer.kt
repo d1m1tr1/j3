@@ -66,11 +66,11 @@ internal class PreviewTarget(val project: Project, val threadId: String, private
       val fresh = if (enabled) resolveLocalPreviewFresh(address) else LocalLookupState.REMOTE
       val local = enabled && fresh == LocalLookupState.LOCAL
       if (project.isDisposed) return@launch
-      val entries = linkMenuEntries(local, setting, enabled, agentName = agentName())
+      val entries = linkMenuEntries(local, setting, enabled, agentName = agentName(), asks = browserAllow().offers)
       showThreadLinkMenu(entries, anchor) { act ->
         when (act) {
           LinkMenuAct.SYSTEM -> openInSystem(address)
-          LinkMenuAct.J3 -> if (local) openPreviewFreshOrSafe(address) else openUserLink(project, threadId, address)
+          LinkMenuAct.J3 -> if (!browserEnabled()) BrowserPermission.get().ask(project) else if (local) openPreviewFreshOrSafe(address) else openUserLink(project, threadId, address)
           LinkMenuAct.COPY -> copyAddress(address)
         }
       }

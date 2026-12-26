@@ -111,6 +111,13 @@ internal fun VisitQuestionView(agentId: String, agentName: String, narrow: Boole
 private fun AgentQuestionView(
   agentId: String, agentName: String, title: String, cancelWord: String, goWord: String, pressed: Boolean, narrow: Boolean, held: () -> Boolean, maxHeight: Int,
   onCancel: () -> Unit, onGo: () -> Unit, rows: @Composable () -> Unit,
+) = QuestionView(title, cancelWord, goWord, pressed, narrow, held, maxHeight, { AgentBadge(agentId, agentName, size = BadgeSize.Inline) }, onCancel, onGo, rows)
+
+/** The same question about something else than an agent, with a [badge] before its title or none. */
+@Composable
+internal fun QuestionView(
+  title: String, cancelWord: String, goWord: String, pressed: Boolean = false, narrow: Boolean = false, held: () -> Boolean = { false }, maxHeight: Int = Int.MAX_VALUE,
+  badge: (@Composable () -> Unit)? = null, onCancel: () -> Unit, onGo: () -> Unit, rows: @Composable () -> Unit,
 ) {
   val cancel = remember { FocusRequester() }
   val switch = remember { FocusRequester() }
@@ -148,7 +155,7 @@ private fun AgentQuestionView(
     val side = if (narrow) S.s4 else S.s6
     Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(start = side, end = side, top = side, bottom = S.s4), verticalArrangement = Arrangement.spacedBy(S.s3)) {
       Row(horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically) {
-        AgentBadge(agentId, agentName, size = BadgeSize.Inline)
+        badge?.invoke()
         BasicText(title, Modifier.semantics { heading() }, style = Kit.type.title.copy(color = Kit.colors.ink))
       }
       rows()
@@ -163,7 +170,7 @@ private fun AgentQuestionView(
 
 /** One row of the question: its [name], and beside it, or under it when [narrow], what it says. */
 @Composable
-private fun QuestionRow(name: String, narrow: Boolean, ink: Color = Kit.colors.inkMuted, modifier: Modifier = Modifier, words: @Composable () -> Unit) {
+internal fun QuestionRow(name: String, narrow: Boolean, ink: Color = Kit.colors.inkMuted, modifier: Modifier = Modifier, words: @Composable () -> Unit) {
   val label: @Composable (Modifier) -> Unit = { BasicText(name, it, style = Kit.type.body.copy(color = ink)) }
   if (narrow) Column(modifier.fillMaxWidth()) {
     label(Modifier)

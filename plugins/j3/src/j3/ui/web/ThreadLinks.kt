@@ -234,10 +234,13 @@ internal fun linkMenuEntries(
   browser: Boolean,
   mac: Boolean = SystemInfoRt.isMac,
   agentName: String = "the agent",
+  /** The browser is there, and this Linux wants the user to allow it first: only the menu offers it. */
+  asks: Boolean = false,
 ): List<LinkMenuEntry> {
   if (!browser) {
-    return listOf(
+    return listOfNotNull(
       LinkMenuEntry(LinkMenuAct.SYSTEM, "Open in system browser", "Click"),
+      if (asks) LinkMenuEntry(LinkMenuAct.J3, "Open in j3", "") else null,
       LinkMenuEntry(LinkMenuAct.COPY, "Copy address", ""),
     )
   }

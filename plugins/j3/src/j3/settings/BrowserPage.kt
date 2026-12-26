@@ -29,13 +29,20 @@ fun linkOpenNote(mac: Boolean = SystemInfoRt.isMac): String =
   else "Click with Ctrl or the middle button opens the other one."
 
 /** Settings › Browser (#129, board LinksAndSize L1): hidden when j3's browser is not available. */
-internal class J3BrowserConfigurable : SearchableConfigurable {
+internal class J3BrowserConfigurable(private val project: com.intellij.openapi.project.Project? = null) : SearchableConfigurable {
   override fun getId(): String = SettingsPage.BROWSER.id
 
   override fun getDisplayName(): String = SettingsPage.BROWSER.title
 
   override fun createComponent(): JComponent {
     org.jetbrains.jewel.foundation.enableNewSwingCompositing()
+    if (!j3.ui.web.sandboxCanWork()) {
+      val permission = j3.ui.web.BrowserPermission.get()
+      return j3.ui.j3ComposePanel {
+        val state by permission.state.collectAsState()
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) { j3.ui.web.BrowserAllowCard(state) { permission.ask(project) } }
+      }
+    }
     return j3.ui.j3ComposePanel {
       val values by J3SettingsService.getInstance().values.collectAsState()
       BrowserPageContent(values.linkOpen, onPick = { next ->

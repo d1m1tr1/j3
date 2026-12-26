@@ -36,8 +36,11 @@ import javax.swing.JLabel
 
 private val engines = ExtensionPointName.create<WebEngine>("j3.webEngine")
 
-internal fun browserEnabled(): Boolean =
-  com.intellij.openapi.application.ApplicationManager.getApplication() != null && engines.hasAnyExtensions() && sandboxCanWork()
+/** Whether j3 has an engine at all, also where this system keeps it shut. */
+internal fun browserEngineThere(): Boolean =
+  com.intellij.openapi.application.ApplicationManager.getApplication() != null && engines.hasAnyExtensions()
+
+internal fun browserEnabled(): Boolean = browserEngineThere() && sandboxCanWork()
 
 internal fun htmlBrowserEnabled(): Boolean = browserEnabled() && engines.extensionList.firstOrNull()?.supportsLocalHtml == true
 
