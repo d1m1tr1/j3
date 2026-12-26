@@ -506,6 +506,27 @@ class CommandRulesTest {
   }
 
   @Test
+  fun `on Windows a rule holds for each name the shells there have for the home folder`() {
+    fun verdict(command: String, never: String, home: String = "C:/Users/Ada", windows: Boolean = true) =
+      ruleVerdict("execute", command, rules(listOf(never)), listOf("cat*"), home, windows)
+    val commands = listOf(
+      "cat %USERPROFILE%\\.ssh\\id_rsa", "cat \"%UserProfile%\\.ssh\\id_rsa\"", "cat %HOMEDRIVE%%HOMEPATH%\\.ssh\\id_rsa", "cat \$env:USERPROFILE\\.ssh\\id_rsa",
+      "cat \"\$Env:UserProfile/.ssh/id_rsa\"", "cat \${env:USERPROFILE}\\.ssh\\id_rsa", "cat \$HOME\\.ssh\\id_rsa", "cat \$home/.ssh/id_rsa", "cat ~\\.ssh\\id_rsa",
+      "HOME=x; cat %USERPROFILE%\\.ssh\\id_rsa",
+    )
+    for (home in listOf("C:/Users/Ada", "C:/Users/Ada B Lovelace")) for (key in listOf("cat ~/.ssh/*", "cat %USERPROFILE%\\.ssh\\*", "cat \$env:USERPROFILE/.ssh/*", "cat \$HOME/.ssh/*")) {
+      for (command in commands + "cat \"$home/.ssh/id_rsa\"") assertEquals(RuleVerdict.Never(key), verdict(command, key, home), "$command by $key in $home")
+    }
+    val key = "cat ~/.ssh/*"
+    assertEquals(RuleVerdict.Allow("cat*"), verdict("cat %USERPROFILES%/.ssh/id_rsa", key), "another variable")
+    assertEquals(RuleVerdict.Allow("cat*"), verdict("cat %USERPROFILE%/notes.txt", key), "another file")
+    // A name that a shell would read as more than a name cannot be put in: the user is asked.
+    assertEquals(RuleVerdict.Ask(""), verdict("cat %USERPROFILE%/.ssh/id_rsa", key, home = "C:/Users/O'Neil"))
+    assertEquals(RuleVerdict.Ask(""), verdict("cat " + "%USERPROFILE% ".repeat(20_000), key, home = "C:/" + "h".repeat(1_000)))
+    assertEquals(RuleVerdict.Allow("cat*"), verdict("cat %USERPROFILE%/.ssh/id_rsa", key, home = "/Users/x", windows = false))
+  }
+
+  @Test
   fun `the home folder - one that is no whole plain path puts nothing in, and many tildes are answered in time`() {
     for (home in listOf("", "relative/x", "/", "/a*b", "/a\nb", "/a\u0001b", "/" + "x".repeat(2_000))) {
       assertEquals(RuleVerdict.None, atHome("rm -rf /Users/x/.j3", home = home), home.take(20))

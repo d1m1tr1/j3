@@ -500,7 +500,8 @@ private fun hits(pattern: String, reading: Reading): Boolean {
  * through, and j3 does not claim to: it is no sandbox.
  *
  * With a [home] folder (the user's, given by the caller), a `~` and a `$HOME` at the start of a word, of the command
- * and of a pattern, are that folder: `rm -rf ~/.j3*` names `rm -rf /Users/x/.j3`.
+ * and of a pattern, are that folder: `rm -rf ~/.j3*` names `rm -rf /Users/x/.j3`. On [windows] so are `%USERPROFILE%`
+ * and `$env:USERPROFILE`, wherever they stand.
  *
  * An allow rule is honoured only for one plain command ([isPlainCommand]) for which j3 would offer a rule itself
  * ([alwaysRule]): never for a line with a second command, and never for one that pushes, posts or runs other text.
@@ -520,11 +521,17 @@ fun ruleVerdict(kind: String, command: String?, rules: ProjectRules, allow: List
     // The command is also tried as it is written, for a pattern that names the tilde itself (`ls ~*`).
     val written = if (folder != null && (command.indexOf('~') >= 0 || command.contains("HOME"))) Reading().also { read(command, 0, it, null) } else null
     // Windows has many ways to write one path: the command and the pattern are also compared with their paths in one form.
-    val formed = if (windows) Reading().also { read(onePathForm(command), 0, it, folder?.let { home -> onePathForm("$home/").trimEnd('/') }) } else null
+    // So are the names its shells have for the home folder: what they are is put in before the paths are looked at.
+    val named = if (windows && whole != null) withWindowsHome(command, whole) else command
+    // One that cannot be put in, or that makes the line too long to read, is not followed.
+    if (named == null || named.length > COMMAND_MAX) reading.followed = false
+    val formed = if (windows) Reading().also { read(onePathForm(named ?: command), 0, it, folder?.let { home -> onePathForm("$home/").trimEnd('/') }) } else null
+    fun formedHit(pattern: String): Boolean = formed != null && hits(onePathForm(pattern), formed)
     // The pattern is tried as written and with its own `~` and `$HOME` made the folder: a quoted `'~'` of the command stays what it is.
     fun hit(pattern: String): Boolean =
       hits(pattern, reading) || (folder != null && withHome(pattern, folder).let { it != pattern && hits(it, reading) }) || (written != null && hits(pattern, written)) ||
-      (formed != null && hits(onePathForm(if (folder == null) pattern else withHome(pattern, folder)), formed))
+      formedHit(if (folder == null) pattern else withHome(pattern, folder)) ||
+      (windows && whole != null && formedHit(withHome(withWindowsHome(pattern, whole) ?: pattern, whole)))
     for (pattern in rules.never) if (hit(pattern)) return RuleVerdict.Never(pattern)
     for (pattern in rules.ask) if (hit(pattern)) return RuleVerdict.Ask(pattern)
     if (written != null && written.skipped) reading.followed = false
