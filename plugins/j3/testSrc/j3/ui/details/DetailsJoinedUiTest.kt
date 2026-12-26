@@ -351,9 +351,9 @@ class DetailsJoinedUiTest {
         onNode(androidx.compose.ui.test.hasTestTag("live-sub-1") and androidx.compose.ui.test.hasText("needs you")).assertExists()
         onNodeWithText("8 of 10 turns without you").assertExists()
         onNodeWithText("Writing the answer").assertExists()
-        // Board bullets 1 & 2: exact Usage & Agent setup summaries at 340px.
+        // K3: exact Usage & Agent setup summaries at 340px (Agent name is in Agent card head, setup summary is "12 skills").
         assertTrue(onAllNodesWithText("turn 18k · 84k of 200k").fetchSemanticsNodes().size >= 4)
-        onNodeWithText("Claude Code · 12 skills").assertExists()
+        assertTrue(onAllNodesWithContentDescription("Agent setup, collapsed, 12 skills").fetchSemanticsNodes().size >= 4)
         capture("j1-board", "joined-j1-${mode.name.lowercase()}")
       }
     }
@@ -530,7 +530,7 @@ class DetailsJoinedUiTest {
         assertEquals(2, onAllNodesWithContentDescription("Folder actions").fetchSemanticsNodes().size)
         onNodeWithText("Open notes").assertExists()
         onNodeWithText("Account limits").assertExists()
-        assertTrue(onAllNodesWithText("Opus 4.1").fetchSemanticsNodes().size >= 3)
+        assertEquals(2, onAllNodesWithText("Opus 4.1").fetchSemanticsNodes().size)
         capture("j4-board", "joined-j4-${mode.name.lowercase()}")
       }
     }
@@ -710,7 +710,12 @@ class DetailsJoinedUiTest {
   private fun realSizeFacts(): DetailsFacts {
     val manySkills = (1..28).map { i ->
       SetupRow(
-        name = if (i == 1) "verification-before-completion" else if (i == 2) "systematic-debugging" else "skill-workflow-helper-$i",
+        name = when (i) {
+          1 -> "verification-before-completion"
+          2 -> "systematic-debugging"
+          3 -> "frontend-design"
+          else -> "skill-workflow-helper-$i"
+        },
         detail = if (i <= 3) "Check outputs and evidence before claiming completion" else "",
         source = if (i % 3 == 0) "Project" else if (i % 2 == 0) "Plugin superpowers" else "User",
       )
@@ -774,7 +779,7 @@ class DetailsJoinedUiTest {
           collapsed = true,
         ),
       ),
-      used = setOf("verification-before-completion", "systematic-debugging"),
+      used = setOf("verification-before-completion", "superpowers:systematic-debugging", "frontend-design"),
       missing = listOf(".env.local", "CLAUDE.local.md"),
       summary = "3 instructions · 28 skills",
       folder = Path.of("/Users/d1m1tr1/XcodeProjects/j3-nav/.claude"),
@@ -884,14 +889,15 @@ class DetailsJoinedUiTest {
     )
 
     // 1. Snapshots: 3- and 4-digit turns (also at larger fontScale = 1.25f) must NOT clip and descriptions must align!
+    val snapsAndKeysOpen = setOf(BlockId.SETUP.name)
     for (fontScale in listOf(1.0f, 1.25f)) {
-      runDesktopComposeUiTest(width = 380, height = 1800) {
+      runDesktopComposeUiTest(width = 380, height = 2200) {
         setContent {
           val kit = kitValues(KitMode.Light)
           JewelTheme(testTheme(kit), swingCompatMode = false) {
             CompositionLocalProvider(LocalKit provides kit, LocalDensity provides Density(1f, fontScale = fontScale)) {
-              Box(Modifier.size(340.dp, 1700.dp)) {
-                DetailsJoinedPanel(fourDigitSnaps, folded = emptySet(), actions = DetailsActions(), nowMs = nowMs)
+              Box(Modifier.size(340.dp, 2100.dp)) {
+                DetailsJoinedPanel(fourDigitSnaps, folded = snapsAndKeysOpen, actions = DetailsActions(), nowMs = nowMs)
               }
             }
           }
@@ -901,8 +907,8 @@ class DetailsJoinedUiTest {
         val descLabels = fourDigitSnaps.snapshots!!.rows.map { it.what }
         val descLefts = mutableListOf<Float>()
         for (i in turnLabels.indices) {
-          val turnNode = onNodeWithText(turnLabels[i]).fetchSemanticsNode()
-          val descNode = onNodeWithText(descLabels[i]).fetchSemanticsNode()
+          val turnNode = onNodeWithText(turnLabels[i], useUnmergedTree = true).fetchSemanticsNode()
+          val descNode = onNodeWithText(descLabels[i], useUnmergedTree = true).fetchSemanticsNode()
           assertTrue(
             !turnNode.hasTextOverflow(),
             "Snapshot turn '${turnLabels[i]}' clipped at fontScale=$fontScale (bounds=${turnNode.boundsInRoot})",
@@ -952,6 +958,182 @@ class DetailsJoinedUiTest {
         onAllNodesWithContentDescription("MCP servers, ", substring = true)[1].performClick()
         onAllNodesWithContentDescription("Subagents, ", substring = true)[1].performClick()
         capture("realsize-board", "realsize-${mode.name.lowercase()}")
+      }
+    }
+  }
+
+  @Test
+  fun `K3 cards - Agent and Thread cards, summaries, open hairlines, indented skills with used count, narrow 240, and four agents`() {
+    val claude = realSizeFacts().copy(
+      agentId = "claude",
+      agentName = "Claude Code",
+      thread = listOf(
+        FactRow("Agent", "Claude Code"),
+        FactRow("Version", "1.0.48"),
+        FactRow("Model", "Opus · High"),
+        FactRow("Mode", "Supervised"),
+        FactRow("Started", "yesterday 14:12"),
+        FactRow("Turns", "312"),
+      ),
+    )
+    val codex = realSizeFacts().copy(
+      threadId = "t-k3-codex",
+      agentId = "codex",
+      agentName = "Codex",
+      setup = realSizeFacts().setup!!.copy(agent = "Codex", missing = emptyList(), groups = realSizeFacts().setup!!.groups.take(2).map {
+        if (it.group == SetupGroup.SKILLS) it.copy(count = 8, rows = it.rows.take(8)) else it
+      }),
+      usage = UsageFacts(89, "230k", "of 258k", emptyList(), command = null, summary = "230k of 258k", grid = listOf(FactRow("This turn", "18k"), FactRow("Thread", "12 turns"))),
+      notes = NotesRow("2 open", "2 open · kept by the agent", kept = true, openItems = listOf("Check diff", "Run suite")),
+      snapshots = Snapshots(realSizeFacts().snapshots!!.rows.take(3), older = 9, whyNotCompare = null, whyNotRestore = null),
+      thread = listOf(
+        FactRow("Agent", "Codex"),
+        FactRow("Model", "GPT · Medium"),
+        FactRow("Mode", "Supervised"),
+        FactRow("Started", "today 10:00"),
+        FactRow("Turns", "12"),
+      ),
+    )
+    val agy = realSizeFacts().copy(
+      threadId = "t-k3-agy",
+      agentId = "antigravity",
+      agentName = "Antigravity",
+      setup = realSizeFacts().setup!!.copy(agent = "Antigravity", missing = emptyList()),
+      thread = listOf(
+        FactRow("Agent", "Antigravity"),
+        FactRow("Model", "Gemini · High"),
+        FactRow("Mode", "Full access"),
+        FactRow("Started", "today 11:20"),
+        FactRow("Turns", "95"),
+      ),
+    )
+    val added = DetailsFacts(
+      title = "Custom agent",
+      threadId = "t-k3-added",
+      started = true,
+      agentId = "my-agent",
+      agentName = "My agent",
+      activity = ActivityHeader("Done", DotState.Idle, "Turn 3"),
+      lastSaid = "Done.",
+      notes = NotesRow("empty", "empty", kept = false),
+      usage = null,
+      setup = null,
+      snapshots = Snapshots(listOf(SnapRow(3, "Turn 3", "before “last step”", "2m"), SnapRow(1, "Start", "the folder before the first message", "9m")), older = 1, whyNotCompare = null, whyNotRestore = null),
+      thread = listOf(
+        FactRow("Agent", "My agent"),
+        FactRow("Started", "today 12:00"),
+        FactRow("Turns", "3"),
+      ),
+    )
+
+    // 1. Closed state: Agent card head + summaries + ZERO hairlines + narrow 240 Notes/Usage short forms + minimal agent.
+    runDesktopComposeUiTest(width = 380, height = 1000) {
+      setContent {
+        BoardFrame(KitMode.Light, "k3-closed-check", "K3 closed") {
+          ColumnShot("340px closed", 340, 920, claude, folded = DEFAULT_FOLDED)
+        }
+      }
+      onNodeWithTag("k3-agent-card").assertExists()
+      onNodeWithTag("k3-thread-card").assertExists()
+      // Agent setup summary is ONLY "28 skills" (agent name is in the Agent card head).
+      onNodeWithContentDescription("Agent setup, collapsed, 28 skills").assertExists()
+      // Thread info summary is permission mode ("Supervised").
+      onNodeWithContentDescription("Thread info, collapsed, Supervised").assertExists()
+      // Closed rows have NO hairlines.
+      assertEquals(0, onAllNodesWithTag("k3-hairline").fetchSemanticsNodes().size)
+    }
+
+    // 2. Open state: hairlines above/below open sections (none at card edge), Skills says "28 · 2 used here",
+    //    indented hierarchy (section < group < leaf), Model & Agent omitted from Thread info when shown in head, Version & Mode kept!
+    runDesktopComposeUiTest(width = 380, height = 2600) {
+      val onlySetupAndSnaps = DEFAULT_FOLDED - BlockId.SETUP.name - BlockId.SNAPSHOTS.name
+      setContent {
+        BoardFrame(KitMode.Light, "k3-open-check", "K3 open") {
+          ColumnShot("340px setup & snaps open", 340, 2500, claude, folded = onlySetupAndSnaps)
+        }
+      }
+      // 1 hairline above Agent setup (last in Agent card -> none below) + 2 hairlines around Snapshots (middle in Thread card) = 3!
+      assertEquals(3, onAllNodesWithTag("k3-hairline").fetchSemanticsNodes().size)
+      // Skills group header says "28 · 3 used here" and items are indented further than groups!
+      onNodeWithText("28 · 3 used here").assertExists()
+      val setupHead = onNodeWithText("Agent setup", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+      val skillsHead = onNodeWithText("Skills", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+      val leafItem = onNodeWithText("verification-before-completion", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+      assertTrue(skillsHead.left > setupHead.left + 8f, "Setup group must be indented past section head ($setupHead vs $skillsHead)")
+      assertTrue(leafItem.left >= skillsHead.left, "Setup item must align at or past group text indent ($skillsHead vs $leafItem)")
+    }
+
+    // 3. Thread info omits Agent & Model when shown in Agent card head, keeps Version/Mode/Started/Turns;
+    //    minimal agent shows ONLY head in Agent card and "3 turns" in Thread info; 240px Notes shows only open count!
+    runDesktopComposeUiTest(width = 660, height = 1400) {
+      setContent {
+        BoardFrame(KitMode.Light, "k3-rules-check", "K3 rules") {
+          Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            ColumnShot("Claude Thread info open", 340, 1300, claude, folded = DEFAULT_FOLDED - BlockId.THREAD.name)
+            ColumnShot("240px narrow & added", 240, 1300, claude, folded = DEFAULT_FOLDED)
+          }
+        }
+      }
+      // In Claude Thread info: Version & Supervised stay, duplicate Model row omitted (Opus · High appears only in the two Agent card heads = 2)!
+      onNodeWithText("1.0.48").assertExists()
+      assertEquals(2, onAllNodesWithText("Opus · High").fetchSemanticsNodes().size)
+      // At 240px narrow: Usage omits turn, Notes shows ONLY open count ("3 open").
+      onNodeWithContentDescription("Usage, collapsed, 148k of 200k").assertExists()
+      onNodeWithContentDescription("Notes, collapsed, 3 open").assertExists()
+    }
+
+    runDesktopComposeUiTest(width = 380, height = 700) {
+      setContent {
+        BoardFrame(KitMode.Light, "k3-added-check", "K3 added") {
+          ColumnShot("Added agent", 340, 620, added, folded = DEFAULT_FOLDED)
+        }
+      }
+      onNodeWithTag("k3-agent-card").assertExists()
+      onNodeWithText("My agent").assertExists()
+      onNodeWithText("Usage").assertDoesNotExist()
+      onNodeWithText("Agent setup").assertDoesNotExist()
+      onNodeWithContentDescription("Thread info, collapsed, 3 turns").assertExists()
+    }
+
+    // 4. K3 captures: 340px and 240px, Light & Dark, closed & all open, for Claude Code, Codex, Antigravity, and added agent!
+    val realLiveActions = DetailsActions(live = LiveActions(groupFolded = { false }, itemOpen = { false }))
+    for (mode in listOf(KitMode.Light, KitMode.Dark)) {
+      runDesktopComposeUiTest(width = 1480, height = 1100) {
+        setContent {
+          BoardFrame(mode, "k3-closed-board", "K3 · Four agents closed (340px) & Claude narrow (240px)") {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+              ColumnShot("Claude Code · 340px", 340, 1000, claude, folded = DEFAULT_FOLDED, actions = realLiveActions)
+              ColumnShot("Codex · 340px", 340, 1000, codex, folded = DEFAULT_FOLDED, actions = realLiveActions)
+              ColumnShot("Antigravity · 340px", 340, 1000, agy, folded = DEFAULT_FOLDED, actions = realLiveActions)
+              ColumnShot("Added agent · 340px", 340, 1000, added, folded = DEFAULT_FOLDED)
+            }
+          }
+        }
+        capture("k3-closed-board", "k3-four-closed-${mode.name.lowercase()}")
+      }
+      runDesktopComposeUiTest(width = 960, height = 2700) {
+        setContent {
+          BoardFrame(mode, "k3-open-board", "K3 · Claude Code 240px closed, 240px open & 340px open") {
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+              ColumnShot("240px closed", 240, 2600, claude, folded = DEFAULT_FOLDED, actions = realLiveActions)
+              ColumnShot("240px all open", 240, 2600, claude, folded = emptySet(), actions = realLiveActions)
+              ColumnShot("340px all open", 340, 2600, claude, folded = emptySet(), actions = realLiveActions)
+            }
+          }
+        }
+        capture("k3-open-board", "k3-claude-open-${mode.name.lowercase()}")
+      }
+      runDesktopComposeUiTest(width = 1120, height = 2200) {
+        setContent {
+          BoardFrame(mode, "k3-others-open-board", "K3 · Codex, Antigravity & Added agent all open (340px)") {
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+              ColumnShot("Codex · all open", 340, 2100, codex, folded = emptySet(), actions = realLiveActions)
+              ColumnShot("Antigravity · all open", 340, 2100, agy, folded = emptySet(), actions = realLiveActions)
+              ColumnShot("Added agent · all open", 340, 2100, added, folded = emptySet())
+            }
+          }
+        }
+        capture("k3-others-open-board", "k3-others-open-${mode.name.lowercase()}")
       }
     }
   }
