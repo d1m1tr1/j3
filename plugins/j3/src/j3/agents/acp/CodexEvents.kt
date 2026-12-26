@@ -136,7 +136,7 @@ internal class CodexEvents {
       is SessionUpdate.ToolCallUpdate -> update._meta
       else -> null
     }
-    val piece = outputPiece(meta)
+    val piece = outputPiece(meta)?.takeIf { it.isNotEmpty() }
     if (call.fresh) pieces.remove(call.id)
     if (piece != null) {
       val all = pieces.remove(call.id) ?: Pieces()
@@ -227,18 +227,6 @@ internal class CodexEvents {
     available.close()
   }
 }
-
-private fun JsonElement?.named(name: String): JsonObject? = (this as? JsonObject)?.get(name) as? JsonObject
-
-/**
- * A piece of the output of a command in the [meta] of an update. The adapter sends it so to each client that names no other way,
- * as j3 does, also what a command printed that did not stream: then as one piece with its end.
- */
-private fun outputPiece(meta: JsonElement?): String? =
-  (meta.named("terminal_output_delta")?.get("data") as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotEmpty() }
-
-/** The exit code of a command that shows a terminal: it stands in the [meta], and not in the raw output. Null when it is not known. */
-private fun terminalExit(meta: JsonElement?): Int? = exitCode(meta.named("terminal_exit"))
 
 /** Read from the last block first. Never join all the blocks of a large output in memory. */
 private fun lateOutput(content: List<ToolCallContent>?): String? {
